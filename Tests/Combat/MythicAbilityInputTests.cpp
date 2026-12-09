@@ -3,6 +3,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "Input/MythicTags_Input.h"
+#include "Input/MythicControlsComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -91,6 +92,31 @@ bool FAbilityInputSwapTest::RunTest(const FString&) {
     TestEqual(TEXT("replacement receives no old release"),A->Trace.Num(),0);
     F.ASC->AbilityInputTagPressed(Tag); F.ASC->ProcessAbilityInput(0.016f,false);
     TestEqual(TEXT("fresh press can use replacement"),A->Trace.Num(),1);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrimaryAttackRoutingTest, "Mythic.Combat.AbilityInput.PrimaryAttackRouting",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FPrimaryAttackRoutingTest::RunTest(const FString &) {
+    TestFalse(TEXT("A combat target wins even with direct resource aim"),
+        UMythicControlsComponent::ShouldRoutePrimaryToHarvest(true, false, true, true));
+    TestFalse(TEXT("Recent combat defeats broad resource focus"),
+        UMythicControlsComponent::ShouldRoutePrimaryToHarvest(false, true, false, true));
+    TestTrue(TEXT("Direct resource aim is deliberate even after recent combat"),
+        UMythicControlsComponent::ShouldRoutePrimaryToHarvest(false, true, true, false));
+    TestTrue(TEXT("Nearby intentional resource focus works out of combat"),
+        UMythicControlsComponent::ShouldRoutePrimaryToHarvest(false, false, false, true));
+
+    FInputFixture Fixture;
+    const FGameplayTag Tag = INPUT_ACTION_ATTACK;
+    const FGameplayAbilitySpecHandle Other = Fixture.Give(Tag);
+    const FGameplayAbilitySpecHandle Chosen = Fixture.Give(Tag);
+    Fixture.ASC->AbilityInputTagPressed(Tag, Chosen);
+    Fixture.ASC->ProcessAbilityInput(.016f, false);
+    Fixture.ASC->AbilityInputTagReleased(Tag);
+    Fixture.ASC->ProcessAbilityInput(.016f, false);
+    TestEqual(TEXT("Only the chosen ability owns the press and release"), Fixture.Instance(Chosen)->Trace.Num(), 2);
+    TestTrue(TEXT("The chosen ability received the release"), Fixture.Instance(Chosen)->Trace.Contains(TEXT("Release")));
+    TestEqual(TEXT("Other tagged abilities received neither edge"), Fixture.Instance(Other)->Trace.Num(), 0);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityHeldRetryCancelTest,"Mythic.Combat.AbilityInput.HeldRetryCancellation",EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)

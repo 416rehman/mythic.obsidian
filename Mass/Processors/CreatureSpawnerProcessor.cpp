@@ -11,6 +11,7 @@
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "Engine/DataTable.h"
@@ -246,19 +247,11 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
                     Data.Identity.Cell = Cell;
                     uint32 Hash = HashCombine(GetTypeHash(Cell), static_cast<uint32>(Picked->SpeciesId));
                     Hash = HashCombine(Hash, ++SpawnCounter);
-                    Hash = (Hash ^ 61u) ^ (Hash >> 16u);
-                    Hash *= 9u;
-                    Hash = Hash ^ (Hash >> 4u);
-                    Hash *= 0x27d4eb2du;
-                    Hash = Hash ^ (Hash >> 15u);
-                    Data.Identity.NameSeed = Hash;
-                    Data.Identity.EntityId = PersistentRegistry->AllocateEntityIdentity(
-                        Data.Identity.NameSeed,
-                        EMythicEntityIdentityProvenance::CreatureEcology);
-                    if (!Data.Identity.EntityId.IsValid()) {
+                    Hash = FMythicNPCGenerator::HashStep(Hash);
+                    if (!FMythicNPCGenerator::CreateGeneratedIdentity(*PersistentRegistry,
+                            EMythicEntityIdentityProvenance::CreatureEcology, Data.Identity, false, Hash)) {
                         continue;
                     }
-                    Data.Identity.VisualArchetype = static_cast<uint8>(Hash % 8);
 
                     Data.Creature.SpeciesId = Picked->SpeciesId;
                     Data.Creature.PackId = PackId;

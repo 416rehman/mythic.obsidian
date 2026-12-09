@@ -6,10 +6,12 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 namespace {
-constexpr int32 PersistentIdentityRegistryVersion = 2;
+constexpr int32 PersistentIdentityRegistryVersion = 3;
+constexpr int32 FirstSupportedRegistryVersion = 2;
 constexpr int32 MaxSerializedIdentityRecords = 1'000'000;
 constexpr int32 MaxSerializedDeathRecords = 1'000'000;
 constexpr int32 MaxGuidAllocationAttempts = 32;
+constexpr int32 MaxResidentPossessions = 16;
 
 void SerializeEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
     uint8 Domain = static_cast<uint8>(EntityId.GetDomain());
@@ -24,6 +26,31 @@ void SerializeEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
     if (Ar.IsLoading()) {
         EntityId = FMythicEntityId::FromAuthorityGuid(
             static_cast<EMythicEntityDomain>(Domain), Guid);
+    }
+}
+
+void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident) {
+    Ar << Resident.Faction.Index;
+    Ar << Resident.RoleTag;
+    Ar << Resident.HomeCell.X << Resident.HomeCell.Y;
+    Ar << Resident.WorkCell.X << Resident.WorkCell.Y;
+    Ar << Resident.LastCell.X << Resident.LastCell.Y;
+    Ar << Resident.Name;
+    Ar << Resident.VisualArchetype;
+    Ar << Resident.DemographicFlags;
+    Ar << Resident.bPossessionsClaimed;
+    int32 PossessionCount = Resident.Possessions.Num();
+    Ar << PossessionCount;
+    if (PossessionCount < 0 || PossessionCount > MaxResidentPossessions) {
+        Ar.SetError();
+        return;
+    }
+    if (Ar.IsLoading()) {
+        Resident.Possessions.SetNum(PossessionCount);
+    }
+    for (FMythicResidentPossession &Possession : Resident.Possessions) {
+        Ar << Possession.Definition;
+        Ar << Possession.Quantity;
     }
 }
 }
@@ -53,28 +80,94 @@ FMythicEntityId UMythicPersistentNPCRegistry::AllocateEntityIdentity(
             continue;
         }
 
-        if (NextIdentityAllocationSequence == 0
-            || NextIdentityAllocationSequence == MAX_uint64) {
-            UE_LOG(LogMythLivingWorld, Error,
-                   TEXT("Identity allocation sequence exhausted; refusing to alias persistent identities."));
-            return FMythicEntityId();
-        }
-
-        FMythicPersistentEntityIdentityRecord Record;
-        Record.EntityId = Candidate;
-        Record.NameSeed = NameSeed;
-        Record.Provenance = Provenance;
-        Record.AllocationSequence = NextIdentityAllocationSequence++;
-
-        const int32 RecordIndex = IdentityRecords.Add(Record);
-        IdentityRecordIndex.Add(Candidate, RecordIndex);
-        return Candidate;
+        return RegisterIdentity(Candidate, NameSeed, Provenance) ? Candidate : FMythicEntityId();
     }
 
     UE_LOG(LogMythLivingWorld, Error,
            TEXT("Failed to allocate a collision-free canonical identity after %d attempts."),
            MaxGuidAllocationAttempts);
     return FMythicEntityId();
+}
+
+bool UMythicPersistentNPCRegistry::RegisterIdentity(
+    const FMythicEntityId &EntityId, uint32 NameSeed, EMythicEntityIdentityProvenance Provenance) {
+    if (!EntityId.IsValid() || IdentityRecordIndex.Contains(EntityId)
+        || IdentityRecords.Num() >= MaxSerializedIdentityRecords
+        || NextIdentityAllocationSequence == 0 || NextIdentityAllocationSequence == MAX_uint64) {
+        UE_LOG(LogMythLivingWorld, Error, TEXT("LivingWorld could not register entity %s."), *EntityId.ToDebugString());
+        return false;
+    }
+
+    FMythicPersistentEntityIdentityRecord Record;
+    Record.EntityId = EntityId;
+    Record.NameSeed = NameSeed;
+    Record.Provenance = Provenance;
+    Record.AllocationSequence = NextIdentityAllocationSequence++;
+    IdentityRecordIndex.Add(EntityId, IdentityRecords.Add(Record));
+    return true;
+}
+
+FMythicEntityId UMythicPersistentNPCRegistry::GetOrCreateAuthoredIdentity(const FGuid &DefinitionId) {
+    check(IsInGameThread());
+    const FMythicEntityId Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, DefinitionId);
+    if (!Id.IsValid()) {
+        return FMythicEntityId();
+    }
+    if (const FMythicPersistentEntityIdentityRecord *Record = FindIdentityRecord(Id)) {
+        return Record->Provenance == EMythicEntityIdentityProvenance::AuthoredNPC ? Id : FMythicEntityId();
+    }
+    return RegisterIdentity(Id, GetTypeHash(DefinitionId), EMythicEntityIdentityProvenance::AuthoredNPC)
+        ? Id : FMythicEntityId();
+}
+
+bool UMythicPersistentNPCRegistry::AddResident(
+    const FMythicEntityId &EntityId, const FMythicResidentRecord &Resident) {
+    check(IsInGameThread());
+    const FMythicPersistentEntityIdentityRecord *Identity = FindIdentityRecord(EntityId);
+    if (!Identity || Identity->Provenance != EMythicEntityIdentityProvenance::SettlementPopulation
+        || Residents.Contains(EntityId) || !Resident.Faction.IsValid() || !Resident.RoleTag.IsValid()
+        || Resident.Possessions.Num() > MaxResidentPossessions) {
+        return false;
+    }
+    Residents.Add(EntityId, Resident);
+    ResidentsByHome.FindOrAdd(Resident.HomeCell).Add(EntityId);
+    return true;
+}
+
+const FMythicResidentRecord *UMythicPersistentNPCRegistry::FindResident(const FMythicEntityId &EntityId) const {
+    return Residents.Find(EntityId);
+}
+
+TConstArrayView<FMythicEntityId> UMythicPersistentNPCRegistry::FindResidentsAtHome(const FMythicCellCoord &Cell) const {
+    const TArray<FMythicEntityId> *Found = ResidentsByHome.Find(Cell);
+    return Found ? TConstArrayView<FMythicEntityId>(*Found) : TConstArrayView<FMythicEntityId>();
+}
+
+void UMythicPersistentNPCRegistry::AppendResidentItemAssets(TArray<FSoftObjectPath> &OutPaths) const {
+    for (const auto &Pair : Residents) {
+        if (!Pair.Value.bPossessionsClaimed && !IsPermaDead(Pair.Key)) {
+            for (const FMythicResidentPossession &Possession : Pair.Value.Possessions) {
+                OutPaths.AddUnique(Possession.Definition);
+            }
+        }
+    }
+}
+
+void UMythicPersistentNPCRegistry::UpdateResidentCell(const FMythicEntityId &EntityId, const FMythicCellCoord &Cell) {
+    check(IsInGameThread());
+    if (FMythicResidentRecord *Resident = Residents.Find(EntityId)) {
+        Resident->LastCell = Cell;
+    }
+}
+
+bool UMythicPersistentNPCRegistry::MarkResidentPossessionsClaimed(const FMythicEntityId &EntityId) {
+    check(IsInGameThread());
+    FMythicResidentRecord *Resident = Residents.Find(EntityId);
+    if (!Resident || Resident->bPossessionsClaimed || !IsPermaDead(EntityId)) {
+        return false;
+    }
+    Resident->bPossessionsClaimed = true;
+    return true;
 }
 
 const FMythicPersistentEntityIdentityRecord *
@@ -116,7 +209,7 @@ bool UMythicPersistentNPCRegistry::IsRetainedByLearnedDossier(
 bool UMythicPersistentNPCRegistry::ReleaseUnreferencedEntityIdentity(
     const FMythicEntityId &EntityId) {
     check(IsInGameThread());
-    if (!EntityId.IsValid() || DeadEntityIds.Contains(EntityId)
+    if (!EntityId.IsValid() || DeadEntityIds.Contains(EntityId) || Residents.Contains(EntityId)
         || IsRetainedByLearnedDossier(EntityId)) {
         return false;
     }
@@ -161,6 +254,10 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
     }
 
     DeadEntityIds.Add(EntityId);
+    if (const FMythicResidentRecord *Resident = Residents.Find(EntityId)) {
+        ResidentsByHome.FindChecked(Resident->HomeCell).RemoveSingle(EntityId);
+        ++DeceasedResidentCount;
+    }
 
     FMythicPersistentDeathRecord Record;
     Record.EntityId = EntityId;
@@ -205,6 +302,9 @@ void UMythicPersistentNPCRegistry::ResetSerializedState() {
     IdentityRecordIndex.Reset();
     DeadEntityIds.Reset();
     DeathRecords.Reset();
+    Residents.Reset();
+    ResidentsByHome.Reset();
+    DeceasedResidentCount = 0;
     NextNameSeedSerial = 0;
     NextIdentityAllocationSequence = 1;
 }
@@ -239,7 +339,7 @@ bool UMythicPersistentNPCRegistry::RebuildIdentityIndex() {
 void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
     int32 Version = PersistentIdentityRegistryVersion;
     Ar << Version;
-    if (Ar.IsLoading() && Version != PersistentIdentityRegistryVersion) {
+    if (Ar.IsLoading() && (Version < FirstSupportedRegistryVersion || Version > PersistentIdentityRegistryVersion)) {
         ResetSerializedState();
         Ar.SetError();
         return;
@@ -260,6 +360,9 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
 
     if (Ar.IsLoading()) {
         IdentityRecords.SetNum(IdentityCount);
+        Residents.Reset();
+        ResidentsByHome.Reset();
+        DeceasedResidentCount = 0;
     }
     for (FMythicPersistentEntityIdentityRecord &Record : IdentityRecords) {
         SerializeEntityId(Ar, Record.EntityId);
@@ -326,6 +429,44 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
                 return;
             }
             DeadEntityIds.Add(Record.EntityId);
+        }
+    }
+
+    if (Version < 3) {
+        return;
+    }
+
+    int32 ResidentCount = Residents.Num();
+    Ar << ResidentCount;
+    if (ResidentCount < 0 || ResidentCount > IdentityCount) {
+        ResetSerializedState();
+        Ar.SetError();
+        return;
+    }
+    if (Ar.IsSaving()) {
+        for (FMythicPersistentEntityIdentityRecord &Identity : IdentityRecords) {
+            if (FMythicResidentRecord *Resident = Residents.Find(Identity.EntityId)) {
+                SerializeEntityId(Ar, Identity.EntityId);
+                SerializeResident(Ar, *Resident);
+            }
+        }
+        return;
+    }
+
+    Residents.Reserve(ResidentCount);
+    for (int32 Index = 0; Index < ResidentCount; ++Index) {
+        FMythicEntityId Id;
+        FMythicResidentRecord Resident;
+        SerializeEntityId(Ar, Id);
+        SerializeResident(Ar, Resident);
+        if (Ar.IsError() || !AddResident(Id, Resident)) {
+            ResetSerializedState();
+            Ar.SetError();
+            return;
+        }
+        if (IsPermaDead(Id)) {
+            ResidentsByHome.FindChecked(Resident.HomeCell).RemoveSingle(Id);
+            ++DeceasedResidentCount;
         }
     }
 }

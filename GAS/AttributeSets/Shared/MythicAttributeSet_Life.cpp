@@ -190,6 +190,16 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
     AActor *Causer = EffectContext.GetEffectCauser();
     auto InstigatorASC = EffectContext.GetOriginalInstigatorAbilitySystemComponent();
     auto ASC = this->GetOwningAbilitySystemComponent();
+    const auto RecordAcceptedViolence = [this, ASC, Instigator](float PreviousHealth, bool bLethal) {
+        if (!Instigator || !ASC || !ASC->IsOwnerActorAuthoritative()
+            || ResolveAppliedHealthDamage(PreviousHealth, GetHealth()) <= 0.0f) {
+            return;
+        }
+        if (UMythicLifeComponent *VictimLife = UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor())) {
+            VictimLife->RecordViolenceDamage(Instigator, bLethal);
+        }
+    };
+
     if (Data.EvaluatedData.Attribute == GetDamageAttribute()) {
         if (bOutOfHealth) {
             SetDamage(0.0f);
@@ -221,6 +231,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         if (ComputeOutOfHealthLatch(GetHealth()) && !bOutOfHealth) {
             bOutOfHealth = true; bKilledThisApplication=true;
         }
+        RecordAcceptedViolence(HealthBeforeDamage, bKilledThisApplication);
 
         // Publish the exact settlement before callbacks can heal, kill, or recycle the recipient.
         if (auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(EffectContext)) {
@@ -360,8 +371,9 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         }
     }
     else if (Data.EvaluatedData.Attribute == GetHealthAttribute()) {
+        const float PreviousHealth = HealthBeforeAttributeChange;
         SetHealth(FMath::Clamp(GetHealth(), 0.0f, GetMaxHealth()));
-        const float HealthRemoved = FMath::Max(0.0f, HealthBeforeAttributeChange - GetHealth());
+        const float HealthRemoved = FMath::Max(0.0f, PreviousHealth - GetHealth());
 
         // Fall damage and hazards write Health directly, so they get the same last word a damage hit does.
         const bool bLethalHit = ComputeOutOfHealthLatch(GetHealth()) && !bOutOfHealth;
@@ -373,6 +385,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
             ConsumeDeathHandled();
         }
 
+        RecordAcceptedViolence(PreviousHealth, ComputeOutOfHealthLatch(GetHealth()));
         if (ComputeOutOfHealthLatch(GetHealth()) && !bOutOfHealth) {
             bOutOfHealth = true;
             if (ASC && ASC->IsOwnerActorAuthoritative()) {

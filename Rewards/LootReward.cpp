@@ -102,13 +102,7 @@ bool ULootReward::Give(FRewardContext &Context) const {
         return true;
     }
 
-    auto MythicSettings = GetDefault<UMythicDeveloperSettings>();
-    if (!MythicSettings) {
-        UE_LOG(Myth, Error, TEXT("LootReward::Give - Mythic Settings not found"));
-        return false;
-    }
-
-    auto LootTable = MythicSettings->GlobalLootTable.Get();
+    UMythicLootTable *LootTable = MythicLootManager->GetGlobalLootTable();
     if (!LootTable) {
         UE_LOG(Myth, Error, TEXT("LootReward::Give - Global loot table not found"));
         return false;

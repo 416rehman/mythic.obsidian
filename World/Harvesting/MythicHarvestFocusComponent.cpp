@@ -17,17 +17,30 @@
 #include "Itemization/Inventory/Fragments/Passive/HarvestToolFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Player/MythicAbilityIntentComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Resources/MythicResourceISM.h"
 #include "TimerManager.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
 #include "World/Harvesting/MythicHarvestSettings.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
+#include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicHarvestFocusComponent)
 
 namespace {
 constexpr double HarvestEquipTimeoutSeconds = 5.0;
+constexpr double PrimaryHarvestAimDot = 0.966;
+
+void GetHarvestAim(const AMythicPlayerController &Controller, FVector &Origin, FVector &Direction) {
+    if (UMythicAbilityIntentComponent *Intent = Controller.FindComponentByClass<UMythicAbilityIntentComponent>();
+        Intent && Intent->TryGetAimRay(Origin, Direction)) {
+        return;
+    }
+    FRotator CameraRotation;
+    Controller.GetPlayerViewPoint(Origin, CameraRotation);
+    Direction = CameraRotation.Vector();
+}
 
 bool HasFocusLineOfSight(const UWorld &World,
                                 const UMythicHarvestSettings &Settings,
@@ -308,9 +321,8 @@ void UMythicHarvestFocusComponent::RefreshLocalFocus() {
     }
 
     FVector ViewOrigin;
-    FRotator ViewRotation;
-    Controller->GetPlayerViewPoint(ViewOrigin, ViewRotation);
-    const FVector ViewDirection = ViewRotation.Vector();
+    FVector ViewDirection;
+    GetHarvestAim(*Controller, ViewOrigin, ViewDirection);
     if (!IsFiniteVector(ViewOrigin) || !IsFiniteVector(ViewDirection)
         || ViewDirection.IsNearlyZero()) {
         ClearFocus();
@@ -324,8 +336,7 @@ void UMythicHarvestFocusComponent::RefreshLocalFocus() {
         return;
     }
 
-    // Selection is proximity plus view cone, never an aimed ray. Reach is measured from the pawn so the feel is
-    // identical in first person, third person and top down, and looking roughly at a node is enough to pick it.
+    // Nearby prompts are ranked around the current reticle ray using reach measured from the pawn.
     const double FocusReach = static_cast<double>(Settings->FocusRangeCentimeters)
         + static_cast<double>(Settings->FocusRadiusCentimeters);
     FCollisionObjectQueryParams ObjectQuery;
@@ -450,9 +461,9 @@ void UMythicHarvestFocusComponent::RefreshLocalFocus() {
 }
 
 FMythicHarvestNodeId UMythicHarvestFocusComponent::GetReadyHarvestTarget(
-    FGuid &OutToolItemGuid) const {
+    FGuid &OutToolItemGuid, bool bExplicitAim) const {
     OutToolItemGuid.Invalidate();
-    if (bHarvestInteractionPromptSuppressed || !CurrentFocus.bCanHarvest
+    if ((!bExplicitAim && bHarvestInteractionPromptSuppressed) || !CurrentFocus.bCanHarvest
         || !SelectedToolItemGuid.IsValid() || !IsFocusedTargetReachable()) {
         return {};
     }
@@ -464,7 +475,9 @@ bool UMythicHarvestFocusComponent::IsFocusedTargetReachable() const {
     const AMythicPlayerController *Controller = OwnerController.Get();
     const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
     const UMythicResourceISM *Resource = FocusedResource.Get();
-    if (!Resource || !Pawn) {
+    const UWorld *World = Pawn ? Pawn->GetWorld() : nullptr;
+    const UMythicHarvestWorldSubsystem *HarvestWorld = UWorld::GetSubsystem<UMythicHarvestWorldSubsystem>(World);
+    if (!Resource || !Pawn || !HarvestWorld || !HarvestWorld->IsNodeAvailableForLocalInput(FocusedNodeId)) {
         return false;
     }
 
@@ -475,13 +488,13 @@ bool UMythicHarvestFocusComponent::IsFocusedTargetReachable() const {
     }
 
     FVector ViewOrigin;
-    FRotator ViewRotation;
-    Controller->GetPlayerViewPoint(ViewOrigin, ViewRotation);
+    FVector AimDirection;
+    GetHarvestAim(*Controller, ViewOrigin, AimDirection);
     const UMythicHarvestSettings *Settings = GetDefault<UMythicHarvestSettings>();
     const FVector ToAnchor = FocusedAnchorLocation - ViewOrigin;
     const double ViewDistance = ToAnchor.Size();
     if (!FMath::IsFinite(ViewDistance) || ViewDistance <= KINDA_SMALL_NUMBER
-        || !(FVector::DotProduct(ToAnchor / ViewDistance, ViewRotation.Vector())
+        || !(FVector::DotProduct(ToAnchor / ViewDistance, AimDirection)
             >= GetMinimumFocusViewDot(*Settings))) {
         return false;
     }
@@ -654,18 +667,39 @@ void UMythicHarvestFocusComponent::RefreshFocusedPresentation(const bool bNodeCh
     }
 }
 
-bool UMythicHarvestFocusComponent::TryHandlePrimaryPress() {
-    if (bHarvestInteractionPromptSuppressed) {
+bool UMythicHarvestFocusComponent::FocusPrimaryHit(const FHitResult &Hit) {
+    UMythicResourceISM *Resource = Cast<UMythicResourceISM>(Hit.GetComponent());
+    const AMythicPlayerController *Controller = OwnerController.Get();
+    const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
+    FPrimitiveInstanceId Primitive;
+    FMythicHarvestNodeId Node;
+    FHitResult Contact;
+    FTransform Transform;
+    if (!Resource || !Resource->HarvestableDefinition || !Pawn
+        || !Resource->ResolveAuthoritativeHitInstance(Hit.Item, Primitive, Node)
+        || !Resource->ResolveHarvestContact(*Pawn, Node, Contact)
+        || !Resource->IsInHarvestFacing(*Pawn, Contact.ImpactPoint)
+        || !Resource->GetInstanceTransform(Hit.Item, Transform, true)) {
         return false;
     }
-    if (PendingHarvestEquip.IsSet()) {
-        return true;
+    ApplyFocusedInstance(*Resource, Primitive, Node, Transform.GetLocation());
+    return true;
+}
+
+bool UMythicHarvestFocusComponent::IsFocusedResourceNearAim(const FVector &Origin, const FVector &Direction) const {
+    return CurrentFocus.bHasFocus && FocusedNodeId.IsValid() && FocusedResource.IsValid()
+        && FVector::DotProduct((FocusedAnchorLocation - Origin).GetSafeNormal(), Direction) >= PrimaryHarvestAimDot;
+}
+
+void UMythicHarvestFocusComponent::PlayUnavailablePrimaryFeedback() {
+    if (CurrentFocus.IsUnavailable() && PromptWidget && GetDisplayedHarvestNode().IsValid()) {
+        PromptWidget->TryPlayUnavailableFeedback();
     }
-    if (CurrentFocus.IsUnavailable()) {
-        return CurrentFocus.ContextAction && PromptWidget && GetDisplayedHarvestNode().IsValid()
-            && IsFocusedTargetReachable() && PromptWidget->TryPlayUnavailableFeedback();
-    }
-    if (CurrentFocus.Availability != EMythicHarvestFocusAvailability::EquipRequired
+}
+
+bool UMythicHarvestFocusComponent::TryAutoEquipForPrimaryPress(bool bExplicitAim) {
+    if ((!bExplicitAim && bHarvestInteractionPromptSuppressed) || PendingHarvestEquip.IsSet()
+        || CurrentFocus.Availability != EMythicHarvestFocusAvailability::EquipRequired
         || !IsFocusedTargetReachable()) {
         return false;
     }
@@ -676,21 +710,23 @@ bool UMythicHarvestFocusComponent::TryHandlePrimaryPress() {
     if (!Controller || !Item || !SelectedToolItemGuid.IsValid()
         || Item->GetItemInstanceGuid() != SelectedToolItemGuid
         || !SourceInventory->CanPlayerTakeFromSlot(SelectedToolSlotIndex)) {
-        return true;
+        return false;
     }
     const int32 EquipmentSlot = FindToolEquipmentSlot(*SourceInventory, Item);
     if (EquipmentSlot == INDEX_NONE) {
-        return true;
+        return false;
     }
 
     FMythicPendingHarvestEquip &Pending = PendingHarvestEquip.Emplace();
     Pending.NodeId = FocusedNodeId;
     Pending.ToolItemGuid = SelectedToolItemGuid;
     Pending.ExpiryTime = GetWorld()->GetTimeSeconds() + HarvestEquipTimeoutSeconds;
+    Pending.bExplicitAim = bExplicitAim;
     const int64 RequestId = Controller->SubmitInventoryMoveBySlots(
         SourceInventory, SelectedToolSlotIndex, SourceInventory, EquipmentSlot);
     if (RequestId <= 0) {
         CancelAutoEquipHarvest();
+        return false;
     }
     else if (PendingHarvestEquip.IsSet()) {
         PendingHarvestEquip->InventoryRequestId = RequestId;
@@ -784,7 +820,7 @@ void UMythicHarvestFocusComponent::SetHarvestInteractionPromptSuppressed(const b
         return;
     }
     bHarvestInteractionPromptSuppressed = bSuppressed;
-    if (bSuppressed) {
+    if (bSuppressed && PendingHarvestEquip.IsSet() && !PendingHarvestEquip->bExplicitAim) {
         CancelAutoEquipHarvest();
     }
     UpdatePromptPresentation();

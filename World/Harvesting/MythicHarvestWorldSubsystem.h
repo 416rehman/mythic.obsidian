@@ -72,6 +72,8 @@ public:
     bool ResolveFocusedHarvestHit(const APawn &Pawn, const FMythicHarvestNodeId &NodeId,
                                   FHitResult &OutHit, uint32 &OutGeneration) const;
 
+    bool IsNodeAvailableForLocalInput(const FMythicHarvestNodeId &NodeId) const;
+
     /**
      * Issues opaque authority provenance for one already-committed attack activation. The token is scoped to the
      * exact ability instance, spec handle, source fragment, and physical item GUID until EndAttackCycle. PlayingMontage

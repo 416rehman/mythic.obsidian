@@ -519,8 +519,7 @@ public:
 
 
     /**
-     * Cells around each player to populate with MASS entities.
-     * Beyond this radius, cells are not spawned. Lower = fewer entities, better performance.
+     * Radius used by the ambient significance score. Settlement residents have their own roster and preparation range.
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1.0", ClampMax = "20.0"))
     float PopulationSpawnRadius = 3.0f;
@@ -531,6 +530,10 @@ public:
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1", ClampMax = "200"))
     int32 MaxEntitiesPerCell = 20;
+
+    /** Upper bound on the number of lightweight residents in one settlement roster. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1", ClampMax = "512"))
+    int32 MaxSettlementResidents = 96;
 
     /** Cells beyond any player at which MASS entities are despawned */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1.0", ClampMax = "30.0"))

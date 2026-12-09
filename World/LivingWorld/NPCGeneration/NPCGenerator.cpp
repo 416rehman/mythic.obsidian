@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "GameplayTagContainer.h"
 
 
@@ -104,6 +105,22 @@ uint32 FMythicNPCGenerator::GenerateNameHash(uint8 FactionIndex, const FMythicCe
     Hash = HashCombine(Hash, static_cast<uint32>(SpawnIndex));
     Hash = HashStep(Hash);
     return Hash;
+}
+
+bool FMythicNPCGenerator::CreateGeneratedIdentity(
+    UMythicPersistentNPCRegistry &Registry, EMythicEntityIdentityProvenance Provenance,
+    FMythicIdentityFragment &Identity, bool bCivilianDemographics, TOptional<uint32> SeedOverride) {
+    Identity.NameSeed = SeedOverride.IsSet() ? SeedOverride.GetValue()
+        : GenerateNameHash(Identity.Faction.Index, Identity.Cell, Registry.AllocateNameSeedSerial());
+    Identity.EntityId = Registry.AllocateEntityIdentity(Identity.NameSeed, Provenance);
+    if (!Identity.EntityId.IsValid()) {
+        return false;
+    }
+    Identity.VisualArchetype = GenerateVisualArchetype(Identity.NameSeed);
+    if (Provenance != EMythicEntityIdentityProvenance::CreatureEcology) {
+        Identity.DemographicFlags = GenerateDemographicFlags(Identity.NameSeed, bCivilianDemographics);
+    }
+    return true;
 }
 
 FName FMythicNPCGenerator::ReconstructNameFromHash(uint32 NameHash, uint8 FactionIndex) {

@@ -233,6 +233,8 @@ public:
 
     bool TryTransferToSlot(UMythicItemInstance *ItemInstance, int32 TargetSlotIndex);
 
+    bool TryInsertItemsIntoEmptyCarriedSlots(TConstArrayView<UMythicItemInstance *> Items);
+
     bool SetItemInSlot(int32 SlotIndex, UMythicItemInstance *ItemInstance);
 
     bool SetItemInSlotInternal(int32 SlotIndex, UMythicItemInstance *ItemInstance);

@@ -47,6 +47,24 @@ struct MYTHIC_API FMythicPersistentEntityIdentityRecord {
     EMythicEntityIdentityRetention Retention = EMythicEntityIdentityRetention::None;
 };
 
+struct MYTHIC_API FMythicResidentPossession {
+    FSoftObjectPath Definition;
+    int32 Quantity = 1;
+};
+
+struct MYTHIC_API FMythicResidentRecord {
+    FMythicFactionId Faction;
+    FGameplayTag RoleTag;
+    FMythicCellCoord HomeCell;
+    FMythicCellCoord WorkCell;
+    FMythicCellCoord LastCell;
+    FString Name;
+    TArray<FMythicResidentPossession> Possessions;
+    uint8 VisualArchetype = 0;
+    uint8 DemographicFlags = 0;
+    bool bPossessionsClaimed = false;
+};
+
 /** Permanent-death tombstone keyed only by canonical authority identity. */
 USTRUCT()
 struct MYTHIC_API FMythicPersistentDeathRecord {
@@ -78,6 +96,15 @@ public:
     FMythicEntityId AllocateEntityIdentity(
         uint32 NameSeed,
         EMythicEntityIdentityProvenance Provenance);
+
+    FMythicEntityId GetOrCreateAuthoredIdentity(const FGuid &DefinitionId);
+    bool AddResident(const FMythicEntityId &EntityId, const FMythicResidentRecord &Resident);
+    const FMythicResidentRecord *FindResident(const FMythicEntityId &EntityId) const;
+    TConstArrayView<FMythicEntityId> FindResidentsAtHome(const FMythicCellCoord &Cell) const;
+    int32 GetResidentCount() const { return Residents.Num() - DeceasedResidentCount; }
+    void AppendResidentItemAssets(TArray<FSoftObjectPath> &OutPaths) const;
+    void UpdateResidentCell(const FMythicEntityId &EntityId, const FMythicCellCoord &Cell);
+    bool MarkResidentPossessionsClaimed(const FMythicEntityId &EntityId);
 
     /** Returns the immutable authority record for EntityId, or null for invalid/unregistered IDs. */
     const FMythicPersistentEntityIdentityRecord *FindIdentityRecord(
@@ -132,6 +159,8 @@ public:
 
 private:
     static bool IsValidProvenance(EMythicEntityIdentityProvenance Provenance);
+    bool RegisterIdentity(const FMythicEntityId &EntityId, uint32 NameSeed,
+                          EMythicEntityIdentityProvenance Provenance);
     void ResetSerializedState();
     bool RebuildIdentityIndex();
 
@@ -143,6 +172,9 @@ private:
 
     TSet<FMythicEntityId> DeadEntityIds;
     TArray<FMythicPersistentDeathRecord> DeathRecords;
+    TMap<FMythicEntityId, FMythicResidentRecord> Residents;
+    TMap<FMythicCellCoord, TArray<FMythicEntityId>> ResidentsByHome;
+    int32 DeceasedResidentCount = 0;
 
     uint32 NextNameSeedSerial = 0;
     uint64 NextIdentityAllocationSequence = 1;

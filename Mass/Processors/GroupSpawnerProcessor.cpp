@@ -293,17 +293,12 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                     D.Identity.Cell = CandidateCell;
 
                     const int32 SpawnSerial = (m == 0) ? LeaderSerial : PersistentRegistry->AllocateNameSeedSerial();
-                    D.Identity.NameSeed = FMythicNPCGenerator::GenerateNameHash(
+                    const uint32 Seed = FMythicNPCGenerator::GenerateNameHash(
                         Settlement.GoverningFaction.Index, CandidateCell, SpawnSerial);
-                    D.Identity.EntityId = PersistentRegistry->AllocateEntityIdentity(
-                        D.Identity.NameSeed,
-                        EMythicEntityIdentityProvenance::DynamicGroup);
-                    if (!D.Identity.EntityId.IsValid()) {
+                    if (!FMythicNPCGenerator::CreateGeneratedIdentity(*PersistentRegistry,
+                            EMythicEntityIdentityProvenance::DynamicGroup, D.Identity, FactionData.Population > 50, Seed)) {
                         continue;
                     }
-                    D.Identity.VisualArchetype = FMythicNPCGenerator::GenerateVisualArchetype(D.Identity.NameSeed, 8);
-                    D.Identity.DemographicFlags = FMythicNPCGenerator::GenerateDemographicFlags(
-                        D.Identity.NameSeed, FactionData.Population > 50);
                     D.Identity.RoleTag = RM.RoleTag;
 
                     D.Schedule.Phase = EMythicSchedulePhase::Social;

@@ -19,6 +19,8 @@ public:
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
 
     void SubmitAction(const FMythicActionEvent &Action);
+    void RecordViolenceDecision(const FMythicActionEvent &Action);
+    TConstArrayView<FMythicViolenceDecision> GetRecentViolenceDecisions() const { return RecentViolenceDecisions; }
 
 
     TArray<FMythicPendingActionEvent> &GetPendingEvents() { return PendingEvents; }
@@ -33,12 +35,35 @@ public:
 
 
     FMythicCrimeReportQueue& GetCrimeReportQueue() { return CrimeReports; }
+    TConstArrayView<FMythicCrimeRecord> GetRecentCrimeIncidents() const { return RecentCrimeIncidents; }
+    void ConfirmCrime(FMythicCrimeRecord Crime);
+    float ConsumeAdditionalCrimePenalty(const FMythicCrimeRecord &Crime, float TotalPenalty);
+    bool ClaimGuardDispatch(const FMythicCrimeRecord &Crime);
 
 
     float GetPerceptionMultiplier() const { return PerceptionMultiplier; }
     void SetPerceptionMultiplier(float NewMultiplier) { PerceptionMultiplier = FMath::Clamp(NewMultiplier, 0.01f, 2.0f); }
 
 private:
+    struct FCrimeKey {
+        FGuid IncidentId;
+        uint8 FactionIndex;
+
+        bool operator==(const FCrimeKey &) const = default;
+
+        friend uint32 GetTypeHash(const FCrimeKey &Key) {
+            return HashCombine(GetTypeHash(Key.IncidentId), GetTypeHash(Key.FactionIndex));
+        }
+    };
+
+    struct FConfirmedCrime {
+        EMythicCrimeKind Kind = EMythicCrimeKind::None;
+        FMythicEntityId SubjectEntityId;
+        FString PerpPlayerKey;
+        float AppliedPenalty = 0.0f;
+        bool bGuardDispatchClaimed = false;
+    };
+
     UPROPERTY()
     TObjectPtr<UMythicLivingWorldSubsystem> LivingWorldSubsystem;
 
@@ -49,6 +74,14 @@ private:
     TArray<FMythicWitnessResult> PendingWitnessResults;
 
     FMythicCrimeReportQueue CrimeReports;
+    TArray<FMythicCrimeRecord> RecentCrimeIncidents;
+    TArray<FMythicViolenceDecision> RecentViolenceDecisions;
+    TMap<FCrimeKey, FConfirmedCrime> ConfirmedCrimes;
+    TArray<FCrimeKey> ConfirmationOrder;
+    int32 NextExpiredConfirmationIndex = 0;
+
+    void AddViolenceDecision(const FMythicPendingActionEvent &Event, bool bQueuedForWitnessReview);
+    void ResolveViolenceReport(const FMythicCrimeRecord &Crime, EMythicViolenceReportOutcome Outcome);
 
     float PerceptionMultiplier = 1.0f;
 

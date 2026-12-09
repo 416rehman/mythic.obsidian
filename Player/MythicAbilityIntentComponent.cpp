@@ -202,14 +202,20 @@ bool UMythicAbilityIntentComponent::GetReticleViewportPixel(FVector2D& Position,
     return true;
 }
 
-bool UMythicAbilityIntentComponent::TryCaptureAimDirection(float MaxRange,FVector& OutDirection) {
-    OutDirection=FVector::ZeroVector;
-    if (!FMath::IsFinite(MaxRange) || MaxRange<=0) return false;
+bool UMythicAbilityIntentComponent::TryGetAimRay(FVector &Origin, FVector &Direction) {
     FVector2D Pixel; FIntRect Rect;
     if (!GetAimScreenPosition(Pixel,Rect)) return false;
     auto* PC=CastChecked<AMythicPlayerController>(GetOwner());
+    return PC->DeprojectScreenPositionToWorld(Pixel.X, Pixel.Y, Origin, Direction)
+        && !Origin.ContainsNaN() && !Direction.ContainsNaN() && !Direction.IsNearlyZero();
+}
+
+bool UMythicAbilityIntentComponent::TryCaptureAimDirection(float MaxRange,FVector& OutDirection) {
+    OutDirection=FVector::ZeroVector;
+    if (!FMath::IsFinite(MaxRange) || MaxRange<=0) return false;
     FVector Camera,Ray;
-    if (!PC->DeprojectScreenPositionToWorld(Pixel.X,Pixel.Y,Camera,Ray) || Camera.ContainsNaN() || Ray.ContainsNaN()) return false;
+    if (!TryGetAimRay(Camera, Ray)) return false;
+    auto* PC=CastChecked<AMythicPlayerController>(GetOwner());
     FVector Eye; FRotator Rotation; PC->GetPawn()->GetActorEyesViewPoint(Eye,Rotation);
     return ResolveCameraAim(GetWorld(),PC->GetPawn(),Eye,Camera,Ray,MaxRange,OutDirection);
 }

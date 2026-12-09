@@ -1,10 +1,13 @@
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GAS/MythicTags_GAS.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityManager.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Engine/World.h"
 #include "Engine/DataTable.h"
+#include "Net/UnrealNetwork.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
@@ -13,6 +16,11 @@
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 
 namespace {
+bool HasCreatureBody(USkeletalMeshComponent *Mesh) {
+    return Mesh && Mesh->GetSkeletalMeshAsset() && Mesh->GetAnimClass()
+        && Mesh->IsVisible() && !Mesh->bHiddenInGame;
+}
+
 bool ResolveSpeciesRow(const UWorld *World, const uint8 SpeciesId,
                        FMythicCreatureSpeciesRow &OutRow) {
     const UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
@@ -22,7 +30,8 @@ bool ResolveSpeciesRow(const UWorld *World, const uint8 SpeciesId,
     const UMythicLivingWorldSettings *Settings =
         LivingWorld ? LivingWorld->GetSettings() : nullptr;
     if (Settings && !Settings->CreatureSpeciesTable.IsNull()) {
-        if (const UDataTable *Table = Settings->CreatureSpeciesTable.LoadSynchronous()) {
+        if (const UDataTable *Table = Settings->CreatureSpeciesTable.LoadSynchronous();
+            Table && Table->GetRowStruct() == FMythicCreatureSpeciesRow::StaticStruct()) {
             for (const TPair<FName, uint8 *> &Pair : Table->GetRowMap()) {
                 const FMythicCreatureSpeciesRow *Row =
                     reinterpret_cast<const FMythicCreatureSpeciesRow *>(Pair.Value);
@@ -47,6 +56,31 @@ bool ResolveSpeciesRow(const UWorld *World, const uint8 SpeciesId,
 
 AMythicCreatureCharacter::AMythicCreatureCharacter() {
     PrimaryActorTick.bCanEverTick = false;
+    CreatureKind = AI_KIND_CREATURE;
+}
+
+bool AMythicCreatureCharacter::CanUseEmbodimentClass(const UClass *ActorClass) {
+    if (!ActorClass || !ActorClass->IsChildOf(StaticClass()) || ActorClass->HasAnyClassFlags(CLASS_Abstract)) {
+        return false;
+    }
+    const AMythicCreatureCharacter *CDO = ActorClass->GetDefaultObject<AMythicCreatureCharacter>();
+    return CDO && HasCreatureBody(CDO->GetMesh());
+}
+
+EMythicNPCBodyStatus AMythicCreatureCharacter::GetPreparedBodyStatus() const {
+    return HasCreatureBody(GetMesh()) ? EMythicNPCBodyStatus::Ready : EMythicNPCBodyStatus::Invalid;
+}
+
+void AMythicCreatureCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(AMythicCreatureCharacter, SpeciesId);
+    DOREPLIFETIME(AMythicCreatureCharacter, PackId);
+}
+
+void AMythicCreatureCharacter::OnRep_CreatureIdentity() {
+    if (SpeciesId != 0) {
+        OnCreatureInitialized(SpeciesId, PackId);
+    }
 }
 
 void AMythicCreatureCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle) {
@@ -74,6 +108,7 @@ void AMythicCreatureCharacter::InitializeFromMassEntity(const FMassEntityHandle 
         FMythicCreatureSpeciesRow Species;
         if (ResolveSpeciesRow(World, SpeciesId, Species)) {
             SpeciesTag = Species.SpeciesTag;
+            HarvestYields = MoveTemp(Species.HarvestYields);
             PublicIdentityDefinitionId =
                 UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(
                     Species.PublicIdentityDefinition);
@@ -92,6 +127,7 @@ void AMythicCreatureCharacter::OnReturnedToPool() {
     PublicIdentityDefinitionId = FPrimaryAssetId();
     PackId = 0;
     CurrentAggression = 0.0f;
+    HarvestYields.Reset();
     Super::OnReturnedToPool();
 }
 

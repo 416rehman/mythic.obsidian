@@ -7,6 +7,7 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "World/LivingWorld/Crime/CrimeTypes.h"
 #include "ActionEventTypes.generated.h"
 
 
@@ -40,6 +41,12 @@ struct MYTHIC_API FMythicActionEvent {
 
     FMythicFactionId PerpFactionOverride;
     FMythicFactionId VictimFactionOverride;
+    FMythicFactionId CrimeJurisdictionOverride;
+
+    FGuid IncidentId;
+    FMythicEntityId SubjectEntityId;
+    EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
+    EMythicViolenceDisposition ViolenceDisposition = EMythicViolenceDisposition::None;
 
     FString PerpPlayerKey;
 
@@ -48,6 +55,35 @@ struct MYTHIC_API FMythicActionEvent {
     float StealthPerceptionScale = 1.0f;
 };
 
+
+enum class EMythicViolenceReportOutcome : uint8 {
+    NotReportable,
+    AwaitingWitness,
+    NoWitness,
+    Confirmed,
+    Upgraded,
+    Duplicate,
+    Rejected
+};
+
+struct FMythicViolenceDecision {
+    FGuid IncidentId;
+    FMythicEntityId SubjectEntityId;
+    FString PerpPlayerKey;
+    FName PerpetratorActorName;
+    FName VictimActorName;
+    FVector Location = FVector::ZeroVector;
+    FMythicCellCoord Cell;
+    FGameplayTag ActionTag;
+    EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::None;
+    EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
+    FMythicFactionId Jurisdiction;
+    EMythicViolenceReportOutcome ReportOutcome = EMythicViolenceReportOutcome::NotReportable;
+    uint16 DirectWitnessCount = 0;
+    bool bVictimReported = false;
+    TArray<FMythicEntityId, TInlineAllocator<4>> BystanderWitnessIds;
+    double WorldTime = 0.0;
+};
 
 struct FMythicWitnessResult {
     FMassEntityHandle WitnessEntity;
@@ -70,6 +106,15 @@ struct FMythicWitnessResult {
 
 struct FMythicPendingActionEvent {
     FMythicWorldEvent WorldEvent;
+
+    FGuid IncidentId;
+    FMythicEntityId SubjectEntityId;
+    EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
+    EMythicViolenceDisposition ViolenceDisposition = EMythicViolenceDisposition::None;
+    FMythicFactionId Jurisdiction;
+    FVector IncidentLocation = FVector::ZeroVector;
+    TWeakObjectPtr<AActor> Perpetrator;
+    TWeakObjectPtr<AActor> Victim;
 
     int32 WitnessesProcessed = 0;
 

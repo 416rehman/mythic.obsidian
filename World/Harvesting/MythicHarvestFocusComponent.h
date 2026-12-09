@@ -149,6 +149,7 @@ struct FMythicPendingHarvestEquip {
     FGuid ToolItemGuid;
     int64 InventoryRequestId = 0;
     double ExpiryTime = 0.0;
+    bool bExplicitAim = false;
 };
 
 /**
@@ -160,8 +161,11 @@ class MYTHIC_API UMythicHarvestFocusComponent final : public UActorComponent {
 
 public:
     UMythicHarvestFocusComponent();
-    /** Handles primary input when the displayed target is blocked or needs to equip a carried tool. */
-    bool TryHandlePrimaryPress();
+    bool FocusPrimaryHit(const FHitResult &Hit);
+    bool IsFocusedResourceNearAim(const FVector &Origin, const FVector &Direction) const;
+    const FMythicHarvestNodeId &GetFocusedHarvestNode() const { return FocusedNodeId; }
+    bool TryAutoEquipForPrimaryPress(bool bExplicitAim);
+    void PlayUnavailablePrimaryFeedback();
     FGameplayAbilitySpecHandle TakeAutoEquippedHarvestAttack(const UAbilitySystemComponent &ASC);
     void CancelAutoEquipHarvest();
 
@@ -183,7 +187,7 @@ public:
     void RefreshLocalFocus();
 
     /** Returns the eligible local target and selected tool if harvesting can start. */
-    FMythicHarvestNodeId GetReadyHarvestTarget(FGuid &OutToolItemGuid) const;
+    FMythicHarvestNodeId GetReadyHarvestTarget(FGuid &OutToolItemGuid, bool bExplicitAim = false) const;
     FMythicHarvestNodeId GetDisplayedHarvestNode() const;
 
     /** Returns the cached prompt candidate and its lifted world anchor before prompt selection. */

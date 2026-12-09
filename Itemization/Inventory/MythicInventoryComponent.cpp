@@ -425,6 +425,34 @@ bool UMythicInventoryComponent::SetItemInSlot(int32 SlotIndex, UMythicItemInstan
     return SetItemInSlotInternal(SlotIndex, NewItemInstance);
 }
 
+bool UMythicInventoryComponent::TryInsertItemsIntoEmptyCarriedSlots(TConstArrayView<UMythicItemInstance *> Items) {
+    if (!GetOwner() || !GetOwner()->HasAuthority() || Items.IsEmpty() || Items.Num() > Slots.Num()) {
+        return false;
+    }
+    TArray<FStagedSlotMutation> Plan;
+    Plan.Reserve(Items.Num());
+    TBitArray<> Reserved(false, Slots.Num());
+    for (UMythicItemInstance *Item : Items) {
+        if (!IsValid(Item) || Item->GetInventoryComponent()) {
+            return false;
+        }
+        int32 TargetSlot = INDEX_NONE;
+        for (int32 Index = 0; Index < Slots.Num(); ++Index) {
+            const FMythicInventorySlotEntry &Slot = Slots.Items[Index];
+            if (!Reserved[Index] && !Slot.IsGearSlot() && !Slot.SlottedItemInstance && CanSlotAcceptItem(Index, Item)) {
+                TargetSlot = Index;
+                break;
+            }
+        }
+        if (TargetSlot == INDEX_NONE) {
+            return false;
+        }
+        Reserved[TargetSlot] = true;
+        Plan.Add({this, TargetSlot, nullptr, Item});
+    }
+    return CommitSlotMutationsTransactional(Plan);
+}
+
 bool UMythicInventoryComponent::SetItemInSlotInternal(int32 SlotIndex, UMythicItemInstance *NewItemInstance) {
     if (!Slots.IsValidIndex(SlotIndex)) {
         return false;

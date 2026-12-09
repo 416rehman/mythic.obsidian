@@ -4,6 +4,23 @@
 #include "CoreMinimal.h"
 #include "MythicCorpseTypes.generated.h"
 
+USTRUCT()
+struct FMythicCorpseLootItem {
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FGuid ItemId;
+
+    UPROPERTY()
+    FText Name;
+
+    UPROPERTY()
+    int32 Slot = INDEX_NONE;
+
+    UPROPERTY()
+    int32 Quantity = 0;
+};
+
 UENUM(BlueprintType)
 enum class EMythicDecompStage : uint8 {
     Fresh = 0,

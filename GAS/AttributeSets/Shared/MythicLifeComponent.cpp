@@ -3,6 +3,7 @@
 #include "MythicLifeComponent.h"
 
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/Creatures/MythicCreatureCharacter.h"
 
 #include "Mythic.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -51,6 +52,8 @@
 #include "World/Death/MythicPlayerGravestone.h"
 #include "World/Death/MythicDeathStakeSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -641,6 +644,36 @@ bool UMythicLifeComponent::IsKillCreditedToOther(const AActor *Victim, const AAc
 }
 
 namespace {
+constexpr double ViolenceEncounterWindow = 45.0;
+constexpr int32 MaxViolenceEncounters = 64;
+
+FMythicEntityId GetNpcEntityId(const AActor *Actor) {
+    if (const UMythicEntityPresentationComponent *Presentation = Actor->FindComponentByClass<UMythicEntityPresentationComponent>();
+        Presentation && Presentation->GetAuthorityEntityId().IsValid()) {
+        return Presentation->GetAuthorityEntityId();
+    }
+    if (const AMythicNPCCharacter *Npc = Cast<AMythicNPCCharacter>(Actor)) {
+        return Npc->GetNPCData().EntityId;
+    }
+    return FMythicEntityId();
+}
+
+bool IsOutlawTarget(const FMythicFactionId &FactionId, FGameplayTag Role, const UMythicLivingWorldSubsystem *LivingWorld) {
+    if (Role.MatchesTag(TAG_NPC_ROLE_BANDIT)) {
+        return true;
+    }
+    const UMythicFactionDatabase *FactionDb = LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr;
+    FMythicFactionData Faction;
+    return FactionDb && FactionDb->GetFaction(FactionId, Faction) && !Faction.bCanNegotiate;
+}
+
+EMythicViolenceDisposition ClassifyNpcViolence(bool bExempt, bool bNpcInitiated) {
+    if (bExempt) {
+        return EMythicViolenceDisposition::ExemptTarget;
+    }
+    return bNpcInitiated ? EMythicViolenceDisposition::SelfDefense : EMythicViolenceDisposition::Unlawful;
+}
+
     void NotifyDeathMemorySystems(AActor *Owner, UAbilitySystemComponent *ASC, AActor *Killer) {
         if (!Owner || !ASC || !Owner->HasAuthority()) {
             return;
@@ -745,6 +778,63 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
     const bool bKilledByOther = IsKillCreditedToOther(Owner, Killer, KillerPawn);
     // A PvP kill is not a hunt: it pays no combat XP and writes no bestiary entry.
     const bool bVictimIsPlayer = UMythicCombatRelationshipLibrary::IsPlayerPawn(Owner);
+    AMythicNPCCharacter *VictimNpc = Cast<AMythicNPCCharacter>(Owner);
+    const FTransform DeathTransform = Owner->GetActorTransform();
+    const UMythicCognitiveBrainComponent *VictimBrain = Owner->FindComponentByClass<UMythicCognitiveBrainComponent>();
+    const FMythicFactionId VictimFaction = VictimBrain ? VictimBrain->GetFaction() : FMythicFactionId();
+    const FGameplayTag VictimRole = VictimBrain ? VictimBrain->GetRole() : FGameplayTag();
+    const FMythicEntityId VictimId = GetNpcEntityId(Owner);
+    const UWorld *DeathWorld = GetWorld();
+    UGameInstance *GameInstance = DeathWorld ? DeathWorld->GetGameInstance() : nullptr;
+    UMythicLivingWorldSubsystem *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const bool bCreature = ASC->HasMatchingGameplayTag(AI_KIND_CREATURE);
+    const bool bOutlaw = IsOutlawTarget(VictimFaction, VictimRole, LivingWorld);
+    const FString KillerKey = KillerPS ? KillerPS->GetCanonicalPlayerKey() : FString();
+    FGuid DeathIncidentId = FGuid::NewGuid();
+    FMythicFactionId CrimeJurisdiction;
+    EMythicViolenceDisposition ViolenceDisposition = EMythicViolenceDisposition::Unattributed;
+    if (bKilledByOther && !KillerKey.IsEmpty()) {
+        const FViolenceEncounter *Encounter = NpcViolenceEncounters.Find(KillerKey);
+        if (Encounter && DeathWorld && DeathWorld->GetTimeSeconds() - Encounter->LastHitTime <= ViolenceEncounterWindow) {
+            DeathIncidentId = Encounter->IncidentId;
+            CrimeJurisdiction = Encounter->Jurisdiction;
+            ViolenceDisposition = Encounter->Disposition != EMythicViolenceDisposition::None ? Encounter->Disposition
+                : ClassifyNpcViolence(bCreature || bOutlaw, Encounter->bNpcInitiated);
+        } else {
+            ViolenceDisposition = ClassifyNpcViolence(!VictimNpc || bCreature || bOutlaw, false);
+        }
+    }
+    const bool bMurder = ViolenceDisposition == EMythicViolenceDisposition::Unlawful;
+
+    FGameplayTagContainer Tags;
+    ASC->GetOwnedGameplayTags(Tags);
+    const FGameplayTag TierParent = FGameplayTag::RequestGameplayTag(FName("AI.Tier"), false);
+    const FGameplayTag AffiliationParent = FGameplayTag::RequestGameplayTag(FName("AI.Affiliation"), false);
+    const FGameplayTag KindParent = FGameplayTag::RequestGameplayTag(FName("AI.Kind"), false);
+    FGameplayTag EnemyTierTag;
+    FMythicCorpseIdentity CorpseIdentity;
+    CorpseIdentity.DeathIncidentId = DeathIncidentId;
+    CorpseIdentity.SourceEntityId = VictimId;
+    CorpseIdentity.SourceNameHash = GetTypeHash(Owner->GetFName());
+    CorpseIdentity.RoleTag = VictimRole;
+    CorpseIdentity.KillContext.bCriticalKill = bLethalCritical;
+    CorpseIdentity.KillContext.bBurnKill = bLethalBurn;
+    CorpseIdentity.KillContext.bBleedKill = bLethalBleed;
+    CorpseIdentity.KillContext.bPoisonKill = bLethalPoison;
+    CorpseIdentity.KillContext.OverkillFraction = LethalOverkillFraction;
+    CorpseIdentity.KillContext.HitsTaken = DamageEventsTaken;
+    for (const FGameplayTag &Tag : Tags) {
+        if (Tag.MatchesTag(TierParent) && GetAITierInt(Tag) > CorpseIdentity.SourceTier) {
+            CorpseIdentity.SourceTier = GetAITierInt(Tag);
+            EnemyTierTag = Tag;
+        }
+        if (!CorpseIdentity.Faction.IsValid() && Tag.MatchesTag(AffiliationParent)) {
+            CorpseIdentity.Faction = Tag;
+        }
+        if (!CorpseIdentity.SourceKind.IsValid() && Tag.MatchesTag(KindParent)) {
+            CorpseIdentity.SourceKind = Tag;
+        }
+    }
 
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DYING, true);
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, true);
@@ -765,11 +855,38 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
         }
     }
 
+    AMythicCorpse *Corpse = nullptr;
+    if (VictimNpc && !bVictimIsPlayer) {
+        if (UWorld *World = GetWorld()) {
+            FActorSpawnParameters Params;
+            Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+            const TSubclassOf<AMythicCorpse> SpawnClass = CorpseClass ? CorpseClass : TSubclassOf<AMythicCorpse>(AMythicCorpse::StaticClass());
+            Corpse = World->SpawnActor<AMythicCorpse>(SpawnClass, DeathTransform, Params);
+            if (Corpse) {
+                Corpse->ServerInitializeFromDeath(CorpseIdentity, CorpseIdentity.SourceTier, DeathTransform);
+                if (!Corpse->ServerCaptureBody(*VictimNpc)) {
+                    Corpse->Destroy();
+                    Corpse = nullptr;
+                } else if (const AMythicCreatureCharacter *Creature = Cast<AMythicCreatureCharacter>(VictimNpc)) {
+                    Corpse->ServerInitializeHarvest(Creature->GetHarvestYields());
+                }
+            }
+        }
+    }
+
     UE_LOG(Myth, Log, TEXT("LifeComponent: %s died."), *GetNameSafe(Owner));
 
     BP_OnDeath();
     OnDeathNative.Broadcast(Owner);
     OnDeath.Broadcast(Owner);
+
+    if (Corpse) {
+        Owner->SetActorHiddenInGame(true);
+        if (LivingWorld && VictimId.IsValid() && !LivingWorld->TransferNpcPossessionsToCorpse(VictimId, *Corpse->GetContainerInventory())) {
+            UE_LOG(Myth, Verbose, TEXT("No personal possessions transferred to corpse for %s"), *VictimId.ToDebugString());
+        }
+        Corpse->ServerPublishLoot();
+    }
 
     NotifyDeathMemorySystems(Owner, AbilitySystemComponent, Killer);
 
@@ -805,16 +922,9 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
         }
     }
 
-    if (bKilledByOther) {
-        if (UMythicCognitiveBrainComponent *VictimBrain = Owner->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-            const FMythicFactionId VictimFaction = VictimBrain->GetFaction();
-            if (VictimFaction.IsValid()) {
-                if (KillerPS) {
-                    if (UMythicFactionStandingComponent *Standing = KillerPS->GetFactionStanding()) {
-                        Standing->ServerApplyKillStanding(VictimFaction);
-                    }
-                }
-            }
+    if (bKilledByOther && !bMurder && VictimFaction.IsValid() && KillerPS) {
+        if (UMythicFactionStandingComponent *Standing = KillerPS->GetFactionStanding()) {
+            Standing->ServerApplyKillStanding(VictimFaction);
         }
     }
 
@@ -864,9 +974,12 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
             FMythicActionEvent KillAction;
             KillAction.Perpetrator = KillerPawn ? static_cast<AActor *>(KillerPawn) : Killer;
             KillAction.Victim = Owner;
-            if (UMythicCognitiveBrainComponent *VictimBrain = Owner->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-                KillAction.VictimFactionOverride = VictimBrain->GetFaction();
-            }
+            KillAction.VictimFactionOverride = VictimFaction;
+            KillAction.CrimeJurisdictionOverride = CrimeJurisdiction;
+            KillAction.IncidentId = DeathIncidentId;
+            KillAction.SubjectEntityId = VictimId;
+            KillAction.CrimeKind = bMurder ? EMythicCrimeKind::Murder : EMythicCrimeKind::None;
+            KillAction.ViolenceDisposition = ViolenceDisposition;
             AActor *KillerBrainSource = KillerPawn ? static_cast<AActor *>(KillerPawn) : Killer;
             if (UMythicCognitiveBrainComponent *KillerBrain = KillerBrainSource->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
                 KillAction.PerpFactionOverride = KillerBrain->GetFaction();
@@ -874,9 +987,10 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
             KillAction.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL;
             KillAction.CategoryFlags = EMythicEventCategory::Combat | EMythicEventCategory::Death;
             KillAction.Significance = 1.0f;
-            KillAction.MoralVector = FMythicMoralSignature::MakeKillActionMoralVector();
+            if (bMurder) {
+                KillAction.MoralVector = FMythicMoralSignature::MakeKillActionMoralVector();
+            }
 
-            const FString KillerKey = KillerPS ? KillerPS->GetCanonicalPlayerKey() : FString();
             KillAction.PerpPlayerKey = KillerKey;
             ActionSub->SubmitAction(KillAction);
 
@@ -888,30 +1002,11 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
         }
     }
 
-    if (LootDrop.LootTables.Num() > 0 && bKilledByOther) {
+    if (bKilledByOther && (!VictimNpc || bCreature || bOutlaw) && LootDrop.LootTables.Num() > 0) {
         APlayerController *KillerPC = Cast<APlayerController>(KillerController);
         if (KillerPC) {
-            const FVector DropLoc = Owner->GetActorLocation();
-
-            int32 EnemyTierInt = 0;
-            FGameplayTag EnemyTierTag;
-            {
-                FGameplayTagContainer OwnedTags;
-                AbilitySystemComponent->GetOwnedGameplayTags(OwnedTags);
-                static const FGameplayTag TierParent = FGameplayTag::RequestGameplayTag(FName("AI.Tier"), false);
-                if (TierParent.IsValid()) {
-                    for (const FGameplayTag &T : OwnedTags) {
-                        if (T.MatchesTag(TierParent)) {
-                            const int32 Rank = GetAITierInt(T);
-                            if (Rank > 0) {
-                                EnemyTierInt = Rank;
-                                EnemyTierTag = T;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
+            const FVector DropLoc = DeathTransform.GetLocation();
+            const int32 EnemyTierInt = CorpseIdentity.SourceTier;
 
             /**
              * Without this every drop kept ItemLevel 0, and an item level of zero fails every affix tier gate
@@ -937,45 +1032,6 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
             }
             const int32 DropItemLevel =
                 FMath::Max(FMythicEnemyScaling::ComputeDropItemLevel(WorldItemLevelBase, EnemyTierTag), VictimLevel);
-
-            AMythicCorpse *Corpse = nullptr;
-            if (UWorld *World = GetWorld()) {
-                const TSubclassOf<AMythicCorpse> SpawnClass = CorpseClass ? CorpseClass : TSubclassOf<AMythicCorpse>(AMythicCorpse::StaticClass());
-                FActorSpawnParameters SpawnParams;
-                SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-                const FTransform DeathTransform(Owner->GetActorRotation(), DropLoc);
-                Corpse = World->SpawnActor<AMythicCorpse>(SpawnClass, DeathTransform, SpawnParams);
-                if (Corpse) {
-                    FMythicCorpseIdentity Identity;
-                    Identity.SourceNameHash = GetTypeHash(Owner->GetFName());
-                    Identity.SourceTier = EnemyTierInt;
-
-                    Identity.KillContext.bCriticalKill = bLethalCritical;
-                    Identity.KillContext.bBurnKill = bLethalBurn;
-                    Identity.KillContext.bBleedKill = bLethalBleed;
-                    Identity.KillContext.bPoisonKill = bLethalPoison;
-                    Identity.KillContext.OverkillFraction = LethalOverkillFraction;
-                    Identity.KillContext.HitsTaken = DamageEventsTaken;
-                    if (const UMythicCognitiveBrainComponent *Brain = Owner->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-                        Identity.RoleTag = Brain->GetRole();
-                    }
-                    static const FGameplayTag AffiliationParent = FGameplayTag::RequestGameplayTag(FName("AI.Affiliation"), false);
-                    static const FGameplayTag KindParent = FGameplayTag::RequestGameplayTag(FName("AI.Kind"), false);
-                    if (AffiliationParent.IsValid() || KindParent.IsValid()) {
-                        FGameplayTagContainer OwnedTags;
-                        AbilitySystemComponent->GetOwnedGameplayTags(OwnedTags);
-                        for (const FGameplayTag &T : OwnedTags) {
-                            if (AffiliationParent.IsValid() && !Identity.Faction.IsValid() && T.MatchesTag(AffiliationParent)) {
-                                Identity.Faction = T;
-                            }
-                            if (KindParent.IsValid() && !Identity.SourceKind.IsValid() && T.MatchesTag(KindParent)) {
-                                Identity.SourceKind = T;
-                            }
-                        }
-                    }
-                    Corpse->ServerInitializeFromDeath(Identity, EnemyTierInt, DeathTransform, nullptr);
-                }
-            }
 
             if (SharedKillCreditRange > 0.0f) {
                 const float RangeSq = FMath::Square(SharedKillCreditRange);
@@ -1019,7 +1075,7 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
                 FLootRewardContext Ctx;
                 Ctx.PlayerController = KillerPC;
                 Ctx.Credit=FMythicLootCreditContext::FromEnemyDeath(Owner,KillerPC,EnemyTierInt);
-                Ctx.PutInInventory = Corpse ? Corpse->GetContainerInventory() : nullptr;
+                Ctx.PutInInventory = nullptr;
                 Ctx.SpawnLocation = DropLoc;
                 Ctx.EnemyTierInt = EnemyTierInt;
                 Ctx.ItemLevel = DropItemLevel;
@@ -1152,12 +1208,132 @@ void UMythicLifeComponent::RestoreAfterDeath() {
 }
 
 void UMythicLifeComponent::ResetKillContextCapture() {
+    NpcViolenceEncounters.Reset();
     DamageEventsTaken = 0;
     bLethalCritical = false;
     bLethalBurn = false;
     bLethalBleed = false;
     bLethalPoison = false;
     LethalOverkillFraction = 0.0f;
+}
+
+UMythicLifeComponent::FViolenceEncounter &UMythicLifeComponent::RecordNpcCombatContact(
+    const FString &PlayerKey, bool bNpcDealtDamage, double Now) {
+    if (FViolenceEncounter *Encounter = NpcViolenceEncounters.Find(PlayerKey);
+        Encounter && Now - Encounter->LastHitTime <= ViolenceEncounterWindow) {
+        Encounter->LastHitTime = Now;
+        return *Encounter;
+    }
+
+    FString OldestPlayer;
+    double OldestHitTime = TNumericLimits<double>::Max();
+    for (auto It = NpcViolenceEncounters.CreateIterator(); It; ++It) {
+        const double LastHitTime = It.Value().LastHitTime;
+        if (Now - LastHitTime > ViolenceEncounterWindow) {
+            It.RemoveCurrent();
+        } else if (LastHitTime <= OldestHitTime) {
+            OldestPlayer = It.Key();
+            OldestHitTime = LastHitTime;
+        }
+    }
+    if (NpcViolenceEncounters.Num() >= MaxViolenceEncounters) {
+        NpcViolenceEncounters.Remove(OldestPlayer);
+    }
+
+    FViolenceEncounter Encounter;
+    Encounter.LastHitTime = Now;
+    Encounter.bNpcInitiated = bNpcDealtDamage;
+    Encounter.IncidentId = FGuid::NewGuid();
+    return NpcViolenceEncounters.Add(PlayerKey, MoveTemp(Encounter));
+}
+
+void UMythicLifeComponent::RecordViolenceDamage(AActor *Instigator, bool bLethal) {
+    UWorld *World = GetWorld();
+    if (!AbilitySystemComponent || !World) {
+        return;
+    }
+    AActor *Owner = GetOwner();
+    APawn *SourcePawn = nullptr;
+    AController *SourceController = nullptr;
+    APlayerState *SourceState = nullptr;
+    UMythicGameplayEffectContextLibrary::ResolveInstigator(Instigator, SourcePawn, SourceController, SourceState);
+    if (!IsKillCreditedToOther(Owner, Instigator, SourcePawn)) {
+        return;
+    }
+
+    const AMythicPlayerState *SourcePlayer = Cast<AMythicPlayerState>(SourceState);
+    if (!SourcePlayer) {
+        const AMythicNPCCharacter *SourceNpc = Cast<AMythicNPCCharacter>(SourcePawn);
+        const AMythicPlayerState *VictimPlayer = Cast<AMythicPlayerState>(AbilitySystemComponent->GetOwnerActor());
+        if (!VictimPlayer) {
+            if (const APawn *VictimPawn = Cast<APawn>(Owner)) {
+                VictimPlayer = VictimPawn->GetPlayerState<AMythicPlayerState>();
+            }
+        }
+        if (SourceNpc && VictimPlayer) {
+            const FString PlayerKey = VictimPlayer->GetCanonicalPlayerKey();
+            if (UMythicLifeComponent *NpcLife = FindHealthComponent(SourceNpc); NpcLife && !PlayerKey.IsEmpty()) {
+                NpcLife->RecordNpcCombatContact(PlayerKey, true, World->GetTimeSeconds());
+            }
+        }
+        return;
+    }
+
+    const AMythicNPCCharacter *VictimNpc = Cast<AMythicNPCCharacter>(Owner);
+    if (!VictimNpc) {
+        return;
+    }
+
+    const FString PlayerKey = SourcePlayer->GetCanonicalPlayerKey();
+    if (PlayerKey.IsEmpty()) {
+        return;
+    }
+    FViolenceEncounter &Encounter = RecordNpcCombatContact(PlayerKey, false, World->GetTimeSeconds());
+    if (Encounter.Disposition != EMythicViolenceDisposition::None) {
+        return;
+    }
+
+    const UMythicCognitiveBrainComponent *VictimBrain = VictimNpc->FindComponentByClass<UMythicCognitiveBrainComponent>();
+    const FMythicFactionId VictimFaction = VictimBrain ? VictimBrain->GetFaction() : FMythicFactionId();
+    const FGameplayTag VictimRole = VictimBrain ? VictimBrain->GetRole() : FGameplayTag();
+    const UGameInstance *GameInstance = World->GetGameInstance();
+    const UMythicLivingWorldSubsystem *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const bool bExempt = AbilitySystemComponent->HasMatchingGameplayTag(AI_KIND_CREATURE) || IsOutlawTarget(VictimFaction, VictimRole, LivingWorld);
+    Encounter.Disposition = ClassifyNpcViolence(bExempt, Encounter.bNpcInitiated);
+    if (Encounter.Disposition == EMythicViolenceDisposition::Unlawful) {
+        const UMythicTerritoryGrid *Grid = LivingWorld ? LivingWorld->GetTerritoryGrid() : nullptr;
+        Encounter.Jurisdiction = Grid ? Grid->GetDominantFaction(Grid->WorldToCell(Owner->GetActorLocation())) : FMythicFactionId();
+        if (!Encounter.Jurisdiction.IsValid()) {
+            Encounter.Jurisdiction = VictimFaction;
+        }
+    }
+    if (bLethal) {
+        return;
+    }
+
+    UMythicActionEventSubsystem *ActionEvents = World->GetSubsystem<UMythicActionEventSubsystem>();
+    if (!ActionEvents) {
+        return;
+    }
+    FMythicActionEvent Attack;
+    Attack.Perpetrator = SourcePawn ? static_cast<AActor *>(SourcePawn) : Instigator;
+    Attack.Victim = Owner;
+    Attack.PerpPlayerKey = PlayerKey;
+    Attack.VictimFactionOverride = VictimFaction;
+    Attack.CrimeJurisdictionOverride = Encounter.Jurisdiction;
+    Attack.SubjectEntityId = GetNpcEntityId(VictimNpc);
+    Attack.IncidentId = Encounter.IncidentId;
+    Attack.ViolenceDisposition = Encounter.Disposition;
+    Attack.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+    Attack.CategoryFlags = EMythicEventCategory::Combat;
+    if (Encounter.Disposition == EMythicViolenceDisposition::Unlawful) {
+        Attack.CrimeKind = EMythicCrimeKind::Assault;
+        Attack.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Violence)] = 0.45f;
+        Attack.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Mercy)] = -0.25f;
+        ActionEvents->SubmitAction(Attack);
+    } else {
+        ActionEvents->RecordViolenceDecision(Attack);
+    }
 }
 
 void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue) {
@@ -1909,8 +2085,6 @@ void UMythicLifeComponent::HandleHealthChanged(AActor *DamageInstigator, AActor 
     else if (NewValue < OldValue && OldValue > 0.0f) {
         TriggerGameplayEvent_DeliveredHit(DamageInstigator, DamageEffectSpec, DamageMagnitude, OldValue, NewValue);
     }
-
-    auto ContextHandle = DamageEffectSpec->GetContext();
 }
 
 void UMythicLifeComponent::HandleMaxHealthChanged(AActor *DamageInstigator, AActor *DamageCauser, const FGameplayEffectSpec *DamageEffectSpec,

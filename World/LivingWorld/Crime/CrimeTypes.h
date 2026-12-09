@@ -3,11 +3,19 @@
 
 #include "CoreMinimal.h"
 #include "Mass/EntityHandle.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 
 
+enum class EMythicCrimeKind : uint8 { None, Theft, Trespass, ForbiddenMagic, Murder, Assault };
+
+enum class EMythicViolenceDisposition : uint8 { None, Unlawful, SelfDefense, ExemptTarget, Unattributed };
+
 struct FMythicCrimeRecord {
+    FGuid IncidentId;
+    FMythicEntityId SubjectEntityId;
+    EMythicCrimeKind Kind = EMythicCrimeKind::None;
     int32 PerpEntityIndex = INDEX_NONE;
 
     int32 VictimEntityIndex = INDEX_NONE;
@@ -27,6 +35,10 @@ struct FMythicCrimeRecord {
     double WorldTime = 0.0;
 
     uint16 DirectWitnessCount = 0;
+
+    bool bVictimReported = false;
+
+    TArray<FMythicEntityId, TInlineAllocator<4>> BystanderWitnessIds;
 
     uint8 PropagationHops = 0;
 

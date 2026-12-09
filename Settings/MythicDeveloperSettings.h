@@ -38,6 +38,26 @@ class UItemDefinition;
 class UMythicSkillDefinition;
 class UMythicAbilityCameraDefinition;
 
+USTRUCT(BlueprintType)
+struct FMythicResidentPossessionRule {
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, Category = "Possessions", meta = (Categories = "NPC.Role"))
+    FGameplayTag Role;
+
+    UPROPERTY(EditAnywhere, Category = "Possessions")
+    TSoftObjectPtr<UItemDefinition> Item;
+
+    UPROPERTY(EditAnywhere, Category = "Possessions", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float Chance = 1.0f;
+
+    UPROPERTY(EditAnywhere, Category = "Possessions", meta = (ClampMin = "1", ClampMax = "64"))
+    int32 MinQuantity = 1;
+
+    UPROPERTY(EditAnywhere, Category = "Possessions", meta = (ClampMin = "1", ClampMax = "64"))
+    int32 MaxQuantity = 1;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic"))
 class MYTHIC_API UMythicDeveloperSettings : public UDeveloperSettings {
     GENERATED_BODY()
@@ -91,6 +111,10 @@ public:
      */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Living World")
     TSoftObjectPtr<UMythicLivingWorldSettings> LivingWorldSettings;
+
+    /** Starting possessions assigned once when LivingWorld establishes a resident. */
+    UPROPERTY(config, EditAnywhere, Category = "Living World|Residents")
+    TArray<FMythicResidentPossessionRule> ResidentPossessions;
 
     /**
      * Default achievement set (the authored UMythicAchievementDefinition collection) the per-player

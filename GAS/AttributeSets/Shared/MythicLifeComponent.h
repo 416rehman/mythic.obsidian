@@ -9,6 +9,8 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffectTypes.h"
 #include "Rewards/LootReward.h"
+#include "World/Entity/MythicEntityId.h"
+#include "World/LivingWorld/Crime/CrimeTypes.h"
 #include "Player/MythicRegistryInterface.h"
 #include "MythicLifeComponent.generated.h"
 
@@ -467,7 +469,20 @@ protected:
     FTimerHandle BleedOutTimerHandle;
     TWeakObjectPtr<AActor> DownedKiller;
 
+    friend class UMythicAttributeSet_Life;
     void ResetKillContextCapture();
+    void RecordViolenceDamage(AActor *Instigator, bool bLethal);
+
+    struct FViolenceEncounter {
+        FGuid IncidentId;
+        FMythicFactionId Jurisdiction;
+        double LastHitTime = 0.0;
+        EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::None;
+        bool bNpcInitiated = false;
+    };
+
+    FViolenceEncounter &RecordNpcCombatContact(const FString &PlayerKey, bool bNpcDealtDamage, double Now);
+    TMap<FString, FViolenceEncounter> NpcViolenceEncounters;
     void CaptureLethalKillContext(const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue);
     int32 DamageEventsTaken = 0;
     bool bLethalCritical = false;

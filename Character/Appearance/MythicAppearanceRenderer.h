@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Components/SkinnedMeshComponent.h"
 #include "Engine/StreamableManager.h"
 #include "MythicAppearanceTypes.h"
 #include "MythicAppearanceRenderer.generated.h"
@@ -23,6 +24,11 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
     virtual void TickComponent(float Delta,ELevelTick Type,FActorComponentTickFunction* Function) override;
     void Publish(const FMythicAppearancePublicState& State);
+    void UsePreparedAmbientBody() { bPreparedAmbientBody = true; }
+    void ClearPreparedAmbientBody();
+    bool IsPreparedAmbientBodyReady() const;
+    bool HasPreparedAmbientBodyFailed() const { return bPreparedAmbientBodyFailed; }
+    FSimpleMulticastDelegate OnPreparedAmbientBodyChanged;
     void RefreshBinding();
     const FMythicAppearancePublicState& GetPublicState() const { return PublicState; }
     void GetWorldParts(TArray<USkeletalMeshComponent*>& Out) const;
@@ -40,6 +46,8 @@ private:
     void TryGameplayAnimation();
     UFUNCTION() void OnGameplayMontageEnded(UAnimMontage* Montage,bool bInterrupted);
     void DestroyParts(TMap<FName,TObjectPtr<USkeletalMeshComponent>>& Parts);
+    void HideAmbientDriver();
+    void ResetAmbientDriver();
     USkeletalMeshComponent* Driver() const;
     UPROPERTY(ReplicatedUsing=OnRep_PublicState) FMythicAppearancePublicState PublicState;
     UPROPERTY(Transient) TObjectPtr<UMythicAppearanceCatalog> Catalog;
@@ -50,6 +58,7 @@ private:
     UPROPERTY(Transient) FMythicAppearancePublicState RequestedState;
     UPROPERTY(Transient) TArray<TObjectPtr<USkeletalMeshComponent>> AuthoredBaseline;
     UPROPERTY(Transient) TObjectPtr<USkeletalMeshComponent> PreviewDriver;
+    UPROPERTY(Transient) TObjectPtr<UClass> AmbientDriverAnimation;
     TSharedPtr<FStreamableHandle> Load;
     TSharedPtr<FStreamableHandle> GameplayLoad;
     TWeakObjectPtr<UAnimInstance> WaitingAnimation;
@@ -60,4 +69,10 @@ private:
     TMap<FName,uint32> CandidatePoseRevisions;
     bool bLoading = false;
     bool bFallback = false;
+    bool bPreparedAmbientBody = false;
+    bool bPreparedAmbientBodyFailed = false;
+    bool bPreparedAmbientAssetsReady = false;
+    bool bAmbientDriverHidden = false;
+    bool bSavedDriverHidden = false;
+    EVisibilityBasedAnimTickOption AmbientDriverTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
 };

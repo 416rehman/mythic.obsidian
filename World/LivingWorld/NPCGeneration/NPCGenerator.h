@@ -6,8 +6,17 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 
+class UMythicPersistentNPCRegistry;
+enum class EMythicEntityIdentityProvenance : uint8;
+
 class MYTHIC_API FMythicNPCGenerator {
 public:
+    static bool CreateGeneratedIdentity(UMythicPersistentNPCRegistry &Registry,
+                                        EMythicEntityIdentityProvenance Provenance,
+                                        FMythicIdentityFragment &Identity,
+                                        bool bCivilianDemographics,
+                                        TOptional<uint32> SeedOverride = {});
+
     static uint32 HashStep(uint32 Seed);
 
 

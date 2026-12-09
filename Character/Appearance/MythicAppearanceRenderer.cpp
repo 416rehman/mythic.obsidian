@@ -48,10 +48,78 @@ void UMythicAppearanceRenderer::Publish(const FMythicAppearancePublicState& Stat
     PublicState=State; GetOwner()->ForceNetUpdate(); OnRep_PublicState();
 }
 void UMythicAppearanceRenderer::OnRep_PublicState() {
-    if (!HasBegunPlay() || PublicState.Parts.IsEmpty()) return;
+    if (!HasBegunPlay()) return;
+    if (PublicState.Parts.IsEmpty()) {
+        if (bPreparedAmbientBody) ClearPreparedAmbientBody();
+        return;
+    }
+    if (bPreparedAmbientBody) HideAmbientDriver();
     QueueGameplayAnimation(PublicState.Frame);
-    if (GetNetMode()==NM_DedicatedServer) return;
+    if (GetNetMode()==NM_DedicatedServer && !bPreparedAmbientBody) return;
     Apply(PublicState);
+    if (bPreparedAmbientBody) OnPreparedAmbientBodyChanged.Broadcast();
+}
+
+bool UMythicAppearanceRenderer::IsPreparedAmbientBodyReady() const {
+    return bPreparedAmbientAssetsReady && !bLoading && !bPreparedAmbientBodyFailed
+        && (GetNetMode() == NM_DedicatedServer || !CurrentParts.IsEmpty());
+}
+
+void UMythicAppearanceRenderer::HideAmbientDriver() {
+    USkeletalMeshComponent* Mesh = Driver();
+    if (!Mesh || bAmbientDriverHidden) {
+        return;
+    }
+    bAmbientDriverHidden = true;
+    bSavedDriverHidden = Mesh->bHiddenInGame;
+    AmbientDriverAnimation = Mesh->GetAnimClass();
+    AmbientDriverTickOption = Mesh->VisibilityBasedAnimTickOption;
+    Mesh->SetHiddenInGame(true, false);
+    Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+}
+
+void UMythicAppearanceRenderer::ResetAmbientDriver() {
+    if (USkeletalMeshComponent* Mesh = Driver(); Mesh && bAmbientDriverHidden) {
+        Mesh->SetHiddenInGame(bSavedDriverHidden, false);
+        Mesh->VisibilityBasedAnimTickOption = AmbientDriverTickOption;
+        Mesh->SetAnimInstanceClass(AmbientDriverAnimation);
+    }
+    AmbientDriverAnimation = nullptr;
+    bAmbientDriverHidden = false;
+}
+
+void UMythicAppearanceRenderer::ClearPreparedAmbientBody() {
+    ++Generation;
+    if (Load) {
+        Load->CancelHandle();
+        Load.Reset();
+    }
+    if (GameplayLoad) {
+        GameplayLoad->CancelHandle();
+        GameplayLoad.Reset();
+    }
+    if (UAnimInstance* Animation = WaitingAnimation.Get()) {
+        Animation->OnMontageEnded.RemoveDynamic(this, &ThisClass::OnGameplayMontageEnded);
+    }
+    WaitingAnimation.Reset();
+    PendingGameplayFrame = NAME_None;
+    if (UWorld* World = GetWorld()) {
+        World->GetTimerManager().ClearTimer(LoadDeadline);
+        World->GetTimerManager().ClearTimer(GameplayRetry);
+    }
+    DestroyParts(CandidateParts);
+    DestroyParts(CurrentParts);
+    CandidatePoseRevisions.Reset();
+    CandidateState = {};
+    RenderedState = {};
+    RequestedState = {};
+    PublicState = {};
+    bLoading = false;
+    bPreparedAmbientBodyFailed = false;
+    bPreparedAmbientAssetsReady = false;
+    SetComponentTickEnabled(false);
+    ResetAmbientDriver();
+    OnPreparedAmbientBodyChanged.Broadcast();
 }
 void UMythicAppearanceRenderer::QueueGameplayAnimation(FName Frame) {
     if (PreviewDriver || !Catalog || !Driver()) return;
@@ -97,30 +165,41 @@ void UMythicAppearanceRenderer::DestroyParts(TMap<FName,TObjectPtr<USkeletalMesh
 }
 void UMythicAppearanceRenderer::Apply(const FMythicAppearancePublicState& State,bool bAsFallback) {
     if (!Catalog) Catalog=UMythicAppearanceCatalog::Get();
-    if (!Catalog || !Driver() || State.Parts.Num()>MythicAppearanceLimits::Parts) return;
+    if (!Catalog || !Driver() || State.Parts.Num()>MythicAppearanceLimits::Parts) {
+        if (bPreparedAmbientBody) ShowFallback();
+        return;
+    }
     ++Generation;
     if (!bAsFallback) RequestedState=State;
     if (Load) { Load->CancelHandle(); Load.Reset(); }
     GetWorld()->GetTimerManager().ClearTimer(LoadDeadline);
     DestroyParts(CandidateParts); CandidatePoseRevisions.Reset(); SetComponentTickEnabled(false);
     bFallback=bAsFallback;
+    bPreparedAmbientBodyFailed=false;
     bool bSameParts=RenderedState.Frame==State.Frame && CurrentParts.Num()==State.Parts.Num();
     for (const auto& Part:State.Parts) bSameParts &= CurrentParts.Contains(Part.Part);
     if (bSameParts) { ApplyColors(State,CurrentParts); RenderedState=State; bLoading=false; return; }
     const auto* Frame=Catalog->FindFrame(State.Frame);
-    if (!Frame) return;
+    if (!Frame) {
+        if (bPreparedAmbientBody) ShowFallback();
+        return;
+    }
     TArray<FSoftObjectPath> Dependencies;
     Dependencies.AddUnique(Frame->BodyAnimation.ToSoftObjectPath());
     Dependencies.AddUnique(Frame->GameplayAnimation.ToSoftObjectPath());
     Dependencies.AddUnique(Catalog->CopyPoseAnimation.ToSoftObjectPath());
     for (const auto& Row:State.Parts) {
         const auto* Part=Catalog->FindPart(Row.Part);
-        if (!Part || (!Part->Frame.IsNone() && Part->Frame!=Frame->Id) || Row.Colors.Num()>MythicAppearanceLimits::Channels) return;
+        if (!Part || (!Part->Frame.IsNone() && Part->Frame!=Frame->Id) || Row.Colors.Num()>MythicAppearanceLimits::Channels) {
+            if (bPreparedAmbientBody) ShowFallback();
+            return;
+        }
         Dependencies.AddUnique(Part->Mesh.ToSoftObjectPath());
         for (const auto& M:Part->Materials) if (!M.Material.IsNull()) Dependencies.AddUnique(M.Material.ToSoftObjectPath());
     }
     Dependencies.RemoveAll([](const auto& P){return P.IsNull();});
     bLoading=true;
+    bPreparedAmbientAssetsReady=false;
     const uint32 Expected=Generation;
     const TWeakObjectPtr<UMythicAppearanceRenderer> Weak(this);
     GetWorld()->GetTimerManager().SetTimer(LoadDeadline,this,&ThisClass::ShowFallback,5.0f,false);
@@ -143,6 +222,26 @@ void UMythicAppearanceRenderer::BuildCandidate(uint32 Expected,FMythicAppearance
         if (Part->Region==FName("Head")) HeadDefinition=Part;
     }
     if (!HeadDefinition || Bones>MythicAppearanceLimits::Bones || Materials>MythicAppearanceLimits::Materials) { ShowFallback(); return; }
+    if (bPreparedAmbientBody) {
+        for (const auto& Row : State.Parts) {
+            const auto* Part = Catalog->FindPart(Row.Part);
+            if (Part->Materials.ContainsByPredicate([](const auto& Binding) {
+                    return !Binding.Material.IsNull() && !Binding.Material.Get();
+                })) {
+                ShowFallback();
+                return;
+            }
+        }
+        TryGameplayAnimation();
+        bPreparedAmbientAssetsReady = true;
+        if (GetNetMode() == NM_DedicatedServer) {
+            GetWorld()->GetTimerManager().ClearTimer(LoadDeadline);
+            bLoading = false;
+            // Keep the dependency handle for a possible corpse projection from the authored parts.
+            OnPreparedAmbientBodyChanged.Broadcast();
+            return;
+        }
+    }
     auto Make=[&](const FMythicAppearancePart& Part,USkeletalMeshComponent* Parent,UClass* Animation) {
         auto* Component=NewObject<UMythicAppearanceMeshComponent>(GetOwner(),NAME_None,RF_Transient);
         GetOwner()->AddInstanceComponent(Component);
@@ -219,10 +318,26 @@ void UMythicAppearanceRenderer::TickComponent(float Delta,ELevelTick Type,FActor
     for (auto& Pair:CurrentParts) { Pair.Value->SetHiddenInGame(false,false); Pair.Value->SetVisibility(true,false); }
     if (auto* Character=Cast<AMythicCharacter>(GetOwner())) Character->RefreshModularBodyVisibility();
     bLoading=false; Load.Reset(); SetComponentTickEnabled(false);
+    if (bPreparedAmbientBody) OnPreparedAmbientBodyChanged.Broadcast();
 }
 
 void UMythicAppearanceRenderer::ShowFallback() {
     GetWorld()->GetTimerManager().ClearTimer(LoadDeadline);
+    if (bPreparedAmbientBody) {
+        ++Generation;
+        if (Load) {
+            Load->CancelHandle();
+            Load.Reset();
+        }
+        DestroyParts(CandidateParts);
+        CandidatePoseRevisions.Reset();
+        bPreparedAmbientBodyFailed = true;
+        bPreparedAmbientAssetsReady = false;
+        bLoading = false;
+        SetComponentTickEnabled(false);
+        OnPreparedAmbientBodyChanged.Broadcast();
+        return;
+    }
     if (bFallback) {
         ++Generation; if (Load) { Load->CancelHandle(); Load.Reset(); }
         DestroyParts(CandidateParts); DestroyParts(CurrentParts);

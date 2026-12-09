@@ -8,6 +8,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntitySubsystem.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -151,6 +152,13 @@ FText UMythicCognitiveBrainComponent::GetDisplayName() const {
         if (UMassEntitySubsystem *Ess = UWorld::GetSubsystem<UMassEntitySubsystem>(GetWorld())) {
             if (Ess->GetEntityManager().IsEntityValid(SourceEntity)) {
                 if (const FMythicIdentityFragment *Id = Ess->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(SourceEntity)) {
+                    const UGameInstance *GameInstance = GetWorld()->GetGameInstance();
+                    const UMythicLivingWorldSubsystem *LivingWorld = GameInstance
+                        ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+                    const UMythicPersistentNPCRegistry *Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
+                    if (const FMythicResidentRecord *Resident = Registry ? Registry->FindResident(Id->EntityId) : nullptr) {
+                        return FText::FromString(Resident->Name);
+                    }
                     return FText::FromName(FMythicNPCGenerator::ReconstructNameFromHash(Id->NameSeed, Faction.Index));
                 }
             }

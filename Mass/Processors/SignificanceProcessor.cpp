@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/SignificanceProcessor.h"
+#include "Algo/AnyOf.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -17,24 +18,20 @@
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "GameFramework/PlayerController.h"
-#include "Camera/PlayerCameraManager.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 
 namespace {
-    bool IsEmbodiedActorInCloseView(
-        const UMythicLivingWorldSubsystem *LWS,
-        FMassEntityHandle Entity,
-        bool bDespawnGateActive,
-        TConstArrayView<FMythicPlayerView> PlayerViews,
-        float MinSpawnDistance) {
-        if (!bDespawnGateActive || !LWS) {
-            return false;
-        }
-        const AMythicNPCCharacter *Actor = LWS->FindEmbodiedActor(Entity);
-        if (!Actor) {
-            return false;
-        }
-        return UMythicSignificanceProcessor::IsInCloseView(Actor->GetActorLocation(), PlayerViews, MinSpawnDistance);
-    }
+struct FPopulationObserver {
+    FVector Location;
+    float PreparationDistance;
+};
+
+bool IsInPreparationRange(const FVector& Location, TConstArrayView<FPopulationObserver> Observers, float ExtraDistance) {
+    return Algo::AnyOf(Observers, [&](const FPopulationObserver& Observer) {
+        return FVector::DistSquared2D(Location, Observer.Location)
+            <= FMath::Square(Observer.PreparationDistance + ExtraDistance);
+    });
+}
 }
 
 UMythicSignificanceProcessor::UMythicSignificanceProcessor() {
@@ -95,89 +92,26 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
     const float EventCountFullScore = Settings->EventCountFullScore;
     const float EmotionalPressureFullScore = Settings->EmotionalPressureFullScore;
     const bool bProxEmbodiment = Settings->bProximityForcesEmbodiment;
-    const int32 EmbodimentRadiusCells = Settings->EmbodimentRadiusCells;
     int32 RescoreBudget = Settings->MaxRescoresPerFrame;
     int32 PromotionBudget = Settings->MaxPromotionsPerFrame;
     int32 DemotionBudget = Settings->MaxPromotionsPerFrame;
 
-    const bool bViewGate = Settings->bViewGateEmbodiment;
-    const float ViewGateMinDist = Settings->ViewGateMinSpawnDistance;
-    const float ViewConeMarginRad = FMath::DegreesToRadians(FMath::Max(0.0f, Settings->ViewConeMarginDeg));
-    const float StreamInGrace = Settings->StreamInGraceSeconds;
-    const int32 RegionEnterJump = FMath::Max(1, Settings->RegionEnterCellJump);
-    const double NowSeconds = World->GetTimeSeconds();
-
     TArray<FMythicCellCoord, TInlineAllocator<4>> PlayerCells;
-    TArray<FMythicPlayerView, TInlineAllocator<4>> PlayerViews;
-    TSet<TWeakObjectPtr<const APlayerController>> LivePlayers;
-    bool bGraceActive = false;
-
+    TArray<FPopulationObserver, TInlineAllocator<4>> Observers;
     const UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid();
-    if (Grid) {
-        for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-            const APlayerController *PC = It->Get();
-            if (!PC || !PC->GetPawn()) {
-                continue;
-            }
-
-            const FVector PawnLoc = PC->GetPawn()->GetActorLocation();
-            const FMythicCellCoord PlayerCell = Grid->WorldToCell(PawnLoc);
-            PlayerCells.Add(PlayerCell);
-
-            if (bViewGate && PC->PlayerCameraManager) {
-                FMythicPlayerView View;
-                View.CamLocation = PC->PlayerCameraManager->GetCameraLocation();
-                View.CamForward = PC->PlayerCameraManager->GetCameraRotation().Vector();
-                const float HalfFOVRad = FMath::DegreesToRadians(0.5f * PC->PlayerCameraManager->GetFOVAngle());
-                const float HalfConeRad = FMath::Min(PI, HalfFOVRad + ViewConeMarginRad);
-                View.CosHalfCone = FMath::Cos(HalfConeRad);
-                PlayerViews.Add(View);
-            }
-
-            if (bViewGate) {
-                const TWeakObjectPtr<const APlayerController> Key(PC);
-                LivePlayers.Add(Key);
-
-                bool bArmGrace = false;
-                if (const FMythicCellCoord *LastCell = PlayerLastCell.Find(Key)) {
-                    const int32 CellJump = FMath::Abs(PlayerCell.X - LastCell->X) + FMath::Abs(PlayerCell.Y - LastCell->Y);
-                    if (CellJump >= RegionEnterJump) {
-                        bArmGrace = true;
-                    }
-                }
-                else {
-                    bArmGrace = true;
-                }
-                PlayerLastCell.Add(Key, PlayerCell);
-
-                if (bArmGrace) {
-                    PlayerFirstSeenTime.Add(Key, NowSeconds);
-                }
-
-                if (const double *FirstSeen = PlayerFirstSeenTime.Find(Key)) {
-                    if (NowSeconds - *FirstSeen < static_cast<double>(StreamInGrace)) {
-                        bGraceActive = true;
-                    }
-                }
-            }
-        }
+    if (!Grid) {
+        return;
     }
 
-    if (bViewGate && (PlayerFirstSeenTime.Num() > 0 || PlayerLastCell.Num() > 0)) {
-        for (auto MapIt = PlayerFirstSeenTime.CreateIterator(); MapIt; ++MapIt) {
-            if (!LivePlayers.Contains(MapIt.Key())) {
-                MapIt.RemoveCurrent();
-            }
-        }
-        for (auto MapIt = PlayerLastCell.CreateIterator(); MapIt; ++MapIt) {
-            if (!LivePlayers.Contains(MapIt.Key())) {
-                MapIt.RemoveCurrent();
-            }
+    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
+        const APlayerController *Controller = It->Get();
+        const APawn *Pawn = Controller ? Controller->GetPawn() : nullptr;
+        if (Pawn) {
+            const FVector Location = Pawn->GetActorLocation();
+            PlayerCells.Add(Grid->WorldToCell(Location));
+            Observers.Add({Location, MythicPlacement::GetPreparationDistance(*Pawn)});
         }
     }
-
-    const bool bSpawnGateActive = bViewGate && !bGraceActive && PlayerViews.Num() > 0;
-    const bool bDespawnGateActive = bViewGate && PlayerViews.Num() > 0;
 
     AllSignificanceQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         if (RescoreBudget <= 0) {
@@ -197,14 +131,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
         for (int32 i = 0; i < NumEntities && RescoreBudget > 0; ++i) {
             FMythicSignificanceFragment &Sig = SignificanceView[i];
 
-            int32 NearestCellDist = MAX_int32;
-            for (const FMythicCellCoord &PCell : PlayerCells) {
-                NearestCellDist = FMath::Min(NearestCellDist,
-                    FMath::Abs(IdentityView[i].Cell.X - PCell.X) + FMath::Abs(IdentityView[i].Cell.Y - PCell.Y));
-            }
-
-            const bool bNearForEmbody = bProxEmbodiment && NearestCellDist <= EmbodimentRadiusCells + 1;
-            if (!ShouldRescore(Sig.bDirty, Sig.Tier) && !bNearForEmbody) {
+            if (!ShouldRescore(Sig.bDirty, Sig.Tier)) {
                 continue;
             }
 
@@ -227,23 +154,14 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 ProxWeight * ProximityScore + EventWeight * EventScore + EmotionWeight * EmotionScore,
                 0.0f, 1.0f);
 
-            float EmbodimentScore = 0.0f;
-            if (bNearForEmbody) {
-                const int32 Cutoff = EmbodimentRadiusCells + (Sig.Tier == EMythicSignificanceTier::Tier2_Cognitive ? 1 : 0);
-                if (NearestCellDist <= Cutoff) {
-                    EmbodimentScore = 1.0f;
-                }
-            }
-
-            Sig.Score = FMath::Max(WeightedScore, EmbodimentScore);
+            Sig.Score = WeightedScore;
             Sig.bDirty = false;
         }
     });
 
     int32 CognitiveActorCount = 0;
-    int32 EmbodiedActorCount = 0;
     int32 CreatureActiveCount = 0;
-    AllSignificanceQuery.ForEachEntityChunk(Context, [&CognitiveActorCount, &EmbodiedActorCount, &CreatureActiveCount](FMassExecutionContext &ChunkContext) {
+    AllSignificanceQuery.ForEachEntityChunk(Context, [&CognitiveActorCount, &CreatureActiveCount](FMassExecutionContext &ChunkContext) {
         const bool bCreatureChunk = ChunkContext.DoesArchetypeHaveTag<FMythicCreatureTag>();
         const int32 NumEntities = ChunkContext.GetNumEntities();
         const auto SignificanceView = ChunkContext.GetFragmentView<FMythicSignificanceFragment>();
@@ -251,14 +169,12 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
             if (SignificanceView[i].Tier >= EMythicSignificanceTier::Tier1_Reactive) {
                 if (bCreatureChunk) { ++CreatureActiveCount; } else { ++CognitiveActorCount; }
             }
-            if (!bCreatureChunk && SignificanceView[i].Tier >= EMythicSignificanceTier::Tier2_Cognitive) {
-                ++EmbodiedActorCount;
-            }
         }
     });
 
     const int32 MaxCognitiveActors = Settings->MaxCognitiveActors;
     const int32 MaxEmbodiedActors = Settings->MaxEmbodiedActors;
+    const bool bCreatureEmbodimentConfigured = !Settings->EmbodiedCreatureClass.IsNull();
     const int32 MaxCreatureActors = Settings->MaxCreatureActors;
 
     AllSignificanceQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
@@ -271,27 +187,27 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
 
         const bool bChunkIsCreature = ChunkContext.DoesArchetypeHaveTag<FMythicCreatureTag>();
 
-        auto WouldPopInView = [&](const FMythicIdentityFragment &Id) -> bool {
-            if (!bSpawnGateActive || !Grid) {
-                return false;
-            }
-            const FVector CandidatePos = Grid->CellToWorld(Id.Cell);
-            return IsInCloseView(CandidatePos, PlayerViews, ViewGateMinDist);
-        };
+        const bool bBodyRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>();
+        const bool bDespawnRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
+        const auto Identities = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
 
         for (int32 i = 0; i < NumEntities && (PromotionBudget > 0 || DemotionBudget > 0); ++i) {
             FMythicSignificanceFragment &Sig = SignificanceView[i];
+            const FMythicIdentityFragment &Identity = Identities[i];
+            const FMassEntityHandle Entity = ChunkContext.GetEntity(i);
+            const AMythicNPCCharacter* Body = LWS->FindEmbodiedActor(Entity);
+            const FVector Location = Body ? Body->GetActorLocation() : Grid->CellToWorld(Identity.Cell);
+            const float RetentionMargin = Body ? 2.0f * Grid->GetCellSize() : 0.0f;
+            const bool bSpatialDemand = bProxEmbodiment && IsInPreparationRange(Location, Observers, RetentionMargin);
+            const bool bBodyDemand = (!bChunkIsCreature || bCreatureEmbodimentConfigured)
+                && (bSpatialDemand || QualifiesForPromotion(Sig.Score, Settings->Tier2PromotionThreshold, 0.0f));
+            const float Score = bSpatialDemand ? 1.0f : Sig.Score;
 
             if (Sig.Tier >= EMythicSignificanceTier::Tier1_Reactive) {
-                const FMythicIdentityFragment &DeadId = ChunkContext.GetFragmentView<FMythicIdentityFragment>()[i];
                 UMythicPersistentNPCRegistry *DeadReg = LWS->GetPersistentNPCRegistry();
-                if (DeadReg && DeadReg->IsPermaDead(DeadId.EntityId)) {
-                    const FMassEntityHandle Entity = ChunkContext.GetEntity(i);
+                if (DeadReg && DeadReg->IsPermaDead(Identity.EntityId)) {
                     if (Sig.Tier == EMythicSignificanceTier::Tier2_Cognitive) {
                         Context.Defer().AddTag<FMythicActorDespawnRequestTag>(Entity);
-                        if (!bChunkIsCreature) {
-                            --EmbodiedActorCount;
-                        }
                     }
                     Context.Defer().RemoveTag<FMythicHydratedTag>(Entity);
                     if (!bChunkIsCreature) {
@@ -309,14 +225,12 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
 
             if (PromotionBudget > 0
                 && Sig.Tier == EMythicSignificanceTier::Tier0_Ambient
-                && QualifiesForPromotion(Sig.Score, PromotionThreshold, Hysteresis)) {
+                && QualifiesForPromotion(Score, PromotionThreshold, Hysteresis)) {
+                const int32 HumanoidLimit = MaxCognitiveActors + (bBodyDemand ? MaxEmbodiedActors : 0);
                 if (bChunkIsCreature ? (CreatureActiveCount >= MaxCreatureActors)
-                                     : (CognitiveActorCount >= MaxCognitiveActors)) {
+                                     : (CognitiveActorCount >= HumanoidLimit)) {
                     continue;
                 }
-
-                const FMassEntityHandle Entity = ChunkContext.GetEntity(i);
-                const FMythicIdentityFragment &Identity = ChunkContext.GetFragmentView<FMythicIdentityFragment>()[i];
 
                 UMythicPersistentNPCRegistry *Registry = LWS->GetPersistentNPCRegistry();
                 if (Registry && Registry->IsPermaDead(Identity.EntityId)) {
@@ -362,54 +276,26 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                     }
                 }
 
-                if (QualifiesForPromotion(Sig.Score, Settings->Tier2PromotionThreshold, 0.0f)
-                    && (bChunkIsCreature || EmbodiedActorCount < MaxEmbodiedActors)
-                    && !WouldPopInView(Identity)) {
-                    Sig.Tier = EMythicSignificanceTier::Tier2_Cognitive;
-                    if (!bChunkIsCreature) { ++EmbodiedActorCount; }
-
+                Sig.Tier = EMythicSignificanceTier::Tier1_Reactive;
+                if (bBodyDemand && !bBodyRequested) {
+                    Sig.BodyAdmissionStage = EMythicBodyAdmissionStage::Requested;
                     Context.Defer().AddTag<FMythicActorSpawnRequestTag>(Entity);
-
-                    UE_LOG(LogMythLivingWorld, Log, TEXT("Significance: Promoted entity DIRECT to Tier2_Cognitive (score=%.2f, NameHash=%u, embodied=%d/%d)"),
-                           Sig.Score, Identity.NameSeed, EmbodiedActorCount, MaxEmbodiedActors);
-                }
-                else {
-                    Sig.Tier = EMythicSignificanceTier::Tier1_Reactive;
-
-                    UE_LOG(LogMythLivingWorld, Log, TEXT("Significance: Promoted entity to Tier1_Reactive (score=%.2f, cognitive=%d/%d)"),
-                           Sig.Score, CognitiveActorCount, MaxCognitiveActors);
                 }
             }
-            else if (PromotionBudget > 0
-                && Sig.Tier == EMythicSignificanceTier::Tier1_Reactive
-                && QualifiesForPromotion(Sig.Score, Settings->Tier2PromotionThreshold, 0.0f)
-                && (bChunkIsCreature || EmbodiedActorCount < MaxEmbodiedActors)
-                && !WouldPopInView(ChunkContext.GetFragmentView<FMythicIdentityFragment>()[i])) {
-                const FMythicIdentityFragment &Identity = ChunkContext.GetFragmentView<FMythicIdentityFragment>()[i];
-
-                UMythicPersistentNPCRegistry *Registry = LWS->GetPersistentNPCRegistry();
-                if (Registry && Registry->IsPermaDead(Identity.EntityId)) {
-                    Sig.Score = 0.0f;
-                    continue;
-                }
-
+            else if (PromotionBudget > 0 && Sig.Tier == EMythicSignificanceTier::Tier1_Reactive
+                && bBodyDemand && !bBodyRequested && !bDespawnRequested) {
                 --PromotionBudget;
-                Sig.Tier = EMythicSignificanceTier::Tier2_Cognitive;
-                if (!bChunkIsCreature) { ++EmbodiedActorCount; }
-
-                const FMassEntityHandle Entity = ChunkContext.GetEntity(i);
+                Sig.BodyAdmissionStage = EMythicBodyAdmissionStage::Requested;
                 Context.Defer().AddTag<FMythicActorSpawnRequestTag>(Entity);
-
-                UE_LOG(LogMythLivingWorld, Log, TEXT("Significance: Promoted entity to Tier2_Cognitive (score=%.2f, NameHash=%u, embodied=%d/%d)"),
-                       Sig.Score, Identity.NameSeed, EmbodiedActorCount, MaxEmbodiedActors);
             }
             else if (DemotionBudget > 0
                 && Sig.Tier == EMythicSignificanceTier::Tier1_Reactive
-                && QualifiesForDemotion(Sig.Score, DemotionThreshold, Hysteresis)) {
+                && QualifiesForDemotion(Score, DemotionThreshold, Hysteresis)
+                && !bBodyRequested && !bDespawnRequested
+                && !(PartySubsystem && PartySubsystem->IsCompanionEntity(Entity))) {
                 --DemotionBudget;
                 if (bChunkIsCreature) { --CreatureActiveCount; } else { --CognitiveActorCount; }
 
-                const FMassEntityHandle Entity = ChunkContext.GetEntity(i);
                 Context.Defer().RemoveTag<FMythicHydratedTag>(Entity);
                 if (!bChunkIsCreature) {
                     Context.Defer().RemoveFragment<FMythicPsychodynamicFragment>(Entity);
@@ -423,19 +309,11 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 UE_LOG(LogMythLivingWorld, Log, TEXT("Significance: Demoted entity to Tier0_Ambient (score=%.2f, cognitive=%d/%d)"),
                        Sig.Score, CognitiveActorCount, MaxCognitiveActors);
             }
-            else if (DemotionBudget > 0
-                && Sig.Tier == EMythicSignificanceTier::Tier2_Cognitive
-                && QualifiesForDemotion(Sig.Score, DemotionThreshold, Hysteresis)
-                && !(PartySubsystem && PartySubsystem->IsCompanionEntity(ChunkContext.GetEntity(i)))
-                && !IsEmbodiedActorInCloseView(LWS, ChunkContext.GetEntity(i), bDespawnGateActive, PlayerViews, ViewGateMinDist)) {
+            else if (DemotionBudget > 0 && Sig.Tier == EMythicSignificanceTier::Tier2_Cognitive
+                && QualifiesForDemotion(Score, DemotionThreshold, Hysteresis)
+                && !bDespawnRequested && !(PartySubsystem && PartySubsystem->IsCompanionEntity(Entity))) {
                 --DemotionBudget;
-                if (!bChunkIsCreature) { --EmbodiedActorCount; }
-                const FMassEntityHandle Entity = ChunkContext.GetEntity(i);
                 Context.Defer().AddTag<FMythicActorDespawnRequestTag>(Entity);
-                Sig.Tier = EMythicSignificanceTier::Tier1_Reactive;
-
-                UE_LOG(LogMythLivingWorld, Log, TEXT("Significance: Demoted entity Tier2->Tier1, despawn requested (score=%.2f, cognitive=%d/%d)"),
-                       Sig.Score, CognitiveActorCount, MaxCognitiveActors);
             }
         }
     });
@@ -450,30 +328,6 @@ float UMythicSignificanceProcessor::ComputeProximityScore(const FMythicCellCoord
         ProximityScore = FMath::Max(ProximityScore, FMath::Max(0.0f, 1.0f - (CellDist / SafeRadius)));
     }
     return ProximityScore;
-}
-
-bool UMythicSignificanceProcessor::IsInCloseView(const FVector &WorldPos, TConstArrayView<FMythicPlayerView> PlayerViews, float MinSpawnDistance) {
-    const float MinDistSq = MinSpawnDistance * MinSpawnDistance;
-
-    for (const FMythicPlayerView &View : PlayerViews) {
-        const FVector ToPos = WorldPos - View.CamLocation;
-        const float DistSq = ToPos.SizeSquared();
-
-        if (DistSq > MinDistSq) {
-            continue;
-        }
-
-        const FVector DirToPos = ToPos.GetSafeNormal();
-        if (DirToPos.IsNearlyZero()) {
-            return true;
-        }
-        const float CosAngle = FVector::DotProduct(View.CamForward, DirToPos);
-        if (CosAngle >= View.CosHalfCone) {
-            return true;
-        }
-    }
-
-    return false;
 }
 
 bool UMythicSignificanceProcessor::QualifiesForPromotion(float Score, float Threshold, float Hysteresis) {

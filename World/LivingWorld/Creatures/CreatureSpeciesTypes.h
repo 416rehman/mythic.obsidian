@@ -8,6 +8,18 @@
 #include "CreatureSpeciesTypes.generated.h"
 
 class UMythicEntityIdentityDefinition;
+class UItemDefinition;
+
+USTRUCT(BlueprintType)
+struct FMythicCreatureHarvestYield {
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "Hunting")
+    TObjectPtr<UItemDefinition> Item;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "Hunting", meta = (ClampMin = "1", ClampMax = "32"))
+    int32 Quantity = 1;
+};
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicCreatureSpeciesRow : public FTableRowBase {
@@ -71,6 +83,9 @@ struct MYTHIC_API FMythicCreatureSpeciesRow : public FTableRowBase {
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature")
     bool bIsScavenger = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Hunting")
+    TArray<FMythicCreatureHarvestYield> HarvestYields;
 };
 
 

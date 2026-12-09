@@ -379,9 +379,12 @@ bool FLivingWorldPersistentNPCRegistryTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("allocated identities are valid"), EntityA.IsValid() && EntityB.IsValid());
     TestTrue(TEXT("equal name seeds do not alias identity"), EntityA != EntityB);
     TestEqual(TEXT("identity count == 2"), Registry->GetIdentityCount(), 2);
+    AddExpectedError(TEXT("Identity allocation rejected invalid provenance"), EAutomationExpectedErrorFlags::Contains, 1);
     TestFalse(TEXT("invalid provenance fails closed"),
               Registry->AllocateEntityIdentity(
                   9999u, EMythicEntityIdentityProvenance::Invalid).IsValid());
+    AddExpectedError(TEXT("Permanent death rejected an invalid or unregistered canonical entity ID"),
+                     EAutomationExpectedErrorFlags::Contains, 1);
     TestFalse(TEXT("invalid identity death is rejected"),
               Registry->RegisterDeath(FMythicEntityId(), F0, NoRole,
                                       FMythicCellCoord(0, 0), 1.0, nullptr));

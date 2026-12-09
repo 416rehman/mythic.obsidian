@@ -5,6 +5,7 @@
 #include "GameplayTagContainer.h"
 #include "MythicControlsSettings.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
+#include "World/Harvesting/MythicHarvestTypes.h"
 #include "MythicControlsComponent.generated.h"
 
 class UInputAction;
@@ -58,6 +59,11 @@ public:
     bool IsWheelOpenCurrent(const FMythicWheelOpenToken& Token) const;
     bool IsAbilityLayerHeld() const;
     bool IsCameraAdjustmentOpen() const { return bCameraAdjustment; }
+    UFUNCTION(BlueprintPure, Category = "Controls")
+    FName GetLastPrimaryInputRoute() const { return LastPrimaryInputRoute; }
+    const FMythicHarvestNodeId &GetPrimaryHarvestNode() const { return PrimaryHarvestNode; }
+    bool HasExplicitPrimaryHarvestAim() const { return bExplicitPrimaryHarvestAim; }
+    static bool ShouldRoutePrimaryToHarvest(bool bCombatTarget, bool bRecentCombat, bool bExactResource, bool bFocusedResource);
     FKey GetEffectiveKey(EMythicControl Control, bool bGamepad) const;
     FText GetBindingLabel(EMythicControl Control, bool bGamepad) const;
     const UInputAction* GetInputAction(EMythicControl Control) const;
@@ -97,6 +103,7 @@ private:
     AMythicPlayerController* Player() const;
     UMythicAbilitySystemComponent* AbilitySystem() const;
     void DispatchPress(EMythicControl Control);
+    void DispatchPrimaryAttack(UMythicAbilitySystemComponent &ASC);
     void DispatchRelease(EMythicControl Control, bool bCanceled);
     void AdvanceHoldActions();
     void StartWheel(FKey OpenerKey);
@@ -121,6 +128,9 @@ private:
     TMap<FKey,FMythicControlPress> Presses;
     TMap<EMythicControl,int32> HeldActions;
     TMap<EMythicControl,TWeakObjectPtr<UMythicAbilitySystemComponent>> HeldAbilitySystems;
+    FMythicHarvestNodeId PrimaryHarvestNode;
+    FName LastPrimaryInputRoute;
+    bool bExplicitPrimaryHarvestAim = false;
     TWeakObjectPtr<ACharacter> HeldCrouchCharacter;
     TWeakObjectPtr<ACharacter> HeldJumpCharacter;
     TSet<FKey> SuppressedKeys;

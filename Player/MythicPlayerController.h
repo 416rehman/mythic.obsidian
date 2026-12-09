@@ -16,6 +16,7 @@
 #include "UI/HUD/MythicHudNotice.h"
 #include "World/Harvesting/MythicHarvestTypes.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
+#include "World/Death/MythicCorpseTypes.h"
 #include "MythicPlayerController.generated.h"
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicHudNoticeRaised, const FMythicHudNotice &, Notice);
@@ -37,6 +38,8 @@ DECLARE_DELEGATE_RetVal_FourParams(
     FGameplayTag, const FText &, bool);
 
 class UMythicItemInstance;
+class AMythicCorpse;
+class UMythicCorpseLootWidget;
 class UMythicHarvestFocusComponent;
 class UMythicContextActionDefinition;
 class UMythicContextActionProjectionPolicy;
@@ -522,6 +525,15 @@ public:
     UFUNCTION(Server, Reliable, WithValidation, Category = "Interaction")
     void ServerInteractPrimary(AActor *Interactable);
 
+    UFUNCTION(Server, Reliable)
+    void ServerTakeCorpseLootItem(AMythicCorpse *Corpse, int32 Slot, FGuid ItemId, int32 Quantity);
+
+    UFUNCTION(Server, Reliable)
+    void ServerCloseCorpseLoot(AMythicCorpse *Corpse);
+
+    UFUNCTION(Client, Reliable)
+    void ClientUpdateCorpseLoot(AMythicCorpse *Corpse, const TArray<FMythicCorpseLootItem> &Items, const FText &Status, bool bOpen);
+
     /**
      * Requests one contextual entity action using an opaque embodiment key and exact authority lease nonce shown locally.
      * Authority resolves the current subject, consumes only the nonce-bound issuing provider entry, and verifies the
@@ -857,6 +869,8 @@ private:
     static constexpr int32 MaxResolvedCombatTextBatchSize = 32;
 
     bool CanPlayerAccessInventory(UMythicInventoryComponent *Inventory) const;
+
+    TWeakObjectPtr<UMythicCorpseLootWidget> CorpseLootWidget;
 
     /** Returns true only for inventories owned directly by this player, excluding opened world containers. */
     bool IsPlayerOwnedInventory(const UMythicInventoryComponent *Inventory) const;

@@ -250,15 +250,6 @@ private:
         const FGameplayAbilitySpecHandle Handle,
         const FGameplayAbilityActorInfo *ActorInfo) const;
 
-    /**
-     * Returns whether this granted spec is the single source that answers the current press. A weapon and one or more
-     * slotted tools all bind the attack input. The tool selected by the focus prompt takes priority over the weapon.
-     */
-    bool IsPreferredAttackSourceForPress(
-        FGameplayAbilitySpecHandle Handle,
-        const FGameplayAbilityActorInfo *ActorInfo,
-        EMythicAttackSourceDomain SourceDomain) const;
-
     /** Returns the tool family's shared swing when it satisfies the attack-montage contract, else null. */
     UAnimMontage *ResolveHarvestFamilyMontage(
         const UAttackFragment *AttackFragment);

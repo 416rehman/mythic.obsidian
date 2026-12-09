@@ -363,8 +363,9 @@ void UMythicRegionalPressureSubsystem::ProcessDueRaids(double CurrentTime) {
         }
         if (NearestPlayerPawn(Pending.Center, Config.PlayerNearRadius)) {
             LastRaidTimeByCell.Add(Pending.Cell, CurrentTime);
-            DispatchFarmRaid(Pending);
-            SubmitFarmChronicle(Pending.Center, true);
+            if (DispatchFarmRaid(Pending)) {
+                SubmitFarmChronicle(Pending.Center, true);
+            }
         }
         else {
             UE_LOG(Myth, Log, TEXT("RegionalPressure: pending farm raid dissolved (party left the fields)"));
@@ -373,16 +374,16 @@ void UMythicRegionalPressureSubsystem::ProcessDueRaids(double CurrentTime) {
     }
 }
 
-void UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &Raid) {
+bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &Raid) {
     UWorld *World = GetWorld();
     UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
     UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
     if (!World || !NPCManager || !Config.RaidNPCType.IsValid()) {
-        return;
+        return false;
     }
     APawn *TargetPawn = NearestPlayerPawn(Raid.Center, Config.PlayerNearRadius);
     if (!TargetPawn) {
-        return;
+        return false;
     }
 
     const int32 PackCount = FMythicRegionalPressureRules::RaidPackCount(Raid.PressureAtTelegraph, Config.FarmRaidThreshold,
@@ -418,6 +419,10 @@ void UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &
         ++Spawned;
     }
 
+    if (Spawned == 0) {
+        return false;
+    }
+
     TArray<AMythicFarmPlot *> CellPlots;
     for (const FRatedSource &Source : Sources) {
         if (Source.Channel != TAG_Pressure_Farm) {
@@ -439,6 +444,7 @@ void UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &
 
     UE_LOG(Myth, Log, TEXT("RegionalPressure: farm raid — %d/%d raider(s) on the fields at %s, %d plot(s) trampled (stage regression only)"),
            Spawned, PackCount, *Raid.Center.ToCompactString(), CellPlots.Num());
+    return true;
 }
 
 void UMythicRegionalPressureSubsystem::SubmitFarmChronicle(const FVector &NearLocation, bool bDispatched) const {

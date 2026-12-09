@@ -9,6 +9,7 @@ class APlayerController;
 class IInventoryProviderInterface;
 class UMythicItemInstance;
 class UMythicInventoryComponent;
+class UMythicLootTable;
 class UItemDefinition;
 class USoundBase;
 struct FLootTierBonus;
@@ -47,6 +48,9 @@ protected:
     float WorldItemFXInterval = 0.33f;
 
 private:
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicLootTable> GlobalLootTable;
+
     UPROPERTY()
     TArray<TWeakObjectPtr<AMythicWorldItem>> LiveWorldItems;
 
@@ -59,6 +63,8 @@ private:
     void UpdateWorldItemFXTimer();
 
 public:
+    UMythicLootTable *GetGlobalLootTable() const { return GlobalLootTable; }
+
     /**
      * Server. Raised once per crediting controller before a slain enemy's tables roll, after the enemy tier and
      * quantity find are in the bonus; a listener edits the bonus in place. Quest, chest and bounty loot never raise it.

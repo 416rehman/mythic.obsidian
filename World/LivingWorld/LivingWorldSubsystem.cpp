@@ -21,6 +21,12 @@
 #include "Settings/MythicDeveloperSettings.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "World/Entity/MythicEntityViewerKnowledgeComponent.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -34,6 +40,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/GameStateBase.h"
 
 bool UMythicLivingWorldSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     return true;
@@ -63,7 +70,7 @@ void UMythicLivingWorldSubsystem::Initialize(FSubsystemCollectionBase &Collectio
     }
     else {
         StartSimulation();
-
+        PreloadResidentPossessions();
         WarmEmbodimentPools();
     }
 
@@ -83,11 +90,8 @@ void UMythicLivingWorldSubsystem::WarmEmbodimentPools() {
     }
     WarmEmbodimentPool(HumanoidClass, Settings->EmbodimentPoolWarmCount);
 
-    UClass *CreatureClass = AMythicCreatureCharacter::StaticClass();
-    if (!Settings->EmbodiedCreatureClass.IsNull()) {
-        CreatureClass = Settings->EmbodiedCreatureClass.LoadSynchronous();
-    }
-    if (CreatureClass) {
+    UClass *CreatureClass = Settings->EmbodiedCreatureClass.LoadSynchronous();
+    if (AMythicCreatureCharacter::CanUseEmbodimentClass(CreatureClass)) {
         WarmEmbodimentPool(CreatureClass, Settings->EmbodimentPoolWarmCount);
     }
 }
@@ -96,6 +100,7 @@ void UMythicLivingWorldSubsystem::Deinitialize() {
     UE_LOG(LogMythLivingWorld, Log, TEXT("Living World Subsystem deinitializing..."));
 
     StopSimulation();
+    ResidentPossessionLoad.Reset();
 
     CausalFabric = nullptr;
     FactionDB = nullptr;
@@ -414,6 +419,11 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
         return EMythicEntityRetirementResult::Tombstoned;
     }
 
+    if (PersistentNPCRegistry->FindResident(EntityId)
+        || PersistentNPCRegistry->FindIdentityRecord(EntityId)->Provenance == EMythicEntityIdentityProvenance::AuthoredNPC) {
+        return EMythicEntityRetirementResult::RetainedByDurableReference;
+    }
+
     // World subsystems and player components mutate on the game thread, so these checks remain stable for the rest
     // of this transaction. The simulation-owned references are checked while its lock is held below.
     if (UWorld *World = GetWorld()) {
@@ -451,6 +461,101 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
     return PersistentNPCRegistry->ReleaseUnreferencedEntityIdentity(EntityId)
                ? EMythicEntityRetirementResult::Retired
                : EMythicEntityRetirementResult::RejectedInvalid;
+}
+
+void UMythicLivingWorldSubsystem::PreloadResidentPossessions() {
+    TArray<FSoftObjectPath> Assets;
+    for (const FMythicResidentPossessionRule &Rule : GetDefault<UMythicDeveloperSettings>()->ResidentPossessions) {
+        if (!Rule.Item.IsNull()) {
+            Assets.AddUnique(Rule.Item.ToSoftObjectPath());
+        }
+    }
+    if (PersistentNPCRegistry) {
+        PersistentNPCRegistry->AppendResidentItemAssets(Assets);
+    }
+    if (Assets.IsEmpty()) {
+        return;
+    }
+
+    ResidentPossessionLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(
+        Assets, FStreamableDelegate::CreateWeakLambda(this, [this, Assets] {
+            UMythicItemFactorySubsystem *Factory = GetGameInstance()->GetSubsystem<UMythicItemFactorySubsystem>();
+            if (!Factory) {
+                return;
+            }
+            for (const FSoftObjectPath &Path : Assets) {
+                if (UItemDefinition *Definition = Cast<UItemDefinition>(Path.ResolveObject())) {
+                    Factory->RequestItemDefinitionReadyAsync(Definition, FOnMythicItemDefinitionReady());
+                } else {
+                    UE_LOG(LogMythLivingWorld, Warning, TEXT("Resident item definition could not load: %s"), *Path.ToString());
+                }
+            }
+        }));
+}
+
+bool UMythicLivingWorldSubsystem::RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident) {
+    const FMythicPersistentEntityIdentityRecord *Identity = PersistentNPCRegistry
+        ? PersistentNPCRegistry->FindIdentityRecord(EntityId) : nullptr;
+    if (!Identity) {
+        return false;
+    }
+
+    FRandomStream Random(HashCombine(Identity->NameSeed, 0xB34A2705u));
+    for (const FMythicResidentPossessionRule &Rule : GetDefault<UMythicDeveloperSettings>()->ResidentPossessions) {
+        if (Rule.Item.IsNull() || (Rule.Role.IsValid() && !Resident.RoleTag.MatchesTag(Rule.Role))
+            || Random.FRand() >= Rule.Chance) {
+            continue;
+        }
+        const int32 Min = FMath::Clamp(Rule.MinQuantity, 1, 64);
+        const int32 Max = FMath::Clamp(Rule.MaxQuantity, Min, 64);
+        Resident.Possessions.Add({Rule.Item.ToSoftObjectPath(), Random.RandRange(Min, Max)});
+    }
+
+    return PersistentNPCRegistry->AddResident(EntityId, Resident);
+}
+
+bool UMythicLivingWorldSubsystem::TransferNpcPossessionsToCorpse(
+    const FMythicEntityId &EntityId, UMythicInventoryComponent &Inventory) {
+    const FMythicResidentRecord *Resident = PersistentNPCRegistry
+        ? PersistentNPCRegistry->FindResident(EntityId) : nullptr;
+    AActor *Owner = Inventory.GetOwner();
+    if (!Resident || Resident->bPossessionsClaimed || Resident->Possessions.IsEmpty()
+        || !PersistentNPCRegistry->IsPermaDead(EntityId) || !Owner || !Owner->HasAuthority()) {
+        return false;
+    }
+
+    UMythicItemFactorySubsystem *Factory = GetGameInstance()->GetSubsystem<UMythicItemFactorySubsystem>();
+    AGameStateBase *State = Owner->GetWorld() ? Owner->GetWorld()->GetGameState() : nullptr;
+    if (!Factory || !State) {
+        return false;
+    }
+
+    TArray<UMythicItemInstance *, TInlineAllocator<8>> Staged;
+    for (int32 Index = 0; Index < Resident->Possessions.Num(); ++Index) {
+        const FMythicResidentPossession &Possession = Resident->Possessions[Index];
+        FMythicCreateItemRequest Request;
+        Request.ItemDefinition = Cast<UItemDefinition>(Possession.Definition.ResolveObject());
+        Request.Quantity = Possession.Quantity;
+        Request.OwningActor = State;
+        Request.ServerSeed = HashCombine(GetTypeHash(EntityId), GetTypeHash(Index));
+        const FMythicCreateItemResult Result = Factory->CreateItemReady(Request);
+        if (!Result.IsSuccess()) {
+            UE_LOG(LogMythLivingWorld, Warning, TEXT("Resident possessions unavailable for %s: %s"),
+                   *EntityId.ToDebugString(), *Result.DiagnosticCode.ToString());
+            break;
+        }
+        Staged.Add(Result.Item);
+    }
+
+    if (Staged.Num() == Resident->Possessions.Num() && Inventory.TryInsertItemsIntoEmptyCarriedSlots(Staged)) {
+        const bool bClaimed = PersistentNPCRegistry->MarkResidentPossessionsClaimed(EntityId);
+        ensure(bClaimed);
+        return bClaimed;
+    }
+    for (UMythicItemInstance *Item : Staged) {
+        Item->Destroy();
+    }
+    return false;
 }
 
 EMythicEntityRetirementResult
@@ -878,18 +983,18 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
         }
     }
 
-    // The current save format can rebuild party people, but it does not yet serialize arbitrary significant Mass
-    // state. Keeping a faction leader reference without a reconstructible logical person would create a dangling
-    // authority identity, so clear that assignment atomically and let ordinary candidate succession resume.
+    // Keep offices and shops attached to people with a saved reconstruction source.
     TSet<FMythicEntityId> RestorableLogicalIdentities;
     const UMythicPartySubsystem *Party =
         World->GetSubsystem<UMythicPartySubsystem>();
-    if (PersistentNPCRegistry && Party) {
+    if (PersistentNPCRegistry) {
         RestorableLogicalIdentities.Reserve(
             PersistentNPCRegistry->GetIdentityCount());
         for (const FMythicPersistentEntityIdentityRecord &Record :
              PersistentNPCRegistry->GetIdentityRecords()) {
-            if (Party->ReferencesEntityIdentity(Record.EntityId)) {
+            if (PersistentNPCRegistry->FindResident(Record.EntityId)
+                || Record.Provenance == EMythicEntityIdentityProvenance::AuthoredNPC
+                || (Party && Party->ReferencesEntityIdentity(Record.EntityId))) {
                 RestorableLogicalIdentities.Add(Record.EntityId);
             }
         }
@@ -923,7 +1028,11 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
             TryRetireEntityIdentity(EntityId);
         }
     }
+    PreloadResidentPossessions();
 
+    for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
+        It->RefreshDirectAuthoredLivingWorldBody();
+    }
     for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
         It->CompleteLivingWorldRestore();
     }

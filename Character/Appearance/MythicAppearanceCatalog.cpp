@@ -138,6 +138,76 @@ bool UMythicAppearanceCatalog::ResolveOutfit(const FMythicAppearanceRecipe& Reci
     return true;
 }
 
+bool UMythicAppearanceCatalog::ResolveAmbientOutfit(
+    uint32 Seed, bool bFemale, bool bUniformed, FMythicAppearancePublicState& Out) const {
+    const FName FrameId = bFemale ? FName(TEXT("Female")) : FName(TEXT("Male"));
+    const FMythicAppearanceFrame* Frame = FindFrame(FrameId);
+    if (!Frame) {
+        return false;
+    }
+
+    const auto PickPalette = [this](FName Domain, uint32 Selection) -> FName {
+        TArray<FName, TInlineAllocator<16>> Choices;
+        for (const FMythicAppearancePalette& Palette : Palettes) {
+            if (Palette.Domain == Domain) {
+                Choices.Add(Palette.Id);
+            }
+        }
+        return Choices.IsEmpty() ? NAME_None : Choices[Selection % Choices.Num()];
+    };
+
+    FMythicAppearanceRecipe Recipe = DefaultRecipe;
+    Recipe.Frame = Frame->Id;
+    Recipe.Head = Frame->HeadId;
+    Recipe.HairPalette = PickPalette(Hair, HashCombineFast(Seed, 1));
+    Recipe.SkinPalette = PickPalette(Skin, HashCombineFast(Seed, 2));
+    Recipe.EyePalette = PickPalette(Eyes, HashCombineFast(Seed, 3));
+    const bool bWearHood = bUniformed || HashCombineFast(Seed, 4) % 5 == 0;
+
+    TArray<FMythicAppearanceEquippedItem> Outfit;
+    for (const EInventorySlotType Slot : { EInventorySlotType::Chest, EInventorySlotType::Legs,
+                                          EInventorySlotType::Feet, EInventorySlotType::Helmet }) {
+        if (Slot == EInventorySlotType::Helmet && !bWearHood) {
+            continue;
+        }
+        const FMythicAppearanceGear* Adapter = Gear.FindByPredicate(
+            [Slot, FrameId](const FMythicAppearanceGear& Entry) {
+                return Entry.Slot == Slot && Entry.Fits.ContainsByPredicate(
+                    [FrameId](const FMythicAppearanceGearFit& Fit) { return Fit.Frame == FrameId; });
+            });
+        const UItemDefinition* Item = Adapter ? Adapter->Item.LoadSynchronous() : nullptr;
+        if (!Item) {
+            return false;
+        }
+
+        FMythicAppearanceEquippedItem& Fitted = Outfit.AddDefaulted_GetRef();
+        Fitted.Item = Item;
+        Fitted.Slot = Slot;
+        const FMythicAppearanceGearFit* Fit = Adapter->Fits.FindByPredicate(
+            [FrameId](const FMythicAppearanceGearFit& Entry) { return Entry.Frame == FrameId; });
+        for (const FName PartId : Fit->Parts) {
+            const FMythicAppearancePart* Part = FindPart(PartId);
+            if (!Part) {
+                return false;
+            }
+            for (const FMythicAppearanceMaterial& Binding : Part->Materials) {
+                const FName Channel = Binding.Channel;
+                if (Channel.IsNone() || Channel == Skin || Channel == Hair || Channel == Eyes
+                    || Fitted.Appearance.Colors.ContainsByPredicate(
+                        [Channel](const FMythicAppearanceColor& Color) { return Color.Channel == Channel; })) {
+                    continue;
+                }
+                const uint32 Selection = HashCombineFast(Seed, GetTypeHash(static_cast<uint8>(Slot)));
+                const FName Palette = PickPalette(Binding.PaletteDomain, Selection);
+                if (!Palette.IsNone()) {
+                    Fitted.Appearance.Colors.Add({Channel, Palette});
+                }
+            }
+        }
+    }
+    return ResolveOutfit(Recipe, Outfit, Out);
+}
+
 bool UMythicAppearanceCatalog::ValidateCatalog(TArray<FText>& Errors) const {
     const auto Error=[&](const FString& S){Errors.Add(FText::FromString(S));};
     auto Unique=[&](const auto& Rows,const TCHAR* Kind) {

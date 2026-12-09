@@ -23,7 +23,9 @@
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/EnvironmentController/MythicEnvironmentController.h"
 #include "GameFramework/PlayerController.h"
-#include "World/GameDirector/MythicPacingDirectorSubsystem.h"
+#include "World/LivingWorld/Social/SocialGraph.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 
 namespace {
@@ -162,235 +164,186 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
         Settings->BanditRoleTag.IsValid() ? Settings->BanditRoleTag : TAG_NPC_ROLE_BANDIT;
 
 
-    TArray<FMythicCellCoord> PlayerCells;
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        if (const APlayerController *PC = It->Get()) {
-            if (const APawn *Pawn = PC->GetPawn()) {
-                PlayerCells.Add(Grid->WorldToCell(Pawn->GetActorLocation()));
-            }
-        }
-    }
-
-    if (PlayerCells.IsEmpty()) {
-        UE_LOG(LogMythLivingWorld, Verbose, TEXT("PopulationSpawner: no player pawns found, skipping."));
-        return;
-    }
-
-    UE_LOG(LogMythLivingWorld, Verbose, TEXT("PopulationSpawner: %d player(s) detected."), PlayerCells.Num());
-
-
-    TMap<FMythicCellCoord, int32> CellEntityCounts;
-    ExistingNPCQuery.ForEachEntityChunk(Context, [&CellEntityCounts](FMassExecutionContext &ChunkContext) {
-        const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-
-        for (int32 i = 0; i < NumEntities; ++i) {
-            CellEntityCounts.FindOrAdd(IdentityView[i].Cell)++;
+    TSet<FMythicEntityId> ActiveIdentities;
+    ExistingNPCQuery.ForEachEntityChunk(Context, [&ActiveIdentities, PersistentRegistry](FMassExecutionContext &Chunk) {
+        for (const FMythicIdentityFragment &Identity : Chunk.GetFragmentView<FMythicIdentityFragment>()) {
+            ActiveIdentities.Add(Identity.EntityId);
+            PersistentRegistry->UpdateResidentCell(Identity.EntityId, Identity.Cell);
         }
     });
 
-
-    const float SpawnRadiusSq = FMath::Square(Settings->PopulationSpawnRadius);
-    const int32 SpawnRadiusCells = FMath::CeilToInt(Settings->PopulationSpawnRadius);
-    int32 SpawnBudget = Settings->MaxSpawnsPerTick;
-
-    if (const UMythicPacingDirectorSubsystem *Pacing = World->GetSubsystem<UMythicPacingDirectorSubsystem>()) {
-        const float Intensity = Pacing->GetSpawnIntensityMultiplier();
-        if (Intensity > 0.0f && !FMath::IsNearlyEqual(Intensity, 1.0f)) {
-            SpawnBudget = FMath::Max(1, FMath::RoundToInt(static_cast<float>(SpawnBudget) * Intensity));
-        }
-    }
-
-    struct FMythicNPCPopulationSpawnData {
+    struct FResidentProjection {
         FMythicIdentityFragment Identity;
         FMythicScheduleFragment Schedule;
-        FMythicSignificanceFragment Significance;
     };
-    TArray<FMythicNPCPopulationSpawnData> SpawnDataArray;
-    SpawnDataArray.Reserve(SpawnBudget);
 
-    TSet<FMythicCellCoord> ConsideredCells;
-    for (const FMythicCellCoord &PlayerCell : PlayerCells) {
-        for (int32 DY = -SpawnRadiusCells; DY <= SpawnRadiusCells && SpawnBudget > 0; ++DY) {
-            for (int32 DX = -SpawnRadiusCells; DX <= SpawnRadiusCells && SpawnBudget > 0; ++DX) {
-                if ((DX * DX + DY * DY) > SpawnRadiusSq) {
-                    continue;
-                }
+    TArray<int32> SettlementIds;
+    LWS->CopyAllSettlementIds(SettlementIds);
+    SettlementIds.Sort();
 
-                const FMythicCellCoord CandidateCell(PlayerCell.X + DX, PlayerCell.Y + DY);
-                if (!Grid->IsValidCoord(CandidateCell)) {
-                    continue;
-                }
+    int32 RosterBudget = FMath::Max(1, Settings->MaxSpawnsPerTick);
+    int32 ProjectionBudget = RosterBudget;
+    TArray<FResidentProjection> Projections;
+    Projections.Reserve(ProjectionBudget);
 
-                if (ConsideredCells.Contains(CandidateCell)) {
-                    continue;
-                }
-                ConsideredCells.Add(CandidateCell);
-
-                FMythicSettlementData Settlement;
-                if (!LWS->CopySettlementAtCell(CandidateCell, Settlement) || !Settlement.GoverningFaction.IsValid()) {
-                    continue;
-                }
-
-                FMythicFactionData FactionData;
-                if (!FactionDB->GetFaction(Settlement.GoverningFaction, FactionData)) {
-                    continue;
-                }
-
-                const int32 FactionCapacity = FactionData.ControlledCellCount * Settings->PopulationPerCell;
-
-                const int32 TargetCount = ComputeTargetDensity(
-                    Settlement.MaxPopulationDensity,
-                    Settings->MaxEntitiesPerCell,
-                    FactionData.Population,
-                    FactionCapacity
-                    );
-
-                const int32 CurrentCount = CellEntityCounts.FindRef(CandidateCell);
-                const int32 Deficit = TargetCount - CurrentCount;
-
-                if (Deficit <= 0) {
-                    continue;
-                }
-
-                const int32 ToSpawn = FMath::Min(Deficit, SpawnBudget);
-
-                for (int32 SpawnIdx = 0; SpawnIdx < ToSpawn; ++SpawnIdx) {
-                    FMythicNPCPopulationSpawnData SpawnData;
-                    SpawnData.Identity.Faction = Settlement.GoverningFaction;
-                    SpawnData.Identity.Cell = CandidateCell;
-
-                    const int32 SpawnSerial = PersistentRegistry->AllocateNameSeedSerial();
-
-                    SpawnData.Identity.NameSeed = FMythicNPCGenerator::GenerateNameHash(
-                        Settlement.GoverningFaction.Index, CandidateCell, SpawnSerial);
-                    SpawnData.Identity.EntityId = PersistentRegistry->AllocateEntityIdentity(
-                        SpawnData.Identity.NameSeed,
-                        EMythicEntityIdentityProvenance::SettlementPopulation);
-                    if (!SpawnData.Identity.EntityId.IsValid()) {
-                        continue;
-                    }
-
-                    SpawnData.Identity.VisualArchetype = FMythicNPCGenerator::GenerateVisualArchetype(
-                        SpawnData.Identity.NameSeed, 8);
-
-                    SpawnData.Identity.DemographicFlags = FMythicNPCGenerator::GenerateDemographicFlags(
-                        SpawnData.Identity.NameSeed, FactionData.Population > 50);
-
-                    FMythicArchetypeContext ArchCtx;
-                    ArchCtx.WealthNorm = FMath::Clamp(FactionData.Reserves.Wealth / MaxReserve, 0.0f, 1.0f);
-                    ArchCtx.Military = FMath::Clamp(FactionData.MilitaryStrength, 0.0f, 1.0f);
-                    ArchCtx.Economy = ResolveEconomy(Settlement.Economy, FactionData.BaseProduction);
-                    ArchCtx.Biome = Grid->GetBiomeAtCell(CandidateCell);
-                    ArchCtx.DayFactor = DayFactor;
-                    ArchCtx.FactionTag = FactionData.FactionTag;
-                    ArchCtx.bWildernessContext = false;
-
-                    const FMythicArchetypeRow *ChosenRow = nullptr;
-                    const FGameplayTag DerivedRole =
-                        DeriveArchetype(ArchetypeCatalog, ArchCtx, SpawnData.Identity.NameSeed, ChosenRow);
-                    SpawnData.Identity.RoleTag = Settlement.bIsHostileCamp
-                        ? HostileRoleTag
-                        : ApplyFactionGate(RoleDB, DerivedRole, FactionData.FactionTag);
-
-                    if (const FMythicSpawnPoint *Point = PickPointForCell(
-                            Settlement, CandidateCell, PurposeForRole(SpawnData.Identity.RoleTag),
-                            SpawnData.Identity.NameSeed)) {
-                        SpawnData.Identity.SpawnOverridePos = Point->WorldLocation;
-                        SpawnData.Identity.bHasSpawnOverride = true;
-                    }
-
-                    SpawnData.Schedule.Phase = EMythicSchedulePhase::Idle;
-                    SpawnData.Schedule.HomeCell = CandidateCell;
-                    SpawnData.Schedule.WorkCell = FMythicCellCoord(
-                        CandidateCell.X + static_cast<int32>((SpawnData.Identity.NameSeed >> 4) % 3) - 1,
-                        CandidateCell.Y + static_cast<int32>((SpawnData.Identity.NameSeed >> 8) % 3) - 1);
-
-                    SpawnData.Significance.Tier = EMythicSignificanceTier::Tier0_Ambient;
-
-
-                    SpawnDataArray.Add(SpawnData);
-                }
-
-                SpawnBudget -= ToSpawn;
-
-                UE_LOG(LogMythLivingWorld, Verbose, TEXT("PopulationSpawner: cell (%d,%d) — target=%d, current=%d, spawned=%d (faction=%d, pop=%d, cap=%d)"),
-                       CandidateCell.X, CandidateCell.Y, TargetCount, CurrentCount, ToSpawn,
-                       Settlement.GoverningFaction.Index, FactionData.Population, FactionCapacity);
-            }
-        }
-    }
-
-    if (SpawnDataArray.Num() > 0) {
-        Context.Defer().PushCommand<FMassDeferredCreateCommand>([SpawnDataArray](FMassEntityManager &Manager) {
-            TRACE_CPUPROFILER_EVENT_SCOPE(MythicPopulationSpawner_DeferredSpawn);
-
-            const UScriptStruct *Composition[] = {
-                FMythicIdentityFragment::StaticStruct(),
-                FMythicScheduleFragment::StaticStruct(),
-                FMythicSignificanceFragment::StaticStruct(),
-                FMythicNPCTag::StaticStruct()
-            };
-            FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
-
-            TArray<FMassEntityHandle> SpawnedEntities;
-            Manager.BatchCreateEntities(Archetype, SpawnDataArray.Num(), SpawnedEntities);
-
-            for (int32 i = 0; i < SpawnDataArray.Num(); ++i) {
-                const FMythicNPCPopulationSpawnData &Data = SpawnDataArray[i];
-                FMassEntityHandle Entity = SpawnedEntities[i];
-
-                Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity) = Data.Identity;
-                Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity) = Data.Schedule;
-                Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity) = Data.Significance;
-            }
-        });
-    }
-
-
-    const float DespawnRadiusSq = FMath::Square(Settings->PopulationDespawnDistance);
-    int32 DespawnBudget = Settings->MaxDespawnsPerTick;
-
-    ExistingNPCQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
-        if (DespawnBudget <= 0) {
-            return;
+    const int32 SettlementCount = SettlementIds.Num();
+    const int32 StartOffset = SettlementCount > 0 ? NextSettlementOffset % SettlementCount : 0;
+    for (int32 Offset = 0; Offset < SettlementCount && (RosterBudget > 0 || ProjectionBudget > 0); ++Offset) {
+        const int32 SettlementIndex = (StartOffset + Offset) % SettlementCount;
+        FMythicSettlementData Settlement;
+        FMythicFactionData Faction;
+        if (!LWS->CopySettlementById(SettlementIds[SettlementIndex], Settlement)
+            || !FactionDB->GetFaction(Settlement.GoverningFaction, Faction)
+            || Settlement.RasterizedCells.IsEmpty()) {
+            continue;
         }
 
-        const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
+        const int32 Cells = Settlement.RasterizedCells.Num();
+        const int32 Capacity = Faction.ControlledCellCount * Settings->PopulationPerCell;
+        const int32 TargetDensity = ComputeTargetDensity(
+            Settlement.MaxPopulationDensity, Settings->MaxEntitiesPerCell, Faction.Population, Capacity);
+        const int32 TargetPopulation = FMath::Min(TargetDensity * Cells, Settings->MaxSettlementResidents);
+        for (int32 CellIndex = 0; CellIndex < Cells && (RosterBudget > 0 || ProjectionBudget > 0); ++CellIndex) {
+            const FMythicCellCoord Cell = Settlement.RasterizedCells[CellIndex];
+            if (!Grid->IsValidCoord(Cell)) {
+                continue;
+            }
 
-        for (int32 i = 0; i < NumEntities && DespawnBudget > 0; ++i) {
-            const FMythicCellCoord &EntityCell = IdentityView[i].Cell;
+            // Spread the capped roster across the settlement instead of filling the first cells to capacity.
+            const int32 Target = ((CellIndex + 1) * TargetPopulation / Cells) - (CellIndex * TargetPopulation / Cells);
+            const int32 Missing = Target - PersistentRegistry->FindResidentsAtHome(Cell).Num();
+            const int32 ToCreate = FMath::Clamp(Missing, 0, RosterBudget);
+            for (int32 Index = 0; Index < ToCreate; ++Index) {
+                --RosterBudget;
+                FMythicIdentityFragment Identity;
+                Identity.Cell = Cell;
+                Identity.Faction = Settlement.GoverningFaction;
+                if (!FMythicNPCGenerator::CreateGeneratedIdentity(*PersistentRegistry,
+                        EMythicEntityIdentityProvenance::SettlementPopulation, Identity, Faction.Population > 50)) {
+                    continue;
+                }
+                const uint32 Seed = Identity.NameSeed;
+                FMythicArchetypeContext Archetype;
+                Archetype.WealthNorm = FMath::Clamp(Faction.Reserves.Wealth / MaxReserve, 0.0f, 1.0f);
+                Archetype.Military = FMath::Clamp(Faction.MilitaryStrength, 0.0f, 1.0f);
+                Archetype.Economy = ResolveEconomy(Settlement.Economy, Faction.BaseProduction);
+                Archetype.Biome = Grid->GetBiomeAtCell(Cell);
+                Archetype.DayFactor = DayFactor;
+                Archetype.FactionTag = Faction.FactionTag;
 
-            bool bNearPlayer = false;
-            for (const FMythicCellCoord &PlayerCell : PlayerCells) {
-                const float DistSq = static_cast<float>(
-                    FMath::Square(EntityCell.X - PlayerCell.X) + FMath::Square(EntityCell.Y - PlayerCell.Y)
-                );
-                if (DistSq <= DespawnRadiusSq) {
-                    bNearPlayer = true;
+                const FMythicArchetypeRow *ChosenRow = nullptr;
+                const FGameplayTag Role = DeriveArchetype(ArchetypeCatalog, Archetype, Seed, ChosenRow);
+                FMythicResidentRecord Resident;
+                Resident.Faction = Settlement.GoverningFaction;
+                Resident.RoleTag = Settlement.bIsHostileCamp
+                    ? HostileRoleTag : ApplyFactionGate(RoleDB, Role, Faction.FactionTag);
+                Resident.HomeCell = Cell;
+                Resident.LastCell = Cell;
+                const FMythicCellCoord NearbyWork(
+                    Cell.X + static_cast<int32>((Seed >> 4) % 3) - 1,
+                    Cell.Y + static_cast<int32>((Seed >> 8) % 3) - 1);
+                Resident.WorkCell = Settlement.RasterizedCells.Contains(NearbyWork) ? NearbyWork : Cell;
+                Resident.Name = FMythicNPCGenerator::ReconstructNameFromHash(Seed, Resident.Faction.Index).ToString();
+                Resident.VisualArchetype = Identity.VisualArchetype;
+                Resident.DemographicFlags = Identity.DemographicFlags;
+                if (!LWS->RegisterResident(Identity.EntityId, MoveTemp(Resident))) {
+                    LWS->TryRetireEntityIdentity(Identity.EntityId);
+                }
+            }
+
+            for (const FMythicEntityId &Id : PersistentRegistry->FindResidentsAtHome(Cell)) {
+                if (ProjectionBudget <= 0) {
                     break;
                 }
-            }
+                if (ActiveIdentities.Contains(Id)) {
+                    continue;
+                }
+                const FMythicResidentRecord *Resident = PersistentRegistry->FindResident(Id);
+                const FMythicPersistentEntityIdentityRecord *Record = PersistentRegistry->FindIdentityRecord(Id);
+                if (!Resident || !Record) {
+                    continue;
+                }
 
-            if (!bNearPlayer) {
-                const FMassEntityHandle DespawnEntity = ChunkContext.GetEntity(i);
-                if (PartySubsystem && PartySubsystem->IsCompanionEntity(DespawnEntity)) {
-                    continue;
+                FResidentProjection &Spawn = Projections.AddDefaulted_GetRef();
+                Spawn.Identity.EntityId = Id;
+                Spawn.Identity.NameSeed = Record->NameSeed;
+                Spawn.Identity.Cell = Grid->IsValidCoord(Resident->LastCell) ? Resident->LastCell : Cell;
+                Spawn.Identity.Faction = Resident->Faction;
+                Spawn.Identity.RoleTag = Resident->RoleTag;
+                Spawn.Identity.VisualArchetype = Resident->VisualArchetype;
+                Spawn.Identity.DemographicFlags = Resident->DemographicFlags;
+                Spawn.Schedule.HomeCell = Resident->HomeCell;
+                Spawn.Schedule.WorkCell = Resident->WorkCell;
+                if (const FMythicSpawnPoint *Point = PickPointForCell(
+                        Settlement, Spawn.Identity.Cell, PurposeForRole(Resident->RoleTag), Record->NameSeed)) {
+                    Spawn.Identity.SpawnOverridePos = Point->WorldLocation;
+                    Spawn.Identity.bHasSpawnOverride = true;
                 }
-                const EMythicEntityRetirementResult Retirement =
-                    LWS->TryRetireEntityIdentity(IdentityView[i].EntityId);
-                if (!UMythicLivingWorldSubsystem::AuthorizesLogicalEntityDestruction(
-                        Retirement)) {
-                    continue;
-                }
-                if (AMythicNPCCharacter *Actor = LWS->FindEmbodiedActor(DespawnEntity)) {
-                    Actor->Destroy();
-                }
-                LWS->UnregisterEmbodiedActor(DespawnEntity);
-                Context.Defer().DestroyEntity(DespawnEntity);
-                --DespawnBudget;
+                ActiveIdentities.Add(Id);
+                --ProjectionBudget;
             }
+        }
+    }
+    NextSettlementOffset = StartOffset + 1;
+
+    if (!Projections.IsEmpty()) {
+        Context.Defer().PushCommand<FMassDeferredCreateCommand>(
+            [Projections = MoveTemp(Projections)](FMassEntityManager &Manager) {
+                const UScriptStruct *Composition[] = {
+                    FMythicIdentityFragment::StaticStruct(),
+                    FMythicScheduleFragment::StaticStruct(),
+                    FMythicSignificanceFragment::StaticStruct(),
+                    FMythicNPCTag::StaticStruct()
+                };
+                const FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
+                TArray<FMassEntityHandle> Entities;
+                Manager.BatchCreateEntities(Archetype, Projections.Num(), Entities);
+                for (int32 Index = 0; Index < Entities.Num(); ++Index) {
+                    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entities[Index]) = Projections[Index].Identity;
+                    Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entities[Index]) = Projections[Index].Schedule;
+                }
+            });
+    }
+
+    TArray<TPair<FVector, float>, TInlineAllocator<4>> ObserverRanges;
+    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
+        const APlayerController *Controller = It->Get();
+        if (const APawn *Pawn = Controller ? Controller->GetPawn() : nullptr) {
+            const float RemovalDistance = MythicPlacement::GetPreparationDistance(*Pawn) + Grid->GetCellSize();
+            ObserverRanges.Emplace(Pawn->GetActorLocation(), FMath::Square(RemovalDistance));
+        }
+    }
+    int32 RemovalBudget = Settings->MaxDespawnsPerTick;
+    ExistingNPCQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
+        const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
+        const auto Significance = Chunk.GetFragmentView<FMythicSignificanceFragment>();
+        for (int32 Index = 0; Index < Identities.Num() && RemovalBudget > 0; ++Index) {
+            const FMythicIdentityFragment &Identity = Identities[Index];
+            const FMythicEntityId &Id = Identity.EntityId;
+            if (!PersistentRegistry->IsPermaDead(Id)) {
+                if (PersistentRegistry->FindResident(Id) || Significance[Index].Tier != EMythicSignificanceTier::Tier0_Ambient) {
+                    continue;
+                }
+                const FVector Position = Grid->CellToWorld(Identity.Cell);
+                if (ObserverRanges.ContainsByPredicate([&Position](const auto &Range) {
+                        return FVector::DistSquaredXY(Position, Range.Key) <= Range.Value;
+                    })) {
+                    continue;
+                }
+            }
+            const FMassEntityHandle Entity = Chunk.GetEntity(Index);
+            if (LWS->FindEmbodiedActor(Entity) || (PartySubsystem && PartySubsystem->IsCompanionEntity(Entity))) {
+                continue;
+            }
+            if (!UMythicLivingWorldSubsystem::AuthorizesLogicalEntityDestruction(LWS->TryRetireEntityIdentity(Id))) {
+                continue;
+            }
+            if (UMythicSocialGraph *SocialGraph = LWS->GetSocialGraph()) {
+                TArray<FMassEntityHandle> Connections;
+                SocialGraph->RemoveAllEdges(Entity, Connections);
+            }
+            Context.Defer().DestroyEntity(Entity);
+            --RemovalBudget;
         }
     });
 }

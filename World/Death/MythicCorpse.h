@@ -4,6 +4,9 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "GameplayTagContainer.h"
+#include "World/Entity/MythicEntityId.h"
+#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "Character/Appearance/MythicAppearanceTypes.h"
 #include "Interaction/IMythicInteractable.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Subsystem/SaveSystem/World/MythicSaveableActor.h"
@@ -18,12 +21,35 @@ class USphereComponent;
 class UInventoryProfile;
 class UMythicCorpseConfig;
 class AMythicPlayerController;
+class AMythicNPCCharacter;
+class USkeletalMesh;
+class USkeletalMeshComponent;
+class UMaterialInterface;
+
+USTRUCT()
+struct FMythicCorpseBodyPart {
+    GENERATED_BODY()
+
+    UPROPERTY(SaveGame)
+    TObjectPtr<USkeletalMesh> Mesh;
+
+    UPROPERTY(SaveGame)
+    FTransform RelativeTransform;
+
+    UPROPERTY(SaveGame)
+    FName AppearancePart;
+
+    UPROPERTY(SaveGame)
+    TArray<FMythicAppearanceColor> Colors;
+};
 
 USTRUCT(BlueprintType)
 struct FMythicCorpseIdentity {
     GENERATED_BODY()
 
     uint32 SourceNameHash = 0;
+    FGuid DeathIncidentId;
+    FMythicEntityId SourceEntityId;
 
     // Affiliation/faction the deceased belonged to (AI.Affiliation.*), sourced from the dying ASC's owned tags.
     UPROPERTY(BlueprintReadWrite, Category = "Corpse")
@@ -60,6 +86,16 @@ public:
 
     void ServerInitializeFromDeath(const FMythicCorpseIdentity &Identity, int32 Tier, const FTransform &DeathTransform,
                                    UMythicInventoryComponent *ContentsToAbsorb = nullptr);
+    bool ServerCaptureBody(const AMythicNPCCharacter &Source);
+    void ServerInitializeHarvest(TConstArrayView<FMythicCreatureHarvestYield> Yields);
+    void ServerPublishLoot();
+    void ServerSendLoot(AMythicPlayerController &Player, bool bOpen, const FText &Status = FText::GetEmpty()) const;
+    void ServerRefreshLoot();
+    const FMythicEntityId &GetSourceEntityId() const { return SourceEntityId; }
+    const FGuid &GetDeathIncidentId() const { return DeathIncidentId; }
+    bool HasSearchableLoot() const { return bHasSearchableLoot; }
+
+    virtual void Tick(float DeltaSeconds) override;
 
     UFUNCTION(BlueprintCallable, Category = "Corpse")
     UMythicInventoryComponent *GetContainerInventory() const { return ContainerInventory; }
@@ -182,7 +218,7 @@ protected:
 
     /** Secondary action for an unskinned creature corpse. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FMythicInteractionAction SkinAction{NSLOCTEXT("MythicInteraction", "Skin", "Skin"), 1.0f};
+    FMythicInteractionAction SkinAction{NSLOCTEXT("MythicInteraction", "Skin", "Skin")};
 
     // Squared distance within which a player may open / loot. <= 0 disables the range gate. Mirrors the container.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Corpse")
@@ -210,6 +246,12 @@ protected:
 
     UPROPERTY(Replicated, SaveGame)
     uint32 SourceNameHash = 0;
+
+    UPROPERTY(SaveGame)
+    FGuid DeathIncidentId;
+
+    UPROPERTY(SaveGame)
+    FMythicEntityId SourceEntityId;
 
     UPROPERTY(Replicated, SaveGame, BlueprintReadOnly, Category = "Corpse", meta = (AllowPrivateAccess = "true"))
     FGameplayTag Faction;
@@ -251,6 +293,31 @@ protected:
     static class AController *ResolveController(AActor *Interactor);
 
 private:
+    UFUNCTION()
+    void OnRep_BodyParts();
+
+    UPROPERTY(ReplicatedUsing = OnRep_BodyParts, SaveGame)
+    TArray<FMythicCorpseBodyPart> BodyParts;
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<USkeletalMeshComponent>> BodyMeshes;
+
+    UPROPERTY(Replicated)
+    bool bHasSearchableLoot = false;
+
+    UPROPERTY(Replicated)
+    bool bHarvestReady = false;
+
+    UPROPERTY(SaveGame)
+    TArray<FMythicCreatureHarvestYield> HarvestYields;
+
+    int32 PendingHarvestDefinitions = 0;
+    bool bHarvestDefinitionFailed = false;
+    void PrepareHarvestDefinitions();
+    bool ServerHarvest(AMythicPlayerController &Player);
+
+    float CollapseElapsed = 0.f;
+
     float EffectiveDecayLifetime = 300.0f;
     TArray<float> EffectiveThresholds;
     EMythicDecompStage EffectiveMaxRaisableStage = EMythicDecompStage::Decayed;

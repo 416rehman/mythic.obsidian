@@ -4,8 +4,10 @@
 
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 namespace MythicPersistentIdentityRegistryTests {
@@ -112,6 +114,65 @@ bool FMythicPersistentIdentitySerializationRoundTripTest::RunTest(
     if (PostLoadRecord) {
         TestEqual(TEXT("allocation sequence resumes after the saved record"),
                   PostLoadRecord->AllocationSequence, uint64{2});
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicPersistentResidentRoundTripTest,
+    "Mythic.LivingWorld.Identity.ResidentRoster",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPersistentResidentRoundTripTest::RunTest(const FString &Parameters) {
+    UMythicPersistentNPCRegistry *Registry = NewObject<UMythicPersistentNPCRegistry>();
+    const FGuid DefinitionId = FGuid::NewGuid();
+    const FMythicEntityId AuthoredId = Registry->GetOrCreateAuthoredIdentity(DefinitionId);
+    TestTrue(TEXT("An authored definition resolves to one canonical person"),
+             AuthoredId.IsValid() && Registry->GetOrCreateAuthoredIdentity(DefinitionId) == AuthoredId);
+
+    FMythicResidentRecord Resident;
+    Resident.Faction.Index = 0;
+    Resident.RoleTag = TAG_NPC_ROLE_GUARD;
+    Resident.HomeCell = FMythicCellCoord(9, 4);
+    Resident.WorkCell = FMythicCellCoord(10, 4);
+    Resident.LastCell = Resident.WorkCell;
+    Resident.Name = TEXT("Quintoric");
+    Resident.DemographicFlags = 17;
+    const FMythicEntityId ResidentId = Registry->AllocateEntityIdentity(
+        91u, EMythicEntityIdentityProvenance::SettlementPopulation);
+    TestTrue(TEXT("First roster admission succeeds"), Registry->AddResident(ResidentId, Resident));
+    TestFalse(TEXT("A person can only occupy one roster entry"), Registry->AddResident(ResidentId, Resident));
+    TestEqual(TEXT("The living resident is indexed by home"), Registry->FindResidentsAtHome(Resident.HomeCell).Num(), 1);
+
+    TestTrue(TEXT("Death commits once"), Registry->RegisterDeath(
+        ResidentId, Resident.Faction, Resident.RoleTag, Resident.LastCell, 60.0, nullptr));
+    TestEqual(TEXT("Death vacates the home without deleting the person"), Registry->FindResidentsAtHome(Resident.HomeCell).Num(), 0);
+    TestTrue(TEXT("Possessions can be claimed at the corpse"), Registry->MarkResidentPossessionsClaimed(ResidentId));
+
+    TArray<uint8> Bytes;
+    {
+        FMemoryWriter Writer(Bytes);
+        FObjectAndNameAsStringProxyArchive Archive(Writer, false);
+        Registry->Serialize(Archive);
+        TestFalse(TEXT("Roster save succeeds"), Archive.IsError());
+    }
+    UMythicPersistentNPCRegistry *Restored = NewObject<UMythicPersistentNPCRegistry>();
+    {
+        FMemoryReader Reader(Bytes);
+        FObjectAndNameAsStringProxyArchive Archive(Reader, false);
+        Restored->Serialize(Archive);
+        TestFalse(TEXT("Roster restore succeeds"), Archive.IsError());
+    }
+    TestTrue(TEXT("Authored identity survives save and reload"), Restored->GetOrCreateAuthoredIdentity(DefinitionId) == AuthoredId);
+    TestTrue(TEXT("Death remains permanent"), Restored->IsPermaDead(ResidentId));
+    TestFalse(TEXT("A reload cannot duplicate the claim"), Restored->MarkResidentPossessionsClaimed(ResidentId));
+    TestEqual(TEXT("Deceased records do not count as residents"), Restored->GetResidentCount(), 0);
+    if (const FMythicResidentRecord *SavedResident = Restored->FindResident(ResidentId)) {
+        TestEqual(TEXT("The same role and name survived"), SavedResident->RoleTag, Resident.RoleTag);
+        TestEqual(TEXT("The same role and name survived"), SavedResident->Name, Resident.Name);
+        TestTrue(TEXT("Schedule anchors survived"), SavedResident->WorkCell == Resident.WorkCell);
+    } else {
+        AddError(TEXT("Resident was missing after reload"));
     }
     return true;
 }

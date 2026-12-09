@@ -414,8 +414,9 @@ void UMythicCampsiteSubsystem::ProcessDueEvents(double CurrentTime) {
         if (bCampAlive && AnyPlayerNear(Camp.Center, Config.Events.PlayerNearRadius)) {
             LastEventTimeByAnchor.Add(FObjectKey(Anchor), CurrentTime);
             if (Pending.bHostile) {
-                DispatchAmbush(Camp, Pending.DangerTier);
-                SubmitCampChronicle(Camp.Center, true);
+                if (DispatchAmbush(Camp, Pending.DangerTier) > 0) {
+                    SubmitCampChronicle(Camp.Center, true);
+                }
             }
             else {
                 DispatchMerchant(Camp);
@@ -429,16 +430,16 @@ void UMythicCampsiteSubsystem::ProcessDueEvents(double CurrentTime) {
     }
 }
 
-void UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, int32 DangerTier) {
+int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, int32 DangerTier) {
     UWorld *World = GetWorld();
     UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
     UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
     if (!World || !NPCManager || !Config.Events.AmbushNPCType.IsValid()) {
-        return;
+        return 0;
     }
     APawn *TargetPawn = NearestPlayerPawn(Camp.Center, Config.Events.PlayerNearRadius);
     if (!TargetPawn) {
-        return;
+        return 0;
     }
 
     const int32 PackCount = MythicEncounterDefaults::DangerScaledEntityCount(
@@ -477,14 +478,15 @@ void UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, i
     }
     UE_LOG(Myth, Log, TEXT("Campsite: night ambush — %d/%d attacker(s) on the camp at %s (danger %d)"), Spawned,
            PackCount, *Camp.Center.ToCompactString(), DangerTier);
+    return Spawned;
 }
 
-void UMythicCampsiteSubsystem::DispatchMerchant(const FMythicResolvedCamp &Camp) {
+bool UMythicCampsiteSubsystem::DispatchMerchant(const FMythicResolvedCamp &Camp) {
     UWorld *World = GetWorld();
     UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
     UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
     if (!World || !NPCManager || !Config.Events.MerchantNPCType.IsValid()) {
-        return;
+        return false;
     }
     const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
     FMythicPlacementParams Params;
@@ -493,13 +495,14 @@ void UMythicCampsiteSubsystem::DispatchMerchant(const FMythicResolvedCamp &Camp)
 
     FTransform SpawnXf;
     if (!MythicPlacement::FindValidSpawn(World, Params, SpawnXf)) {
-        return;
+        return false;
     }
     const FRotator FaceFire = (Camp.Center - SpawnXf.GetLocation()).Rotation();
     AMythicNPCCharacter *Merchant =
         NPCManager->SpawnRandomNPC(Config.Events.MerchantNPCType, SpawnXf.GetLocation(), FRotator(0.0f, FaceFire.Yaw, 0.0f));
     UE_LOG(Myth, Log, TEXT("Campsite: traveling merchant %s at camp %s"),
-           Merchant ? TEXT("arrived") : TEXT("FAILED to spawn (check NPC type CONTENT)"), *Camp.Center.ToCompactString());
+           Merchant ? TEXT("arrived") : TEXT("found no valid arrival"), *Camp.Center.ToCompactString());
+    return Merchant != nullptr;
 }
 
 void UMythicCampsiteSubsystem::SubmitCampChronicle(const FVector &NearLocation, bool bDispatched) const {

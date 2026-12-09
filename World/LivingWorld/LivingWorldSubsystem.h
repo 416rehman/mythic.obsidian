@@ -34,6 +34,9 @@ class UMythicFactionDatabaseSettings;
 class UMythicTerritoryGridSettings;
 class UMythicSocialGraph;
 class UMythicSchemeEngine;
+class UMythicInventoryComponent;
+struct FMythicResidentRecord;
+struct FStreamableHandle;
 
 UCLASS()
 class MYTHIC_API UMythicLivingWorldSubsystem : public UGameInstanceSubsystem {
@@ -156,6 +159,8 @@ public:
     void EnqueuePlayerResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta);
 
     void HandlePermanentEntityDeath(const FMythicEntityId &EntityId, double WorldTime);
+    bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident);
+    bool TransferNpcPossessionsToCorpse(const FMythicEntityId &EntityId, UMythicInventoryComponent &Inventory);
 
     /**
      * Atomically checks all durable LivingWorld owners before retiring a canonical identity record. Tombstoned
@@ -211,6 +216,7 @@ private:
     bool CompleteEntityIdentityRestoreBarrier();
 
     void WarmEmbodimentPools();
+    void PreloadResidentPossessions();
 
     void OnSimCommitted();
 
@@ -219,6 +225,7 @@ private:
     void ApplySettlementSanitationPressure();
 
     TMap<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>> EmbodiedActors;
+    TSharedPtr<FStreamableHandle> ResidentPossessionLoad;
 
     TMap<TObjectPtr<UClass>, TArray<TWeakObjectPtr<AMythicNPCCharacter>>> EmbodimentPool;
 

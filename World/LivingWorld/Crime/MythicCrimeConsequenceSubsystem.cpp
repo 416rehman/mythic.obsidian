@@ -64,6 +64,20 @@ float UMythicCrimeConsequenceSubsystem::ComputeNotorietyDelta(EMythicMoralSeveri
     }
 }
 
+float UMythicCrimeConsequenceSubsystem::ComputeCrimePenalty(
+    EMythicCrimeKind Kind, EMythicMoralSeverity Severity, float BaseDelta) {
+    switch (Kind) {
+    case EMythicCrimeKind::Assault:
+        return BaseDelta;
+    case EMythicCrimeKind::Murder:
+        return 2.0f * BaseDelta;
+    case EMythicCrimeKind::None:
+        return 0.0f;
+    default:
+        return ComputeNotorietyDelta(Severity, BaseDelta);
+    }
+}
+
 bool UMythicCrimeConsequenceSubsystem::ShouldDispatchGuards(float Notoriety, float Threshold, bool bAlreadyDispatched) {
     return !bAlreadyDispatched && Notoriety >= Threshold;
 }
@@ -125,7 +139,8 @@ void UMythicCrimeConsequenceSubsystem::DrainCrimeQueue() {
             continue;
         }
 
-        const float Delta = ComputeNotorietyDelta(Crime.Severity, NotorietyBaseDelta);
+        const float TotalPenalty = ComputeCrimePenalty(Crime.Kind, Crime.Severity, NotorietyBaseDelta);
+        const float Delta = ActionSub->ConsumeAdditionalCrimePenalty(Crime, TotalPenalty);
         if (Delta <= 0.0f) {
             continue;
         }
@@ -137,13 +152,14 @@ void UMythicCrimeConsequenceSubsystem::DrainCrimeQueue() {
         const double *LastDispatch = LastGuardDispatchTime.Find(DispatchKey);
         const bool bAlreadyDispatched = LastDispatch && (Now - *LastDispatch) < GuardDispatchCooldownSeconds;
 
-        if (ShouldDispatchGuards(NotorietyNow, DispatchThreshold, bAlreadyDispatched)) {
+        if (ShouldDispatchGuards(NotorietyNow, DispatchThreshold, bAlreadyDispatched) && ActionSub->ClaimGuardDispatch(Crime)) {
             APawn *PerpPawn = Registry ? Registry->GetPawnForKey(Crime.PerpPlayerKey) : nullptr;
             const int32 Roused = DispatchGuardResponse(PerpPawn, Crime.ViolatedFaction);
             LastGuardDispatchTime.Add(DispatchKey, Now);
             UE_LOG(LogMythLivingWorld, Log,
-                   TEXT("CrimeConsequence: player '%s' crossed notoriety %.0f/%.0f with faction %d → roused %d guard(s)"),
-                   *Crime.PerpPlayerKey, NotorietyNow, DispatchThreshold, static_cast<int32>(Crime.ViolatedFaction.Index), Roused);
+                   TEXT("CrimeConsequence: incident %s reached notoriety %.0f/%.0f with faction %d and roused %d guard(s)"),
+                   *Crime.IncidentId.ToString(EGuidFormats::Short), NotorietyNow, DispatchThreshold,
+                   static_cast<int32>(Crime.ViolatedFaction.Index), Roused);
         }
     }
 

@@ -34,6 +34,9 @@
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Appearance/AppearanceTypes.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
+#include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Factions/FactionColor.h"
 #include "TimerManager.h"
@@ -53,6 +56,7 @@
 #include "AI/NPCs/MythicSocialVerbs.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "EngineUtils.h"
@@ -72,7 +76,7 @@ void AMythicNPCCharacter::SetEngagedTarget(AActor *Target) {
         return;
     }
 
-    if (!EngagedTarget) {
+    if (!EngagedTarget || bUnarmedCivilian) {
         EntityPresentationComponent->ClearObservableFact(
             MythicEntityPresentationTags::ObservableSlotBehavior);
         return;
@@ -204,14 +208,15 @@ void AMythicNPCCharacter::InitializeBrainFromNPCData() {
 }
 
 void AMythicNPCCharacter::GrantAttackAbility() {
-    if (!HasAuthority() || !AbilitySystemComponent || !AttackAbility) {
+    const TSubclassOf<UMythicGameplayAbility> RoleAttackAbility = GetAttackAbility();
+    if (!HasAuthority() || !AbilitySystemComponent || !RoleAttackAbility) {
         return;
     }
     if (AttackAbilityHandle.IsValid()) {
         return;
     }
     AttackAbilityHandle = AbilitySystemComponent->GiveAbility(
-        FGameplayAbilitySpec(AttackAbility.GetDefaultObject(), 1, INDEX_NONE, this));
+        FGameplayAbilitySpec(RoleAttackAbility.GetDefaultObject(), 1, INDEX_NONE, this));
 }
 
 void AMythicNPCCharacter::CapturePristineAttributeBases() {
@@ -517,6 +522,7 @@ void AMythicNPCCharacter::PublishIdentityTags() {
     };
 
     PublishOnce(CreatureKind);
+    PublishOnce(GetCombatSpeciesTag());
     PublishOnce(EnemyTier);
 
     // CodexBestiaryKey is the explicit override and the mapper reads it first. Without the type published too,
@@ -599,7 +605,7 @@ void AMythicNPCCharacter::ApplyCombatScaling(
     // still stamps on everyone: it is world context (loot, trade stock, XP), not a threat statement.
     float LevelHealthMult = 1.0f;
     float LevelDamageMult = 1.0f;
-    if (const UWorld *World = AttackAbility ? GetWorld() : nullptr) {
+    if (const UWorld *World = GetAttackAbility() ? GetWorld() : nullptr) {
         if (const AMythicGameState *GS = World->GetGameState<AMythicGameState>()) {
             if (!bScalingPercentilesInitialized) {
                 HealthLevelPercentile =
@@ -718,6 +724,7 @@ void AMythicNPCCharacter::OnReturnedToPool() {
         return;
     }
     PresentationLifecycle = EPresentationLifecycle::Pooled;
+    bDirectAuthoredBodyActive = false;
 
     // Revoke presentation first while the old handle still resolves for owner-grant cleanup.
     if (EntityPresentationComponent) {
@@ -753,6 +760,7 @@ void AMythicNPCCharacter::OnReturnedToPool() {
     SetActorEnableCollision(false);
     SetActorTickEnabled(false);
     ParkMovementForPool();
+    ClearAmbientAppearance();
 
     bScalingPercentilesInitialized = false;
     HealthLevelPercentile = 0.5f;
@@ -800,6 +808,7 @@ void AMythicNPCCharacter::PrepareForEmbodiment() {
     if (EntityPresentationComponent) {
         EntityPresentationComponent->AuthorityDeactivateEmbodiment();
     }
+    ClearAmbientAppearance();
     EngagedTarget = nullptr;
     CurrentActivityTag = FGameplayTag();
     Appearance = FMythicAppearance();
@@ -811,7 +820,8 @@ void AMythicNPCCharacter::PrepareForEmbodiment() {
 
 bool AMythicNPCCharacter::ActivatePreparedEmbodiment() {
     if (!HasAuthority() || !EntityPresentationComponent
-        || !EntityPresentationComponent->GetAuthorityEntityId().IsValid()) {
+        || !EntityPresentationComponent->GetAuthorityEntityId().IsValid()
+        || GetPreparedBodyStatus() != EMythicNPCBodyStatus::Ready) {
         return false;
     }
     PresentationLifecycle = EPresentationLifecycle::Managed;
@@ -846,6 +856,8 @@ const FGameplayTag &AMythicNPCCharacter::GetNPCType() const {
 }
 
 AMythicNPCCharacter::AMythicNPCCharacter() {
+    AmbientAppearanceRenderer = CreateDefaultSubobject<UMythicAppearanceRenderer>(TEXT("AmbientAppearanceRenderer"));
+    AmbientAppearanceRenderer->UsePreparedAmbientBody();
     PrimaryActorTick.bCanEverTick = false;
 
     AbilitySystemComponent = CreateDefaultSubobject<UMythicAbilitySystemComponent>("AbilitySystemComponent");
@@ -1422,6 +1434,8 @@ void AMythicNPCCharacter::GetLifetimeReplicatedProps(TArray<class FLifetimePrope
 
     DOREPLIFETIME(AMythicNPCCharacter, AbilitySystemComponent);
     DOREPLIFETIME(AMythicNPCCharacter, Appearance);
+    DOREPLIFETIME(AMythicNPCCharacter, bUsesPreparedAmbientBody);
+    DOREPLIFETIME(AMythicNPCCharacter, bUnarmedCivilian);
 }
 
 void AMythicNPCCharacter::PossessedBy(AController *NewController) {
@@ -1431,6 +1445,10 @@ void AMythicNPCCharacter::PossessedBy(AController *NewController) {
 
 void AMythicNPCCharacter::BeginPlay() {
     Super::BeginPlay();
+
+    AmbientAppearanceRenderer->OnPreparedAmbientBodyChanged.AddUObject(this, &ThisClass::RefreshLocalBodyVisibility);
+    EntityPresentationComponent->OnPresentationRevision.AddUObject(this, &ThisClass::RefreshLocalBodyCollision);
+    RefreshLocalBodyVisibility();
 
     const UMythicAgentDetailSettings *AgentDetail = GetDefault<UMythicAgentDetailSettings>();
     const FMythicAgentRotationConfig &Rotation = AgentDetail->NPCRotation;
@@ -1498,12 +1516,52 @@ void AMythicNPCCharacter::TryActivateDirectEntityPresentation() {
     const bool bAuthoredWorldActor = AuthoredWorldIdentityGuid.IsValid();
     const FGuid IdentityGuid = bAuthoredWorldActor
         ? AuthoredWorldIdentityGuid : FGuid::NewGuid();
-    const FMythicEntityId EntityId = FMythicEntityId::FromAuthorityGuid(
-        bAuthoredWorldActor ? EMythicEntityDomain::AuthoredWorld
-                            : EMythicEntityDomain::Runtime,
-        IdentityGuid);
+    const UGameInstance *GameInstance = GetGameInstance();
+    const UMythicLivingWorldSubsystem *LivingWorld = GameInstance
+        ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const bool bLivingWorldActive = LivingWorld && LivingWorld->IsSystemActive();
+    UMythicPersistentNPCRegistry *Registry = bLivingWorldActive
+        ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
+    if (bLivingWorldActive && !Registry) {
+        return;
+    }
+    if (Registry && !bAuthoredWorldActor) {
+        USkeletalMeshComponent *BodyMesh = GetMesh();
+        if (!BodyMesh || !BodyMesh->GetSkeletalMeshAsset() || !BodyMesh->GetAnimClass() || !BodyMesh->IsVisible()
+            || BodyMesh->bHiddenInGame) {
+            UE_LOG(Myth, Warning, TEXT("Runtime NPC %s has no valid authored body."), *GetNameSafe(this));
+            return;
+        }
+        FMythicPlacementParams Placement;
+        MythicPlacement::SetCapsuleDimensions(GetClass(), Placement);
+        if (MythicPlacement::CheckSpawn(GetWorld(), Placement, GetActorLocation(), this)
+            != EMythicSpawnPlacementResult::Ready) {
+            FTimerHandle Retry;
+            GetWorldTimerManager().SetTimer(Retry, this, &ThisClass::TryActivateDirectEntityPresentation, 0.5f, false);
+            return;
+        }
+    }
+    FMythicEntityId EntityId;
+    if (Registry) {
+        EntityId = bAuthoredWorldActor
+            ? Registry->GetOrCreateAuthoredIdentity(IdentityGuid)
+            : Registry->AllocateEntityIdentity(GetTypeHash(IdentityGuid), EMythicEntityIdentityProvenance::Runtime);
+        if (Registry->IsPermaDead(EntityId)) {
+            return;
+        }
+    } else {
+        EntityId = FMythicEntityId::FromAuthorityGuid(
+            bAuthoredWorldActor ? EMythicEntityDomain::AuthoredWorld : EMythicEntityDomain::Runtime, IdentityGuid);
+    }
     if (!EntityId.IsValid()) {
         return;
+    }
+    if (const auto *PresentationRegistry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>()) {
+        FMythicEntityPresentationInstance Existing;
+        if (PresentationRegistry->FindAuthorityInstance(EntityId, Existing)) {
+            UE_LOG(Myth, Warning, TEXT("Direct NPC %s already has a body for %s."), *GetNameSafe(this), *EntityId.ToDebugString());
+            return;
+        }
     }
     NPCData.EntityId = EntityId;
 
@@ -1522,7 +1580,27 @@ void AMythicNPCCharacter::TryActivateDirectEntityPresentation() {
         UE_LOG(Myth, Warning,
                TEXT("Direct entity presentation could not activate %s."),
                *GetNameSafe(this));
+        return;
     }
+    bDirectAuthoredBodyActive = Registry && bAuthoredWorldActor;
+}
+
+void AMythicNPCCharacter::RefreshDirectAuthoredLivingWorldBody() {
+    if (!HasAuthority() || !bDirectAuthoredBodyActive || !AuthoredWorldIdentityGuid.IsValid()
+        || IsHidden() || !EntityPresentationComponent
+        || EntityPresentationComponent->GetPublicIdentitySnapshot().IsActive()) {
+        return;
+    }
+    bDirectAuthoredBodyActive = false;
+    SetActorHiddenInGame(true);
+    SetActorEnableCollision(false);
+    SetActorTickEnabled(false);
+    ParkMovementForPool();
+    if (CognitiveBrain) {
+        CognitiveBrain->StopThinking();
+    }
+    PresentationLifecycle = EPresentationLifecycle::AwaitingDirectFallback;
+    TryActivateDirectEntityPresentation();
 }
 
 #if WITH_EDITOR
@@ -1590,7 +1668,34 @@ void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEn
 
     if (IdentityFrag) {
         NPCData.EntityId = IdentityFrag->EntityId;
-        ApplyAppearanceFromIdentity(*IdentityFrag);
+        const UGameInstance *GameInstance = GetGameInstance();
+        const UMythicLivingWorldSubsystem *LivingWorld = GameInstance
+            ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+        const UMythicPersistentNPCRegistry *Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
+        const FMythicPersistentEntityIdentityRecord *Record = Registry ? Registry->FindIdentityRecord(IdentityFrag->EntityId) : nullptr;
+        const EMythicEntityIdentityProvenance Provenance = Record ? Record->Provenance : EMythicEntityIdentityProvenance::Invalid;
+        const bool bGeneratedPerson = Provenance == EMythicEntityIdentityProvenance::SettlementPopulation
+            || Provenance == EMythicEntityIdentityProvenance::TerritoryPatrol
+            || Provenance == EMythicEntityIdentityProvenance::TerritoryTraveler
+            || Provenance == EMythicEntityIdentityProvenance::RouteTraveler
+            || Provenance == EMythicEntityIdentityProvenance::DynamicGroup
+            || Provenance == EMythicEntityIdentityProvenance::Encounter;
+        const FMythicResidentRecord *Resident = Registry ? Registry->FindResident(IdentityFrag->EntityId) : nullptr;
+        const FGameplayTag ResidentRole = Resident ? Resident->RoleTag : IdentityFrag->RoleTag;
+        const UMythicLivingWorldSettings *Settings = LivingWorld ? LivingWorld->GetSettings() : nullptr;
+        const bool bCombatRole = ResidentRole.MatchesTag(TAG_NPC_ROLE_GUARD) || ResidentRole.MatchesTag(TAG_NPC_ROLE_SOLDIER)
+            || ResidentRole.MatchesTag(TAG_NPC_ROLE_BANDIT)
+            || (Settings && Settings->BanditRoleTag.IsValid() && ResidentRole.MatchesTag(Settings->BanditRoleTag));
+        bUnarmedCivilian = bGeneratedPerson && ResidentRole.IsValid() && !bCombatRole;
+        if (bGeneratedPerson && UsesAmbientAppearance()) {
+            PrepareAmbientAppearance(*IdentityFrag);
+        } else {
+            ApplyAppearanceFromIdentity(*IdentityFrag);
+            USkeletalMeshComponent *BodyMesh = GetMesh();
+            bAmbientBodyRecipeInvalid = bGeneratedPerson
+                && (!BodyMesh || !BodyMesh->GetSkeletalMeshAsset() || !BodyMesh->GetAnimClass()
+                    || !BodyMesh->IsVisible() || BodyMesh->bHiddenInGame);
+        }
 
         if (EntityPresentationComponent) {
             FMythicPublicIdentitySnapshot SafeIdentity;
@@ -1603,6 +1708,94 @@ void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEn
     // Mass embodiment never passes through the NPC manager, so the level stamp happens here: the territory
     // danger at the embodiment site through the same resolver, then the scaling GE re-applies with it.
     StampCombatLevel(MythicCombat::ResolveCombatLevelAt(GetWorld(), GetActorLocation()));
+}
+
+void AMythicNPCCharacter::PrepareAmbientAppearance(const FMythicIdentityFragment &Identity) {
+    bUsesPreparedAmbientBody = true;
+    const UMythicAppearanceCatalog *Catalog = UMythicAppearanceCatalog::Get();
+    FMythicAppearancePublicState State;
+    const bool bFemale = (Identity.DemographicFlags & (1u << 4)) != 0;
+    const bool bUniformed = Identity.RoleTag == TAG_NPC_ROLE_GUARD || Identity.RoleTag == TAG_NPC_ROLE_SOLDIER;
+    bAmbientBodyRecipeInvalid = !Catalog || !GetMesh() || !GetMesh()->GetSkeletalMeshAsset()
+        || !Catalog->ResolveAmbientOutfit(Identity.NameSeed, bFemale, bUniformed, State);
+    if (bAmbientBodyRecipeInvalid) {
+        UE_LOG(Myth, Warning, TEXT("Cannot prepare a fitted appearance for %s (role %s, seed %u)."),
+               *GetNameSafe(this), *Identity.RoleTag.ToString(), Identity.NameSeed);
+        return;
+    }
+    State.Incarnation = FGuid::NewGuid();
+    State.Revision = 1;
+    AmbientAppearanceRenderer->Publish(State);
+}
+
+void AMythicNPCCharacter::ClearAmbientAppearance() {
+    bAmbientBodyRecipeInvalid = false;
+    bUnarmedCivilian = false;
+    if (bUsesPreparedAmbientBody) {
+        bUsesPreparedAmbientBody = false;
+        AmbientAppearanceRenderer->ClearPreparedAmbientBody();
+    }
+}
+
+EMythicNPCBodyStatus AMythicNPCCharacter::GetPreparedBodyStatus() const {
+    if (bAmbientBodyRecipeInvalid) {
+        return EMythicNPCBodyStatus::Invalid;
+    }
+    if (!bUsesPreparedAmbientBody && AmbientAppearanceRenderer->GetPublicState().Parts.IsEmpty()) {
+        return EMythicNPCBodyStatus::Ready;
+    }
+    if (AmbientAppearanceRenderer->HasPreparedAmbientBodyFailed()) {
+        return EMythicNPCBodyStatus::Invalid;
+    }
+    return AmbientAppearanceRenderer->IsPreparedAmbientBodyReady()
+        ? EMythicNPCBodyStatus::Ready : EMythicNPCBodyStatus::Pending;
+}
+
+bool AMythicNPCCharacter::IsBodyReadyForLocalPresentation() const {
+    return GetPreparedBodyStatus() == EMythicNPCBodyStatus::Ready;
+}
+
+void AMythicNPCCharacter::GetBodyMeshes(TArray<USkeletalMeshComponent *> &Out) const {
+    if (bUsesPreparedAmbientBody) {
+        AmbientAppearanceRenderer->GetWorldParts(Out);
+        return;
+    }
+    if (USkeletalMeshComponent *BodyMesh = GetMesh();
+        BodyMesh && BodyMesh->GetSkeletalMeshAsset() && BodyMesh->IsVisible() && !BodyMesh->bHiddenInGame) {
+        Out.AddUnique(BodyMesh);
+    }
+}
+
+void AMythicNPCCharacter::OnRep_UsesPreparedAmbientBody() {
+    RefreshLocalBodyVisibility();
+}
+
+void AMythicNPCCharacter::RefreshLocalBodyVisibility() {
+    if (HasAuthority()) {
+        return;
+    }
+    RefreshLocalBodyCollision(0);
+    if (EntityPresentationComponent) {
+        EntityPresentationComponent->RefreshLocalBodyRegistration();
+    }
+}
+
+void AMythicNPCCharacter::RefreshLocalBodyCollision(uint64) {
+    if (HasAuthority() || !EntityPresentationComponent) {
+        return;
+    }
+    const FMythicPublicIdentitySnapshot &Identity = EntityPresentationComponent->GetPublicIdentitySnapshot();
+    const bool bDead = EntityPresentationComponent->GetObservableFactsView().ContainsByPredicate(
+        [&Identity](const FMythicObservableFactItem &Fact) {
+            return Fact.Subject == Identity.Instance.Handle
+                && Fact.EmbodimentGeneration == Identity.Instance.EmbodimentGeneration
+                && Fact.FactSlotTag == MythicEntityPresentationTags::ObservableSlotLifeState
+                && Fact.ValueTag == MythicEntityPresentationTags::ObservableLifeDead;
+        });
+    const bool bAllowCollision = Identity.IsActive() && IsBodyReadyForLocalPresentation() && !bDead;
+    if (GetActorEnableCollision() != bAllowCollision) {
+        SetActorEnableCollision(bAllowCollision);
+    }
 }
 
 void AMythicNPCCharacter::BuildMassPublicIdentity(

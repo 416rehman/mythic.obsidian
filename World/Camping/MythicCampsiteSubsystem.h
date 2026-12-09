@@ -66,8 +66,8 @@ private:
     void EvaluateCampForEvents(const FMythicResolvedCamp &Camp, double Now);
     void ProcessDueEvents(double Now);
     void TelegraphEvent(const FMythicResolvedCamp &Camp, int32 DangerTier, bool bHostile, double Now);
-    void DispatchAmbush(const FMythicResolvedCamp &Camp, int32 DangerTier);
-    void DispatchMerchant(const FMythicResolvedCamp &Camp);
+    int32 DispatchAmbush(const FMythicResolvedCamp &Camp, int32 DangerTier);
+    bool DispatchMerchant(const FMythicResolvedCamp &Camp);
     void SubmitCampChronicle(const FVector &NearLocation, bool bDispatched) const;
 
     bool IsAuthority() const;

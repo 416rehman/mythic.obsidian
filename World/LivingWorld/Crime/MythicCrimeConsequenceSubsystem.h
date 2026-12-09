@@ -9,6 +9,7 @@
 class UMythicActionEventSubsystem;
 class UMythicPlayerRegistrySubsystem;
 class APawn;
+enum class EMythicCrimeKind : uint8;
 
 UCLASS()
 class MYTHIC_API UMythicCrimeConsequenceSubsystem : public UWorldSubsystem {
@@ -21,6 +22,7 @@ public:
 
 
     static float ComputeNotorietyDelta(EMythicMoralSeverity Severity, float BaseDelta);
+    static float ComputeCrimePenalty(EMythicCrimeKind Kind, EMythicMoralSeverity Severity, float BaseDelta);
 
     static bool ShouldDispatchGuards(float Notoriety, float Threshold, bool bAlreadyDispatched);
 

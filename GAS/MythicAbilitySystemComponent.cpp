@@ -8,6 +8,9 @@
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
+#include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "Input/MythicTags_Input.h"
+#include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Settings/MythicCombatSettings.h"
@@ -104,11 +107,29 @@ bool UMythicAbilitySystemComponent::CanAcceptAbilityInput() const {
 }
 
 void UMythicAbilitySystemComponent::AbilityInputTagPressed(const FGameplayTag& InputTag) {
+    AbilityInputTagPressed(InputTag, {});
+}
+
+void UMythicAbilitySystemComponent::AbilityInputTagPressed(const FGameplayTag& InputTag, FGameplayAbilitySpecHandle ExactSpec) {
     if (!InputTag.IsValid() || !CanAcceptAbilityInput() || PressedInputOwners.Contains(InputTag)) return;
     auto& Owners=PressedInputOwners.Add(InputTag);
     ABILITYLIST_SCOPE_LOCK();
     for (const auto& Spec:ActivatableAbilities.Items) {
-        if (Spec.Ability && Spec.GetDynamicSpecSourceTags().HasTagExact(InputTag)) Owners.Add(Spec.Handle);
+        if (!Spec.Ability || !Spec.GetDynamicSpecSourceTags().HasTagExact(InputTag)) {
+            continue;
+        }
+        if (ExactSpec.IsValid()) {
+            if (Spec.Handle == ExactSpec) {
+                Owners.Add(Spec.Handle);
+            }
+            continue;
+        }
+        if (InputTag == INPUT_ACTION_ATTACK && Cast<UMythicWeaponAttackAbility>(Spec.Ability)
+            && UMythicWeaponAttackAbility::ResolveAttackSourceDomain(Cast<UAttackFragment>(Spec.SourceObject.Get()))
+                == EMythicAttackSourceDomain::HarvestTool) {
+            continue;
+        }
+        Owners.Add(Spec.Handle);
     }
     // Copy before callbacks/overflow cleanup can invalidate the map entry.
     const auto Handles=Owners;

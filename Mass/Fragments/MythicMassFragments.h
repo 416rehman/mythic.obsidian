@@ -76,6 +76,19 @@ struct MYTHIC_API FMythicScheduleFragment : public FMassFragment {
 };
 
 
+enum class EMythicBodyAdmissionStage : uint8 {
+    None,
+    Requested,
+    WaitingForNavigation,
+    Occupied,
+    Protected,
+    Water,
+    Observed,
+    Preparing,
+    InvalidBody,
+    Active
+};
+
 USTRUCT()
 struct MYTHIC_API FMythicSignificanceFragment : public FMassFragment {
     GENERATED_BODY()
@@ -85,6 +98,7 @@ struct MYTHIC_API FMythicSignificanceFragment : public FMassFragment {
     EMythicSignificanceTier Tier = EMythicSignificanceTier::Tier0_Ambient;
 
     uint16 RelevantEventCount = 0;
+    EMythicBodyAdmissionStage BodyAdmissionStage = EMythicBodyAdmissionStage::None;
 
     uint8 bDirty : 1;
 

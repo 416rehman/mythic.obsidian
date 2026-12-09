@@ -12,6 +12,9 @@
 #include "UserSettings/EnhancedInputUserSettings.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Player/MythicPlayerController.h"
@@ -26,12 +29,22 @@
 #include "UI/Nameplate/MythicNameplateDirector.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
+#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Resources/MythicResourceISM.h"
 #include "TimerManager.h"
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
 
 namespace {
 constexpr float InteractionTapWindowSeconds = 0.22f;
+constexpr float PrimaryCombatAimRange = 1400.f;
+
+bool IsPrimaryCombatTarget(const APawn &Pawn, const AActor *Target) {
+    const UMythicLifeComponent *Life = Target && Target != &Pawn && !Target->IsHidden()
+        ? UMythicLifeComponent::FindHealthComponent(Target) : nullptr;
+    return Life && Life->IsInitialized() && !Life->IsDead() && !Life->IsDowned()
+        && UMythicCombatRelationshipLibrary::CanHarm(&Pawn, Target);
+}
 
 float GetInteractionTapWindow(const float HoldSeconds) {
     return FMath::Min(InteractionTapWindowSeconds, HoldSeconds * 0.5f);
@@ -219,11 +232,18 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
 }
 void UMythicControlsComponent::DispatchPress(EMythicControl C) {
     auto* PC=Player(); if (!PC) return;
-    if (C==EMythicControl::Primary && PC->HarvestFocusComponent
-        && PC->HarvestFocusComponent->TryHandlePrimaryPress()) {
-        return;
+    if (auto *ASC = AbilitySystem()) {
+        if (C == EMythicControl::Primary) {
+            DispatchPrimaryAttack(*ASC);
+            return;
+        }
+        const FGameplayTag Tag = GetAbilityInputTag(C);
+        if (Tag.IsValid()) {
+            HeldAbilitySystems.Add(C, ASC);
+            ASC->AbilityInputTagPressed(Tag);
+            return;
+        }
     }
-    if (auto* ASC=AbilitySystem()) { const auto Tag=GetAbilityInputTag(C); if (Tag.IsValid()) { HeldAbilitySystems.Add(C,ASC); ASC->AbilityInputTagPressed(Tag); return; } }
     auto* Character=Cast<ACharacter>(PC->GetPawn());
     auto* Traversal=Character ? Character->FindComponentByClass<UMythicTraversalComponent>():nullptr;
     switch(C) {
@@ -243,6 +263,78 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
     case EMythicControl::SystemMenu: if (auto* HUD=PC->FindLocalHUDLayout()) HUD->HandleEscapeAction(); break;
     default:break;
     }
+}
+
+bool UMythicControlsComponent::ShouldRoutePrimaryToHarvest(
+    bool bCombatTarget, bool bRecentCombat, bool bExactResource, bool bFocusedResource) {
+    return !bCombatTarget && (bExactResource || (!bRecentCombat && bFocusedResource));
+}
+
+void UMythicControlsComponent::DispatchPrimaryAttack(UMythicAbilitySystemComponent &ASC) {
+    AMythicPlayerController *PC = Player();
+    const APawn *Pawn = PC->GetPawn();
+    if (!Pawn || !GetWorld()) {
+        return;
+    }
+    PrimaryHarvestNode = {};
+    bExplicitPrimaryHarvestAim = false;
+    UMythicHarvestFocusComponent *Focus = PC->HarvestFocusComponent;
+    if (Focus) {
+        Focus->CancelAutoEquipHarvest();
+    }
+
+    const UMythicCombatUtilityComponent *Combat = PC->FindComponentByClass<UMythicCombatUtilityComponent>();
+    bool bCombatTarget = Combat && Combat->GetVisibleLockedInstance().IsValid();
+    const bool bRecentCombat = ASC.HasMatchingGameplayTag(GAS_STATE_INCOMBAT);
+    if (!bCombatTarget && Focus) {
+        FVector Origin;
+        FVector Direction;
+        UMythicAbilityIntentComponent *Intent = PC->FindComponentByClass<UMythicAbilityIntentComponent>();
+        bool bHasAim = Intent && Intent->TryGetAimRay(Origin, Direction);
+        if (!bHasAim && (!Intent || Intent->GetSelectedCameraMode().AbilityAimPolicy == EMythicAbilityAimPolicy::ViewCenter)) {
+            FRotator Rotation;
+            PC->GetPlayerViewPoint(Origin, Rotation);
+            Direction = Rotation.Vector();
+            bHasAim = true;
+        }
+        if (bHasAim) {
+            FHitResult AimHit;
+            const double TraceLength = FVector::Dist(Origin, Pawn->GetActorLocation())
+                + FMath::Max(PrimaryCombatAimRange, GetDefault<UMythicHarvestSettings>()->AuthoritativeRangeCentimeters);
+            const FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicPrimaryAttackAim), false, Pawn);
+            GetWorld()->LineTraceSingleByChannel(AimHit, Origin, Origin + Direction * TraceLength, ECC_Visibility, Query);
+            bCombatTarget = IsPrimaryCombatTarget(*Pawn, AimHit.GetActor());
+            const bool bHitResource = AimHit.GetComponent() && AimHit.GetComponent()->IsA<UMythicResourceISM>();
+            const bool bExactResource = !bCombatTarget && bHitResource && Focus->FocusPrimaryHit(AimHit);
+            const bool bFocusedResource = !AimHit.bBlockingHit && Focus->IsFocusedResourceNearAim(Origin, Direction);
+            if (ShouldRoutePrimaryToHarvest(bCombatTarget, bRecentCombat, bExactResource, bFocusedResource)) {
+                FGuid ToolGuid;
+                bExplicitPrimaryHarvestAim = bExactResource;
+                PrimaryHarvestNode = Focus->GetReadyHarvestTarget(ToolGuid, bExactResource);
+                const FGameplayAbilitySpecHandle Harvest = UMythicWeaponAttackAbility::FindHarvestAttackSpec(ASC, ToolGuid);
+                const FGameplayAbilitySpec *Spec = Harvest.IsValid() ? ASC.FindAbilitySpecFromHandle(Harvest) : nullptr;
+                if (PrimaryHarvestNode.IsValid() && Spec && Spec->Ability && ASC.AbilityActorInfo.IsValid()
+                    && (Spec->IsActive() || Spec->Ability->CanActivateAbility(Harvest, ASC.AbilityActorInfo.Get()))) {
+                    LastPrimaryInputRoute = TEXT("Harvest");
+                    HeldAbilitySystems.Add(EMythicControl::Primary, &ASC);
+                    ASC.AbilityInputTagPressed(INPUT_ACTION_ATTACK, Harvest);
+                    return;
+                }
+                if (Focus->TryAutoEquipForPrimaryPress(bExactResource)) {
+                    PrimaryHarvestNode = Focus->GetFocusedHarvestNode();
+                    LastPrimaryInputRoute = TEXT("EquipHarvestTool");
+                    return;
+                }
+                Focus->PlayUnavailablePrimaryFeedback();
+                PrimaryHarvestNode = {};
+                bExplicitPrimaryHarvestAim = false;
+            }
+        }
+    }
+
+    LastPrimaryInputRoute = bCombatTarget ? TEXT("CombatTarget") : bRecentCombat ? TEXT("RecentCombat") : TEXT("Weapon");
+    HeldAbilitySystems.Add(EMythicControl::Primary, &ASC);
+    ASC.AbilityInputTagPressed(INPUT_ACTION_ATTACK);
 }
 void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) {
     if (C==EMythicControl::Crouch) {
@@ -277,6 +369,8 @@ void UMythicControlsComponent::CancelHeldInput() {
     if (auto* PC=Player(); PC && PC->HarvestFocusComponent) {
         PC->HarvestFocusComponent->CancelAutoEquipHarvest();
     }
+    PrimaryHarvestNode = {};
+    bExplicitPrimaryHarvestAim = false;
     const auto Old=MoveTemp(Presses); Presses.Reset(); HeldActions.Reset();
     // Quarantine every old key before UI deactivation or gameplay callbacks can
     // reenter. A canceled opener can never leave a modal wheel without an owner.
@@ -306,9 +400,10 @@ void UMythicControlsComponent::AdvanceInput(float DeltaSeconds) {
     if (ASC && PC->HarvestFocusComponent) {
         const FGameplayAbilitySpecHandle Harvest = PC->HarvestFocusComponent->TakeAutoEquippedHarvestAttack(*ASC);
         if (Harvest.IsValid()) {
+            LastPrimaryInputRoute = TEXT("Harvest");
             if (HeldActions.FindRef(EMythicControl::Primary)>0) {
                 HeldAbilitySystems.Add(EMythicControl::Primary,ASC);
-                ASC->AbilityInputTagPressed(INPUT_ACTION_ATTACK);
+                ASC->AbilityInputTagPressed(INPUT_ACTION_ATTACK, Harvest);
             }
             else {
                 ASC->AbilityInputSpecPressed(Harvest);

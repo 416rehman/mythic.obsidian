@@ -51,7 +51,7 @@ void AMythicDesignerSpawner::BeginPlay() {
 
     if (DesignerId.IsNone()) {
         UE_LOG(LogMythLivingWorld, Warning,
-               TEXT("AMythicDesignerSpawner '%s' has no DesignerId — disabled (persistence key required)."), *GetName());
+               TEXT("AMythicDesignerSpawner '%s' has no DesignerId â€” disabled (persistence key required)."), *GetName());
         return;
     }
 
@@ -287,7 +287,7 @@ bool AMythicDesignerSpawner::GatherInputs(FMythicDesignerConditionInputs &OutInp
 void AMythicDesignerSpawner::SpawnNPC() {
     UWorld *World = GetWorld();
     if (!World || !*NPCClass) {
-        UE_LOG(LogMythLivingWorld, Warning, TEXT("DesignerSpawner '%s': cannot spawn — null world or NPCClass."),
+        UE_LOG(LogMythLivingWorld, Warning, TEXT("DesignerSpawner '%s': cannot spawn â€” null world or NPCClass."),
                *DesignerId.ToString());
         return;
     }
@@ -302,29 +302,20 @@ void AMythicDesignerSpawner::SpawnNPC() {
         return;
     }
 
-    FTransform SpawnTransform;
+    FMythicPlacementParams Params;
+    Params.CellCenterXY = GetActorLocation();
+    MythicPlacement::SetCapsuleDimensions(NPCClass.Get(), Params);
+    FTransform SpawnTransform = GetActorTransform();
     if (bUseExactPlacedTransform) {
-        SpawnTransform = GetActorTransform();
-    }
-    else {
-        FMythicPlacementParams Params;
-        Params.CellCenterXY = GetActorLocation();
-        if (const AMythicNPCCharacter *CDO = NPCClass.GetDefaultObject()) {
-            if (const UCapsuleComponent *Capsule = CDO->GetCapsuleComponent()) {
-                Params.CapsuleRadius = Capsule->GetScaledCapsuleRadius();
-                Params.CapsuleHalfHeight = Capsule->GetScaledCapsuleHalfHeight();
-            }
-        }
-        FTransform Validated;
-        if (!MythicPlacement::FindValidSpawn(World, Params, Validated)) {
+        if (MythicPlacement::CheckSpawn(World, Params, SpawnTransform.GetLocation()) != EMythicSpawnPlacementResult::Ready) {
             return;
         }
-        SpawnTransform = Validated;
+    } else if (!MythicPlacement::FindValidSpawn(World, Params, SpawnTransform)) {
+        return;
     }
 
     AMythicNPCCharacter *NPC = World->SpawnActorDeferred<AMythicNPCCharacter>(
-        NPCClass, SpawnTransform,this,nullptr,
-        ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
+        NPCClass, SpawnTransform, this, nullptr, ESpawnActorCollisionHandlingMethod::DontSpawnIfColliding);
     if (!NPC) {
         UE_LOG(LogMythLivingWorld, Warning, TEXT("DesignerSpawner '%s': SpawnActorDeferred returned null."),
                *DesignerId.ToString());

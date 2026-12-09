@@ -161,7 +161,7 @@ void UMythicEmergentQuestSubsystem::BuildDefaultRulePool() {
 
     {
         FMythicEmergentQuestRule R;
-        R.EventTagQuery = AnyOf({TAG_LIVINGWORLD_ACTION_THEFT_STEAL, TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL});
+        R.EventTagQuery = AnyOf({TAG_LIVINGWORLD_EVENT_CRIME_CONFIRMED_MURDER});
         R.MinSignificance = 0.2f;
         R.ReqPlayerRelationToPrimary = EMythicFactionRelation::Neutral;
         R.QuestKind = TAG_QUEST_EMERGENT_BOUNTY_CRIME;

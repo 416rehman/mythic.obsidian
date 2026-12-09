@@ -3,6 +3,8 @@
 #include "MythicAIController.h"
 #include "MythicNPCCharacter.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "AbilitySystemGlobals.h"
@@ -184,14 +186,17 @@ void AMythicAIController::ForceEngageTarget(AActor *Target) {
     }
 
     CurrentHostileTarget = Target;
-    if (AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetPawn())) {
+    AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetPawn());
+    if (NPC) {
         NPC->SetEngagedTarget(Target);
     }
     if (const APawn *MyPawn = GetPawn()) {
         EngageAnchorLocation = MyPawn->GetActorLocation();
     }
-    MoveToActor(Target, PursueAcceptanceRadius);
-    SetFocus(Target);
+    if (!NPC || !NPC->IsUnarmedCivilian()) {
+        MoveToActor(Target, PursueAcceptanceRadius);
+        SetFocus(Target);
+    }
     bFleeingMove = false;
     if (UWorld *World = GetWorld()) {
         World->GetTimerManager().SetTimer(AttackTimerHandle, this, &AMythicAIController::TryAttackCurrentTarget,
@@ -254,7 +259,8 @@ void AMythicAIController::TryAttackCurrentTarget() {
         }
     }
 
-    if (CommittedDesire == EMythicDesireType::Flee || CommittedDesire == EMythicDesireType::Survive) {
+    if (NPC->IsUnarmedCivilian() || CommittedDesire == EMythicDesireType::Flee
+        || CommittedDesire == EMythicDesireType::Survive) {
         if (!bFleeingMove || GetMoveStatus() != EPathFollowingStatus::Moving) {
             StopMovement();
             const FVector MyLoc = MyPawn->GetActorLocation();
@@ -694,23 +700,37 @@ void AMythicAIController::UnbindThreatEvent() {
 }
 
 void AMythicAIController::HandleThreatFromHit(const FGameplayEventData *Payload) {
-    if (!Payload) {
+    if (!HasAuthority() || !Payload) {
         return;
     }
+    AActor *DamageSource = const_cast<AActor *>(Payload->Instigator.Get());
+    APawn *AttackerPawn = nullptr;
+    AController *AttackerController = nullptr;
+    APlayerState *AttackerState = nullptr;
+    UMythicGameplayEffectContextLibrary::ResolveInstigator(DamageSource, AttackerPawn, AttackerController, AttackerState);
+    AActor *Attacker = AttackerPawn ? AttackerPawn : DamageSource;
+    if (!IsValid(Attacker) || Attacker == GetPawn()) {
+        return;
+    }
+
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    if (!Settings || !Settings->bThreatTargetingEnabled) {
-        return;
+    const float Delta = Settings && Settings->bThreatTargetingEnabled
+        ? ComputeThreatDelta(Payload->EventMagnitude, Settings->ThreatPerDamage, 0.0f) : 0.f;
+    if (Delta > 0.f) {
+        ThreatTable.FindOrAdd(Attacker) += Delta;
+        PruneThreatTable();
     }
-    AActor *Attacker = const_cast<AActor *>(Payload->Instigator.Get());
-    if (!Attacker || Attacker == GetPawn()) {
-        return;
+
+    const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetPawn());
+    const UMythicLifeComponent *Life = NPC ? NPC->LifeComponent : nullptr;
+    const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
+    if (AttackerPawn && !AttackerPawn->IsHidden() && Hit && Hit->ResolvedDamage.HealthLost > 0.f
+        && !IsValid(CurrentHostileTarget) && Life && !Life->IsDead() && !Life->IsDowned() && Life->GetHealth() > 0.f
+        && FVector::DistSquared(NPC->GetActorLocation(), AttackerPawn->GetActorLocation())
+            <= FMath::Square(NPC->GetNPCDataRef().SightRadius)
+        && LineOfSightTo(AttackerPawn)) {
+        ForceEngageTarget(AttackerPawn);
     }
-    const float Delta = ComputeThreatDelta(Payload->EventMagnitude, Settings->ThreatPerDamage, 0.0f);
-    if (Delta <= 0.0f) {
-        return;
-    }
-    ThreatTable.FindOrAdd(Attacker) += Delta;
-    PruneThreatTable();
 }
 
 void AMythicAIController::PruneThreatTable() {

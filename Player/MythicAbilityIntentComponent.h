@@ -58,6 +58,7 @@ public:
     /** Position in this local player's constrained view, normalized 0..1. No world trace. */
     UFUNCTION(BlueprintCallable, Category="Ability Aim") bool GetLocalReticlePosition(FVector2D& Position);
     bool GetReticleViewportPixel(FVector2D& Position, bool& bUsesHardwareCursor);
+    bool TryGetAimRay(FVector &Origin, FVector &Direction);
     void InitializeLocalInput(UInputComponent* Input);
     void AdvanceReticle(float DeltaSeconds);
     void ResetHeldInput();

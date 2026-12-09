@@ -8,6 +8,7 @@
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Rewards/LootReward.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "NiagaraComponent.h"
@@ -278,6 +279,9 @@ void UMythicLootManagerSubsystem::Initialize(FSubsystemCollectionBase &Collectio
     Super::Initialize(Collection);
 
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    if (Settings && !Settings->GlobalLootTable.IsNull()) {
+        GlobalLootTable = Settings->GlobalLootTable.LoadSynchronous();
+    }
     if (!Settings || Settings->DefaultWorldItemClass.IsNull()) {
         UE_LOG(Myth, Warning,
                TEXT("LootManager: DefaultWorldItemClass is not set in project settings (Mythic > Loot). World-item "

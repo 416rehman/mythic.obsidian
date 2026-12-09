@@ -202,16 +202,6 @@ void UMythicBountySubsystem::TelegraphHunt(const FString &PlayerKey, AMythicPlay
     const int32 PackCount =
         MythicBounty::HunterCountForTier(Tier, Config.BaseHunters, Config.HuntersPerTier, Config.MaxSimultaneousHunters);
 
-    if (UObjectiveTracker *Tracker = PC->GetObjectiveTracker()) {
-        if (UObjectiveDefinition *Obj = BuildBountyObjective(Tier, PackCount)) {
-            Tracker->ServerAddObjective(Obj);
-            ActiveBountyObjectives.Add(Obj);
-            while (ActiveBountyObjectives.Num() > MaxRootedObjectives) {
-                ActiveBountyObjectives.RemoveAt(0, 1, EAllowShrinking::No);
-            }
-        }
-    }
-
     SubmitBountyChronicle(Faction, PC->GetPawn(),false);
 
     FPendingBountyDispatch Pending;
@@ -257,7 +247,20 @@ void UMythicBountySubsystem::ProcessDueDispatches(double Now) {
 
         const int32 Spawned = SpawnHunters(Pair.Key, TargetPawn, Pair.Value.Tier);
         LastDispatchTime.Add(Pair.Key, Now);
-        SubmitBountyChronicle(Pair.Value.Faction, TargetPawn,true);
+        if (Spawned > 0) {
+            if (AMythicPlayerController *PC = Cast<AMythicPlayerController>(TargetPawn->GetController())) {
+                if (UObjectiveTracker *Tracker = PC->GetObjectiveTracker()) {
+                    if (UObjectiveDefinition *Objective = BuildBountyObjective(Pair.Value.Tier, Spawned)) {
+                        Tracker->ServerAddObjective(Objective);
+                        ActiveBountyObjectives.Add(Objective);
+                        if (ActiveBountyObjectives.Num() > MaxRootedObjectives) {
+                            ActiveBountyObjectives.RemoveAt(0, 1, EAllowShrinking::No);
+                        }
+                    }
+                }
+            }
+            SubmitBountyChronicle(Pair.Value.Faction, TargetPawn, true);
+        }
         Completed.Add(Pair.Key);
 
         UE_LOG(LogMythLivingWorld, Log, TEXT("Bounty: dispatched %d hunter(s) after '%s' (tier %d)"),

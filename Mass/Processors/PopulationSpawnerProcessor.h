@@ -43,4 +43,5 @@ private:
     FMassEntityQuery ExistingNPCQuery;
 
     float TimeSinceLastTick = 0.0f;
+    int32 NextSettlementOffset = 0;
 };

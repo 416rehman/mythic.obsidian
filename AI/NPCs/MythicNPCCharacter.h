@@ -32,7 +32,14 @@ class UItemDefinition;
 class UMonsterAffixPool;
 class UMythicEntityPresentationComponent;
 class UMythicContextActionDefinition;
+class UMythicAppearanceRenderer;
 struct FMassEntityHandle;
+
+enum class EMythicNPCBodyStatus : uint8 {
+    Pending,
+    Ready,
+    Invalid,
+};
 
 USTRUCT(BlueprintType)
 struct FMythicMerchantOffer {
@@ -167,6 +174,8 @@ protected:
     void OnApplyAppearance(const FMythicAppearance &Desc);
 
     virtual void ApplyAppearanceFromIdentity(const FMythicIdentityFragment &Id);
+    virtual bool UsesAmbientAppearance() const { return bUseAmbientAppearance; }
+    virtual FGameplayTag GetCombatSpeciesTag() const { return {}; }
 
 protected:
     // Fired (via FireReaction, from the PC's ClientReceiveSocialReaction — which also runs locally on a listen-host)
@@ -253,7 +262,10 @@ public:
      * baseline spawns, walks up to you and does nothing, which reads as broken AI rather than empty data.
      */
     UFUNCTION(BlueprintPure, Category = "Mythic NPC | Combat")
-    TSubclassOf<UMythicGameplayAbility> GetAttackAbility() const { return AttackAbility; }
+    TSubclassOf<UMythicGameplayAbility> GetAttackAbility() const {
+        return bUnarmedCivilian ? TSubclassOf<UMythicGameplayAbility>() : AttackAbility;
+    }
+    bool IsUnarmedCivilian() const { return bUnarmedCivilian; }
 
     // No-copy access for hot paths (perception attitude queries read the affiliation map every sense event).
     const FMythicNPCData &GetNPCDataRef() const { return NPCData; }
@@ -502,6 +514,10 @@ public:
 
     /** Activates the fully initialized presentation and reveals/collision-enables the body last; authority only. */
     bool ActivatePreparedEmbodiment();
+    virtual EMythicNPCBodyStatus GetPreparedBodyStatus() const;
+    bool IsBodyReadyForLocalPresentation() const;
+    void GetBodyMeshes(TArray<USkeletalMeshComponent *> &Out) const;
+    void RefreshDirectAuthoredLivingWorldBody();
 
     // Get the NPC Id
     UFUNCTION(BlueprintCallable, Category = "Mythic NPC | Data")
@@ -546,6 +562,29 @@ private:
     enum class EPresentationLifecycle : uint8 { AwaitingDirectFallback, Pooled, Managed };
     EPresentationLifecycle PresentationLifecycle = EPresentationLifecycle::AwaitingDirectFallback;
 
+    /** Use the fitted Polyart catalog on generated Mass bodies. Disable for an authored class with its own rig and mesh. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic NPC | Appearance")
+    bool bUseAmbientAppearance = true;
+
+    UPROPERTY(VisibleAnywhere, Category = "Mythic NPC | Appearance")
+    TObjectPtr<UMythicAppearanceRenderer> AmbientAppearanceRenderer;
+
+    UPROPERTY(ReplicatedUsing = OnRep_UsesPreparedAmbientBody)
+    bool bUsesPreparedAmbientBody = false;
+
+    UPROPERTY(Replicated)
+    bool bUnarmedCivilian = false;
+
+    bool bAmbientBodyRecipeInvalid = false;
+    bool bDirectAuthoredBodyActive = false;
+
+    UFUNCTION()
+    void OnRep_UsesPreparedAmbientBody();
+
+    void PrepareAmbientAppearance(const FMythicIdentityFragment &Identity);
+    void ClearAmbientAppearance();
+    void RefreshLocalBodyVisibility();
+    void RefreshLocalBodyCollision(uint64 PresentationRevision);
     void ConfigureEntityPresentationAnchor();
     void TryActivateDirectEntityPresentation();
 

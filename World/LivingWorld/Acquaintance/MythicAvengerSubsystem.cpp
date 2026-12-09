@@ -201,7 +201,9 @@ void UMythicAvengerSubsystem::ProcessDueDispatches(double Now) {
 
         const bool bSpawned = SpawnAvenger(Pair.Key, TargetPawn);
         LastDispatchTime.Add(Pair.Key, Now);
-        SubmitAvengerChronicle(Pair.Value.Faction, TargetPawn,true);
+        if (bSpawned) {
+            SubmitAvengerChronicle(Pair.Value.Faction, TargetPawn, true);
+        }
         Completed.Add(Pair.Key);
 
         UE_LOG(LogMythLivingWorld, Log, TEXT("Avenger: %s after '%s' (for the death of '%s')"),

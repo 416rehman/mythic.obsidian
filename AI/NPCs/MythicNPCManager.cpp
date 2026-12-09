@@ -10,6 +10,7 @@
 #include "Settings/MythicCombatSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "NPCDefinition.h"
@@ -81,13 +82,19 @@ bool UMythicNPCManager::IsAuthoritativeWorld() const {
 }
 
 AMythicNPCCharacter *UMythicNPCManager::AcquireNPC(UClass *NPCClass, const FVector &SpawnLocation, const FRotator &SpawnRotation) {
+    FMythicPlacementParams Params;
+    MythicPlacement::SetCapsuleDimensions(NPCClass, Params);
+    if (MythicPlacement::CheckSpawn(GetWorld(), Params, SpawnLocation) != EMythicSpawnPlacementResult::Ready) {
+        return nullptr;
+    }
+
     if (AMythicNPCCharacter *Pooled = GetFromPool(NPCClass)) {
         Pooled->SetActorLocationAndRotation(SpawnLocation, SpawnRotation);
         return Pooled;
     }
 
     FActorSpawnParameters SpawnInfo;
-    SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+    SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::DontSpawnIfColliding;
     return GetWorld()->SpawnActor<AMythicNPCCharacter>(NPCClass, SpawnLocation, SpawnRotation, SpawnInfo);
 }
 
@@ -212,8 +219,9 @@ AMythicNPCCharacter *UMythicNPCManager::SpawnPredefinedNPC(UNPCDefinition *NPCDe
 
     FMythicNPCData Data(NPCDef);
     Data.CombatLevel = ResolveCombatLevelAt(SpawnLocation);
-    if (!AllocateManagerIdentity(GetWorld(), Data,
-                                 EMythicEntityIdentityProvenance::AuthoredNPC)) {
+    UMythicPersistentNPCRegistry *IdentityRegistry = ResolveIdentityRegistry(GetWorld());
+    Data.EntityId = IdentityRegistry ? IdentityRegistry->GetOrCreateAuthoredIdentity(Data.NPCId) : FMythicEntityId();
+    if (!Data.EntityId.IsValid() || IdentityRegistry->IsPermaDead(Data.EntityId)) {
         return nullptr;
     }
 

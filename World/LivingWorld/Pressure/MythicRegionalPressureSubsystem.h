@@ -73,7 +73,7 @@ private:
 
     void EvaluateFarmCell(const FIntPoint &Cell, const FVector &Center, double Now);
     void ProcessDueRaids(double Now);
-    void DispatchFarmRaid(const FPendingFarmRaid &Raid);
+    bool DispatchFarmRaid(const FPendingFarmRaid &Raid);
     void SubmitFarmChronicle(const FVector &NearLocation, bool bDispatched) const;
 
     bool IsAuthority() const;

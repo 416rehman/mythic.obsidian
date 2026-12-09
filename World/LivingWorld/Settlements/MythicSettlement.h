@@ -68,10 +68,21 @@ enum class EMythicSpawnPointPurpose : uint8 {
 
 
 USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicAuthoredSpawnAnchor {
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (MakeEditWidget))
+    FVector LocalFootLocation = FVector::ZeroVector;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement")
+    EMythicSpawnPointPurpose Purpose = EMythicSpawnPointPurpose::Any;
+};
+
+USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicSpawnPoint {
     GENERATED_BODY()
 
-    /** Precomputed-valid foot position (from MythicPlacement::FindValidSpawn at generation time). */
+    /** Authored world-space foot position; validated against live navigation on each admission. */
     UPROPERTY(BlueprintReadOnly, Category = "Settlement")
     FVector WorldLocation = FVector::ZeroVector;
 
@@ -214,9 +225,9 @@ public:
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Population")
     bool bIsHostileCamp = false;
 
-    /** Number of navmesh-validated spawn points to generate PER covered cell at BeginPlay (one-time placement anchors). */
-    UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "1"))
-    int32 SpawnPointsPerCell = 4;
+    /** Optional candidate positions in settlement-local coordinates. Navigation is checked when a body is requested. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement | Population")
+    TArray<FMythicAuthoredSpawnAnchor> AuthoredSpawnAnchors;
 
 
     /**
@@ -273,5 +284,5 @@ private:
 
     static bool IsPointInsideSpline(const FVector2D &TestPoint, const TArray<FVector2D> &SplinePolygon);
 
-    void GenerateSpawnPoints(const UMythicTerritoryGrid *Grid);
+    void BuildSpawnAnchors(const UMythicTerritoryGrid& Grid);
 };

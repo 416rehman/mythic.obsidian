@@ -225,17 +225,10 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         SpawnData.Identity.Faction = Origin.Faction;
         SpawnData.Identity.Cell = Origin.Center;
 
-        const int32 SpawnSerial = PersistentRegistry->AllocateNameSeedSerial();
-        SpawnData.Identity.NameSeed = FMythicNPCGenerator::GenerateNameHash(
-            Origin.Faction.Index, Origin.Center, SpawnSerial);
-        SpawnData.Identity.EntityId = PersistentRegistry->AllocateEntityIdentity(
-            SpawnData.Identity.NameSeed,
-            EMythicEntityIdentityProvenance::RouteTraveler);
-        if (!SpawnData.Identity.EntityId.IsValid()) {
+        if (!FMythicNPCGenerator::CreateGeneratedIdentity(*PersistentRegistry,
+                EMythicEntityIdentityProvenance::RouteTraveler, SpawnData.Identity, true)) {
             continue;
         }
-        SpawnData.Identity.VisualArchetype = FMythicNPCGenerator::GenerateVisualArchetype(SpawnData.Identity.NameSeed, 8);
-        SpawnData.Identity.DemographicFlags = FMythicNPCGenerator::GenerateDemographicFlags(SpawnData.Identity.NameSeed, true);
         SpawnData.Identity.RoleTag = bCaravan ? CaravanRole : PatrolRole;
 
         const FMythicCellCoord FirstStep = StepToward(Origin.Center, Dest.Center);

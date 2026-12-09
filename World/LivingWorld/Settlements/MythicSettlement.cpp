@@ -4,7 +4,6 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Components/SplineComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -142,7 +141,7 @@ void AMythicSettlement::BeginPlay() {
             if (const UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
                 RasterizeSplineToCells(Grid);
 
-                GenerateSpawnPoints(Grid);
+                BuildSpawnAnchors(*Grid);
             }
 
             LWS->RegisterSettlement(this);
@@ -186,47 +185,19 @@ EMythicSpawnPointPurpose AMythicSettlement::DerivePurpose(const FMythicCellCoord
     return (Roll < GuardShare) ? EMythicSpawnPointPurpose::Guard : EMythicSpawnPointPurpose::Civilian;
 }
 
-void AMythicSettlement::GenerateSpawnPoints(const UMythicTerritoryGrid *Grid) {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicSettlement_GenerateSpawnPoints);
-
-    SettlementData.SpawnPoints.Reset();
-
-    UWorld *World = GetWorld();
-    if (!World || !Grid) {
-        return;
-    }
-
-    const int32 PerCell = FMath::Max(1, SpawnPointsPerCell);
-    const float CellSize = Grid->GetCellSize();
-
-    SettlementData.SpawnPoints.Reserve(SettlementData.RasterizedCells.Num() * PerCell);
-
-    for (const FMythicCellCoord &Cell : SettlementData.RasterizedCells) {
-        const FVector CellCenter = Grid->CellToWorld(Cell);
-
-        for (int32 Index = 0; Index < PerCell; ++Index) {
-            FMythicPlacementParams Params;
-            Params.CellCenterXY = CellCenter;
-            Params.ScatterRadius = CellSize * 0.5f;
-
-            FTransform OutTM;
-            if (!MythicPlacement::FindValidSpawn(World, Params, OutTM)) {
-                continue;
-            }
-
-            FMythicSpawnPoint Point;
-            Point.WorldLocation = OutTM.GetLocation();
+void AMythicSettlement::BuildSpawnAnchors(const UMythicTerritoryGrid& Grid) {
+    SettlementData.SpawnPoints.Reset(AuthoredSpawnAnchors.Num());
+    for (const FMythicAuthoredSpawnAnchor& Anchor : AuthoredSpawnAnchors) {
+        const FVector WorldLocation = GetActorTransform().TransformPosition(Anchor.LocalFootLocation);
+        const FMythicCellCoord Cell = Grid.WorldToCell(WorldLocation);
+        if (SettlementData.RasterizedCells.Contains(Cell)) {
+            FMythicSpawnPoint& Point = SettlementData.SpawnPoints.AddDefaulted_GetRef();
+            Point.WorldLocation = WorldLocation;
             Point.Cell = Cell;
-            Point.Purpose = DerivePurpose(Cell, Index, bIsHostileCamp);
-            SettlementData.SpawnPoints.Add(Point);
+            Point.Purpose = Anchor.Purpose;
         }
     }
-
-    UE_LOG(LogMythSettlement, Log, TEXT("Settlement '%s' generated %d spawn point(s) across %d cell(s)%s."),
-           *SettlementName.ToString(), SettlementData.SpawnPoints.Num(), SettlementData.RasterizedCells.Num(),
-           bIsHostileCamp ? TEXT(" [HOSTILE CAMP]") : TEXT(""));
 }
-
 void AMythicSettlement::RasterizeSplineCells(const USplineComponent *Spline, float CellWorldSize, FVector2D WorldOrigin,
                                              int32 GridWidth, int32 GridHeight, TArray<FMythicCellCoord> &OutCells) {
     OutCells.Reset();

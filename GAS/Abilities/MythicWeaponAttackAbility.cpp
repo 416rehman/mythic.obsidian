@@ -1,4 +1,6 @@
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "Input/MythicControlsComponent.h"
+#include "Input/MythicTags_Input.h"
 
 #include "Abilities/Tasks/AbilityTask_PlayMontageAndWait.h"
 #include "Abilities/Tasks/AbilityTask_WaitGameplayEvent.h"
@@ -148,7 +150,15 @@ FMythicHarvestNodeId ResolveReadyHarvestTarget(
     const UMythicHarvestFocusComponent *Focus = Controller
         ? Controller->FindComponentByClass<UMythicHarvestFocusComponent>()
         : nullptr;
-    return Focus ? Focus->GetReadyHarvestTarget(OutToolItemGuid) : FMythicHarvestNodeId();
+    const UMythicControlsComponent *Controls = Controller ? Controller->FindComponentByClass<UMythicControlsComponent>() : nullptr;
+    const FMythicHarvestNodeId Node = Focus
+        ? Focus->GetReadyHarvestTarget(OutToolItemGuid, Controls && Controls->HasExplicitPrimaryHarvestAim())
+        : FMythicHarvestNodeId();
+    if (Controls && Controls->GetPrimaryHarvestNode().IsValid() && Controls->GetPrimaryHarvestNode() != Node) {
+        OutToolItemGuid.Invalidate();
+        return {};
+    }
+    return Node;
 }
 
 bool GatherMontageSectionNames(const UAnimMontage *Montage,
@@ -579,36 +589,25 @@ void UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(
         });
 }
 
-bool UMythicWeaponAttackAbility::IsPreferredAttackSourceForPress(
-    const FGameplayAbilitySpecHandle Handle,
-    const FGameplayAbilityActorInfo *ActorInfo,
-    const EMythicAttackSourceDomain SourceDomain) const {
-    const UAttackFragment *Fragment = ResolveAttackFragment(Handle, ActorInfo);
-    if (Fragment && Fragment->IsSecondaryAttack()) {
-        return SourceDomain == EMythicAttackSourceDomain::Weapon;
-    }
-
-    FGuid ToolItemGuid;
-    if (!ResolveReadyHarvestTarget(ActorInfo, ToolItemGuid).IsValid()) {
-        return SourceDomain == EMythicAttackSourceDomain::Weapon;
-    }
-
-    const UAbilitySystemComponent *ASC = ActorInfo->AbilitySystemComponent.Get();
-    const FGameplayAbilitySpecHandle HarvestSpec = FindHarvestAttackSpec(*ASC, ToolItemGuid);
-    return HarvestSpec.IsValid() ? HarvestSpec == Handle : SourceDomain == EMythicAttackSourceDomain::Weapon;
-}
-
 FGameplayAbilitySpecHandle UMythicWeaponAttackAbility::FindHarvestAttackSpec(
     const UAbilitySystemComponent &ASC, const FGuid &ToolItemGuid) {
+    if (!ToolItemGuid.IsValid()) {
+        return {};
+    }
+    FGameplayAbilitySpecHandle Found;
     for (const FGameplayAbilitySpec &Spec : ASC.GetActivatableAbilities()) {
         const UAttackFragment *ToolAttack = Cast<UAttackFragment>(Spec.SourceObject.Get());
-        if (Cast<UMythicWeaponAttackAbility>(Spec.Ability)
+        if (!Spec.PendingRemove && Spec.GetDynamicSpecSourceTags().HasTagExact(INPUT_ACTION_ATTACK)
+            && Cast<UMythicWeaponAttackAbility>(Spec.Ability) && ToolAttack && !ToolAttack->IsSecondaryAttack()
             && ResolveAttackSourceDomain(ToolAttack) == EMythicAttackSourceDomain::HarvestTool
             && ToolAttack->GetOwningItemInstance()->GetItemInstanceGuid() == ToolItemGuid) {
-            return Spec.Handle;
+            if (Found.IsValid()) {
+                return {};
+            }
+            Found = Spec.Handle;
         }
     }
-    return {};
+    return Found;
 }
 
 UAnimMontage *UMythicWeaponAttackAbility::ResolveHarvestFamilyMontage(
@@ -715,11 +714,10 @@ bool UMythicWeaponAttackAbility::CanActivateAbility(
                *GetPathName(), *GetNameSafe(SourceItem));
         return false;
     }
-    // A weapon and every slotted tool bind the same attack input, so exactly one granted spec must answer a press.
-    // The owner arbitrates using its prompt. Authority validates the nominated node before playing a tool swing.
-    if (ActorInfo->IsLocallyControlled()
-        && !IsPreferredAttackSourceForPress(Handle, ActorInfo, SourceDomain)) {
-        return false;
+    if (SourceDomain == EMythicAttackSourceDomain::HarvestTool && ActorInfo->IsLocallyControlled()) {
+        FGuid ToolItemGuid;
+        return ResolveReadyHarvestTarget(ActorInfo, ToolItemGuid).IsValid()
+            && ToolItemGuid == SourceItem->GetItemInstanceGuid();
     }
     return true;
 }

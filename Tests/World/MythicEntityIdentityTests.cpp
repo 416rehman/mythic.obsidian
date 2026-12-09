@@ -21,6 +21,9 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
+#include "World/LivingWorld/LivingWorldSettings.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 struct FMythicDirectEntityPresentationTestAccess {
     static void SetAuthoredIdentity(AMythicNPCCharacter &NPC,
@@ -127,12 +130,21 @@ public:
 
         for (const auto& Weak : Warmed) CheckParked(Weak.Get(), true);
         if (Stage == 0) {
+            const auto* LivingWorld = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+            const auto* Registry = LivingWorld && LivingWorld->IsSystemActive() ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
+            const FMythicEntityId DirectId = Presentation(Direct.Get())->GetAuthorityEntityId();
+            const FMythicEntityId AuthoredId = Presentation(Authored.Get())->GetAuthorityEntityId();
             Test->TestTrue(TEXT("ordinary runtime spawn still activates through its real deferred timer"),
-                Presentation(Direct.Get())->GetPublicIdentitySnapshot().IsActive()
-                && Presentation(Direct.Get())->GetAuthorityEntityId().GetDomain() == EMythicEntityDomain::Runtime);
+                Presentation(Direct.Get())->GetPublicIdentitySnapshot().IsActive());
             Test->TestTrue(TEXT("ordinary placed spawn retains its authored identity through BeginPlay"),
-                Presentation(Authored.Get())->GetPublicIdentitySnapshot().IsActive()
-                && Presentation(Authored.Get())->GetAuthorityEntityId().GetDomain() == EMythicEntityDomain::AuthoredWorld);
+                Presentation(Authored.Get())->GetPublicIdentitySnapshot().IsActive());
+            if (Registry) {
+                Test->TestTrue(TEXT("runtime and placed NPCs use canonical LivingWorld IDs in an active simulation"),
+                    Registry->ContainsEntityIdentity(DirectId) && Registry->ContainsEntityIdentity(AuthoredId));
+            } else {
+                Test->TestEqual(TEXT("an isolated runtime body uses its runtime domain"), DirectId.GetDomain(), EMythicEntityDomain::Runtime);
+                Test->TestEqual(TEXT("an isolated placed body uses its authored domain"), AuthoredId.GetDomain(), EMythicEntityDomain::AuthoredWorld);
+            }
             Test->TestTrue(TEXT("canonical activation before BeginPlay stays active and collidable"),
                 Presentation(Active.Get())->GetPublicIdentitySnapshot().IsActive()
                 && Presentation(Active.Get())->GetPresentationInstance() == ActiveInstance
@@ -232,7 +244,12 @@ bool FMythicPoolStartupPresentationTest::RunTest(const FString&) {
     Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto* WarmNPC = World->SpawnActor<AMythicNPCCharacter>(FVector(1000, 0, 500), FRotator::ZeroRotator, Spawn);
     auto* WarmCreature = World->SpawnActor<AMythicCreatureCharacter>(FVector(2000, 0, 500), FRotator::ZeroRotator, Spawn);
-    auto* Direct = World->SpawnActor<AMythicNPCCharacter>(FVector(3000, 0, 500), FRotator::ZeroRotator, Spawn);
+    const auto* LivingWorld = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* Settings = LivingWorld ? LivingWorld->GetSettings() : nullptr;
+    UClass* DirectClass = Settings ? Settings->EmbodiedNPCClass.LoadSynchronous() : AMythicNPCCharacter::StaticClass();
+    auto* Direct = DirectClass
+        ? World->SpawnActor<AMythicNPCCharacter>(DirectClass, FVector(3000, 0, 500), FRotator::ZeroRotator, Spawn)
+        : nullptr;
     auto* Authored = World->SpawnActor<AMythicNPCCharacter>(FVector(4000, 0, 500), FRotator::ZeroRotator, Spawn);
     auto* Prepared = World->SpawnActor<AMythicNPCCharacter>(FVector(5000, 0, 500), FRotator::ZeroRotator, Spawn);
     auto* Active = World->SpawnActor<AMythicNPCCharacter>(FVector(7000, 0, 500), FRotator::ZeroRotator, Spawn);
