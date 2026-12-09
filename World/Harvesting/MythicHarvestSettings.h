@@ -5,8 +5,6 @@
 #include "Engine/EngineTypes.h"
 #include "MythicHarvestSettings.generated.h"
 
-class UInputAction;
-class UInputMappingContext;
 class UMythicHarvestPromptWidget;
 
 /** Cross-cutting authority, replication, and feedback policy shared by every harvestable definition. */
@@ -79,29 +77,6 @@ public:
      */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Work", meta = (ClampMin = "0.0001"))
     float MaximumWorkMultiplier = 100.0f;
-
-    /**
-     * Settings-owned typed Interact action installed by the local focus component only while one exact resource
-     * instance is focused; Blueprint may display its glyph, null/load failure disables contextual input without
-     * mutation, and no hardcoded key or asset path is used.
-     */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Focus|Input")
-    TSoftObjectPtr<UInputAction> ContextInteractAction;
-
-    /**
-     * Settings-owned typed mapping context installed locally at higher priority only during exact resource focus;
-     * Blueprint may inspect it, null/load failure disables the contextual mapping without gameplay mutation, and no
-     * hardcoded key or asset path is used.
-     */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Focus|Input")
-    TSoftObjectPtr<UInputMappingContext> ContextMappingContext;
-
-    /**
-     * Client-owned priority used while installing ContextMappingContext for exact resource focus; it has local input
-     * side effects only, nonpositive values fail validation, and units are Enhanced Input mapping-priority steps.
-     */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Focus|Input", meta = (ClampMin = "1"))
-    int32 ContextMappingPriority = 100;
 
     /**
      * Client-owned interval between cheap local focus scans; the server never trusts this cadence, nonpositive or

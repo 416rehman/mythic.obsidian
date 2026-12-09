@@ -1,6 +1,7 @@
 #include "MythicLootManagerSubsystem.h"
 
 #include "Player/MythicPlayerController.h"
+#include "Interaction/MythicInteractionComponent.h"
 #include "../Loot/MythicWorldItem.h"
 #include "Engine/World.h"
 #include "GameFramework/GameState.h"
@@ -11,7 +12,15 @@
 #include "Settings/MythicDeveloperSettings.h"
 #include "NiagaraComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "Sound/SoundBase.h"
 #include "TimerManager.h"
+
+namespace {
+constexpr float DismantleMinVolume = 0.66f;
+constexpr float DismantleMaxVolume = 0.73f;
+constexpr float DismantleMinPitch = 0.85f;
+constexpr float DismantleMaxPitch = 0.95f;
+}
 
 UMythicItemInstance *UMythicLootManagerSubsystem::Create(UItemDefinition *item_def, int32 quantity_if_stackable, AController *TargetRecipient, int32 level) {
     if (!item_def) {
@@ -110,7 +119,8 @@ AMythicWorldItem *UMythicLootManagerSubsystem::CreateAndGive(UItemDefinition *It
     return Inventory->AddItem(ItemInstance, TargetRecipient);
 }
 
-AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(UMythicItemInstance *item, const FVector &location, float radius, AController *TargetRecipient) {
+AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
+    UMythicItemInstance *item, const FVector &location, float radius, AController *TargetRecipient, bool bAllowAutoPickup) {
     if (!DefaultWorldItemClass) {
         UE_LOG(Myth, Warning, TEXT("Default world item class is not configured in Mythic developer settings."));
         return nullptr;
@@ -149,6 +159,9 @@ AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(UMythicItemInstance *item, 
 
     WorldItem->bOnlyRelevantToOwner = TargetRecipient != nullptr;
     WorldItem->SetTargetRecipient(TargetRecipient);
+    if (!bAllowAutoPickup) {
+        WorldItem->DisableAutomaticPickup();
+    }
 
     WorldItem->SetItemInstance(item);
 
@@ -281,24 +294,60 @@ void UMythicLootManagerSubsystem::Initialize(FSubsystemCollectionBase &Collectio
     UE_LOG(Myth, Log, TEXT("LootManager: world-item class resolved to %s."), *DefaultWorldItemClass->GetName());
 }
 
-void UMythicLootManagerSubsystem::DestroyWorldItem(AMythicWorldItem *WorldItem, AController *Controller) {
+bool UMythicLootManagerSubsystem::DestroyWorldItem(AMythicWorldItem *WorldItem, AController *Controller) {
     if (!WorldItem) {
         UE_LOG(Myth, Warning, TEXT("WorldItem is null"));
-        return;
+        return false;
     }
 
     if (!Controller) {
         UE_LOG(Myth, Warning, TEXT("Controller is null"));
+        return false;
+    }
+
+
+    const APawn *Pawn = Controller->GetPawn();
+    if (Controller->HasAuthority() && IsValid(Pawn) && IsValid(WorldItem) && !WorldItem->IsActorBeingDestroyed()
+        && UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *WorldItem)
+        && (!WorldItem->GetTargetRecipient() || WorldItem->GetTargetRecipient() == Controller)) {
+        return WorldItem->Destroy();
+    }
+    UE_LOG(Myth, Warning, TEXT("Player %s does not have permission to destroy WorldItem"), *Controller->GetName());
+    return false;
+}
+
+void UMythicLootManagerSubsystem::PlayDismantleSound(
+    APlayerController &Controller, TConstArrayView<TObjectPtr<USoundBase>> Sounds) {
+    const TWeakObjectPtr<APlayerController> ControllerKey(&Controller);
+    const TWeakObjectPtr<USoundBase> *Previous = LastDismantleSounds.Find(ControllerKey);
+    USoundBase *PreviousSound = Previous ? Previous->Get() : nullptr;
+    USoundBase *RepeatedSound = nullptr;
+    TArray<USoundBase *, TInlineAllocator<4>> Alternatives;
+    for (USoundBase *Sound : Sounds) {
+        if (Sound) {
+            if (Sound == PreviousSound) {
+                RepeatedSound = Sound;
+            } else {
+                Alternatives.Add(Sound);
+            }
+        }
+    }
+    USoundBase *Sound = Alternatives.IsEmpty()
+        ? RepeatedSound : Alternatives[FMath::RandHelper(Alternatives.Num())];
+    if (!Sound) {
         return;
     }
 
-
-    if (!WorldItem->GetTargetRecipient() || WorldItem->GetTargetRecipient() == Controller) {
-        WorldItem->Destroy();
+    if (!Previous) {
+        for (auto It = LastDismantleSounds.CreateIterator(); It; ++It) {
+            if (!It.Key().IsValid()) {
+                It.RemoveCurrent();
+            }
+        }
     }
-    else {
-        UE_LOG(Myth, Warning, TEXT("Player %s does not have permission to destroy WorldItem"), *Controller->GetName());
-    }
+    LastDismantleSounds.Add(ControllerKey, Sound);
+    Controller.ClientPlaySound(Sound, FMath::FRandRange(DismantleMinVolume, DismantleMaxVolume),
+                               FMath::FRandRange(DismantleMinPitch, DismantleMaxPitch));
 }
 
 bool UMythicLootManagerSubsystem::ShouldCreateSubsystem(UObject *Outer) const {

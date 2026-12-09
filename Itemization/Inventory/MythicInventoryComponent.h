@@ -215,6 +215,8 @@ public:
         bool bFromPlayer = false,
         const UMythicItemInstance *IgnoredUniqueItem = nullptr) const;
 
+    bool HasRoomForPickup(UMythicItemInstance *Item) const;
+
     static bool MeetsEquipRequirement(const FGameplayTag &RequiredTag, const FGameplayTagContainer &OwnerTags);
 
     bool SlotWhitelistAccepts(int32 SlotIndex, const UMythicItemInstance *Inst) const;
@@ -294,7 +296,7 @@ public:
 
     /**
      * Performs the same identity, permission, compatibility, merge, and swap checks as TryPlayerMoveItem without
-     * mutating either inventory. Presentation code uses this seam so selectable destinations cannot drift from authority.
+     * mutating either inventory. Presentation may inspect replicated state; authority revalidates before any mutation.
      */
     EMythicInventoryActionResult ValidatePlayerMoveItem(
         const FMythicInventorySourceLocator &Source,
@@ -318,9 +320,11 @@ public:
         int32 &OutQuantityDropped,
         AMythicWorldItem *&OutWorldItem);
 
-    // Picks up a WorldItem. Returns the amount of items (stacks) that were picked up.
     UFUNCTION(BlueprintCallable, Server, Reliable, BlueprintAuthorityOnly, Category = "Slots")
     void PickupItem(AMythicWorldItem *world_item);
+
+    /** Transfers a reachable world item on the server. Succeeds if at least one unit is collected. */
+    EMythicInventoryActionResult TryPickupWorldItem(AMythicWorldItem *WorldItem, bool bNotifyOnFullRejection);
 
 
     // Adds new slots of the given definition to the inventory.
@@ -424,12 +428,17 @@ protected:
     static bool ValidateFinalSlotLayout(TConstArrayView<FStagedSlotMutation> Mutations);
     UMythicAffixApplicationComponent *ResolveAffixApplicationComponent() const;
 
+    // Only the const presentation preflight may inspect client replicas. All mutation callers keep Authority.
+    enum class ELocatorResolveMode : uint8 { Authority, ReplicatedPresentation };
+
     EMythicInventoryActionResult ResolveSourceLocator(
         const FMythicInventorySourceLocator &Source,
-        UMythicItemInstance *&OutItem) const;
+        UMythicItemInstance *&OutItem,
+        ELocatorResolveMode Mode = ELocatorResolveMode::Authority) const;
     EMythicInventoryActionResult ResolveTargetLocator(
         const FMythicInventoryTargetLocator &Target,
-        UMythicItemInstance *&OutOccupant) const;
+        UMythicItemInstance *&OutOccupant,
+        ELocatorResolveMode Mode = ELocatorResolveMode::Authority) const;
 
     bool DestroySlot(int32 SlotIndex);
 

@@ -10,6 +10,7 @@
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 
 #include "Mythic/Mythic.h"
+#include "Mythic/GameModes/GameState/MythicGameState.h"
 #include "Mythic/Player/MythicPlayerState.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameStateBase.h"
@@ -602,6 +603,9 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
         if (const UMythicWorldStateSubsystem *WorldState = FlagWorld->GetSubsystem<UMythicWorldStateSubsystem>()) {
             WorldData.WorldFlags = WorldState->GetWorldFlags();
         }
+        if (const AMythicGameState *GS = FlagWorld->GetGameState<AMythicGameState>()) {
+            WorldData.SessionRules = GS->GetPersistentSessionRules();
+        }
     }
 
     UMythicSaveGame *SaveObj = Cast<UMythicSaveGame>(UGameplayStatics::CreateSaveGameObject(UMythicSaveGame::StaticClass()));
@@ -852,6 +856,11 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(const FString &SlotN
                 for (const FGameplayTag &Flag : Data.WorldFlags) {
                     WorldState->ServerSetFlag(Flag);
                 }
+            }
+        }
+        if (!Data.SessionRules.IsEmpty()) {
+            if (AMythicGameState *GS = World->GetGameState<AMythicGameState>()) {
+                GS->AuthorityRestoreSessionRules(Data.SessionRules);
             }
         }
 

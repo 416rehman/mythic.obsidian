@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Engine/AssetManagerTypes.h"
 #include "GameplayTagContainer.h"
+#include "Blueprint/WidgetNavigation.h"
 #include "Components/ListViewBase.h"
 #include "Engine/TimerHandle.h"
 #include "FieldNotificationId.h"
@@ -57,12 +58,6 @@ class UMythicCharacterPageWidget;
 /** Local commands shared by clickable inventory controls and controller input. */
 UENUM()
 enum class EMythicInventoryUICommand : uint8 {
-    EquipOrUnequip,
-    Use,
-    BeginMove,
-    Split,
-    Drop,
-    ToggleJunk,
     SortByRarity,
     SortByType,
     SortByName,
@@ -76,7 +71,7 @@ enum class EMythicInventoryUICommand : uint8 {
     Cancel,
 };
 
-/** Payload-bearing click bridge for menu rows built from the project UI kit. */
+/** Click bridge for inventory controls built from the project UI kit. */
 UCLASS()
 class MYTHIC_API UMythicInventoryActionClickProxy : public UObject {
     GENERATED_BODY()
@@ -87,9 +82,6 @@ public:
 
     UPROPERTY()
     EMythicInventoryUICommand Command = EMythicInventoryUICommand::Cancel;
-
-    UPROPERTY()
-    int32 Payload = INDEX_NONE;
 
     UFUNCTION()
     void HandleClicked();
@@ -163,9 +155,18 @@ protected:
     UFUNCTION()
     void HandlePrimaryInventoryAction();
 
-    /** Opens the complete controller-navigable action menu for the selected item. */
+    /** Unequips the rune in the focused socket. */
     UFUNCTION()
-    void HandleInventoryActionsAction();
+    void HandleUnequipFocusedRuneSocket();
+
+    UFUNCTION()
+    void HandleToggleInventoryJunk();
+
+    UFUNCTION()
+    void HandleMoveInventoryAction();
+
+    UFUNCTION()
+    void HandleDropInventoryAction();
 
     /** Cycles the exact equipment target used by both inline comparison and Equip. */
     UFUNCTION()
@@ -256,11 +257,20 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inventory|Input")
     TSoftObjectPtr<UInputAction> InventoryPrimaryInputAction;
 
-    /** Opens the selected item's complete action list: F/X. */
+    /** Unequips a focused rune: F/X. Shared with the equipment pickers. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inventory|Input")
     TSoftObjectPtr<UInputAction> InventoryActionsInputAction;
 
-    /** Cycles the exact compatible equipment target: Left Shift/Y. Comparison updates inline in Item Details. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inventory|Input")
+    TSoftObjectPtr<UInputAction> InventoryJunkInputAction;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inventory|Input")
+    TSoftObjectPtr<UInputAction> InventoryMoveInputAction;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inventory|Input")
+    TSoftObjectPtr<UInputAction> InventoryDropInputAction;
+
+    /** Cycles the compatible equipment target with Left Shift. Comparison updates inline in Item Details. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inventory|Input")
     TSoftObjectPtr<UInputAction> InventoryCompareInputAction;
 
@@ -272,7 +282,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inventory|Input")
     TSoftObjectPtr<UInputAction> InventoryNextCategoryInputAction;
 
-    /** Opens the selected category's sort choices: R/Left Stick Click. */
+    /** Opens the selected category's sort choices with R. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inventory|Input")
     TSoftObjectPtr<UInputAction> InventorySortInputAction;
 
@@ -393,16 +403,9 @@ private:
 
     enum class EInventoryPageState : uint8 {
         Browsing,
-        Context,
         MoveTarget,
         Quantity,
         Sort,
-    };
-
-    enum class EQuantityPurpose : uint8 {
-        None,
-        Split,
-        Drop,
     };
 
     /** Stable authored identity for a repeated equipment slot, independent of its current absolute array index. */
@@ -510,6 +513,13 @@ private:
 
     /** Sets the borrowed bag to wrap onto new rows; the shared asset stays horizontal for equipment strips. */
     void WrapBorrowedBag(class UWidget *Inventory);
+    void ConnectInventoryFooter(UWidget *Bag, UWidget *LastEquipmentStrip);
+    void RestoreInventoryFooterNavigation();
+    TMap<TWeakObjectPtr<UWidget>, FWidgetNavigationData> BorrowedFooterDownRules;
+
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicInventoryFooterNavigationTest;
+#endif
 
     /** Makes the borrowed bag wrap to its column; the shared asset stays neutral for the equipment rows. */
     void ReturnInventory();
@@ -535,20 +545,19 @@ private:
     void ResetInventoryInteractionState();
     void RefreshInventoryActionBar();
     void RefreshDetailsForSelection();
-    void ExecuteInventoryUICommand(EMythicInventoryUICommand Command, int32 Payload);
+    void ExecuteInventoryUICommand(EMythicInventoryUICommand Command);
 
-    void OpenContextMenu();
     void OpenSortMenu();
-    void OpenQuantityPanel(EQuantityPurpose Purpose);
+    void OpenDropQuantityPanel();
+    void PositionInventoryModal(UItemSlotVM *AnchorSlot);
     void CloseInventoryModal(bool bRestoreSourceSelection = true);
     void ClearModalOptions();
-    UWidget *AddModalCommand(const FText &Label, EMythicInventoryUICommand Command,
-                             int32 Payload = INDEX_NONE, bool bEnabled = true,
-                             const FText &Tooltip = FText::GetEmpty(),
-                             bool bRequiresHold = false);
+    UWidget *AddModalCommand(const FText &Label, EMythicInventoryUICommand Command);
     void SetFeedback(const FText &Message, bool bIsError = false);
 
     UItemSlotVM *GetSelectedSlot() const;
+    UItemSlotVM *GetBrowsingActionSlot() const;
+    UItemSlotVM *SelectInventoryShortcutSlot();
     UMythicInventoryComponent *GetInventoryComponent() const;
     bool BuildSourceLocator(struct FMythicInventorySourceLocator &OutSource) const;
     bool BuildTargetLocator(int32 SlotIndex, struct FMythicInventoryTargetLocator &OutTarget) const;
@@ -565,7 +574,6 @@ private:
     void ConfirmMoveTarget();
     void SubmitMoveToSlot(int32 TargetSlotIndex);
     void SubmitUse();
-    void SubmitSplit(int32 Quantity);
     void SubmitDrop(int32 Quantity);
     void SubmitSetJunk();
     void SubmitSort(int32 SortModeValue);
@@ -598,14 +606,16 @@ private:
     FDelegateHandle BagTabHandle;
 
     FInputActionBindingHandle PrimaryBinding;
-    FInputActionBindingHandle ActionsBinding;
+    FInputActionBindingHandle RuneUnequipBinding;
+    FInputActionBindingHandle JunkBinding;
+    FInputActionBindingHandle MoveBinding;
+    FInputActionBindingHandle DropBinding;
     FInputActionBindingHandle CompareBinding;
     FInputActionBindingHandle PreviousCategoryBinding;
     FInputActionBindingHandle NextCategoryBinding;
     FInputActionBindingHandle SortBinding;
 
     EInventoryPageState InventoryPageState = EInventoryPageState::Browsing;
-    EQuantityPurpose QuantityPurpose = EQuantityPurpose::None;
     int32 QuantityValue = 1;
     int32 QuantityMaximum = 1;
     int32 ActiveTargetSlotIndex = INDEX_NONE;
@@ -640,7 +650,13 @@ private:
     TObjectPtr<UMythicBoundActionButton> PrimaryActionButton;
 
     UPROPERTY(Transient)
-    TObjectPtr<UMythicBoundActionButton> ActionsActionButton;
+    TObjectPtr<UMythicBoundActionButton> JunkActionButton;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicBoundActionButton> MoveActionButton;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicBoundActionButton> DropActionButton;
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicBoundActionButton> TargetActionButton;
@@ -679,6 +695,8 @@ private:
     void ScheduleDetailsPosition(UItemSlotVM *SlotVM);
 
     void PositionDetailsBeside(UItemSlotVM *SlotVM);
+    void PositionBesideSlot(UWidget *Surface, UItemSlotVM *SlotVM,
+        FVector2D FallbackSize, float Gap) const;
 
     TArray<TWeakObjectPtr<class UListViewBase>> BoundSlotLists;
 

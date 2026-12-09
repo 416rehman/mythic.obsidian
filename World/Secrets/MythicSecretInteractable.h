@@ -9,7 +9,6 @@
 
 class UStaticMeshComponent;
 class USceneComponent;
-class UCommonGenericInputActionDataTable;
 class AController;
 
 UCLASS()
@@ -56,10 +55,7 @@ protected:
 
     // Interaction prompt data (matches the container/station/toggleable pattern).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName PrimaryInteractionName = FName("Examine");
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Examine", "Examine")};
 
 private:
     static AController *ResolveInteractorController(AActor *Interactor);

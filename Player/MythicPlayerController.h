@@ -32,6 +32,10 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(
     const FMythicInventoryActionSubmission &,
     Submission);
 
+DECLARE_DELEGATE_RetVal_FourParams(
+    bool, FMythicContextActionRejected, const FMythicEntityPresentationInstance &,
+    FGameplayTag, const FText &, bool);
+
 class UMythicItemInstance;
 class UMythicHarvestFocusComponent;
 class UMythicContextActionDefinition;
@@ -556,13 +560,18 @@ public:
     UFUNCTION(Server, Reliable, Category = "World Presentation|Context Actions")
     void ServerRequestContextActionOfferRefresh(FMythicEntityPresentationInstance Subject);
 
-    /** Delivers a safe Context.Action.Reason.* rejection category to the owning client without private world truth. */
+    /** Delivers a safe rejection reason for the exact contextual action attempted by this client. */
     UFUNCTION(Client, Reliable, Category = "World Presentation|Context Actions")
-    void ClientNotifyContextActionRejected(FGameplayTag SafeReasonTag);
+    void ClientNotifyContextActionRejected(
+        FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag,
+        FGameplayTag SafeReasonTag);
 
-    /** Presentation hook for a server-rejected contextual action; UI resolves the safe reason tag to localized copy. */
-    UFUNCTION(BlueprintImplementableEvent, Category = "World Presentation|Context Actions")
-    void OnContextActionRejected(FGameplayTag SafeReasonTag);
+    /** Presents the localized rejection when the exact subject and action are still on the focused rail. */
+    FMythicContextActionRejected OnContextActionRejected;
+
+    void PresentContextActionRejection(const FMythicEntityPresentationInstance &Subject, FGameplayTag ActionTag,
+                                       const FText &Message, FGameplayTag Reason = FGameplayTag(),
+                                       bool bPrecheck = false);
 
     UFUNCTION(Server, Reliable, WithValidation, Category = "Dialogue")
     void ServerRequestNpcDialogue(AMythicNPCCharacter *NPC);
@@ -588,6 +597,13 @@ public:
 
     UFUNCTION(Server, Reliable, WithValidation, Category = "Party")
     void ServerIssueCompanionOrder(AMythicNPCCharacter *Companion, EMythicCompanionOrder Order, AActor *OrderTarget);
+
+    /**
+     * Writes one session rule for everyone. Only the session admin's server copy is trusted; a non-admin gets a HUD
+     * refusal, and writes past MaxRuleWritesPerSecond are dropped before they reach the GameState.
+     */
+    UFUNCTION(Server, Reliable, WithValidation, Category = "Session")
+    void ServerSetSessionRule(FGameplayTag Rule, float Value);
 
     void OfferNpcQuestIfAny(AMythicNPCCharacter *NPC);
 
@@ -821,6 +837,10 @@ private:
     double LastCombatPresentationClientRequestSeconds = -DBL_MAX;
     uint32 CombatPresentationSourceRevision = 0;
     bool bCombatPresentationPolicyWarningEmitted = false;
+
+    /** Authority window for the session-rule RPC: writes landed since the window opened, so a client cannot flood it. */
+    double SessionRuleWindowStartSeconds = -DBL_MAX;
+    int32 SessionRuleWritesInWindow = 0;
 
     /** Highest positive authority feedback sequence already presented by this controller; zero accepts first state. */
     int64 LastPresentedHarvestFeedbackSequence = 0;

@@ -6,6 +6,7 @@
 
 #include "Mythic.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicHealthBands.h"
@@ -742,6 +743,8 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
     UMythicGameplayEffectContextLibrary::ResolveInstigator(Killer, KillerPawn, KillerController, KillerBasePS);
     AMythicPlayerState *KillerPS = Cast<AMythicPlayerState>(KillerBasePS);
     const bool bKilledByOther = IsKillCreditedToOther(Owner, Killer, KillerPawn);
+    // A PvP kill is not a hunt: it pays no combat XP and writes no bestiary entry.
+    const bool bVictimIsPlayer = UMythicCombatRelationshipLibrary::IsPlayerPawn(Owner);
 
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DYING, true);
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, true);
@@ -770,7 +773,7 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
 
     NotifyDeathMemorySystems(Owner, AbilitySystemComponent, Killer);
 
-    if (XPReward > 0.0f && bKilledByOther) {
+    if (XPReward > 0.0f && bKilledByOther && !bVictimIsPlayer) {
         if (Cast<AMythicPlayerController>(KillerController)) {
             const FVector VictimLocation = Owner ? Owner->GetActorLocation() : FVector::ZeroVector;
             const float RangeSq = FMath::Square(FMath::Max(0.0f, SharedKillCreditRange));
@@ -815,7 +818,7 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
         }
     }
 
-    if (bKilledByOther && AbilitySystemComponent) {
+    if (bKilledByOther && !bVictimIsPlayer && AbilitySystemComponent) {
         if (KillerPS) {
             if (UMythicCodexComponent *KillerCodex = KillerPS->GetCodexComponent()) {
                 FGameplayTagContainer VictimOwnedTags;

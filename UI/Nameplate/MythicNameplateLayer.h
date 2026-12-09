@@ -2,7 +2,6 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
-#include "Input/UIActionBindingHandle.h"
 #include "UI/Nameplate/MythicNameplateTypes.h"
 #include "MythicNameplateLayer.generated.h"
 
@@ -46,11 +45,6 @@ public:
         FVector2D ScreenPosition, float PresentationAlpha = 1.0f,
         float PresentationScale = 1.0f);
 
-    /** Routes LocalPlayer-owned CommonUI handles into the prewarmed rail so hold progress is binding-driven. */
-    void SetActionRailBindings(
-        const TMap<FGameplayTag, FUIActionBindingHandle> &InActionBindings,
-        FUIActionBindingHandle InInspectBinding);
-
     /** Moves the already-prewarmed action rail without semantic copies, allocation, or layout mutation. */
     bool UpdateActionRailPlacement(
         const FMythicEntityPresentationInstance &Instance,
@@ -60,6 +54,11 @@ public:
     /** Releases the action rail only when it still represents the supplied exact handle-generation pair. */
     void ReleaseActionRailProjection(
         const FMythicEntityPresentationInstance &Instance);
+
+    FMythicEntityPresentationInstance GetDisplayedActionRailSubject() const;
+
+    /** Replaces the player-screen positions painted together as nearby interaction rings. */
+    void SetInteractableMarkers(TConstArrayView<FMythicInteractableMarker> Markers);
 
     /** Releases the slot held by this exact handle/generation; stale instances cannot evict a reused slot. */
     void ReleaseProjection(const FMythicEntityPresentationInstance &Instance);
@@ -91,6 +90,11 @@ public:
     UMythicNameplatePolicy *GetNameplatePolicy() const { return Policy; }
 
 protected:
+    virtual int32 NativePaint(
+        const FPaintArgs &Args, const FGeometry &AllottedGeometry, const FSlateRect &MyCullingRect,
+        FSlateWindowElementList &OutDrawElements, int32 LayerId, const FWidgetStyle &InWidgetStyle,
+        bool bParentEnabled) const override;
+
     /** Canvas authored by WBP_NameplateLayer; each pooled widget is added once and only moved/collapsed afterward. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate", meta = (BindWidgetOptional))
     TObjectPtr<UCanvasPanel> PlateCanvas;
@@ -133,4 +137,5 @@ private:
     TArray<FMythicEntityPresentationInstance> ClaimedInstances;
     FMythicEntityPresentationInstance ActionRailInstance;
     FMythicNameplateRenderPreferences RenderPreferences;
+    TArray<FMythicInteractableMarker> InteractableMarkers;
 };

@@ -19,6 +19,12 @@
 #include "Misc/App.h"
 #include "Scalability.h"
 
+namespace {
+constexpr uint8 InteractionMarkersOff = 0;
+constexpr uint8 InteractionMarkersStandard = 2;
+constexpr float InteractionMarkerRanges[] = {0.0f, 1000.0f, 2000.0f, 3000.0f};
+}
+
 UMythicUserSettings::UMythicUserSettings() {}
 
 UMythicUserSettings *UMythicUserSettings::Get() {
@@ -64,6 +70,32 @@ void UMythicUserSettings::SetShowHarvestPrompts(bool bShow) {
     }
     bShowHarvestPrompts = bShow;
     OnAccessibilityChanged.Broadcast();
+}
+
+void UMythicUserSettings::SetShowInteractionMarkers(bool bShow) {
+    if (bShow != GetShowInteractionMarkers()) {
+        SetInteractionMarkerRange(bShow ? InteractionMarkersStandard : InteractionMarkersOff);
+    }
+}
+
+uint8 UMythicUserSettings::GetInteractionMarkerRange() const {
+    if (InteractionMarkerRange == MAX_uint8) {
+        return bShowInteractionMarkers ? InteractionMarkersStandard : InteractionMarkersOff;
+    }
+    return FMath::Min<uint8>(InteractionMarkerRange, UE_ARRAY_COUNT(InteractionMarkerRanges) - 1);
+}
+
+void UMythicUserSettings::SetInteractionMarkerRange(uint8 Range) {
+    const uint8 Previous = GetInteractionMarkerRange();
+    InteractionMarkerRange = FMath::Min<uint8>(Range, UE_ARRAY_COUNT(InteractionMarkerRanges) - 1);
+    bShowInteractionMarkers = InteractionMarkerRange != InteractionMarkersOff;
+    if (InteractionMarkerRange != Previous) {
+        OnInterfaceChanged.Broadcast();
+    }
+}
+
+float UMythicUserSettings::GetInteractionMarkerRangeCentimeters() const {
+    return InteractionMarkerRanges[GetInteractionMarkerRange()];
 }
 
 void UMythicUserSettings::ApplyImageSettings() const {
@@ -579,6 +611,14 @@ void UMythicUserSettings::ApplyNonResolutionSettings() {
     ApplyFrameRateLimit();
 }
 
+void UMythicUserSettings::LoadSettings(bool bForceReload) {
+    InteractionMarkerRange = MAX_uint8;
+    bShowInteractionMarkers = true;
+    Super::LoadSettings(bForceReload);
+    InteractionMarkerRange = GetInteractionMarkerRange();
+    bShowInteractionMarkers = InteractionMarkerRange != InteractionMarkersOff;
+}
+
 void UMythicUserSettings::SetToDefaults() {
     Super::SetToDefaults();
     MasterVolume = 1.0f;
@@ -588,6 +628,8 @@ void UMythicUserSettings::SetToDefaults() {
     Sharpness = 0.4f;
     bAlwaysShowHUD = false;
     bShowHarvestPrompts = true;
+    bShowInteractionMarkers = true;
+    InteractionMarkerRange = InteractionMarkersStandard;
     DisplayGamma = 2.2f;
     BackgroundFrameRateLimit = 30.0f;
     MotionBlurQuality = 0;

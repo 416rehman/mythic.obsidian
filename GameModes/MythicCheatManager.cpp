@@ -20,6 +20,7 @@
 #include "Mythic/GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Mythic/GameModes/GameState/MythicGameState.h"
 #include "Mythic/Settings/MythicDeveloperSettings.h"
+#include "Mythic/Settings/MythicSessionSettings.h"
 #include "Mythic/Progression/Skills/MythicSkillComponent.h"
 #include "Mythic/Progression/Skills/MythicSkillDefinition.h"
 #include "Mythic/Player/Proficiency/ProficiencyComponent.h"
@@ -78,6 +79,30 @@
 #include "MassCommandBuffer.h"
 #include "GameFramework/Pawn.h"
 
+namespace {
+UItemDefinition *FindCheatItemDefinition(const FString &ItemName) {
+    if (ItemName.IsEmpty()) {
+        return nullptr;
+    }
+
+    UMythicAssetManager &AssetManager = UMythicAssetManager::Get();
+    TArray<FPrimaryAssetId> ItemAssetIds;
+    AssetManager.GetPrimaryAssetIdList(UMythicAssetManager::ItemDefinitionType, ItemAssetIds);
+    for (const bool bExactMatch : {true, false}) {
+        for (const FPrimaryAssetId &AssetId : ItemAssetIds) {
+            const FString Name = AssetId.PrimaryAssetName.ToString();
+            const bool bMatches = bExactMatch ? Name.Equals(ItemName, ESearchCase::IgnoreCase)
+                : Name.Contains(ItemName, ESearchCase::IgnoreCase);
+            if (bMatches) {
+                if (UItemDefinition *Item = Cast<UItemDefinition>(AssetManager.GetPrimaryAssetPath(AssetId).TryLoad())) {
+                    return Item;
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+}
 
 void UMythicCheatManager::MythHelp() {
     UE_LOG(Myth, Warning, TEXT(""));
@@ -105,6 +130,7 @@ void UMythicCheatManager::MythHelp() {
     UE_LOG(Myth, Warning, TEXT("--- ITEMS ---"));
     UE_LOG(Myth, Warning, TEXT("  MythListItems                      - List all item definitions"));
     UE_LOG(Myth, Warning, TEXT("  MythGiveItem <Name> [Count] [Lvl]  - Give item by name (partial match)"));
+    UE_LOG(Myth, Warning, TEXT("  MythSpawnItem <Name> [Count] [Lvl] - Spawn a shared world drop in front of you (host/standalone)"));
     UE_LOG(Myth, Warning, TEXT("  MythGiveRandomItems [Count]       - Give random items at your level; default 1, max 1000 (host/standalone)"));
     UE_LOG(Myth, Warning, TEXT("  MythClearInventory                 - Clear all inventory items"));
     UE_LOG(Myth, Warning, TEXT(""));
@@ -146,6 +172,10 @@ void UMythicCheatManager::MythHelp() {
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldPopulation          - MASS entity counts (NPCs, creatures)"));
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldSettlements         - List all settlements with faction/density"));
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldTransferSettlement <ID> <Faction> - Force transfer settlement"));
+    UE_LOG(Myth, Warning, TEXT(""));
+    UE_LOG(Myth, Warning, TEXT("--- SESSION (host only) ---"));
+    UE_LOG(Myth, Warning, TEXT("  MythSessionRule <Tag> <Value>      - Set a rule for everyone (PvP 1, FriendlyFire 0, ...)"));
+    UE_LOG(Myth, Warning, TEXT("  MythSessionRules                   - Every rule: live value, authored default, revision"));
     UE_LOG(Myth, Warning, TEXT(""));
 }
 
@@ -435,27 +465,7 @@ void UMythicCheatManager::MythGiveItem(const FString &ItemName, int32 Count, int
         return;
     }
 
-    UMythicAssetManager &AssetManager = UMythicAssetManager::Get();
-
-    TArray<FPrimaryAssetId> ItemAssetIds;
-    AssetManager.GetPrimaryAssetIdList(UMythicAssetManager::ItemDefinitionType, ItemAssetIds);
-
-    UItemDefinition *MatchedItem = nullptr;
-    for (int32 Pass = 0; Pass < 2 && !MatchedItem; ++Pass) {
-        for (const FPrimaryAssetId &AssetId : ItemAssetIds) {
-            const FString Name = AssetId.PrimaryAssetName.ToString();
-            const bool bMatch = (Pass == 0) ? Name.Equals(ItemName, ESearchCase::IgnoreCase)
-                                            : Name.Contains(ItemName, ESearchCase::IgnoreCase);
-            if (bMatch) {
-                FSoftObjectPath ItemPath = AssetManager.GetPrimaryAssetPath(AssetId);
-                MatchedItem = Cast<UItemDefinition>(ItemPath.TryLoad());
-                if (MatchedItem) {
-                    break;
-                }
-            }
-        }
-    }
-
+    UItemDefinition *MatchedItem = FindCheatItemDefinition(ItemName);
     if (!MatchedItem) {
         UE_LOG(Myth, Error, TEXT(">>> No item found matching '%s'. Use ListItems."), *ItemName);
         return;
@@ -475,6 +485,54 @@ void UMythicCheatManager::MythGiveItem(const FString &ItemName, int32 Count, int
     else {
         UE_LOG(Myth, Warning, TEXT(">>> Gave %d x %s"), Count, *MatchedItem->Name.ToString());
     }
+}
+
+void UMythicCheatManager::MythSpawnItem(const FString &ItemName, int32 Count, int32 ItemLevel) {
+    APlayerController *Controller = GetOuterAPlayerController();
+    const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
+    if (!Controller || !Controller->HasAuthority() || !IsValid(Pawn)) {
+        UE_LOG(Myth, Warning, TEXT(">>> MythSpawnItem needs a possessed player on the host or in standalone"));
+        return;
+    }
+
+    UItemDefinition *Definition = FindCheatItemDefinition(ItemName);
+    if (!Definition) {
+        UE_LOG(Myth, Warning, TEXT(">>> No item found matching '%s'. Use MythListItems."), *ItemName);
+        return;
+    }
+
+    UGameInstance *GameInstance = Controller->GetGameInstance();
+    UMythicLootManagerSubsystem *Loot = GameInstance->GetSubsystem<UMythicLootManagerSubsystem>();
+    UMythicItemFactorySubsystem *Factory = GameInstance->GetSubsystem<UMythicItemFactorySubsystem>();
+    if (!Loot || !Factory) {
+        UE_LOG(Myth, Warning, TEXT(">>> World loot is unavailable"));
+        return;
+    }
+
+    UWorld *World = Controller->GetWorld();
+    const FVector Location = Pawn->GetActorLocation() + Pawn->GetActorForwardVector().GetSafeNormal2D() * 150.0;
+    FMythicCreateItemRequest Request;
+    Request.ItemDefinition = Definition;
+    Request.OwningActor = World->GetGameState();
+    Request.Quantity = FMath::Max(1, Count);
+    Request.ItemLevel = FMath::Max(1, ItemLevel);
+    Factory->CreateItemAsync(Request, FOnMythicItemCreated::CreateLambda(
+        [LootRef = TWeakObjectPtr<UMythicLootManagerSubsystem>(Loot), WorldRef = TWeakObjectPtr<UWorld>(World),
+         DefinitionRef = TStrongObjectPtr<UItemDefinition>(Definition), Location](FMythicCreateItemResult Result) {
+            UMythicLootManagerSubsystem *LootManager = LootRef.Get();
+            if (Result.IsSuccess() && LootManager && WorldRef.IsValid() && LootManager->GetWorld() == WorldRef.Get()) {
+                if (const AMythicWorldItem *Drop = LootManager->Spawn(Result.Item, Location, 40.0f, nullptr);
+                    IsValid(Drop) && Drop->ItemInstance == Result.Item) {
+                    UE_LOG(Myth, Warning, TEXT(">>> Spawned %d x %s in the world"),
+                           Result.Item->GetStacks(), *DefinitionRef->Name.ToString());
+                    return;
+                }
+            }
+            if (IsValid(Result.Item)) {
+                Result.Item->Destroy();
+            }
+            UE_LOG(Myth, Warning, TEXT(">>> Could not spawn %s"), *DefinitionRef->Name.ToString());
+        }));
 }
 
 void UMythicCheatManager::MythGiveRandomItems(const FString &CountText) {
@@ -1820,6 +1878,47 @@ void UMythicCheatManager::MythToggleCoopDown() {
     Settings->bCoopDownStateEnabled = !Settings->bCoopDownStateEnabled;
     UE_LOG(Myth, Warning, TEXT(">>> Co-op down/revive is now %s (a lethal blow downs a player instead of killing)"),
            Settings->bCoopDownStateEnabled ? TEXT("ENABLED") : TEXT("disabled"));
+}
+
+void UMythicCheatManager::MythSessionRule(const FString &Tag, float Value) {
+    AMythicPlayerController *PC = Cast<AMythicPlayerController>(GetOuterAPlayerController());
+    if (!PC) {
+        return;
+    }
+    FString TagName = Tag.TrimStartAndEnd();
+    if (!TagName.StartsWith(TEXT("Session.Rule"))) {
+        TagName = TEXT("Session.Rule.") + TagName;
+    }
+    const FGameplayTag RuleTag = FGameplayTag::RequestGameplayTag(FName(*TagName), false);
+    if (!RuleTag.IsValid()) {
+        UE_LOG(Myth, Error, TEXT(">>> SessionRule: '%s' is not a registered tag. MythSessionRules lists the rules."), *TagName);
+        return;
+    }
+    PC->ServerSetSessionRule(RuleTag, Value);
+    UE_LOG(Myth, Warning, TEXT(">>> SessionRule: requested %s = %g (server validates; MythSessionRules reads it back)"),
+           *RuleTag.ToString(), Value);
+}
+
+void UMythicCheatManager::MythSessionRules() {
+    const APlayerController *PC = GetOuterAPlayerController();
+    const UWorld *World = PC ? PC->GetWorld() : nullptr;
+    if (!World) {
+        return;
+    }
+    const AMythicGameState *GS = World->GetGameState<AMythicGameState>();
+    const AMythicPlayerState *PS = PC->GetPlayerState<AMythicPlayerState>();
+    const FMythicSessionRulesConfig &Config = GetDefault<UMythicSessionSettings>()->Rules;
+    UE_LOG(Myth, Warning, TEXT(">>> Session rules: revision %u, %s, %d authored"),
+           GS ? GS->GetSessionRulesRevision() : 0u,
+           (PS && PS->IsSessionAdmin()) ? TEXT("you are the session admin") : TEXT("read-only for you"),
+           Config.Rules.Num());
+    for (const FMythicSessionRuleDefinition &Def : Config.Rules) {
+        const float Live = AMythicGameState::ResolveSessionRule(World, Def.Id);
+        UE_LOG(Myth, Warning, TEXT("  %-32s live %-6g default %-6g %s [%g..%g]%s"),
+               *Def.Id.ToString(), Live, Def.DefaultValue,
+               Def.Kind == EMythicSessionRuleKind::Toggle ? TEXT("toggle") : TEXT("number"),
+               Def.MinValue, Def.MaxValue, Def.bPersistsWithWorld ? TEXT(" saved") : TEXT(""));
+    }
 }
 
 void UMythicCheatManager::MythReviveSelf() {

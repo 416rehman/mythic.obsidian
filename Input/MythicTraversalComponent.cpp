@@ -22,7 +22,7 @@
 DEFINE_LOG_CATEGORY_STATIC(LogMythicTraversal,Log,All);
 
 namespace {
-bool SweepCapsule(ACharacter* C,const FVector& From,const FVector& To,FHitResult& Hit) {
+bool SweepShape(ACharacter* C,const FCollisionShape& Shape,const FVector& From,const FVector& To,FHitResult& Hit) {
     auto* Capsule=C ? C->GetCapsuleComponent() : nullptr;
     auto* Move=C ? C->GetCharacterMovement() : nullptr;
     if (!Capsule || !Move || Move->UpdatedComponent!=Capsule || !Capsule->IsRegistered()
@@ -30,10 +30,37 @@ bool SweepCapsule(ACharacter* C,const FVector& From,const FVector& To,FHitResult
     FCollisionQueryParams Query(SCENE_QUERY_STAT(SystemTraversal),false,C);
     FCollisionResponseParams Response;
     Capsule->InitSweepCollisionParams(Query,Response);
-    C->GetWorld()->SweepSingleByChannel(Hit,From,To,Capsule->GetComponentQuat(),Capsule->GetCollisionObjectType(),
-        FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(),Capsule->GetScaledCapsuleHalfHeight()),Query,Response);
+    C->GetWorld()->SweepSingleByChannel(Hit,From,To,Capsule->GetComponentQuat(),Capsule->GetCollisionObjectType(),Shape,Query,Response);
     return !Hit.bBlockingHit && !Hit.bStartPenetrating;
 }
+bool SweepCapsule(ACharacter* C,const FVector& From,const FVector& To,FHitResult& Hit) {
+    auto* Capsule=C ? C->GetCapsuleComponent() : nullptr;
+    if (!Capsule) return false;
+    return SweepShape(C,FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(),Capsule->GetScaledCapsuleHalfHeight()),From,To,Hit);
+}
+// CMC::ComputeGroundMovementDelta is protected. Same projection: keep the horizontal length, derive the rise from the floor.
+FVector AlongFloor(const FVector& Direction,const FVector& N) {
+    if (N.Z>=1-UE_KINDA_SMALL_NUMBER || N.Z<=UE_KINDA_SMALL_NUMBER) return Direction;
+    return FVector(Direction.X,Direction.Y,-FVector::DotProduct(N,Direction)/N.Z);
+}
+/** The dash capsule with its bottom raised by Lift and its top left where it is, expressed in full-capsule centre space. */
+struct FDashProbe {
+    ACharacter* Character; UCharacterMovementComponent* Move; FCollisionShape Shape; float Lift, Step, HalfHeight;
+    FVector Offset() const { return FVector(0,0,Lift*0.5f); }
+    bool Sweep(const FVector& From,const FVector& To,FHitResult& Hit) const {
+        const bool bClear=SweepShape(Character,Shape,From+Offset(),To+Offset(),Hit);
+        if (Hit.bBlockingHit) Hit.Location-=Offset();
+        return bClear;
+    }
+    /** Finds the resting centre on walkable ground below Centre, searching Reach below the lifted bottom. */
+    bool Settle(const FVector& Centre,float Reach,FVector& Rest,FVector& Normal) const {
+        FHitResult Ground;
+        Sweep(Centre,Centre-FVector(0,0,Reach),Ground);
+        if (!Ground.bBlockingHit || Ground.bStartPenetrating || !Move->IsWalkable(Ground)) return false;
+        Rest=Ground.Location+FVector(0,0,Lift+UCharacterMovementComponent::MIN_FLOOR_DIST); Normal=Ground.ImpactNormal;
+        return true;
+    }
+};
 }
 UMythicTraversalComponent::UMythicTraversalComponent() {
     SetIsReplicatedByDefault(true);
@@ -89,21 +116,62 @@ bool UMythicTraversalComponent::HasValidDashSettings() {
         && FMath::IsFinite(S->DashStaminaCost) && S->DashStaminaCost>=0 && S->DashStaminaCost<=100
         && FMath::IsFinite(S->DashCooldown) && S->DashCooldown>=0.2f && S->DashCooldown<=5;
 }
+FVector UMythicTraversalComponent::ResolveDashDirection(const ACharacter* Character,FVector Movement) {
+    const FVector Held=Movement.ContainsNaN() ? FVector::ZeroVector : Movement.GetSafeNormal2D();
+    if (!Held.IsNearlyZero()) return Held;
+    // No held direction is a backstep away from the facing, never a lunge toward the cursor.
+    return Character ? (-Character->GetActorForwardVector()).GetSafeNormal2D() : FVector::ZeroVector;
+}
 bool UMythicTraversalComponent::BuildDashDestination(ACharacter* Character,FVector Direction,FVector& Destination) {
     Destination=FVector::ZeroVector;
     if (!HasValidDashSettings() || !IsMovementAllowed(Character) || Direction.ContainsNaN() || Direction.GetSafeNormal2D().IsNearlyZero()) return false;
-    Direction=Direction.GetSafeNormal2D(); const FVector Start=Character->GetActorLocation();
-    FHitResult Hit;
-    const float RequestedDistance=GetDefault<UMythicControlsSettings>()->DashDistance;
-    const bool bClear=SweepCapsule(Character,Start,Start+Direction*RequestedDistance,Hit);
-    UE_LOG(LogMythicTraversal,VeryVerbose,TEXT("Dash sweep actor=%s authority=%d start=%s direction=%s clear=%d penetrating=%d hitTime=%f component=%s normal=%s"),
-        *Character->GetPathName(),Character->HasAuthority(),*Start.ToString(),*Direction.ToString(),bClear,Hit.bStartPenetrating,Hit.Time,
-        *GetPathNameSafe(Hit.GetComponent()),*Hit.ImpactNormal.ToString());
-    if (Hit.bStartPenetrating) return false;
-    const float Distance=bClear ? RequestedDistance : FMath::Max(0.0f,RequestedDistance*Hit.Time-2.0f);
-    if (Distance<40) return false;
-    Destination=Start+Direction*Distance;
-    return SweepCapsule(Character,Start,Destination,Hit);
+    Direction=Direction.GetSafeNormal2D();
+    auto* Move=Character->GetCharacterMovement(); auto* Capsule=Character->GetCapsuleComponent();
+    if (!Capsule || Move->UpdatedComponent!=Capsule) return false;
+    const float Radius=Capsule->GetScaledCapsuleRadius(), Half=Capsule->GetScaledCapsuleHalfHeight();
+    const float Step=FMath::Max(0.0f,Move->MaxStepHeight), MaxFloor=UCharacterMovementComponent::MAX_FLOOR_DIST;
+    // Anything under step height is the CMC's to climb in motion, so the probe rides that high and only walls stop it.
+    const float Lift=FMath::Clamp(Step,2.0f,2*(Half-Radius));
+    const FDashProbe Probe{Character,Move,FCollisionShape::MakeCapsule(Radius,Half-Lift*0.5f),Lift,Step,Half};
+    const float Requested=GetDefault<UMythicControlsSettings>()->DashDistance;
+    const float Drop=FMath::Tan(FMath::DegreesToRadians(Move->GetWalkableFloorAngle()));
+    const FVector Start=Character->GetActorLocation();
+    FFindFloorResult Floor; Move->FindFloor(Start,Floor,false);
+    bool bOnFloor=Floor.IsWalkableFloor(); FVector Normal=bOnFloor ? Floor.HitResult.ImpactNormal : FVector::UpVector;
+    FVector Pos=Start; float Covered=0; FHitResult Hit; FVector Rest=FVector::ZeroVector, RestNormal=FVector::UpVector;
+    for (int32 Iter=0;Iter<24 && Covered<Requested-UE_KINDA_SMALL_NUMBER;++Iter) {
+        const FVector Along=bOnFloor ? AlongFloor(Direction,Normal) : Direction;
+        const float Segment=FMath::Min(100.0f,Requested-Covered);
+        const bool bClear=Probe.Sweep(Pos,Pos+Along*Segment,Hit);
+        UE_LOG(LogMythicTraversal,VeryVerbose,TEXT("Dash sweep actor=%s authority=%d iter=%d pos=%s along=%s clear=%d penetrating=%d hitTime=%f component=%s normal=%s"),
+            *Character->GetPathName(),Character->HasAuthority(),Iter,*Pos.ToString(),*Along.ToString(),bClear,Hit.bStartPenetrating,Hit.Time,
+            *GetPathNameSafe(Hit.GetComponent()),*Hit.ImpactNormal.ToString());
+        if (Hit.bStartPenetrating) { if (Iter==0) return false; break; }
+        if (bClear) {
+            // Every segment ends on the real floor, so a crest or a ramp that flattens is followed, not extrapolated.
+            Covered+=Segment; Pos+=Along*Segment;
+            if (Probe.Settle(Pos,Lift+Step+Segment*Drop+MaxFloor,Rest,RestNormal)) { Pos=Rest; Normal=RestNormal; bOnFloor=true; }
+            else bOnFloor=false;
+            continue;
+        }
+        const float Advance=Segment*Hit.Time;
+        if (Move->IsWalkable(Hit)) {
+            // The floor pitches up: adopt its plane and keep going from the contact.
+            Covered+=Advance; Pos=Hit.Location+Hit.Normal*0.5f; Normal=Hit.ImpactNormal; bOnFloor=true; continue;
+        }
+        // A riser no taller than a step is climbed in motion: probe up, over and down the way StepUp does.
+        const FVector Over=Hit.Location+FVector(0,0,Step), Ahead=Over+Direction*(Radius+2); FHitResult StepHit;
+        const bool bStepped=Probe.Sweep(Hit.Location,Over,StepHit) && Probe.Sweep(Over,Ahead,StepHit)
+            && Probe.Settle(Ahead,Step+Lift+MaxFloor,Rest,RestNormal) && Rest.Z-Pos.Z<=Step+1;
+        if (bStepped) { Covered+=Advance+Radius+2; Pos=Rest; Normal=RestNormal; bOnFloor=true; continue; }
+        const float Kept=FMath::Max(0.0f,Advance-2.0f);
+        Covered+=Kept; Pos+=Along*Kept; break;
+    }
+    Covered=FMath::Min(Covered,Requested);
+    if (Covered<40) return false;
+    Destination=FVector(Pos.X,Pos.Y,Pos.Z);
+    if (Probe.Settle(Pos,Lift+Step+MaxFloor,Rest,RestNormal)) Destination=Rest;
+    return SweepCapsule(Character,Destination,Destination,Hit);
 }
 bool UMythicTraversalComponent::BuildMantleRoute(ACharacter* Character,FVector Direction,FMythicMantleRoute& Route) {
     Route={};

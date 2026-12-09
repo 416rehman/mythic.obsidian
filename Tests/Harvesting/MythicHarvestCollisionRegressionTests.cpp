@@ -1,15 +1,18 @@
 #include "Misc/AutomationTest.h"
 
+#include "Components/BoxComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "Resources/MythicResourceISM.h"
 #include "UObject/Package.h"
 #include "World/Harvesting/MythicHarvestPCGIdentity.h"
+#include "World/Harvesting/MythicHarvestSettings.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
 
 #if WITH_EDITOR
@@ -92,7 +95,7 @@ bool FMythicHarvestDestructibleObjectQueryRegressionTest::RunTest(
     Definition->MaxWork = 10.0f;
     int32 NodeSequence = 1;
     auto CreateResource = [Owner, CollisionMesh, Definition, &NodeSequence](
-                              const FName Name, const FVector Location,
+                              const FName Name, const TArray<FVector> &Locations,
                               const ECollisionEnabled::Type CollisionMode) {
         UMythicResourceISM *Resource = NewObject<UMythicResourceISM>(
             Owner, Name);
@@ -105,22 +108,24 @@ bool FMythicHarvestDestructibleObjectQueryRegressionTest::RunTest(
         Resource->SetCollisionEnabled(CollisionMode);
         Resource->SetNumCustomDataFloats(
             MythicHarvestPCGIdentity::PackedFloatCount);
-        const FMythicHarvestNodeId NodeId(FGuid(
-            0x98000000u + static_cast<uint32>(NodeSequence++),
-            0x12345678u, 0xabcdef01u, 0x10203040u));
-        TArray<float> PackedNodeId;
-        MythicHarvestPCGIdentity::AppendPackedNodeId(NodeId, PackedNodeId);
-        Resource->AddInstance(FTransform(Location), true);
-        Resource->SetCustomData(0, MakeArrayView(PackedNodeId));
+        for (const FVector &Location : Locations) {
+            const FMythicHarvestNodeId NodeId(FGuid(
+                0x98000000u + static_cast<uint32>(NodeSequence++),
+                0x12345678u, 0xabcdef01u, 0x10203040u));
+            TArray<float> PackedNodeId;
+            MythicHarvestPCGIdentity::AppendPackedNodeId(NodeId, PackedNodeId);
+            const int32 Index = Resource->AddInstance(FTransform(Location), true);
+            Resource->SetCustomData(Index, MakeArrayView(PackedNodeId));
+        }
         Resource->RegisterComponent();
         return Resource;
     };
 
     UMythicResourceISM *Tree = CreateResource(
-        TEXT("TreeResourceISM"), FVector(-75.0, 0.0, 0.0),
+        TEXT("TreeResourceISM"), {FVector(-75.0, 0.0, 0.0)},
         ECollisionEnabled::QueryOnly);
     UMythicResourceISM *Rock = CreateResource(
-        TEXT("RockResourceISM"), FVector(75.0, 0.0, 0.0),
+        TEXT("RockResourceISM"), {FVector(75.0, 0.0, 0.0)},
         ECollisionEnabled::QueryOnly);
     TestTrue(TEXT("tree restores query collision only after full registration"),
              Tree->RefreshHarvestIdentityRegistration());
@@ -141,7 +146,7 @@ bool FMythicHarvestDestructibleObjectQueryRegressionTest::RunTest(
              Tree->HasValidHarvestCollisionContract());
 
     UMythicResourceISM *PhysicsOnly = CreateResource(
-        TEXT("PhysicsOnlyResourceISM"), FVector(0.0, 0.0, 0.0),
+        TEXT("PhysicsOnlyResourceISM"), {FVector::ZeroVector},
         ECollisionEnabled::PhysicsOnly);
     AddExpectedError(TEXT("collision must use the Destructible object channel"),
                      EAutomationExpectedErrorFlags::Contains, 1);
@@ -179,6 +184,63 @@ bool FMythicHarvestDestructibleObjectQueryRegressionTest::RunTest(
     WithoutDestructible.RemoveObjectTypesToQuery(ECC_Destructible);
     TestFalse(TEXT("removing ECC_Destructible reproduces the regression"),
               QueryContainsBoth(WithoutDestructible));
+
+    const UMythicHarvestSettings *Settings = GetDefault<UMythicHarvestSettings>();
+    const double Range = Settings->AuthoritativeRangeCentimeters;
+    const FVector Start(0.0, 1000.0, 0.0);
+    const FVector ResourceCenter = Start + FVector(Range + 25.0, 0.0, 0.0);
+    UMythicResourceISM *Cluster = CreateResource(
+        TEXT("ContactResourceISM"),
+        {ResourceCenter, Start + FVector(Range - 110.0, 160.0, 25.0),
+         Start + FVector(Range + 60.0, 160.0, 0.0)},
+        ECollisionEnabled::QueryOnly);
+    ACharacter *Pawn = World->SpawnActor<ACharacter>(Start, FRotator::ZeroRotator);
+    if (TestNotNull(TEXT("harvester spawned"), Pawn)
+        && TestTrue(TEXT("contact fixtures registered"),
+                    Cluster->RefreshHarvestIdentityRegistration())) {
+        FPrimitiveInstanceId Primitive;
+        FMythicHarvestNodeId EdgeNode;
+        FMythicHarvestNodeId OccludedNode;
+        if (TestTrue(TEXT("edge instance resolves"),
+                     Cluster->ResolveAuthoritativeHitInstance(0, Primitive, EdgeNode))
+            && TestTrue(TEXT("occluded instance resolves"),
+                        Cluster->ResolveAuthoritativeHitInstance(
+                            2, Primitive, OccludedNode))) {
+            World->Tick(LEVELTICK_All, 0.0f);
+            FHitResult Contact;
+            TestTrue(TEXT("the front of a resource is in reach even when its center is beyond reach"),
+                     Cluster->ResolveHarvestContact(*Pawn, EdgeNode, Contact));
+            TestTrue(TEXT("contact blocks on the exact selected instance"),
+                     Contact.bBlockingHit && Contact.GetComponent() == Cluster && Contact.Item == 0);
+
+            TestTrue(TEXT("the facing check accepts a node in front"),
+                     UMythicResourceISM::IsInHarvestFacing(*Pawn, ResourceCenter));
+            Pawn->SetActorRotation(FRotator(0.0, 180.0, 0.0));
+            TestFalse(TEXT("the facing check rejects the same node after turning around"),
+                      UMythicResourceISM::IsInHarvestFacing(*Pawn, ResourceCenter));
+            Pawn->SetActorRotation(FRotator::ZeroRotator);
+
+            Pawn->SetActorLocation(Start - FVector(100.0, 0.0, 0.0));
+            TestFalse(TEXT("contact rejects a visible surface beyond reach"),
+                      Cluster->ResolveHarvestContact(*Pawn, EdgeNode, Contact));
+            Pawn->SetActorLocation(Start + FVector(60.0, 160.0, 0.0));
+            TestFalse(TEXT("a nearer instance cannot supply contact for the selected node"),
+                      Cluster->ResolveHarvestContact(*Pawn, OccludedNode, Contact));
+
+            Pawn->SetActorLocation(Start);
+            UBoxComponent *Wall = NewObject<UBoxComponent>(Owner);
+            Owner->AddInstanceComponent(Wall);
+            Wall->SetBoxExtent(FVector(10.0, 60.0, 120.0));
+            Wall->SetWorldLocation(Start + FVector(Range - 100.0, 0.0, 0.0));
+            Wall->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+            Wall->SetCollisionResponseToAllChannels(ECR_Ignore);
+            Wall->SetCollisionResponseToChannel(Settings->LineOfSightTraceChannel, ECR_Block);
+            Wall->RegisterComponent();
+            World->Tick(LEVELTICK_All, 0.0f);
+            TestFalse(TEXT("blocking world geometry prevents contact with the selected node"),
+                      Cluster->ResolveHarvestContact(*Pawn, EdgeNode, Contact));
+        }
+    }
 
     GameInstance->Shutdown();
     return true;

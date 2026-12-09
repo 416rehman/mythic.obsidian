@@ -2,8 +2,10 @@
 
 #include "MythicBoundActionButton.h"
 
+#include "CommonActionWidget.h"
 #include "CommonTextBlock.h"
-#include "UI/Widgets/MythicInputGlyph.h"
+#include "Input/MythicControlsComponent.h"
+#include "Player/MythicPlayerController.h"
 
 UMythicBoundActionButton::UMythicBoundActionButton(const FObjectInitializer &ObjectInitializer)
     : Super(ObjectInitializer) {
@@ -12,8 +14,26 @@ UMythicBoundActionButton::UMythicBoundActionButton(const FObjectInitializer &Obj
     bLinkRequiresHoldToBindingHold = true;
 }
 
+void UMythicBoundActionButton::NativeOnInitialized() {
+    Super::NativeOnInitialized();
+
+    if (WidgetTree && Glyph && Text_ActionName) {
+        HoldIndicator.Attach(*WidgetTree, *Glyph, *Text_ActionName);
+    }
+    HoldIndicator.SetRestingBackgroundVisible(bActionBarPromptOnly);
+    RefreshHoldIndicator();
+}
+
+void UMythicBoundActionButton::NativeDestruct() {
+    HoldIndicator.SetProgress(0.0f);
+    Super::NativeDestruct();
+}
+
 void UMythicBoundActionButton::SetRepresentedAction(FUIActionBindingHandle InBindingHandle) {
     MythicBindingHandle = InBindingHandle;
+    GlyphAction = nullptr;
+    GameplayRequiresHold.Reset();
+    HoldIndicator.SetProgress(0.0f);
 
     // Older Widget Blueprints serialized CommonUI's old false default. Enforce the project-wide contract
     // at the boundary so stale content cannot silently turn a hold prompt back into a tap-style button.
@@ -22,10 +42,8 @@ void UMythicBoundActionButton::SetRepresentedAction(FUIActionBindingHandle InBin
     Super::SetRepresentedAction(InBindingHandle);
 
     RefreshInteractionMode();
-
-    if (Glyph) {
-        Glyph->SetActionBinding(InBindingHandle);
-    }
+    RefreshGlyph();
+    RefreshHoldIndicator();
 }
 
 void UMythicBoundActionButton::SetLabelOverride(const FText &InLabel) {
@@ -42,6 +60,7 @@ void UMythicBoundActionButton::ClearLabelOverride() {
 
 void UMythicBoundActionButton::SetActionBarPromptOnly(bool bInPromptOnly) {
     bActionBarPromptOnly = bInPromptOnly;
+    HoldIndicator.SetRestingBackgroundVisible(bActionBarPromptOnly);
     RefreshInteractionMode();
 }
 
@@ -54,13 +73,24 @@ void UMythicBoundActionButton::RefreshInteractionMode() {
 }
 
 void UMythicBoundActionButton::SetGlyphEnhancedAction(const UInputAction *InAction) {
-    if (Glyph) {
-        Glyph->SetEnhancedAction(InAction);
-        // SetEnhancedAction intentionally no-ops for the same pointer. A screen reopen still needs a
-        // fresh key lookup because the active mapping profile or input device may have changed meanwhile.
-        Glyph->RefreshGlyph();
-    }
+    GlyphAction = InAction;
+    RefreshGlyph();
     RefreshInteractionMode();
+}
+
+void UMythicBoundActionButton::SetGlyphGameplayControl(EMythicControl Control) {
+    const AMythicPlayerController *Controller = GetOwningPlayer<AMythicPlayerController>();
+    const UMythicControlsComponent *Controls = Controller ? Controller->ControlsComponent.Get() : nullptr;
+    SetGlyphEnhancedAction(Controls ? Controls->GetInputAction(Control) : nullptr);
+}
+
+void UMythicBoundActionButton::SetGameplayRequiresHold(const bool bInRequiresHold) {
+    GameplayRequiresHold = bInRequiresHold;
+    RefreshHoldIndicator();
+}
+
+void UMythicBoundActionButton::SetGameplayHoldProgress(const float Progress, const float FillDurationSeconds) {
+    HoldIndicator.SetProgress(Progress, FillDurationSeconds);
 }
 
 void UMythicBoundActionButton::UpdateInputActionWidget() {
@@ -69,7 +99,51 @@ void UMythicBoundActionButton::UpdateInputActionWidget() {
     if (Text_ActionName) {
         Text_ActionName->SetText(bHasLabelOverride ? LabelOverride : MythicBindingHandle.GetDisplayName());
     }
-    if (Glyph) {
-        Glyph->SetActionBinding(MythicBindingHandle);
+    RefreshGlyph();
+    RefreshHoldIndicator();
+}
+
+void UMythicBoundActionButton::UpdateHoldData(ECommonInputType CurrentInputType) {
+    Super::UpdateHoldData(CurrentInputType);
+    RefreshHoldIndicator();
+}
+
+void UMythicBoundActionButton::NativeOnActionProgress(float HeldPercent) {
+    Super::NativeOnActionProgress(HeldPercent);
+    HoldIndicator.SetProgress(HeldPercent, GetRequiredHoldTime());
+}
+
+void UMythicBoundActionButton::NativeOnActionComplete() {
+    HoldIndicator.SetProgress(1.0f, GetRequiredHoldTime());
+    Super::NativeOnActionComplete();
+    HoldIndicator.SetProgress(0.0f);
+}
+
+void UMythicBoundActionButton::NativeOnReleased() {
+    Super::NativeOnReleased();
+    HoldIndicator.SetProgress(0.0f);
+}
+
+bool UMythicBoundActionButton::NativeOnHoldProgressRollback(float DeltaTime) {
+    const bool bContinue = Super::NativeOnHoldProgressRollback(DeltaTime);
+    HoldIndicator.SetProgress(0.0f);
+    return bContinue;
+}
+
+void UMythicBoundActionButton::RefreshHoldIndicator() {
+    HoldIndicator.SetRequiresHold(GameplayRequiresHold.Get(GetRequiresHold()));
+}
+
+void UMythicBoundActionButton::RefreshGlyph() {
+    if (!Glyph) {
+        return;
+    }
+    if (GlyphAction || !MythicBindingHandle.IsValid()) {
+        Glyph->SetEnhancedInputAction(const_cast<UInputAction *>(GlyphAction.Get()));
+    } else {
+        if (Glyph->GetEnhancedInputAction()) {
+            Glyph->SetEnhancedInputAction(nullptr);
+        }
+        Glyph->SetInputActionBinding(MythicBindingHandle);
     }
 }

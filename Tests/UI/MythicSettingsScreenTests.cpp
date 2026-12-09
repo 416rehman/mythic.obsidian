@@ -4,9 +4,12 @@
 #include "UI/Menu/MythicMenuShell.h"
 #include "CommonButtonBase.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingRowBase.h"
 #include "UI/Settings/MythicSettingsScreenBase.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
+#include "UObject/UnrealType.h"
 
 namespace {
 const TCHAR *ShellPath = TEXT("/Game/Mythic/UI/Menu/WBP_MenuShell.WBP_MenuShell_C");
@@ -97,6 +100,106 @@ bool FMythicSettingsCatalogDrawableTest::RunTest(const FString &Parameters) {
     }
     TestEqual(TEXT("every catalog setting appears under some tab"), Reachable, Catalog->Settings.Num());
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicSettingsInteractionMarkersTest,
+    "Mythic.UI.SettingsInteractionMarkers",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSettingsInteractionMarkersTest::RunTest(const FString &Parameters) {
+    const UMythicSettingsScreenBase *Screen = ResolveSettingsScreen();
+    if (!TestNotNull(TEXT("settings screen is reachable"), Screen)) {
+        return false;
+    }
+    const TArray<FMythicSettingCategory> Categories = Screen->GetCategories();
+    const int32 CategoryIndex = Categories.IndexOfByPredicate([](const FMythicSettingCategory &Category) {
+        return Category.Id.GetTagName() == FName(TEXT("Settings.Category.Accessibility"));
+    });
+    const FName MarkersName(TEXT("InteractionMarkerRange"));
+    const TArray<FMythicSettingDefinition> Rows = Screen->GetRowsForCategory(CategoryIndex);
+    const FMythicSettingDefinition *Row = Rows.FindByPredicate([MarkersName](const FMythicSettingDefinition &Definition) {
+        return Definition.SourceName == MarkersName;
+    });
+    if (!TestNotNull(TEXT("Accessibility includes the interaction markers row"), Row)) {
+        return false;
+    }
+    TestTrue(TEXT("the markers row is an available selector"), Row->Control == EMythicSettingControl::Select
+        && UMythicSettingAccess::IsSettingAvailable(*Row));
+    const TArray<FMythicSettingOption> Options = UMythicSettingAccess::GetAvailableOptions(*Row);
+    const float Distances[] = {0.0f, 1000.0f, 2000.0f, 3000.0f};
+    if (!TestEqual(TEXT("the selector has Off and three distance options"), Options.Num(), static_cast<int32>(UE_ARRAY_COUNT(Distances)))) {
+        return false;
+    }
+    TestEqual(TEXT("Standard is the authored default"), Row->DefaultValue, 2.0f);
+    FString Why;
+    TestTrue(TEXT("the authored marker choices fit their native property"), UMythicSettingAccess::ResolvesSource(*Row, Why));
+
+    const FByteProperty *Property = FindFProperty<FByteProperty>(UMythicUserSettings::StaticClass(), Row->SourceName);
+    const FBoolProperty *LegacyProperty = FindFProperty<FBoolProperty>(UMythicUserSettings::StaticClass(), TEXT("bShowInteractionMarkers"));
+    if (!TestNotNull(TEXT("the row uses a reflected range property"), Property)
+        || !TestNotNull(TEXT("the old config boolean is recognized"), LegacyProperty)) {
+        return false;
+    }
+    if (!TestTrue(TEXT("the property calls the native setter"), Property->HasSetter())) {
+        return false;
+    }
+    UMythicUserSettings *Settings = NewObject<UMythicUserSettings>();
+    Property->SetPropertyValue_InContainer(Settings, MAX_uint8);
+    LegacyProperty->SetPropertyValue_InContainer(Settings, false);
+    TestEqual(TEXT("an old Off profile keeps markers disabled"), Settings->GetInteractionMarkerRangeCentimeters(), 0.0f);
+    LegacyProperty->SetPropertyValue_InContainer(Settings, true);
+    TestEqual(TEXT("an old On profile uses Standard"), Settings->GetInteractionMarkerRangeCentimeters(), 2000.0f);
+
+    int32 Notifications = 0;
+    Settings->OnInterfaceChanged.AddLambda([&Notifications] { ++Notifications; });
+    for (int32 Index = 0; Index < Options.Num(); ++Index) {
+        TestEqual(TEXT("option values follow the access order"), Options[Index].Value, static_cast<float>(Index));
+        Property->SetValue_InContainer(Settings, static_cast<uint8>(Options[Index].Value));
+        TestEqual(TEXT("the selected marker range is live"), Settings->GetInteractionMarkerRangeCentimeters(), Distances[Index]);
+        TestEqual(TEXT("the legacy checkbox reports whether rings are on"), Settings->GetShowInteractionMarkers(), Index != 0);
+    }
+    Settings->OnInterfaceChanged.Clear();
+    TestEqual(TEXT("each distance change notifies the interface"), Notifications, Options.Num());
+    Settings->SetShowInteractionMarkers(false);
+    TestEqual(TEXT("the legacy Blueprint setter can still disable rings"), Settings->GetInteractionMarkerRangeCentimeters(), 0.0f);
+
+    UMythicSettingAccess::BeginStaging();
+    const int32 LiveIndex = UMythicSettingAccess::ReadOptionIndex(*Row);
+    const int32 NextIndex = (LiveIndex + 1) % Options.Num();
+    UMythicSettingAccess::WriteOptionIndex(*Row, NextIndex);
+    TestTrue(TEXT("selecting a distance stages the setting"), UMythicSettingAccess::HasStagedChanges());
+    TestEqual(TEXT("the selector previews the staged range"), UMythicSettingAccess::ReadOptionIndex(*Row), NextIndex);
+    UMythicSettingAccess::RevertStaged();
+    TestEqual(TEXT("cancel restores the committed range"), UMythicSettingAccess::ReadOptionIndex(*Row), LiveIndex);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicSettingsPropertyTypesTest,
+    "Mythic.UI.SettingsPropertyTypes",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSettingsPropertyTypesTest::RunTest(const FString &Parameters) {
+    FMythicSettingDefinition Def;
+    Def.Source = EMythicSettingSource::Property;
+    Def.SourceName = TEXT("DamageNumberMode");
+    Def.Control = EMythicSettingControl::Slider;
+    Def.MaxValue = 2.0f;
+    FString Why;
+    TestTrue(TEXT("a byte-backed setting accepts a representable range"), UMythicSettingAccess::ResolvesSource(Def, Why));
+    Def.MaxValue = 256.0f;
+    TestFalse(TEXT("a byte-backed setting rejects a range that would overflow"), UMythicSettingAccess::ResolvesSource(Def, Why));
+    Def.SourceName = TEXT("DamageNumberScale");
+    Def.MaxValue = 2.5f;
+    TestTrue(TEXT("a float-backed setting accepts fractional bounds"), UMythicSettingAccess::ResolvesSource(Def, Why));
+    Def.SourceName = TEXT("bShowInteractionMarkers");
+    Def.Control = EMythicSettingControl::Select;
+    FMythicSettingOption Fractional;
+    Fractional.Value = 0.5f;
+    Def.Options.Add(Fractional);
+    TestFalse(TEXT("a fractional candidate cannot bind to a bool property"), UMythicSettingAccess::ResolvesSource(Def, Why));
     return true;
 }
 

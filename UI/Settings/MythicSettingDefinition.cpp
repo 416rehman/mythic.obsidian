@@ -6,9 +6,23 @@
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
+#include "Settings/MythicSessionSettings.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "MythicSettings"
+
+TArray<FMythicSettingOption> FMythicSettingDefinition::GetOptions() const {
+    if (Control != EMythicSettingControl::Toggle || !Options.IsEmpty()) {
+        return Options;
+    }
+
+    FMythicSettingOption Off;
+    Off.Label = LOCTEXT("ToggleOff", "Off");
+    FMythicSettingOption On;
+    On.Label = LOCTEXT("ToggleOn", "On");
+    On.Value = 1.0f;
+    return {Off, On};
+}
 
 TArray<FMythicSettingDefinition> UMythicSettingsCatalog::GetSettingsInCategory(FGameplayTag CategoryId) const {
     TArray<FMythicSettingDefinition> Out;
@@ -70,18 +84,60 @@ EDataValidationResult UMythicSettingsCatalog::IsDataValid(FDataValidationContext
                 LOCTEXT("NoDesc", "'{0}' has no description, so the detail panel is blank when it is focused."), Named));
         }
 
-        if (Def.Control == EMythicSettingControl::Select && Def.Options.Num() < 2) {
-            Context.AddError(FText::Format(
-                LOCTEXT("SelectNoOptions", "'{0}' is a Select with fewer than two options."), Named));
-            Result = EDataValidationResult::Invalid;
+        // A session row is a view over an authored rule. Anything it restates - default, range, control - must
+        // agree with the rule, or Reset stages a value the server clamps away and the row lies about it.
+        if (Def.Source == EMythicSettingSource::SessionRule) {
+            const FMythicSessionRuleDefinition *Rule = FMythicSessionRules::FindDefinition(
+                GetDefault<UMythicSessionSettings>()->Rules, UMythicSettingAccess::GetSessionRuleTag(Def));
+            if (!UMythicSettingAccess::IsSessionAdminRequirement(Def.Requires)) {
+                Context.AddError(FText::Format(
+                    LOCTEXT("SessionRuleNotGated",
+                            "'{0}' is a session rule but does not require Settings.Requires.SessionAdmin, so a guest could stage writes the server refuses."),
+                    Named));
+                Result = EDataValidationResult::Invalid;
+            }
+            if (Rule) {
+                if (!FMath::IsNearlyEqual(Def.DefaultValue, Rule->DefaultValue, 0.001f)) {
+                    Context.AddError(FText::Format(
+                        LOCTEXT("SessionRuleDefaultMismatch",
+                                "'{0}' authors default {1}, but the session rule defaults to {2}."),
+                        Named, Def.DefaultValue, Rule->DefaultValue));
+                    Result = EDataValidationResult::Invalid;
+                }
+                const EMythicSettingControl Expected = Rule->Kind == EMythicSessionRuleKind::Toggle
+                                                           ? EMythicSettingControl::Toggle
+                                                           : EMythicSettingControl::Slider;
+                if (Def.Control != Expected) {
+                    Context.AddError(FText::Format(
+                        LOCTEXT("SessionRuleControlMismatch",
+                                "'{0}' draws a control that does not match the session rule's kind."),
+                        Named));
+                    Result = EDataValidationResult::Invalid;
+                }
+                if (Def.Control == EMythicSettingControl::Slider &&
+                    (!FMath::IsNearlyEqual(Def.MinValue, Rule->MinValue, 0.001f) ||
+                     !FMath::IsNearlyEqual(Def.MaxValue, Rule->MaxValue, 0.001f))) {
+                    Context.AddError(FText::Format(
+                        LOCTEXT("SessionRuleRangeMismatch",
+                                "'{0}' authors {1}..{2}, but the session rule is clamped to {3}..{4}."),
+                        Named, Def.MinValue, Def.MaxValue, Rule->MinValue, Rule->MaxValue));
+                    Result = EDataValidationResult::Invalid;
+                }
+            }
         }
 
         if (Def.Control == EMythicSettingControl::Select ||
             Def.Control == EMythicSettingControl::Toggle) {
+            const TArray<FMythicSettingOption> Options = Def.GetOptions();
+            if (Options.Num() < 2) {
+                Context.AddError(FText::Format(
+                    LOCTEXT("TooFewOptions", "'{0}' needs at least two options."), Named));
+                Result = EDataValidationResult::Invalid;
+            }
             int32 MarkedDefaults = 0;
             int32 ValueDefaults = 0;
             const FMythicSettingOption *ResolvedDefault = nullptr;
-            for (const FMythicSettingOption &Option : Def.Options) {
+            for (const FMythicSettingOption &Option : Options) {
                 if (Option.bIsDefault) {
                     ++MarkedDefaults;
                     ResolvedDefault = &Option;

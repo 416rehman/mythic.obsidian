@@ -226,8 +226,7 @@ USceneComponent *AMythicBeeHive::GetWidgetAttachmentComponent_Implementation() c
 }
 
 bool AMythicBeeHive::GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const {
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
-    OutInteractionData.PrimaryInteractionName = CollectInteractionName;
+    OutInteractionData.PrimaryAction = CollectAction;
     return true;
 }
 

@@ -8,6 +8,7 @@
 #include "Animation/AnimMontage.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
+#include "GAS/Abilities/MythicHarvestAttackTargetData.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -27,9 +28,11 @@
 #include "Misc/DataValidation.h"
 #include "Mythic.h"
 #include "Resources/MythicResourceISM.h"
+#include "TimerManager.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
+#include "World/Harvesting/MythicHarvestableDefinition.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicWeaponAttackAbility)
 
@@ -139,79 +142,13 @@ AController *ResolveOwningController(const FGameplayAbilityActorInfo *ActorInfo)
     return nullptr;
 }
 
-// The owning client's focus service already answers "which node am I aimed at, and is one gear-slotted tool of its
-// family ready". Reuse that answer instead of tracing a second time; anything short of Ready names no family.
-const UMythicHarvestToolTypeDefinition *ResolveAimedHarvestFamily(
-    const FGameplayAbilityActorInfo *ActorInfo) {
+FMythicHarvestNodeId ResolveReadyHarvestTarget(
+    const FGameplayAbilityActorInfo *ActorInfo, FGuid &OutToolItemGuid) {
     const AController *Controller = ResolveOwningController(ActorInfo);
     const UMythicHarvestFocusComponent *Focus = Controller
         ? Controller->FindComponentByClass<UMythicHarvestFocusComponent>()
         : nullptr;
-    if (!Focus || !Focus->CurrentFocus.bHasFocus
-        || !Focus->CurrentFocus.bCanHarvest) {
-        return nullptr;
-    }
-    return Focus->CurrentFocus.RequiredToolType;
-}
-
-struct FAttackSpecCandidate {
-    const FGameplayAbilitySpec *Spec = nullptr;
-    EMythicAttackSourceDomain Domain = EMythicAttackSourceDomain::Invalid;
-    const UMythicHarvestToolTypeDefinition *ToolFamily = nullptr;
-    FGuid ItemGuid;
-};
-
-bool ItemGuidLess(const FGuid &Left, const FGuid &Right) {
-    if (Left.A != Right.A) { return Left.A < Right.A; }
-    if (Left.B != Right.B) { return Left.B < Right.B; }
-    if (Left.C != Right.C) { return Left.C < Right.C; }
-    return Left.D < Right.D;
-}
-
-// A spec only competes for the press when its physical source passes the same equip and durability gates the
-// activation itself enforces, so a broken weapon hands the swing to a slotted tool instead of eating it.
-bool IsAttackSpecSourceUsable(const FGameplayAbilityActorInfo *ActorInfo,
-                              const UAttackFragment *AttackFragment) {
-    UMythicItemInstance *Item = AttackFragment
-        ? AttackFragment->GetOwningItemInstance()
-        : nullptr;
-    if (!IsSourceItemEquipped(ActorInfo, Item)) {
-        return false;
-    }
-    const UDurabilityFragment *Durability =
-        Item->GetFragment<UDurabilityFragment>();
-    return !Durability || !Durability->IsBroken();
-}
-
-void GatherUsableAttackSpecs(const FGameplayAbilityActorInfo *ActorInfo,
-                             TArray<FAttackSpecCandidate> &OutCandidates) {
-    const UAbilitySystemComponent *ASC = ActorInfo
-        ? ActorInfo->AbilitySystemComponent.Get()
-        : nullptr;
-    if (!ASC) {
-        return;
-    }
-    for (const FGameplayAbilitySpec &Spec : ASC->GetActivatableAbilities()) {
-        if (!Cast<UMythicWeaponAttackAbility>(Spec.Ability)) {
-            continue;
-        }
-        const UAttackFragment *AttackFragment =
-            Cast<UAttackFragment>(Spec.SourceObject.Get());
-        if (!AttackFragment || AttackFragment->IsSecondaryAttack()) continue;
-        const EMythicAttackSourceDomain Domain =
-            UMythicWeaponAttackAbility::ResolveAttackSourceDomain(AttackFragment);
-        if (Domain == EMythicAttackSourceDomain::Invalid
-            || !IsAttackSpecSourceUsable(ActorInfo, AttackFragment)) {
-            continue;
-        }
-        FAttackSpecCandidate &Candidate = OutCandidates.AddDefaulted_GetRef();
-        Candidate.Spec = &Spec;
-        Candidate.Domain = Domain;
-        Candidate.ToolFamily =
-            UMythicWeaponAttackAbility::ResolveHarvestToolFamily(AttackFragment);
-        Candidate.ItemGuid =
-            AttackFragment->GetOwningItemInstance()->GetItemInstanceGuid();
-    }
+    return Focus ? Focus->GetReadyHarvestTarget(OutToolItemGuid) : FMythicHarvestNodeId();
 }
 
 bool GatherMontageSectionNames(const UAnimMontage *Montage,
@@ -327,7 +264,8 @@ void UMythicWeaponAttackAbility::ApplyCanonicalExecutionPolicy() {
     bServerRespectsRemoteAbilityCancellation = false;
     bRetriggerInstancedAbility = false;
     bReplicateInputDirectly = false;
-    ActivationPolicy = EMythicAbilityActivationPolicy::OnInputTriggered;
+    // Held input starts the next swing only after the current montage finishes its full recovery.
+    ActivationPolicy = EMythicAbilityActivationPolicy::WhileInputActive;
     // The complete authored section is the attack cycle used by the stat sheet/DPS projection. Keep it blocking so
     // an unrelated exclusive ability cannot erase post-hit recovery and create an unreported effective attack rate.
     // A future dodge/combo cancel system must open an explicit, data-authored window instead of inheriting a global
@@ -357,7 +295,7 @@ bool UMythicWeaponAttackAbility::IsCanonicalWeaponAttackConfiguration(
         || GetNetSecurityPolicy() != EGameplayAbilityNetSecurityPolicy::ServerOnlyTermination
         || bServerRespectsRemoteAbilityCancellation || bRetriggerInstancedAbility
         || bReplicateInputDirectly
-        || GetActivationPolicy() != EMythicAbilityActivationPolicy::OnInputTriggered
+        || GetActivationPolicy() != EMythicAbilityActivationPolicy::WhileInputActive
         || GetActivationGroup() != EMythicAbilityActivationGroup::Exclusive_Blocking
         || !AbilityTriggers.IsEmpty()) {
         SetConfigurationError(
@@ -645,43 +583,32 @@ bool UMythicWeaponAttackAbility::IsPreferredAttackSourceForPress(
     const FGameplayAbilitySpecHandle Handle,
     const FGameplayAbilityActorInfo *ActorInfo,
     const EMythicAttackSourceDomain SourceDomain) const {
-    if (const auto* Fragment=ResolveAttackFragment(Handle,ActorInfo); Fragment && Fragment->IsSecondaryAttack())
-        return SourceDomain==EMythicAttackSourceDomain::Weapon;
-    TArray<FAttackSpecCandidate> Candidates;
-    GatherUsableAttackSpecs(ActorInfo, Candidates);
-
-    const UMythicHarvestToolTypeDefinition *AimedFamily =
-        ResolveAimedHarvestFamily(ActorInfo);
-    const FAttackSpecCandidate *Chosen = nullptr;
-    if (AimedFamily) {
-        for (const FAttackSpecCandidate &Candidate : Candidates) {
-            if (Candidate.Domain == EMythicAttackSourceDomain::HarvestTool
-                && Candidate.ToolFamily == AimedFamily
-                && (!Chosen || ItemGuidLess(Candidate.ItemGuid, Chosen->ItemGuid))) {
-                Chosen = &Candidate;
-            }
-        }
-    }
-    if (Chosen) {
-        return Chosen->Spec->Handle == Handle;
-    }
-    if (SourceDomain == EMythicAttackSourceDomain::Weapon) {
-        return true;
+    const UAttackFragment *Fragment = ResolveAttackFragment(Handle, ActorInfo);
+    if (Fragment && Fragment->IsSecondaryAttack()) {
+        return SourceDomain == EMythicAttackSourceDomain::Weapon;
     }
 
-    // Nothing workable is aimed at. A worn weapon takes the swing; with no weapon at all one tool still answers, so
-    // the primary input is never dead just because the player is carrying an axe instead of a sword.
-    for (const FAttackSpecCandidate &Candidate : Candidates) {
-        if (Candidate.Domain == EMythicAttackSourceDomain::Weapon) {
-            return false;
+    FGuid ToolItemGuid;
+    if (!ResolveReadyHarvestTarget(ActorInfo, ToolItemGuid).IsValid()) {
+        return SourceDomain == EMythicAttackSourceDomain::Weapon;
+    }
+
+    const UAbilitySystemComponent *ASC = ActorInfo->AbilitySystemComponent.Get();
+    const FGameplayAbilitySpecHandle HarvestSpec = FindHarvestAttackSpec(*ASC, ToolItemGuid);
+    return HarvestSpec.IsValid() ? HarvestSpec == Handle : SourceDomain == EMythicAttackSourceDomain::Weapon;
+}
+
+FGameplayAbilitySpecHandle UMythicWeaponAttackAbility::FindHarvestAttackSpec(
+    const UAbilitySystemComponent &ASC, const FGuid &ToolItemGuid) {
+    for (const FGameplayAbilitySpec &Spec : ASC.GetActivatableAbilities()) {
+        const UAttackFragment *ToolAttack = Cast<UAttackFragment>(Spec.SourceObject.Get());
+        if (Cast<UMythicWeaponAttackAbility>(Spec.Ability)
+            && ResolveAttackSourceDomain(ToolAttack) == EMythicAttackSourceDomain::HarvestTool
+            && ToolAttack->GetOwningItemInstance()->GetItemInstanceGuid() == ToolItemGuid) {
+            return Spec.Handle;
         }
     }
-    for (const FAttackSpecCandidate &Candidate : Candidates) {
-        if (!Chosen || ItemGuidLess(Candidate.ItemGuid, Chosen->ItemGuid)) {
-            Chosen = &Candidate;
-        }
-    }
-    return Chosen && Chosen->Spec->Handle == Handle;
+    return {};
 }
 
 UAnimMontage *UMythicWeaponAttackAbility::ResolveHarvestFamilyMontage(
@@ -789,8 +716,7 @@ bool UMythicWeaponAttackAbility::CanActivateAbility(
         return false;
     }
     // A weapon and every slotted tool bind the same attack input, so exactly one granted spec must answer a press.
-    // Only the owner arbitrates: authority accepts the spec the owner chose because every gate above is independent
-    // of that choice, and a tool-domain swing can contact nothing but a harvest node.
+    // The owner arbitrates using its prompt. Authority validates the nominated node before playing a tool swing.
     if (ActorInfo->IsLocallyControlled()
         && !IsPreferredAttackSourceForPress(Handle, ActorInfo, SourceDomain)) {
         return false;
@@ -813,8 +739,112 @@ void UMythicWeaponAttackAbility::ActivateAbility(
     ActiveSourceDomain = EMythicAttackSourceDomain::Invalid;
     ActiveDamageMultiplier=1.0f; ActiveAttackRateMultiplier=1.0f;
     ActiveHarvestCycleToken = FMythicHarvestAttackCycleToken();
+    ActiveHarvestNodeId = FMythicHarvestNodeId();
+    ActiveHarvestGeneration = 0;
     UnregisterActiveMontageInstance();
 
+    const UAttackFragment *AttackFragment = ResolveAttackFragment(Handle, ActorInfo);
+    if (ResolveAttackSourceDomain(AttackFragment) != EMythicAttackSourceDomain::HarvestTool) {
+        StartSwing();
+        return;
+    }
+
+    UAbilitySystemComponent *ASC = ActorInfo->AbilitySystemComponent.Get();
+    const FPredictionKey PredictionKey = ActivationInfo.GetActivationPredictionKey();
+    if (!ActorInfo->IsLocallyControlled()) {
+        HarvestTargetDataListener = ASC->AbilityTargetDataSetDelegate(Handle, PredictionKey)
+            .AddUObject(this, &ThisClass::ReceiveHarvestTarget);
+        GetWorld()->GetTimerManager().SetTimer(
+            HarvestTargetTimeout, FTimerDelegate::CreateUObject(this, &ThisClass::FinishAttack, true),
+            2.0f, false);
+        ASC->CallReplicatedTargetDataDelegatesIfSet(Handle, PredictionKey);
+        return;
+    }
+
+    FGuid ToolItemGuid;
+    ActiveHarvestNodeId = ResolveReadyHarvestTarget(ActorInfo, ToolItemGuid);
+    if (!ActiveHarvestNodeId.IsValid()
+        || AttackFragment->GetOwningItemInstance()->GetItemInstanceGuid() != ToolItemGuid) {
+        FinishAttack(true);
+        return;
+    }
+    if (ActorInfo->IsNetAuthority()) {
+        if (!ValidateHarvestTarget(*AttackFragment)) {
+            FinishAttack(true);
+            return;
+        }
+    }
+    else {
+        FScopedPredictionWindow Prediction(ASC, true);
+        FGameplayAbilityTargetDataHandle Data;
+        auto *Target = new FMythicHarvestAttackTargetData();
+        Target->NodeGuid = ActiveHarvestNodeId.GetGuid();
+        Data.Add(Target);
+        ASC->CallServerSetReplicatedTargetData(
+            Handle, PredictionKey, Data, FGameplayTag(), ASC->ScopedPredictionKey);
+    }
+    StartSwing();
+}
+
+void UMythicWeaponAttackAbility::ReceiveHarvestTarget(
+    const FGameplayAbilityTargetDataHandle &Data, FGameplayTag) {
+    if (!IsActive() || !HarvestTargetDataListener.IsValid()) {
+        return;
+    }
+    StopWaitingForHarvestTarget();
+    const FGameplayAbilityTargetData *Entry = Data.Num() == 1 ? Data.Get(0) : nullptr;
+    if (Entry && Entry->GetScriptStruct() == FMythicHarvestAttackTargetData::StaticStruct()) {
+        ActiveHarvestNodeId = FMythicHarvestNodeId(
+            static_cast<const FMythicHarvestAttackTargetData *>(Entry)->NodeGuid);
+    }
+    GetAbilitySystemComponentFromActorInfo()->ConsumeClientReplicatedTargetData(
+        CurrentSpecHandle, CurrentActivationInfo.GetActivationPredictionKey());
+    const UAttackFragment *AttackFragment = ResolveAttackFragment(CurrentSpecHandle, CurrentActorInfo);
+    if (!AttackFragment || !ValidateHarvestTarget(*AttackFragment)) {
+        FinishAttack(true);
+        return;
+    }
+    StartSwing();
+}
+
+void UMythicWeaponAttackAbility::StopWaitingForHarvestTarget() {
+    if (HarvestTargetDataListener.IsValid()) {
+        if (UAbilitySystemComponent *ASC = GetAbilitySystemComponentFromActorInfo()) {
+            ASC->AbilityTargetDataSetDelegate(CurrentSpecHandle, CurrentActivationInfo.GetActivationPredictionKey())
+                .Remove(HarvestTargetDataListener);
+        }
+        HarvestTargetDataListener.Reset();
+    }
+    if (UWorld *World = GetWorld()) {
+        World->GetTimerManager().ClearTimer(HarvestTargetTimeout);
+    }
+}
+
+bool UMythicWeaponAttackAbility::ValidateHarvestTarget(const UAttackFragment &AttackFragment) {
+    UMythicItemInstance *Item = AttackFragment.GetOwningItemInstance();
+    const UHarvestToolFragment *Tool = UHarvestToolFragment::FindOnItem(Item);
+    const UDurabilityFragment *Durability = Item ? Item->GetFragment<UDurabilityFragment>() : nullptr;
+    const APawn *Pawn = Cast<APawn>(GetAvatarActorFromActorInfo());
+    UWorld *World = GetWorld();
+    const UMythicHarvestWorldSubsystem *Harvest = World
+        ? World->GetSubsystem<UMythicHarvestWorldSubsystem>() : nullptr;
+    FHitResult Contact;
+    if (!Tool || !Durability || Durability->IsBroken() || !IsSourceItemEquipped(CurrentActorInfo, Item)
+        || !Pawn || !Harvest || !ActiveHarvestNodeId.IsValid()
+        || !Harvest->ResolveFocusedHarvestHit(*Pawn, ActiveHarvestNodeId, Contact, ActiveHarvestGeneration)
+        || !UMythicResourceISM::IsInHarvestFacing(*Pawn, Contact.ImpactPoint)) {
+        return false;
+    }
+    const UMythicResourceISM *Resource = CastChecked<UMythicResourceISM>(Contact.GetComponent());
+    const UMythicHarvestableDefinition *Definition = Resource->HarvestableDefinition.Get();
+    return Definition && Definition->RequiredToolType == Tool->ToolType
+        && Tool->ToolTier >= Definition->MinimumToolTier;
+}
+
+void UMythicWeaponAttackAbility::StartSwing() {
+    const FGameplayAbilitySpecHandle Handle = CurrentSpecHandle;
+    const FGameplayAbilityActorInfo *ActorInfo = CurrentActorInfo;
+    const FGameplayAbilityActivationInfo ActivationInfo = CurrentActivationInfo;
     FText ConfigurationError;
     const UAttackFragment *AttackFragment = ResolveAttackFragment(Handle, ActorInfo);
     UAnimMontage *AttackMontage =
@@ -1165,18 +1195,30 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
         return;
     }
 
-    TArray<FHitResult> CanonicalHits;
-    ResolveCanonicalEventHits(HitEvent, CanonicalHits);
-    FilterTargetHitsForSourceDomain(CanonicalHits, ActiveSourceDomain,
-                                    GetAvatarActorFromActorInfo());
-    NormalizeUniqueTargetHits(CanonicalHits, GetAvatarActorFromActorInfo(),
-                              ActiveSourceDomain);
-    const TArray<FHitResult> RequestedHits =
-        FilterWeaponAttackTargets(CanonicalHits);
+    UWorld *World = GetWorld();
+    UMythicHarvestWorldSubsystem *HarvestSubsystem = World
+        ? World->GetSubsystem<UMythicHarvestWorldSubsystem>() : nullptr;
+    APawn *Avatar = Cast<APawn>(GetAvatarActorFromActorInfo());
     TArray<FHitResult> Hits;
-    IntersectWithCanonicalTargetHits(CanonicalHits, RequestedHits, Hits,
-                                     GetAvatarActorFromActorInfo(),
-                                     ActiveSourceDomain);
+    if (ActiveSourceDomain == EMythicAttackSourceDomain::HarvestTool) {
+        FHitResult Contact;
+        uint32 Generation = 0;
+        if (!HarvestSubsystem || !Avatar
+            || !HarvestSubsystem->ResolveFocusedHarvestHit(*Avatar, ActiveHarvestNodeId, Contact, Generation)
+            || Generation != ActiveHarvestGeneration) {
+            return;
+        }
+        Hits.Add(Contact);
+    }
+    else {
+        TArray<FHitResult> CanonicalHits;
+        ResolveCanonicalEventHits(HitEvent, CanonicalHits);
+        FilterTargetHitsForSourceDomain(CanonicalHits, ActiveSourceDomain, GetAvatarActorFromActorInfo());
+        NormalizeUniqueTargetHits(CanonicalHits, GetAvatarActorFromActorInfo(), ActiveSourceDomain);
+        const TArray<FHitResult> RequestedHits = FilterWeaponAttackTargets(CanonicalHits);
+        IntersectWithCanonicalTargetHits(CanonicalHits, RequestedHits, Hits,
+                                         GetAvatarActorFromActorInfo(), ActiveSourceDomain);
+    }
     if (Hits.IsEmpty()) {
         return;
     }
@@ -1185,12 +1227,8 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
     CombatHits.Reserve(Hits.Num());
     bool bHarvestAccepted = false;
     TArray<TPair<AActor *, FMythicHarvestResult>, TInlineAllocator<4>> AcceptedHarvests;
-    UWorld *World = GetWorld();
-    UMythicHarvestWorldSubsystem *HarvestSubsystem = World
-        ? World->GetSubsystem<UMythicHarvestWorldSubsystem>() : nullptr;
     const UAttackFragment *AttackFragment = ResolveAttackFragment(
         CurrentSpecHandle, CurrentActorInfo);
-    APawn *Avatar = Cast<APawn>(GetAvatarActorFromActorInfo());
     AController *Controller = Avatar ? Avatar->GetController() : nullptr;
 
     for (const FHitResult &Hit : Hits) {
@@ -1279,6 +1317,7 @@ void UMythicWeaponAttackAbility::EndAbility(
     }
 
     bEndingNativeLifecycle = true;
+    StopWaitingForHarvestTarget();
     if (ActiveHarvestCycleToken.IsValid()) {
         if (UWorld *World = GetWorld()) {
             if (UMythicHarvestWorldSubsystem *HarvestSubsystem =

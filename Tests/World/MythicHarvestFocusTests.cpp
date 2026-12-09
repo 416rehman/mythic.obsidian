@@ -3,10 +3,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "InputAction.h"
-#include "InputMappingContext.h"
 #include "UObject/UnrealType.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -192,28 +190,13 @@ bool FMythicHarvestFocusPresentationIsolationTest::RunTest(
                   FocusProperty->HasAnyPropertyFlags(CPF_Net));
     }
 
-    const FSoftObjectProperty *ActionProperty =
-        FindFProperty<FSoftObjectProperty>(
-            UMythicHarvestSettings::StaticClass(),
-            GET_MEMBER_NAME_CHECKED(UMythicHarvestSettings,
-                                    ContextInteractAction));
-    const FSoftObjectProperty *MappingProperty =
-        FindFProperty<FSoftObjectProperty>(
-            UMythicHarvestSettings::StaticClass(),
-            GET_MEMBER_NAME_CHECKED(UMythicHarvestSettings,
-                                    ContextMappingContext));
-    TestNotNull(TEXT("context interaction uses a typed soft input action"),
-                ActionProperty);
-    TestNotNull(TEXT("context interaction uses a typed soft mapping context"),
-                MappingProperty);
+    const FObjectPropertyBase *ActionProperty = FindFProperty<FObjectPropertyBase>(
+        FMythicHarvestFocusPresentation::StaticStruct(),
+        GET_MEMBER_NAME_CHECKED(FMythicHarvestFocusPresentation, ContextAction));
+    TestNotNull(TEXT("the prompt exposes a typed primary input action"), ActionProperty);
     if (ActionProperty) {
         TestEqual(TEXT("context action cannot reference an arbitrary asset class"),
                   ActionProperty->PropertyClass.Get(), UInputAction::StaticClass());
-    }
-    if (MappingProperty) {
-        TestEqual(TEXT("context mapping cannot reference an arbitrary asset class"),
-                  MappingProperty->PropertyClass.Get(),
-                  UInputMappingContext::StaticClass());
     }
     return true;
 }

@@ -667,27 +667,25 @@ USceneComponent *AMythicFarmPlot::GetWidgetAttachmentComponent_Implementation() 
 }
 
 bool AMythicFarmPlot::GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const {
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
     if (PlotState.bWithered) {
-        OutInteractionData.PrimaryInteractionName = ClearInteractionName;
+        OutInteractionData.PrimaryAction = ClearAction;
     }
     else if (IsEmpty()) {
         UMythicCropDefinition *Crop = nullptr;
         const bool bHasSeed = FindMatchingSeed(Interactor, Crop) != nullptr;
         if (!bHasSeed && FindNearbyCorpse()) {
-            OutInteractionData.PrimaryInteractionName = BuryInteractionName;
+            OutInteractionData.PrimaryAction = BuryAction;
         }
         else {
-            OutInteractionData.PrimaryInteractionName = PlantInteractionName;
+            OutInteractionData.PrimaryAction = PlantAction;
         }
     }
     else if (IsMature()) {
-        OutInteractionData.PrimaryInteractionName = HarvestInteractionName;
+        OutInteractionData.PrimaryAction = HarvestAction;
     }
     else {
-        OutInteractionData.PrimaryInteractionName = TendInteractionName;
+        OutInteractionData.PrimaryAction = TendAction;
     }
-    OutInteractionData.SecondaryInteractionName = TendInteractionName;
     return true;
 }
 

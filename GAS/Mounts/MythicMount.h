@@ -138,12 +138,8 @@ protected:
     UFUNCTION(BlueprintImplementableEvent, Category = "Mount")
     void OnDismounted(APawn *InRiderPawn);
 
-    // Interaction prompt data (same mechanism as the corpse/container; assign a table with a "Ride" row on the BP).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mount|Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> MountInputActionDataTable;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mount|Interaction")
-    FName RideInteractionName = FName("Ride");
+    FMythicInteractionAction RideAction{NSLOCTEXT("MythicInteraction", "Ride", "Ride")};
 
     UFUNCTION()
     void OnRep_Gait();

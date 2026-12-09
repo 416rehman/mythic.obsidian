@@ -8,6 +8,7 @@
 
 #include "MythicResourceISM.generated.h"
 
+class APawn;
 class UMythicHarvestableDefinition;
 #if WITH_EDITOR
 class UMythicHarvestIdentityValidationBuilder;
@@ -213,6 +214,13 @@ public:
     /** Resolves a stable identity to the primitive id valid only for this registered component lifetime. */
     bool ResolvePrimitiveInstanceId(const FMythicHarvestNodeId &NodeId,
                                     FPrimitiveInstanceId &OutPrimitiveInstanceId) const;
+
+    /** Resolves a reachable, unobstructed physics contact on this exact node. */
+    bool ResolveHarvestContact(const APawn &Pawn, const FMythicHarvestNodeId &NodeId,
+                               FHitResult &OutHit) const;
+
+    /** Ignores height so slopes and large resources cannot put a forward target behind the pawn. */
+    static bool IsInHarvestFacing(const APawn &Pawn, const FVector &Target);
 
     /** Copies the complete validated batch for authority registration or client presentation indexing. */
     void GetHarvestProviderNodes(TArray<FMythicHarvestProviderNode> &OutNodes) const;

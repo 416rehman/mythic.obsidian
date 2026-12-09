@@ -11,7 +11,6 @@
 class USceneComponent;
 class USphereComponent;
 class UStaticMeshComponent;
-class UCommonGenericInputActionDataTable;
 class AMythicPlayerController;
 
 USTRUCT(BlueprintType)
@@ -122,10 +121,7 @@ protected:
 
     // Interaction prompt data (same shape as the corpse / storage container).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName PrimaryInteractionName = FName("Read");
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Read", "Read")};
 
     // Squared distance within which a player may read the grave. <= 0 disables the range gate. Mirrors the corpse.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Grave")

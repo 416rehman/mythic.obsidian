@@ -8,6 +8,7 @@ class UMythicAbilityInputTestAbility : public UMythicGameplayAbility {
     GENERATED_BODY()
 public:
     UMythicAbilityInputTestAbility();
+    void FinishCycle() { EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, false, false); }
     TArray<FName> Trace;
     bool bCancelDuringActivation=false;
     bool bClearAllDuringActivation=false;

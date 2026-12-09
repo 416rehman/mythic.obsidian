@@ -124,7 +124,6 @@ USceneComponent *AMythicSpoorTrail::GetWidgetAttachmentComponent_Implementation(
 }
 
 bool AMythicSpoorTrail::GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const {
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
-    OutInteractionData.PrimaryInteractionName = PrimaryInteractionName;
+    OutInteractionData.PrimaryAction = InteractionAction;
     return !bConsumed;
 }

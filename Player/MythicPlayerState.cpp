@@ -125,6 +125,7 @@ void AMythicPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &O
     DOREPLIFETIME(AMythicPlayerState, ProficiencyAttributes);
     DOREPLIFETIME(AMythicPlayerState, SurvivalAttributes);
     DOREPLIFETIME_CONDITION(AMythicPlayerState, PersistentCharacterId, COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(AMythicPlayerState, bSessionAdmin, COND_OwnerOnly);
 }
 
 void AMythicPlayerState::SetPersistentCharacterId(const FString &InCharacterId) {
@@ -156,6 +157,18 @@ bool AMythicPlayerState::AuthoritySetPersistentEntityId(
     PersistentEntityIdentityReady.Broadcast(PersistentEntityId);
     if (GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>()) Parties->NotifyPlayerReady(this);
     return true;
+}
+
+void AMythicPlayerState::AuthoritySetSessionAdmin(bool bInSessionAdmin) {
+    if (!HasAuthority() || bSessionAdmin == bInSessionAdmin) {
+        return;
+    }
+    bSessionAdmin = bInSessionAdmin;
+    OnSessionAdminChangedNative.Broadcast(bSessionAdmin);
+}
+
+void AMythicPlayerState::OnRep_SessionAdmin() {
+    OnSessionAdminChangedNative.Broadcast(bSessionAdmin);
 }
 
 FString AMythicPlayerState::ResolveCanonicalPlayerKey(const FString &PersistentId, int32 SessionPlayerId) {

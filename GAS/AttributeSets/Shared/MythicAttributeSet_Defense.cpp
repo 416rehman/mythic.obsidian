@@ -10,9 +10,11 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "Settings/MythicCombatSettings.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "AI/MythicTags_AI.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -89,6 +91,22 @@ void UMythicAttributeSet_Defense::PreAttributeChange(const FGameplayAttribute &A
 void UMythicAttributeSet_Defense::PostAttributeChange(const FGameplayAttribute& Attribute,float OldValue,float NewValue) {
     Super::PostAttributeChange(Attribute,OldValue,NewValue);
     if (Attribute == GetShieldAttribute()) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent())) ASC->ReconcileOwnedShields(NewValue,FMath::Max(0.0f,OldValue-NewValue));
+}
+
+bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) {
+    if (!Super::PreGameplayEffectExecute(Data)) {
+        return false;
+    }
+    // Same veto as Life: a shield drain from a source the session rules refuse never lands.
+    if (Data.EvaluatedData.Attribute == GetShieldAttribute()
+        && UMythicAttributeSet_Life::ModifierLowersPool(Data.EvaluatedData, GetShield())) {
+        const UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
+        if (ASC && ASC->IsOwnerActorAuthoritative()
+            && !UMythicCombatRelationshipLibrary::CanHarm(Data.EffectSpec.GetContext().GetOriginalInstigator(), ASC->GetAvatarActor())) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {

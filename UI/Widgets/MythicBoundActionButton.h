@@ -4,10 +4,12 @@
 
 #include "CoreMinimal.h"
 #include "Input/CommonBoundActionButton.h"
+#include "UI/Widgets/MythicHoldIndicator.h"
 #include "MythicBoundActionButton.generated.h"
 
-class UMythicInputGlyph;
+class UCommonActionWidget;
 class UInputAction;
+enum class EMythicControl : uint8;
 
 UCLASS(Abstract, meta = (DisableNativeTick))
 class MYTHIC_API UMythicBoundActionButton : public UCommonBoundActionButton {
@@ -45,12 +47,24 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Input")
     void SetGlyphEnhancedAction(const UInputAction *InAction);
 
+    /** Displays a gameplay binding owned by the player controls. */
+    void SetGlyphGameplayControl(EMythicControl Control);
+    void SetGameplayRequiresHold(bool bInRequiresHold);
+    void SetGameplayHoldProgress(float Progress, float FillDurationSeconds);
+
 protected:
+    virtual void NativeOnInitialized() override;
+    virtual void NativeDestruct() override;
     virtual void UpdateInputActionWidget() override;
+    virtual void UpdateHoldData(ECommonInputType CurrentInputType) override;
+    virtual void NativeOnActionProgress(float HeldPercent) override;
+    virtual void NativeOnActionComplete() override;
+    virtual void NativeOnReleased() override;
+    virtual bool NativeOnHoldProgressRollback(float DeltaTime) override;
 
     /** Optional: a button that only wants a label simply leaves this out. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UMythicInputGlyph> Glyph;
+    TObjectPtr<UCommonActionWidget> Glyph;
 
     /** True for compact global prompts; false for buttons placed inside a screen's interactive footer. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic|Input")
@@ -58,9 +72,16 @@ protected:
 
 private:
     void RefreshInteractionMode();
+    void RefreshGlyph();
+    void RefreshHoldIndicator();
 
     FUIActionBindingHandle MythicBindingHandle;
+    FMythicHoldIndicator HoldIndicator;
+
+    UPROPERTY(Transient)
+    TObjectPtr<const UInputAction> GlyphAction;
 
     FText LabelOverride;
     bool bHasLabelOverride = false;
+    TOptional<bool> GameplayRequiresHold;
 };

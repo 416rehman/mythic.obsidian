@@ -227,6 +227,9 @@ int32 FMythicCombatPresentationProjectionRules::ResolveAuthorityCombatLevel(
     if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Actor)) {
         return FMath::Max(1, NPC->GetNPCDataRef().CombatLevel);
     }
+    if (!IsValid(AbilitySystem)) {
+        return 0;
+    }
     bool bFoundLevel = false;
     const int32 Level = UMythicAttributeSet_Proficiencies::GetLevel(
         AbilitySystem, bFoundLevel);

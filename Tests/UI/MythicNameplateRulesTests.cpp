@@ -758,4 +758,32 @@ bool FMythicNameplateActionRailProjectionEquivalenceTest::RunTest(
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicNameplateInteractionBindingTest,
+    "Mythic.UI.Nameplate.Rules.InteractionBinding",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicNameplateInteractionBindingTest::RunTest(const FString &Parameters) {
+    FMythicNameplateActionRailProjection Rail;
+    Rail.bInspectAvailable = true;
+    FMythicNameplateActionProjection &Other = Rail.Actions.AddDefaulted_GetRef();
+    Other.InputActionTag = FGameplayTag::RequestGameplayTag(TEXT("UI.Action.InspectEntity"), false);
+    TestNull(TEXT("An unrelated action leaves the Interact tap free"), Rail.FindInteractionAction(false));
+    TestNull(TEXT("An unrelated action leaves the Interact hold free"), Rail.FindInteractionAction(true));
+
+    const FGameplayTag Interact = FGameplayTag::RequestGameplayTag(TEXT("UI.Action.ContextPrimary"), false);
+    FMythicNameplateActionProjection &Tap = Rail.Actions.AddDefaulted_GetRef();
+    Tap.InputActionTag = Interact;
+    Tap.bAvailable = false;
+    TestTrue(TEXT("A disabled pickup still owns its displayed tap"), Rail.FindInteractionAction(false) == &Tap);
+    TestNull(TEXT("A tap does not claim the hold gesture"), Rail.FindInteractionAction(true));
+
+    FMythicNameplateActionProjection &Hold = Rail.Actions.AddDefaulted_GetRef();
+    Hold.InputActionTag = Interact;
+    Hold.HoldDurationSeconds = 0.65f;
+    TestTrue(TEXT("Dismantle resolves to the same rail's hold"), Rail.FindInteractionAction(true) == &Hold);
+    TestTrue(TEXT("Adding a hold preserves the disabled tap"), Rail.FindInteractionAction(false) == &Rail.Actions[1]);
+    return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

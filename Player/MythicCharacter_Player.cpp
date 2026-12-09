@@ -174,8 +174,7 @@ bool AMythicCharacter_Player::GetInteractionData_Implementation(AActor *Interact
     if (!LifeComponent || !LifeComponent->IsDowned()) {
         return false;
     }
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
-    OutInteractionData.PrimaryInteractionName = ReviveInteractionName;
+    OutInteractionData.PrimaryAction = ReviveAction;
     return true;
 }
 

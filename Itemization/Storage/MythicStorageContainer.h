@@ -11,7 +11,6 @@
 class UMythicInventoryComponent;
 class UStaticMeshComponent;
 class USceneComponent;
-class UCommonGenericInputActionDataTable;
 class AMythicPlayerController;
 class UMythicLootTable;
 
@@ -103,10 +102,7 @@ protected:
 
     // Interaction prompt data (same as the conversion station).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName PrimaryInteractionName = FName("Use");
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Use", "Use")};
 
     // Squared distance within which a player may open / move items. <= 0 disables the range gate.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Storage")

@@ -26,5 +26,8 @@ MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(CONTEXT_ACTION_REASON_OBSTRUCTED);
 /** Safe rejection when the action requires deliberate focus that the server cannot currently prove. */
 MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(CONTEXT_ACTION_REASON_NOT_FOCUSED);
 
+/** The requested pickup could not fit in the player's inventory. */
+MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(CONTEXT_ACTION_REASON_INVENTORY_FULL);
+
 /** Generic safe rejection used when the provider intentionally exposes no more specific explanation. */
 MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(CONTEXT_ACTION_REASON_UNAVAILABLE);

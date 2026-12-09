@@ -362,14 +362,9 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Death")
     float CorpseLifetime = 5.0f;
 
-    // Interaction prompt data (same mechanism as AMythicStorageContainer). Assign a data table with a "Talk" row
-    // on the NPC Blueprint so the CommonUI prompt shows the bound key.
+    /** Interaction prompt for NPCs without contextual conversation. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Dialogue")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    /** Row name used by the legacy interaction prompt when contextual actions are unavailable. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Dialogue")
-    FName PrimaryInteractionName = FName("Talk");
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Talk", "Talk")};
 
     /** Canonical ordinary conversation action; null keeps legacy interaction but projects no contextual Talk row. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly,

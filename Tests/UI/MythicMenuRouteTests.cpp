@@ -14,6 +14,7 @@
 
 #include "GameplayTagsManager.h"
 #include "InputAction.h"
+#include "Input/MythicControlsSettings.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "UI/MythicHUDLayout.h"
 #include "UI/Menu/MythicCharacterPageWidget.h"
@@ -116,20 +117,7 @@ bool FMythicMenuRouteTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    int32 ValidMenuEntries = 0;
-    for (const UMythicHUDLayout *Layout : Layouts) {
-        const FGameplayTag &EntryAction = Layout->GetOpenMenuAction();
-        const FString Where = FString::Printf(TEXT("%s shell entry"), *Layout->GetName());
-        const bool bIsMenuAction = EntryAction.IsValid()
-            && EntryAction.ToString().Equals(TEXT("UI.Action.Menu"), ESearchCase::CaseSensitive);
-        TestTrue(*FString::Printf(TEXT("%s uses only UI.Action.Menu (Tab / View)"), *Where), bIsMenuAction);
-        ValidMenuEntries += bIsMenuAction ? 1 : 0;
-    }
-
-    AddInfo(FString::Printf(TEXT("shells: %d, pages: %d, layouts: %d, valid menu entries: %d"),
-                            Shells.Num(), TotalPages, Layouts.Num(), ValidMenuEntries));
     TestTrue(TEXT("the shell has pages"), TotalPages > 0);
-    TestEqual(TEXT("every authored HUD has the one shell entry action"), ValidMenuEntries, Layouts.Num());
     return true;
 }
 
@@ -179,12 +167,21 @@ bool FMythicMenuAndInventoryInputContractTest::RunTest(const FString &Parameters
                   DefaultInput.Contains(FString::Printf(TEXT("ActionTag=%s,"), ActionTag),
                                         ESearchCase::CaseSensitive));
     }
-    TestTrue(TEXT("Tab / View is the authored shell entry"),
-             DefaultInput.Contains(
-                 TEXT("ActionTag=UI.Action.Menu,DefaultDisplayName=NSLOCTEXT"),
-                 ESearchCase::CaseSensitive)
-             && DefaultInput.Contains(TEXT("KeyMappings=((Key=Tab),(Key=Gamepad_Special_Left))"),
-                                      ESearchCase::CaseSensitive));
+    const UMythicControlsSettings *ControlsSettings = GetDefault<UMythicControlsSettings>();
+    const FMythicControlBinding *MenuBinding = ControlsSettings->Find(EMythicControl::CharacterMenu);
+    if (TestNotNull(TEXT("the character menu control exists"), MenuBinding)) {
+        TestEqual(TEXT("Tab opens the character menu"), MenuBinding->Keyboard, EKeys::Tab);
+        TestEqual(TEXT("View opens the character menu"), MenuBinding->Gamepad, EKeys::Gamepad_Special_Left);
+    }
+    const FMythicControlBinding *PrimaryBinding = ControlsSettings->Find(EMythicControl::Primary);
+    if (TestNotNull(TEXT("the primary gameplay control exists"), PrimaryBinding)) {
+        TestEqual(TEXT("left mouse triggers the primary gameplay control"), PrimaryBinding->Keyboard, EKeys::LeftMouseButton);
+        TestEqual(TEXT("right trigger activates the primary gameplay control"), PrimaryBinding->Gamepad, EKeys::Gamepad_RightTrigger);
+    }
+    const FMythicControlBinding *CameraBinding = ControlsSettings->Find(EMythicControl::CameraMode);
+    if (TestNotNull(TEXT("the camera perspective control exists"), CameraBinding)) {
+        TestEqual(TEXT("C changes camera perspective"), CameraBinding->Keyboard, EKeys::C);
+    }
 
     const UInputMappingContext *DefaultContext = LoadObject<UInputMappingContext>(
         nullptr, TEXT("/Game/Mythic/Player/Input/IMC_Default.IMC_Default"));
@@ -203,16 +200,12 @@ bool FMythicMenuAndInventoryInputContractTest::RunTest(const FString &Parameters
                   Mapping.Action && Mapping.Action->GetFName() == TEXT("IA_Inventory"));
         TestFalse(TEXT("C is reserved out of the gameplay context"), Mapping.Key == EKeys::C);
     }
-    TestEqual(TEXT("primary attack is mapped once to left mouse"),
-              CountAuthoredMapping(DefaultContext, TEXT("IA_PrimaryAction"),
-                                   EKeys::LeftMouseButton),
-              1);
-    TestEqual(TEXT("primary attack is mapped once to the right trigger"),
-              CountAuthoredMapping(DefaultContext, TEXT("IA_PrimaryAction"),
-                                   EKeys::Gamepad_RightTrigger),
-              1);
-    TestEqual(TEXT("C changes camera style"),
-              CountAuthoredMapping(CameraContext, TEXT("IA_SwitchCamera"), EKeys::C), 1);
+    TestEqual(TEXT("the static gameplay context leaves left mouse primary to the control profile"),
+              CountAuthoredMapping(DefaultContext, TEXT("IA_PrimaryAction"), EKeys::LeftMouseButton), 0);
+    TestEqual(TEXT("the static gameplay context leaves right trigger primary to the control profile"),
+              CountAuthoredMapping(DefaultContext, TEXT("IA_PrimaryAction"), EKeys::Gamepad_RightTrigger), 0);
+    TestEqual(TEXT("the static camera context leaves C to the control profile"),
+              CountAuthoredMapping(CameraContext, TEXT("IA_SwitchCamera"), EKeys::C), 0);
 
     IAssetRegistry &Registry =
         FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
@@ -238,13 +231,17 @@ bool FMythicMenuAndInventoryInputContractTest::RunTest(const FString &Parameters
         {TEXT("IA_InventoryActions"), EKeys::F},
         {TEXT("IA_InventoryActions"), EKeys::Gamepad_FaceButton_Left},
         {TEXT("IA_InventoryCompare"), EKeys::LeftShift},
-        {TEXT("IA_InventoryCompare"), EKeys::Gamepad_FaceButton_Top},
+        {TEXT("IA_InventoryDrop"), EKeys::Delete},
+        {TEXT("IA_InventoryDrop"), EKeys::Gamepad_FaceButton_Top},
         {TEXT("IA_InventoryPreviousCategory"), EKeys::LeftBracket},
         {TEXT("IA_InventoryPreviousCategory"), EKeys::Gamepad_LeftTrigger},
         {TEXT("IA_InventoryNextCategory"), EKeys::RightBracket},
         {TEXT("IA_InventoryNextCategory"), EKeys::Gamepad_RightTrigger},
         {TEXT("IA_InventorySort"), EKeys::R},
-        {TEXT("IA_InventorySort"), EKeys::Gamepad_LeftThumbstick},
+        {TEXT("IA_InventoryMove"), EKeys::M},
+        {TEXT("IA_InventoryMove"), EKeys::Gamepad_LeftThumbstick},
+        {TEXT("IA_InventoryJunk"), EKeys::J},
+        {TEXT("IA_InventoryJunk"), EKeys::Gamepad_RightThumbstick},
     };
     TestEqual(TEXT("the page-local inventory context has no hidden mappings"),
               InventoryContext->GetMappings().Num(), static_cast<int32>(UE_ARRAY_COUNT(ExpectedMappings)));
@@ -325,12 +322,12 @@ bool FMythicRunePickerContentTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    // The page's context is the one the picker's prompts live in: the picker adds none of its own.
     TArray<const UInputMappingContext *> PageContexts;
     for (const UMythicCharacterPageWidget *Page : Pages) {
-        if (const UInputMappingContext *Context =
-                Cast<UInputMappingContext>(MenuRoute_ReadSoftObject(Page, TEXT("UIInputContext")).LoadSynchronous())) {
-            PageContexts.Add(Context);
+        if (const FObjectProperty *Property = FindFProperty<FObjectProperty>(Page->GetClass(), TEXT("InputMapping"))) {
+            if (const UInputMappingContext *Context = Cast<UInputMappingContext>(Property->GetObjectPropertyValue_InContainer(Page))) {
+                PageContexts.Add(Context);
+            }
         }
     }
 

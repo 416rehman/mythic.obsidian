@@ -4,10 +4,15 @@
 #include "CoreMinimal.h"
 #include "IMythicInteractable.h"
 #include "Components/VerticalBox.h"
-#include "Input/CommonBoundActionBar.h"
-#include "Input/CommonBoundActionButtonInterface.h"
+#include "Containers/StaticArray.h"
+#include "TimerManager.h"
 #include "UI/MythicActivatableWidget.h"
 #include "MythicInteractionPromptWidget.generated.h"
+
+class UCommonButtonBase;
+class UCommonTextBlock;
+class UHorizontalBox;
+class UMythicBoundActionButton;
 
 UCLASS()
 class MYTHIC_API UMythicInteractionPromptWidget : public UMythicActivatableWidget {
@@ -17,45 +22,53 @@ public:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     UVerticalBox *VerticalBox;
 
-    UPROPERTY(EditAnywhere, Category = EntryLayout, meta=(MustImplement = "/Script/CommonUI.CommonBoundActionButtonInterface"))
+    UPROPERTY(EditAnywhere, Category = EntryLayout)
     TSubclassOf<UCommonButtonBase> ActionButtonClass;
-
-    UPROPERTY(BlueprintReadOnly)
-    FUIActionBindingHandle PrimaryInteractionHandle;
-
-    UPROPERTY(BlueprintReadOnly)
-    FUIActionBindingHandle SecondaryInteractionHandle;
-
-    /**
-     * How many action buttons the prompt keeps alive. Two covers primary + secondary, which is every interactable
-     * in the game today; a third would be built on demand and then kept.
-     */
-    UPROPERTY(EditDefaultsOnly, Category = "Interaction", meta = (ClampMin = "1"))
-    int32 ActionButtonPoolSize = 2;
 
     UFUNCTION()
     void Clear();
 
-    // Use this function to update the Widget state based on the InteractionData
-    UFUNCTION(BlueprintCallable)
-    void SetInteractionData(FMythicInteractionData InInteractionData, AActor *InInteractableActor, APlayerController *InPlayerController,
-                            UMythicActivatableWidget *UI_LayerRootWidget);
+    void SetHoldProgress(bool bSecondary, float Progress);
+    void NudgeUnavailableAction(bool bSecondary);
+
+    void SetInteractionData(const FMythicInteractionData &InteractionData, AActor *InteractableActor);
+    bool IsDisplaying(const AActor *Actor) const;
+    void BeginReveal();
 
     // Called when InteractionData is updated
     UFUNCTION(BlueprintImplementableEvent)
     void OnInteractionDataUpdated(FMythicInteractionData InInteractionData, AActor *InInteractableActor);
     void OnInteractionDataUpdated_Implementation(FMythicInteractionData InInteractionData, AActor *InInteractableActor) {}
 
+protected:
+    virtual void NativeDestruct() override;
+
 private:
-    UPROPERTY()
-    TArray<TObjectPtr<UCommonButtonBase>> ActionButtonPool;
+    struct FActionRow {
+        TWeakObjectPtr<UHorizontalBox> Container;
+        TWeakObjectPtr<UMythicBoundActionButton> Button;
+        TWeakObjectPtr<UCommonTextBlock> Reason;
+    };
 
-    UPROPERTY()
-    TObjectPtr<UWidget> ActiveComplimentaryWidget;
+    bool EnsureActionRow(FActionRow &Row);
+    void ShowAction(int32 Index, const FMythicInteractionAction &Action);
+    void ClearActionData();
+    void UpdateReveal();
+    void ResetReveal();
+    void UpdateUnavailableNudge();
+    void ClearUnavailableNudge();
 
-    UCommonButtonBase *GetOrCreateActionButton(int32 Index);
+    UPROPERTY(Transient)
+    FMythicInteractionData DisplayedData;
 
-    void ShowActionButton(int32 Index, const FUIActionBindingHandle &Handle);
-
-    void CollapseActionButtonsFrom(int32 Index);
+    TWeakObjectPtr<AActor> DisplayedActor;
+    TStaticArray<FActionRow, 2> ActionRows;
+    FTimerHandle RevealTimer;
+    double RevealStartSeconds = 0.0;
+    FVector2D RestingRevealScale = FVector2D::UnitVector;
+    float RestingRevealOpacity = 1.0f;
+    float RevealProgress = 1.0f;
+    FTimerHandle UnavailableNudgeTimer;
+    double UnavailableNudgeStart = 0.0;
+    int32 UnavailableNudgeIndex = INDEX_NONE;
 };

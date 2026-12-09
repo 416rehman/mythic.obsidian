@@ -5,6 +5,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Feedback/MythicCombatTextTypes.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
@@ -98,6 +99,20 @@ void UMythicAttributeSet_Life::GetLifetimeReplicatedProps(TArray<FLifetimeProper
 bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) {
     if (!Super::PreGameplayEffectExecute(Data)) {
         return false;
+    }
+
+    // Session rules are read at every tick, so an effect already running when PvP or friendly fire flips off
+    // stops hurting without being removed. A missing or self instigator is a world or self source and always lands.
+    const FGameplayModifierEvaluatedData &Mod = Data.EvaluatedData;
+    const bool bHarmful = (Mod.Attribute == GetDamageAttribute()
+                           && (Mod.ModifierOp == EGameplayModOp::Override || Mod.Magnitude > 0.0f))
+        || (Mod.Attribute == GetHealthAttribute() && ModifierLowersPool(Mod, GetHealth()));
+    if (bHarmful) {
+        const UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
+        if (ASC && ASC->IsOwnerActorAuthoritative()
+            && !UMythicCombatRelationshipLibrary::CanHarm(Data.EffectSpec.GetContext().GetOriginalInstigator(), ASC->GetAvatarActor())) {
+            return false;
+        }
     }
 
     HealthBeforeAttributeChange = GetHealth();
@@ -383,6 +398,20 @@ void UMythicAttributeSet_Life::ResetForRespawn() {
                 const_cast<UMythicAttributeSet_Defense *>(DefenseConst)->ResetCcAndBuildupState();
             }
         }
+    }
+}
+
+bool UMythicAttributeSet_Life::ModifierLowersPool(const FGameplayModifierEvaluatedData &Mod, float Current) {
+    switch (Mod.ModifierOp) {
+        case EGameplayModOp::Override:
+            return Mod.Magnitude < Current;
+        case EGameplayModOp::MultiplyAdditive:
+        case EGameplayModOp::MultiplyCompound:
+            return Current > 0.0f && Mod.Magnitude < 1.0f;
+        case EGameplayModOp::DivideAdditive:
+            return Current > 0.0f && Mod.Magnitude > 1.0f;
+        default:
+            return Mod.Magnitude < 0.0f;
     }
 }
 

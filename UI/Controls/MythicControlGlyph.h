@@ -6,8 +6,11 @@
 #include "MythicControlGlyph.generated.h"
 
 class UMythicControlsComponent;
-class UMythicInputGlyph;
+class UCommonActionWidget;
+class UCommonInputSubsystem;
 class UCommonTextBlock;
+class UImage;
+class USizeBox;
 
 UCLASS(meta=(DisableNativeTick))
 class MYTHIC_API UMythicControlGlyph : public UUserWidget {
@@ -15,8 +18,11 @@ class MYTHIC_API UMythicControlGlyph : public UUserWidget {
 public:
     UFUNCTION(BlueprintCallable) void SetControl(EMythicControl InControl);
     void SetDisplayInputType(ECommonInputType Type);
-    void ClearDisplayInputType();
     UPROPERTY(EditAnywhere,BlueprintReadWrite) float GlyphHeight=22;
+
+    /** A remapping screen can preview a key before it belongs to an Enhanced Input action. */
+    static bool SetKeyPreview(UImage *Image, const UCommonInputSubsystem *Input,
+                              const FKey &Key, ECommonInputType Type, float Height);
 protected:
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
@@ -29,8 +35,12 @@ private:
     TWeakObjectPtr<UMythicControlsComponent> Controls;
     FDelegateHandle Changed;
     FDelegateHandle DeviceHandle;
-    UPROPERTY() TObjectPtr<UMythicInputGlyph> Modifier;
-    UPROPERTY() TObjectPtr<UMythicInputGlyph> Button;
+    UPROPERTY() TObjectPtr<UCommonActionWidget> Modifier;
+    UPROPERTY() TObjectPtr<UCommonActionWidget> Button;
+    UPROPERTY() TObjectPtr<USizeBox> ModifierBox;
+    UPROPERTY() TObjectPtr<USizeBox> ButtonBox;
+    UPROPERTY() TObjectPtr<UImage> ModifierPreview;
+    UPROPERTY() TObjectPtr<UImage> ButtonPreview;
     UPROPERTY() TObjectPtr<UCommonTextBlock> Plus;
     UPROPERTY() TObjectPtr<UCommonTextBlock> Unbound;
 };

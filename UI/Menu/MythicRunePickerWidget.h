@@ -12,7 +12,7 @@ class UCommonButtonBase;
 class UCommonTextBlock;
 class UInputAction;
 class UMythicCharacterPageWidget;
-class UMythicInputGlyph;
+class UCommonActionWidget;
 class UMythicRuneDefinition;
 class UMythicRuneSocketWidget;
 class UMythicSectionHeader;
@@ -209,13 +209,13 @@ protected:
     TObjectPtr<UCommonTextBlock> DetailHint;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UMythicInputGlyph> Glyph_Select;
+    TObjectPtr<UCommonActionWidget> Glyph_Select;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UMythicInputGlyph> Glyph_Actions;
+    TObjectPtr<UCommonActionWidget> Glyph_Actions;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UMythicInputGlyph> Glyph_Back;
+    TObjectPtr<UCommonActionWidget> Glyph_Back;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Lbl_Select;

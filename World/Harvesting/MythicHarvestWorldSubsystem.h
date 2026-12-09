@@ -13,6 +13,7 @@
 class AMythicHarvestReplicationCell;
 class AMythicGameState;
 class AMythicPlayerController;
+class APawn;
 class UAnimMontage;
 class UAttackFragment;
 class UMythicHarvestableDefinition;
@@ -66,6 +67,10 @@ public:
                               FPrimitiveInstanceId &OutRuntimeInstanceId,
                               FMythicHarvestNodeId &OutNodeId,
                               uint32 &OutGeneration) const;
+
+    /** Reconstructs contact with a nominated node using server collision and current lifecycle state. */
+    bool ResolveFocusedHarvestHit(const APawn &Pawn, const FMythicHarvestNodeId &NodeId,
+                                  FHitResult &OutHit, uint32 &OutGeneration) const;
 
     /**
      * Issues opaque authority provenance for one already-committed attack activation. The token is scoped to the

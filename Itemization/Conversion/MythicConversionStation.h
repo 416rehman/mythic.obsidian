@@ -13,7 +13,6 @@ class UMythicInventoryComponent;
 class UStaticMeshComponent;
 class USceneComponent;
 class UCommonActivatableWidget;
-class UCommonGenericInputActionDataTable;
 
 UCLASS()
 class MYTHIC_API AMythicConversionStation : public AActor, public IMythicInteractable, public IInventoryProviderInterface {
@@ -59,10 +58,7 @@ protected:
 
     // Interaction prompt data.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName PrimaryInteractionName = FName("Use");
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Use", "Use")};
 
     // Fired on the local interacting client so the Blueprint can push the station WBP onto the CommonUI layer,
     // binding GetStationInventory()->GetViewModel() and a UConversionStationVM. (Editor handoff.)

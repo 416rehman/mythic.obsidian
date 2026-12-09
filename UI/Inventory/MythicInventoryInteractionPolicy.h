@@ -45,9 +45,9 @@ struct MYTHIC_API FMythicInventoryContextAction {
     EMythicInventoryActionResult DisabledReason =
         EMythicInventoryActionResult::Succeeded;
 
-    /** True when the command must use the existing remap-aware held-confirm presentation. */
+    /** True when the command opens a confirmation before submission. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Inventory|Interaction")
-    bool bRequiresHold = false;
+    bool bRequiresConfirmation = false;
 
     /** Maximum selectable quantity; zero means this command has no quantity step. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Inventory|Interaction")

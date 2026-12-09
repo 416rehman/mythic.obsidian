@@ -7,19 +7,18 @@
 #include "MythicHarvestFocusComponent.generated.h"
 
 class AMythicPlayerController;
+class UAbilitySystemComponent;
 class UDurabilityFragment;
-class UEnhancedInputComponent;
-class UEnhancedInputLocalPlayerSubsystem;
 class UHarvestToolFragment;
 class UInputAction;
-class UInputComponent;
-class UInputMappingContext;
 class UMythicHarvestableDefinition;
 class UMythicHarvestToolTypeDefinition;
+class UMythicInventoryComponent;
 class UMythicItemInstance;
 class UMythicResourceISM;
 class UWidgetComponent;
 class UMythicHarvestPromptWidget;
+struct FGameplayAbilitySpecHandle;
 
 /** Local presentation result of matching the focused definition against exact live inventory fragments. */
 UENUM(BlueprintType)
@@ -63,9 +62,7 @@ struct MYTHIC_API FMythicHarvestFocusPresentation {
     FText PromptText;
 
     /**
-     * Settings owns this typed contextual action and the local focus component resolves it; Blueprint may pass it to
-     * the platform glyph renderer only, null means contextual input is unavailable, and invoking it grants no server
-     * authority or target identity.
+     * Primary binding shown on the prompt. Availability determines whether harvesting can start.
      */
     UPROPERTY(BlueprintReadOnly, Category = "Harvest|Focus")
     TObjectPtr<UInputAction> ContextAction = nullptr;
@@ -111,6 +108,11 @@ struct MYTHIC_API FMythicHarvestFocusPresentation {
      */
     UPROPERTY(BlueprintReadOnly, Category = "Harvest|Focus")
     bool bCanHarvest = false;
+
+    bool IsUnavailable() const {
+        return bHasFocus && Availability != EMythicHarvestFocusAvailability::Ready
+            && Availability != EMythicHarvestFocusAvailability::EquipRequired;
+    }
 };
 
 /** Local-only notification emitted after the immutable focus presentation materially changes. */
@@ -142,9 +144,15 @@ struct MYTHIC_API FMythicHarvestFocusRules {
         int32 &OutEquipCandidateIndex);
 };
 
+struct FMythicPendingHarvestEquip {
+    FMythicHarvestNodeId NodeId;
+    FGuid ToolItemGuid;
+    int64 InventoryRequestId = 0;
+    double ExpiryTime = 0.0;
+};
+
 /**
- * Nonreplicated, owning-client focus and contextual-control component. It predicts one exact ISM instance, installs a
- * typed Enhanced Input context locally, and may only ask the server to move a carried tool into its own gear slot.
+ * Tracks one local resource instance and the tool displayed for it.
  */
 UCLASS(NotBlueprintable, ClassGroup = (Mythic))
 class MYTHIC_API UMythicHarvestFocusComponent final : public UActorComponent {
@@ -152,8 +160,10 @@ class MYTHIC_API UMythicHarvestFocusComponent final : public UActorComponent {
 
 public:
     UMythicHarvestFocusComponent();
-    /** Called only by the player's central physical-press owner. */
-    bool TryControlsInteraction();
+    /** Handles primary input when the displayed target is blocked or needs to equip a carried tool. */
+    bool TryHandlePrimaryPress();
+    FGameplayAbilitySpecHandle TakeAutoEquippedHarvestAttack(const UAbilitySystemComponent &ASC);
+    void CancelAutoEquipHarvest();
 
     /**
      * Local focus component owns this read-only snapshot for its player controller; Blueprint may render it without
@@ -169,11 +179,16 @@ public:
     UPROPERTY(BlueprintAssignable, Category = "Harvest|Focus")
     FMythicHarvestFocusChanged OnFocusChanged;
 
-    /** Binds the settings-owned typed action to this local component; native-only and creates no RPC or input tag. */
-    void InitializeLocalInput(UInputComponent *InputComponent);
-
     /** Performs one immediate local exact-instance focus scan; native-only and never mutates resource gameplay. */
     void RefreshLocalFocus();
+
+    /** Returns the eligible local target and selected tool if harvesting can start. */
+    FMythicHarvestNodeId GetReadyHarvestTarget(FGuid &OutToolItemGuid) const;
+    FMythicHarvestNodeId GetDisplayedHarvestNode() const;
+
+    /** Returns the cached prompt candidate and its lifted world anchor before prompt selection. */
+    bool GetHarvestInteractionPromptCandidate(FVector &OutWorldAnchor) const;
+    void SetHarvestInteractionPromptSuppressed(bool bSuppressed);
 
 protected:
     virtual void BeginPlay() override;
@@ -181,7 +196,7 @@ protected:
 
 private:
     /** Creates the prompt once and repositions it thereafter; a per-focus allocation would sit on a 10 Hz path. */
-    void UpdatePromptPresentation(const FMythicHarvestFocusPresentation &Focus);
+    void UpdatePromptPresentation();
 
     UPROPERTY(Transient)
     TObjectPtr<UWidgetComponent> PromptWidgetComponent;
@@ -189,39 +204,25 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UMythicHarvestPromptWidget> PromptWidget;
 
-    void ResolveInputAssets();
-    void SetContextMappingActive(bool bActive);
-    void HandleContextInteractStarted();
     void ClearFocus();
     void ApplyFocusedInstance(UMythicResourceISM &Resource,
                               FPrimitiveInstanceId PrimitiveInstanceId,
                               const FMythicHarvestNodeId &NodeId,
                               const FVector &AnchorLocation);
-    void RefreshFocusedPresentation();
-    bool RequestEquipFocusedTool();
-    bool IsFocusedInstanceStillValid(FVector *OutAnchorLocation = nullptr) const;
-    void RaiseUnavailableNotice(EMythicHarvestFocusAvailability Availability) const;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UInputAction> ResolvedContextInteractAction = nullptr;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UInputMappingContext> ResolvedContextMappingContext = nullptr;
+    void RefreshFocusedPresentation(bool bNodeChanged);
+    bool IsFocusedTargetReachable() const;
 
     TWeakObjectPtr<AMythicPlayerController> OwnerController;
-    TWeakObjectPtr<UEnhancedInputComponent> BoundInputComponent;
-    TWeakObjectPtr<UEnhancedInputLocalPlayerSubsystem> InputSubsystem;
     TWeakObjectPtr<UMythicResourceISM> FocusedResource;
     FPrimitiveInstanceId FocusedPrimitiveInstanceId;
     FMythicHarvestNodeId FocusedNodeId;
+    FMythicHarvestNodeId DisplayedPromptNodeId;
     FVector FocusedAnchorLocation = FVector::ZeroVector;
     FTimerHandle FocusScanTimerHandle;
-    uint32 InputBindingHandle = 0;
-    double LastFocusedSeenTimeSeconds = -1.0;
-    bool bInputBindingInstalled = false;
-    bool bMappingContextInstalled = false;
-    TWeakObjectPtr<class UMythicInventoryComponent> SelectedToolInventory;
+    TWeakObjectPtr<UMythicInventoryComponent> SelectedToolInventory;
     int32 SelectedToolSlotIndex = INDEX_NONE;
     FGuid SelectedToolItemGuid;
-    bool bEquipRequestSent = false;
+    TOptional<FMythicPendingHarvestEquip> PendingHarvestEquip;
+    bool bHarvestPromptsAllowed = true;
+    bool bHarvestInteractionPromptSuppressed = false;
 };

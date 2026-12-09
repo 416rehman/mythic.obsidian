@@ -5,10 +5,13 @@
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
 #include "Styling/SlateBrush.h"
+#include "GameplayTagContainer.h"
 #include "MythicUIStyle.generated.h"
 
+class UCommonActivatableWidget;
 class UCommonBorderStyle;
 class UCommonButtonBase;
+class ULocalPlayer;
 class UCommonButtonStyle;
 class UCommonTextStyle;
 class UCommonTextBlock;
@@ -266,4 +269,15 @@ struct MYTHIC_API FMythicUIStyle {
     static UWidget *FindFirstFocusable(UUserWidget *Root);
 
     static void BindButtonClicked(UWidget *Button, UObject *Handler, FName FunctionName);
+
+    /**
+     * Pushes the kit's confirm prompt (WBP_ConfirmModal) and binds Handler.ConfirmFunction to its OnConfirm.
+     * A null class or invalid layer falls back to the kit prompt on UI.Layer.Modal. Returns null when nothing
+     * was pushed; bOutConfirmBound reports whether the prompt exposed OnConfirm, so a caller can decide what an
+     * unanswerable prompt means for its own action.
+     */
+    static UCommonActivatableWidget *PushConfirmPrompt(ULocalPlayer *LocalPlayer, UClass *PromptClass,
+                                                       FGameplayTag Layer, const FText &Title, const FText &Body,
+                                                       const FText &Yes, const FText &No, UObject *Handler,
+                                                       FName ConfirmFunction, bool *bOutConfirmBound = nullptr);
 };

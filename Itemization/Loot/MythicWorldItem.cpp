@@ -5,17 +5,28 @@
 #include "Mythic.h"
 #include "NavigationSystem.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/GameInstance.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "Interaction/MythicInteractionComponent.h"
+#include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Affixes/MythicItemizationHash.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/InventoryProviderInterface.h"
+#include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInterface.h"
+#include "Player/MythicPlayerController.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#include "Sound/SoundBase.h"
+#include "UObject/ConstructorHelpers.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationTags.h"
 
 
 class UNavigationSystemV1;
@@ -154,6 +165,7 @@ void AMythicWorldItem::BeginPlay() {
     if (HasAuthority() && !WorldItemSaveGuid.IsValid()) {
         WorldItemSaveGuid = FGuid::NewGuid();
     }
+    PublishInteractionTarget();
 
     if (HasAuthority() && IsValid(StaticMesh)) {
         StaticMesh->SetGenerateOverlapEvents(true);
@@ -194,18 +206,143 @@ void AMythicWorldItem::OnPickupOverlap(UPrimitiveComponent *OverlappedComponent,
 }
 
 AMythicWorldItem::AMythicWorldItem() {
+    static ConstructorHelpers::FObjectFinder<USoundBase> PickupSoundAsset(
+        TEXT("/Game/Mythic/Audio/Inventory/itemDrops/itemPickup.itemPickup"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> DismantleThump(
+        TEXT("/Game/Mythic/Audio/UI/put_book_on_shelf_013.put_book_on_shelf_013"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> DismantleClack(
+        TEXT("/Game/Mythic/Audio/UI/shut_small_book_002.shut_small_book_002"));
+    PickupSound = PickupSoundAsset.Object;
+    DismantleSounds = {DismantleThump.Object, DismantleClack.Object};
+
     this->bReplicates = true;
     this->bReplicateUsingRegisteredSubObjectList = true;
 
     StaticMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("StaticMesh"));
 
     RootComponent = StaticMesh;
+    EntityPresentation = CreateDefaultSubobject<UMythicEntityPresentationComponent>(TEXT("EntityPresentation"));
+
+    PickupAction = FSoftObjectPath(
+        TEXT("/Game/Mythic/Interaction/ContextActions/Definitions/DA_Action_WorldItemPickup.DA_Action_WorldItemPickup"));
+    DismantleAction = FSoftObjectPath(
+        TEXT("/Game/Mythic/Interaction/ContextActions/Definitions/DA_Action_WorldItemDismantle.DA_Action_WorldItemDismantle"));
+    FocusOverlayMaterial = FSoftObjectPath(TEXT("/Game/Corals/Materials/Corals4_M.Corals4_M"));
 
     this->SetActorEnableCollision(true);
     StaticMesh->SetSimulatePhysics(false);
     StaticMesh->SetCollisionProfileName(TEXT("OverlapAll"));
 
     SetNetCullDistanceSquared(FMath::Square(8000.f));
+}
+
+void AMythicWorldItem::PublishInteractionTarget() {
+    if (!HasAuthority() || !WorldItemSaveGuid.IsValid() || !IsValid(ItemInstance)
+        || !GetWorld() || !GetWorld()->IsGameWorld()) {
+        return;
+    }
+    ++InteractionRevision;
+    const FMythicEntityId EntityId = FMythicEntityId::FromAuthorityGuid(
+        EMythicEntityDomain::Runtime, WorldItemSaveGuid);
+    if (EntityPresentation->GetAuthorityEntityId() == EntityId && EntityPresentation->GetPresentationInstance().IsValid()) {
+        return;
+    }
+    FMythicPublicIdentitySnapshot Identity;
+    Identity.PublicKindTag = MythicEntityPresentationTags::EntityKindWorldObject;
+    if (EntityPresentation->AuthorityPrepareEmbodiment(EntityId, Identity)) {
+        EntityPresentation->AuthorityActivateEmbodiment();
+    }
+}
+
+bool AMythicWorldItem::CanInteractWithItem(const AController *Controller) const {
+    const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
+    return HasAuthority() && IsValid(Pawn) && IsValid(ItemInstance)
+        && ItemInstance->GetItemDefinition() && ItemInstance->GetStacks() > 0
+        && (!TargetRecipient || TargetRecipient == Controller)
+        && UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *this);
+}
+
+bool AMythicWorldItem::IsPickupBlockedByCapacity(const AController *Controller, const FGameplayTag Action) const {
+    if (!PickupAction.IsValid() || Action != PickupAction->ActionTag
+        || !IsValid(ItemInstance) || !ItemInstance->GetItemDefinition()) {
+        return false;
+    }
+    const IInventoryProviderInterface *Provider = Cast<IInventoryProviderInterface>(Controller);
+    const UMythicInventoryComponent *Inventory = Provider ? Provider->GetInventoryForWorldItem(this) : nullptr;
+    return Inventory && Inventory->GetNumSlots() > 0 && !Inventory->HasRoomForPickup(ItemInstance);
+}
+
+void AMythicWorldItem::GatherContextActions_Implementation(
+    AController *RequestingController, AActor *Subject, TArray<FMythicContextActionOffer> &OutOffers) const {
+    if (Subject != this || !CanInteractWithItem(RequestingController)) {
+        return;
+    }
+    const IInventoryProviderInterface *InventoryProvider = Cast<IInventoryProviderInterface>(RequestingController);
+    if (UMythicContextActionDefinition *Pickup = PickupAction.LoadSynchronous();
+        Pickup && InventoryProvider && InventoryProvider->GetInventoryForWorldItem(this)) {
+        OutOffers.Add({Pickup, EMythicContextActionAvailability::Available, {}, InteractionRevision});
+    }
+    if (UMythicContextActionDefinition *Dismantle = DismantleAction.LoadSynchronous()) {
+        OutOffers.Add({Dismantle, EMythicContextActionAvailability::Available, {}, InteractionRevision});
+    }
+}
+
+bool AMythicWorldItem::CanExecuteContextAction_Implementation(
+    AController *RequestingController, AActor *Subject, FGameplayTag ActionTag,
+    int64 ObservedOfferRevision, FGameplayTag &OutFailureReason) const {
+    OutFailureReason = CONTEXT_ACTION_REASON_UNAVAILABLE;
+    if (Subject != this || ObservedOfferRevision != InteractionRevision || !CanInteractWithItem(RequestingController)) {
+        return false;
+    }
+    if (PickupAction.IsValid() && ActionTag == PickupAction->ActionTag) {
+        const IInventoryProviderInterface *InventoryProvider = Cast<IInventoryProviderInterface>(RequestingController);
+        return InventoryProvider && InventoryProvider->GetInventoryForWorldItem(this);
+    }
+    return DismantleAction.IsValid() && ActionTag == DismantleAction->ActionTag;
+}
+
+bool AMythicWorldItem::ExecuteContextAction_Implementation(
+    AController *RequestingController, AActor *Subject, FGameplayTag ActionTag,
+    int64 ObservedOfferRevision, FGameplayTag &OutFailureReason) {
+    if (!CanExecuteContextAction_Implementation(
+            RequestingController, Subject, ActionTag, ObservedOfferRevision, OutFailureReason)) {
+        return false;
+    }
+    if (PickupAction.IsValid() && ActionTag == PickupAction->ActionTag) {
+        const IInventoryProviderInterface *InventoryProvider = CastChecked<IInventoryProviderInterface>(RequestingController);
+        UMythicInventoryComponent *Inventory = InventoryProvider->GetInventoryForWorldItem(this);
+        if (!Inventory) {
+            return false;
+        }
+        const EMythicInventoryActionResult Result = Inventory->TryPickupWorldItem(this, false);
+        if (Result == EMythicInventoryActionResult::InventoryFull) {
+            OutFailureReason = CONTEXT_ACTION_REASON_INVENTORY_FULL;
+        }
+        return Result == EMythicInventoryActionResult::Succeeded;
+    }
+
+    UMythicLootManagerSubsystem *Loot = UGameInstance::GetSubsystem<UMythicLootManagerSubsystem>(GetGameInstance());
+    if (!Loot || !Loot->DestroyWorldItem(this, RequestingController)) {
+        return false;
+    }
+    if (APlayerController *PlayerController = Cast<APlayerController>(RequestingController)) {
+        Loot->PlayDismantleSound(*PlayerController, DismantleSounds);
+        if (AMythicPlayerController *MythicController = Cast<AMythicPlayerController>(PlayerController)) {
+            FMythicHudNotice Notice;
+            Notice.Text = NSLOCTEXT("MythicWorldItem", "Dismantled", "Dismantled");
+            Notice.bTerminal = true;
+            MythicController->ClientRaiseHudNotice(Notice);
+        }
+    }
+    return true;
+}
+
+void AMythicWorldItem::OnFocused_Implementation(AActor *) {
+    StaticMesh->SetOverlayMaterial(FocusOverlayMaterial.LoadSynchronous());
+}
+
+void AMythicWorldItem::OnUnfocused_Implementation(AActor *) {
+    StaticMesh->SetOverlayMaterial(nullptr);
 }
 
 void AMythicWorldItem::EndPlay(const EEndPlayReason::Type EndPlayReason) {
@@ -225,10 +362,12 @@ void AMythicWorldItem::SetItemInstance(UMythicItemInstance *ItemInst) {
     ItemInst->SetOwner(this);
     this->ItemInstance = ItemInst;
 
+    PublishInteractionTarget();
     OnRep_ItemInstance();
 }
 
 void AMythicWorldItem::OnRep_ItemInstance() {
+    EntityPresentation->SetPresentationAnchor(StaticMesh, FVector(0.0, 0.0, 45.0));
     UE_LOG(Myth, Verbose, TEXT("AMythicWorldItem::OnRep_ItemInstance: %s"), *GetName());
     OnItemInstanceUpdated();
 }
@@ -293,9 +432,12 @@ void AMythicWorldItem::OnRep_TargetRecipient() {
 }
 
 void AMythicWorldItem::SetTargetRecipient(AController *NewTargetRecipient) {
-    checkf(HasAuthority(), TEXT("AMythicWorldItem::SetIsPrivate: Only call this on the server"));
+    checkf(HasAuthority(), TEXT("AMythicWorldItem::SetTargetRecipient: Only call this on the server"));
 
-    this->TargetRecipient = NewTargetRecipient;
+    if (TargetRecipient != NewTargetRecipient) {
+        ++InteractionRevision;
+        TargetRecipient = NewTargetRecipient;
+    }
     OnRep_TargetRecipient();
 }
 
@@ -484,6 +626,7 @@ bool AMythicWorldItem::CommitStagedRestore(
         if (PreviousItem->GetOwningActor() == this) PreviousItem->Destroy();
         else PreviousItem->MarkAsGarbage();
     }
+    PublishInteractionTarget();
     OnRep_ItemInstance();
     return true;
 }

@@ -36,9 +36,30 @@ bool FMythicInventoryInteractionPolicyTest::RunTest(const FString &Parameters) {
                   EMythicInventoryContextVerb::Drop);
         TestEqual(TEXT("split cannot consume the complete stack"),
                   FullActions[1].MaximumQuantity, 4);
-        TestTrue(TEXT("rare unmarked drops use held confirmation"),
-                 FullActions[4].bRequiresHold);
+        TestTrue(TEXT("stack drops open quantity confirmation"),
+                 FullActions[4].bRequiresConfirmation);
     }
+
+    FMythicInventoryInteractionPolicyInput Single = Full;
+    Single.Quantity = 1;
+    const auto CheckDropConfirmation = [this](const FMythicInventoryInteractionPolicyInput &Input,
+                                              const TCHAR *Description, const bool bExpected) {
+        const TArray<FMythicInventoryContextAction> Actions =
+            FMythicInventoryInteractionPolicy::BuildContextActions(Input);
+        const FMythicInventoryContextAction *Drop =
+            Actions.FindByPredicate([](const FMythicInventoryContextAction &Action) {
+                return Action.Verb == EMythicInventoryContextVerb::Drop;
+            });
+        if (TestNotNull(TEXT("the selected item offers Drop"), Drop)) {
+            TestEqual(Description, Drop->bRequiresConfirmation, bExpected);
+        }
+    };
+    CheckDropConfirmation(Single, TEXT("a rare singleton opens confirmation"), true);
+    Single.bManualJunk = true;
+    CheckDropConfirmation(Single, TEXT("a manually marked singleton drops directly"), false);
+    Single.Rarity = EItemRarity::Common;
+    Single.bManualJunk = false;
+    CheckDropConfirmation(Single, TEXT("a common singleton drops directly"), false);
 
     FMythicInventoryInteractionPolicyInput Pending = Full;
     Pending.bMutationPending = true;

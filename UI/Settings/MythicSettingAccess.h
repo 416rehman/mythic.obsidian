@@ -6,6 +6,9 @@
 #include "UI/Settings/MythicSettingDefinition.h"
 #include "MythicSettingAccess.generated.h"
 
+class APlayerController;
+class ULocalPlayer;
+
 /**
  * Reads and writes an authored setting without knowing what it is.
  *
@@ -72,6 +75,29 @@ public:
     static bool ResolvesSource(const FMythicSettingDefinition &Def, FString &OutWhy);
 
     /**
+     * The controller whose session a SessionRule row reads and writes: its world's GameState for the value, its
+     * PlayerState for the admin bit. Kept per local player, so two screens in one process never overwrite each
+     * other; the most recently set entry answers reads. The settings screen sets it on activation and clears its own
+     * entry on deactivation; with no context the admin requirement fails closed and values fall back to the
+     * authored defaults.
+     */
+    static void SetSessionContext(APlayerController *Controller);
+
+    /** Drops the entry this controller registered. Another local player's open screen keeps its own. */
+    static void ClearSessionContext(const APlayerController *Controller);
+
+    /** Drops every entry. */
+    static void ClearSessionContext();
+
+    static APlayerController *GetSessionContext();
+
+    /** The rule tag a SessionRule row names, or an invalid tag for any other source. */
+    static FGameplayTag GetSessionRuleTag(const FMythicSettingDefinition &Def);
+
+    /** True for Settings.Requires.SessionAdmin, the one requirement answered by the session rather than the machine. */
+    static bool IsSessionAdminRequirement(FGameplayTag Requirement);
+
+    /**
      * Staging, so a settings screen is a proposal and NOTHING reaches the game until Apply.
      *
      * A change is buffered: the row shows the value you picked, the renderer never hears about it. Apply
@@ -115,6 +141,11 @@ private:
 
     /** Source name -> what the player asked for. Nothing here has touched the game yet. */
     static TMap<FName, FPending> PendingChanges;
+
+    static TMap<TWeakObjectPtr<ULocalPlayer>, TWeakObjectPtr<APlayerController>> SessionContexts;
+
+    /** The entry reads resolve through: the local player whose screen was set most recently. */
+    static TWeakObjectPtr<ULocalPlayer> ActiveSessionPlayer;
 
     /** The real write. Only Apply calls this. */
     static void ApplyValueForReal(const FMythicSettingDefinition &Def, float Value);

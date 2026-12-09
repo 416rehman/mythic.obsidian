@@ -15,6 +15,7 @@
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "InputAction.h"
+#include "ICommonInputModule.h"
 #include "TimerManager.h"
 
 #include "Mythic/Mythic.h"
@@ -28,7 +29,7 @@
 #include "UI/MythicUIManagerSubsystem.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/ViewModels/MythicRuneDescriber.h"
-#include "UI/Widgets/MythicInputGlyph.h"
+#include "CommonActionWidget.h"
 #include "UI/Widgets/MythicSectionHeader.h"
 
 namespace {
@@ -73,10 +74,13 @@ void UMythicRunePickerWidget::NativeOnInitialized() {
         UnequipButton->OnClicked().AddWeakLambda(this, [this]() { UnequipCurrent(); });
     }
     if (Glyph_Select) {
-        Glyph_Select->SetEnhancedAction(PrimaryAction.LoadSynchronous());
+        Glyph_Select->SetEnhancedInputAction(PrimaryAction.LoadSynchronous());
     }
     if (Glyph_Actions) {
-        Glyph_Actions->SetEnhancedAction(ActionsAction.LoadSynchronous());
+        Glyph_Actions->SetEnhancedInputAction(ActionsAction.LoadSynchronous());
+    }
+    if (Glyph_Back) {
+        Glyph_Back->SetEnhancedInputAction(ICommonInputModule::GetSettings().GetEnhancedInputBackAction());
     }
     if (Lbl_Back) {
         Lbl_Back->SetText(NSLOCTEXT("Mythic", "RunePickerBack", "Back"));

@@ -112,6 +112,20 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void SetShowHarvestPrompts(bool bShow);
 
+    /** Whether to show discovery rings on nearby interactables. */
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
+    bool GetShowInteractionMarkers() const { return GetInteractionMarkerRange() > 0; }
+
+    UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
+    void SetShowInteractionMarkers(bool bShow);
+
+    /** The interaction marker setting index in the Accessibility options. */
+    uint8 GetInteractionMarkerRange() const;
+    void SetInteractionMarkerRange(uint8 Range);
+
+    /** Maximum marker distance from the player, or zero with markers disabled. */
+    float GetInteractionMarkerRangeCentimeters() const;
+
     DECLARE_MULTICAST_DELEGATE(FMythicAccessibilityChanged);
     FMythicAccessibilityChanged OnAccessibilityChanged;
 
@@ -467,6 +481,7 @@ public:
 
     virtual void ApplySettings(bool bCheckForCommandLineOverrides) override;
     virtual void ApplyNonResolutionSettings() override;
+    virtual void LoadSettings(bool bForceReload = false) override;
     virtual void SetToDefaults() override;
 
     virtual void SetOverallScalabilityLevel(int32 Value) override;
@@ -508,11 +523,19 @@ private:
     UPROPERTY(Config)
     float Sharpness = 0.4f;
 
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetAlwaysShowHUD, Setter = SetAlwaysShowHUD)
     bool bAlwaysShowHUD = false;
 
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetShowHarvestPrompts, Setter = SetShowHarvestPrompts)
     bool bShowHarvestPrompts = true;
+
+    /** Saved for compatibility with config files from before marker distance was configurable. */
+    UPROPERTY(Config, Getter = GetShowInteractionMarkers, Setter = SetShowInteractionMarkers)
+    bool bShowInteractionMarkers = true;
+
+    /** MAX_uint8 means an older config still uses the boolean setting. */
+    UPROPERTY(Config, Getter = GetInteractionMarkerRange, Setter = SetInteractionMarkerRange)
+    uint8 InteractionMarkerRange = MAX_uint8;
 
     // ---- Display ----
     UPROPERTY(Config)
@@ -567,28 +590,28 @@ private:
     void ApplyAudioSettings() const;
 
     // ---- Controls ----
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetHoldToCrouch, Setter = SetHoldToCrouch)
     bool bHoldToCrouch = false;
 
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetLockYawAssist, Setter = SetLockYawAssist)
     bool bLockYawAssist = false;
 
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetMouseLookSensitivity, Setter = SetMouseLookSensitivity)
     float MouseLookSensitivity = 1.0f;
 
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetGamepadLookSensitivity, Setter = SetGamepadLookSensitivity)
     float GamepadLookSensitivity = 1.0f;
 
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetVerticalLookScale, Setter = SetVerticalLookScale)
     float VerticalLookScale = 1.0f;
 
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetInvertLookX, Setter = SetInvertLookX)
     bool bInvertLookX = false;
 
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetGamepadDeadzoneLeft, Setter = SetGamepadDeadzoneLeft)
     float GamepadDeadzoneLeft = 0.15f;
 
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetGamepadDeadzoneRight, Setter = SetGamepadDeadzoneRight)
     float GamepadDeadzoneRight = 0.15f;
 
     UPROPERTY(Config)
@@ -598,10 +621,10 @@ private:
     UPROPERTY(Config)
     float UIScale = DefaultUIScale;
 
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetHUDOpacity, Setter = SetHUDOpacity)
     float HUDOpacity = 1.0f;
 
-    UPROPERTY(Config)
+    UPROPERTY(Config, Getter = GetDamageNumberMode, Setter = SetDamageNumberMode)
     uint8 DamageNumberMode = 1;
 
     UPROPERTY(Config)

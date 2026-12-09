@@ -1,9 +1,16 @@
 #include "UI/Nameplate/MythicNameplateLayer.h"
+#include "UI/Widgets/MythicInteractionColors.h"
 
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
+#include "Rendering/DrawElements.h"
+#include "SceneView.h"
+#include "Slate/SGameLayerManager.h"
+#include "Styling/WidgetStyle.h"
+#include "Widgets/SWidget.h"
 #include "UI/Nameplate/MythicNameplateActionRailWidget.h"
 #include "UI/Nameplate/MythicNameplateDirector.h"
 #include "UI/Nameplate/MythicNameplatePolicy.h"
@@ -12,6 +19,25 @@
 #include "UI/Nameplate/MythicNameplateWidget.h"
 
 namespace {
+constexpr float MarkerRadius = 4.25f;
+constexpr float MarkerStrokeWidth = 1.0f;
+constexpr float MarkerDistantOpacity = 0.55f;
+constexpr float MarkerMaximumOpacity = 0.80f;
+constexpr int32 MarkerSegments = 16;
+
+const TArray<FVector2f> MarkerRing = [] {
+    TArray<FVector2f> Points;
+    Points.Reserve(MarkerSegments + 1);
+    for (int32 Index = 0; Index < MarkerSegments; ++Index) {
+        const float Angle = 2.0f * PI * Index / MarkerSegments;
+        Points.Emplace(MarkerRadius * (1.0f + FMath::Cos(Angle)),
+                       MarkerRadius * (1.0f + FMath::Sin(Angle)));
+    }
+    const FVector2f FirstPoint = Points[0];
+    Points.Add(FirstPoint);
+    return Points;
+}();
+
 float ResolvePresentationAlpha(
     const FMythicNameplateRenderPreferences &Preferences,
     const float PresentationAlpha) {
@@ -89,6 +115,76 @@ void UMythicNameplateLayer::NativeDestruct() {
     // Keep the fixed UObject pool and panel children alive. Reconstructing the
     // Slate tree must not strand or duplicate the prewarmed children.
     Super::NativeDestruct();
+}
+
+FMythicEntityPresentationInstance UMythicNameplateLayer::GetDisplayedActionRailSubject() const {
+    return ActionRailWidget && ActionRailWidget->HasVisibleInteractionActions()
+        ? ActionRailInstance : FMythicEntityPresentationInstance();
+}
+
+void UMythicNameplateLayer::SetInteractableMarkers(TConstArrayView<FMythicInteractableMarker> Markers) {
+    if (Markers.IsEmpty() && InteractableMarkers.IsEmpty()) {
+        return;
+    }
+    InteractableMarkers.Reset(Markers.Num());
+    InteractableMarkers.Append(Markers.GetData(), Markers.Num());
+    if (const TSharedPtr<SWidget> SlateWidget = GetCachedWidget()) {
+        SlateWidget->Invalidate(EInvalidateWidgetReason::Paint);
+    }
+}
+
+int32 UMythicNameplateLayer::NativePaint(
+    const FPaintArgs &Args, const FGeometry &AllottedGeometry, const FSlateRect &MyCullingRect,
+    FSlateWindowElementList &OutDrawElements, int32 LayerId, const FWidgetStyle &InWidgetStyle,
+    bool bParentEnabled) const {
+    const int32 BaseLayer = Super::NativePaint(
+        Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+    if (InteractableMarkers.IsEmpty()) {
+        return BaseLayer;
+    }
+
+    const ULocalPlayer *Player = GetOwningLocalPlayer();
+    const UGameViewportClient *ViewportClient = Player ? Player->ViewportClient : nullptr;
+    if (!ViewportClient || !ViewportClient->Viewport) {
+        return BaseLayer;
+    }
+    const auto ViewportLayers = ViewportClient->GetGameLayerManager();
+    FSceneViewProjectionData Projection;
+    if (!ViewportLayers || !Player->GetProjectionData(ViewportClient->Viewport, Projection)) {
+        return BaseLayer;
+    }
+    FVector2D ViewportPixels;
+    ViewportClient->GetViewportSize(ViewportPixels);
+    const FGeometry Viewport = ViewportLayers->GetViewportWidgetHostPaintGeometry();
+    const FVector2D ViewportSize = Viewport.GetLocalSize();
+    if (ViewportPixels.X <= 0.0 || ViewportPixels.Y <= 0.0
+        || ViewportSize.X <= 0.0 || ViewportSize.Y <= 0.0) {
+        return BaseLayer;
+    }
+    const FVector2D ViewOrigin(Projection.GetConstrainedViewRect().Min);
+    const FVector2D PixelToLocal = ViewportSize / ViewportPixels;
+    const float AccessibilityScale = RenderPreferences.Scale;
+
+    const FLinearColor RingColor = MythicInteractionColors::Text * InWidgetStyle.GetColorAndOpacityTint();
+    const int32 MarkerLayer = BaseLayer + 1;
+    for (const FMythicInteractableMarker &Marker : InteractableMarkers) {
+        if (Marker.ScreenPosition.ContainsNaN() || !FMath::IsFinite(Marker.Opacity) || Marker.Opacity <= 0.0f
+            || !FMath::IsFinite(Marker.Scale) || Marker.Scale <= 0.0f) {
+            continue;
+        }
+        const FVector2D ViewportPosition = (Marker.ScreenPosition + ViewOrigin) * PixelToLocal;
+        const FVector2D LocalPosition = AllottedGeometry.AbsoluteToLocal(Viewport.LocalToAbsolute(ViewportPosition));
+        const float BaseOpacity = RenderPreferences.bHighContrast ? 1.0f
+            : FMath::Clamp(MarkerMaximumOpacity * Marker.Scale, MarkerDistantOpacity, MarkerMaximumOpacity);
+        const float Opacity = FMath::Clamp(Marker.Opacity, 0.0f, 1.0f) * BaseOpacity;
+        const float Scale = AccessibilityScale * (RenderPreferences.bReducedMotion ? 1.0f : Marker.Scale);
+        const FVector2f TopLeft = FVector2f(LocalPosition) - FVector2f(MarkerRadius * Scale);
+        FSlateDrawElement::MakeLines(OutDrawElements, MarkerLayer,
+            AllottedGeometry.ToPaintGeometry(FVector2f(2.0f * MarkerRadius), FSlateLayoutTransform(Scale, TopLeft)),
+            MarkerRing, ESlateDrawEffect::None, RingColor.CopyWithNewOpacity(RingColor.A * Opacity),
+            true, MarkerStrokeWidth);
+    }
+    return MarkerLayer;
 }
 
 bool UMythicNameplateLayer::ApplyProjection(
@@ -192,15 +288,6 @@ bool UMythicNameplateLayer::ApplyActionRailProjection(
     return true;
 }
 
-void UMythicNameplateLayer::SetActionRailBindings(
-    const TMap<FGameplayTag, FUIActionBindingHandle> &InActionBindings,
-    const FUIActionBindingHandle InInspectBinding) {
-    if (ActionRailWidget) {
-        ActionRailWidget->SetActionBindings(InActionBindings,
-                                            InInspectBinding);
-    }
-}
-
 bool UMythicNameplateLayer::UpdateActionRailPlacement(
     const FMythicEntityPresentationInstance &Instance,
     const FVector2D ScreenPosition, const float PresentationAlpha,
@@ -249,6 +336,7 @@ void UMythicNameplateLayer::ReleaseProjection(
 }
 
 void UMythicNameplateLayer::ReleaseAllProjections() {
+    SetInteractableMarkers({});
     for (int32 Index = 0; Index < ClaimedInstances.Num(); ++Index) {
         ClaimedInstances[Index].Reset();
         if (PooledWidgets.IsValidIndex(Index) && PooledWidgets[Index]) {

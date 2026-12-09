@@ -1,24 +1,60 @@
 
 #include "UI/Settings/MythicSettingAccess.h"
 
+#include "Engine/LocalPlayer.h"
+#include "GameFramework/PlayerController.h"
+#include "GameModes/GameState/MythicGameState.h"
+#include "GameModes/MythicTags_Session.h"
 #include "HAL/IConsoleManager.h"
 #include "Mythic/Mythic.h"
+#include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
 #include "RenderUtils.h"
 #include "Scalability.h"
+#include "Settings/MythicSessionSettings.h"
 #include "UI/Settings/MythicUserSettings.h"
+#include "UObject/UnrealType.h"
 
 namespace {
+
+const FName SessionAdminRequirementName(TEXT("Settings.Requires.SessionAdmin"));
+
+const FMythicSessionRuleDefinition *FindSessionRuleDefinition(const FGameplayTag &Rule) {
+    return Rule.IsValid()
+               ? FMythicSessionRules::FindDefinition(GetDefault<UMythicSessionSettings>()->Rules, Rule)
+               : nullptr;
+}
 
 IConsoleVariable *FindCVar(FName Name) {
     return Name.IsNone() ? nullptr : IConsoleManager::Get().FindConsoleVariable(*Name.ToString());
 }
 
-FProperty *FindSettingProperty(FName Name, UMythicUserSettings *&OutSettings) {
-    OutSettings = UMythicUserSettings::Get();
-    if (!OutSettings || Name.IsNone()) {
+const FProperty *FindSettingProperty(FName Name) {
+    const FProperty *Property = FindFProperty<FProperty>(UMythicUserSettings::StaticClass(), Name);
+    if (!Property || Property->ArrayDim != 1 || !Property->HasAnyPropertyFlags(CPF_Config)) {
         return nullptr;
     }
-    return OutSettings->GetClass()->FindPropertyByName(Name);
+    return Property->IsA<FFloatProperty>() || Property->IsA<FIntProperty>()
+        || Property->IsA<FByteProperty>() || Property->IsA<FBoolProperty>() ? Property : nullptr;
+}
+
+bool CanStorePropertyValue(const FProperty &Property, float Value) {
+    if (!FMath::IsFinite(Value)) {
+        return false;
+    }
+    if (Property.IsA<FFloatProperty>()) {
+        return true;
+    }
+    if (Value != FMath::TruncToFloat(Value)) {
+        return false;
+    }
+    if (Property.IsA<FBoolProperty>()) {
+        return Value == 0.0f || Value == 1.0f;
+    }
+    if (Property.IsA<FByteProperty>()) {
+        return Value >= 0.0f && Value <= MAX_uint8;
+    }
+    return static_cast<double>(Value) >= MIN_int32 && static_cast<double>(Value) <= MAX_int32;
 }
 
 // The nine engine scalability groups, addressed by the name a designer would author.
@@ -136,9 +172,65 @@ int32 ResolveDefaultOptionIndex(const FMythicSettingDefinition &Def) {
 
 } // namespace
 
+TMap<TWeakObjectPtr<ULocalPlayer>, TWeakObjectPtr<APlayerController>> UMythicSettingAccess::SessionContexts;
+TWeakObjectPtr<ULocalPlayer> UMythicSettingAccess::ActiveSessionPlayer;
+
+void UMythicSettingAccess::SetSessionContext(APlayerController *Controller) {
+    if (!Controller) {
+        return;
+    }
+    const TWeakObjectPtr<ULocalPlayer> Player = Controller->GetLocalPlayer();
+    SessionContexts.Add(Player, Controller);
+    ActiveSessionPlayer = Player;
+}
+
+void UMythicSettingAccess::ClearSessionContext(const APlayerController *Controller) {
+    for (auto It = SessionContexts.CreateIterator(); It; ++It) {
+        if (!It->Value.IsValid() || It->Value.Get() == Controller) {
+            It.RemoveCurrent();
+        }
+    }
+    if (SessionContexts.Contains(ActiveSessionPlayer)) {
+        return;
+    }
+    ActiveSessionPlayer.Reset();
+    for (const TPair<TWeakObjectPtr<ULocalPlayer>, TWeakObjectPtr<APlayerController>> &Entry : SessionContexts) {
+        ActiveSessionPlayer = Entry.Key;
+        break;
+    }
+}
+
+void UMythicSettingAccess::ClearSessionContext() {
+    SessionContexts.Reset();
+    ActiveSessionPlayer.Reset();
+}
+
+APlayerController *UMythicSettingAccess::GetSessionContext() {
+    const TWeakObjectPtr<APlayerController> *Found = SessionContexts.Find(ActiveSessionPlayer);
+    return Found ? Found->Get() : nullptr;
+}
+
+FGameplayTag UMythicSettingAccess::GetSessionRuleTag(const FMythicSettingDefinition &Def) {
+    if (Def.Source != EMythicSettingSource::SessionRule || Def.SourceName.IsNone()) {
+        return FGameplayTag();
+    }
+    return FGameplayTag::RequestGameplayTag(Def.SourceName, /*ErrorIfNotFound*/ false);
+}
+
+bool UMythicSettingAccess::IsSessionAdminRequirement(FGameplayTag Requirement) {
+    return Requirement.GetTagName() == SessionAdminRequirementName;
+}
+
 bool UMythicSettingAccess::IsRequirementMet(FGameplayTag Requirement) {
     if (!Requirement.IsValid()) {
         return true;
+    }
+    // Fails CLOSED, unlike the hardware gates below: a row that writes for everyone in the session must never
+    // open because the screen forgot to say whose session it is.
+    if (IsSessionAdminRequirement(Requirement)) {
+        const APlayerController *Controller = GetSessionContext();
+        const AMythicPlayerState *State = Controller ? Controller->GetPlayerState<AMythicPlayerState>() : nullptr;
+        return State && State->IsSessionAdmin();
     }
     const FString Name = Requirement.ToString();
     if (Name.EndsWith(TEXT("Nvidia"))) { return UMythicUserSettings::IsNvidiaGpu(); }
@@ -158,13 +250,9 @@ bool UMythicSettingAccess::IsSettingAvailable(const FMythicSettingDefinition &De
 }
 
 TArray<FMythicSettingOption> UMythicSettingAccess::GetAvailableOptions(const FMythicSettingDefinition &Def) {
-    TArray<FMythicSettingOption> Out;
-    for (const FMythicSettingOption &Option : Def.Options) {
-        if (IsRequirementMet(Option.Requires)) {
-            Out.Add(Option);
-        }
-    }
-    return Out;
+    TArray<FMythicSettingOption> Options = Def.GetOptions();
+    Options.RemoveAll([](const FMythicSettingOption &Option) { return !IsRequirementMet(Option.Requires); });
+    return Options;
 }
 
 float UMythicSettingAccess::ReadValue(const FMythicSettingDefinition &Def) {
@@ -183,15 +271,32 @@ float UMythicSettingAccess::ReadValueUncached(const FMythicSettingDefinition &De
             return CVar ? CVar->GetFloat() : Def.DefaultValue;
         }
         case EMythicSettingSource::Property: {
-            UMythicUserSettings *Settings = nullptr;
-            if (const FProperty *Prop = FindSettingProperty(Def.SourceName, Settings)) {
+            const UMythicUserSettings *Settings = UMythicUserSettings::Get();
+            if (!Settings) {
+                return Def.DefaultValue;
+            }
+            if (const FProperty *Prop = FindSettingProperty(Def.SourceName)) {
                 if (const FFloatProperty *F = CastField<FFloatProperty>(Prop)) {
-                    return F->GetPropertyValue_InContainer(Settings);
+                    float Value;
+                    F->GetValue_InContainer(Settings, &Value);
+                    return Value;
                 }
                 if (const FIntProperty *I = CastField<FIntProperty>(Prop)) {
-                    return static_cast<float>(I->GetPropertyValue_InContainer(Settings));
+                    int32 Value;
+                    I->GetValue_InContainer(Settings, &Value);
+                    return static_cast<float>(Value);
+                }
+                if (const FByteProperty *Byte = CastField<FByteProperty>(Prop)) {
+                    uint8 Value;
+                    Byte->GetValue_InContainer(Settings, &Value);
+                    return static_cast<float>(Value);
                 }
                 if (const FBoolProperty *B = CastField<FBoolProperty>(Prop)) {
+                    if (B->HasGetter()) {
+                        bool bValue;
+                        B->CallGetter(Settings, &bValue);
+                        return bValue ? 1.0f : 0.0f;
+                    }
                     return B->GetPropertyValue_InContainer(Settings) ? 1.0f : 0.0f;
                 }
             }
@@ -200,6 +305,11 @@ float UMythicSettingAccess::ReadValueUncached(const FMythicSettingDefinition &De
         case EMythicSettingSource::Scalability: {
             const int32 Level = ReadScalability(Def.SourceName);
             return Level == INDEX_NONE ? Def.DefaultValue : static_cast<float>(Level);
+        }
+        case EMythicSettingSource::SessionRule: {
+            const APlayerController *Controller = GetSessionContext();
+            return AMythicGameState::ResolveSessionRule(Controller ? Controller->GetWorld() : nullptr,
+                                                        GetSessionRuleTag(Def));
         }
         default:
             return Def.DefaultValue;
@@ -219,7 +329,11 @@ bool UMythicSettingAccess::HasStagedChanges() {
 void UMythicSettingAccess::CommitStaged() {
     // Replay every buffered change for real, in one pass, then let the caller save. Doing the whole set
     // at once is also why Apply costs one scalability rebuild instead of one per keystroke.
-    for (const TPair<FName, FPending> &Pair : PendingChanges) {
+    // The batch is detached first: a session-rule write lands synchronously on a host and its change
+    // delegate re-enters WriteValue, which would otherwise remove the entry this loop is reading.
+    TMap<FName, FPending> Batch = MoveTemp(PendingChanges);
+    PendingChanges.Reset();
+    for (const TPair<FName, FPending> &Pair : Batch) {
         const FPending &Change = Pair.Value;
         ApplyValueForReal(Change.Def, Change.Value);
 
@@ -233,7 +347,6 @@ void UMythicSettingAccess::CommitStaged() {
             }
         }
     }
-    PendingChanges.Empty();
 }
 
 void UMythicSettingAccess::RevertStaged() {
@@ -276,16 +389,28 @@ void UMythicSettingAccess::ApplyValueForReal(const FMythicSettingDefinition &Def
             break;
         }
         case EMythicSettingSource::Property: {
-            UMythicUserSettings *Settings = nullptr;
-            if (const FProperty *Prop = FindSettingProperty(Def.SourceName, Settings)) {
+            UMythicUserSettings *Settings = UMythicUserSettings::Get();
+            const FProperty *Prop = FindSettingProperty(Def.SourceName);
+            if (Settings && Prop) {
                 if (const FFloatProperty *F = CastField<FFloatProperty>(Prop)) {
-                    F->SetPropertyValue_InContainer(Settings, Value);
+                    F->SetValue_InContainer(Settings, Value);
                 }
                 else if (const FIntProperty *I = CastField<FIntProperty>(Prop)) {
-                    I->SetPropertyValue_InContainer(Settings, FMath::RoundToInt(Value));
+                    I->SetValue_InContainer(Settings, FMath::RoundToInt(Value));
+                }
+                else if (const FByteProperty *Byte = CastField<FByteProperty>(Prop)) {
+                    Byte->SetValue_InContainer(Settings, static_cast<uint8>(FMath::RoundToInt(FMath::Clamp(Value, 0.0f, 255.0f))));
                 }
                 else if (const FBoolProperty *B = CastField<FBoolProperty>(Prop)) {
-                    B->SetPropertyValue_InContainer(Settings, Value > 0.5f);
+                    const bool bEnabled = Value > 0.5f;
+                    if (B->HasSetter()) {
+                        B->CallSetter(Settings, &bEnabled);
+                    } else {
+                        B->SetPropertyValue_InContainer(Settings, bEnabled);
+                    }
+                }
+                else {
+                    break;
                 }
                 Settings->ApplySettings(false);
             }
@@ -294,6 +419,24 @@ void UMythicSettingAccess::ApplyValueForReal(const FMythicSettingDefinition &Def
         case EMythicSettingSource::Scalability:
             WriteScalability(Def.SourceName, FMath::RoundToInt(Value));
             break;
+        case EMythicSettingSource::SessionRule: {
+            // ServerSetSessionRule_Validate answers a tag outside Session.Rule by closing the admin's connection,
+            // so a row naming an unregistered or foreign tag dies here instead.
+            const FGameplayTag Rule = GetSessionRuleTag(Def);
+            if (!Rule.IsValid() || !Rule.MatchesTag(SESSION_RULE)) {
+                UE_LOG(Myth, Warning, TEXT("Session rule row '%s' names no registered Session.Rule tag; write dropped"),
+                       *Def.SourceName.ToString());
+                break;
+            }
+            AMythicPlayerController *Controller = Cast<AMythicPlayerController>(GetSessionContext());
+            if (!Controller) {
+                UE_LOG(Myth, Warning, TEXT("Session rule '%s' staged with no session context; write dropped"),
+                       *Def.SourceName.ToString());
+                break;
+            }
+            Controller->ServerSetSessionRule(Rule, Value);
+            break;
+        }
         default:
             break;
     }
@@ -415,7 +558,11 @@ void UMythicSettingAccess::RestoreDefaults(const UMythicSettingsCatalog *Catalog
     // screen's Cancel button lies: pressing Reset and then Cancel would already have saved the reset.
     PendingChanges.Empty();
     for (const FMythicSettingDefinition &Def : Catalog->Settings) {
-        StageDefault(Def);
+        // A row this player cannot touch is not theirs to reset either; staging it would make Apply send a
+        // write the server refuses.
+        if (IsSettingAvailable(Def)) {
+            StageDefault(Def);
+        }
     }
 }
 
@@ -424,7 +571,7 @@ bool UMythicSettingAccess::HasNonDefaultValues(const UMythicSettingsCatalog *Cat
         return false;
     }
     for (const FMythicSettingDefinition &Def : Catalog->Settings) {
-        if (!IsAtDefault(Def)) {
+        if (IsSettingAvailable(Def) && !IsAtDefault(Def)) {
             return true;
         }
     }
@@ -440,16 +587,39 @@ bool UMythicSettingAccess::ResolvesSource(const FMythicSettingDefinition &Def, F
             }
             return true;
         case EMythicSettingSource::Property: {
-            UMythicUserSettings *Settings = nullptr;
-            if (!FindSettingProperty(Def.SourceName, Settings)) {
-                OutWhy = FString::Printf(TEXT("UMythicUserSettings has no property '%s'"), *Def.SourceName.ToString());
+            const FProperty *Property = FindSettingProperty(Def.SourceName);
+            if (!Property) {
+                OutWhy = FString::Printf(TEXT("UMythicUserSettings has no supported config property '%s'"), *Def.SourceName.ToString());
                 return false;
+            }
+            if (!CanStorePropertyValue(*Property, Def.DefaultValue)) {
+                OutWhy = FString::Printf(TEXT("default %g does not fit the type of '%s'"), Def.DefaultValue, *Def.SourceName.ToString());
+                return false;
+            }
+            if (Def.Control == EMythicSettingControl::Slider && (!CanStorePropertyValue(*Property, Def.MinValue)
+                || !CanStorePropertyValue(*Property, Def.MaxValue))) {
+                OutWhy = FString::Printf(TEXT("slider range %g to %g does not fit the type of '%s'"),
+                    Def.MinValue, Def.MaxValue, *Def.SourceName.ToString());
+                return false;
+            }
+            for (const FMythicSettingOption &Option : Def.GetOptions()) {
+                if (!CanStorePropertyValue(*Property, Option.Value)) {
+                    OutWhy = FString::Printf(TEXT("option value %g does not fit the type of '%s'"), Option.Value, *Def.SourceName.ToString());
+                    return false;
+                }
             }
             return true;
         }
         case EMythicSettingSource::Scalability:
             if (ReadScalability(Def.SourceName) == INDEX_NONE) {
                 OutWhy = FString::Printf(TEXT("'%s' is not a scalability group"), *Def.SourceName.ToString());
+                return false;
+            }
+            return true;
+        case EMythicSettingSource::SessionRule:
+            if (!FindSessionRuleDefinition(GetSessionRuleTag(Def))) {
+                OutWhy = FString::Printf(TEXT("'%s' is not a rule in Mythic Session settings"),
+                                         *Def.SourceName.ToString());
                 return false;
             }
             return true;

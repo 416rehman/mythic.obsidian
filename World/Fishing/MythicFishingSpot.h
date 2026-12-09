@@ -10,7 +10,6 @@
 class USceneComponent;
 class UStaticMeshComponent;
 class UMythicFishCatchTable;
-class UCommonGenericInputActionDataTable;
 
 UCLASS()
 class MYTHIC_API AMythicFishingSpot : public AActor, public IMythicInteractable, public IMythicSaveableActor {
@@ -70,10 +69,7 @@ protected:
 
     // Interaction prompt data (matches the toggleable/container pattern).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName PrimaryInteractionName = FName("Fish");
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Fish", "Fish")};
 
 private:
     int32 EffectiveMaxStock() const;

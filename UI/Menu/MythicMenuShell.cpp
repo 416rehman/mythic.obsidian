@@ -14,11 +14,27 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "UI/MythicUIStyle.h"
-#include "UI/Widgets/MythicInputGlyph.h"
+#include "CommonActionWidget.h"
 #include "Input/CommonUIInputTypes.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
 #include "Mythic/Mythic.h"
 #include "HAL/IConsoleManager.h"
 #include "TimerManager.h"
+#include "UObject/ConstructorHelpers.h"
+
+UMythicMenuShell::UMythicMenuShell(const FObjectInitializer &ObjectInitializer)
+    : Super(ObjectInitializer) {
+    static const ConstructorHelpers::FObjectFinder<UInputMappingContext> TabMapping(
+        TEXT("/Game/Mythic/Player/Input/Actions/UI/IMC_UI_Tabs.IMC_UI_Tabs"));
+    static const ConstructorHelpers::FObjectFinder<UInputAction> PreviousAction(
+        TEXT("/Game/Mythic/Player/Input/Actions/UI/IA_UI_PreviousTab.IA_UI_PreviousTab"));
+    static const ConstructorHelpers::FObjectFinder<UInputAction> NextAction(
+        TEXT("/Game/Mythic/Player/Input/Actions/UI/IA_UI_NextTab.IA_UI_NextTab"));
+    InputMapping = TabMapping.Object;
+    PreviousTabInputAction = PreviousAction.Object;
+    NextTabInputAction = NextAction.Object;
+}
 
 static void MenuShell_FocusPage(UMythicMenuShell *Shell, UCommonActivatableWidget *Page) {
     if (!Shell || !Page || !Shell->IsActivated() || Shell->GetPageWidget(Shell->GetActivePageId()) != Page) {
@@ -51,14 +67,14 @@ void UMythicMenuShell::NativeOnInitialized() {
     Super::NativeOnInitialized();
 
 
-    if (PreviousTabAction.IsValid()) {
+    if (PreviousTabInputAction) {
         PrevTabBinding = RegisterUIActionBinding(
-            FBindUIActionArgs(FUIActionTag::ConvertChecked(PreviousTabAction), false,
+            FBindUIActionArgs(PreviousTabInputAction, false,
                               FSimpleDelegate::CreateWeakLambda(this, [this]() { CyclePage(-1); })));
     }
-    if (NextTabAction.IsValid()) {
+    if (NextTabInputAction) {
         NextTabBinding = RegisterUIActionBinding(
-            FBindUIActionArgs(FUIActionTag::ConvertChecked(NextTabAction), false,
+            FBindUIActionArgs(NextTabInputAction, false,
                               FSimpleDelegate::CreateWeakLambda(this, [this]() { CyclePage(1); })));
     }
 }
@@ -69,15 +85,11 @@ void UMythicMenuShell::NativeConstruct() {
     RegisterTabs();
 
     if (Glyph_PrevTab) {
-        Glyph_PrevTab->SetActionBinding(PrevTabBinding);
+        Glyph_PrevTab->SetInputActionBinding(PrevTabBinding);
     }
     if (Glyph_NextTab) {
-        Glyph_NextTab->SetActionBinding(NextTabBinding);
+        Glyph_NextTab->SetInputActionBinding(NextTabBinding);
     }
-}
-
-void UMythicMenuShell::SetMenuToggleAction(FGameplayTag Action) {
-    ConfigureMenuDismissAction(Action);
 }
 
 void UMythicMenuShell::BuildPages() {
@@ -185,6 +197,7 @@ bool UMythicMenuShell::IsPageUnlocked(const FMythicMenuPage &Page) const {
 
 void UMythicMenuShell::NativeOnActivated() {
     Super::NativeOnActivated();
+    ConfigureMenuDismissAction();
     OpenPage(ActivePageId.IsNone() ? DefaultPageId : ActivePageId);
     if (IntroAnim) {
         PlayAnimation(IntroAnim);

@@ -10,7 +10,6 @@
 
 class UStaticMeshComponent;
 class USceneComponent;
-class UCommonGenericInputActionDataTable;
 class UMythicItemInstance;
 class UProficiencyDefinition;
 
@@ -136,10 +135,7 @@ protected:
 
     // Interaction prompt data (matches the container/station pattern).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName PrimaryInteractionName = FName("Use");
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Use", "Use")};
 
 private:
     void ApplyState(bool bNewIsOn);

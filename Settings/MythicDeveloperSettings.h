@@ -262,16 +262,6 @@ public:
     float GiftOfferTimeoutSeconds = 20.0f;
 
     /**
-     * Friendly-fire policy. When FALSE (default), a combat hit from one player onto ANOTHER player is negated in the
-     * damage-application execution (no damage/shield/status) — the standard co-op default. When TRUE, players can
-     * damage each other. SELF-damage (fall damage, environmental hazards, self-DoT) is never affected — the gate fires
-     * only for distinct player-vs-player hits. (A PvP-teams model would need a team check instead of "both players" —
-     * deferred design; see backlog.)
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Co-op")
-    bool bFriendlyFireEnabled = false;
-
-    /**
      * Encumbrance (carry-weight) master switch. When FALSE (default), carried weight is ignored entirely — no movement
      * penalty, today's behaviour. When TRUE, total carried item weight vs the capacities below drives an encumbrance
      * tier (Unencumbered/Heavy/Overloaded) that scales move speed. Items default to Weight 0 (weightless), so even with

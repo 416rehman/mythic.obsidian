@@ -24,6 +24,9 @@
 #include "Kismet/GameplayStatics.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "Player/MythicPlayerState.h"
+#include "Settings/MythicSessionSettings.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "UObject/Package.h"
 
 namespace {
@@ -141,12 +144,44 @@ void AMythicGameMode::Logout(AController *Exiting) {
     Super::Logout(Exiting);
 }
 
+bool AMythicGameMode::ResolveSessionAdmin(bool bLocalController, ENetMode NetMode, const FString &NetId,
+                                          TConstArrayView<FString> AdminIds, bool bListenHostIsAdmin) {
+    switch (NetMode) {
+        case NM_Standalone:
+            return bLocalController;
+        case NM_ListenServer:
+            return bLocalController && bListenHostIsAdmin;
+        case NM_DedicatedServer:
+            return !NetId.IsEmpty() && AdminIds.Contains(NetId);
+        default:
+            return false;
+    }
+}
+
+void AMythicGameMode::StampSessionAdmin(AController *Controller) {
+    if (!HasAuthority() || !Controller) {
+        return;
+    }
+    AMythicPlayerState *PS = Controller->GetPlayerState<AMythicPlayerState>();
+    if (!PS) {
+        return;
+    }
+    FString NetId;
+    const FUniqueNetIdRepl &UniqueId = PS->GetUniqueId();
+    if (UniqueId.IsValid()) {
+        NetId = UniqueId.ToString();
+    }
+    PS->AuthoritySetSessionAdmin(ResolveSessionAdmin(Controller->IsLocalController(), GetNetMode(), NetId, AdminNetIds,
+                                                     GetDefault<UMythicSessionSettings>()->bListenHostIsAdmin));
+}
+
 void AMythicGameMode::OnPostLogin(AController *NewPlayer) {
     Super::OnPostLogin(NewPlayer);
 
     if (!HasAuthority() || !NewPlayer || !NewPlayer->PlayerState) {
         return;
     }
+    StampSessionAdmin(NewPlayer);
     // Register before starting the asynchronous load; persistent-key readiness reconciles at successful load completion.
     if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())
         Parties->RegisterController(Cast<AMythicPlayerController>(NewPlayer));
@@ -172,6 +207,7 @@ void AMythicGameMode::OnPostLogin(AController *NewPlayer) {
 
 void AMythicGameMode::HandleSeamlessTravelPlayer(AController*& Controller) {
     Super::HandleSeamlessTravelPlayer(Controller);
+    StampSessionAdmin(Controller);
     if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())
         Parties->RegisterController(Cast<AMythicPlayerController>(Controller));
 }
@@ -183,8 +219,24 @@ void AMythicGameMode::BeginPlay() {
         return;
     }
 
-    if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())
-        for (auto It=GetWorld()->GetPlayerControllerIterator();It;++It) Parties->RegisterController(Cast<AMythicPlayerController>(It->Get()));
+    AdminNetIds = GetDefault<UMythicSessionSettings>()->DedicatedServerAdminNetIds;
+    FString CommandLineIds;
+    if (FParse::Value(FCommandLine::Get(), TEXT("MythicAdminNetIds="), CommandLineIds)) {
+        TArray<FString> Parsed;
+        CommandLineIds.ParseIntoArray(Parsed, TEXT(","), true);
+        for (FString &Id : Parsed) {
+            Id.TrimStartAndEndInline();
+            if (!Id.IsEmpty()) {
+                AdminNetIds.AddUnique(Id);
+            }
+        }
+    }
+
+    auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>();
+    for (auto It=GetWorld()->GetPlayerControllerIterator();It;++It) {
+        StampSessionAdmin(It->Get());
+        if (Parties) Parties->RegisterController(Cast<AMythicPlayerController>(It->Get()));
+    }
 
     if (UMythicSaveGameSubsystem::TryResolveAuthorityWorldSlot(
             AuthorityWorldSaveSlot)) {

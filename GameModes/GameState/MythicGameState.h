@@ -4,13 +4,20 @@
 #include "CoreMinimal.h"
 #include "AbilitySystemInterface.h"
 #include "ModularGameState.h"
+#include "Containers/ArrayView.h"
+#include "GameplayTagContainer.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GameModes/GameState/MythicSessionRuleValues.h"
 #include "World/Harvesting/MythicHarvestReplicationTypes.h"
 #include "MythicGameState.generated.h"
 
 class URewardManager;
 class UMythicHarvestWorldSubsystem;
 class UWorldTierAttributes;
+
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicSessionRuleChangedNative, FGameplayTag /*Rule*/, float /*OldValue*/, float /*NewValue*/);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FMythicSessionRuleChanged, FGameplayTag, Rule, float, NewValue);
+
 UCLASS(Config = Game, Abstract, Blueprintable, BlueprintType)
 class MYTHIC_API AMythicGameState : public AGameStateBase, public IAbilitySystemInterface {
     GENERATED_BODY()
@@ -171,4 +178,53 @@ public:
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
+    // ---- Session rules ----
+    // The host-set rule table. Seeded from UMythicSessionSettings on authority, replicated to every client, and
+    // restored from the world save on top of the seed. Consumers never read the struct; they call the resolvers.
+
+    /** Fires on every machine after a rule lands: authority in the setter, clients in OnRep. */
+    FMythicSessionRuleChangedNative OnSessionRuleChangedNative;
+
+    UPROPERTY(BlueprintAssignable, Category = "Mythic|Session")
+    FMythicSessionRuleChanged OnSessionRuleChanged;
+
+    /** Live value, else the authored default, else 0. */
+    UFUNCTION(BlueprintPure, Category = "Mythic|Session")
+    float GetSessionRule(FGameplayTag Rule) const;
+
+    UFUNCTION(BlueprintPure, Category = "Mythic|Session")
+    bool GetSessionRuleBool(FGameplayTag Rule) const;
+
+    /** The one way any consumer reads a rule: the GameState table when present, else the authored defaults. */
+    static float ResolveSessionRule(const UWorld *World, const FGameplayTag &Rule);
+    static bool ResolveSessionRuleBool(const UWorld *World, const FGameplayTag &Rule);
+
+    /**
+     * Authority write. Refuses without a definition, clamps to it, and returns false when nothing changed.
+     * Requester is for the log only; admin and rate gates run in the RPC before this.
+     */
+    bool AuthoritySetSessionRule(const FGameplayTag &Rule, float Value, const AController *Requester);
+
+    /** Authority restore from a world save. Unknown tags are dropped and values clamped; changed rows notify. */
+    void AuthorityRestoreSessionRules(TConstArrayView<FMythicSessionRuleValue> Saved);
+
+    /** The rows whose definition persists with the world, for the world save. */
+    TArray<FMythicSessionRuleValue> GetPersistentSessionRules() const;
+
+    uint32 GetSessionRulesRevision() const { return SessionRules.Revision; }
+
+protected:
+    UPROPERTY(ReplicatedUsing = OnRep_SessionRules, Transient)
+    FMythicSessionRuleSet SessionRules;
+
+    UFUNCTION()
+    void OnRep_SessionRules();
+
+private:
+    /** What this machine last acted on, so OnRep can name exactly the rows that moved. */
+    UPROPERTY(Transient)
+    FMythicSessionRuleSet LastSeenSessionRules;
+
+    void SeedSessionRules();
+    void NotifySessionRuleChanged(const FGameplayTag &Rule, float OldValue, float NewValue, bool bRaiseNotice);
 };

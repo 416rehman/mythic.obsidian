@@ -1,138 +1,235 @@
 #include "MythicInteractionPromptWidget.h"
 
-#include "Mythic.h"
-#include "Input/CommonUIInputTypes.h"
+#include "Blueprint/WidgetTree.h"
+#include "CommonTextBlock.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Engine/World.h"
+#include "Input/MythicControlsSettings.h"
+#include "UI/MythicUIStyle.h"
+#include "UI/Widgets/MythicInteractionColors.h"
+#include "UI/Settings/MythicUserSettings.h"
+#include "UI/Widgets/MythicBoundActionButton.h"
+#include "UI/Widgets/MythicInteractionPromptTransition.h"
 
-UCommonButtonBase *UMythicInteractionPromptWidget::GetOrCreateActionButton(int32 Index) {
-    if (ActionButtonPool.IsValidIndex(Index)) {
-        return ActionButtonPool[Index];
+namespace {
+constexpr float UnavailableNudgeDuration = 0.22f;
+constexpr float UnavailableNudgeDistance = 2.0f;
+
+bool AreActionsEqual(const FMythicInteractionAction &Left, const FMythicInteractionAction &Right) {
+    return Left.Label.EqualTo(Right.Label) && Left.HoldDurationSeconds == Right.HoldDurationSeconds
+        && Left.bAvailable == Right.bAvailable && Left.UnavailableReason.EqualTo(Right.UnavailableReason);
+}
+}
+
+void UMythicInteractionPromptWidget::NativeDestruct() {
+    ClearUnavailableNudge();
+    ResetReveal();
+    Super::NativeDestruct();
+}
+
+bool UMythicInteractionPromptWidget::EnsureActionRow(FActionRow &Row) {
+    if (Row.Container.IsValid()) {
+        return true;
     }
-    if (!this->ActionButtonClass || !this->VerticalBox) {
-        return nullptr;
+    if (!WidgetTree || !VerticalBox || !ActionButtonClass) {
+        return false;
     }
-    UCommonButtonBase *Button = CreateWidget<UCommonButtonBase>(this, this->ActionButtonClass);
+    UMythicBoundActionButton *Button = Cast<UMythicBoundActionButton>(
+        CreateWidget<UCommonButtonBase>(this, ActionButtonClass));
     if (!Button) {
-        return nullptr;
+        return false;
     }
-    Button->SetVisibility(ESlateVisibility::Collapsed);
-    // The shared action button carries a 200px MinWidth for the action bar; a "press E" pill must hug its
-    // key and verb instead, or the prompt renders as a wide grey bar across the top of the screen.
     Button->SetMinDimensions(0, 0);
-    this->VerticalBox->AddChild(Button);
-    ActionButtonPool.Add(Button);
-    return Button;
+    UCommonTextBlock *Reason = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
+    Reason->SetColorAndOpacity(FSlateColor(FMythicUIStyle::Get().Negative));
+    Reason->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
+
+    UHorizontalBox *Container = WidgetTree->ConstructWidget<UHorizontalBox>();
+    Container->SetVisibility(ESlateVisibility::HitTestInvisible);
+    Container->AddChildToHorizontalBox(Button)->SetVerticalAlignment(VAlign_Center);
+    UHorizontalBoxSlot *ReasonSlot = Container->AddChildToHorizontalBox(Reason);
+    ReasonSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+    ReasonSlot->SetPadding(FMargin(FMythicUIStyle::Get().SpaceXS, 0.0f, 0.0f, 0.0f));
+    ReasonSlot->SetVerticalAlignment(VAlign_Center);
+    VerticalBox->AddChildToVerticalBox(Container);
+
+    Row.Container = Container;
+    Row.Button = Button;
+    Row.Reason = Reason;
+    return true;
 }
 
-void UMythicInteractionPromptWidget::ShowActionButton(int32 Index, const FUIActionBindingHandle &Handle) {
-    UCommonButtonBase *Button = GetOrCreateActionButton(Index);
-    if (!Button) {
+void UMythicInteractionPromptWidget::ShowAction(const int32 Index, const FMythicInteractionAction &Action) {
+    if (!Action.IsOffered()) {
         return;
     }
-    if (ICommonBoundActionButtonInterface *ActionButtonInterface = Cast<ICommonBoundActionButtonInterface>(Button)) {
-        ActionButtonInterface->SetRepresentedAction(Handle);
-        Button->SetVisibility(ESlateVisibility::Visible);
-    }
-    else {
-        UE_LOG(Myth, Error, TEXT("Interaction Error: action button does not implement ICommonBoundActionButtonInterface"));
-    }
-}
-
-void UMythicInteractionPromptWidget::CollapseActionButtonsFrom(int32 Index) {
-    for (int32 i = Index; i < ActionButtonPool.Num(); ++i) {
-        if (ActionButtonPool[i]) {
-            ActionButtonPool[i]->SetVisibility(ESlateVisibility::Collapsed);
-        }
-    }
-}
-
-void UMythicInteractionPromptWidget::SetInteractionData(FMythicInteractionData InInteractionData, AActor *InInteractableActor,
-                                                        APlayerController *InPlayerController, UMythicActivatableWidget *UI_LayerRootWidget) {
-    Clear();
-
-    if (InInteractionData.ComplimentaryWidget != ActiveComplimentaryWidget) {
-        if (ActiveComplimentaryWidget) {
-            this->VerticalBox->RemoveChild(ActiveComplimentaryWidget);
-        }
-        ActiveComplimentaryWidget = InInteractionData.ComplimentaryWidget;
-        if (ActiveComplimentaryWidget) {
-            this->VerticalBox->AddChildToVerticalBox(ActiveComplimentaryWidget);
-        }
-    }
-    CollapseActionButtonsFrom(0);
-
-    if (!UI_LayerRootWidget) {
-        UE_LOG(Myth, Error, TEXT("Interaction Error: UI_LayerRootWidget is nullptr"));
+    FActionRow &Row = ActionRows[Index];
+    if (!EnsureActionRow(Row)) {
         return;
     }
 
-    if (InInteractionData.PrimaryInteractionName.IsNone() || InInteractionData.PrimaryInteractionName == FName("")) {
-        UE_LOG(Myth, Error, TEXT("Interaction Warning: Actor %s's PrimaryInteractionName is None"), *InInteractableActor->GetName());
+    const bool bAvailable = Action.IsAvailable();
+    Row.Container->SetVisibility(ESlateVisibility::HitTestInvisible);
+    Row.Button->SetGlyphGameplayControl(EMythicControl::Interact);
+    Row.Button->SetLabelOverride(bAvailable ? Action.Label : FText::GetEmpty());
+    Row.Button->SetActionBarPromptOnly(true);
+    Row.Button->SetGameplayRequiresHold(Action.HoldDurationSeconds > 0.0f);
+    Row.Reason->SetVisibility(bAvailable ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    if (!bAvailable) {
+        Row.Reason->SetText(Action.UnavailableReason.IsEmpty()
+            ? NSLOCTEXT("MythicInteraction", "Unavailable", "Unavailable") : Action.UnavailableReason);
     }
-    else {
-        FDataTableRowHandle rowhandle;
-        rowhandle.DataTable = Cast<UDataTable>(InInteractionData.InputActionDataTable);
-        if (!rowhandle.DataTable) {
-            UE_LOG(Myth, Error, TEXT("Interaction Error: DataTable is not valid"));
-            return;
-        }
-        rowhandle.RowName = InInteractionData.PrimaryInteractionName;
+}
 
-        TWeakObjectPtr<AActor> WeakInteractable(InInteractableActor);
-        FBindUIActionArgs BindArgs(rowhandle, false, FSimpleDelegate::CreateLambda([this, WeakInteractable, InPlayerController]() {
-            if (AActor *Interactable = WeakInteractable.Get()) {
-                IMythicInteractable::Execute_OnPrimaryInteract(Interactable, InPlayerController);
-            }
-        }));
-
-        this->PrimaryInteractionHandle = UI_LayerRootWidget->RegisterUIActionBinding(BindArgs);
-        if (this->PrimaryInteractionHandle.IsValid()) {
-            ShowActionButton(0, this->PrimaryInteractionHandle);
-        }
-        else {
-            UE_LOG(Myth, Error, TEXT("Interaction Error: PrimaryInteractionHandle is not valid"));
-        }
+void UMythicInteractionPromptWidget::SetHoldProgress(const bool bSecondary, const float Progress) {
+    const FActionRow &Row = ActionRows[bSecondary ? 1 : 0];
+    if (UMythicBoundActionButton *Button = Row.Button.Get()) {
+        const FMythicInteractionAction &Action = bSecondary ? DisplayedData.SecondaryAction : DisplayedData.PrimaryAction;
+        Button->SetGameplayHoldProgress(Row.Reason->IsVisible() ? 0.0f : Progress, Action.HoldDurationSeconds);
     }
+}
 
-    if (InInteractionData.SecondaryInteractionName.IsNone() || InInteractionData.SecondaryInteractionName ==
-        FName("")) {
-        UE_LOG(Myth, Verbose, TEXT("Interaction: Actor %s has no SecondaryInteractionName; skipping the secondary bind."),
-               *InInteractableActor->GetName());
-    }
-    else {
-        FDataTableRowHandle rowhandle;
-        rowhandle.DataTable = Cast<UDataTable>(InInteractionData.InputActionDataTable);
-        rowhandle.RowName = InInteractionData.SecondaryInteractionName;
-
-        TWeakObjectPtr<AActor> WeakInteractable(InInteractableActor);
-        FInputActionBindingHandle _BindingHandle;
-        FBindUIActionArgs BindArgs2(rowhandle, false, FSimpleDelegate::CreateLambda([this, WeakInteractable, InPlayerController]() {
-            if (AActor *Interactable = WeakInteractable.Get()) {
-                IMythicInteractable::Execute_OnSecondaryInteract(Interactable, InPlayerController);
-            }
-        }));
-
-        this->SecondaryInteractionHandle = UI_LayerRootWidget->RegisterUIActionBinding(BindArgs2);
-
-        if (this->SecondaryInteractionHandle.IsValid()) {
-            ShowActionButton(1, this->SecondaryInteractionHandle);
-        }
-        else {
-            UE_LOG(Myth, Error, TEXT("Interaction Error: SecondaryInteractionHandle is not valid"));
-        }
+void UMythicInteractionPromptWidget::NudgeUnavailableAction(const bool bSecondary) {
+    const int32 Index = bSecondary ? 1 : 0;
+    const FActionRow &Row = ActionRows[Index];
+    UWorld *World = GetWorld();
+    if (!World || !Row.Container.IsValid() || !Row.Container->IsVisible() || !Row.Reason->IsVisible()) {
+        return;
     }
 
-    OnInteractionDataUpdated(InInteractionData, InInteractableActor);
+    ClearUnavailableNudge();
+    UnavailableNudgeIndex = Index;
+    UnavailableNudgeStart = FPlatformTime::Seconds();
+    UpdateUnavailableNudge();
+    World->GetTimerManager().SetTimer(UnavailableNudgeTimer, this, &ThisClass::UpdateUnavailableNudge, 1.0f / 60.0f, true);
+}
+
+void UMythicInteractionPromptWidget::UpdateUnavailableNudge() {
+    if (UnavailableNudgeIndex == INDEX_NONE) {
+        return;
+    }
+    UCommonTextBlock *Reason = ActionRows[UnavailableNudgeIndex].Reason.Get();
+    const float Elapsed = static_cast<float>(FPlatformTime::Seconds() - UnavailableNudgeStart);
+    if (!Reason || Elapsed >= UnavailableNudgeDuration) {
+        ClearUnavailableNudge();
+        return;
+    }
+    const float Pulse = 1.0f - FMath::SmoothStep(0.0f, UnavailableNudgeDuration, Elapsed);
+    const UMythicUserSettings *Settings = UMythicUserSettings::Get();
+    const bool bReducedMotion = Settings && Settings->GetReducedNameplateMotion();
+    Reason->SetRenderTranslation(FVector2D(0.0f, bReducedMotion ? 0.0f : -UnavailableNudgeDistance * Pulse));
+    const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
+    Reason->SetColorAndOpacity(FSlateColor(FMath::Lerp(Style.Negative, MythicInteractionColors::Text, 0.3f * Pulse)));
+}
+
+void UMythicInteractionPromptWidget::ClearUnavailableNudge() {
+    if (UnavailableNudgeIndex == INDEX_NONE) {
+        return;
+    }
+    if (UWorld *World = GetWorld()) {
+        World->GetTimerManager().ClearTimer(UnavailableNudgeTimer);
+    }
+    if (UCommonTextBlock *Reason = ActionRows[UnavailableNudgeIndex].Reason.Get()) {
+        Reason->SetRenderTranslation(FVector2D::ZeroVector);
+        Reason->SetColorAndOpacity(FSlateColor(FMythicUIStyle::Get().Negative));
+    }
+    UnavailableNudgeIndex = INDEX_NONE;
+}
+
+void UMythicInteractionPromptWidget::SetInteractionData(
+    const FMythicInteractionData &InteractionData, AActor *InteractableActor) {
+    if (DisplayedActor.Get() == InteractableActor && DisplayedData.ComplimentaryWidget == InteractionData.ComplimentaryWidget
+        && AreActionsEqual(DisplayedData.PrimaryAction, InteractionData.PrimaryAction)
+        && AreActionsEqual(DisplayedData.SecondaryAction, InteractionData.SecondaryAction)) {
+        return;
+    }
+    if (DisplayedActor.Get() != InteractableActor) {
+        ResetReveal();
+    }
+    ClearActionData();
+    DisplayedActor = InteractableActor;
+    DisplayedData = InteractionData;
+    if (InteractionData.ComplimentaryWidget && VerticalBox) {
+        VerticalBox->AddChildToVerticalBox(InteractionData.ComplimentaryWidget);
+    }
+    ShowAction(0, InteractionData.PrimaryAction);
+    if (InteractionData.PrimaryAction.IsOffered() && InteractionData.PrimaryAction.HoldDurationSeconds == 0.0f
+        && InteractionData.SecondaryAction.HoldDurationSeconds > 0.0f) {
+        ShowAction(1, InteractionData.SecondaryAction);
+    }
+    OnInteractionDataUpdated(InteractionData, InteractableActor);
+}
+
+bool UMythicInteractionPromptWidget::IsDisplaying(const AActor *Actor) const {
+    const auto IsShown = [](const UWidget *Widget) {
+        return Widget && Widget->GetVisibility() != ESlateVisibility::Collapsed
+            && Widget->GetVisibility() != ESlateVisibility::Hidden;
+    };
+    return IsValid(Actor) && DisplayedActor.Get() == Actor && IsShown(this)
+        && (IsShown(ActionRows[0].Container.Get()) || IsShown(DisplayedData.ComplimentaryWidget));
+}
+
+void UMythicInteractionPromptWidget::BeginReveal() {
+    ResetReveal();
+    UWorld *World = GetWorld();
+    const UMythicUserSettings *Settings = UMythicUserSettings::Get();
+    if (!World || (Settings && Settings->GetReducedNameplateMotion())) {
+        return;
+    }
+
+    RestingRevealScale = GetRenderTransform().Scale;
+    RestingRevealOpacity = GetRenderOpacity();
+    RevealStartSeconds = FPlatformTime::Seconds();
+    RevealProgress = 0.0f;
+    SetRenderScale(RestingRevealScale * MythicInteractionPromptTransition::Scale(RevealProgress));
+    SetRenderOpacity(0.0f);
+    World->GetTimerManager().SetTimer(RevealTimer, this, &ThisClass::UpdateReveal, 1.0f / 60.0f, true);
+}
+
+void UMythicInteractionPromptWidget::UpdateReveal() {
+    const UMythicUserSettings *Settings = UMythicUserSettings::Get();
+    const float Progress = MythicInteractionPromptTransition::Progress(
+        FPlatformTime::Seconds(), RevealStartSeconds, Settings && Settings->GetReducedNameplateMotion());
+    if (Progress >= 1.0f) {
+        ResetReveal();
+        return;
+    }
+
+    RevealProgress = Progress;
+    SetRenderScale(RestingRevealScale * MythicInteractionPromptTransition::Scale(RevealProgress));
+    SetRenderOpacity(RestingRevealOpacity * RevealProgress);
+}
+
+void UMythicInteractionPromptWidget::ResetReveal() {
+    if (RevealProgress >= 1.0f) {
+        return;
+    }
+    if (UWorld *World = GetWorld()) {
+        World->GetTimerManager().ClearTimer(RevealTimer);
+    }
+    RevealTimer.Invalidate();
+    RevealProgress = 1.0f;
+    SetRenderScale(RestingRevealScale);
+    SetRenderOpacity(RestingRevealOpacity);
 }
 
 void UMythicInteractionPromptWidget::Clear() {
-    this->PrimaryInteractionHandle.Unregister();
-    this->SecondaryInteractionHandle.Unregister();
+    ResetReveal();
+    ClearActionData();
+}
 
-    CollapseActionButtonsFrom(0);
-    if (ActiveComplimentaryWidget) {
-        this->VerticalBox->RemoveChild(ActiveComplimentaryWidget);
-        ActiveComplimentaryWidget = nullptr;
+void UMythicInteractionPromptWidget::ClearActionData() {
+    ClearUnavailableNudge();
+    for (const FActionRow &Row : ActionRows) {
+        if (UHorizontalBox *Container = Row.Container.Get()) {
+            Row.Button->SetGameplayRequiresHold(false);
+            Container->SetVisibility(ESlateVisibility::Collapsed);
+        }
     }
-
-    UE_LOG(Myth, Verbose, TEXT("Interaction Prompt Cleared"));
+    if (DisplayedData.ComplimentaryWidget && VerticalBox) {
+        VerticalBox->RemoveChild(DisplayedData.ComplimentaryWidget);
+    }
+    DisplayedData = {};
+    DisplayedActor.Reset();
 }

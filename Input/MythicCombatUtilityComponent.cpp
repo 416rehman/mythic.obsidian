@@ -17,7 +17,9 @@
 #include "AbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "GameModes/GameState/MythicGameState.h"
+#include "GameModes/MythicTags_Session.h"
 #include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/GameViewportClient.h"
@@ -168,19 +170,11 @@ bool UMythicCombatUtilityComponent::IsAuthorityHostile(AActor* Target) const {
     const auto* Vitals=ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
     if (!ASC || ASC->GetAvatarActor()!=Target || !Life || !Life->IsInitialized() || Life->IsDead() || Life->IsDowned()
         || !Vitals || !FMath::IsFinite(Vitals->GetHealth()) || Vitals->GetHealth()<=0) return false;
-    const auto* OwnerPS=PC->GetPlayerState<AMythicPlayerState>();
     if (const auto* TargetPawn=Cast<APawn>(Target)) {
-        if (const auto* OtherPS=TargetPawn->GetPlayerState<AMythicPlayerState>()) {
-            FGuid A,B;
-            const auto* Members=GetWorld()->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
-            if (OwnerPS && Members && Members->TryResolveParty(OwnerPS->GetCanonicalPlayerKey(),A)
-                && Members->TryResolveParty(OtherPS->GetCanonicalPlayerKey(),B) && A==B) return false;
-            return GetDefault<UMythicDeveloperSettings>()->bFriendlyFireEnabled;
-        }
-        if (OwnerPS) if (const auto* Parties=GetWorld()->GetSubsystem<UMythicPartySubsystem>()) {
-            TArray<FMythicPartyMember> Companions; Parties->GetPartyMembers(OwnerPS->GetCanonicalPlayerKey(),Companions);
-            for (const auto& Member:Companions) if (Member.NPCActor.Get()==Target) return false;
-        }
+        // Anything a player owns answers to the session rules; AI attitude only decides for what nobody owns.
+        const EMythicCombatRelation Relation=UMythicCombatRelationshipLibrary::Resolve(Source,Target);
+        if (Relation!=EMythicCombatRelation::NPC)
+            return FMythicCombatRelationshipRules::IsTargetHostile(Relation,AMythicGameState::ResolveSessionRuleBool(GetWorld(),SESSION_RULE_PVP));
         const auto* AI=Cast<AAIController>(TargetPawn->GetController());
         return AI && AI->GetTeamAttitudeTowards(*Source)==ETeamAttitude::Hostile;
     }

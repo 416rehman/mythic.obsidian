@@ -9,6 +9,13 @@
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "Kismet/GameplayStatics.h"
+#include "GameFramework/Controller.h"
+#include "Player/MythicPlayerController.h"
+#include "Player/MythicSessionPartySubsystem.h"
+#include "Settings/MythicSessionSettings.h"
+#include "UI/HUD/MythicHudNotice.h"
+
+#define LOCTEXT_NAMESPACE "MythicGameState"
 
 AMythicGameState::AMythicGameState(const FObjectInitializer &ObjectInitializer) {
     PrimaryActorTick.bCanEverTick = true;
@@ -115,6 +122,7 @@ void AMythicGameState::BeginPlay() {
 
     if (HasAuthority()) {
         HighestWorldTier = ComputeHighestTier(HighestWorldTier, WorldTier);
+        SeedSessionRules();
     }
 
     if (ArmorMitigationCurveRowHandle.IsNull()) {
@@ -161,8 +169,165 @@ void AMythicGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Out
 
     DOREPLIFETIME(AMythicGameState, AbilitySystemComponent);
     DOREPLIFETIME(AMythicGameState, HighestWorldTier);
+    DOREPLIFETIME(AMythicGameState, SessionRules);
     DOREPLIFETIME(AMythicGameState, HarvestPresentationStreamToken);
 }
+
+void AMythicGameState::SeedSessionRules() {
+    const UMythicSessionSettings *Settings = GetDefault<UMythicSessionSettings>();
+    SessionRules.Values = FMythicSessionRules::Merge(Settings->Rules, SessionRules.Values);
+    LastSeenSessionRules = SessionRules;
+}
+
+float AMythicGameState::GetSessionRule(FGameplayTag Rule) const {
+    return FMythicSessionRules::Resolve(SessionRules, GetDefault<UMythicSessionSettings>()->Rules, Rule);
+}
+
+bool AMythicGameState::GetSessionRuleBool(FGameplayTag Rule) const {
+    return FMythicSessionRules::ResolveBool(SessionRules, GetDefault<UMythicSessionSettings>()->Rules, Rule);
+}
+
+float AMythicGameState::ResolveSessionRule(const UWorld *World, const FGameplayTag &Rule) {
+    const AMythicGameState *GS = World ? World->GetGameState<AMythicGameState>() : nullptr;
+    if (GS) {
+        return GS->GetSessionRule(Rule);
+    }
+    static const FMythicSessionRuleSet Empty;
+    return FMythicSessionRules::Resolve(Empty, GetDefault<UMythicSessionSettings>()->Rules, Rule);
+}
+
+bool AMythicGameState::ResolveSessionRuleBool(const UWorld *World, const FGameplayTag &Rule) {
+    return ResolveSessionRule(World, Rule) >= 0.5f;
+}
+
+bool AMythicGameState::AuthoritySetSessionRule(const FGameplayTag &Rule, float Value, const AController *Requester) {
+    if (!HasAuthority()) {
+        return false;
+    }
+    const FMythicSessionRulesConfig &Config = GetDefault<UMythicSessionSettings>()->Rules;
+    const FMythicSessionRuleDefinition *Def = FMythicSessionRules::FindDefinition(Config, Rule);
+    if (!Def) {
+        UE_LOG(Myth, Warning, TEXT("AuthoritySetSessionRule: '%s' has no definition; write from %s ignored."),
+               *Rule.ToString(), *GetNameSafe(Requester));
+        return false;
+    }
+    const float Clamped = FMythicSessionRules::ClampToDefinition(*Def, Value);
+    const float Old = FMythicSessionRules::Resolve(SessionRules, Config, Rule);
+    if (!SessionRules.Set(Rule, Clamped)) {
+        return false;
+    }
+    ++SessionRules.Revision;
+    LastSeenSessionRules = SessionRules;
+    ForceNetUpdate();
+    UE_LOG(Myth, Log, TEXT("Session rule %s: %g -> %g (revision %u, by %s)"), *Rule.ToString(), Old, Clamped,
+           SessionRules.Revision, *GetNameSafe(Requester));
+    NotifySessionRuleChanged(Rule, Old, Clamped, true);
+    return true;
+}
+
+void AMythicGameState::AuthorityRestoreSessionRules(TConstArrayView<FMythicSessionRuleValue> Saved) {
+    if (!HasAuthority()) {
+        return;
+    }
+    const FMythicSessionRulesConfig &Config = GetDefault<UMythicSessionSettings>()->Rules;
+    // The persisted rows overlay the LIVE table, not the defaults: a rule that does not persist, or one changed
+    // before the async world load landed, keeps the value the session already holds.
+    FMythicSessionRuleSet Overlay = SessionRules;
+    bool bAnyPersisted = false;
+    for (const FMythicSessionRuleValue &Row : Saved) {
+        const FMythicSessionRuleDefinition *Def = FMythicSessionRules::FindDefinition(Config, Row.Rule);
+        if (Def && Def->bPersistsWithWorld) {
+            Overlay.Set(Row.Rule, Row.Value);
+            bAnyPersisted = true;
+        }
+    }
+    if (!bAnyPersisted) {
+        return;
+    }
+    const FMythicSessionRuleSet Before = SessionRules;
+    SessionRules.Values = FMythicSessionRules::Merge(Config, Overlay.Values);
+    TArray<TPair<FGameplayTag, TPair<float, float>>> Changed;
+    for (const FMythicSessionRuleValue &Row : SessionRules.Values) {
+        const float Old = FMythicSessionRules::Resolve(Before, Config, Row.Rule);
+        if (Old != Row.Value) {
+            Changed.Emplace(Row.Rule, TPair<float, float>(Old, Row.Value));
+        }
+    }
+    if (Changed.IsEmpty()) {
+        return;
+    }
+    ++SessionRules.Revision;
+    LastSeenSessionRules = SessionRules;
+    ForceNetUpdate();
+    for (const auto &Entry : Changed) {
+        NotifySessionRuleChanged(Entry.Key, Entry.Value.Key, Entry.Value.Value, false);
+    }
+}
+
+TArray<FMythicSessionRuleValue> AMythicGameState::GetPersistentSessionRules() const {
+    const FMythicSessionRulesConfig &Config = GetDefault<UMythicSessionSettings>()->Rules;
+    TArray<FMythicSessionRuleValue> Out;
+    for (const FMythicSessionRuleValue &Row : SessionRules.Values) {
+        const FMythicSessionRuleDefinition *Def = FMythicSessionRules::FindDefinition(Config, Row.Rule);
+        if (Def && Def->bPersistsWithWorld) {
+            Out.Add(Row);
+        }
+    }
+    return Out;
+}
+
+void AMythicGameState::OnRep_SessionRules() {
+    // First receipt is the seed, not a change: nothing on this client acted on an earlier table.
+    if (LastSeenSessionRules.Values.IsEmpty() && LastSeenSessionRules.Revision == 0) {
+        LastSeenSessionRules = SessionRules;
+        return;
+    }
+    const FMythicSessionRuleSet Previous = LastSeenSessionRules;
+    LastSeenSessionRules = SessionRules;
+    const FMythicSessionRulesConfig &Config = GetDefault<UMythicSessionSettings>()->Rules;
+    for (const FMythicSessionRuleValue &Row : SessionRules.Values) {
+        const float Old = FMythicSessionRules::Resolve(Previous, Config, Row.Rule);
+        if (Old != Row.Value) {
+            NotifySessionRuleChanged(Row.Rule, Old, Row.Value, true);
+        }
+    }
+}
+
+void AMythicGameState::NotifySessionRuleChanged(const FGameplayTag &Rule, float OldValue, float NewValue, bool bRaiseNotice) {
+    OnSessionRuleChangedNative.Broadcast(Rule, OldValue, NewValue);
+    OnSessionRuleChanged.Broadcast(Rule, NewValue);
+
+    UWorld *World = GetWorld();
+    if (!World) {
+        return;
+    }
+    if (UMythicSessionPartySubsystem *Party = World->GetSubsystem<UMythicSessionPartySubsystem>()) {
+        Party->Reconcile();
+    }
+    if (!bRaiseNotice) {
+        return;
+    }
+
+    const FMythicSessionRuleDefinition *Def = FMythicSessionRules::FindDefinition(GetDefault<UMythicSessionSettings>()->Rules, Rule);
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Warning;
+    Notice.StackKey = FName(*FString::Printf(TEXT("SessionRule.%s"), *Rule.ToString()));
+    const FText Label = Def ? Def->Label : FText::FromName(Rule.GetTagName());
+    if (!Def || Def->Kind == EMythicSessionRuleKind::Toggle) {
+        Notice.Text = FText::Format(LOCTEXT("ToggleNotice", "{0} {1}"), Label,
+                                    NewValue >= 0.5f ? LOCTEXT("On", "ON") : LOCTEXT("Off", "OFF"));
+    }
+    else {
+        Notice.Text = FText::Format(LOCTEXT("NumberNotice", "{0} {1}"), Label, FText::AsNumber(NewValue));
+    }
+    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
+        AMythicPlayerController *PC = Cast<AMythicPlayerController>(It->Get());
+        if (PC && PC->IsLocalController()) {
+            PC->RaiseHudNotice(Notice);
+        }
+    }
+}
+
 
 void AMythicGameState::OnRep_HarvestPresentationStreamToken() {
     if (UWorld *World = GetWorld()) {
@@ -212,3 +377,5 @@ float AMythicGameState::EvaluateArmorMitigation(const UObject *WorldContextObjec
     }
     return 0.0f;
 }
+
+#undef LOCTEXT_NAMESPACE

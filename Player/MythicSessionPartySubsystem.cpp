@@ -1,6 +1,7 @@
 #include "Player/MythicSessionPartySubsystem.h"
 #include "Engine/World.h"
-#include "GameModes/MythicGameMode.h"
+#include "GameModes/GameState/MythicGameState.h"
+#include "GameModes/MythicTags_Session.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
@@ -81,11 +82,11 @@ void UMythicSessionPartySubsystem::Reconcile() {
     }
     TGuardValue<bool> ReconcileGuard(bReconciling,true);
     Joined.RemoveAll([](const FJoinedPlayer& Entry){ return !Entry.Controller.IsValid() || !Entry.Player.IsValid(); });
-    const auto* Mode=GetWorld()->GetAuthGameMode<AMythicGameMode>();
     auto* Membership=GetWorld()->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
     if (!Membership) return;
     TArray<FString> Next;
-    if (Mode && Mode->bSessionPlayersFormCoopParty) {
+    if (ShouldFormCoopParty(AMythicGameState::ResolveSessionRuleBool(GetWorld(),SESSION_RULE_SHAREDPARTY),
+                            AMythicGameState::ResolveSessionRuleBool(GetWorld(),SESSION_RULE_PVP))) {
         for (const auto& Entry:Joined) if (IsReadyController(Entry.Controller.Get())) Next.Add(Entry.Player->GetPersistentCharacterId());
         Next.Sort();
     }

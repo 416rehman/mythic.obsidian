@@ -2,13 +2,15 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
-#include "Input/UIActionBindingHandle.h"
+#include "TimerManager.h"
 #include "UI/Nameplate/MythicNameplateTypes.h"
+#include "UI/Widgets/MythicHoldIndicator.h"
 
 #include "MythicNameplateActionRailWidget.generated.h"
 
+class AMythicPlayerController;
 class UBorder;
-class UMythicInputGlyph;
+class UCommonActionWidget;
 class UMythicControlsComponent;
 class UMythicNameplateVisualStyle;
 class USizeBox;
@@ -28,17 +30,14 @@ public:
     void ApplyProjection(
         const FMythicNameplateActionRailProjection &InProjection);
 
-    /** Supplies the live LocalPlayer CommonUI bindings that own execution timing and hold-progress state. */
-    void SetActionBindings(
-        const TMap<FGameplayTag, FUIActionBindingHandle> &InActionBindings,
-        FUIActionBindingHandle InInspectBinding);
-
     /** Applies project visual tokens and local accessibility scale to this prewarmed rail. */
     void SetPresentationStyle(UMythicNameplateVisualStyle *InStyle,
                               const FMythicNameplateRenderPreferences &InPreferences);
 
     /** Clears glyphs/text and collapses the rail before another focused embodiment can claim it. */
     void ResetForPool();
+
+    bool HasVisibleInteractionActions() const;
 
     /** Called after native code applies a new exact-subject rail projection. */
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Nameplate|Action Rail")
@@ -62,7 +61,7 @@ protected:
     /** Current-device glyph for the highest-priority available action. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate|Action Rail",
               meta = (BindWidgetOptional))
-    TObjectPtr<UMythicInputGlyph> PrimaryGlyph;
+    TObjectPtr<UCommonActionWidget> PrimaryGlyph;
 
     /** Localized verb for the highest-priority available action. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate|Action Rail",
@@ -72,7 +71,7 @@ protected:
     /** Current-device glyph for the second available action or Inspect. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate|Action Rail",
               meta = (BindWidgetOptional))
-    TObjectPtr<UMythicInputGlyph> SecondaryGlyph;
+    TObjectPtr<UCommonActionWidget> SecondaryGlyph;
 
     /** Localized verb for the second available action or Inspect. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate|Action Rail",
@@ -80,13 +79,27 @@ protected:
     TObjectPtr<UTextBlock> SecondaryActionText;
 
 private:
-    void ApplyEntry(UMythicInputGlyph *Glyph, UTextBlock *Text,
-                    const FGameplayTag &InputTag, const FText &Label,
-                    FUIActionBindingHandle BindingHandle);
-    void ResetEntry(UMythicInputGlyph *Glyph, UTextBlock *Text);
+    void ApplyEntry(UCommonActionWidget *Glyph, UTextBlock *Text,
+                    FMythicHoldIndicator &Indicator, const FGameplayTag &InputTag,
+                    const FText &Label, bool bRequiresHold = false, bool bAvailable = true);
+    bool ShowsSecondaryAction() const;
     void RefreshEntries();
-    void HandleInteractionHold(const FMythicEntityPresentationInstance& Subject, FGameplayTag Action, float Progress);
+    FMythicHoldIndicator *FindIndicator(FGameplayTag Action);
+    void HandleInteractionHold(const FMythicEntityPresentationInstance &Subject, FGameplayTag Action, float Progress,
+                               float FillDurationSeconds);
+    bool HandleContextActionRejected(const FMythicEntityPresentationInstance &Subject, FGameplayTag Action,
+                                     const FText &Reason, bool bPrecheck);
+    void UpdateFailure();
+    void ClearFailure();
+
+    TWeakObjectPtr<AMythicPlayerController> BoundController;
     TWeakObjectPtr<UMythicControlsComponent> BoundControls;
+    FMythicHoldIndicator PrimaryIndicator;
+    FMythicHoldIndicator SecondaryIndicator;
+    FGameplayTag FailureAction;
+    FTimerHandle FailureTimer;
+    double FailureStartedAt = 0.0;
+    bool bShowingPrecheck = false;
 
     /** Last exact-subject DTO, retained only so stale placement/release checks remain deterministic. */
     UPROPERTY(Transient)
@@ -95,10 +108,6 @@ private:
     /** Project visual tokens copied from the owning layer; no gameplay policy is read from this asset. */
     UPROPERTY(Transient)
     TObjectPtr<UMythicNameplateVisualStyle> VisualStyle;
-
-    /** Local-only CommonUI handles; never persisted, projected, or replicated. */
-    TMap<FGameplayTag, FUIActionBindingHandle> ActionBindings;
-    FUIActionBindingHandle InspectBinding;
 
     FMythicNameplateRenderPreferences RenderPreferences;
 };

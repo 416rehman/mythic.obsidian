@@ -4,6 +4,8 @@
 #include "Mythic.h"
 #include "TimerManager.h"
 #include "Engine/World.h"
+#include "Engine/StaticMesh.h"
+#include "GameFramework/Pawn.h"
 #include "World/Harvesting/MythicHarvestAuthoredIdentity.h"
 #include "World/Harvesting/MythicHarvestPCGIdentity.h"
 #include "World/Harvesting/MythicHarvestSettings.h"
@@ -1056,6 +1058,63 @@ bool UMythicResourceISM::ResolvePrimitiveInstanceId(
     }
     OutPrimitiveInstanceId = *Found;
     return true;
+}
+
+bool UMythicResourceISM::ResolveHarvestContact(
+    const APawn &Pawn, const FMythicHarvestNodeId &NodeId, FHitResult &OutHit) const {
+    OutHit = FHitResult();
+    const UWorld *World = GetWorld();
+    const UStaticMesh *Mesh = GetStaticMesh();
+    const UMythicHarvestSettings *Settings = GetDefault<UMythicHarvestSettings>();
+    const double Reach = Settings->AuthoritativeRangeCentimeters;
+    FPrimitiveInstanceId PrimitiveId;
+    if (!World || Pawn.GetWorld() != World || !Mesh || HiddenNodes.Contains(NodeId)
+        || !FMath::IsFinite(Reach) || Reach <= 0.0
+        || !ResolvePrimitiveInstanceId(NodeId, PrimitiveId)) {
+        return false;
+    }
+
+    const int32 InstanceIndex = GetInstanceIndexForId(PrimitiveId);
+    FTransform InstanceTransform;
+    if (!GetInstanceTransform(InstanceIndex, InstanceTransform, true)) {
+        return false;
+    }
+
+    FVector EyeLocation;
+    FRotator EyeRotation;
+    Pawn.GetActorEyesViewPoint(EyeLocation, EyeRotation);
+    const FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(MythicHarvestContact),
+                                            Settings->bTraceComplexLineOfSight, &Pawn);
+    const FBox MeshBounds = Mesh->GetBoundingBox();
+    const FVector Center = MeshBounds.GetCenter();
+    // Tree pivots sit at ground level and collision may cover only the lower trunk.
+    const double SampleHeights[] = {
+        Center.Z, FMath::Lerp(MeshBounds.Min.Z, Center.Z, 0.5),
+        FMath::Lerp(MeshBounds.Min.Z, Center.Z, 0.15),
+        FMath::Lerp(Center.Z, MeshBounds.Max.Z, 0.5)};
+    for (const double Height : SampleHeights) {
+        const FVector AimPoint = InstanceTransform.TransformPosition(
+            FVector(Center.X, Center.Y, Height));
+        const FVector Direction = (AimPoint - EyeLocation).GetSafeNormal();
+        FHitResult Hit;
+        if (!Direction.ContainsNaN() && !Direction.IsNearlyZero()
+            && World->LineTraceSingleByChannel(
+                Hit, EyeLocation, AimPoint + Direction * 5.0,
+                Settings->LineOfSightTraceChannel, QueryParams)
+            && Hit.GetComponent() == this && Hit.Item == InstanceIndex
+            && FVector::DistSquared(Pawn.GetActorLocation(), Hit.ImpactPoint)
+                <= FMath::Square(Reach)) {
+            OutHit = Hit;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool UMythicResourceISM::IsInHarvestFacing(const APawn &Pawn, const FVector &Target) {
+    const FVector Forward = Pawn.GetActorForwardVector();
+    const FVector ToTarget = Target - Pawn.GetActorLocation();
+    return Forward.X * ToTarget.X + Forward.Y * ToTarget.Y > 0.0;
 }
 
 void UMythicResourceISM::GetHarvestProviderNodes(

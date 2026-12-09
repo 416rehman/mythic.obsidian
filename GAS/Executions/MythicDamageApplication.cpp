@@ -27,7 +27,7 @@
 #include "Player/MythicPlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "AbilitySystemComponent.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Settings/MythicCombatSettings.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "GAS/Executions/MythicDamageCompose.h"
@@ -35,10 +35,6 @@
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 
 struct FMythicGameplayEffectContext;
-
-bool UMythicDamageApplication::ShouldNegateFriendlyFire(bool bSourceIsPlayer, bool bTargetIsPlayer, bool bSameActor, bool bFriendlyFireEnabled) {
-    return bSourceIsPlayer && bTargetIsPlayer && !bSameActor && !bFriendlyFireEnabled;
-}
 
 float UMythicDamageApplication::ApplyChipFloor(float Damage, float MinChipDamage) {
     if (Damage <= 0.0f) {
@@ -262,19 +258,10 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         return;
     }
 
-    {
-        const AActor *SourceActor = SourceASC ? SourceASC->GetAvatarActor() : nullptr;
-        const AActor *TargetActor = TargetASC ? TargetASC->GetAvatarActor() : nullptr;
-        const APawn *SourcePawn = Cast<APawn>(SourceActor);
-        const APawn *TargetPawn = Cast<APawn>(TargetActor);
-        const bool bSourceIsPlayer = SourcePawn && SourcePawn->IsPlayerControlled();
-        const bool bTargetIsPlayer = TargetPawn && TargetPawn->IsPlayerControlled();
-        const bool bFriendlyFire = GetDefault<UMythicDeveloperSettings>()->bFriendlyFireEnabled;
-        if (ShouldNegateFriendlyFire(bSourceIsPlayer, bTargetIsPlayer, SourceActor == TargetActor, bFriendlyFire)) {
-            MarkDamageExecutionAborted(OutExecutionOutput);
-            UE_LOG(Myth, Log, TEXT("DamageApplication:: friendly fire OFF — player→player hit negated"));
-            return;
-        }
+    if (!UMythicCombatRelationshipLibrary::CanHarm(SourceASC->GetAvatarActor(), TargetASC->GetAvatarActor())) {
+        MarkDamageExecutionAborted(OutExecutionOutput);
+        UE_LOG(Myth, Log, TEXT("DamageApplication:: session rules refuse this source/target pair - hit negated"));
+        return;
     }
 
     FGameplayTagContainer ActionEvaluationTags;

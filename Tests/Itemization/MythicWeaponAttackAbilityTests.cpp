@@ -76,9 +76,9 @@ bool FMythicWeaponAttackTypedConfigTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("one reusable instance owns each active attack"),
               AbilityCDO->GetInstancingPolicy(),
               EGameplayAbilityInstancingPolicy::InstancedPerActor);
-    TestEqual(TEXT("weapon attacks activate only from their bound input"),
+    TestEqual(TEXT("weapon attacks repeat while their bound input remains held"),
               AbilityCDO->GetActivationPolicy(),
-              EMythicAbilityActivationPolicy::OnInputTriggered);
+              EMythicAbilityActivationPolicy::WhileInputActive);
     TestEqual(TEXT("weapon attacks preserve the complete authored recovery cycle"),
               AbilityCDO->GetActivationGroup(),
               EMythicAbilityActivationGroup::Exclusive_Blocking);

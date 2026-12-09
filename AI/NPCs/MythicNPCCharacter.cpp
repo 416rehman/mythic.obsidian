@@ -1250,8 +1250,7 @@ bool AMythicNPCCharacter::GetInteractionData_Implementation(AActor *Interactor, 
     if (!CognitiveBrain) {
         return false;
     }
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
-    OutInteractionData.PrimaryInteractionName = PrimaryInteractionName;
+    OutInteractionData.PrimaryAction = InteractionAction;
     return true;
 }
 

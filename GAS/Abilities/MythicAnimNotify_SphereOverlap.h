@@ -59,4 +59,7 @@ public:
      * is testable: a capped swing must keep the targets closest to the blade, not whichever the query returned first.
      */
     static void OrderAndCapHits(TArray<FHitResult> &Hits, const FVector &Origin, int32 MaxTargets);
+
+    /** Drops hits the session rules refuse for this attacker, so a swing never targets what it could not hurt. */
+    static void RemoveRefusedTargets(TArray<FHitResult> &Hits, const AActor *Attacker);
 };

@@ -2,9 +2,12 @@
 #include "MythicQuickUseComponent.h"
 #include "MythicControlUserSettings.h"
 #include "MythicTags_Input.h"
+#include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "EnhancedPlayerInput.h"
 #include "InputMappingContext.h"
 #include "InputAction.h"
+#include "InputTriggers.h"
 #include "PlayerMappableKeySettings.h"
 #include "UserSettings/EnhancedInputUserSettings.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -15,6 +18,7 @@
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Input/MythicTraversalComponent.h"
 #include "Input/MythicCombatUtilityComponent.h"
+#include "Interaction/MythicInteractionComponent.h"
 #include "UI/Controls/MythicGameplayWheel.h"
 #include "UI/Controls/MythicControlsPage.h"
 #include "UI/MythicHUDLayout.h"
@@ -26,6 +30,18 @@
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
 
+namespace {
+constexpr float InteractionTapWindowSeconds = 0.22f;
+
+float GetInteractionTapWindow(const float HoldSeconds) {
+    return FMath::Min(InteractionTapWindowSeconds, HoldSeconds * 0.5f);
+}
+
+float GetContextInteractionFillDuration(const float HoldSeconds, const FGameplayTag TapAction) {
+    return TapAction.IsValid() ? HoldSeconds - GetInteractionTapWindow(HoldSeconds) : HoldSeconds;
+}
+}
+
 UMythicControlsComponent::UMythicControlsComponent() { PrimaryComponentTick.bCanEverTick=false; }
 AMythicPlayerController* UMythicControlsComponent::Player() const { return Cast<AMythicPlayerController>(GetOwner()); }
 UMythicAbilitySystemComponent* UMythicControlsComponent::AbilitySystem() const { auto* PC=Player(); return PC ? Cast<UMythicAbilitySystemComponent>(PC->GetAbilitySystemComponent()):nullptr; }
@@ -36,6 +52,9 @@ void UMythicControlsComponent::BeginPlay() {
 }
 void UMythicControlsComponent::EndPlay(const EEndPlayReason::Type Reason) {
     CancelHeldInput(); CloseWheel(false);
+    if (UEnhancedInputComponent *Component = InteractionInputComponent.Get()) {
+        Component->ClearBindingsForObject(this);
+    }
     if (auto* PC=Player()) PC->OnPossessedPawnChanged.RemoveDynamic(this,&ThisClass::HandlePawnChanged);
     if (InputSubsystem.IsValid()) { InputSubsystem->ControlMappingsRebuiltDelegate.RemoveDynamic(this,&ThisClass::HandleMappingsRebuilt); if (MappingContext) InputSubsystem->RemoveMappingContext(MappingContext); }
     // LocalPlayer settings survive controller replacement; retain profile rows, not retired contexts.
@@ -44,7 +63,8 @@ void UMythicControlsComponent::EndPlay(const EEndPlayReason::Type Reason) {
 }
 void UMythicControlsComponent::HandlePawnChanged(APawn*,APawn*) { CancelHeldInput(); CloseWheel(false); InitializeLocalInput(); }
 void UMythicControlsComponent::InitializeLocalInput() {
-    auto* PC=Player(); if (bInitialized || !PC || !PC->IsLocalController() || !PC->GetLocalPlayer()) return;
+    auto* PC=Player(); if (!PC || !PC->IsLocalController() || !PC->GetLocalPlayer()) return;
+    if (bInitialized) { BindInteractionInput(); return; }
     auto* Subsystem=PC->GetLocalPlayer()->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(); if (!Subsystem) return;
     // SetPlayer calls SetupInputComponent before ReceivedPlayer initializes the subsystem's settings.
     // An earlier BeginPlay must leave this pending until the real Enhanced PlayerInput exists.
@@ -54,10 +74,21 @@ void UMythicControlsComponent::InitializeLocalInput() {
     if (!Settings || !Settings->GetActiveKeyProfile()) return;
     InputSubsystem=Subsystem; UserSettings=Settings;
     MappingContext=NewObject<UInputMappingContext>(this,TEXT("CombatControlMappings"));
-    for (const auto& Binding:GetDefault<UMythicControlsSettings>()->Bindings) {
+    const UMythicControlsSettings *ControlsSettings = GetDefault<UMythicControlsSettings>();
+    for (const auto& Binding:ControlsSettings->Bindings) {
         if (!UMythicControlsSettings::IsAvailable(Binding.Control)) continue;
-        auto* Action=NewObject<UInputAction>(this,*FString::Printf(TEXT("Control_%d"),static_cast<int32>(Binding.Control)));
-        Action->ValueType=EInputActionValueType::Boolean; Action->bConsumeInput=true;
+        UInputAction *Action = nullptr;
+        if (Binding.Control == EMythicControl::Interact) {
+            Action = ControlsSettings->InteractAction.LoadSynchronous();
+            if (!ensureMsgf(Action, TEXT("Mythic Combat Controls requires an authored Interact Input Action"))) {
+                continue;
+            }
+        } else {
+            Action=NewObject<UInputAction>(this,*FString::Printf(TEXT("Control_%d"),static_cast<int32>(Binding.Control)));
+            Action->ValueType=EInputActionValueType::Boolean;
+            // Gameplay handles these keys before Enhanced Input. Keep shared CommonUI bindings available.
+            Action->bConsumeInput=false;
+        }
         Actions.Add(Binding.Control,Action);
         for (bool bGamepad:{false,true}) {
             const FKey Key=bGamepad ? Binding.Gamepad:Binding.Keyboard; if (!Key.IsValid()) continue;
@@ -69,7 +100,25 @@ void UMythicControlsComponent::InitializeLocalInput() {
     Subsystem->ControlMappingsRebuiltDelegate.AddUniqueDynamic(this,&ThisClass::HandleMappingsRebuilt);
     FModifyContextOptions Options; Options.bNotifyUserSettings=true; Options.bIgnoreAllPressedKeysUntilRelease=true;
     Subsystem->AddMappingContext(MappingContext,1000,Options);
-    bInitialized=true; RefreshMappings();
+    bInitialized=true; RefreshMappings(); BindInteractionInput();
+}
+
+void UMythicControlsComponent::BindInteractionInput() {
+    AMythicPlayerController *PC = Player();
+    UEnhancedInputComponent *Component = PC ? Cast<UEnhancedInputComponent>(PC->InputComponent) : nullptr;
+    const UInputAction *Action = GetInputAction(EMythicControl::Interact);
+    if (Component == InteractionInputComponent.Get() || !Component || !Action) {
+        return;
+    }
+    if (UEnhancedInputComponent *Previous = InteractionInputComponent.Get()) {
+        Previous->ClearBindingsForObject(this);
+    }
+    InteractionInputComponent = Component;
+    Component->BindAction(Action, ETriggerEvent::Started, this, &ThisClass::BeginInteraction);
+    Component->BindAction(Action, ETriggerEvent::Ongoing, this, &ThisClass::UpdateInteraction);
+    Component->BindAction(Action, ETriggerEvent::Triggered, this, &ThisClass::TriggerInteraction);
+    Component->BindAction(Action, ETriggerEvent::Canceled, this, &ThisClass::CancelInteraction);
+    Component->BindAction(Action, ETriggerEvent::Completed, this, &ThisClass::CancelInteraction);
 }
 void UMythicControlsComponent::HandleMappingsRebuilt() { if (bEditingMappings) return; RefreshMappings(); }
 void UMythicControlsComponent::RefreshMappings() {
@@ -142,11 +191,12 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
     // New presses cannot replace owners while their old releases are pending.
     // Real releases above still drain quarantine, including reentrant releases.
     if (bCancelingInput) {
-        if (ResolvePress(EffectiveBindings,Key,IsAbilityLayerHeld())==EMythicControl::Count) return false;
+        const auto Control=ResolvePress(EffectiveBindings,Key,IsAbilityLayerHeld());
+        if (Control==EMythicControl::Count || Control==EMythicControl::Interact) return false;
         SuppressedKeys.Add(Key); return true;
     }
     if (Event!=IE_Pressed || Presses.Contains(Key) || SuppressedKeys.Contains(Key)) return Presses.Contains(Key) || SuppressedKeys.Contains(Key);
-    const auto Control=ResolvePress(EffectiveBindings,Key,IsAbilityLayerHeld()); if (Control==EMythicControl::Count) return false;
+    const auto Control=ResolvePress(EffectiveBindings,Key,IsAbilityLayerHeld()); if (Control==EMythicControl::Count || Control==EMythicControl::Interact) return false;
     auto* PC=Player(); if (!PC) return false;
     if ((bCameraAdjustment || IsGameplayWheelOpen()) && (Control==EMythicControl::Jump || Control==EMythicControl::Dash)) {
         if (!CloseOverlayForTraversal(Key)) return true;
@@ -168,8 +218,12 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
     return true;
 }
 void UMythicControlsComponent::DispatchPress(EMythicControl C) {
-    if (auto* ASC=AbilitySystem()) { const auto Tag=GetAbilityInputTag(C); if (Tag.IsValid()) { HeldAbilitySystems.Add(C,ASC); ASC->AbilityInputTagPressed(Tag); return; } }
     auto* PC=Player(); if (!PC) return;
+    if (C==EMythicControl::Primary && PC->HarvestFocusComponent
+        && PC->HarvestFocusComponent->TryHandlePrimaryPress()) {
+        return;
+    }
+    if (auto* ASC=AbilitySystem()) { const auto Tag=GetAbilityInputTag(C); if (Tag.IsValid()) { HeldAbilitySystems.Add(C,ASC); ASC->AbilityInputTagPressed(Tag); return; } }
     auto* Character=Cast<ACharacter>(PC->GetPawn());
     auto* Traversal=Character ? Character->FindComponentByClass<UMythicTraversalComponent>():nullptr;
     switch(C) {
@@ -182,7 +236,6 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
             else if (Character->bIsCrouched) Character->UnCrouch(); else Character->Crouch();
         }
         break;
-    case EMythicControl::Interact: BeginInteraction(); break;
     case EMythicControl::Inspect: if (auto* LP=PC->GetLocalPlayer()) if (auto* Director=LP->GetSubsystem<UMythicNameplateDirector>()) Director->ToggleFocusedEntityInspect(); break;
     case EMythicControl::CameraMode: if (auto* Intent=PC->FindComponentByClass<UMythicAbilityIntentComponent>()) Intent->CycleCameraMode(); break;
     case EMythicControl::LockTarget: if (auto* Utility=PC->FindComponentByClass<UMythicCombatUtilityComponent>()) Utility->ToggleTargetLock(); break;
@@ -213,7 +266,6 @@ void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) 
         }
     }
     if (!PC) return;
-    if (C==EMythicControl::Interact) EndInteraction(bCanceled);
     if (bCanceled) return;
     if (C==EMythicControl::Heal) if (auto* Quick=PC->FindComponentByClass<UMythicQuickUseComponent>()) Quick->UseSelected(true);
     if (C==EMythicControl::Ping) ExecuteWheelCommand(C,0);
@@ -222,6 +274,9 @@ void UMythicControlsComponent::CancelHeldInput() {
     ++InputEpoch; // Even nested explicit cancellation defeats an in-flight handoff.
     if (bCancelingInput) return;
     TGuardValue<bool> CancelGuard(bCancelingInput,true);
+    if (auto* PC=Player(); PC && PC->HarvestFocusComponent) {
+        PC->HarvestFocusComponent->CancelAutoEquipHarvest();
+    }
     const auto Old=MoveTemp(Presses); Presses.Reset(); HeldActions.Reset();
     // Quarantine every old key before UI deactivation or gameplay callbacks can
     // reenter. A canceled opener can never leave a modal wheel without an owner.
@@ -232,7 +287,7 @@ void UMythicControlsComponent::CancelHeldInput() {
         if (!Canceled.Contains(Pair.Value.Control)) { Canceled.Add(Pair.Value.Control); DispatchRelease(Pair.Value.Control,true); }
     }
     if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(HoldTimer);
-    EndInteraction(true); EndCameraAdjustment();
+    CancelInteraction(); EndCameraAdjustment();
 }
 FVector UMythicControlsComponent::GetMovementIntent() const {
     const float Forward=(HeldActions.FindRef(EMythicControl::MoveForward)>0 ? 1.f:0.f)-(HeldActions.FindRef(EMythicControl::MoveBackward)>0 ? 1.f:0.f);
@@ -243,18 +298,26 @@ FVector UMythicControlsComponent::GetMovementIntent() const {
 }
 void UMythicControlsComponent::AdvanceInput(float DeltaSeconds) {
     auto* PC=Player(); if (!PC) return;
-    const auto* ASC=AbilitySystem();
+    auto* ASC=AbilitySystem();
     if (!PC->GetPawn() || (ASC && (ASC->HasMatchingGameplayTag(GAS_STATE_DEAD) || ASC->HasMatchingGameplayTag(GAS_STATE_DOWNED)))) {
-        if (!Presses.IsEmpty() || IsGameplayWheelOpen() || bCameraAdjustment) { CancelHeldInput(); CloseWheel(false); }
+        if (!Presses.IsEmpty() || IsGameplayWheelOpen() || bCameraAdjustment || InteractionHoldSeconds > 0.0f) { CancelHeldInput(); CloseWheel(false); }
         return;
     }
-    if (InteractionHoldSeconds>0) {
-        auto* Director=PC->GetLocalPlayer() ? PC->GetLocalPlayer()->GetSubsystem<UMythicNameplateDirector>():nullptr;
-        FMythicNameplateActionRailProjection Rail;
-        if (PC->IsGameplayAbilityInputBlocked() || !Director || !Director->GetFocusedActionRailProjection(Rail)
-            || Rail.Instance!=InteractionSubject || Rail.Actions.IsEmpty() || Rail.Actions[0].ActionTag!=InteractionAction) EndInteraction(true);
-        else OnInteractionHoldProgress.Broadcast(InteractionSubject,InteractionAction,
-            FMath::Clamp(static_cast<float>((FPlatformTime::Seconds()-InteractionStartedAt)/InteractionHoldSeconds),0.f,1.f));
+    if (ASC && PC->HarvestFocusComponent) {
+        const FGameplayAbilitySpecHandle Harvest = PC->HarvestFocusComponent->TakeAutoEquippedHarvestAttack(*ASC);
+        if (Harvest.IsValid()) {
+            if (HeldActions.FindRef(EMythicControl::Primary)>0) {
+                HeldAbilitySystems.Add(EMythicControl::Primary,ASC);
+                ASC->AbilityInputTagPressed(INPUT_ACTION_ATTACK);
+            }
+            else {
+                ASC->AbilityInputSpecPressed(Harvest);
+                ASC->AbilityInputSpecReleased(Harvest);
+            }
+        }
+    }
+    if (InteractionHoldSeconds > 0.0f && PC->IsGameplayAbilityInputBlocked()) {
+        CancelInteraction();
     }
     if (bCameraAdjustment) {
         const float Zoom=(HeldActions.FindRef(EMythicControl::Primary)>0 ? 1.f:0.f)-(HeldActions.FindRef(EMythicControl::Secondary)>0 ? 1.f:0.f);
@@ -314,7 +377,7 @@ void UMythicControlsComponent::StartWheel(FKey OpenerKey) {
         if (!Canceled.Contains(Press.Control)) { Canceled.Add(Press.Control); DispatchRelease(Press.Control,true); }
         if (!IsWheelOpenCurrent(Token)) return;
     }
-    EndInteraction(true);
+    CancelInteraction();
     if (!IsWheelOpenCurrent(Token)) return;
     bHasWheelPing=false;
     if (C==EMythicControl::Ping) if (auto* Utility=Player()->FindComponentByClass<UMythicCombatUtilityComponent>()) bHasWheelPing=Utility->TryCapturePingIntent(WheelPingSubject,WheelPingPoint);
@@ -382,34 +445,206 @@ void UMythicControlsComponent::EndCameraAdjustment() {
     for (const FKey Key:Remove) { HeldActions.Remove(Presses.FindChecked(Key).Control); Presses.Remove(Key); SuppressedKeys.Add(Key); }
     OnCameraAdjustmentChanged.Broadcast(false);
 }
-void UMythicControlsComponent::BeginInteraction() {
-    EndInteraction(true); auto* PC=Player(); auto* Director=PC && PC->GetLocalPlayer() ? PC->GetLocalPlayer()->GetSubsystem<UMythicNameplateDirector>():nullptr;
-    FMythicNameplateActionRailProjection Rail;
-    if (!Director || !Director->GetFocusedActionRailProjection(Rail) || Rail.Actions.IsEmpty()) {
-        if (PC) if (auto* Harvest=PC->FindComponentByClass<UMythicHarvestFocusComponent>()) Harvest->TryControlsInteraction();
+UMythicNameplateDirector *UMythicControlsComponent::GetNameplateDirector() const {
+    const AMythicPlayerController *PC = Player();
+    ULocalPlayer *LocalPlayer = PC ? PC->GetLocalPlayer() : nullptr;
+    return LocalPlayer ? LocalPlayer->GetSubsystem<UMythicNameplateDirector>() : nullptr;
+}
+
+void UMythicControlsComponent::BeginInteraction(const FInputActionInstance &Instance) {
+    const float ElapsedAtStart = Instance.GetElapsedTime();
+    const float FirstFrameHoldSeconds = ElapsedAtStart - InteractionTapReleaseElapsedTime.Get(0.0f);
+    CancelInteraction();
+    AMythicPlayerController *PC = Player();
+    if (!PC || bCancelingInput || PC->IsGameplayAbilityInputBlocked()) {
         return;
     }
-    const auto& Action=Rail.Actions[0]; InteractionSubject=Rail.Instance; InteractionAction=Action.ActionTag; bInteractionRequiresHold=Action.HoldDurationSeconds>0;
-    if (bInteractionRequiresHold) {
-        if (Director->BeginFocusedContextActionHold(InteractionAction)) {
-            InteractionStartedAt=FPlatformTime::Seconds(); InteractionHoldSeconds=Action.HoldDurationSeconds;
-            OnInteractionHoldProgress.Broadcast(InteractionSubject,InteractionAction,0.f);
-            GetWorld()->GetTimerManager().SetTimer(InteractionTimer,this,&ThisClass::CompleteInteractionHold,Action.HoldDurationSeconds,false);
-        } else EndInteraction(true);
+
+    // On gamepad the ability modifier gives the same physical button to the skill layer.
+    const UEnhancedPlayerInput *Input = InputSubsystem.IsValid() ? InputSubsystem->GetPlayerInput() : nullptr;
+    if (IsAbilityLayerHeld() && Input && Input->IsPressed(GetEffectiveKey(EMythicControl::Interact, true))
+        && !Input->IsPressed(GetEffectiveKey(EMythicControl::Interact, false))) {
+        return;
     }
-    else Director->ExecuteFocusedContextAction(InteractionAction);
+
+    UMythicNameplateDirector *Director = GetNameplateDirector();
+    const FMythicNameplateActionRailProjection *Rail = Director ? Director->GetDisplayedInteractionActionRail() : nullptr;
+    if (Rail) {
+        const FMythicNameplateActionProjection *Tap = Rail->FindInteractionAction(false);
+        const FMythicNameplateActionProjection *Hold = Rail->FindInteractionAction(true);
+        if (!Hold || (!Hold->bAvailable && !Tap)) {
+            if (const FMythicNameplateActionProjection *Action = Tap ? Tap : Hold) {
+                Director->ExecuteDisplayedInteractionAction(!Tap, Rail->Instance, Action->ActionTag, Action->OfferRevision);
+            }
+            return;
+        }
+        if (Tap) {
+            TapInteractionAction = Tap->ActionTag;
+            TapInteractionRevision = Tap->OfferRevision;
+        }
+        InteractionSubject = Rail->Instance;
+        HoldInteractionAction = Hold->ActionTag;
+        HoldInteractionRevision = Hold->OfferRevision;
+        InteractionHoldSeconds = Hold->HoldDurationSeconds;
+        const bool bHoldAvailable = Hold->bAvailable;
+        if (bHoldAvailable && !Director->BeginDisplayedInteractionHold()) {
+            CancelInteraction();
+            return;
+        }
+        bInteractionHoldStarted = bHoldAvailable;
+    } else {
+        UMythicInteractionComponent *Interaction = PC->FindComponentByClass<UMythicInteractionComponent>();
+        if (!Interaction || !Interaction->StartFocusedInteract()) {
+            return;
+        }
+        FocusedInteraction = Interaction;
+        InteractionHoldSeconds = Interaction->GetFocusedInteractHoldDuration();
+        if (InteractionHoldSeconds <= 0.0f) {
+            FocusedInteraction.Reset();
+            Interaction->TriggerFocusedInteractTap();
+            return;
+        }
+    }
+
+    // The engine has already counted this frame toward the hold when we capture the target.
+    InteractionElapsedAtStart = ElapsedAtStart;
+    const float FirstFrameSeconds = FMath::Max(0.0f, FirstFrameHoldSeconds);
+    for (UInputTrigger *Trigger : Instance.GetTriggers()) {
+        if (UInputTriggerHold *Hold = Cast<UInputTriggerHold>(Trigger)) {
+            Hold->HoldTimeThreshold = FirstFrameSeconds + InteractionHoldSeconds;
+        } else if (UInputTriggerTap *Tap = Cast<UInputTriggerTap>(Trigger)) {
+            Tap->TapReleaseTimeThreshold = FirstFrameSeconds + GetInteractionTapWindow(InteractionHoldSeconds);
+        }
+    }
 }
-void UMythicControlsComponent::CompleteInteractionHold() {
-    auto* PC=Player(); auto* Director=PC && PC->GetLocalPlayer() ? PC->GetLocalPlayer()->GetSubsystem<UMythicNameplateDirector>():nullptr;
-    FMythicNameplateActionRailProjection Rail;
-    if (Director && HeldActions.FindRef(EMythicControl::Interact)>0 && Director->GetFocusedActionRailProjection(Rail) && Rail.Instance==InteractionSubject) Director->ExecuteFocusedContextAction(InteractionAction);
-    EndInteraction(true);
+
+bool UMythicControlsComponent::IsCapturedContextActionCurrent(const FMythicNameplateActionRailProjection &Rail) const {
+    if (Rail.Instance != InteractionSubject) {
+        return false;
+    }
+    const auto ContainsOffer = [&Rail](FGameplayTag Tag, uint32 Revision) {
+        return Rail.Actions.ContainsByPredicate([Tag, Revision](const FMythicNameplateActionProjection &Action) {
+            return Action.ActionTag == Tag && Action.OfferRevision == Revision;
+        });
+    };
+    return ContainsOffer(HoldInteractionAction, HoldInteractionRevision)
+        && (!TapInteractionAction.IsValid() || ContainsOffer(TapInteractionAction, TapInteractionRevision));
 }
-void UMythicControlsComponent::EndInteraction(bool) {
-    if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(InteractionTimer);
-    if (InteractionHoldSeconds>0) OnInteractionHoldProgress.Broadcast(InteractionSubject,InteractionAction,0.f);
-    if (InteractionAction.IsValid()) if (auto* PC=Player()) if (auto* LP=PC->GetLocalPlayer()) if (auto* Director=LP->GetSubsystem<UMythicNameplateDirector>()) Director->CancelFocusedContextActionHold(InteractionAction);
-    InteractionSubject.Reset(); InteractionAction=FGameplayTag(); bInteractionRequiresHold=false; InteractionHoldSeconds=0; InteractionStartedAt=0;
+
+void UMythicControlsComponent::UpdateInteraction(const FInputActionInstance &Instance) {
+    if (InteractionTapReleaseElapsedTime.IsSet()) {
+        // A press on the frame after a Tap goes straight from Triggered to Ongoing.
+        BeginInteraction(Instance);
+        return;
+    }
+    if (InteractionHoldSeconds <= 0.0f) {
+        return;
+    }
+    AMythicPlayerController *PC = Player();
+    if (!PC || PC->IsGameplayAbilityInputBlocked()) {
+        CancelInteraction();
+        return;
+    }
+    const float HeldSeconds = FMath::Max(0.0f, Instance.GetElapsedTime() - InteractionElapsedAtStart);
+    if (UMythicInteractionComponent *Interaction = FocusedInteraction.Get()) {
+        if (!Interaction->AdvanceFocusedInteract(HeldSeconds)) {
+            CancelInteraction();
+        }
+        return;
+    }
+
+    UMythicNameplateDirector *Director = GetNameplateDirector();
+    const FMythicNameplateActionRailProjection *Rail = Director ? Director->GetDisplayedInteractionActionRail() : nullptr;
+    if (!Rail) {
+        CancelInteraction();
+        return;
+    }
+    if (bInteractionHoldStarted && Rail->Instance == InteractionSubject) {
+        const FMythicNameplateActionProjection *BlockedHold = Rail->Actions.FindByPredicate(
+            [this](const FMythicNameplateActionProjection &Action) {
+                return Action.ActionTag == HoldInteractionAction && !Action.bAvailable;
+            });
+        if (BlockedHold) {
+            PC->PresentContextActionRejection(Rail->Instance, BlockedHold->ActionTag, BlockedHold->UnavailableReason);
+            CancelInteraction();
+            return;
+        }
+    }
+    if (!IsCapturedContextActionCurrent(*Rail)) {
+        CancelInteraction();
+        return;
+    }
+    const float FillDurationSeconds = GetContextInteractionFillDuration(InteractionHoldSeconds, TapInteractionAction);
+    const float ProgressStart = InteractionHoldSeconds - FillDurationSeconds;
+    const float Progress = FMath::Clamp((HeldSeconds - ProgressStart) / FillDurationSeconds, 0.0f, 1.0f);
+    OnInteractionHoldProgress.Broadcast(InteractionSubject, HoldInteractionAction, Progress, FillDurationSeconds);
+}
+
+void UMythicControlsComponent::TriggerInteraction(const FInputActionInstance &Instance) {
+    const AMythicPlayerController *PC = Player();
+    if (!PC || PC->IsGameplayAbilityInputBlocked()) {
+        CancelInteraction();
+        return;
+    }
+
+    // The Hold trigger fires while actuated, while the Tap trigger fires on release.
+    const bool bHeld = Instance.GetValue().Get<bool>();
+    const float Elapsed = Instance.GetElapsedTime();
+    if (InteractionHoldSeconds <= 0.0f) {
+        CancelInteraction();
+    } else if (UMythicInteractionComponent *Interaction = FocusedInteraction.Get()) {
+        FocusedInteraction.Reset();
+        InteractionHoldSeconds = 0.0f;
+        if (bHeld) {
+            Interaction->TriggerFocusedInteractHold();
+        } else {
+            Interaction->TriggerFocusedInteractTap();
+        }
+    } else {
+        UMythicNameplateDirector *Director = GetNameplateDirector();
+        const FMythicNameplateActionRailProjection *Rail = Director ? Director->GetDisplayedInteractionActionRail() : nullptr;
+        const FGameplayTag Action = bHeld ? HoldInteractionAction : TapInteractionAction;
+        if (Action.IsValid() && Rail && IsCapturedContextActionCurrent(*Rail)) {
+            const FMythicEntityPresentationInstance Subject = InteractionSubject;
+            const uint32 OfferRevision = bHeld ? HoldInteractionRevision : TapInteractionRevision;
+            if (bHeld && bInteractionHoldStarted) {
+                const float FillDurationSeconds = GetContextInteractionFillDuration(InteractionHoldSeconds, TapInteractionAction);
+                OnInteractionHoldProgress.Broadcast(Subject, Action, 1.0f, FillDurationSeconds);
+            }
+            Director->ExecuteDisplayedInteractionAction(bHeld, Subject, Action, OfferRevision);
+        }
+        CancelInteraction();
+    }
+    if (!bHeld) {
+        InteractionTapReleaseElapsedTime = Elapsed;
+    }
+}
+
+void UMythicControlsComponent::CancelInteraction() {
+    const float FillDurationSeconds = GetContextInteractionFillDuration(InteractionHoldSeconds, TapInteractionAction);
+    const TWeakObjectPtr<UMythicInteractionComponent> CapturedInteraction = FocusedInteraction;
+    FocusedInteraction.Reset();
+    const FMythicEntityPresentationInstance Subject = InteractionSubject;
+    InteractionSubject.Reset();
+    const FGameplayTag Hold = HoldInteractionAction;
+    HoldInteractionAction = FGameplayTag();
+    TapInteractionAction = FGameplayTag();
+    InteractionTapReleaseElapsedTime.Reset();
+    HoldInteractionRevision = 0;
+    bInteractionHoldStarted = false;
+    InteractionElapsedAtStart = 0.0f;
+    TapInteractionRevision = 0;
+    InteractionHoldSeconds = 0.0f;
+
+    if (UMythicInteractionComponent *Interaction = CapturedInteraction.Get()) {
+        Interaction->CancelFocusedInteract();
+    }
+    if (Hold.IsValid()) {
+        if (UMythicNameplateDirector *Director = GetNameplateDirector()) {
+            Director->CancelFocusedContextActionHold(Hold);
+        }
+        OnInteractionHoldProgress.Broadcast(Subject, Hold, 0.0f, FillDurationSeconds);
+    }
 }
 bool UMythicControlsComponent::RemapControl(EMythicControl C,bool bGamepad,FKey Key,FText& Error) {
     Error=FText::GetEmpty();

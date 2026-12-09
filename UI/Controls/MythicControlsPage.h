@@ -7,7 +7,7 @@
 
 class UMythicControlsComponent;
 class UMythicControlGlyph;
-class UMythicInputGlyph;
+class UImage;
 class UMythicControlUserSettings;
 class UCommonButtonBase;
 class UCommonTextBlock;
@@ -88,7 +88,7 @@ private:
     bool bObservedSaveSuccess=false;
     UPROPERTY() TArray<FMythicControlRowWidgets> Rows;
     UPROPERTY() TObjectPtr<UCommonTextBlock> Status;
-    UPROPERTY() TObjectPtr<UMythicInputGlyph> CandidateGlyph;
+    UPROPERTY() TObjectPtr<UImage> CandidateGlyph;
     UPROPERTY() TObjectPtr<UCommonTextBlock> SaveStatus;
     UPROPERTY() TObjectPtr<UCommonButtonBase> Retry;
     UPROPERTY() TObjectPtr<UCommonButtonBase> Confirm;

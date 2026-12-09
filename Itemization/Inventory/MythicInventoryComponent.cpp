@@ -9,6 +9,7 @@
 #include "MythicItemInstance.h"
 #include "Itemization/MythicDataAsset.h"
 #include "Itemization/MythicTags_Inventory.h"
+#include "Interaction/MythicInteractionComponent.h"
 #include "Mythic/Mythic.h"
 #include "Mythic/Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "ViewModels/InventoryVM.h"
@@ -21,10 +22,12 @@
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "Internationalization/Text.h"
 #include "Fragments/ActionableItemFragment.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
+#include "UI/HUD/MythicHudNotice.h"
 
 namespace {
 
@@ -705,6 +708,30 @@ AMythicWorldItem *UMythicInventoryComponent::AddItem(UMythicItemInstance *ItemIn
     return nullptr;
 }
 
+namespace {
+int32 GetStackMergeCapacity(const UMythicItemInstance &Incoming, const UMythicItemInstance *Existing) {
+    const UItemDefinition *Definition = Incoming.GetItemDefinition();
+    if (!Existing || !Definition || Existing->GetItemDefinition() != Definition
+        || !Incoming.isStackableWith(Existing)) {
+        return 0;
+    }
+    return FMath::Max(0, Definition->StackSizeMax - Existing->GetStacks());
+}
+}
+
+bool UMythicInventoryComponent::HasRoomForPickup(UMythicItemInstance *Item) const {
+    const UItemDefinition *Definition = Item->GetItemDefinition();
+    const bool bStackable = Definition && ShouldAttemptStackMerge(Definition->StackSizeMax);
+    for (int32 SlotIndex = 0; SlotIndex < Slots.Num(); ++SlotIndex) {
+        const UMythicItemInstance *Existing = Slots.Items[SlotIndex].SlottedItemInstance;
+        if (Existing ? bStackable && GetStackMergeCapacity(*Item, Existing) > 0
+                     : CanSlotAcceptItem(SlotIndex, Item)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int32 UMythicInventoryComponent::AddToAnySlot(UMythicItemInstance *ItemInstance, bool bFromPlayer) {
     if (!IsValid(ItemInstance) || IsOwnerMutationFrozen(GetOwner())
         || IsItemMutationFrozen(ItemInstance)) return 0;
@@ -723,9 +750,9 @@ int32 UMythicInventoryComponent::AddToAnySlot(UMythicItemInstance *ItemInstance,
                 continue;
             }
 
-            if (ItemInSlot != nullptr && ItemInSlot->GetItemDefinition() == ItemInstance->GetItemDefinition() && ItemInstance->isStackableWith(ItemInSlot)) {
-                const int32 availableSpace = ItemInSlot->GetItemDefinition()->StackSizeMax - ItemInSlot->GetStacks();
-                const int32 QuantityToAdd = FMath::Min(ItemInstance->GetStacks(), availableSpace);
+            const int32 AvailableSpace = GetStackMergeCapacity(*ItemInstance, ItemInSlot);
+            if (AvailableSpace > 0) {
+                const int32 QuantityToAdd = FMath::Min(ItemInstance->GetStacks(), AvailableSpace);
 
                 ItemInSlot->SetStackSize(ItemInSlot->GetStacks() + QuantityToAdd);
                 ItemInstance->SetStackSize(ItemInstance->GetStacks() - QuantityToAdd);
@@ -861,10 +888,11 @@ bool UMythicInventoryComponent::CanPlayerTakeFromSlot(int32 SlotIndex) const {
 
 EMythicInventoryActionResult UMythicInventoryComponent::ResolveSourceLocator(
     const FMythicInventorySourceLocator &Source,
-    UMythicItemInstance *&OutItem) const {
+    UMythicItemInstance *&OutItem,
+    const ELocatorResolveMode Mode) const {
     OutItem = nullptr;
     if (!Source.IsStructurallyValid() || Source.Inventory != this
-        || !GetOwner() || !GetOwner()->HasAuthority()) {
+        || !GetOwner() || (Mode == ELocatorResolveMode::Authority && !GetOwner()->HasAuthority())) {
         return EMythicInventoryActionResult::InvalidRequest;
     }
     if (!Slots.IsValidIndex(Source.SlotIndex)) {
@@ -883,10 +911,11 @@ EMythicInventoryActionResult UMythicInventoryComponent::ResolveSourceLocator(
 
 EMythicInventoryActionResult UMythicInventoryComponent::ResolveTargetLocator(
     const FMythicInventoryTargetLocator &Target,
-    UMythicItemInstance *&OutOccupant) const {
+    UMythicItemInstance *&OutOccupant,
+    const ELocatorResolveMode Mode) const {
     OutOccupant = nullptr;
     if (!Target.IsStructurallyValid() || Target.Inventory != this
-        || !GetOwner() || !GetOwner()->HasAuthority()) {
+        || !GetOwner() || (Mode == ELocatorResolveMode::Authority && !GetOwner()->HasAuthority())) {
         return EMythicInventoryActionResult::InvalidRequest;
     }
     if (!Slots.IsValidIndex(Target.SlotIndex)) {
@@ -915,7 +944,8 @@ EMythicInventoryActionResult UMythicInventoryComponent::ValidatePlayerMoveItem(
     const FMythicInventorySourceLocator &Source,
     const FMythicInventoryTargetLocator &Target) const {
     UMythicItemInstance *SourceItem = nullptr;
-    EMythicInventoryActionResult Result = ResolveSourceLocator(Source, SourceItem);
+    EMythicInventoryActionResult Result = ResolveSourceLocator(
+        Source, SourceItem, ELocatorResolveMode::ReplicatedPresentation);
     if (Result != EMythicInventoryActionResult::Succeeded) {
         return Result;
     }
@@ -924,7 +954,8 @@ EMythicInventoryActionResult UMythicInventoryComponent::ValidatePlayerMoveItem(
     }
 
     UMythicItemInstance *TargetItem = nullptr;
-    Result = Target.Inventory->ResolveTargetLocator(Target, TargetItem);
+    Result = Target.Inventory->ResolveTargetLocator(
+        Target, TargetItem, ELocatorResolveMode::ReplicatedPresentation);
     if (Result != EMythicInventoryActionResult::Succeeded) {
         return Result;
     }
@@ -1156,7 +1187,7 @@ bool UMythicInventoryComponent::DropItem(int32 SlotIndex, const FVector &locatio
 
     UMythicLootManagerSubsystem *loot_manager = lOwner->GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>();
 
-    AMythicWorldItem *world_item = loot_manager->Spawn(item_instance, location, radius, TargetRecipient);
+    AMythicWorldItem *world_item = loot_manager->Spawn(item_instance, location, radius, TargetRecipient, false);
     if (world_item == nullptr) {
         return false;
     }
@@ -1237,7 +1268,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::DropItemQuantity(
     }
 
     AMythicWorldItem *WorldItem = LootManager->Spawn(
-        DroppedClone, Location, Radius, TargetRecipient);
+        DroppedClone, Location, Radius, TargetRecipient, false);
     if (!WorldItem || WorldItem->ItemInstance != DroppedClone
         || DroppedClone->GetOwningActor() != WorldItem) {
         if (WorldItem) {
@@ -1259,39 +1290,72 @@ EMythicInventoryActionResult UMythicInventoryComponent::DropItemQuantity(
     return EMythicInventoryActionResult::Succeeded;
 }
 
-void UMythicInventoryComponent::PickupItem_Implementation(AMythicWorldItem *world_item) {
-    AActor *lOwner = GetOwner();
-    checkf(lOwner != nullptr, TEXT("GetItem:: Invalid Inventory Owner"));
-    checkf(lOwner->HasAuthority(), TEXT("AddToAnySlot:: Called without Authority!"));
-    checkf(world_item != nullptr, TEXT("PickupItem:: Invalid WorldItem!"));
+void UMythicInventoryComponent::PickupItem_Implementation(AMythicWorldItem *WorldItem) {
+    TryPickupWorldItem(WorldItem, true);
+}
 
-    auto Recipient = world_item->GetTargetRecipient();
-    if (Recipient && Recipient != lOwner) {
-        UE_LOG(Myth, Verbose, TEXT("PickupItem:: Not the TargetRecipient!"));
-        return;
+EMythicInventoryActionResult UMythicInventoryComponent::TryPickupWorldItem(
+    AMythicWorldItem *WorldItem, bool bNotifyOnFullRejection) {
+    AActor *InventoryOwner = GetOwner();
+    if (!InventoryOwner || !InventoryOwner->HasAuthority() || !IsValid(WorldItem)
+        || WorldItem->GetWorld() != GetWorld()) {
+        return EMythicInventoryActionResult::InvalidRequest;
     }
 
-    UMythicItemInstance *item_instance = world_item->ItemInstance;
-    if (item_instance == nullptr) {
-        return;
+    AController *Controller = Cast<AController>(InventoryOwner);
+    const APawn *Pawn = Controller ? Controller->GetPawn().Get() : Cast<APawn>(InventoryOwner);
+    if (!IsValid(Pawn)) {
+        return EMythicInventoryActionResult::InvalidRequest;
+    }
+    if (!Controller) {
+        Controller = Pawn->GetController();
     }
 
-    const int32 OriginalQty = item_instance->GetStacks();
-    UItemDefinition *PickupDef = item_instance->GetItemDefinition();
-    const int32 AmountAdded = AddToAnySlot(item_instance);
+    const AController *Recipient = WorldItem->GetTargetRecipient();
+    if ((Recipient && Recipient != Controller)
+        || !UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *WorldItem)) {
+        return EMythicInventoryActionResult::InvalidRequest;
+    }
 
-    if (AmountAdded >= OriginalQty) {
+    UMythicItemInstance *Item = WorldItem->ItemInstance;
+    UItemDefinition *Definition = IsValid(Item) ? Item->GetItemDefinition() : nullptr;
+    if (!Definition || Item->GetStacks() <= 0 || IsOwnerMutationFrozen(InventoryOwner) || IsItemMutationFrozen(Item)) {
+        return EMythicInventoryActionResult::InvalidRequest;
+    }
+
+    const int32 OriginalQuantity = Item->GetStacks();
+    const int32 AmountAdded = AddToAnySlot(Item);
+
+    if (AmountAdded < OriginalQuantity && (bNotifyOnFullRejection || AmountAdded > 0)) {
+        if (AMythicPlayerController *PlayerController = Cast<AMythicPlayerController>(Controller)) {
+            FMythicHudNotice Notice;
+            Notice.Kind = EMythicNoticeKind::Warning;
+            Notice.Text = NSLOCTEXT("MythicInventory", "PickupInventoryFull", "Inventory is full");
+            Notice.StackKey = TEXT("Inventory.Full");
+            PlayerController->ClientRaiseHudNotice(Notice);
+        }
+    }
+    if (AmountAdded <= 0) {
+        return EMythicInventoryActionResult::InventoryFull;
+    }
+
+    USoundBase *PickupSound = WorldItem->GetPickupSound();
+    if (AmountAdded >= OriginalQuantity) {
         // AddToAnySlot either merged/destroyed the source or transferred this exact physical identity. The dying
         // world representation must not keep publishing a pointer now owned by an inventory.
-        world_item->ItemInstance = nullptr;
-        world_item->Destroy();
+        WorldItem->ItemInstance = nullptr;
+        WorldItem->Destroy();
     }
-    else if (AmountAdded > 0) {
+    else {
         // Partial merge/split already reduced the original world-owned stack in place.
-        world_item->FlushNetDormancy();
+        WorldItem->FlushNetDormancy();
     }
 
-    NotifyOwnerItemAcquired(PickupDef, AmountAdded);
+    NotifyOwnerItemAcquired(Definition, AmountAdded);
+    if (APlayerController *PlayerController = Cast<APlayerController>(Controller); IsValid(PlayerController) && PickupSound) {
+        PlayerController->ClientPlaySound(PickupSound);
+    }
+    return EMythicInventoryActionResult::Succeeded;
 }
 
 void UMythicInventoryComponent::HandleSlotsAdded(const TArrayView<int32> &AddedIndices, int32 FinalSize) {

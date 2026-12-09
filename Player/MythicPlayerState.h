@@ -12,6 +12,9 @@
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicPlayerEntityIdentityReady,
                                     const FMythicEntityId &);
 
+/** Fires wherever the admin bit lands: on authority in the stamp, on the owning client in the rep notify. */
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicSessionAdminChanged, bool /*bSessionAdmin*/);
+
 class UMythicAttributeSet_Life;
 class UMythicAttributeSet_Offense;
 class UMythicAttributeSet_Proficiencies;
@@ -228,6 +231,16 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Identity")
     FString PersistentCharacterId;
 
+    /**
+     * Whether this player may change session rules. Presentation only: the settings page dims rows on it, while the
+     * rule RPC re-reads the server copy, so a client that flips its own bit still gets refused.
+     */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_SessionAdmin, Category = "Identity")
+    bool bSessionAdmin = false;
+
+    UFUNCTION()
+    void OnRep_SessionAdmin();
+
     /** Private save-backed typed identity; no reflection or replication may expose it to clients or Blueprint. */
     FMythicEntityId PersistentEntityId;
 
@@ -381,6 +394,14 @@ public:
     FString GetCanonicalPlayerKey() const;
 
     static FString ResolveCanonicalPlayerKey(const FString &PersistentId, int32 SessionPlayerId);
+
+    UFUNCTION(BlueprintPure, Category = "Identity")
+    bool IsSessionAdmin() const { return bSessionAdmin; }
+
+    /** Authority stamp from the GameMode resolver; recomputed on every login and travel, never cached elsewhere. */
+    void AuthoritySetSessionAdmin(bool bInSessionAdmin);
+
+    FOnMythicSessionAdminChanged OnSessionAdminChangedNative;
 
     virtual TArray<UMythicInventoryComponent *> GetAllInventoryComponents() const override;
     virtual UAbilitySystemComponent *GetSchematicsASC() const override;

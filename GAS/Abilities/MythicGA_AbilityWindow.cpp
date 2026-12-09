@@ -11,7 +11,10 @@
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameModes/GameState/MythicGameState.h"
+#include "GameModes/MythicTags_Session.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -28,7 +31,6 @@
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Rewards/LootScaling.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "TimerManager.h"
@@ -57,10 +59,13 @@ bool AbilityParty(AActor* Source,AActor* Target) {
 }
 bool AbilityHostile(AActor* Source,AActor* Target) {
     if (!Source || !Target || Source==Target || AbilityParty(Source,Target)) return false;
+    // Anything a player owns answers to the session rules; AI attitude only decides for what nobody owns.
+    const EMythicCombatRelation Relation=UMythicCombatRelationshipLibrary::Resolve(Source,Target);
+    if (Relation!=EMythicCombatRelation::NPC)
+        return FMythicCombatRelationshipRules::IsTargetHostile(Relation,AMythicGameState::ResolveSessionRuleBool(Source->GetWorld(),SESSION_RULE_PVP));
     const auto* TargetPawn=Cast<APawn>(Target);
     if (const auto* AI=TargetPawn ? Cast<AAIController>(TargetPawn->GetController()) : nullptr)
         return AI->GetTeamAttitudeTowards(*Source)==ETeamAttitude::Hostile;
-    if (AbilityPlayer(Source) && AbilityPlayer(Target)) return GetDefault<UMythicDeveloperSettings>()->bFriendlyFireEnabled;
     const auto* Pawn=Cast<APawn>(Source);
     const auto* AI=Pawn ? Cast<AAIController>(Pawn->GetController()) : nullptr;
     return AI && AI->GetTeamAttitudeTowards(*Target)==ETeamAttitude::Hostile;

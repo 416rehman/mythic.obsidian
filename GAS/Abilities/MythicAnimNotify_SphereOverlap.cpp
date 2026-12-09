@@ -8,10 +8,9 @@
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 
-#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Resources/MythicResourceISM.h"
-#include "Settings/MythicDeveloperSettings.h"
 
 bool UMythicAnimNotify_SphereOverlap::IsRuntimeQueryConfigurationValid(
     const float Radius, const FVector &LocationOffset,
@@ -41,6 +40,10 @@ void UMythicAnimNotify_SphereOverlap::OrderAndCapHits(TArray<FHitResult> &Hits, 
     }
 }
 
+void UMythicAnimNotify_SphereOverlap::RemoveRefusedTargets(TArray<FHitResult> &Hits, const AActor *Attacker) {
+    UMythicCombatRelationshipLibrary::RemoveRefusedTargets(Hits, Attacker);
+}
+
 void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, UAnimSequenceBase *Animation,
                                              const FAnimNotifyEventReference &EventReference) {
     Super::Notify(MeshComp, Animation, EventReference);
@@ -48,9 +51,7 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
     AActor *Attacker = MeshComp ? MeshComp->GetOwner() : nullptr;
     UWorld *World = Attacker ? Attacker->GetWorld() : nullptr;
     if (!Attacker || !Attacker->HasAuthority() || !World
-        || !SendToEventWithTag.IsValid()
-        || !IsRuntimeQueryConfigurationValid(
-            HitboxRadius, HitboxLocationOffset, MaxTargets)) {
+        || !SendToEventWithTag.IsValid()) {
         return;
     }
 
@@ -70,61 +71,39 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
         return;
     }
 
-    const FVector Origin = Attacker->GetActorTransform().TransformPosition(HitboxLocationOffset);
-
-    TArray<FHitResult> Hits;
-    FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicMeleeSweep), false, Attacker);
-    const FCollisionObjectQueryParams ObjectTypes =
-        BuildRuntimeObjectQueryParams();
-    World->SweepMultiByObjectType(Hits, Origin, Origin, FQuat::Identity,
-                                  ObjectTypes,
-                                  FCollisionShape::MakeSphere(HitboxRadius), Params);
-
-    const APawn *AttackerPawn = Cast<APawn>(Attacker);
-    const bool bSourceIsPlayer = AttackerPawn && AttackerPawn->IsPlayerControlled();
-    const bool bFriendlyFire = GetDefault<UMythicDeveloperSettings>()->bFriendlyFireEnabled;
-
-    TArray<FHitResult> Valid = MoveTemp(Hits);
-    UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(
-        Valid, SourceDomain, Attacker);
-    if (SourceDomain == EMythicAttackSourceDomain::Weapon) {
-        Valid.RemoveAll(
-            [bSourceIsPlayer, bFriendlyFire](const FHitResult &Hit) {
-                const APawn *VictimPawn = Cast<const APawn>(Hit.GetActor());
-                const bool bTargetIsPlayer =
-                    VictimPawn && VictimPawn->IsPlayerControlled();
-                return UMythicDamageApplication::ShouldNegateFriendlyFire(
-                    bSourceIsPlayer, bTargetIsPlayer, false, bFriendlyFire);
-            });
-    }
-    UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(
-        Valid, Attacker, SourceDomain);
-
-    if (Valid.IsEmpty()) {
-        return;
-    }
-    // Combat and harvest contacts have independent budgets. Otherwise a nearby tree can consume MaxTargets before
-    // a living target, or a clustered enemy pack can prevent the exact resource instance from reaching validation.
-    TArray<FHitResult> ResourceHits;
-    TArray<FHitResult> CombatOrDestructibleHits;
-    for (const FHitResult &Hit : Valid) {
-        (Cast<UMythicResourceISM>(Hit.GetComponent())
-             ? ResourceHits
-             : CombatOrDestructibleHits)
-            .Add(Hit);
-    }
-    OrderAndCapHits(CombatOrDestructibleHits, Origin, MaxTargets);
-    OrderAndCapHits(ResourceHits, Origin, MaxTargets);
-    Valid = MoveTemp(CombatOrDestructibleHits);
-    Valid.Append(ResourceHits);
-
-    // One event carrying every target: the ability already iterates target data and de-duplicates per swing, so a
-    // cleave costs it nothing beyond the entries it was always written to walk.
     FGameplayAbilityTargetDataHandle TargetData;
-    for (const FHitResult &Hit : Valid) {
-        FGameplayAbilityTargetData_SingleTargetHit *Entry = new FGameplayAbilityTargetData_SingleTargetHit();
-        Entry->HitResult = Hit;
-        TargetData.Add(Entry);
+    if (SourceDomain == EMythicAttackSourceDomain::Weapon) {
+        if (!IsRuntimeQueryConfigurationValid(HitboxRadius, HitboxLocationOffset, MaxTargets)) {
+            return;
+        }
+        const FVector Origin = Attacker->GetActorTransform().TransformPosition(HitboxLocationOffset);
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicMeleeSweep), false, Attacker);
+        const FCollisionObjectQueryParams ObjectTypes = BuildRuntimeObjectQueryParams();
+        TArray<FHitResult> Valid;
+        World->SweepMultiByObjectType(Valid, Origin, Origin, FQuat::Identity,
+                                      ObjectTypes,
+                                      FCollisionShape::MakeSphere(HitboxRadius), Params);
+        UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(Valid, SourceDomain, Attacker);
+        RemoveRefusedTargets(Valid, Attacker);
+        UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(Valid, Attacker, SourceDomain);
+        if (Valid.IsEmpty()) {
+            return;
+        }
+
+        // Nearby resources and combat targets have separate budgets so one group cannot crowd out the other.
+        TArray<FHitResult> ResourceHits;
+        TArray<FHitResult> CombatOrDestructibleHits;
+        for (const FHitResult &Hit : Valid) {
+            (Cast<UMythicResourceISM>(Hit.GetComponent()) ? ResourceHits : CombatOrDestructibleHits).Add(Hit);
+        }
+        OrderAndCapHits(CombatOrDestructibleHits, Origin, MaxTargets);
+        OrderAndCapHits(ResourceHits, Origin, MaxTargets);
+        CombatOrDestructibleHits.Append(ResourceHits);
+        for (const FHitResult &Hit : CombatOrDestructibleHits) {
+            auto *Entry = new FGameplayAbilityTargetData_SingleTargetHit();
+            Entry->HitResult = Hit;
+            TargetData.Add(Entry);
+        }
     }
 
     FGameplayEventData Payload;
@@ -136,6 +115,7 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
     Payload.OptionalObject2 = ActiveAttack;
     Payload.TargetData = TargetData;
 
+    const APawn *AttackerPawn = Cast<APawn>(Attacker);
     AActor *EventTarget = AttackerPawn && AttackerPawn->GetController() ? Cast<AActor>(AttackerPawn->GetController()) : Attacker;
     UAbilitySystemBlueprintLibrary::SendGameplayEventToActor(EventTarget, SendToEventWithTag, Payload);
 }

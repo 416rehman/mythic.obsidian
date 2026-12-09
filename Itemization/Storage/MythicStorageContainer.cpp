@@ -182,8 +182,7 @@ USceneComponent *AMythicStorageContainer::GetWidgetAttachmentComponent_Implement
 }
 
 bool AMythicStorageContainer::GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const {
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
-    OutInteractionData.PrimaryInteractionName = PrimaryInteractionName;
+    OutInteractionData.PrimaryAction = InteractionAction;
     return true;
 }
 

@@ -28,11 +28,13 @@ public:
 private:
     void ReceiveIntent(const FGameplayAbilityTargetDataHandle& Data,FGameplayTag Tag);
     void StartDash(FVector Aim,FVector MovementIntent);
+    UFUNCTION() void MotionFinished();
     UFUNCTION() void Reached();
     UFUNCTION() void Blocked();
     void ValidateMotion();
     UPROPERTY(Transient) TObjectPtr<UAbilityTask_ApplyRootMotionMoveToForce> Motion;
     TWeakObjectPtr<AActor> DashAvatar;
+    FVector DashDestination=FVector::ZeroVector;
     FDelegateHandle IntentHandle;
     FTimerHandle IntentTimeout, MotionGuard;
     bool bEnding=false, bMovementStarted=false;

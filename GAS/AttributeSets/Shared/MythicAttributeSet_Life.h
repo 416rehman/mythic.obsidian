@@ -106,6 +106,9 @@ public:
 
     void ResetForRespawn();
 
+    /** Whether an evaluated modifier can only lower a pool sitting at Current. Override and multiply ops hide harm behind a positive magnitude. */
+    static bool ModifierLowersPool(const FGameplayModifierEvaluatedData &Mod, float Current);
+
     /**
      * Re-derives the out-of-health latch from current health. Anything that restores health with
      * SetNumericAttributeBase must call this: that path skips PostGameplayEffectExecute, so the latch set on

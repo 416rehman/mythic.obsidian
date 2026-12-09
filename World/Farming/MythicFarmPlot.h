@@ -11,7 +11,6 @@
 
 class UStaticMeshComponent;
 class USceneComponent;
-class UCommonGenericInputActionDataTable;
 class UMythicItemInstance;
 class UMythicCropRegistry;
 class UProficiencyDefinition;
@@ -131,22 +130,19 @@ protected:
 
     // Interaction prompt data (matches the toggleable/container pattern).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
+    FMythicInteractionAction PlantAction{NSLOCTEXT("MythicInteraction", "Plant", "Plant")};
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName PlantInteractionName = FName("Plant");
+    FMythicInteractionAction HarvestAction{NSLOCTEXT("MythicInteraction", "Harvest", "Harvest")};
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName HarvestInteractionName = FName("Harvest");
+    FMythicInteractionAction TendAction{NSLOCTEXT("MythicInteraction", "Water", "Water")};
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName TendInteractionName = FName("Water");
+    FMythicInteractionAction BuryAction{NSLOCTEXT("MythicInteraction", "Bury", "Bury")};
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName BuryInteractionName = FName("Bury");
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName ClearInteractionName = FName("Clear");
+    FMythicInteractionAction ClearAction{NSLOCTEXT("MythicInteraction", "Clear", "Clear")};
 
 private:
     FTimerHandle GrowthTimerHandle;

@@ -90,8 +90,7 @@ USceneComponent *AMythicConversionStation::GetWidgetAttachmentComponent_Implemen
 }
 
 bool AMythicConversionStation::GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const {
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
-    OutInteractionData.PrimaryInteractionName = PrimaryInteractionName;
+    OutInteractionData.PrimaryAction = InteractionAction;
 
     if (ConversionComponent && !ConversionComponent->GetStationUseRequirement().IsEmpty()) {
         FGameplayTagContainer Owned;

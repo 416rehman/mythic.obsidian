@@ -6,13 +6,11 @@
 #include "GameplayTagContainer.h"
 #include "MythicActivatableWidget.h"
 #include "MythicHUDSalience.h"
-#include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicHUDLayout.generated.h"
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnHUDRevealChanged, bool);
 
 class UMythicMenuShell;
-class UMythicNameplateDirector;
 class UMythicNameplateLayer;
 class UMythicCombatUtilityOverlay;
 class UOverlay;
@@ -85,21 +83,11 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Menu")
     TSubclassOf<UMythicMenuShell> MenuShellClass;
 
-    /**
-     * The sole shell entry action (Tab / View). It opens the leftmost tab and closes the active shell when pressed
-     * again; page navigation belongs to the shell rather than global gameplay shortcuts.
-     */
-    UPROPERTY(EditDefaultsOnly, Category = "Menu", meta = (Categories = "UI.Action"))
-    FGameplayTag OpenMenuAction;
-
 public:
     /** Open the shell on a page, or switch pages if it is already up. Public: the pause screen's Settings row
      *  goes through here too, so there is one way into the menu. */
     UFUNCTION(BlueprintCallable, Category = "Menu")
     void OpenMenuOnPage(FName PageId);
-
-    /** Read-only shell entry action used by the authored-content validator. */
-    const FGameplayTag &GetOpenMenuAction() const { return OpenMenuAction; }
 
 protected:
 
@@ -188,20 +176,6 @@ public:
 
 protected:
     void HandleMenuAction();
-    void HandleInspectEntityAction();
-
-    /** Rebuilds the policy-bounded, input-tag-unique LocalPlayer CommonUI bindings from sanitized Focus action rows. */
-    UFUNCTION()
-    void HandleNameplateProjectionsChanged(int32 LocalRevision);
-
-    /**
-     * "Show me everything" — a toggle, not a hold. A contextual HUD hides things the player may still want to check
-     * on their own schedule (how much stamina do I actually have?), and with no way to ask, the player is left
-     * guessing. Toggle rather than hold because holding a key to read your own HUD is a worse deal for anyone who
-     * finds held inputs difficult.
-     */
-    UPROPERTY(EditDefaultsOnly, Category = "HUD", meta = (Categories = "UI.Action"))
-    FGameplayTag RevealHUDAction;
 
     /**
      * The contextual HUD, as a list. Add an element here and it starts obeying the rules; no code, no subclass.
@@ -243,38 +217,6 @@ private:
     UPROPERTY(Transient) TObjectPtr<UOverlay> WorldOverlayStack;
     UPROPERTY(Transient) TObjectPtr<UMythicCombatUtilityOverlay> CombatUtilityOverlay;
 
-    struct FContextActionBindingRecord {
-        FUIActionBindingHandle Handle;
-        FMythicEntityPresentationInstance Subject;
-        FGameplayTag ActionTag;
-        FGameplayTag InputActionTag;
-        uint32 OfferRevision = 0;
-        float HoldDurationSeconds = 0.0f;
-
-        bool Matches(const FMythicEntityPresentationInstance &InSubject,
-                     const FGameplayTag InActionTag,
-                     const uint32 InOfferRevision,
-                     const float InHoldDurationSeconds) const {
-            return Subject == InSubject && ActionTag == InActionTag
-                && OfferRevision == InOfferRevision
-                && FMath::IsNearlyEqual(HoldDurationSeconds,
-                                        InHoldDurationSeconds,
-                                        UE_KINDA_SMALL_NUMBER);
-        }
-    };
-
-    /** LocalPlayer CommonUI bindings retained by input tag while their focused action contract remains unchanged. */
-    TMap<FGameplayTag, FContextActionBindingRecord> ContextActionBindings;
-
-    /** Deliberate learned-dossier hold binding owned by this LocalPlayer HUD. */
-    FUIActionBindingHandle InspectActionBinding;
-
-    TWeakObjectPtr<UMythicNameplateDirector> BoundNameplateDirector;
-
-    void RefreshContextActionBindings();
-    void ClearContextActionBindings();
-    void RemoveContextActionBinding(FGameplayTag InputActionTag);
-    void SyncContextActionPresentationBindings();
 
     struct FMythicHUDElementState {
         TWeakObjectPtr<UWidget> Widget;

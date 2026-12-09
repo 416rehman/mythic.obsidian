@@ -124,8 +124,7 @@ USceneComponent *AMythicGrave::GetWidgetAttachmentComponent_Implementation() con
 }
 
 bool AMythicGrave::GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const {
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
-    OutInteractionData.PrimaryInteractionName = PrimaryInteractionName;
+    OutInteractionData.PrimaryAction = InteractionAction;
     return true;
 }
 

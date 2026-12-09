@@ -11,7 +11,7 @@ void AddAction(
     const bool bEnabled,
     const EMythicInventoryActionResult DisabledReason,
     const int32 MaximumQuantity = 0,
-    const bool bRequiresHold = false) {
+    const bool bRequiresConfirmation = false) {
     if (Actions.Num() >= 5) {
         return;
     }
@@ -23,7 +23,7 @@ void AddAction(
     Action.DisabledReason = bEnabled
         ? EMythicInventoryActionResult::Succeeded : DisabledReason;
     Action.MaximumQuantity = MaximumQuantity;
-    Action.bRequiresHold = bRequiresHold;
+    Action.bRequiresConfirmation = bRequiresConfirmation;
 }
 
 } // namespace
@@ -98,7 +98,7 @@ FMythicInventoryInteractionPolicy::BuildContextActions(
             bMutationsAllowed,
             EMythicInventoryActionResult::InvalidRequest,
             FMath::Max(1, Input.Quantity),
-            bRareOrHigher && !Input.bManualJunk);
+            Input.Quantity > 1 || (bRareOrHigher && !Input.bManualJunk));
     }
 
     return Actions;

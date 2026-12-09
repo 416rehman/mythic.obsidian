@@ -1,13 +1,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/EngineTypes.h"
 #include "UI/MythicActivatableWidget.h"
 #include "UI/Settings/MythicSettingDefinition.h"
 #include "MythicSettingsScreenBase.generated.h"
 
 class UCommonButtonBase;
 class UMythicControlsPage;
-class UMythicInputGlyph;
+class UCommonActionWidget;
 class UCommonButtonGroupBase;
 class UCommonButtonStyle;
 class UCommonTextBlock;
@@ -16,6 +17,10 @@ class UMythicSettingRowBase;
 class UPanelWidget;
 class UVerticalBox;
 class UHorizontalBox;
+class AMythicGameState;
+class AMythicPlayerState;
+class AGameStateBase;
+class UCommonActivatableWidget;
 
 /**
  * Behaviour for the settings screen. Constructs no widget trees: the Widget Blueprint owns the rail, the
@@ -26,6 +31,8 @@ class MYTHIC_API UMythicSettingsScreenBase : public UMythicActivatableWidget {
     GENERATED_BODY()
 
 public:
+    explicit UMythicSettingsScreenBase(const FObjectInitializer &ObjectInitializer);
+
     /** The catalog drives everything on screen. Without one the screen is empty by design, not by accident. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Settings")
     TSoftObjectPtr<UMythicSettingsCatalog> Catalog;
@@ -49,6 +56,10 @@ protected:
 
     UFUNCTION()
     void HandleBackAction();
+
+    /** The PvP prompt's Confirm. Commits the transaction the prompt interrupted, if the screen is still open. */
+    UFUNCTION()
+    void HandlePvPConfirmed();
 
     /**
      * Exclusive selection for the rail.
@@ -130,6 +141,13 @@ public:
     /** Every setting back to its authored default. One loop over the catalog, so none can be missed. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void RestoreDefaults();
+
+    /**
+     * Re-reads every visible row and every session row, then the chrome. Session rules change under the screen
+     * when the host flips one, so a client's rows follow the GameState without reopening.
+     */
+    UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
+    void RefreshRows();
 
     virtual bool TryHandleNestedBackAction() override;
 
@@ -213,6 +231,21 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
     FText PendingApplyHint = NSLOCTEXT("Mythic", "SettingsPending", "Some changes need Apply.");
 
+    /** Status line while a session row the player cannot write has focus. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
+    FText SessionReadOnlyHint = NSLOCTEXT("Mythic", "SettingsSessionReadOnly", "Only the host can change session rules.");
+
+    /**
+     * The prompt raised before Player vs Player goes on (WBP_ConfirmModal). Turning it on dissolves the shared
+     * party for everyone, so it is never one Apply away. Unset falls back to the kit's prompt by path.
+     */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
+    TSubclassOf<UCommonActivatableWidget> ConfirmPromptClass;
+
+    /** Layer the prompt is pushed to. Unset falls back to UI.Layer.Modal. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings", meta = (Categories = "UI.Layer"))
+    FGameplayTag ConfirmPromptLayerTag;
+
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UPanelWidget> Rail;
 
@@ -271,6 +304,40 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UMythicSettingRowBase>> ActiveRows;
 
+    /** Session-rule rows across every tab. They follow the GameState, so a collapsed tab's rows redraw too. */
+    UPROPERTY()
+    TArray<TObjectPtr<UMythicSettingRowBase>> SessionRows;
+
+    /** The one real commit. ApplyAndSave reaches it directly or through the PvP prompt. */
+    void CommitApply();
+
+    /** True when Apply would turn Player vs Player on for the session. */
+    bool NeedsPvPConfirm() const;
+
+    void OpenPvPConfirm();
+
+    void BindSessionRules();
+    void UnbindSessionRules();
+    void HandleSessionRuleChanged(FGameplayTag Rule, float OldValue, float NewValue);
+
+    /** A client's GameState or PlayerState can replicate in after the screen opened; both rebind and redraw. */
+    void HandleGameStateSet(AGameStateBase *GameState);
+    void HandleSessionAdminChanged(bool bSessionAdmin);
+    void RetrySessionBindNextTick();
+
+    TWeakObjectPtr<AMythicGameState> BoundGameState;
+    FDelegateHandle SessionRuleChangedHandle;
+    TWeakObjectPtr<UWorld> GameStateSetWorld;
+    FDelegateHandle GameStateSetHandle;
+    TWeakObjectPtr<AMythicPlayerState> BoundPlayerState;
+    FDelegateHandle SessionAdminChangedHandle;
+    FTimerHandle SessionBindRetryHandle;
+    int32 SessionBindRetries = 0;
+    static constexpr int32 MaxSessionBindRetries = 30;
+
+    /** The controller this activation registered as the session context. Only its own entry is cleared on the way out. */
+    TWeakObjectPtr<APlayerController> SessionContextController;
+
     UPROPERTY()
     TObjectPtr<UMythicBoundActionButton> ResetButton;
 
@@ -295,8 +362,12 @@ private:
     void RefreshCategoryHints();
     FUIActionBindingHandle PreviousCategoryBinding;
     FUIActionBindingHandle NextCategoryBinding;
+    UPROPERTY()
+    TObjectPtr<UInputAction> PreviousCategoryAction;
+    UPROPERTY()
+    TObjectPtr<UInputAction> NextCategoryAction;
     UPROPERTY() TObjectPtr<UVerticalBox> CategoryHints;
-    UPROPERTY() TObjectPtr<UMythicInputGlyph> PreviousCategoryGlyph;
-    UPROPERTY() TObjectPtr<UMythicInputGlyph> NextCategoryGlyph;
+    UPROPERTY() TObjectPtr<UCommonActionWidget> PreviousCategoryGlyph;
+    UPROPERTY() TObjectPtr<UCommonActionWidget> NextCategoryGlyph;
     bool bScreenBuilt = false;
 };

@@ -6,14 +6,17 @@
 #include "Engine/LocalPlayer.h"
 #include "Input/CommonUIActionRouterBase.h"
 #include "Input/CommonUIInputTypes.h"
-#include "UI/Widgets/MythicInputGlyph.h"
+#include "CommonActionWidget.h"
 
 #include "Groups/CommonButtonGroupBase.h"
 #include "InputAction.h"
+#include "InputMappingContext.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "CommonButtonBase.h"
 #include "CommonTextBlock.h"
+#include "GameModes/GameState/MythicGameState.h"
+#include "GameModes/MythicTags_Session.h"
 #include "ICommonInputModule.h"
 #include "Components/PanelWidget.h"
 #include "Components/ScrollBox.h"
@@ -23,11 +26,28 @@
 #include "Components/HorizontalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Mythic/Mythic.h"
+#include "Player/MythicPlayerState.h"
+#include "TimerManager.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingRowBase.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
+#include "UObject/ConstructorHelpers.h"
+
+UMythicSettingsScreenBase::UMythicSettingsScreenBase(const FObjectInitializer &ObjectInitializer)
+    : Super(ObjectInitializer) {
+    static const ConstructorHelpers::FObjectFinder<UInputMappingContext> CategoryMapping(
+        TEXT("/Game/Mythic/Player/Input/Actions/UI/IMC_UI_Categories.IMC_UI_Categories"));
+    static const ConstructorHelpers::FObjectFinder<UInputAction> PreviousAction(
+        TEXT("/Game/Mythic/Player/Input/Actions/UI/IA_UI_PreviousCategory.IA_UI_PreviousCategory"));
+    static const ConstructorHelpers::FObjectFinder<UInputAction> NextAction(
+        TEXT("/Game/Mythic/Player/Input/Actions/UI/IA_UI_NextCategory.IA_UI_NextCategory"));
+    InputMapping = CategoryMapping.Object;
+    InputMappingPriority = 100;
+    PreviousCategoryAction = PreviousAction.Object;
+    NextCategoryAction = NextAction.Object;
+}
 
 void UMythicSettingsScreenBase::HandleApplyAction() {
     if (UMythicSettingAccess::HasStagedChanges()) {
@@ -72,6 +92,10 @@ void UMythicSettingsScreenBase::NativeOnInitialized() {
 
 void UMythicSettingsScreenBase::NativeOnActivated() {
     bLeavingSettings=false;
+    // Session rows answer "whose session, and may they write it" from this. Before the rows read anything.
+    SessionContextController = GetOwningPlayer();
+    UMythicSettingAccess::SetSessionContext(SessionContextController.Get());
+    SessionBindRetries = 0;
     // Built before Super, because activation drives the first focus pass and a screen whose rows do not
     // exist yet focuses nothing and never gets asked again.
     BuildScreen();
@@ -85,9 +109,6 @@ void UMythicSettingsScreenBase::NativeOnActivated() {
     // Everything from here is a preview until Apply. Opening the screen is the baseline.
     UMythicSettingAccess::BeginStaging();
 
-    // The UI context has to be live before the bar looks, or Enhanced Input reports no keys for these
-    // actions and the bar filters both prompts out.
-    AddUIInputContext();
     BindCategoryActions();
 
     if (UInputAction *Apply = ApplyInputAction.LoadSynchronous()) {
@@ -113,7 +134,9 @@ void UMythicSettingsScreenBase::NativeOnActivated() {
         // another UI binding for the same action makes CommonUI reject one as a duplicate.
         BackButton->SetGlyphEnhancedAction(ICommonInputModule::GetSettings().GetEnhancedInputBackAction());
     }
-    RefreshActionBar();
+    BindSessionRules();
+    // The rows were built at initialisation with no session context, so every session row drew read-only.
+    RefreshRows();
 
     UE_LOG(Myth, Log, TEXT("Settings activated: apply %s/%s, restore %s/%s"),
            ApplyInputAction.IsNull() ? TEXT("UNSET") : TEXT("ok"),
@@ -187,6 +210,9 @@ void UMythicSettingsScreenBase::BuildScreen() {
             }
             UMythicSettingRowBase *Row = WidgetTree->ConstructWidget<UMythicSettingRowBase>(RowClass);
             Row->SetDefinition(Def, this);
+            if (Def.Source == EMythicSettingSource::SessionRule) {
+                SessionRows.Add(Row);
+            }
             UPanelSlot *Added = Column->AddChild(Row);
             if (UVerticalBoxSlot *VSlot = Cast<UVerticalBoxSlot>(Added)) {
                 // Wide above a heading, tight below it. Every row butted against the next before this, so
@@ -254,12 +280,19 @@ void UMythicSettingsScreenBase::PushChrome() {
         // Apply is meaningless unless the screen says something is waiting for it. Counting them also
         // tells the player how much they are about to discard if they back out.
         const bool bPending = UMythicSettingAccess::HasStagedChanges();
-        Text_Status->SetText(bPending
-                                 ? NSLOCTEXT("MythicSettings", "PendingApply",
-                                             "Unapplied changes — press Apply to confirm")
-                                 : FText::GetEmpty());
-        Text_Status->SetVisibility(bPending ? ESlateVisibility::HitTestInvisible
-                                            : ESlateVisibility::Collapsed);
+        // A dimmed row says nothing about why. The line under it does, and it wins over the pending hint
+        // because the player is looking at this row right now.
+        const bool bReadOnlySession = bHasFocus && !bControlHelp &&
+                                      FocusedRow.Source == EMythicSettingSource::SessionRule &&
+                                      !UMythicSettingAccess::IsSettingAvailable(FocusedRow);
+        Text_Status->SetText(bReadOnlySession
+                                 ? SessionReadOnlyHint
+                                 : bPending
+                                       ? NSLOCTEXT("MythicSettings", "PendingApply",
+                                                   "Unapplied changes — press Apply to confirm")
+                                       : FText::GetEmpty());
+        Text_Status->SetVisibility(bPending || bReadOnlySession ? ESlateVisibility::HitTestInvisible
+                                                                : ESlateVisibility::Collapsed);
     }
 
     RefreshActionBar();
@@ -647,10 +680,131 @@ void UMythicSettingsScreenBase::NativeOnDeactivated() {
     // from is how players end up with a renderer they never chose and cannot retrace.
     // Nothing was applied, so discarding is just forgetting - no restore pass to get wrong.
     ReleaseActionBindings();
-    RemoveUIInputContext();
+    UnbindSessionRules();
     UMythicSettingAccess::RevertStaged();
+    UMythicSettingAccess::ClearSessionContext(SessionContextController.Get());
+    SessionContextController.Reset();
     bPendingApply = false;
     Super::NativeOnDeactivated();
+}
+
+void UMythicSettingsScreenBase::BindSessionRules() {
+    UnbindSessionRules();
+    UWorld *World = GetWorld();
+    if (!World) {
+        return;
+    }
+    if (AMythicGameState *GameState = World->GetGameState<AMythicGameState>()) {
+        BoundGameState = GameState;
+        SessionRuleChangedHandle =
+            GameState->OnSessionRuleChangedNative.AddUObject(this, &UMythicSettingsScreenBase::HandleSessionRuleChanged);
+    }
+    else {
+        GameStateSetWorld = World;
+        GameStateSetHandle = World->GameStateSetEvent.AddUObject(this, &UMythicSettingsScreenBase::HandleGameStateSet);
+    }
+
+    const APlayerController *Controller = SessionContextController.Get();
+    AMythicPlayerState *State = Controller ? Controller->GetPlayerState<AMythicPlayerState>() : nullptr;
+    if (State) {
+        BoundPlayerState = State;
+        SessionAdminChangedHandle =
+            State->OnSessionAdminChangedNative.AddUObject(this, &UMythicSettingsScreenBase::HandleSessionAdminChanged);
+    }
+    else if (Controller) {
+        RetrySessionBindNextTick();
+    }
+}
+
+void UMythicSettingsScreenBase::UnbindSessionRules() {
+    if (AMythicGameState *GameState = BoundGameState.Get(); GameState && SessionRuleChangedHandle.IsValid()) {
+        GameState->OnSessionRuleChangedNative.Remove(SessionRuleChangedHandle);
+    }
+    SessionRuleChangedHandle.Reset();
+    BoundGameState.Reset();
+
+    if (UWorld *World = GameStateSetWorld.Get(); World && GameStateSetHandle.IsValid()) {
+        World->GameStateSetEvent.Remove(GameStateSetHandle);
+    }
+    GameStateSetHandle.Reset();
+    GameStateSetWorld.Reset();
+
+    if (AMythicPlayerState *State = BoundPlayerState.Get(); State && SessionAdminChangedHandle.IsValid()) {
+        State->OnSessionAdminChangedNative.Remove(SessionAdminChangedHandle);
+    }
+    SessionAdminChangedHandle.Reset();
+    BoundPlayerState.Reset();
+
+    if (UWorld *World = GetWorld(); World && SessionBindRetryHandle.IsValid()) {
+        World->GetTimerManager().ClearTimer(SessionBindRetryHandle);
+    }
+    SessionBindRetryHandle.Invalidate();
+}
+
+void UMythicSettingsScreenBase::RetrySessionBindNextTick() {
+    UWorld *World = GetWorld();
+    if (!World || SessionBindRetries >= MaxSessionBindRetries) {
+        return;
+    }
+    ++SessionBindRetries;
+    SessionBindRetryHandle = World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this] {
+        SessionBindRetryHandle.Invalidate();
+        if (!IsActivated() || bLeavingSettings) {
+            return;
+        }
+        BindSessionRules();
+        RefreshRows();
+    }));
+}
+
+void UMythicSettingsScreenBase::HandleGameStateSet(AGameStateBase *GameState) {
+    if (!IsActivated() || bLeavingSettings) {
+        return;
+    }
+    BindSessionRules();
+    RefreshRows();
+}
+
+void UMythicSettingsScreenBase::HandleSessionAdminChanged(bool bSessionAdmin) {
+    if (!IsActivated() || bLeavingSettings) {
+        return;
+    }
+    RefreshRows();
+}
+
+void UMythicSettingsScreenBase::HandleSessionRuleChanged(FGameplayTag Rule, float OldValue, float NewValue) {
+    if (!IsActivated() || bLeavingSettings) {
+        return;
+    }
+    // A staged value the host just landed is no longer a change. Re-writing what the row shows lets the
+    // buffer drop it by its own rule, so Apply does not stay lit for a write the server would ignore.
+    if (const UMythicSettingsCatalog *Loaded = GetCatalog()) {
+        for (const FMythicSettingDefinition &Def : Loaded->Settings) {
+            if (UMythicSettingAccess::GetSessionRuleTag(Def) == Rule) {
+                UMythicSettingAccess::WriteValue(Def, UMythicSettingAccess::ReadValue(Def));
+                break;
+            }
+        }
+    }
+    RefreshRows();
+}
+
+void UMythicSettingsScreenBase::RefreshRows() {
+    for (UMythicSettingRowBase *Row : ActiveRows) {
+        if (Row) {
+            Row->Redraw();
+        }
+    }
+    for (UMythicSettingRowBase *Row : SessionRows) {
+        if (Row && !ActiveRows.Contains(Row)) {
+            Row->Redraw();
+        }
+    }
+    const bool bWasPending = bPendingApply;
+    PushChrome();
+    if (bWasPending != bPendingApply) {
+        OnPendingApplyChanged();
+    }
 }
 
 
@@ -684,6 +838,7 @@ void UMythicSettingsScreenBase::HandleControlsCapture(bool bCapturing) {
 
 void UMythicSettingsScreenBase::NativeDestruct() {
     ReleaseActionBindings();
+    UnbindSessionRules();
     Super::NativeDestruct();
 }
 
@@ -707,6 +862,51 @@ void UMythicSettingsScreenBase::ApplyAndSave() {
     if (!UMythicSettingAccess::HasStagedChanges()) {
         return;
     }
+    if (NeedsPvPConfirm()) {
+        OpenPvPConfirm();
+        return;
+    }
+    CommitApply();
+}
+
+bool UMythicSettingsScreenBase::NeedsPvPConfirm() const {
+    const UMythicSettingsCatalog *Loaded = GetCatalog();
+    if (!Loaded) {
+        return false;
+    }
+    for (const FMythicSettingDefinition &Def : Loaded->Settings) {
+        if (UMythicSettingAccess::GetSessionRuleTag(Def) != SESSION_RULE_PVP) {
+            continue;
+        }
+        return UMythicSettingAccess::ReadValue(Def) >= 0.5f && UMythicSettingAccess::ReadCommittedValue(Def) < 0.5f;
+    }
+    return false;
+}
+
+void UMythicSettingsScreenBase::OpenPvPConfirm() {
+    bool bConfirmBound = false;
+    UCommonActivatableWidget *Prompt = FMythicUIStyle::PushConfirmPrompt(
+        GetOwningLocalPlayer(), ConfirmPromptClass.Get(), ConfirmPromptLayerTag,
+        NSLOCTEXT("Mythic", "PvPPromptTitle", "Enable Player vs Player?"),
+        NSLOCTEXT("Mythic", "PvPPromptBody",
+                  "Everyone outside your party becomes attackable and the shared party dissolves."),
+        NSLOCTEXT("Mythic", "PvPPromptYes", "Enable"), NSLOCTEXT("Mythic", "PvPPromptNo", "Keep Off"), this,
+        GET_FUNCTION_NAME_CHECKED(UMythicSettingsScreenBase, HandlePvPConfirmed), &bConfirmBound);
+    if (!Prompt || !bConfirmBound) {
+        // A missing prompt is a kit fault, not a reason to swallow the host's Apply.
+        UE_LOG(Myth, Warning, TEXT("Settings: PvP confirm prompt unavailable; applying without it"));
+        CommitApply();
+    }
+}
+
+void UMythicSettingsScreenBase::HandlePvPConfirmed() {
+    // Declining leaves the staged flip where it was: the player can still Cancel Changes or flip it back.
+    if (IsActivated() && !bLeavingSettings && UMythicSettingAccess::HasStagedChanges()) {
+        CommitApply();
+    }
+}
+
+void UMythicSettingsScreenBase::CommitApply() {
     UMythicSettingAccess::CommitStaged();
     if (UMythicUserSettings *Settings = UMythicUserSettings::Get()) {
         Settings->ApplySettings(false);
@@ -747,19 +947,17 @@ bool UMythicSettingsScreenBase::CanCycleCategoryFromInput() const {
 
 void UMythicSettingsScreenBase::BindCategoryActions() {
     if (!IsActivated() || bLeavingSettings || (ControlsPage && ControlsPage->IsCapturing())) return;
-    const auto Bind=[this](const TCHAR* Name,int32 Delta,FUIActionBindingHandle& Handle) {
-        if (Handle.IsValid()) return;
-        const auto Tag=FGameplayTag::RequestGameplayTag(FName(Name),false);
-        if (!Tag.IsValid()) return;
-        FBindUIActionArgs Args(FUIActionTag::ConvertChecked(Tag),false,
+    const auto Bind=[this](UInputAction* Action,int32 Delta,FUIActionBindingHandle& Handle) {
+        if (Handle.IsValid() || !Action) return;
+        FBindUIActionArgs Args(Action,false,
             FSimpleDelegate::CreateUObject(this,&ThisClass::HandleCategoryInput,Delta));
         Args.InputMode=ECommonInputMode::Menu;
         Args.KeyEvent=IE_Pressed;
         Args.bConsumeInput=true;
         Handle=RegisterUIActionBinding(Args);
     };
-    Bind(TEXT("UI.Action.SettingsPreviousCategory"),-1,PreviousCategoryBinding);
-    Bind(TEXT("UI.Action.SettingsNextCategory"),1,NextCategoryBinding);
+    Bind(PreviousCategoryAction,-1,PreviousCategoryBinding);
+    Bind(NextCategoryAction,1,NextCategoryBinding);
     RefreshCategoryHints();
 }
 
@@ -785,8 +983,7 @@ void UMythicSettingsScreenBase::BuildCategoryHints() {
     const auto AddHint=[this](FName Name,const FText& Label) {
         auto* HintRow=WidgetTree->ConstructWidget<UHorizontalBox>();
         CategoryHints->AddChild(HintRow);
-        auto* Glyph=WidgetTree->ConstructWidget<UMythicInputGlyph>(UMythicInputGlyph::StaticClass(),Name);
-        Glyph->GlyphHeight=22.f;
+        auto* Glyph=WidgetTree->ConstructWidget<UCommonActionWidget>(UCommonActionWidget::StaticClass(),Name);
         auto* Caption=FMythicUIStyle::MakeText(this,EMythicTextRole::Subtle);
         Caption->SetText(Label);
         for (UWidget* Child:{static_cast<UWidget*>(Glyph),static_cast<UWidget*>(Caption)}) {
@@ -803,8 +1000,8 @@ void UMythicSettingsScreenBase::BuildCategoryHints() {
 }
 
 void UMythicSettingsScreenBase::RefreshCategoryHints() {
-    if (PreviousCategoryGlyph) PreviousCategoryGlyph->SetActionBinding(PreviousCategoryBinding);
-    if (NextCategoryGlyph) NextCategoryGlyph->SetActionBinding(NextCategoryBinding);
+    if (PreviousCategoryGlyph) PreviousCategoryGlyph->SetInputActionBinding(PreviousCategoryBinding);
+    if (NextCategoryGlyph) NextCategoryGlyph->SetInputActionBinding(NextCategoryBinding);
     if (CategoryHints) CategoryHints->SetVisibility(PreviousCategoryBinding.IsValid() && NextCategoryBinding.IsValid()
         ? ESlateVisibility::HitTestInvisible:ESlateVisibility::Hidden);
 }

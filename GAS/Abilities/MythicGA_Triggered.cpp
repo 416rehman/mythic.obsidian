@@ -18,8 +18,7 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "GAS/Executions/MythicDamageApplication.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Mythic.h"
 
 UMythicGA_Triggered::UMythicGA_Triggered(const FObjectInitializer &ObjectInitializer)
@@ -109,10 +108,6 @@ void UMythicGA_Triggered::GatherClauseTargets(const FMythicTriggerSpec &Spec, AA
     World->OverlapMultiByChannel(Overlaps, Origin->GetActorLocation(), FQuat::Identity, ECC_Pawn,
                                  FCollisionShape::MakeSphere(Radius), Params);
 
-    const APawn *OwnerPawn = Cast<APawn>(Owner);
-    const bool bSourceIsPlayer = OwnerPawn && OwnerPawn->IsPlayerControlled();
-    const bool bFriendlyFire = GetDefault<UMythicDeveloperSettings>()->bFriendlyFireEnabled;
-
     for (const FOverlapResult &Overlap : Overlaps) {
         AActor *Candidate = Overlap.GetActor();
         if (!Candidate || Candidate == Owner || Out.Contains(Candidate)) {
@@ -122,9 +117,7 @@ void UMythicGA_Triggered::GatherClauseTargets(const FMythicTriggerSpec &Spec, AA
             continue;
         }
         // The same rule the damage execution applies, so a sweep cannot hit what a swing would not.
-        const APawn *CandidatePawn = Cast<APawn>(Candidate);
-        const bool bTargetIsPlayer = CandidatePawn && CandidatePawn->IsPlayerControlled();
-        if (UMythicDamageApplication::ShouldNegateFriendlyFire(bSourceIsPlayer, bTargetIsPlayer, false, bFriendlyFire)) {
+        if (!UMythicCombatRelationshipLibrary::CanHarm(Owner, Candidate)) {
             continue;
         }
         Out.Add(Candidate);

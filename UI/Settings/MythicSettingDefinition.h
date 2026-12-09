@@ -31,6 +31,9 @@ enum class EMythicSettingSource : uint8 {
     Scalability,
     // Resolution, window mode, key rebinding - the handful that genuinely cannot be expressed generically.
     Special,
+    // A host-set rule on AMythicGameState, by tag name. Read through the GameState resolver, written through the
+    // owning controller's server RPC; never touches UMythicUserSettings.
+    SessionRule,
 };
 
 /** One entry in a Select control. */
@@ -101,7 +104,7 @@ struct MYTHIC_API FMythicSettingDefinition {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting")
     FName SourceName;
 
-    /** Select only. Order is the order the player steps through. */
+    /** Options in display order. Toggles with no authored options use Off and On. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting")
     TArray<FMythicSettingOption> Options;
 
@@ -145,6 +148,8 @@ struct MYTHIC_API FMythicSettingDefinition {
     /** The value Restore Defaults returns this to. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting")
     float DefaultValue = 0.0f;
+
+    TArray<FMythicSettingOption> GetOptions() const;
 };
 
 /** A tab, and the order its groups appear in. */

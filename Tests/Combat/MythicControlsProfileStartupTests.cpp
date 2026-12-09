@@ -11,7 +11,9 @@
 #include "Engine/GameViewportClient.h"
 #include "Framework/Application/SlateApplication.h"
 #include "UObject/StrongObjectPtr.h"
+#include "InputAction.h"
 #include "InputMappingContext.h"
+#include "ICommonInputModule.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/ScopeExit.h"
 
@@ -107,6 +109,40 @@ bool FMythicControlsProfileStartup::RunTest(const FString&) {
     TestTrue(TEXT("later engine notification retains the same settings object"),Subsystem->GetUserSettings()==Settings);
     TestEqual(TEXT("repeat startup does not duplicate profile rows"),Profile->GetPlayerMappingRows().Num(),RowCount);
     TestEqual(TEXT("repeat startup preserves the customized key"),Controls->GetEffectiveKey(EMythicControl::MoveForward,false),EKeys::Up);
+
+    const UInputAction *Interact = Controls->GetInputAction(EMythicControl::Interact);
+    if (!TestNotNull(TEXT("the CommonUI Interact action is available"), Interact)) {
+        return false;
+    }
+    TestEqual(TEXT("Interact uses the authored action asset"),
+              Interact, static_cast<const UInputAction *>(GetDefault<UMythicControlsSettings>()->InteractAction.LoadSynchronous()));
+    Args.MappingName = UMythicControlsSettings::MappingName(EMythicControl::Interact, false);
+    Args.NewKey = EKeys::F11;
+    Errors.Reset();
+    Settings->MapPlayerKey(Args, Errors);
+    TestTrue(TEXT("the same Interact profile row accepts a keyboard remap"), Errors.IsEmpty());
+    FModifyContextOptions ImmediateRebuild;
+    ImmediateRebuild.bForceImmediately = true;
+    Subsystem->RequestRebuildControlMappings(ImmediateRebuild);
+    const TArray<FKey> InteractKeys = Subsystem->QueryKeysMappedToAction(Interact);
+    TestTrue(TEXT("the stock action resolves the remapped keyboard key"),
+             InteractKeys.Contains(EKeys::F11) && !InteractKeys.Contains(EKeys::F));
+    TestTrue(TEXT("remapping the keyboard preserves the gamepad binding"),
+             InteractKeys.Contains(EKeys::Gamepad_FaceButton_Left));
+
+    const UInputAction *Back = ICommonInputModule::GetSettings().GetEnhancedInputBackAction();
+    const UInputMappingContext *Navigation = LoadObject<UInputMappingContext>(nullptr,
+        TEXT("/Game/Mythic/Player/Input/Actions/UI/IMC_UI_Navigation.IMC_UI_Navigation"));
+    if (!TestNotNull(TEXT("CommonUI has a default Back action"), Back)
+        || !TestNotNull(TEXT("The default navigation context is available"), Navigation)) {
+        return false;
+    }
+    Subsystem->AddMappingContext(Navigation, 0, ImmediateRebuild);
+    const TArray<FKey> BackKeys = Subsystem->QueryKeysMappedToAction(Back);
+    TestTrue(TEXT("The gameplay menu control leaves Escape available to CommonUI"), BackKeys.Contains(EKeys::Escape));
+    TestTrue(TEXT("The gameplay dash control leaves controller Back available to CommonUI"),
+        BackKeys.Contains(EKeys::Gamepad_FaceButton_Right));
+
     TestFalse(TEXT("no personal or fixture save was issued"),UGameplayStatics::DoesSaveGameExist(FixtureSlot,0));
     return true;
 }

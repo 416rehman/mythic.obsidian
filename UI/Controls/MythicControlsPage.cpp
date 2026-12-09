@@ -6,9 +6,11 @@
 #include "EnhancedInputSubsystems.h"
 #include "Blueprint/WidgetTree.h"
 #include "CommonButtonBase.h"
+#include "CommonInputSubsystem.h"
 #include "CommonTextBlock.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/Image.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/LocalPlayer.h"
@@ -16,7 +18,6 @@
 #include "GameFramework/PlayerController.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Controls/MythicControlGlyph.h"
-#include "UI/Widgets/MythicInputGlyph.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 
@@ -75,9 +76,9 @@ void UMythicControlsPage::Build() {
     auto* Review=WidgetTree->ConstructWidget<UHorizontalBox>(); Root->AddChildToVerticalBox(Review);
     Status=FMythicUIStyle::MakeText(this,EMythicTextRole::Subtle); Status->SetAutoWrapText(true);
     Review->AddChildToHorizontalBox(Status)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-    CandidateGlyph=WidgetTree->ConstructWidget<UMythicInputGlyph>(); CandidateGlyph->GlyphHeight=24;
+    CandidateGlyph=WidgetTree->ConstructWidget<UImage>();
     auto* CandidateSlot=Review->AddChildToHorizontalBox(CandidateGlyph); CandidateSlot->SetVerticalAlignment(VAlign_Center); CandidateSlot->SetPadding(FMargin(8,0,0,0));
-    CandidateGlyph->SetExplicitKey(EKeys::Invalid);
+    CandidateGlyph->SetVisibility(ESlateVisibility::Collapsed);
     auto* SaveRow=WidgetTree->ConstructWidget<UHorizontalBox>(); Root->AddChildToVerticalBox(SaveRow)->SetPadding(FMargin(0,6,0,0));
     SaveStatus=FMythicUIStyle::MakeText(this,EMythicTextRole::Subtle); SaveStatus->SetAutoWrapText(true); SaveRow->AddChildToHorizontalBox(SaveStatus)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
     UCommonTextBlock* RetryLabel=nullptr; Retry=AddButton(SaveRow,NSLOCTEXT("Mythic","RetryBindingsSave","Retry save"),RetryLabel);
@@ -250,8 +251,10 @@ void UMythicControlsPage::Refresh() {
         }
     }
     if (CandidateGlyph) {
-        CandidateGlyph->SetDisplayInputType(bCaptureGamepad ? ECommonInputType::Gamepad:ECommonInputType::MouseAndKeyboard);
-        CandidateGlyph->SetExplicitKey(IsCapturing() ? Candidate:EKeys::Invalid);
+        UMythicControlGlyph::SetKeyPreview(CandidateGlyph, UCommonInputSubsystem::Get(GetOwningLocalPlayer()),
+                                          IsCapturing() ? Candidate : EKeys::Invalid,
+                                          bCaptureGamepad ? ECommonInputType::Gamepad : ECommonInputType::MouseAndKeyboard,
+                                          24.0f);
     }
     if (Confirm) Confirm->SetIsEnabled(IsCapturing() && IsCaptureReviewReady());
     if (Cancel) Cancel->SetIsEnabled(IsCapturing() && CaptureConsumedDowns.IsEmpty() && !bCancelCaptureQueued);

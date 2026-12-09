@@ -16,6 +16,7 @@
 #include "CommonTextBlock.h"
 #include "CommonButtonBase.h"
 #include "Input/CommonUIInputTypes.h"
+#include "InputAction.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
 #include "Components/Border.h"
@@ -53,8 +54,17 @@ UMythicBoundActionButton* UMythicAppearanceWidget::Button(UPanelWidget* Host,con
 }
 void UMythicAppearanceWidget::NativeOnInitialized() {
     Super::NativeOnInitialized(); Build();
-    PreviousTabBinding=RegisterUIActionBinding(FBindUIActionArgs(FUIActionTag::ConvertChecked(FGameplayTag::RequestGameplayTag(TEXT("UI.Action.TabLeft"))),false,FSimpleDelegate::CreateWeakLambda(this,[this](){SetTab(false);})));
-    NextTabBinding=RegisterUIActionBinding(FBindUIActionArgs(FUIActionTag::ConvertChecked(FGameplayTag::RequestGameplayTag(TEXT("UI.Action.TabRight"))),false,FSimpleDelegate::CreateWeakLambda(this,[this](){SetTab(true);})));
+    // The character menu keeps its tab mapping context active behind this modal.
+    if (UInputAction *Previous = LoadObject<UInputAction>(
+            nullptr, TEXT("/Game/Mythic/Player/Input/Actions/UI/IA_UI_PreviousTab.IA_UI_PreviousTab"))) {
+        PreviousTabBinding = RegisterUIActionBinding(FBindUIActionArgs(
+            Previous, false, FSimpleDelegate::CreateWeakLambda(this, [this]() { SetTab(false); })));
+    }
+    if (UInputAction *Next = LoadObject<UInputAction>(
+            nullptr, TEXT("/Game/Mythic/Player/Input/Actions/UI/IA_UI_NextTab.IA_UI_NextTab"))) {
+        NextTabBinding = RegisterUIActionBinding(FBindUIActionArgs(
+            Next, false, FSimpleDelegate::CreateWeakLambda(this, [this]() { SetTab(true); })));
+    }
 }
 void UMythicAppearanceWidget::Build() {
     if (!WidgetTree || WidgetTree->RootWidget) return;
@@ -114,7 +124,7 @@ void UMythicAppearanceWidget::Open(UMythicCharacterPageWidget* InPage,UWidget* I
     RefreshChoices();
 }
 void UMythicAppearanceWidget::NativeOnActivated() {
-    Super::NativeOnActivated(); AddUIInputContext();
+    Super::NativeOnActivated();
     if(auto* Input=UCommonInputSubsystem::Get(GetOwningLocalPlayer()))DeviceHandle=Input->OnInputMethodChangedNative.AddWeakLambda(this,[this](ECommonInputType){ResetPreviewAxes();});
     if(FSlateApplication::IsInitialized())InputActivationHandle=FSlateApplication::Get().OnApplicationActivationStateChanged().AddWeakLambda(this,[this](bool bActive){if(bActive && PreviewInput)PreviewInput->Start();else ResetPreviewAxes();});
     DeviceConnectionHandle=IPlatformInputDeviceMapper::Get().GetOnInputDeviceConnectionChange().AddWeakLambda(this,[this](EInputDeviceConnectionState,FPlatformUserId User,FInputDeviceId){if(const auto* Local=GetOwningLocalPlayer();Local && Local->GetPlatformUserId()==User)ResetPreviewAxes();});
@@ -293,7 +303,7 @@ void UMythicAppearanceWidget::NativeOnDeactivated(){
     bDragging=false;OrbitAxis=ZoomAxis=LeftZoom=RightZoom=0;
     if(PreviewImage)PreviewImage->SetBrushResourceObject(nullptr);if(Preview)Preview->Stop();Preview=nullptr;
     if(!bOnLayer)StopLocalWork();
-    RemoveUIInputContext();Super::NativeOnDeactivated();
+    Super::NativeOnDeactivated();
 }
 void UMythicAppearanceWidget::NativeDestruct(){StopLocalWork();Super::NativeDestruct();}
 void UMythicAppearanceWidget::NativeTick(const FGeometry& Geometry,float Delta){

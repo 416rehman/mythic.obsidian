@@ -13,6 +13,7 @@
 #include "GameplayEffect.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Abilities/MythicAbilityRollSource.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -422,6 +423,9 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     if (!Definition->EffectToApply) return false;
 
     AActor *StatusSourceActor = Instigator ? Instigator : Causer;
+    if (!UMythicCombatRelationshipLibrary::CanHarm(StatusSourceActor, TargetASC->GetAvatarActor())) {
+        return false;
+    }
     UAbilitySystemComponent *SourceASC = ResolveStatusEffectSourceASC(StatusSourceActor, TargetASC);
     if (!SourceASC) {
         return false;

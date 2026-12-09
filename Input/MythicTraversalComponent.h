@@ -38,6 +38,8 @@ public:
     static bool BuildDashDestination(ACharacter* Character, FVector Direction, FVector& Destination);
     static bool BuildMantleRoute(ACharacter* Character, FVector Direction, FMythicMantleRoute& Route);
     static bool CaptureDirections(ACharacter* Character, FVector& Aim, FVector& Movement);
+    /** The held movement direction, or a backstep away from the facing when nothing is held. */
+    static FVector ResolveDashDirection(const ACharacter* Character, FVector Movement);
     static bool IsMovementAllowed(const ACharacter* Character);
     virtual void TickComponent(float Delta, ELevelTick TickType, FActorComponentTickFunction* Tick) override;
     virtual void EndPlay(EEndPlayReason::Type Reason) override;

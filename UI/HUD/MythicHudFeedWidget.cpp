@@ -6,6 +6,7 @@
 #include "Components/TextBlock.h"
 #include "CommonTextBlock.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/Widgets/MythicInteractionColors.h"
 #include "Player/MythicPlayerController.h"
 #include "TimerManager.h"
 
@@ -142,17 +143,23 @@ void UMythicHudFeedWidget::Rebuild() {
             continue;
         }
 
-        const FText Line = Entry.Notice.Count > 1 && !Entry.Notice.StackKey.IsNone()
-                               ? FText::Format(NSLOCTEXT("Mythic", "FeedStacked", "{0}  x{1}"), Entry.Notice.Text,
-                                               FText::AsNumber(Entry.Notice.Count))
-                               : Entry.Notice.Text;
+        FText Line = Entry.Notice.Text;
+        if (Entry.Notice.Kind == EMythicNoticeKind::Loot && !Entry.Notice.bTerminal) {
+            Line = FText::Format(NSLOCTEXT("Mythic", "FeedLootQuantity", "+{0} {1}"),
+                                 FText::AsNumber(Entry.Notice.Count), Entry.Notice.Text);
+        } else if (Entry.Notice.Count > 1 && !Entry.Notice.StackKey.IsNone()) {
+            Line = FText::Format(NSLOCTEXT("Mythic", "FeedStacked", "{0}  x{1}"),
+                                 Entry.Notice.Text, FText::AsNumber(Entry.Notice.Count));
+        }
         Entry.Text->SetText(Line);
 
         const float Life = FMythicHudNoticeRules::LifetimeFor(Entry.Notice.Kind);
         const float FadeStart = Life * FadeFraction;
         const float Alpha = FadeStart > 0.0f ? FMath::Clamp(Entry.Remaining / FadeStart, 0.0f, 1.0f) : 1.0f;
 
-        FLinearColor Colour = Entry.Notice.Accent;
+        FLinearColor Colour = Entry.Notice.Kind == EMythicNoticeKind::Loot
+            ? MythicInteractionColors::Success
+            : Entry.Notice.Accent;
         Colour.A = Alpha;
         Entry.Text->SetColorAndOpacity(FSlateColor(Colour));
         Entry.Text->SetVisibility(ESlateVisibility::HitTestInvisible);

@@ -1,20 +1,16 @@
 ﻿
 #include "MythicActivatableWidget.h"
-#include "EnhancedInputSubsystems.h"
-#include "InputMappingContext.h"
 #include "InputAction.h"
 #include "Input/MythicControlsComponent.h"
 #include "Player/MythicPlayerController.h"
 
 #include "CommonUITypes.h"
-#include "ICommonInputModule.h"
 #include "Mythic.h"
 #include "CommonActivatableWidgetSwitcher.h"
 #include "UI/MythicUIStyle.h"
 #include "Editor/WidgetCompilerLog.h"
 #include "Input/CommonUIInputTypes.h"
 #include "Input/CommonUIActionRouterBase.h"
-#include "Input/UIActionBinding.h"
 #include "Engine/LocalPlayer.h"
 #include "Framework/Application/SlateUser.h"
 
@@ -46,8 +42,8 @@ void UMythicActivatableWidget::NativeOnRemovedFromFocusPath(const FFocusEvent &I
 }
 
 void UMythicActivatableWidget::NativeDestruct() {
-    MenuDismissBinding.Unregister(); MenuDismissBinding=FUIActionBindingHandle(); MenuDismissAction={};
-    RemoveUIInputContext();
+    MenuDismissBinding.Unregister();
+    MenuDismissBinding = FUIActionBindingHandle();
     for (FUIActionBindingHandle Handle : BindingHandles) {
         if (Handle.IsValid()) {
             Handle.Unregister();
@@ -58,49 +54,44 @@ void UMythicActivatableWidget::NativeDestruct() {
     Super::NativeDestruct();
 }
 
-void UMythicActivatableWidget::ConfigureMenuDismissAction(FGameplayTag Action) {
-    if (Action==MenuDismissAction && MenuDismissBinding.IsValid()) return;
-    MenuDismissBinding.Unregister(); MenuDismissBinding=FUIActionBindingHandle(); MenuDismissAction=Action;
-    if (!Action.IsValid()) return;
-    const auto Callback=FSimpleDelegate::CreateWeakLambda(this,[this](){ if (IsActivated()) NativeOnHandleBackAction(); });
-    const auto* PC=GetOwningPlayer<AMythicPlayerController>();
-    const auto* Controls=PC ? PC->ControlsComponent.Get():nullptr;
-    const UInputAction* Enhanced=Controls && Action==FGameplayTag::RequestGameplayTag(TEXT("UI.Action.Menu"),false)
-        ? Controls->GetInputAction(EMythicControl::CharacterMenu):nullptr;
-    FBindUIActionArgs Args=Enhanced ? FBindUIActionArgs(Enhanced,false,Callback) : FBindUIActionArgs(FUIActionTag::ConvertChecked(Action),false,Callback);
-    Args.InputMode=ECommonInputMode::Menu;
-    MenuDismissBinding=RegisterUIActionBinding(Args);
+void UMythicActivatableWidget::RequestBack() {
+    if (!NativeOnHandleBackAction()) {
+        DeactivateWidget();
+    }
+}
+
+void UMythicActivatableWidget::ConfigureMenuDismissAction() {
+    if (MenuDismissBinding.IsValid()) {
+        return;
+    }
+    const AMythicPlayerController *PC = GetOwningPlayer<AMythicPlayerController>();
+    const UInputAction *Action = PC && PC->ControlsComponent
+        ? PC->ControlsComponent->GetInputAction(EMythicControl::CharacterMenu) : nullptr;
+    if (Action) {
+        FBindUIActionArgs Args(Action, false, FSimpleDelegate::CreateWeakLambda(this, [this]() {
+            if (IsActivated()) {
+                NativeOnHandleBackAction();
+            }
+        }));
+        Args.InputMode = ECommonInputMode::Menu;
+        MenuDismissBinding = RegisterUIActionBinding(Args);
+    }
 }
 
 FReply UMythicActivatableWidget::NativeOnPreviewKeyDown(const FGeometry& Geometry,const FKeyEvent& Event) {
-    auto* LP=GetOwningLocalPlayer(); const auto User=LP ? LP->GetSlateUser():nullptr;
-    const auto Binding=FUIActionBinding::FindBinding(MenuDismissBinding);
-    const auto* PC=GetOwningPlayer<AMythicPlayerController>();
-    const bool bControlsDismiss=PC && PC->ControlsComponent && MenuDismissAction==FGameplayTag::RequestGameplayTag(TEXT("UI.Action.Menu"),false)
-        && PC->ControlsComponent->IsControlKey(Event.GetKey(),EMythicControl::CharacterMenu);
-    if (IsActivated() && User && Binding && Binding->BoundWidget.Get()==this
-        && Event.GetUserIndex()==User->GetUserIndex() && (bControlsDismiss || Binding->NormalMappings.ContainsByPredicate([&](const auto& Mapping){ return Mapping.Key.IsSameResolvedKey(Event.GetKey()); }))) {
-        if (auto* Router=LP->GetSubsystem<UCommonUIActionRouterBase>(); Router && Router->IsWidgetInActiveRoot(this)
+    ULocalPlayer *LocalPlayer = GetOwningLocalPlayer();
+    const auto User = LocalPlayer ? LocalPlayer->GetSlateUser() : nullptr;
+    const AMythicPlayerController *PC = GetOwningPlayer<AMythicPlayerController>();
+    if (IsActivated() && MenuDismissBinding.IsValid() && User && Event.GetUserIndex() == User->GetUserIndex()
+        && PC && PC->ControlsComponent && PC->ControlsComponent->IsControlKey(Event.GetKey(), EMythicControl::CharacterMenu)) {
+        if (auto* Router = LocalPlayer->GetSubsystem<UCommonUIActionRouterBase>(); Router && Router->IsWidgetInActiveRoot(this)
             && Router->GatherActiveBindings().Contains(MenuDismissBinding)) {
-            if (Event.IsRepeat() || Router->ProcessInput(Event.GetKey(),IE_Pressed)==ERouteUIInputResult::Handled) return FReply::Handled();
+            if (Event.IsRepeat() || Router->ProcessInput(Event.GetKey(), IE_Pressed) == ERouteUIInputResult::Handled) {
+                return FReply::Handled();
+            }
         }
     }
     return Super::NativeOnPreviewKeyDown(Geometry,Event);
-}
-
-void UMythicActivatableWidget::RegisterInputBinding(FGameplayTag InputTag, EInputEvent InputType, const FInputActionExecutedDelegate &Callback, bool ShowInActionBar,
-                                                    FInputActionBindingHandle &BindingHandle) {
-    if (!InputTag.IsValid()) {
-        UE_LOG(Myth, Warning, TEXT("RegisterInputBinding called with invalid tag"));
-        return;
-    }
-    auto arg = FBindUIActionArgs(FUIActionTag::ConvertChecked(InputTag), ShowInActionBar, FSimpleDelegate::CreateLambda(
-                                                                         [&, Callback]() {
-                                                                             auto bDone = Callback.ExecuteIfBound();
-                                                                         }));
-    arg.KeyEvent = InputType;
-    BindingHandle.Handle = RegisterUIActionBinding(arg);
-    BindingHandles.Add(BindingHandle.Handle);
 }
 
 void UMythicActivatableWidget::RegisterInputActionBinding(UInputAction *InputAction, EInputEvent InputType,
@@ -116,44 +107,6 @@ void UMythicActivatableWidget::RegisterInputActionBinding(UInputAction *InputAct
     Args.KeyEvent = InputType;
     BindingHandle.Handle = RegisterUIActionBinding(Args);
     BindingHandles.Add(BindingHandle.Handle);
-}
-
-void UMythicActivatableWidget::AddUIInputContext() {
-    if (AcquiredInputContext || UIInputContext.IsNull()) {
-        return;
-    }
-    if (const ULocalPlayer *LP = GetOwningLocalPlayer()) {
-        if (UEnhancedInputLocalPlayerSubsystem *Sub =
-                LP->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>()) {
-            if (UInputMappingContext *Context = UIInputContext.LoadSynchronous()) {
-                /**
-                 * Forced immediately, because Enhanced Input defers its control-mapping rebuild.
-                 *
-                 * Without this the context is registered but QueryKeysMappedToAction still answers zero
-                 * for the rest of the frame - and the action bar, which filters out any binding it cannot
-                 * map to a key on the current device, drops every prompt before the rebuild ever lands.
-                 */
-                FModifyContextOptions Options;
-                Options.bForceImmediately = true;
-                AcquiredInputSubsystem = Sub;
-                AcquiredInputContext = Context;
-                Sub->AddMappingContext(Context, UIInputContextPriority, Options);
-                UE_LOG(Myth, Log, TEXT("UIInputContext '%s' added at priority %d; %d mappings"),
-                       *Context->GetName(), UIInputContextPriority, Context->GetMappings().Num());
-            }
-            else {
-                UE_LOG(Myth, Warning, TEXT("UIInputContext failed to load"));
-            }
-        }
-    }
-}
-
-void UMythicActivatableWidget::RemoveUIInputContext() {
-    auto* Context = AcquiredInputContext.Get();
-    auto* Sub = AcquiredInputSubsystem.Get();
-    AcquiredInputContext = nullptr;
-    AcquiredInputSubsystem.Reset();
-    if (Sub && Context) Sub->RemoveMappingContext(Context);
 }
 
 void UMythicActivatableWidget::UnregisterInputBinding(FInputActionBindingHandle BindingHandle) {

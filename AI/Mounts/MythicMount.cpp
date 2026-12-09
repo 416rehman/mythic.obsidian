@@ -373,7 +373,6 @@ bool AMythicMount::GetInteractionData_Implementation(AActor *Interactor, FMythic
             return false;
         }
     }
-    OutInteractionData.InputActionDataTable = MountInputActionDataTable;
-    OutInteractionData.PrimaryInteractionName = RideInteractionName;
+    OutInteractionData.PrimaryAction = RideAction;
     return true;
 }

@@ -9,7 +9,6 @@
 class USceneComponent;
 class UStaticMeshComponent;
 class USphereComponent;
-class UCommonGenericInputActionDataTable;
 
 UENUM(BlueprintType)
 enum class EMythicSpoorReadResult : uint8 {
@@ -57,10 +56,7 @@ protected:
 
     // Interaction prompt data (matches the toggleable/spot pattern).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName PrimaryInteractionName = FName("ReadTracks");
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "ReadTracks", "Read Tracks")};
 
 private:
     FVector AnchorLocation = FVector::ZeroVector;

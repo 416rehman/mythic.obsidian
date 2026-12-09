@@ -37,7 +37,6 @@
 #include "World/LivingWorld/Territory/MythicBiome.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
@@ -2591,25 +2590,6 @@ bool FMythicFallDamageTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("max<=0 → uncapped"), Compute(5000.0f, 1200.0f, 0.05f, 0.0f), 190.0f);
 
     TestEqual(TEXT("zero scale → 0"), Compute(5000.0f, 1200.0f, 0.0f, 100.0f), 0.0f);
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicFriendlyFireGateTest,
-    "Mythic.GAS.FriendlyFireGate",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicFriendlyFireGateTest::RunTest(const FString &Parameters) {
-    auto FF = &UMythicDamageApplication::ShouldNegateFriendlyFire;
-
-    TestTrue(TEXT("player→other-player, FF off → negate"), FF(true, true, false, false));
-    TestFalse(TEXT("player→other-player, FF on → allowed"), FF(true, true, false, true));
-    TestFalse(TEXT("self-damage (same actor) → never negated"), FF(true, true, true, false));
-    TestFalse(TEXT("player→NPC → not negated"), FF(true, false, false, false));
-    TestFalse(TEXT("NPC→player → not negated"), FF(false, true, false, false));
-    TestFalse(TEXT("NPC→NPC → not negated"), FF(false, false, false, false));
 
     return true;
 }

@@ -10,6 +10,7 @@ class IInventoryProviderInterface;
 class UMythicItemInstance;
 class UMythicInventoryComponent;
 class UItemDefinition;
+class USoundBase;
 struct FLootTierBonus;
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnMythicPreLootRoll, APlayerController *, FLootTierBonus &);
@@ -49,10 +50,10 @@ private:
     UPROPERTY()
     TArray<TWeakObjectPtr<AMythicWorldItem>> LiveWorldItems;
 
-    void EnforceWorldItemBudget();
-
+    TMap<TWeakObjectPtr<APlayerController>, TWeakObjectPtr<USoundBase>> LastDismantleSounds;
     FTimerHandle WorldItemFXTimer;
 
+    void EnforceWorldItemBudget();
     void RunWorldItemFXPass();
 
     void UpdateWorldItemFXTimer();
@@ -85,11 +86,12 @@ public:
     AMythicWorldItem *CreateAndGive(UItemDefinition* ItemDef, int32 QtyIfStackable,
                                     TScriptInterface<IInventoryProviderInterface> InventoryProvider, AController* TargetRecipient, int32 Lvl = 0);
 
-    AMythicWorldItem *Spawn(UMythicItemInstance *item, const FVector &location, float radius, AController *TargetRecipient);
+    AMythicWorldItem *Spawn(UMythicItemInstance *item, const FVector &location, float radius,
+                           AController *TargetRecipient, bool bAllowAutoPickup = true);
 
-    /** Destroys an authoritative world item after verifying that the requesting controller may interact with it. */
-    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Loot")
-    void DestroyWorldItem(AMythicWorldItem *WorldItem, AController *Controller);
+    /** Returns whether the server destroyed the world item for the requesting controller. */
+    bool DestroyWorldItem(AMythicWorldItem *WorldItem, AController *Controller);
+    void PlayDismantleSound(APlayerController &Controller, TConstArrayView<TObjectPtr<USoundBase>> Sounds);
 
     virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;

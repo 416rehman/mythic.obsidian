@@ -11,13 +11,14 @@
 #include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
 #include "InputAction.h"
+#include "ICommonInputModule.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Skills/MythicAbilityCatalog.h"
 #include "System/MythicAssetManager.h"
 #include "TimerManager.h"
 #include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
-#include "UI/Widgets/MythicInputGlyph.h"
+#include "CommonActionWidget.h"
 #include "UI/Widgets/MythicSectionHeader.h"
 
 namespace {
@@ -82,8 +83,9 @@ void UMythicAbilityPickerWidget::NativeOnInitialized() {
     AbilityButtonLabel(EquipButton,NSLOCTEXT("Mythic","AbilityEquip","Equip"));
     AbilityButtonLabel(UnequipButton,NSLOCTEXT("Mythic","AbilityUnequip","Unequip"));
     auto* Primary=PrimaryAction.LoadSynchronous(); auto* Actions=ActionsAction.LoadSynchronous();
-    if (Glyph_Select) Glyph_Select->SetEnhancedAction(Primary);
-    if (Glyph_Actions) Glyph_Actions->SetEnhancedAction(Actions);
+    if (Glyph_Select) Glyph_Select->SetEnhancedInputAction(Primary);
+    if (Glyph_Actions) Glyph_Actions->SetEnhancedInputAction(Actions);
+    if (Glyph_Back) Glyph_Back->SetEnhancedInputAction(ICommonInputModule::GetSettings().GetEnhancedInputBackAction());
     if (auto* B=Cast<UMythicBoundActionButton>(EquipButton)) B->SetGlyphEnhancedAction(Primary);
     if (auto* B=Cast<UMythicBoundActionButton>(UnequipButton)) B->SetGlyphEnhancedAction(Actions);
     if (Lbl_Select) Lbl_Select->SetText(NSLOCTEXT("Mythic","AbilityInspect","Inspect"));
@@ -168,14 +170,13 @@ void UMythicAbilityPickerWidget::OpenForSlot(int32 Index,UMythicCharacterPageWid
 }
 void UMythicAbilityPickerWidget::NativeOnActivated() {
     Super::NativeOnActivated(); BindSkills(); bClosing=false;
-    AddUIInputContext();
     if (auto* Action=PrimaryAction.Get()) { FInputActionExecutedDelegate Callback; Callback.BindUFunction(this,GET_FUNCTION_NAME_CHECKED(ThisClass,HandlePrimary)); RegisterInputActionBinding(Action,IE_Pressed,Callback,true,PrimaryBinding); }
     if (auto* Action=ActionsAction.Get()) { FInputActionExecutedDelegate Callback; Callback.BindUFunction(this,GET_FUNCTION_NAME_CHECKED(ThisClass,UnequipCurrent)); RegisterInputActionBinding(Action,IE_Pressed,Callback,true,ActionsBinding); }
     Refresh();
     if (OpenAnim) { if (Card) Card->ForceVolatile(true); PlayAnimation(OpenAnim); }
 }
 void UMythicAbilityPickerWidget::NativeOnDeactivated() {
-    PendingFocusItem.Reset(); RemoveUIInputContext();
+    PendingFocusItem.Reset();
     bClosing=false; if (!PendingRequest.IsValid()) UnbindSkills(); UnregisterAllBindings(); PrimaryBinding={}; ActionsBinding={};
     if (Card) Card->ForceVolatile(false); Super::NativeOnDeactivated();
 }

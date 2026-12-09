@@ -48,6 +48,9 @@ public:
 
     bool RemoveCompanionFromAnyParty(AMythicNPCCharacter *NPC, bool bVoluntary = false);
 
+    /** Canonical key of the player whose party holds this companion; false when no party does. */
+    bool TryResolveLeaderKey(const AActor *Companion, FString &OutPlayerKey) const;
+
     int32 GetPartyMembers(const FString &PlayerKey, TArray<FMythicPartyMember> &OutMembers) const;
 
     int32 GetPartySize(const FString &PlayerKey) const;

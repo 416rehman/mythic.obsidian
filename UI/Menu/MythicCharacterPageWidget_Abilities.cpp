@@ -63,7 +63,7 @@ void UMythicCharacterPageWidget::RefreshAbilitySockets() {
 void UMythicCharacterPageWidget::OpenAbilityPicker(int32 Index) {
     if (!AbilityPicker || !IsActivated() || AbilityPicker->IsOnLayer() || Index<0 || Index>=UMythicSkillComponent::SlotCount) return;
     LastOpenedAbilitySocket=Index; LastOpenedSocket=INDEX_NONE;
-    if (auto* HUD=FindHUDLayout()) AbilityPicker->ConfigureMenuDismissAction(HUD->GetOpenMenuAction());
+    AbilityPicker->ConfigureMenuDismissAction();
     AbilityPicker->OpenForSlot(Index,this);
 }
 void UMythicCharacterPageWidget::FocusAbilitySocket(int32 Index) {

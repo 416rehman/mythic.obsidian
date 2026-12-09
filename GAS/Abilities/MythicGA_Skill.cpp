@@ -16,10 +16,9 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "GAS/Executions/MythicDamageApplication.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Progression/Skills/MythicSkillComponent.h"
-#include "Settings/MythicDeveloperSettings.h"
 
 float FMythicSkillTargeting::CosineHalfAngle(float AngleDegrees) {
     // A full turn takes everything, and nothing wider than a full turn exists.
@@ -351,10 +350,6 @@ void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVect
     World->SweepMultiByChannel(Found, Origin, Origin, FQuat::Identity, ECC_Pawn,
                                FCollisionShape::MakeSphere(Scaled.Radius), Params);
 
-    const APawn *OwnerPawn = Cast<APawn>(Owner);
-    const bool bSourceIsPlayer = OwnerPawn && OwnerPawn->IsPlayerControlled();
-    const bool bFriendlyFire = GetDefault<UMythicDeveloperSettings>()->bFriendlyFireEnabled;
-
     TSet<const AActor *> Seen;
     TArray<FHitResult> Candidates;
     TArray<FVector> Points;
@@ -367,9 +362,7 @@ void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVect
             continue;
         }
         // The same rule the damage execution applies, so a skill cannot reach what a hit would be refused.
-        const APawn *VictimPawn = Cast<const APawn>(Victim);
-        const bool bTargetIsPlayer = VictimPawn && VictimPawn->IsPlayerControlled();
-        if (UMythicDamageApplication::ShouldNegateFriendlyFire(bSourceIsPlayer, bTargetIsPlayer, false, bFriendlyFire)) {
+        if (!UMythicCombatRelationshipLibrary::CanHarm(Owner, Victim)) {
             continue;
         }
         Seen.Add(Victim);

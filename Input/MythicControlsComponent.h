@@ -9,14 +9,19 @@
 
 class UInputAction;
 class UInputMappingContext;
+class UEnhancedInputComponent;
 class UEnhancedInputLocalPlayerSubsystem;
 class UEnhancedInputUserSettings;
 class UMythicGameplayWheel;
 class UMythicControlsPage;
 class UMythicAbilitySystemComponent;
+class UMythicInteractionComponent;
+class UMythicNameplateDirector;
 class AMythicPlayerController;
 class ACharacter;
 class APawn;
+struct FInputActionInstance;
+struct FMythicNameplateActionRailProjection;
 
 /** The action selected on a real physical press never changes until that press is released. */
 struct MYTHIC_API FMythicControlPress {
@@ -36,7 +41,8 @@ struct FMythicWheelOpenToken {
 
 DECLARE_MULTICAST_DELEGATE(FMythicControlsChanged);
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicCameraAdjustmentChanged,bool);
-DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicInteractionHoldProgress, const FMythicEntityPresentationInstance&, FGameplayTag, float);
+DECLARE_MULTICAST_DELEGATE_FourParams(
+    FMythicInteractionHoldProgress, const FMythicEntityPresentationInstance &, FGameplayTag, float, float);
 
 /** Local input ownership resolved from Enhanced Input's persisted effective key profile. No gameplay RPCs here. */
 UCLASS(ClassGroup=(Input), meta=(BlueprintSpawnableComponent))
@@ -82,6 +88,7 @@ protected:
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
+    friend struct FMythicControlsInteractionTestAccess;
     friend struct FMythicControlsJumpHandoffTestAccess;
     friend struct FMythicControlsProfileStartupTestAccess;
     friend struct FMythicControlsWheelMappingTestAccess;
@@ -93,9 +100,13 @@ private:
     void DispatchRelease(EMythicControl Control, bool bCanceled);
     void AdvanceHoldActions();
     void StartWheel(FKey OpenerKey);
-    void BeginInteraction();
-    void EndInteraction(bool bCancel);
-    void CompleteInteractionHold();
+    void BindInteractionInput();
+    void BeginInteraction(const FInputActionInstance &Instance);
+    void UpdateInteraction(const FInputActionInstance &Instance);
+    void TriggerInteraction(const FInputActionInstance &Instance);
+    void CancelInteraction();
+    UMythicNameplateDirector *GetNameplateDirector() const;
+    bool IsCapturedContextActionCurrent(const FMythicNameplateActionRailProjection &Rail) const;
     void RefreshMappings();
     UFUNCTION() void HandleMappingsRebuilt();
     UFUNCTION() void HandlePawnChanged(APawn* OldPawn, APawn* NewPawn);
@@ -104,6 +115,7 @@ private:
     UPROPERTY(Transient) TObjectPtr<UMythicGameplayWheel> Wheel;
     UPROPERTY(Transient) TObjectPtr<UMythicControlsPage> ControlsPage;
     TWeakObjectPtr<UEnhancedInputLocalPlayerSubsystem> InputSubsystem;
+    TWeakObjectPtr<UEnhancedInputComponent> InteractionInputComponent;
     TWeakObjectPtr<UEnhancedInputUserSettings> UserSettings;
     TArray<FMythicControlBinding> EffectiveBindings;
     TMap<FKey,FMythicControlPress> Presses;
@@ -113,11 +125,15 @@ private:
     TWeakObjectPtr<ACharacter> HeldJumpCharacter;
     TSet<FKey> SuppressedKeys;
     FTimerHandle HoldTimer;
-    FTimerHandle InteractionTimer;
+    TWeakObjectPtr<UMythicInteractionComponent> FocusedInteraction;
     FMythicEntityPresentationInstance InteractionSubject;
-    FGameplayTag InteractionAction;
-    bool bInteractionRequiresHold = false;
-    double InteractionStartedAt = 0;
+    FGameplayTag TapInteractionAction;
+    FGameplayTag HoldInteractionAction;
+    uint32 TapInteractionRevision = 0;
+    uint32 HoldInteractionRevision = 0;
+    bool bInteractionHoldStarted = false;
+    TOptional<float> InteractionTapReleaseElapsedTime;
+    float InteractionElapsedAtStart = 0.0f;
     float InteractionHoldSeconds = 0;
     bool bInitialized = false;
     bool bCameraAdjustment = false;

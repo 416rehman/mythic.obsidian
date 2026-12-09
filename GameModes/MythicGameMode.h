@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "AbilitySystemInterface.h"
+#include "Containers/ArrayView.h"
 #include "GameFramework/GameModeBase.h"
 #include "MythicGameMode.generated.h"
 
@@ -24,10 +25,18 @@ public:
     virtual void OnPostLogin(AController *NewPlayer) override;
     virtual void HandleSeamlessTravelPlayer(AController*& Controller) override;
 
-    /** Explicit gameplay policy: ready session players share ability-party and harvest-claim semantics. PvP opts out. */
-    UPROPERTY(Config, EditDefaultsOnly, BlueprintReadOnly, Category="Co-op")
-    bool bSessionPlayersFormCoopParty = true;
+    /** Server only. Authored DedicatedServerAdminNetIds plus -MythicAdminNetIds=a,b, resolved once in BeginPlay. */
+    TArray<FString> AdminNetIds;
 
+    /**
+     * Standalone: the local player. Listen server: the local player when bListenHostIsAdmin. Dedicated: a non-empty
+     * net id on the admin list. An invalid or empty id is never admin, even when the list holds an empty string.
+     */
+    static bool ResolveSessionAdmin(bool bLocalController, ENetMode NetMode, const FString &NetId,
+                                    TConstArrayView<FString> AdminIds, bool bListenHostIsAdmin);
+
+    /** Recomputes and writes the controller's PlayerState admin bit. Runs on login, seamless travel and BeginPlay. */
+    void StampSessionAdmin(AController *Controller);
 
     float GetAutosaveTimeRemaining() const;
 

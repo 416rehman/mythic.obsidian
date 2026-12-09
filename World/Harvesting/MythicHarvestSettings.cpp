@@ -49,12 +49,6 @@ bool UMythicHarvestSettings::AppendValidationErrors(TArray<FText> &OutErrors) co
     if (!FMath::IsFinite(MaximumWorkMultiplier) || MaximumWorkMultiplier < MinimumWorkMultiplier || MaximumWorkMultiplier <= 0.0f) {
         OutErrors.Add(LOCTEXT("InvalidMaximumWorkMultiplier", "Maximum Work Multiplier must be finite, positive, and at least the minimum."));
     }
-    if (ContextInteractAction.IsNull() != ContextMappingContext.IsNull()) {
-        OutErrors.Add(LOCTEXT("IncompleteContextInput", "Context Interact Action and Context Mapping Context must either both be assigned or both be empty."));
-    }
-    if (ContextMappingPriority < 1) {
-        OutErrors.Add(LOCTEXT("InvalidContextMappingPriority", "Context Mapping Priority must be a positive Enhanced Input priority."));
-    }
     RequireFinitePositive(FocusScanIntervalSeconds, LOCTEXT("InvalidFocusScanInterval", "Focus Scan Interval must be finite and positive."));
     RequireFiniteNonNegative(FocusRadiusCentimeters, LOCTEXT("InvalidFocusRadius", "Focus Radius must be finite and non-negative."));
     if (!FMath::IsFinite(FocusRangeCentimeters) || FocusRangeCentimeters <= 0.0f || FocusRangeCentimeters > AuthoritativeRangeCentimeters) {

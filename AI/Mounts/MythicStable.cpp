@@ -81,8 +81,7 @@ USceneComponent *AMythicStable::GetWidgetAttachmentComponent_Implementation() co
 }
 
 bool AMythicStable::GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const {
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
-    OutInteractionData.PrimaryInteractionName = PrimaryInteractionName;
+    OutInteractionData.PrimaryAction = InteractionAction;
     return true;
 }
 

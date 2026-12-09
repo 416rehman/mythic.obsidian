@@ -2,27 +2,45 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Input/CommonGenericInputActionDataTable.h"
 #include "UObject/Interface.h"
 #include "IMythicInteractable.generated.h"
 
 class UUserWidget;
 
 USTRUCT(BlueprintType)
+struct FMythicInteractionAction {
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interaction")
+    FText Label;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interaction", meta = (ClampMin = "0.0", Units = "s"))
+    float HoldDurationSeconds = 0.0f;
+
+    /** Whether the offered action can run for this player. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interaction")
+    bool bAvailable = true;
+
+    /** Player-facing reason when an offered action is blocked by a known condition. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interaction", meta = (EditCondition = "!bAvailable"))
+    FText UnavailableReason;
+
+    bool IsOffered() const {
+        return !Label.IsEmpty() && FMath::IsFinite(HoldDurationSeconds) && HoldDurationSeconds >= 0.0f;
+    }
+
+    bool IsAvailable() const { return bAvailable && IsOffered(); }
+};
+
+USTRUCT(BlueprintType)
 struct FMythicInteractionData {
     GENERATED_BODY()
 
-    // The data table to use for the interactable
     UPROPERTY(BlueprintReadWrite)
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
+    FMythicInteractionAction PrimaryAction;
 
-    // The name of the primary interaction
     UPROPERTY(BlueprintReadWrite)
-    FName PrimaryInteractionName;
-
-    // The name of the secondary interaction
-    UPROPERTY(BlueprintReadWrite)
-    FName SecondaryInteractionName;
+    FMythicInteractionAction SecondaryAction;
 
     // The complimentary widget to display along with the interaction UI
     UPROPERTY(BlueprintReadWrite)
@@ -51,7 +69,7 @@ public:
     UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Interactable")
     USceneComponent* GetWidgetAttachmentComponent() const;
 
-    // Get the interaction data for this interactable. Return true/false to indicate if the interaction is possible at this time or not.
+    /** Returns true to offer interaction data, including actions with an explicit unavailable reason. */
     UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Interactable")
     bool GetInteractionData(AActor* Interactor, FMythicInteractionData& OutInteractionData) const;
 

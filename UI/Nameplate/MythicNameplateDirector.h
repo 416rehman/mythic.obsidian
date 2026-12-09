@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/OverlapResult.h"
 #include "Subsystems/LocalPlayerSubsystem.h"
 #include "Tickable.h"
 #include "UI/Nameplate/MythicEntityInspectTypes.h"
@@ -9,6 +10,8 @@
 #include "MythicNameplateDirector.generated.h"
 
 class AMythicPlayerState;
+class APawn;
+class APlayerController;
 class UMythicContextActionDefinition;
 class UMythicEntityActionGrantComponent;
 class UMythicEntityAttentionSubsystem;
@@ -21,6 +24,7 @@ class UMythicNameplateLayer;
 class UMythicNameplatePolicy;
 class UMythicRoleDatabase;
 class UMythicUserSettings;
+class USceneComponent;
 class UDataTable;
 class UMythicEntityCombatPresentationComponent;
 struct FStreamableHandle;
@@ -84,6 +88,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Nameplate|Context Actions")
     bool GetFocusedActionRailProjection(
         FMythicNameplateActionRailProjection &OutProjection) const;
+    const FMythicNameplateActionRailProjection *GetDisplayedInteractionActionRail() const;
 
     /**
      * Executes one available action from the current exact Focus projection. The local DTO supplies only the opaque
@@ -92,8 +97,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Nameplate|Context Actions")
     bool ExecuteFocusedContextAction(FGameplayTag ActionTag);
 
-    /** Starts the local and authority hold handshake for the exact current Focus action; tap actions return false. */
-    bool BeginFocusedContextActionHold(FGameplayTag ActionTag);
+    bool ExecuteDisplayedInteractionAction(bool bHold, FMythicEntityPresentationInstance Subject,
+                                           FGameplayTag ActionTag, uint32 OfferRevision);
+    bool BeginDisplayedInteractionHold();
 
     /** Cancels the matching local and authority hold handshake; unrelated action holds remain untouched. */
     void CancelFocusedContextActionHold(FGameplayTag ActionTag);
@@ -217,6 +223,38 @@ private:
         bool bAvailable = false;
     };
 
+    struct FInteractableMarkerKey {
+        TWeakObjectPtr<UObject> Object;
+        FMythicEntityPresentationInstance Instance;
+        FGuid HarvestNode;
+
+        bool operator==(const FInteractableMarkerKey &Other) const {
+            return Object == Other.Object && Instance == Other.Instance && HarvestNode == Other.HarvestNode;
+        }
+
+        friend uint32 GetTypeHash(const FInteractableMarkerKey &Key) {
+            return HashCombineFast(GetTypeHash(Key.Object),
+                HashCombineFast(GetTypeHash(Key.Instance), GetTypeHash(Key.HarvestNode)));
+        }
+    };
+
+    struct FInteractableMarkerSource {
+        FInteractableMarkerKey Key;
+        TWeakObjectPtr<USceneComponent> LegacyAnchor;
+        TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation;
+        FVector LegacyAnchorOffset = FVector::ZeroVector;
+        FVector WorldAnchor = FVector::ZeroVector;
+        double DistanceSquared = 0.0;
+        int32 HarvestInstanceIndex = INDEX_NONE;
+    };
+
+    struct FInteractableMarkerVisibility {
+        FVector ViewLocation = FVector::ZeroVector;
+        FVector WorldAnchor = FVector::ZeroVector;
+        double SampleSeconds = 0.0;
+        bool bVisible = false;
+    };
+
     void EnsureRuntimeBindings();
     void BindUserSettings(UMythicUserSettings *InSettings);
     void UnbindUserSettings();
@@ -249,6 +287,13 @@ private:
     void CommitBoundedEntries(TArray<FProjectionEntry> &Candidates,
                               double NowSeconds);
     void UpdateActivePlacements();
+    void RestoreWorldInteractionPrompts() const;
+    bool ExecuteProjectedContextAction(FMythicEntityPresentationInstance Subject,
+                                       FMythicNameplateActionProjection Action);
+    void ScanInteractableMarkers(APlayerController &Controller, const APawn &Pawn,
+                                 const FVector &CameraLocation, double NowSeconds, float MarkerRange);
+    void UpdateInteractableMarkers(UMythicNameplateLayer &Layer, APlayerController &Controller,
+                                   const FVector &CameraLocation, double NowSeconds);
     void PublishProjectionRevision();
     void RebuildInspectProjection();
     bool BuildInspectProjection(FMythicEntityInspectProjection &OutProjection);
@@ -282,7 +327,7 @@ private:
         EMythicKnownRelationshipBand Band);
     static FText ResolveStandingBand(EMythicKnownStandingBand Band);
 
-    void GatherActions(const FMythicEntityPresentationInstance &Subject,
+    void GatherActions(const FMythicEntityPresentationInstance &Subject, AActor *SubjectActor,
                        TArray<FActionCandidate> &OutActions,
                        bool &OutPromotesContext,
                        bool &OutCanAssist);
@@ -351,6 +396,10 @@ private:
     FDelegateHandle InspectPageDeactivatedHandle;
 
     TArray<FProjectionEntry> ActiveEntries;
+    TArray<FOverlapResult> MarkerOverlapScratch;
+    TArray<FInteractableMarkerSource> InteractableMarkerSources;
+    TArray<FMythicInteractableMarker> InteractableMarkers;
+    TMap<FInteractableMarkerKey, FInteractableMarkerVisibility> InteractableMarkerVisibility;
     TSet<FPrimaryAssetId> RequestedPrimaryAssets;
     TMap<FPrimaryAssetId, TSharedPtr<FStreamableHandle>> PendingPrimaryAssetLoads;
     TSharedPtr<FStreamableHandle> SemanticDatabaseLoad;
@@ -363,10 +412,13 @@ private:
     FMythicEntityInspectProjection CurrentInspectProjection;
     FMythicNameplateRenderPreferences RenderPreferences;
     FPendingLocalContextActionHold PendingLocalContextActionHold;
+    FMythicEntityPresentationInstance ExpandingActionRailInstance;
 
     uint32 ProjectionRevision = 0;
     uint32 InspectRevision = 0;
     double PendingAmbientWhisperChallengerSinceSeconds = 0.0;
+    double LastInteractableMarkerScanSeconds = -DBL_MAX;
+    double ActionRailExpansionStartSeconds = 0.0;
     bool bProjectionRefreshRequested = true;
     bool bPresentationLayerNeedsFullSync = false;
     bool bSemanticDatabasesRequested = false;

@@ -17,7 +17,6 @@ class USceneComponent;
 class USphereComponent;
 class UInventoryProfile;
 class UMythicCorpseConfig;
-class UCommonGenericInputActionDataTable;
 class AMythicPlayerController;
 
 USTRUCT(BlueprintType)
@@ -179,15 +178,11 @@ protected:
 
     // Interaction prompt data (same shape as the storage container).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Search", "Search")};
 
+    /** Secondary action for an unskinned creature corpse. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName PrimaryInteractionName = FName("Search");
-
-    // Offered as the corpse's SECONDARY interaction ONLY while it is skinnable (a creature body, not yet skinned). A
-    // DataTable row of this name in InputActionDataTable supplies the prompt's icon/label. Hunting F2.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName SkinInteractionName = FName("Skin");
+    FMythicInteractionAction SkinAction{NSLOCTEXT("MythicInteraction", "Skin", "Skin"), 1.0f};
 
     // Squared distance within which a player may open / loot. <= 0 disables the range gate. Mirrors the container.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Corpse")

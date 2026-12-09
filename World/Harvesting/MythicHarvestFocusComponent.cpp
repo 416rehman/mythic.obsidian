@@ -3,17 +3,16 @@
 #include "Engine/OverlapResult.h"
 
 #include "Components/WidgetComponent.h"
+#include "AbilitySystemComponent.h"
 #include "Mythic/Mythic.h"
 #include "World/Harvesting/MythicHarvestPromptWidget.h"
 #include "UI/Settings/MythicUserSettings.h"
 
-#include "EnhancedInputComponent.h"
-#include "EnhancedInputSubsystems.h"
-#include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
+#include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "Input/MythicControlsComponent.h"
 #include "InputAction.h"
-#include "InputMappingContext.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/HarvestToolFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
@@ -21,7 +20,6 @@
 #include "Player/MythicPlayerController.h"
 #include "Resources/MythicResourceISM.h"
 #include "TimerManager.h"
-#include "UI/HUD/MythicHudNotice.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
 #include "World/Harvesting/MythicHarvestSettings.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
@@ -29,13 +27,14 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicHarvestFocusComponent)
 
 namespace {
-constexpr double MinimumFocusLossGraceSeconds = 0.15;
+constexpr double HarvestEquipTimeoutSeconds = 5.0;
 
-static bool HasFocusLineOfSight(UWorld &World,
+bool HasFocusLineOfSight(const UWorld &World,
                                 const UMythicHarvestSettings &Settings,
                                 const FVector &ViewOrigin,
                                 const FVector &ToAnchor, double ViewDistance,
                                 const UMythicResourceISM &Resource,
+                                const int32 InstanceIndex,
                                 const FCollisionQueryParams &QueryParams) {
     const double SightLength =
         ViewDistance - Settings.FocusLineOfSightSlackCentimeters;
@@ -49,7 +48,12 @@ static bool HasFocusLineOfSight(UWorld &World,
             Settings.LineOfSightTraceChannel.GetValue(), QueryParams)) {
         return true;
     }
-    return SightHit.GetComponent() == &Resource;
+    return SightHit.GetComponent() == &Resource && SightHit.Item == InstanceIndex;
+}
+
+double GetMinimumFocusViewDot(const UMythicHarvestSettings &Settings) {
+    return FMath::Cos(FMath::DegreesToRadians(
+        static_cast<double>(FMath::Clamp(Settings.FocusMaxViewAngleDegrees, 1.0f, 179.0f))));
 }
 
 struct FMythicHarvestFocusCandidate {
@@ -68,6 +72,19 @@ struct FMythicHarvestRuntimeToolCandidate {
     TWeakObjectPtr<const UHarvestToolFragment> HarvestFragment;
     TWeakObjectPtr<const UDurabilityFragment> DurabilityFragment;
 };
+
+int32 FindToolEquipmentSlot(const UMythicInventoryComponent &Inventory,
+                            UMythicItemInstance *Item) {
+    const TArray<FMythicInventorySlotEntry> &Slots = Inventory.GetAllSlots();
+    for (int32 SlotIndex = 0; SlotIndex < Slots.Num(); ++SlotIndex) {
+        const FMythicInventorySlotEntry &Slot = Slots[SlotIndex];
+        if (!Slot.SlottedItemInstance && Slot.AppliesEquipmentEffects()
+            && Inventory.CanSlotAcceptItem(SlotIndex, Item, true)) {
+            return SlotIndex;
+        }
+    }
+    return INDEX_NONE;
+}
 
 bool IsFiniteVector(const FVector &Value) {
     return FMath::IsFinite(Value.X) && FMath::IsFinite(Value.Y)
@@ -245,7 +262,6 @@ void UMythicHarvestFocusComponent::BeginPlay() {
         return;
     }
 
-    ResolveInputAssets();
     const UMythicHarvestSettings *Settings =
         GetDefault<UMythicHarvestSettings>();
     if (!Settings || !FMath::IsFinite(Settings->FocusScanIntervalSeconds)
@@ -266,108 +282,14 @@ void UMythicHarvestFocusComponent::EndPlay(
         GetWorld()->GetTimerManager().ClearTimer(FocusScanTimerHandle);
     }
     ClearFocus();
-    if (bInputBindingInstalled && BoundInputComponent.IsValid()) {
-        BoundInputComponent->RemoveBindingByHandle(InputBindingHandle);
-    }
     if (PromptWidgetComponent) {
         PromptWidgetComponent->SetWidget(nullptr);
         PromptWidgetComponent->DestroyComponent();
         PromptWidgetComponent = nullptr;
     }
     PromptWidget = nullptr;
-    bInputBindingInstalled = false;
-    InputBindingHandle = 0;
-    BoundInputComponent.Reset();
-    InputSubsystem.Reset();
-    bEquipRequestSent = false;
 
     Super::EndPlay(EndPlayReason);
-}
-
-void UMythicHarvestFocusComponent::InitializeLocalInput(
-    UInputComponent *InputComponent) {
-    AMythicPlayerController *Controller =
-        Cast<AMythicPlayerController>(GetOwner());
-    UEnhancedInputComponent *EnhancedInput =
-        Cast<UEnhancedInputComponent>(InputComponent);
-    if (!Controller || !Controller->IsLocalPlayerController() || !EnhancedInput) {
-        return;
-    }
-
-    OwnerController = Controller;
-    if (Controller->ControlsComponent) return;
-    ResolveInputAssets();
-    if (!ResolvedContextInteractAction || !ResolvedContextMappingContext) {
-        return;
-    }
-    const bool bMappingContainsAction =
-        ResolvedContextMappingContext->GetMappings().ContainsByPredicate(
-            [this](const FEnhancedActionKeyMapping &Mapping) {
-                return Mapping.Action == ResolvedContextInteractAction;
-            });
-    if (!bMappingContainsAction) {
-        return;
-    }
-
-    if (bInputBindingInstalled && BoundInputComponent == EnhancedInput) {
-        return;
-    }
-    if (bInputBindingInstalled && BoundInputComponent.IsValid()) {
-        BoundInputComponent->RemoveBindingByHandle(InputBindingHandle);
-    }
-
-    FEnhancedInputActionEventBinding &Binding = EnhancedInput->BindAction(
-        ResolvedContextInteractAction, ETriggerEvent::Started, this,
-        &UMythicHarvestFocusComponent::HandleContextInteractStarted);
-    InputBindingHandle = Binding.GetHandle();
-    bInputBindingInstalled = true;
-    BoundInputComponent = EnhancedInput;
-    SetContextMappingActive(CurrentFocus.bHasFocus);
-}
-
-void UMythicHarvestFocusComponent::ResolveInputAssets() {
-    if (ResolvedContextInteractAction && ResolvedContextMappingContext
-        && InputSubsystem.IsValid()) {
-        return;
-    }
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
-    AMythicPlayerController *Controller = OwnerController.Get();
-    ULocalPlayer *LocalPlayer = Controller ? Controller->GetLocalPlayer() : nullptr;
-    if (!Settings || !LocalPlayer
-        || Settings->ContextInteractAction.IsNull()
-        || Settings->ContextMappingContext.IsNull()) {
-        return;
-    }
-
-    ResolvedContextInteractAction =
-        Settings->ContextInteractAction.LoadSynchronous();
-    ResolvedContextMappingContext =
-        Settings->ContextMappingContext.LoadSynchronous();
-    InputSubsystem =
-        LocalPlayer->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>();
-}
-
-void UMythicHarvestFocusComponent::SetContextMappingActive(
-    const bool bActive) {
-    ResolveInputAssets();
-    UEnhancedInputLocalPlayerSubsystem *Subsystem = InputSubsystem.Get();
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
-    if (!Subsystem || !Settings || !ResolvedContextMappingContext) {
-        bMappingContextInstalled = false;
-        return;
-    }
-
-    if (bActive && !bMappingContextInstalled) {
-        Subsystem->AddMappingContext(ResolvedContextMappingContext,
-                                     Settings->ContextMappingPriority);
-        bMappingContextInstalled = true;
-    }
-    else if (!bActive && bMappingContextInstalled) {
-        Subsystem->RemoveMappingContext(ResolvedContextMappingContext);
-        bMappingContextInstalled = false;
-    }
 }
 
 void UMythicHarvestFocusComponent::RefreshLocalFocus() {
@@ -417,13 +339,10 @@ void UMythicHarvestFocusComponent::RefreshLocalFocus() {
         Overlaps, PawnLocation, FQuat::Identity, ObjectQuery,
         FCollisionShape::MakeSphere(static_cast<float>(FocusReach)), QueryParams);
 
-    const double MinimumViewDot = FMath::Cos(FMath::DegreesToRadians(
-        static_cast<double>(FMath::Clamp(Settings->FocusMaxViewAngleDegrees,
-                                         1.0f, 179.0f))));
+    const double MinimumViewDot = GetMinimumFocusViewDot(*Settings);
 
     FMythicHarvestFocusCandidate BestCandidate;
     bool bHasBestCandidate = false;
-    bool bSawCurrentFocus = false;
     TSet<uint64> SeenRuntimeInstances;
     TSet<const UMythicResourceISM *> SeenResources;
     for (const FOverlapResult &Overlap : Overlaps) {
@@ -487,7 +406,13 @@ void UMythicHarvestFocusComponent::RefreshLocalFocus() {
             if (Settings->bRequireFocusLineOfSight
                 && !HasFocusLineOfSight(*World, *Settings, ViewOrigin,
                                         ToAnchorFromView, ViewDistance,
-                                        *Resource, QueryParams)) {
+                                        *Resource, InstanceIndex, QueryParams)) {
+                continue;
+            }
+
+            FHitResult Contact;
+            if (!Resource->ResolveHarvestContact(*ControlledPawn, NodeId, Contact)
+                || !Resource->IsInHarvestFacing(*ControlledPawn, Contact.ImpactPoint)) {
                 continue;
             }
 
@@ -500,7 +425,6 @@ void UMythicHarvestFocusComponent::RefreshLocalFocus() {
                 && FocusedNodeId == NodeId
                 && FocusedPrimitiveInstanceId == PrimitiveInstanceId;
             if (bIsCurrent) {
-                bSawCurrentFocus = true;
                 Score -= static_cast<double>(Settings->FocusStickinessBonus);
             }
 
@@ -515,57 +439,60 @@ void UMythicHarvestFocusComponent::RefreshLocalFocus() {
         }
     }
 
-    const double NowSeconds = World->GetTimeSeconds();
-    if (bSawCurrentFocus) {
-        LastFocusedSeenTimeSeconds = NowSeconds;
-    }
     if (bHasBestCandidate && BestCandidate.Resource.IsValid()) {
         ApplyFocusedInstance(*BestCandidate.Resource.Get(),
                              BestCandidate.PrimitiveInstanceId,
                              BestCandidate.NodeId,
                              BestCandidate.AnchorLocation);
-        LastFocusedSeenTimeSeconds = NowSeconds;
-        return;
-    }
-
-    const double GraceSeconds = FMath::Max(
-        MinimumFocusLossGraceSeconds,
-        static_cast<double>(Settings->FocusScanIntervalSeconds) * 2.0);
-    FVector RetainedAnchor;
-    if (LastFocusedSeenTimeSeconds >= 0.0
-        && NowSeconds - LastFocusedSeenTimeSeconds <= GraceSeconds
-        && IsFocusedInstanceStillValid(&RetainedAnchor)) {
-        FocusedAnchorLocation = RetainedAnchor;
-        RefreshFocusedPresentation();
         return;
     }
     ClearFocus();
 }
 
-bool UMythicHarvestFocusComponent::IsFocusedInstanceStillValid(
-    FVector *OutAnchorLocation) const {
-    UMythicResourceISM *Resource = FocusedResource.Get();
-    if (!Resource || !Resource->HarvestableDefinition
-        || !FocusedNodeId.IsValid() || !FocusedPrimitiveInstanceId.IsValid()) {
+FMythicHarvestNodeId UMythicHarvestFocusComponent::GetReadyHarvestTarget(
+    FGuid &OutToolItemGuid) const {
+    OutToolItemGuid.Invalidate();
+    if (bHarvestInteractionPromptSuppressed || !CurrentFocus.bCanHarvest
+        || !SelectedToolItemGuid.IsValid() || !IsFocusedTargetReachable()) {
+        return {};
+    }
+    OutToolItemGuid = SelectedToolItemGuid;
+    return FocusedNodeId;
+}
+
+bool UMythicHarvestFocusComponent::IsFocusedTargetReachable() const {
+    const AMythicPlayerController *Controller = OwnerController.Get();
+    const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
+    const UMythicResourceISM *Resource = FocusedResource.Get();
+    if (!Resource || !Pawn) {
         return false;
     }
 
-    FPrimitiveInstanceId ResolvedPrimitiveId;
-    if (!Resource->ResolvePrimitiveInstanceId(FocusedNodeId,
-                                               ResolvedPrimitiveId)
-        || !(ResolvedPrimitiveId == FocusedPrimitiveInstanceId)) {
+    FHitResult Contact;
+    if (!Resource->ResolveHarvestContact(*Pawn, FocusedNodeId, Contact)
+        || !Resource->IsInHarvestFacing(*Pawn, Contact.ImpactPoint)) {
         return false;
     }
-    const int32 CurrentIndex =
-        Resource->GetInstanceIndexForId(ResolvedPrimitiveId);
-    FTransform InstanceTransform;
-    if (CurrentIndex == INDEX_NONE
-        || !Resource->GetInstanceTransform(CurrentIndex, InstanceTransform, true)
-        || !IsFiniteVector(InstanceTransform.GetLocation())) {
+
+    FVector ViewOrigin;
+    FRotator ViewRotation;
+    Controller->GetPlayerViewPoint(ViewOrigin, ViewRotation);
+    const UMythicHarvestSettings *Settings = GetDefault<UMythicHarvestSettings>();
+    const FVector ToAnchor = FocusedAnchorLocation - ViewOrigin;
+    const double ViewDistance = ToAnchor.Size();
+    if (!FMath::IsFinite(ViewDistance) || ViewDistance <= KINDA_SMALL_NUMBER
+        || !(FVector::DotProduct(ToAnchor / ViewDistance, ViewRotation.Vector())
+            >= GetMinimumFocusViewDot(*Settings))) {
         return false;
     }
-    if (OutAnchorLocation) {
-        *OutAnchorLocation = InstanceTransform.GetLocation();
+    if (Settings->bRequireFocusLineOfSight) {
+        const FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(MythicHarvestFocus),
+                                                false, Pawn);
+        if (!HasFocusLineOfSight(*Pawn->GetWorld(), *Settings, ViewOrigin,
+                                ToAnchor, ViewDistance, *Resource, Contact.Item,
+                                QueryParams)) {
+            return false;
+        }
     }
     return true;
 }
@@ -575,14 +502,18 @@ void UMythicHarvestFocusComponent::ApplyFocusedInstance(
     const FPrimitiveInstanceId PrimitiveInstanceId,
     const FMythicHarvestNodeId &NodeId,
     const FVector &AnchorLocation) {
+    const bool bNodeChanged = FocusedNodeId != NodeId;
+    if (PromptWidget && bNodeChanged) {
+        PromptWidget->ResetUnavailableFeedback();
+    }
     FocusedResource = &Resource;
     FocusedPrimitiveInstanceId = PrimitiveInstanceId;
     FocusedNodeId = NodeId;
     FocusedAnchorLocation = AnchorLocation;
-    RefreshFocusedPresentation();
+    RefreshFocusedPresentation(bNodeChanged);
 }
 
-void UMythicHarvestFocusComponent::RefreshFocusedPresentation() {
+void UMythicHarvestFocusComponent::RefreshFocusedPresentation(const bool bNodeChanged) {
     UMythicResourceISM *Resource = FocusedResource.Get();
     const UMythicHarvestableDefinition *Definition =
         Resource ? Resource->HarvestableDefinition.Get() : nullptr;
@@ -631,15 +562,24 @@ void UMythicHarvestFocusComponent::RefreshFocusedPresentation() {
 
     int32 SelectedCandidateIndex = INDEX_NONE;
     int32 EquipCandidateIndex = INDEX_NONE;
-    const EMythicHarvestFocusAvailability Availability =
+    EMythicHarvestFocusAvailability Availability =
         FMythicHarvestFocusRules::EvaluateToolSelection(
             Definition->RequiredToolType, Definition->MinimumToolTier,
             EligibilityProbes, SelectedCandidateIndex, EquipCandidateIndex);
+    if (Availability == EMythicHarvestFocusAvailability::EquipRequired) {
+        const FMythicHarvestRuntimeToolCandidate &Candidate = RuntimeCandidates[EquipCandidateIndex];
+        if (FindToolEquipmentSlot(*Candidate.Inventory.Get(), Candidate.Item.Get()) == INDEX_NONE) {
+            Availability = EMythicHarvestFocusAvailability::InvalidSource;
+        }
+    }
 
     FMythicHarvestFocusPresentation NewPresentation;
     NewPresentation.bHasFocus = true;
     NewPresentation.Availability = Availability;
-    NewPresentation.ContextAction = ResolvedContextInteractAction;
+    if (Controller->ControlsComponent) {
+        NewPresentation.ContextAction = const_cast<UInputAction *>(
+            Controller->ControlsComponent->GetInputAction(EMythicControl::Primary));
+    }
     NewPresentation.HarvestableDefinition =
         const_cast<UMythicHarvestableDefinition *>(Definition);
     NewPresentation.RequiredToolType = Definition->RequiredToolType;
@@ -662,21 +602,14 @@ void UMythicHarvestFocusComponent::RefreshFocusedPresentation() {
     }
     NewPresentation.bCanHarvest =
         Availability == EMythicHarvestFocusAvailability::Ready;
-    if (Availability != EMythicHarvestFocusAvailability::EquipRequired) {
-        bEquipRequestSent = false;
-    }
 
     const FText ToolName = GetToolDisplayName(Definition->RequiredToolType);
     switch (Availability) {
         case EMythicHarvestFocusAvailability::Ready:
+        case EMythicHarvestFocusAvailability::EquipRequired:
             NewPresentation.PromptText = FText::Format(
                 NSLOCTEXT("MythicHarvestFocus", "ReadyPrompt", "{0} {1}"),
                 Definition->HarvestVerb, Definition->DisplayName);
-            break;
-        case EMythicHarvestFocusAvailability::EquipRequired:
-            NewPresentation.PromptText = FText::Format(
-                NSLOCTEXT("MythicHarvestFocus", "EquipPrompt", "Equip {0}"),
-                ToolName);
             break;
         case EMythicHarvestFocusAvailability::ToolTierTooLow:
             NewPresentation.PromptText = FText::Format(
@@ -702,149 +635,112 @@ void UMythicHarvestFocusComponent::RefreshFocusedPresentation() {
             break;
     }
 
-    const bool bHadFocus = CurrentFocus.bHasFocus;
-    if (!PresentationsEqual(CurrentFocus, NewPresentation)) {
+    const UMythicUserSettings *UserSettings = UMythicUserSettings::Get();
+    const bool bPromptsAllowed = !UserSettings || UserSettings->GetShowHarvestPrompts();
+    const bool bPromptPreferenceChanged = bPromptsAllowed != bHarvestPromptsAllowed;
+    const bool bPromptOwnerChanged = PromptWidgetComponent
+        && PromptWidgetComponent->GetOwner() != Controller->GetPawn().Get();
+    bHarvestPromptsAllowed = bPromptsAllowed;
+
+    const bool bPresentationChanged = !PresentationsEqual(CurrentFocus, NewPresentation);
+    if (bPresentationChanged) {
         CurrentFocus = MoveTemp(NewPresentation);
-        UpdatePromptPresentation(CurrentFocus);
+    }
+    if (bPresentationChanged || bNodeChanged || bPromptPreferenceChanged || bPromptOwnerChanged) {
+        UpdatePromptPresentation();
+    }
+    if (bPresentationChanged) {
         OnFocusChanged.Broadcast(CurrentFocus);
     }
-    if (!bHadFocus) {
-        SetContextMappingActive(true);
-    }
 }
 
-void UMythicHarvestFocusComponent::HandleContextInteractStarted() {
-    AMythicPlayerController *Controller = OwnerController.Get();
-    if (!Controller || !Controller->IsLocalPlayerController()
-        || !CurrentFocus.bHasFocus) {
-        return;
+bool UMythicHarvestFocusComponent::TryHandlePrimaryPress() {
+    if (bHarvestInteractionPromptSuppressed) {
+        return false;
+    }
+    if (PendingHarvestEquip.IsSet()) {
+        return true;
+    }
+    if (CurrentFocus.IsUnavailable()) {
+        return CurrentFocus.ContextAction && PromptWidget && GetDisplayedHarvestNode().IsValid()
+            && IsFocusedTargetReachable() && PromptWidget->TryPlayUnavailableFeedback();
+    }
+    if (CurrentFocus.Availability != EMythicHarvestFocusAvailability::EquipRequired
+        || !IsFocusedTargetReachable()) {
+        return false;
     }
 
-    RefreshFocusedPresentation();
-    // The attack input swings the slotted tool itself, so the only thing this
-    // contextual key can still do is put a carried tool into its slot.
-    if (CurrentFocus.Availability
-        == EMythicHarvestFocusAvailability::EquipRequired) {
-        if (!RequestEquipFocusedTool()) {
-            RaiseUnavailableNotice(
-                EMythicHarvestFocusAvailability::InvalidSource);
-        }
-        return;
-    }
-    if (!CurrentFocus.bCanHarvest) {
-        RaiseUnavailableNotice(CurrentFocus.Availability);
-    }
-}
-
-bool UMythicHarvestFocusComponent::TryControlsInteraction() {
-    if (!CurrentFocus.bHasFocus) return false;
-    HandleContextInteractStarted();
-    return true;
-}
-
-bool UMythicHarvestFocusComponent::RequestEquipFocusedTool() {
     AMythicPlayerController *Controller = OwnerController.Get();
     UMythicInventoryComponent *SourceInventory = SelectedToolInventory.Get();
-    if (!Controller || !Controller->IsLocalPlayerController()
-        || !SourceInventory || !SelectedToolItemGuid.IsValid()
-        || bEquipRequestSent) {
-        return false;
-    }
-
-    const TArray<FMythicInventorySlotEntry> &SourceSlots =
-        SourceInventory->GetAllSlots();
-    if (!SourceSlots.IsValidIndex(SelectedToolSlotIndex)
+    UMythicItemInstance *Item = SourceInventory ? SourceInventory->GetItem(SelectedToolSlotIndex) : nullptr;
+    if (!Controller || !Item || !SelectedToolItemGuid.IsValid()
+        || Item->GetItemInstanceGuid() != SelectedToolItemGuid
         || !SourceInventory->CanPlayerTakeFromSlot(SelectedToolSlotIndex)) {
-        return false;
+        return true;
     }
-    UMythicItemInstance *Item =
-        SourceSlots[SelectedToolSlotIndex].SlottedItemInstance.Get();
-    if (!Item || Item->GetItemInstanceGuid() != SelectedToolItemGuid) {
-        return false;
-    }
-
-    UMythicInventoryComponent *TargetInventory = nullptr;
-    int32 TargetSlotIndex = INDEX_NONE;
-    for (UMythicInventoryComponent *Inventory :
-         Controller->GetAllInventoryComponents()) {
-        if (!Inventory) {
-            continue;
-        }
-        const TArray<FMythicInventorySlotEntry> &Slots =
-            Inventory->GetAllSlots();
-        for (int32 SlotIndex = 0; SlotIndex < Slots.Num(); ++SlotIndex) {
-            const FMythicInventorySlotEntry &Slot = Slots[SlotIndex];
-            if (Slot.SlottedItemInstance || !Slot.AppliesEquipmentEffects()
-                || !Inventory->CanSlotAcceptItem(SlotIndex, Item, true)) {
-                continue;
-            }
-            TargetInventory = Inventory;
-            TargetSlotIndex = SlotIndex;
-            break;
-        }
-        if (TargetInventory) {
-            break;
-        }
-    }
-    if (!TargetInventory) {
-        return false;
+    const int32 EquipmentSlot = FindToolEquipmentSlot(*SourceInventory, Item);
+    if (EquipmentSlot == INDEX_NONE) {
+        return true;
     }
 
-    bEquipRequestSent = true;
-    Controller->ServerMoveItemBetweenInventories(
-        SourceInventory, SelectedToolSlotIndex, TargetInventory,
-        TargetSlotIndex);
+    FMythicPendingHarvestEquip &Pending = PendingHarvestEquip.Emplace();
+    Pending.NodeId = FocusedNodeId;
+    Pending.ToolItemGuid = SelectedToolItemGuid;
+    Pending.ExpiryTime = GetWorld()->GetTimeSeconds() + HarvestEquipTimeoutSeconds;
+    const int64 RequestId = Controller->SubmitInventoryMoveBySlots(
+        SourceInventory, SelectedToolSlotIndex, SourceInventory, EquipmentSlot);
+    if (RequestId <= 0) {
+        CancelAutoEquipHarvest();
+    }
+    else if (PendingHarvestEquip.IsSet()) {
+        PendingHarvestEquip->InventoryRequestId = RequestId;
+    }
     return true;
 }
 
-void UMythicHarvestFocusComponent::RaiseUnavailableNotice(
-    const EMythicHarvestFocusAvailability Availability) const {
+FGameplayAbilitySpecHandle UMythicHarvestFocusComponent::TakeAutoEquippedHarvestAttack(
+    const UAbilitySystemComponent &ASC) {
+    if (!PendingHarvestEquip.IsSet()) {
+        return {};
+    }
     AMythicPlayerController *Controller = OwnerController.Get();
-    const UMythicHarvestableDefinition *Definition =
-        CurrentFocus.HarvestableDefinition;
-    if (!Controller || !Controller->IsLocalPlayerController() || !Definition) {
-        return;
+    FMythicPendingHarvestEquip &Pending = PendingHarvestEquip.GetValue();
+    if (!Controller || Controller->IsGameplayAbilityInputBlocked()
+        || GetWorld()->GetTimeSeconds() >= Pending.ExpiryTime
+        || FocusedNodeId != Pending.NodeId || !IsFocusedTargetReachable()) {
+        CancelAutoEquipHarvest();
+        return {};
     }
 
-    const FText ToolName = GetToolDisplayName(Definition->RequiredToolType);
-    FMythicHudNotice Notice;
-    Notice.Kind = EMythicNoticeKind::Warning;
-    Notice.Accent = FLinearColor(0.95f, 0.55f, 0.18f);
-    switch (Availability) {
-        case EMythicHarvestFocusAvailability::EquipRequired:
-            Notice.Text = FText::Format(
-                NSLOCTEXT("MythicHarvestFocus", "EquipNotice", "Equip {0}"),
-                ToolName);
-            Notice.StackKey = FName(TEXT("Harvest.EquipTool"));
-            break;
-        case EMythicHarvestFocusAvailability::ToolTierTooLow:
-            Notice.Text = FText::Format(
-                NSLOCTEXT("MythicHarvestFocus", "TierNotice",
-                          "Requires Tier {0} {1}"),
-                FormatTier(Definition->MinimumToolTier), ToolName);
-            Notice.StackKey = FName(TEXT("Harvest.ToolTierTooLow"));
-            break;
-        case EMythicHarvestFocusAvailability::ToolBroken:
-            Notice.Text = FText::Format(
-                NSLOCTEXT("MythicHarvestFocus", "BrokenNotice", "Repair {0}"),
-                ToolName);
-            Notice.StackKey = FName(TEXT("Harvest.ToolBroken"));
-            break;
-        case EMythicHarvestFocusAvailability::RequiresTool:
-            Notice.Text = FText::Format(
-                NSLOCTEXT("MythicHarvestFocus", "RequiresNotice", "Requires {0}"),
-                ToolName);
-            Notice.StackKey = FName(TEXT("Harvest.RequiresTool"));
-            break;
-        case EMythicHarvestFocusAvailability::InvalidSource:
-        default:
-            Notice.Text = NSLOCTEXT(
-                "MythicHarvestFocus", "InvalidSourceNotice",
-                "Harvest action is not ready");
-            Notice.StackKey = FName(TEXT("Harvest.InvalidSource"));
-            break;
+    if (Pending.InventoryRequestId > 0) {
+        FMythicInventoryActionReceipt Receipt;
+        if (!Controller->ConsumeReceivedInventoryActionReceipt(Pending.InventoryRequestId, Receipt)) {
+            return {};
+        }
+        if (!Receipt.WasSuccessful()) {
+            CancelAutoEquipHarvest();
+            return {};
+        }
+        Pending.InventoryRequestId = 0;
     }
-    Controller->RaiseHudNotice(Notice);
+
+    // The move receipt and the newly granted ability spec can arrive in either order.
+    if (!CurrentFocus.bCanHarvest || SelectedToolItemGuid != Pending.ToolItemGuid) {
+        return {};
+    }
+    const FGameplayAbilitySpecHandle Handle =
+        UMythicWeaponAttackAbility::FindHarvestAttackSpec(ASC, Pending.ToolItemGuid);
+    const FGameplayAbilitySpec *Spec = Handle.IsValid() ? ASC.FindAbilitySpecFromHandle(Handle) : nullptr;
+    if (!Spec || !Spec->Ability || !ASC.AbilityActorInfo.IsValid()
+        || !Spec->Ability->CanActivateAbility(Handle, ASC.AbilityActorInfo.Get())) {
+        return {};
+    }
+    CancelAutoEquipHarvest();
+    return Handle;
+}
+
+void UMythicHarvestFocusComponent::CancelAutoEquipHarvest() {
+    PendingHarvestEquip.Reset();
 }
 
 void UMythicHarvestFocusComponent::ClearFocus() {
@@ -852,23 +748,62 @@ void UMythicHarvestFocusComponent::ClearFocus() {
     FocusedPrimitiveInstanceId = FPrimitiveInstanceId();
     FocusedNodeId = FMythicHarvestNodeId();
     FocusedAnchorLocation = FVector::ZeroVector;
-    LastFocusedSeenTimeSeconds = -1.0;
     SelectedToolInventory.Reset();
     SelectedToolSlotIndex = INDEX_NONE;
     SelectedToolItemGuid = FGuid();
-    bEquipRequestSent = false;
-    SetContextMappingActive(false);
+    CancelAutoEquipHarvest();
 
     const FMythicHarvestFocusPresentation ClearedPresentation;
     if (!PresentationsEqual(CurrentFocus, ClearedPresentation)) {
         CurrentFocus = ClearedPresentation;
-        UpdatePromptPresentation(CurrentFocus);
+        UpdatePromptPresentation();
         OnFocusChanged.Broadcast(CurrentFocus);
     }
 }
 
-void UMythicHarvestFocusComponent::UpdatePromptPresentation(const FMythicHarvestFocusPresentation &Focus) {
-    const AMythicPlayerController *Controller = OwnerController.Get();
+FMythicHarvestNodeId UMythicHarvestFocusComponent::GetDisplayedHarvestNode() const {
+    return CurrentFocus.bHasFocus && PromptWidgetComponent && PromptWidgetComponent->IsVisible()
+        && PromptWidget && PromptWidget->IsVisible() ? DisplayedPromptNodeId : FMythicHarvestNodeId();
+}
+
+bool UMythicHarvestFocusComponent::GetHarvestInteractionPromptCandidate(FVector &OutWorldAnchor) const {
+    if (!bHarvestPromptsAllowed || !CurrentFocus.bHasFocus || !FocusedResource.IsValid()
+        || !FocusedNodeId.IsValid()) {
+        return false;
+    }
+    const UMythicHarvestSettings *Settings = GetDefault<UMythicHarvestSettings>();
+    if (Settings->PromptWidgetClass.IsNull()) {
+        return false;
+    }
+    OutWorldAnchor = CurrentFocus.AnchorLocation + FVector(0.0, 0.0, Settings->PromptAnchorLiftCentimeters);
+    return IsFiniteVector(OutWorldAnchor);
+}
+
+void UMythicHarvestFocusComponent::SetHarvestInteractionPromptSuppressed(const bool bSuppressed) {
+    if (bHarvestInteractionPromptSuppressed == bSuppressed) {
+        return;
+    }
+    bHarvestInteractionPromptSuppressed = bSuppressed;
+    if (bSuppressed) {
+        CancelAutoEquipHarvest();
+    }
+    UpdatePromptPresentation();
+}
+
+void UMythicHarvestFocusComponent::UpdatePromptPresentation() {
+    FVector WorldAnchor;
+    if (bHarvestInteractionPromptSuppressed || !GetHarvestInteractionPromptCandidate(WorldAnchor)) {
+        DisplayedPromptNodeId = {};
+        if (PromptWidget) {
+            PromptWidget->SetFocusPresentation({});
+        }
+        if (PromptWidgetComponent) {
+            PromptWidgetComponent->SetVisibility(false);
+        }
+        return;
+    }
+
+    AMythicPlayerController *Controller = OwnerController.Get();
     // UWidgetComponent refuses to join the screen layer while its owner IsHidden, and a PlayerController is hidden by
     // construction, so a prompt parented to the controller is built correctly and then never drawn.
     APawn *PromptOwner = Controller ? Controller->GetPawn() : nullptr;
@@ -881,6 +816,7 @@ void UMythicHarvestFocusComponent::UpdatePromptPresentation(const FMythicHarvest
         PromptWidgetComponent->DestroyComponent();
         PromptWidgetComponent = nullptr;
         PromptWidget = nullptr;
+        DisplayedPromptNodeId = {};
     }
 
     const UMythicHarvestSettings *Settings = GetDefault<UMythicHarvestSettings>();
@@ -888,28 +824,15 @@ void UMythicHarvestFocusComponent::UpdatePromptPresentation(const FMythicHarvest
         return;
     }
 
-    // Player-facing off switch. Focus, tool gating and harvesting are unaffected; only the drawn prompt is.
-    const UMythicUserSettings *UserSettings = Cast<UMythicUserSettings>(GEngine->GetGameUserSettings());
-    const bool bPromptAllowed = !UserSettings || UserSettings->GetShowHarvestPrompts();
-    if (!bPromptAllowed) {
-        if (PromptWidgetComponent) {
-            PromptWidgetComponent->SetVisibility(false);
-        }
-        return;
-    }
-
     if (!PromptWidgetComponent) {
-        if (!Focus.bHasFocus) {
-            return;
-        }
         UClass *WidgetClass = Settings->PromptWidgetClass.LoadSynchronous();
         if (!WidgetClass) {
             UE_LOG(Myth, Warning,
                    TEXT("Harvest focus on %s resolved '%s' but no PromptWidgetClass is authored, so the player is told nothing."),
-                   *GetPathName(), *Focus.PromptText.ToString());
+                   *GetPathName(), *CurrentFocus.PromptText.ToString());
             return;
         }
-        PromptWidget = CreateWidget<UMythicHarvestPromptWidget>(World, WidgetClass);
+        PromptWidget = CreateWidget<UMythicHarvestPromptWidget>(Controller, WidgetClass);
         if (!PromptWidget) {
             return;
         }
@@ -926,13 +849,9 @@ void UMythicHarvestFocusComponent::UpdatePromptPresentation(const FMythicHarvest
         PromptWidgetComponent->RegisterComponentWithWorld(World);
     }
 
-    if (Focus.bHasFocus) {
-        PromptWidgetComponent->SetWorldLocation(
-            Focus.AnchorLocation
-            + FVector(0.0, 0.0, Settings->PromptAnchorLiftCentimeters));
-    }
-    PromptWidgetComponent->SetVisibility(Focus.bHasFocus);
-    if (PromptWidget) {
-        PromptWidget->SetFocusPresentation(Focus);
-    }
+    PromptWidgetComponent->SetWorldLocation(WorldAnchor);
+    const bool bRevealPrompt = DisplayedPromptNodeId != FocusedNodeId;
+    PromptWidget->SetFocusPresentationWithReveal(CurrentFocus, bRevealPrompt);
+    DisplayedPromptNodeId = FocusedNodeId;
+    PromptWidgetComponent->SetVisibility(true);
 }

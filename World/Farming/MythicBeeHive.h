@@ -12,7 +12,6 @@
 class USceneComponent;
 class UStaticMeshComponent;
 class UMythicPollinationAuraComponent;
-class UCommonGenericInputActionDataTable;
 class UProficiencyDefinition;
 
 USTRUCT(BlueprintType)
@@ -108,10 +107,7 @@ protected:
 
     // Interaction prompt data (matches the plot/container pattern).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName CollectInteractionName = FName("Collect");
+    FMythicInteractionAction CollectAction{NSLOCTEXT("MythicInteraction", "Collect", "Collect")};
 
     // Replicated fill level (cosmetics + prompt gating only — the server re-samples at every decision).
     UPROPERTY(ReplicatedUsing = OnRep_StoredUnits, BlueprintReadOnly, Category = "Apiary")

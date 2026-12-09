@@ -3,35 +3,137 @@
 #include "Components/Border.h"
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
+#include "Engine/World.h"
+#include "UI/MythicUIStyle.h"
+#include "UI/Widgets/MythicInteractionColors.h"
+#include "UI/Nameplate/MythicNameplateRules.h"
 #include "UI/Nameplate/MythicNameplateVisualStyle.h"
-#include "UI/Widgets/MythicInputGlyph.h"
+#include "CommonActionWidget.h"
 #include "Input/MythicControlsComponent.h"
 #include "Player/MythicPlayerController.h"
 
+namespace {
+constexpr float FailureDuration = 1.45f;
+constexpr float FailureFadeStart = 0.90f;
+constexpr float FailurePulseDuration = 0.22f;
+}
+
 void UMythicNameplateActionRailWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
+    if (WidgetTree && PrimaryGlyph && PrimaryActionText) {
+        PrimaryIndicator.Attach(*WidgetTree, *PrimaryGlyph, *PrimaryActionText, true);
+    }
+    if (WidgetTree && SecondaryGlyph && SecondaryActionText) {
+        SecondaryIndicator.Attach(*WidgetTree, *SecondaryGlyph, *SecondaryActionText, true);
+    }
     Projection.Actions.Reserve(2);
     SetVisibility(ESlateVisibility::Collapsed);
 }
 
 void UMythicNameplateActionRailWidget::NativeConstruct() {
     Super::NativeConstruct();
-    if (auto* PC=Cast<AMythicPlayerController>(GetOwningPlayer()); PC && PC->ControlsComponent) {
-        BoundControls=PC->ControlsComponent;
+    if (AMythicPlayerController *Controller = GetOwningPlayer<AMythicPlayerController>()) {
+        BoundController = Controller;
+        Controller->OnContextActionRejected.BindUObject(this, &ThisClass::HandleContextActionRejected);
+        BoundControls = Controller->ControlsComponent;
+    }
+    if (BoundControls.IsValid()) {
         BoundControls->OnInteractionHoldProgress.RemoveAll(this);
-        BoundControls->OnInteractionHoldProgress.AddUObject(this,&ThisClass::HandleInteractionHold);
+        BoundControls->OnInteractionHoldProgress.AddUObject(this, &ThisClass::HandleInteractionHold);
     }
     RefreshEntries();
 }
 
 void UMythicNameplateActionRailWidget::NativeDestruct() {
-    if (BoundControls.IsValid()) BoundControls->OnInteractionHoldProgress.RemoveAll(this);
-    BoundControls.Reset(); Super::NativeDestruct();
+    PrimaryIndicator.SetProgress(0.0f);
+    SecondaryIndicator.SetProgress(0.0f);
+    ClearFailure();
+    if (BoundControls.IsValid()) {
+        BoundControls->OnInteractionHoldProgress.RemoveAll(this);
+    }
+    if (BoundController.IsValid() && BoundController->OnContextActionRejected.IsBoundToObject(this)) {
+        BoundController->OnContextActionRejected.Unbind();
+    }
+    BoundControls.Reset();
+    BoundController.Reset();
+    Super::NativeDestruct();
 }
 
-void UMythicNameplateActionRailWidget::HandleInteractionHold(const FMythicEntityPresentationInstance& Subject,FGameplayTag Action,float Progress) {
-    if (PrimaryGlyph && Projection.Instance==Subject && !Projection.Actions.IsEmpty() && Projection.Actions[0].ActionTag==Action)
-        PrimaryGlyph->SetHoldProgress(Progress);
+FMythicHoldIndicator *UMythicNameplateActionRailWidget::FindIndicator(const FGameplayTag Action) {
+    if (!Projection.Actions.IsEmpty() && Projection.Actions[0].ActionTag == Action
+        && PrimaryActionText && PrimaryActionText->IsVisible()) {
+        return &PrimaryIndicator;
+    }
+    if (ShowsSecondaryAction() && Projection.Actions[1].ActionTag == Action
+        && SecondaryActionText && SecondaryActionText->IsVisible()) {
+        return &SecondaryIndicator;
+    }
+    return nullptr;
+}
+
+void UMythicNameplateActionRailWidget::HandleInteractionHold(
+    const FMythicEntityPresentationInstance &Subject, const FGameplayTag Action, const float Progress,
+    const float FillDurationSeconds) {
+    if (Projection.Instance == Subject) {
+        if (FMythicHoldIndicator *Indicator = FindIndicator(Action)) {
+            Indicator->SetProgress(Progress, FillDurationSeconds);
+        }
+    }
+}
+
+bool UMythicNameplateActionRailWidget::HandleContextActionRejected(
+    const FMythicEntityPresentationInstance &Subject, const FGameplayTag Action, const FText &Reason,
+    const bool bPrecheck) {
+    if (!GetWorld() || !IsVisible() || GetRenderOpacity() <= 0.0f || Projection.Instance != Subject) {
+        return false;
+    }
+    FMythicHoldIndicator *Indicator = FindIndicator(Action);
+    if (!Indicator) {
+        return false;
+    }
+    ClearFailure();
+    FailureAction = Action;
+    FailureStartedAt = FPlatformTime::Seconds();
+    bShowingPrecheck = bPrecheck;
+    Indicator->SetFailureText(bPrecheck ? FText::GetEmpty() : Reason);
+    Indicator->SetFailurePresentation(bPrecheck ? 0.0f : 1.0f, 0.0f, 1.0f);
+    GetWorld()->GetTimerManager().SetTimer(FailureTimer, this, &ThisClass::UpdateFailure, 1.0f / 60.0f, true);
+    return true;
+}
+
+void UMythicNameplateActionRailWidget::UpdateFailure() {
+    FMythicHoldIndicator *Indicator = FindIndicator(FailureAction);
+    const float Elapsed = static_cast<float>(FPlatformTime::Seconds() - FailureStartedAt);
+    const float Duration = bShowingPrecheck ? FailurePulseDuration : FailureDuration;
+    if (!Indicator || !IsVisible() || Elapsed >= Duration) {
+        ClearFailure();
+        return;
+    }
+    const float Pulse = FMath::SmoothStep(0.0f, FailurePulseDuration, Elapsed);
+    if (bShowingPrecheck) {
+        const float Nudge = RenderPreferences.bReducedMotion ? 0.0f
+            : 3.0f * (1.0f - Pulse) * FMath::Sin(Elapsed * 2.0f * PI / FailurePulseDuration);
+        Indicator->SetFailurePresentation(0.0f, 0.0f, 1.0f - Pulse, Nudge);
+        return;
+    }
+    Indicator->SetFailurePresentation(
+        1.0f - FMath::SmoothStep(FailureFadeStart, FailureDuration, Elapsed),
+        RenderPreferences.bReducedMotion ? 0.0f : 5.0f * Pulse,
+        1.0f - Pulse);
+}
+
+void UMythicNameplateActionRailWidget::ClearFailure() {
+    if (!FailureAction.IsValid()) {
+        return;
+    }
+    FailureAction = FGameplayTag();
+    if (UWorld *World = GetWorld()) {
+        World->GetTimerManager().ClearTimer(FailureTimer);
+    }
+    for (FMythicHoldIndicator *Indicator : {&PrimaryIndicator, &SecondaryIndicator}) {
+        Indicator->SetFailurePresentation(0.0f, 0.0f, 0.0f);
+        Indicator->SetFailureText(FText::GetEmpty());
+    }
 }
 
 void UMythicNameplateActionRailWidget::ApplyProjection(
@@ -41,6 +143,15 @@ void UMythicNameplateActionRailWidget::ApplyProjection(
         return;
     }
 
+    if (Projection.Instance != InProjection.Instance) {
+        ClearFailure();
+    }
+    if (!FMythicNameplateRules::AreActionRailProjectionsEquivalent(Projection, InProjection)) {
+        PrimaryIndicator.SetProgress(0.0f);
+        SecondaryIndicator.SetProgress(0.0f);
+    }
+    const FMythicHoldIndicator *FailedIndicator = FailureAction.IsValid()
+        ? FindIndicator(FailureAction) : nullptr;
     Projection.Instance = InProjection.Instance;
     Projection.Actions.Reset();
     for (const FMythicNameplateActionProjection &Action :
@@ -66,17 +177,12 @@ void UMythicNameplateActionRailWidget::ApplyProjection(
         return;
     }
     RefreshEntries();
+    if (FailedIndicator && FailedIndicator != FindIndicator(FailureAction)) {
+        ClearFailure();
+    }
 
     SetVisibility(ESlateVisibility::SelfHitTestInvisible);
     OnActionRailProjectionChanged();
-}
-
-void UMythicNameplateActionRailWidget::SetActionBindings(
-    const TMap<FGameplayTag, FUIActionBindingHandle> &InActionBindings,
-    FUIActionBindingHandle InInspectBinding) {
-    ActionBindings = InActionBindings;
-    InspectBinding = InInspectBinding;
-    RefreshEntries();
 }
 
 void UMythicNameplateActionRailWidget::SetPresentationStyle(
@@ -122,26 +228,25 @@ void UMythicNameplateActionRailWidget::SetPresentationStyle(
                              SecondaryActionText.Get()}) {
         if (Text) {
             Text->SetFont(ActionFont);
-            Text->SetColorAndOpacity(
-                FSlateColor(VisualStyle->PrimaryTextColor));
         }
     }
-    for (UMythicInputGlyph *Glyph : {PrimaryGlyph.Get(),
-                                     SecondaryGlyph.Get()}) {
-        if (Glyph) {
-            Glyph->GlyphHeight = 18.0f;
-        }
-    }
+    PrimaryIndicator.SetLabelFont(ActionFont);
+    SecondaryIndicator.SetLabelFont(ActionFont);
+    RefreshEntries();
+}
+
+bool UMythicNameplateActionRailWidget::HasVisibleInteractionActions() const {
+    return IsVisible() && GetRenderOpacity() > 0.0f && !Projection.Actions.IsEmpty();
 }
 
 void UMythicNameplateActionRailWidget::ResetForPool() {
+    ClearFailure();
     Projection.Instance.Reset();
     Projection.Actions.Reset();
     Projection.bInspectAvailable = false;
     Projection.InspectInputActionTag = FGameplayTag();
     Projection.ResolvedInspectLabel = FText::GetEmpty();
-    ResetEntry(PrimaryGlyph, PrimaryActionText);
-    ResetEntry(SecondaryGlyph, SecondaryActionText);
+    RefreshEntries();
     StopAllAnimations();
     SetRenderTranslation(FVector2D::ZeroVector);
     SetRenderOpacity(0.0f);
@@ -150,38 +255,44 @@ void UMythicNameplateActionRailWidget::ResetForPool() {
 }
 
 void UMythicNameplateActionRailWidget::ApplyEntry(
-    UMythicInputGlyph *Glyph, UTextBlock *Text,
-    const FGameplayTag &InputTag, const FText &Label,
-    const FUIActionBindingHandle BindingHandle) {
+    UCommonActionWidget *Glyph, UTextBlock *Text, FMythicHoldIndicator &Indicator,
+    const FGameplayTag &InputTag, const FText &Label, const bool bRequiresHold, const bool bAvailable) {
     const bool bVisible = InputTag.IsValid() && !Label.IsEmpty();
+    Indicator.SetRequiresHold(bVisible && bRequiresHold && bAvailable);
+    Indicator.SetVisible(bVisible);
     if (Glyph) {
-        Glyph->SetExternalHoldPresentation(false);
-        Glyph->SetActionBinding(
-            bVisible && BindingHandle.IsValid()
-                ? BindingHandle : FUIActionBindingHandle());
-        Glyph->SetActionTag(
-            bVisible && !BindingHandle.IsValid()
-                ? InputTag : FGameplayTag());
+        const UInputAction *InputAction = nullptr;
+        if (bVisible && BoundControls.IsValid()) {
+            if (InputTag.MatchesTagExact(FGameplayTag::RequestGameplayTag(TEXT("UI.Action.ContextPrimary"), false))) {
+                InputAction = BoundControls->GetInputAction(EMythicControl::Interact);
+            }
+            else if (InputTag.MatchesTagExact(FGameplayTag::RequestGameplayTag(TEXT("UI.Action.InspectEntity"), false))) {
+                InputAction = BoundControls->GetInputAction(EMythicControl::Inspect);
+            }
+        }
+        Glyph->SetEnhancedInputAction(const_cast<UInputAction *>(InputAction));
         Glyph->SetVisibility(bVisible ? ESlateVisibility::SelfHitTestInvisible
                                       : ESlateVisibility::Collapsed);
     }
     if (Text) {
         Text->SetText(bVisible ? Label : FText::GetEmpty());
+        const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
+        Text->SetColorAndOpacity(FSlateColor(bAvailable ? MythicInteractionColors::Text : Style.Negative));
         Text->SetVisibility(bVisible ? ESlateVisibility::SelfHitTestInvisible
                                      : ESlateVisibility::Collapsed);
     }
 }
 
-void UMythicNameplateActionRailWidget::ResetEntry(
-    UMythicInputGlyph *Glyph, UTextBlock *Text) {
-    ApplyEntry(Glyph, Text, FGameplayTag(), FText::GetEmpty(),
-               FUIActionBindingHandle());
+bool UMythicNameplateActionRailWidget::ShowsSecondaryAction() const {
+    return Projection.Actions.Num() > 1
+        && (!Projection.bInspectAvailable
+            || Projection.Actions[0].InputActionTag == Projection.Actions[1].InputActionTag);
 }
 
 void UMythicNameplateActionRailWidget::RefreshEntries() {
     if (!Projection.IsPresentable()) {
-        ResetEntry(PrimaryGlyph, PrimaryActionText);
-        ResetEntry(SecondaryGlyph, SecondaryActionText);
+        ApplyEntry(PrimaryGlyph, PrimaryActionText, PrimaryIndicator, FGameplayTag(), FText::GetEmpty());
+        ApplyEntry(SecondaryGlyph, SecondaryActionText, SecondaryIndicator, FGameplayTag(), FText::GetEmpty());
         return;
     }
 
@@ -189,24 +300,19 @@ void UMythicNameplateActionRailWidget::RefreshEntries() {
         Projection.Actions.IsEmpty() ? nullptr : &Projection.Actions[0];
     const FGameplayTag PrimaryInputTag =
         Primary ? Primary->InputActionTag : FGameplayTag();
-    ApplyEntry(PrimaryGlyph, PrimaryActionText, PrimaryInputTag,
-               Primary ? Primary->ResolvedLabel : FText::GetEmpty(),
-               ActionBindings.FindRef(PrimaryInputTag));
-    if (PrimaryGlyph && Primary && BoundControls.IsValid()) PrimaryGlyph->SetExternalHoldPresentation(Primary->HoldDurationSeconds>0);
-
-    const FMythicNameplateActionProjection *Secondary = nullptr;
-    if (!Projection.bInspectAvailable && Projection.Actions.Num() > 1) {
-        Secondary = &Projection.Actions[1];
-    }
-    if (Projection.bInspectAvailable) {
-        ApplyEntry(SecondaryGlyph, SecondaryActionText,
+    ApplyEntry(PrimaryGlyph, PrimaryActionText, PrimaryIndicator, PrimaryInputTag,
+               Primary ? (Primary->bAvailable ? Primary->ResolvedLabel : Primary->UnavailableReason) : FText::GetEmpty(),
+               Primary && Primary->HoldDurationSeconds > 0.0f, !Primary || Primary->bAvailable);
+    const FMythicNameplateActionProjection *Secondary = ShowsSecondaryAction() ? &Projection.Actions[1] : nullptr;
+    if (Projection.bInspectAvailable && !Secondary) {
+        ApplyEntry(SecondaryGlyph, SecondaryActionText, SecondaryIndicator,
                    Projection.InspectInputActionTag,
-                   Projection.ResolvedInspectLabel, InspectBinding);
+                   Projection.ResolvedInspectLabel);
     } else {
         const FGameplayTag SecondaryInputTag =
             Secondary ? Secondary->InputActionTag : FGameplayTag();
-        ApplyEntry(SecondaryGlyph, SecondaryActionText, SecondaryInputTag,
-                   Secondary ? Secondary->ResolvedLabel : FText::GetEmpty(),
-                   ActionBindings.FindRef(SecondaryInputTag));
+        ApplyEntry(SecondaryGlyph, SecondaryActionText, SecondaryIndicator, SecondaryInputTag,
+                   Secondary ? (Secondary->bAvailable ? Secondary->ResolvedLabel : Secondary->UnavailableReason) : FText::GetEmpty(),
+                   Secondary && Secondary->HoldDurationSeconds > 0.0f, !Secondary || Secondary->bAvailable);
     }
 }

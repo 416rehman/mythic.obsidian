@@ -12,7 +12,6 @@
 
 class USceneComponent;
 class UStaticMeshComponent;
-class UCommonGenericInputActionDataTable;
 class UMythicLivestockDefinition;
 class UMythicLivestockRegistry;
 class UMythicItemInstance;
@@ -113,16 +112,13 @@ protected:
 
     // Interaction prompt data (matches the plot/container pattern).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
+    FMythicInteractionAction CollectAction{NSLOCTEXT("MythicInteraction", "Collect", "Collect")};
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName CollectInteractionName = FName("Collect");
+    FMythicInteractionAction AddAnimalAction{NSLOCTEXT("MythicInteraction", "PenAnimal", "Pen Animal")};
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName AddAnimalInteractionName = FName("PenAnimal");
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName FeedInteractionName = FName("Feed");
+    FMythicInteractionAction FeedAction{NSLOCTEXT("MythicInteraction", "Feed", "Feed")};
 
     // Replicated snapshot (cosmetics + prompts; the server re-samples at every decision).
     UPROPERTY(ReplicatedUsing = OnRep_PenState, BlueprintReadOnly, Category = "Husbandry")

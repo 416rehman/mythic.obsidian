@@ -17,6 +17,7 @@
 #include "MythicDamageContainer.h"
 #include "GAS/MythicAbilitySourceInterface.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Physics/PhysicalMaterialWithTags.h"
@@ -297,7 +298,14 @@ bool UMythicGameplayAbility::TryApplySourceDurabilityWear(const int32 Amount) {
 
 void UMythicGameplayAbility::AddTargetsToDamageContainerSpec(FMythicDamageContainerSpec &ContainerSpec, const TArray<FHitResult> &HitResults,
                                                              const TArray<AActor *> &TargetActors) {
-    ContainerSpec.AddTargets(HitResults, TargetActors);
+    // Dmg.Pre names every target in the spec before the execution's own gate runs, so a refused player must
+    // never enter it: a trigger clause riding that event would otherwise land its effect on someone the hit cannot touch.
+    const AActor *Attacker = GetAvatarActorFromActorInfo();
+    TArray<FHitResult> AllowedHits = HitResults;
+    UMythicCombatRelationshipLibrary::RemoveRefusedTargets(AllowedHits, Attacker);
+    TArray<AActor *> AllowedActors = TargetActors;
+    UMythicCombatRelationshipLibrary::RemoveRefusedTargets(AllowedActors, Attacker);
+    ContainerSpec.AddTargets(AllowedHits, AllowedActors);
 }
 
 bool UMythicGameplayAbility::CanChangeActivationGroup(EMythicAbilityActivationGroup NewGroup) const {

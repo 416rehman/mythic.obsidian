@@ -9,10 +9,11 @@
 
 class UCommonActivatableWidgetSwitcher;
 class UCommonButtonBase;
-class UMythicInputGlyph;
+class UCommonActionWidget;
 class UCommonTabListWidgetBase;
 class UTexture2D;
 class UCommonTextBlock;
+class UInputAction;
 class UTextBlock;
 
 USTRUCT(BlueprintType)
@@ -51,8 +52,8 @@ class MYTHIC_API UMythicMenuShell : public UMythicActivatableWidget {
     GENERATED_BODY()
 
 public:
-    /** The opening HUD supplies its configured action; this shell owns it while menu input is active. */
-    void SetMenuToggleAction(FGameplayTag Action);
+    explicit UMythicMenuShell(const FObjectInitializer &ObjectInitializer);
+
     /** Open on a specific page. An unknown or locked id falls back to the first available page. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Menu")
     void OpenPage(FName PageId);
@@ -121,18 +122,12 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Txt_ScreenTitle;
 
-    /**
-     * Input glyphs bracketing the tab strip — previous on the far left, next on the far right. They are fed the real
-     * binding handles, so they show Q/E on a keyboard and LB/RB on a pad without anything hardcoding a key.
-     *
-     * UMythicInputGlyph rather than UCommonActionWidget: the CommonUI widget only reads icons out of DataTable rows,
-     * and this project's UI actions live in the ini as tags, so it drew nothing.
-     */
+    /** Shows the current device binding for the previous tab action. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UMythicInputGlyph> Glyph_PrevTab;
+    TObjectPtr<UCommonActionWidget> Glyph_PrevTab;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UMythicInputGlyph> Glyph_NextTab;
+    TObjectPtr<UCommonActionWidget> Glyph_NextTab;
 
     /** Fired after the active page changes, so a Blueprint can retitle a header or play a transition. */
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Menu")
@@ -142,11 +137,11 @@ protected:
      * Tab-cycling actions. Bound here rather than on the HUD layout because they only mean anything while the menu is
      * up — CommonUI activates a widget's bindings with the widget, so the same keys stay free during play.
      */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Menu", meta = (Categories = "UI.Action"))
-    FGameplayTag PreviousTabAction;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Menu")
+    TObjectPtr<UInputAction> PreviousTabInputAction;
 
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Menu", meta = (Categories = "UI.Action"))
-    FGameplayTag NextTabAction;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Menu")
+    TObjectPtr<UInputAction> NextTabInputAction;
 
     /** Colour of the tab you are on. Without a distinct selected state a tab strip is just a row of words. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Menu")

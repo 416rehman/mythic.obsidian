@@ -62,9 +62,14 @@ void UMythicGA_SystemDash::ActivateAbility(FGameplayAbilitySpecHandle Handle,con
     if (!Info || !DashAvatar.IsValid()) { EndAbility(Handle,Info,Activation,true,true); return; }
     auto* ASC=Info->AbilitySystemComponent.Get();
     if (Info->IsLocallyControlled()) {
+        auto* Avatar=Cast<ACharacter>(DashAvatar.Get());
         FVector Aim, Move;
-        if (!UMythicTraversalComponent::CaptureDirections(Cast<ACharacter>(DashAvatar.Get()),Aim,Move)) {
-            UE_LOG(LogMythicSystemDash,VeryVerbose,TEXT("Rejected local aim capture object=%s"),*GetPathName());
+        UMythicTraversalComponent::CaptureDirections(Avatar,Aim,Move);
+        // The client resolves the backstep itself so the server dashes the same way even when its replicated yaw lags.
+        Move=UMythicTraversalComponent::ResolveDashDirection(Avatar,Move);
+        if (Aim.ContainsNaN() || Aim.IsNearlyZero()) Aim=Move;
+        if (Move.IsNearlyZero()) {
+            UE_LOG(LogMythicSystemDash,VeryVerbose,TEXT("Rejected local direction capture object=%s"),*GetPathName());
             EndAbility(Handle,Info,Activation,true,true); return;
         }
         if (!Info->IsNetAuthority()) {
@@ -102,9 +107,7 @@ void UMythicGA_SystemDash::StartDash(FVector Aim,FVector Move) {
     const auto Handle=CurrentSpecHandle; const auto Activation=CurrentActivationInfo; const auto* Info=CurrentActorInfo;
     const auto* Settings=GetDefault<UMythicControlsSettings>();
     const float Cost=Settings->DashStaminaCost, Duration=Settings->DashDuration, Cooldown=Settings->DashCooldown;
-    FVector Direction=Move.GetSafeNormal2D();
-    if (Direction.IsNearlyZero()) Direction=Aim.GetSafeNormal2D();
-    if (Direction.IsNearlyZero() && Avatar) Direction=Avatar->GetActorForwardVector().GetSafeNormal2D();
+    const FVector Direction=UMythicTraversalComponent::ResolveDashDirection(Avatar,Move);
     FVector Destination=FVector::ZeroVector;
     const bool bAvatarReady=Info && !bEnding && Avatar && Avatar==GetAvatarActorFromActorInfo()
         && Info->MovementComponent.Get()==Avatar->GetCharacterMovement();
@@ -134,16 +137,27 @@ void UMythicGA_SystemDash::StartDash(FVector Aim,FVector Move) {
     auto* NewMotion=UAbilityTask_ApplyRootMotionMoveToForce::ApplyRootMotionMoveToForce(this,TEXT("SystemDash"),Destination,Duration,
         false,MOVE_Walking,true,nullptr,ERootMotionFinishVelocityMode::ClampVelocity,FVector::ZeroVector,Avatar->GetCharacterMovement()->GetMaxSpeed());
     if (bEnding || !IsActive()) { if (NewMotion) NewMotion->EndTask(); return; }
-    Motion=NewMotion;
+    Motion=NewMotion; DashDestination=Destination;
     if (!Motion) { Blocked(); return; }
-    Motion->OnTimedOut.AddDynamic(this,&ThisClass::Blocked);
-    Motion->OnTimedOutAndDestinationReached.AddDynamic(this,&ThisClass::Reached);
+    Motion->OnTimedOut.AddDynamic(this,&ThisClass::MotionFinished);
+    Motion->OnTimedOutAndDestinationReached.AddDynamic(this,&ThisClass::MotionFinished);
     if (Info->IsNetAuthority()) {
         bMovementStarted=true; ASC->OnAbilityMovementStarted.Broadcast(this,Avatar->GetActorLocation());
         if (bEnding || !Motion) return;
     }
     Motion->ReadyForActivation();
+    // The task's source lifts the capsule into falling on any upward force. Leaving Z to the movement component keeps
+    // the dash walking: it rides the floor, climbs steps, and drops with real gravity off a ledge.
+    if (auto Source=Avatar->GetCharacterMovement()->GetRootMotionSource(TEXT("SystemDash"))) {
+        Source->Settings.SetFlag(ERootMotionSourceSettingsFlags::IgnoreZAccumulate);
+        Source->Settings.UnSetFlag(ERootMotionSourceSettingsFlags::UseSensitiveLiftoffCheck);
+    }
     if (!bEnding) GetWorld()->GetTimerManager().SetTimer(MotionGuard,this,&ThisClass::ValidateMotion,0.025f,true);
+}
+void UMythicGA_SystemDash::MotionFinished() {
+    // The floor owns Z, so arrival is judged on the ground plane.
+    const auto* Avatar=DashAvatar.Get();
+    if (Avatar && FVector::DistSquared2D(Avatar->GetActorLocation(),DashDestination)<FMath::Square(50.0f)) Reached(); else Blocked();
 }
 void UMythicGA_SystemDash::ValidateMotion() {
     auto* Avatar=Cast<ACharacter>(DashAvatar.Get());

@@ -73,6 +73,9 @@ public:
     static const UMythicHarvestToolTypeDefinition *ResolveHarvestToolFamily(
         const UAttackFragment *AttackFragment);
 
+    static FGameplayAbilitySpecHandle FindHarvestAttackSpec(
+        const UAbilitySystemComponent &ASC, const FGuid &ToolItemGuid);
+
     /** Pure source/target-domain policy seam shared by runtime filtering and focused automation coverage. */
     static bool IsTargetAllowedForSourceDomain(
         EMythicAttackSourceDomain SourceDomain,
@@ -249,8 +252,7 @@ private:
 
     /**
      * Returns whether this granted spec is the single source that answers the current press. A weapon and one or more
-     * slotted tools all bind the attack input, so exactly one must win: the tool family the owner is aimed at, else
-     * the weapon, else the deterministic tool fallback. Only the locally controlled side arbitrates.
+     * slotted tools all bind the attack input. The tool selected by the focus prompt takes priority over the weapon.
      */
     bool IsPreferredAttackSourceForPress(
         FGameplayAbilitySpecHandle Handle,
@@ -260,6 +262,11 @@ private:
     /** Returns the tool family's shared swing when it satisfies the attack-montage contract, else null. */
     UAnimMontage *ResolveHarvestFamilyMontage(
         const UAttackFragment *AttackFragment);
+
+    void StartSwing();
+    void ReceiveHarvestTarget(const FGameplayAbilityTargetDataHandle &Data, FGameplayTag);
+    void StopWaitingForHarvestTarget();
+    bool ValidateHarvestTarget(const UAttackFragment &AttackFragment);
 
     static void ResolveCanonicalEventHits(const FGameplayEventData &HitEvent,
                                           TArray<FHitResult> &OutHits);
@@ -301,6 +308,10 @@ private:
     EMythicAttackSourceDomain ActiveSourceDomain =
         EMythicAttackSourceDomain::Invalid;
     FMythicHarvestAttackCycleToken ActiveHarvestCycleToken;
+    FMythicHarvestNodeId ActiveHarvestNodeId;
+    uint32 ActiveHarvestGeneration = 0;
+    FDelegateHandle HarvestTargetDataListener;
+    FTimerHandle HarvestTargetTimeout;
     /** Frozen from the exact immutable secondary before commit; each spec/instance owns its own action. */
     float ActiveDamageMultiplier=1.0f;
     float ActiveAttackRateMultiplier=1.0f;

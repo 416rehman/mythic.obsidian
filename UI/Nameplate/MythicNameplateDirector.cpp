@@ -4,6 +4,7 @@
 #include "Engine/AssetManager.h"
 #include "Engine/DataTable.h"
 #include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/World.h"
@@ -19,8 +20,16 @@
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicContextActionProjectionPolicy.h"
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
+#include "Interaction/IMythicInteractable.h"
+#include "Interaction/MythicInteractionComponent.h"
+#include "Interaction/MythicInteractionFocusRules.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Loot/MythicWorldItem.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
+#include "Resources/MythicResourceISM.h"
+#include "UnrealClient.h"
 #include "UI/Nameplate/MythicNameplateLayer.h"
 #include "UI/Nameplate/MythicNameplatePolicy.h"
 #include "UI/Nameplate/MythicNameplateRules.h"
@@ -28,6 +37,7 @@
 #include "UI/Nameplate/MythicEntityInspectPage.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "UI/MythicTags_UI.h"
+#include "UI/Widgets/MythicInteractionPromptTransition.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Entity/MythicEntityKnowledgeFactDefinition.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -35,6 +45,8 @@
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/Entity/MythicEntityViewerKnowledgeComponent.h"
 #include "World/Entity/MythicEntityViewerKnowledgeTypes.h"
+#include "World/Harvesting/MythicHarvestFocusComponent.h"
+#include "World/Harvesting/MythicHarvestSettings.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
@@ -44,6 +56,28 @@
 #define LOCTEXT_NAMESPACE "MythicNameplateDirector"
 
 namespace {
+constexpr float InteractableMarkerFadeStartFraction = 0.625f;
+constexpr float InteractableMarkerFullSizeDistance = 100.0f;
+constexpr float InteractableMarkerMinimumScale = 0.48f;
+constexpr float InteractionRankingRange = 350.0f;
+constexpr float InteractableMarkerSightMovement = 85.0f;
+constexpr double InteractableMarkerScanInterval = 0.1;
+constexpr double InteractableMarkerVisibilityLifetime = 0.6;
+constexpr int32 InteractableMarkerCapacity = 128;
+constexpr int32 InteractableMarkerTraceBudget = 32;
+constexpr int32 InteractableMarkerCandidateCapacity = 2 * InteractableMarkerCapacity;
+
+FVector2D GetMarkerViewportSize(const APlayerController &Controller, const ULocalPlayer &LocalPlayer) {
+    if (LocalPlayer.ViewportClient && LocalPlayer.ViewportClient->Viewport) {
+        const FIntPoint ViewportSize = LocalPlayer.ViewportClient->Viewport->GetSizeXY();
+        return FVector2D(ViewportSize.X * LocalPlayer.Size.X, ViewportSize.Y * LocalPlayer.Size.Y);
+    }
+    int32 Width = 0;
+    int32 Height = 0;
+    Controller.GetViewportSize(Width, Height);
+    return FVector2D(Width, Height);
+}
+
 int32 DirectorTierOrdinal(const EMythicNameplateDisclosureTier Tier) {
     return static_cast<int32>(Tier);
 }
@@ -137,6 +171,7 @@ void UMythicNameplateDirector::Deinitialize() {
         Layer->ReleaseAllProjections();
     }
     PresentationLayer.Reset();
+    RestoreWorldInteractionPrompts();
     UnbindUserSettings();
     UnbindPlayerState();
     UnbindAttention();
@@ -251,6 +286,24 @@ bool UMythicNameplateDirector::GetFocusedActionRailProjection(
     return false;
 }
 
+const FMythicNameplateActionRailProjection *UMythicNameplateDirector::GetDisplayedInteractionActionRail() const {
+    const UMythicNameplateLayer *Layer = PresentationLayer.Get();
+    const FMythicEntityPresentationInstance Displayed = Layer
+        ? Layer->GetDisplayedActionRailSubject() : FMythicEntityPresentationInstance();
+    if (!Displayed.IsValid() || Displayed != ExpandingActionRailInstance) {
+        return nullptr;
+    }
+    for (const FProjectionEntry &Entry : ActiveEntries) {
+        const FMythicNameplateActionRailProjection &Rail = Entry.ActionRailProjection;
+        if (Entry.Projection.DisclosureTier == EMythicNameplateDisclosureTier::Focus
+            && Rail.Instance == Displayed
+            && (Rail.FindInteractionAction(false) || Rail.FindInteractionAction(true))) {
+            return &Rail;
+        }
+    }
+    return nullptr;
+}
+
 bool UMythicNameplateDirector::ExecuteFocusedContextAction(
     const FGameplayTag ActionTag) {
     if (!IsInGameThread() || !ActionTag.IsValid()) {
@@ -267,19 +320,27 @@ bool UMythicNameplateDirector::ExecuteFocusedContextAction(
             [ActionTag](const FMythicNameplateActionProjection &Candidate) {
                 return Candidate.ActionTag == ActionTag;
             });
-    if (!Action) {
-        return false;
-    }
+    return Action && ExecuteProjectedContextAction(FocusedRail.Instance, *Action);
+}
 
-    if (!FMythicContextActionProjectionRules::IsHoldDurationValid(
-            Action->HoldDurationSeconds)) {
+bool UMythicNameplateDirector::ExecuteDisplayedInteractionAction(
+    bool bHold, FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag, uint32 OfferRevision) {
+    const FMythicNameplateActionRailProjection *Rail = GetDisplayedInteractionActionRail();
+    const FMythicNameplateActionProjection *Action = Rail && Rail->Instance == Subject
+        ? Rail->FindInteractionAction(bHold) : nullptr;
+    return Action && Action->ActionTag == ActionTag && Action->OfferRevision == OfferRevision
+        && ExecuteProjectedContextAction(Subject, *Action);
+}
+
+bool UMythicNameplateDirector::ExecuteProjectedContextAction(FMythicEntityPresentationInstance Subject,
+                                                              FMythicNameplateActionProjection Action) {
+    if (!FMythicContextActionProjectionRules::IsHoldDurationValid(Action.HoldDurationSeconds)) {
         return false;
     }
-    const bool bRequiresHold = Action->HoldDurationSeconds > 0.0f;
-    if (bRequiresHold
+    const bool bRequiresHold = Action.HoldDurationSeconds > 0.0f;
+    if (Action.bAvailable && bRequiresHold
         && !PendingLocalContextActionHold.Matches(
-            FocusedRail.Instance, Action->ActionTag,
-            Action->OfferRevision)) {
+            Subject, Action.ActionTag, Action.OfferRevision)) {
         return false;
     }
 
@@ -291,44 +352,34 @@ bool UMythicNameplateDirector::ExecuteFocusedContextAction(
     if (!Controller || !Controller->IsLocalController()) {
         return false;
     }
+    if (!Action.bAvailable) {
+        Controller->PresentContextActionRejection(Subject, Action.ActionTag,
+            Action.UnavailableReason, FGameplayTag(), true);
+        return true;
+    }
     if (!bRequiresHold && PendingLocalContextActionHold.IsActive()) {
         CancelFocusedContextActionHold(
             PendingLocalContextActionHold.ActionTag);
     }
     Controller->ServerExecuteContextAction(
-        FocusedRail.Instance, Action->ActionTag,
-        static_cast<int64>(Action->OfferRevision));
+        Subject, Action.ActionTag, static_cast<int64>(Action.OfferRevision));
     if (bRequiresHold) {
         PendingLocalContextActionHold.Reset();
     }
     return true;
 }
 
-bool UMythicNameplateDirector::BeginFocusedContextActionHold(
-    const FGameplayTag ActionTag) {
-    if (!IsInGameThread() || !ActionTag.IsValid()) {
+bool UMythicNameplateDirector::BeginDisplayedInteractionHold() {
+    const FMythicNameplateActionRailProjection *Rail = GetDisplayedInteractionActionRail();
+    const FMythicNameplateActionProjection *Action = Rail ? Rail->FindInteractionAction(true) : nullptr;
+    if (!Action || !Action->bAvailable
+        || !FMythicContextActionProjectionRules::IsHoldDurationValid(Action->HoldDurationSeconds)) {
         return false;
     }
-
-    FMythicNameplateActionRailProjection FocusedRail;
-    if (!GetFocusedActionRailProjection(FocusedRail)
-        || !FocusedRail.Instance.IsValid()) {
-        return false;
-    }
-    const FMythicNameplateActionProjection *Action =
-        FocusedRail.Actions.FindByPredicate(
-            [ActionTag](const FMythicNameplateActionProjection &Candidate) {
-                return Candidate.ActionTag == ActionTag;
-            });
-    if (!Action
-        || !FMythicContextActionProjectionRules::IsHoldDurationValid(
-            Action->HoldDurationSeconds)
-        || Action->HoldDurationSeconds <= 0.0f) {
-        return false;
-    }
-    if (PendingLocalContextActionHold.Matches(
-            FocusedRail.Instance, Action->ActionTag,
-            Action->OfferRevision)) {
+    const FMythicEntityPresentationInstance Subject = Rail->Instance;
+    const FGameplayTag ActionTag = Action->ActionTag;
+    const uint32 OfferRevision = Action->OfferRevision;
+    if (PendingLocalContextActionHold.Matches(Subject, ActionTag, OfferRevision)) {
         return true;
     }
 
@@ -349,12 +400,10 @@ bool UMythicNameplateDirector::BeginFocusedContextActionHold(
         PendingLocalContextActionHold.Reset();
     }
 
-    PendingLocalContextActionHold.Subject = FocusedRail.Instance;
-    PendingLocalContextActionHold.ActionTag = Action->ActionTag;
-    PendingLocalContextActionHold.OfferRevision = Action->OfferRevision;
-    Controller->ServerBeginContextActionHold(
-        FocusedRail.Instance, Action->ActionTag,
-        static_cast<int64>(Action->OfferRevision));
+    PendingLocalContextActionHold.Subject = Subject;
+    PendingLocalContextActionHold.ActionTag = ActionTag;
+    PendingLocalContextActionHold.OfferRevision = OfferRevision;
+    Controller->ServerBeginContextActionHold(Subject, ActionTag, static_cast<int64>(OfferRevision));
     return true;
 }
 
@@ -489,6 +538,7 @@ void UMythicNameplateDirector::DetachPresentationLayer(
     }
     InLayer->ReleaseAllProjections();
     PresentationLayer.Reset();
+    RestoreWorldInteractionPrompts();
     bPresentationLayerNeedsFullSync = false;
 }
 
@@ -743,6 +793,16 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
     if (!Identity.IsActive() || Identity.Instance != Observation.Instance) {
         return false;
     }
+    if (const AMythicWorldItem *Item = Cast<AMythicWorldItem>(Component->GetOwner())) {
+        const ULocalPlayer *LocalPlayer = GetLocalPlayer();
+        const APlayerController *Controller = LocalPlayer
+            ? LocalPlayer->GetPlayerController(GetTickableGameObjectWorld()) : nullptr;
+        const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
+        if ((!Observation.bFocused && !Observation.bInteractionTarget)
+            || !Pawn || !UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *Item)) {
+            return false;
+        }
+    }
 
     FMythicEntityKnowledgeView Knowledge;
     const bool bHasKnowledge = ViewerKnowledge.IsValid()
@@ -756,7 +816,7 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
     Actions.Reserve(8);
     bool bActionPromotesContext = false;
     bool bCanAssist = false;
-    GatherActions(Observation.Instance, Actions, bActionPromotesContext,
+    GatherActions(Observation.Instance, Component->GetOwner(), Actions, bActionPromotesContext,
                   bCanAssist);
 
     TArray<EMythicNameplatePrimaryCue> CueCandidates;
@@ -1030,23 +1090,32 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
         const int32 ActionCap = Rail.bInspectAvailable
             ? FMath::Max(0, AuthoredCap - 1) : AuthoredCap;
         Rail.Actions.Reserve(FMath::Min(ActionCap, Actions.Num()));
-        TArray<FGameplayTag, TInlineAllocator<6>> ProjectedInputTags;
         for (const FActionCandidate &Action : Actions) {
             if (Rail.Actions.Num() >= ActionCap) {
                 break;
             }
-            if (!Action.bAvailable || Action.Projection.OfferRevision == 0
+            if ((Action.bAvailable && Action.Projection.OfferRevision == 0)
                 || !Action.Projection.ActionTag.IsValid()
                 || !Action.Projection.InputActionTag.IsValid()
                 || (Rail.bInspectAvailable
                     && Action.Projection.InputActionTag
-                        == Rail.InspectInputActionTag)
-                || ProjectedInputTags.Contains(
-                    Action.Projection.InputActionTag)) {
+                        == Rail.InspectInputActionTag)) {
                 continue;
             }
-            ProjectedInputTags.Add(Action.Projection.InputActionTag);
+            const bool bRequiresHold = Action.Projection.HoldDurationSeconds > 0.0f;
+            if (Rail.Actions.ContainsByPredicate([&Action, bRequiresHold](const FMythicNameplateActionProjection &Projected) {
+                    return Projected.InputActionTag == Action.Projection.InputActionTag
+                        && (Projected.HoldDurationSeconds > 0.0f) == bRequiresHold;
+                })) {
+                continue;
+            }
             Rail.Actions.Add(Action.Projection);
+        }
+        if (Rail.Actions.Num() == 2
+            && Rail.Actions[0].InputActionTag == Rail.Actions[1].InputActionTag
+            && Rail.Actions[0].HoldDurationSeconds > 0.0f
+            && Rail.Actions[1].HoldDurationSeconds == 0.0f) {
+            Rail.Actions.Swap(0, 1);
         }
         if (!Rail.IsPresentable()) {
             Rail = FMythicNameplateActionRailProjection();
@@ -1525,6 +1594,10 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
         ? LocalPlayer->GetPlayerController(World)
         : nullptr;
     if (!Layer || !Controller) {
+        if (Layer) {
+            Layer->SetInteractableMarkers({});
+        }
+        RestoreWorldInteractionPrompts();
         return;
     }
 
@@ -1533,6 +1606,8 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
     const UMythicNameplateVisualStyle *VisualStyle =
         Layer->GetVisualStyle();
     if (!VisualStyle) {
+        Layer->SetInteractableMarkers({});
+        RestoreWorldInteractionPrompts();
         return;
     }
     const float ScreenPixelsPerLogicalPixel =
@@ -1544,9 +1619,49 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
     FVector CameraLocation;
     FRotator CameraRotation;
     Controller->GetPlayerViewPoint(CameraLocation, CameraRotation);
+    const APawn *Pawn = Controller->GetPawn();
+    const FVector PawnLocation = Pawn ? Pawn->GetActorLocation() : FVector::ZeroVector;
+    const FVector PawnForward = Pawn ? Pawn->GetActorForwardVector() : FVector::ZeroVector;
+    const FVector CameraForward = CameraRotation.Vector();
+    const FBox2D ScreenBounds(FVector2D::ZeroVector, GetMarkerViewportSize(*Controller, *LocalPlayer));
+    const auto RankInteraction = [&](const FVector &Anchor, bool bIncumbent) {
+        FVector2D Position;
+        if (!Pawn || !Controller->ProjectWorldLocationToScreen(Anchor, Position, true)
+            || !ScreenBounds.IsInside(Position)) {
+            return -1.0f;
+        }
+        const float Score = MythicInteractionFocusRules::Score(
+            Anchor, PawnLocation, PawnForward, CameraLocation, CameraForward, InteractionRankingRange);
+        return Score >= 0.0f && bIncumbent ? Score + MythicInteractionFocusRules::IncumbentBonus : Score;
+    };
+
+    enum class EInteractionPrompt { None, Legacy, Harvest, Context };
+    EInteractionPrompt SelectedPrompt = EInteractionPrompt::None;
+    float SelectedRank = -1.0f;
+    AActor *SelectedContextActor = nullptr;
+    UMythicInteractionComponent *Interaction = Controller->FindComponentByClass<UMythicInteractionComponent>();
+    UMythicHarvestFocusComponent *Harvest = Controller->FindComponentByClass<UMythicHarvestFocusComponent>();
+    FVector InteractionAnchor;
+    const AActor *LegacyActor = Interaction ? Interaction->GetLegacyInteractionPromptCandidate(InteractionAnchor) : nullptr;
+    if (LegacyActor) {
+        const float Rank = RankInteraction(InteractionAnchor, Interaction->GetDisplayedLegacyInteractable() == LegacyActor);
+        if (Rank > SelectedRank) {
+            SelectedRank = Rank;
+            SelectedPrompt = EInteractionPrompt::Legacy;
+        }
+    }
+    const bool bHasHarvestCandidate = Harvest && Harvest->GetHarvestInteractionPromptCandidate(InteractionAnchor);
+    if (bHasHarvestCandidate) {
+        const float Rank = RankInteraction(InteractionAnchor, Harvest->GetDisplayedHarvestNode().IsValid());
+        if (Rank > SelectedRank) {
+            SelectedRank = Rank;
+            SelectedPrompt = EInteractionPrompt::Harvest;
+        }
+    }
     TArray<FBox2D, TInlineAllocator<16>> HigherPriorityBounds;
     HigherPriorityBounds.Reserve(ActiveEntries.Num());
 
+    bool bHasExpandedRail = false;
     bool bFoundStaleEntry = false;
     for (FProjectionEntry &Entry : ActiveEntries) {
         if (Entry.bFrozenRetiring) {
@@ -1704,11 +1819,33 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
                 PresentationAlpha, Entry.PresentationScale)) {
             bFoundStaleEntry = true;
         }
-        if (bHasActionRail
-            && !Layer->UpdateActionRailPlacement(
-                Entry.Projection.Instance, ResolvedScreenPosition,
-                PresentationAlpha, Entry.PresentationScale)) {
-            bFoundStaleEntry = true;
+        if (bHasActionRail) {
+            const FMythicNameplateActionRailProjection &Rail = Entry.ActionRailProjection;
+            const bool bInteractionRail = Rail.FindInteractionAction(false) || Rail.FindInteractionAction(true);
+            const float ContextRank = bInteractionRail && PresentationAlpha > 0.0f
+                ? RankInteraction(AnchorWorldLocation, ExpandingActionRailInstance == Entry.Projection.Instance) : -1.0f;
+            const bool bContextPreferred = ContextRank > SelectedRank;
+            const float RailAlpha = !bInteractionRail || bContextPreferred ? PresentationAlpha : 0.0f;
+            float RailExpansion = 1.0f;
+            if (!Rail.Actions.IsEmpty() && RailAlpha > 0.0f) {
+                if (ExpandingActionRailInstance != Entry.Projection.Instance) {
+                    ExpandingActionRailInstance = Entry.Projection.Instance;
+                    ActionRailExpansionStartSeconds = NowSeconds;
+                }
+                bHasExpandedRail = true;
+                RailExpansion = MythicInteractionPromptTransition::Progress(
+                    NowSeconds, ActionRailExpansionStartSeconds, RenderPreferences.bReducedMotion);
+            }
+            const float RailScale = Entry.PresentationScale * MythicInteractionPromptTransition::Scale(RailExpansion);
+            if (!Layer->UpdateActionRailPlacement(
+                    Entry.Projection.Instance, ResolvedScreenPosition,
+                    RailAlpha * RailExpansion, RailScale)) {
+                bFoundStaleEntry = true;
+            } else if (bContextPreferred) {
+                SelectedRank = ContextRank;
+                SelectedPrompt = EInteractionPrompt::Context;
+                SelectedContextActor = Component->GetOwner();
+            }
         }
         if (Entry.bReleasing
             && Entry.TemporalAlpha <= UE_KINDA_SMALL_NUMBER) {
@@ -1718,6 +1855,286 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
     if (bFoundStaleEntry) {
         RequestProjectionRefresh();
     }
+    if (!bHasExpandedRail) {
+        ExpandingActionRailInstance.Reset();
+    }
+    if (Interaction) {
+        Interaction->SetWorldInteractionPromptSelection(SelectedPrompt == EInteractionPrompt::Legacy, SelectedContextActor);
+    }
+    if (Harvest) {
+        Harvest->SetHarvestInteractionPromptSuppressed(SelectedPrompt != EInteractionPrompt::Harvest
+            && (bHasHarvestCandidate || SelectedPrompt != EInteractionPrompt::None));
+    }
+    UpdateInteractableMarkers(*Layer, *Controller, CameraLocation, NowSeconds);
+}
+
+void UMythicNameplateDirector::RestoreWorldInteractionPrompts() const {
+    const ULocalPlayer *LocalPlayer = GetLocalPlayer();
+    UWorld *World = GetTickableGameObjectWorld();
+    const APlayerController *Controller = LocalPlayer && World ? LocalPlayer->GetPlayerController(World) : nullptr;
+    if (!Controller) {
+        return;
+    }
+    if (UMythicInteractionComponent *Interaction = Controller->FindComponentByClass<UMythicInteractionComponent>()) {
+        Interaction->SetWorldInteractionPromptSelection(true, nullptr);
+    }
+    if (UMythicHarvestFocusComponent *Harvest = Controller->FindComponentByClass<UMythicHarvestFocusComponent>()) {
+        Harvest->SetHarvestInteractionPromptSuppressed(false);
+    }
+}
+
+void UMythicNameplateDirector::ScanInteractableMarkers(APlayerController &Controller, const APawn &Pawn,
+                                                      const FVector &CameraLocation, double NowSeconds,
+                                                      const float MarkerRange) {
+    LastInteractableMarkerScanSeconds = NowSeconds;
+    InteractableMarkerSources.Reset();
+    MarkerOverlapScratch.Reset();
+    const FVector Origin = Pawn.GetActorLocation();
+    const float MarkerRangeSquared = FMath::Square(MarkerRange);
+    UWorld &World = *Pawn.GetWorld();
+    FCollisionQueryParams OverlapParams(SCENE_QUERY_STAT(MythicInteractableMarkers), false, &Pawn);
+    const FCollisionObjectQueryParams ObjectTypes(FCollisionObjectQueryParams::InitType::AllObjects);
+    World.OverlapMultiByObjectType(MarkerOverlapScratch, Origin, FQuat::Identity, ObjectTypes,
+                                  FCollisionShape::MakeSphere(MarkerRange), OverlapParams);
+
+    const UMythicHarvestSettings *HarvestSettings = GetDefault<UMythicHarvestSettings>();
+    const bool bShowHarvest = !UserSettings.IsValid() || UserSettings->GetShowHarvestPrompts();
+    TSet<TWeakObjectPtr<AActor>> SeenActors;
+    TSet<TWeakObjectPtr<UMythicResourceISM>> SeenComponentOverlaps;
+    TSet<FGuid> SeenNodes;
+    const auto AddHarvestMarker = [this, &Origin, HarvestSettings, &SeenNodes, MarkerRangeSquared](
+                                      UMythicResourceISM &Resource, int32 Index) {
+        FPrimitiveInstanceId PrimitiveId;
+        FMythicHarvestNodeId Node;
+        FTransform Transform;
+        if (!Resource.ResolveAuthoritativeHitInstance(Index, PrimitiveId, Node) || SeenNodes.Contains(Node.GetGuid())
+            || !Resource.GetInstanceTransform(Index, Transform, true)
+            || Transform.GetLocation().ContainsNaN() || Transform.GetScale3D().IsNearlyZero()) {
+            return;
+        }
+        const double DistanceSquared = FVector::DistSquared(Origin, Transform.GetLocation());
+        if (DistanceSquared <= MarkerRangeSquared) {
+            SeenNodes.Add(Node.GetGuid());
+            FInteractableMarkerSource &Marker = InteractableMarkerSources.AddDefaulted_GetRef();
+            Marker.Key.Object = &Resource;
+            Marker.Key.HarvestNode = Node.GetGuid();
+            Marker.WorldAnchor = Transform.GetLocation()
+                + FVector(0.0, 0.0, HarvestSettings->PromptAnchorLiftCentimeters);
+            Marker.DistanceSquared = DistanceSquared;
+            Marker.HarvestInstanceIndex = Index;
+        }
+    };
+
+    for (const FOverlapResult &Overlap : MarkerOverlapScratch) {
+        if (InteractableMarkerSources.Num() >= InteractableMarkerCandidateCapacity) {
+            break;
+        }
+        AActor *Actor = Overlap.GetActor();
+        if (!IsValid(Actor) || Actor->IsHidden() || SeenActors.Contains(Actor)
+            || Cast<UMythicResourceISM>(Overlap.GetComponent())) {
+            continue;
+        }
+        SeenActors.Add(Actor);
+
+        UMythicEntityPresentationComponent *Presentation = Actor->FindComponentByClass<UMythicEntityPresentationComponent>();
+        const FMythicEntityPresentationInstance Instance = Presentation
+            ? Presentation->GetPresentationInstance() : FMythicEntityPresentationInstance();
+        USceneComponent *Attachment = Actor->GetRootComponent();
+        bool bUsePresentationAnchor = false;
+        if (const AMythicWorldItem *Item = Cast<AMythicWorldItem>(Actor)) {
+            if (!Instance.IsValid() || !IsValid(Item->ItemInstance) || Item->ItemInstance->GetStacks() <= 0
+                || (Item->GetTargetRecipient() && Item->GetTargetRecipient() != &Controller)) {
+                continue;
+            }
+            bUsePresentationAnchor = true;
+        } else if (Instance.IsValid() && ActionGrants.IsValid()
+            && !ActionGrants->GetActionGrantsForSubject(Instance).IsEmpty()) {
+            bUsePresentationAnchor = true;
+        } else if (Actor->Implements<UMythicInteractable>() && !Actor->Implements<UMythicContextActionProvider>()) {
+            FMythicInteractionData Data;
+            if (!IMythicInteractable::Execute_GetInteractionData(Actor, &Controller, Data)
+                || !Data.PrimaryAction.IsOffered()) {
+                continue;
+            }
+            if (USceneComponent *PromptAnchor = IMythicInteractable::Execute_GetWidgetAttachmentComponent(Actor)) {
+                Attachment = PromptAnchor;
+            }
+        } else {
+            continue;
+        }
+        if (!bUsePresentationAnchor && !IsValid(Attachment)) {
+            continue;
+        }
+        const FVector Anchor = bUsePresentationAnchor ? Presentation->GetPresentationAnchorWorldLocation()
+            : UMythicInteractionComponent::ResolveLegacyPromptAnchor(*Actor, *Attachment);
+        const double DistanceSquared = FVector::DistSquared(Origin, Actor->GetActorLocation());
+        if (!Anchor.ContainsNaN() && DistanceSquared <= MarkerRangeSquared) {
+            FInteractableMarkerSource &Marker = InteractableMarkerSources.AddDefaulted_GetRef();
+            Marker.Key.Object = Actor;
+            Marker.Key.Instance = Instance;
+            if (bUsePresentationAnchor) {
+                Marker.Presentation = Presentation;
+            } else {
+                Marker.LegacyAnchor = Attachment;
+                Marker.LegacyAnchorOffset = Attachment->GetComponentTransform().InverseTransformPosition(Anchor);
+            }
+            Marker.WorldAnchor = Anchor;
+            Marker.DistanceSquared = DistanceSquared;
+        }
+    }
+
+    if (bShowHarvest) {
+        for (const FOverlapResult &Overlap : MarkerOverlapScratch) {
+            if (InteractableMarkerSources.Num() >= InteractableMarkerCandidateCapacity) {
+                break;
+            }
+            UMythicResourceISM *Resource = Cast<UMythicResourceISM>(Overlap.GetComponent());
+            if (!IsValid(Resource) || !Resource->HarvestableDefinition || !Resource->IsVisible()
+                || !IsValid(Overlap.GetActor()) || Overlap.GetActor()->IsHidden()) {
+                continue;
+            }
+            if (const int32 Index = Overlap.GetItemIndex(); Index != INDEX_NONE) {
+                AddHarvestMarker(*Resource, Index);
+                continue;
+            }
+            if (SeenComponentOverlaps.Contains(Resource)) {
+                continue;
+            }
+            SeenComponentOverlaps.Add(Resource);
+            for (const int32 Index : Resource->GetInstancesOverlappingSphere(Origin, MarkerRange, true)) {
+                if (InteractableMarkerSources.Num() >= InteractableMarkerCandidateCapacity) {
+                    break;
+                }
+                AddHarvestMarker(*Resource, Index);
+            }
+        }
+    }
+
+    InteractableMarkerSources.Sort([](const FInteractableMarkerSource &Left, const FInteractableMarkerSource &Right) {
+        return Left.DistanceSquared < Right.DistanceSquared;
+    });
+    InteractableMarkerSources.SetNum(FMath::Min(InteractableMarkerCapacity, InteractableMarkerSources.Num()), EAllowShrinking::No);
+
+    for (auto It = InteractableMarkerVisibility.CreateIterator(); It; ++It) {
+        if (!It.Key().Object.IsValid() || NowSeconds - It.Value().SampleSeconds > InteractableMarkerVisibilityLifetime) {
+            It.RemoveCurrent();
+        }
+    }
+    const FVector2D ViewportSize = GetMarkerViewportSize(Controller, *GetLocalPlayer());
+    const FBox2D ScreenBounds(FVector2D::ZeroVector, ViewportSize);
+    TArray<const FInteractableMarkerSource *, TInlineAllocator<InteractableMarkerCapacity>> Samples;
+    for (const FInteractableMarkerSource &Marker : InteractableMarkerSources) {
+        FVector2D Position;
+        if (Controller.ProjectWorldLocationToScreen(Marker.WorldAnchor, Position, true) && ScreenBounds.IsInside(Position)) {
+            Samples.Add(&Marker);
+        }
+    }
+    const auto LastSample = [this](const FInteractableMarkerSource &Marker) {
+        const FInteractableMarkerVisibility *Sample = InteractableMarkerVisibility.Find(Marker.Key);
+        return Sample ? Sample->SampleSeconds : -DBL_MAX;
+    };
+    Samples.StableSort([&LastSample](const FInteractableMarkerSource &Left, const FInteractableMarkerSource &Right) {
+        return LastSample(Left) < LastSample(Right);
+    });
+    const int32 TraceCount = FMath::Min(InteractableMarkerTraceBudget, Samples.Num());
+    for (int32 Index = 0; Index < TraceCount; ++Index) {
+        const FInteractableMarkerSource &Marker = *Samples[Index];
+        FCollisionQueryParams SightParams(SCENE_QUERY_STAT(MythicInteractableMarkerSight), false, &Pawn);
+        FHitResult Hit;
+        bool bVisible;
+        if (Marker.Key.HarvestNode.IsValid()) {
+            const FVector SightEnd = Marker.WorldAnchor
+                - FVector(0.0, 0.0, HarvestSettings->PromptAnchorLiftCentimeters * 0.7f);
+            bVisible = !World.LineTraceSingleByChannel(Hit, CameraLocation, SightEnd,
+                    HarvestSettings->LineOfSightTraceChannel.GetValue(), SightParams)
+                || (Hit.GetComponent() == Marker.Key.Object.Get() && Hit.Item == Marker.HarvestInstanceIndex);
+        } else {
+            SightParams.AddIgnoredActor(Cast<AActor>(Marker.Key.Object.Get()));
+            bVisible = !World.LineTraceTestByChannel(CameraLocation, Marker.WorldAnchor, ECC_Visibility, SightParams);
+        }
+        InteractableMarkerVisibility.Add(Marker.Key,
+            FInteractableMarkerVisibility{CameraLocation, Marker.WorldAnchor, NowSeconds, bVisible});
+    }
+}
+
+void UMythicNameplateDirector::UpdateInteractableMarkers(UMythicNameplateLayer &Layer, APlayerController &Controller,
+                                                       const FVector &CameraLocation, double NowSeconds) {
+    InteractableMarkers.Reset();
+    const APawn *Pawn = Controller.GetPawn();
+    const ULocalPlayer *LocalPlayer = GetLocalPlayer();
+    const UMythicUserSettings *Settings = UserSettings.Get();
+    const float MarkerRange = (Settings ? Settings : GetDefault<UMythicUserSettings>())->GetInteractionMarkerRangeCentimeters();
+    if (!Pawn || !LocalPlayer || CameraLocation.ContainsNaN() || IsEntityInspectOpen()
+        || MarkerRange <= 0.0f) {
+        Layer.SetInteractableMarkers(InteractableMarkers);
+        return;
+    }
+    if (NowSeconds - LastInteractableMarkerScanSeconds >= InteractableMarkerScanInterval) {
+        ScanInteractableMarkers(Controller, *Pawn, CameraLocation, NowSeconds, MarkerRange);
+    }
+
+    const UMythicInteractionComponent *Interaction = Controller.FindComponentByClass<UMythicInteractionComponent>();
+    const AActor *LegacyTarget = Interaction ? Interaction->GetDisplayedLegacyInteractable() : nullptr;
+    const UMythicHarvestFocusComponent *Harvest = Controller.FindComponentByClass<UMythicHarvestFocusComponent>();
+    const FGuid HarvestTarget = Harvest ? Harvest->GetDisplayedHarvestNode().GetGuid() : FGuid();
+    const UMythicHarvestSettings &HarvestSettings = *GetDefault<UMythicHarvestSettings>();
+    const FMythicEntityPresentationInstance ContextTarget = Layer.GetDisplayedActionRailSubject();
+    const FBox2D ScreenBounds(FVector2D::ZeroVector, GetMarkerViewportSize(Controller, *LocalPlayer));
+    const FVector PawnLocation = Pawn->GetActorLocation();
+    const float FadeStart = MarkerRange * InteractableMarkerFadeStartFraction;
+    for (const FInteractableMarkerSource &Marker : InteractableMarkerSources) {
+        const FInteractableMarkerVisibility *Visibility = InteractableMarkerVisibility.Find(Marker.Key);
+        if (!Visibility || !Visibility->bVisible || !Marker.Key.Object.IsValid()
+            || NowSeconds - Visibility->SampleSeconds > InteractableMarkerVisibilityLifetime
+            || FVector::DistSquared(CameraLocation, Visibility->ViewLocation) > FMath::Square(InteractableMarkerSightMovement)) {
+            continue;
+        }
+
+        FVector Anchor = Marker.WorldAnchor;
+        FVector DistancePoint;
+        if (Marker.Key.HarvestNode.IsValid()) {
+            if (Marker.Key.HarvestNode == HarvestTarget) {
+                continue;
+            }
+            DistancePoint = Anchor - FVector(0.0, 0.0, HarvestSettings.PromptAnchorLiftCentimeters);
+        } else {
+            const AActor *Actor = Cast<AActor>(Marker.Key.Object.Get());
+            if (!Actor || Actor->IsHidden() || Actor == LegacyTarget
+                || (ContextTarget.IsValid() && Marker.Key.Instance == ContextTarget)) {
+                continue;
+            }
+            if (const UMythicEntityPresentationComponent *Presentation = Marker.Presentation.Get()) {
+                if (!Presentation->RepresentsInstance(Marker.Key.Instance)) {
+                    continue;
+                }
+                Anchor = Presentation->GetPresentationAnchorWorldLocation();
+            } else {
+                const USceneComponent *Attachment = Marker.LegacyAnchor.Get();
+                if (!Attachment) {
+                    continue;
+                }
+                Anchor = Attachment->GetComponentTransform().TransformPosition(Marker.LegacyAnchorOffset);
+            }
+            DistancePoint = Actor->GetActorLocation();
+        }
+        if (Anchor.ContainsNaN() || DistancePoint.ContainsNaN()
+            || FVector::DistSquared(Anchor, Visibility->WorldAnchor) > FMath::Square(InteractableMarkerSightMovement)) {
+            continue;
+        }
+        FVector2D ScreenPosition;
+        if (!Controller.ProjectWorldLocationToScreen(Anchor, ScreenPosition, true) || !ScreenBounds.IsInside(ScreenPosition)) {
+            continue;
+        }
+        const float Distance = static_cast<float>(FVector::Dist(PawnLocation, DistancePoint));
+        const float Opacity = 1.0f - FMath::SmoothStep(FadeStart, MarkerRange, Distance);
+        if (Opacity > UE_KINDA_SMALL_NUMBER) {
+            const float NearFraction = FMath::GetMappedRangeValueClamped(
+                FVector2f(InteractableMarkerFullSizeDistance, MarkerRange), FVector2f(1.0f, 0.0f), Distance);
+            const float Scale = FMath::Lerp(InteractableMarkerMinimumScale, 1.0f, FMath::Square(NearFraction));
+            InteractableMarkers.Add({ScreenPosition, Opacity, Scale});
+        }
+    }
+    Layer.SetInteractableMarkers(InteractableMarkers);
 }
 
 void UMythicNameplateDirector::PublishProjectionRevision() {
@@ -2032,6 +2449,11 @@ FText UMythicNameplateDirector::ResolveIdentity(
         return LOCTEXT("UnknownConstruct", "Construct");
     }
     if (PublicKind == EntityKindWorldObject) {
+        const AMythicWorldItem *WorldItem = Component ? Cast<AMythicWorldItem>(Component->GetOwner()) : nullptr;
+        if (const UItemDefinition *ItemDefinition = WorldItem && IsValid(WorldItem->ItemInstance)
+                ? WorldItem->ItemInstance->GetItemDefinition() : nullptr) {
+            return ItemDefinition->Name;
+        }
         return LOCTEXT("UnknownWorldObject", "Object");
     }
     return LOCTEXT("UnknownEntity", "Unknown");
@@ -2329,7 +2751,7 @@ void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
 }
 
 void UMythicNameplateDirector::GatherActions(
-    const FMythicEntityPresentationInstance &Subject,
+    const FMythicEntityPresentationInstance &Subject, AActor *SubjectActor,
     TArray<FActionCandidate> &OutActions,
     bool &OutPromotesContext, bool &OutCanAssist) {
     OutActions.Reset();
@@ -2343,6 +2765,10 @@ void UMythicNameplateDirector::GatherActions(
     TArray<FMythicReplicatedContextActionGrant> CurrentGrants;
     CurrentGrants.Reserve(8);
     Grants->GatherCurrentActionGrantsForSubject(Subject, CurrentGrants);
+    const AMythicWorldItem *WorldItem = Cast<AMythicWorldItem>(SubjectActor);
+    const ULocalPlayer *LocalPlayer = GetLocalPlayer();
+    const APlayerController *Controller = WorldItem && LocalPlayer
+        ? LocalPlayer->GetPlayerController(GetTickableGameObjectWorld()) : nullptr;
     for (const FMythicReplicatedContextActionGrant &Grant : CurrentGrants) {
         UMythicContextActionDefinition *Definition =
             ResolveActionDefinition(Grant.ActionTag);
@@ -2358,8 +2784,22 @@ void UMythicNameplateDirector::GatherActions(
         Candidate.Projection.Icon = Definition->Icon.Get();
         Candidate.Projection.InputActionTag =
             Definition->CommonUIInputActionTag;
-        Candidate.bAvailable =
+        const bool bServerAvailable =
             Grant.State == EMythicContextActionGrantState::Available;
+        const bool bInventoryFull = bServerAvailable && WorldItem
+            && WorldItem->IsPickupBlockedByCapacity(Controller, Grant.ActionTag);
+        Candidate.bAvailable = bServerAvailable && !bInventoryFull;
+        Candidate.Projection.bAvailable = Candidate.bAvailable;
+        if (bInventoryFull) {
+            Candidate.Projection.UnavailableReason = NSLOCTEXT("MythicInventory", "PickupInventoryFull", "Inventory is full");
+        } else if (!bServerAvailable) {
+            const FText *Reason = Definition->UnavailableReasonTextOverrides.Find(Grant.UnavailableReasonTag);
+            Candidate.Projection.UnavailableReason = Reason && !Reason->IsEmpty() ? *Reason
+                : Definition->UnavailableReasonFallback;
+            if (Candidate.Projection.UnavailableReason.IsEmpty()) {
+                Candidate.Projection.UnavailableReason = NSLOCTEXT("MythicContextActions", "Unavailable", "Action unavailable");
+            }
+        }
         Candidate.Projection.OfferRevision = Grant.OfferRevision;
         Candidate.Projection.HoldDurationSeconds =
             Definition->HoldDurationSeconds;

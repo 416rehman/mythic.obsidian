@@ -9,7 +9,7 @@
 class UMythicAbilityPickerWidget;
 class UMythicCharacterPageWidget;
 class UMythicSectionHeader;
-class UMythicInputGlyph;
+class UCommonActionWidget;
 class UListView;
 class UPanelWidget;
 class URichTextBlock;
@@ -97,9 +97,9 @@ protected:
     UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UCommonTextBlock> DetailHint;
     UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UCommonTextBlock> DetailProgress;
     UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UPanelWidget> ModifierHost;
-    UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UMythicInputGlyph> Glyph_Select;
-    UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UMythicInputGlyph> Glyph_Actions;
-    UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UMythicInputGlyph> Glyph_Back;
+    UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UCommonActionWidget> Glyph_Select;
+    UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UCommonActionWidget> Glyph_Actions;
+    UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UCommonActionWidget> Glyph_Back;
     UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UCommonTextBlock> Lbl_Select;
     UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UCommonTextBlock> Lbl_Actions;
     UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UCommonTextBlock> Lbl_Back;

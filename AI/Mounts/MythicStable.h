@@ -31,12 +31,8 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Stable")
     TObjectPtr<UStaticMeshComponent> Mesh;
 
-    // Interaction prompt data (same mechanism as the storage container; author a "Stable" row on the BP).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName PrimaryInteractionName = FName("Stable");
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Stable", "Stable")};
 
     // Squared distance within which a player may use the stable. <= 0 disables the range gate.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stable")

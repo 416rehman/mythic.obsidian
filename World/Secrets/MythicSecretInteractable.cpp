@@ -93,8 +93,7 @@ bool AMythicSecretInteractable::GetInteractionData_Implementation(AActor *Intera
             return false;
         }
     }
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
-    OutInteractionData.PrimaryInteractionName = PrimaryInteractionName;
+    OutInteractionData.PrimaryAction = InteractionAction;
     return true;
 }
 

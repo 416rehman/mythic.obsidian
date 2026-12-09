@@ -11,7 +11,6 @@ class USceneComponent;
 class USphereComponent;
 class UStaticMeshComponent;
 class UItemDefinition;
-class UCommonGenericInputActionDataTable;
 class AMythicPlayerController;
 class AMythicPlayerState;
 
@@ -66,10 +65,7 @@ protected:
 
     // Interaction prompt data (same shape as the grave / storage container).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName PrimaryInteractionName = FName("Recover");
+    FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Recover", "Recover")};
 
     // Squared distance within which a player may recover the stake. <= 0 disables the range gate. Mirrors the grave.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gravestone")

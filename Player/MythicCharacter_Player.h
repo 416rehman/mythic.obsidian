@@ -9,7 +9,6 @@
 #include "World/Entity/IMythicPresentableEntity.h"
 #include "MythicCharacter_Player.generated.h"
 
-class UCommonGenericInputActionDataTable;
 class UMythicContextActionDefinition;
 class UMythicEntityPresentationComponent;
 
@@ -73,13 +72,9 @@ public:
         FGameplayTag &OutFailureReason) override;
 
 protected:
-    // Interaction prompt data for the "Revive" verb (matches the container/toggleable pattern).
+    /** Prompt for player actors without a published contextual revive action. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    TObjectPtr<const UCommonGenericInputActionDataTable> InputActionDataTable;
-
-    /** Localized interaction-row key used by the legacy revive prompt; the contextual action uses its definition label. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FName ReviveInteractionName = FName("Revive");
+    FMythicInteractionAction ReviveAction{NSLOCTEXT("MythicInteraction", "Revive", "Revive")};
 
     /** Canonical authored Revive action projected only while this player is downed and another valid player can help. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly,

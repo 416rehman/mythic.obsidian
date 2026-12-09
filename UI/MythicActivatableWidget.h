@@ -45,24 +45,16 @@ protected:
     virtual FReply NativeOnPreviewKeyDown(const FGeometry& Geometry,const FKeyEvent& Event) override;
 
 public:
+	void RequestBack();
+
 	/** Uses the configured menu key through CommonUI before a child table consumes it as navigation. */
-	void ConfigureMenuDismissAction(FGameplayTag Action);
+	void ConfigureMenuDismissAction();
 	/**
 	 * Gives an active child page one chance to close local modal state before its owning screen handles Back.
 	 * Ordinary pages return false so Back remains owned by the container that was pushed onto the CommonUI layer.
 	 */
 	virtual bool TryHandleNestedBackAction() { return false; }
 
-	UFUNCTION(BlueprintCallable, Category = MythicActivatableWidget)
-	void RegisterInputBinding(FGameplayTag InputTag, EInputEvent InputType, const FInputActionExecutedDelegate& Callback, bool ShowInActionBar, FInputActionBindingHandle& BindingHandle);
-
-	/**
-	 * Bind a real Enhanced Input action, which is what the bound action bar can actually display.
-	 *
-	 * The bar drops any binding it cannot prove is reachable on the current device, and it proves that by
-	 * asking Enhanced Input which keys map to the binding's UInputAction. A tag with ini key rows is the
-	 * legacy path: it drives the press fine and shows nothing, which is why no prompt has ever appeared.
-	 */
 	UFUNCTION(BlueprintCallable, Category = MythicActivatableWidget)
 	void RegisterInputActionBinding(UInputAction* InputAction, EInputEvent InputType,
 	                                const FInputActionExecutedDelegate& Callback, bool ShowInActionBar,
@@ -76,32 +68,8 @@ public:
 
     virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;
 
-protected:
-    /**
-     * Mapping context added while this screen is up, removed when it closes.
-     *
-     * Enhanced Input only reports keys for an action inside an ACTIVE context, so a screen whose actions
-     * are never mapped anywhere has prompts the bar refuses to draw. Opt-in per screen: leave it unset and
-     * nothing changes.
-     */
-    UPROPERTY(EditDefaultsOnly, Category = Input)
-    TSoftObjectPtr<class UInputMappingContext> UIInputContext;
-
-    /** Priority for the context above. Above gameplay, because a menu is on top of the world. */
-    UPROPERTY(EditDefaultsOnly, Category = Input)
-    int32 UIInputContextPriority = 100;
-
-    void AddUIInputContext();
-    void RemoveUIInputContext();
-
-public:
-
 private:
     FUIActionBindingHandle MenuDismissBinding;
-    FGameplayTag MenuDismissAction;
-    // Release precisely the context/subsystem acquired, even if ownership or defaults change.
-    TWeakObjectPtr<class UEnhancedInputLocalPlayerSubsystem> AcquiredInputSubsystem;
-    UPROPERTY(Transient) TObjectPtr<class UInputMappingContext> AcquiredInputContext;
 
     UPROPERTY()
 	TArray<FUIActionBindingHandle> BindingHandles;

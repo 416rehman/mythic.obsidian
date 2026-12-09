@@ -5,6 +5,8 @@
 #include "InputCoreTypes.h"
 #include "MythicControlsSettings.generated.h"
 
+class UInputAction;
+
 UENUM(BlueprintType)
 enum class EMythicControl : uint8 {
     MoveForward, MoveBackward, MoveLeft, MoveRight,
@@ -31,6 +33,7 @@ class MYTHIC_API UMythicControlsSettings : public UDeveloperSettings {
 public:
     UMythicControlsSettings();
     UPROPERTY(Config, EditAnywhere, Category="Controls") TArray<FMythicControlBinding> Bindings;
+    UPROPERTY(Config, EditAnywhere, Category="Controls") TSoftObjectPtr<UInputAction> InteractAction;
     UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0.15",ClampMax="0.6")) float WheelHoldSeconds = 0.30f;
     UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(ClampMin="40",ClampMax="600")) float DashDistance = 400;
     UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(ClampMin="0.1",ClampMax="0.6")) float DashDuration = 0.20f;

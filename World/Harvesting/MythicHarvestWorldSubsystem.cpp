@@ -1454,6 +1454,21 @@ bool UMythicHarvestWorldSubsystem::ResolveHarvestTarget(
     return true;
 }
 
+bool UMythicHarvestWorldSubsystem::ResolveFocusedHarvestHit(
+    const APawn &Pawn, const FMythicHarvestNodeId &NodeId,
+    FHitResult &OutHit, uint32 &OutGeneration) const {
+    const FRuntimeNode *Node = Nodes.Find(NodeId);
+    const UMythicResourceISM *Resource = Node ? Node->Provider.Get() : nullptr;
+    if (!Resource || !bWorldReady || bShuttingDown
+        || Node->State != EMythicHarvestNodeState::Available
+        || Node->RemainingWork.IsZero()
+        || !Resource->ResolveHarvestContact(Pawn, NodeId, OutHit)) {
+        return false;
+    }
+    OutGeneration = Node->Generation;
+    return true;
+}
+
 bool UMythicHarvestWorldSubsystem::BeginAttackCycle(
     UMythicWeaponAttackAbility &Ability, const UAttackFragment &AttackFragment,
     const UAnimMontage &PlayingMontage,

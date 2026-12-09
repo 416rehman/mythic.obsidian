@@ -84,6 +84,9 @@ public:
     UFUNCTION(Exec)
     void MythGiveItem(const FString &ItemName, int32 Count = 1, int32 ItemLevel = 1);
 
+    UFUNCTION(Exec)
+    void MythSpawnItem(const FString &ItemName, int32 Count = 1, int32 ItemLevel = 1);
+
     // A string preserves the omitted-count default in packaged builds, where Exec numeric defaults lack metadata.
     UFUNCTION(Exec)
     void MythGiveRandomItems(const FString &CountText = TEXT(""));
@@ -243,6 +246,15 @@ public:
 
     UFUNCTION(Exec)
     void MythToggleCoopDown();
+
+    // Goes through the real server RPC, so every refusal (non-admin, unknown tag, rate limit) is the real refusal.
+    // Accepts "PvP" or "Session.Rule.PvP".
+    UFUNCTION(Exec)
+    void MythSessionRule(const FString &Tag, float Value);
+
+    // Reads the replicated table, so it answers on a client as well as the server.
+    UFUNCTION(Exec)
+    void MythSessionRules();
 
     UFUNCTION(Exec)
     void MythReviveSelf();

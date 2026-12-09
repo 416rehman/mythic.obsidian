@@ -5,7 +5,8 @@
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "GameModes/MythicTags_Session.h"
+#include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "Misc/ScopeExit.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAbilityTargetIntentTest,"Mythic.Combat.Abilities.TargetIntent",
@@ -14,8 +15,9 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     auto* Game=NewObject<UGameInstance>(GEngine); Game->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     auto* World=Game->GetWorld();
-    // Use real player life/ASC/identity with the supported PvP hostility policy in this isolated world.
-    TGuardValue<bool> FriendlyFire(GetMutableDefault<UMythicDeveloperSettings>()->bFriendlyFireEnabled,true);
+    // Two party-less players are hostile only under the live PvP rule, so the world carries a real rule table.
+    if (!TestNotNull(TEXT("the session-rules GameState installs"),AMythicSessionRulesTestGameState::Install(World))) return false;
+    TestTrue(TEXT("PvP turns on"),AMythicSessionRulesTestGameState::SetRule(World,SESSION_RULE_PVP,1));
     auto MakePlayer=[&]() {
         auto* Player=World->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
         return InitializeAbilityTestAvatar(Player);

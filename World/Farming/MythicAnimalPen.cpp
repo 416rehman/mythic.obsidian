@@ -457,17 +457,15 @@ USceneComponent *AMythicAnimalPen::GetWidgetAttachmentComponent_Implementation()
 }
 
 bool AMythicAnimalPen::GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const {
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
     if (PenState.ReadyUnits > 0) {
-        OutInteractionData.PrimaryInteractionName = CollectInteractionName;
+        OutInteractionData.PrimaryAction = CollectAction;
     }
     else if (PenState.AnimalCount == 0) {
-        OutInteractionData.PrimaryInteractionName = AddAnimalInteractionName;
+        OutInteractionData.PrimaryAction = AddAnimalAction;
     }
     else {
-        OutInteractionData.PrimaryInteractionName = FeedInteractionName;
+        OutInteractionData.PrimaryAction = FeedAction;
     }
-    OutInteractionData.SecondaryInteractionName = FeedInteractionName;
     return true;
 }
 

@@ -305,10 +305,9 @@ USceneComponent *AMythicCorpse::GetWidgetAttachmentComponent_Implementation() co
 }
 
 bool AMythicCorpse::GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const {
-    OutInteractionData.InputActionDataTable = InputActionDataTable;
-    OutInteractionData.PrimaryInteractionName = PrimaryInteractionName;
+    OutInteractionData.PrimaryAction = InteractionAction;
     if (IsSkinnable() && !IsSkinned()) {
-        OutInteractionData.SecondaryInteractionName = SkinInteractionName;
+        OutInteractionData.SecondaryAction = SkinAction;
     }
     return true;
 }

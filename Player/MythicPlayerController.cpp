@@ -15,7 +15,9 @@
 #include "OnlineSubsystemUtils.h"
 #include "TimerManager.h"
 #include "GameModes/MythicCheatManager.h"
+#include "GameModes/MythicTags_Session.h"
 #include "GameModes/GameState/MythicGameState.h"
+#include "Settings/MythicSessionSettings.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
@@ -130,6 +132,22 @@ FGameplayTag MythicSanitizeContextActionFailure(const FGameplayTag Candidate) {
                && !Candidate.MatchesTagExact(CONTEXT_ACTION_REASON_ROOT)
            ? Candidate
            : CONTEXT_ACTION_REASON_UNAVAILABLE;
+}
+
+FText MythicDescribeContextActionFailure(const FGameplayTag Reason) {
+    if (Reason == CONTEXT_ACTION_REASON_INVENTORY_FULL) {
+        return NSLOCTEXT("MythicInventory", "PickupInventoryFull", "Inventory is full");
+    }
+    if (Reason == CONTEXT_ACTION_REASON_OUT_OF_RANGE) {
+        return NSLOCTEXT("MythicContextActions", "OutOfRange", "Move closer");
+    }
+    if (Reason == CONTEXT_ACTION_REASON_OBSTRUCTED) {
+        return NSLOCTEXT("MythicContextActions", "Obstructed", "Something is in the way");
+    }
+    if (Reason == CONTEXT_ACTION_REASON_NOT_FOCUSED) {
+        return NSLOCTEXT("MythicContextActions", "NotFocused", "Face the target");
+    }
+    return NSLOCTEXT("MythicContextActions", "Unavailable", "Action unavailable");
 }
 
 bool MythicDoesContextActionProviderBelongToSubject(UObject *Provider,
@@ -2549,9 +2567,9 @@ bool AMythicPlayerController::ResolveAndValidateContextActionRequest(
 void AMythicPlayerController::ServerBeginContextActionHold_Implementation(
     const FMythicEntityPresentationInstance Subject,
     const FGameplayTag ActionTag, const int64 ObservedOfferRevision) {
-    auto Reject = [this](const FGameplayTag Reason) {
+    auto Reject = [this, &Subject, ActionTag](const FGameplayTag Reason) {
         ClientNotifyContextActionRejected(
-            MythicSanitizeContextActionFailure(Reason));
+            Subject, ActionTag, MythicSanitizeContextActionFailure(Reason));
     };
     ResetPendingContextActionHold();
     if (ObservedOfferRevision <= 0
@@ -2632,9 +2650,9 @@ void AMythicPlayerController::ServerCancelContextActionHold_Implementation(
 void AMythicPlayerController::ServerExecuteContextAction_Implementation(
     const FMythicEntityPresentationInstance Subject,
     const FGameplayTag ActionTag, const int64 ObservedOfferRevision) {
-    auto Reject = [this](const FGameplayTag Reason) {
+    auto Reject = [this, &Subject, ActionTag](const FGameplayTag Reason) {
         ClientNotifyContextActionRejected(
-            MythicSanitizeContextActionFailure(Reason));
+            Subject, ActionTag, MythicSanitizeContextActionFailure(Reason));
     };
     if (ObservedOfferRevision <= 0
         || ObservedOfferRevision > static_cast<int64>(MAX_uint32)) {
@@ -2785,8 +2803,31 @@ void AMythicPlayerController::ServerExecuteContextAction_Implementation(
 }
 
 void AMythicPlayerController::ClientNotifyContextActionRejected_Implementation(
+    const FMythicEntityPresentationInstance Subject, const FGameplayTag ActionTag,
     const FGameplayTag SafeReasonTag) {
-    OnContextActionRejected(MythicSanitizeContextActionFailure(SafeReasonTag));
+    const FGameplayTag Reason = MythicSanitizeContextActionFailure(SafeReasonTag);
+    const FPrimaryAssetId DefinitionId(UMythicContextActionDefinition::PrimaryAssetType, ActionTag.GetTagName());
+    const UMythicContextActionDefinition *Definition = Cast<UMythicContextActionDefinition>(
+        UAssetManager::Get().GetPrimaryAssetObject(DefinitionId));
+    const FText *Override = Definition ? Definition->UnavailableReasonTextOverrides.Find(Reason) : nullptr;
+    PresentContextActionRejection(Subject, ActionTag,
+        Override && !Override->IsEmpty() ? *Override : MythicDescribeContextActionFailure(Reason), Reason);
+}
+
+void AMythicPlayerController::PresentContextActionRejection(
+    const FMythicEntityPresentationInstance &Subject, const FGameplayTag ActionTag,
+    const FText &Message, const FGameplayTag Reason, const bool bPrecheck) {
+    if (OnContextActionRejected.IsBound()
+        && OnContextActionRejected.Execute(Subject, ActionTag, Message, bPrecheck)) {
+        return;
+    }
+
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Warning;
+    Notice.Text = Message;
+    Notice.StackKey = Reason == CONTEXT_ACTION_REASON_INVENTORY_FULL
+        ? FName(TEXT("Inventory.Full")) : Reason.GetTagName();
+    RaiseHudNotice(Notice);
 }
 
 bool AMythicPlayerController::ServerRequestNpcDialogue_Validate(AMythicNPCCharacter *NPC) {
@@ -2980,6 +3021,50 @@ void AMythicPlayerController::ServerIssueCompanionOrder_Implementation(AMythicNP
     Party->IssueCompanionOrder(PlayerKey, Companion, Order, OrderTarget);
 }
 
+bool AMythicPlayerController::ServerSetSessionRule_Validate(FGameplayTag Rule, float Value) {
+    return Rule.IsValid() && Rule.MatchesTag(SESSION_RULE) && FMath::IsFinite(Value);
+}
+
+void AMythicPlayerController::ServerSetSessionRule_Implementation(FGameplayTag Rule, float Value) {
+    if (!HasAuthority()) {
+        return;
+    }
+    // The window counts refused writes too: a guest is the one caller that can flood this RPC, and every
+    // refusal costs a log line plus a reliable client RPC, so only the first refusal in a window answers.
+    const double Now = FPlatformTime::Seconds();
+    if (Now - SessionRuleWindowStartSeconds >= 1.0) {
+        SessionRuleWindowStartSeconds = Now;
+        SessionRuleWritesInWindow = 0;
+    }
+    const int32 MaxWrites = FMath::Max(1, GetDefault<UMythicSessionSettings>()->MaxRuleWritesPerSecond);
+    if (++SessionRuleWritesInWindow > MaxWrites) {
+        UE_LOG(Myth, Verbose, TEXT("ServerSetSessionRule: %s exceeded %d writes this second; '%s' dropped."),
+               *GetNameSafe(this), MaxWrites, *Rule.ToString());
+        return;
+    }
+
+    const AMythicPlayerState *PS = GetPlayerState<AMythicPlayerState>();
+    if (!PS || !PS->IsSessionAdmin()) {
+        if (SessionRuleWritesInWindow == 1) {
+            UE_LOG(Myth, Warning, TEXT("ServerSetSessionRule: %s is not the session admin; write to '%s' ignored."),
+                   *GetNameSafe(this), *Rule.ToString());
+            FMythicHudNotice Notice;
+            Notice.Kind = EMythicNoticeKind::Warning;
+            Notice.Text = NSLOCTEXT("Mythic", "SessionRuleNotAdmin", "Only the host can change session rules.");
+            Notice.Accent = FLinearColor(0.78f, 0.35f, 0.30f);
+            Notice.StackKey = FName(TEXT("SessionRule.NotAdmin"));
+            ClientRaiseHudNotice(Notice);
+        }
+        return;
+    }
+
+    AMythicGameState *GS = GetWorld() ? GetWorld()->GetGameState<AMythicGameState>() : nullptr;
+    if (!GS) {
+        return;
+    }
+    GS->AuthoritySetSessionRule(Rule, Value, this);
+}
+
 void AMythicPlayerController::ClientReceiveHarvestFeedback_Implementation(
     const FMythicHarvestClientFeedback &Feedback) {
     // Every authority response carries a positive sequence, allowing this unreliable
@@ -3117,7 +3202,7 @@ UMythicHUDLayout *AMythicPlayerController::FindLocalHUDLayout() {
 void AMythicPlayerController::ClientNotifyLootPickup_Implementation(const FText &ItemName, int32 Quantity, FLinearColor RarityColor) {
     FMythicHudNotice Notice;
     Notice.Kind = EMythicNoticeKind::Loot;
-    Notice.Text = FText::Format(NSLOCTEXT("Mythic", "LootPickup", "+{0}"), ItemName);
+    Notice.Text = ItemName;
     Notice.Accent = RarityColor;
     Notice.Count = FMath::Max(1, Quantity);
     Notice.StackKey = FName(*ItemName.ToString());
@@ -3699,9 +3784,6 @@ void AMythicPlayerController::SetupInputComponent() {
     Super::SetupInputComponent();
     if (ControlsComponent) ControlsComponent->InitializeLocalInput();
     if (AbilityIntentComponent) AbilityIntentComponent->InitializeLocalInput(InputComponent);
-    if (HarvestFocusComponent) {
-        HarvestFocusComponent->InitializeLocalInput(InputComponent);
-    }
 }
 
 void AMythicPlayerController::PostProcessInput(const float DeltaTime, const bool bGamePaused) {

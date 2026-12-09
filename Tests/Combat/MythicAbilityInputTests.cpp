@@ -1,6 +1,7 @@
 #include "MythicAbilityInputTestAbility.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "Input/MythicTags_Input.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -115,6 +116,53 @@ bool FAbilityReleasedPreviewCancelTest::RunTest(const FString&) {
     F.ASC->ClearAbilityInput();
     TestFalse(TEXT("focus flush cancels continuing input-owned work"),A->IsActive());
     TestEqual(TEXT("flush adds cancellation, no synthetic release"),A->Trace.Num(),3);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponHeldInputCycleTest,"Mythic.Combat.AbilityInput.WeaponHoldRepeatAndRelease",EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FWeaponHeldInputCycleTest::RunTest(const FString&) {
+    // Drive the real input dispatcher with the weapon's canonical policy and a controllable attack cycle.
+    TGuardValue<EMythicAbilityActivationPolicy> Policy(
+        GetMutableDefault<UMythicAbilityInputTestAbility>()->ActivationPolicy,
+        GetDefault<UMythicWeaponAttackAbility>()->GetActivationPolicy());
+    FInputFixture F; const auto Tag=INPUT_ACTION_ATTACK.GetTag(); const auto H=F.Give(Tag); auto* A=F.Instance(H);
+    auto FinishCycle=[&]() { A->FinishCycle(); };
+    F.ASC->AbilityInputTagPressed(Tag); F.ASC->ProcessAbilityInput(.016f,false);
+    for (int32 Cycle=1;Cycle<=3;++Cycle) {
+        TestEqual(TEXT("holding cannot restart a running swing"),A->Trace.Num(),Cycle);
+        for (int32 Frame=0;Frame<30;++Frame) F.ASC->ProcessAbilityInput(.016f,false);
+        TestEqual(TEXT("full recovery is preserved while held"),A->Trace.Num(),Cycle);
+        FinishCycle(); F.ASC->ProcessAbilityInput(.016f,false);
+        TestEqual(TEXT("completed cycle repeats without another physical press"),A->Trace.Num(),Cycle+1);
+    }
+    F.ASC->AbilityInputTagReleased(Tag); F.ASC->ProcessAbilityInput(.016f,false);
+    TestTrue(TEXT("release lets the current swing finish"),A->IsActive());
+    FinishCycle(); const int32 ReleasedCount=A->Trace.Num();
+    for (int32 Frame=0;Frame<30;++Frame) F.ASC->ProcessAbilityInput(.016f,false);
+    TestEqual(TEXT("release prevents all subsequent swings"),A->Trace.Num(),ReleasedCount);
+    F.ASC->AbilityInputTagPressed(Tag); F.ASC->AbilityInputTagReleased(Tag); F.ASC->ProcessAbilityInput(.016f,false);
+    TestTrue(TEXT("a quick tap still starts a swing"),A->IsActive());
+    FinishCycle(); const int32 TappedCount=A->Trace.Num(); F.ASC->ProcessAbilityInput(.016f,false);
+    TestEqual(TEXT("a quick tap attacks only once"),A->Trace.Num(),TappedCount);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponHeldInputInterruptionTest,"Mythic.Combat.AbilityInput.WeaponHoldInterruption",EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FWeaponHeldInputInterruptionTest::RunTest(const FString&) {
+    TGuardValue<EMythicAbilityActivationPolicy> Policy(
+        GetMutableDefault<UMythicAbilityInputTestAbility>()->ActivationPolicy,
+        GetDefault<UMythicWeaponAttackAbility>()->GetActivationPolicy());
+    FInputFixture F; const auto Tag=INPUT_ACTION_ATTACK.GetTag(); const auto H=F.Give(Tag); auto* A=F.Instance(H);
+    A->bAllowActivation=false;
+    F.ASC->AbilityInputTagPressed(Tag); F.ASC->ProcessAbilityInput(.016f,false);
+    TestEqual(TEXT("blocked attacks do not start"),A->Trace.Num(),0);
+    A->bAllowActivation=true; F.ASC->ProcessAbilityInput(.016f,false);
+    TestTrue(TEXT("held attack starts when its gate opens"),A->IsActive());
+    F.ASC->SetAbilityInputSuppressed(true); F.ASC->SetAbilityInputSuppressed(false);
+    const int32 InterruptedCount=A->Trace.Num(); F.ASC->ProcessAbilityInput(.016f,false);
+    TestEqual(TEXT("closing a menu does not resurrect held input"),A->Trace.Num(),InterruptedCount);
+    F.ASC->AbilityInputTagReleased(Tag); F.ASC->AbilityInputTagPressed(Tag); F.ASC->ProcessAbilityInput(.016f,false);
+    TestTrue(TEXT("a fresh press resumes attacking"),A->IsActive());
+    F.ASC->AbilityInputTagCanceled(Tag); const int32 CanceledCount=A->Trace.Num(); F.ASC->ProcessAbilityInput(.016f,false);
+    TestEqual(TEXT("canceled input cannot repeat"),A->Trace.Num(),CanceledCount);
     return true;
 }
 #endif

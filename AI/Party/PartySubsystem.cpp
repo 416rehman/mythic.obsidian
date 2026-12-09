@@ -310,6 +310,21 @@ bool UMythicPartySubsystem::RemoveCompanionFromAnyParty(AMythicNPCCharacter *NPC
     return false;
 }
 
+bool UMythicPartySubsystem::TryResolveLeaderKey(const AActor *Companion, FString &OutPlayerKey) const {
+    if (!Companion) {
+        return false;
+    }
+    for (const auto &Pair : PlayerParties) {
+        for (const FMythicPartyMember &Member : Pair.Value) {
+            if (Member.NPCActor.Get() == Companion) {
+                OutPlayerKey = Pair.Key;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 int32 UMythicPartySubsystem::GetPartyMembers(const FString &PlayerKey, TArray<FMythicPartyMember> &OutMembers) const {
     OutMembers.Reset();
 

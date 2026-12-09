@@ -9,6 +9,13 @@
 
 class UTexture2D;
 
+/** One point in the local player's world-overlay marker batch, in viewport pixels. */
+struct FMythicInteractableMarker {
+    FVector2D ScreenPosition = FVector2D::ZeroVector;
+    float Opacity = 1.0f;
+    float Scale = 1.0f;
+};
+
 /** Progressive-disclosure surface currently earned by an entity for one local viewer. */
 UENUM(BlueprintType)
 enum class EMythicNameplateDisclosureTier : uint8 {
@@ -370,9 +377,15 @@ struct MYTHIC_API FMythicNameplateActionProjection {
     /** Continuous input hold required by the canonical action definition; zero means tap. */
     UPROPERTY(BlueprintReadOnly, Category = "Nameplate|Action", meta = (ClampMin = "0.0", Units = "s"))
     float HoldDurationSeconds = 0.0f;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Nameplate|Action")
+    bool bAvailable = true;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Nameplate|Action")
+    FText UnavailableReason;
 };
 
-/** Exact-subject, available-only action projection consumed by the one prewarmed contextual action rail. */
+/** Exact-subject action projection consumed by the prewarmed contextual action rail. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicNameplateActionRailProjection {
     GENERATED_BODY()
@@ -400,6 +413,13 @@ struct MYTHIC_API FMythicNameplateActionRailProjection {
     /** Returns true only when an exact subject has at least one available action or an entitled Inspect action. */
     bool IsPresentable() const {
         return Instance.IsValid() && (!Actions.IsEmpty() || bInspectAvailable);
+    }
+
+    const FMythicNameplateActionProjection *FindInteractionAction(bool bHold) const {
+        static const FGameplayTag InteractTag = FGameplayTag::RequestGameplayTag(TEXT("UI.Action.ContextPrimary"), false);
+        return InteractTag.IsValid() ? Actions.FindByPredicate([bHold](const FMythicNameplateActionProjection &Action) {
+            return Action.InputActionTag == InteractTag && (Action.HoldDurationSeconds > 0.0f) == bHold;
+        }) : nullptr;
     }
 };
 

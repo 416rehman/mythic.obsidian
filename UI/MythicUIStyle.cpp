@@ -2,12 +2,16 @@
 
 #include "MythicUIStyle.h"
 
+#include "CommonActivatableWidget.h"
 #include "CommonButtonBase.h"
 #include "CommonTextBlock.h"
+#include "CommonUIExtensions.h"
+#include "Engine/LocalPlayer.h"
 #include "Components/Button.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetTree.h"
 #include "Materials/MaterialInterface.h"
+#include "UObject/UnrealType.h"
 
 const UMythicUIStyleSettings &FMythicUIStyle::Get() {
     const UMythicUIStyleSettings *Settings = GetDefault<UMythicUIStyleSettings>();
@@ -244,4 +248,66 @@ void FMythicUIStyle::BindButtonClicked(UWidget *Button, UObject *Handler, FName 
         Del.BindUFunction(Handler, FunctionName);
         Plain->OnClicked.AddUnique(Del);
     }
+}
+
+UCommonActivatableWidget *FMythicUIStyle::PushConfirmPrompt(ULocalPlayer *LocalPlayer, UClass *PromptClass,
+                                                            FGameplayTag Layer, const FText &Title,
+                                                            const FText &Body, const FText &Yes, const FText &No,
+                                                            UObject *Handler, FName ConfirmFunction,
+                                                            bool *bOutConfirmBound) {
+    static const TCHAR *KitPromptPath = TEXT("/Game/Mythic/UI/Widgets/WBP_ConfirmModal.WBP_ConfirmModal_C");
+    static const FName ModalLayer(TEXT("UI.Layer.Modal"));
+    static const FName SetTextName(TEXT("SetModalText"));
+    static const FName OnConfirmName(TEXT("OnConfirm"));
+
+    if (bOutConfirmBound) {
+        *bOutConfirmBound = false;
+    }
+    if (!PromptClass) {
+        PromptClass = LoadClass<UCommonActivatableWidget>(nullptr, KitPromptPath);
+    }
+    if (!Layer.IsValid()) {
+        Layer = FGameplayTag::RequestGameplayTag(ModalLayer, false);
+    }
+    if (!LocalPlayer || !PromptClass || !Layer.IsValid()) {
+        return nullptr;
+    }
+
+    UCommonActivatableWidget *Prompt = UCommonUIExtensions::PushContentToLayer_ForPlayer(LocalPlayer, Layer, PromptClass);
+    if (!Prompt) {
+        return nullptr;
+    }
+
+    // The prompt is a Blueprint with no C++ base, so its text setter and confirm event are reached by name.
+    if (UFunction *SetText = Prompt->FindFunction(SetTextName)) {
+        const FText Values[] = {Title, Body, Yes, No};
+        uint8 *Params = static_cast<uint8 *>(FMemory_Alloca(SetText->ParmsSize));
+        FMemory::Memzero(Params, SetText->ParmsSize);
+        int32 Index = 0;
+        for (TFieldIterator<FProperty> It(SetText); It && (It->PropertyFlags & CPF_Parm); ++It) {
+            if (FTextProperty *TextProp = CastField<FTextProperty>(*It)) {
+                if (Index < UE_ARRAY_COUNT(Values)) {
+                    TextProp->InitializeValue_InContainer(Params);
+                    TextProp->SetPropertyValue_InContainer(Params, Values[Index++]);
+                }
+            }
+        }
+        Prompt->ProcessEvent(SetText, Params);
+        for (TFieldIterator<FProperty> It(SetText); It && (It->PropertyFlags & CPF_Parm); ++It) {
+            It->DestroyValue_InContainer(Params);
+        }
+    }
+
+    if (Handler && !ConfirmFunction.IsNone()) {
+        if (FMulticastDelegateProperty *OnConfirm =
+                CastField<FMulticastDelegateProperty>(Prompt->GetClass()->FindPropertyByName(OnConfirmName))) {
+            FScriptDelegate Confirm;
+            Confirm.BindUFunction(Handler, ConfirmFunction);
+            OnConfirm->AddDelegate(MoveTemp(Confirm), Prompt);
+            if (bOutConfirmBound) {
+                *bOutConfirmBound = true;
+            }
+        }
+    }
+    return Prompt;
 }

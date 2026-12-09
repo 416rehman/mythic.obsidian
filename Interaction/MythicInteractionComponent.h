@@ -3,12 +3,13 @@
 
 #include "CoreMinimal.h"
 #include "CommonPlayerController.h"
-#include "GameplayTagContainer.h"
 #include "MythicInteractionPromptWidget.h"
 #include "Components/ActorComponent.h"
 #include "MythicInteractionComponent.generated.h"
 
+class USceneComponent;
 class UWidgetComponent;
+class APawn;
 
 struct FMythicInteractCandidate {
     bool bInRange = false;
@@ -24,10 +25,23 @@ public:
     UMythicInteractionComponent();
 
     static int32 SelectFocusedInteractable(TConstArrayView<FMythicInteractCandidate> Candidates, float MinDot = -1.0f);
+    static bool IsWithinInteractionRange(const APawn &Pawn, const AActor &Actor);
+    static FVector ResolveLegacyPromptAnchor(const AActor &Actor, const USceneComponent &Attachment);
+
+    bool StartFocusedInteract();
+    float GetFocusedInteractHoldDuration() const;
+    bool AdvanceFocusedInteract(float HeldSeconds);
+    void TriggerFocusedInteractTap();
+    void TriggerFocusedInteractHold();
+    void CancelFocusedInteract();
+    AActor *GetLegacyInteractionPromptCandidate(FVector &OutWorldAnchor) const;
+    void SetWorldInteractionPromptSelection(bool bAllowLegacy, AActor *ContextTarget);
+    AActor *GetDisplayedLegacyInteractable() const;
 
 protected:
-    void UpdateUILayerRootWidget(ACommonPlayerController *CommonPlayerController);
-
+#if WITH_DEV_AUTOMATION_TESTS
+    friend struct FMythicControlsInteractionTestAccess;
+#endif
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
@@ -45,9 +59,6 @@ protected:
     FTimerHandle InteractionScanTimerHandle;
 
     UPROPERTY()
-    UMythicActivatableWidget *UI_LayerRootWidget;
-
-    UPROPERTY()
     ACommonPlayerController *OwningController;
 
     UPROPERTY()
@@ -58,13 +69,6 @@ protected:
     TObjectPtr<UWidgetComponent> ActiveInteractionWidgetComponent;
 
 public:
-    /**
-     * CommonUI layer that owns legacy interaction bindings. Initialized to UI.Layer.Game in the constructor because
-     * native gameplay tags are not safe to reference from a header default-member initializer during static startup.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Interaction")
-    FGameplayTag GameUILayerName;
-
     /** Legacy prompt class used only for non-presentable interactables; contextual entities render through the HUD. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Interaction")
     TSubclassOf<UMythicInteractionPromptWidget> InteractionPromptWidgetClass;
@@ -86,14 +90,31 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Interaction")
     float InteractionRange = 200.f;
 
-    // Forward-cone gate for interaction targeting (passed as SelectFocusedInteractable's MinDot): a candidate is only
-    // focusable if its alignment with the player's forward vector is >= this. -1 (default) = full sphere (focus anything
-    // in range — current behaviour, zero regression); 0 = front hemisphere; higher = a tighter look-at cone (cos of the
-    // half-angle). The "full-sphere by design today" policy is preserved by the default; a designer opts into a cone.
+    /** Optional pawn-facing cone, expressed as the cosine of its half angle. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Interaction", meta = (ClampMin = "-1.0", ClampMax = "1.0"))
     float InteractionConeMinDot = -1.0f;
 
     /** Seconds between bounded legacy-interaction nomination passes. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Interaction")
     float InteractionScanRate = 0.1f;
+
+private:
+    struct FFocusedInteraction {
+        TWeakObjectPtr<AActor> Actor;
+        FMythicInteractionAction PrimaryAction;
+        FMythicInteractionAction SecondaryAction;
+    };
+
+    AActor *GetFocusedLegacyActor() const;
+    void PublishContextInteractionCandidate(AActor *Actor);
+    void SetActivePromptActor(AActor *Actor);
+    void UpdateLegacyInteractionPrompt(AActor &Actor, const FMythicInteractionData *Data);
+    void RefreshLegacyPromptVisibility(AActor *Actor);
+    void ExecuteFocusedInteract(bool bHeld);
+
+    FFocusedInteraction FocusedInteraction;
+    TWeakObjectPtr<AActor> ContextInteractionCandidate;
+    TWeakObjectPtr<AActor> ActivePromptActor;
+    bool bAllowLegacyPrompt = true;
+    bool bLegacyActionOffered = false;
 };

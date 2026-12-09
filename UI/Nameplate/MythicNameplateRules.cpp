@@ -644,6 +644,8 @@ bool FMythicNameplateRules::AreActionRailProjectionsEquivalent(
             || A.Icon != B.Icon
             || A.InputActionTag != B.InputActionTag
             || A.OfferRevision != B.OfferRevision
+            || A.bAvailable != B.bAvailable
+            || !A.UnavailableReason.EqualTo(B.UnavailableReason)
             || !FMath::IsNearlyEqual(A.HoldDurationSeconds,
                                      B.HoldDurationSeconds)) {
             return false;

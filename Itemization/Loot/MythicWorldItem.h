@@ -4,14 +4,20 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Interaction/IMythicInteractable.h"
+#include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "Mythic/Subsystem/SaveSystem/World/MythicSaveableActor.h"
 #include "Net/UnrealNetwork.h"
 #include "MythicWorldItem.generated.h"
 
 class UMythicItemInstance;
+class UMythicEntityPresentationComponent;
+class UMaterialInterface;
+class USoundBase;
 
 UCLASS(Blueprintable, BlueprintType)
-class MYTHIC_API AMythicWorldItem : public AActor, public IMythicSaveableActor {
+class MYTHIC_API AMythicWorldItem : public AActor, public IMythicSaveableActor,
+                                   public IMythicContextActionProvider, public IMythicInteractable {
     GENERATED_BODY()
 
 protected:
@@ -47,6 +53,17 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Item")
     UStaticMeshComponent *StaticMesh;
 
+    void GatherContextActions_Implementation(
+        AController *RequestingController, AActor *Subject,
+        TArray<FMythicContextActionOffer> &OutOffers) const override;
+    bool CanExecuteContextAction_Implementation(
+        AController *RequestingController, AActor *Subject, FGameplayTag ActionTag,
+        int64 ObservedOfferRevision, FGameplayTag &OutFailureReason) const override;
+    bool ExecuteContextAction_Implementation(
+        AController *RequestingController, AActor *Subject, FGameplayTag ActionTag,
+        int64 ObservedOfferRevision, FGameplayTag &OutFailureReason) override;
+    void OnFocused_Implementation(AActor *Interactor) override;
+    void OnUnfocused_Implementation(AActor *Interactor) override;
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override {
         Super::GetLifetimeReplicatedProps(OutLifetimeProps);
@@ -71,6 +88,8 @@ public:
     void OnRep_ItemInstance();
 
     AController *GetTargetRecipient() const { return TargetRecipient; }
+    USoundBase *GetPickupSound() const { return PickupSound; }
+    bool IsPickupBlockedByCapacity(const AController *Controller, FGameplayTag Action) const;
 
     virtual FString GetSaveableActorId() const override;
 
@@ -96,6 +115,8 @@ public:
 
     static bool ShouldAutoPickup(int32 StackSizeMax) { return StackSizeMax > 1; }
 
+    void DisableAutomaticPickup() { bAutoPickup = false; }
+
     /** Attempts authority-only walk-over pickup for an eligible stackable item. */
     UFUNCTION()
     void OnPickupOverlap(UPrimitiveComponent *OverlappedComponent, AActor *OtherActor, UPrimitiveComponent *OtherComp, int32 OtherBodyIndex,
@@ -105,5 +126,30 @@ public:
     virtual void DeserializeCustomData(const TArray<uint8> &InCustomData) override;
 
 private:
+    UPROPERTY(VisibleAnywhere, Category = "Interaction")
+    TObjectPtr<UMythicEntityPresentationComponent> EntityPresentation;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Interaction")
+    TSoftObjectPtr<UMythicContextActionDefinition> PickupAction;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Interaction")
+    TSoftObjectPtr<UMythicContextActionDefinition> DismantleAction;
+
+    /** Sound played for the player after a successful pickup. */
+    UPROPERTY(EditDefaultsOnly, Category = "Interaction")
+    TObjectPtr<USoundBase> PickupSound;
+
+    /** A random variant plays for the player after a successful dismantle. */
+    UPROPERTY(EditDefaultsOnly, Category = "Interaction")
+    TArray<TObjectPtr<USoundBase>> DismantleSounds;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Interaction")
+    TSoftObjectPtr<UMaterialInterface> FocusOverlayMaterial;
+
+    void PublishInteractionTarget();
+    bool CanInteractWithItem(const AController *Controller) const;
+
+    uint32 InteractionRevision = 0;
+
     bool CommitStagedRestore(UMythicItemInstance *StagedItem, const FGuid &RestoredSaveGuid);
 };
