@@ -34,7 +34,7 @@ void UMythicGamePlayerSubsystem::Deinitialize() {
 
 void UMythicGamePlayerSubsystem::OnLevelBeginMakingVisible(UWorld *World, const ULevelStreaming *LevelStreaming, ULevel *Level) {
     ELevelStreamingState State = LevelStreaming->GetLevelStreamingState();
-    UE_LOG(Myth, Log, TEXT("Level %s is being made visible. Level Streaming State: %d"), *LevelStreaming->GetFNameForStatID().ToString(), State);
+    UE_LOG(Myth, Log, TEXT("Level %s is being made visible. Level Streaming State: %d"), *LevelStreaming->GetFNameForStatID().ToString(), static_cast<uint8>(State));
 
     UE_LOG(Myth, Log, TEXT("List of all the actors in the level:"));
     for (AActor *Actor : Level->Actors) {
@@ -71,7 +71,7 @@ void UMythicGamePlayerSubsystem::OnLevelBeginMakingVisible(UWorld *World, const 
 
 
 void UMythicGamePlayerSubsystem::OnLevelBeginMakingInvisible(UWorld *World, const ULevelStreaming *LevelStreaming, ULevel *Level) {
-    UE_LOG(Myth, Log, TEXT("Level %s is being made invisible. Level Streaming State: %d"), *Level->GetName(), LevelStreaming->GetLevelStreamingState());
+    UE_LOG(Myth, Log, TEXT("Level %s is being made invisible. Level Streaming State: %d"), *Level->GetName(), static_cast<uint8>(LevelStreaming->GetLevelStreamingState()));
 
     UE_LOG(Myth, Log, TEXT("List of all the actors in the level:"));
     for (AActor *Actor : Level->Actors) {
