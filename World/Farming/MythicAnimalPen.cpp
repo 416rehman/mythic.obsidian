@@ -527,7 +527,7 @@ void AMythicAnimalPen::DeserializeCustomData(const TArray<uint8> &InCustomData) 
     Reader << Version;
     Reader << Count;
     Records.Reset();
-    if (!Reader.IsError() && Version >= 1) {
+    if (!Reader.IsError() && Version == PenSaveVersion) {
         for (int32 i = 0; i < Count && !Reader.IsError(); ++i) {
             FString DefPath;
             uint8 FeedTier = static_cast<uint8>(EMythicYieldQuality::Common);
@@ -540,15 +540,13 @@ void AMythicAnimalPen::DeserializeCustomData(const TArray<uint8> &InCustomData) 
             Reader << Carry;
             Reader << Stored;
             FMythicLivestockGenome Genome;
-            if (Version >= 2) {
-                int32 NumTraits = 0;
-                Reader << NumTraits;
-                for (int32 t = 0; t < NumTraits && !Reader.IsError(); ++t) {
-                    float TraitValue = 0.0f;
-                    Reader << TraitValue;
-                    if (t < FMythicLivestockGenome::NumTraits) {
-                        Genome.SetTrait(t, TraitValue);
-                    }
+            int32 NumTraits = 0;
+            Reader << NumTraits;
+            for (int32 t = 0; t < NumTraits && !Reader.IsError(); ++t) {
+                float TraitValue = 0.0f;
+                Reader << TraitValue;
+                if (t < FMythicLivestockGenome::NumTraits) {
+                    Genome.SetTrait(t, TraitValue);
                 }
             }
             if (Reader.IsError()) {
@@ -570,7 +568,7 @@ void AMythicAnimalPen::DeserializeCustomData(const TArray<uint8> &InCustomData) 
             Records.Add(Record);
         }
     }
-    else if (Reader.IsError()) {
+    else {
         UE_LOG(MythSaveLoad, Warning, TEXT("AMythicAnimalPen: unreadable saved payload (%d bytes); restoring empty"), InCustomData.Num());
     }
 

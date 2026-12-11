@@ -18,6 +18,6 @@ namespace MythicMassGroundPose {
     float CycleLength(const UBlendSpace& Space, FVector2f Input);
     float Phase(float Seconds, float Length);
     bool Read(UAnimInstance& Anim, const UAnimSequence& Idle, const UBlendSpace& Gait, FMythicMassGroundPose& Out);
-    bool ApplyToReturningClient(UAnimInstance& Anim, const UAnimSequence& Idle, const UBlendSpace& Gait,
+    bool ApplyToReturningBody(UAnimInstance& Anim, const UAnimSequence& Idle, const UBlendSpace& Gait,
         const FMythicMassGroundPose& Pose);
 }

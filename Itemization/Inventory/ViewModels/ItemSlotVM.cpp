@@ -61,23 +61,10 @@ void UItemSlotVM::SetIsTreatedAsJunk(const bool bInTreatedAsJunk) {
     if (UE_MVVM_SET_PROPERTY_VALUE(IsTreatedAsJunk, bInTreatedAsJunk)) {
         UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(IsTreatedAsJunk);
     }
-    // Keep the old MVVM field alive until every shipped Widget Blueprint has
-    // compiled against the explicit manual/automatic/effective contract.
-    SetIsJunk(bInTreatedAsJunk);
 }
 
 bool UItemSlotVM::GetIsTreatedAsJunk() const {
     return IsTreatedAsJunk;
-}
-
-void UItemSlotVM::SetIsJunk(bool NewIsJunk) {
-    if (UE_MVVM_SET_PROPERTY_VALUE(IsJunk, NewIsJunk)) {
-        UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(IsJunk);
-    }
-}
-
-bool UItemSlotVM::GetIsJunk() const {
-    return IsJunk;
 }
 
 void UItemSlotVM::SetBackgroundColor(FSlateColor InBackgroundColor) {

@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/TravelerRouteProcessor.h"
+#include "Mass/Processors/ScheduleTransitionProcessor.h"
 #include "Mass/Processors/TravelerSpawnerProcessor.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -25,8 +26,8 @@ UMythicTravelerRouteProcessor::UMythicTravelerRouteProcessor() {
 
     QueryBasedPruning = EMassQueryBasedPruning::Never;
 
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicScheduleTransitionProcessor"));
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicTravelerSpawnerProcessor"));
+    ExecutionOrder.ExecuteAfter.Add(UMythicScheduleTransitionProcessor::StaticClass()->GetFName());
+    ExecutionOrder.ExecuteAfter.Add(UMythicTravelerSpawnerProcessor::StaticClass()->GetFName());
 
     TravelerQuery.RegisterWithProcessor(*this);
 }

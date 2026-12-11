@@ -77,6 +77,7 @@ public:
      */
     UFUNCTION(BlueprintPure, Category = "Mythic|Combat", meta = (WorldContext = "WorldContextObject"))
     static float EvaluateArmorMitigation(const UObject *WorldContextObject, float Armor);
+    float GetArmorMitigation(float Armor) const;
 
     /** Authored minimum-health-by-level curve for NPC initialization; curve outputs use health points. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic | Baseline")

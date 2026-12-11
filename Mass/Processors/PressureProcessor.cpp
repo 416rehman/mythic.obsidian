@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/PressureProcessor.h"
+#include "Mass/Processors/WitnessPerceptionProcessor.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -18,7 +19,7 @@ UMythicPressureProcessor::UMythicPressureProcessor() {
     bRequiresGameThreadExecution = true;
     bAutoRegisterWithProcessingPhases = true;
 
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicWitnessPerceptionProcessor"));
+    ExecutionOrder.ExecuteAfter.Add(UMythicWitnessPerceptionProcessor::StaticClass()->GetFName());
 
     HydratedEntityQuery.RegisterWithProcessor(*this);
 }

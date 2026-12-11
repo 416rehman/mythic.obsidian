@@ -1,0 +1,29 @@
+#include "World/LivingWorld/LivingWorldSettings.h"
+
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#include "Navigation/CrowdManager.h"
+
+#define LOCTEXT_NAMESPACE "MythicLivingWorldSettings"
+
+EDataValidationResult UMythicLivingWorldSettings::IsDataValid(FDataValidationContext& Context) const {
+    EDataValidationResult Result = Super::IsDataValid(Context);
+    // Bodies past the crowd limit get no avoidance, and Detour logs a failure for each one.
+    const FIntProperty* MaxAgentsProperty = FindFProperty<FIntProperty>(UCrowdManager::StaticClass(), TEXT("MaxAgents"));
+    if (!MaxAgentsProperty) {
+        Context.AddError(LOCTEXT("CrowdLimitUnreadable", "UCrowdManager has no MaxAgents property, so the crowd limit cannot be checked."));
+        return EDataValidationResult::Invalid;
+    }
+    const int32 MaxCrowdAgents = MaxAgentsProperty->GetPropertyValue_InContainer(GetDefault<UCrowdManager>());
+    const int32 MaxBodies = MaxEmbodiedActors + MaxCreatureActors;
+    if (MaxBodies > MaxCrowdAgents) {
+        Context.AddError(FText::Format(
+            LOCTEXT("CrowdTooSmall", "MaxEmbodiedActors + MaxCreatureActors is {0}, above the {1} agents [/Script/AIModule.CrowdManager] MaxAgents allows in DefaultEngine.ini."),
+            MaxBodies, MaxCrowdAgents));
+        Result = EDataValidationResult::Invalid;
+    }
+    return Result;
+}
+
+#undef LOCTEXT_NAMESPACE
+#endif

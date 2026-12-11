@@ -146,7 +146,6 @@ struct FMythicStatDeltaCore {
             Diff.ComparisonTag = Preferred.Key;
             Diff.AttributeName = Preferred.Label;
             Diff.ContributionIdentity = Preferred.ContributionIdentity;
-            Diff.NeutralValue = Preferred.ContributionIdentity;
             Diff.ComparisonDirection = Preferred.ComparisonDirection;
             Diff.NumberPresentation = Preferred.NumberPresentation;
             Diff.bCandidateOnly = NewFolded != nullptr && CurrentFolded == nullptr;
@@ -207,7 +206,6 @@ struct FMythicStatDeltaCore {
                 }
             }
 
-            Diff.bIsUpgrade = Diff.Verdict == EMythicComparisonVerdict::Better;
             const FText MissingValue =
                 NSLOCTEXT("MythicComparison", "MissingComparisonValue", "\u2014");
             Diff.FormattedCurrentValue = Diff.bCandidateOnly

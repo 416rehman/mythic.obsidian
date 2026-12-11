@@ -395,19 +395,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDesignerRestoreTest, "Mythic.LivingWorld
 
 bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     {
-        TArray<uint8> LegacyBytes;
-        FMemoryWriter Writer(LegacyBytes);
-        int32 Version = 1, Count = 1, Spawned = 3;
-        uint8 Perma = 1;
-        double LastDeath = 22.;
-        FString Name = TEXT("Legacy");
-        Writer << Version << Count << Name << Spawned << Perma << LastDeath;
-        FMemoryReader Reader(LegacyBytes);
-        auto* Legacy = NewObject<UMythicDesignerSpawnerRegistry>();
-        Legacy->Serialize(Reader);
-        const auto* State = Legacy->Find(FName(*Name));
-        TestTrue(TEXT("An original version-one save keeps designer counters and does not invent living people"),
-            !Reader.IsError() && State && State->SpawnsEver == 3 && State->bPermaDead && State->LastDeathTime == LastDeath && State->Alive.IsEmpty());
+        TArray<uint8> StaleBytes;
+        FMemoryWriter Writer(StaleBytes);
+        int32 Version = UMythicDesignerSpawnerRegistry::SaveVersion - 1, Count = 0;
+        Writer << Version << Count;
+        FMemoryReader Reader(StaleBytes);
+        NewObject<UMythicDesignerSpawnerRegistry>()->Serialize(Reader);
+        TestTrue(TEXT("A designer spawner save of another version is refused"), Reader.IsError());
     }
     TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
     Game->InitializeStandalone();

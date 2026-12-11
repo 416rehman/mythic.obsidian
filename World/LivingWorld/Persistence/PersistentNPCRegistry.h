@@ -93,6 +93,9 @@ class MYTHIC_API UMythicPersistentNPCRegistry : public UObject {
     GENERATED_BODY()
 
 public:
+    /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
+    static constexpr int32 SaveVersion = 4;
+
     /** Allocates and records a fresh canonical LivingWorld identity; invalid provenance fails closed. */
     FMythicEntityId AllocateEntityIdentity(
         uint32 NameSeed,

@@ -324,6 +324,14 @@ void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, 
         return;
     }
 
+    // The checksum is taken over the serialized format, so a save of another version must be refused first.
+    FString ValidationError;
+    if (!ValidateCharacterData(SaveObj->CharacterData, ValidationError)) {
+        UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: Invalid character data for %s: %s"), *SlotName, *ValidationError);
+        OnSaveGameActionFinished.Broadcast(SlotName, false);
+        return;
+    }
+
     TArray<uint8> TempBuffer;
     FString StoredChecksum = SaveObj->DataChecksum;
     SaveObj->DataChecksum = TEXT("");
@@ -340,13 +348,6 @@ void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, 
 
     SaveObj->DataChecksum = StoredChecksum;
     SaveObj->FixupData();
-
-    FString ValidationError;
-    if (!ValidateCharacterData(SaveObj->CharacterData, ValidationError)) {
-        UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: Invalid character data for %s: %s"), *SlotName, *ValidationError);
-        OnSaveGameActionFinished.Broadcast(SlotName, false);
-        return;
-    }
 
     UWorld *ActiveWorld = TargetActor->GetWorld();
     UMythicHarvestRewardOutboxSubsystem *ActiveHarvestOutbox =
@@ -450,9 +451,9 @@ bool UMythicSaveGameSubsystem::DeserializeCharacterFromStruct(AActor *TargetActo
 }
 
 bool UMythicSaveGameSubsystem::ValidateCharacterData(const FSerializedCharacterData &InData, FString &OutError) {
-    if (InData.DataVersion != static_cast<int32>(CurrentCharacterSaveVersion)) {
+    if (InData.DataVersion != CurrentCharacterSaveVersion) {
         OutError = FString::Printf(TEXT("Data version %d does not match current unreleased schema %d"),
-                                   InData.DataVersion, static_cast<int32>(CurrentCharacterSaveVersion));
+                                   InData.DataVersion, CurrentCharacterSaveVersion);
         return false;
     }
     if (!InData.PlayerEntityId.IsValid()
@@ -817,6 +818,16 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(const FString &SlotN
             OnSaveGameActionFinished.Broadcast(SlotName, false);
             return;
         }
+        UMythicLivingWorldSubsystem *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        if (!Data.LivingWorldBlob.IsEmpty()
+            && !LivingWorld->PreflightLoadLivingWorld(Data.LivingWorldBlob, HarvestDiagnostic)) {
+            UE_LOG(MythSaveLoad, Error,
+                   TEXT("AsyncWorldLoadFinished: living world preflight failed (%s)"),
+                   *HarvestDiagnostic.ToString());
+            AbortHarvestRestore();
+            OnSaveGameActionFinished.Broadcast(SlotName, false);
+            return;
+        }
         if (!HarvestOutbox->RestoreSaveSnapshot(
                 Data.HarvestRewardOutbox, HarvestDiagnostic)) {
             UE_LOG(MythSaveLoad, Fatal,
@@ -837,10 +848,12 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(const FString &SlotN
                    TEXT("AsyncWorldLoadFinished: a preflighted saved world actor domain failed installation"));
         }
 
-        if (Data.LivingWorldBlob.Num() > 0) {
-            if (UMythicLivingWorldSubsystem *LWS = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-                FMemoryReader LWReader(Data.LivingWorldBlob, true);
-                LWS->LoadLivingWorld(LWReader);
+        if (!Data.LivingWorldBlob.IsEmpty()) {
+            FMemoryReader LWReader(Data.LivingWorldBlob, true);
+            LivingWorld->LoadLivingWorld(LWReader);
+            if (LWReader.IsError()) {
+                UE_LOG(MythSaveLoad, Fatal,
+                       TEXT("AsyncWorldLoadFinished: a preflighted living world failed installation"));
             }
         }
 
@@ -929,7 +942,7 @@ FString UMythicSaveGameSubsystem::CreateNewCharacter(const FString &DisplayName,
         NewSave->CreationTime = NewChar.LastPlayed;
         NewSave->CharacterData.CharacterID = NewSlotName;
         NewSave->CharacterData.CharacterName = DisplayName;
-        NewSave->CharacterData.DataVersion = static_cast<int32>(CurrentCharacterSaveVersion);
+        NewSave->CharacterData.DataVersion = CurrentCharacterSaveVersion;
         do {
             NewSave->CharacterData.PlayerEntityId =
                 FMythicEntityId::FromAuthorityGuid(

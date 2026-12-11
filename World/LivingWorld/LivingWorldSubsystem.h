@@ -227,7 +227,12 @@ public:
 
     void LoadLivingWorld(FArchive &Ar);
 
+    /** Reads only the save header, so a world from another build is refused before any domain is restored. */
+    bool PreflightLoadLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const;
+
 private:
+    int32 GetLiveSectionMask() const;
+    bool ReadSaveHeader(FArchive &Ar, FName &OutDiagnostic) const;
     bool LoadSettings();
 
     void InitializeSharedData();

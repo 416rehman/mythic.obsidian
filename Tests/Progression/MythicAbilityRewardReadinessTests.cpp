@@ -27,7 +27,7 @@ bool FAbilityRewardReadinessTest::RunTest(const FString&) {
     TestTrue(TEXT("the exported reward has durable learned ownership"),Skills->GetSkillProgress()[0].bLearned);
     Reward->SkillDefinition=Rejected;
     TestFalse(TEXT("unconfigured reward cannot use pending intake to bypass catalogue membership"),Reward->Give(Context));
-    FMythicSkillProgress Saved; Saved.Skill=B; Saved.bLearned=false; Saved.SchemaVersion=0; Saved.ActiveModifiers={0}; Saved.Uses=19; Saved.Level=2;
+    FMythicSkillProgress Saved; Saved.Skill=B; Saved.bLearned=false; Saved.ActiveModifierIds={B->Modifiers[0].ModifierId}; Saved.Uses=19; Saved.Level=2;
     Skills->RestoreSkillProgress({Saved},2);
     Skills->RestoreSkills({B,A},2);
     FMythicAbilityCooldownSave Debt; Debt.Skill=FSoftObjectPath(B); Debt.RemainingSeconds=20;
@@ -53,7 +53,7 @@ bool FAbilityRewardReadinessTest::RunTest(const FString&) {
     Skills->SetRestoring(false); ReloadSkills->SetRestoring(false);
     TestTrue(TEXT("validated catalogue activates both accepted entitlements"),Skills->IsSkillUnlocked(A) && Skills->IsSkillUnlocked(B));
     TestEqual(TEXT("restored practice remains exact after catalogue materialization"),Skills->GetSkillUses(B),19);
-    TestTrue(TEXT("reward acceptance preserves legacy index-to-ID refinement migration"),Skills->GetActiveModifiers(B).Contains(0));
+    TestTrue(TEXT("reward acceptance preserves a restored refinement"),Skills->GetActiveModifiers(B).Contains(0));
     TestTrue(TEXT("reloaded early save retains earned ownership"),ReloadSkills->IsSkillUnlocked(A) && ReloadSkills->IsSkillUnlocked(B));
     TestEqual(TEXT("readiness grants exactly two selected specs"),ASC->GetActivatableAbilities().Num(),2);
     Catalog->OnReady.Broadcast();

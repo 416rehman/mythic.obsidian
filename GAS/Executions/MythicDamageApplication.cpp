@@ -262,7 +262,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
 
     if (!UMythicCombatRelationshipLibrary::CanHarm(SourceASC->GetAvatarActor(), TargetASC->GetAvatarActor())) {
         MarkDamageExecutionAborted(OutExecutionOutput);
-        UE_LOG(Myth, Log, TEXT("DamageApplication:: session rules refuse this source/target pair - hit negated"));
+        UE_LOG(Myth, Verbose, TEXT("DamageApplication:: session rules refuse this source/target pair - hit negated"));
         return;
     }
 
@@ -543,7 +543,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
                 MoreMultipliers.Add(Value);
             }
             FinalDamage = FMath::Max(0.0f, FMythicDamageComposer::ComposeDamage(FinalDamage, SumIncreased, MoreMultipliers, ComposeCfg.MoreStackCap));
-            UE_LOG(Myth, Log, TEXT("DamageApplication:: compose ΣIncreased=%.3f MoreCount=%d -> %f"), SumIncreased, MoreMultipliers.Num(), FinalDamage);
+            UE_LOG(Myth, Verbose, TEXT("DamageApplication:: compose ΣIncreased=%.3f MoreCount=%d -> %f"), SumIncreased, MoreMultipliers.Num(), FinalDamage);
         }
     }
 
@@ -575,7 +575,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
                     FMythicWeatherCombatRules::ResolveWeatherMultiplier(WeatherCfg.Mods, ResolvedWeatherTag, HitDamageTags);
                 if (WeatherMult != 1.0f) {
                     FinalDamage = FMath::Max(0.0f, FinalDamage * WeatherMult);
-                    UE_LOG(Myth, Log, TEXT("DamageApplication:: weather %s x%.2f -> %f"),
+                    UE_LOG(Myth, Verbose, TEXT("DamageApplication:: weather %s x%.2f -> %f"),
                            *ResolvedWeatherTag.ToString(), WeatherMult, FinalDamage);
                 }
                 WeatherBonusStatusTag =
@@ -602,7 +602,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
 
     if (TargetTags && TargetTags->HasTag(GAS_BUFF_INVINCIBLE)) {
         MarkDamageExecutionAborted(OutExecutionOutput);
-        UE_LOG(Myth, Log, TEXT("DamageApplication:: Target INVINCIBLE - hit negated"));
+        UE_LOG(Myth, Verbose, TEXT("DamageApplication:: Target INVINCIBLE - hit negated"));
         return;
     }
 
@@ -615,7 +615,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         MythicContext->SetDodged(true);
         MythicContext->ResolvedDamage.bDodged=true;
         MarkDamageExecutionAborted(OutExecutionOutput);
-        UE_LOG(Myth, Log, TEXT("DamageApplication:: Attack DODGED (chance %.2f)"), DodgeChance);
+        UE_LOG(Myth, Verbose, TEXT("DamageApplication:: Attack DODGED (chance %.2f)"), DodgeChance);
         if (const APawn *VictimPawn = TargetASC ? Cast<APawn>(TargetASC->GetAvatarActor()) : nullptr) {
             if (AMythicPlayerController *PC = Cast<AMythicPlayerController>(VictimPawn->GetController())) {
                 PC->ClientShowDodge();
@@ -682,13 +682,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     float Armor = 0.0f;
     CaptureMagnitude(Statics.Armor, EvaluateParameters, Armor);
     Armor = FMath::Max(0.0f, Armor);
-    float MitigationFraction = 0.0f;
-    if (GS) {
-        if (const FRealCurve *Curve = GS->ArmorMitigationCurveRowHandle.GetCurve(TEXT("DamageApplication.Armor"))) {
-            MitigationFraction = FMath::Clamp(Curve->Eval(Armor), 0.0f, 0.85f);
-        }
-    }
-    FinalDamage *= (1.0f - MitigationFraction);
+    const float MitigationFraction = GS ? GS->GetArmorMitigation(Armor) : 0.0f;
+    FinalDamage *= 1.0f - MitigationFraction;
     FinalDamage = ApplyChipFloor(FinalDamage, Settings->MinChipDamage * (MythicContext->ActionSnapshot ? MythicContext->ActionShare : 1.0f));
 
     float Shield = 0.0f;
@@ -764,7 +759,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         if (WeatherBuildupAttr.IsValid()) {
             OutExecutionOutput.AddOutputModifier(FGameplayModifierEvaluatedData(
                 WeatherBuildupAttr, EGameplayModOp::Additive, StatusBuildupPerProc));
-            UE_LOG(Myth, Log, TEXT("DamageApplication:: weather bonus buildup %s (+%.0f)"),
+            UE_LOG(Myth, Verbose, TEXT("DamageApplication:: weather bonus buildup %s (+%.0f)"),
                    *WeatherBonusStatusTag.ToString(), StatusBuildupPerProc);
         }
     }

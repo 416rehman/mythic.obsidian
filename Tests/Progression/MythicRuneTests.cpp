@@ -657,50 +657,6 @@ bool FMythicRuneRestoreTest::RunTest(const FString &Parameters) {
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicRuneSaveMigrationTest,
-    "Mythic.Progression.Runes.SaveMigration",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicRuneSaveMigrationTest::RunTest(const FString &Parameters) {
-    /**
-     * A save written before rune sockets were persisted carries the GrantPerkSlot rules but no count, and
-     * RestoreUnlockState re-latches those rules so they never fire again. Without this repair a character who
-     * had earned every socket reloads with one, permanently.
-     */
-    auto Rule = [](const TCHAR *Name) { return FGameplayTag::RequestGameplayTag(FName(Name), false); };
-
-    const FGameplayTag Slot2 = Rule(TEXT("Unlock.Rule.RuneSlot2"));
-    const FGameplayTag Slot3 = Rule(TEXT("Unlock.Rule.RuneSlot3"));
-    const FGameplayTag Slot4 = Rule(TEXT("Unlock.Rule.RuneSlot4"));
-    const FGameplayTag Unrelated = Rule(TEXT("Unlock.Rule.TitleSlayer"));
-    if (!Slot2.IsValid() || !Slot3.IsValid() || !Slot4.IsValid()) {
-        AddInfo(TEXT("rune slot unlock rule tags are not registered; skipping"));
-        return true;
-    }
-
-    using Migration = FMythicCharacterSaveMigration;
-
-    TestEqual(TEXT("a save that earned nothing still owns the free socket"),
-              Migration::RuneSlotsFromAppliedRules({}), 1);
-    TestEqual(TEXT("one earned rule reopens one socket"),
-              Migration::RuneSlotsFromAppliedRules({Slot2}), 2);
-    TestEqual(TEXT("every earned rule is recovered"),
-              Migration::RuneSlotsFromAppliedRules({Slot2, Slot3, Slot4}), 4);
-
-    // The scan must key on the rune rules, not simply count what was applied.
-    if (Unrelated.IsValid()) {
-        TestEqual(TEXT("an unrelated unlock does not open a socket"),
-                  Migration::RuneSlotsFromAppliedRules({Unrelated}), 1);
-        TestEqual(TEXT("and does not inflate a genuine count"),
-                  Migration::RuneSlotsFromAppliedRules({Unrelated, Slot2, Unrelated}), 2);
-    }
-
-    TestEqual(TEXT("an invalid entry is ignored rather than counted"),
-              Migration::RuneSlotsFromAppliedRules({FGameplayTag(), Slot2}), 2);
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicRuneMoveTest,
     "Mythic.Progression.Runes.Move",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)

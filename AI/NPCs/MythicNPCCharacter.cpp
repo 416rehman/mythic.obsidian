@@ -120,6 +120,7 @@ void AMythicNPCCharacter::SetEngagedTarget(AActor *Target) {
     }
 
     EngagedTarget = IsValid(Target) ? Target : nullptr;
+    ApplyNetRate();
     if (!EntityPresentationComponent) {
         return;
     }
@@ -939,8 +940,31 @@ bool AMythicNPCCharacter::ActivatePreparedEmbodiment() {
     SetActorTickEnabled(PrimaryActorTick.bCanEverTick);
     SetActorEnableCollision(true);
     SetActorHiddenInGame(false);
+    ApplyNetRate();
     ForceNetUpdate();
     return true;
+}
+
+void AMythicNPCCharacter::ApplyNetRate() {
+    if (!HasAuthority()) {
+        return;
+    }
+    const UGameInstance *GameInstance = GetGameInstance();
+    const UMythicLivingWorldSubsystem *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const UMythicLivingWorldSettings *Settings = LivingWorld ? LivingWorld->GetSettings() : nullptr;
+    if (!Settings) {
+        return;
+    }
+    const bool bEngaged = IsValid(EngagedTarget) || IsPlayerControlled();
+    const float Rate = bEngaged ? Settings->EngagedNetUpdateFrequency : Settings->AmbientNetUpdateFrequency;
+    NetPriority = bEngaged ? Settings->EngagedNetPriority : Settings->AmbientNetPriority;
+    if (GetNetUpdateFrequency() == Rate) {
+        return;
+    }
+    SetNetUpdateFrequency(Rate);
+    if (bEngaged) {
+        ForceNetUpdate();
+    }
 }
 
 const FGuid &AMythicNPCCharacter::GetNPCId() const {
@@ -1534,6 +1558,12 @@ void AMythicNPCCharacter::GetLifetimeReplicatedProps(TArray<class FLifetimePrope
 void AMythicNPCCharacter::PossessedBy(AController *NewController) {
     Super::PossessedBy(NewController);
     InitializeASC();
+    ApplyNetRate();
+}
+
+void AMythicNPCCharacter::UnPossessed() {
+    Super::UnPossessed();
+    ApplyNetRate();
 }
 
 void AMythicNPCCharacter::BeginPlay() {
@@ -1554,6 +1584,7 @@ void AMythicNPCCharacter::BeginPlay() {
 
     InitializeASC();
     ConfigureEntityPresentationAnchor();
+    ApplyNetRate();
 
     // Manager, Mass, and designer spawners stamp their canonical identity synchronously after spawning. Defer the
     // fallback one tick so those richer paths always win; only a genuinely direct actor reaches the typed fallback.

@@ -7,7 +7,6 @@
 #include "PlayerMappableKeySettings.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/Engine.h"
-#include "Subsystem/SaveSystem/MythicSaveGame.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicControlsDefaultContracts,"Mythic.Controls.DefaultContracts",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
@@ -65,21 +64,6 @@ bool FMythicControlProfileClear::RunTest(const FString&) {
         UMythicControlsSettings::MappingName(EMythicControl::Utility,false),FText::GetEmpty());
     Keys.Reset(); Profile->GetPlayerMappedKeysForRebuildControlMappings(RetiredMapping,Keys);
     TestTrue(TEXT("retired mapping suppresses even an old context's authored default"),Keys.Num()==1 && !Keys[0].IsValid());
-    return true;
-}
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicFourSlotMigration,"Mythic.Controls.LegacyFourSlotMigration",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
-bool FMythicFourSlotMigration::RunTest(const FString&) {
-    const TArray<FSoftObjectPath> Original={FSoftObjectPath(TEXT("/Game/Test/Q.Q")),FSoftObjectPath(TEXT("/Game/Test/E.E")),FSoftObjectPath(TEXT("/Game/Test/R.R")),FSoftObjectPath(TEXT("/Game/Test/T.T"))};
-    for (int32 OldCount:{0,1,2}) {
-        auto* Save=NewObject<UMythicSaveGame>(); Save->CharacterData.DataVersion=static_cast<int32>(EMythicCharacterSaveVersion::PreCombatControls);
-        Save->CharacterData.UnlockedSkillSlots=OldCount; Save->CharacterData.EquippedSkills=Original; Save->FixupData();
-        TestEqual(TEXT("legacy socket availability is four"),Save->CharacterData.UnlockedSkillSlots,4);
-        TestTrue(TEXT("legacy Q/E retain exact positions"),Save->CharacterData.EquippedSkills.Num()==4 && Save->CharacterData.EquippedSkills[0]==Original[0] && Save->CharacterData.EquippedSkills[1]==Original[1]);
-        TestTrue(TEXT("legacy trailing garbage cannot equip R/T"),Save->CharacterData.EquippedSkills[2].IsNull() && Save->CharacterData.EquippedSkills[3].IsNull());
-    }
-    auto* Current=NewObject<UMythicSaveGame>(); Current->CharacterData.DataVersion=static_cast<int32>(CurrentCharacterSaveVersion); Current->CharacterData.EquippedSkills=Original; Current->FixupData();
-    TestTrue(TEXT("current four assigned positions survive fixup"),Current->CharacterData.EquippedSkills==Original);
-    Current->FixupData(); TestTrue(TEXT("migration is idempotent"),Current->CharacterData.EquippedSkills==Original);
     return true;
 }
 #endif

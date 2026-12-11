@@ -23,44 +23,15 @@
 #include "Character/Appearance/MythicAppearanceTypes.h"
 #include "CharacterData.generated.h"
 
-UENUM(BlueprintType)
-enum class EMythicCharacterSaveVersion : uint8 {
-    InitialVersion = 0,
-    PreFactionStandings,
-    PreStoryTags,
-    PrePerks,
-    PreSkillLoadout,
-    PreStatLedger,
-    PreAchievements,
-    PreUnlocks,
-    PreCodex,
-    PreMounts,
-    PreAcquaintance,
-    PreTradeContracts,
-    PreQuestJournal,
-    PreWholeNumberRolls,
-    PreRunes,
-    PreSkills,
-    PreSkillModifiers,
-    PreHarvestReceiptLedger,
-    PreHarvestRewardEscrow,
-    PreEntityViewerKnowledge, // Typed-ID learned dossiers were not present before this version.
-    PrePlayerEntityIdentity,  // Canonical PlayerCharacter-domain identity was not present before this version.
-    PreAbilityOwnership,
-    PreCombatControls, // Version 22: two active slots and no selected quick-use items.
-    PreAppearance, // Version 23: no personal appearance recipe; canonical item tags remain backward compatible.
-    LatestVersion,
-    VersionPlusOne
-};
-
-constexpr EMythicCharacterSaveVersion CurrentCharacterSaveVersion = EMythicCharacterSaveVersion::LatestVersion;
+/** Bump on any change to the character save format. A save of another version is refused, not migrated. */
+constexpr int32 CurrentCharacterSaveVersion = 25;
 
 USTRUCT(BlueprintType)
 struct FSerializedCharacterData {
     GENERATED_BODY()
 
     UPROPERTY(BlueprintReadWrite)
-    int32 DataVersion = static_cast<int32>(EMythicCharacterSaveVersion::InitialVersion);
+    int32 DataVersion = 0;
 
     UPROPERTY(BlueprintReadWrite)
     FString CharacterID;
@@ -78,7 +49,7 @@ struct FSerializedCharacterData {
     UPROPERTY(BlueprintReadWrite)
     TArray<FSerializedInventoryData> Inventories;
     UPROPERTY(BlueprintReadWrite) FMythicAppearanceRecipe AppearanceRecipe;
-    /** Explicit presence survives save-version fixups; pre-appearance saves use the catalog default. */
+    /** False when the player never chose a look; the restore then uses the catalog default. */
     UPROPERTY() bool bHasAppearanceRecipe = false;
     /** In-memory capture receipt, excluded from disk checksums and save content. */
     FMythicAppearanceSaveStamp AppearanceStamp;
@@ -223,9 +194,6 @@ struct FSerializedCharacterData {
     // flags are inert here (no component archive targets the PlayerState). Without this a reload strips every rune AND
     // leaves the sockets shut for good, because the GrantPerkSlot rules that opened them are latched in
     // AppliedUnlockRules and never re-fire. Restored via RestoreRunes, which re-grants each rune's passive ability.
-    // Zero open sockets means the count is absent, which FixupData repairs before load rather than treating as one
-    // socket: GrantPerkSlot was a no-op before this existed, yet its rules still latched, so a save that earned
-    // sockets carries the rules and no count.
     UPROPERTY(BlueprintReadWrite)
     TArray<FSoftObjectPath> EquippedRunes;
 
@@ -234,8 +202,7 @@ struct FSerializedCharacterData {
 
     // Per-player RUNE ROLLS â€” the numbers rolled for every rune this character has ever socketed, keyed on the
     // definition rather than a socket so a rune keeps its roll while unequipped. Restored through RestoreRuneRolls
-    // BEFORE RestoreRunes, because a re-granted rune reads its numbers as it activates. Empty for saves older than
-    // rune rolls: RestoreRunes then rolls each worn rune as a first socket, so no version bump is needed.
+    // BEFORE RestoreRunes, because a re-granted rune reads its numbers as it activates.
     UPROPERTY(BlueprintReadWrite)
     TArray<FMythicRuneRollSet> RuneRolls;
 
@@ -243,7 +210,7 @@ struct FSerializedCharacterData {
     // the array index is the slot index) plus how many slots are open. Persists UMythicSkillComponent, whose SaveGame
     // flags are inert here for the same reason the rune ones are. Restored via RestoreSkills, which re-grants each
     // skill's ability under that slot's input tag â€” restoring the array alone would leave filled slots whose keys do
-    // nothing. Zero open slots means the count is absent, which FixupData repairs before load.
+    // nothing.
     UPROPERTY(BlueprintReadWrite)
     TArray<FSoftObjectPath> EquippedSkills;
 
@@ -255,25 +222,21 @@ struct FSerializedCharacterData {
 
     // Per-player SKILL GROWTH â€” one row per skill that has been levelled or has a modifier switched on, keyed on the
     // definition rather than a slot so a skill keeps its build while unequipped. Persists UMythicSkillComponent's
-    // levels and active modifier indices. Empty for pre-SkillModifiers saves, which is exactly right: every skill
-    // reads back at level one with nothing active. Restored via RestoreSkillProgress, which re-runs the capacity and
-    // point gates rather than trusting the file.
+    // levels and active modifier IDs. Restored via RestoreSkillProgress, which re-runs the capacity and point
+    // gates rather than trusting the file.
     UPROPERTY(BlueprintReadWrite)
     TArray<FMythicSkillProgress> SkillProgress;
 
     UPROPERTY(BlueprintReadWrite)
     TArray<FMythicAbilityCooldownSave> AbilityCooldowns;
 
-    // How many modifiers one skill may carry at once. Zero means the count is absent, which FixupData rebuilds from
-    // the applied Unlock.Rule.SkillModifier* rules before load â€” the same trap the rune sockets hit, since those
-    // rules latch in AppliedUnlockRules and never fire twice.
+    // How many modifiers one skill may carry at once.
     UPROPERTY(BlueprintReadWrite)
     int32 SkillModifierCapacity = 0;
 
 
-    // Last world transform of the player's pawn, so a reload restores position/rotation instead of respawning at
-    // the default PlayerStart. Gated by bHasSavedTransform so saves written before this field existed (which would
-    // deserialize to Identity) don't teleport the player to the world origin.
+    // Last world transform of the player's pawn, so a reload restores position and rotation instead of respawning
+    // at the default PlayerStart.
     UPROPERTY(BlueprintReadWrite)
     FTransform SavedTransform = FTransform::Identity;
 
@@ -285,57 +248,3 @@ struct FSerializedCharacterData {
     static bool Deserialize(AActor *TargetActor, const FSerializedCharacterData &InData);
 };
 
-/** Repairs for saves written before a field existed, kept pure so each is testable without a save file. */
-struct MYTHIC_API FMythicCharacterSaveMigration {
-    /**
-     * How many rune sockets a pre-Runes save had earned. GrantPerkSlot did nothing back then, but its rules still
-     * latched into AppliedUnlockRules and RestoreUnlockState re-latches them, so the count has to be rebuilt from
-     * the rules or those sockets never reopen. One socket is free; each applied Unlock.Rule.RuneSlot* adds another.
-     */
-    static int32 RuneSlotsFromAppliedRules(TConstArrayView<FGameplayTag> AppliedRules) {
-        static const FName RuleParent(TEXT("Unlock.Rule.RuneSlot"));
-        int32 Slots = 1;
-        for (const FGameplayTag &Rule : AppliedRules) {
-            if (Rule.IsValid() && Rule.GetTagName().ToString().StartsWith(RuleParent.ToString(), ESearchCase::CaseSensitive)) {
-                ++Slots;
-            }
-        }
-        return Slots;
-    }
-
-    /**
-     * How many skill slots a pre-Skills save had earned. Same trap as the rune sockets: GrantSkillSlot was a no-op,
-     * yet DA_Unlock_SkillSlot2 still latched Unlock.Rule.SkillSlot2 into AppliedUnlockRules and RestoreUnlockState
-     * re-latches it, so the rule can never fire again and the count has to be rebuilt from the rules. One slot is
-     * free; each applied Unlock.Rule.SkillSlot* adds another.
-     */
-    static int32 SkillSlotsFromAppliedRules(TConstArrayView<FGameplayTag> AppliedRules) {
-        static const FName RuleParent(TEXT("Unlock.Rule.SkillSlot"));
-        int32 Slots = 1;
-        for (const FGameplayTag &Rule : AppliedRules) {
-            if (Rule.IsValid() && Rule.GetTagName().ToString().StartsWith(RuleParent.ToString(), ESearchCase::CaseSensitive)) {
-                ++Slots;
-            }
-        }
-        return Slots;
-    }
-
-    /**
-     * How many modifiers a pre-SkillModifiers save had earned the right to carry at once. Rebuilt from the rules for
-     * the same reason the two counts above are: an applied rule is latched and never fires again. One is free; each
-     * applied Unlock.Rule.SkillModifier* adds another.
-     *
-     * Unlock.Rule.SkillSlot* shares the Unlock.Rule parent and must not be counted here â€” a loose prefix would hand
-     * out a modifier slot for every ability slot.
-     */
-    static int32 SkillModifierCapacityFromAppliedRules(TConstArrayView<FGameplayTag> AppliedRules) {
-        static const FName RuleParent(TEXT("Unlock.Rule.SkillModifier"));
-        int32 Capacity = 1;
-        for (const FGameplayTag &Rule : AppliedRules) {
-            if (Rule.IsValid() && Rule.GetTagName().ToString().StartsWith(RuleParent.ToString(), ESearchCase::CaseSensitive)) {
-                ++Capacity;
-            }
-        }
-        return Capacity;
-    }
-};

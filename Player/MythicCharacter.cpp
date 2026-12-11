@@ -468,6 +468,7 @@ void AMythicCharacter::InitializeModularBodyPresentation() {
         GetMesh()->SetVisibility(false,false);
         GetMesh()->SetCastShadow(false);
         GetMesh()->VisibilityBasedAnimTickOption=EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+        if (GetNetMode()==NM_DedicatedServer) GetMesh()->SetDisablePostProcessBlueprint(true);
     }
     RefreshModularBodyVisibility();
 }

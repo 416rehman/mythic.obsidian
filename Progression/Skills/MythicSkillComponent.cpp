@@ -157,7 +157,7 @@ bool UMythicSkillComponent::LearnSkill(UMythicSkillDefinition* Skill, bool bNoti
     if (!GetOwner() || !GetOwner()->HasAuthority() || !IsCatalogued(Skill)) return false;
     auto& Entry = FindOrAddProgress(Skill);
     if (Entry.bLearned) return true;
-    Entry.bLearned = true; Entry.SchemaVersion = 1;
+    Entry.bLearned = true;
     MarkProgress(FSoftObjectPath(Skill));
     if (bNotify) Changed();
     return true;
@@ -172,7 +172,7 @@ bool UMythicSkillComponent::AcceptRewardSkill(UMythicSkillDefinition* Skill) {
         return true;
     }
     auto& Entry=FindOrAddProgress(Skill);
-    if (!Entry.bLearned) { Entry.bLearned=true; Entry.SchemaVersion=1; MarkProgress(FSoftObjectPath(Skill)); Changed(); }
+    if (!Entry.bLearned) { Entry.bLearned=true; MarkProgress(FSoftObjectPath(Skill)); Changed(); }
     return true;
 }
 void UMythicSkillComponent::Changed() {
@@ -197,7 +197,7 @@ FMythicSkillProgress& UMythicSkillComponent::FindOrAddProgress(UMythicSkillDefin
     if (auto* Existing = FindProgress(Path)) return *Existing;
     const int32 Index = Progress.Items.AddDefaulted();
     auto& Item = Progress.Items[Index];
-    Item.Data.Skill = Skill; Item.Data.SchemaVersion = 1;
+    Item.Data.Skill = Skill;
     ProgressIndex.Add(Path, Index);
     Progress.MarkItemDirty(Item);
     return Item.Data;
@@ -461,11 +461,11 @@ void UMythicSkillComponent::RestoreSkillProgress(const TArray<FMythicSkillProgre
     TArray<FMythicSkillProgress> Combined = Saved;
     // Reward replay and a repeated load cannot revoke an ownership already accepted by the server.
     for (auto Current:GetSkillProgress()) {
-        if (Saved.ContainsByPredicate([&Current](const auto& Row){ return Row.Skill==Current.Skill; })) { Current.ActiveModifiers.Reset(); Current.ActiveModifierIds.Reset(); }
+        if (Saved.ContainsByPredicate([&Current](const auto& Row){ return Row.Skill==Current.Skill; })) Current.ActiveModifierIds.Reset();
         Combined.Add(Current);
     }
     Progress.Items.Reset(); ProgressIndex.Reset(); UnavailableProgress.Reset();
-    for (auto Row : Combined) {
+    for (const auto& Row : Combined) {
         if (Row.Skill.IsNull()) continue;
         UMythicSkillDefinition* Skill = Catalog && !bCataloguePending ? Catalog->Find(Row.Skill.ToSoftObjectPath()) : nullptr;
         if (!Skill) {
@@ -473,10 +473,6 @@ void UMythicSkillComponent::RestoreSkillProgress(const TArray<FMythicSkillProgre
             if (!Existing) UnavailableProgress.Add(Row);
             else { Existing->bLearned |= Row.bLearned; Existing->Uses = FMath::Max(Existing->Uses,Row.Uses); Existing->Level = FMath::Max(Existing->Level,Row.Level); }
             continue;
-        }
-        if (Row.SchemaVersion < 1) {
-            for (int32 Index : Row.ActiveModifiers) if (Skill->Modifiers.IsValidIndex(Index)) Row.ActiveModifierIds.AddUnique(Skill->Modifiers[Index].ModifierId);
-            Row.bLearned |= Skill->Acquisition == EMythicAbilityAcquisition::Starter || HasPermanentPrerequisite(Skill);
         }
         auto& Entry = FindOrAddProgress(Skill);
         Entry.bLearned |= Row.bLearned;
@@ -500,7 +496,6 @@ void UMythicSkillComponent::RestoreSkillProgress(const TArray<FMythicSkillProgre
                 : Skill->RefinementSelectionLimit==0 || Entry.ActiveModifierIds.Num()<Skill->RefinementSelectionLimit;
             if (!Conflict && Eligible && HasCapacity) { Entry.ActiveModifierIds.Add(Id); Budget-=Cost; }
         }
-        Entry.ActiveModifiers.Reset(); Entry.SchemaVersion = 1;
         MarkProgress(FSoftObjectPath(Skill));
     }
     Progress.MarkArrayDirty(); Changed();

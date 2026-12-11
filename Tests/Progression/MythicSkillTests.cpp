@@ -755,104 +755,28 @@ bool FMythicSkillRestoreTest::RunTest(const FString &Parameters) {
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicSkillSlotCountMigrationTest,
-    "Mythic.Progression.Skills.SlotCountMigration",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicSkillSlotCountMigrationTest::RunTest(const FString &Parameters) {
-    /**
-     * A save written before skill slots were persisted carries the GrantSkillSlot rules but no count, and
-     * RestoreUnlockState re-latches those rules so they never fire again. Without this repair a character who earned
-     * the E slot reloads with only Q, permanently.
-     */
-    const FGameplayTag SkillSlot2 = SkillTestTag(TEXT("Unlock.Rule.SkillSlot2"));
-    const FGameplayTag RuneSlot2 = SkillTestTag(TEXT("Unlock.Rule.RuneSlot2"));
-    const FGameplayTag Unrelated = SkillTestTag(TEXT("Unlock.Rule.TitleBossHunter"));
-    if (!SkillSlot2.IsValid()) {
-        AddInfo(TEXT("Unlock.Rule.SkillSlot2 is not registered; skipping"));
-        return true;
-    }
-
-    using Migration = FMythicCharacterSaveMigration;
-
-    TestEqual(TEXT("a save that earned nothing still owns the free slot"),
-              Migration::SkillSlotsFromAppliedRules({}), 1);
-    TestEqual(TEXT("one earned rule reopens one slot"),
-              Migration::SkillSlotsFromAppliedRules({SkillSlot2}), 2);
-
-    // The scan must key on the skill rules, not simply count what was applied — and the rune rules sit under the same
-    // Unlock.Rule parent, so a loose prefix would hand out a skill slot for every rune socket.
-    if (RuneSlot2.IsValid()) {
-        TestEqual(TEXT("a rune socket rule does not open a skill slot"),
-                  Migration::SkillSlotsFromAppliedRules({RuneSlot2}), 1);
-        TestEqual(TEXT("and does not inflate a genuine count"),
-                  Migration::SkillSlotsFromAppliedRules({RuneSlot2, SkillSlot2, RuneSlot2}), 2);
-    }
-    if (Unrelated.IsValid()) {
-        TestEqual(TEXT("an unrelated unlock does not open a slot"),
-                  Migration::SkillSlotsFromAppliedRules({Unrelated}), 1);
-    }
-
-    TestEqual(TEXT("an invalid entry is ignored rather than counted"),
-              Migration::SkillSlotsFromAppliedRules({FGameplayTag(), SkillSlot2}), 2);
-
-    // The rune scan must stay symmetrical: a skill rule is not a rune socket either.
-    TestEqual(TEXT("a skill slot rule does not open a rune socket"),
-              Migration::RuneSlotsFromAppliedRules({SkillSlot2}), 1);
-
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicSkillSaveFixupTest,
     "Mythic.Progression.Skills.SaveFixup",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSkillSaveFixupTest::RunTest(const FString &Parameters) {
-    const FGameplayTag SkillSlot2 = SkillTestTag(TEXT("Unlock.Rule.SkillSlot2"));
-    const FGameplayTag RuneSlot2 = SkillTestTag(TEXT("Unlock.Rule.RuneSlot2"));
-    if (!SkillSlot2.IsValid()) {
-        AddInfo(TEXT("Unlock.Rule.SkillSlot2 is not registered; skipping"));
-        return true;
-    }
-
-    // A rune-era save: it earned the E slot before GrantSkillSlot did anything, so it carries the rule and no count.
-    UMythicSaveGame *RuneEra = NewObject<UMythicSaveGame>();
-    RuneEra->CharacterData.DataVersion = static_cast<int32>(EMythicCharacterSaveVersion::PreSkills);
-    RuneEra->CharacterData.AppliedUnlockRules = {SkillSlot2};
-    RuneEra->CharacterData.UnlockedSkillSlots = 0;
-    RuneEra->FixupData();
-
-    TestEqual(TEXT("old slot rewards migrate to the four-slot baseline"), RuneEra->CharacterData.UnlockedSkillSlots, UMythicSkillComponent::SlotCount);
-    TestEqual(TEXT("and the save is stamped forward"), RuneEra->CharacterData.DataVersion,
-              static_cast<int32>(CurrentCharacterSaveVersion));
-
-    // A save from before either system: both repairs have to run, not just the newest one.
-    if (RuneSlot2.IsValid()) {
-        UMythicSaveGame *Ancient = NewObject<UMythicSaveGame>();
-        Ancient->CharacterData.DataVersion = static_cast<int32>(EMythicCharacterSaveVersion::PreRunes);
-        Ancient->CharacterData.AppliedUnlockRules = {RuneSlot2, SkillSlot2};
-        Ancient->FixupData();
-        TestEqual(TEXT("an older save still recovers its rune sockets"), Ancient->CharacterData.UnlockedRuneSlots, 2);
-        TestEqual(TEXT("and its four skill slots in the same pass"), Ancient->CharacterData.UnlockedSkillSlots, UMythicSkillComponent::SlotCount);
-    }
-
-    // The version marker has to be read, not merely written. A current save that spent its second slot back down to
-    // one must keep that one, or every load would re-derive a count the player no longer has.
+    const TArray<FSoftObjectPath> Assigned = {FSoftObjectPath(TEXT("/Game/Test/Q.Q")), FSoftObjectPath(TEXT("/Game/Test/E.E")),
+        FSoftObjectPath(TEXT("/Game/Test/R.R")), FSoftObjectPath(TEXT("/Game/Test/T.T"))};
     UMythicSaveGame *Current = NewObject<UMythicSaveGame>();
-    Current->CharacterData.DataVersion = static_cast<int32>(CurrentCharacterSaveVersion);
-    Current->CharacterData.AppliedUnlockRules = {SkillSlot2};
+    Current->CharacterData.DataVersion = CurrentCharacterSaveVersion;
     Current->CharacterData.UnlockedSkillSlots = 1;
+    Current->CharacterData.EquippedSkills = Assigned;
     Current->FixupData();
-    TestEqual(TEXT("current saves normalize malformed slot counts"), Current->CharacterData.UnlockedSkillSlots, UMythicSkillComponent::SlotCount);
+    TestEqual(TEXT("current saves normalize malformed slot counts"), Current->CharacterData.UnlockedSkillSlots,
+              UMythicSkillComponent::SlotCount);
+    TestTrue(TEXT("assigned slots keep their positions"), Current->CharacterData.EquippedSkills == Assigned);
+    Current->FixupData();
+    TestTrue(TEXT("fixup is idempotent"), Current->CharacterData.EquippedSkills == Assigned);
 
-    // A brand-new save writes no count, and the restore seam is what treats that as "leave the component alone".
     UMythicSaveGame *Fresh = NewObject<UMythicSaveGame>();
-    Fresh->CharacterData.DataVersion = static_cast<int32>(CurrentCharacterSaveVersion);
+    Fresh->CharacterData.DataVersion = CurrentCharacterSaveVersion;
     Fresh->FixupData();
-    TestEqual(TEXT("a fresh save carries no slot count for the restore to apply"),
-              Fresh->CharacterData.UnlockedSkillSlots, UMythicSkillComponent::SlotCount);
-
+    TestEqual(TEXT("a fresh save sizes every slot"), Fresh->CharacterData.EquippedSkills.Num(), UMythicSkillComponent::SlotCount);
     return true;
 }
 

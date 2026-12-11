@@ -295,7 +295,7 @@ bool FSerializedCharacterData::Serialize(AActor *SourceActor, FSerializedCharact
     }
 
 
-    OutData.DataVersion = static_cast<int32>(CurrentCharacterSaveVersion);
+    OutData.DataVersion = CurrentCharacterSaveVersion;
     for (const auto& Inventory:OutData.Inventories) OutData.AppearanceStamp.Items.Append(Inventory.AppearanceStamps);
 
     UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Serialized character '%s'"), *OutData.CharacterName);
@@ -551,10 +551,6 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
             SavedSkills.Reserve(InData.EquippedSkills.Num());
             for (const FSoftObjectPath &SkillPath : InData.EquippedSkills) {
                 SavedSkills.Emplace(SkillPath);
-            }
-            if (InData.DataVersion <= static_cast<int32>(EMythicCharacterSaveVersion::PreCombatControls)) {
-                // Older formats only owned Q/E. Never interpret trailing stale data as newly equipped R/T.
-                SavedSkills.SetNum(FMath::Min(2, SavedSkills.Num()));
             }
             SavedSkills.SetNum(UMythicSkillComponent::SlotCount);
             SkillComp->RestoreSkills(SavedSkills, UMythicSkillComponent::SlotCount);

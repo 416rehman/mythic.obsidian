@@ -35,6 +35,7 @@ public:
     bool SetMassPartsReplaced(bool bReplace);
     void WakeMassParts();
     bool AreMassPartsReplaced() const { return bMassPartsReplaced; }
+    static EVisibilityBasedAnimTickOption GetHiddenDriverTickOption(ENetMode NetMode, bool bMassPartsReplaced);
     void GetWorldParts(TArray<USkeletalMeshComponent*>& Out) const;
     USkeletalMeshComponent* GetWorldPoseDriver() const;
     /** Preview uses the same catalog/renderer without writing accepted or replicated state. */
@@ -80,6 +81,7 @@ private:
     bool bPreparedAmbientAssetsReady = false;
     bool bAmbientDriverHidden = false;
     bool bSavedDriverHidden = false;
+    bool bSavedDriverPostProcessDisabled = false;
     bool bMassPartsReplaced = false;
     EVisibilityBasedAnimTickOption AmbientDriverTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
     TOptional<EVisibilityBasedAnimTickOption> DriverTickBeforeMass;

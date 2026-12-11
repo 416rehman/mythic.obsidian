@@ -41,8 +41,6 @@ public:
         return AnyPartyContainsEntityIdentity(PlayerParties, EntityId);
     }
 
-    static FString MakeLegacyPartyKey(int32 LegacyPlayerId);
-
     bool RemoveCompanion(const FString &PlayerKey, AMythicNPCCharacter *NPC, bool bVoluntary = false);
 
     bool RemoveCompanionFromAnyParty(AMythicNPCCharacter *NPC, bool bVoluntary = false);
@@ -65,9 +63,7 @@ public:
 
     static float ComputeBetrayalPressureGain(float LoyaltyDelta, float TriggerDelta, float Multiplier);
 
-    static void SerializeBelief(FArchive &Ar, FMythicBelief &Belief, int32 Version);
-
-    static void SerializePartyKey(FArchive &Ar, FString &Key, int32 Version);
+    static void SerializeBelief(FArchive &Ar, FMythicBelief &Belief);
 
     APawn *GetLeaderPawn(const FString &PlayerKey) const;
 

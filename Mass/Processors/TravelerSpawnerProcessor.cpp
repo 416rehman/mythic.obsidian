@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/TravelerSpawnerProcessor.h"
+#include "Mass/Processors/PopulationSpawnerProcessor.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
@@ -27,7 +28,7 @@ UMythicTravelerSpawnerProcessor::UMythicTravelerSpawnerProcessor() {
 
     QueryBasedPruning = EMassQueryBasedPruning::Never;
 
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicPopulationSpawnerProcessor"));
+    ExecutionOrder.ExecuteAfter.Add(UMythicPopulationSpawnerProcessor::StaticClass()->GetFName());
 
     ActiveTravelerQuery.RegisterWithProcessor(*this);
 }

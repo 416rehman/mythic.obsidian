@@ -74,11 +74,6 @@ struct MYTHIC_API FAttributeDiff {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Comparison")
     float ContributionIdentity = 0.0f;
 
-    /** Compatibility alias for ContributionIdentity retained while existing Blueprint/native bindings migrate. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Comparison",
-              meta = (DeprecatedProperty, DeprecationMessage = "Use ContributionIdentity."))
-    float NeutralValue = 0.0f;
-
     /** Canonical direction that determines whether a larger or smaller contribution is beneficial. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Comparison")
     EMythicStatComparisonDirection ComparisonDirection = EMythicStatComparisonDirection::Neutral;
@@ -127,11 +122,6 @@ struct MYTHIC_API FAttributeDiff {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Comparison")
     bool bSemanticConflict = false;
 
-    /** Compatibility benefit flag retained until existing comparison call sites migrate to Verdict. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Comparison",
-              meta = (DeprecatedProperty, DeprecationMessage = "Use Verdict == Better."))
-    bool bIsUpgrade = false;
-
     bool operator==(const FAttributeDiff &Other) const {
         return ComparisonTag == Other.ComparisonTag
             && AttributeName.EqualTo(Other.AttributeName)
@@ -139,7 +129,6 @@ struct MYTHIC_API FAttributeDiff {
             && FMath::IsNearlyEqual(NewValue, Other.NewValue)
             && FMath::IsNearlyEqual(Delta, Other.Delta)
             && FMath::IsNearlyEqual(ContributionIdentity, Other.ContributionIdentity)
-            && FMath::IsNearlyEqual(NeutralValue, Other.NeutralValue)
             && ComparisonDirection == Other.ComparisonDirection
             && MythicItemComparison::AreNumberPresentationsEquivalent(
                 NumberPresentation, Other.NumberPresentation)
@@ -152,8 +141,7 @@ struct MYTHIC_API FAttributeDiff {
             && bCandidateOnly == Other.bCandidateOnly
             && bBaselineOnly == Other.bBaselineOnly
             && bAggregatedFromMultipleContributions == Other.bAggregatedFromMultipleContributions
-            && bSemanticConflict == Other.bSemanticConflict
-            && bIsUpgrade == Other.bIsUpgrade;
+            && bSemanticConflict == Other.bSemanticConflict;
     }
 };
 

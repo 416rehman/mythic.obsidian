@@ -111,6 +111,7 @@ UMythicCombatSettings::UMythicCombatSettings() {
     };
 
     MinChipDamage = 1.0f;
+    MaxArmorMitigation = 0.85f;
     RageDamageBonus = 0.25f;
     WeakenedDamagePenalty = 0.25f;
     TerrifiedDamageBonus = 0.25f;

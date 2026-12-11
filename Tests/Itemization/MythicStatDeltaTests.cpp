@@ -52,7 +52,6 @@ bool FMythicStatDeltaTest::RunTest(const FString &Parameters) {
                       EMythicStatValueMovement::Increase);
             TestEqual(TEXT("higher-is-better increase is better"), Diff.Verdict,
                       EMythicComparisonVerdict::Better);
-            TestTrue(TEXT("compatibility upgrade flag mirrors the verdict"), Diff.bIsUpgrade);
             TestTrue(TEXT("canonical current formatting is retained"),
                      Diff.FormattedCurrentValue.EqualTo(
                          MythicStatDisplay::FormatValue(6.0f, FlatOne)));

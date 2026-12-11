@@ -478,8 +478,13 @@ int32 UMythicSchemeEngine::GetActiveSchemeCount() const {
 }
 
 void UMythicSchemeEngine::Serialize(FArchive &Ar) {
-    int32 Version = 1;
+    constexpr int32 CurrentVersion = 1;
+    int32 Version = CurrentVersion;
     Ar << Version;
+    if (Ar.IsLoading() && Version != CurrentVersion) {
+        Ar.SetError();
+        return;
+    }
 
     Ar << NextSchemeId;
 

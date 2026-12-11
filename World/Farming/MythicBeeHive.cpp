@@ -262,7 +262,7 @@ void AMythicBeeHive::DeserializeCustomData(const TArray<uint8> &InCustomData) {
     Reader << Version;
     Reader << Units;
     Reader << Carry;
-    if (Reader.IsError() || Version < 1) {
+    if (Reader.IsError() || Version != HiveSaveVersion) {
         UE_LOG(MythSaveLoad, Warning, TEXT("AMythicBeeHive: unreadable saved payload (%d bytes); restoring empty"), InCustomData.Num());
         Units = 0;
         Carry = 0.0f;

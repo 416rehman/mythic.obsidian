@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/BeliefPropagationProcessor.h"
+#include "Mass/Processors/PressureProcessor.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -16,7 +17,7 @@ UMythicBeliefPropagationProcessor::UMythicBeliefPropagationProcessor() {
     bRequiresGameThreadExecution = true;
     bAutoRegisterWithProcessingPhases = true;
 
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicPressureProcessor"));
+    ExecutionOrder.ExecuteAfter.Add(UMythicPressureProcessor::StaticClass()->GetFName());
 
     HydratedSocialQuery.RegisterWithProcessor(*this);
 }

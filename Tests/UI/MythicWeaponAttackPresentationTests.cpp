@@ -364,10 +364,12 @@ bool FMythicWeaponAttackComparisonTest::RunTest(const FString &Parameters) {
               EmptySlotComparison.DamagePerSecondComparison.CurrentValue, 0.0f);
     TestEqual(TEXT("empty-slot APS uses the zero item-metric identity"),
               EmptySlotComparison.EffectiveAttacksPerSecondComparison.CurrentValue, 0.0f);
-    TestTrue(TEXT("positive candidate DPS upgrades an empty slot"),
-             EmptySlotComparison.DamagePerSecondComparison.bIsUpgrade);
-    TestTrue(TEXT("positive candidate APS upgrades an empty slot"),
-             EmptySlotComparison.EffectiveAttacksPerSecondComparison.bIsUpgrade);
+    TestEqual(TEXT("positive candidate DPS upgrades an empty slot"),
+              EmptySlotComparison.DamagePerSecondComparison.Verdict,
+              EMythicComparisonVerdict::Better);
+    TestEqual(TEXT("positive candidate APS upgrades an empty slot"),
+              EmptySlotComparison.EffectiveAttacksPerSecondComparison.Verdict,
+              EMythicComparisonVerdict::Better);
 
     const FMythicWeaponAttackComparisonViewData SuppressedEmptySlotComparison =
         UItemComparisonVM::BuildWeaponAttackComparison(

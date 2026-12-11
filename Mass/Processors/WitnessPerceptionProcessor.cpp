@@ -1,5 +1,7 @@
 
 #include "Mass/Processors/WitnessPerceptionProcessor.h"
+#include "Mass/Processors/CreatureEcologyProcessor.h"
+#include "Mass/Processors/PopulationSpawnerProcessor.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -232,8 +234,8 @@ UMythicWitnessPerceptionProcessor::UMythicWitnessPerceptionProcessor() {
     bRequiresGameThreadExecution = true;
     bAutoRegisterWithProcessingPhases = true;
 
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicPopulationSpawnerProcessor"));
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicCreatureEcologyProcessor"));
+    ExecutionOrder.ExecuteAfter.Add(UMythicPopulationSpawnerProcessor::StaticClass()->GetFName());
+    ExecutionOrder.ExecuteAfter.Add(UMythicCreatureEcologyProcessor::StaticClass()->GetFName());
 
     AllEntitiesQuery.RegisterWithProcessor(*this);
 }

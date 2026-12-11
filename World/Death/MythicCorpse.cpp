@@ -518,6 +518,18 @@ bool AMythicCorpse::ServerCaptureBody(const AMythicNPCCharacter &Source, const F
     TArray<FMythicCorpseBodyPart> Captured;
     if (Catalog && !Renderer->GetPublicState().Parts.IsEmpty()) {
         const FMythicAppearancePublicState &Appearance = Renderer->GetPublicState();
+        const bool bReadsSockets = Appearance.Parts.ContainsByPredicate([Catalog](const FMythicAppearancePartState &Part) {
+            const FMythicAppearancePart *Definition = Catalog->FindPart(Part.Part);
+            return Definition && !Definition->Socket.IsNone();
+        });
+        USkeletalMeshComponent &Driver = *Source.GetMesh();
+        // A hidden driver that skips bone refresh can hold an old pose.
+        const bool bDriverPoseMayBeStale =
+            Driver.VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+        if (bReadsSockets && bDriverPoseMayBeStale) {
+            Driver.TickAnimation(0.f, false);
+            Driver.RefreshBoneTransforms();
+        }
         for (const FMythicAppearancePartState &Part : Appearance.Parts) {
             const FMythicAppearancePart *Definition = Catalog->FindPart(Part.Part);
             USkeletalMesh *Mesh = Definition ? Definition->Mesh.Get() : nullptr;

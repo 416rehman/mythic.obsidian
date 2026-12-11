@@ -138,21 +138,6 @@ void UMythicPartySubsystem::OnDaytimeChanged(EDayTime PrevDayTime, EDayTime NewD
 }
 
 
-FString UMythicPartySubsystem::MakeLegacyPartyKey(int32 LegacyPlayerId) {
-    return AMythicPlayerState::ResolveCanonicalPlayerKey(FString(), LegacyPlayerId);
-}
-
-void UMythicPartySubsystem::SerializePartyKey(FArchive &Ar, FString &Key, int32 Version) {
-    if (Ar.IsLoading() && Version < 4) {
-        int32 LegacyId = 0;
-        Ar << LegacyId;
-        Key = MakeLegacyPartyKey(LegacyId);
-        UE_LOG(LogMythParty, Log, TEXT("Party load: migrated legacy int32 key %d -> '%s' (v%d save)."), LegacyId, *Key, Version);
-        return;
-    }
-    Ar << Key;
-}
-
 bool UMythicPartySubsystem::AnyPartyContainsEntityIdentity(
     const TMap<FString, TArray<FMythicPartyMember>> &AllParties,
     const FMythicEntityId &EntityId) {
@@ -548,19 +533,16 @@ bool UMythicPartySubsystem::ShouldShareBelief(const FMythicBelief &Belief, int32
     return true;
 }
 
-void UMythicPartySubsystem::SerializeBelief(FArchive &Ar, FMythicBelief &Belief, int32 Version) {
+void UMythicPartySubsystem::SerializeBelief(FArchive &Ar, FMythicBelief &Belief) {
     Ar << Belief.EventTag;
     Ar << Belief.Confidence;
     Ar << Belief.FormationTime;
-
-    if (Version >= 3) {
-        Ar << Belief.Cell.X;
-        Ar << Belief.Cell.Y;
-        Ar << Belief.InvolvedFaction.Index;
-        Ar << Belief.LastDecayTime;
-        Ar << Belief.PropagationHops;
-        Ar << Belief.SourceEventId;
-    }
+    Ar << Belief.Cell.X;
+    Ar << Belief.Cell.Y;
+    Ar << Belief.InvolvedFaction.Index;
+    Ar << Belief.LastDecayTime;
+    Ar << Belief.PropagationHops;
+    Ar << Belief.SourceEventId;
 }
 
 float UMythicPartySubsystem::EvaluateLoyaltyImpact(
@@ -920,8 +902,7 @@ void UMythicPartySubsystem::Serialize(FArchive &Ar) {
 
     if (Ar.IsSaving()) {
         for (auto &Pair : PlayerParties) {
-            FString PlayerKey = Pair.Key;
-            SerializePartyKey(Ar, PlayerKey, Version);
+            Ar << Pair.Key;
 
             int32 MemberCount = Pair.Value.Num();
             Ar << MemberCount;
@@ -950,7 +931,7 @@ void UMythicPartySubsystem::Serialize(FArchive &Ar) {
                 int32 BeliefCount = Member.SharedBeliefs.Num();
                 Ar << BeliefCount;
                 for (auto &Belief : Member.SharedBeliefs) {
-                    SerializeBelief(Ar, Belief, Version);
+                    SerializeBelief(Ar, Belief);
                 }
             }
         }
@@ -963,7 +944,7 @@ void UMythicPartySubsystem::Serialize(FArchive &Ar) {
         TSet<FMythicEntityId> RestoredEntityIds;
         for (int32 p = 0; p < PartyCount; ++p) {
             FString PlayerKey;
-            SerializePartyKey(Ar, PlayerKey, Version);
+            Ar << PlayerKey;
 
             if (PlayerKey.IsEmpty() || RestoredPlayerKeys.Contains(PlayerKey)) {
                 PlayerParties.Empty();
@@ -1019,7 +1000,7 @@ void UMythicPartySubsystem::Serialize(FArchive &Ar) {
                 }
                 Member.SharedBeliefs.SetNum(BeliefCount);
                 for (int32 b = 0; b < BeliefCount; ++b) {
-                    SerializeBelief(Ar, Member.SharedBeliefs[b], Version);
+                    SerializeBelief(Ar, Member.SharedBeliefs[b]);
                 }
             }
         }

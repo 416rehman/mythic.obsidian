@@ -57,13 +57,9 @@ bool FMythicAppearanceSaveTest::RunTest(const FString&) {
     if(!TestNotNull(TEXT("Real save-game archive reads"),Loaded))return false;
     TestTrue(TEXT("Checksum bytes identical after actual disk format round trip"),Before==ChecksumBytes(Loaded));
     TestTrue(TEXT("Complete personal recipe survives"),Loaded->CharacterData.AppearanceRecipe==Save->CharacterData.AppearanceRecipe);
-    TestTrue(TEXT("Presence survives version fixup"),Loaded->CharacterData.bHasAppearanceRecipe);
+    TestTrue(TEXT("Presence survives the round trip"),Loaded->CharacterData.bHasAppearanceRecipe);
     TestFalse(TEXT("Save request session excluded from payload"),Loaded->CharacterData.AppearanceStamp.Session.IsValid());
     TestTrue(TEXT("Item capture stamps excluded from payload"),Loaded->CharacterData.Inventories[0].AppearanceStamps.IsEmpty());
-    auto* Legacy=NewObject<UMythicSaveGame>(); Legacy->CharacterData.DataVersion=static_cast<int32>(EMythicCharacterSaveVersion::PreAppearance);
-    Legacy->FixupData();
-    TestEqual(TEXT("Legacy save migrates"),Legacy->CharacterData.DataVersion,static_cast<int32>(CurrentCharacterSaveVersion));
-    TestFalse(TEXT("Legacy absence remains explicit after version is stamped current"),Legacy->CharacterData.bHasAppearanceRecipe);
 
     auto* Item=NewObject<UMythicItemInstance>();
     auto* Field=FindFProperty<FStructProperty>(UMythicItemInstance::StaticClass(),TEXT("AppearanceData"));

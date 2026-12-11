@@ -36,7 +36,7 @@ UMythicGroupSpawnerProcessor::UMythicGroupSpawnerProcessor() {
 
     QueryBasedPruning = EMassQueryBasedPruning::Never;
 
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicPopulationSpawnerProcessor"));
+    ExecutionOrder.ExecuteAfter.Add(UMythicPopulationSpawnerProcessor::StaticClass()->GetFName());
 
     ExistingNPCQuery.RegisterWithProcessor(*this);
     ExistingGroupQuery.RegisterWithProcessor(*this);

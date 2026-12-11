@@ -19,6 +19,8 @@ class MYTHIC_API UMythicAbilitySystemComponent : public UAbilitySystemComponent 
     GENERATED_BODY()
 
 public:
+    UMythicAbilitySystemComponent(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
+
     virtual void AbilitySpecInputPressed(FGameplayAbilitySpec& Spec) override;
     virtual void AbilitySpecInputReleased(FGameplayAbilitySpec& Spec) override;
     void CancelAbilityWindows();
@@ -47,6 +49,8 @@ public:
                                                 FGameplayTagContainer &OutActivationBlocked) const;
 
     virtual void BeginPlay() override;
+    /** Registers default-subobject attribute sets whose every property is owner-only with COND_OwnerOnly. */
+    virtual void ReadyForReplication() override;
 
     /** Rebuild persistent equipment-affix handles after possession, avatar swaps and reconnect actor-info setup. */
     virtual void InitAbilityActorInfo(AActor *InOwnerActor, AActor *InAvatarActor) override;
@@ -130,8 +134,6 @@ protected:
     void ScheduleShieldExpiry();
     void ExpireOwnedShields();
     bool RemoveOwnedShieldInternal(FGuid Handle,bool bMaximumAlreadyRemoved);
-    UFUNCTION(NetMulticast, Unreliable)
-    void Multicast_ExecuteGameplayCue(FGameplayTag CueTag, FGameplayCueParameters CueParams);
 
 protected:
     virtual void OnGiveAbility(FGameplayAbilitySpec& AbilitySpec) override;

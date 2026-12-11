@@ -44,12 +44,15 @@
 #include "Async/Async.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "Serialization/MemoryReader.h"
 #include "VisualLogger/VisualLogger.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameStateBase.h"
 
 namespace {
+/** Bump on any change to a section's format. Another version is refused before the live world is torn down. */
+constexpr int32 LivingWorldSaveVersion = 6;
 constexpr float EncounterRecoverySeconds = 32.0f;
 constexpr int32 MaxRecentEncounters = 256;
 
@@ -1497,23 +1500,9 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
         }
     }
 
-    constexpr int32 CurrentLivingWorldSaveVersion = 5;
-    int32 MasterVersion = CurrentLivingWorldSaveVersion;
-    Ar << MasterVersion;
-
-    UMythicPartySubsystem *PartySubsystemForSave = nullptr;
-    if (UWorld *World = GetGameInstance()->GetWorld()) {
-        PartySubsystemForSave = World->GetSubsystem<UMythicPartySubsystem>();
-    }
-    int32 SectionMask = 0;
-    if (CausalFabric) { SectionMask |= (1 << 0); }
-    if (FactionDB) { SectionMask |= (1 << 1); }
-    if (TerritoryGrid) { SectionMask |= (1 << 2); }
-    if (SchemeEngine) { SectionMask |= (1 << 3); }
-    if (PersistentNPCRegistry) { SectionMask |= (1 << 4); }
-    if (SettlementRegistry) { SectionMask |= (1 << 5); }
-    if (PartySubsystemForSave) { SectionMask |= (1 << 6); }
-    if (DesignerSpawnerRegistry) { SectionMask |= (1 << 7); }
+    int32 Version = LivingWorldSaveVersion;
+    int32 SectionMask = GetLiveSectionMask();
+    Ar << Version;
     Ar << SectionMask;
 
     FScopeLock Lock(&SimulationLock);
@@ -1560,41 +1549,10 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
 void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_Load);
 
-    int32 MasterVersion = 0;
-    Ar << MasterVersion;
-
-    constexpr int32 CurrentLivingWorldSaveVersion = 5;
-    if (MasterVersion != CurrentLivingWorldSaveVersion) {
-        UE_LOG(LogMythLivingWorld, Error, TEXT("Unsupported Living World save version: %d"), MasterVersion);
-        Ar.SetError();
+    FName Diagnostic;
+    if (!ReadSaveHeader(Ar, Diagnostic)) {
+        UE_LOG(LogMythLivingWorld, Error, TEXT("Living World load refused: %s"), *Diagnostic.ToString());
         return;
-    }
-
-    if (MasterVersion >= 2) {
-        int32 SectionMask = 0;
-        Ar << SectionMask;
-
-        UMythicPartySubsystem *PartySubsystemForLoad = nullptr;
-        if (UWorld *World = GetGameInstance()->GetWorld()) {
-            PartySubsystemForLoad = World->GetSubsystem<UMythicPartySubsystem>();
-        }
-        int32 LiveMask = 0;
-        if (CausalFabric) { LiveMask |= (1 << 0); }
-        if (FactionDB) { LiveMask |= (1 << 1); }
-        if (TerritoryGrid) { LiveMask |= (1 << 2); }
-        if (SchemeEngine) { LiveMask |= (1 << 3); }
-        if (PersistentNPCRegistry) { LiveMask |= (1 << 4); }
-        if (SettlementRegistry) { LiveMask |= (1 << 5); }
-        if (PartySubsystemForLoad) { LiveMask |= (1 << 6); }
-        if (MasterVersion >= 3 && DesignerSpawnerRegistry) { LiveMask |= (1 << 7); }
-
-        if (SectionMask != LiveMask) {
-            UE_LOG(LogMythLivingWorld, Error,
-                   TEXT("Living World load aborted: saved section set (0x%X) differs from live (0x%X) — cannot align the unframed save stream."),
-                   SectionMask, LiveMask);
-            Ar.SetError();
-            return;
-        }
     }
 
     const bool bRestartSimulation = SimThread.IsValid() && SimThread->IsRunning();
@@ -1657,6 +1615,44 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
     if (bRestartSimulation && !Ar.IsError()) {
         StartSimulation();
     }
+}
+
+int32 UMythicLivingWorldSubsystem::GetLiveSectionMask() const {
+    const UWorld *World = GetGameInstance()->GetWorld();
+    int32 Mask = 0;
+    if (CausalFabric) { Mask |= (1 << 0); }
+    if (FactionDB) { Mask |= (1 << 1); }
+    if (TerritoryGrid) { Mask |= (1 << 2); }
+    if (SchemeEngine) { Mask |= (1 << 3); }
+    if (PersistentNPCRegistry) { Mask |= (1 << 4); }
+    if (SettlementRegistry) { Mask |= (1 << 5); }
+    if (World && World->GetSubsystem<UMythicPartySubsystem>()) { Mask |= (1 << 6); }
+    if (DesignerSpawnerRegistry) { Mask |= (1 << 7); }
+    return Mask;
+}
+
+bool UMythicLivingWorldSubsystem::ReadSaveHeader(FArchive &Ar, FName &OutDiagnostic) const {
+    int32 Version = 0;
+    int32 SectionMask = 0;
+    Ar << Version;
+    Ar << SectionMask;
+    if (Ar.IsError() || Version != LivingWorldSaveVersion) {
+        OutDiagnostic = TEXT("UnsupportedLivingWorldVersion");
+    }
+    else if (SectionMask != GetLiveSectionMask()) {
+        // Sections are unframed, so a stream with a different set cannot be aligned.
+        OutDiagnostic = TEXT("LivingWorldSectionSetMismatch");
+    }
+    else {
+        return true;
+    }
+    Ar.SetError();
+    return false;
+}
+
+bool UMythicLivingWorldSubsystem::PreflightLoadLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const {
+    FMemoryReader Reader(Blob, true);
+    return ReadSaveHeader(Reader, OutDiagnostic);
 }
 
 bool UMythicLivingWorldSubsystem::IsAnyFactionInFamine() const {

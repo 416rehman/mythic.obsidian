@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/CreatureEcologyProcessor.h"
+#include "Mass/Processors/PopulationSpawnerProcessor.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -22,7 +23,7 @@ UMythicCreatureEcologyProcessor::UMythicCreatureEcologyProcessor() {
     bRequiresGameThreadExecution = false;
     bAutoRegisterWithProcessingPhases = true;
 
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicPopulationSpawnerProcessor"));
+    ExecutionOrder.ExecuteAfter.Add(UMythicPopulationSpawnerProcessor::StaticClass()->GetFName());
 
     CreatureQuery.RegisterWithProcessor(*this);
     HydratedCreatureQuery.RegisterWithProcessor(*this);

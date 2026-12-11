@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Mythic.h"
+#include "Misc/App.h"
 #include "Modules/ModuleManager.h"
 
 #if PLATFORM_WINDOWS && UE_SERVER
@@ -37,6 +38,9 @@ class FMythicGameModule : public FDefaultGameModuleImpl {
 #if PLATFORM_WINDOWS && UE_SERVER
         HonorServerTimerResolution();
 #endif
+        if (IsRunningDedicatedServer() && !FApp::ShouldUseThreadingForPerformance()) {
+            UE_LOG(Myth, Error, TEXT("Dedicated server started without -useperfthreads, so animation and ParallelFor work run on the game thread. Start it with StartServer.cmd."));
+        }
 #if WITH_GAMEPLAY_DEBUGGER
         IGameplayDebugger &GameplayDebugger = IGameplayDebugger::Get();
         GameplayDebugger.RegisterCategory(

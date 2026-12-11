@@ -2,7 +2,6 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 
 namespace {
-constexpr int32 DesignerSpawnerRegistryVersion = 2;
 constexpr int32 MaxSerializedSpawnerStates = 1'000'000;
 constexpr int32 MaxLiveNPCsPerSpawner = 65'536;
 }
@@ -32,11 +31,11 @@ void UMythicDesignerSpawnerRegistry::RemoveLive(FName DesignerId, const FMythicE
 }
 
 void UMythicDesignerSpawnerRegistry::Serialize(FArchive& Ar) {
-    int32 Version = DesignerSpawnerRegistryVersion;
+    int32 Version = SaveVersion;
     Ar << Version;
     int32 Count = States.Num();
     Ar << Count;
-    if (Version < 1 || Version > DesignerSpawnerRegistryVersion || Count < 0 || Count > MaxSerializedSpawnerStates) {
+    if (Version != SaveVersion || Count < 0 || Count > MaxSerializedSpawnerStates) {
         Ar.SetError();
         return;
     }
@@ -45,7 +44,6 @@ void UMythicDesignerSpawnerRegistry::Serialize(FArchive& Ar) {
         Ar << State.SpawnsEver << Perma << State.LastDeathTime;
         State.bPermaDead = !!Perma;
         if (State.SpawnsEver < 0 || Perma > 1 || !FMath::IsFinite(State.LastDeathTime)) { Ar.SetError(); return; }
-        if (Version == 1) return;
         int32 Num = State.Alive.Num();
         Ar << Num;
         if (Num < 0 || Num > State.SpawnsEver || Num > MaxLiveNPCsPerSpawner) { Ar.SetError(); return; }

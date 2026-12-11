@@ -566,6 +566,7 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<class FLifetimeProperty> &OutLifetimeProps) const override;
 
     virtual void PossessedBy(AController *NewController) override;
+    virtual void UnPossessed() override;
 
     virtual void Landed(const FHitResult& Hit) override;
     double GetLastLandedTime() const { return LastLandedTime; }
@@ -616,6 +617,7 @@ private:
     void ConfigureEntityPresentationAnchor();
     bool RestoreEmbodimentController();
     void TryActivateDirectEntityPresentation();
+    void ApplyNetRate();
 
 #if WITH_EDITOR
     void RefreshAuthoredWorldIdentityFromActorGuid();

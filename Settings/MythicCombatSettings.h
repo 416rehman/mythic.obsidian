@@ -299,6 +299,10 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "0.0"))
     float MinChipDamage;
 
+    /** Highest fraction of a hit armor can remove, whatever the armor curve reads. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float MaxArmorMitigation;
+
     /** Pre-mitigation damage the Rage buff adds, as an additive fraction of the hit. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "0.0"))
     float RageDamageBonus;

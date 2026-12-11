@@ -396,6 +396,9 @@ class MYTHIC_API UMythicFactionDatabase : public UObject {
     GENERATED_BODY()
 
 public:
+    /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
+    static constexpr int32 SaveVersion = 6;
+
     void Initialize(const UMythicFactionDatabaseSettings *Settings);
 
     virtual void BeginDestroy() override;

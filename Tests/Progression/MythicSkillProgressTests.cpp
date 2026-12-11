@@ -12,7 +12,6 @@
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Progression/Skills/MythicSkillDefinition.h"
 #include "Subsystem/SaveSystem/Character/CharacterData.h"
-#include "Subsystem/SaveSystem/MythicSaveGame.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -457,100 +456,6 @@ bool FMythicSkillProgressRoundTripTest::RunTest(const FString &Parameters) {
     Skills->RestoreSkillProgress(Data.SkillProgress, 1);
     TestEqual(TEXT("a shrunk capacity drops the overflow"), Skills->GetActiveModifiers(Built).Num(), 1);
     TestEqual(TEXT("and keeps the level that paid for it"), Skills->GetSkillLevel(Built), 3);
-
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicSkillModifierCapacityMigrationTest,
-    "Mythic.Progression.Skills.ModifierCapacityMigration",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicSkillModifierCapacityMigrationTest::RunTest(const FString &Parameters) {
-    const FGameplayTag Modifier2 = ProgressTestTag(TEXT("Unlock.Rule.SkillModifier2"));
-    const FGameplayTag Modifier3 = ProgressTestTag(TEXT("Unlock.Rule.SkillModifier3"));
-    const FGameplayTag SkillSlot2 = ProgressTestTag(TEXT("Unlock.Rule.SkillSlot2"));
-    const FGameplayTag RuneSlot2 = ProgressTestTag(TEXT("Unlock.Rule.RuneSlot2"));
-    if (!Modifier2.IsValid() || !Modifier3.IsValid()) {
-        AddError(TEXT("Unlock.Rule.SkillModifier2 / SkillModifier3 are not registered; the migration cannot be counted"));
-        return false;
-    }
-
-    using Migration = FMythicCharacterSaveMigration;
-
-    TestEqual(TEXT("a save that earned nothing still carries one modifier"),
-              Migration::SkillModifierCapacityFromAppliedRules({}), 1);
-    TestEqual(TEXT("one earned rule carries two"),
-              Migration::SkillModifierCapacityFromAppliedRules({Modifier2}), 2);
-    TestEqual(TEXT("both earned rules carry three"),
-              Migration::SkillModifierCapacityFromAppliedRules({Modifier2, Modifier3}), 3);
-    TestEqual(TEXT("an invalid entry is ignored rather than counted"),
-              Migration::SkillModifierCapacityFromAppliedRules({FGameplayTag(), Modifier2}), 2);
-
-    // The three counts share the Unlock.Rule parent, and Unlock.Rule.Skill* is a prefix of two of them. A loose scan
-    // would hand out a modifier for every ability slot, so each pair has to stay blind to the other.
-    if (SkillSlot2.IsValid()) {
-        TestEqual(TEXT("an ability slot rule carries no extra modifier"),
-                  Migration::SkillModifierCapacityFromAppliedRules({SkillSlot2}), 1);
-        TestEqual(TEXT("and a modifier rule opens no ability slot"),
-                  Migration::SkillSlotsFromAppliedRules({Modifier2, Modifier3}), 1);
-    }
-    if (RuneSlot2.IsValid()) {
-        TestEqual(TEXT("a rune socket rule carries no extra modifier"),
-                  Migration::SkillModifierCapacityFromAppliedRules({RuneSlot2}), 1);
-        TestEqual(TEXT("and a modifier rule opens no rune socket"),
-                  Migration::RuneSlotsFromAppliedRules({Modifier2}), 1);
-    }
-
-    // A save written before modifiers existed: it carries the rules and no count, and RestoreUnlockState re-latches
-    // those rules so they never fire again. Everything else in it has to survive the repair untouched.
-    UMythicSaveGame *Old = NewObject<UMythicSaveGame>();
-    Old->CharacterData.DataVersion = static_cast<int32>(EMythicCharacterSaveVersion::PreSkillModifiers);
-    Old->CharacterData.CharacterName = TEXT("Aldric");
-    Old->CharacterData.AppliedUnlockRules = {Modifier2};
-    if (SkillSlot2.IsValid()) {
-        Old->CharacterData.AppliedUnlockRules.Add(SkillSlot2);
-    }
-    Old->CharacterData.UnlockedSkillSlots = 2;
-    Old->CharacterData.UnlockedRuneSlots = 3;
-    Old->CharacterData.StoryTags = {Modifier2};
-    Old->FixupData();
-
-    TestEqual(TEXT("the earned capacity is rebuilt from the applied rule"), Old->CharacterData.SkillModifierCapacity, 2);
-    TestEqual(TEXT("and the save is stamped forward"), Old->CharacterData.DataVersion,
-              static_cast<int32>(CurrentCharacterSaveVersion));
-    TestEqual(TEXT("the name survives the repair"), Old->CharacterData.CharacterName, FString(TEXT("Aldric")));
-    TestEqual(TEXT("the old save receives all four baseline ability sockets"), Old->CharacterData.UnlockedSkillSlots, 4);
-    TestEqual(TEXT("and the rune sockets"), Old->CharacterData.UnlockedRuneSlots, 3);
-    TestEqual(TEXT("and its story ledger"), Old->CharacterData.StoryTags.Num(), 1);
-    TestEqual(TEXT("a save from before modifiers holds no build to lose"), Old->CharacterData.SkillProgress.Num(), 0);
-
-    // A save from before either system: every repair has to run, not just the newest one.
-    if (SkillSlot2.IsValid() && RuneSlot2.IsValid()) {
-        UMythicSaveGame *Ancient = NewObject<UMythicSaveGame>();
-        Ancient->CharacterData.DataVersion = static_cast<int32>(EMythicCharacterSaveVersion::PreRunes);
-        Ancient->CharacterData.AppliedUnlockRules = {RuneSlot2, SkillSlot2, Modifier2};
-        Ancient->FixupData();
-        TestEqual(TEXT("an older save still recovers its rune sockets"), Ancient->CharacterData.UnlockedRuneSlots, 2);
-        TestEqual(TEXT("and all four baseline ability sockets"), Ancient->CharacterData.UnlockedSkillSlots, 4);
-        TestEqual(TEXT("and its modifier capacity in the same pass"), Ancient->CharacterData.SkillModifierCapacity, 2);
-    }
-
-    // The version marker has to be read, not merely written. A current save that spent its capacity back down must
-    // keep that, or every load would re-derive a number the player no longer has.
-    UMythicSaveGame *Current = NewObject<UMythicSaveGame>();
-    Current->CharacterData.DataVersion = static_cast<int32>(CurrentCharacterSaveVersion);
-    Current->CharacterData.AppliedUnlockRules = {Modifier2, Modifier3};
-    Current->CharacterData.SkillModifierCapacity = 1;
-    Current->FixupData();
-    TestEqual(TEXT("a save already at the current version is left alone"), Current->CharacterData.SkillModifierCapacity, 1);
-
-    // A brand-new save writes no capacity, and the restore seam is what treats that as "leave the component alone".
-    UMythicSaveGame *Fresh = NewObject<UMythicSaveGame>();
-    Fresh->CharacterData.DataVersion = static_cast<int32>(CurrentCharacterSaveVersion);
-    Fresh->FixupData();
-    TestEqual(TEXT("a fresh save carries no capacity for the restore to apply"),
-              Fresh->CharacterData.SkillModifierCapacity, 0);
 
     return true;
 }

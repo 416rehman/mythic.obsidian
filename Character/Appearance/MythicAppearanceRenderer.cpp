@@ -81,14 +81,31 @@ void UMythicAppearanceRenderer::HideAmbientDriver() {
     bSavedDriverHidden = Mesh->bHiddenInGame;
     AmbientDriverAnimation = Mesh->GetAnimClass();
     AmbientDriverTickOption = Mesh->VisibilityBasedAnimTickOption;
+    bSavedDriverPostProcessDisabled = Mesh->GetDisablePostProcessBlueprint();
     Mesh->SetHiddenInGame(true, false);
-    Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+    Mesh->VisibilityBasedAnimTickOption = GetHiddenDriverTickOption(GetNetMode(), false);
+    if (GetNetMode() == NM_DedicatedServer) {
+        Mesh->SetDisablePostProcessBlueprint(true);
+    }
+}
+
+EVisibilityBasedAnimTickOption UMythicAppearanceRenderer::GetHiddenDriverTickOption(ENetMode NetMode, bool bMassPartsReplaced) {
+    // Gameplay reads montage root motion and notifies, plus bones on the authority.
+    // Locomotion only matters to the parts that copy this pose.
+    if (NetMode == NM_Client) {
+        return bMassPartsReplaced ? EVisibilityBasedAnimTickOption::OnlyTickMontagesWhenNotRendered
+            : EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+    }
+    return NetMode == NM_DedicatedServer || bMassPartsReplaced
+        ? EVisibilityBasedAnimTickOption::OnlyTickMontagesAndRefreshBonesWhenPlayingMontages
+        : EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
 }
 
 void UMythicAppearanceRenderer::ResetAmbientDriver() {
     if (USkeletalMeshComponent* Mesh = Driver(); Mesh && bAmbientDriverHidden) {
         Mesh->SetHiddenInGame(bSavedDriverHidden, false);
         Mesh->VisibilityBasedAnimTickOption = AmbientDriverTickOption;
+        Mesh->SetDisablePostProcessBlueprint(bSavedDriverPostProcessDisabled);
         Mesh->SetAnimInstanceClass(AmbientDriverAnimation);
     }
     AmbientDriverAnimation = nullptr;
@@ -390,10 +407,9 @@ bool UMythicAppearanceRenderer::SetMassPartsReplaced(bool bReplace) {
             const auto* Part = Pair.Value.Get();
             if (!IsValid(Part) || !Part->IsVisible() || Part->bHiddenInGame || Part->bPauseAnims) return false;
         }
-        // The authoritative driver supplies gameplay socket transforms, including on a listen host.
-        if (GetNetMode() == NM_Client && Gameplay->bHiddenInGame) {
+        if (Gameplay->bHiddenInGame && GetNetMode() != NM_DedicatedServer) {
             DriverTickBeforeMass = Gameplay->VisibilityBasedAnimTickOption;
-            Gameplay->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickMontagesWhenNotRendered;
+            Gameplay->VisibilityBasedAnimTickOption = GetHiddenDriverTickOption(GetNetMode(), true);
         }
     } else if (DriverTickBeforeMass.IsSet()) {
         if (Gameplay) Gameplay->VisibilityBasedAnimTickOption = DriverTickBeforeMass.GetValue();

@@ -402,11 +402,9 @@ int32 UMythicFactionDatabase::ClearUnrestorableLeaderReferences(
 }
 
 void UMythicFactionDatabase::Serialize(FArchive &Ar) {
-    constexpr int32 CurrentVersion = 6;
-    constexpr int32 FirstSupportedVersion = 5;
-    int32 Version = CurrentVersion;
+    int32 Version = SaveVersion;
     Ar << Version;
-    if (Ar.IsLoading() && (Version < FirstSupportedVersion || Version > CurrentVersion)) {
+    if (Ar.IsLoading() && Version != SaveVersion) {
         Ar.SetError();
         return;
     }
@@ -444,23 +442,16 @@ void UMythicFactionDatabase::Serialize(FArchive &Ar) {
         Ar << F.bHasBeenPopulated;
         Ar << F.bIdeologyDirty;
 
-        if (Version >= 2) {
-            Ar << F.bControlsTerritory;
-            Ar << F.bHasEconomy;
-            Ar << F.bHasCivilianPopulation;
-            Ar << F.bParticipatesInTrade;
-            Ar << F.bCanNegotiate;
-        }
+        Ar << F.bControlsTerritory;
+        Ar << F.bHasEconomy;
+        Ar << F.bHasCivilianPopulation;
+        Ar << F.bParticipatesInTrade;
+        Ar << F.bCanNegotiate;
 
         Ar << F.Population;
         Ar << F.MilitaryStrength;
         Ar << F.ControlledCellCount;
-        if (Version >= 6) {
-            Ar << F.bHasHeldTerritory << F.LastSchismEventId;
-        } else if (Ar.IsLoading()) {
-            F.bHasHeldTerritory = F.ControlledCellCount > 0;
-            F.LastSchismEventId = 0;
-        }
+        Ar << F.bHasHeldTerritory << F.LastSchismEventId;
         if (!SerializeFactionEntityId(Ar, F.LeaderEntityId)) {
             Ar.SetError();
             return;
@@ -484,15 +475,10 @@ void UMythicFactionDatabase::Serialize(FArchive &Ar) {
         Ar << F.Reserves.Food << F.Reserves.Materials << F.Reserves.Arms << F.Reserves.Wealth;
         Ar << F.Prices.Food << F.Prices.Materials << F.Prices.Arms << F.Prices.Wealth;
 
-        if (Version >= 3) {
-            Ar << F.BaseProduction.Food << F.BaseProduction.Materials << F.BaseProduction.Arms << F.BaseProduction.Wealth;
-            Ar << F.DisapproveThreshold << F.CondemnThreshold << F.HostileThreshold;
-        }
-
-        if (Version >= 4) {
-            Ar << F.bOverrideFactionColor;
-            Ar << F.FactionColor;
-        }
+        Ar << F.BaseProduction.Food << F.BaseProduction.Materials << F.BaseProduction.Arms << F.BaseProduction.Wealth;
+        Ar << F.DisapproveThreshold << F.CondemnThreshold << F.HostileThreshold;
+        Ar << F.bOverrideFactionColor;
+        Ar << F.FactionColor;
     }
 
     const int32 RelationCount = MaxFactions * MaxFactions;

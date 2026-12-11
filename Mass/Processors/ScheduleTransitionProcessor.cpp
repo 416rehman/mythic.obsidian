@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/ScheduleTransitionProcessor.h"
+#include "Mass/Processors/PopulationSpawnerProcessor.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "MassMovementFragments.h"
@@ -30,7 +31,7 @@ UMythicScheduleTransitionProcessor::UMythicScheduleTransitionProcessor() {
     bRequiresGameThreadExecution = true;
     bAutoRegisterWithProcessingPhases = true;
 
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicPopulationSpawnerProcessor"));
+    ExecutionOrder.ExecuteAfter.Add(UMythicPopulationSpawnerProcessor::StaticClass()->GetFName());
 
     ScheduleQuery.RegisterWithProcessor(*this);
 }

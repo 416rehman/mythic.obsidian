@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/CreatureSpawnerProcessor.h"
+#include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
@@ -55,7 +56,7 @@ UMythicCreatureSpawnerProcessor::UMythicCreatureSpawnerProcessor() {
 
     QueryBasedPruning = EMassQueryBasedPruning::Never;
 
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicTerritoryPatrolSpawnerProcessor"));
+    ExecutionOrder.ExecuteAfter.Add(UMythicTerritoryPatrolSpawnerProcessor::StaticClass()->GetFName());
 
     ExistingCreatureQuery.RegisterWithProcessor(*this);
 }

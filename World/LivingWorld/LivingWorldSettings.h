@@ -18,6 +18,9 @@ class MYTHIC_API UMythicLivingWorldSettings : public UDataAsset {
     GENERATED_BODY()
 
 public:
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
 
     /** Dialogue template database for dynamic NPC lines */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Shared Configuration")
@@ -939,9 +942,6 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Event Pipeline | Significance")
     bool bProximityForcesEmbodiment = true;
 
-    UPROPERTY(BlueprintReadOnly, Category = "Event Pipeline | Significance", meta = (DeprecatedProperty, DeprecationMessage = "Use the body preparation distances and lookahead on Living World Settings."))
-    int32 EmbodimentRadiusCells = 3;
-
     /** Distance around a stationary player in which the server prepares world population. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Preparation", meta = (ClampMin = "0", Units = "cm"))
     float MinPreparationDistance = 10000.f;
@@ -989,6 +989,23 @@ public:
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Limits", meta = (ClampMin = "0", ClampMax = "200"))
     int32 MaxCreatureActors = 12;
+
+    // ─── Embodiment | Replication ────────────────────────
+    /** Net updates per second for a body without an engaged target. Clients interpolate between updates. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Replication", meta = (ClampMin = "1.0"))
+    float AmbientNetUpdateFrequency = 15.f;
+
+    /** Net updates per second for a body with an engaged target. The server ticks at 30 Hz, so a higher rate sends nothing new. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Replication", meta = (ClampMin = "1.0"))
+    float EngagedNetUpdateFrequency = 30.f;
+
+    /** Replication priority of a body without an engaged target. Players use 3. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Replication", meta = (ClampMin = "0.1"))
+    float AmbientNetPriority = 1.5f;
+
+    /** Replication priority of a body with an engaged target. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Replication", meta = (ClampMin = "0.1"))
+    float EngagedNetPriority = 3.f;
 
     // ─── Embodiment | Placement ──────────────────────────
     /** Radius (cm) for the GetRandomReachablePointInRadius scatter inside the entity's cell, so a town's NPCs don't

@@ -425,8 +425,13 @@ void UMythicTerritoryGrid::GetChangedCells(TArray<FMythicCellCoord> &OutChangedC
 }
 
 void UMythicTerritoryGrid::Serialize(FArchive &Ar) {
-    int32 Version = 2;
+    constexpr int32 CurrentVersion = 2;
+    int32 Version = CurrentVersion;
     Ar << Version;
+    if (Ar.IsLoading() && Version != CurrentVersion) {
+        Ar.SetError();
+        return;
+    }
 
     Ar << Width;
     Ar << Height;
@@ -457,21 +462,11 @@ void UMythicTerritoryGrid::Serialize(FArchive &Ar) {
         Ar << Cell.DominantFaction.Index;
         Ar << Cell.Influence;
 
-        if (Version >= 2) {
-            uint8 PlayerOwnedByte = Cell.bPlayerOwned ? 1 : 0;
-            Ar << PlayerOwnedByte;
-            Ar << Cell.OwningPlayerIndex;
-            if (Ar.IsLoading()) {
-                Cell.bPlayerOwned = PlayerOwnedByte != 0;
-            }
-        }
-        else {
-            uint8 PlayerData = (Cell.bPlayerOwned ? 1 : 0) | (Cell.OwningPlayerIndex << 1);
-            Ar << PlayerData;
-            if (Ar.IsLoading()) {
-                Cell.bPlayerOwned = (PlayerData & 1) != 0;
-                Cell.OwningPlayerIndex = PlayerData >> 1;
-            }
+        uint8 PlayerOwnedByte = Cell.bPlayerOwned ? 1 : 0;
+        Ar << PlayerOwnedByte;
+        Ar << Cell.OwningPlayerIndex;
+        if (Ar.IsLoading()) {
+            Cell.bPlayerOwned = PlayerOwnedByte != 0;
         }
     }
 

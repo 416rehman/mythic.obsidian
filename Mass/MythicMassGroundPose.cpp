@@ -110,7 +110,7 @@ bool MythicMassGroundPose::Read(UAnimInstance& Anim, const UAnimSequence& Idle, 
     return FindPlayers(Anim, Idle, Gait).Read(Idle, Out);
 }
 
-bool MythicMassGroundPose::ApplyToReturningClient(UAnimInstance& Anim, const UAnimSequence& Idle, const UBlendSpace& Gait,
+bool MythicMassGroundPose::ApplyToReturningBody(UAnimInstance& Anim, const UAnimSequence& Idle, const UBlendSpace& Gait,
     const FMythicMassGroundPose& Pose) {
     return FindPlayers(Anim, Idle, Gait).Seek(Idle, Pose);
 }

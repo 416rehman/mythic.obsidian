@@ -12,6 +12,7 @@
 #include "GameFramework/Controller.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicSessionPartySubsystem.h"
+#include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicSessionSettings.h"
 #include "UI/HUD/MythicHudNotice.h"
 
@@ -366,16 +367,15 @@ bool AMythicGameState::SetHarvestPresentationStreamToken(
     return true;
 }
 
+float AMythicGameState::GetArmorMitigation(float Armor) const {
+    const FRealCurve *Curve = ArmorMitigationCurveRowHandle.GetCurve(TEXT("ArmorMitigation"));
+    return Curve ? FMath::Clamp(Curve->Eval(Armor), 0.0f, GetDefault<UMythicCombatSettings>()->MaxArmorMitigation) : 0.0f;
+}
+
 float AMythicGameState::EvaluateArmorMitigation(const UObject *WorldContextObject, float Armor) {
     const UWorld *World = GEngine ? GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::ReturnNull) : nullptr;
     const AMythicGameState *GS = World ? World->GetGameState<AMythicGameState>() : nullptr;
-    if (!GS) {
-        return 0.0f;
-    }
-    if (const FRealCurve *Curve = GS->ArmorMitigationCurveRowHandle.GetCurve(TEXT("EvaluateArmorMitigation"))) {
-        return FMath::Clamp(Curve->Eval(Armor), 0.0f, 0.85f);
-    }
-    return 0.0f;
+    return GS ? GS->GetArmorMitigation(Armor) : 0.0f;
 }
 
 #undef LOCTEXT_NAMESPACE

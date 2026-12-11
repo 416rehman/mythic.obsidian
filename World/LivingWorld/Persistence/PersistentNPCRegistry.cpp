@@ -6,8 +6,6 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 namespace {
-constexpr int32 PersistentIdentityRegistryVersion = 4;
-constexpr int32 FirstSupportedRegistryVersion = 2;
 constexpr int32 MaxSerializedIdentityRecords = 1'000'000;
 constexpr int32 MaxSerializedDeathRecords = 1'000'000;
 constexpr int32 MaxGuidAllocationAttempts = 32;
@@ -30,7 +28,7 @@ void SerializeEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
     }
 }
 
-void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident, int32 Version) {
+void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident) {
     Ar << Resident.Faction.Index;
     Ar << Resident.RoleTag;
     Ar << Resident.HomeCell.X << Resident.HomeCell.Y;
@@ -53,19 +51,17 @@ void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident, int32 Vers
         Ar << Possession.Definition;
         Ar << Possession.Quantity;
     }
-    if (Version >= 4) {
-        int32 NumBytes = Resident.InventorySnapshot.Num();
-        Ar << NumBytes;
-        if (NumBytes < 0 || NumBytes > MaxResidentInventoryBytes) {
-            Ar.SetError();
-            return;
-        }
-        if (Ar.IsLoading()) {
-            Resident.InventorySnapshot.SetNumUninitialized(NumBytes);
-        }
-        if (NumBytes > 0) {
-            Ar.Serialize(Resident.InventorySnapshot.GetData(), NumBytes);
-        }
+    int32 NumBytes = Resident.InventorySnapshot.Num();
+    Ar << NumBytes;
+    if (NumBytes < 0 || NumBytes > MaxResidentInventoryBytes) {
+        Ar.SetError();
+        return;
+    }
+    if (Ar.IsLoading()) {
+        Resident.InventorySnapshot.SetNumUninitialized(NumBytes);
+    }
+    if (NumBytes > 0) {
+        Ar.Serialize(Resident.InventorySnapshot.GetData(), NumBytes);
     }
 }
 }
@@ -379,9 +375,9 @@ bool UMythicPersistentNPCRegistry::RebuildIdentityIndex() {
 }
 
 void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
-    int32 Version = PersistentIdentityRegistryVersion;
+    int32 Version = SaveVersion;
     Ar << Version;
-    if (Ar.IsLoading() && (Version < FirstSupportedRegistryVersion || Version > PersistentIdentityRegistryVersion)) {
+    if (Ar.IsLoading() && Version != SaveVersion) {
         ResetSerializedState();
         Ar.SetError();
         return;
@@ -475,10 +471,6 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         }
     }
 
-    if (Version < 3) {
-        return;
-    }
-
     int32 ResidentCount = Residents.Num();
     Ar << ResidentCount;
     if (ResidentCount < 0 || ResidentCount > IdentityCount) {
@@ -490,7 +482,7 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         for (FMythicPersistentEntityIdentityRecord &Identity : IdentityRecords) {
             if (FMythicResidentRecord *Resident = Residents.Find(Identity.EntityId)) {
                 SerializeEntityId(Ar, Identity.EntityId);
-                SerializeResident(Ar, *Resident, Version);
+                SerializeResident(Ar, *Resident);
             }
         }
         return;
@@ -501,7 +493,7 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         FMythicEntityId Id;
         FMythicResidentRecord Resident;
         SerializeEntityId(Ar, Id);
-        SerializeResident(Ar, Resident, Version);
+        SerializeResident(Ar, Resident);
         if (Ar.IsError() || !AddResident(Id, Resident)) {
             ResetSerializedState();
             Ar.SetError();

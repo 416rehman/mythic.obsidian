@@ -773,7 +773,8 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
                 FMythicMassGroundPose Native;
                 if (ReadNativePose(Infos[Visual.Meshes[0].ToIndex()], Chunk.GetEntity(Index), Visual, Native)) {
                     if (!Visual.bReturnSeeded) {
-                        if (GetWorld()->GetNetMode() != NM_Client || MythicMassGroundPose::ApplyToReturningClient(*RichAnim, *Visual.Idle, *Visual.Gait, Native)) {
+                        // The hidden driver froze its locomotion while replaced, so its clocks must take the native phase.
+                        if (MythicMassGroundPose::ApplyToReturningBody(*RichAnim, *Visual.Idle, *Visual.Gait, Native)) {
                             Visual.ReturnRevision = RichHead->GetBoneTransformRevisionNumber();
                             Visual.bReturnSeeded = true;
                         }

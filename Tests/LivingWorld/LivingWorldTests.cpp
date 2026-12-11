@@ -597,7 +597,7 @@ bool FLivingWorldFactionDatabaseSerializeGuardTest::RunTest(const FString &Param
     TArray<uint8> BadBytes;
     {
         FMemoryWriter Writer(BadBytes);
-        int32 Version = 5;
+        int32 Version = UMythicFactionDatabase::SaveVersion;
         int32 GarbageMaxFactions = 100000;
         int32 RegCount = 0;
         Writer << Version;
@@ -719,13 +719,13 @@ bool FLivingWorldBeliefSerializeTest::RunTest(const FString &Parameters) {
         TArray<uint8> Bytes;
         {
             FMemoryWriter Writer(Bytes);
-            UMythicPartySubsystem::SerializeBelief(Writer, Original, 3);
+            UMythicPartySubsystem::SerializeBelief(Writer, Original);
         }
         FMythicBelief Loaded;
         FMemoryReader Reader(Bytes);
-        UMythicPartySubsystem::SerializeBelief(Reader, Loaded, 3);
+        UMythicPartySubsystem::SerializeBelief(Reader, Loaded);
 
-        TestFalse(TEXT("v3 stream fully consumed (no over-read)"), Reader.IsError());
+        TestFalse(TEXT("stream fully consumed (no over-read)"), Reader.IsError());
         TestEqual(TEXT("Confidence round-trips"), Loaded.Confidence, 0.77f);
         TestEqual(TEXT("Cell.X round-trips"), Loaded.Cell.X, 5);
         TestEqual(TEXT("Cell.Y round-trips"), Loaded.Cell.Y, 7);
@@ -734,22 +734,6 @@ bool FLivingWorldBeliefSerializeTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("SourceEventId round-trips"), (int32)Loaded.SourceEventId, 42);
         TestTrue(TEXT("LastDecayTime round-trips"), FMath::IsNearlyEqual(Loaded.LastDecayTime, 100.0));
         TestTrue(TEXT("FormationTime round-trips"), FMath::IsNearlyEqual(Loaded.FormationTime, 123.5));
-    }
-
-    {
-        TArray<uint8> LegacyBytes;
-        {
-            FMemoryWriter Writer(LegacyBytes);
-            UMythicPartySubsystem::SerializeBelief(Writer, Original, 2);
-        }
-        FMythicBelief LegacyLoaded;
-        FMemoryReader Reader(LegacyBytes);
-        UMythicPartySubsystem::SerializeBelief(Reader, LegacyLoaded, 2);
-
-        TestFalse(TEXT("legacy stream fully consumed (no over-read)"), Reader.IsError());
-        TestEqual(TEXT("legacy Confidence round-trips"), LegacyLoaded.Confidence, 0.77f);
-        TestEqual(TEXT("legacy PropagationHops stays default 0 (absent from v2 stream)"),
-                  (int32)LegacyLoaded.PropagationHops, 0);
     }
 
     return true;
@@ -1638,59 +1622,6 @@ bool FMythicPartyCrossPartyDuplicateTest::RunTest(const FString &Parameters) {
     Parties.Add(TEXT("char-p2"), {M2});
     TestTrue(TEXT("EntityB now in P2 → cross-party match (co-op double-recruit blocked)"),
              P::AnyPartyContainsEntityIdentity(Parties, EntityB));
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicPartyLegacyKeyMigrationTest,
-    "Mythic.AI.Party.LegacyKeyMigration",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicPartyLegacyKeyMigrationTest::RunTest(const FString &Parameters) {
-    TestEqual(TEXT("legacy 0 → session:0"), UMythicPartySubsystem::MakeLegacyPartyKey(0), FString(TEXT("session:0")));
-    TestEqual(TEXT("legacy key == canonical session fallback (same rule)"),
-              UMythicPartySubsystem::MakeLegacyPartyKey(5),
-              AMythicPlayerState::ResolveCanonicalPlayerKey(FString(), 5));
-    TestNotEqual(TEXT("legacy key ≠ a persistent CharacterID"),
-                 UMythicPartySubsystem::MakeLegacyPartyKey(0), FString(TEXT("char-guid-abc")));
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicPartySaveKeyRoundTripTest,
-    "Mythic.AI.Party.SaveKeyRoundTrip",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicPartySaveKeyRoundTripTest::RunTest(const FString &Parameters) {
-    using P = UMythicPartySubsystem;
-
-    {
-        TArray<uint8> Bytes;
-        FString Key = TEXT("char-guid-xyz");
-        FMemoryWriter Writer(Bytes);
-        P::SerializePartyKey(Writer, Key, 4);
-        FString Out;
-        FMemoryReader Reader(Bytes);
-        P::SerializePartyKey(Reader, Out, 4);
-        TestEqual(TEXT("v4 key round-trips"), Out, FString(TEXT("char-guid-xyz")));
-        TestTrue(TEXT("v4 read consumed exactly the written bytes"), Reader.Tell() == Bytes.Num() && !Reader.IsError());
-    }
-
-    {
-        TArray<uint8> Bytes;
-        int32 LegacyId = 0;
-        FMemoryWriter Writer(Bytes);
-        Writer << LegacyId;
-        FString Out;
-        FMemoryReader Reader(Bytes);
-        P::SerializePartyKey(Reader, Out, 3);
-        TestEqual(TEXT("legacy int32 key migrates to session:0"), Out, FString(TEXT("session:0")));
-        TestTrue(TEXT("legacy read consumed the 4-byte int32 (byte-aligned)"), Reader.Tell() == 4 && !Reader.IsError());
-    }
 
     return true;
 }

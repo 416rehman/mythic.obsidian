@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/SignificanceProcessor.h"
+#include "Mass/Processors/PressureProcessor.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "Mass/Processors/ActorSpawnProcessor.h"
 #include "Algo/AnyOf.h"
@@ -44,7 +45,7 @@ UMythicSignificanceProcessor::UMythicSignificanceProcessor() {
     bRequiresGameThreadExecution = true;
     bAutoRegisterWithProcessingPhases = true;
 
-    ExecutionOrder.ExecuteAfter.Add(TEXT("UMythicPressureProcessor"));
+    ExecutionOrder.ExecuteAfter.Add(UMythicPressureProcessor::StaticClass()->GetFName());
 
     AllSignificanceQuery.RegisterWithProcessor(*this);
 }

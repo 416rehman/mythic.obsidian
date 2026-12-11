@@ -213,7 +213,7 @@ bool FMythicPersistentIdentityInvalidAndCollisionTest::RunTest(
     TArray<uint8> MalformedBytes;
     {
         FMemoryWriter Writer(MalformedBytes);
-        int32 Version = 2;
+        int32 Version = UMythicPersistentNPCRegistry::SaveVersion;
         uint32 NextNameSeedSerial = 0;
         uint64 NextIdentitySequence = 3;
         int32 IdentityCount = 2;

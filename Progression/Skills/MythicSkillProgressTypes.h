@@ -11,8 +11,7 @@ class UMythicSkillComponent;
 
 /**
  * One skill's growth, keyed on the definition so a skill keeps what it earned whether or not it is currently bound
- * to a slot. The stored indices are positions in that definition's Modifiers array, which is why the array is
- * append-only: reorder it and every saved character wakes up holding a different choice.
+ * to a slot. Refinements are stored by ModifierId, so reordering a definition's Modifiers keeps every saved choice.
  */
 USTRUCT(BlueprintType)
 struct FMythicSkillProgress {
@@ -20,7 +19,6 @@ struct FMythicSkillProgress {
 
     UPROPERTY(BlueprintReadOnly, SaveGame) bool bLearned = false;
     UPROPERTY(BlueprintReadOnly, SaveGame) TArray<FName> ActiveModifierIds;
-    UPROPERTY(SaveGame) int32 SchemaVersion = 0;
 
     UPROPERTY(BlueprintReadOnly, SaveGame, Category = "Progression|Skills")
     TSoftObjectPtr<UMythicSkillDefinition> Skill;
@@ -28,10 +26,6 @@ struct FMythicSkillProgress {
     // Each level grants one point, so this doubles as the skill's point budget. A skill nobody has levelled is 1.
     UPROPERTY(BlueprintReadOnly, SaveGame, Category = "Progression|Skills")
     int32 Level = 1;
-
-    // Positions in Modifiers that are switched on. The point stays spent for as long as the index sits here.
-    UPROPERTY(BlueprintReadOnly, SaveGame, Category = "Progression|Skills")
-    TArray<int32> ActiveModifiers;
 
     // Times the character has cast this skill. The authored ladder in MythicDeveloperSettings turns this into Level,
     // which is why nothing a client can call needs to raise a level: practice is the only currency.

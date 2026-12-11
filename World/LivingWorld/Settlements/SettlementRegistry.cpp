@@ -401,8 +401,13 @@ void UMythicSettlementRegistry::SeedTerritoryFromSettlements(UMythicTerritoryGri
 }
 
 void UMythicSettlementRegistry::Serialize(FArchive &Ar) {
-    int32 Version = 2;
+    constexpr int32 CurrentVersion = 2;
+    int32 Version = CurrentVersion;
     Ar << Version;
+    if (Ar.IsLoading() && Version != CurrentVersion) {
+        Ar.SetError();
+        return;
+    }
 
     if (Ar.IsSaving()) {
         int32 Count = Settlements.Num();

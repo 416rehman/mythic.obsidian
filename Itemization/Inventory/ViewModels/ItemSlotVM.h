@@ -48,15 +48,6 @@ public:
               meta = (AllowPrivateAccess))
     bool IsTreatedAsJunk = false;
 
-    /**
-     * Deprecated compatibility alias for effective junk state. New action logic must use IsManuallyMarkedJunk so
-     * toggling an automatically classified item cannot accidentally create the opposite manual flag.
-     */
-    UPROPERTY(BlueprintReadWrite, FieldNotify, Setter, Getter, Category = "Mythic|Inventory|Junk",
-              meta = (AllowPrivateAccess, DeprecatedProperty,
-                      DeprecationMessage = "Use IsManuallyMarkedJunk, IsAutomaticallyClassifiedJunk, or IsTreatedAsJunk."))
-    bool IsJunk = false;
-
     // background color for this item slot
     UPROPERTY(BlueprintReadWrite, FieldNotify, Setter, Getter, meta=(AllowPrivateAccess))
     FSlateColor BackgroundColor;
@@ -152,8 +143,6 @@ public:
     bool GetIsAutomaticallyClassifiedJunk() const;
     void SetIsTreatedAsJunk(bool bInTreatedAsJunk);
     bool GetIsTreatedAsJunk() const;
-    void SetIsJunk(bool bInIsJunk);
-    bool GetIsJunk() const;
     void SetBackgroundColor(FSlateColor InBackgroundColor);
     FSlateColor GetBackgroundColor() const;
     void SetQuantity(int32 InQuantity);

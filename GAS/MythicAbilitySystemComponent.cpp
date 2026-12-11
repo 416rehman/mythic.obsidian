@@ -15,11 +15,34 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Settings/MythicCombatSettings.h"
 #include "TimerManager.h"
+#include "AbilitySystemGlobals.h"
+#include "Algo/AllOf.h"
+#include "GameplayCueManager.h"
+#include "Net/UnrealNetwork.h"
 
 namespace {
 bool IsValidActivationGroup(const EMythicAbilityActivationGroup Group) {
     return static_cast<uint8>(Group) < static_cast<uint8>(EMythicAbilityActivationGroup::MAX);
 }
+
+bool ReplicatesOnlyToOwner(const UAttributeSet &Set) {
+    static TMap<TObjectKey<UClass>, bool> OwnerOnlyByClass;
+    if (const bool *Known = OwnerOnlyByClass.Find(Set.GetClass())) {
+        return *Known;
+    }
+    TArray<FLifetimeProperty> Properties;
+    Set.GetLifetimeReplicatedProps(Properties);
+    const bool bOwnerOnly = !Properties.IsEmpty() && Algo::AllOf(Properties, [](const FLifetimeProperty &Property) {
+        return Property.Condition == COND_OwnerOnly;
+    });
+    return OwnerOnlyByClass.Add(Set.GetClass(), bOwnerOnly);
+}
+}
+
+UMythicAbilitySystemComponent::UMythicAbilitySystemComponent(const FObjectInitializer &ObjectInitializer)
+    : Super(ObjectInitializer) {
+    // Only the registered list carries a net condition per set, and it works for legacy owners and Iris alike.
+    bReplicateUsingRegisteredSubObjectList = true;
 }
 
 void UMythicAbilitySystemComponent::GetAdditionalActivationTagRequirements(const FGameplayTagContainer &AbilityTags,
@@ -46,6 +69,17 @@ void UMythicAbilitySystemComponent::BeginPlay() {
                                                    UE_LOG(Myth, Verbose, TEXT("ASC [%s]: Applied AbilityTagRelationshipMapping"), *GetName());
                                                }
                                            });
+        }
+    }
+}
+
+void UMythicAbilitySystemComponent::ReadyForReplication() {
+    Super::ReadyForReplication();
+    // Every client already holds a name-stable set, so only its owner needs the values. An AI body has no owner.
+    for (UAttributeSet *Set : GetSpawnedAttributes()) {
+        if (IsValid(Set) && Set->IsNameStableForNetworking() && ReplicatesOnlyToOwner(*Set)) {
+            RemoveReplicatedSubObject(Set);
+            AddReplicatedSubObject(Set, COND_OwnerOnly);
         }
     }
 }
@@ -300,13 +334,11 @@ void UMythicAbilitySystemComponent::ExecuteGameplayCueMulticast(FGameplayTag Cue
         return;
     }
 
+    // No client predicts these cues, so an open prediction window must not skip the client that owns it.
     if (GetOwnerRole() == ROLE_Authority) {
-        Multicast_ExecuteGameplayCue(CueTag, CueParams);
+        UAbilitySystemGlobals::Get().GetGameplayCueManager()->InvokeGameplayCueExecuted_WithParams(
+            this, CueTag, FPredictionKey(), CueParams);
     }
-}
-
-void UMythicAbilitySystemComponent::Multicast_ExecuteGameplayCue_Implementation(FGameplayTag CueTag, FGameplayCueParameters CueParams) {
-    ExecuteGameplayCue(CueTag, CueParams);
 }
 
 void UMythicAbilitySystemComponent::ExecuteGameplayCueOwnerOnly(FGameplayTag CueTag, const FGameplayCueParameters &CueParams) {

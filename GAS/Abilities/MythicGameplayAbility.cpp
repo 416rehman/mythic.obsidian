@@ -193,7 +193,7 @@ void UMythicGameplayAbility::SendEvent(FGameplayAbilityTargetDataHandle TargetDa
         }
     }
     auto activations = SourceASC->HandleGameplayEvent(EventTag, &EventData);
-    UE_LOG(Myth, Warning, TEXT("%s event sent to source %d abilities"), *EventTag.ToString(), activations);
+    UE_LOG(Myth, Verbose, TEXT("%s event sent to source %d abilities"), *EventTag.ToString(), activations);
 }
 
 TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainerSpec(const FMythicDamageContainerSpec &ContainerSpec) {
