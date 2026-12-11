@@ -1,5 +1,7 @@
 #include "MythicGameplayEffectContext.h"
 
+#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
 #include "Engine/HitResult.h"
 #include "Engine/NetSerialization.h"
 #include "UObject/CoreNet.h"
@@ -22,6 +24,36 @@ namespace UE::Net {
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicGameplayEffectContext)
+
+FMythicTerminalKill FMythicTerminalKill::Capture(AActor *Source, AActor *Victim) {
+    FMythicTerminalKill Kill;
+    Kill.Source = Source;
+    Kill.Victim = Victim;
+    if (Victim) {
+        Kill.Location = Victim->GetActorLocation();
+        if (auto *Presentation = Victim->FindComponentByClass<UMythicEntityPresentationComponent>()) {
+            Kill.Presentation = Presentation;
+            Kill.Instance = Presentation->GetPresentationInstance();
+        }
+    }
+    Kill.bHostile = UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Source, Victim);
+    return Kill;
+}
+
+bool FMythicTerminalKill::IsSameVictim(const AActor *Target) const {
+    if (!IsValid(Target) || Victim.Get() != Target) {
+        return false;
+    }
+    const auto *Current = Target->FindComponentByClass<UMythicEntityPresentationComponent>();
+    if (!Current) {
+        return Presentation.IsExplicitlyNull();
+    }
+    if (Current != Presentation.Get()) {
+        return false;
+    }
+    const FMythicEntityPresentationInstance CurrentInstance = Current->GetPublicIdentitySnapshot().Instance;
+    return !CurrentInstance.IsValid() || CurrentInstance == Instance;
+}
 
 namespace {
 // Wire format for the rune multiplier: signed, +-1024x, steps of about 1e-4. Clients only present it; the server has
@@ -262,7 +294,7 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         Ar.SerializeBits(&Origin,3);
         Ar << SourceActivationId;
         Ar.SerializeBits(&ReactionGeneration,3);
-        if (Ar.IsLoading()) { DamageOrigin=Origin<=static_cast<uint8>(EMythicDamageOrigin::Periodic) ? static_cast<EMythicDamageOrigin>(Origin) : EMythicDamageOrigin::Other; ReactionGeneration=FMath::Min<uint8>(ReactionGeneration,4); }
+        if (Ar.IsLoading()) { DamageOrigin=Origin<=static_cast<uint8>(EMythicDamageOrigin::NaturalAttack) ? static_cast<EMythicDamageOrigin>(Origin) : EMythicDamageOrigin::Other; ReactionGeneration=FMath::Min<uint8>(ReactionGeneration,4); }
     } else if (Ar.IsLoading()) { DamageOrigin=EMythicDamageOrigin::Other; SourceActivationId.Invalidate(); ReactionGeneration=0; }
     if (RepBits & (1 << REP_Action)) {
         bSuccess &= UPackageMap::StaticSerializeName(Ar,ActionId);
@@ -272,6 +304,9 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         ActionId=NAME_None; ActionGroupId.Invalidate(); ActionOccurrenceId.Invalidate(); ActionFacets.Reset();
     }
     if (Ar.IsLoading()) {
+        TerminalKill = nullptr;
+        TerminalKillEvent = nullptr;
+        bDamagePreDispatched = false;
         ActionSnapshot.Reset(); ActionShare=1; ResolvedDamage={}; IntentOverrideMask=0;
         OwnedShieldAbsorption.Reset(); ResolvedHealing={};
         AddInstigator(Instigator.Get(), EffectCauser.Get());

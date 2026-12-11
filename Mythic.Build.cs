@@ -35,6 +35,7 @@ public class Mythic : ModuleRules
 			"GameplayAbilities",
 			"GameplayCameras",
 			"AIModule",
+			"AnimGraphRuntime",
 			"ModularGameplay",
 			"ModularGameplayActors",
 			"DataRegistry",
@@ -62,23 +63,31 @@ public class Mythic : ModuleRules
 			"MassSimulation",
 			"MassSignals",
 			"MassCommon",
-			"StructUtils"
+			"MassRepresentation"
 		});
+		PrivateDependencyModuleNames.AddRange(new[] { "MassMovement", "MassCharacterTrajectory" });
 
 		// NVIDIA DLSS is an optional, separately-licensed plugin. Depend on it only when it is actually
 		// present, so the game still builds for anyone who has not installed it, and gate the code on the
 		// define rather than assuming the headers exist.
-		bool bHasDLSS = System.IO.Directory.Exists(
+		bool bHasDLSS = Target.Type != TargetType.Server && System.IO.Directory.Exists(
 			System.IO.Path.Combine(ModuleDirectory, "..", "..", "Plugins", "DLSS"));
 		PublicDefinitions.Add("MYTHIC_WITH_DLSS=" + (bHasDLSS ? "1" : "0"));
 		if (bHasDLSS)
 		{
 			PrivateDependencyModuleNames.AddRange(new string[] { "DLSSBlueprint", "StreamlineDLSSGBlueprint" });
 		}
+		if (Target.Type != TargetType.Server)
+		{
+			PrivateDependencyModuleNames.Add("DynamicWind");
+			// UE 5.9's public wind subsystem header includes its module's internal log header.
+			PrivateIncludePaths.Add(System.IO.Path.Combine(GetModuleDirectory("DynamicWind"), "Internal"));
+		}
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"InputCore",
+			"GameplayStateTreeModule",
 			"Slate",
 			"SlateCore",
 			"RenderCore",

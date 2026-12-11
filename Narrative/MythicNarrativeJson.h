@@ -46,6 +46,8 @@ struct FMythicTaskSpec {
     FString Display;
     FString TriggerTag;
     FString PayloadTag;
+    FString TargetFaction;
+    FString TargetRole;
     int32 Count = 1;
     bool bOptional = false;
     FMythicStoryConditionSpec Precondition;
@@ -55,6 +57,7 @@ struct FMythicTaskSpec {
 
     bool operator==(const FMythicTaskSpec &O) const {
         return Id == O.Id && Display == O.Display && TriggerTag == O.TriggerTag && PayloadTag == O.PayloadTag &&
+               TargetFaction == O.TargetFaction && TargetRole == O.TargetRole &&
                Count == O.Count && bOptional == O.bOptional && Precondition == O.Precondition &&
                GrantStoryTags == O.GrantStoryTags && Branches == O.Branches && Next == O.Next;
     }
@@ -73,6 +76,20 @@ struct FMythicOutcomeSpec {
     bool operator!=(const FMythicOutcomeSpec &O) const { return !(*this == O); }
 };
 
+struct FMythicQuestFactionAuthorizationSpec {
+    FString IssuerFaction;
+    FString TargetFaction;
+    FString TargetRole;
+    FString ServiceKind;
+    float DurationSeconds = 0.0f;
+    TArray<FString> MissionActions;
+
+    bool operator==(const FMythicQuestFactionAuthorizationSpec &O) const {
+        return IssuerFaction == O.IssuerFaction && TargetFaction == O.TargetFaction && TargetRole == O.TargetRole &&
+               ServiceKind == O.ServiceKind && DurationSeconds == O.DurationSeconds && MissionActions == O.MissionActions;
+    }
+};
+
 struct FMythicQuestSpec {
     FString Id;
     FString Display;
@@ -83,11 +100,13 @@ struct FMythicQuestSpec {
     TArray<FMythicOutcomeSpec> Outcomes;
     FMythicRewardsSpec Rewards;
     TArray<FString> GrantStoryTags;
+    TOptional<FMythicQuestFactionAuthorizationSpec> FactionAuthorization;
 
     bool operator==(const FMythicQuestSpec &O) const {
         return Id == O.Id && Display == O.Display && UnlockCondition == O.UnlockCondition &&
                ExclusiveLockTags == O.ExclusiveLockTags && bOptional == O.bOptional && Tasks == O.Tasks &&
-               Outcomes == O.Outcomes && Rewards == O.Rewards && GrantStoryTags == O.GrantStoryTags;
+               Outcomes == O.Outcomes && Rewards == O.Rewards && GrantStoryTags == O.GrantStoryTags &&
+               FactionAuthorization == O.FactionAuthorization;
     }
     bool operator!=(const FMythicQuestSpec &O) const { return !(*this == O); }
 };

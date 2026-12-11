@@ -119,6 +119,17 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void SetShowInteractionMarkers(bool bShow);
 
+    /** Camera shake preference stored as the menu option index. */
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
+    uint8 GetCameraShakeIntensity() const;
+
+    UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
+    void SetCameraShakeIntensity(uint8 Intensity);
+
+    /** Local multiplier applied to camera shake amplitude. */
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
+    float GetCameraShakeScale() const;
+
     /** The interaction marker setting index in the Accessibility options. */
     uint8 GetInteractionMarkerRange() const;
     void SetInteractionMarkerRange(uint8 Range);
@@ -536,6 +547,11 @@ private:
     /** MAX_uint8 means an older config still uses the boolean setting. */
     UPROPERTY(Config, Getter = GetInteractionMarkerRange, Setter = SetInteractionMarkerRange)
     uint8 InteractionMarkerRange = MAX_uint8;
+
+    static constexpr uint8 DefaultCameraShakeIntensity = 1;
+
+    UPROPERTY(Config, Getter = GetCameraShakeIntensity, Setter = SetCameraShakeIntensity)
+    uint8 CameraShakeIntensity = DefaultCameraShakeIntensity;
 
     // ---- Display ----
     UPROPERTY(Config)

@@ -86,6 +86,7 @@ bool TrySubmitTheft(AActor *Instigator, AActor *OwnedActor, const FMythicOwnersh
 
     FMythicActionEvent Theft;
     Theft.Perpetrator = ThiefPawn ? ThiefPawn : Instigator;
+    Theft.Victim = OwnedActor;
     Theft.VictimFactionOverride = OwnerFactionId;
     Theft.ActionTag = TAG_LIVINGWORLD_ACTION_THEFT_STEAL;
     Theft.CategoryFlags = EMythicEventCategory::Crime;

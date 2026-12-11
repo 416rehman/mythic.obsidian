@@ -34,6 +34,7 @@ UMythicTravelerSpawnerProcessor::UMythicTravelerSpawnerProcessor() {
 
 void UMythicTravelerSpawnerProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
     ActiveTravelerQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+    ActiveTravelerQuery.AddRequirement<FMythicTravelerFragment>(EMassFragmentAccess::ReadOnly);
     ActiveTravelerQuery.AddTagRequirement<FMythicTravelerTag>(EMassFragmentPresence::All);
 }
 
@@ -238,13 +239,10 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
 
         SpawnData.Significance.Tier = EMythicSignificanceTier::Tier0_Ambient;
 
-        const int32 Manhattan = FMath::Abs(Dest.Center.X - Origin.Center.X) + FMath::Abs(Dest.Center.Y - Origin.Center.Y);
         SpawnData.Traveler.OriginCell = Origin.Center;
         SpawnData.Traveler.DestinationCell = Dest.Center;
         SpawnData.Traveler.DestinationSettlementId = Dest.Id;
         SpawnData.Traveler.Kind = bCaravan ? 0 : 1;
-        SpawnData.Traveler.TimeSinceStepSeconds = 0.0f;
-        SpawnData.Traveler.StepsRemaining = static_cast<uint16>(FMath::Clamp(Manhattan + 8, 0, 0xFFFF));
 
         SpawnDataArray.Add(MoveTemp(SpawnData));
     }

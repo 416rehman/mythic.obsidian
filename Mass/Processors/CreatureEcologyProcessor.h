@@ -4,19 +4,24 @@
 #include "CoreMinimal.h"
 #include "MassProcessor.h"
 #include "MassEntityQuery.h"
-#include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
+#include "World/Entity/MythicEntityId.h"
 #include "CreatureEcologyProcessor.generated.h"
+
+struct FMythicCellCoord;
+struct FMythicCreatureFragment;
 
 UCLASS()
 class MYTHIC_API UMythicCreatureEcologyProcessor : public UMassProcessor {
     GENERATED_BODY()
 
 public:
+    static constexpr float HungerPerSecond = .003f;
+
     UMythicCreatureEcologyProcessor();
 
     static float ComputeTerritorialAggression(float BaseAggression, bool bNearDen, float TerritorialBoost);
-
-    static void BuildAggressionMatrix(const class UDataTable *Table, FMythicCreatureAggressionMatrix &OutMatrix);
+    static bool IsNearDen(const FMythicCreatureFragment &Creature, const FMythicCellCoord &Cell);
+    static float InitialHunger(const FMythicEntityId &Entity);
 
 protected:
     virtual void ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) override;
@@ -28,8 +33,4 @@ private:
     FMassEntityQuery HydratedCreatureQuery;
 
     float TimeSinceLastTick = 0.0f;
-
-    FMythicCreatureAggressionMatrix AggressionMatrix;
-
-    bool bAggressionMatrixResolved = false;
 };

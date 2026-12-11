@@ -11,7 +11,6 @@
 class UMythicSettlementSettings;
 class UMythicEncounterTemplateDatabase;
 class AMythicNPCCharacter;
-class AMythicCreatureCharacter;
 class UObjectiveDefinition;
 
 UCLASS(BlueprintType, Const)
@@ -622,6 +621,10 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Creature Ecology", meta = (ClampMin = "0.0", ClampMax = "10.0"))
     float PackPressureShareRadius = 2.0f;
 
+    /** Seconds for a herd's shared threat to fade from full to none */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Creature Ecology", meta = (ClampMin = "1.0", ClampMax = "60.0"))
+    float HerdThreatRecoverySeconds = 8.0f;
+
     /** Aggression multiplier applied to creatures within their territorial radius of their den */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Creature Ecology", meta = (ClampMin = "0.0", ClampMax = "2.0"))
     float TerritorialAggressionBoost = 0.3f;
@@ -769,6 +772,14 @@ public:
      *  every NPC's phase in lockstep (organic staggered commutes/rest vs robotic global sync). 0 disables (global sync). */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "0.0", ClampMax = "6.0"))
     float ScheduleStaggerHours = 2.0f;
+
+    /** Mean walking speed for an abstract resident travelling between scheduled locations. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Schedule", meta=(ClampMin="1", Units="cm/s"))
+    float ResidentWalkSpeed = 140.f;
+
+    /** Fractional speed variation assigned by the resident's stable name seed. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Schedule", meta=(ClampMin="0", ClampMax="1"))
+    float ResidentWalkSpeedVariance = .1f;
 
 
     /**
@@ -924,20 +935,24 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Event Pipeline | Significance", meta = (ClampMin = "0.5", ClampMax = "1.0"))
     float Tier2PromotionThreshold = 0.9f;
 
-    // ─── Proximity-driven embodiment (populated world) ───
-    // The significance Score (proximity + events + emotion, weighted) is a NARRATIVE measure: a quiet ambient NPC with
-    // no events/emotion caps at ProximityWeight (0.4) — below Tier2PromotionThreshold (0.9), so it could NEVER embody
-    // and the world stayed unpopulated. Embodiment is really a SPATIAL concern ("is this NPC close enough to a player
-    // to need a visible body?"). When enabled, the SignificanceProcessor force-embodies any ambient NPC within
-    // EmbodimentRadiusCells of a player regardless of narrative score; demotion still keys off the (now proximity-aware)
-    // Score so NPCs despawn cleanly when players leave. Set false to restore the prior purely event-driven promotion.
+    /** Nearby ambient NPCs can request a body independently of their narrative significance score. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Event Pipeline | Significance")
     bool bProximityForcesEmbodiment = true;
 
-    /** Cell radius around any player within which ambient NPCs are force-embodied (see bProximityForcesEmbodiment).
-     *  Total visible NPCs are bounded by MaxCognitiveActors regardless of how many fall inside this band. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Event Pipeline | Significance", meta = (ClampMin = "1", ClampMax = "16", EditCondition = "bProximityForcesEmbodiment"))
+    UPROPERTY(BlueprintReadOnly, Category = "Event Pipeline | Significance", meta = (DeprecatedProperty, DeprecationMessage = "Use the body preparation distances and lookahead on Living World Settings."))
     int32 EmbodimentRadiusCells = 3;
+
+    /** Distance around a stationary player in which the server prepares world population. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Preparation", meta = (ClampMin = "0", Units = "cm"))
+    float MinPreparationDistance = 10000.f;
+
+    /** Seconds of horizontal player travel added to the minimum distance. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Preparation", meta = (ClampMin = "0", Units = "s"))
+    float PreparationLookaheadSeconds = 4.f;
+
+    /** Upper limit on preparation distance for a moving player. Must be at least the minimum distance. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Preparation", meta = (ClampMin = "0", Units = "cm"))
+    float MaxPreparationDistance = 20000.f;
 
     /** The VISIBLE NPC actor class the ActorSpawnProcessor embodies promoted entities as. Point this at your
      *  mesh-bearing NPC Blueprint (it inherits AI possession from AMythicNPCCharacter's default controller, so no
@@ -953,12 +968,6 @@ public:
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Creature Ecology")
     TSoftObjectPtr<UDataTable> CreatureAggressionMatrix;
-
-
-    /** VISIBLE creature actor class the ActorSpawnProcessor embodies promoted creatures as. Null => creatures stay
-     *  MASS-only (no actor, force-embodiment consumes the tag but spawns nothing). Subclass of AMythicNPCCharacter. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Creature Ecology")
-    TSoftClassPtr<AMythicCreatureCharacter> EmbodiedCreatureClass;
 
 
     // ─── Embodiment | Limits ─────────────────────────────
@@ -1003,6 +1012,10 @@ public:
      *  next tick. One FindValidSpawn call costs up to (1 projection + SpawnRetryBudget*(1 reachable-point + 1 overlap)). */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Placement", meta = (ClampMin = "1", ClampMax = "200"))
     int32 MaxPlacementValidationsPerTick = 20;
+
+    /** Bodies prepared or activated per server world tick, counting both operations on the same body once. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Placement", meta = (ClampMin = "1", ClampMax = "8"))
+    int32 MaxBodyWorkPerTick = 1;
 
     /** Extent (cm) for the ProjectPointToNavigation snap of the (Z=0) cell center onto the navmesh. The tall Z component
      *  lets a flat cell-center probe find terrain at any height; X/Y bound the horizontal search to roughly one cell. */

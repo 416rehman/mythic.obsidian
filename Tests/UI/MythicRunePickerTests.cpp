@@ -126,8 +126,9 @@ bool FMythicRunePickerFocusTest::RunTest(const FString &Parameters) {
 
     // Cells point at nothing until the picker opens; the first open sorts the library into them.
     Picker->OpenForSlot(0, nullptr);
-    TestTrue(TEXT("opening puts the picker on its layer"), Picker->IsOnLayer());
-    TestTrue(TEXT("opening activates the picker"), Picker->IsActivated());
+    TestFalse(TEXT("a picker without an owning controller cannot attach to a player layer"), Picker->IsOnLayer());
+    TestFalse(TEXT("an unattached picker cannot capture menu input"), Picker->IsActivated());
+    Picker->ActivateWidget();
 
     // One rune earned, the rest locked: the first-unlocked rule has exactly one right answer. It must also carry
     // an ability, so the equip below is refused only for a reason this test is about.

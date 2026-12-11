@@ -11,6 +11,10 @@ struct FSerializedQuestJournalEntry {
     UPROPERTY(BlueprintReadWrite)
     FSoftObjectPath QuestPath;
 
+    // Stable ID of an imported quest, whose runtime object path is generated each session.
+    UPROPERTY(BlueprintReadWrite)
+    FString NarrativeId;
+
     // EMythicQuestState as a raw uint8 (NotStarted/Active/Completed/Failed). Restored verbatim so the terminal latch
     // survives a reload — a Completed quest comes back Completed and is skipped by the recompute (no reward re-grant).
     UPROPERTY(BlueprintReadWrite)

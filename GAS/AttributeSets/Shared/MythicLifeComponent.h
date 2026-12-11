@@ -10,7 +10,9 @@
 #include "GameplayEffectTypes.h"
 #include "Rewards/LootReward.h"
 #include "World/Entity/MythicEntityId.h"
+#include "World/Death/MythicCorpseTypes.h"
 #include "World/LivingWorld/Crime/CrimeTypes.h"
+#include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 #include "Player/MythicRegistryInterface.h"
 #include "MythicLifeComponent.generated.h"
 
@@ -470,20 +472,38 @@ protected:
     TWeakObjectPtr<AActor> DownedKiller;
 
     friend class UMythicAttributeSet_Life;
+#if WITH_AUTOMATION_WORKER
+    friend class FMythicViolenceDamageTest;
+#endif
     void ResetKillContextCapture();
     void RecordViolenceDamage(AActor *Instigator, bool bLethal);
+
+    struct FViolenceRuling {
+        FMythicFactionId Faction;
+        EMythicFactionLawVerdict Verdict = EMythicFactionLawVerdict::NotApplicable;
+        EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
+
+        bool operator==(const FViolenceRuling &Other) const {
+            return Faction == Other.Faction && Verdict == Other.Verdict && CrimeKind == Other.CrimeKind;
+        }
+    };
 
     struct FViolenceEncounter {
         FGuid IncidentId;
         FMythicFactionId Jurisdiction;
+        FViolenceRuling LastTerritorialRuling;
+        FViolenceRuling LastCommandRuling;
         double LastHitTime = 0.0;
         EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::None;
+        bool bReviewedAttack = false;
         bool bNpcInitiated = false;
+        bool bPublicThreatPrecededAttack = false;
     };
 
     FViolenceEncounter &RecordNpcCombatContact(const FString &PlayerKey, bool bNpcDealtDamage, double Now);
     TMap<FString, FViolenceEncounter> NpcViolenceEncounters;
-    void CaptureLethalKillContext(const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue);
+    void CaptureLethalKillContext(const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue, bool bCanTransferImpact);
+    FMythicLethalBodyImpact LethalBodyImpact;
     int32 DamageEventsTaken = 0;
     bool bLethalCritical = false;
     bool bLethalBurn = false;

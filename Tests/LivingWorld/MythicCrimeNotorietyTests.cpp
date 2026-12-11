@@ -3,7 +3,66 @@
 #include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Engine/World.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SphereComponent.h"
+#include "Misc/ScopeExit.h"
+#include "UObject/StrongObjectPtr.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicGuardDispatchSpatialTest, "Mythic.LivingWorld.Crime.GuardDispatchSpatial",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicGuardDispatchSpatialTest::RunTest(const FString&) {
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    UWorld* World = Game->GetWorld();
+    if (!World || !World->GetPhysicsScene()) return false;
+    const FVector Origin(34567., 23456., 3456.);
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    TArray<AMythicNPCCharacter*> NPCs;
+    for (int32 i = 0; i < 12; ++i) {
+        const double Distance = i == 0 ? 9000. : i == 1 ? 1501. : i <= 3 ? 210. : i * 80.;
+        const FVector Position = Origin + FVector(i == 3 ? -Distance : Distance, 0., 0.);
+        auto* NPC = World->SpawnActor<AMythicNPCCharacter>(AMythicNPCCharacter::StaticClass(), Position, FRotator::ZeroRotator, Params);
+        if (!NPC) return false;
+        NPC->SetActorEnableCollision(true);
+        auto* Capsule = NPC->GetCapsuleComponent();
+        Capsule->SetCollisionObjectType(ECC_Pawn);
+        Capsule->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        NPC->BindDesignerIdentity(FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid(0, 0, 0, 100 - i)));
+        NPCs.Add(NPC);
+    }
+    auto* SecondShape = NewObject<USphereComponent>(NPCs[3]);
+    NPCs[3]->AddInstanceComponent(SecondShape);
+    SecondShape->SetupAttachment(NPCs[3]->GetRootComponent());
+    SecondShape->InitSphereRadius(60.f);
+    SecondShape->SetCollisionObjectType(ECC_Pawn);
+    SecondShape->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+    SecondShape->RegisterComponent();
+    int32 Evaluated = 0;
+    auto Near = UMythicCrimeConsequenceSubsystem::FindGuardResponders(*World, Origin, 1500.f, 8, [&](const AMythicNPCCharacter& NPC) {
+        ++Evaluated;
+        return &NPC != NPCs[4];
+    });
+    TestEqual(TEXT("Range uses actor centers and each nearby actor has one eligibility evaluation"), Evaluated, 10);
+    TestEqual(TEXT("A crowded incident admits eight eligible responders"), Near.Num(), 8);
+    if (Near.Num() != 8) return false;
+    TestTrue(TEXT("At equal distance the lower canonical identity wins regardless of spawn order"), Near[0] == NPCs[3] && Near[1] == NPCs[2]);
+    TestTrue(TEXT("The eligibility filter and nearest-first cap exclude the disallowed and farthest actors"),
+        !Near.Contains(NPCs[4]) && !Near.Contains(NPCs.Last()) && Near.Last() == NPCs[10]);
+    NPCs[11]->SetActorLocation(Origin + FVector(20., 0., 0.));
+    auto Moved = UMythicCrimeConsequenceSubsystem::FindGuardResponders(*World, Origin, 1500.f, 1, [](const AMythicNPCCharacter&) { return true; });
+    TestTrue(TEXT("The next dispatch observes an actor's new authoritative position"), Moved.Num() == 1 && Moved[0] == NPCs[11]);
+    return true;
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicCrimeNotorietyTest,
@@ -180,3 +239,134 @@ bool FMythicAssaultMurderUpgradeTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("Self-defense produces no new charge"), Queue.Num(), 1);
     return true;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+namespace {
+class FCheckFactionLawSceneEvent : public IAutomationLatentCommand {
+public:
+    FCheckFactionLawSceneEvent(FAutomationTestBase &InTest, UGameInstance *InGame,
+                               FGameplayTag InAction, FMythicEntityId InSubject)
+        : Test(InTest), Game(InGame), Action(InAction), Subject(InSubject),
+          Deadline(FPlatformTime::Seconds() + 5.0) {}
+
+    virtual bool Update() override {
+        const auto *LivingWorld = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+        const auto *Fabric = LivingWorld ? LivingWorld->GetCausalFabric() : nullptr;
+        const int32 Matches = Fabric ? Fabric->GetRecentEvents(64).FilterByPredicate([this](const FMythicWorldEvent &Event) {
+            return Event.EventTag == Action && Event.VictimEntityId == Subject;
+        }).Num() : 0;
+        if (Matches == 0 && FPlatformTime::Seconds() < Deadline) {
+            return false;
+        }
+        Test.TestEqual(TEXT("The reported action is published to the causal fabric once"), Matches, 1);
+        DestroyOwnedAbilityTestWorld(Game.Get());
+        Game.Reset();
+        return true;
+    }
+
+private:
+    FAutomationTestBase &Test;
+    TStrongObjectPtr<UGameInstance> Game;
+    FGameplayTag Action;
+    FMythicEntityId Subject;
+    double Deadline;
+};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicIndependentFactionWitnessReviewTest,
+    "Mythic.LivingWorld.FactionLaw.IndependentWitnessReview",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FMythicIndependentFactionWitnessReviewTest::RunTest(const FString &Parameters) {
+    UGameInstance *Game = NewObject<UGameInstance>(GEngine);
+    Game->InitializeStandalone();
+    bool bOwnsWorld = true;
+    ON_SCOPE_EXIT { if (bOwnsWorld) DestroyOwnedAbilityTestWorld(Game); };
+    UWorld *World = Game->GetWorld();
+    if (!TestTrue(TEXT("The witness review runs in an authoritative gameplay world"), World && World->SetGameMode(FURL()))) {
+        return false;
+    }
+    World->InitializeActorsForPlay(FURL());
+    auto *Events = World->GetSubsystem<UMythicActionEventSubsystem>();
+    const auto *LivingWorld = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto *Fabric = LivingWorld ? LivingWorld->GetCausalFabric() : nullptr;
+    if (!TestTrue(TEXT("An authoritative action queue and LivingWorld simulation are available"),
+                  Events && LivingWorld && LivingWorld->IsSystemActive() && Fabric)) {
+        return false;
+    }
+
+    FMythicActionEvent Attack;
+    Attack.IncidentId = FGuid::NewGuid();
+    Attack.SubjectEntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    Attack.OverrideCell = FMythicCellCoord(7, 12);
+    Attack.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+    Attack.CrimeKind = EMythicCrimeKind::Assault;
+    Attack.ViolenceDisposition = EMythicViolenceDisposition::Unlawful;
+    Attack.PerpPlayerKey = TEXT("faction-law-fixture");
+    Attack.bFactionLawEvaluated = true;
+    auto &Law = Attack.FactionLawDecision;
+    Law.Cell = Attack.OverrideCell;
+    Law.ActionTag = Attack.ActionTag;
+    Law.SubjectEntityId = Attack.SubjectEntityId;
+    Law.Territory.Faction.Index = 1;
+    Law.Command.Faction.Index = 2;
+    Law.Territory.Verdict = EMythicFactionLawVerdict::Crime;
+    Law.Command.Verdict = EMythicFactionLawVerdict::Crime;
+    Law.Territory.CrimeKind = EMythicCrimeKind::Assault;
+    Law.Command.CrimeKind = EMythicCrimeKind::Assault;
+
+    const FMythicEntityId FirstSubject = Attack.SubjectEntityId;
+    Events->SubmitAction(Attack);
+    TArray<FMythicPendingActionEvent> &Pending = Events->GetPendingEvents();
+    if (!TestEqual(TEXT("Distinct criminal jurisdictions have distinct report packets"), Pending.Num(), 2)) {
+        return false;
+    }
+    TestEqual(TEXT("Packets retain the same physical incident"), Pending[0].IncidentId, Pending[1].IncidentId);
+    TestTrue(TEXT("Only the first packet projects abstract reactions"),
+             Pending[0].bProjectWitnessReactions && !Pending[1].bProjectWitnessReactions);
+
+    FMythicCrimeRecord TerritoryReport;
+    TerritoryReport.IncidentId = Pending[0].IncidentId;
+    TerritoryReport.SubjectEntityId = Pending[0].SubjectEntityId;
+    TerritoryReport.PerpPlayerKey = Pending[0].PerpPlayerKey;
+    TerritoryReport.Kind = Pending[0].CrimeKind;
+    TerritoryReport.ViolatedFaction = Pending[0].Jurisdiction;
+    TerritoryReport.WorldTime = Pending[0].WorldEvent.WorldTime;
+    TerritoryReport.DirectWitnessCount = 1;
+    Events->ConfirmCrime(TerritoryReport);
+    Pending[0].bFullyProcessed = true;
+    Pending[1].bFullyProcessed = true;
+    Events->FlushProcessedEvents();
+
+    const auto Reviews = Events->GetRecentFactionLawDecisions();
+    if (!TestEqual(TEXT("Both rulings appear together in one incident review"), Reviews.Num(), 1)) {
+        return false;
+    }
+    TestEqual(TEXT("The witnessed ruling is confirmed"), Reviews[0].TerritoryReport.Outcome, EMythicViolenceReportOutcome::Confirmed);
+    TestEqual(TEXT("The other jurisdiction remains unwitnessed"), Reviews[0].CommandReport.Outcome, EMythicViolenceReportOutcome::NoWitness);
+
+    Attack.IncidentId = FGuid::NewGuid();
+    Attack.SubjectEntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    Law.SubjectEntityId = Attack.SubjectEntityId;
+    Law.Command.Verdict = EMythicFactionLawVerdict::Allow;
+    Law.Command.CrimeKind = EMythicCrimeKind::None;
+    Events->SubmitAction(Attack);
+    if (TestEqual(TEXT("Command permission cannot suppress a territorial report"), Pending.Num(), 1)) {
+        TestEqual(TEXT("The reported faction is territorial"), Pending[0].Jurisdiction.Index, Law.Territory.Faction.Index);
+    }
+    const auto &MixedReview = Events->GetRecentFactionLawDecisions().Last();
+    TestEqual(TEXT("Lawful command has no criminal packet"), MixedReview.CommandReport.Outcome, EMythicViolenceReportOutcome::NotReportable);
+
+    Attack.IncidentId = FGuid::NewGuid();
+    Law.Territory.Verdict = EMythicFactionLawVerdict::Allow;
+    Law.Territory.CrimeKind = EMythicCrimeKind::None;
+    Events->RecordViolenceDecision(Attack);
+    const auto &LawfulReview = Events->GetRecentFactionLawDecisions().Last();
+    TestEqual(TEXT("A lawful-only decision is still available"), LawfulReview.IncidentId, Attack.IncidentId);
+    TestEqual(TEXT("Lawful-only review queues no extra packet"), Pending.Num(), 1);
+    ADD_LATENT_AUTOMATION_COMMAND(FCheckFactionLawSceneEvent(*this, Game, Attack.ActionTag, FirstSubject));
+    bOwnsWorld = false;
+    return true;
+}
+#endif

@@ -36,6 +36,12 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Combat|Relationship")
     static bool IsHostileTarget(const AActor *Source, const AActor *Target);
 
+    /** True for Source itself, or when Source is a player and Target is in its party: a player or a companion NPC. */
+    static bool IsAbilityPartyMember(const AActor *Source, const AActor *Target);
+
+    /** IsHostileTarget, except a party member never counts and a pair with an unowned side asks the AI team attitude. */
+    static bool IsHostileForAbilityEffects(const AActor *Source, const AActor *Target);
+
     /** Drops the targets Source may not harm, so targeting never names what application would refuse. */
     static void RemoveRefusedTargets(TArray<FHitResult> &Hits, const AActor *Source);
     static void RemoveRefusedTargets(TArray<AActor *> &Targets, const AActor *Source);

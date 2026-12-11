@@ -4,7 +4,7 @@
 #include "MythicAbilityWindowTypes.generated.h"
 
 UENUM(BlueprintType)
-enum class EMythicDamageOrigin : uint8 { Other, DirectWeapon, Skill, Rune, Talent, Periodic };
+enum class EMythicDamageOrigin : uint8 { Other, DirectWeapon, Skill, Rune, Talent, Periodic, NaturalAttack };
 UENUM(BlueprintType)
 enum class EMythicAbilityIntent : uint8 { Self, Ground, Hostile, Party };
 UENUM(BlueprintType)

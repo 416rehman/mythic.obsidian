@@ -11,6 +11,10 @@
 #include "Engine/ExponentialHeightFog.h"
 #include "Kismet/KismetMaterialLibrary.h"
 #include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#if !UE_SERVER
+#include "DynamicWindSubsystem.h"
+#endif
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "System/MythicAssetManager.h"
 #include "Engine/GameInstance.h"
@@ -19,6 +23,9 @@
 #include "World/MythicTags_World.h"
 
 namespace {
+    const FName WindSpeedName(TEXT("WindSpeed"));
+    const FName WindTargetName(TEXT("WindTargetPosition"));
+
     FGameplayTag SeasonToEventTag(ESeason Season) {
         switch (Season) {
         case Spring:
@@ -78,6 +85,7 @@ void AMythicEnvironmentController::DeserializeCustomData(const TArray<uint8> &In
         FWeatherCycleInfo::StaticStruct()->SerializeItem(Ar, &WeatherTransition, nullptr);
     }
 
+    OnRep_WindTarget();
     if (CurrentWeather) {
         ApplyWeatherVisuals(CurrentWeather);
     }
@@ -85,6 +93,7 @@ void AMythicEnvironmentController::DeserializeCustomData(const TArray<uint8> &In
 
 void AMythicEnvironmentController::BeginPlay() {
     Super::BeginPlay();
+    BindWindCollection();
 
     if (ExponentialHeightFog) {
         FogComponent = Cast<UExponentialHeightFogComponent>(ExponentialHeightFog->GetComponent());
@@ -282,10 +291,76 @@ void AMythicEnvironmentController::UpdateLighting() const {
     }
 }
 
-void AMythicEnvironmentController::MulticastSyncWindTarget_Implementation(const FLinearColor &WindTargetPosition) {
-    if (WeatherMPC) {
-        UKismetMaterialLibrary::SetVectorParameterValue(this, WeatherMPC, this->WindTargetParameterName, WindTargetPosition);
+void AMythicEnvironmentController::BindWindCollection() {
+    if (!WeatherMPC) {
+        return;
     }
+    UMaterialParameterCollectionInstance *Instance = GetWorld()->GetParameterCollectionInstance(WeatherMPC);
+    if (!Instance) {
+        return;
+    }
+    WindCollection = Instance;
+    Instance->OnVectorParameterUpdated().AddWeakLambda(this, [this](UMaterialParameterCollectionInstance::VectorParameterUpdate Update) {
+        if (Update.Key != WindTargetName) {
+            return;
+        }
+        if (HasAuthority()) {
+            WindTarget.Position = Update.Value;
+            WindTarget.bIsSet = true;
+        } else if (WindTarget.bIsSet && WindTarget.Position != Update.Value) {
+            OnRep_WindTarget();
+            return;
+        }
+        UpdateFoliageWind();
+    });
+    if (GetNetMode() != NM_DedicatedServer) {
+        Instance->OnScalarParameterUpdated().AddWeakLambda(this, [this](UMaterialParameterCollectionInstance::ScalarParameterUpdate Update) {
+            if (Update.Key == WindSpeedName) {
+                UpdateFoliageWind();
+            }
+        });
+    }
+    if (WindTarget.bIsSet) {
+        OnRep_WindTarget();
+    } else if (HasAuthority()) {
+        WindTarget.bIsSet = Instance->GetVectorParameterValue(WindTargetName, WindTarget.Position);
+    }
+    UpdateFoliageWind();
+}
+
+void AMythicEnvironmentController::UpdateFoliageWind() const {
+#if !UE_SERVER
+    if (GetNetMode() == NM_DedicatedServer || !WindCollection.IsValid()) {
+        return;
+    }
+    UDynamicWindSubsystem *Wind = GetWorld()->GetSubsystem<UDynamicWindSubsystem>();
+    float Speed;
+    FLinearColor Target;
+    if (Wind && WindCollection->GetScalarParameterValue(WindSpeedName, Speed)
+        && WindCollection->GetVectorParameterValue(WindTargetName, Target)) {
+        FDynamicWindParameters Params;
+        // The pine material uses WorldPosition - WindTargetPosition. The GPU's global field needs one representative direction.
+        const FVector Offset = GetActorLocation() - FVector(Target.R, Target.G, Target.B);
+        Params.WindDirection = Offset.GetSafeNormal2D(UE_SMALL_NUMBER, FVector::ForwardVector);
+        Params.WindSpeed = FMath::Max(0.0f, Speed * FullWindSpeedMetersPerSecond);
+        Wind->UpdateWindParameters(Params);
+    }
+#endif
+}
+
+void AMythicEnvironmentController::OnRep_WindTarget() {
+    if (WindTarget.bIsSet && WindCollection.IsValid()) {
+        WindCollection->SetVectorParameterValue(WindTargetName, WindTarget.Position);
+    }
+}
+
+void AMythicEnvironmentController::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    if (UMaterialParameterCollectionInstance *Instance = WindCollection.Get()) {
+        Instance->OnVectorParameterUpdated().RemoveAll(this);
+        Instance->OnScalarParameterUpdated().RemoveAll(this);
+        WindCollection.Reset();
+    }
+    Super::EndPlay(EndPlayReason);
 }
 
 void AMythicEnvironmentController::MulticastSyncGameWorldTimer_Implementation(const FTimespan &NewTimespan, const FTimespan &OldTimespan) {
@@ -453,6 +528,7 @@ void AMythicEnvironmentController::GetLifetimeReplicatedProps(TArray<FLifetimePr
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
     DOREPLIFETIME_CONDITION(AMythicEnvironmentController, Time, COND_InitialOnly);
+    DOREPLIFETIME(AMythicEnvironmentController, WindTarget);
     DOREPLIFETIME(AMythicEnvironmentController, CurrentWeather);
     DOREPLIFETIME(AMythicEnvironmentController, WeatherTransition);
     DOREPLIFETIME(AMythicEnvironmentController, GuaranteedTargetWeather);
@@ -490,8 +566,13 @@ void AMythicEnvironmentController::ApplyWeatherVisuals(const UWeatherType *Weath
 
 
     if (bHasAuthoritativeData) {
+        const float Progress = ComputeWeatherTransitionProgress(WeatherTransition.bSetInstantly,
+            (Time - WeatherTransition.StartTime).GetTotalMinutes(), TransitionDurationInMins);
         for (const auto &Param : WeatherTransition.TransitionToScalarValues) {
-            UKismetMaterialLibrary::SetScalarParameterValue(this, WeatherMPC, Param.ParameterName, Param.DefaultValue);
+            const bool bBlendWind = Param.ParameterName == WindSpeedName && WeatherTransition.WindSpeedAtStart >= 0.0f
+                && !WeatherTransition.TransitionToWeather.IsNull();
+            const float Value = bBlendWind ? FMath::Lerp(WeatherTransition.WindSpeedAtStart, Param.DefaultValue, Progress) : Param.DefaultValue;
+            UKismetMaterialLibrary::SetScalarParameterValue(this, WeatherMPC, Param.ParameterName, Value);
         }
 
         for (const auto &Param : WeatherTransition.TransitionToVectorValues) {
@@ -506,45 +587,37 @@ void AMythicEnvironmentController::ApplyWeatherVisuals(const UWeatherType *Weath
 }
 
 void AMythicEnvironmentController::OnRep_WeatherTransition() {
-    UMythicAssetManager::LoadAsync(this, WeatherTransition.TransitionToWeather,
-                                   [this](UWeatherType *TargetWeather) {
-                                       UE_LOG(Myth_Environment, Log, TEXT("OnRep_WeatherTransition: Transition to %s"),
-                                              TargetWeather ? *TargetWeather->GetName() : TEXT("None"));
+    TransitionFromScalarValues.Reset();
+    TransitionFromVectorValues.Reset();
+    if (WeatherTransition.TransitionToWeather.IsNull()) {
+        ApplyWeatherVisuals(CurrentWeather);
+        return;
+    }
 
-                                       if (!TargetWeather) {
-                                           return;
-                                       }
-
-                                       TransitionFromScalarValues.Empty();
-                                       TransitionFromVectorValues.Empty();
-
-                                       if (TargetWeather) {
-                                           for (const auto &ScalarAttr : TargetWeather->ScalarAttributes) {
-                                               FCollectionScalarParameter Val;
-                                               Val.ParameterName = ScalarAttr.Name;
-                                               Val.DefaultValue = UKismetMaterialLibrary::GetScalarParameterValue(this, WeatherMPC, ScalarAttr.Name);
-                                               TransitionFromScalarValues.Add(Val);
-                                           }
-
-                                           for (const auto &VectorAttr : TargetWeather->VectorAttributes) {
-                                               FCollectionVectorParameter Val;
-                                               Val.ParameterName = VectorAttr.Name;
-                                               Val.DefaultValue = UKismetMaterialLibrary::GetVectorParameterValue(this, WeatherMPC, VectorAttr.Name);
-                                               TransitionFromVectorValues.Add(Val);
-                                           }
-                                       }
-
-                                       if (FogComponent) {
-                                           this->CachedFogHeightFalloff = FogComponent->FogHeightFalloff;
-                                           this->CachedFogDensity = FogComponent->FogDensity;
-                                       }
-
-                                       this->TransitionStartedAt = WeatherTransition.StartTime;
-
-                                       FGameplayTag FromTag = CurrentWeather ? CurrentWeather->Tag : FGameplayTag::EmptyTag;
-                                       FGameplayTag ToTag = TargetWeather ? TargetWeather->Tag : FGameplayTag::EmptyTag;
-                                       this->WeatherTransitionDelegate.Broadcast(FromTag, ToTag, WeatherTransition.TransitionLength);
-                                   });
+    UMythicAssetManager::LoadAsync(this, WeatherTransition.TransitionToWeather, [this](UWeatherType *TargetWeather) {
+        if (!TargetWeather || TargetWeather != WeatherTransition.TransitionToWeather.Get() || !WeatherMPC) {
+            return;
+        }
+        TransitionFromScalarValues = WeatherTransition.TransitionToScalarValues;
+        for (auto &Value : TransitionFromScalarValues) {
+            if (Value.ParameterName == WindSpeedName && WeatherTransition.WindSpeedAtStart >= 0.0f) {
+                Value.DefaultValue = WeatherTransition.WindSpeedAtStart;
+            } else {
+                Value.DefaultValue = UKismetMaterialLibrary::GetScalarParameterValue(this, WeatherMPC, Value.ParameterName);
+            }
+        }
+        TransitionFromVectorValues = WeatherTransition.TransitionToVectorValues;
+        for (auto &Value : TransitionFromVectorValues) {
+            Value.DefaultValue = UKismetMaterialLibrary::GetVectorParameterValue(this, WeatherMPC, Value.ParameterName);
+        }
+        if (FogComponent) {
+            CachedFogHeightFalloff = FogComponent->FogHeightFalloff;
+            CachedFogDensity = FogComponent->FogDensity;
+        }
+        TransitionStartedAt = WeatherTransition.StartTime;
+        const FGameplayTag FromTag = CurrentWeather ? CurrentWeather->Tag : FGameplayTag();
+        WeatherTransitionDelegate.Broadcast(FromTag, TargetWeather->Tag, WeatherTransition.TransitionLength);
+    });
 }
 
 void AMythicEnvironmentController::CycleWeather() {
@@ -578,13 +651,14 @@ void AMythicEnvironmentController::CycleWeather() {
         return;
     }
 
-    this->WeatherTransition = FWeatherCycleInfo(SelectedWeather, this->Time);
-
-    OnRep_WeatherTransition();
+    SetWeatherTransition(FWeatherCycleInfo(SelectedWeather, Time));
 }
 
 void AMythicEnvironmentController::SetWeatherTransition(const FWeatherCycleInfo &NewWeatherCycle) {
-    this->WeatherTransition = NewWeatherCycle;
+    WeatherTransition = NewWeatherCycle;
+    if (WindCollection.IsValid()) {
+        WindCollection->GetScalarParameterValue(WindSpeedName, WeatherTransition.WindSpeedAtStart);
+    }
     OnRep_WeatherTransition();
 }
 
@@ -619,5 +693,7 @@ void AMythicEnvironmentController::SetWindTargetPosition(const FLinearColor &Tar
         return;
     }
 
-    this->MulticastSyncWindTarget(TargetPosition);
+    WindTarget.Position = TargetPosition;
+    WindTarget.bIsSet = true;
+    OnRep_WindTarget();
 }

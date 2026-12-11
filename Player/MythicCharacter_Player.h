@@ -9,6 +9,7 @@
 #include "World/Entity/IMythicPresentableEntity.h"
 #include "MythicCharacter_Player.generated.h"
 
+class UGameplayCameraComponent;
 class UMythicContextActionDefinition;
 class UMythicEntityPresentationComponent;
 
@@ -18,6 +19,9 @@ class AMythicCharacter_Player : public AMythicCharacter,
                                 public IMythicPresentableEntity,
                                 public IMythicContextActionProvider {
     GENERATED_BODY()
+
+    TWeakObjectPtr<UGameplayCameraComponent> PlayerCamera;
+    TWeakObjectPtr<UInputComponent> CameraInput;
 
     UPROPERTY(Replicated)
     class UAbilitySystemComponent *ASC_Ref;
@@ -41,6 +45,9 @@ public:
 
     virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override;
     virtual void InitializeASC() override;
+    virtual void PreInitializeComponents() override;
+    virtual void PawnClientRestart() override;
+    virtual void NotifyControllerChanged() override;
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void PossessedBy(AController *NewController) override;

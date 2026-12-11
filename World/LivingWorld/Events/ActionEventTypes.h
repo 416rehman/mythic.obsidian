@@ -8,6 +8,7 @@
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Crime/CrimeTypes.h"
+#include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 #include "ActionEventTypes.generated.h"
 
 
@@ -42,11 +43,14 @@ struct MYTHIC_API FMythicActionEvent {
     FMythicFactionId PerpFactionOverride;
     FMythicFactionId VictimFactionOverride;
     FMythicFactionId CrimeJurisdictionOverride;
+    FMythicFactionId DefenseFaction;
 
     FGuid IncidentId;
     FMythicEntityId SubjectEntityId;
     EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
     EMythicViolenceDisposition ViolenceDisposition = EMythicViolenceDisposition::None;
+    FMythicFactionLawDecision FactionLawDecision;
+    bool bFactionLawEvaluated = false;
 
     FString PerpPlayerKey;
 
@@ -85,6 +89,23 @@ struct FMythicViolenceDecision {
     double WorldTime = 0.0;
 };
 
+struct FMythicFactionLawReportStatus {
+    EMythicViolenceReportOutcome Outcome = EMythicViolenceReportOutcome::NotReportable;
+    uint16 DirectWitnessCount = 0;
+    bool bVictimReported = false;
+};
+
+struct FMythicFactionLawReview {
+    FGuid IncidentId;
+    FMythicEntityId SubjectEntityId;
+    FMythicCellCoord Cell;
+    FGameplayTag ActionTag;
+    double WorldTime = 0.0;
+    FMythicFactionLawDecision Decision;
+    FMythicFactionLawReportStatus TerritoryReport;
+    FMythicFactionLawReportStatus CommandReport;
+};
+
 struct FMythicWitnessResult {
     FMassEntityHandle WitnessEntity;
 
@@ -112,6 +133,7 @@ struct FMythicPendingActionEvent {
     EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
     EMythicViolenceDisposition ViolenceDisposition = EMythicViolenceDisposition::None;
     FMythicFactionId Jurisdiction;
+    FMythicFactionId DefenseFaction;
     FVector IncidentLocation = FVector::ZeroVector;
     TWeakObjectPtr<AActor> Perpetrator;
     TWeakObjectPtr<AActor> Victim;
@@ -119,6 +141,7 @@ struct FMythicPendingActionEvent {
     int32 WitnessesProcessed = 0;
 
     bool bFullyProcessed = false;
+    bool bProjectWitnessReactions = true;
 
     FString PerpPlayerKey;
 

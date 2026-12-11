@@ -13,10 +13,12 @@
 #include "AI/NPCs/MythicSocialVerbs.h"
 #include "World/LivingWorld/Appearance/AppearanceTypes.h"
 #include "AI/MonsterAffixes/MonsterAffixGranter.h"
+#include "Itemization/InventoryProviderInterface.h"
 #include "MythicNPCCharacter.generated.h"
 
 struct FMythicIdentityFragment;
 struct FMythicPublicIdentitySnapshot;
+struct FMythicResidentRecord;
 
 class UMythicNPCManager;
 class UMythicAttributeSet_Life;
@@ -33,6 +35,7 @@ class UMonsterAffixPool;
 class UMythicEntityPresentationComponent;
 class UMythicContextActionDefinition;
 class UMythicAppearanceRenderer;
+class UAttackFragment;
 struct FMassEntityHandle;
 
 enum class EMythicNPCBodyStatus : uint8 {
@@ -66,7 +69,8 @@ UCLASS(Blueprintable, BlueprintType)
 class MYTHIC_API AMythicNPCCharacter : public AMythicCharacter,
                                       public IMythicInteractable,
                                       public IMythicPresentableEntity,
-                                      public IMythicContextActionProvider {
+                                      public IMythicContextActionProvider,
+                                      public IInventoryProviderInterface {
     GENERATED_BODY()
 
 public:
@@ -248,7 +252,9 @@ protected:
     // character keeps simulating falling (and can be KillZ-destroyed out of the pool) unless the CMC itself
     // is stopped.
     void ParkMovementForPool();
-    void RestoreMovementFromPool();
+    virtual void RestoreMovementFromPool();
+    void SetMeshParked(bool bParked);
+    TOptional<bool> MeshTickBeforePool;
 
     // Manager-spawn brain wiring: resolves NPCData.Faction to a faction id and initializes the cognitive
     // brain (no Mass entity), so definition-spawned NPCs join perception, diplomacy, standing and witness
@@ -269,6 +275,7 @@ public:
 
     // No-copy access for hot paths (perception attitude queries read the affiliation map every sense event).
     const FMythicNPCData &GetNPCDataRef() const { return NPCData; }
+    void BindDesignerIdentity(const FMythicEntityId& Id) { if (HasAuthority()) NPCData.EntityId = Id; }
 
     /** Returns the authored baseline effects applied once when this NPC initializes its combat state. */
     UFUNCTION(BlueprintPure, Category = "Mythic NPC | Combat")
@@ -509,6 +516,9 @@ public:
 
     virtual void WakeFromPool();
 
+    /** Applies the authority-side Mass spawn policy before pawn auto-possession can run. */
+    void ConfigureMassEmbodimentSpawn();
+
     /** Keeps a reused Mass body hidden/unregistered while restoring runtime components for its next logical entity. */
     void PrepareForEmbodiment();
 
@@ -517,6 +527,10 @@ public:
     virtual EMythicNPCBodyStatus GetPreparedBodyStatus() const;
     bool IsBodyReadyForLocalPresentation() const;
     void GetBodyMeshes(TArray<USkeletalMeshComponent *> &Out) const;
+    virtual TArray<UMythicInventoryComponent *> GetAllInventoryComponents() const override;
+    virtual UAbilitySystemComponent *GetSchematicsASC() const override;
+    bool ArchiveResidentInventory() const;
+    const UAttackFragment *GetResidentWeapon() const;
     void RefreshDirectAuthoredLivingWorldBody();
 
     // Get the NPC Id
@@ -534,7 +548,7 @@ public:
 
     virtual void InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle);
 
-    AMythicNPCCharacter();
+    AMythicNPCCharacter(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
 
     virtual void BeginPlay() override;
 
@@ -553,6 +567,10 @@ public:
 
     virtual void PossessedBy(AController *NewController) override;
 
+    virtual void Landed(const FHitResult& Hit) override;
+    double GetLastLandedTime() const { return LastLandedTime; }
+    virtual bool IsNetRelevantFor(const AActor* RealViewer, const AActor* ViewTarget, const FVector& SrcLocation) const override;
+
     friend class UMythicNPCManager;
     friend struct FMythicDirectEntityPresentationTestAccess;
 
@@ -561,6 +579,10 @@ private:
     // never become a new direct entity through the deferred BeginPlay fallback.
     enum class EPresentationLifecycle : uint8 { AwaitingDirectFallback, Pooled, Managed };
     EPresentationLifecycle PresentationLifecycle = EPresentationLifecycle::AwaitingDirectFallback;
+
+    bool bMassEmbodimentSpawn = false;
+    bool bAmbientMassController = false;
+    double LastLandedTime = -1.;
 
     /** Use the fitted Polyart catalog on generated Mass bodies. Disable for an authored class with its own rig and mesh. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic NPC | Appearance")
@@ -578,14 +600,21 @@ private:
     bool bAmbientBodyRecipeInvalid = false;
     bool bDirectAuthoredBodyActive = false;
 
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicInventoryComponent> ResidentInventory;
+    FMythicEntityId ResidentInventoryEntityId;
+
     UFUNCTION()
     void OnRep_UsesPreparedAmbientBody();
 
     void PrepareAmbientAppearance(const FMythicIdentityFragment &Identity);
     void ClearAmbientAppearance();
+    void PrepareResidentInventory(const FMythicResidentRecord &Resident);
+    void ReleaseResidentInventory(bool bArchive);
     void RefreshLocalBodyVisibility();
     void RefreshLocalBodyCollision(uint64 PresentationRevision);
     void ConfigureEntityPresentationAnchor();
+    bool RestoreEmbodimentController();
     void TryActivateDirectEntityPresentation();
 
 #if WITH_EDITOR

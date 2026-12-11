@@ -1,13 +1,22 @@
 #include "MythicCharacter.h"
 #include "Mythic/Mythic.h"
 #include "MythicPlayerState.h"
+#include "MythicPlayerController.h"
 #include "MythicAbilityIntentComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "LoadingProcessTask.h"
 #include "Net/UnrealNetwork.h"
+#include "TimerManager.h"
+#include "WorldPartition/WorldPartitionRuntimeCell.h"
+#include "WorldPartition/WorldPartitionStreamingSource.h"
+#include "WorldPartition/WorldPartitionSubsystem.h"
 #include "Input/MythicInputComponent.h"
 #include "Input/MythicInputConfig.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -20,6 +29,15 @@
 namespace {
 const FName ModularBodyTag(TEXT("Mythic.Character.Body"));
 const FName OwnerHeadTag(TEXT("Mythic.Character.OwnerHead"));
+constexpr float SpawnGroundingInterval = 0.2f;
+constexpr float SpawnGroundingQueryRadius = 1000.0f;
+constexpr float SpawnGroundingSearchDepth = 500.0f;
+constexpr float SpawnGroundingSweepStartHeight = 25.0f;
+constexpr float SpawnGroundingFloorGap = 2.0f;
+constexpr float SpawnGroundingAnchorTolerance = 2.0f;
+constexpr double SpawnGroundingAlternateInterval = 1.0;
+constexpr uint8 MaxSpawnGroundingAlternateChecks = 4;
+constexpr double SlowSpawnGroundingWarningSeconds = 45.0;
 // A pawn with no Defense set takes plain fall damage; reading the absent attribute would answer 0 and make it immune.
 float ResolveFallDamageTaken(const UAbilitySystemComponent &ASC) {
     const FGameplayAttribute Attribute = UMythicAttributeSet_Defense::GetFallDamageTakenAttribute();
@@ -27,13 +45,207 @@ float ResolveFallDamageTaken(const UAbilitySystemComponent &ASC) {
 }
 }
 
-AMythicCharacter::AMythicCharacter() {
+AMythicCharacter::AMythicCharacter(const FObjectInitializer &ObjectInitializer) : Super(ObjectInitializer) {
     bReplicates = true;
 }
 
 void AMythicCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(AMythicCharacter, bIsSneaking);
+    DOREPLIFETIME_CONDITION(AMythicCharacter, SpawnGrounding, COND_OwnerOnly);
+}
+
+void AMythicCharacter::BeginSpawnGrounding() {
+    if (!HasAuthority() || bHasStartedSpawnGrounding) {
+        return;
+    }
+    bHasStartedSpawnGrounding = true;
+    SpawnGrounding.Anchor = GetActorLocation();
+    SpawnGrounding.bPending = true;
+    SpawnGroundingStartedAt = GetWorld()->GetTimeSeconds();
+    bClientSpawnGroundingConfirmed = false;
+    bLoggedSlowSpawnGrounding = false;
+    WaitForSpawnGrounding();
+    ForceNetUpdate();
+}
+
+bool AMythicCharacter::GetPendingSpawnGroundingAnchor(FVector &OutAnchor) const {
+    if (!SpawnGrounding.bPending) {
+        return false;
+    }
+    OutAnchor = SpawnGrounding.Anchor;
+    return true;
+}
+
+void AMythicCharacter::Restart() {
+    Super::Restart();
+    if (SpawnGrounding.bPending) {
+        GetCharacterMovement()->StopMovementImmediately();
+        GetCharacterMovement()->DisableMovement();
+    }
+}
+
+void AMythicCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    StopWaitingForSpawnGrounding();
+    Super::EndPlay(EndPlayReason);
+}
+
+void AMythicCharacter::OnRep_SpawnGrounding() {
+    if (SpawnGrounding.bPending) {
+        bClientSpawnGroundingConfirmed = false;
+        WaitForSpawnGrounding();
+    } else {
+        StopWaitingForSpawnGrounding();
+    }
+}
+
+void AMythicCharacter::WaitForSpawnGrounding() {
+    GetCharacterMovement()->StopMovementImmediately();
+    GetCharacterMovement()->DisableMovement();
+    GetWorldTimerManager().SetTimer(SpawnGroundingTimer, this, &ThisClass::TickSpawnGrounding, SpawnGroundingInterval, true);
+}
+
+void AMythicCharacter::StopWaitingForSpawnGrounding() {
+    if (UWorld *World = GetWorld()) {
+        World->GetTimerManager().ClearTimer(SpawnGroundingTimer);
+    }
+    if (SpawnGroundingLoadingTask) {
+        SpawnGroundingLoadingTask->Unregister();
+        SpawnGroundingLoadingTask = nullptr;
+    }
+}
+
+bool AMythicCharacter::IsSpawnGroundStreamingReady(const FVector &Anchor) const {
+    const UWorld *World = GetWorld();
+    if (const UWorldPartitionSubsystem *Partition = World->GetSubsystem<UWorldPartitionSubsystem>();
+        Partition && World->GetWorldPartition()) {
+        FWorldPartitionStreamingQuerySource Source(Anchor);
+        Source.bUseGridLoadingRange = false;
+        Source.Radius = SpawnGroundingQueryRadius;
+        return Partition->IsStreamingCompleted(EWorldPartitionRuntimeCellState::Activated, {Source}, false);
+    }
+    return true;
+}
+
+bool AMythicCharacter::FindSafeSpawnGroundLocation(const FVector &Anchor, FVector &OutLocation) const {
+    const UWorld *World = GetWorld();
+    const UCapsuleComponent *Capsule = GetCapsuleComponent();
+    const UCharacterMovementComponent *Movement = GetCharacterMovement();
+    if (!World || !Capsule || !Movement) {
+        return false;
+    }
+    const FVector Start = Anchor + FVector::UpVector * SpawnGroundingSweepStartHeight;
+    const FVector End = Anchor - FVector::UpVector * SpawnGroundingSearchDepth;
+    const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight());
+    FHitResult Hit;
+    if (!World->SweepSingleByObjectType(Hit, Start, End, FQuat::Identity, FCollisionObjectQueryParams(ECC_WorldStatic), Shape,
+        FCollisionQueryParams(SCENE_QUERY_STAT(MythicPlayerSpawnGround), false, this))
+        || Hit.bStartPenetrating || !Movement->IsWalkable(Hit) || !Hit.Component.IsValid()
+        || Hit.Component->GetCollisionResponseToChannel(Capsule->GetCollisionObjectType()) != ECR_Block) {
+        return false;
+    }
+    OutLocation = Hit.Location + FVector::UpVector * SpawnGroundingFloorGap;
+    return true;
+}
+
+bool AMythicCharacter::IsSpawnGroundLocationClear(const FVector &Location) const {
+    const UCapsuleComponent *Capsule = GetCapsuleComponent();
+    const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight());
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicPlayerSpawnClearance), false, this);
+    const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+    return !GetWorld()->OverlapBlockingTestByChannel(Location, FQuat::Identity, Capsule->GetCollisionObjectType(), Shape, Query, Responses);
+}
+
+void AMythicCharacter::TryAlternateSpawnGrounding() {
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (SpawnGroundingAlternateChecks >= MaxSpawnGroundingAlternateChecks || Now < NextSpawnGroundingAlternateCheckAt) {
+        return;
+    }
+    ++SpawnGroundingAlternateChecks;
+    NextSpawnGroundingAlternateCheckAt = Now + SpawnGroundingAlternateInterval;
+
+    const UCapsuleComponent *Capsule = GetCapsuleComponent();
+    const float Step = Capsule->GetScaledCapsuleRadius() * 3.0f;
+    const float Drop = Capsule->GetScaledCapsuleHalfHeight();
+    const FVector Offsets[] = {
+        FVector(0, 0, -Drop), FVector(Step, 0, -Drop), FVector(-Step, 0, -Drop),
+        FVector(0, Step, -Drop), FVector(0, -Step, -Drop), FVector(0, 0, Drop),
+        FVector(Step, 0, 0), FVector(-Step, 0, 0), FVector(0, Step, 0), FVector(0, -Step, 0)
+    };
+    for (const FVector &Offset : Offsets) {
+        FVector AlternateLocation;
+        if (FindSafeSpawnGroundLocation(SpawnGrounding.Anchor + Offset, AlternateLocation)
+            && !AlternateLocation.Equals(SpawnGrounding.Anchor, SpawnGroundingAnchorTolerance)
+            && IsSpawnGroundLocationClear(AlternateLocation)
+            && IsSpawnGroundStreamingReady(AlternateLocation)
+            && SetActorLocation(AlternateLocation, false, nullptr, ETeleportType::TeleportPhysics)) {
+            SpawnGrounding.Anchor = GetActorLocation();
+            bClientSpawnGroundingConfirmed = false;
+            ForceNetUpdate();
+            return;
+        }
+    }
+}
+
+void AMythicCharacter::TickSpawnGrounding() {
+    const APlayerController *PC = Cast<APlayerController>(GetController());
+    if (!SpawnGrounding.bPending || !PC) {
+        return;
+    }
+    UCharacterMovementComponent *Movement = GetCharacterMovement();
+    if (Movement->MovementMode != MOVE_None) {
+        Movement->StopMovementImmediately();
+        Movement->DisableMovement();
+    }
+    if (PC->IsLocalController() && !SpawnGroundingLoadingTask) {
+        SpawnGroundingLoadingTask = ULoadingProcessTask::CreateLoadingScreenProcessTask(this, TEXT("Loading the player's spawn area"));
+    }
+    if (HasAuthority() && !GetActorLocation().Equals(SpawnGrounding.Anchor, SpawnGroundingAnchorTolerance)) {
+        SpawnGrounding.Anchor = GetActorLocation();
+        bClientSpawnGroundingConfirmed = false;
+        NextSpawnGroundingAlternateCheckAt = 0.0;
+        SpawnGroundingAlternateChecks = 0;
+        ForceNetUpdate();
+    }
+    if (HasAuthority() && !bLoggedSlowSpawnGrounding && GetWorld()->GetTimeSeconds() - SpawnGroundingStartedAt >= SlowSpawnGroundingWarningSeconds) {
+        UE_LOG(Myth, Warning, TEXT("SpawnGrounding: %s still waiting at %s (client ready=%d)"),
+            *GetNameSafe(this), *SpawnGrounding.Anchor.ToCompactString(), bClientSpawnGroundingConfirmed);
+        bLoggedSlowSpawnGrounding = true;
+    }
+    if ((!HasAuthority() && bClientSpawnGroundingConfirmed) || !IsSpawnGroundStreamingReady(SpawnGrounding.Anchor)) {
+        return;
+    }
+    FVector GroundLocation;
+    const bool bFoundGround = FindSafeSpawnGroundLocation(SpawnGrounding.Anchor, GroundLocation);
+    if (!HasAuthority()) {
+        if (bFoundGround) {
+            bClientSpawnGroundingConfirmed = true;
+            ServerConfirmSpawnGrounding(SpawnGrounding.Anchor);
+        }
+        return;
+    }
+    if (!bFoundGround || !IsSpawnGroundLocationClear(GroundLocation)) {
+        TryAlternateSpawnGrounding();
+        return;
+    }
+    if (!PC->IsLocalController() && !bClientSpawnGroundingConfirmed) {
+        return;
+    }
+    SetActorLocation(GroundLocation, false, nullptr, ETeleportType::TeleportPhysics);
+    if (!GetActorLocation().Equals(GroundLocation, SpawnGroundingAnchorTolerance)) {
+        return;
+    }
+    SpawnGrounding.bPending = false;
+    StopWaitingForSpawnGrounding();
+    Movement->SetMovementMode(MOVE_Walking);
+    ForceNetUpdate();
+    UE_LOG(Myth, Log, TEXT("SpawnGrounding: %s ready at %s"), *GetNameSafe(this), *GroundLocation.ToCompactString());
+}
+
+void AMythicCharacter::ServerConfirmSpawnGrounding_Implementation(FVector_NetQuantize Anchor) {
+    if (SpawnGrounding.bPending && Anchor.Equals(SpawnGrounding.Anchor, SpawnGroundingAnchorTolerance)) {
+        bClientSpawnGroundingConfirmed = true;
+    }
 }
 
 void AMythicCharacter::ServerSetSneaking_Implementation(bool bNewSneaking) {
@@ -94,6 +306,9 @@ void AMythicCharacter::BeginPlay() {
 void AMythicCharacter::PossessedBy(AController *NewController) {
     Super::PossessedBy(NewController);
 
+    if (Cast<APlayerController>(NewController) && GetWorld()->GetWorldPartition()) {
+        BeginSpawnGrounding();
+    }
     InitializeASC();
     RefreshModularBodyVisibility();
 }

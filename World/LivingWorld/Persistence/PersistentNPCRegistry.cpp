@@ -6,12 +6,13 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 namespace {
-constexpr int32 PersistentIdentityRegistryVersion = 3;
+constexpr int32 PersistentIdentityRegistryVersion = 4;
 constexpr int32 FirstSupportedRegistryVersion = 2;
 constexpr int32 MaxSerializedIdentityRecords = 1'000'000;
 constexpr int32 MaxSerializedDeathRecords = 1'000'000;
 constexpr int32 MaxGuidAllocationAttempts = 32;
 constexpr int32 MaxResidentPossessions = 16;
+constexpr int32 MaxResidentInventoryBytes = 1024 * 1024;
 
 void SerializeEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
     uint8 Domain = static_cast<uint8>(EntityId.GetDomain());
@@ -29,7 +30,7 @@ void SerializeEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
     }
 }
 
-void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident) {
+void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident, int32 Version) {
     Ar << Resident.Faction.Index;
     Ar << Resident.RoleTag;
     Ar << Resident.HomeCell.X << Resident.HomeCell.Y;
@@ -51,6 +52,20 @@ void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident) {
     for (FMythicResidentPossession &Possession : Resident.Possessions) {
         Ar << Possession.Definition;
         Ar << Possession.Quantity;
+    }
+    if (Version >= 4) {
+        int32 NumBytes = Resident.InventorySnapshot.Num();
+        Ar << NumBytes;
+        if (NumBytes < 0 || NumBytes > MaxResidentInventoryBytes) {
+            Ar.SetError();
+            return;
+        }
+        if (Ar.IsLoading()) {
+            Resident.InventorySnapshot.SetNumUninitialized(NumBytes);
+        }
+        if (NumBytes > 0) {
+            Ar.Serialize(Resident.InventorySnapshot.GetData(), NumBytes);
+        }
     }
 }
 }
@@ -124,7 +139,8 @@ bool UMythicPersistentNPCRegistry::AddResident(
     const FMythicEntityId &EntityId, const FMythicResidentRecord &Resident) {
     check(IsInGameThread());
     const FMythicPersistentEntityIdentityRecord *Identity = FindIdentityRecord(EntityId);
-    if (!Identity || Identity->Provenance != EMythicEntityIdentityProvenance::SettlementPopulation
+    if (!Identity || (Identity->Provenance != EMythicEntityIdentityProvenance::SettlementPopulation
+        && Identity->Provenance != EMythicEntityIdentityProvenance::RouteTraveler)
         || Residents.Contains(EntityId) || !Resident.Faction.IsValid() || !Resident.RoleTag.IsValid()
         || Resident.Possessions.Num() > MaxResidentPossessions) {
         return false;
@@ -136,6 +152,29 @@ bool UMythicPersistentNPCRegistry::AddResident(
 
 const FMythicResidentRecord *UMythicPersistentNPCRegistry::FindResident(const FMythicEntityId &EntityId) const {
     return Residents.Find(EntityId);
+}
+
+const FMythicResidentRecord *UMythicPersistentNPCRegistry::FindNpcInventory(const FMythicEntityId &EntityId) const {
+    const auto *Resident = FindResident(EntityId);
+    return Resident ? Resident : TemporaryNpcInventories.Find(EntityId);
+}
+
+FMythicResidentRecord *UMythicPersistentNPCRegistry::FindMutableNpcInventory(const FMythicEntityId &EntityId) {
+    auto *Resident = Residents.Find(EntityId);
+    return Resident ? Resident : TemporaryNpcInventories.Find(EntityId);
+}
+
+void UMythicPersistentNPCRegistry::DiscardTemporaryNpcInventory(const FMythicEntityId &EntityId) {
+    TemporaryNpcInventories.Remove(EntityId);
+}
+
+bool UMythicPersistentNPCRegistry::StoreResidentInventory(const FMythicEntityId &EntityId, TArray<uint8> Snapshot) {
+    FMythicResidentRecord *Resident = FindMutableNpcInventory(EntityId);
+    if (!Resident || IsPermaDead(EntityId) || Snapshot.IsEmpty() || Snapshot.Num() > MaxResidentInventoryBytes) {
+        return false;
+    }
+    Resident->InventorySnapshot = MoveTemp(Snapshot);
+    return true;
 }
 
 TConstArrayView<FMythicEntityId> UMythicPersistentNPCRegistry::FindResidentsAtHome(const FMythicCellCoord &Cell) const {
@@ -162,11 +201,12 @@ void UMythicPersistentNPCRegistry::UpdateResidentCell(const FMythicEntityId &Ent
 
 bool UMythicPersistentNPCRegistry::MarkResidentPossessionsClaimed(const FMythicEntityId &EntityId) {
     check(IsInGameThread());
-    FMythicResidentRecord *Resident = Residents.Find(EntityId);
+    FMythicResidentRecord *Resident = FindMutableNpcInventory(EntityId);
     if (!Resident || Resident->bPossessionsClaimed || !IsPermaDead(EntityId)) {
         return false;
     }
     Resident->bPossessionsClaimed = true;
+    Resident->InventorySnapshot.Reset();
     return true;
 }
 
@@ -221,6 +261,7 @@ bool UMythicPersistentNPCRegistry::ReleaseUnreferencedEntityIdentity(
 
     const int32 RemovedIndex = *FoundIndex;
     const int32 LastIndex = IdentityRecords.Num() - 1;
+    DiscardTemporaryNpcInventory(EntityId);
     IdentityRecordIndex.Remove(EntityId);
     if (RemovedIndex != LastIndex) {
         const FMythicEntityId MovedEntityId = IdentityRecords[LastIndex].EntityId;
@@ -298,6 +339,7 @@ int32 UMythicPersistentNPCRegistry::AllocateNameSeedSerial() {
 }
 
 void UMythicPersistentNPCRegistry::ResetSerializedState() {
+    TemporaryNpcInventories.Reset();
     IdentityRecords.Reset();
     IdentityRecordIndex.Reset();
     DeadEntityIds.Reset();
@@ -360,6 +402,7 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
 
     if (Ar.IsLoading()) {
         IdentityRecords.SetNum(IdentityCount);
+        TemporaryNpcInventories.Reset();
         Residents.Reset();
         ResidentsByHome.Reset();
         DeceasedResidentCount = 0;
@@ -447,7 +490,7 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         for (FMythicPersistentEntityIdentityRecord &Identity : IdentityRecords) {
             if (FMythicResidentRecord *Resident = Residents.Find(Identity.EntityId)) {
                 SerializeEntityId(Ar, Identity.EntityId);
-                SerializeResident(Ar, *Resident);
+                SerializeResident(Ar, *Resident, Version);
             }
         }
         return;
@@ -458,7 +501,7 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         FMythicEntityId Id;
         FMythicResidentRecord Resident;
         SerializeEntityId(Ar, Id);
-        SerializeResident(Ar, Resident);
+        SerializeResident(Ar, Resident, Version);
         if (Ar.IsError() || !AddResident(Id, Resident)) {
             ResetSerializedState();
             Ar.SetError();

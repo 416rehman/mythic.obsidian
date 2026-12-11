@@ -60,6 +60,8 @@ struct MYTHIC_API FMythicAppearancePublicState {
     UPROPERTY(BlueprintReadOnly) FGuid Incarnation;
     UPROPERTY(BlueprintReadOnly) FName Frame;
     UPROPERTY(BlueprintReadOnly) int32 Revision = 0;
+    /** Stable offset into the ambient animation cycle when this person is represented at distance. */
+    UPROPERTY(BlueprintReadOnly) uint8 AmbientAnimationPhase = 0;
     UPROPERTY(BlueprintReadOnly) TArray<FMythicAppearancePartState> Parts;
     bool SameLook(const FMythicAppearancePublicState& Other) const { return Frame==Other.Frame && Parts==Other.Parts; }
 };

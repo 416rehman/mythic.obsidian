@@ -33,61 +33,21 @@ void UMythicGamePlayerSubsystem::Deinitialize() {
 }
 
 void UMythicGamePlayerSubsystem::OnLevelBeginMakingVisible(UWorld *World, const ULevelStreaming *LevelStreaming, ULevel *Level) {
-    ELevelStreamingState State = LevelStreaming->GetLevelStreamingState();
-    UE_LOG(Myth, Log, TEXT("Level %s is being made visible. Level Streaming State: %d"), *LevelStreaming->GetFNameForStatID().ToString(), static_cast<uint8>(State));
-
-    UE_LOG(Myth, Log, TEXT("List of all the actors in the level:"));
-    for (AActor *Actor : Level->Actors) {
-        if (!Actor) {
-            continue;
-        }
-        UE_LOG(Myth, Log, TEXT("Actor: %s"), *Actor->GetName());
-    }
-
-    if (auto local_player = this->GetLocalPlayer()) {
-        auto player_controller = local_player->GetPlayerController(World);
-        if (player_controller == nullptr) {
-            UE_LOG(Myth, Error, TEXT("Player controller is null"));
-            return;
-        }
-
-        auto pawn = player_controller->GetPawn();
-        if (pawn == nullptr) {
-            UE_LOG(Myth, Error, TEXT("Pawn is null"));
-            return;
-        }
-        auto player_location = pawn->GetActorLocation();
-        UE_LOG(Myth, Log, TEXT("Player location: %s"), *player_location.ToString());
-
-        auto LevelTransform = LevelStreaming->LevelTransform;
-        UE_LOG(Myth, Log, TEXT("Level transform: %s"), *LevelTransform.ToString());
-        UE_LOG(Myth, Log, TEXT("Level location: %s"), *LevelTransform.GetLocation().ToString());
-        UE_LOG(Myth, Log, TEXT("Level rotation: %s"), *LevelTransform.GetRotation().ToString());
-        UE_LOG(Myth, Log, TEXT("Level scale: %s"), *LevelTransform.GetScale3D().ToString());
-
-        auto isPlayerInLevel = LevelTransform.GetLocation().Equals(player_location, 50);
+    if (World == GetWorld()) {
+        UE_LOG(Myth, Verbose, TEXT("Showing level %s (%d actors)"), *Level->GetName(), Level->Actors.Num());
     }
 }
 
-
 void UMythicGamePlayerSubsystem::OnLevelBeginMakingInvisible(UWorld *World, const ULevelStreaming *LevelStreaming, ULevel *Level) {
-    UE_LOG(Myth, Log, TEXT("Level %s is being made invisible. Level Streaming State: %d"), *Level->GetName(), static_cast<uint8>(LevelStreaming->GetLevelStreamingState()));
-
-    UE_LOG(Myth, Log, TEXT("List of all the actors in the level:"));
-    for (AActor *Actor : Level->Actors) {
-        if (!Actor) {
-            continue;
-        }
-        UE_LOG(Myth, Log, TEXT("Actor: %s"), Actor == nullptr ? TEXT("Actor is null") : *Actor->GetName());
+    if (World == GetWorld()) {
+        UE_LOG(Myth, Verbose, TEXT("Hiding level %s (%d actors)"), *Level->GetName(), Level->Actors.Num());
     }
 }
 
 void UMythicGamePlayerSubsystem::OnLevelStreamingStateChanged(UWorld *World, const ULevelStreaming *LevelStreaming, ULevel *Level,
                                                               ELevelStreamingState LevelStreamingState, ELevelStreamingState LevelStreamingState1) {
-    if (Level) {
-        UE_LOG(Myth, Log, TEXT("Level %s has changed state. Level Streaming State: %d"), *Level->GetName(), static_cast<uint8>(LevelStreamingState));
-    }
-    else {
-        UE_LOG(Myth, Log, TEXT("Level may not be loaded. Level Streaming State: %d"), static_cast<uint8>(LevelStreamingState));
+    if (World == GetWorld()) {
+        UE_LOG(Myth, Verbose, TEXT("Level %s streaming state %d -> %d"), *GetNameSafe(LevelStreaming),
+               static_cast<uint8>(LevelStreamingState), static_cast<uint8>(LevelStreamingState1));
     }
 }

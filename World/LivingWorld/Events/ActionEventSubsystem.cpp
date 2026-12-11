@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
+#include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "GameFramework/PlayerController.h"
@@ -8,9 +9,12 @@
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
 #include "Engine/World.h"
+#include "VisualLogger/VisualLogger.h"
 #include "GameFramework/Actor.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
 #include "Player/MythicCharacter.h"
 #include "Engine/GameInstance.h"
 
@@ -27,6 +31,30 @@ bool IsViolentCrime(EMythicCrimeKind Kind) {
 
 bool IsMurderUpgrade(EMythicCrimeKind Previous, EMythicCrimeKind Next) {
     return Previous == EMythicCrimeKind::Assault && Next == EMythicCrimeKind::Murder;
+}
+
+EMythicCrimeKind ResolveDefaultCrimeKind(const FMythicActionEvent &Action) {
+    if (Action.ActionTag.MatchesTag(TAG_LIVINGWORLD_ACTION_THEFT_STEAL)
+        || Action.ActionTag.MatchesTag(TAG_LIVINGWORLD_ACTION_THEFT_SMUGGLE)) {
+        return EMythicCrimeKind::Theft;
+    }
+    if (Action.ActionTag.MatchesTag(TAG_LIVINGWORLD_ACTION_PROPERTY_TRESPASS)) {
+        return EMythicCrimeKind::Trespass;
+    }
+    if (Action.ActionTag.MatchesTag(TAG_LIVINGWORLD_ACTION_MAGIC_FORBIDDEN)) {
+        return EMythicCrimeKind::ForbiddenMagic;
+    }
+    return IsViolentCrime(Action.CrimeKind) && Action.ViolenceDisposition != EMythicViolenceDisposition::Unlawful
+        ? EMythicCrimeKind::None : Action.CrimeKind;
+}
+
+bool ReviewMatchesAction(const FMythicFactionLawDecision &Decision, const FMythicPendingActionEvent &Event) {
+    return Decision.ActionTag == Event.WorldEvent.EventTag
+        && Decision.SubjectEntityId == Event.SubjectEntityId && Decision.Cell == Event.WorldEvent.Cell;
+}
+
+bool IsReportable(const FMythicPendingActionEvent &Event) {
+    return Event.CrimeKind != EMythicCrimeKind::None && Event.Jurisdiction.IsValid() && !Event.PerpPlayerKey.IsEmpty();
 }
 }
 
@@ -79,7 +107,9 @@ void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action)
         return;
     }
 
-    RecordDeed(PerpActor, Action.ActionTag);
+    if (Action.ActionTag != TAG_LIVINGWORLD_ACTION_PUBLIC_DEFENSE) {
+        RecordDeed(PerpActor, Action.ActionTag);
+    }
 
     const FMythicFactionId PerpFaction = Action.PerpFactionOverride.IsValid()
         ? Action.PerpFactionOverride
@@ -88,7 +118,8 @@ void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action)
         ? Action.VictimFactionOverride
         : (VictimActor ? ResolveActorFaction(VictimActor) : FMythicFactionId());
 
-    FMythicWorldEvent WorldEvent;
+    FMythicPendingActionEvent PendingEvent;
+    FMythicWorldEvent &WorldEvent = PendingEvent.WorldEvent;
     WorldEvent.WorldTime = World->GetTimeSeconds();
     WorldEvent.Cell = EventCell;
     WorldEvent.PrimaryFaction = PerpFaction;
@@ -97,77 +128,134 @@ void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action)
     WorldEvent.MoralVector = Action.MoralVector;
     WorldEvent.Significance = Action.Significance;
     WorldEvent.CategoryFlags = Action.CategoryFlags;
-    if (Action.ViolenceDisposition != EMythicViolenceDisposition::None || IsViolentCrime(Action.CrimeKind)) {
-        WorldEvent.CategoryFlags &= ~EMythicEventCategory::Crime;
-    }
     WorldEvent.ActionCategory = Action.ActionCategory;
     WorldEvent.VisibilityGroup = Action.VisibilityGroup;
+    const FMythicFactionId DefenseFaction = Action.ActionTag == TAG_LIVINGWORLD_ACTION_PUBLIC_DEFENSE
+        ? Action.DefenseFaction : FMythicFactionId{};
+    if (DefenseFaction.IsValid()) {
+        WorldEvent.PrimaryFaction = DefenseFaction;
+    }
 
     float StealthScale = Action.StealthPerceptionScale;
     if (const AMythicCharacter *PerpChar = Cast<AMythicCharacter>(PerpActor)) {
         StealthScale = FMath::Min(StealthScale, PerpChar->GetStealthPerceptionScale());
     }
 
-    LW->SubmitWorldEvent(WorldEvent);
-
-    FMythicPendingActionEvent PendingEvent;
-    PendingEvent.WorldEvent = WorldEvent;
-    PendingEvent.WitnessesProcessed = 0;
-    PendingEvent.bFullyProcessed = false;
     PendingEvent.PerpPlayerKey = Action.PerpPlayerKey;
     PendingEvent.StealthPerceptionScale = StealthScale;
     PendingEvent.IncidentId = Action.IncidentId.IsValid() ? Action.IncidentId : FGuid::NewGuid();
     PendingEvent.SubjectEntityId = Action.SubjectEntityId;
+    if (!PendingEvent.SubjectEntityId.IsValid()) {
+        if (const auto *VictimNPC = Cast<AMythicNPCCharacter>(VictimActor)) {
+            PendingEvent.SubjectEntityId = VictimNPC->GetNPCDataRef().EntityId;
+        }
+    }
+    WorldEvent.VictimEntityId = PendingEvent.SubjectEntityId;
     PendingEvent.Perpetrator = Action.Perpetrator;
     PendingEvent.Victim = Action.Victim;
     PendingEvent.IncidentLocation = IncidentActor ? IncidentActor->GetActorLocation() : FVector::ZeroVector;
-    PendingEvent.CrimeKind = Action.CrimeKind;
+    PendingEvent.CrimeKind = ResolveDefaultCrimeKind(Action);
     PendingEvent.ViolenceDisposition = Action.ViolenceDisposition;
-    if (IsViolentCrime(PendingEvent.CrimeKind)
-        && PendingEvent.ViolenceDisposition != EMythicViolenceDisposition::Unlawful) {
-        PendingEvent.CrimeKind = EMythicCrimeKind::None;
-    }
-    if (Action.ActionTag.MatchesTag(TAG_LIVINGWORLD_ACTION_THEFT_STEAL)
-        || Action.ActionTag.MatchesTag(TAG_LIVINGWORLD_ACTION_THEFT_SMUGGLE)) {
-        PendingEvent.CrimeKind = EMythicCrimeKind::Theft;
-    } else if (Action.ActionTag.MatchesTag(TAG_LIVINGWORLD_ACTION_PROPERTY_TRESPASS)) {
-        PendingEvent.CrimeKind = EMythicCrimeKind::Trespass;
-    } else if (Action.ActionTag.MatchesTag(TAG_LIVINGWORLD_ACTION_MAGIC_FORBIDDEN)) {
-        PendingEvent.CrimeKind = EMythicCrimeKind::ForbiddenMagic;
-    }
+    PendingEvent.DefenseFaction = DefenseFaction;
+    const UMythicTerritoryGrid *Grid = LW->GetTerritoryGrid();
+    const FMythicFactionId TerritorialFaction = Action.CrimeJurisdictionOverride.IsValid()
+        ? Action.CrimeJurisdictionOverride : (Grid ? Grid->GetDominantFaction(EventCell) : FMythicFactionId{});
+    const FMythicFactionId DefaultJurisdiction = TerritorialFaction.IsValid() ? TerritorialFaction : VictimFaction;
     if (PendingEvent.CrimeKind != EMythicCrimeKind::None) {
-        PendingEvent.Jurisdiction = Action.CrimeJurisdictionOverride;
-        if (!PendingEvent.Jurisdiction.IsValid()) {
-            if (const UMythicTerritoryGrid *Grid = LW->GetTerritoryGrid()) {
-                PendingEvent.Jurisdiction = Grid->GetDominantFaction(EventCell);
-            }
-        }
-        if (!PendingEvent.Jurisdiction.IsValid()) {
-            PendingEvent.Jurisdiction = VictimFaction;
-        }
+        PendingEvent.Jurisdiction = DefaultJurisdiction;
     }
-    const bool bQueuedForWitnessReview = IsViolentCrime(PendingEvent.CrimeKind)
-        && PendingEvent.Jurisdiction.IsValid() && !PendingEvent.PerpPlayerKey.IsEmpty();
-    AddViolenceDecision(PendingEvent, bQueuedForWitnessReview);
-    if (PendingEvents.Num() >= MaxPendingActions) {
-        const FMythicPendingActionEvent &Dropped = PendingEvents[0];
-        FMythicCrimeRecord DroppedCrime;
-        DroppedCrime.IncidentId = Dropped.IncidentId;
-        DroppedCrime.Kind = Dropped.CrimeKind;
-        DroppedCrime.ViolatedFaction = Dropped.Jurisdiction;
-        DroppedCrime.WorldTime = Dropped.WorldEvent.WorldTime;
-        ResolveViolenceReport(DroppedCrime, EMythicViolenceReportOutcome::Rejected);
-        PendingEvents.RemoveAt(0, 1, EAllowShrinking::No);
-    }
-    PendingEvents.Add(MoveTemp(PendingEvent));
 
+    FMythicFactionLawDecision LawDecision = Action.FactionLawDecision;
+    bool bLawReviewed = Action.bFactionLawEvaluated && ReviewMatchesAction(LawDecision, PendingEvent);
+    if (Action.bFactionLawEvaluated && !bLawReviewed) {
+        UE_LOG(LogMythActionEvent, Warning, TEXT("Faction law assessment did not match incident %s."),
+               *PendingEvent.IncidentId.ToString(EGuidFormats::Short));
+    }
+    if (!bLawReviewed && !DefenseFaction.IsValid() && Action.ActionTag.IsValid() && PerpActor) {
+        const APawn *PlayerPawn = Cast<APawn>(PerpActor);
+        const AController *PlayerController = Cast<AController>(PerpActor);
+        const AMythicPlayerState *PlayerState = PlayerPawn ? PlayerPawn->GetPlayerState<AMythicPlayerState>()
+            : (PlayerController ? PlayerController->GetPlayerState<AMythicPlayerState>() : nullptr);
+        const UMythicFactionLawSubsystem *FactionLaw = World->GetSubsystem<UMythicFactionLawSubsystem>();
+        if (PlayerState && FactionLaw && PlayerState->GetCanonicalPlayerKey() == PendingEvent.PerpPlayerKey
+            && !PendingEvent.PerpPlayerKey.IsEmpty()) {
+            const auto *VictimBrain = VictimActor ? VictimActor->FindComponentByClass<UMythicCognitiveBrainComponent>() : nullptr;
+            FMythicFactionLawContext LawContext;
+            LawContext.ActionTag = Action.ActionTag;
+            LawContext.SubjectEntityId = PendingEvent.SubjectEntityId;
+            LawContext.Cell = EventCell;
+            LawContext.TerritorialFaction = TerritorialFaction;
+            LawContext.TargetFaction = Action.VictimFactionOverride.IsValid() || !VictimBrain
+                || !VictimBrain->GetTrueFaction().IsValid() ? VictimFaction : VictimBrain->GetTrueFaction();
+            LawContext.TargetRole = VictimBrain ? VictimBrain->GetRole() : FGameplayTag{};
+            LawContext.DefaultCrimeKind = PendingEvent.CrimeKind;
+            LawContext.PerpPlayerKey = PendingEvent.PerpPlayerKey;
+            LawDecision = FactionLaw->Evaluate(LawContext);
+            bLawReviewed = PendingEvent.CrimeKind != EMythicCrimeKind::None
+                || LawDecision.Territory.bMatchedAuthoredRule
+                || LawDecision.Command.Verdict != EMythicFactionLawVerdict::NotApplicable;
+        }
+    }
+
+    TArray<FMythicPendingActionEvent, TInlineAllocator<2>> Reports;
+    if (bLawReviewed) {
+        if (LawDecision.Territory.Verdict == EMythicFactionLawVerdict::NotApplicable
+            && DefaultJurisdiction.IsValid() && PendingEvent.CrimeKind != EMythicCrimeKind::None) {
+            LawDecision.Territory.Faction = DefaultJurisdiction;
+            LawDecision.Territory.Verdict = EMythicFactionLawVerdict::Crime;
+            LawDecision.Territory.CrimeKind = PendingEvent.CrimeKind;
+        }
+        for (const FMythicFactionLawRuling &Ruling : {LawDecision.Territory, LawDecision.Command}) {
+            if (Ruling.Verdict != EMythicFactionLawVerdict::Crime || Ruling.CrimeKind == EMythicCrimeKind::None
+                || !Ruling.Faction.IsValid() || PendingEvent.PerpPlayerKey.IsEmpty()
+                || Reports.ContainsByPredicate([&Ruling](const FMythicPendingActionEvent &Report) {
+                       return Report.Jurisdiction == Ruling.Faction;
+                   })) {
+                continue;
+            }
+            FMythicPendingActionEvent &Report = Reports.Add_GetRef(PendingEvent);
+            Report.CrimeKind = Ruling.CrimeKind;
+            Report.Jurisdiction = Ruling.Faction;
+            Report.bProjectWitnessReactions = Reports.Num() == 1;
+        }
+        AddFactionLawReview(PendingEvent, LawDecision, Reports);
+    }
+
+    if (Action.ViolenceDisposition != EMythicViolenceDisposition::None || IsViolentCrime(Action.CrimeKind)
+        || (bLawReviewed && Reports.IsEmpty())) {
+        WorldEvent.CategoryFlags &= ~EMythicEventCategory::Crime;
+    }
+    LW->SubmitWorldEvent(WorldEvent);
+
+    if (Reports.IsEmpty()) {
+        if (bLawReviewed && LawDecision.Territory.Verdict == EMythicFactionLawVerdict::Allow) {
+            PendingEvent.CrimeKind = EMythicCrimeKind::None;
+            PendingEvent.Jurisdiction = LawDecision.Territory.Faction;
+        }
+        AddViolenceDecision(PendingEvent, IsReportable(PendingEvent));
+        EnqueuePendingAction(MoveTemp(PendingEvent));
+    } else {
+        for (FMythicPendingActionEvent &Report : Reports) {
+            Report.WorldEvent = WorldEvent;
+            if (Report.bProjectWitnessReactions) {
+                AddViolenceDecision(Report, true);
+            }
+            EnqueuePendingAction(MoveTemp(Report));
+        }
+    }
+
+    if (IncidentActor) {
+        UE_VLOG_LOCATION(IncidentActor, LogMythActionEvent, Log, IncidentActor->GetActorLocation(), 45.f, FColor::Orange,
+                         TEXT("%s | cell %s | significance %.2f"), *Action.ActionTag.ToString(), *EventCell.ToString(), Action.Significance);
+    }
     UE_LOG(LogMythActionEvent, Verbose, TEXT("Action submitted: Tag=%s Cell=%s Significance=%.2f"),
            *Action.ActionTag.ToString(), *EventCell.ToString(), Action.Significance);
 }
 
 void UMythicActionEventSubsystem::RecordViolenceDecision(const FMythicActionEvent &Action) {
     const UWorld *World = GetWorld();
-    if (!World || World->GetNetMode() == NM_Client || Action.ViolenceDisposition == EMythicViolenceDisposition::None) {
+    if (!World || World->GetNetMode() == NM_Client
+        || (Action.ViolenceDisposition == EMythicViolenceDisposition::None && !Action.bFactionLawEvaluated)) {
         return;
     }
 
@@ -185,7 +273,74 @@ void UMythicActionEventSubsystem::RecordViolenceDecision(const FMythicActionEven
     const AActor *Site = Action.Victim.IsValid() ? Action.Victim.Get() : Action.Perpetrator.Get();
     Decision.IncidentLocation = Site ? Site->GetActorLocation() : FVector::ZeroVector;
     Decision.WorldEvent.Cell = Action.OverrideCell.X >= 0 ? Action.OverrideCell : ResolveActorCell(Site);
+    if (Action.bFactionLawEvaluated && ReviewMatchesAction(Action.FactionLawDecision, Decision)) {
+        const FMythicFactionLawRuling &Territory = Action.FactionLawDecision.Territory;
+        if (Territory.Verdict != EMythicFactionLawVerdict::NotApplicable) {
+            Decision.CrimeKind = Territory.CrimeKind;
+            Decision.Jurisdiction = Territory.Faction;
+        }
+        AddFactionLawReview(Decision, Action.FactionLawDecision, {});
+    }
     AddViolenceDecision(Decision, false);
+}
+
+void UMythicActionEventSubsystem::EnqueuePendingAction(FMythicPendingActionEvent Event) {
+    if (PendingEvents.Num() >= MaxPendingActions) {
+        const FMythicPendingActionEvent &Dropped = PendingEvents[0];
+        if (Dropped.DefenseFaction.IsValid()) {
+            if (auto *Threats = GetWorld()->GetSubsystem<UMythicPublicThreatSubsystem>()) {
+                Threats->DiscardDefenseWitnessPass(Dropped);
+            }
+        }
+        FMythicCrimeRecord DroppedCrime;
+        DroppedCrime.IncidentId = Dropped.IncidentId;
+        DroppedCrime.Kind = Dropped.CrimeKind;
+        DroppedCrime.ActionTag = Dropped.WorldEvent.EventTag;
+        DroppedCrime.ViolatedFaction = Dropped.Jurisdiction;
+        DroppedCrime.WorldTime = Dropped.WorldEvent.WorldTime;
+        ResolveCrimeReport(DroppedCrime, EMythicViolenceReportOutcome::Rejected);
+        PendingEvents.RemoveAt(0, 1, EAllowShrinking::No);
+    }
+    PendingEvents.Add(MoveTemp(Event));
+}
+
+void UMythicActionEventSubsystem::AddFactionLawReview(
+    const FMythicPendingActionEvent &Event, const FMythicFactionLawDecision &Decision,
+    TConstArrayView<FMythicPendingActionEvent> Reports) {
+    if (RecentFactionLawDecisions.Num() >= MaxViolenceDecisions) {
+        RecentFactionLawDecisions.RemoveAt(0, 1, EAllowShrinking::No);
+    }
+
+    auto &Review = RecentFactionLawDecisions.AddDefaulted_GetRef();
+    Review.IncidentId = Event.IncidentId;
+    Review.SubjectEntityId = Event.SubjectEntityId;
+    Review.Cell = Event.WorldEvent.Cell;
+    Review.ActionTag = Event.WorldEvent.EventTag;
+    Review.WorldTime = Event.WorldEvent.WorldTime;
+    Review.Decision = Decision;
+
+    const auto MarkReport = [Reports](const FMythicFactionLawRuling &Ruling, FMythicFactionLawReportStatus &Status) {
+        if (Ruling.Verdict != EMythicFactionLawVerdict::Crime) {
+            return;
+        }
+        const auto *Report = Reports.FindByPredicate([&Ruling](const FMythicPendingActionEvent &Candidate) {
+            return Candidate.Jurisdiction == Ruling.Faction;
+        });
+        if (Report) {
+            Status.Outcome = Report->CrimeKind == Ruling.CrimeKind ? EMythicViolenceReportOutcome::AwaitingWitness
+                : EMythicViolenceReportOutcome::Duplicate;
+        }
+    };
+    MarkReport(Decision.Territory, Review.TerritoryReport);
+    MarkReport(Decision.Command, Review.CommandReport);
+    UE_LOG(LogMythActionEvent, Verbose,
+           TEXT("Faction law: Incident=%s Action=%s Subject=%s Cell=(%d,%d) Territory=F%d/%d/%d authored=%d Command=F%d/%d/%d authored=%d Service=%d Combatant=%d Designated=%d"),
+           *Review.IncidentId.ToString(EGuidFormats::Short), *Review.ActionTag.ToString(), *Review.SubjectEntityId.ToDebugString(),
+           Review.Cell.X, Review.Cell.Y, Decision.Territory.Faction.Index, static_cast<int32>(Decision.Territory.Verdict),
+           static_cast<int32>(Decision.Territory.CrimeKind), static_cast<int32>(Decision.Territory.bMatchedAuthoredRule),
+           Decision.Command.Faction.Index, static_cast<int32>(Decision.Command.Verdict), static_cast<int32>(Decision.Command.CrimeKind),
+           static_cast<int32>(Decision.Command.bMatchedAuthoredRule), static_cast<int32>(Decision.ServiceKind),
+           static_cast<int32>(Decision.bAuthorizedServiceCombatant), static_cast<int32>(Decision.bAuthorizedDesignatedTarget));
 }
 
 void UMythicActionEventSubsystem::AddViolenceDecision(const FMythicPendingActionEvent &Event,
@@ -215,22 +370,38 @@ void UMythicActionEventSubsystem::AddViolenceDecision(const FMythicPendingAction
     }
 }
 
-void UMythicActionEventSubsystem::ResolveViolenceReport(
+void UMythicActionEventSubsystem::ResolveCrimeReport(
     const FMythicCrimeRecord &Crime, EMythicViolenceReportOutcome Outcome) {
-    if (!IsViolentCrime(Crime.Kind)) {
-        return;
+    if (IsViolentCrime(Crime.Kind)) {
+        for (FMythicViolenceDecision &Decision : RecentViolenceDecisions) {
+            if (Decision.IncidentId == Crime.IncidentId && Decision.CrimeKind == Crime.Kind
+                && Decision.Jurisdiction == Crime.ViolatedFaction && Decision.WorldTime == Crime.WorldTime
+                && (!Crime.ActionTag.IsValid() || Decision.ActionTag == Crime.ActionTag)
+                && Decision.ReportOutcome == EMythicViolenceReportOutcome::AwaitingWitness) {
+                Decision.ReportOutcome = Outcome;
+                Decision.DirectWitnessCount = Crime.DirectWitnessCount;
+                Decision.bVictimReported = Crime.bVictimReported;
+                Decision.BystanderWitnessIds = Crime.BystanderWitnessIds;
+                break;
+            }
+        }
     }
 
-    for (FMythicViolenceDecision &Decision : RecentViolenceDecisions) {
-        if (Decision.IncidentId == Crime.IncidentId && Decision.CrimeKind == Crime.Kind
-            && Decision.Jurisdiction == Crime.ViolatedFaction && Decision.WorldTime == Crime.WorldTime
-            && Decision.ReportOutcome == EMythicViolenceReportOutcome::AwaitingWitness) {
-            Decision.ReportOutcome = Outcome;
-            Decision.DirectWitnessCount = Crime.DirectWitnessCount;
-            Decision.bVictimReported = Crime.bVictimReported;
-            Decision.BystanderWitnessIds = Crime.BystanderWitnessIds;
-            return;
+    for (FMythicFactionLawReview &Review : RecentFactionLawDecisions) {
+        if (Review.IncidentId != Crime.IncidentId || Review.WorldTime != Crime.WorldTime
+            || (Crime.ActionTag.IsValid() && Review.ActionTag != Crime.ActionTag)) {
+            continue;
         }
+        const auto UpdateReport = [&Crime, Outcome](const FMythicFactionLawRuling &Ruling, FMythicFactionLawReportStatus &Status) {
+            if (Status.Outcome == EMythicViolenceReportOutcome::AwaitingWitness && Ruling.Faction == Crime.ViolatedFaction
+                && Ruling.CrimeKind == Crime.Kind) {
+                Status.Outcome = Outcome;
+                Status.DirectWitnessCount = Crime.DirectWitnessCount;
+                Status.bVictimReported = Crime.bVictimReported;
+            }
+        };
+        UpdateReport(Review.Decision.Territory, Review.TerritoryReport);
+        UpdateReport(Review.Decision.Command, Review.CommandReport);
     }
 }
 
@@ -240,7 +411,7 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime) {
     }
     if (!Crime.IncidentId.IsValid() || Crime.Kind == EMythicCrimeKind::None || Crime.PerpPlayerKey.IsEmpty()
         || !Crime.ViolatedFaction.IsValid() || Crime.DirectWitnessCount == 0) {
-        ResolveViolenceReport(Crime, EMythicViolenceReportOutcome::Rejected);
+        ResolveCrimeReport(Crime, EMythicViolenceReportOutcome::Rejected);
         return;
     }
 
@@ -249,11 +420,11 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime) {
     const EMythicCrimeKind PreviousKind = Previous ? Previous->Kind : EMythicCrimeKind::None;
     if (Previous) {
         if (Previous->PerpPlayerKey != Crime.PerpPlayerKey || Previous->SubjectEntityId != Crime.SubjectEntityId) {
-            ResolveViolenceReport(Crime, EMythicViolenceReportOutcome::Rejected);
+            ResolveCrimeReport(Crime, EMythicViolenceReportOutcome::Rejected);
             return;
         }
         if (!IsMurderUpgrade(PreviousKind, Crime.Kind)) {
-            ResolveViolenceReport(Crime, EMythicViolenceReportOutcome::Duplicate);
+            ResolveCrimeReport(Crime, EMythicViolenceReportOutcome::Duplicate);
             return;
         }
         Previous->Kind = Crime.Kind;
@@ -285,7 +456,7 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime) {
     }
     RecentCrimeIncidents.Add(Crime);
 
-    ResolveViolenceReport(Crime, PreviousKind == EMythicCrimeKind::None
+    ResolveCrimeReport(Crime, PreviousKind == EMythicCrimeKind::None
         ? EMythicViolenceReportOutcome::Confirmed : EMythicViolenceReportOutcome::Upgraded);
     UE_LOG(LogMythActionEvent, Verbose, TEXT("Crime confirmed: Incident=%s Kind=%d Prior=%d Faction=%d Witnesses=%d VictimReported=%d"),
            *Crime.IncidentId.ToString(EGuidFormats::Short), static_cast<int32>(Crime.Kind), static_cast<int32>(PreviousKind),
@@ -343,12 +514,19 @@ void UMythicActionEventSubsystem::FlushProcessedEvents() {
             return false;
         }
 
+        if (Event.DefenseFaction.IsValid()) {
+            if (UMythicPublicThreatSubsystem *Threats = GetWorld()->GetSubsystem<UMythicPublicThreatSubsystem>()) {
+                Threats->DiscardDefenseWitnessPass(Event);
+            }
+        }
+
         FMythicCrimeRecord Unreported;
         Unreported.IncidentId = Event.IncidentId;
         Unreported.Kind = Event.CrimeKind;
+        Unreported.ActionTag = Event.WorldEvent.EventTag;
         Unreported.ViolatedFaction = Event.Jurisdiction;
         Unreported.WorldTime = Event.WorldEvent.WorldTime;
-        ResolveViolenceReport(Unreported, EMythicViolenceReportOutcome::NoWitness);
+        ResolveCrimeReport(Unreported, EMythicViolenceReportOutcome::NoWitness);
         return true;
     });
 }

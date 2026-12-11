@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Mass/EntityHandle.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerTypes.h"
 #include "MythicDesignerSpawner.generated.h"
@@ -19,6 +20,7 @@ class MYTHIC_API AMythicDesignerSpawner : public AActor {
 public:
     AMythicDesignerSpawner();
 
+    virtual void OnConstruction(const FTransform& Transform) override;
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
@@ -89,7 +91,11 @@ public:
     /** Reloads persisted counters and resumes evaluation after the LivingWorld restore transaction completes. */
     void CompleteLivingWorldRestore();
 
+    /** Records where each live NPC stands so a save or restore respawns it there. */
+    void SnapshotLivingPlacements() const;
+
 private:
+    friend class FMythicDesignerRestoreTest;
     void TickEvaluate();
 
     void ReapLiveNPCs();
@@ -102,10 +108,13 @@ private:
 
     bool AnyPlayerSatisfiesPlayerGate() const;
 
-    void SpawnNPC();
+    void SpawnNPC(const FMythicDesignerLiveNPC* Saved = nullptr);
+    void ReleaseMassLink(const FMythicEntityId& Id);
 
     UFUNCTION()
     void OnDesignerNPCDeath(AActor *DeadActor);
+    UFUNCTION()
+    void OnDesignerNPCEndPlay(AActor* Actor, EEndPlayReason::Type Reason);
 
     void StopEvaluation();
 
@@ -113,8 +122,10 @@ private:
     TArray<TWeakObjectPtr<AMythicNPCCharacter>> LiveNPCs;
 
     TMap<TWeakObjectPtr<AMythicNPCCharacter>, FMythicEntityId> LiveEntityIds;
+    TMap<FMythicEntityId, FMassEntityHandle> MassLinks;
 
     FTimerHandle EvalTimerHandle;
+    int32 RestoreCursor = 0;
 
     int32 CachedSpawnsEver = 0;
     bool bCachedPermaDead = false;

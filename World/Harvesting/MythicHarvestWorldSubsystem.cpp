@@ -2481,18 +2481,23 @@ void UMythicHarvestWorldSubsystem::TickRespawns(
             Settings->RespawnVisibilityRecheckSeconds))
         : 1.0;
     TArray<FMythicHarvestNodeId> ImplicitNodesToPrune;
-    while (!RespawnQueue.IsEmpty()
+    TArray<FRespawnQueueEntry, TInlineAllocator<4>> Busy;
+    int32 Remaining = FMath::Clamp(Settings->RespawnEntriesPerFrame, 1, 256);
+    while (Remaining-- > 0 && !RespawnQueue.IsEmpty()
            && RespawnQueue.HeapTop().RespawnServerDeadline
                <= ServerNowSeconds) {
         FRespawnQueueEntry Entry;
         RespawnQueue.HeapPop(Entry, EAllowShrinking::No);
         FRuntimeNode *Node = Nodes.Find(Entry.NodeId);
         if (!Node || Node->State == EMythicHarvestNodeState::Available
-            || Node->bMutationInProgress
             || Node->Generation != Entry.Generation
             || Node->Revision != Entry.Revision
             || Node->RespawnServerDeadline
                 != Entry.RespawnServerDeadline) {
+            continue;
+        }
+        if (Node->bMutationInProgress) {
+            Busy.Add(Entry);
             continue;
         }
         const UMythicHarvestableDefinition *Definition =
@@ -2523,6 +2528,7 @@ void UMythicHarvestWorldSubsystem::TickRespawns(
             ImplicitNodesToPrune.AddUnique(RestoredNodeId);
         }
     }
+    for (const auto& Entry : Busy) RespawnQueue.HeapPush(Entry);
     for (const FMythicHarvestNodeId &NodeId : ImplicitNodesToPrune) {
         const FRuntimeNode *Node = Nodes.Find(NodeId);
         if (!Node || Node->State != EMythicHarvestNodeState::Available

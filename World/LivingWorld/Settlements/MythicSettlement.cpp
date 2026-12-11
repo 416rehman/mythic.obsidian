@@ -189,12 +189,17 @@ void AMythicSettlement::BuildSpawnAnchors(const UMythicTerritoryGrid& Grid) {
     SettlementData.SpawnPoints.Reset(AuthoredSpawnAnchors.Num());
     for (const FMythicAuthoredSpawnAnchor& Anchor : AuthoredSpawnAnchors) {
         const FVector WorldLocation = GetActorTransform().TransformPosition(Anchor.LocalFootLocation);
+        if (WorldLocation.ContainsNaN()) {
+            continue;
+        }
         const FMythicCellCoord Cell = Grid.WorldToCell(WorldLocation);
-        if (SettlementData.RasterizedCells.Contains(Cell)) {
+        if (Anchor.Purpose == EMythicSpawnPointPurpose::Livestock || SettlementData.RasterizedCells.Contains(Cell)) {
             FMythicSpawnPoint& Point = SettlementData.SpawnPoints.AddDefaulted_GetRef();
             Point.WorldLocation = WorldLocation;
             Point.Cell = Cell;
             Point.Purpose = Anchor.Purpose;
+            Point.LivestockSpecies = Anchor.LivestockSpecies;
+            Point.LivestockRadius = Anchor.LivestockRadius;
         }
     }
 }

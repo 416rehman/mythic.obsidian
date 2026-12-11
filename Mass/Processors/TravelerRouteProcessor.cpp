@@ -11,7 +11,10 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/Party/PartySubsystem.h"
+#include "Mass/MythicMassHumanoidView.h"
 #include "Engine/World.h"
 
 UMythicTravelerRouteProcessor::UMythicTravelerRouteProcessor() {
@@ -71,12 +74,16 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
     }
     TimeSinceLastTick = 0.0f;
 
+    const auto* Party = World->GetSubsystem<UMythicPartySubsystem>();
+    auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
     TravelerQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         const int32 NumEntities = ChunkContext.GetNumEntities();
         const auto IdentityView = ChunkContext.GetMutableFragmentView<FMythicIdentityFragment>();
         const auto ScheduleView = ChunkContext.GetMutableFragmentView<FMythicScheduleFragment>();
         const auto TravelerView = ChunkContext.GetMutableFragmentView<FMythicTravelerFragment>();
         const auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
+        const bool bBodyTransition = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>()
+            || ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
 
         for (int32 i = 0; i < NumEntities; ++i) {
             FMythicIdentityFragment &Identity = IdentityView[i];
@@ -85,14 +92,30 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
 
             const FMassEntityHandle Entity = ChunkContext.GetEntity(i);
 
-            const bool bArrived = (Identity.Cell == Traveler.DestinationCell);
-            if (bArrived || Traveler.StepsRemaining == 0) {
+            if (bBodyTransition || (Party && Party->IsCompanionEntity(Entity))) {
+                continue;
+            }
+            const bool bEmbodied = LWS->FindEmbodiedActor(Entity) != nullptr;
+            if (Identity.Cell == Traveler.DestinationCell) {
+                if (bEmbodied) {
+                    Schedule.Phase = EMythicSchedulePhase::Idle;
+                    Schedule.WorkCell = Identity.Cell;
+                    continue;
+                }
                 const EMythicEntityRetirementResult Retirement =
                     LWS->TryRetireEntityIdentity(Identity.EntityId);
                 if (Retirement
                     == EMythicEntityRetirementResult::RetainedByDurableReference) {
-                    // A known traveler becomes a resident logical person at the destination instead of being
-                    // destroyed and silently replaced with a different identity.
+                    if (!PersistentRegistry->FindResident(Identity.EntityId)) {
+                        FMythicResidentRecord Resident;
+                        Resident.Faction = Identity.Faction;
+                        Resident.RoleTag = Identity.RoleTag;
+                        Resident.LastCell = Resident.HomeCell = Resident.WorkCell = Identity.Cell;
+                        Resident.Name = FMythicNPCGenerator::ReconstructNameFromHash(Identity.NameSeed, Identity.Faction.Index).ToString();
+                        Resident.VisualArchetype = Identity.VisualArchetype;
+                        Resident.DemographicFlags = Identity.DemographicFlags;
+                        if (!PersistentRegistry->AddResident(Identity.EntityId, Resident)) continue;
+                    }
                     Schedule.Phase = EMythicSchedulePhase::Idle;
                     Schedule.HomeCell = Identity.Cell;
                     Schedule.WorkCell = Identity.Cell;
@@ -105,8 +128,8 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
                         Retirement)) {
                     continue;
                 }
-                if (AMythicNPCCharacter *Actor = LWS->FindEmbodiedActor(Entity)) {
-                    Actor->Destroy();
+                if (Interest) {
+                    Interest->Forget(Entity);
                 }
                 LWS->UnregisterEmbodiedActor(Entity);
                 Context.Defer().DestroyEntity(Entity);
@@ -119,13 +142,14 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
             Schedule.Phase = EMythicSchedulePhase::Work;
             Schedule.WorkCell = NextCell;
 
-            const bool bEmbodied = (LWS->FindEmbodiedActor(Entity) != nullptr);
             if (!bEmbodied) {
                 Identity.Cell = NextCell;
+                Identity.bHasSpawnOverride = false;
                 SignificanceView[i].bDirty = true;
+                if (Interest) {
+                    Interest->Forget(Entity);
+                }
             }
-
-            --Traveler.StepsRemaining;
         }
     });
 }

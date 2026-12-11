@@ -1,0 +1,144 @@
+#pragma once
+
+#include "Character/Appearance/MythicAppearanceTypes.h"
+#include "Components/ActorComponent.h"
+#include "Mass/EntityHandle.h"
+#include "Net/Serialization/FastArraySerializer.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "World/Entity/MythicEntityId.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
+#include "World/LivingWorld/LivingWorldTypes.h"
+#include "MythicMassHumanoidView.generated.h"
+
+class AMythicNPCCharacter;
+class UMythicLivingWorldSubsystem;
+class UMythicMassHumanoidSubsystem;
+struct FMythicMassHumanoidArray;
+
+USTRUCT()
+struct MYTHIC_API FMythicMassHumanoidSample : public FFastArraySerializerItem {
+    GENERATED_BODY()
+    UPROPERTY() FMythicEntityPresentationInstance Instance;
+    UPROPERTY() FVector_NetQuantize10 Location;
+    UPROPERTY() FRotator Rotation = FRotator::ZeroRotator;
+    UPROPERTY() FVector3f Scale = FVector3f::OneVector;
+    UPROPERTY() FMythicAppearancePublicState Outfit;
+    UPROPERTY() uint32 MotionEpoch = 0;
+    UPROPERTY() uint16 SpeedCmS = 0;
+    UPROPERTY() float LastBraceServerTime = -1.f;
+    UPROPERTY() bool bEmbodied = false;
+    UPROPERTY() bool bNeedsBody = false;
+    UPROPERTY() FMythicEntityPresentationInstance ReplacementInstance;
+
+    static bool IsHardStop(float Previous, float Current) { return Previous > 200.f && Current < 50.f; }
+    void PostReplicatedAdd(const FMythicMassHumanoidArray& Array) { PostReplicatedChange(Array); }
+    void PostReplicatedChange(const FMythicMassHumanoidArray& Array);
+private:
+    float ForwardedBraceServerTime = -1.f;
+};
+
+USTRUCT()
+struct MYTHIC_API FMythicMassHumanoidAck {
+    GENERATED_BODY()
+    UPROPERTY() FMythicEntityPresentationInstance Instance;
+    UPROPERTY() FGuid OutfitIncarnation;
+    UPROPERTY() int32 OutfitRevision = 0;
+    UPROPERTY() uint32 MotionEpoch = 0;
+    UPROPERTY() FMythicEntityPresentationInstance ReplacementInstance;
+    UPROPERTY() bool bEmbodied = false;
+    static FMythicMassHumanoidAck FromSample(const FMythicMassHumanoidSample& Sample);
+    bool operator==(const FMythicMassHumanoidAck& Other) const = default;
+};
+
+USTRUCT()
+struct FMythicMassHumanoidArray : public FFastArraySerializer {
+    GENERATED_BODY()
+    UPROPERTY() TArray<FMythicMassHumanoidSample> Items;
+    TWeakObjectPtr<UMythicMassHumanoidSubsystem> Presentation;
+    bool NetDeltaSerialize(FNetDeltaSerializeInfo& Params) {
+        return FastArrayDeltaSerialize<FMythicMassHumanoidSample, FMythicMassHumanoidArray>(Items, Params, *this);
+    }
+};
+
+template<> struct TStructOpsTypeTraits<FMythicMassHumanoidArray> : TStructOpsTypeTraitsBase2<FMythicMassHumanoidArray> {
+    enum { WithNetDeltaSerializer = true };
+};
+
+UCLASS()
+class MYTHIC_API UMythicMassHumanoidView : public UActorComponent {
+    GENERATED_BODY()
+public:
+    UMythicMassHumanoidView();
+    virtual void OnRegister() override;
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
+    const TArray<FMythicMassHumanoidSample>& GetVisible() const { return Humanoids.Items; }
+    void SubmitRendered(TConstArrayView<FMythicMassHumanoidAck> Rendered);
+    bool IsConfirmed(const FMythicEntityPresentationInstance& Instance) const;
+    bool ShouldSuppress(const AMythicNPCCharacter& Body, const AActor* ViewTarget, const FVector& ViewLocation) const;
+private:
+    friend class UMythicMassHumanoidInterestSubsystem;
+    friend class FMythicHumanoidViewLeaseTest;
+    friend class FMythicRetainedHumanoidTest;
+    void SetVisible(TConstArrayView<const FMythicMassHumanoidSample*> Selected, const TSet<FMythicEntityPresentationInstance>& NeedsBody);
+    void RemoveVisible(const FMythicEntityPresentationInstance& Instance);
+    void LinkReplacement(const FMythicEntityPresentationInstance& Previous, const FMythicEntityPresentationInstance& Replacement);
+    bool HasAcknowledgedReplacement(const FMythicEntityPresentationInstance& Previous, const FMythicEntityPresentationInstance& Replacement) const;
+    UPROPERTY(Replicated) FMythicMassHumanoidArray Humanoids;
+    UFUNCTION(Server, Reliable) void ServerSubmitRendered(const TArray<FMythicMassHumanoidAck>& Rendered);
+    UFUNCTION(Server, Reliable) void ServerRenewRendered();
+    UFUNCTION(Client, Reliable) void ClientRequestRendered();
+    TMap<FMythicEntityPresentationInstance, FMythicMassHumanoidAck> Confirmed;
+    struct FPendingMapping { FMythicEntityPresentationInstance Previous; double Expires; };
+    TMap<FMythicEntityPresentationInstance, FPendingMapping> PendingMappings;
+    TMap<FMythicEntityPresentationInstance, int32> RowIndices;
+    TArray<FMythicMassHumanoidAck> LastSubmitted;
+    bool bResendRendered = false;
+    double LastSubmitTime = -100.;
+    double LeaseUntil = 0.;
+};
+
+UCLASS()
+class MYTHIC_API UMythicMassHumanoidInterestSubsystem : public UWorldSubsystem {
+    GENERATED_BODY()
+public:
+    virtual bool DoesSupportWorldType(EWorldType::Type WorldType) const override;
+    virtual void OnWorldBeginPlay(UWorld& World) override;
+    virtual void OnWorldEndPlay(UWorld& World) override;
+    void Remember(FMassEntityHandle Entity, AMythicNPCCharacter& Body);
+    void RegisterBody(FMassEntityHandle Entity, AMythicNPCCharacter& Body);
+    void UnregisterBody(FMassEntityHandle Entity);
+    bool GetRestingPlacement(FMassEntityHandle Entity, const FMythicEntityId& Identity, FMythicCellCoord Cell, FTransform& Out) const;
+    bool IsRestingRepresentationConfirmed(FMassEntityHandle Entity, const FMythicEntityId& Id, FMythicCellCoord Cell,
+        const FVector& CapsuleCenter, const APlayerController& Viewer, const AMythicNPCCharacter* PreparedBody) const;
+    static bool CanReleaseIdleBody(const AMythicNPCCharacter& Body);
+    void Forget(FMassEntityHandle Entity);
+    int32 GetRetainedCount() const { return Retained.Num(); }
+    int32 GetNearReturningCount() const { return NearReturningCount; }
+    int32 GetOwnerOnlyRowCount() const { return OwnerOnlyRows; }
+private:
+    friend class FMythicRetainedHumanoidTest;
+    struct FRetained {
+        FMythicMassHumanoidSample Sample;
+        FMythicEntityId Identity;
+        FTransform BodyTransform;
+        FMythicCellCoord Cell;
+        TWeakObjectPtr<UPrimitiveComponent> Floor;
+        FTransform FloorTransform;
+        double ReleasedAt = 0.;
+        double ReplacementStarted = 0.;
+    };
+    struct FActive {
+        TWeakObjectPtr<AMythicNPCCharacter> Body;
+        FMythicMassHumanoidSample Sample;
+        double RegisteredAt = 0.;
+        bool bEligible = false;
+        bool bSampled = false;
+    };
+    void Refresh();
+    TMap<FMassEntityHandle, FRetained> Retained;
+    TMap<FMassEntityHandle, FActive> Active;
+    FTimerHandle RefreshTimer;
+    int32 OwnerOnlyRows = 0;
+    int32 NearReturningCount = 0;
+    uint32 NextMotionEpoch = 1;
+};

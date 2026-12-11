@@ -1,8 +1,16 @@
+#if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Components/BoxComponent.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "GameFramework/Character.h"
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
 #include "Itemization/Placeable/MythicPlacementModeComponent.h"
+#include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerController.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 
 namespace PlaceableTestHelpers {
     static FPlaceablePlacementQuery MakeQuery(bool bHit, float NormalZ, float Distance, bool bOverlap) {
@@ -43,6 +51,59 @@ bool FPlaceablePlacementRulesTest::RunTest(const FString &Parameters) {
               UPlaceableFragment::EvaluatePlacement(MakeQuery(true, 1.0f, 100.0f, true), 200.0f, 0.8f, true),
               EPlaceablePlacementResult::Obstructed);
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FPlaceableWorldClearanceTest,
+    "Mythic.Itemization.Placement.WorldClearance",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FPlaceableWorldClearanceTest::RunTest(const FString &) {
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+
+    UWorld *World = Game->GetWorld();
+    ACharacter *Placer = World->SpawnActor<ACharacter>(FVector(-80, 0, 90), FRotator::ZeroRotator);
+    if (!TestNotNull(TEXT("Placement pawn exists"), Placer)) {
+        return false;
+    }
+
+    const auto AddBox = [World](const FVector &Location, const FVector &Extent) -> UBoxComponent * {
+        AActor *Actor = World->SpawnActor<AActor>();
+        if (!Actor) {
+            return nullptr;
+        }
+        UBoxComponent *Box = NewObject<UBoxComponent>(Actor);
+        Actor->SetRootComponent(Box);
+        Box->SetBoxExtent(Extent);
+        Box->SetCollisionProfileName(TEXT("BlockAll"));
+        Box->RegisterComponent();
+        Actor->SetActorLocation(Location);
+        return Box;
+    };
+
+    const UBoxComponent *Floor = AddBox(FVector(0, 0, -10), FVector(160, 160, 10));
+    UBoxComponent *Side = AddBox(FVector(35, 0, 48), FVector(8, 8, 12));
+    if (!TestNotNull(TEXT("Blocking floor exists"), Floor) || !TestNotNull(TEXT("Side obstruction exists"), Side)) {
+        return false;
+    }
+
+    UPlaceableFragment *Placeable = NewObject<UPlaceableFragment>();
+    Side->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
+    const FVector Origin(0, 0, 160);
+    const FVector Direction(0, 0, -1);
+    FTransform Candidate;
+    TestEqual(TEXT("A blocking floor and an overlap-only trigger allow placement"),
+        MythicPlacement::FindDeployablePlacement(*Placeable, *Placer, Origin, Direction, Candidate),
+        EPlaceablePlacementResult::Valid);
+    TestTrue(TEXT("Spawn point remains on the aimed floor"), Candidate.GetLocation().IsNearlyZero(0.1f));
+
+    Side->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+    TestEqual(TEXT("A solid obstruction beside the aim ray blocks the clearance volume"),
+        MythicPlacement::FindDeployablePlacement(*Placeable, *Placer, Origin, Direction, Candidate),
+        EPlaceablePlacementResult::Obstructed);
     return true;
 }
 
@@ -346,3 +407,4 @@ bool FPlaceableDeployFeedbackTest::RunTest(const FString &Parameters) {
 
     return true;
 }
+#endif

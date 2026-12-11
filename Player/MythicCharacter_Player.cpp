@@ -10,6 +10,8 @@
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/GameplayCameraComponent.h"
+#include "EnhancedInputComponent.h"
 #include "Materials/Material.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
@@ -41,6 +43,44 @@ AMythicCharacter_Player::AMythicCharacter_Player() {
     GetCharacterMovement()->bSnapToPlaneAtStart = true;
 }
 
+
+void AMythicCharacter_Player::PreInitializeComponents() {
+    if (GetWorld()->IsGameWorld()) {
+        if (auto *Camera = FindComponentByClass<UGameplayCameraComponent>(); Camera && Camera->bAutoActivate) {
+            // The rig binds look input once when it starts. A replicated pawn can begin play before it has local input.
+            Camera->bAutoActivate = false;
+            Camera->DefaultPlayer = EAutoReceiveInput::Disabled;
+            PlayerCamera = Camera;
+        }
+    }
+    Super::PreInitializeComponents();
+}
+
+void AMythicCharacter_Player::PawnClientRestart() {
+    Super::PawnClientRestart();
+    auto *PC = Cast<APlayerController>(GetController());
+    auto *Camera = PlayerCamera.Get();
+    if (!Camera || !PC || !PC->GetLocalPlayer() || !Cast<UEnhancedInputComponent>(InputComponent)) {
+        return;
+    }
+    if (Camera->HasEvaluationContext()) {
+        if (CameraInput.Get() == InputComponent && Camera->GetEvaluationContext()->GetPlayerController() == PC) {
+            return;
+        }
+        Camera->Deactivate();
+    }
+    Camera->ActivateCameraForPlayerController(PC, false);
+    CameraInput = InputComponent;
+}
+
+void AMythicCharacter_Player::NotifyControllerChanged() {
+    if (auto *Camera = PlayerCamera.Get(); Camera && Camera->HasEvaluationContext()
+        && Camera->GetEvaluationContext()->GetPlayerController() != GetController()) {
+        Camera->Deactivate();
+        CameraInput.Reset();
+    }
+    Super::NotifyControllerChanged();
+}
 
 void AMythicCharacter_Player::InitializeASC() {
     if (AppearanceRenderer) AppearanceRenderer->RefreshBinding();

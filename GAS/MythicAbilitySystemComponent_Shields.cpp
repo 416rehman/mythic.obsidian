@@ -9,6 +9,30 @@
 #include "GameplayPrediction.h"
 
 namespace {
+void InvokeAbilityInput(UMythicAbilitySystemComponent& ASC, const FGameplayAbilitySpec& Spec, EAbilityGenericReplicatedEvent::Type Event) {
+    if (!Spec.IsActive()) return;
+    if (const UGameplayAbility* Primary = Spec.GetPrimaryInstance()) {
+        ASC.InvokeReplicatedEvent(Event, Spec.Handle, Primary->GetCurrentActivationInfo().GetActivationPredictionKey());
+        return;
+    }
+    if (Spec.Ability->GetInstancingPolicy() == EGameplayAbilityInstancingPolicy::InstancedPerExecution) {
+        const TArray<UGameplayAbility*> Instances = Spec.GetAbilityInstances();
+        for (int32 Index = Instances.Num() - 1; Index >= 0; --Index) {
+            const UGameplayAbility* Instance = Instances[Index];
+            if (Instance && Instance->IsActive()) {
+                ASC.InvokeReplicatedEvent(Event, Spec.Handle, Instance->GetCurrentActivationInfo().GetActivationPredictionKey());
+                return;
+            }
+        }
+    }
+    // Legacy non-instanced grants keep their activation key on the spec.
+    PRAGMA_DISABLE_DEPRECATION_WARNINGS
+    if (Spec.Ability->GetInstancingPolicy() == EGameplayAbilityInstancingPolicy::NonInstanced) {
+        ASC.InvokeReplicatedEvent(Event, Spec.Handle, Spec.ActivationInfo.GetActivationPredictionKey());
+    }
+    PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
 // The ledger records the shield the player can actually lose. Convert that evaluated value
 // through GAS before writing its base so a multiplicative modifier cannot erase another grant.
 bool WriteEvaluatedShield(UMythicAbilitySystemComponent* ASC,float Desired) {
@@ -26,19 +50,11 @@ bool WriteEvaluatedShield(UMythicAbilitySystemComponent* ASC,float Desired) {
 
 void UMythicAbilitySystemComponent::AbilitySpecInputPressed(FGameplayAbilitySpec& Spec) {
     Super::AbilitySpecInputPressed(Spec);
-    if (Spec.IsActive()) {
-        const UGameplayAbility* Instance = Spec.GetPrimaryInstance();
-        const FPredictionKey Key = Instance ? Instance->GetCurrentActivationInfo().GetActivationPredictionKey() : Spec.ActivationInfo.GetActivationPredictionKey();
-        InvokeReplicatedEvent(EAbilityGenericReplicatedEvent::InputPressed, Spec.Handle, Key);
-    }
+    InvokeAbilityInput(*this, Spec, EAbilityGenericReplicatedEvent::InputPressed);
 }
 void UMythicAbilitySystemComponent::AbilitySpecInputReleased(FGameplayAbilitySpec& Spec) {
     Super::AbilitySpecInputReleased(Spec);
-    if (Spec.IsActive()) {
-        const UGameplayAbility* Instance = Spec.GetPrimaryInstance();
-        const FPredictionKey Key = Instance ? Instance->GetCurrentActivationInfo().GetActivationPredictionKey() : Spec.ActivationInfo.GetActivationPredictionKey();
-        InvokeReplicatedEvent(EAbilityGenericReplicatedEvent::InputReleased, Spec.Handle, Key);
-    }
+    InvokeAbilityInput(*this, Spec, EAbilityGenericReplicatedEvent::InputReleased);
 }
 void UMythicAbilitySystemComponent::CancelAbilityWindows() {
     CancelAbilitiesByFunc([](const UMythicGameplayAbility* Ability,FGameplayAbilitySpecHandle){ return Ability && Ability->IsA<UMythicGA_AbilityWindow>(); },true);

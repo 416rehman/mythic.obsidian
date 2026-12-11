@@ -31,12 +31,18 @@ public:
     FSimpleMulticastDelegate OnPreparedAmbientBodyChanged;
     void RefreshBinding();
     const FMythicAppearancePublicState& GetPublicState() const { return PublicState; }
+    const FMythicAppearancePublicState& GetRenderedState() const { return RenderedState; }
+    bool SetMassPartsReplaced(bool bReplace);
+    void WakeMassParts();
+    bool AreMassPartsReplaced() const { return bMassPartsReplaced; }
     void GetWorldParts(TArray<USkeletalMeshComponent*>& Out) const;
+    USkeletalMeshComponent* GetWorldPoseDriver() const;
     /** Preview uses the same catalog/renderer without writing accepted or replicated state. */
     void ApplyPreview(const FMythicAppearancePublicState& State, USkeletalMeshComponent* Driver);
     UFUNCTION(BlueprintPure) bool IsVisualReady() const { return !bLoading && !CurrentParts.IsEmpty(); }
     UFUNCTION(BlueprintPure) bool IsUsingFallback() const { return bFallback; }
 private:
+    friend class FMythicFittedPoseDriverTest;
     UFUNCTION() void OnRep_PublicState();
     void Apply(const FMythicAppearancePublicState& State, bool bAsFallback=false);
     void BuildCandidate(uint32 ExpectedGeneration,FMythicAppearancePublicState State);
@@ -74,5 +80,7 @@ private:
     bool bPreparedAmbientAssetsReady = false;
     bool bAmbientDriverHidden = false;
     bool bSavedDriverHidden = false;
+    bool bMassPartsReplaced = false;
     EVisibilityBasedAnimTickOption AmbientDriverTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+    TOptional<EVisibilityBasedAnimTickOption> DriverTickBeforeMass;
 };

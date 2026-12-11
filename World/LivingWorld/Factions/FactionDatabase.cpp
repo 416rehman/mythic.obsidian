@@ -402,10 +402,11 @@ int32 UMythicFactionDatabase::ClearUnrestorableLeaderReferences(
 }
 
 void UMythicFactionDatabase::Serialize(FArchive &Ar) {
-    constexpr int32 CurrentVersion = 5;
+    constexpr int32 CurrentVersion = 6;
+    constexpr int32 FirstSupportedVersion = 5;
     int32 Version = CurrentVersion;
     Ar << Version;
-    if (Ar.IsLoading() && Version != CurrentVersion) {
+    if (Ar.IsLoading() && (Version < FirstSupportedVersion || Version > CurrentVersion)) {
         Ar.SetError();
         return;
     }
@@ -454,6 +455,12 @@ void UMythicFactionDatabase::Serialize(FArchive &Ar) {
         Ar << F.Population;
         Ar << F.MilitaryStrength;
         Ar << F.ControlledCellCount;
+        if (Version >= 6) {
+            Ar << F.bHasHeldTerritory << F.LastSchismEventId;
+        } else if (Ar.IsLoading()) {
+            F.bHasHeldTerritory = F.ControlledCellCount > 0;
+            F.LastSchismEventId = 0;
+        }
         if (!SerializeFactionEntityId(Ar, F.LeaderEntityId)) {
             Ar.SetError();
             return;

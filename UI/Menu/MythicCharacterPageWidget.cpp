@@ -2072,11 +2072,14 @@ void UMythicCharacterPageWidget::ShowDetailsFor(UObject *SlotVM) {
     const bool bHasItem = SelectedItem != nullptr && DetailsCard != nullptr;
 
     if (DetailsCard) {
-        if (bHasItem) {
-            if (UMVVMView *View = UMVVMSubsystem::GetViewFromUserWidget(DetailsCard)) {
-                View->SetViewModelByClass(TScriptInterface<INotifyFieldValueChanged>(SelectedSlot));
+        if (UMVVMView *View = UMVVMSubsystem::GetViewFromUserWidget(DetailsCard); View && View->GetViewClass()) {
+            static const FName SlotSource(TEXT("ItemSlotVM"));
+            UItemSlotVM *PresentedSlot = bHasItem ? SelectedSlot : nullptr;
+            if (View->GetViewModel(SlotSource).GetObject() != PresentedSlot) {
+                View->SetViewModel(SlotSource, TScriptInterface<INotifyFieldValueChanged>(PresentedSlot));
             }
-
+        }
+        if (bHasItem) {
             FMythicItemDetailsComparisonContext Context;
             if (!SelectedSlot->GetIsEquipped()) {
                 const TArray<FEquipmentTarget> Targets = BuildEquipmentTargets(SelectedSlot);

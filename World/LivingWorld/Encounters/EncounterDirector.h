@@ -19,7 +19,7 @@ class MYTHIC_API UMythicEncounterDirector : public UWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual void Initialize(FSubsystemCollectionBase &Collection) override;
+    virtual void OnWorldBeginPlay(UWorld &InWorld) override;
     virtual void Deinitialize() override;
     virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
 
@@ -58,7 +58,7 @@ private:
 
     void MaybeOfferClearObjectives();
 
-    void CleanupEncounter(int32 Index);
+    void CleanupEncounter(int32 Index, bool bConcealExpiredBodies = false);
 
     void EmitEncounterCompletedEvent(const FMythicActiveEncounter &Encounter, bool bDefeated) const;
 

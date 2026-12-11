@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/Entity/MythicEntityId.h"
 #include "DesignerSpawnerTypes.generated.h"
 
 
@@ -99,6 +100,11 @@ struct FMythicDesignerConditionInputs {
 };
 
 
+struct FMythicDesignerLiveNPC {
+    FMythicEntityId EntityId;
+    FTransform Placement;
+};
+
 USTRUCT()
 struct FMythicDesignerSpawnerState {
     GENERATED_BODY()
@@ -111,6 +117,8 @@ struct FMythicDesignerSpawnerState {
 
     UPROPERTY()
     double LastDeathTime = 0.0;
+
+    TArray<FMythicDesignerLiveNPC> Alive;
 };
 
 

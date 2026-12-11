@@ -18,6 +18,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicCrowdControl.h"
+#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
@@ -536,7 +537,16 @@ bool FMythicRuneGuardTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("Shield before MaxShield loses the add to the clamp"), RuneAbilityTestShield(Reversed->AbilitySystem) < 1050.0f);
 
     // A hit the guard absorbed must not come out of the Shield the owner had before it.
-    ASC->ApplyModToAttribute(UMythicAttributeSet_Defense::GetShieldAttribute(), EGameplayModOp::Additive, -300.0f);
+    UMythicAbilitySystemComponent *Attacker = Reversed->AbilitySystem;
+    Attacker->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Reversed));
+    Attacker->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 200.0f);
+    FGameplayEffectContextHandle HitContext = Attacker->MakeEffectContext();
+    FMythicGameplayEffectContext::ExtractEffectContext(HitContext)->DamageOrigin = EMythicDamageOrigin::DirectWeapon;
+    const FGameplayEffectSpecHandle Attack = Attacker->MakeOutgoingSpec(UMythicGE_WeaponDamageApplication::StaticClass(), 1.0f, HitContext);
+    if (!TestTrue(TEXT("the attacking pawn can create a weapon damage effect"), Attack.IsValid())) {
+        return false;
+    }
+    Attacker->ApplyGameplayEffectSpecToTarget(*Attack.Data, ASC);
     TestTrue(TEXT("the guard absorbed the hit"), RuneAbilityTestShield(ASC) < 1050.0f);
 
     Rune->EndRuneGuard();

@@ -22,6 +22,7 @@ public:
     static int32 ComputeTerritoryPatrolDensity(float MilitaryStrength, float Influence, int32 MaxSoldiersPerControlledCell, int32 MaxEntitiesPerCell);
 
     static float BiomeGarrisonModifier(EMythicBiome Biome);
+    static bool IsTravelerCell(int32 FactionIndex, const FMythicCellCoord& Cell, float Chance);
 
     static int32 ApplyContestedBorderBoost(int32 BaseSoldierTarget, bool bContested, float ContestedMultiplier,
                                            int32 MaxSoldiersPerControlledCell, int32 MaxEntitiesPerCell);

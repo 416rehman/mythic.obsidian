@@ -8,6 +8,7 @@
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameplayEffect.h"
 #include "Misc/ScopeExit.h"
@@ -51,14 +52,18 @@ bool FMythicViolenceDamageTest::RunTest(const FString &Parameters) {
         return ASC;
     };
     const auto Apply = [](UAbilitySystemComponent *Source, UAbilitySystemComponent *Target,
-                          FGameplayAttribute Attribute, float Amount) {
+                          FGameplayAttribute Attribute, float Amount, bool bCritical = false) {
         UGameplayEffect *Effect = NewObject<UGameplayEffect>(GetTransientPackage());
         Effect->DurationPolicy = EGameplayEffectDurationType::Instant;
         FGameplayModifierInfo &Modifier = Effect->Modifiers.AddDefaulted_GetRef();
         Modifier.Attribute = Attribute;
         Modifier.ModifierOp = EGameplayModOp::Additive;
         Modifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(Amount));
-        Source->ApplyGameplayEffectToTarget(Effect, Target, 1.0f, Source->MakeEffectContext());
+        FGameplayEffectContextHandle Context = Source->MakeEffectContext();
+        if (bCritical) {
+            UMythicGameplayEffectContextLibrary::SetCriticalHit(Context, true);
+        }
+        Source->ApplyGameplayEffectToTarget(Effect, Target, 1.0f, Context);
     };
 
     UAbilitySystemComponent *Civilian = SpawnNpc();
@@ -86,7 +91,13 @@ bool FMythicViolenceDamageTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("first hit is an attack action"), Assault.ActionTag, FGameplayTag(TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK));
     TestTrue(TEXT("assault has a stable incident ID"), Assault.IncidentId.IsValid());
 
-    Apply(PlayerASC, Civilian, Damage, 200.0f);
+    Apply(PlayerASC, Civilian, Damage, 200.0f, true);
+    const UMythicLifeComponent *CivilianLife = UMythicLifeComponent::FindHealthComponent(Civilian->GetAvatarActor());
+    if (TestNotNull(TEXT("civilian life records accepted damage"), CivilianLife)) {
+        TestEqual(TEXT("all three health-damaging strikes contribute to corpse quality"), CivilianLife->DamageEventsTaken, 3);
+        TestTrue(TEXT("the actual lethal effect records critical strike quality"), CivilianLife->bLethalCritical);
+        TestEqual(TEXT("the lethal attack preserves pre-hit health and intended overkill"), CivilianLife->LethalOverkillFraction, 1.2f, KINDA_SMALL_NUMBER);
+    }
     const FMythicViolenceDecision Murder = Actions->GetRecentViolenceDecisions().Last();
     TestEqual(TEXT("a lethal follow-up records only the death"), Actions->GetRecentViolenceDecisions().Num(), Baseline + 2);
     TestTrue(TEXT("civilian death escalates to murder"), Murder.Disposition == EMythicViolenceDisposition::Unlawful

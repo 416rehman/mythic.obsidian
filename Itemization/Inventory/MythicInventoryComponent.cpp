@@ -62,7 +62,7 @@ UMythicInventoryComponent::UMythicInventoryComponent(const FObjectInitializer &O
 
 void FMythicInventorySlotEntry::ClientUpdateActiveState(UMythicInventoryComponent* Owner) {
     bool bChanged = ClientLastKnownItem != SlottedItemInstance || bClientLastKnownEquipmentEffects != AppliesEquipmentEffects();
-    UE_LOG(Myth, Log, TEXT("ClientUpdateActiveState: Slot Item: %s, LastKnown: %s, SlotDomain: %d, Changed: %d"),
+    UE_LOG(Myth, VeryVerbose, TEXT("ClientUpdateActiveState: Slot Item: %s, LastKnown: %s, SlotDomain: %d, Changed: %d"),
            SlottedItemInstance ? *SlottedItemInstance->GetName() : TEXT("Null"),
            ClientLastKnownItem ? *ClientLastKnownItem->GetName() : TEXT("Null"),
            static_cast<int32>(SlotDomain),
@@ -70,7 +70,7 @@ void FMythicInventorySlotEntry::ClientUpdateActiveState(UMythicInventoryComponen
 
     if (bChanged) {
         if (bClientLastKnownEquipmentEffects && IsValid(ClientLastKnownItem)) {
-            UE_LOG(Myth, Log, TEXT("ClientUpdateActiveState: Deactivating Old Item: %s"), *ClientLastKnownItem->GetName());
+            UE_LOG(Myth, Verbose, TEXT("ClientUpdateActiveState: Deactivating Old Item: %s"), *ClientLastKnownItem->GetName());
             ClientLastKnownItem->OnClientInactiveItem();
 
             if (Owner && Owner->GetOwner()) {
@@ -83,7 +83,7 @@ void FMythicInventorySlotEntry::ClientUpdateActiveState(UMythicInventoryComponen
         }
 
         if (AppliesEquipmentEffects() && IsValid(SlottedItemInstance)) {
-            UE_LOG(Myth, Log, TEXT("ClientUpdateActiveState: Activating New Item: %s"), *SlottedItemInstance->GetName());
+            UE_LOG(Myth, Verbose, TEXT("ClientUpdateActiveState: Activating New Item: %s"), *SlottedItemInstance->GetName());
             SlottedItemInstance->OnClientActiveItem();
 
             if (Owner && Owner->GetOwner()) {
@@ -119,21 +119,21 @@ void FMythicInventorySlotEntry::Clear() {
 
 void FMythicInventoryFastArray::PostReplicatedAdd(const TArrayView<int32> &AddedIndices, int32 FinalSize) {
     if (Owner) {
-        UE_LOG(Myth, Log, TEXT("FastArray: PostReplicatedAdd called with %d indices"), AddedIndices.Num());
+        UE_LOG(Myth, Verbose, TEXT("FastArray: PostReplicatedAdd called with %d indices"), AddedIndices.Num());
         Owner->HandleSlotsAdded(AddedIndices, FinalSize);
     }
 }
 
 void FMythicInventoryFastArray::PostReplicatedChange(const TArrayView<int32> &ChangedIndices, int32 FinalSize) {
     if (Owner) {
-        UE_LOG(Myth, Log, TEXT("FastArray: PostReplicatedChange called with %d indices"), ChangedIndices.Num());
+        UE_LOG(Myth, Verbose, TEXT("FastArray: PostReplicatedChange called with %d indices"), ChangedIndices.Num());
         Owner->HandleSlotsChanged(ChangedIndices, FinalSize);
     }
 }
 
 void FMythicInventoryFastArray::PreReplicatedRemove(const TArrayView<int32> &RemovedIndices, int32 FinalSize) {
     if (Owner) {
-        UE_LOG(Myth, Log, TEXT("FastArray: PreReplicatedRemove called with %d indices"), RemovedIndices.Num());
+        UE_LOG(Myth, Verbose, TEXT("FastArray: PreReplicatedRemove called with %d indices"), RemovedIndices.Num());
         Owner->HandleSlotsRemoved(RemovedIndices, FinalSize);
     }
 }
@@ -425,16 +425,22 @@ bool UMythicInventoryComponent::SetItemInSlot(int32 SlotIndex, UMythicItemInstan
     return SetItemInSlotInternal(SlotIndex, NewItemInstance);
 }
 
-bool UMythicInventoryComponent::TryInsertItemsIntoEmptyCarriedSlots(TConstArrayView<UMythicItemInstance *> Items) {
+bool UMythicInventoryComponent::TryInsertItemsIntoEmptyCarriedSlots(TConstArrayView<UMythicItemInstance *> Items, bool bMoveFromSourceSlots) {
     if (!GetOwner() || !GetOwner()->HasAuthority() || Items.IsEmpty() || Items.Num() > Slots.Num()) {
         return false;
     }
     TArray<FStagedSlotMutation> Plan;
-    Plan.Reserve(Items.Num());
+    Plan.Reserve(bMoveFromSourceSlots ? Items.Num() * 2 : Items.Num());
     TBitArray<> Reserved(false, Slots.Num());
     for (UMythicItemInstance *Item : Items) {
-        if (!IsValid(Item) || Item->GetInventoryComponent()) {
+        if (!IsValid(Item)) {
             return false;
+        }
+        if (UMythicInventoryComponent *Source = Item->GetInventoryComponent()) {
+            if (!bMoveFromSourceSlots || Source == this || !Source->CanPlayerTakeFromSlot(Item->GetSlot())) {
+                return false;
+            }
+            Plan.Add({Source, Item->GetSlot(), Item, nullptr});
         }
         int32 TargetSlot = INDEX_NONE;
         for (int32 Index = 0; Index < Slots.Num(); ++Index) {

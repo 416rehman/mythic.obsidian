@@ -26,12 +26,17 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "Net/UnrealNetwork.h"
 #include "MassEntitySubsystem.h"
+#include "MassEntityView.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/Tags/MythicMassTags.h"
+#include "Mass/MythicMassHumanoidView.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCAIController.h"
 #include "AI/Party/PartySubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
+#include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Appearance/AppearanceTypes.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
@@ -59,7 +64,50 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
-#include "EngineUtils.h"
+#include "GameFramework/GameStateBase.h"
+#include "Itemization/Affixes/MythicAffixApplicationComponent.h"
+#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
+#include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
+#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#include "Subsystem/SaveSystem/Character/SavedInventory.h"
+
+namespace {
+constexpr int32 ResidentCarriedSlots = 16;
+
+FMythicInventoryRestoreContext ResidentInventoryContext(const FMythicEntityId &EntityId) {
+    return {EntityId.GetAuthorityGuid(), FString(TEXT("resident/")) + EntityId.ToDebugString()};
+}
+
+UInventoryProfile *CreateResidentInventoryProfile(UObject *Outer) {
+    UInventorySlotDefinition *Weapon = LoadObject<UInventorySlotDefinition>(nullptr,
+        TEXT("/Game/Mythic/Itemization/Profiles/Player/DA_Equip_Weapon.DA_Equip_Weapon"));
+    UInventorySlotDefinition *Chest = LoadObject<UInventorySlotDefinition>(nullptr,
+        TEXT("/Game/Mythic/Itemization/Profiles/Player/DA_Equip_Chest.DA_Equip_Chest"));
+    UInventorySlotDefinition *Helmet = LoadObject<UInventorySlotDefinition>(nullptr,
+        TEXT("/Game/Mythic/Itemization/Profiles/Player/DA_Equip_Head.DA_Equip_Head"));
+    UInventorySlotDefinition *Storage = LoadObject<UInventorySlotDefinition>(nullptr,
+        TEXT("/Game/Mythic/Itemization/Profiles/Storage/SD_Storage.SD_Storage"));
+    if (!Weapon || !Chest || !Helmet || !Storage) {
+        return nullptr;
+    }
+
+    UInventoryProfile *Profile = NewObject<UInventoryProfile>(Outer);
+    FInventorySlotGroup &ArmorGroup = Profile->SlotGroups.Add(FGameplayTag::RequestGameplayTag(TEXT("Inventory.Group.Equipment.Armor")));
+    ArmorGroup.SlotDomain = EMythicInventorySlotDomain::Equipment;
+    ArmorGroup.Slots.Add({Chest, 1});
+    ArmorGroup.Slots.Add({Helmet, 1});
+    FInventorySlotGroup &WeaponGroup = Profile->SlotGroups.Add(FGameplayTag::RequestGameplayTag(TEXT("Inventory.Group.Equipment.Weapon")));
+    WeaponGroup.SlotDomain = EMythicInventorySlotDomain::Equipment;
+    WeaponGroup.Slots.Add({Weapon, 1});
+    FInventorySlotGroup &Carried = Profile->SlotGroups.Add(FGameplayTag::RequestGameplayTag(TEXT("Inventory.Group.Storage")));
+    Carried.bAppliesEquipmentEffects = false;
+    Carried.Slots.Add({Storage, ResidentCarriedSlots});
+    return Profile;
+}
+}
 
 
 const FMythicNPCData AMythicNPCCharacter::GetNPCData() const {
@@ -116,18 +164,10 @@ bool AMythicNPCCharacter::OnSpawnedFromPool(const struct FMythicNPCData &InNPCDa
     SetActorEnableCollision(false);
     SetActorTickEnabled(false);
     this->NPCData = InNPCData;
+    SetMeshParked(false);
     ParkMovementForPool();
 
-    // A recycled actor was unpossessed on pool return; a fresh SpawnActor already auto-possessed.
-    if (!GetController()) {
-        if (AController *Retained = PooledController.Get()) {
-            Retained->Possess(this);
-        }
-        else {
-            SpawnDefaultController();
-        }
-    }
-    PooledController = nullptr;
+    RestoreEmbodimentController();
 
     this->InitializeASC();
 
@@ -151,6 +191,22 @@ bool AMythicNPCCharacter::OnSpawnedFromPool(const struct FMythicNPCData &InNPCDa
                *GetNameSafe(this));
     }
     return bActivated;
+}
+
+void AMythicNPCCharacter::SetMeshParked(bool bParked) {
+    USkeletalMeshComponent *CharacterMesh = GetMesh();
+    if (!CharacterMesh) {
+        return;
+    }
+    if (bParked) {
+        if (!MeshTickBeforePool.IsSet()) {
+            MeshTickBeforePool = CharacterMesh->IsComponentTickEnabled();
+        }
+        CharacterMesh->SetComponentTickEnabled(false);
+    } else if (MeshTickBeforePool.IsSet()) {
+        CharacterMesh->SetComponentTickEnabled(MeshTickBeforePool.GetValue());
+        MeshTickBeforePool.Reset();
+    }
 }
 
 void AMythicNPCCharacter::ParkMovementForPool() {
@@ -723,6 +779,7 @@ void AMythicNPCCharacter::OnReturnedToPool() {
     if (!HasAuthority()) {
         return;
     }
+    ReleaseResidentInventory(true);
     PresentationLifecycle = EPresentationLifecycle::Pooled;
     bDirectAuthoredBodyActive = false;
 
@@ -761,6 +818,7 @@ void AMythicNPCCharacter::OnReturnedToPool() {
     SetActorTickEnabled(false);
     ParkMovementForPool();
     ClearAmbientAppearance();
+    SetMeshParked(true);
 
     bScalingPercentilesInitialized = false;
     HealthLevelPercentile = 0.5f;
@@ -781,26 +839,60 @@ void AMythicNPCCharacter::WakeFromPool() {
         return;
     }
     PresentationLifecycle = EPresentationLifecycle::Managed;
+    SetMeshParked(false);
 
     InitializeASC();
 
-    if (!GetController()) {
-        if (AController *Retained = PooledController.Get()) {
-            Retained->Possess(this);
-        }
-        else {
-            SpawnDefaultController();
-        }
+    if (!bMassEmbodimentSpawn) {
+        RestoreEmbodimentController();
     }
-    PooledController = nullptr;
 
     ParkMovementForPool();
+}
+
+void AMythicNPCCharacter::ConfigureMassEmbodimentSpawn() {
+    if (!HasAuthority()) {
+        return;
+    }
+    bMassEmbodimentSpawn = true;
+    bNetLoadOnClient = false;
+    AutoPossessAI = EAutoPossessAI::Disabled;
+    if (USkeletalMeshComponent* DriverMesh = GetMesh(); DriverMesh && IsNetMode(NM_DedicatedServer)) {
+        // Server bodies start hidden. Evaluate their gameplay pose on the first animation tick.
+        DriverMesh->bUseRefPoseOnInitAnim = true;
+    }
+    PresentationLifecycle = EPresentationLifecycle::Managed;
+}
+
+bool AMythicNPCCharacter::RestoreEmbodimentController() {
+    if (GetController()) {
+        return true;
+    }
+
+    static const FTopLevelAssetPath LegacyDummyController(FName(TEXT("/Game/Mythic/AI/NPCs/Dummy/NPC_Dummy")), FName(TEXT("NPC_Dummy_C")));
+    TSubclassOf<AController> DesiredController = AIControllerClass;
+    if (bAmbientMassController && DesiredController && DesiredController->GetClassPathName() == LegacyDummyController) {
+        DesiredController = AMythicNPCAIController::StaticClass();
+    }
+    AController *Retained = PooledController.Get();
+    PooledController.Reset();
+    if (Retained && (!bMassEmbodimentSpawn || Retained->GetClass() == DesiredController.Get())) {
+        Retained->Possess(this);
+    } else {
+        if (Retained) {
+            Retained->Destroy();
+        }
+        TGuardValue<TSubclassOf<AController>> ControllerClass(AIControllerClass, DesiredController);
+        SpawnDefaultController();
+    }
+    return !DesiredController || GetController();
 }
 
 void AMythicNPCCharacter::PrepareForEmbodiment() {
     if (!HasAuthority()) {
         return;
     }
+    ReleaseResidentInventory(true);
     PresentationLifecycle = EPresentationLifecycle::Managed;
     SetActorHiddenInGame(true);
     SetActorEnableCollision(false);
@@ -821,11 +913,15 @@ void AMythicNPCCharacter::PrepareForEmbodiment() {
 bool AMythicNPCCharacter::ActivatePreparedEmbodiment() {
     if (!HasAuthority() || !EntityPresentationComponent
         || !EntityPresentationComponent->GetAuthorityEntityId().IsValid()
+        || (ResidentInventory && ResidentInventoryEntityId != NPCData.EntityId)
         || GetPreparedBodyStatus() != EMythicNPCBodyStatus::Ready) {
         return false;
     }
     PresentationLifecycle = EPresentationLifecycle::Managed;
     if (!CommitCombatInitializationForEmbodiment()) {
+        return false;
+    }
+    if (bMassEmbodimentSpawn && !RestoreEmbodimentController()) {
         return false;
     }
 
@@ -855,7 +951,7 @@ const FGameplayTag &AMythicNPCCharacter::GetNPCType() const {
     return this->NPCData.NPCType;
 }
 
-AMythicNPCCharacter::AMythicNPCCharacter() {
+AMythicNPCCharacter::AMythicNPCCharacter(const FObjectInitializer &ObjectInitializer) : Super(ObjectInitializer) {
     AmbientAppearanceRenderer = CreateDefaultSubobject<UMythicAppearanceRenderer>(TEXT("AmbientAppearanceRenderer"));
     AmbientAppearanceRenderer->UsePreparedAmbientBody();
     PrimaryActorTick.bCanEverTick = false;
@@ -1165,26 +1261,15 @@ void AMythicNPCCharacter::ApplySocialReaction(const FMythicSocialReactionResult 
     }
 
     if (Result.bAlertGuards && InteractorPawn) {
-        const float RadiusSq = GuardAlertRadius * GuardAlertRadius;
-        const FVector MyLoc = GetActorLocation();
-        int32 Roused = 0;
-        for (TActorIterator<AMythicNPCCharacter> It(GetWorld()); It; ++It) {
-            if (Roused >= GuardAlertMaxResponders) {
-                break;
-            }
-            AMythicNPCCharacter *Responder = *It;
-            if (!IsValid(Responder) || Responder == this) {
-                continue;
-            }
-            if (GuardAlertRadius > 0.0f &&
-                FVector::DistSquared(MyLoc, Responder->GetActorLocation()) > RadiusSq) {
-                continue;
-            }
+        const auto Responders = UMythicCrimeConsequenceSubsystem::FindGuardResponders(*GetWorld(), GetActorLocation(),
+            GuardAlertRadius, GuardAlertMaxResponders, [this, InteractorPawn](const AMythicNPCCharacter& NPC) {
+                const auto* AI = Cast<AMythicAIController>(NPC.GetController());
+                return &NPC != this && AI && AI->GetTeamAttitudeTowards(*InteractorPawn) == ETeamAttitude::Hostile;
+            });
+        for (AMythicNPCCharacter* Responder : Responders) {
+            if (!IsValid(Responder)) continue;
             AMythicAIController *RespAI = Cast<AMythicAIController>(Responder->GetController());
             if (!RespAI) {
-                continue;
-            }
-            if (RespAI->GetTeamAttitudeTowards(*InteractorPawn) != ETeamAttitude::Hostile) {
                 continue;
             }
             if (Responder->CognitiveBrain) {
@@ -1192,7 +1277,6 @@ void AMythicNPCCharacter::ApplySocialReaction(const FMythicSocialReactionResult 
                                                               Responder->CognitiveBrain->GetHomeCell());
             }
             RespAI->ForceEngageTarget(InteractorPawn);
-            ++Roused;
         }
     }
 }
@@ -1342,7 +1426,9 @@ void AMythicNPCCharacter::HandleNPCDeath(AActor *DeadActor) {
     FMythicFactionId DeadFaction;
     FGameplayTag DeadRole;
     FMythicCellCoord DeadCell;
+    bool bDebugPed = false;
     if (EntitySubsystem && Entity.IsSet() && EntitySubsystem->GetEntityManager().IsEntityValid(Entity)) {
+        bDebugPed = FMassEntityView(EntitySubsystem->GetEntityManager(), Entity).HasTag<FMythicDebugPedTag>();
         if (const FMythicIdentityFragment *Id =
             EntitySubsystem->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity)) {
             DeadEntityId = Id->EntityId;
@@ -1386,7 +1472,7 @@ void AMythicNPCCharacter::HandleNPCDeath(AActor *DeadActor) {
                         LWS->GetPersistentNPCRegistry();
                     Reg && Reg->RegisterDeath(
                                DeadEntityId, DeadFaction, DeadRole, DeadCell,
-                               GetWorld()->GetTimeSeconds(), LWS)) {
+                               GetWorld()->GetTimeSeconds(), LWS) && !bDebugPed) {
                     LWS->ReportNpcDeath(DeadFaction, DeadRole);
                 }
             }
@@ -1420,6 +1506,13 @@ void AMythicNPCCharacter::HandleNPCDeath(AActor *DeadActor) {
 
 void AMythicNPCCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     if (HasAuthority()) {
+        if (bMassEmbodimentSpawn && EndPlayReason == EEndPlayReason::Destroyed) {
+            if (AController *Retained = PooledController.Get()) {
+                PooledController.Reset();
+                Retained->Destroy();
+            }
+        }
+        ReleaseResidentInventory(EndPlayReason == EEndPlayReason::Destroyed || EndPlayReason == EEndPlayReason::RemovedFromWorld);
         if (UWorld *World = GetWorld()) {
             if (UMythicPartySubsystem *Party = World->GetSubsystem<UMythicPartySubsystem>()) {
                 Party->RemoveCompanionFromAnyParty(this, false);
@@ -1470,10 +1563,12 @@ void AMythicNPCCharacter::BeginPlay() {
         SetActorEnableCollision(false);
         SetActorTickEnabled(false);
         ParkMovementForPool();
-        if (PresentationLifecycle == EPresentationLifecycle::Pooled && CognitiveBrain) {
-            // Component BeginPlay may have armed a timer after the pre-world pool
-            // return. Only a fully pooled body can discard its brain initialization.
-            CognitiveBrain->StopThinking();
+        if (PresentationLifecycle == EPresentationLifecycle::Pooled) {
+            // A body pooled before BeginPlay gets its component ticks and timers re-armed here.
+            SetMeshParked(true);
+            if (CognitiveBrain) {
+                CognitiveBrain->StopThinking();
+            }
         }
         if (PresentationLifecycle == EPresentationLifecycle::AwaitingDirectFallback) {
             GetWorldTimerManager().SetTimerForNextTick(
@@ -1493,6 +1588,18 @@ void AMythicNPCCharacter::ConfigureEntityPresentationAnchor() {
     EntityPresentationComponent->SetPresentationAnchor(
         Capsule ? Cast<USceneComponent>(Capsule) : GetRootComponent(),
         FVector(0.0f, 0.0f, HeadClearance));
+}
+
+void AMythicNPCCharacter::Landed(const FHitResult& Hit) {
+    if (HasAuthority()) LastLandedTime = GetWorld()->GetTimeSeconds();
+    Super::Landed(Hit);
+}
+
+bool AMythicNPCCharacter::IsNetRelevantFor(const AActor* RealViewer, const AActor* ViewTarget, const FVector& SrcLocation) const {
+    if (!Super::IsNetRelevantFor(RealViewer, ViewTarget, SrcLocation)) return false;
+    const auto* Viewer = Cast<AMythicPlayerController>(RealViewer);
+    const auto* MassView = Viewer ? Viewer->GetMassHumanoidView() : nullptr;
+    return !MassView || !MassView->ShouldSuppress(*this, ViewTarget, SrcLocation);
 }
 
 void AMythicNPCCharacter::BuildDirectPublicIdentity(
@@ -1527,8 +1634,11 @@ void AMythicNPCCharacter::TryActivateDirectEntityPresentation() {
     }
     if (Registry && !bAuthoredWorldActor) {
         USkeletalMeshComponent *BodyMesh = GetMesh();
-        if (!BodyMesh || !BodyMesh->GetSkeletalMeshAsset() || !BodyMesh->GetAnimClass() || !BodyMesh->IsVisible()
-            || BodyMesh->bHiddenInGame) {
+        const bool bBodyReady = IsA<AMythicCreatureCharacter>()
+            ? GetPreparedBodyStatus() == EMythicNPCBodyStatus::Ready
+            : BodyMesh && BodyMesh->GetSkeletalMeshAsset() && BodyMesh->GetAnimClass()
+                && BodyMesh->IsVisible() && !BodyMesh->bHiddenInGame;
+        if (!bBodyReady) {
             UE_LOG(Myth, Warning, TEXT("Runtime NPC %s has no valid authored body."), *GetNameSafe(this));
             return;
         }
@@ -1666,27 +1776,43 @@ void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEn
             );
     }
 
+    // Mass embodiment never passes through the NPC manager, so its level comes from the local danger.
+    StampCombatLevel(MythicCombat::ResolveCombatLevelAt(GetWorld(), GetActorLocation()));
+
     if (IdentityFrag) {
         NPCData.EntityId = IdentityFrag->EntityId;
         const UGameInstance *GameInstance = GetGameInstance();
-        const UMythicLivingWorldSubsystem *LivingWorld = GameInstance
+        UMythicLivingWorldSubsystem *LivingWorld = GameInstance
             ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
         const UMythicPersistentNPCRegistry *Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
         const FMythicPersistentEntityIdentityRecord *Record = Registry ? Registry->FindIdentityRecord(IdentityFrag->EntityId) : nullptr;
         const EMythicEntityIdentityProvenance Provenance = Record ? Record->Provenance : EMythicEntityIdentityProvenance::Invalid;
-        const bool bGeneratedPerson = Provenance == EMythicEntityIdentityProvenance::SettlementPopulation
+        const bool bDebugHumanoid = Provenance == EMythicEntityIdentityProvenance::Runtime
+            && FMassEntityView(EntityManager, InEntityHandle).HasTag<FMythicDebugPedTag>();
+        bAmbientMassController = bMassEmbodimentSpawn && !IsA<AMythicCreatureCharacter>()
+            && Provenance != EMythicEntityIdentityProvenance::Encounter
+            && Provenance != EMythicEntityIdentityProvenance::AuthoredNPC;
+        const bool bGeneratedPerson = bDebugHumanoid || Provenance == EMythicEntityIdentityProvenance::SettlementPopulation
             || Provenance == EMythicEntityIdentityProvenance::TerritoryPatrol
             || Provenance == EMythicEntityIdentityProvenance::TerritoryTraveler
             || Provenance == EMythicEntityIdentityProvenance::RouteTraveler
             || Provenance == EMythicEntityIdentityProvenance::DynamicGroup
             || Provenance == EMythicEntityIdentityProvenance::Encounter;
-        const FMythicResidentRecord *Resident = Registry ? Registry->FindResident(IdentityFrag->EntityId) : nullptr;
+        const FMythicResidentRecord *Resident = bDebugHumanoid
+            ? LivingWorld->ResolveTemporaryPedInventory(IdentityFrag->EntityId, IdentityFrag->RoleTag)
+            : (Registry ? Registry->FindResident(IdentityFrag->EntityId) : nullptr);
         const FGameplayTag ResidentRole = Resident ? Resident->RoleTag : IdentityFrag->RoleTag;
         const UMythicLivingWorldSettings *Settings = LivingWorld ? LivingWorld->GetSettings() : nullptr;
         const bool bCombatRole = ResidentRole.MatchesTag(TAG_NPC_ROLE_GUARD) || ResidentRole.MatchesTag(TAG_NPC_ROLE_SOLDIER)
             || ResidentRole.MatchesTag(TAG_NPC_ROLE_BANDIT)
             || (Settings && Settings->BanditRoleTag.IsValid() && ResidentRole.MatchesTag(Settings->BanditRoleTag));
         bUnarmedCivilian = bGeneratedPerson && ResidentRole.IsValid() && !bCombatRole;
+        if (bGeneratedPerson && Resident && !Resident->bPossessionsClaimed
+            && (!Resident->Possessions.IsEmpty() || !Resident->InventorySnapshot.IsEmpty())
+            && (ResidentRole.MatchesTag(TAG_NPC_ROLE_GUARD) || ResidentRole.MatchesTag(TAG_NPC_ROLE_SOLDIER))
+            && CommitCombatInitializationForEmbodiment()) {
+            PrepareResidentInventory(*Resident);
+        }
         if (bGeneratedPerson && UsesAmbientAppearance()) {
             PrepareAmbientAppearance(*IdentityFrag);
         } else {
@@ -1704,20 +1830,169 @@ void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEn
                 IdentityFrag->EntityId, SafeIdentity);
         }
     }
+}
 
-    // Mass embodiment never passes through the NPC manager, so the level stamp happens here: the territory
-    // danger at the embodiment site through the same resolver, then the scaling GE re-applies with it.
-    StampCombatLevel(MythicCombat::ResolveCombatLevelAt(GetWorld(), GetActorLocation()));
+TArray<UMythicInventoryComponent *> AMythicNPCCharacter::GetAllInventoryComponents() const {
+    TArray<UMythicInventoryComponent *> Inventories;
+    GetComponents(Inventories);
+    return Inventories;
+}
+
+UAbilitySystemComponent *AMythicNPCCharacter::GetSchematicsASC() const {
+    return AbilitySystemComponent;
+}
+
+const UAttackFragment *AMythicNPCCharacter::GetResidentWeapon() const {
+    if (!ResidentInventory) {
+        return nullptr;
+    }
+    for (const FMythicInventorySlotEntry &Slot : ResidentInventory->GetAllSlots()) {
+        const UMythicItemInstance *Item = Slot.SlottedItemInstance;
+        if (!Slot.IsGearSlot() || !Slot.SlotDefinition || Slot.SlotDefinition->SlotType != EInventorySlotType::MainHand || !Item) {
+            continue;
+        }
+        const UDurabilityFragment *Durability = Item->GetFragment<UDurabilityFragment>();
+        if (!Durability || !Durability->IsBroken()) {
+            return Item->GetFragment<UAttackFragment>();
+        }
+    }
+    return nullptr;
+}
+
+void AMythicNPCCharacter::PrepareResidentInventory(const FMythicResidentRecord &Resident) {
+    if (ResidentInventory || Resident.Possessions.Num() > ResidentCarriedSlots) {
+        return;
+    }
+    UGameInstance *GameInstance = GetGameInstance();
+    UMythicItemFactorySubsystem *Factory = GameInstance ? GameInstance->GetSubsystem<UMythicItemFactorySubsystem>() : nullptr;
+    AGameStateBase *ItemOuter = GetWorld() ? GetWorld()->GetGameState() : nullptr;
+    UInventoryProfile *Profile = CreateResidentInventoryProfile(this);
+    if (!Factory || !ItemOuter || !Profile) {
+        return;
+    }
+
+    if (!FindComponentByClass<UMythicAffixApplicationComponent>()) {
+        UMythicAffixApplicationComponent *Affixes = NewObject<UMythicAffixApplicationComponent>(this);
+        Affixes->SetIsReplicated(false);
+        Affixes->RegisterComponent();
+    }
+    ResidentInventory = NewObject<UMythicInventoryComponent>(this);
+    ResidentInventoryEntityId = NPCData.EntityId;
+    ResidentInventory->SetIsReplicated(false);
+    ResidentInventory->InventoryProfile = Profile;
+    ResidentInventory->RegisterComponent();
+    if (ResidentInventory->GetAllSlots().IsEmpty()) {
+        ResidentInventory->InitializeSlots();
+    }
+
+    bool bReady = false;
+    if (!Resident.InventorySnapshot.IsEmpty()) {
+        FMemoryReader Reader(Resident.InventorySnapshot, true);
+        Reader.ArMaxSerializeSize = Resident.InventorySnapshot.Num();
+        FObjectAndNameAsStringProxyArchive Ar(Reader, false);
+        Ar.ArMaxSerializeSize = Reader.ArMaxSerializeSize;
+        FSerializedInventoryData Data;
+        FSerializedInventoryData::StaticStruct()->SerializeItem(Ar, &Data, nullptr);
+        bReady = !Ar.IsError() && Reader.AtEnd() && FSerializedInventoryData::Deserialize(
+            ResidentInventory, Data, ResidentInventoryContext(ResidentInventoryEntityId), ItemOuter);
+    } else {
+        bReady = true;
+        for (int32 Index = 0; Index < Resident.Possessions.Num(); ++Index) {
+            const FMythicResidentPossession &Possession = Resident.Possessions[Index];
+            FMythicCreateItemRequest Request;
+            Request.ItemDefinition = Cast<UItemDefinition>(Possession.Definition.ResolveObject());
+            Request.OwningActor = ItemOuter;
+            Request.Quantity = Possession.Quantity;
+            Request.ServerSeed = HashCombine(GetTypeHash(NPCData.EntityId), GetTypeHash(Index));
+            FMythicCreateItemResult Result = Factory->CreateItemReady(Request);
+            if (!Result.IsSuccess()) {
+                bReady = false;
+                break;
+            }
+            UMythicItemInstance *Item = Result.Item.Get();
+            const TArray<FMythicInventorySlotEntry> &Slots = ResidentInventory->GetAllSlots();
+            bool bPlaced = false;
+            for (int32 Slot = 0; Slot < Slots.Num(); ++Slot) {
+                if (Slots[Slot].IsGearSlot() && !Slots[Slot].SlottedItemInstance && ResidentInventory->CanSlotAcceptItem(Slot, Item)
+                    && ResidentInventory->SetItemInSlot(Slot, Item)) {
+                    bPlaced = true;
+                    break;
+                }
+            }
+            UMythicItemInstance *Items[] = {Item};
+            if (!bPlaced && !ResidentInventory->TryInsertItemsIntoEmptyCarriedSlots(Items)) {
+                Item->Destroy();
+                bReady = false;
+                break;
+            }
+        }
+        bReady = bReady && ArchiveResidentInventory();
+    }
+
+    if (!bReady) {
+        UE_LOG(Myth, Warning, TEXT("Could not prepare resident inventory for %s"), *NPCData.EntityId.ToDebugString());
+        ReleaseResidentInventory(false);
+    }
+}
+
+bool AMythicNPCCharacter::ArchiveResidentInventory() const {
+    if (!ResidentInventory) {
+        return true;
+    }
+    UMythicLivingWorldSubsystem *LivingWorld = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicPersistentNPCRegistry *Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
+    if (!Registry || Registry->IsPermaDead(ResidentInventoryEntityId)) {
+        return Registry != nullptr;
+    }
+    FSerializedInventoryData Data;
+    if (!FSerializedInventoryData::Serialize(ResidentInventory, Data, ResidentInventoryContext(ResidentInventoryEntityId))) {
+        return false;
+    }
+    TArray<uint8> Bytes;
+    FMemoryWriter Writer(Bytes, true);
+    FObjectAndNameAsStringProxyArchive Ar(Writer, false);
+    FSerializedInventoryData::StaticStruct()->SerializeItem(Ar, &Data, nullptr);
+    return !Ar.IsError() && Registry->StoreResidentInventory(ResidentInventoryEntityId, MoveTemp(Bytes));
+}
+
+void AMythicNPCCharacter::ReleaseResidentInventory(bool bArchive) {
+    if (!ResidentInventory) {
+        return;
+    }
+    if (bArchive && !ArchiveResidentInventory()) {
+        UE_LOG(Myth, Error, TEXT("Could not archive resident inventory for %s"), *ResidentInventoryEntityId.ToDebugString());
+        if (!IsActorBeingDestroyed()) {
+            return;
+        }
+    }
+    for (const FMythicInventorySlotEntry &Slot : ResidentInventory->GetAllSlots()) {
+        if (UMythicItemInstance *Item = Slot.SlottedItemInstance) {
+            Item->Destroy();
+        }
+    }
+    ResidentInventory->DestroyComponent();
+    ResidentInventory = nullptr;
+    ResidentInventoryEntityId = FMythicEntityId();
 }
 
 void AMythicNPCCharacter::PrepareAmbientAppearance(const FMythicIdentityFragment &Identity) {
     bUsesPreparedAmbientBody = true;
     const UMythicAppearanceCatalog *Catalog = UMythicAppearanceCatalog::Get();
     FMythicAppearancePublicState State;
+    TArray<FMythicAppearanceEquippedItem> Equipment;
+    if (Catalog && ResidentInventory) {
+        for (const FMythicInventorySlotEntry &Slot : ResidentInventory->GetAllSlots()) {
+            if (const UMythicItemInstance *Item = Slot.SlottedItemInstance;
+                Item && Slot.IsGearSlot() && Catalog->FindGear(Item->GetItemDefinition())) {
+                Equipment.Add({Item->GetItemDefinition(), Slot.SlotDefinition->SlotType,
+                    Item->GetAppearanceData(), Item->GetItemInstanceGuid()});
+            }
+        }
+    }
     const bool bFemale = (Identity.DemographicFlags & (1u << 4)) != 0;
     const bool bUniformed = Identity.RoleTag == TAG_NPC_ROLE_GUARD || Identity.RoleTag == TAG_NPC_ROLE_SOLDIER;
     bAmbientBodyRecipeInvalid = !Catalog || !GetMesh() || !GetMesh()->GetSkeletalMeshAsset()
-        || !Catalog->ResolveAmbientOutfit(Identity.NameSeed, bFemale, bUniformed, State);
+        || !Catalog->ResolveAmbientOutfit(Identity.NameSeed, bFemale, bUniformed && !ResidentInventory, State, Equipment);
     if (bAmbientBodyRecipeInvalid) {
         UE_LOG(Myth, Warning, TEXT("Cannot prepare a fitted appearance for %s (role %s, seed %u)."),
                *GetNameSafe(this), *Identity.RoleTag.ToString(), Identity.NameSeed);
@@ -1725,6 +2000,7 @@ void AMythicNPCCharacter::PrepareAmbientAppearance(const FMythicIdentityFragment
     }
     State.Incarnation = FGuid::NewGuid();
     State.Revision = 1;
+    State.AmbientAnimationPhase = static_cast<uint8>(Identity.NameSeed ^ (Identity.NameSeed >> 16));
     AmbientAppearanceRenderer->Publish(State);
 }
 

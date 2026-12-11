@@ -8,8 +8,13 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
-#include "Engine/DataTable.h"
 #include "Engine/World.h"
+
+namespace {
+uint32 MakeHerdKey(const FMythicCreatureFragment &Creature) {
+    return (static_cast<uint32>(Creature.SpeciesId) << 16) | Creature.PackId;
+}
+}
 
 UMythicCreatureEcologyProcessor::UMythicCreatureEcologyProcessor() {
     ProcessingPhase = EMassProcessingPhase::PrePhysics;
@@ -30,7 +35,6 @@ void UMythicCreatureEcologyProcessor::ConfigureQueries(const TSharedRef<FMassEnt
 
     HydratedCreatureQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     HydratedCreatureQuery.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadWrite);
-    HydratedCreatureQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadWrite);
     HydratedCreatureQuery.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
     HydratedCreatureQuery.AddTagRequirement<FMythicHydratedTag>(EMassFragmentPresence::All);
 }
@@ -39,21 +43,13 @@ float UMythicCreatureEcologyProcessor::ComputeTerritorialAggression(float BaseAg
     return bNearDen ? FMath::Min(1.0f, BaseAggression + TerritorialBoost) : BaseAggression;
 }
 
-void UMythicCreatureEcologyProcessor::BuildAggressionMatrix(const UDataTable *Table, FMythicCreatureAggressionMatrix &OutMatrix) {
-    OutMatrix.Entries.Reset();
-    if (!Table) {
-        return;
-    }
-    TArray<FMythicCreatureAggressionRow *> Rows;
-    Table->GetAllRows<FMythicCreatureAggressionRow>(TEXT("CreatureAggressionMatrix"), Rows);
-    OutMatrix.Entries.Reserve(Rows.Num());
-    for (const FMythicCreatureAggressionRow *Row : Rows) {
-        if (!Row) {
-            continue;
-        }
-        OutMatrix.Entries.Add(FMythicCreatureAggressionMatrix::PackKey(Row->AttackerSpeciesId, Row->TargetSpeciesId),
-                              FMath::Clamp(Row->Aggression, 0.0f, 1.0f));
-    }
+bool UMythicCreatureEcologyProcessor::IsNearDen(const FMythicCreatureFragment &Creature, const FMythicCellCoord &Cell) {
+    return FMath::Abs(Cell.X - Creature.DenCell.X) + FMath::Abs(Cell.Y - Creature.DenCell.Y) <= Creature.TerritorialRadius;
+}
+
+float UMythicCreatureEcologyProcessor::InitialHunger(const FMythicEntityId &Entity) {
+    const float Fraction = static_cast<float>(GetTypeHash(Entity) & 1023u) / 1023.0f;
+    return FMath::Lerp(.43f, .73f, Fraction);
 }
 
 void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager, FMassExecutionContext &Context) {
@@ -83,27 +79,23 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
     if (TimeSinceLastTick < Settings->CreatureEcologyIntervalSeconds) {
         return;
     }
+    const float HungerGain = TimeSinceLastTick * HungerPerSecond;
+    const float HerdThreatDecay = TimeSinceLastTick / FMath::Max(1.0f, Settings->HerdThreatRecoverySeconds);
     TimeSinceLastTick = 0.0f;
 
-    if (!bAggressionMatrixResolved && IsInGameThread()) {
-        bAggressionMatrixResolved = true;
-        const UDataTable *Table = Settings->CreatureAggressionMatrix.LoadSynchronous();
-        BuildAggressionMatrix(Table, AggressionMatrix);
-    }
-
+    const FMythicCreatureAggressionMatrix &AggressionMatrix = LWS->GetCreatureAggressionMatrix();
     const float PackRadiusSq = FMath::Square(Settings->PackPressureShareRadius);
     const float TerritorialBoost = Settings->TerritorialAggressionBoost;
     int32 ContagionBudget = Settings->MaxHerdContagionPerTick;
-    const int32 ThreatIdx = static_cast<int32>(EMythicPressureChannel::Threat);
 
-    TMap<FMythicCellCoord, TSet<uint8>> CellSpecies;
+    TMap<FMythicCellCoord, TArray<uint8, TInlineAllocator<8>>> CellSpecies;
     if (!AggressionMatrix.IsEmpty()) {
         CreatureQuery.ForEachEntityChunk(Context, [&CellSpecies](FMassExecutionContext &ChunkContext) {
             const int32 NumEntities = ChunkContext.GetNumEntities();
             const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
             const auto CreatureView = ChunkContext.GetFragmentView<FMythicCreatureFragment>();
             for (int32 i = 0; i < NumEntities; ++i) {
-                CellSpecies.FindOrAdd(IdentityView[i].Cell).Add(CreatureView[i].SpeciesId);
+                CellSpecies.FindOrAdd(IdentityView[i].Cell).AddUnique(CreatureView[i].SpeciesId);
             }
         });
     }
@@ -116,82 +108,97 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
 
         for (int32 i = 0; i < NumEntities; ++i) {
             FMythicCreatureFragment &Creature = CreatureView[i];
-            const FMythicCellCoord &CurrentCell = IdentityView[i].Cell;
-            const FMythicCellCoord &DenCell = Creature.DenCell;
+            if (AggressionMatrix.Hunts(Creature.SpeciesId)) {
+                if (Creature.Hunger < 0.0f) {
+                    Creature.Hunger = InitialHunger(IdentityView[i].EntityId);
+                }
+                Creature.Hunger = FMath::Min(1.0f, Creature.Hunger + HungerGain);
+            }
+            const FMythicCellCoord &Cell = IdentityView[i].Cell;
+            Creature.CurrentAggression = Creature.IsDomestic() ? 0.0f
+                : ComputeTerritorialAggression(Creature.BaseAggression, IsNearDen(Creature, Cell), TerritorialBoost);
+            Creature.EcologicalPressure = 0.0f;
+            Creature.HerdThreat = FMath::Max(0.0f, Creature.HerdThreat - HerdThreatDecay);
 
-            const int32 DistToDen = FMath::Abs(CurrentCell.X - DenCell.X) + FMath::Abs(CurrentCell.Y - DenCell.Y);
-            const bool bNearDen = DistToDen <= static_cast<int32>(Creature.TerritorialRadius);
-
-            Creature.CurrentAggression = ComputeTerritorialAggression(Creature.BaseAggression, bNearDen, TerritorialBoost);
-
-            if (!AggressionMatrix.IsEmpty()) {
-                if (const TSet<uint8> *Here = CellSpecies.Find(CurrentCell)) {
-                    float MaxCross = 0.0f;
-                    for (const uint8 OtherSpecies : *Here) {
-                        if (OtherSpecies == Creature.SpeciesId) {
-                            continue;
-                        }
-                        MaxCross = FMath::Max(MaxCross, AggressionMatrix.Get(Creature.SpeciesId, OtherSpecies));
+            if (const auto *Here = CellSpecies.Find(Cell)) {
+                for (const uint8 OtherSpecies : *Here) {
+                    if (OtherSpecies == Creature.SpeciesId) {
+                        continue;
                     }
-                    Creature.CurrentAggression = FMath::Max(Creature.CurrentAggression, MaxCross);
+                    const FMythicCreatureInteraction Interaction = AggressionMatrix.Get(Creature.SpeciesId, OtherSpecies);
+                    Creature.EcologicalPressure = FMath::Max(Creature.EcologicalPressure, Interaction.Threat);
+                    if (!Creature.IsDomestic()) {
+                        Creature.CurrentAggression = FMath::Max(Creature.CurrentAggression, Interaction.Competition);
+                    }
                 }
             }
         }
     });
 
 
-    TMap<uint16, TPair<float, FMythicCellCoord>> PackMaxThreat;
+    if (ContagionBudget <= 0) {
+        return;
+    }
+    struct FThreatByCell {
+        FMythicCellCoord Cell;
+        float Threat = 0.0f;
+    };
+    TMap<uint32, TArray<FThreatByCell, TInlineAllocator<4>>> HerdThreats;
 
     HydratedCreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         const int32 NumEntities = ChunkContext.GetNumEntities();
         const auto CreatureView = ChunkContext.GetFragmentView<FMythicCreatureFragment>();
         const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-        const auto PsychoView = ChunkContext.GetFragmentView<FMythicPsychodynamicFragment>();
 
         for (int32 i = 0; i < NumEntities; ++i) {
-            const uint16 PackId = CreatureView[i].PackId;
-            if (PackId == 0) {
+            const FMythicCreatureFragment &Creature = CreatureView[i];
+            const float Threat = FMath::Max(Creature.EcologicalPressure, Creature.HerdThreat);
+            if (Creature.PackId == 0 || Threat <= 0.0f) {
                 continue;
             }
 
-            const float Threat = PsychoView[i].Pressure[ThreatIdx];
-            TPair<float, FMythicCellCoord> &Entry = PackMaxThreat.FindOrAdd(PackId, TPair<float, FMythicCellCoord>(0.0f, FMythicCellCoord()));
-            if (Threat > Entry.Key) {
-                Entry.Key = Threat;
-                Entry.Value = IdentityView[i].Cell;
+            const FMythicCellCoord Cell = IdentityView[i].Cell;
+            auto &Sources = HerdThreats.FindOrAdd(MakeHerdKey(Creature));
+            if (FThreatByCell *Source = Sources.FindByPredicate([Cell](const FThreatByCell &Entry) { return Entry.Cell == Cell; })) {
+                Source->Threat = FMath::Max(Source->Threat, Threat);
+            } else {
+                Sources.Add({Cell, Threat});
             }
         }
     });
 
+    if (HerdThreats.IsEmpty()) {
+        return;
+    }
     HydratedCreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto CreatureView = ChunkContext.GetFragmentView<FMythicCreatureFragment>();
+        auto CreatureView = ChunkContext.GetMutableFragmentView<FMythicCreatureFragment>();
         const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-        auto PsychoView = ChunkContext.GetMutableFragmentView<FMythicPsychodynamicFragment>();
 
         for (int32 i = 0; i < NumEntities && ContagionBudget > 0; ++i) {
-            const uint16 PackId = CreatureView[i].PackId;
-            if (PackId == 0) {
+            FMythicCreatureFragment &Creature = CreatureView[i];
+            if (Creature.PackId == 0) {
                 continue;
             }
 
-            const TPair<float, FMythicCellCoord> *PackMax = PackMaxThreat.Find(PackId);
-            if (!PackMax) {
+            const auto *Sources = HerdThreats.Find(MakeHerdKey(Creature));
+            if (!Sources) {
                 continue;
             }
 
             const FMythicCellCoord &Cell = IdentityView[i].Cell;
-            const int32 dX = Cell.X - PackMax->Value.X;
-            const int32 dY = Cell.Y - PackMax->Value.Y;
-            if (static_cast<float>(dX * dX + dY * dY) > PackRadiusSq) {
-                continue;
+            float HighestLocalThreat = 0.0f;
+            for (const FThreatByCell &Source : *Sources) {
+                const int32 DistanceSq = FMath::Square(Cell.X - Source.Cell.X) + FMath::Square(Cell.Y - Source.Cell.Y);
+                if (static_cast<float>(DistanceSq) <= PackRadiusSq) {
+                    HighestLocalThreat = FMath::Max(HighestLocalThreat, Source.Threat);
+                }
             }
 
-            FMythicPsychodynamicFragment &Psycho = PsychoView[i];
-
-            if (PackMax->Key > Psycho.Pressure[ThreatIdx]) {
-                const float SharedFraction = 0.5f;
-                Psycho.Pressure[ThreatIdx] = FMath::Lerp(Psycho.Pressure[ThreatIdx], PackMax->Key, SharedFraction);
+            constexpr float SharedFraction = 0.5f;
+            const float SharedThreat = HighestLocalThreat * SharedFraction;
+            if (SharedThreat > FMath::Max(Creature.EcologicalPressure, Creature.HerdThreat)) {
+                Creature.HerdThreat = SharedThreat;
                 --ContagionBudget;
             }
         }

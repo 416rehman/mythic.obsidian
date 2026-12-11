@@ -13,6 +13,7 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Roles/RoleTypes.h"
 #include "World/LivingWorld/Roles/ArchetypeTypes.h"
@@ -20,8 +21,6 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
-#include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
-#include "World/EnvironmentController/MythicEnvironmentController.h"
 #include "GameFramework/PlayerController.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
@@ -146,17 +145,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
         ArchetypeCatalog = MythicArchetypeDefaults::GetCodeDefaultArchetypes();
     }
 
-    float GameHour;
-    const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>();
-    if (Env && Env->GetEnvironmentController() != nullptr) {
-        const FTimespan Timespan = Env->GetEnvironmentController()->GetTimespan();
-        GameHour = Timespan.GetHours() + Timespan.GetMinutes() / 60.0f;
-    } else {
-        const float DayLengthSeconds = FMath::Max(1.0f, Settings->DayLengthSeconds);
-        const float DayProgress = FMath::Fmod(static_cast<float>(World->GetTimeSeconds()), DayLengthSeconds) / DayLengthSeconds;
-        GameHour = DayProgress * 24.0f;
-    }
-    const float DayFactor = 0.5f * (1.0f + FMath::Cos(2.0f * UE_PI * (GameHour - 12.0f) / 24.0f));
+    const float DayFactor = MythicPedFactory::ResolveDayFactor(*World, *Settings);
 
     const float MaxReserve = FMath::Max(1.0f, Settings->MaxReserve);
 
@@ -172,18 +161,13 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
         }
     });
 
-    struct FResidentProjection {
-        FMythicIdentityFragment Identity;
-        FMythicScheduleFragment Schedule;
-    };
-
     TArray<int32> SettlementIds;
     LWS->CopyAllSettlementIds(SettlementIds);
     SettlementIds.Sort();
 
     int32 RosterBudget = FMath::Max(1, Settings->MaxSpawnsPerTick);
     int32 ProjectionBudget = RosterBudget;
-    TArray<FResidentProjection> Projections;
+    TArray<FMythicHumanoidPedData> Projections;
     Projections.Reserve(ProjectionBudget);
 
     const int32 SettlementCount = SettlementIds.Num();
@@ -231,12 +215,10 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                 Archetype.DayFactor = DayFactor;
                 Archetype.FactionTag = Faction.FactionTag;
 
-                const FMythicArchetypeRow *ChosenRow = nullptr;
-                const FGameplayTag Role = DeriveArchetype(ArchetypeCatalog, Archetype, Seed, ChosenRow);
                 FMythicResidentRecord Resident;
                 Resident.Faction = Settlement.GoverningFaction;
                 Resident.RoleTag = Settlement.bIsHostileCamp
-                    ? HostileRoleTag : ApplyFactionGate(RoleDB, Role, Faction.FactionTag);
+                    ? HostileRoleTag : MythicPedFactory::ResolveGeneratedRole(ArchetypeCatalog, RoleDB, Archetype, Seed);
                 Resident.HomeCell = Cell;
                 Resident.LastCell = Cell;
                 const FMythicCellCoord NearbyWork(
@@ -264,7 +246,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                     continue;
                 }
 
-                FResidentProjection &Spawn = Projections.AddDefaulted_GetRef();
+                FMythicHumanoidPedData &Spawn = Projections.AddDefaulted_GetRef();
                 Spawn.Identity.EntityId = Id;
                 Spawn.Identity.NameSeed = Record->NameSeed;
                 Spawn.Identity.Cell = Grid->IsValidCoord(Resident->LastCell) ? Resident->LastCell : Cell;
@@ -289,19 +271,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     if (!Projections.IsEmpty()) {
         Context.Defer().PushCommand<FMassDeferredCreateCommand>(
             [Projections = MoveTemp(Projections)](FMassEntityManager &Manager) {
-                const UScriptStruct *Composition[] = {
-                    FMythicIdentityFragment::StaticStruct(),
-                    FMythicScheduleFragment::StaticStruct(),
-                    FMythicSignificanceFragment::StaticStruct(),
-                    FMythicNPCTag::StaticStruct()
-                };
-                const FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
-                TArray<FMassEntityHandle> Entities;
-                Manager.BatchCreateEntities(Archetype, Projections.Num(), Entities);
-                for (int32 Index = 0; Index < Entities.Num(); ++Index) {
-                    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entities[Index]) = Projections[Index].Identity;
-                    Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entities[Index]) = Projections[Index].Schedule;
-                }
+                MythicPedFactory::CreateHumanoidEntities(Manager, Projections);
             });
     }
 
@@ -309,7 +279,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
         const APlayerController *Controller = It->Get();
         if (const APawn *Pawn = Controller ? Controller->GetPawn() : nullptr) {
-            const float RemovalDistance = MythicPlacement::GetPreparationDistance(*Pawn) + Grid->GetCellSize();
+            const float RemovalDistance = MythicPlacement::GetPreparationDistance(*Pawn, *Settings) + Grid->GetCellSize();
             ObserverRanges.Emplace(Pawn->GetActorLocation(), FMath::Square(RemovalDistance));
         }
     }
@@ -366,30 +336,7 @@ int32 UMythicPopulationSpawnerProcessor::ComputeTargetDensity(
 EMythicSettlementEconomy UMythicPopulationSpawnerProcessor::ResolveEconomy(
     EMythicSettlementEconomy Authored,
     const FMythicResourceStock &FactionBaseProduction) {
-    if (Authored != EMythicSettlementEconomy::Generic) {
-        return Authored;
-    }
-
-    const float Food = FactionBaseProduction.Food;
-    const float Materials = FactionBaseProduction.Materials;
-    const float Arms = FactionBaseProduction.Arms;
-    const float Wealth = FactionBaseProduction.Wealth;
-
-    const float MaxVal = FMath::Max(FMath::Max(Food, Materials), FMath::Max(Arms, Wealth));
-    if (MaxVal <= UE_KINDA_SMALL_NUMBER) {
-        return EMythicSettlementEconomy::Generic;
-    }
-
-    if (Arms >= MaxVal) {
-        return EMythicSettlementEconomy::Military;
-    }
-    if (Food >= MaxVal) {
-        return EMythicSettlementEconomy::Farming;
-    }
-    if (Materials >= MaxVal) {
-        return EMythicSettlementEconomy::Mining;
-    }
-    return EMythicSettlementEconomy::Trade;
+    return MythicPedFactory::ResolveEconomy(Authored, FactionBaseProduction);
 }
 
 FGameplayTag UMythicPopulationSpawnerProcessor::DeriveArchetype(
@@ -397,100 +344,5 @@ FGameplayTag UMythicPopulationSpawnerProcessor::DeriveArchetype(
     const FMythicArchetypeContext &Ctx,
     uint32 NameHash,
     const FMythicArchetypeRow *&OutChosen) {
-    OutChosen = nullptr;
-
-    const int32 EcoIdx = static_cast<int32>(Ctx.Economy);
-    const int32 BiomeIdx = static_cast<int32>(Ctx.Biome);
-
-    auto EffectiveWeight = [&Ctx, EcoIdx, BiomeIdx](const FMythicArchetypeRow &Row) -> float {
-        if (!Row.RequiredFactionTags.IsEmpty()) {
-            const FGameplayTagContainer FactionTagContainer(Ctx.FactionTag);
-            if (!Row.RequiredFactionTags.HasAny(FactionTagContainer)) {
-                return 0.0f;
-            }
-        }
-        if (Ctx.bWildernessContext && (Row.bRequiresSettlement || !Row.bAllowedAlone)) {
-            return 0.0f;
-        }
-
-        float W = FMath::Max(0.0f, Row.BaseWeight);
-        if (W <= 0.0f) {
-            return 0.0f;
-        }
-
-        W *= FMath::Lerp(1.0f, FMath::Max(0.0f, Row.WealthFavor), Ctx.WealthNorm);
-        W *= FMath::Lerp(1.0f, FMath::Max(0.0f, Row.WealthDisfavor), 1.0f - Ctx.WealthNorm);
-
-        {
-            const float MF = FMath::Max(0.0f, Row.MilitaryFavor);
-            W *= (MF > 1.0f) ? FMath::Lerp(1.0f / MF, MF, Ctx.Military)
-                             : FMath::Lerp(1.0f, MF, Ctx.Military);
-        }
-
-        if (Row.EconomyWeights.IsValidIndex(EcoIdx)) {
-            W *= FMath::Max(0.0f, Row.EconomyWeights[EcoIdx]);
-        }
-        if (Row.BiomeWeights.IsValidIndex(BiomeIdx)) {
-            W *= FMath::Max(0.0f, Row.BiomeWeights[BiomeIdx]);
-        }
-
-        W *= FMath::Lerp(FMath::Max(0.0f, Row.NightWeight), FMath::Max(0.0f, Row.DayWeight),
-                         FMath::Clamp(Ctx.DayFactor, 0.0f, 1.0f));
-
-        return FMath::Max(0.0f, W);
-    };
-
-    float Total = 0.0f;
-    for (const FMythicArchetypeRow &Row : Catalog) {
-        Total += EffectiveWeight(Row);
-    }
-
-    if (Total <= UE_KINDA_SMALL_NUMBER) {
-        return TAG_NPC_ROLE_CIVILIAN;
-    }
-
-    const uint32 Seed = HashCombine(NameHash, 0x41726368u);
-    const float Roll = (static_cast<float>(Seed & 0xFFFFFFu) / 16777216.0f) * Total;
-
-    float Cumulative = 0.0f;
-    const FMythicArchetypeRow *Last = nullptr;
-    for (const FMythicArchetypeRow &Row : Catalog) {
-        const float W = EffectiveWeight(Row);
-        if (W <= 0.0f) {
-            continue;
-        }
-        Last = &Row;
-        Cumulative += W;
-        if (Roll < Cumulative) {
-            OutChosen = &Row;
-            return Row.RoleTag.IsValid() ? Row.RoleTag : TAG_NPC_ROLE_CIVILIAN;
-        }
-    }
-
-    if (Last) {
-        OutChosen = Last;
-        return Last->RoleTag.IsValid() ? Last->RoleTag : TAG_NPC_ROLE_CIVILIAN;
-    }
-    return TAG_NPC_ROLE_CIVILIAN;
-}
-
-FGameplayTag UMythicPopulationSpawnerProcessor::ApplyFactionGate(
-    const UMythicRoleDatabase *RoleDB,
-    const FGameplayTag &DerivedRole,
-    const FGameplayTag &FactionTag) {
-    if (!RoleDB || !DerivedRole.IsValid()) {
-        return DerivedRole;
-    }
-
-    const FMythicRoleDefinition *RoleDef = RoleDB->FindRole(DerivedRole);
-    if (!RoleDef || RoleDef->RequiredFactionTags.IsEmpty()) {
-        return DerivedRole;
-    }
-
-    const FGameplayTagContainer FactionTagContainer(FactionTag);
-    if (!RoleDef->RequiredFactionTags.HasAny(FactionTagContainer)) {
-        return TAG_NPC_ROLE_CIVILIAN;
-    }
-
-    return DerivedRole;
+    return MythicPedFactory::DeriveArchetype(Catalog, Ctx, NameHash, OutChosen);
 }

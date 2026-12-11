@@ -2,6 +2,35 @@
 #include "Misc/AutomationTest.h"
 #include "Narrative/MythicNarrativeJson.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNarrativeFactionAuthorizationTest, "Mythic.Narrative.FactionAuthorization",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicNarrativeFactionAuthorizationTest::RunTest(const FString &Parameters) {
+    const FString Json = TEXT(R"json({"id":"patrol","quests":[{"id":"patrol.orders","factionAuthorization":{
+      "issuerFaction":"Faction.AzrianRepublic","targetFaction":"Faction.BlackroseCompany","targetRole":"NPC.Role.Soldier",
+      "serviceKind":"Attached","durationSeconds":1800,"missionActions":["LivingWorld.Action.Violence.Kill"]},
+      "tasks":[{"id":"patrol.defeat","trigger":"GAS.Event.Kill","targetFaction":"Faction.BlackroseCompany","targetRole":"NPC.Role.Soldier"}]}]})json");
+    FMythicStorylineSpec Parsed;
+    if (!TestTrue(TEXT("Timed quest authorization parses"), FMythicNarrativeJson::ParseStorylineSpec(Json, Parsed))
+        || !TestEqual(TEXT("One quest"), Parsed.Quests.Num(), 1)
+        || !TestTrue(TEXT("The quest explicitly requires authorization"), Parsed.Quests[0].FactionAuthorization.IsSet())) {
+        return false;
+    }
+    const FMythicQuestSpec &Quest = Parsed.Quests[0];
+    TestEqual(TEXT("Issuer is explicit"), Quest.FactionAuthorization->IssuerFaction, FString(TEXT("Faction.AzrianRepublic")));
+    TestEqual(TEXT("Duration is explicit"), Quest.FactionAuthorization->DurationSeconds, 1800.0f);
+    TestEqual(TEXT("One action is authorized"), Quest.FactionAuthorization->MissionActions.Num(), 1);
+    if (TestEqual(TEXT("One scoped task"), Quest.Tasks.Num(), 1)) {
+        TestEqual(TEXT("The target role is preserved"), Quest.Tasks[0].TargetRole, FString(TEXT("NPC.Role.Soldier")));
+    }
+    FMythicStorylineSpec RoundTrip;
+    TestTrue(TEXT("Round-trip parses"), FMythicNarrativeJson::ParseStorylineSpec(FMythicNarrativeJson::SerializeStorylineSpec(Parsed), RoundTrip));
+    TestTrue(TEXT("Round-trip preserves the authored scopes"), Parsed == RoundTrip);
+    const FString Invalid = Json.Replace(TEXT("\"Attached\""), TEXT("\"Automatic\""));
+    TestFalse(TEXT("Unknown authority cannot become an ordinary quest"), FMythicNarrativeJson::ParseStorylineSpec(Invalid, RoundTrip));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicNarrativeJsonTest,
     "Mythic.Narrative.Json",

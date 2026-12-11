@@ -109,6 +109,10 @@ bool FMythicTypedProficiencySaveTest::RunTest(const FString &Parameters) {
     Component->Proficiencies.Add(MiningProficiency);
 
     AbilitySystem->SetNumericAttributeBase(
+        UMythicAttributeSet_Proficiencies::GetCombatProficiencyMaxAttribute(), 500.0f);
+    AbilitySystem->SetNumericAttributeBase(
+        UMythicAttributeSet_Proficiencies::GetMiningProficiencyMaxAttribute(), 500.0f);
+    AbilitySystem->SetNumericAttributeBase(
         UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute(), 123.5f);
     AbilitySystem->SetNumericAttributeBase(
         UMythicAttributeSet_Proficiencies::GetMiningProficiencyAttribute(), 456.0f);

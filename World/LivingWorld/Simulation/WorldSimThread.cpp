@@ -52,6 +52,7 @@ void FMythicWorldSimThread::StartThread() {
         return;
     }
 
+    StopEvent->Reset();
     bRunning.store(true, std::memory_order_relaxed);
     Thread = FRunnableThread::Create(
         this,
@@ -61,6 +62,11 @@ void FMythicWorldSimThread::StartThread() {
         FPlatformAffinity::GetPoolThreadMask()
         );
 
+    if (!Thread) {
+        bRunning.store(false, std::memory_order_relaxed);
+        UE_LOG(LogMythWorldSim, Error, TEXT("Failed to start the world simulation thread."));
+        return;
+    }
     UE_LOG(LogMythWorldSim, Log, TEXT("World sim thread started. Tick interval: %.2fs"), TickIntervalSeconds);
 }
 
@@ -69,12 +75,12 @@ void FMythicWorldSimThread::StopThread() {
         return;
     }
 
-    bRunning.store(false, std::memory_order_relaxed);
+    Stop();
     Thread->WaitForCompletion();
     delete Thread;
     Thread = nullptr;
 
-    UE_LOG(LogMythWorldSim, Log, TEXT("World sim thread stopped after %llu ticks."), TickCount);
+    UE_LOG(LogMythWorldSim, Log, TEXT("World sim thread stopped after %llu ticks."), GetTickCount());
 }
 
 bool FMythicWorldSimThread::Init() {
@@ -90,15 +96,14 @@ uint32 FMythicWorldSimThread::Run() {
 
         const double ElapsedMs = (FPlatformTime::Seconds() - StartTime) * 1000.0;
 
-        if (TickCount % 100 == 0) {
-            UE_LOG(LogMythWorldSim, Verbose, TEXT("Sim tick %llu completed in %.2fms"), TickCount, ElapsedMs);
+        const uint64 CompletedTick = TickCount.fetch_add(1, std::memory_order_relaxed);
+        if (CompletedTick % 100 == 0) {
+            UE_LOG(LogMythWorldSim, Verbose, TEXT("Sim tick %llu completed in %.2fms"), CompletedTick, ElapsedMs);
         }
-
-        ++TickCount;
 
         const double SleepTime = static_cast<double>(TickIntervalSeconds) - (FPlatformTime::Seconds() - StartTime);
         if (SleepTime > 0.0) {
-            FPlatformProcess::SleepNoStats(static_cast<float>(SleepTime));
+            StopEvent->Wait(FTimespan::FromSeconds(SleepTime));
         }
     }
 
@@ -107,6 +112,7 @@ uint32 FMythicWorldSimThread::Run() {
 
 void FMythicWorldSimThread::Stop() {
     bRunning.store(false, std::memory_order_relaxed);
+    StopEvent->Trigger();
 }
 
 void FMythicWorldSimThread::Exit() {
@@ -470,7 +476,7 @@ float FMythicWorldSimThread::DriftTowardClamped(float Current, float Target, flo
 bool FMythicWorldSimThread::ShouldFactionSchism(float InternalDivergence, float IdeologyThreshold, bool bGeographicallyFragmented,
                                                 int32 Population, int32 MinSchismPopulation) {
     const bool bDestabilized = InternalDivergence > IdeologyThreshold || bGeographicallyFragmented;
-    return bDestabilized && Population >= MinSchismPopulation * 2;
+    return bDestabilized && Population / 2 >= FMath::Max(1, MinSchismPopulation);
 }
 
 bool FMythicWorldSimThread::CanSplinterRegister(int32 RegisteredCount, int32 MaxFactions) {
@@ -588,6 +594,7 @@ void FMythicWorldSimThread::TickTerritoryPropagation() {
             for (int32 i = 0; i < FactionCount && i < CellCounts.Num(); ++i) {
                 if (FMythicFactionData *F = FactionDB->GetFactionMutableByIndex(i)) {
                     F->ControlledCellCount = CellCounts[i];
+                    F->bHasHeldTerritory |= CellCounts[i] > 0;
                 }
             }
         }
@@ -606,6 +613,7 @@ void FMythicWorldSimThread::TickIdeologyMetabolism() {
     const double CurrentTime = FPlatformTime::Seconds();
 
     TArray<FMythicWorldEvent> RecentEvents;
+    Fabric->QueryEventsByCategory(0xFFFF, CurrentTime - 30.0, CurrentTime, Settings->IdeologyEventScanCap, RecentEvents);
 
     for (int32 i = 0; i < FactionCount; ++i) {
         FMythicFactionData *F = FactionDB->GetFactionMutableByIndex(i);
@@ -616,19 +624,12 @@ void FMythicWorldSimThread::TickIdeologyMetabolism() {
         FMythicFactionId FId;
         FId.Index = static_cast<uint8>(i);
 
-        Fabric->QueryEventsByCategory(
-            0xFFFF,
-            CurrentTime - 30.0, CurrentTime,
-            Settings->IdeologyEventScanCap,
-            RecentEvents
-            );
-
         float AccumulatedVector[MoralAxisCount] = {};
         int32 RelevantEventCount = 0;
 
         for (const FMythicWorldEvent &EventRef : RecentEvents) {
             const FMythicWorldEvent *Event = &EventRef;
-            if (Event->Significance < Settings->DriftMinSignificance) {
+            if (Event->Significance < Settings->DriftMinSignificance || !Event->MoralVector.HasDirection()) {
                 continue;
             }
             if (Event->PrimaryFaction != FId && Event->SecondaryFaction != FId) {
@@ -688,6 +689,10 @@ void FMythicWorldSimThread::TickFactionEvolution() {
     TArray<int32> AnnihilatedIndices;
 
     TArray<FMythicWorldEvent> FactionEvents;
+    if (Fabric) {
+        const double Now = FPlatformTime::Seconds();
+        Fabric->QueryEventsByCategory(0xFFFF, Now - 60.0, Now, Settings->IdeologyEventScanCap, FactionEvents);
+    }
 
     for (int32 i = 0; i < FactionCount; ++i) {
         FMythicFactionData *F = FactionDB->GetFactionMutableByIndex(i);
@@ -722,7 +727,7 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                    *F->DisplayName.ToString(), F->ControlledCellCount, F->Population);
         }
 
-        if (F->bControlsTerritory &&
+        if (F->bControlsTerritory && F->bHasHeldTerritory &&
             F->ControlledCellCount <= Settings->DevolveCellThreshold &&
             F->MilitaryStrength < 0.1f) {
             F->bControlsTerritory = false;
@@ -741,72 +746,29 @@ void FMythicWorldSimThread::TickFactionEvolution() {
         }
 
 
-        int32 SecondLargestCluster = 0;
-        if (TerritoryGrid) {
-            TArray<FMythicCellCoord> FactionCells;
-            TerritoryGrid->GetFactionCells(FId, 10000, FactionCells);
-
-            if (FactionCells.Num() > 0) {
-                int32 MaxCluster = 0;
-                TSet<int32> VisitedIdx;
-                for (const FMythicCellCoord &Cell : FactionCells) {
-                    int32 CIdx = Cell.Y * TerritoryGrid->GetWidth() + Cell.X;
-                    if (VisitedIdx.Contains(CIdx)) {
-                        continue;
-                    }
-
-                    int32 ClusterSize = 0;
-                    TArray<FMythicCellCoord> Queue;
-                    Queue.Add(Cell);
-                    VisitedIdx.Add(CIdx);
-
-                    while (Queue.Num() > 0) {
-                        FMythicCellCoord Curr = Queue.Pop(EAllowShrinking::No);
-                        ClusterSize++;
-
-                        FMythicCellCoord Neighbors[4] = {
-                            FMythicCellCoord(Curr.X + 1, Curr.Y), FMythicCellCoord(Curr.X - 1, Curr.Y),
-                            FMythicCellCoord(Curr.X, Curr.Y + 1), FMythicCellCoord(Curr.X, Curr.Y - 1)
-                        };
-                        for (const FMythicCellCoord &N : Neighbors) {
-                            if (TerritoryGrid->IsValidCoord(N) && TerritoryGrid->GetDominantFaction(N) == FId) {
-                                int32 NIdx = N.Y * TerritoryGrid->GetWidth() + N.X;
-                                if (!VisitedIdx.Contains(NIdx)) {
-                                    VisitedIdx.Add(NIdx);
-                                    Queue.Add(N);
-                                }
-                            }
-                        }
-                    }
-
-                    if (ClusterSize > MaxCluster) {
-                        SecondLargestCluster = MaxCluster;
-                        MaxCluster = ClusterSize;
-                    }
-                    else if (ClusterSize > SecondLargestCluster) {
-                        SecondLargestCluster = ClusterSize;
-                    }
-                }
-            }
+        if (!CanSplinterRegister(FactionDB->GetRegisteredCount(), FactionDB->GetMaxFactions())
+            || F->Population / 2 < FMath::Max(1, Settings->MinSchismPopulation)) {
+            continue;
         }
-
-        const bool bGeographicSchism = (SecondLargestCluster >= Settings->MinSchismSize / 2);
-
+        TArray<FMythicCellCoord> DetachedRegion;
+        if (TerritoryGrid) {
+            TerritoryGrid->FindDetachedRegion(FId, F->ControlledCellCount, Settings->MinSchismSize / 2, DetachedRegion);
+        }
 
         float InternalDivergence = 0.0f;
         if (Fabric) {
-            const double CurrentTime = FPlatformTime::Seconds();
-            Fabric->QueryEventsByCategory(
-                0xFFFF, CurrentTime - 60.0, CurrentTime,
-                Settings->IdeologyEventScanCap,
-                FactionEvents
-                );
-
+            // Saves from before LastSchismEventId load it as 0, so take it from the recent schism event.
+            for (const auto& Event : FactionEvents) {
+                if (Event.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_SCHISM
+                    && (Event.PrimaryFaction == FId || Event.SecondaryFaction == FId)) {
+                    F->LastSchismEventId = FMath::Max(F->LastSchismEventId, Event.EventId);
+                }
+            }
             float MeanVector[MoralAxisCount] = {};
             int32 EventCount = 0;
             for (const FMythicWorldEvent &EventRef : FactionEvents) {
                 const FMythicWorldEvent *Event = &EventRef;
-                if (Event->PrimaryFaction != FId) {
+                if (Event->PrimaryFaction != FId || Event->EventId <= F->LastSchismEventId || !Event->MoralVector.HasDirection()) {
                     continue;
                 }
                 for (int32 Axis = 0; Axis < MoralAxisCount; ++Axis) {
@@ -830,12 +792,8 @@ void FMythicWorldSimThread::TickFactionEvolution() {
             }
         }
 
-        // The split below moves population, cells and reserves off the parent before the child is registered.
-        // Registering fails once the table is full, so without this the parent is halved every tick forever.
-        const bool bCanRegisterChild = CanSplinterRegister(FactionDB->GetRegisteredCount(), FactionDB->GetMaxFactions());
-
-        if (bCanRegisterChild && ShouldFactionSchism(InternalDivergence, Settings->SchismIdeologyThreshold, bGeographicSchism,
-                                                     F->Population, Settings->MinSchismPopulation)) {
+        if (ShouldFactionSchism(InternalDivergence, Settings->SchismIdeologyThreshold, !DetachedRegion.IsEmpty(),
+                                F->Population, Settings->MinSchismPopulation)) {
             FMythicFactionData NewFaction;
 
             const int32 NewIndex = FactionDB->GetRegisteredCount();
@@ -846,9 +804,10 @@ void FMythicWorldSimThread::TickFactionEvolution() {
             NewFaction.FactionTag = FGameplayTag();
 
             NewFaction.Ideology = F->Ideology;
+            FRandomStream MutationStream(HashCombineFast(GetTypeHash(FId.Index), HashCombineFast(GetTypeHash(NewIndex), F->LastSchismEventId)));
             for (int32 Axis = 0; Axis < MoralAxisCount; ++Axis) {
                 const EMythicMoralAxis AxisEnum = static_cast<EMythicMoralAxis>(Axis);
-                const float Mutation = FMath::FRandRange(
+                const float Mutation = MutationStream.FRandRange(
                     -Settings->SchismIdeologyMutation,
                     Settings->SchismIdeologyMutation
                     );
@@ -859,28 +818,14 @@ void FMythicWorldSimThread::TickFactionEvolution() {
 
             const int32 SplitPop = F->Population / 2;
             NewFaction.Population = SplitPop;
-            F->Population -= SplitPop;
-
-            const int32 SplitCells = F->ControlledCellCount / 2;
-            NewFaction.ControlledCellCount = SplitCells;
-            F->ControlledCellCount -= SplitCells;
-
-            NewFaction.bControlsTerritory = F->bControlsTerritory;
+            NewFaction.bControlsTerritory = false;
             NewFaction.bHasEconomy = F->bHasEconomy;
             NewFaction.bHasCivilianPopulation = F->bHasCivilianPopulation;
             NewFaction.bParticipatesInTrade = F->bParticipatesInTrade;
             NewFaction.bCanNegotiate = F->bCanNegotiate;
-
-            const float TerritoryRatio = (F->ControlledCellCount + SplitCells > 0)
-                ? static_cast<float>(SplitCells) / static_cast<float>(F->ControlledCellCount + SplitCells)
-                : 0.5f;
-            NewFaction.BaseProduction = F->BaseProduction;
-            NewFaction.BaseProduction *= TerritoryRatio;
-
-            const float PopRatio = static_cast<float>(SplitPop) / static_cast<float>(FMath::Max(F->Population + SplitPop, 1));
+            const float PopRatio = static_cast<float>(SplitPop) / F->Population;
             NewFaction.Reserves = F->Reserves;
             NewFaction.Reserves *= PopRatio;
-            F->Reserves *= (1.0f - PopRatio);
 
             NewFaction.DisapproveThreshold = F->DisapproveThreshold;
             NewFaction.CondemnThreshold = F->CondemnThreshold;
@@ -889,6 +834,18 @@ void FMythicWorldSimThread::TickFactionEvolution() {
             FMythicFactionId NewId = FactionDB->RegisterFaction(NewFaction);
 
             if (NewId.IsValid()) {
+                FMythicFactionData* Child = FactionDB->GetFactionMutable(NewId);
+                const int32 SplitCells = TerritoryGrid ? TerritoryGrid->TransferRegion(FId, NewId, DetachedRegion) : 0;
+                const float ProductionShare = F->ControlledCellCount > 0 ? static_cast<float>(SplitCells) / F->ControlledCellCount : PopRatio;
+                Child->BaseProduction = F->BaseProduction;
+                Child->BaseProduction *= ProductionShare;
+                F->BaseProduction *= 1.f - ProductionShare;
+                Child->ControlledCellCount = SplitCells;
+                Child->bHasHeldTerritory = SplitCells > 0;
+                Child->bControlsTerritory = F->bControlsTerritory && SplitCells > 0;
+                F->ControlledCellCount -= SplitCells;
+                F->Population -= SplitPop;
+                F->Reserves *= 1.f - PopRatio;
                 FactionDB->SetRelationship(FId, NewId, EMythicFactionRelation::Hostile);
 
                 for (int32 k = 0; k < FactionCount; ++k) {
@@ -927,7 +884,8 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                     SchismEvent.SecondaryFaction = NewId;
                     SchismEvent.Significance = 1.0f;
                     SchismEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
-                    Fabric->AppendEvent(SchismEvent);
+                    const uint32 EventId = Fabric->AppendEvent(SchismEvent);
+                    Child->LastSchismEventId = F->LastSchismEventId = EventId;
                 }
 
                 UE_LOG(LogMythWorldSim, Log, TEXT("Faction '%s' schism → new faction '%s' (pop=%d, cells=%d)"),
@@ -1005,7 +963,7 @@ void FMythicWorldSimThread::TickSchemeEngine() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_Schemes);
 
     if (SchemeEngine) {
-        SchemeEngine->TickSchemes(1.0f, static_cast<uint32>(TickCount));
+        SchemeEngine->TickSchemes(1.0f, static_cast<uint32>(GetTickCount()));
     }
 }
 

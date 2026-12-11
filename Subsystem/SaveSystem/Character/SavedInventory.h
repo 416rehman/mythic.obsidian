@@ -71,7 +71,8 @@ struct FSerializedInventoryData {
                           const FMythicInventoryRestoreContext &Context = FMythicInventoryRestoreContext());
 
     static bool Deserialize(UMythicInventoryComponent *Component, const FSerializedInventoryData &InData,
-                            const FMythicInventoryRestoreContext &Context = FMythicInventoryRestoreContext());
+                            const FMythicInventoryRestoreContext &Context = FMythicInventoryRestoreContext(),
+                            UObject *ItemOuter = nullptr);
 
     static TArray<int32> ComputeSlotRestoreMapping(const TArray<FSoftObjectPath> &SavedSlotDefs, const TArray<FSoftObjectPath> &TargetSlotDefs);
 };

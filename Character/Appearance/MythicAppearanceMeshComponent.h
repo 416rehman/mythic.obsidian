@@ -12,8 +12,11 @@ class MYTHIC_API UMythicAppearanceMeshComponent : public USkeletalMeshComponent 
     GENERATED_BODY()
 public:
     UMaterialInstanceDynamic* GetPaletteMaterial(int32 Slot, UMaterialInterface* Base);
+    bool ShareAmbientPoseWith(USkeletalMeshComponent& Leader);
+    virtual void GetAdditionalRequiredBonesForLeader(int32 LODIndex, TArray<FBoneIndexType>& InOutRequiredBones) const override;
 private:
     // Outer alone is not a GC reference. GameplayCameras retains original materials
     // as raw pointers while occluded, so mesh lifetime must retain these instances.
     UPROPERTY(Transient) TMap<int32,TObjectPtr<UMaterialInstanceDynamic>> PaletteMaterials;
+    TArray<FBoneIndexType> AmbientLeaderBones;
 };

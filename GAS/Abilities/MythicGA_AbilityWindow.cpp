@@ -5,14 +5,11 @@
 #include "Abilities/Tasks/AbilityTask_WaitInputPress.h"
 #include "Abilities/Tasks/AbilityTask_ApplyRootMotionMoveToForce.h"
 #include "AIController.h"
-#include "AI/Party/PartySubsystem.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
-#include "GameModes/GameState/MythicGameState.h"
-#include "GameModes/MythicTags_Session.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -31,7 +28,6 @@
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Rewards/LootScaling.h"
 #include "Settings/MythicCombatSettings.h"
-#include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "TimerManager.h"
 #include "Misc/ScopeExit.h"
@@ -42,33 +38,6 @@ AMythicPlayerState* AbilityPlayer(AActor* Actor) {
     if (auto* PS=Cast<AMythicPlayerState>(Actor)) return PS;
     const auto* Pawn=Cast<APawn>(Actor);
     return Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
-}
-bool AbilityParty(AActor* Source,AActor* Target) {
-    if (Source==Target) return true;
-    const auto* Owner=AbilityPlayer(Source); if (!Owner || !Source->GetWorld()) return false;
-    if (const auto* Other=AbilityPlayer(Target)) {
-        const auto* Membership=Source->GetWorld()->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
-        FGuid A,B;
-        return Membership && Membership->TryResolveParty(Owner->GetCanonicalPlayerKey(),A) && Membership->TryResolveParty(Other->GetCanonicalPlayerKey(),B) && A==B;
-    }
-    if (const auto* Parties=Source->GetWorld()->GetSubsystem<UMythicPartySubsystem>()) {
-        TArray<FMythicPartyMember> Members; Parties->GetPartyMembers(Owner->GetCanonicalPlayerKey(),Members);
-        for (const auto& Member:Members) if (Member.NPCActor.Get()==Target) return true;
-    }
-    return false;
-}
-bool AbilityHostile(AActor* Source,AActor* Target) {
-    if (!Source || !Target || Source==Target || AbilityParty(Source,Target)) return false;
-    // Anything a player owns answers to the session rules; AI attitude only decides for what nobody owns.
-    const EMythicCombatRelation Relation=UMythicCombatRelationshipLibrary::Resolve(Source,Target);
-    if (Relation!=EMythicCombatRelation::NPC)
-        return FMythicCombatRelationshipRules::IsTargetHostile(Relation,AMythicGameState::ResolveSessionRuleBool(Source->GetWorld(),SESSION_RULE_PVP));
-    const auto* TargetPawn=Cast<APawn>(Target);
-    if (const auto* AI=TargetPawn ? Cast<AAIController>(TargetPawn->GetController()) : nullptr)
-        return AI->GetTeamAttitudeTowards(*Source)==ETeamAttitude::Hostile;
-    const auto* Pawn=Cast<APawn>(Source);
-    const auto* AI=Pawn ? Cast<AAIController>(Pawn->GetController()) : nullptr;
-    return AI && AI->GetTeamAttitudeTowards(*Target)==ETeamAttitude::Hostile;
 }
 bool AbilityLOS(const UWorld* World,FVector From,AActor* Target,AActor* Ignore) {
     if (!World || !Target) return false;
@@ -360,12 +329,13 @@ FMythicAbilitySignal UMythicGA_AbilityWindow::CaptureSignalLineage() const {
     FMythicAbilitySignal Signal; Signal.Generation=CurrentGeneration; Signal.bReaction=bInsideReaction; Signal.bHasReactionLineage=bHasReactionLineage;
     return Signal;
 }
-void UMythicGA_AbilityWindow::DispatchSignal(FName Name,FMythicAbilitySignal Signal) {
+void UMythicGA_AbilityWindow::DispatchSignal(FName Name,FMythicAbilitySignal Signal,const FMythicTerminalKill* TerminalKill) {
     if (!IsWindowAuthority() || !bSequenceStarted || bEnding || ++DispatchCount>512 || Signal.Generation>4) return;
     Signal.Name=Name;
     const FGuid Serial=ActivationId; const auto Previous=CaptureSignalLineage();
     CurrentGeneration=Signal.Generation; bInsideReaction=Signal.bReaction; bHasReactionLineage=Signal.bHasReactionLineage;
     ON_SCOPE_EXIT { if (Serial==ActivationId) { CurrentGeneration=Previous.Generation; bInsideReaction=Previous.bReaction; bHasReactionLineage=Previous.bHasReactionLineage; } };
+    TGuardValue<const FMythicTerminalKill*> Scope(CurrentTerminalKill,TerminalKill);
     OnWindowSignal(Name,Signal);
 }
 bool UMythicGA_AbilityWindow::TrySpendAbilityBudget(FName Key,int32 Count) {
@@ -375,10 +345,15 @@ bool UMythicGA_AbilityWindow::TrySpendAbilityBudget(FName Key,int32 Count) {
     *Remaining-=Count; return true;
 }
 bool UMythicGA_AbilityWindow::TryVisitAbilityTarget(FName Key,AActor* Target,int32 Maximum) {
-    if (!IsWindowAuthority() || !CheckTargetIncarnation(Target) || Key.IsNone() || (Visited.Num()>=16 && !Visited.Contains(Key))) return false;
+    if (!IsWindowAuthority() || Key.IsNone() || (Visited.Num()>=16 && !Visited.Contains(Key))) return false;
+    const bool bTerminalVisit = CurrentTerminalKill && CurrentTerminalKill->IsSameVictim(Target);
+    if (!bTerminalVisit && !CheckTargetIncarnation(Target)) return false;
+    const FRetainedActor* Retained = RetainedActors.Find(Target);
+    const FVisitedTarget Visit{Target, bTerminalVisit ? CurrentTerminalKill->Instance
+        : Retained ? Retained->Instance : FMythicEntityPresentationInstance()};
     auto& Set=Visited.FindOrAdd(Key);
-    if (Set.Contains(Target) || Set.Num()>=FMath::Clamp(Maximum,1,32)) return false;
-    Set.Add(Target); return true;
+    if (Set.Contains(Visit) || Set.Num()>=FMath::Clamp(Maximum,1,32)) return false;
+    Set.Add(Visit); return true;
 }
 void UMythicGA_AbilityWindow::ClearAbilityVisitedSet(FName Key) { if (IsWindowAuthority()) Visited.Remove(Key); }
 float UMythicGA_AbilityWindow::GetAbilityMaxHealth(AActor* Target) const { const auto* ASC=CheckTargetIncarnation(Target) ? AbilityASC(Target) : nullptr; const auto* Life=ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr; return Life ? Life->GetMaxHealth() : 0; }
@@ -393,7 +368,8 @@ bool UMythicGA_AbilityWindow::IsEligibleAbilityTarget(AActor* Target,bool bParty
     const auto* ASC=AbilityASC(Target); const auto* Life=UMythicLifeComponent::FindHealthComponent(Target);
     const auto* Vitals=ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
     if (!ASC || ASC->GetAvatarActor()!=Target || !Life || Life->IsDead() || Life->IsDowned() || !Vitals || Vitals->GetHealth()<=0) return false;
-    if (!(bParty ? AbilityParty(Avatar,Target) : AbilityHostile(Avatar,Target))) return false;
+    if (!(bParty ? UMythicCombatRelationshipLibrary::IsAbilityPartyMember(Avatar, Target)
+        : UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Avatar, Target))) return false;
     return !bRequireLOS || AbilityLOS(GetWorld(),Avatar->GetActorLocation(),Target,Avatar);
 }
 TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery Query,FVector QueryOrigin,FVector Direction) const {
@@ -526,14 +502,21 @@ void UMythicGA_AbilityWindow::HandleActorEvent(const FGameplayEventData* Event,T
     auto* SourceASC=Event->ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
     Signal.Source=SourceASC ? SourceASC->GetAvatarActor() : const_cast<AActor*>(Event->Instigator.Get());
     Signal.Target=const_cast<AActor*>(Event->Target.Get()); Signal.Magnitude=Event->EventMagnitude;
-    if ((Signal.Source && !CheckTargetIncarnation(Signal.Source)) || (Signal.Target && !CheckTargetIncarnation(Signal.Target))) return;
+    const bool bKill = Event->EventTag == GAS_EVENT_KILL;
+    const FMythicTerminalKill* Kill = bKill && Context ? Context->GetTerminalKill(*Event) : nullptr;
+    if (bKill) {
+        const FRetainedActor* Retained = RetainedActors.Find(Signal.Target.Get());
+        if (!Kill || !Kill->bHostile || Signal.Source != WindowAvatar.Get() || Kill->Source.Get() != Signal.Source
+            || !Kill->IsSameVictim(Signal.Target) || (Kill->Presentation.IsValid() && !Kill->Instance.IsValid())
+            || (Retained && Retained->Instance != Kill->Instance)) return;
+    } else if ((Signal.Source && !CheckTargetIncarnation(Signal.Source)) || (Signal.Target && !CheckTargetIncarnation(Signal.Target))) return;
     if (Event->EventTag==GAS_EVENT_DMG_RECEIVED || Event->EventTag==GAS_EVENT_DEATH) Signal.Target=Actor.Get();
-    if (Event->EventTag==GAS_EVENT_KILL && (Signal.Source!=WindowAvatar.Get() || !AbilityHostile(Signal.Source,Signal.Target))) return;
     if (Context) { Signal.Origin=Context->DamageOrigin; Signal.ActivationId=Context->SourceActivationId; Signal.Generation=Context->ReactionGeneration; Signal.bCritical=Context->IsCriticalHit(); }
-    Signal.bDirectWeapon=Signal.Origin==EMythicDamageOrigin::DirectWeapon && Signal.Generation==0 && Signal.Source==Actor.Get() && AbilityHostile(Signal.Source,Signal.Target);
-    Signal.Location=Signal.Target ? Signal.Target->GetActorLocation() : Actor->GetActorLocation();
+    Signal.bDirectWeapon=Signal.Origin==EMythicDamageOrigin::DirectWeapon && Signal.Generation==0 && Signal.Source==Actor.Get()
+        && (Kill || UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Signal.Source, Signal.Target));
+    Signal.Location=Kill ? Kill->Location : (Signal.Target ? Signal.Target->GetActorLocation() : Actor->GetActorLocation());
     TGuardValue<FGameplayEffectContextHandle> Scoped(CurrentOutgoingContext,Event->EventTag==GAS_EVENT_DMG_PRE ? Event->ContextHandle : FGameplayEffectContextHandle());
-    DispatchSignal(Name,Signal);
+    DispatchSignal(Name,Signal,Kill);
 }
 void UMythicGA_AbilityWindow::HandleShieldAbsorption(FGuid Handle,float Amount,const FGameplayEffectContextHandle& Context) {
     const auto* Owned=Shields.FindByPredicate([Handle](const auto& S){ return S.Handle==Handle; });
@@ -541,7 +524,7 @@ void UMythicGA_AbilityWindow::HandleShieldAbsorption(FGuid Handle,float Amount,c
     const auto* Mythic=FMythicGameplayEffectContext::ExtractEffectContext(Context);
     AActor* Target=Owned && Owned->ASC.IsValid() ? Owned->ASC->GetAvatarActor() : nullptr;
     AActor* Source=SourceASC ? SourceASC->GetAvatarActor() : nullptr;
-    if (!Owned || !Mythic || Mythic->DamageOrigin==EMythicDamageOrigin::Periodic || !AbilityHostile(Source,Target)) return;
+    if (!Owned || !Mythic || Mythic->DamageOrigin==EMythicDamageOrigin::Periodic || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Source, Target)) return;
     FMythicAbilitySignal Signal; Signal.bReaction=true; Signal.Actor=Target; Signal.Source=Source; Signal.Target=Target; Signal.ShieldHandle=Handle; Signal.Magnitude=Amount;
     Signal.Origin=Mythic->DamageOrigin; Signal.Generation=Mythic->ReactionGeneration; Signal.bDirectWeapon=Mythic->DamageOrigin==EMythicDamageOrigin::DirectWeapon && Mythic->ReactionGeneration==0;
     DispatchSignal(TEXT("Shield.Absorbed"),Signal);
@@ -553,7 +536,7 @@ bool UMythicGA_AbilityWindow::ModifyAbilityOutgoingHit(float Multiplier) {
 }
 void UMythicGA_AbilityWindow::HandleLootCredit(const FMythicLootCreditContext& Credit,FLootTierBonus& Bonus) {
     const auto* PS=AbilityPlayer(WindowAvatar.Get());
-    if (!IsWindowAuthority() || !PS || Credit.CreditedTo.Get()!=PS->GetPlayerController() || !Credit.IsGenuineEnemyDeath() || !CheckTargetIncarnation(Credit.Victim.Get()) || !AbilityHostile(WindowAvatar.Get(),Credit.Victim.Get())) return;
+    if (!IsWindowAuthority() || !PS || Credit.CreditedTo.Get()!=PS->GetPlayerController() || !Credit.IsGenuineEnemyDeath() || !CheckTargetIncarnation(Credit.Victim.Get()) || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(WindowAvatar.Get(), Credit.Victim.Get())) return;
     TGuardValue<const FMythicLootCreditContext*> ScopedCredit(CurrentLootCredit,&Credit);
     TGuardValue<FLootTierBonus*> ScopedBonus(CurrentLootBonus,&Bonus);
     FMythicAbilitySignal Signal; Signal.bReaction=true; Signal.bHasReactionLineage=false; Signal.Receipt=Credit.Receipt; Signal.Target=Credit.Victim.Get(); Signal.Actor=Credit.Victim.Get(); Signal.Source=WindowAvatar.Get();

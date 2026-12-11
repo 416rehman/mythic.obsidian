@@ -18,8 +18,14 @@ void UItemizationSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
 
     AssetManager.GetPrimaryAssetIdList(UMythicAssetManager::ItemDefinitionType, this->AllItemDefIds);
 
-    AssetManager.LoadPrimaryAssets(AllItemDefIds, TArray<FName>(),
-                                   FStreamableDelegate::CreateUObject(this, &UItemizationSubsystem::OnAllItemDefsLoaded));
+    TArray<FSoftObjectPath> Paths;
+    AssetManager.GetPrimaryAssetPathList(UMythicAssetManager::ItemDefinitionType, Paths);
+    if (Paths.IsEmpty()) {
+        OnAllItemDefsLoaded();
+        return;
+    }
+    DefinitionLoad = AssetManager.GetStreamableManager().RequestAsyncLoad(Paths,
+        FStreamableDelegate::CreateUObject(this, &UItemizationSubsystem::OnAllItemDefsLoaded));
 
     UE_LOG(Myth, Log, TEXT("Waiting for item defs to load"));
 }
@@ -32,7 +38,7 @@ void UItemizationSubsystem::OnAllItemDefsLoaded() {
     CachedCraftableItems.Reset();
     CachedCraftableItemsByType.Reset();
 
-    TSet<FPrimaryAssetId> RequiredItemAssets;
+    TSet<FSoftObjectPath> RequiredItemAssets;
 
     for (const FPrimaryAssetId &AssetId : AllItemDefIds) {
         auto UObject = AssetManager.GetPrimaryAssetObject(AssetId);
@@ -55,11 +61,8 @@ void UItemizationSubsystem::OnAllItemDefsLoaded() {
             CachedCraftableItemsByType.FindOrAdd(ItemDef->ItemType).Add(ItemDef);
 
             for (const auto &Requirement : CraftableFragment->CraftingRequirements) {
-                if (!Requirement.RequiredItem.IsNull()) {
-                    FPrimaryAssetId RequiredAssetId = Requirement.RequiredItem->GetPrimaryAssetId();
-                    if (RequiredAssetId.IsValid()) {
-                        RequiredItemAssets.Add(RequiredAssetId);
-                    }
+                if (!Requirement.RequiredItem.IsNull() && !Requirement.RequiredItem.IsValid()) {
+                    RequiredItemAssets.Add(Requirement.RequiredItem.ToSoftObjectPath());
                 }
             }
         }
@@ -67,15 +70,11 @@ void UItemizationSubsystem::OnAllItemDefsLoaded() {
 
     BeginCreationClosurePrewarm();
 
-    RequiredItemAssets = RequiredItemAssets.Difference(TSet<FPrimaryAssetId>(AllItemDefIds));
-
     if (RequiredItemAssets.Num() > 0) {
         UE_LOG(Myth, Log, TEXT("Loading %d additional crafting requirement assets"), RequiredItemAssets.Num());
 
-        TArray<FPrimaryAssetId> RequiredItemArray = RequiredItemAssets.Array();
-
-        AssetManager.LoadPrimaryAssets(RequiredItemArray, TArray<FName>(),
-                                       FStreamableDelegate::CreateUObject(this, &UItemizationSubsystem::OnCraftingRequirementsLoaded));
+        RequirementLoad = AssetManager.GetStreamableManager().RequestAsyncLoad(RequiredItemAssets.Array(),
+            FStreamableDelegate::CreateUObject(this, &UItemizationSubsystem::OnCraftingRequirementsLoaded));
     }
     else {
         ProcessCraftingRequirements();
@@ -165,8 +164,6 @@ void UItemizationSubsystem::OnCraftingRequirementsLoaded() {
 }
 
 void UItemizationSubsystem::ProcessCraftingRequirements() {
-    UMythicAssetManager &AssetManager = UMythicAssetManager::Get();
-
     CraftingIngredientsIds.Reset();
 
     for (UItemDefinition *ItemDef : CachedItemDefs) {
@@ -178,14 +175,6 @@ void UItemizationSubsystem::ProcessCraftingRequirements() {
             if (auto CraftableFragment = Cast<UCraftableFragment>(ItemDef->Fragments[i])) {
                 for (const auto &Requirement : CraftableFragment->CraftingRequirements) {
                     UItemDefinition *RequirementItem = Requirement.RequiredItem.Get();
-                    if (!RequirementItem) {
-                        FPrimaryAssetId RequiredAssetId = Requirement.RequiredItem->GetPrimaryAssetId();
-                        if (RequiredAssetId.IsValid()) {
-                            auto RequiredObject = AssetManager.GetPrimaryAssetObject(RequiredAssetId);
-                            RequirementItem = Cast<UItemDefinition>(RequiredObject);
-                        }
-                    }
-
                     if (!RequirementItem) {
                         UE_LOG(Myth, Error, TEXT("Item %s has an unloaded/invalid requirement: %s"),
                                *ItemDef->GetName(), *Requirement.RequiredItem.ToString());
@@ -207,8 +196,18 @@ void UItemizationSubsystem::Deinitialize() {
     PendingCreationClosureCount = 0;
     FailedCreationClosureCount = 0;
     bCreationClosurePrewarmComplete = false;
-    UMythicAssetManager &AssetManager = UMythicAssetManager::Get();
-    AssetManager.UnloadPrimaryAssets(AllItemDefIds);
+    if (DefinitionLoad) {
+        DefinitionLoad->CancelHandle();
+        DefinitionLoad.Reset();
+    }
+    if (RequirementLoad) {
+        RequirementLoad->CancelHandle();
+        RequirementLoad.Reset();
+    }
+    CachedItemDefs.Reset();
+    CachedCraftableItems.Reset();
+    CachedCraftableItemsByType.Reset();
+    CraftingIngredientsIds.Reset();
     Super::Deinitialize();
 }
 

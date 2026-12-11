@@ -32,6 +32,9 @@ bool FMythicNameplateIconToken::IsRenderable() const {
 }
 
 UMythicNameplateVisualStyle::UMythicNameplateVisualStyle() {
+    if (IsRunningDedicatedServer()) {
+        return;
+    }
     static ConstructorHelpers::FObjectFinder<UObject> IdentityFontObject(
         TEXT("/Game/Mythic/UI/Fonts/LeagueSpartan/LeagueSpartan-SemiBold_Font.LeagueSpartan-SemiBold_Font"));
     static ConstructorHelpers::FObjectFinder<UObject> SecondaryFontObject(

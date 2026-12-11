@@ -8,8 +8,10 @@
 #include "GameFramework/Pawn.h"
 #include "Mythic.h"
 #include "MythicContainerStock.h"
+#include "Itemization/ItemizationSubsystem.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Player/MythicPlayerController.h"
 #include "Rewards/LootReward.h"
@@ -42,7 +44,12 @@ void AMythicStorageContainer::BeginPlay() {
         return;
     }
 
-    ServerStock();
+    UItemizationSubsystem *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(GetGameInstance());
+    if (!StockTables.IsEmpty() && Items && !Items->AreItemCreationClosuresPrewarmed()) {
+        InitialStockReady = Items->OnItemCreationClosuresPrewarmed().AddUObject(this, &ThisClass::OnInitialStockReady);
+    } else {
+        ServerStock();
+    }
 
     if (RestockIntervalSeconds > 0.0f) {
         GetWorldTimerManager().SetTimer(RestockTimer, this, &AMythicStorageContainer::ServerRestockTick,
@@ -51,9 +58,24 @@ void AMythicStorageContainer::BeginPlay() {
 }
 
 void AMythicStorageContainer::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    CancelPendingInitialStock();
     Openers.Empty();
     GetWorldTimerManager().ClearTimer(RestockTimer);
     Super::EndPlay(EndPlayReason);
+}
+
+void AMythicStorageContainer::CancelPendingInitialStock() {
+    if (InitialStockReady.IsValid()) {
+        if (UItemizationSubsystem *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(GetGameInstance())) {
+            Items->OnItemCreationClosuresPrewarmed().Remove(InitialStockReady);
+        }
+        InitialStockReady.Reset();
+    }
+}
+
+void AMythicStorageContainer::OnInitialStockReady(bool, int32) {
+    CancelPendingInitialStock();
+    ServerStock();
 }
 
 bool AMythicStorageContainer::IsEmpty() const {
@@ -76,7 +98,7 @@ void AMythicStorageContainer::ServerRestockTick() {
 }
 
 int32 AMythicStorageContainer::ServerStock() {
-    if (!HasAuthority() || StockTables.Num() == 0 || !ContainerInventory) {
+    if (!HasAuthority() || StockTables.Num() == 0 || !ContainerInventory || InitialStockReady.IsValid()) {
         return 0;
     }
 
@@ -118,16 +140,29 @@ int32 AMythicStorageContainer::ServerStock() {
             if (!Def) {
                 continue;
             }
-            AMythicWorldItem *Overflow = LootManager->CreateAndGive(Def, Roll.Quantity, this, nullptr, StockItemLevel);
-            if (Overflow) {
-                Overflow->Destroy();
+            UMythicInventoryComponent *Inventory = GetInventoryForItemDefinition(Def);
+            if (!Inventory) {
+                UE_LOG(Myth, Warning, TEXT("%s cannot stock item type %s"), *GetName(), *Def->ItemType.ToString());
+                continue;
+            }
+            UMythicItemInstance *Item = LootManager->Create(Def, Roll.Quantity, nullptr, FMath::Max(1, StockItemLevel));
+            if (!Item) {
+                continue;
+            }
+            const int32 Quantity = Item->GetStacks();
+            const int32 Inserted = Inventory->AddToAnySlot(Item);
+            if (Inserted > 0) {
+                Inventory->NotifyOwnerItemAcquired(Def, Inserted);
+                ++Added;
+            }
+            if (Inserted < Quantity) {
+                Item->Destroy();
                 UE_LOG(Myth, Warning,
                        TEXT("%s: stock overflowed while adding %s — the container is full. Stopping this pass; give it "
                             "more slots or lower the table's MaxItems."),
                        *GetName(), *Def->GetName());
                 return Added;
             }
-            ++Added;
         }
     }
 
@@ -248,5 +283,7 @@ void AMythicStorageContainer::DeserializeCustomData(const TArray<uint8> &InCusto
 
     if (Ar.IsError() || !FSerializedInventoryData::Deserialize(ContainerInventory, Data)) {
         UE_LOG(MythSaveLoad, Error, TEXT("Storage container inventory restore failed closed"));
+    } else {
+        CancelPendingInitialStock();
     }
 }

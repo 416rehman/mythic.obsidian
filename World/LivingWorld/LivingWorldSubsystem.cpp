@@ -7,6 +7,8 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
@@ -32,15 +34,47 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicMassHumanoidView.h"
+#include "Debug/MythicLivingWorldDecisionHistory.h"
+#include "Mass/Processors/CreatureEcologyProcessor.h"
+#include "Mass/Processors/TravelerSpawnerProcessor.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityQuery.h"
 #include "MassExecutionContext.h"
 #include "Async/Async.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "VisualLogger/VisualLogger.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameStateBase.h"
+
+namespace {
+constexpr float EncounterRecoverySeconds = 32.0f;
+constexpr int32 MaxRecentEncounters = 256;
+
+float DecayEncounterStrain(float Strain, double Elapsed) {
+    return FMath::Max(0.0f, Strain - static_cast<float>(FMath::Max(0.0, Elapsed)) / EncounterRecoverySeconds);
+}
+
+FMythicEntityId GetEncounterEntityId(const AActor &Actor) {
+    const auto *Presentation = Actor.FindComponentByClass<UMythicEntityPresentationComponent>();
+    return Presentation ? Presentation->GetAuthorityEntityId() : FMythicEntityId();
+}
+
+void RollNpcPossessions(uint32 Seed, FMythicResidentRecord &Resident) {
+    FRandomStream Random(HashCombine(Seed, 0xB34A2705u));
+    for (const FMythicResidentPossessionRule &Rule : GetDefault<UMythicDeveloperSettings>()->ResidentPossessions) {
+        if (Rule.Item.IsNull() || (Rule.Role.IsValid() && !Resident.RoleTag.MatchesTag(Rule.Role))
+            || Random.FRand() >= Rule.Chance) {
+            continue;
+        }
+        const int32 Min = FMath::Clamp(Rule.MinQuantity, 1, 64);
+        const int32 Max = FMath::Clamp(Rule.MaxQuantity, Min, 64);
+        Resident.Possessions.Add({Rule.Item.ToSoftObjectPath(), Random.RandRange(Min, Max)});
+    }
+}
+}
 
 bool UMythicLivingWorldSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     return true;
@@ -62,19 +96,45 @@ void UMythicLivingWorldSubsystem::Initialize(FSubsystemCollectionBase &Collectio
 
     InitializeSharedData();
 
-    const UWorld *World = GetWorld();
-    if (World && World->GetNetMode() == NM_Client) {
-        UE_LOG(LogMythLivingWorld, Log,
-               TEXT("Living World Subsystem on a client — skipping local simulation (sim is authority-only; client reads replicated proxies + chronicle relay)."
-               ));
-    }
-    else {
-        StartSimulation();
-        PreloadResidentPossessions();
-        WarmEmbodimentPools();
+    LoadCreatureSpecies();
+    LoadCreaturePresentation();
+    FWorldDelegates::OnWorldInitializedActors.AddUObject(this, &ThisClass::OnWorldReady);
+    FWorldDelegates::OnWorldBeginTearDown.AddUObject(this, &ThisClass::OnWorldTearDown);
+}
+
+void UMythicLivingWorldSubsystem::OnWorldReady(const FActorsInitializedParams &Params) {
+    UWorld *World = Params.World;
+    if (!World || World->GetGameInstance() != GetGameInstance() || !World->IsGameWorld()
+        || !World->GetAuthGameMode() || World->GetNetMode() == NM_Client || SimulationWorld == World) {
+        return;
     }
 
-    UE_LOG(LogMythLivingWorld, Log, TEXT("Living World Subsystem initialized successfully."));
+    if (UWorld *PreviousWorld = SimulationWorld.Get()) {
+        OnWorldTearDown(PreviousWorld);
+    }
+    SimulationWorld = World;
+    FActorSpawnParameters SpawnParams;
+    SpawnParams.Name = TEXT("MythicLivingWorldReplicator");
+    Replicator = World->SpawnActor<AMythicLivingWorldReplicator>(SpawnParams);
+    if (!bAuthorityAssetsLoaded) {
+        LoadCreatureEmbodiments();
+        LoadCreatureInteractions();
+        PreloadResidentPossessions();
+        bAuthorityAssetsLoaded = true;
+    }
+    WarmEmbodimentPools();
+    StartSimulation();
+}
+
+void UMythicLivingWorldSubsystem::OnWorldTearDown(UWorld *World) {
+    if (SimulationWorld != World) {
+        return;
+    }
+    StopSimulation();
+    SimulationWorld.Reset();
+    EmbodiedActors.Reset();
+    EmbodimentPool.Reset();
+    Replicator = nullptr;
 }
 
 void UMythicLivingWorldSubsystem::WarmEmbodimentPools() {
@@ -89,18 +149,285 @@ void UMythicLivingWorldSubsystem::WarmEmbodimentPools() {
         }
     }
     WarmEmbodimentPool(HumanoidClass, Settings->EmbodimentPoolWarmCount);
+}
 
-    UClass *CreatureClass = Settings->EmbodiedCreatureClass.LoadSynchronous();
-    if (AMythicCreatureCharacter::CanUseEmbodimentClass(CreatureClass)) {
-        WarmEmbodimentPool(CreatureClass, Settings->EmbodimentPoolWarmCount);
+void UMythicLivingWorldSubsystem::LoadCreatureSpecies() {
+    TArray<const FMythicCreatureSpeciesRow *> Rows;
+    if (Settings->CreatureSpeciesTable.IsNull()) {
+        for (const FMythicCreatureSpeciesRow &Row : MythicCreatureDefaults::GetCodeDefaultSpecies()) {
+            Rows.Add(&Row);
+        }
+    } else if (UDataTable *Table = Settings->CreatureSpeciesTable.LoadSynchronous();
+               Table && Table->GetRowStruct() == FMythicCreatureSpeciesRow::StaticStruct()) {
+        LoadedCreatureSpeciesTable = Table;
+        Table->ForeachRow<FMythicCreatureSpeciesRow>(TEXT("Creature species catalog"),
+            [&](const FName &, const FMythicCreatureSpeciesRow &Row) { Rows.Add(&Row); });
     }
+
+    TMap<uint8, int32> IdCounts;
+    TMap<FGameplayTag, int32> TagCounts;
+    for (const FMythicCreatureSpeciesRow *Row : Rows) {
+        ++IdCounts.FindOrAdd(Row->SpeciesId);
+        ++TagCounts.FindOrAdd(Row->SpeciesTag);
+    }
+    for (const FMythicCreatureSpeciesRow *Row : Rows) {
+        if (Row->SpeciesId == 0 || !Row->SpeciesTag.IsValid() || IdCounts.FindRef(Row->SpeciesId) != 1
+            || TagCounts.FindRef(Row->SpeciesTag) != 1) {
+            UE_LOG(LogMythLivingWorld, Warning, TEXT("Creature species %d (%s) has an invalid or duplicate identity."),
+                static_cast<int32>(Row->SpeciesId), *Row->SpeciesTag.ToString());
+            continue;
+        }
+        CreatureSpeciesRows.Add(Row->SpeciesId, Row);
+        CreatureSpeciesIds.Add(Row->SpeciesTag, Row->SpeciesId);
+        if (Row->Habitat == EMythicCreatureHabitat::Domestic) {
+            if (Row->DomesticAnimalsPerAnchor > 0) {
+                DomesticCreatureSpecies.Add(Row);
+            }
+        } else {
+            WildCreatureSpecies.FindOrAdd(Row->Biome).Add(Row);
+        }
+    }
+    const auto BySpeciesId = [](const FMythicCreatureSpeciesRow &A, const FMythicCreatureSpeciesRow &B) {
+        return A.SpeciesId < B.SpeciesId;
+    };
+    DomesticCreatureSpecies.Sort(BySpeciesId);
+    for (auto &Entry : WildCreatureSpecies) {
+        Entry.Value.Sort(BySpeciesId);
+    }
+}
+
+void UMythicLivingWorldSubsystem::LoadCreatureEmbodiments() {
+    for (const auto &Entry : CreatureSpeciesRows) {
+        const FMythicCreatureSpeciesRow *Row = Entry.Value;
+        if (Row->EmbodimentClass.IsNull()) {
+            continue;
+        }
+        UClass *Class = Row->EmbodimentClass.LoadSynchronous();
+        if (!AMythicCreatureCharacter::CanUseEmbodimentClass(Class)) {
+            UE_LOG(LogMythLivingWorld, Warning, TEXT("Creature species %s has no ready mesh and animation class."),
+                *Row->SpeciesTag.ToString());
+            continue;
+        }
+        CreatureEmbodimentClasses.Add(Row->SpeciesId, Class);
+    }
+}
+
+const FMythicCreatureSpeciesRow *UMythicLivingWorldSubsystem::FindCreatureSpecies(uint8 SpeciesId) const {
+    return CreatureSpeciesRows.FindRef(SpeciesId);
+}
+
+const FMythicCreatureSpeciesRow *UMythicLivingWorldSubsystem::FindCreatureSpecies(FGameplayTag SpeciesTag) const {
+    return FindCreatureSpecies(CreatureSpeciesIds.FindRef(SpeciesTag));
+}
+
+uint16 UMythicLivingWorldSubsystem::AllocateCreaturePackId() {
+    const uint16 PackId = NextCreaturePackId++;
+    if (NextCreaturePackId == 0) {
+        NextCreaturePackId = 1;
+    }
+    return PackId;
+}
+
+void UMythicLivingWorldSubsystem::LoadCreaturePresentation() {
+    const auto &Reference = GetDefault<UMythicDeveloperSettings>()->CreaturePresentationTable;
+    if (Reference.IsNull()) {
+        return;
+    }
+    UDataTable *Table = Reference.LoadSynchronous();
+    if (!Table || Table->GetRowStruct() != FMythicCreaturePresentationRow::StaticStruct()) {
+        UE_LOG(LogMythLivingWorld, Warning, TEXT("Could not load creature presentation table %s."), *Reference.ToString());
+        return;
+    }
+    LoadedCreaturePresentationTable = Table;
+    TSet<uint8> SeenSpecies;
+    Table->ForeachRow<FMythicCreaturePresentationRow>(TEXT("Creature presentation catalog"),
+        [this, &SeenSpecies](const FName &Name, const FMythicCreaturePresentationRow &Row) {
+            bool bDuplicate = false;
+            SeenSpecies.Add(Row.SpeciesId, &bDuplicate);
+            if (bDuplicate) {
+                CreaturePresentationRows.Remove(Row.SpeciesId);
+            }
+            if (bDuplicate || !CreatureSpeciesRows.Contains(Row.SpeciesId)) {
+                UE_LOG(LogMythLivingWorld, Warning, TEXT("Creature presentation row %s has unknown or duplicate species %u."),
+                    *Name.ToString(), static_cast<uint32>(Row.SpeciesId));
+                return;
+            }
+            CreaturePresentationRows.Add(Row.SpeciesId, &Row);
+        });
+}
+
+const FMythicCreaturePresentationRow *UMythicLivingWorldSubsystem::FindCreaturePresentation(uint8 SpeciesId) const {
+    return CreaturePresentationRows.FindRef(SpeciesId);
+}
+
+void UMythicLivingWorldSubsystem::LoadCreatureInteractions() {
+    TArray<const FMythicCreatureSpeciesRow *> Species;
+    CreatureSpeciesRows.GenerateValueArray(Species);
+    const auto *Developer = GetDefault<UMythicDeveloperSettings>();
+    CreatureAggressionMatrix.Build(Settings->CreatureAggressionMatrix.LoadSynchronous(), Species, Developer->CreatureInteractionRules);
+}
+
+FMythicCreatureInteraction UMythicLivingWorldSubsystem::GetCreatureInteraction(uint8 ObserverSpecies, uint8 TargetSpecies) const {
+    return CreatureAggressionMatrix.Get(ObserverSpecies, TargetSpecies);
+}
+
+FMythicCreatureEcologyState UMythicLivingWorldSubsystem::ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const {
+    FMythicCreatureEcologyState State;
+    State.Aggression = Actor.GetCurrentAggression();
+    const UWorld *World = Actor.GetWorld();
+    if (!World || !Actor.HasAuthority()) {
+        return State;
+    }
+    const FMassEntityHandle Entity = Actor.GetCreatureMassHandle();
+    if (!Entity.IsSet()) {
+        if (Actor.DirectHungerUpdatedAt >= 0.0) {
+            const float TimeSinceUpdate = static_cast<float>(World->GetTimeSeconds() - Actor.DirectHungerUpdatedAt);
+            State.Hunger = FMath::Clamp(Actor.DirectHunger + TimeSinceUpdate * UMythicCreatureEcologyProcessor::HungerPerSecond, 0.0f, 1.0f);
+        }
+        return State;
+    }
+    const auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (!Settings || !Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) {
+        return State;
+    }
+    const FMassEntityManager &Manager = Mass->GetEntityManager();
+    const FMythicCreatureFragment *Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
+    const FMythicIdentityFragment *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
+    if (!Creature || !Identity) {
+        return State;
+    }
+    const FMythicCellCoord Cell = TerritoryGrid ? TerritoryGrid->WorldToCell(Actor.GetActorLocation()) : Identity->Cell;
+    State.bNearHome = UMythicCreatureEcologyProcessor::IsNearDen(*Creature, Cell);
+    State.Hunger = Creature->Hunger < 0.0f ? UMythicCreatureEcologyProcessor::InitialHunger(Identity->EntityId) : Creature->Hunger;
+    State.Pressure = FMath::Max(Creature->EcologicalPressure, Creature->HerdThreat);
+    State.Aggression = Creature->CurrentAggression;
+    if (!Creature->IsDomestic() && Cell != Identity->Cell) {
+        State.Aggression = UMythicCreatureEcologyProcessor::ComputeTerritorialAggression(
+            Creature->BaseAggression, State.bNearHome, Settings->TerritorialAggressionBoost);
+    }
+    return State;
+}
+
+void UMythicLivingWorldSubsystem::RecordCreaturePredation(AMythicCreatureCharacter &Predator) {
+    auto *World = Predator.GetWorld();
+    if (!World || !Predator.HasAuthority()) {
+        return;
+    }
+    constexpr float HungerPerMeal = .65f;
+    const FMassEntityHandle Entity = Predator.GetCreatureMassHandle();
+    if (!Entity.IsSet()) {
+        Predator.DirectHunger = FMath::Max(0.0f, ReadCreatureEcology(Predator).Hunger - HungerPerMeal);
+        Predator.DirectHungerUpdatedAt = World->GetTimeSeconds();
+        return;
+    }
+    auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (Mass && Mass->GetEntityManager().IsEntityValid(Entity)) {
+        if (auto *Creature = Mass->GetMutableEntityManager().GetFragmentDataPtr<FMythicCreatureFragment>(Entity)) {
+            if (Creature->Hunger < 0.0f) {
+                const auto *Identity = Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
+                Creature->Hunger = Identity ? UMythicCreatureEcologyProcessor::InitialHunger(Identity->EntityId) : 0.0f;
+            }
+            Creature->Hunger = FMath::Max(0.0f, Creature->Hunger - HungerPerMeal);
+        }
+    }
+}
+
+void UMythicLivingWorldSubsystem::RecordEncounterDamage(AActor &Source, AActor &Victim, float HealthLostFraction, bool bLethal) {
+    UWorld *World = Victim.GetWorld();
+    if (!World || Source.GetWorld() != World || &Source == &Victim || !Victim.HasAuthority()
+        || !IsSystemActive() || HealthLostFraction <= 0.0f) {
+        return;
+    }
+    const FMythicEntityId SourceId = GetEncounterEntityId(Source);
+    const FMythicEntityId VictimId = GetEncounterEntityId(Victim);
+    if (!SourceId.IsValid() || !VictimId.IsValid() || SourceId == VictimId) {
+        return;
+    }
+    if (RecentEncounterWorld.Get() != World) {
+        RecentEncounterWorld = World;
+        RecentEncounters.Reset();
+    }
+
+    const double Now = World->GetTimeSeconds();
+    const auto AddStrain = [this, Now](const FMythicEntityId &Entity, float Amount) {
+        if (FRecentEncounter *Existing = RecentEncounters.Find(Entity)) {
+            Existing->Strain = FMath::Min(1.0f, DecayEncounterStrain(Existing->Strain, Now - Existing->UpdatedAt) + Amount);
+            Existing->UpdatedAt = Now;
+            return;
+        }
+        if (RecentEncounters.Num() >= MaxRecentEncounters) {
+            FMythicEntityId Oldest;
+            double OldestTime = TNumericLimits<double>::Max();
+            for (const auto &Entry : RecentEncounters) {
+                if (Entry.Value.UpdatedAt < OldestTime) {
+                    Oldest = Entry.Key;
+                    OldestTime = Entry.Value.UpdatedAt;
+                }
+            }
+            RecentEncounters.Remove(Oldest);
+        }
+        RecentEncounters.Add(Entity, FRecentEncounter{Amount, Now});
+    };
+    const float DamageShare = FMath::Min(1.0f, HealthLostFraction);
+    AddStrain(SourceId, 0.07f + 0.16f * DamageShare + (bLethal ? 0.12f : 0.0f));
+    AddStrain(VictimId, 0.10f + 0.43f * DamageShare);
+
+    if (const auto *Animal = Cast<AMythicCreatureCharacter>(&Victim); Animal && Animal->GetCreatureMassHandle().IsSet()) {
+        if (auto *Mass = World->GetSubsystem<UMassEntitySubsystem>()) {
+            FMassEntityManager &Manager = Mass->GetMutableEntityManager();
+            const FMassEntityHandle Entity = Animal->GetCreatureMassHandle();
+            if (Manager.IsEntityValid(Entity)) {
+                const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
+                auto *Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
+                if (Identity && Identity->EntityId == VictimId && Creature && Creature->PackId != 0) {
+                    Creature->HerdThreat = FMath::Min(1.0f, Creature->HerdThreat + 0.25f + 0.55f * DamageShare);
+                }
+            }
+        }
+    }
+}
+
+float UMythicLivingWorldSubsystem::ReadRecentEncounterStrain(const AActor &Actor) const {
+    const UWorld *World = Actor.GetWorld();
+    if (RecentEncounters.IsEmpty() || !World || RecentEncounterWorld.Get() != World || !Actor.HasAuthority()) {
+        return 0.0f;
+    }
+    const FRecentEncounter *Recent = RecentEncounters.Find(GetEncounterEntityId(Actor));
+    return Recent ? DecayEncounterStrain(Recent->Strain, World->GetTimeSeconds() - Recent->UpdatedAt) : 0.0f;
+}
+
+TConstArrayView<const FMythicCreatureSpeciesRow *> UMythicLivingWorldSubsystem::FindWildCreatureSpecies(EMythicBiome Biome) const {
+    const auto *Rows = WildCreatureSpecies.Find(Biome);
+    return Rows ? TConstArrayView<const FMythicCreatureSpeciesRow *>(*Rows) : TConstArrayView<const FMythicCreatureSpeciesRow *>();
+}
+
+UClass *UMythicLivingWorldSubsystem::FindCreatureEmbodimentClass(uint8 SpeciesId) const {
+    return CreatureEmbodimentClasses.FindRef(SpeciesId).Get();
+}
+
+UClass *UMythicLivingWorldSubsystem::FindCreatureEmbodimentClass(FGameplayTag SpeciesTag) const {
+    return FindCreatureEmbodimentClass(CreatureSpeciesIds.FindRef(SpeciesTag));
 }
 
 void UMythicLivingWorldSubsystem::Deinitialize() {
     UE_LOG(LogMythLivingWorld, Log, TEXT("Living World Subsystem deinitializing..."));
 
+    FWorldDelegates::OnWorldInitializedActors.RemoveAll(this);
+    FWorldDelegates::OnWorldBeginTearDown.RemoveAll(this);
     StopSimulation();
+    SimulationWorld.Reset();
+    RecentEncounters.Reset();
+    RecentEncounterWorld.Reset();
     ResidentPossessionLoad.Reset();
+    CreatureEmbodimentClasses.Reset();
+    CreatureSpeciesIds.Reset();
+    CreatureSpeciesRows.Reset();
+    CreaturePresentationRows.Reset();
+    CreatureAggressionMatrix = {};
+    WildCreatureSpecies.Reset();
+    DomesticCreatureSpecies.Reset();
+    LoadedCreatureSpeciesTable = nullptr;
+    LoadedCreaturePresentationTable = nullptr;
 
     CausalFabric = nullptr;
     FactionDB = nullptr;
@@ -128,12 +455,43 @@ bool UMythicLivingWorldSubsystem::IsSystemActive() const {
         && SimThread->IsRunning();
 }
 
+#if WITH_GAMEPLAY_DEBUGGER
+static TSharedPtr<FMythicLivingWorldDecisionHistory> FindBodyWatch(UWorld* World, FMassEntityHandle Entity) {
+    if (!World || !FMythicLivingWorldDecisionHistory::HasWatches(*World)) return nullptr;
+    const auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) return nullptr;
+    const auto* Identity = Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
+    return Identity ? FMythicLivingWorldDecisionHistory::Find(*World, Identity->EntityId) : nullptr;
+}
+#endif
+
 void UMythicLivingWorldSubsystem::RegisterEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor) {
     EmbodiedActors.Add(Entity, Actor);
+    if (Actor && !Actor->IsA<AMythicCreatureCharacter>()) {
+        if (auto* Interest = UWorld::GetSubsystem<UMythicMassHumanoidInterestSubsystem>(Actor->GetWorld())) {
+            Interest->RegisterBody(Entity, *Actor);
+        }
+    }
+    if (Actor) {
+        UE_VLOG_LOCATION(Actor, LogMythLivingWorld, Log, Actor->GetActorLocation(), 45.f,
+                         FColor::Green, TEXT("Embodied Mass entity %s"), *Entity.DebugGetDescription());
+    }
+#if WITH_GAMEPLAY_DEBUGGER
+    if (auto Watch = FindBodyWatch(GetWorld(), Entity)) {
+        Watch->Record(TEXT("Body registry"), FString::Printf(TEXT("Registered actor %s"), *GetNameSafe(Actor)));
+    }
+#endif
 }
 
 void UMythicLivingWorldSubsystem::UnregisterEmbodiedActor(FMassEntityHandle Entity) {
-    EmbodiedActors.Remove(Entity);
+    if (auto* Interest = UWorld::GetSubsystem<UMythicMassHumanoidInterestSubsystem>(GetWorld())) {
+        Interest->UnregisterBody(Entity);
+    }
+    if (EmbodiedActors.Remove(Entity) > 0) {
+#if WITH_GAMEPLAY_DEBUGGER
+        if (auto Watch = FindBodyWatch(GetWorld(), Entity)) Watch->Record(TEXT("Body registry"), TEXT("Unregistered active actor"));
+#endif
+    }
 }
 
 AMythicNPCCharacter *UMythicLivingWorldSubsystem::FindEmbodiedActor(FMassEntityHandle Entity) const {
@@ -149,7 +507,7 @@ AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(UClass *A
         return nullptr;
     }
     UWorld *World = GetWorld();
-    if (!World) {
+    if (!World || World->GetNetMode() == NM_Client) {
         return nullptr;
     }
 
@@ -172,9 +530,9 @@ AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(UClass *A
 
     FActorSpawnParameters SpawnInfo;
     SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    // Only these runtime embodiments opt out of map actor loading; authored NPCs
-    // retain their class defaults. Apply before construction/network initialization.
-    SpawnInfo.CustomPreSpawnInitialization = [](AActor* Actor) { Actor->bNetLoadOnClient = false; };
+    SpawnInfo.CustomPreSpawnInitialization = [](AActor *Actor) {
+        CastChecked<AMythicNPCCharacter>(Actor)->ConfigureMassEmbodimentSpawn();
+    };
     AMythicNPCCharacter *Spawned =
         World->SpawnActor<AMythicNPCCharacter>(ActorClass, Loc, Rot, SpawnInfo);
     if (Spawned) {
@@ -188,15 +546,31 @@ void UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(FMassEntityHandle Entity,
         UnregisterEmbodiedActor(Entity);
         return;
     }
+    UE_VLOG_LOCATION(Actor, LogMythLivingWorld, Log, Actor->GetActorLocation(), 45.f,
+                     FColor::Silver, TEXT("Released Mass entity %s"), *Entity.DebugGetDescription());
 
     const bool bPoolingOn = Settings && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 0;
     if (bPoolingOn) {
-        TArray<TWeakObjectPtr<AMythicNPCCharacter>> &Bucket = EmbodimentPool.FindOrAdd(Actor->GetClass());
-        if (Bucket.Num() < Settings->EmbodimentPoolMaxPerClass) {
-            Actor->SleepToPool();
-            UnregisterEmbodiedActor(Entity);
-            Bucket.Add(Actor);
-            return;
+        int32 PooledCreatures = 0;
+        const bool bCreature = Actor->IsA<AMythicCreatureCharacter>();
+        if (bCreature) {
+            for (auto &Entry : EmbodimentPool) {
+                if (Entry.Key && Entry.Key->IsChildOf(AMythicCreatureCharacter::StaticClass())) {
+                    Entry.Value.RemoveAllSwap([](const TWeakObjectPtr<AMythicNPCCharacter> &Existing) {
+                        return !Existing.IsValid();
+                    }, EAllowShrinking::No);
+                    PooledCreatures += Entry.Value.Num();
+                }
+            }
+        }
+        if (!bCreature || PooledCreatures < Settings->MaxCreatureActors) {
+            TArray<TWeakObjectPtr<AMythicNPCCharacter>> &Bucket = EmbodimentPool.FindOrAdd(Actor->GetClass());
+            if (Bucket.Num() < Settings->EmbodimentPoolMaxPerClass) {
+                Actor->SleepToPool();
+                UnregisterEmbodiedActor(Entity);
+                Bucket.Add(Actor);
+                return;
+            }
         }
     }
 
@@ -206,7 +580,7 @@ void UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(FMassEntityHandle Entity,
 }
 
 void UMythicLivingWorldSubsystem::WarmEmbodimentPool(UClass *ActorClass, int32 Count) {
-    if (!ActorClass || Count <= 0) {
+    if (!ActorClass || Count <= 0 || ActorClass->IsChildOf(AMythicCreatureCharacter::StaticClass())) {
         return;
     }
     if (!Settings || !Settings->bEnableEmbodimentPooling || Settings->EmbodimentPoolMaxPerClass <= 0) {
@@ -222,7 +596,9 @@ void UMythicLivingWorldSubsystem::WarmEmbodimentPool(UClass *ActorClass, int32 C
 
     FActorSpawnParameters SpawnInfo;
     SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    SpawnInfo.CustomPreSpawnInitialization = [](AActor* Actor) { Actor->bNetLoadOnClient = false; };
+    SpawnInfo.CustomPreSpawnInitialization = [](AActor *Actor) {
+        CastChecked<AMythicNPCCharacter>(Actor)->ConfigureMassEmbodimentSpawn();
+    };
 
     for (int32 i = Bucket.Num(); i < Target; ++i) {
         AMythicNPCCharacter *Warmed = World->SpawnActor<AMythicNPCCharacter>(ActorClass, FVector::ZeroVector, FRotator::ZeroRotator, SpawnInfo);
@@ -419,7 +795,7 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
         return EMythicEntityRetirementResult::Tombstoned;
     }
 
-    if (PersistentNPCRegistry->FindResident(EntityId)
+    if (PersistentNPCRegistry->FindResident(EntityId) || (DesignerSpawnerRegistry && DesignerSpawnerRegistry->Owns(EntityId))
         || PersistentNPCRegistry->FindIdentityRecord(EntityId)->Provenance == EMythicEntityIdentityProvenance::AuthoredNPC) {
         return EMythicEntityRetirementResult::RetainedByDurableReference;
     }
@@ -500,26 +876,32 @@ bool UMythicLivingWorldSubsystem::RegisterResident(const FMythicEntityId &Entity
         return false;
     }
 
-    FRandomStream Random(HashCombine(Identity->NameSeed, 0xB34A2705u));
-    for (const FMythicResidentPossessionRule &Rule : GetDefault<UMythicDeveloperSettings>()->ResidentPossessions) {
-        if (Rule.Item.IsNull() || (Rule.Role.IsValid() && !Resident.RoleTag.MatchesTag(Rule.Role))
-            || Random.FRand() >= Rule.Chance) {
-            continue;
-        }
-        const int32 Min = FMath::Clamp(Rule.MinQuantity, 1, 64);
-        const int32 Max = FMath::Clamp(Rule.MaxQuantity, Min, 64);
-        Resident.Possessions.Add({Rule.Item.ToSoftObjectPath(), Random.RandRange(Min, Max)});
-    }
-
+    RollNpcPossessions(Identity->NameSeed, Resident);
     return PersistentNPCRegistry->AddResident(EntityId, Resident);
+}
+
+const FMythicResidentRecord *UMythicLivingWorldSubsystem::ResolveTemporaryPedInventory(
+    const FMythicEntityId &EntityId, FGameplayTag Role) {
+    const auto *Identity = PersistentNPCRegistry ? PersistentNPCRegistry->FindIdentityRecord(EntityId) : nullptr;
+    if (!Identity || Identity->Provenance != EMythicEntityIdentityProvenance::Runtime
+        || !Role.IsValid() || PersistentNPCRegistry->IsPermaDead(EntityId)) {
+        return nullptr;
+    }
+    if (const auto *Inventory = PersistentNPCRegistry->FindNpcInventory(EntityId)) {
+        return Inventory;
+    }
+    FMythicResidentRecord Inventory;
+    Inventory.RoleTag = Role;
+    RollNpcPossessions(Identity->NameSeed, Inventory);
+    return &PersistentNPCRegistry->TemporaryNpcInventories.Add(EntityId, MoveTemp(Inventory));
 }
 
 bool UMythicLivingWorldSubsystem::TransferNpcPossessionsToCorpse(
     const FMythicEntityId &EntityId, UMythicInventoryComponent &Inventory) {
     const FMythicResidentRecord *Resident = PersistentNPCRegistry
-        ? PersistentNPCRegistry->FindResident(EntityId) : nullptr;
+        ? PersistentNPCRegistry->FindNpcInventory(EntityId) : nullptr;
     AActor *Owner = Inventory.GetOwner();
-    if (!Resident || Resident->bPossessionsClaimed || Resident->Possessions.IsEmpty()
+    if (!Resident || Resident->bPossessionsClaimed || Resident->Possessions.IsEmpty() || !Resident->InventorySnapshot.IsEmpty()
         || !PersistentNPCRegistry->IsPermaDead(EntityId) || !Owner || !Owner->HasAuthority()) {
         return false;
     }
@@ -591,6 +973,53 @@ bool UMythicLivingWorldSubsystem::CopySettlementAtCell(const FMythicCellCoord &C
     return false;
 }
 
+bool UMythicLivingWorldSubsystem::IsSettlementCell(const FMythicCellCoord &Cell) {
+    if (!SettlementRegistry) {
+        return false;
+    }
+    FScopeLock Lock(&SimulationLock);
+    return SettlementRegistry->GetSettlementAtCell(Cell) != nullptr;
+}
+
+bool UMythicLivingWorldSubsystem::FindResidentScheduleStep(FMythicCellCoord From, const FMythicResidentRecord& Resident,
+    bool bWork, bool bSocial, FMythicCellCoord& Out) {
+    FMythicCellCoord Destination = bWork ? Resident.WorkCell : Resident.HomeCell;
+    if (!SettlementRegistry || !TerritoryGrid || !TerritoryGrid->IsValidCoord(From) || !TerritoryGrid->IsValidCoord(Destination)) {
+        return false;
+    }
+    FScopeLock Lock(&SimulationLock);
+    const auto* Settlement = SettlementRegistry->GetSettlementAtCell(Resident.HomeCell);
+    if (bSocial) {
+        if (!Settlement) {
+            return false;
+        }
+        Destination = Settlement->CenterCell;
+    }
+    if (From == Destination) {
+        return false;
+    }
+    const auto Next = UMythicTravelerSpawnerProcessor::StepToward(From, Destination);
+    if (!Settlement) {
+        // Both endpoints of a resident's one-cell commute were verified when the roster was authored.
+        if ((From != Resident.HomeCell && From != Resident.WorkCell) || Next != Destination
+            || SettlementRegistry->GetSettlementAtCell(From) || SettlementRegistry->GetSettlementAtCell(Next)) {
+            return false;
+        }
+        Out = Next;
+        return true;
+    }
+    if (SettlementRegistry->GetSettlementAtCell(From) != Settlement || SettlementRegistry->GetSettlementAtCell(Destination) != Settlement) {
+        return false;
+    }
+    for (const auto Candidate : {Next, FMythicCellCoord(Next.X, From.Y), FMythicCellCoord(From.X, Next.Y)}) {
+        if (Candidate != From && SettlementRegistry->GetSettlementAtCell(Candidate) == Settlement) {
+            Out = Candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool UMythicLivingWorldSubsystem::CopySettlementById(int32 SettlementId, FMythicSettlementData &Out) {
     if (!SettlementRegistry) {
         return false;
@@ -610,6 +1039,28 @@ void UMythicLivingWorldSubsystem::CopyAllSettlementIds(TArray<int32> &OutIds) {
     }
     FScopeLock Lock(&SimulationLock);
     SettlementRegistry->GetAllSettlementIds(OutIds);
+}
+
+void UMythicLivingWorldSubsystem::CopyLivestockAnchors(TArray<FMythicSpawnPoint> &OutAnchors) {
+    OutAnchors.Reset();
+    if (!SettlementRegistry) {
+        return;
+    }
+    FScopeLock Lock(&SimulationLock);
+    TArray<int32> Ids;
+    SettlementRegistry->GetAllSettlementIds(Ids);
+    Ids.Sort();
+    for (int32 Id : Ids) {
+        const FMythicSettlementData *Settlement = SettlementRegistry->GetSettlementData(Id);
+        if (!Settlement || Settlement->bIsHostileCamp) {
+            continue;
+        }
+        for (const FMythicSpawnPoint &Anchor : Settlement->SpawnPoints) {
+            if (Anchor.Purpose == EMythicSpawnPointPurpose::Livestock) {
+                OutAnchors.Add(Anchor);
+            }
+        }
+    }
 }
 
 int32 UMythicLivingWorldSubsystem::GetSettlementCountSafe() {
@@ -700,48 +1151,29 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
 
     SchemeEngine = NewObject<UMythicSchemeEngine>(this);
     SchemeEngine->Initialize(FactionDB, CausalFabric, TerritoryGrid, Settings);
-
-    if (UWorld *World = GetWorld()) {
-        if (World->GetNetMode() != NM_Client) {
-            FActorSpawnParameters SpawnParams;
-            SpawnParams.Name = FName("MythicLivingWorldReplicator");
-            Replicator = World->SpawnActor<AMythicLivingWorldReplicator>(SpawnParams);
-        }
-    }
 }
 
 void UMythicLivingWorldSubsystem::StartSimulation() {
     SimThread = MakeUnique<FMythicWorldSimThread>();
     SimThread->Setup(CausalFabric, FactionDB, TerritoryGrid, SettlementRegistry, Settings, Settings->SimTickIntervalSeconds, &SimulationLock, SchemeEngine,
                      &PendingEvents, &PendingEventsMutex);
-    SimThread->OnWorldSimCommitted.AddUObject(this, &UMythicLivingWorldSubsystem::OnSimCommitted);
+    SimThread->OnWorldSimCommitted.AddUObject(this, &ThisClass::OnSimCommitted, SimulationWorld);
     SimThread->StartThread();
 }
 
-void UMythicLivingWorldSubsystem::OnSimCommitted() {
-    if (Replicator) {
-        TWeakObjectPtr<UMythicLivingWorldSubsystem> WeakThis(this);
-        AsyncTask(ENamedThreads::GameThread, [WeakThis]() {
-            if (UMythicLivingWorldSubsystem *StrongThis = WeakThis.Get()) {
-                StrongThis->ApplySettlementSanitationPressure();
-                StrongThis->DrainPlayerResourceDeltas();
-                if (StrongThis->Replicator) {
-                    StrongThis->Replicator->SyncProxies(StrongThis);
-                }
-                StrongThis->OnWorldSimCommitted.Broadcast();
-            }
-        });
-    }
-    else {
-        TWeakObjectPtr<UMythicLivingWorldSubsystem> WeakThis(this);
-        AsyncTask(ENamedThreads::GameThread, [WeakThis]() {
-            if (UMythicLivingWorldSubsystem *StrongThis = WeakThis.Get()) {
-                StrongThis->ApplySettlementSanitationPressure();
-                StrongThis->DrainPlayerResourceDeltas();
-                StrongThis->OnWorldSimCommitted.Broadcast();
-            }
-        });
-    }
+void UMythicLivingWorldSubsystem::OnSimCommitted(TWeakObjectPtr<UWorld> World) {
+    AsyncTask(ENamedThreads::GameThread, [WeakThis = TWeakObjectPtr<UMythicLivingWorldSubsystem>(this), World]() {
+        UMythicLivingWorldSubsystem *Subsystem = WeakThis.Get();
+        if (!Subsystem || !World.IsValid() || Subsystem->SimulationWorld != World) {
+            return;
+        }
+        Subsystem->ApplySettlementSanitationPressure();
+        Subsystem->DrainPlayerResourceDeltas();
+        if (IsValid(Subsystem->Replicator)) {
+            Subsystem->Replicator->SyncProxies(Subsystem);
+        }
+        Subsystem->OnWorldSimCommitted.Broadcast();
+    });
 }
 
 void UMythicLivingWorldSubsystem::ApplySettlementSanitationPressure() {
@@ -954,6 +1386,19 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
     if (!World || World->GetNetMode() == NM_Client) {
         return true;
     }
+    if (DesignerSpawnerRegistry && PersistentNPCRegistry) {
+        TArray<FName> Spawners;
+        DesignerSpawnerRegistry->GetAllDesignerIds(Spawners);
+        for (FName Spawner : Spawners) {
+            const auto* State = DesignerSpawnerRegistry->Find(Spawner);
+            for (int32 i = State->Alive.Num() - 1; i >= 0; --i) {
+                const auto Id = State->Alive[i].EntityId;
+                const auto* Identity = PersistentNPCRegistry->FindIdentityRecord(Id);
+                if (!Identity || Identity->Provenance != EMythicEntityIdentityProvenance::DesignerSpawner) return false;
+                if (PersistentNPCRegistry->IsPermaDead(Id)) DesignerSpawnerRegistry->RemoveLive(Spawner, Id);
+            }
+        }
+    }
 
     // Character persistence may have restored dossiers before the LivingWorld blob. Reassert sticky ownership now
     // that the replacement identity registry is installed.
@@ -992,7 +1437,7 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
             PersistentNPCRegistry->GetIdentityCount());
         for (const FMythicPersistentEntityIdentityRecord &Record :
              PersistentNPCRegistry->GetIdentityRecords()) {
-            if (PersistentNPCRegistry->FindResident(Record.EntityId)
+            if (PersistentNPCRegistry->FindResident(Record.EntityId) || (DesignerSpawnerRegistry && DesignerSpawnerRegistry->Owns(Record.EntityId))
                 || Record.Provenance == EMythicEntityIdentityProvenance::AuthoredNPC
                 || (Party && Party->ReferencesEntityIdentity(Record.EntityId))) {
                 RestorableLogicalIdentities.Add(Record.EntityId);
@@ -1041,6 +1486,16 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
 
 void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_Save);
+
+    if (UWorld *World = GetGameInstance()->GetWorld()) {
+        for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) It->SnapshotLivingPlacements();
+        for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
+            if (!It->ArchiveResidentInventory()) {
+                Ar.SetError();
+                return;
+            }
+        }
+    }
 
     constexpr int32 CurrentLivingWorldSaveVersion = 5;
     int32 MasterVersion = CurrentLivingWorldSaveVersion;

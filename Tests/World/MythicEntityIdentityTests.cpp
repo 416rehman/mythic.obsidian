@@ -2,6 +2,10 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
+#include "AbilitySystemComponent.h"
+#include "AIController.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/StateTreeComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Engine/World.h"
@@ -10,6 +14,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/WorldSettings.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "Settings/MythicDeveloperSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Serialization/MemoryReader.h"
@@ -165,14 +170,29 @@ public:
             Test->TestTrue(TEXT("late pool control has already begun play"), LatePooled->HasActorBegunPlay());
             LatePooled->SleepToPool();
             Warmed.Add(LatePooled);
+            AAIController *DirectController = Cast<AAIController>(Direct->GetController());
+            RetainedTree = DirectController ? Cast<UStateTreeComponent>(DirectController->GetBrainComponent()) : nullptr;
+            if (!Test->TestTrue(TEXT("the directly embodied controller is running its authored StateTree"),
+                    RetainedTree.IsValid() && RetainedTree->IsRunning())) return true;
+            Test->TestTrue(TEXT("the active humanoid driver ticks"), Direct->GetMesh()->IsComponentTickEnabled());
             Direct->SleepToPool();
+            Test->TestFalse(TEXT("returning the pawn stops its retained tree"), RetainedTree->IsRunning());
             Warmed.Add(Direct.Get());
+            Prepared->GetMesh()->SetComponentTickEnabled(false);
             Prepared->SleepToPool();
             Prepared->WakeFromPool();
+            Test->TestFalse(TEXT("waking preserves a deliberately disabled driver"), Prepared->GetMesh()->IsComponentTickEnabled());
             ++Stage;
             return false;
         }
         if (Stage == 1) {
+            Direct->WakeFromPool();
+            Test->TestTrue(TEXT("waking restores the active humanoid driver"), Direct->GetMesh()->IsComponentTickEnabled());
+            Test->TestTrue(TEXT("the same controller resumes its StateTree on repossession"),
+                RetainedTree.IsValid() && Direct->GetController() == RetainedTree->GetOwner() && RetainedTree->IsRunning());
+            Direct->SleepToPool();
+            Test->TestTrue(TEXT("a second release parks the retained brain"),
+                RetainedTree.IsValid() && !RetainedTree->IsRunning() && !RetainedTree->IsComponentTickEnabled());
             CheckParked(Prepared.Get(), false);
             CheckParked(LatePrepared.Get(), false);
             FMythicPublicIdentitySnapshot Identity;
@@ -213,13 +233,17 @@ private:
             && !NPC->GetCharacterMovement()->IsComponentTickEnabled());
         Test->TestFalse(TEXT("inactive body cannot invent a direct identity"), Presentation(NPC)->GetAuthorityEntityId().IsValid());
         Test->TestFalse(TEXT("inactive body cannot publish an active presentation"), Presentation(NPC)->GetPublicIdentitySnapshot().IsActive());
-        if (bPooled) Test->TestFalse(TEXT("BeginPlay cannot rebind a pooled body's life component"), NPC->LifeComponent->IsInitialized());
+        if (bPooled) {
+            Test->TestFalse(TEXT("BeginPlay cannot rebind a pooled body's life component"), NPC->LifeComponent->IsInitialized());
+            Test->TestFalse(TEXT("a parked body's driver stays off across frames"), NPC->GetMesh()->IsComponentTickEnabled());
+        }
     }
 
     FAutomationTestBase* Test;
     TStrongObjectPtr<UGameInstance> Game;
     TArray<TWeakObjectPtr<AMythicNPCCharacter>> Warmed;
     TWeakObjectPtr<AMythicNPCCharacter> Direct, Authored, Prepared, Active, LatePrepared;
+    TWeakObjectPtr<UStateTreeComponent> RetainedTree;
     FMythicEntityPresentationInstance ActiveInstance, ReuseInstance;
     FMythicEntityId ReuseId;
     uint64 LastFrame = MAX_uint64;
@@ -292,13 +316,18 @@ bool FMythicDirectEntityPresentationTest::RunTest(
     const FString & /*Parameters*/) {
     FScopedEntityPresentationWorld Fixture(NM_ListenServer);
     UWorld *World = Fixture.Get();
-    AMythicNPCCharacter *NPC = World
-        ? World->SpawnActor<AMythicNPCCharacter>() : nullptr;
+    const UMythicLivingWorldSettings *Settings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
+    UClass *NPCClass = Settings ? Settings->EmbodiedNPCClass.LoadSynchronous() : nullptr;
+    AMythicNPCCharacter *NPC = World && NPCClass
+        ? World->SpawnActor<AMythicNPCCharacter>(NPCClass) : nullptr;
     UMythicEntityPresentationComponent *Presentation = NPC
         ? NPC->GetEntityPresentationComponent_Implementation() : nullptr;
     if (!World || !NPC || !Presentation) {
         AddError(TEXT("the direct-actor presentation fixture could not spawn"));
         return false;
+    }
+    if (UAbilitySystemComponent *ASC = NPC->GetAbilitySystemComponent(); ASC && !ASC->HasBeenInitialized()) {
+        ASC->InitializeComponent();
     }
 
     const FGuid AuthoredGuid(0x01234567u, 0x89abcdefu,

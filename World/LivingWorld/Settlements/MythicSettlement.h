@@ -63,6 +63,7 @@ enum class EMythicSpawnPointPurpose : uint8 {
     Guard UMETA(DisplayName = "Guard"),
     Enemy UMETA(DisplayName = "Enemy"),
     Any UMETA(DisplayName = "Any"),
+    Livestock UMETA(DisplayName = "Livestock"),
     COUNT UMETA(Hidden)
 };
 
@@ -76,6 +77,14 @@ struct MYTHIC_API FMythicAuthoredSpawnAnchor {
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement")
     EMythicSpawnPointPurpose Purpose = EMythicSpawnPointPurpose::Any;
+
+    /** Species this livestock anchor may host. Empty picks one local species. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (Categories = "Creature.Species"))
+    FGameplayTagContainer LivestockSpecies;
+
+    /** Reachable scatter distance from this livestock anchor in centimeters. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (ClampMin = "100.0"))
+    float LivestockRadius = 550.0f;
 };
 
 USTRUCT(BlueprintType)
@@ -93,6 +102,12 @@ struct MYTHIC_API FMythicSpawnPoint {
     /** What kind of NPC this point hosts (drives the spawner's point selection per derived role). */
     UPROPERTY(BlueprintReadOnly, Category = "Settlement")
     EMythicSpawnPointPurpose Purpose = EMythicSpawnPointPurpose::Civilian;
+
+    /** Species a Livestock point may host. Empty picks one local species. */
+    FGameplayTagContainer LivestockSpecies;
+
+    /** Scatter distance around a Livestock point, in centimeters. */
+    float LivestockRadius = 0.0f;
 };
 
 USTRUCT(BlueprintType)

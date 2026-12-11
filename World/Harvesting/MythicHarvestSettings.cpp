@@ -149,6 +149,9 @@ bool UMythicHarvestSettings::AppendValidationErrors(TArray<FText> &OutErrors) co
     RequireFiniteNonNegative(RespawnVisibilityRadiusCentimeters,
                              LOCTEXT("InvalidVisibilityRadius", "Respawn Visibility Radius must be finite and non-negative."));
     RequireFinitePositive(RespawnVisibilityRecheckSeconds, LOCTEXT("InvalidVisibilityRecheck", "Respawn Visibility Recheck must be finite and positive."));
+    if (RespawnEntriesPerFrame < 1 || RespawnEntriesPerFrame > 256) {
+        OutErrors.Add(LOCTEXT("InvalidRespawnBudget", "Respawn Entries Per Frame must be inside [1,256]."));
+    }
 
     return OutErrors.Num() == InitialErrorCount;
 }

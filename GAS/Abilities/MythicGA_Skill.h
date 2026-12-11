@@ -11,7 +11,7 @@ class UAbilityTask_ApplyRootMotionMoveToForce;
 class UAnimMontage;
 class UMythicSkillComponent;
 
-UENUM(BlueprintType)
+UENUM(BlueprintType, meta = (ScriptName = "MythicSkillShapeType"))
 enum class EMythicSkillShape : uint8 {
     // Everything within Radius of the query origin, whatever direction it lies in. Nova, Shockwave, Maelstrom.
     Sphere,

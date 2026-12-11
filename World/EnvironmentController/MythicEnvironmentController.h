@@ -9,6 +9,7 @@
 #include "Mythic/Subsystem/SaveSystem/World/MythicSaveableActor.h"
 #include "MythicEnvironmentController.generated.h"
 
+class UMaterialParameterCollectionInstance;
 class UExponentialHeightFogComponent;
 class USkyAtmosphereComponent;
 class ASkyAtmosphere;
@@ -98,6 +99,10 @@ UCLASS(Blueprintable, BlueprintType)
 class MYTHIC_API AMythicEnvironmentController : public AActor, public IMythicSaveableActor {
     GENERATED_BODY()
 
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicFoliageWindTest;
+#endif
+
     FTimerHandle TimeOfDayTimerHandle;
     FTimerHandle WeatherTimerHandle;
 
@@ -125,6 +130,7 @@ public:
 
 protected:
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
@@ -213,7 +219,20 @@ private:
 
     bool isCurrentWeatherExpired() const;
 
-    FName WindTargetParameterName = "WindDirection";
+    UPROPERTY(ReplicatedUsing=OnRep_WindTarget, SaveGame)
+    FMythicWindTarget WindTarget;
+
+    // Dynamic Wind speed in m/s when the material collection's WindSpeed is one.
+    UPROPERTY(EditAnywhere, Category = "Weather|Wind", meta = (ClampMin = "0.0"))
+    float FullWindSpeedMetersPerSecond = 10.0f;
+
+    TWeakObjectPtr<UMaterialParameterCollectionInstance> WindCollection;
+
+    void BindWindCollection();
+    void UpdateFoliageWind() const;
+
+    UFUNCTION()
+    void OnRep_WindTarget();
 
     void ApplyWeatherVisuals(const UWeatherType *Weather);
 
@@ -231,9 +250,6 @@ public:
 
     UFUNCTION(NetMulticast, Reliable)
     void MulticastSyncGameWorldTimer(const FTimespan &NewTimespan, const FTimespan &OldTimespan);
-
-    UFUNCTION(NetMulticast, Reliable)
-    void MulticastSyncWindTarget(const FLinearColor &WindDirection);
 
     UFUNCTION(NetMulticast, Reliable)
     void MulticastSyncSkyAtmosphereAbsorption(FLinearColor Absorption, float AbsorptionScalar);

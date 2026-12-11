@@ -167,6 +167,17 @@ public:
     }
 };
 
+USTRUCT()
+struct FMythicWindTarget {
+    GENERATED_BODY()
+
+    UPROPERTY(SaveGame)
+    FLinearColor Position = FLinearColor::Transparent;
+
+    UPROPERTY(SaveGame)
+    bool bIsSet = false;
+};
+
 USTRUCT(BlueprintType)
 struct FWeatherCycleInfo {
     GENERATED_BODY()
@@ -180,6 +191,10 @@ struct FWeatherCycleInfo {
 
     UPROPERTY(SaveGame)
     TArray<FCollectionVectorParameter> TransitionToVectorValues = TArray<FCollectionVectorParameter>();
+
+    // Older saves omit this value and interpolate from the local collection.
+    UPROPERTY(SaveGame)
+    float WindSpeedAtStart = -1.0f;
 
     UPROPERTY(SaveGame)
     float TransitionLength = 15.0f;

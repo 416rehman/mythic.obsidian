@@ -38,8 +38,6 @@ protected:
     virtual void Execute(FMassEntityManager &EntityManager, FMassExecutionContext &Context) override;
 
 private:
-    static FGameplayTag ApplyFactionGate(const UMythicRoleDatabase* RoleDB, const FGameplayTag& DerivedRole, const FGameplayTag& FactionTag);
-
     FMassEntityQuery ExistingNPCQuery;
 
     float TimeSinceLastTick = 0.0f;

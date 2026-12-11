@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Engine/TimerHandle.h"
 #include "GameplayTagContainer.h"
 #include "Subsystem/SaveSystem/Character/SavedQuestJournal.h"
 #include "MythicQuestJournalComponent.generated.h"
@@ -13,6 +14,7 @@ class UObjectiveDefinition;
 class UObjectiveTracker;
 class UMythicNarrativeStateComponent;
 class APlayerController;
+class AMythicNPCCharacter;
 
 UENUM(BlueprintType)
 enum class EMythicTaskState : uint8 {
@@ -36,11 +38,17 @@ USTRUCT(BlueprintType)
 struct FMythicQuestJournalEntry {
     GENERATED_BODY()
 
-    UPROPERTY(BlueprintReadOnly, Category = "Quest")
+    UPROPERTY(NotReplicated, BlueprintReadOnly, Category = "Quest")
     TObjectPtr<UMythicQuestDefinition> Quest = nullptr;
 
     UPROPERTY(BlueprintReadOnly, Category = "Quest")
     EMythicQuestState State = EMythicQuestState::NotStarted;
+
+    UPROPERTY()
+    TObjectPtr<UMythicQuestDefinition> AuthoredAsset = nullptr;
+
+    UPROPERTY()
+    FString NarrativeId;
 };
 
 UCLASS(ClassGroup = (Mythic), meta = (BlueprintSpawnableComponent))
@@ -58,6 +66,10 @@ public:
     // the player's owned tags. Adds a journal entry, assigns each Task to the ObjectiveTracker, then recomputes.
     UFUNCTION(BlueprintCallable, Category = "Quest")
     void ServerStartQuest(UMythicQuestDefinition *Quest);
+
+    bool StartQuestFromDialogue(UMythicQuestDefinition *Quest, AMythicNPCCharacter *Issuer);
+    bool CanProgressTask(const UObjectiveDefinition *Task) const;
+    void HandleTaskAbandoned(const UObjectiveDefinition *Task);
 
     // SERVER: start a storyline. No-op off authority or if its ArcGate fails. Registers the arc and starts its first
     // eligible quest; subsequent quests auto-advance as each completes.
@@ -137,7 +149,10 @@ protected:
 private:
     void EnsureBoundToTracker();
 
-    bool StartQuestInternal(UMythicQuestDefinition *Quest);
+    bool StartQuestInternal(UMythicQuestDefinition *Quest, AMythicNPCCharacter *Issuer = nullptr);
+    void ExpireQuestAuthorization(UMythicQuestDefinition *Quest);
+
+    TMap<const UMythicQuestDefinition *, FTimerHandle> AuthorizationTimers;
 
     bool bRecomputing = false;
     bool bBoundToTracker = false;

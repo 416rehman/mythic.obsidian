@@ -188,7 +188,8 @@ private:
         uint32 Revision = 0;
 
         bool operator<(const FRespawnQueueEntry &Other) const {
-            return RespawnServerDeadline > Other.RespawnServerDeadline;
+            if (RespawnServerDeadline != Other.RespawnServerDeadline) return RespawnServerDeadline < Other.RespawnServerDeadline;
+            return NodeId.GetGuid() < Other.NodeId.GetGuid();
         }
     };
 

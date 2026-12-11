@@ -11,6 +11,9 @@
 #include "AI/NPCs/MythicAIController.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "Engine/World.h"
+#include "Algo/BinarySearch.h"
+#include "Engine/OverlapResult.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
 #include "EngineUtils.h"
 #include "TimerManager.h"
 
@@ -172,35 +175,62 @@ void UMythicCrimeConsequenceSubsystem::DrainCrimeQueue() {
     }
 }
 
+TArray<AMythicNPCCharacter*> UMythicCrimeConsequenceSubsystem::FindGuardResponders(UWorld& World, const FVector& Origin,
+    float Radius, int32 Limit, TFunctionRef<bool(const AMythicNPCCharacter&)> IsEligible) {
+    TArray<AMythicNPCCharacter*> Responders;
+    if (Limit <= 0) return Responders;
+    TSet<AMythicNPCCharacter*> Candidates;
+    if (Radius > 0.f) {
+        TArray<FOverlapResult> Hits;
+        World.OverlapMultiByObjectType(Hits, Origin, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn),
+            FCollisionShape::MakeSphere(Radius), FCollisionQueryParams(SCENE_QUERY_STAT(MythicGuardDispatch)));
+        for (const auto& Hit : Hits) {
+            auto* NPC = Cast<AMythicNPCCharacter>(Hit.GetActor());
+            if (IsValid(NPC) && FVector::DistSquared(Origin, NPC->GetActorLocation()) <= FMath::Square(Radius)) Candidates.Add(NPC);
+        }
+    } else {
+        for (TActorIterator<AMythicNPCCharacter> It(&World); It; ++It) Candidates.Add(*It);
+    }
+    auto Identity = [](const AMythicNPCCharacter& NPC) {
+        const auto* Presentation = NPC.GetEntityPresentationComponent_Implementation();
+        return Presentation && Presentation->GetAuthorityEntityId().IsValid() ? Presentation->GetAuthorityEntityId() : NPC.GetNPCDataRef().EntityId;
+    };
+    auto Nearer = [&](const AMythicNPCCharacter* A, const AMythicNPCCharacter* B) {
+        const double DA = FVector::DistSquared(Origin, A->GetActorLocation()), DB = FVector::DistSquared(Origin, B->GetActorLocation());
+        if (DA != DB) return DA < DB;
+        const auto AId = Identity(*A), BId = Identity(*B);
+        if (AId.GetDomain() != BId.GetDomain()) return AId.GetDomain() < BId.GetDomain();
+        if (AId != BId) return AId.GetAuthorityGuid() < BId.GetAuthorityGuid();
+        return A->GetFName().LexicalLess(B->GetFName());
+    };
+    for (auto* NPC : Candidates) {
+        if (!IsEligible(*NPC)) continue;
+        if (Responders.Num() == Limit) {
+            if (!Nearer(NPC, Responders.Last())) continue;
+            Responders.Pop(EAllowShrinking::No);
+        }
+        Responders.Insert(NPC, Algo::LowerBound(Responders, NPC, Nearer));
+    }
+    return Responders;
+}
+
 int32 UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(APawn *PerpPawn, FMythicFactionId OffendedFaction) {
     UWorld *World = GetWorld();
     if (!World || !IsValid(PerpPawn) || !OffendedFaction.IsValid()) {
         return 0;
     }
 
-    const float RadiusSq = GuardAlertRadius * GuardAlertRadius;
-    const FVector PerpLoc = PerpPawn->GetActorLocation();
+    const auto Responders = FindGuardResponders(*World, PerpPawn->GetActorLocation(), GuardAlertRadius, GuardAlertMaxResponders,
+        [OffendedFaction](const AMythicNPCCharacter& NPC) {
+            const auto* Brain = NPC.FindComponentByClass<UMythicCognitiveBrainComponent>();
+            return Brain && Brain->GetFaction() == OffendedFaction && Cast<AMythicAIController>(NPC.GetController());
+        });
     int32 Roused = 0;
-
-    for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
-        if (Roused >= GuardAlertMaxResponders) {
-            break;
-        }
-        AMythicNPCCharacter *Responder = *It;
-        if (!IsValid(Responder)) {
-            continue;
-        }
-        if (GuardAlertRadius > 0.0f && FVector::DistSquared(PerpLoc, Responder->GetActorLocation()) > RadiusSq) {
-            continue;
-        }
+    for (AMythicNPCCharacter* Responder : Responders) {
+        if (!IsValid(Responder)) continue;
         UMythicCognitiveBrainComponent *Brain = Responder->FindComponentByClass<UMythicCognitiveBrainComponent>();
-        if (!Brain || Brain->GetFaction() != OffendedFaction) {
-            continue;
-        }
         AMythicAIController *RespAI = Cast<AMythicAIController>(Responder->GetController());
-        if (!RespAI) {
-            continue;
-        }
+        if (!Brain || !RespAI) continue;
         Brain->OnSignificantEvent(TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK, Brain->GetHomeCell());
         RespAI->ForceEngageTarget(PerpPawn);
         ++Roused;

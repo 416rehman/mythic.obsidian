@@ -12,6 +12,8 @@ class MYTHIC_API UMythicCheatManager : public UCheatManager {
     GENERATED_BODY()
 
 public:
+    virtual bool ProcessConsoleExec(const TCHAR *Cmd, FOutputDevice &Ar, UObject *Executor) override;
+
     UFUNCTION(Exec)
     void MythOpenMenu(const FString &PageId = TEXT(""));
 
@@ -86,6 +88,12 @@ public:
 
     UFUNCTION(Exec)
     void MythSpawnItem(const FString &ItemName, int32 Count = 1, int32 ItemLevel = 1);
+
+    UFUNCTION(Exec)
+    void MythSpawnPed(const FString &Options = TEXT(""));
+
+    UFUNCTION(Exec)
+    void MythSpawnStructure(const FString &ItemId = TEXT(""));
 
     // A string preserves the omitted-count default in packaged builds, where Exec numeric defaults lack metadata.
     UFUNCTION(Exec)
@@ -184,6 +192,11 @@ public:
     UFUNCTION(Exec)
     void MythSetHealth(float Fraction);
 
+    UFUNCTION(Exec)
+    void MythOneShot(const FString &Mode = TEXT(""));
+
+    bool IsOneShotEnabled() const { return bOneShotEnabled; }
+
 
     UFUNCTION(Exec)
     void MythListProficiencies();
@@ -267,6 +280,7 @@ public:
     void MythDumpActions();
 
 private:
+    bool bOneShotEnabled = false;
     bool bGivingRandomItems = false;
     TSharedPtr<struct FStreamableHandle> RandomItemLoad;
 

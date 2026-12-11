@@ -10,11 +10,12 @@
 
 enum class EMythicCrimeKind : uint8 { None, Theft, Trespass, ForbiddenMagic, Murder, Assault };
 
-enum class EMythicViolenceDisposition : uint8 { None, Unlawful, SelfDefense, ExemptTarget, Unattributed };
+enum class EMythicViolenceDisposition : uint8 { None, Unlawful, SelfDefense, ExemptTarget, Unattributed, DefenseOfOthers };
 
 struct FMythicCrimeRecord {
     FGuid IncidentId;
     FMythicEntityId SubjectEntityId;
+    FGameplayTag ActionTag;
     EMythicCrimeKind Kind = EMythicCrimeKind::None;
     int32 PerpEntityIndex = INDEX_NONE;
 

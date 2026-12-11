@@ -6,6 +6,7 @@
 #include "Mythic.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Narrative/MythicNarrativeImportSubsystem.h"
 #include "Narrative/MythicNarrativeStateComponent.h"
 #include "Narrative/MythicNarrativeGrant.h"
@@ -13,6 +14,7 @@
 #include "Narrative/MythicQuestDefinition.h"
 #include "Narrative/MythicStorylineDefinition.h"
 #include "Player/MythicPlayerState.h"
+#include "UI/Dialogue/MythicDialoguePanel.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
@@ -21,8 +23,28 @@
 
 #include "Engine/World.h"
 #include "GameFramework/PlayerState.h"
+#include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
+#include "PrimaryGameLayout.h"
+
+#define LOCTEXT_NAMESPACE "MythicDialogue"
+
+namespace {
+constexpr float MaxTalkDistanceSquared = 500.0f * 500.0f;
+
+bool CanTalkTo(const APlayerState *Player, const AActor *Speaker) {
+    const APawn *Pawn = Player ? Player->GetPawn() : nullptr;
+    if (!IsValid(Speaker) || !Pawn || Speaker->GetWorld() != Pawn->GetWorld() || Speaker->IsHidden()) {
+        return false;
+    }
+    if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Speaker)) {
+        return NPC->IsActorInTradeRange(Pawn) && NPC->LifeComponent && NPC->LifeComponent->IsInitialized()
+            && !NPC->LifeComponent->IsDead() && !NPC->LifeComponent->IsDowned() && NPC->LifeComponent->GetHealth() > 0.0f;
+    }
+    return FVector::DistSquared(Pawn->GetActorLocation(), Speaker->GetActorLocation()) <= MaxTalkDistanceSquared;
+}
+}
 
 UMythicDialogueComponent::UMythicDialogueComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -40,27 +62,19 @@ bool UMythicDialogueComponent::ServerStartDialogue_Validate(AActor *NPC) {
 }
 
 void UMythicDialogueComponent::ServerStartDialogue_Implementation(AActor *NPC) {
-    const AActor *Owner = GetOwner();
-    if (!Owner || !Owner->HasAuthority() || !IsValid(NPC) || NPC->GetWorld() != GetWorld()) {
-        return;
+    TryStartDialogue(NPC);
+}
+
+bool UMythicDialogueComponent::TryStartDialogue(AActor *NPC) {
+    const APlayerState *PS = Cast<APlayerState>(GetOwner());
+    if (!PS || !PS->HasAuthority() || !CanTalkTo(PS, NPC)) {
+        return false;
     }
-    const APlayerState *PS = Cast<APlayerState>(Owner);
-    APlayerController *PC = PS ? PS->GetPlayerController() : nullptr;
-    APawn *Pawn = PC ? PC->GetPawn() : nullptr;
 
     const AMythicNPCCharacter *NpcChar = Cast<AMythicNPCCharacter>(NPC);
-    if (NpcChar) {
-        if (!NpcChar->IsActorInTradeRange(Pawn)) {
-            return;
-        }
-    }
-    else if (!Pawn || FVector::DistSquared(Pawn->GetActorLocation(), NPC->GetActorLocation()) > 250000.0f) {
-        return;
-    }
-
     UMythicNarrativeImportSubsystem *Import = ResolveImportSubsystem();
     if (!Import) {
-        return;
+        return false;
     }
 
     const FGameplayTag NamedTag = NpcChar ? NpcChar->GetQuestNpcTag() : FGameplayTag();
@@ -81,19 +95,20 @@ void UMythicDialogueComponent::ServerStartDialogue_Implementation(AActor *NPC) {
 
     UMythicDialogueGraph *Graph = Import->ResolveGraphForNpc(NamedTag, RoleTag, FactionTag);
     if (!Graph) {
-        return;
+        return false;
     }
 
     const FGameplayTagContainer Owned = GatherOwnedTags(NPC);
     const FMythicDialogueNode *Entry = FMythicDialogueCore::ResolveEntryNode(*Graph, Owned);
     if (!Entry) {
         EndDialogueInternal();
-        return;
+        return false;
     }
 
     ActiveGraph = Graph;
     ActiveNodeId = Entry->Id;
     ActiveNpc = NPC;
+    ActiveNpcId = NpcChar ? NpcChar->GetNPCDataRef().EntityId : FMythicEntityId();
     WriteClientNode(*Entry, Owned);
 
     if (AMythicPlayerState *MPS = Cast<AMythicPlayerState>(GetOwner())) {
@@ -105,18 +120,26 @@ void UMythicDialogueComponent::ServerStartDialogue_Implementation(AActor *NPC) {
             DossierComp->ServerObserveNpc(NpcNameHash, Brain ? Brain->GetDisplayName() : FText(), FactionTag, RoleTag);
         }
     }
+    return true;
 }
 
-bool UMythicDialogueComponent::ServerPickChoice_Validate(const FString &NodeId, int32 ChoiceIndex) {
-    return ChoiceIndex >= 0 && ChoiceIndex < 256 && NodeId.Len() <= 256;
+bool UMythicDialogueComponent::ServerPickChoice_Validate(const FString &NodeId, int32 ChoiceIndex, int32 Revision) {
+    return ChoiceIndex >= 0 && ChoiceIndex < 256 && NodeId.Len() <= 256 && Revision > 0;
 }
 
-void UMythicDialogueComponent::ServerPickChoice_Implementation(const FString &NodeId, int32 ChoiceIndex) {
+void UMythicDialogueComponent::ServerPickChoice_Implementation(const FString &NodeId, int32 ChoiceIndex, int32 Revision) {
     const AActor *Owner = GetOwner();
     if (!Owner || !Owner->HasAuthority()) {
         return;
     }
-    if (!ClientNode.bActive || !ActiveGraph || NodeId != ActiveNodeId) {
+    if (!ClientNode.bActive || !ActiveGraph || NodeId != ActiveNodeId || Revision != ClientNode.Revision) {
+        return;
+    }
+    AMythicPlayerState *MythicPS = Cast<AMythicPlayerState>(GetOwner());
+    AMythicNPCCharacter *Issuer = Cast<AMythicNPCCharacter>(ActiveNpc.Get());
+    if (!CanTalkTo(Cast<APlayerState>(Owner), ActiveNpc.Get())
+        || (Issuer && ActiveNpcId != Issuer->GetNPCDataRef().EntityId)) {
+        EndDialogueInternal();
         return;
     }
     const FMythicDialogueNode *Node = ActiveGraph->FindNode(ActiveNodeId);
@@ -124,7 +147,7 @@ void UMythicDialogueComponent::ServerPickChoice_Implementation(const FString &No
         EndDialogueInternal();
         return;
     }
-    const FGameplayTagContainer Owned = GatherOwnedTags();
+    const FGameplayTagContainer Owned = GatherOwnedTags(ActiveNpc.Get());
     if (!FMythicDialogueCore::IsChoiceValid(*Node, ChoiceIndex, Owned)) {
         UE_LOG(Myth, Warning, TEXT("Dialogue: %s sent invalid choice %d on node '%s' (stale or forged) — dropped."),
                *GetNameSafe(Owner), ChoiceIndex, *NodeId);
@@ -134,7 +157,14 @@ void UMythicDialogueComponent::ServerPickChoice_Implementation(const FString &No
     const FMythicDialogueChoice &Choice = Node->Choices[ChoiceIndex];
     const FMythicDialogueConsequencePlan Plan = FMythicDialogueCore::PlanChoiceConsequences(Choice);
 
-    AMythicPlayerState *MythicPS = Cast<AMythicPlayerState>(GetOwner());
+    UMythicNarrativeImportSubsystem *Import = ResolveImportSubsystem();
+    UMythicQuestDefinition *OfferedQuest = Import && !Plan.QuestOfferId.IsEmpty() ? Import->GetQuestById(Plan.QuestOfferId) : nullptr;
+    UMythicQuestJournalComponent *Journal = MythicPS ? MythicPS->GetQuestJournal() : nullptr;
+    const bool bNeedsAuthorization = OfferedQuest && OfferedQuest->FactionAuthorization.IsConfigured();
+    if (bNeedsAuthorization && (!Journal || !Journal->StartQuestFromDialogue(OfferedQuest, Issuer))) {
+        WriteClientNode(*Node, Owned, LOCTEXT("OrderUnavailable", "These orders are unavailable."));
+        return;
+    }
 
     FMythicNarrativeGrant::RouteGrants(this, MythicPS ? MythicPS->GetNarrativeState() : nullptr, Plan.GrantTags);
 
@@ -151,31 +181,23 @@ void UMythicDialogueComponent::ServerPickChoice_Implementation(const FString &No
         }
     }
 
-    if (!Plan.QuestOfferId.IsEmpty()) {
-        if (UMythicNarrativeImportSubsystem *Import = ResolveImportSubsystem()) {
-            if (UMythicQuestDefinition *Quest = Import->GetQuestById(Plan.QuestOfferId)) {
-                if (UMythicQuestJournalComponent *Journal = MythicPS ? MythicPS->GetQuestJournal() : nullptr) {
-                    Journal->ServerStartQuest(Quest);
-                }
-            }
-            else {
-                UE_LOG(Myth, Warning, TEXT("Dialogue: unknown questOfferId '%s' on node '%s' — no quest started."),
-                       *Plan.QuestOfferId, *NodeId);
-            }
+    if (!Plan.QuestOfferId.IsEmpty() && !bNeedsAuthorization) {
+        if (OfferedQuest && Journal) {
+            Journal->StartQuestFromDialogue(OfferedQuest, Issuer);
+        } else if (!OfferedQuest) {
+            UE_LOG(Myth, Warning, TEXT("Dialogue: unknown questOfferId '%s' on node '%s' — no quest started."),
+                   *Plan.QuestOfferId, *NodeId);
         }
     }
 
-    if (!Plan.StorylineOfferId.IsEmpty()) {
-        if (UMythicNarrativeImportSubsystem *Import = ResolveImportSubsystem()) {
-            if (UMythicStorylineDefinition *Storyline = Import->GetStorylineById(Plan.StorylineOfferId)) {
-                if (UMythicQuestJournalComponent *Journal = MythicPS ? MythicPS->GetQuestJournal() : nullptr) {
-                    Journal->ServerStartStoryline(Storyline);
-                }
+    if (Import && !Plan.StorylineOfferId.IsEmpty()) {
+        if (UMythicStorylineDefinition *Storyline = Import->GetStorylineById(Plan.StorylineOfferId)) {
+            if (Journal) {
+                Journal->ServerStartStoryline(Storyline);
             }
-            else {
-                UE_LOG(Myth, Warning, TEXT("Dialogue: unknown storylineOfferId '%s' on node '%s' — no storyline started."),
-                       *Plan.StorylineOfferId, *NodeId);
-            }
+        } else {
+            UE_LOG(Myth, Warning, TEXT("Dialogue: unknown storylineOfferId '%s' on node '%s' — no storyline started."),
+                   *Plan.StorylineOfferId, *NodeId);
         }
     }
 
@@ -185,7 +207,7 @@ void UMythicDialogueComponent::ServerPickChoice_Implementation(const FString &No
     }
     if (!Plan.GotoNodeId.IsEmpty()) {
         if (const FMythicDialogueNode *Next = ActiveGraph->FindNode(Plan.GotoNodeId)) {
-            const FGameplayTagContainer OwnedNow = GatherOwnedTags();
+            const FGameplayTagContainer OwnedNow = GatherOwnedTags(ActiveNpc.Get());
             if (FMythicStoryCondition::Evaluate(Next->EntryCondition, OwnedNow)) {
                 ActiveNodeId = Next->Id;
                 WriteClientNode(*Next, OwnedNow);
@@ -239,13 +261,16 @@ FGameplayTagContainer UMythicDialogueComponent::GatherOwnedTags(const AActor *Np
     return Owned;
 }
 
-void UMythicDialogueComponent::WriteClientNode(const FMythicDialogueNode &Node, const FGameplayTagContainer &Owned) {
+void UMythicDialogueComponent::WriteClientNode(const FMythicDialogueNode &Node, const FGameplayTagContainer &Owned, const FText &Feedback) {
     const TArray<int32> ValidIndices = FMythicDialogueCore::FilterValidChoices(Node, Owned);
 
     ClientNode = FMythicDialogueClientNode();
     ClientNode.NodeId = Node.Id;
     ClientNode.Speaker = Node.Speaker;
     ClientNode.Line = Node.Line;
+    ClientNode.Feedback = Feedback;
+    NodeRevision = NodeRevision == MAX_int32 ? 1 : NodeRevision + 1;
+    ClientNode.Revision = NodeRevision;
     ClientNode.ChoiceTexts.Reserve(ValidIndices.Num());
     ClientNode.ChoiceIndices = ValidIndices;
     for (const int32 Idx : ValidIndices) {
@@ -259,6 +284,7 @@ void UMythicDialogueComponent::EndDialogueInternal() {
     ActiveGraph = nullptr;
     ActiveNodeId.Reset();
     ActiveNpc = nullptr;
+    ActiveNpcId = FMythicEntityId();
     ClientNode = FMythicDialogueClientNode();
     NotifyClientNodeChanged();
 }
@@ -268,6 +294,24 @@ void UMythicDialogueComponent::OnRep_ClientNode() {
 }
 
 void UMythicDialogueComponent::NotifyClientNodeChanged() {
+    const APlayerState *Player = Cast<APlayerState>(GetOwner());
+    APlayerController *PC = Player ? Player->GetPlayerController() : nullptr;
+    if (PC && PC->IsLocalController()) {
+        if (ClientNode.bActive) {
+            if (!LocalPanel.IsValid()) {
+                if (UPrimaryGameLayout *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(PC)) {
+                    const FGameplayTag Layer = FGameplayTag::RequestGameplayTag(TEXT("UI.Layer.Modal"));
+                    LocalPanel = Layout->PushWidgetToLayerStack<UMythicDialoguePanel>(Layer, UMythicDialoguePanel::StaticClass());
+                }
+            }
+            if (UMythicDialoguePanel *Panel = LocalPanel.Get()) {
+                Panel->ShowNode(this, ClientNode);
+            }
+        } else if (UMythicDialoguePanel *Panel = LocalPanel.Get()) {
+            LocalPanel.Reset();
+            Panel->CloseFromServer();
+        }
+    }
     if (ClientNode.bActive) {
         bLastNotifiedActive = true;
         OnDialogueNodeChanged.Broadcast(ClientNode);
@@ -283,3 +327,5 @@ UMythicNarrativeImportSubsystem *UMythicDialogueComponent::ResolveImportSubsyste
     UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
     return GI ? GI->GetSubsystem<UMythicNarrativeImportSubsystem>() : nullptr;
 }
+
+#undef LOCTEXT_NAMESPACE

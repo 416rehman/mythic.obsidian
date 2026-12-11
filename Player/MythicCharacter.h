@@ -7,6 +7,8 @@
 #include "GameplayTagContainer.h"
 #include "GameplayEffectTypes.h"
 #include "GameFramework/Character.h"
+#include "Engine/NetSerialization.h"
+#include "Engine/TimerHandle.h"
 #include "MythicRegistryInterface.h"
 #include "Itemization/Inventory/InventorySlotDefinition.h"
 #include "GAS/Cues/MythicAbilityPoseRemnant.h"
@@ -15,6 +17,7 @@
 class AMythicCharacter;
 class UGameplayEffect;
 class UMythicInputConfig;
+class ULoadingProcessTask;
 DECLARE_DYNAMIC_MULTICAST_SPARSE_DELEGATE_TwoParams(FOnMovementModeChangeSignature, AMythicCharacter, OnMythicMovementModeChange, EMovementMode,
                                                     PrevMovementMode,
                                                     uint8, PreviousCustomMode);
@@ -23,15 +26,27 @@ DECLARE_DYNAMIC_MULTICAST_SPARSE_DELEGATE_TwoParams(FOnMovementModeChangeSignatu
 // tag, or no damage to apply). The immune case still reports the damage it refused.
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnMythicFallDamageResolved, float /*ImpactSpeed*/, float /*Damage*/, bool /*bPrevented*/);
 
+USTRUCT()
+struct FMythicSpawnGrounding {
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FVector_NetQuantize Anchor = FVector::ZeroVector;
+
+    UPROPERTY()
+    bool bPending = false;
+};
 
 UCLASS(Abstract)
 class MYTHIC_API AMythicCharacter : public ACharacter, public IAbilitySystemInterface, public IMythicRegistryInterface {
     GENERATED_BODY()
 
 public:
-    AMythicCharacter();
+    AMythicCharacter(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
 
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+    virtual void Restart() override;
     virtual void PostInitializeComponents() override;
     virtual void PossessedBy(AController *NewController) override;
     virtual void UnPossessed() override;
@@ -55,6 +70,8 @@ public:
     FOnMythicFallDamageResolved OnFallDamageResolved;
 
     static float ComputeFallDamage(float ImpactSpeed, float SafeSpeed, float DamagePerSpeed, float MaxDamage);
+
+    bool GetPendingSpawnGroundingAnchor(FVector &OutAnchor) const;
 
 protected:
     // Native word on a damaging landing before the Blueprint's. Runs only for a landing that would hurt.
@@ -171,4 +188,38 @@ protected:
     UMythicLifeComponent* CachedLife;
     UPROPERTY(Transient)
     TMap<EInventorySlotType, TObjectPtr<USkeletalMeshComponent>> EquippedVisualMeshes;
+
+private:
+    UPROPERTY(ReplicatedUsing = OnRep_SpawnGrounding)
+    FMythicSpawnGrounding SpawnGrounding;
+
+    UPROPERTY(Transient)
+    TObjectPtr<ULoadingProcessTask> SpawnGroundingLoadingTask;
+
+    UFUNCTION()
+    void OnRep_SpawnGrounding();
+
+    UFUNCTION(Server, Reliable)
+    void ServerConfirmSpawnGrounding(FVector_NetQuantize Anchor);
+
+    void BeginSpawnGrounding();
+    void WaitForSpawnGrounding();
+    void TickSpawnGrounding();
+    void StopWaitingForSpawnGrounding();
+    bool IsSpawnGroundStreamingReady(const FVector &Anchor) const;
+    bool FindSafeSpawnGroundLocation(const FVector &Anchor, FVector &OutLocation) const;
+    bool IsSpawnGroundLocationClear(const FVector &Location) const;
+    void TryAlternateSpawnGrounding();
+
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicSpawnGroundingTest;
+#endif
+
+    FTimerHandle SpawnGroundingTimer;
+    double SpawnGroundingStartedAt = 0.0;
+    double NextSpawnGroundingAlternateCheckAt = 0.0;
+    uint8 SpawnGroundingAlternateChecks = 0;
+    bool bHasStartedSpawnGrounding = false;
+    bool bClientSpawnGroundingConfirmed = false;
+    bool bLoggedSlowSpawnGrounding = false;
 };

@@ -4,11 +4,13 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "GameplayTagContainer.h"
+#include "World/Entity/MythicEntityId.h"
 #include "MythicDialogueComponent.generated.h"
 
 class UMythicDialogueGraph;
 struct FMythicDialogueNode;
 class UMythicNarrativeImportSubsystem;
+class UMythicDialoguePanel;
 
 USTRUCT(BlueprintType)
 struct FMythicDialogueClientNode {
@@ -22,6 +24,12 @@ struct FMythicDialogueClientNode {
 
     UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
     FText Line;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
+    FText Feedback;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
+    int32 Revision = 0;
 
     // Parallel arrays: the offerable choices' display texts + their REAL indices into the server node's Choices.
     UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
@@ -53,13 +61,15 @@ public:
     UFUNCTION(Server, Reliable, WithValidation, BlueprintCallable, Category = "Dialogue")
     void ServerStartDialogue(AActor *NPC);
 
+    bool TryStartDialogue(AActor *NPC);
+
     // Pick choice ChoiceIndex (a REAL index from ChoiceIndices) of node NodeId. The server re-validates EVERYTHING
     // against its own state (active session, matching node, index in range, Condition vs the CURRENT tag set) — a
     // stale pick (node already advanced) or forged index (gated/one-shot choice) is dropped. On success applies the
     // consequence plan, then advances (GotoNodeId whose EntryCondition passes vs the UPDATED tags, choices re-filtered)
     // or ends.
     UFUNCTION(Server, Reliable, WithValidation, BlueprintCallable, Category = "Dialogue")
-    void ServerPickChoice(const FString &NodeId, int32 ChoiceIndex);
+    void ServerPickChoice(const FString &NodeId, int32 ChoiceIndex, int32 Revision);
 
     // Walk away: clear the session and broadcast the end. Safe to spam (no-op when idle).
     UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Dialogue")
@@ -95,13 +105,15 @@ protected:
     FString ActiveNodeId;
 
     TWeakObjectPtr<AActor> ActiveNpc;
+    FMythicEntityId ActiveNpcId;
 
     TSet<FString> ConsumedRewardChoiceKeys;
 
 private:
     FGameplayTagContainer GatherOwnedTags(const AActor *NpcContext = nullptr) const;
 
-    void WriteClientNode(const FMythicDialogueNode &Node, const FGameplayTagContainer &Owned);
+    void WriteClientNode(const FMythicDialogueNode &Node, const FGameplayTagContainer &Owned,
+                         const FText &Feedback = FText::GetEmpty());
 
     void EndDialogueInternal();
 
@@ -110,4 +122,6 @@ private:
     UMythicNarrativeImportSubsystem *ResolveImportSubsystem() const;
 
     bool bLastNotifiedActive = false;
+    int32 NodeRevision = 0;
+    TWeakObjectPtr<UMythicDialoguePanel> LocalPanel;
 };

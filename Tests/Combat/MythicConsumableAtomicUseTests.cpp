@@ -237,7 +237,8 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     for (auto* Item:{Apple,Potion}) {
         TestFalse(TEXT("production factory did not inject an InInventory tag"),Item->HasTag(ITEMIZATION_ACTIONTYPE_ININVENTORY));
         TestEqual(TEXT("factory keeps requested legal quantity"),Item->GetStacks(),Item==Apple ? 1:2);
-        TestTrue(TEXT("factory registers exact instance under controller"),Owner->IsReplicatedSubObjectRegistered(Item));
+        TestTrue(TEXT("slotted item replicates through its inventory"),
+            Owner->IsActorComponentReplicatedSubObjectRegistered(Inventory, Item));
     }
     auto* AppleEffect=const_cast<UConsumableEffectFragment*>(Apple->GetFragment<UConsumableEffectFragment>());
     const auto* PotionEffect=Potion->GetFragment<UConsumableEffectFragment>();

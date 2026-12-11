@@ -5,15 +5,19 @@
 #include "GAS/MythicTags_GAS.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
+#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
 #include "GameFramework/PlayerController.h"
 #include "Player/MythicPlayerController.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Player/MythicPlayerState.h"
+#include "Narrative/MythicNarrativeImportSubsystem.h"
 #include "Narrative/MythicNarrativeStateComponent.h"
 #include "Narrative/MythicNarrativeGrant.h"
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
 #include "Narrative/MythicQuestJournalComponent.h"
@@ -24,6 +28,11 @@ FText QuestTitleForTask(const APlayerController *PC, const UObjectiveDefinition 
     const AMythicPlayerState *PS = PC ? Cast<AMythicPlayerState>(PC->PlayerState) : nullptr;
     const UMythicQuestJournalComponent *Journal = PS ? PS->GetQuestJournal() : nullptr;
     return (Journal && Task) ? Journal->FindQuestTitleForTask(Task) : FText::GetEmpty();
+}
+
+const UMythicNarrativeImportSubsystem *FindNarrativeImporter(const UWorld *World) {
+    const UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
+    return GameInstance ? GameInstance->GetSubsystem<UMythicNarrativeImportSubsystem>() : nullptr;
 }
 }
 
@@ -268,6 +277,8 @@ void UObjectiveTracker::HandleGameplayEvent(const FGameplayEventData *Payload) {
     }
 
     int32 NotifyIndex = 0;
+    const AMythicPlayerState *Player = PC->GetPlayerState<AMythicPlayerState>();
+    const UMythicQuestJournalComponent *Journal = Player ? Player->GetQuestJournal() : nullptr;
     TArray<FMythicPendingObjectiveCompletion> PendingCompletions;
     for (FObjectiveProgress &Prog : ActiveObjectives) {
         if (Prog.bCompleted || !Prog.Definition
@@ -277,12 +288,28 @@ void UObjectiveTracker::HandleGameplayEvent(const FGameplayEventData *Payload) {
         if (Prog.Definition->TriggerEventTag != Payload->EventTag) {
             continue;
         }
+        if (Journal && !Journal->CanProgressTask(Prog.Definition)) {
+            continue;
+        }
         if (Prog.Definition->IsDeliveryObjective()) {
             continue;
         }
         const FGameplayTag &RequiredTag = Prog.Definition->RequiredPayloadTag;
         if (RequiredTag.IsValid() && !Payload->TargetTags.HasTag(RequiredTag)) {
             continue;
+        }
+        if (Prog.Definition->RequiredTargetFaction.IsValid() || Prog.Definition->RequiredTargetRole.IsValid()) {
+            const AMythicNPCCharacter *TargetNpc = Cast<AMythicNPCCharacter>(Payload->Target.Get());
+            const UMythicCognitiveBrainComponent *Brain = TargetNpc
+                ? TargetNpc->FindComponentByClass<UMythicCognitiveBrainComponent>() : nullptr;
+            const AActor *Instigator = Payload->Instigator.Get();
+            const bool bPersonalKill = Instigator && (Instigator == PC->GetPawn() || Instigator == PC || Instigator == Player);
+            if (!bPersonalKill || !Brain || !TargetNpc->GetNPCDataRef().EntityId.IsValid()
+                || (Prog.Definition->RequiredTargetFaction.IsValid()
+                    && Prog.Definition->RequiredTargetFaction != TargetNpc->GetNPCDataRef().Faction)
+                || (Prog.Definition->RequiredTargetRole.IsValid() && Prog.Definition->RequiredTargetRole != Brain->GetRole())) {
+                continue;
+            }
         }
 
         AdvanceObjectiveProgress(Prog, Prog.Definition->bCountByEventMagnitude, Payload->EventMagnitude, PC,
@@ -419,7 +446,10 @@ void UObjectiveTracker::ProcessChainAdvance(APlayerController *PC,
             ToAssign = Branch.Assignable;
             FMythicNarrativeGrant::RouteGrants(this, Narrative, Branch.GrantStoryTags);
             for (UObjectiveDefinition *Sibling : Branch.CancelSiblings) {
-                ServerAbandonObjective_Implementation(Sibling);
+                FObjectiveProgress Progress;
+                if (FindObjectiveProgress(Sibling, Progress)) {
+                    AbandonTrackedObjective(Progress.TrackingId, false);
+                }
             }
         }
         else {
@@ -509,6 +539,7 @@ void UObjectiveTracker::SaveObjectives(TArray<FSerializedObjectiveData> &OutData
         }
         FSerializedObjectiveData Data;
         Data.ObjectiveAsset = FSoftObjectPath(Prog.Definition);
+        Data.NarrativeTaskId = Prog.Definition->NarrativeTaskId;
         Data.CurrentCount = Prog.CurrentCount;
         Data.bCompleted = Prog.bCompleted;
         OutData.Add(Data);
@@ -520,8 +551,10 @@ void UObjectiveTracker::RestoreObjectives(const TArray<FSerializedObjectiveData>
         return;
     }
     ActiveObjectives.Reset();
+    const UMythicNarrativeImportSubsystem *Import = FindNarrativeImporter(GetWorld());
     for (const FSerializedObjectiveData &Data : InData) {
-        UObjectiveDefinition *Def = Cast<UObjectiveDefinition>(Data.ObjectiveAsset.TryLoad());
+        UObjectiveDefinition *Def = Import && !Data.NarrativeTaskId.IsEmpty()
+            ? Import->GetTaskById(Data.NarrativeTaskId) : Cast<UObjectiveDefinition>(Data.ObjectiveAsset.TryLoad());
         if (!Def) {
             UE_LOG(Myth, Warning, TEXT("ObjectiveTracker::RestoreObjectives: failed to load objective asset %s; skipped."),
                    *Data.ObjectiveAsset.ToString());
@@ -531,6 +564,7 @@ void UObjectiveTracker::RestoreObjectives(const TArray<FSerializedObjectiveData>
         Prog.Definition = Def;
         Prog.CurrentCount = Data.CurrentCount;
         Prog.bCompleted = Data.bCompleted;
+        SetObjectiveReplicationFields(Prog);
         ActiveObjectives.Add(Prog);
 
         if (!Def->IsHarvestObjective()) {
@@ -550,6 +584,7 @@ void UObjectiveTracker::ServerAddObjective(UObjectiveDefinition *Definition) {
     }
     FObjectiveProgress Prog;
     Prog.Definition = Definition;
+    SetObjectiveReplicationFields(Prog);
     ActiveObjectives.Add(Prog);
 
     if (!Definition->IsHarvestObjective()) {
@@ -603,6 +638,7 @@ EObjectiveOfferResult UObjectiveTracker::ServerTryAddObjective(UObjectiveDefinit
         return Result;
     }
 
+    SetObjectiveReplicationFields(OutProgress);
     ActiveObjectives.Add(OutProgress);
 
     if (!Definition->IsHarvestObjective()) {
@@ -677,27 +713,29 @@ bool UObjectiveTracker::CanAdvanceNpcInteraction(
     return false;
 }
 
-void UObjectiveTracker::ServerAbandonObjective_Implementation(UObjectiveDefinition *Def) {
-    if (!GetOwner() || !GetOwner()->HasAuthority() || !Def) {
+void UObjectiveTracker::ServerAbandonObjective(UObjectiveDefinition *Def) {
+    FObjectiveProgress Progress;
+    if (FindObjectiveProgress(Def, Progress)) {
+        ServerAbandonTrackedObjective(Progress.TrackingId);
+    }
+}
+
+void UObjectiveTracker::ServerAbandonTrackedObjective_Implementation(uint32 TrackingId) {
+    AbandonTrackedObjective(TrackingId, true);
+}
+
+void UObjectiveTracker::AbandonTrackedObjective(uint32 TrackingId, bool bPlayerAbandoned) {
+    if (!GetOwner() || !GetOwner()->HasAuthority() || TrackingId == 0) {
+        return;
+    }
+    const int32 FoundIndex = ActiveObjectives.IndexOfByPredicate([TrackingId](const FObjectiveProgress &Progress) {
+        return Progress.TrackingId == TrackingId;
+    });
+    if (FoundIndex == INDEX_NONE || ActiveObjectives[FoundIndex].bCompleted || !ActiveObjectives[FoundIndex].Definition) {
         return;
     }
 
-    int32 FoundIndex = INDEX_NONE;
-    for (int32 i = 0; i < ActiveObjectives.Num(); ++i) {
-        if (ActiveObjectives[i].Definition == Def) {
-            FoundIndex = i;
-            break;
-        }
-    }
-
-    if (FoundIndex == INDEX_NONE) {
-        return;
-    }
-
-    if (ActiveObjectives[FoundIndex].bCompleted) {
-        return;
-    }
-
+    UObjectiveDefinition *Def = ActiveObjectives[FoundIndex].Definition;
     FText ObjectiveName = Def->DisplayText;
 
     const FGameplayTag &Tag = Def->TriggerEventTag;
@@ -721,6 +759,14 @@ void UObjectiveTracker::ServerAbandonObjective_Implementation(UObjectiveDefiniti
     UE_LOG(Myth, Log, TEXT("ObjectiveTracker: abandoned objective '%s' on %s."),
            *ObjectiveName.ToString(), *GetNameSafe(GetOwner()));
 
+    if (bPlayerAbandoned) {
+        APlayerController *PC = Cast<APlayerController>(GetOwner());
+        const AMythicPlayerState *Player = PC ? PC->GetPlayerState<AMythicPlayerState>() : nullptr;
+        if (UMythicQuestJournalComponent *Journal = Player ? Player->GetQuestJournal() : nullptr) {
+            Journal->HandleTaskAbandoned(Def);
+        }
+        OnObjectivesChanged.Broadcast();
+    }
     ClientNotifyObjectiveAbandoned(ObjectiveName);
 }
 
@@ -775,5 +821,51 @@ void UObjectiveTracker::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Ou
 }
 
 void UObjectiveTracker::OnRep_ActiveObjectives() {
+    const UMythicNarrativeImportSubsystem *Import = FindNarrativeImporter(GetWorld());
+    TMap<uint32, TObjectPtr<UObjectiveDefinition>> RetainedRuntimeDefinitions;
+    for (FObjectiveProgress &Progress : ActiveObjectives) {
+        Progress.Definition = Progress.AuthoredAsset;
+        if (!Progress.NarrativeTaskId.IsEmpty() && Import) {
+            Progress.Definition = Import->GetTaskById(Progress.NarrativeTaskId);
+        }
+        if (Progress.Definition || Progress.RuntimeDisplay.RequiredCount <= 0) {
+            continue;
+        }
+        UObjectiveDefinition *Display = RuntimeClientDefinitions.FindRef(Progress.TrackingId);
+        if (!Display) {
+            Display = NewObject<UObjectiveDefinition>(this);
+        }
+        Display->DisplayText = Progress.RuntimeDisplay.DisplayText;
+        Display->CompletedText = Progress.RuntimeDisplay.CompletedText;
+        Display->QuestName = Progress.RuntimeDisplay.QuestName;
+        Display->RequiredCount = Progress.RuntimeDisplay.RequiredCount;
+        Display->bOptional = Progress.RuntimeDisplay.bOptional;
+        Display->bShowOnMap = Progress.RuntimeDisplay.bShowOnMap;
+        Display->WorldMarkerLocation = Progress.RuntimeDisplay.WorldMarkerLocation;
+        Progress.Definition = Display;
+        RetainedRuntimeDefinitions.Add(Progress.TrackingId, Display);
+    }
+    RuntimeClientDefinitions = MoveTemp(RetainedRuntimeDefinitions);
     OnObjectivesChanged.Broadcast();
+}
+
+void UObjectiveTracker::SetObjectiveReplicationFields(FObjectiveProgress &Progress) {
+    const UObjectiveDefinition &Definition = *Progress.Definition;
+    Progress.TrackingId = ++NextTrackingId;
+    Progress.NarrativeTaskId = Definition.NarrativeTaskId;
+    if (!Progress.NarrativeTaskId.IsEmpty()) {
+        return;
+    }
+    if (Definition.IsFullNameStableForNetworking()) {
+        Progress.AuthoredAsset = Progress.Definition;
+        return;
+    }
+    FMythicRuntimeObjectiveDisplay &Display = Progress.RuntimeDisplay;
+    Display.DisplayText = Definition.DisplayText;
+    Display.CompletedText = Definition.CompletedText;
+    Display.QuestName = Definition.QuestName;
+    Display.RequiredCount = Definition.RequiredCount;
+    Display.bOptional = Definition.bOptional;
+    Display.bShowOnMap = Definition.bShowOnMap;
+    Display.WorldMarkerLocation = Definition.WorldMarkerLocation;
 }

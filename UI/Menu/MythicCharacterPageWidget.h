@@ -519,6 +519,7 @@ private:
 
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicInventoryFooterNavigationTest;
+    friend class FMythicInventoryDetailsSourceTest;
 #endif
 
     /** Makes the borrowed bag wrap to its column; the shared asset stays neutral for the equipment rows. */

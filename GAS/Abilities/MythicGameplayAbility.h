@@ -92,6 +92,9 @@ protected:
     /** Applies authoritative wear to the exact live item fragment that granted this ability. */
     bool TryApplySourceDurabilityWear(int32 Amount);
 
+    /** Lets a subclass skip the application effect for one target; the pre-damage event has already been sent. */
+    virtual bool CanApplyDamageContainerTarget(const FGameplayAbilityTargetData &) const { return true; }
+
 public:
 
 

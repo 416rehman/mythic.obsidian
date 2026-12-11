@@ -11,6 +11,10 @@ struct FSerializedObjectiveData {
     UPROPERTY(BlueprintReadWrite)
     FSoftObjectPath ObjectiveAsset;
 
+    // Stable ID of an imported task, whose runtime object path is generated each session.
+    UPROPERTY(BlueprintReadWrite)
+    FString NarrativeTaskId;
+
     // Occurrences accumulated so far (clamped to the definition's RequiredCount on completion).
     UPROPERTY(BlueprintReadWrite)
     int32 CurrentCount = 0;

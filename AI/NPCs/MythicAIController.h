@@ -15,6 +15,13 @@ class UAIPerceptionComponent;
 class UAISenseConfig_Sight;
 class UMythicActivityCatalog;
 
+enum class EMythicHumanoidEncounterResponse : uint8 {
+    None,
+    Commit,
+    Watch,
+    Retreat
+};
+
 struct FMythicAIDebugState {
     FVector EngageAnchorLocation = FVector::ZeroVector;
     float LeashRange = 0.0f;
@@ -23,6 +30,12 @@ struct FMythicAIDebugState {
     bool bCompanionFollowActive = false;
     FString CompanionLeaderKey;
     bool bHasHostileTarget = false;
+    EMythicHumanoidEncounterResponse EncounterResponse = EMythicHumanoidEncounterResponse::None;
+    bool bEncounterOrdered = false;
+    bool bEncounterAssessed = false;
+    float EncounterAdvantage = 0.0f;
+    float EncounterRisk = 0.0f;
+    float EncounterReadiness = 0.0f;
 };
 
 UCLASS(Blueprintable, BlueprintType, Abstract)
@@ -59,7 +72,8 @@ public:
 
     void CopyAIDebugState(FMythicAIDebugState &Out) const;
 
-    void ForceEngageTarget(AActor *Target);
+    virtual void ForceEngageTarget(AActor *Target);
+    void EndEncounterCombat();
 
     void SetCompanionFollow(bool bActive, const FString &LeaderKey);
 
@@ -68,7 +82,7 @@ public:
     static bool IsDayHour(float Hour);
 
 protected:
-    // Sight perception that detects only enemies (affiliation filtered via GetTeamAttitudeTowards).
+    // Sight reports enemies and friendly support through GetTeamAttitudeTowards.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Mythic AI|Perception")
     TObjectPtr<UAIPerceptionComponent> AIPerception;
 
@@ -78,6 +92,7 @@ protected:
     // Current hostile target selected from perception (server-only; AI controllers don't replicate).
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Mythic AI|Combat")
     TObjectPtr<AActor> CurrentHostileTarget;
+    bool bEncounterCombatEnded = false;
 
     TMap<TWeakObjectPtr<AActor>, float> ThreatTable;
 
@@ -169,6 +184,9 @@ protected:
     UFUNCTION()
     void OnTargetPerceptionUpdated(AActor *Actor, FAIStimulus Stimulus);
 
+    virtual void HandlePerceivedActor(AActor &Actor, const FAIStimulus &Stimulus);
+    virtual void ReactToAcceptedHit(APawn &Attacker);
+
     void TryAttackCurrentTarget();
 
     void ReleaseHostileTarget();
@@ -181,4 +199,24 @@ protected:
     /** Blueprint hook fired after the controller releases its previously tracked hostile target. */
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic AI|Combat")
     void OnHostileTargetLost(AActor *PreviousTarget);
+
+private:
+    static constexpr int32 MaxEncounterSightPawns = 12;
+
+    void BeginHostileResponse(AActor *Target, bool bOrdered);
+    void TrackEncounterSight(APawn &Other, bool bSensed);
+    void UpdateEncounterAssessment(const APawn &MyPawn, const AActor &Target, double Now);
+    EMythicHumanoidEncounterResponse ChooseEncounterResponse() const;
+
+    TArray<TWeakObjectPtr<APawn>, TInlineAllocator<MaxEncounterSightPawns>> EncounterSightPawns;
+    TWeakObjectPtr<AActor> RecentEncounterAggressor;
+    double RecentEncounterAggressionUntil = 0.0;
+    double NextEncounterAssessmentAt = 0.0;
+    EMythicHumanoidEncounterResponse EncounterResponse = EMythicHumanoidEncounterResponse::None;
+    bool bEncounterOrdered = false;
+    bool bEncounterAssessed = false;
+    bool bEngageHookFired = false;
+    float EncounterAdvantage = 0.0f;
+    float EncounterRisk = 0.0f;
+    float EncounterReadiness = 0.0f;
 };

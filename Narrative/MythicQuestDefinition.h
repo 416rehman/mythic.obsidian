@@ -7,6 +7,7 @@
 #include "Rewards/RewardBase.h"
 #include "Narrative/MythicStoryCondition.h"
 #include "Narrative/MythicQuestOutcome.h"
+#include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 #include "MythicQuestDefinition.generated.h"
 
 class UObjectiveDefinition;
@@ -16,6 +17,15 @@ class MYTHIC_API UMythicQuestDefinition : public UDataAsset {
     GENERATED_BODY()
 
 public:
+    // Id from the narrative JSON. Saves and clients find an imported quest by it, since its object is rebuilt each
+    // session. Empty for authored assets.
+    UPROPERTY(BlueprintReadOnly, Category = "Quest|Narrative")
+    FString NarrativeId;
+
+    /** Issued by the selected quest giver only. Applies while the quest is active and until it expires. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Quest|Narrative")
+    FMythicQuestFactionAuthorization FactionAuthorization;
+
     // Ordered TASK list. Reuses UObjectiveDefinition (the existing, tracked task primitive) verbatim — the journal
     // assigns these to the ObjectiveTracker on quest start and aggregates their per-task states into the quest state.
     // A task is REQUIRED for completion unless its own UObjectiveDefinition::bOptional is set (single source of truth).

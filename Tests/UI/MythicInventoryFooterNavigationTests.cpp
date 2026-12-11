@@ -2,6 +2,18 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/LocalPlayer.h"
+#include "Player/MythicPlayerController.h"
+#include "Itemization/Inventory/InventorySlotDefinition.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Inventory/ViewModels/InventoryVM.h"
+#include "Misc/ScopeExit.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "MVVMSubsystem.h"
+#include "UI/Inventory/MythicItemDetailsWidget.h"
+#include "View/MVVMView.h"
 #include "Misc/AutomationTest.h"
 #include "Components/Button.h"
 #include "Components/ListView.h"
@@ -67,6 +79,62 @@ bool FMythicInventoryFooterNavigationTest::RunTest(const FString &Parameters) {
              NextBag->Navigation->Down.Rule == EUINavigationRule::Escape
                  && !NextBag->Navigation->Down.Widget.IsValid());
     AddInfo(TEXT("This checks the live widget navigation lifecycle; physical keyboard/controller boundary delivery requires PIE."));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicInventoryDetailsSourceTest,
+    "Mythic.UI.Inventory.ClearDetailsSource",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicInventoryDetailsSourceTest::RunTest(const FString &Parameters) {
+    UClass *Class = LoadClass<UMythicItemDetailsWidget>(nullptr, TEXT("/Game/Mythic/UI/Inventory/ItemDetails/WBP_ItemDetails.WBP_ItemDetails_C"));
+    if (!TestNotNull(TEXT("authored item details widget class"), Class)) {
+        return false;
+    }
+    UGameInstance *Instance = NewObject<UGameInstance>(GEngine);
+    Instance->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Instance); };
+    AMythicPlayerController *Controller = Instance->GetWorld()->SpawnActor<AMythicPlayerController>();
+    if (!TestNotNull(TEXT("card owner"), Controller)) {
+        return false;
+    }
+    Instance->GetWorld()->AddController(Controller);
+    Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
+    UMythicItemDetailsWidget *Card = CreateWidget<UMythicItemDetailsWidget>(Controller, Class);
+    if (!TestNotNull(TEXT("constructed details card"), Card)) {
+        return false;
+    }
+    const TSharedRef<SWidget> SlateCard = Card->TakeWidget();
+    UMVVMView *View = UMVVMSubsystem::GetViewFromUserWidget(Card);
+    if (!TestNotNull(TEXT("authored MVVM view"), View)) {
+        return false;
+    }
+    const FName SlotSource(TEXT("ItemSlotVM"));
+    UMythicInventoryComponent *Inventory = NewObject<UMythicInventoryComponent>(Controller);
+    UMythicItemInstance *Item = NewObject<UMythicItemInstance>(Controller);
+    Item->SetOwner(Controller);
+    if (!TestTrue(TEXT("inventory owner accepted the replicated item"), Item->GetOwningActor() == Controller)) {
+        return false;
+    }
+    Item->InitializeFixtureForTests(NewObject<UItemDefinition>(Controller), 1, 1);
+    FMythicInventorySlotEntry &Entry = Inventory->GetAllSlotsMutable().AddDefaulted_GetRef();
+    Entry.SlottedItemInstance = Item;
+    Entry.SlotDefinition = NewObject<UInventorySlotDefinition>(Inventory);
+    UInventoryVM *InventoryVM = NewObject<UInventoryVM>(Instance);
+    InventoryVM->InitializeFromInventoryComponent(Inventory);
+    UItemSlotVM *Slot = InventoryVM->FindSlotByItemGuid(Item->GetItemInstanceGuid());
+    if (!TestNotNull(TEXT("occupied slot viewmodel"), Slot)) {
+        return false;
+    }
+    UMythicCharacterPageWidget *Page = NewObject<UMythicCharacterPageWidget>(Instance);
+    Page->DetailsCard = Card;
+    Page->HoveredDetailsSlot = Slot;
+    Page->ShowDetailsFor(Slot);
+    TestTrue(TEXT("hovering an occupied slot binds its item details"), View->GetViewModel(SlotSource).GetObject() == Slot);
+    Page->ShowDetailsFor(nullptr);
+    TestNull(TEXT("dismissing the inventory card releases its slot"), View->GetViewModel(SlotSource).GetObject());
+    TestTrue(TEXT("dismissed card is hidden"), Card->GetVisibility() == ESlateVisibility::Collapsed);
     return true;
 }
 

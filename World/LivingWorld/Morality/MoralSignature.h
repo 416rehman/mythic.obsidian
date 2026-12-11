@@ -12,6 +12,15 @@ struct MYTHIC_API FMythicMoralAction {
     GENERATED_BODY()
 
     float AxisValues[MoralAxisCount] = {};
+
+    bool HasDirection() const {
+        for (float Value : AxisValues) {
+            if (!FMath::IsNearlyZero(Value)) {
+                return true;
+            }
+        }
+        return false;
+    }
 };
 
 

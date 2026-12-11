@@ -50,7 +50,7 @@ bool ValidateInventoryEnvelope(const FSerializedInventoryData &Data) {
     return true;
 }
 
-bool StageItem(UMythicInventoryComponent *Component, const int32 SaveIndex,
+bool StageItem(UObject *ItemOuter, const int32 SaveIndex,
                const FSerializedSlotData &SavedSlot,
                TStrongObjectPtr<UMythicItemInstance> &OutItem) {
     if (!SavedSlot.bHasItem || SavedSlot.ItemData.ByteData.IsEmpty()
@@ -69,7 +69,7 @@ bool StageItem(UMythicInventoryComponent *Component, const int32 SaveIndex,
         return false;
     }
 
-    UMythicItemInstance *NewItem = NewObject<UMythicItemInstance>(Component, ItemClass);
+    UMythicItemInstance *NewItem = NewObject<UMythicItemInstance>(ItemOuter, ItemClass);
     if (!NewItem) return false;
     TStrongObjectPtr<UMythicItemInstance> StagedItem(NewItem);
 
@@ -96,7 +96,7 @@ bool StageItem(UMythicInventoryComponent *Component, const int32 SaveIndex,
 
 bool BuildStagedInventoryRestore(UMythicInventoryComponent *Component,
                                  const FSerializedInventoryData &InData,
-                                 FStagedInventoryRestore &OutState) {
+                                 FStagedInventoryRestore &OutState, UObject *ItemOuter) {
     if (!Component || !ValidateInventoryEnvelope(InData)) return false;
 
     const TArray<FMythicInventorySlotEntry> &TargetSlots = Component->GetAllSlots();
@@ -127,7 +127,7 @@ bool BuildStagedInventoryRestore(UMythicInventoryComponent *Component,
         Row.SaveIndex = Index;
         Row.TargetIndex = Mapping[Index];
         Row.bHasItem = InData.Slots[Index].bHasItem;
-        if (Row.bHasItem && !StageItem(Component, Index, InData.Slots[Index], Row.Item)) {
+        if (Row.bHasItem && !StageItem(ItemOuter ? ItemOuter : Component, Index, InData.Slots[Index], Row.Item)) {
             UE_LOG(MythSaveLoad, Error,
                    TEXT("Inventory Deserialize: staging failed at slot %d; entire restore quarantined"),
                    Index);
@@ -311,7 +311,8 @@ TArray<int32> FSerializedInventoryData::ComputeSlotRestoreMapping(
 bool FSerializedInventoryData::Deserialize(
     UMythicInventoryComponent *Component,
     const FSerializedInventoryData &InData,
-    const FMythicInventoryRestoreContext &Context) {
+    const FMythicInventoryRestoreContext &Context,
+    UObject *ItemOuter) {
     if (!Component || !ValidateInventoryEnvelope(InData)) {
         UE_LOG(MythSaveLoad, Error,
                TEXT("Inventory Deserialize: invalid current-format envelope or excessive payload"));
@@ -326,6 +327,6 @@ bool FSerializedInventoryData::Deserialize(
     }
 
     FStagedInventoryRestore State;
-    return BuildStagedInventoryRestore(Component, InData, State)
+    return BuildStagedInventoryRestore(Component, InData, State, ItemOuter)
         && CommitStagedInventoryRestore(State);
 }

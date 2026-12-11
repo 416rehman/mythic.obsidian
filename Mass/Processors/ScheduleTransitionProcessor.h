@@ -26,6 +26,6 @@ protected:
 
 private:
     FMassEntityQuery ScheduleQuery;
-
+    UE::Mass::FExecutionLimiter ScheduleLimiter{1};
     float TimeSinceLastTick = 0.0f;
 };

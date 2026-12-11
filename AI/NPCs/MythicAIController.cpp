@@ -2,6 +2,8 @@
 
 #include "MythicAIController.h"
 #include "MythicNPCCharacter.h"
+#include "AI/Creatures/MythicCreatureCharacter.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -9,6 +11,7 @@
 #include "Settings/MythicDeveloperSettings.h"
 #include "AbilitySystemGlobals.h"
 #include "Perception/AIPerceptionComponent.h"
+#include "Components/StateTreeComponent.h"
 #include "Perception/AISenseConfig_Sight.h"
 #include "NavigationSystem.h"
 #include "Navigation/PathFollowingComponent.h"
@@ -18,6 +21,7 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -35,6 +39,25 @@
 #include "TimerManager.h"
 #include "GAS/MythicTags_GAS.h"
 
+namespace {
+constexpr double EncounterAssessmentInterval = 1.0;
+constexpr double RecentEncounterAggressionDuration = 5.0;
+constexpr float EncounterSupportRange = 950.0f;
+constexpr float EncounterWatchRisk = 0.71f;
+constexpr float EncounterResumeRisk = 0.58f;
+constexpr float EncounterRetreatRisk = 0.90f;
+constexpr float EncounterStopRetreatRisk = 0.76f;
+constexpr float EncounterOutmatchedAdvantage = -0.12f;
+constexpr float EncounterExhaustedReadiness = 0.25f;
+
+void StopEncounterPath(AAIController &Controller) {
+    if (UPathFollowingComponent *Path = Controller.GetPathFollowingComponent(); Path && Path->GetStatus() != EPathFollowingStatus::Idle) {
+        Path->AbortMove(Controller, FPathFollowingResultFlags::MovementStop, FAIRequestID::CurrentRequest,
+            EPathFollowingVelocityMode::Keep);
+    }
+}
+}
+
 AMythicAIController::AMythicAIController() {
     bReplicates = false;
 
@@ -45,7 +68,7 @@ AMythicAIController::AMythicAIController() {
     SightConfig->PeripheralVisionAngleDegrees = 90.0f;
     SightConfig->DetectionByAffiliation.bDetectEnemies = true;
     SightConfig->DetectionByAffiliation.bDetectNeutrals = false;
-    SightConfig->DetectionByAffiliation.bDetectFriendlies = false;
+    SightConfig->DetectionByAffiliation.bDetectFriendlies = true;
     AIPerception->ConfigureSense(*SightConfig);
     AIPerception->SetDominantSense(UAISense_Sight::StaticClass());
     SetPerceptionComponent(*AIPerception);
@@ -56,11 +79,6 @@ void AMythicAIController::BeginPlay() {
 
     if (AIPerception) {
         AIPerception->OnTargetPerceptionUpdated.AddDynamic(this, &AMythicAIController::OnTargetPerceptionUpdated);
-    }
-
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().SetTimer(IdleTimerHandle, this, &AMythicAIController::TickIdleBehavior,
-                                          IdleDispatchInterval,true,IdleDispatchInterval);
     }
 }
 
@@ -75,7 +93,12 @@ void AMythicAIController::SanitizePerception(float &SightRadius, float &LoseSigh
 }
 
 void AMythicAIController::OnPossess(APawn *InPawn) {
+    bEncounterCombatEnded = false;
     Super::OnPossess(InPawn);
+
+    if (UWorld *World = GetWorld()) {
+        World->GetTimerManager().SetTimer(IdleTimerHandle, this, &ThisClass::TickIdleBehavior, IdleDispatchInterval, true);
+    }
 
     UnbindThreatEvent();
     if (UAbilitySystemComponent *MyASC = GetAbilitySystemComponent()) {
@@ -134,13 +157,24 @@ float AMythicAIController::ComputeThreatDelta(float Damage, float ThreatPerDamag
 }
 
 void AMythicAIController::OnTargetPerceptionUpdated(AActor *Actor, FAIStimulus Stimulus) {
-    if (!Actor) {
+    if (!HasAuthority() || !Actor || bEncounterCombatEnded) {
         return;
     }
+    HandlePerceivedActor(*Actor, Stimulus);
+}
 
-    if (Stimulus.WasSuccessfullySensed() && GetTeamAttitudeTowards(*Actor) == ETeamAttitude::Hostile) {
+void AMythicAIController::HandlePerceivedActor(AActor &Actor, const FAIStimulus &Stimulus) {
+    const bool bSensed = Stimulus.WasSuccessfullySensed();
+    if (Stimulus.Type == UAISense::GetSenseID<UAISense_Sight>()) {
+        if (APawn *Other = Cast<APawn>(&Actor)) {
+            TrackEncounterSight(*Other, bSensed);
+        }
+    }
+
+    const bool bHostile = GetTeamAttitudeTowards(Actor) == ETeamAttitude::Hostile;
+    if (bSensed && bHostile) {
         if (!IsValid(CurrentHostileTarget)) {
-            AActor *Target = Actor;
+            AActor *Target = &Actor;
             const APawn *MyPawn = GetPawn();
             if (AIPerception && MyPawn) {
                 TArray<AActor *> Perceived;
@@ -172,42 +206,193 @@ void AMythicAIController::OnTargetPerceptionUpdated(AActor *Actor, FAIStimulus S
                 }
             }
 
-            ForceEngageTarget(Target);
+            BeginHostileResponse(Target, false);
         }
     }
-    else if (CurrentHostileTarget == Actor) {
+    else if (CurrentHostileTarget == &Actor && (!bEncounterOrdered || bHostile)
+        && (!bSensed || RecentEncounterAggressor.Get() != &Actor)) {
         ReleaseHostileTarget();
     }
 }
 
 void AMythicAIController::ForceEngageTarget(AActor *Target) {
-    if (!HasAuthority() || !IsValid(Target)) {
+    BeginHostileResponse(Target, true);
+}
+
+void AMythicAIController::BeginHostileResponse(AActor *Target, bool bOrdered) {
+    if (!HasAuthority() || !IsValid(Target) || bEncounterCombatEnded) {
         return;
     }
 
     CurrentHostileTarget = Target;
-    AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetPawn());
-    if (NPC) {
-        NPC->SetEngagedTarget(Target);
-    }
+    bEncounterOrdered = bOrdered;
+    bEncounterAssessed = false;
+    bEngageHookFired = bOrdered;
+    bFleeingMove = false;
+    EncounterResponse = bOrdered ? EMythicHumanoidEncounterResponse::Commit : EMythicHumanoidEncounterResponse::None;
+    EncounterAdvantage = 0.0f;
+    EncounterRisk = 0.0f;
+    EncounterReadiness = 0.0f;
+    NextEncounterAssessmentAt = 0.0;
     if (const APawn *MyPawn = GetPawn()) {
         EngageAnchorLocation = MyPawn->GetActorLocation();
     }
-    if (!NPC || !NPC->IsUnarmedCivilian()) {
-        MoveToActor(Target, PursueAcceptanceRadius);
-        SetFocus(Target);
+    if (bOrdered) {
+        AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetPawn());
+        if (NPC) {
+            NPC->SetEngagedTarget(Target);
+        }
+        auto *Creature = Cast<AMythicCreatureCharacter>(NPC);
+        if (Creature && !Creature->IsConfined()) {
+            Creature->GetCharacterMovement()->MaxWalkSpeed = Creature->GetAnimationRunSpeed();
+        }
+        if ((!NPC || !NPC->IsUnarmedCivilian()) && (!Creature || (Creature->GetAttackAbility() && !Creature->IsConfined()))) {
+            MoveToActor(Target, PursueAcceptanceRadius);
+            SetFocus(Target);
+        }
     }
-    bFleeingMove = false;
     if (UWorld *World = GetWorld()) {
         World->GetTimerManager().SetTimer(AttackTimerHandle, this, &AMythicAIController::TryAttackCurrentTarget,
                                           AttackAttemptInterval,true,0.0f);
     }
-    OnEngageHostileTarget(Target);
+    if (bOrdered) {
+        OnEngageHostileTarget(Target);
+    }
+}
+
+void AMythicAIController::TrackEncounterSight(APawn &Other, bool bSensed) {
+    const APawn *MyPawn = GetPawn();
+    if (!MyPawn || MyPawn == &Other) {
+        return;
+    }
+
+    const int32 Existing = EncounterSightPawns.IndexOfByPredicate(
+        [&Other](const TWeakObjectPtr<APawn> &Entry) { return Entry.Get() == &Other; });
+    if (Existing != INDEX_NONE) {
+        if (!bSensed) {
+            EncounterSightPawns.RemoveAtSwap(Existing, EAllowShrinking::No);
+        }
+        return;
+    }
+    if (!bSensed) {
+        return;
+    }
+    if (EncounterSightPawns.Num() < MaxEncounterSightPawns) {
+        EncounterSightPawns.Add(&Other);
+        return;
+    }
+
+    const FVector MyLocation = MyPawn->GetActorLocation();
+    float FurthestDistanceSq = FVector::DistSquared(MyLocation, Other.GetActorLocation());
+    int32 ReplaceIndex = INDEX_NONE;
+    for (int32 Index = 0; Index < EncounterSightPawns.Num(); ++Index) {
+        const APawn *Candidate = EncounterSightPawns[Index].Get();
+        if (!Candidate) {
+            ReplaceIndex = Index;
+            break;
+        }
+        const float DistanceSq = FVector::DistSquared(MyLocation, Candidate->GetActorLocation());
+        if (DistanceSq > FurthestDistanceSq) {
+            FurthestDistanceSq = DistanceSq;
+            ReplaceIndex = Index;
+        }
+    }
+    if (ReplaceIndex != INDEX_NONE) {
+        EncounterSightPawns[ReplaceIndex] = &Other;
+    }
+}
+
+void AMythicAIController::UpdateEncounterAssessment(const APawn &MyPawn, const AActor &Target, double Now) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicNPC_EncounterAssessment);
+    NextEncounterAssessmentAt = Now + EncounterAssessmentInterval;
+    const UGameInstance *GI = GetWorld()->GetGameInstance();
+    const UMythicLivingWorldSubsystem *LivingWorld = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto IsSeen = [this, Sight = UAISense::GetSenseID<UAISense_Sight>()](const AActor &Actor) {
+        const FActorPerceptionInfo *Info = AIPerception ? AIPerception->GetActorInfo(Actor) : nullptr;
+        return Info && Info->LastSensedStimuli.IsValidIndex(Sight) && Info->LastSensedStimuli[Sight].WasSuccessfullySensed();
+    };
+    const FVector MyLocation = MyPawn.GetActorLocation();
+    const FMythicEncounterCondition Own = MythicEncounter::ReadCondition(MyPawn, LivingWorld);
+    const float PersonalPressure = FMath::Max(1.0f - Own.Readiness, Own.Strain);
+    float FriendlyStrength = Own.Strength;
+    float OpposingStrength = IsSeen(Target) ? MythicEncounter::ReadCondition(Target, LivingWorld).Strength : 1.0f;
+
+    for (const TWeakObjectPtr<APawn> &Entry : EncounterSightPawns) {
+        const APawn *Other = Entry.Get();
+        if (!Other || Other == &Target || Other->IsHidden() || !Other->GetActorEnableCollision()) {
+            continue;
+        }
+        const float DistanceSq = FVector::DistSquared(MyLocation, Other->GetActorLocation());
+        if (DistanceSq > FMath::Square(EncounterSupportRange) || !IsSeen(*Other)) {
+            continue;
+        }
+        const ETeamAttitude::Type Attitude = GetTeamAttitudeTowards(*Other);
+        const float Proximity = 1.0f - FMath::Sqrt(DistanceSq) / EncounterSupportRange;
+        if (Attitude == ETeamAttitude::Friendly) {
+            const auto *OtherAI = Cast<AMythicAIController>(Other->GetController());
+            const auto *OtherNPC = Cast<AMythicNPCCharacter>(Other);
+            if ((!OtherAI || !OtherAI->bFleeingMove)
+                && (!OtherNPC || (!OtherNPC->IsUnarmedCivilian() && OtherNPC->GetAttackAbility()))) {
+                FriendlyStrength += MythicEncounter::ReadCondition(*Other, LivingWorld).Strength
+                    * FMath::Lerp(0.40f, 0.75f, Proximity);
+            }
+        }
+        else if (Attitude == ETeamAttitude::Hostile) {
+            OpposingStrength += MythicEncounter::ReadCondition(*Other, LivingWorld).Strength
+                * FMath::Lerp(0.35f, 0.85f, Proximity);
+        }
+    }
+
+    const float Distance = FVector::Dist(MyLocation, Target.GetActorLocation());
+    const float Proximity = 1.0f - FMath::Clamp(Distance / EncounterSupportRange, 0.0f, 1.0f);
+    const bool bRecentlyAttacked = RecentEncounterAggressor.Get() == &Target && Now <= RecentEncounterAggressionUntil;
+    const float Threat = bRecentlyAttacked ? 0.86f : FMath::Lerp(0.30f, 0.77f, Proximity);
+    const FMythicEncounterAssessment Assessment = MythicEncounter::Assess(Threat, PersonalPressure, FriendlyStrength, OpposingStrength);
+    bEncounterAssessed = true;
+    EncounterAdvantage = Assessment.Advantage;
+    EncounterRisk = Assessment.Risk;
+    EncounterReadiness = Own.Readiness;
+}
+
+EMythicHumanoidEncounterResponse AMythicAIController::ChooseEncounterResponse() const {
+    const bool bOutmatched = EncounterAdvantage < EncounterOutmatchedAdvantage || EncounterReadiness <= EncounterExhaustedReadiness;
+    if (!bOutmatched) {
+        return EMythicHumanoidEncounterResponse::Commit;
+    }
+    const bool bWasRetreating = EncounterResponse == EMythicHumanoidEncounterResponse::Retreat;
+    if (EncounterRisk >= (bWasRetreating ? EncounterStopRetreatRisk : EncounterRetreatRisk)) {
+        return EMythicHumanoidEncounterResponse::Retreat;
+    }
+    const bool bWasCautious = EncounterResponse == EMythicHumanoidEncounterResponse::Watch || bWasRetreating;
+    if (EncounterRisk >= (bWasCautious ? EncounterResumeRisk : EncounterWatchRisk)) {
+        return EMythicHumanoidEncounterResponse::Watch;
+    }
+    return EMythicHumanoidEncounterResponse::Commit;
+}
+
+void AMythicAIController::EndEncounterCombat() {
+    if (!HasAuthority() || bEncounterCombatEnded) {
+        return;
+    }
+    bEncounterCombatEnded = true;
+    ReleaseHostileTarget();
+    UnbindThreatEvent();
+    ThreatTable.Reset();
 }
 
 void AMythicAIController::ReleaseHostileTarget() {
     AActor *Previous = CurrentHostileTarget;
     CurrentHostileTarget = nullptr;
+    bEncounterOrdered = false;
+    bEncounterAssessed = false;
+    bEngageHookFired = false;
+    RecentEncounterAggressor.Reset();
+    RecentEncounterAggressionUntil = 0.0;
+    NextEncounterAssessmentAt = 0.0;
+    EncounterResponse = EMythicHumanoidEncounterResponse::None;
+    EncounterAdvantage = 0.0f;
+    EncounterRisk = 0.0f;
+    EncounterReadiness = 0.0f;
     if (AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetPawn())) {
         NPC->SetEngagedTarget(nullptr);
     }
@@ -225,13 +410,14 @@ void AMythicAIController::ReleaseHostileTarget() {
 void AMythicAIController::TryAttackCurrentTarget() {
     APawn *MyPawn = GetPawn();
     AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(MyPawn);
-    if (!NPC || !IsValid(CurrentHostileTarget)) {
+    if (!NPC || !IsValid(CurrentHostileTarget) || NPC->IsHidden() || CurrentHostileTarget->IsHidden()
+        || !CurrentHostileTarget->GetActorEnableCollision()) {
         ReleaseHostileTarget();
         return;
     }
 
     if (UAbilitySystemComponent *MyASC = GetAbilitySystemComponent()) {
-        if (MyASC->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
+        if (MyASC->HasMatchingGameplayTag(GAS_STATE_DEAD) || MyASC->HasMatchingGameplayTag(GAS_STATE_DOWNED)) {
             ReleaseHostileTarget();
             return;
         }
@@ -259,10 +445,30 @@ void AMythicAIController::TryAttackCurrentTarget() {
         }
     }
 
-    if (NPC->IsUnarmedCivilian() || CommittedDesire == EMythicDesireType::Flee
-        || CommittedDesire == EMythicDesireType::Survive) {
+    const auto *Creature = Cast<AMythicCreatureCharacter>(NPC);
+    if (Creature && Creature->IsConfined()) {
+        ReleaseHostileTarget();
+        return;
+    }
+    const auto PreviousResponse = EncounterResponse;
+    const bool bMustRetreat = NPC->IsUnarmedCivilian() || (Creature && !Creature->GetAttackAbility())
+        || CommittedDesire == EMythicDesireType::Flee || CommittedDesire == EMythicDesireType::Survive;
+    const double Now = GetWorld()->GetTimeSeconds();
+    const bool bReassess = !bEncounterOrdered && !bMustRetreat && Now >= NextEncounterAssessmentAt;
+    if (bReassess) {
+        UpdateEncounterAssessment(*MyPawn, *CurrentHostileTarget, Now);
+    }
+    if (bMustRetreat) {
+        EncounterResponse = EMythicHumanoidEncounterResponse::Retreat;
+    }
+    else {
+        EncounterResponse = bEncounterOrdered ? EMythicHumanoidEncounterResponse::Commit : ChooseEncounterResponse();
+    }
+
+    if (EncounterResponse == EMythicHumanoidEncounterResponse::Retreat) {
         if (!bFleeingMove || GetMoveStatus() != EPathFollowingStatus::Moving) {
-            StopMovement();
+            StopEncounterPath(*this);
+            ClearFocus(EAIFocusPriority::Gameplay);
             const FVector MyLoc = MyPawn->GetActorLocation();
             FVector FleeDir = (MyLoc - CurrentHostileTarget->GetActorLocation()).GetSafeNormal2D();
             if (FleeDir.IsNearlyZero()) {
@@ -275,29 +481,56 @@ void AMythicAIController::TryAttackCurrentTarget() {
                     Goal = Projected.Location;
                 }
             }
-            MoveToLocation(Goal,50.0f);
+            MoveToLocation(Goal, 50.0f);
+        }
+        if (!bFleeingMove) {
+            NPC->SetEngagedTarget(CurrentHostileTarget);
             bFleeingMove = true;
             NPC->SetFleeingPresentation(true);
         }
         return;
     }
 
+    const bool bWasFleeing = bFleeingMove;
     if (bFleeingMove) {
         bFleeingMove = false;
         NPC->SetFleeingPresentation(false);
     }
 
-    const float DistSq = FVector::DistSquared(MyPawn->GetActorLocation(), CurrentHostileTarget->GetActorLocation());
-    if (DistSq > FMath::Square(MeleeAttackRange)) {
-        if (CommittedDesire == EMythicDesireType::Avenge && (bFleeingMove || GetMoveStatus() != EPathFollowingStatus::Moving)) {
-            StopMovement();
-            MoveToActor(CurrentHostileTarget, PursueAcceptanceRadius);
+    if (EncounterResponse == EMythicHumanoidEncounterResponse::Watch) {
+        if (PreviousResponse != EncounterResponse) {
+            StopEncounterPath(*this);
+            NPC->SetEngagedTarget(nullptr);
             SetFocus(CurrentHostileTarget);
         }
         return;
     }
 
-    NPC->TryActivateAttack();
+    const float DistSq = FVector::DistSquared(MyPawn->GetActorLocation(), CurrentHostileTarget->GetActorLocation());
+    const bool bInRange = DistSq <= FMath::Square(MeleeAttackRange);
+    const bool bNewCommitment = PreviousResponse != EncounterResponse;
+    if (bNewCommitment) {
+        NPC->SetEngagedTarget(CurrentHostileTarget);
+        SetFocus(CurrentHostileTarget);
+        if (bWasFleeing) {
+            StopEncounterPath(*this);
+        }
+    }
+    if (!bInRange && (bNewCommitment || ((bReassess || CommittedDesire == EMythicDesireType::Avenge)
+        && GetMoveStatus() != EPathFollowingStatus::Moving))) {
+        MoveToActor(CurrentHostileTarget, PursueAcceptanceRadius);
+    }
+    if (!bEngageHookFired) {
+        bEngageHookFired = true;
+        AActor *Target = CurrentHostileTarget;
+        OnEngageHostileTarget(Target);
+        if (CurrentHostileTarget != Target || !IsValid(Target)) {
+            return;
+        }
+    }
+    if (bInRange) {
+        NPC->TryActivateAttack();
+    }
 }
 
 FMythicCellCoord AMythicAIController::GetPatrolCell(FMythicCellCoord Anchor, int32 LegIndex) {
@@ -640,34 +873,38 @@ void AMythicAIController::TickCompanionFollow() {
 }
 
 void AMythicAIController::RefreshLiveCell() {
-    const APawn *MyPawn = GetPawn();
-    if (!MyPawn) {
+    const auto *NPC = Cast<AMythicNPCCharacter>(GetPawn());
+    if (!HasAuthority() || !NPC) {
         return;
     }
-    const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(MyPawn);
-    if (!NPC) {
+
+    FMassEntityHandle SourceEntity;
+    if (const auto *Creature = Cast<AMythicCreatureCharacter>(NPC)) {
+        SourceEntity = Creature->GetCreatureMassHandle();
+    }
+    else if (const auto *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
+        SourceEntity = Brain->GetSourceEntity();
+    }
+    if (!SourceEntity.IsSet()) {
         return;
     }
-    const UMythicCognitiveBrainComponent *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>();
-    if (!Brain) {
-        return;
-    }
-    const FMassEntityHandle SourceEntity = Brain->GetSourceEntity();
-    UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+
+    UWorld *World = GetWorld();
+    const UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
+    const auto *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
     const UMythicTerritoryGrid *Grid = LWS ? LWS->GetTerritoryGrid() : nullptr;
-    UMassEntitySubsystem *EntitySubsystem = GetWorld() ? GetWorld()->GetSubsystem<UMassEntitySubsystem>() : nullptr;
-    if (!Grid || !EntitySubsystem || !SourceEntity.IsValid()) {
+    auto *EntitySubsystem = World ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+    if (!Grid || !EntitySubsystem) {
         return;
     }
     FMassEntityManager &EntityManager = EntitySubsystem->GetMutableEntityManager();
     if (!EntityManager.IsEntityValid(SourceEntity)) {
         return;
     }
-    const FMythicCellCoord NewCell = Grid->WorldToCell(MyPawn->GetActorLocation());
-    FMythicIdentityFragment &Identity = EntityManager.GetFragmentDataChecked<FMythicIdentityFragment>(SourceEntity);
-    if (Identity.Cell.X != NewCell.X || Identity.Cell.Y != NewCell.Y) {
-        Identity.Cell = NewCell;
+    const FMythicCellCoord NewCell = Grid->WorldToCell(NPC->GetActorLocation());
+    auto *Identity = EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(SourceEntity);
+    if (Identity && Identity->EntityId == NPC->GetNPCDataRef().EntityId && Identity->Cell != NewCell) {
+        Identity->Cell = NewCell;
         if (FMythicSignificanceFragment *Sig = EntityManager.GetFragmentDataPtr<FMythicSignificanceFragment>(SourceEntity)) {
             Sig->bDirty = true;
         }
@@ -676,6 +913,23 @@ void AMythicAIController::RefreshLiveCell() {
 
 void AMythicAIController::OnUnPossess() {
     UnbindThreatEvent();
+    ReleaseHostileTarget();
+    if (!EncounterSightPawns.IsEmpty() && AIPerception) {
+        AIPerception->ForgetAll();
+    }
+    EncounterSightPawns.Reset();
+    SetCompanionFollow(false, FString());
+    if (UWorld *World = GetWorld()) {
+        World->GetTimerManager().ClearTimer(IdleTimerHandle);
+    }
+    if (UStateTreeComponent *Tree = Cast<UStateTreeComponent>(GetBrainComponent());
+        bStopAILogicOnUnposses && Tree && Tree->IsRunning()) {
+        // StateTree exit tasks need the pawn that AAIController releases before cleaning up its brain.
+        Tree->StopLogic(TEXT("Unpossess"));
+        FGuardValue_Bitfield(bStopAILogicOnUnposses, GetBrainComponent() != Tree);
+        Super::OnUnPossess();
+        return;
+    }
     Super::OnUnPossess();
 }
 
@@ -725,11 +979,25 @@ void AMythicAIController::HandleThreatFromHit(const FGameplayEventData *Payload)
     const UMythicLifeComponent *Life = NPC ? NPC->LifeComponent : nullptr;
     const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
     if (AttackerPawn && !AttackerPawn->IsHidden() && Hit && Hit->ResolvedDamage.HealthLost > 0.f
-        && !IsValid(CurrentHostileTarget) && Life && !Life->IsDead() && !Life->IsDowned() && Life->GetHealth() > 0.f
-        && FVector::DistSquared(NPC->GetActorLocation(), AttackerPawn->GetActorLocation())
+        && Life && !Life->IsDead() && !Life->IsDowned() && Life->GetHealth() > 0.f) {
+        ReactToAcceptedHit(*AttackerPawn);
+    }
+}
+
+void AMythicAIController::ReactToAcceptedHit(APawn &Attacker) {
+    const auto *NPC = Cast<AMythicNPCCharacter>(GetPawn());
+    if (CurrentHostileTarget == &Attacker && !bEncounterOrdered) {
+        RecentEncounterAggressor = &Attacker;
+        RecentEncounterAggressionUntil = GetWorld()->GetTimeSeconds() + RecentEncounterAggressionDuration;
+        NextEncounterAssessmentAt = 0.0;
+    }
+    else if (NPC && !IsValid(CurrentHostileTarget)
+        && FVector::DistSquared(NPC->GetActorLocation(), Attacker.GetActorLocation())
             <= FMath::Square(NPC->GetNPCDataRef().SightRadius)
-        && LineOfSightTo(AttackerPawn)) {
-        ForceEngageTarget(AttackerPawn);
+        && LineOfSightTo(&Attacker)) {
+        RecentEncounterAggressor = &Attacker;
+        RecentEncounterAggressionUntil = GetWorld()->GetTimeSeconds() + RecentEncounterAggressionDuration;
+        BeginHostileResponse(&Attacker, false);
     }
 }
 
@@ -760,6 +1028,12 @@ void AMythicAIController::CopyAIDebugState(FMythicAIDebugState &Out) const {
     Out.bCompanionFollowActive = bCompanionFollowActive;
     Out.CompanionLeaderKey = CompanionLeaderKey;
     Out.bHasHostileTarget = (CurrentHostileTarget != nullptr);
+    Out.EncounterResponse = EncounterResponse;
+    Out.bEncounterOrdered = bEncounterOrdered;
+    Out.bEncounterAssessed = bEncounterAssessed;
+    Out.EncounterAdvantage = EncounterAdvantage;
+    Out.EncounterRisk = EncounterRisk;
+    Out.EncounterReadiness = EncounterReadiness;
 }
 
 UAbilitySystemComponent *AMythicAIController::GetAbilitySystemComponent() const {

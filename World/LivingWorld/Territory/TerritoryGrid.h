@@ -130,6 +130,10 @@ public:
 
     void GetFactionCells(FMythicFactionId Faction, int32 MaxResults, TArray<FMythicCellCoord> &OutCells) const;
 
+    /** Finds Faction's largest region cut off from its main landmass with no player-owned cell. Out is empty when the committed cells are stale. */
+    void FindDetachedRegion(FMythicFactionId Faction, int32 OwnedCount, int32 MinimumSize, TArray<FMythicCellCoord>& Out) const;
+    int32 TransferRegion(FMythicFactionId Parent, FMythicFactionId Child, TConstArrayView<FMythicCellCoord> Region);
+
     void GetChangedCells(TArray<FMythicCellCoord> &OutChangedCells) const;
 
 

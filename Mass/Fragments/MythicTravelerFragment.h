@@ -17,8 +17,4 @@ struct MYTHIC_API FMythicTravelerFragment : public FMassFragment {
     int32 DestinationSettlementId = INDEX_NONE;
 
     uint8 Kind = 0;
-
-    float TimeSinceStepSeconds = 0.0f;
-
-    uint16 StepsRemaining = 0;
 };

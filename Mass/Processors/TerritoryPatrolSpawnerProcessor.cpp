@@ -40,6 +40,12 @@ void UMythicTerritoryPatrolSpawnerProcessor::ConfigureQueries(const TSharedRef<F
     ExistingNPCQuery.AddTagRequirement<FMythicEncounterEntityTag>(EMassFragmentPresence::None);
 }
 
+bool UMythicTerritoryPatrolSpawnerProcessor::IsTravelerCell(int32 FactionIndex, const FMythicCellCoord& Cell, float Chance) {
+    constexpr int32 TravelerChanceSalt = 0x54726176;
+    const uint32 Seed = FMythicNPCGenerator::GenerateNameHash(FactionIndex, Cell, TravelerChanceSalt);
+    return static_cast<float>(Seed & 0xFFFFFFu) / 16777216.0f < Chance;
+}
+
 void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FMassExecutionContext &Context) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicTerritoryPatrolSpawner_Execute);
 
@@ -111,8 +117,6 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
     TArray<FMythicTerritorySpawnData> SoldierSpawnData;
     TArray<FMythicTerritorySpawnData> TravelerSpawnData;
     SoldierSpawnData.Reserve(SpawnBudget);
-
-    constexpr uint32 TravelerChanceSalt = 0x54726176u;
 
     TSet<FMythicCellCoord> ConsideredCells;
     for (const FMythicCellCoord &PlayerCell : PlayerCells) {
@@ -215,12 +219,8 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                 int32 CellSpawned = SoldiersToSpawn;
 
                 if (CellSpawned < SpawnBudget) {
-                    const uint32 TravelerSeed = FMythicNPCGenerator::GenerateNameHash(
-                        TC.DominantFaction.Index, CandidateCell, static_cast<int32>(TravelerChanceSalt));
-                    const float TravelerRoll = static_cast<float>(TravelerSeed & 0xFFFFFFu) / 16777216.0f;
-
                     const int32 PostTraveler = CurrentCount + CellSpawned;
-                    if (TravelerRoll < Settings->TravelerSpawnChancePerCell &&
+                    if (IsTravelerCell(TC.DominantFaction.Index, CandidateCell, Settings->TravelerSpawnChancePerCell) &&
                         PostTraveler < Settings->MaxEntitiesPerCell) {
                         FMythicTerritorySpawnData Data;
                         Data.Identity.Faction = TC.DominantFaction;

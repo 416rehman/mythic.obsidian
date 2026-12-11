@@ -3,7 +3,6 @@
 #pragma once
 
 #include "CommonActivatableWidget.h"
-#include "Containers/Ticker.h"
 #include "Engine/TimerHandle.h"
 #include "GameUIManagerSubsystem.h"
 #include "GameplayTagContainer.h"
@@ -55,12 +54,6 @@ public:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic UI Manager", meta = (EditCondition = "bModalLayerAffectsOtherLayers"))
     ESlateVisibility OtherLayersVisibility = ESlateVisibility::HitTestInvisible;
 
-    UPROPERTY(Transient)
-    TMap<FGameplayTag, ESlateVisibility> LayerVisibilityMap;
-
-    UPROPERTY(Transient)
-    TMap<TObjectPtr<UCommonActivatableWidget>, ESlateVisibility> LayerContentVisibilityMap;
-
     // Will set the visibility of Otherlayers to OtherLayersVisibility when ModalLayer has any active widgets.
     UFUNCTION(BlueprintCallable, Category = "Mythic UI Manager")
     void SetModalAffectsOtherLayers(bool bInModalAffectsOtherLayers, FGameplayTag InModalLayer, FGameplayTagContainer InOtherLayers,
@@ -91,21 +84,19 @@ public:
     static void SetColorOverride(ESlateColorOverride InColorOverride, FLinearColor InColor);
 
 private:
-    bool Tick(float DeltaTime);
-    void SyncRootLayoutVisibilityToShowHUD();
+    struct FPlayerModalWatch {
+        TWeakObjectPtr<UCommonActivatableWidgetContainerBase> Modal;
+        TArray<TWeakObjectPtr<UCommonActivatableWidgetContainerBase>> Layers;
+        TMap<TWeakObjectPtr<UWidget>, ESlateVisibility> PreviousVisibility;
+        FTimerHandle Retry;
+        int32 Attempts = 0;
+    };
 
-    void BindModalLayerWatch();
+    void OnControllerChanged(UCommonLocalPlayer *Player, APlayerController *Controller);
+    void BindModalLayerWatch(TWeakObjectPtr<UCommonLocalPlayer> Player);
+    void ClearModalLayerWatch(UCommonLocalPlayer *Player);
+    void ApplyModalLayerEffect(UCommonActivatableWidget *Displayed, TWeakObjectPtr<UCommonLocalPlayer> Player);
+    static void RestoreVisibility(FPlayerModalWatch &Watch);
 
-    void HandleModalDisplayedWidgetChanged(UCommonActivatableWidget *Displayed);
-
-    void ApplyModalLayerEffect(bool bModalShowing);
-
-    FTSTicker::FDelegateHandle TickHandle;
-
-    bool bModalWatchBound = false;
-    int32 ModalWatchAttempts = 0;
-    FTimerHandle ModalWatchRetryTimer;
-
-    UPROPERTY()
-    UCommonLocalPlayer *PrimaryLocalPlayer = nullptr;
+    TMap<TWeakObjectPtr<UCommonLocalPlayer>, FPlayerModalWatch> ModalWatches;
 };

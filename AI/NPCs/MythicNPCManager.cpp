@@ -83,6 +83,7 @@ bool UMythicNPCManager::IsAuthoritativeWorld() const {
 
 AMythicNPCCharacter *UMythicNPCManager::AcquireNPC(UClass *NPCClass, const FVector &SpawnLocation, const FRotator &SpawnRotation) {
     FMythicPlacementParams Params;
+    Params.bRequireOutdoorSpace = false;
     MythicPlacement::SetCapsuleDimensions(NPCClass, Params);
     if (MythicPlacement::CheckSpawn(GetWorld(), Params, SpawnLocation) != EMythicSpawnPlacementResult::Ready) {
         return nullptr;

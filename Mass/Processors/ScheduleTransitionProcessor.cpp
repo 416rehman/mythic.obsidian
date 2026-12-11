@@ -2,13 +2,27 @@
 #include "Mass/Processors/ScheduleTransitionProcessor.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
+#include "MassMovementFragments.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/Fragments/MythicTravelerFragment.h"
+#include "Mass/Tags/MythicMassTags.h"
+#include "Mass/MythicMassHumanoidView.h"
+#include "AI/Party/PartySubsystem.h"
+#include "ProfilingDebugging/CountersTrace.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/EnvironmentController/MythicEnvironmentController.h"
 #include "Engine/World.h"
+
+TRACE_DECLARE_INT_COUNTER(MythicResidentCellSteps, TEXT("Mythic/Population/ResidentScheduleSteps"));
+
+namespace {
+constexpr float ScheduleIntervalSeconds = .125f;
+}
 
 UMythicScheduleTransitionProcessor::UMythicScheduleTransitionProcessor() {
     ProcessingPhase = EMassProcessingPhase::PrePhysics;
@@ -22,9 +36,10 @@ UMythicScheduleTransitionProcessor::UMythicScheduleTransitionProcessor() {
 }
 
 void UMythicScheduleTransitionProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
-    ScheduleQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+    ScheduleQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadWrite);
     ScheduleQuery.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadWrite);
-    ScheduleQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
+    ScheduleQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
+    ScheduleQuery.AddRequirement<FMythicTravelerFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
 }
 
 EMythicSchedulePhase UMythicScheduleTransitionProcessor::GetPhaseForHour(float GameHour, const UMythicLivingWorldSettings *Settings) {
@@ -89,7 +104,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
     }
 
     TimeSinceLastTick += Context.GetDeltaTimeSeconds();
-    if (TimeSinceLastTick < 2.0f) {
+    if (TimeSinceLastTick < ScheduleIntervalSeconds) {
         return;
     }
     TimeSinceLastTick = 0.0f;
@@ -112,24 +127,64 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
 
     const float StaggerHours = Settings->ScheduleStaggerHours;
 
-    ScheduleQuery.ForEachEntityChunk(Context, [GameHour, StaggerHours, Settings](FMassExecutionContext &ChunkContext) {
+    auto* Registry = LWS->GetPersistentNPCRegistry();
+    const auto* Grid = LWS->GetTerritoryGrid();
+    const auto* Party = World->GetSubsystem<UMythicPartySubsystem>();
+    auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
+    const double Now = World->GetTimeSeconds();
+    FMassMovementParameters Walk;
+    Walk.DefaultDesiredSpeed = Settings->ResidentWalkSpeed;
+    Walk.DefaultDesiredSpeedVariance = Settings->ResidentWalkSpeedVariance;
+    ScheduleQuery.ForEachEntityChunk(Context, ScheduleLimiter, [&](FMassExecutionContext &ChunkContext) {
         const int32 NumEntities = ChunkContext.GetNumEntities();
         auto ScheduleView = ChunkContext.GetMutableFragmentView<FMythicScheduleFragment>();
-        const auto SignificanceView = ChunkContext.GetFragmentView<FMythicSignificanceFragment>();
-        const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
+        auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
+        auto IdentityView = ChunkContext.GetMutableFragmentView<FMythicIdentityFragment>();
+        const bool bBodyTransition = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>()
+            || ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
 
         for (int32 i = 0; i < NumEntities; ++i) {
-            if (SignificanceView[i].bDirty) {
-                continue;
-            }
-
             const float StaggeredHour = ComputeStaggeredHour(GameHour, IdentityView[i].NameSeed, StaggerHours);
             const EMythicSchedulePhase TargetPhase = GetPhaseForHour(StaggeredHour, Settings);
-
             FMythicScheduleFragment &Schedule = ScheduleView[i];
-
-            if (Schedule.Phase != TargetPhase) {
-                Schedule.Phase = TargetPhase;
+            const bool bPhaseChanged = Schedule.Phase != TargetPhase;
+            Schedule.Phase = TargetPhase;
+            if (bBodyTransition || !Registry || !Grid || SignificanceView[i].Tier == EMythicSignificanceTier::Tier2_Cognitive) {
+                Schedule.TravelArrivalTime = 0.;
+                continue;
+            }
+            auto& Identity = IdentityView[i];
+            if (!bPhaseChanged && Schedule.TravelOrigin == Identity.Cell && Now < Schedule.TravelArrivalTime) {
+                continue;
+            }
+            const auto* Resident = Registry->FindResident(Identity.EntityId);
+            const auto Entity = ChunkContext.GetEntity(i);
+            if (!Resident || Registry->IsPermaDead(Identity.EntityId) || LWS->FindEmbodiedActor(Entity)
+                || (Party && Party->IsCompanionEntity(Entity))) {
+                Schedule.TravelArrivalTime = 0.;
+                continue;
+            }
+            const bool bWork = TargetPhase == EMythicSchedulePhase::Work || (TargetPhase == EMythicSchedulePhase::Travel && StaggeredHour < Settings->ScheduleWorkStartHour);
+            const bool bSocial = TargetPhase == EMythicSchedulePhase::Social || (TargetPhase == EMythicSchedulePhase::Travel
+                && StaggeredHour >= Settings->ScheduleWorkEndHour && StaggeredHour < Settings->ScheduleSocialStartHour);
+            const FMythicCellCoord Destination = bWork ? Resident->WorkCell : Resident->HomeCell;
+            FMythicCellCoord Next;
+            if ((!bSocial && Identity.Cell == Destination)
+                || !LWS->FindResidentScheduleStep(Identity.Cell, *Resident, bWork, bSocial, Next)) {
+                Schedule.TravelArrivalTime = 0.;
+                continue;
+            }
+            const float Speed = Walk.GenerateDesiredSpeed(FMassMovementStyleRef(), static_cast<int32>(Identity.NameSeed));
+            const float Distance = Grid->GetCellSize() * (Identity.Cell.X != Next.X && Identity.Cell.Y != Next.Y ? UE_SQRT_2 : 1.f);
+            if (Schedule.CompleteTravelStep(Identity.Cell, Next, Now, Distance / FMath::Max(1.f, Speed))) {
+                Identity.Cell = Next;
+                Identity.bHasSpawnOverride = false;
+                SignificanceView[i].bDirty = true;
+                Registry->UpdateResidentCell(Identity.EntityId, Next);
+                if (Interest) {
+                    Interest->Forget(Entity);
+                }
+                TRACE_COUNTER_INCREMENT(MythicResidentCellSteps);
             }
         }
     });

@@ -7,6 +7,8 @@
 #include "MassCommandBuffer.h"
 #include "MassEntityQuery.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicMassWildlife.h"
+#include "Mass/Processors/SignificanceProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -59,6 +61,23 @@ namespace LivingWorldIntegrationHelpers {
 
         return Settings;
     }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassWildlifeTeardownTest, "Mythic.LivingWorld.Integration.WildlifeWorldTeardown",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMassWildlifeTeardownTest::RunTest(const FString&) {
+    const auto Init = UWorld::InitializationValues().CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    for (const EWorldType::Type Type : {EWorldType::Editor, EWorldType::Game}) {
+        UWorld* World = UWorld::CreateWorld(Type, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+        if (!TestNotNull(TEXT("Transient world"), World)) {
+            return false;
+        }
+        TestEqual(TEXT("Only a gameplay world owns wildlife presentation"),
+            World->GetSubsystem<UMythicMassWildlifeSubsystem>() != nullptr, Type == EWorldType::Game);
+        World->DestroyWorld(false);
+    }
+    return true;
 }
 
 
@@ -317,6 +336,42 @@ bool FLivingWorldIntegrationSignificanceRescoreTest::RunTest(const FString &Para
         0.0f, 1.0f);
     TestNearlyEqual(TEXT("Final significance score"), FinalScore, 0.66f, 0.01f);
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRescoreFairnessTest, "Mythic.LivingWorld.Integration.RescoreFairness",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicRescoreFairnessTest::RunTest(const FString& Parameters) {
+    int32 Resume = 0;
+    TArray<int32> Visited;
+    for (int32 Tick = 0; Tick < 3; ++Tick) {
+        FMythicSignificanceRescorePass Pass(Resume, 3);
+        int32 Base = 0;
+        for (const int32 Count : {4, 2, 3}) {
+            for (int32 Index = Pass.BeginChunk(Count); Index < Count && Pass.Remaining > 0; ++Index) {
+                if (Base + Index != 5) {
+                    Visited.Add(Base + Index);
+                    Pass.Consume(Index);
+                }
+            }
+            Base += Count;
+        }
+        Pass.Finish();
+    }
+    const TArray<int32> Expected{0, 1, 2, 3, 4, 6, 7, 8};
+    TestTrue(TEXT("Continuously eligible earlier chunks leave every later entity a turn"), Visited == Expected);
+    TestEqual(TEXT("The scan resumes at the beginning after reaching the last chunk"), Resume, 0);
+    for (const int32 Count : {3, 6}) {
+        for (int32 Tick = 0; Tick < 6; ++Tick) {
+            FMythicSignificanceRescorePass Pass(Resume, 3);
+            for (int32 Index = Pass.BeginChunk(Count); Index < Count && Pass.Remaining > 0; ++Index) {
+                Pass.Consume(Index);
+            }
+            Pass.Finish();
+            TestEqual(TEXT("An exact multiple of the budget never loses a rescore tick"), Pass.Remaining, 0);
+        }
+    }
     return true;
 }
 

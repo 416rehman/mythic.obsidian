@@ -162,8 +162,17 @@ void UMythicAbilityPickerWidget::OpenForSlot(int32 Index,UMythicCharacterPageWid
         auto* Equipped=Skills->GetSkillInSlot(SelectedSlot);
         for (int32 i=0;i<Library.Num();++i) if (Library[i]->Definition==Equipped) { SelectedIndex=i; break; }
     }
-    if (!bOnLayer && PickerLayerTag.IsValid()) if (auto* GI=GetGameInstance()) if (auto* Manager=GI->GetSubsystem<UMythicUIManagerSubsystem>()) {
-        Manager->AddWidgetInstanceToLayer(PickerLayerTag,GetOwningPlayer(),this); bOnLayer=true;
+    if (!bOnLayer && PickerLayerTag.IsValid()) {
+        UGameInstance *Instance = GetGameInstance();
+        UMythicUIManagerSubsystem *Manager = Instance ? Instance->GetSubsystem<UMythicUIManagerSubsystem>() : nullptr;
+        TWeakObjectPtr<UCommonActivatableWidgetContainerBase> Layer;
+        bOnLayer = Manager && Manager->TryAddWidgetInstanceToPlayerLayer(PickerLayerTag, GetOwningPlayer(), this, Layer);
+        if (!bOnLayer) {
+            if (!PendingRequest.IsValid()) {
+                UnbindSkills();
+            }
+            return;
+        }
     }
     if (!IsActivated()) ActivateWidget(); Refresh();
     if (AbilityList && Library.IsValidIndex(SelectedIndex)) AbilityList->ScrollIndexIntoView(SelectedIndex);

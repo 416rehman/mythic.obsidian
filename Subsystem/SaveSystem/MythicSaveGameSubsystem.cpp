@@ -579,6 +579,11 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
     if (UMythicLivingWorldSubsystem *LWS = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
         FMemoryWriter LWWriter(WorldData.LivingWorldBlob);
         LWS->SaveLivingWorld(LWWriter);
+        if (LWWriter.IsError()) {
+            UE_LOG(MythSaveLoad, Error, TEXT("SaveWorld: Living World capture failed"));
+            OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
+            return;
+        }
     }
 
     if (const UMythicPOIDiscoverySubsystem *POI = GetGameInstance()->GetSubsystem<UMythicPOIDiscoverySubsystem>()) {

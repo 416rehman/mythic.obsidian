@@ -13,7 +13,9 @@
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/MythicTags_AI.h"
+#include "GameModes/MythicCheatManager.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -692,8 +694,26 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     float Shield = 0.0f;
     CaptureMagnitude(Statics.Shield, EvaluateParameters, Shield);
     Shield = FMath::Max(0.0f, Shield);
-    const float ToShield = FMath::Min(Shield, FinalDamage);
-    const float ToHealth = FinalDamage - ToShield;
+    float ToShield = FMath::Min(Shield, FinalDamage);
+    float ToHealth = FinalDamage - ToShield;
+#if UE_WITH_CHEAT_MANAGER
+    if (FinalDamage > 0.0f && SourceASC->IsOwnerActorAuthoritative()) {
+        const auto *Attacker = Cast<APawn>(SourceASC->GetAvatarActor());
+        const auto *Player = Attacker ? Cast<APlayerController>(Attacker->GetController()) : nullptr;
+        const auto *Cheats = Player && Player->GetPawn() == Attacker ? Cast<UMythicCheatManager>(Player->CheatManager) : nullptr;
+        if (Cheats && Cheats->IsOneShotEnabled()) {
+            const auto *Victim = Cast<AMythicNPCCharacter>(TargetASC->GetAvatarActor());
+            if (Victim && Victim->HasAuthority() && !Victim->IsPlayerControlled()) {
+                const float Health = TargetASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+                if (Health > 0.0f && FMath::IsFinite(Health) && FMath::IsFinite(Shield + Health)) {
+                    ToShield = Shield;
+                    ToHealth = FMath::Max(ToHealth, Health);
+                    MythicContext->ResolvedDamage.Attempted = FMath::Max(MythicContext->ResolvedDamage.Attempted, ToShield + ToHealth);
+                }
+            }
+        }
+    }
+#endif
 
     UE_LOG(Myth, Verbose, TEXT("DamageApplication:: ArmorMit=%.2f Armor=%.1f -> ToShield=%.1f ToHealth=%.1f"),
            MitigationFraction, Armor, ToShield, ToHealth);

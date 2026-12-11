@@ -83,6 +83,9 @@ public:
     FGameplayTag GetCanonicalInputTag() const;
     static const UAttackFragment* FindPrimaryOnItem(const UMythicItemInstance* Item);
     static const UAttackFragment* FindPrimaryOnDefinition(const UItemDefinition* Definition);
+    float GetDeathImpactScale() const {
+        return FMath::IsFinite(DeathImpactScale) ? FMath::Clamp(DeathImpactScale, 0.0f, 2.0f) : 1.0f;
+    }
     UFUNCTION(BlueprintPure, Category="Item Fragment")
     const UAttackFragment* GetAttackFragmentFromInstance(UMythicItemInstance* ItemInstance) { return FindPrimaryOnItem(ItemInstance); }
     UFUNCTION(BlueprintPure, Category="Item Fragment")
@@ -96,6 +99,10 @@ public:
               meta = (ShowOnlyInnerProperties,
                       ToolTip = "Live definition-authored attack configuration. Save data rehydrates this from the current Item Definition."))
     FAttackConfig AttackConfig = FAttackConfig();
+
+    /** Authored multiplier for the killing blow's body impulse. Read on the server at death. */
+    UPROPERTY(EditAnywhere, Category = "Attack|Presentation", meta = (ClampMin = "0.0", ClampMax = "2.0"))
+    float DeathImpactScale = 1.0f;
 
     /** Transient authority-only ability bookkeeping; never replicated, persisted, or exposed to Blueprint. */
     UPROPERTY(Transient, DuplicateTransient)

@@ -23,6 +23,7 @@ namespace {
 constexpr uint8 InteractionMarkersOff = 0;
 constexpr uint8 InteractionMarkersStandard = 2;
 constexpr float InteractionMarkerRanges[] = {0.0f, 1000.0f, 2000.0f, 3000.0f};
+constexpr float CameraShakeScales[] = {0.0f, 0.25f, 0.5f, 1.0f};
 }
 
 UMythicUserSettings::UMythicUserSettings() {}
@@ -96,6 +97,18 @@ void UMythicUserSettings::SetInteractionMarkerRange(uint8 Range) {
 
 float UMythicUserSettings::GetInteractionMarkerRangeCentimeters() const {
     return InteractionMarkerRanges[GetInteractionMarkerRange()];
+}
+
+uint8 UMythicUserSettings::GetCameraShakeIntensity() const {
+    return CameraShakeIntensity < UE_ARRAY_COUNT(CameraShakeScales) ? CameraShakeIntensity : DefaultCameraShakeIntensity;
+}
+
+void UMythicUserSettings::SetCameraShakeIntensity(uint8 Intensity) {
+    CameraShakeIntensity = Intensity < UE_ARRAY_COUNT(CameraShakeScales) ? Intensity : DefaultCameraShakeIntensity;
+}
+
+float UMythicUserSettings::GetCameraShakeScale() const {
+    return CameraShakeScales[GetCameraShakeIntensity()];
 }
 
 void UMythicUserSettings::ApplyImageSettings() const {
@@ -614,9 +627,11 @@ void UMythicUserSettings::ApplyNonResolutionSettings() {
 void UMythicUserSettings::LoadSettings(bool bForceReload) {
     InteractionMarkerRange = MAX_uint8;
     bShowInteractionMarkers = true;
+    CameraShakeIntensity = DefaultCameraShakeIntensity;
     Super::LoadSettings(bForceReload);
     InteractionMarkerRange = GetInteractionMarkerRange();
     bShowInteractionMarkers = InteractionMarkerRange != InteractionMarkersOff;
+    CameraShakeIntensity = GetCameraShakeIntensity();
 }
 
 void UMythicUserSettings::SetToDefaults() {
@@ -630,6 +645,7 @@ void UMythicUserSettings::SetToDefaults() {
     bShowHarvestPrompts = true;
     bShowInteractionMarkers = true;
     InteractionMarkerRange = InteractionMarkersStandard;
+    CameraShakeIntensity = DefaultCameraShakeIntensity;
     DisplayGamma = 2.2f;
     BackgroundFrameRateLimit = 30.0f;
     MotionBlurQuality = 0;

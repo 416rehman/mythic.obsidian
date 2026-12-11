@@ -274,6 +274,10 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Respawn", meta = (ClampMin = "0.01", Units = "s"))
     float RespawnVisibilityRecheckSeconds = 1.0f;
 
+    /** Maximum due heap entries examined on one authority frame, including obsolete deadlines. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Respawn", meta = (ClampMin = "1", ClampMax = "256"))
+    int32 RespawnEntriesPerFrame = 32;
+
     /**
      * Native-only canonical sanitizer for the live GAS work multiplier. Returns false and zeroes OutMultiplier when
      * the raw value or designer-owned bounds are nonfinite/invalid; otherwise returns the clamped unitless value.

@@ -47,7 +47,7 @@ public:
             return;
         }
 
-        if (OwningActor == NewOwner) {
+        if (OwningActor == NewOwner && !OwningComponent) {
             UE_LOG(Myth, Verbose, TEXT("SetOwner: Object already owned by %s"), *NewOwner->GetName());
             return;
         }
@@ -71,7 +71,7 @@ public:
             return;
         }
 
-        if (!ensureMsgf(NewComponentOwner->IsUsingRegisteredSubObjectList(),
+        if (!ensureMsgf(!NewComponent->GetIsReplicated() || NewComponentOwner->IsUsingRegisteredSubObjectList(),
                         TEXT("SetOwner: Component owner must use RegisteredSubObjectList"))) {
             return;
         }
@@ -132,25 +132,33 @@ private:
         }
     }
 
-    void UpdateOwnership(AActor *NewOwner) {
-        if (OwningActor && OwningActor->IsReplicatedSubObjectRegistered(this)) {
+    void UnregisterFromOwner() {
+        if (!IsValid(OwningActor)) {
+            return;
+        }
+        if (OwningComponent) {
+            if (OwningActor->IsActorComponentReplicatedSubObjectRegistered(OwningComponent, this)) {
+                OwningActor->RemoveActorComponentReplicatedSubObject(OwningComponent, this);
+            }
+        } else if (OwningActor->IsReplicatedSubObjectRegistered(this)) {
             OwningActor->RemoveReplicatedSubObject(this);
         }
+    }
 
+    void UpdateOwnership(AActor *NewOwner) {
+        UnregisterFromOwner();
         OwningActor = NewOwner;
+        OwningComponent = nullptr;
         OwningActor->AddReplicatedSubObject(this);
     }
 
     void UpdateComponentOwnership(AActor *NewOwner, UActorComponent *NewComponent) {
-        if (OwningActor && OwningComponent) {
-            if (OwningActor->IsActorComponentReplicatedSubObjectRegistered(OwningComponent, this)) {
-                OwningActor->RemoveActorComponentReplicatedSubObject(OwningComponent, this);
-            }
-        }
-
+        UnregisterFromOwner();
         OwningActor = NewOwner;
         OwningComponent = NewComponent;
-        OwningActor->AddActorComponentReplicatedSubObject(NewComponent, this);
+        if (NewComponent->GetIsReplicated()) {
+            OwningActor->AddActorComponentReplicatedSubObject(NewComponent, this);
+        }
     }
 
 public:
@@ -164,16 +172,21 @@ public:
         }
 
         checkf(owner->HasAuthority() == true, TEXT("Destroy:: Object does not have authority to destroy itself!"));
+        TArray<UObject *> Children;
+        GetObjectsWithOuter(this, Children, EGetObjectsFlags::IncludeNestedObjects, RF_NoFlags);
+        for (UObject *Child : Children) {
+            if (UMythicReplicatedObject *ReplicatedChild = Cast<UMythicReplicatedObject>(Child);
+                IsValid(ReplicatedChild) && ReplicatedChild->GetOwningActor() == owner) {
+                ReplicatedChild->UnregisterFromOwner();
+            }
+        }
         auto world = owner->GetWorld();
         if (world) {
             OnDestroyed();
         }
 
+        UnregisterFromOwner();
         MarkAsGarbage();
-
-        if (IsValid(owner) && owner->IsReplicatedSubObjectRegistered(this)) {
-            owner->RemoveReplicatedSubObject(this);
-        }
     }
 
     virtual int32 GetFunctionCallspace(UFunction *Function, FFrame *Stack) override {

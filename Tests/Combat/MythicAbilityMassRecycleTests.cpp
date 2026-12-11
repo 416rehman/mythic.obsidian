@@ -12,6 +12,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNPCAIController.h"
 #include "AIController.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -41,20 +42,19 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     UWorld* World=Game->GetWorld(); bool bDestroyed=false;
     ON_SCOPE_EXIT { if (!bDestroyed) DestroyOwnedAbilityTestWorld(Game.Get()); };
     if (!TestTrue(TEXT("fixture owns a separate authoritative game world"),World && World->WorldType==EWorldType::Game && World->GetNetMode()==NM_Standalone && World->GetGameInstance()==Game.Get())) return false;
-    // Initialization used to misclassify prewarmed runtime actors as map objects,
-    // producing static NetGUIDs that remote clients could never resolve.
-    TArray<TWeakObjectPtr<AActor>> EarlyRuntimeActors;
+    const TActorIterator<AMythicLivingWorldReplicator> EarlyReplicator(World);
+    if (!TestFalse(TEXT("the temporary world has no LivingWorld replicator"), static_cast<bool>(EarlyReplicator))) return false;
+    if (!TestTrue(TEXT("the gameplay world establishes authority"),World->SetGameMode(FURL()))) return false;
+    World->InitializeActorsForPlay(FURL());
+    int32 Replicators = 0;
     for (TActorIterator<AActor> It(World); It; ++It) {
         if (It->IsA<AMythicNPCCharacter>() || It->IsA<AMythicLivingWorldReplicator>()) {
-            if (!TestFalse(TEXT("prewarmed runtime body is never loaded as a map actor"),It->bNetLoadOnClient)) return false;
-            EarlyRuntimeActors.Add(*It);
+            if (!TestTrue(TEXT("runtime bodies and the replicator use dynamic network identity"),
+                !It->bNetLoadOnClient && !It->IsNetStartupActor() && !It->IsNameStableForNetworking())) return false;
+            Replicators += It->IsA<AMythicLivingWorldReplicator>();
         }
     }
-    if (!TestTrue(TEXT("fixture exercises subsystem actors created before level initialization"),!EarlyRuntimeActors.IsEmpty())) return false;
-    World->InitializeActorsForPlay(FURL());
-    for (const auto Actor : EarlyRuntimeActors) {
-        if (!TestTrue(TEXT("level initialization preserves dynamic runtime network identity"),Actor.IsValid() && !Actor->IsNetStartupActor() && !Actor->IsNameStableForNetworking())) return false;
-    }
+    if (!TestEqual(TEXT("one LivingWorld replicator belongs to the authoritative world"),Replicators,1)) return false;
     auto* LWS=Game->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Mass=World->GetSubsystem<UMassEntitySubsystem>();
     auto* PresentationRegistry=World->GetSubsystem<UMythicEntityPresentationRegistry>();
@@ -111,8 +111,12 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     const auto Embody=[&](FMassEntityHandle Entity) {
         Recipient=LWS->AcquireEmbodiedActor(ActorClass,Position,FRotator::ZeroRotator); EmbodiedEntity=Entity;
         if (!Recipient.IsValid()) return false;
+        if (!TestNull(TEXT("the prepared Mass body has no premature controller"), Recipient->GetController())) return false;
         Recipient->InitializeFromMassEntity(Entity);
         if (!Recipient->ActivatePreparedEmbodiment()) return false;
+        if (!TestNotNull(TEXT("the committed Mass body has an authority controller"), Recipient->GetController())) return false;
+        if (Recipient->AIControllerClass && Recipient->AIControllerClass->GetName() == TEXT("NPC_Dummy_C")
+            && !TestTrue(TEXT("the legacy dummy template uses the native ambient controller"), Recipient->GetController()->IsA<AMythicNPCAIController>())) return false;
         LWS->RegisterEmbodiedActor(Entity,Recipient.Get()); Manager.AddTagToEntity(Entity,FMythicCognitiveTag::StaticStruct());
         return true;
     };
@@ -180,7 +184,10 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     const auto* OldGroup=WindowA->ActionGroups.Find(H1); Record(Actions,TEXT("old_handle_live_at_attempt"),OldGroup && (*OldGroup)->Activation==ActivationA);
     Record(Actions,TEXT("old_action_unspent_before_attempt"),OldGroup && (*OldGroup)->AllTargets.IsEmpty() && (*OldGroup)->ClaimedTargets.Num()==1 && (*OldGroup)->ClaimedTargets[0].IsEmpty());
     Record(Actions,TEXT("new_target_other_gates_valid"),WindowB->IsValidAbilityTarget(Reused,false,true));
-    auto* TargetASC=Reused->GetAbilitySystemComponent(); TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(),0);
+    auto* TargetASC=Reused->GetAbilitySystemComponent();
+    // This fixture destroys its world before an async impact cue can finish loading.
+    TargetASC->bSuppressGameplayCues = true;
+    TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(),0);
     const auto Health=[&]() { return TargetASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()); };
     const auto Shield=[&]() { return TargetASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute()); };
     const float HealthBefore=Health(),ShieldBefore=Shield(); const auto Stale=WindowA->ApplyAbilityAction(Reused,H1);

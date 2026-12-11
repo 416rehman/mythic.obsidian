@@ -9,6 +9,13 @@
 
 class UMythicEntityIdentityDefinition;
 class UItemDefinition;
+class AMythicCreatureCharacter;
+
+UENUM(BlueprintType)
+enum class EMythicCreatureHabitat : uint8 {
+    Wild,
+    Domestic
+};
 
 USTRUCT(BlueprintType)
 struct FMythicCreatureHarvestYield {
@@ -46,6 +53,18 @@ struct MYTHIC_API FMythicCreatureSpeciesRow : public FTableRowBase {
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Presentation")
     TSoftObjectPtr<UMythicEntityIdentityDefinition> PublicIdentityDefinition;
+
+    /** Actor class used when this species is embodied. A species without one stays Mass-only. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Presentation")
+    TSoftClassPtr<AMythicCreatureCharacter> EmbodimentClass;
+
+    /** Domestic species stock settlement livestock anchors instead of spawning by Biome. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Habitat")
+    EMythicCreatureHabitat Habitat = EMythicCreatureHabitat::Wild;
+
+    /** Population maintained at a livestock anchor that accepts this species. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Habitat", meta = (ClampMin = "0", ClampMax = "16"))
+    uint8 DomesticAnimalsPerAnchor = 2;
 
     /** Biome this species inhabits. The spawner only considers species whose Biome matches the cell's biome. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature")

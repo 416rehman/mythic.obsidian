@@ -21,6 +21,7 @@ public:
     void SubmitAction(const FMythicActionEvent &Action);
     void RecordViolenceDecision(const FMythicActionEvent &Action);
     TConstArrayView<FMythicViolenceDecision> GetRecentViolenceDecisions() const { return RecentViolenceDecisions; }
+    TConstArrayView<FMythicFactionLawReview> GetRecentFactionLawDecisions() const { return RecentFactionLawDecisions; }
 
 
     TArray<FMythicPendingActionEvent> &GetPendingEvents() { return PendingEvents; }
@@ -76,12 +77,16 @@ private:
     FMythicCrimeReportQueue CrimeReports;
     TArray<FMythicCrimeRecord> RecentCrimeIncidents;
     TArray<FMythicViolenceDecision> RecentViolenceDecisions;
+    TArray<FMythicFactionLawReview> RecentFactionLawDecisions;
     TMap<FCrimeKey, FConfirmedCrime> ConfirmedCrimes;
     TArray<FCrimeKey> ConfirmationOrder;
     int32 NextExpiredConfirmationIndex = 0;
 
     void AddViolenceDecision(const FMythicPendingActionEvent &Event, bool bQueuedForWitnessReview);
-    void ResolveViolenceReport(const FMythicCrimeRecord &Crime, EMythicViolenceReportOutcome Outcome);
+    void AddFactionLawReview(const FMythicPendingActionEvent &Event, const FMythicFactionLawDecision &Decision,
+                            TConstArrayView<FMythicPendingActionEvent> Reports);
+    void ResolveCrimeReport(const FMythicCrimeRecord &Crime, EMythicViolenceReportOutcome Outcome);
+    void EnqueuePendingAction(FMythicPendingActionEvent Event);
 
     float PerceptionMultiplier = 1.0f;
 

@@ -2,7 +2,82 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/NetSerialization.h"
 #include "MythicCorpseTypes.generated.h"
+
+UENUM()
+enum class EMythicCorpseImpactSource : uint8 {
+    None,
+    AttackerBearing,
+    HitContact
+};
+
+struct FMythicLethalBodyImpact {
+    FVector Direction = FVector::ZeroVector;
+    FVector2D Contact = FVector2D::ZeroVector;
+    float DamageFraction = 0.f;
+    float WeaponImpactScale = 1.f;
+    bool bCritical = false;
+    EMythicCorpseImpactSource Source = EMythicCorpseImpactSource::None;
+};
+
+USTRUCT()
+struct FMythicCorpseMotionSettings {
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "0", ClampMax = "520", Units = "cm/s"))
+    float ImpactSpeed = 315.f;
+
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "0", ClampMax = "1"))
+    float MomentumRetention = .75f;
+
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "0", ClampMax = "25", Units = "deg"))
+    float ImpactYawVariation = 12.f;
+};
+
+struct FMythicCorpsePresentation {
+    FVector LaunchVelocity = FVector::ZeroVector;
+    FVector AngularVelocity = FVector::ZeroVector;
+    float GroundSlide = 0.f;
+    float GroundBankDegrees = 0.f;
+    float MaxTravel = 185.f;
+};
+
+USTRUCT()
+struct FMythicCorpseMotion {
+    GENERATED_BODY()
+
+    UPROPERTY(SaveGame)
+    FVector_NetQuantizeNormal FallDirection = FVector::ZeroVector;
+
+    UPROPERTY(SaveGame)
+    uint32 Seed = 0;
+
+    UPROPERTY(SaveGame)
+    EMythicCorpseImpactSource Source = EMythicCorpseImpactSource::None;
+
+    UPROPERTY()
+    FVector_NetQuantize10 CarriedVelocity = FVector::ZeroVector;
+
+    UPROPERTY()
+    FVector_NetQuantize10 ImpactVelocity = FVector::ZeroVector;
+
+    // Signed normalized offsets across the body and above its center, quantized to [-100, 100].
+    UPROPERTY(SaveGame)
+    int8 ContactSide = 0;
+
+    UPROPERTY(SaveGame)
+    int8 ContactHeight = 0;
+
+    UPROPERTY()
+    uint8 QuantizedWeaponImpactScale = 64;
+
+    float GetWeaponImpactScale() const { return QuantizedWeaponImpactScale / 64.f; }
+
+    MYTHIC_API FMythicCorpsePresentation ResolvePresentation() const;
+    static MYTHIC_API FMythicCorpseMotion Resolve(const FMythicLethalBodyImpact& Impact, const FVector& VictimVelocity,
+        const FVector& Forward, float MassKg, uint32 Seed, const FMythicCorpseMotionSettings& Settings);
+};
 
 USTRUCT()
 struct FMythicCorpseLootItem {

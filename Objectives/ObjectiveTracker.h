@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Engine/NetSerialization.h"
 #include "GameplayTagContainer.h"
 #include "Subsystem/SaveSystem/Character/SavedObjective.h"
 #include "ObjectiveDefinition.h"
@@ -94,12 +95,39 @@ enum class EObjectiveNotifyCategory : uint8 {
     RewardResult
 };
 
+/** Display copy of a definition the owning client cannot load by reference. */
+USTRUCT()
+struct FMythicRuntimeObjectiveDisplay {
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FText DisplayText;
+
+    UPROPERTY()
+    FText CompletedText;
+
+    UPROPERTY()
+    FText QuestName;
+
+    UPROPERTY()
+    int32 RequiredCount = 0;
+
+    UPROPERTY()
+    bool bOptional = false;
+
+    UPROPERTY()
+    bool bShowOnMap = false;
+
+    UPROPERTY()
+    FVector_NetQuantize WorldMarkerLocation = FVector::ZeroVector;
+};
+
 USTRUCT(BlueprintType)
 struct FObjectiveProgress {
     GENERATED_BODY()
 
     /** Direct definition that owns the authored rules for this tracked objective. */
-    UPROPERTY(BlueprintReadOnly, Category = "Objective")
+    UPROPERTY(NotReplicated, BlueprintReadOnly, Category = "Objective")
     TObjectPtr<UObjectiveDefinition> Definition = nullptr;
 
     /** Current server-authoritative progress count. */
@@ -115,6 +143,22 @@ struct FObjectiveProgress {
     /** Server world time at completion, or zero until completion; used for session repeat cooldowns. */
     UPROPERTY(BlueprintReadOnly, Category = "Objective")
     float CompletedTimeSeconds = 0.0f;
+
+    /** Server-assigned row ID, unique within this tracker; zero means unassigned. */
+    UPROPERTY()
+    uint32 TrackingId = 0;
+
+    /** Definition, replicated only when its path is stable for networking. */
+    UPROPERTY()
+    TObjectPtr<UObjectiveDefinition> AuthoredAsset = nullptr;
+
+    /** Imported narrative task the client resolves Definition from. */
+    UPROPERTY()
+    FString NarrativeTaskId;
+
+    /** Filled only when neither AuthoredAsset nor NarrativeTaskId can identify the definition on the client. */
+    UPROPERTY()
+    FMythicRuntimeObjectiveDisplay RuntimeDisplay;
 };
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
@@ -228,7 +272,7 @@ public:
 
     // server-authoritative: abandon an active, non-completed objective
     /** Reliably asks authority to abandon an active, incomplete objective. */
-    UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Objectives")
+    UFUNCTION(BlueprintCallable, Category = "Objectives")
     void ServerAbandonObjective(UObjectiveDefinition *Def);
 
     // builds UI-ready summaries from all active objectives
@@ -278,6 +322,17 @@ protected:
     void OnRep_ActiveObjectives();
 
 private:
+    void SetObjectiveReplicationFields(FObjectiveProgress &Progress);
+    void AbandonTrackedObjective(uint32 TrackingId, bool bPlayerAbandoned);
+
+    UFUNCTION(Server, Reliable)
+    void ServerAbandonTrackedObjective(uint32 TrackingId);
+
+    UPROPERTY(Transient)
+    TMap<uint32, TObjectPtr<UObjectiveDefinition>> RuntimeClientDefinitions;
+
+    uint32 NextTrackingId = 0;
+
     UPROPERTY()
     UAbilitySystemComponent *BoundASC = nullptr;
 

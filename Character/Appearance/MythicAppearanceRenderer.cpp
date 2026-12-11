@@ -2,6 +2,8 @@
 #include "MythicAppearanceCatalog.h"
 #include "MythicAppearanceComponent.h"
 #include "MythicAppearanceMeshComponent.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
+#include "Mass/MythicMassHumanoids.h"
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -11,9 +13,11 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
+#include "World/Death/MythicCorpse.h"
 
 namespace {
 const FName BodyTag(TEXT("Mythic.Character.Body")), HeadTag(TEXT("Mythic.Character.OwnerHead"));
+const FName HeadRegion(TEXT("Head"));
 }
 
 UMythicAppearanceRenderer::UMythicAppearanceRenderer() {
@@ -29,6 +33,9 @@ void UMythicAppearanceRenderer::GetLifetimeReplicatedProps(TArray<FLifetimePrope
 void UMythicAppearanceRenderer::BeginPlay() {
     Super::BeginPlay();
     Catalog=UMythicAppearanceCatalog::Get();
+    if (bPreparedAmbientBody && GetNetMode() != NM_DedicatedServer) {
+        AMythicCorpse::PreloadLocalRagdollRigs();
+    }
     if (auto* Character=Cast<AMythicCharacter>(GetOwner())) {
         TInlineComponentArray<USkeletalMeshComponent*> Components(Character);
         for (auto* Part:Components) if (Part!=Character->GetMesh() && Part->ComponentHasTag(BodyTag)) AuthoredBaseline.Add(Part);
@@ -89,6 +96,7 @@ void UMythicAppearanceRenderer::ResetAmbientDriver() {
 }
 
 void UMythicAppearanceRenderer::ClearPreparedAmbientBody() {
+    SetMassPartsReplaced(false);
     ++Generation;
     if (Load) {
         Load->CancelHandle();
@@ -164,6 +172,7 @@ void UMythicAppearanceRenderer::DestroyParts(TMap<FName,TObjectPtr<USkeletalMesh
     Parts.Reset();
 }
 void UMythicAppearanceRenderer::Apply(const FMythicAppearancePublicState& State,bool bAsFallback) {
+    SetMassPartsReplaced(false);
     if (!Catalog) Catalog=UMythicAppearanceCatalog::Get();
     if (!Catalog || !Driver() || State.Parts.Num()>MythicAppearanceLimits::Parts) {
         if (bPreparedAmbientBody) ShowFallback();
@@ -219,7 +228,7 @@ void UMythicAppearanceRenderer::BuildCandidate(uint32 Expected,FMythicAppearance
         if (!Mesh) { ShowFallback(); return; }
         Bones+=Mesh->GetRefSkeleton().GetNum(); Materials+=Mesh->GetMaterials().Num();
         if (Mesh->GetMaterials().Num()>MythicAppearanceLimits::MaterialSlots) { ShowFallback(); return; }
-        if (Part->Region==FName("Head")) HeadDefinition=Part;
+        if (Part->Region==HeadRegion) HeadDefinition=Part;
     }
     if (!HeadDefinition || Bones>MythicAppearanceLimits::Bones || Materials>MythicAppearanceLimits::Materials) { ShowFallback(); return; }
     if (bPreparedAmbientBody) {
@@ -242,6 +251,7 @@ void UMythicAppearanceRenderer::BuildCandidate(uint32 Expected,FMythicAppearance
             return;
         }
     }
+    bool bHasPoseFollowers = false;
     auto Make=[&](const FMythicAppearancePart& Part,USkeletalMeshComponent* Parent,UClass* Animation) {
         auto* Component=NewObject<UMythicAppearanceMeshComponent>(GetOwner(),NAME_None,RF_Transient);
         GetOwner()->AddInstanceComponent(Component);
@@ -257,11 +267,17 @@ void UMythicAppearanceRenderer::BuildCandidate(uint32 Expected,FMythicAppearance
         Component->SetHiddenInGame(true,false);
         Component->SetTickGroup(TG_PostPhysics);
         Component->RegisterComponent();
-        if (Animation) Component->SetAnimInstanceClass(Animation);
-        Component->AddTickPrerequisiteComponent(Driver());
-        if (Parent!=Driver()) Component->AddTickPrerequisiteComponent(Parent);
+        const bool bSharesPose = bPreparedAmbientBody && !PreviewDriver && Parent != Driver() && Part.Socket.IsNone()
+            && Component->ShareAmbientPoseWith(*Parent);
+        if (bSharesPose) {
+            bHasPoseFollowers = true;
+        } else {
+            if (Animation) Component->SetAnimInstanceClass(Animation);
+            Component->AddTickPrerequisiteComponent(Driver());
+            if (Parent!=Driver()) Component->AddTickPrerequisiteComponent(Parent);
+        }
         CandidateParts.Add(Part.Id,Component);
-        if (Animation) CandidatePoseRevisions.Add(Part.Id,Component->GetBoneTransformRevisionNumber());
+        if (Animation && !bSharesPose) CandidatePoseRevisions.Add(Part.Id,Component->GetBoneTransformRevisionNumber());
         return Component;
     };
     auto* Pose=Make(*HeadDefinition,Driver(),Frame->BodyAnimation.Get()); Pose->SetForcedLOD(1);
@@ -269,6 +285,10 @@ void UMythicAppearanceRenderer::BuildCandidate(uint32 Expected,FMythicAppearance
         const auto* Part=Catalog->FindPart(Row.Part);
         if (Part==HeadDefinition) continue;
         Make(*Part,Part->Socket.IsNone()?Pose:Driver(),Part->Socket.IsNone()?Catalog->CopyPoseAnimation.Get():nullptr);
+    }
+    if (bHasPoseFollowers) {
+        Pose->RecalcRequiredBones(Pose->GetPredictedLODLevel());
+        CandidatePoseRevisions.FindChecked(HeadDefinition->Id) = Pose->GetBoneTransformRevisionNumber();
     }
     ApplyColors(State,CandidateParts);
     CandidateState=MoveTemp(State);
@@ -318,6 +338,11 @@ void UMythicAppearanceRenderer::TickComponent(float Delta,ELevelTick Type,FActor
     for (auto& Pair:CurrentParts) { Pair.Value->SetHiddenInGame(false,false); Pair.Value->SetVisibility(true,false); }
     if (auto* Character=Cast<AMythicCharacter>(GetOwner())) Character->RefreshModularBodyVisibility();
     bLoading=false; Load.Reset(); SetComponentTickEnabled(false);
+    if (bPreparedAmbientBody && GetNetMode() != NM_DedicatedServer) {
+        if (auto* NPC = Cast<AMythicNPCCharacter>(GetOwner())) {
+            if (auto* Population = GetWorld()->GetSubsystem<UMythicMassHumanoidSubsystem>()) Population->OnBodyAppearanceReady(*NPC, *this);
+        }
+    }
     if (bPreparedAmbientBody) OnPreparedAmbientBodyChanged.Broadcast();
 }
 
@@ -356,7 +381,51 @@ void UMythicAppearanceRenderer::ShowFallback() {
 void UMythicAppearanceRenderer::GetWorldParts(TArray<USkeletalMeshComponent*>& Out) const {
     for (const auto& Row:RenderedState.Parts) if (const auto* Component=CurrentParts.Find(Row.Part); Component && IsValid(Component->Get())) Out.AddUnique(Component->Get());
 }
+bool UMythicAppearanceRenderer::SetMassPartsReplaced(bool bReplace) {
+    if (bMassPartsReplaced == bReplace) return true;
+    USkeletalMeshComponent* Gameplay = Driver();
+    if (bReplace) {
+        if (!Gameplay || !IsVisualReady() || IsUsingFallback() || !bPreparedAmbientBody || PreviewDriver) return false;
+        for (const auto& Pair : CurrentParts) {
+            const auto* Part = Pair.Value.Get();
+            if (!IsValid(Part) || !Part->IsVisible() || Part->bHiddenInGame || Part->bPauseAnims) return false;
+        }
+        // The authoritative driver supplies gameplay socket transforms, including on a listen host.
+        if (GetNetMode() == NM_Client && Gameplay->bHiddenInGame) {
+            DriverTickBeforeMass = Gameplay->VisibilityBasedAnimTickOption;
+            Gameplay->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickMontagesWhenNotRendered;
+        }
+    } else if (DriverTickBeforeMass.IsSet()) {
+        if (Gameplay) Gameplay->VisibilityBasedAnimTickOption = DriverTickBeforeMass.GetValue();
+        DriverTickBeforeMass.Reset();
+    }
+    for (const auto& Pair : CurrentParts) {
+        if (auto* Part = Pair.Value.Get(); IsValid(Part)) {
+            Part->bPauseAnims = bReplace;
+            Part->SetHiddenInGame(bReplace, false);
+        }
+    }
+    bMassPartsReplaced = bReplace;
+    return true;
+}
+void UMythicAppearanceRenderer::WakeMassParts() {
+    if (!bMassPartsReplaced) return;
+    if (DriverTickBeforeMass.IsSet() && Driver()) Driver()->VisibilityBasedAnimTickOption = DriverTickBeforeMass.GetValue();
+    for (const auto& Pair : CurrentParts) {
+        if (auto* Part = Pair.Value.Get()) Part->bPauseAnims = false;
+    }
+}
+USkeletalMeshComponent* UMythicAppearanceRenderer::GetWorldPoseDriver() const {
+    if (Catalog) {
+        for (const auto& Part : RenderedState.Parts) {
+            const auto* Definition = Catalog->FindPart(Part.Part);
+            if (Definition && Definition->Region == HeadRegion) return CurrentParts.FindRef(Definition->Id).Get();
+        }
+    }
+    return nullptr;
+}
 void UMythicAppearanceRenderer::EndPlay(const EEndPlayReason::Type Reason) {
+    SetMassPartsReplaced(false);
     ++Generation; if (Load) { Load->CancelHandle(); Load.Reset(); }
     if (GameplayLoad) { GameplayLoad->CancelHandle(); GameplayLoad.Reset(); }
     if (WaitingAnimation.IsValid()) WaitingAnimation->OnMontageEnded.RemoveDynamic(this,&ThisClass::OnGameplayMontageEnded);

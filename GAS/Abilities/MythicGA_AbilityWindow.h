@@ -12,6 +12,7 @@ class UMythicAbilitySystemComponent;
 class ACharacter;
 class UAbilityTask_ApplyRootMotionMoveToForce;
 struct FMythicLootCreditContext;
+struct FMythicTerminalKill;
 struct FLootTierBonus;
 class UMythicEntityPresentationComponent;
 
@@ -154,7 +155,7 @@ private:
     void BeginSequence();
     void PublishLifecycleEvent(FGameplayTag EventTag);
     void ArmRecast();
-    void DispatchSignal(FName Name,FMythicAbilitySignal Signal);
+    void DispatchSignal(FName Name,FMythicAbilitySignal Signal,const FMythicTerminalKill* TerminalKill=nullptr);
     void CleanupWindow();
     void HandleActorEvent(const FGameplayEventData* Event,TWeakObjectPtr<AActor> Actor,FName Name);
     void HandleShieldAbsorption(FGuid Handle,float Amount,const FGameplayEffectContextHandle& Context);
@@ -219,7 +220,17 @@ private:
     FGameplayTagContainer Flags;
     FGameplayTagContainer Classification;
     TMap<FName,int32> RemainingBudgets;
-    TMap<FName,TSet<TWeakObjectPtr<AActor>>> Visited;
+    struct FVisitedTarget {
+        TWeakObjectPtr<AActor> Actor;
+        FMythicEntityPresentationInstance Instance;
+        bool operator==(const FVisitedTarget& Other) const { return Actor == Other.Actor && Instance == Other.Instance; }
+        friend uint32 GetTypeHash(const FVisitedTarget& Target) { return HashCombineFast(GetTypeHash(Target.Actor), GetTypeHash(Target.Instance)); }
+    };
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FAbilityDirectHealthSettlementTest;
+#endif
+    TMap<FName,TSet<FVisitedTarget>> Visited;
+    const FMythicTerminalKill* CurrentTerminalKill=nullptr;
     TArray<FTimerHandle> Timers;
     struct FListener { TWeakObjectPtr<UAbilitySystemComponent> ASC; FGameplayTag Tag; FDelegateHandle Handle; bool bStatus = false; };
     TArray<FListener> Listeners;

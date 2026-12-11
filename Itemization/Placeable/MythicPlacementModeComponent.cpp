@@ -6,6 +6,7 @@
 #include "Player/MythicPlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 
 UMythicPlacementModeComponent::UMythicPlacementModeComponent() {
     PrimaryComponentTick.bCanEverTick = true;
@@ -99,33 +100,18 @@ void UMythicPlacementModeComponent::TickComponent(float DeltaTime, ELevelTick Ti
 
 void UMythicPlacementModeComponent::UpdatePreview() {
     const UPlaceableFragment *Placeable = ResolveActivePlaceable();
-    UWorld *World = GetWorld();
+    const APawn *Placer = OwnerPC ? OwnerPC->GetPawn() : nullptr;
     FVector Origin, Dir;
-    if (!Placeable || !World || !ResolveAimRay(Origin, Dir)) {
+    if (!Placeable || !Placer || !ResolveAimRay(Origin, Dir)) {
         CurrentPreview = UPlaceableFragment::DescribePlacement(EPlaceablePlacementResult::NoSurface);
         return;
     }
 
-    const FVector TraceEnd = Origin + Dir * Placeable->MaxPlacementReach;
-
-    FCollisionQueryParams Params(FName(TEXT("MythicPlacementPreview")), false);
-    if (OwnerPC) {
-        Params.AddIgnoredActor(OwnerPC->GetPawn());
-    }
-    if (GhostActor) {
-        Params.AddIgnoredActor(GhostActor);
-    }
-
-    FHitResult Hit;
-    const bool bHit = World->LineTraceSingleByChannel(Hit, Origin, TraceEnd, ECC_Visibility, Params);
-    CurrentCandidatePoint = bHit ? Hit.ImpactPoint : TraceEnd;
-
-    const bool bBlocked = World->OverlapAnyTestByChannel(CurrentCandidatePoint, FQuat::Identity, ECC_Pawn,
-                                                         FCollisionShape::MakeSphere(Placeable->RequiredClearanceRadius), Params);
-
-    const FVector InstigatorLoc = (OwnerPC && OwnerPC->GetPawn()) ? OwnerPC->GetPawn()->GetActorLocation() : Origin;
-    const FPlaceablePlacementQuery Query = UPlaceableFragment::BuildPlacementQuery(bHit, Hit.ImpactPoint, Hit.ImpactNormal, TraceEnd, InstigatorLoc, bBlocked);
-    CurrentPreview = UPlaceableFragment::DescribePlacement(Placeable->EvaluatePlacement(Query));
+    FTransform Candidate;
+    const EPlaceablePlacementResult Result = MythicPlacement::FindDeployablePlacement(*Placeable, *Placer, Origin, Dir,
+        Candidate, GhostActor);
+    CurrentCandidatePoint = Candidate.GetLocation();
+    CurrentPreview = UPlaceableFragment::DescribePlacement(Result);
 
     if (GhostActor) {
         GhostActor->SetActorLocationAndRotation(CurrentCandidatePoint, FRotator(0.0f, CurrentYaw, 0.0f));

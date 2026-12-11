@@ -1,6 +1,13 @@
 
 #include "Misc/AutomationTest.h"
 #include "Itemization/Storage/MythicContainerStock.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Itemization/ItemizationSubsystem.h"
+#include "Itemization/Storage/MythicStorageContainer.h"
+#include "Misc/ScopeExit.h"
+#include "Rewards/LootReward.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicContainerStockTest,
@@ -134,3 +141,41 @@ bool FMythicContainerStockTest::RunTest(const FString &Parameters) {
 
     return true;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicContainerStockPrewarmTest, "Mythic.Itemization.ContainerInitialStockPrewarm",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicContainerStockPrewarmTest::RunTest(const FString&) {
+    UGameInstance* Game = NewObject<UGameInstance>(GEngine);
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
+    UWorld* World = Game->GetWorld();
+    auto* Items = Game->GetSubsystem<UItemizationSubsystem>();
+    if (!TestNotNull(TEXT("The world has itemization"), Items)
+        || !TestFalse(TEXT("Initial item loads are pending"), Items->AreItemCreationClosuresPrewarmed())) return false;
+
+    World->InitializeActorsForPlay(FURL());
+    auto SpawnChest = [&]() {
+        auto* Chest = World->SpawnActorDeferred<AMythicStorageContainer>(AMythicStorageContainer::StaticClass(), FTransform::Identity);
+        if (Chest) {
+            Chest->StockTables.Add(NewObject<UMythicLootTable>(Chest));
+            Chest->FinishSpawning(FTransform::Identity);
+            if (!Chest->HasActorBegunPlay()) Chest->DispatchBeginPlay();
+        }
+        return Chest;
+    };
+    auto* Active = SpawnChest();
+    auto* Unloaded = SpawnChest();
+    if (!TestNotNull(TEXT("Live chest spawned"), Active) || !TestNotNull(TEXT("Streaming chest spawned"), Unloaded)) return false;
+
+    auto& Ready = Items->OnItemCreationClosuresPrewarmed();
+    TestTrue(TEXT("Both chests await the item closure"), Ready.IsBoundToObject(Active) && Ready.IsBoundToObject(Unloaded));
+    Unloaded->Destroy();
+    TestFalse(TEXT("EndPlay cancels a chest's pending stock"), Unloaded->InitialStockReady.IsValid());
+    Ready.Broadcast(true, 0);
+    TestFalse(TEXT("The live chest releases its stock callback during the broadcast"), Active->InitialStockReady.IsValid());
+    TestFalse(TEXT("A second completion has no listener on the stocked chest"), Ready.IsBoundToObject(Active));
+    return true;
+}
+#endif

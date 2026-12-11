@@ -111,11 +111,14 @@ public:
     bool ValidateItemChanges(const FMythicAppearanceGear& Adapter, const TArray<FMythicAppearanceColor>& Changes) const;
     bool ResolveOutfit(const FMythicAppearanceRecipe& Recipe, const TArray<FMythicAppearanceEquippedItem>& Equipment,
         FMythicAppearancePublicState& Out, TArray<FText>* Diagnostics=nullptr, bool bInspectHair=false) const;
-    bool ResolveAmbientOutfit(uint32 Seed, bool bFemale, bool bUniformed, FMythicAppearancePublicState& Out) const;
+    bool ResolveAmbientOutfit(uint32 Seed, bool bFemale, bool bUniformed, FMythicAppearancePublicState& Out,
+                             TConstArrayView<FMythicAppearanceEquippedItem> Equipped = {}) const;
     bool ValidateCatalog(TArray<FText>& Errors) const;
     static UMythicAppearanceCatalog* Get();
 private:
     void Index() const;
+    void ValidateGearAdapters(TArray<FText>& Errors) const;
+    void ValidateBaseFrames(TArray<FText>& Errors) const;
     mutable TMap<FName,int32> PartIndex, FrameIndex, PaletteIndex;
     mutable TMap<FSoftObjectPath,int32> GearIndex;
     mutable int32 IndexedCount = INDEX_NONE;

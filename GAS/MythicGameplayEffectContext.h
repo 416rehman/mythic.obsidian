@@ -7,6 +7,7 @@
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "Abilities/MythicAbilityWindowTypes.h"
 #include "Abilities/MythicAbilityActionTypes.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
 
 #include "MythicGameplayEffectContext.generated.h"
 
@@ -17,6 +18,20 @@ class APlayerState;
 class FArchive;
 class UObject;
 class UPhysicalMaterial;
+class UMythicAttributeSet_Life;
+struct FGameplayEventData;
+
+struct FMythicTerminalKill {
+    TWeakObjectPtr<AActor> Source;
+    TWeakObjectPtr<AActor> Victim;
+    TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation;
+    FMythicEntityPresentationInstance Instance;
+    FVector Location = FVector::ZeroVector;
+    bool bHostile = false;
+
+    static MYTHIC_API FMythicTerminalKill Capture(AActor *Source, AActor *Victim);
+    bool MYTHIC_API IsSameVictim(const AActor *Target) const;
+};
 
 #define MYTHIC_CONTEXT_BOOL_PROPERTY(PropertyName) \
     protected: \
@@ -100,6 +115,8 @@ public:
     bool HasIntentOverride(int32 Index) const { return (IntentOverrideMask & (1u << Index))!=0; }
     FMythicAbilityHealResult ResolvedHealing;
     TArray<FMythicOwnedShieldAbsorption> OwnedShieldAbsorption;
+    bool bDamagePreDispatched = false;
+    const FMythicTerminalKill *GetTerminalKill(const FGameplayEventData &Event) const { return TerminalKillEvent == &Event ? TerminalKill : nullptr; }
     const FString &GetApplierPlayerKey() const { return ApplierPlayerKey; }
     void SetApplierPlayerKey(const FString &InApplierPlayerKey) { ApplierPlayerKey = InApplierPlayerKey; }
 
@@ -133,6 +150,8 @@ public:
     virtual FGameplayEffectContext *Duplicate() const override {
         FMythicGameplayEffectContext *NewContext = new FMythicGameplayEffectContext();
         *NewContext = *this;
+        NewContext->TerminalKill = nullptr;
+        NewContext->TerminalKillEvent = nullptr;
         if (GetHitResult()) {
             NewContext->AddHitResult(*GetHitResult(), true);
         }
@@ -148,6 +167,11 @@ public:
 protected:
     UPROPERTY()
     TWeakObjectPtr<const UObject> AbilitySourceObject;
+
+private:
+    friend class UMythicAttributeSet_Life;
+    const FMythicTerminalKill *TerminalKill = nullptr;
+    const FGameplayEventData *TerminalKillEvent = nullptr;
 };
 
 template <>

@@ -328,6 +328,74 @@ EMythicDangerTier UMythicTerritoryGrid::GetCellDangerTier(const FMythicCellCoord
     return FMythicDanger::ComputeDangerTier(Distance, CellData.Influence, bSafeZone, FMythicDangerTierParams());
 }
 
+void UMythicTerritoryGrid::FindDetachedRegion(FMythicFactionId Faction, int32 OwnedCount, int32 MinimumSize,
+    TArray<FMythicCellCoord>& Out) const {
+    constexpr int32 MaxCells = 10000;
+    Out.Reset();
+    MinimumSize = FMath::Max(1, MinimumSize);
+    if (!Faction.IsValid() || OwnedCount > MaxCells || OwnedCount / 2 < MinimumSize) {
+        return;
+    }
+    TArray<FMythicCellCoord> Owned;
+    GetFactionCells(Faction, MaxCells + 1, Owned);
+    if (Owned.Num() != OwnedCount) {
+        return;
+    }
+    TSet<int32> Remaining;
+    Remaining.Reserve(Owned.Num());
+    for (const auto Cell : Owned) {
+        const int32 Index = CoordToIndex(Cell);
+        if (WriteBuffer[Index].DominantFaction != Faction) {
+            return;
+        }
+        Remaining.Add(Index);
+    }
+
+    TArray<FMythicCellCoord> Largest;
+    bool bLargestTransferable = false;
+    for (const auto Start : Owned) {
+        if (!Remaining.Remove(CoordToIndex(Start))) {
+            continue;
+        }
+        TArray<FMythicCellCoord> Region{Start};
+        bool bTransferable = true;
+        for (int32 Cursor = 0; Cursor < Region.Num(); ++Cursor) {
+            const FMythicCellCoord Cell = Region[Cursor];
+            bTransferable &= !WriteBuffer[CoordToIndex(Cell)].bPlayerOwned;
+            for (const auto Neighbor : {FMythicCellCoord(Cell.X + 1, Cell.Y), FMythicCellCoord(Cell.X - 1, Cell.Y),
+                     FMythicCellCoord(Cell.X, Cell.Y + 1), FMythicCellCoord(Cell.X, Cell.Y - 1)}) {
+                if (IsValidCoord(Neighbor) && Remaining.Remove(CoordToIndex(Neighbor))) {
+                    Region.Add(Neighbor);
+                }
+            }
+        }
+        if (Region.Num() > Largest.Num()) {
+            Swap(Region, Largest);
+            Swap(bTransferable, bLargestTransferable);
+        }
+        if (bTransferable && Region.Num() >= MinimumSize && Region.Num() > Out.Num()) {
+            Out = MoveTemp(Region);
+        }
+    }
+}
+
+int32 UMythicTerritoryGrid::TransferRegion(FMythicFactionId Parent, FMythicFactionId Child, TConstArrayView<FMythicCellCoord> Region) {
+    if (!Parent.IsValid() || !Child.IsValid() || Parent == Child) {
+        return 0;
+    }
+    for (const auto Cell : Region) {
+        if (!IsValidCoord(Cell) || WriteBuffer[CoordToIndex(Cell)].DominantFaction != Parent || WriteBuffer[CoordToIndex(Cell)].bPlayerOwned) {
+            return 0;
+        }
+    }
+    for (const auto Cell : Region) {
+        const int32 Index = CoordToIndex(Cell);
+        WriteBuffer[Index].DominantFaction = Child;
+        DirtyCells[Index] = true;
+    }
+    return Region.Num();
+}
+
 void UMythicTerritoryGrid::GetFactionCells(FMythicFactionId Faction, int32 MaxResults, TArray<FMythicCellCoord> &OutCells) const {
     OutCells.Reset();
     if (!Faction.IsValid()) {

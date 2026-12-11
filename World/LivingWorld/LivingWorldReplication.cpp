@@ -12,8 +12,7 @@
 
 AMythicLivingWorldReplicator::AMythicLivingWorldReplicator() {
     bReplicates = true;
-    // Subsystem-owned runtime actor, including creation before level initialization.
-    // It must travel through dynamic actor replication, never a map NetGUID lookup.
+    // Remote clients resolve this server-spawned actor through its dynamic NetGUID.
     bNetLoadOnClient = false;
     bAlwaysRelevant = true;
     PrimaryActorTick.bCanEverTick = false;

@@ -116,9 +116,15 @@ protected:
     static class AController *ResolveController(AActor *Interactor);
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicContainerStockPrewarmTest;
+#endif
     TSet<TWeakObjectPtr<AMythicPlayerController>> Openers;
 
     FTimerHandle RestockTimer;
+    FDelegateHandle InitialStockReady;
 
+    void CancelPendingInitialStock();
+    void OnInitialStockReady(bool bSucceeded, int32 FailedDefinitions);
     void ServerRestockTick();
 };

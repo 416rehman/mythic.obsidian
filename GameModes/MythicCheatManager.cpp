@@ -61,6 +61,7 @@
 #include "MassEntitySubsystem.h"
 #include "MassEntityQuery.h"
 #include "Mythic/Mass/Tags/MythicMassTags.h"
+#include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "Mythic/Mass/Fragments/MythicMassFragments.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
@@ -166,6 +167,8 @@ void UMythicCheatManager::MythHelp() {
     UE_LOG(Myth, Warning, TEXT("  MythSetSeason <Season>             - Spring, Summer, Autumn or Winter"));
     UE_LOG(Myth, Warning, TEXT(""));
     UE_LOG(Myth, Warning, TEXT("--- LIVING WORLD ---"));
+    UE_LOG(Myth, Warning, TEXT("  MythSpawnPed help                  - Generate and place LivingWorld NPCs or creatures"));
+    UE_LOG(Myth, Warning, TEXT("  MythSpawnStructure <ItemId>        - Place a structure at your aim"));
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldStatus              - System status (thread, fabric, factions, territory)"));
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldFactions            - List all registered factions"));
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldTerritory           - Territory info for player's current cell"));
@@ -176,6 +179,7 @@ void UMythicCheatManager::MythHelp() {
     UE_LOG(Myth, Warning, TEXT("--- SESSION (host only) ---"));
     UE_LOG(Myth, Warning, TEXT("  MythSessionRule <Tag> <Value>      - Set a rule for everyone (PvP 1, FriendlyFire 0, ...)"));
     UE_LOG(Myth, Warning, TEXT("  MythSessionRules                   - Every rule: live value, authored default, revision"));
+    UE_LOG(Myth, Warning, TEXT("  MythOneShot [on|off]               - Toggle lethal outgoing hits on NPCs and creatures"));
     UE_LOG(Myth, Warning, TEXT(""));
 }
 
@@ -1633,7 +1637,7 @@ void UMythicCheatManager::MythLivingWorldForcePromote() {
     }
 
     UWorld *World = PC->GetWorld();
-    if (!World) {
+    if (!World || !PC->HasAuthority()) {
         return;
     }
 
@@ -1660,7 +1664,7 @@ void UMythicCheatManager::MythLivingWorldForcePromote() {
 
     bool bPromoted = false;
     FMassEntityManager &EM_Promote = MassSubsystem->GetMutableEntityManager();
-    FMassExecutionContext TempContext(EM_Promote);
+    FMassExecutionContext TempContext = EM_Promote.CreateExecutionContext(0.f);
     AmbientQuery.ForEachEntityChunk(TempContext, [&](FMassExecutionContext &ChunkContext) {
         if (bPromoted) { return; }
 
@@ -1669,23 +1673,28 @@ void UMythicCheatManager::MythLivingWorldForcePromote() {
         auto SigView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
 
         for (int32 i = 0; i < NumEntities; ++i) {
-            const FMythicCellCoord &Cell = IdentityView[i].Cell;
+            const FMythicCellCoord Cell = IdentityView[i].Cell;
             const int32 Dist = FMath::Abs(Cell.X - PlayerCell.X) + FMath::Abs(Cell.Y - PlayerCell.Y);
-            if (Dist > 2) { continue; }
+            if (Dist > 2 || SigView[i].Tier != EMythicSignificanceTier::Tier0_Ambient) { continue; }
 
             const FMassEntityHandle Entity = ChunkContext.GetEntity(i);
-            FMassEntityManager &EM = MassSubsystem->GetMutableEntityManager();
-
-            TSharedPtr<FMassCommandBuffer> CmdBuffer = MakeShared<FMassCommandBuffer>();
-            CmdBuffer->AddTag<FMythicHydratedTag>(Entity);
-            CmdBuffer->AddFragment<FMythicPsychodynamicFragment>(Entity);
-            CmdBuffer->AddFragment<FMythicPersonalityFragment>(Entity);
-            CmdBuffer->AddFragment<FMythicSocialFragment>(Entity);
-            EM.FlushCommands(CmdBuffer);
+            auto &Commands = ChunkContext.Defer();
+            Commands.AddTag<FMythicHydratedTag>(Entity);
+            if (!ChunkContext.DoesArchetypeHaveTag<FMythicCreatureTag>()) {
+                Commands.AddFragment<FMythicPsychodynamicFragment>(Entity);
+                Commands.AddFragment<FMythicPersonalityFragment>(Entity);
+                Commands.AddFragment<FMythicSocialFragment>(Entity);
+            }
 
             SigView[i].Tier = EMythicSignificanceTier::Tier1_Reactive;
             SigView[i].Score = 1.0f;
             SigView[i].bDirty = false;
+#if WITH_GAMEPLAY_DEBUGGER
+            if (auto Watch = FMythicLivingWorldDecisionHistory::Find(*World, IdentityView[i].EntityId)) {
+                Watch->Record(TEXT("Developer command"), TEXT("Force Promote requested hydration | T0 -> T1"));
+                Watch->VerifyHydration(Commands, Entity, true);
+            }
+#endif
 
             bPromoted = true;
             UE_LOG(Myth, Warning, TEXT(">>> Force-promoted entity at (%d,%d) to Tier1_Reactive"), Cell.X, Cell.Y);
@@ -1964,6 +1973,28 @@ void UMythicCheatManager::MythSetHealth(float Fraction) {
     const float Clamped = FMath::Clamp(Fraction > 1.0f ? Fraction / 100.0f : Fraction, 0.0f, 1.0f);
     Life->ServerSetHealthFraction(Clamped);
     UE_LOG(Myth, Warning, TEXT(">>> Health %.1f / %.1f (%.0f%%)"), Life->GetHealth(), Life->GetMaxHealth(), Clamped * 100.0f);
+}
+
+void UMythicCheatManager::MythOneShot(const FString &Mode) {
+    const APlayerController *PC = GetOuterAPlayerController();
+    if (!PC || !PC->HasAuthority()) {
+        UE_LOG(Myth, Warning, TEXT("MythOneShot needs authority. Run it on the host or in standalone."));
+        return;
+    }
+
+    const FString Value = Mode.TrimStartAndEnd();
+    if (Value.IsEmpty()) {
+        bOneShotEnabled = !bOneShotEnabled;
+    } else if (Value.Equals(TEXT("on"), ESearchCase::IgnoreCase)) {
+        bOneShotEnabled = true;
+    } else if (Value.Equals(TEXT("off"), ESearchCase::IgnoreCase)) {
+        bOneShotEnabled = false;
+    } else {
+        UE_LOG(Myth, Warning, TEXT("Usage: MythOneShot [on|off]."));
+        return;
+    }
+
+    UE_LOG(Myth, Display, TEXT("MythOneShot is %s for %s."), bOneShotEnabled ? TEXT("on") : TEXT("off"), *GetNameSafe(PC));
 }
 
 void UMythicCheatManager::MythAdvanceWorldTier() {

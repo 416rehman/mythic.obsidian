@@ -198,6 +198,34 @@ void UMythicNarrativeImportSubsystem::BuildFromSpecs(const TArray<FMythicStoryli
 
         for (const FMythicQuestSpec &Q : S.Quests) {
             UMythicQuestDefinition *Quest = NewObject<UMythicQuestDefinition>(this);
+            Quest->NarrativeId = Q.Id;
+            if (Q.FactionAuthorization.IsSet()) {
+                const FMythicQuestFactionAuthorizationSpec &Spec = Q.FactionAuthorization.GetValue();
+                FMythicQuestFactionAuthorization &Authorization = Quest->FactionAuthorization;
+                Authorization.IssuerFaction = ToTag(Spec.IssuerFaction);
+                Authorization.TargetFaction = ToTag(Spec.TargetFaction);
+                Authorization.TargetRole = ToTag(Spec.TargetRole);
+                Authorization.DurationSeconds = Spec.DurationSeconds;
+                Authorization.MissionActions = ToTagContainer(Spec.MissionActions);
+                if (Spec.ServiceKind == TEXT("Enlisted")) {
+                    Authorization.ServiceKind = EMythicFactionServiceKind::Enlisted;
+                } else if (Spec.ServiceKind == TEXT("Attached")) {
+                    Authorization.ServiceKind = EMythicFactionServiceKind::Attached;
+                }
+                if (!Authorization.IsConfigured() || (!Spec.TargetFaction.IsEmpty() && !Authorization.TargetFaction.IsValid())
+                    || (!Spec.TargetRole.IsEmpty() && !Authorization.TargetRole.IsValid())
+                    || Spec.MissionActions.ContainsByPredicate([](const FString &Action) { return !ToTag(Action).IsValid(); })) {
+                    UE_LOG(Myth, Warning, TEXT("[NarrativeImport] Invalid faction authorization for quest '%s'; quest skipped."), *Q.Id);
+                    continue;
+                }
+            }
+            if (Q.Tasks.ContainsByPredicate([](const FMythicTaskSpec &Task) {
+                return (!Task.TargetFaction.IsEmpty() && !ToTag(Task.TargetFaction).IsValid())
+                    || (!Task.TargetRole.IsEmpty() && !ToTag(Task.TargetRole).IsValid());
+            })) {
+                UE_LOG(Myth, Warning, TEXT("[NarrativeImport] Invalid NPC target scope for quest '%s'; quest skipped."), *Q.Id);
+                continue;
+            }
             Quest->UnlockConditions = ToCondition(Q.UnlockCondition);
             Quest->ExclusiveLockTags = ToTagContainer(Q.ExclusiveLockTags);
             Quest->bIsOptional = Q.bOptional;
@@ -219,15 +247,19 @@ void UMythicNarrativeImportSubsystem::BuildFromSpecs(const TArray<FMythicStoryli
 
             for (const FMythicTaskSpec &T : Q.Tasks) {
                 UObjectiveDefinition *Task = NewObject<UObjectiveDefinition>(this);
+                Task->NarrativeTaskId = T.Id;
                 if (const FGameplayTag Trig = ToTag(T.TriggerTag); Trig.IsValid()) {
                     Task->TriggerEventTag = Trig;
                 }
                 Task->RequiredPayloadTag = ToTag(T.PayloadTag);
+                Task->RequiredTargetFaction = ToTag(T.TargetFaction);
+                Task->RequiredTargetRole = ToTag(T.TargetRole);
                 Task->RequiredCount = FMath::Max(1, T.Count);
                 Task->bOptional = T.bOptional;
                 Task->Precondition = ToCondition(T.Precondition);
                 Task->GrantStoryTagsOnComplete = ToTagContainer(T.GrantStoryTags);
                 Task->DisplayText = FText::FromString(T.Display);
+                Task->QuestName = Quest->JournalTitle;
                 for (const FMythicBranchSpec &B : T.Branches) {
                     FMythicObjectiveBranch Branch;
                     Branch.OutcomeTag = ToTag(B.Outcome);

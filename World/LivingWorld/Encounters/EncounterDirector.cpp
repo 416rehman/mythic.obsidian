@@ -2,6 +2,10 @@
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "World/LivingWorld/Encounters/EncounterTemplateDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "AI/NPCs/MythicAIController.h"
+#include "Components/CapsuleComponent.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -45,10 +49,13 @@ bool UMythicEncounterDirector::ShouldCreateSubsystem(UObject *Outer) const {
     return false;
 }
 
-void UMythicEncounterDirector::Initialize(FSubsystemCollectionBase &Collection) {
-    Super::Initialize(Collection);
+void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
+    Super::OnWorldBeginPlay(InWorld);
+    if (InWorld.GetNetMode() == NM_Client || !InWorld.GetAuthGameMode()) {
+        return;
+    }
 
-    if (UGameInstance *GI = GetWorld()->GetGameInstance()) {
+    if (UGameInstance *GI = InWorld.GetGameInstance()) {
         if (UMythicLivingWorldSubsystem *LW = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
             LivingWorld = LW;
             CausalFabric = LW->GetCausalFabric();
@@ -67,13 +74,13 @@ void UMythicEncounterDirector::Initialize(FSubsystemCollectionBase &Collection) 
     MaxActiveEncounters = Settings->MaxActiveEncounters;
     EvaluationInterval = Settings->EncounterEvaluationInterval;
 
-    GetWorld()->GetTimerManager().SetTimer(
+    InWorld.GetTimerManager().SetTimer(
         EvaluationTimerHandle,
         this,
         &UMythicEncounterDirector::EvaluationTick,
         EvaluationInterval,
-true,
-EvaluationInterval);
+        true,
+        EvaluationInterval);
 
     ActiveEncounters.Reserve(MaxActiveEncounters);
 
@@ -412,26 +419,14 @@ void UMythicEncounterDirector::SpawnEncounter(
     const bool bWildlife = Template.EncounterTag.MatchesTag(TAG_LIVINGWORLD_ENCOUNTER_WILDLIFE);
     const FMythicCreatureSpeciesRow *Species = nullptr;
     if (bWildlife) {
-        if (!Settings || !TerritoryGrid || !AMythicCreatureCharacter::CanUseEmbodimentClass(Settings->EmbodiedCreatureClass.Get())) {
+        if (!Settings || !TerritoryGrid || !LivingWorld) {
             return;
         }
         const EMythicBiome Biome = TerritoryGrid->GetBiomeAtCell(Cell);
-        if (const UDataTable *Table = Settings->CreatureSpeciesTable.Get()) {
-            if (Table->GetRowStruct() != FMythicCreatureSpeciesRow::StaticStruct()) {
-                return;
-            }
-            Table->ForeachRow<FMythicCreatureSpeciesRow>(TEXT("Wildlife encounter"),
-                [&](const FName &, const FMythicCreatureSpeciesRow &Row) {
-                    if (Row.Biome == Biome && Row.SpeciesId != 0 && Row.SpeciesTag.IsValid()
-                        && (!Species || Row.SpawnWeight > Species->SpawnWeight)) {
-                        Species = &Row;
-                    }
-                });
-        } else if (Settings->CreatureSpeciesTable.IsNull()) {
-            for (const FMythicCreatureSpeciesRow &Row : MythicCreatureDefaults::GetCodeDefaultSpecies()) {
-                if (Row.Biome == Biome && Row.SpeciesTag.IsValid() && (!Species || Row.SpawnWeight > Species->SpawnWeight)) {
-                    Species = &Row;
-                }
+        for (const FMythicCreatureSpeciesRow *Row : LivingWorld->FindWildCreatureSpecies(Biome)) {
+            if (LivingWorld->FindCreatureEmbodimentClass(Row->SpeciesId)
+                && (!Species || Row->SpawnWeight > Species->SpawnWeight)) {
+                Species = Row;
             }
         }
         if (!Species) {
@@ -585,13 +580,14 @@ void UMythicEncounterDirector::UpdateActiveEncounters() {
             }
         }
 
-        if (Encounter.HasTimedOut(WorldTime)) {
+        const bool bExpired = Encounter.State == EMythicEncounterState::Active && Encounter.HasTimedOut(WorldTime);
+        if (bExpired) {
             Encounter.State = EMythicEncounterState::Completed;
         }
 
         if (Encounter.State == EMythicEncounterState::Completed) {
             EmitEncounterCompletedEvent(Encounter, bDefeated);
-            CleanupEncounter(i);
+            CleanupEncounter(i, bExpired);
         }
     }
 }
@@ -628,7 +624,7 @@ void UMythicEncounterDirector::MaybeOfferClearObjectives() {
     }
 }
 
-void UMythicEncounterDirector::CleanupEncounter(int32 Index) {
+void UMythicEncounterDirector::CleanupEncounter(int32 Index, bool bConcealExpiredBodies) {
     if (!ActiveEncounters.IsValidIndex(Index)) {
         return;
     }
@@ -644,10 +640,24 @@ void UMythicEncounterDirector::CleanupEncounter(int32 Index) {
                 LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
             int32 DestroyedCount = 0;
             int32 RetainedCount = 0;
-            TSharedPtr<FMassCommandBuffer> RetainedCommands =
-                MakeShared<FMassCommandBuffer>();
+            int32 ConcealedRetirementCount = 0;
+            TSharedPtr<FMassCommandBuffer> Commands = MakeShared<FMassCommandBuffer>();
             for (const FMassEntityHandle &Entity : Encounter.SpawnedEntities) {
                 if (EntityManager.IsEntityValid(Entity)) {
+                    AMythicNPCCharacter *Actor = LivingWorld ? LivingWorld->FindEmbodiedActor(Entity) : nullptr;
+                    const UCapsuleComponent *Capsule = Actor ? Actor->GetCapsuleComponent() : nullptr;
+                    if (bConcealExpiredBodies && Capsule && Actor->LifeComponent && !Actor->LifeComponent->IsDead()
+                        && MythicPlacement::IsObserved(World, Actor->GetActorLocation(), Capsule->GetScaledCapsuleRadius(),
+                            Capsule->GetScaledCapsuleHalfHeight(), Actor)) {
+                        if (AMythicAIController *Controller = Cast<AMythicAIController>(Actor->GetController())) {
+                            Controller->EndEncounterCombat();
+                        }
+                        Commands->AddFragment<FMythicEncounterRetirementFragment>(Entity);
+                        Commands->AddTag<FMythicActorDespawnRequestTag>(Entity);
+                        ++ConcealedRetirementCount;
+                        continue;
+                    }
+
                     EMythicEntityRetirementResult Retirement =
                         EMythicEntityRetirementResult::RejectedInvalid;
                     if (LivingWorld && IdentityRegistry) {
@@ -660,18 +670,16 @@ void UMythicEncounterDirector::CleanupEncounter(int32 Index) {
 
                     if (Retirement
                         == EMythicEntityRetirementResult::RetainedByDurableReference) {
-                        if (AMythicNPCCharacter *Actor =
-                                LivingWorld->FindEmbodiedActor(Entity)) {
+                        if (Actor) {
                             LivingWorld->ReleaseEmbodiedActor(Entity, Actor);
                         }
-                        RetainedCommands->RemoveTag<FMythicEncounterEntityTag>(Entity);
+                        Commands->RemoveTag<FMythicEncounterEntityTag>(Entity);
                         ++RetainedCount;
                         continue;
                     }
 
                     if (LivingWorld) {
-                        if (AMythicNPCCharacter *Actor =
-                                LivingWorld->FindEmbodiedActor(Entity)) {
+                        if (Actor) {
                             Actor->Destroy();
                         }
                         LivingWorld->UnregisterEmbodiedActor(Entity);
@@ -680,12 +688,12 @@ void UMythicEncounterDirector::CleanupEncounter(int32 Index) {
                     ++DestroyedCount;
                 }
             }
-            if (RetainedCount > 0) {
-                EntityManager.FlushCommands(RetainedCommands);
+            if (RetainedCount > 0 || ConcealedRetirementCount > 0) {
+                EntityManager.FlushCommands(Commands);
             }
             UE_LOG(LogMythEncounter, Log,
-                   TEXT("Encounter %d: destroyed %d and retained %d/%d MASS entities"),
-                   Encounter.EncounterId, DestroyedCount, RetainedCount,
+                   TEXT("Encounter %d: destroyed %d, retained %d and deferred %d observed bodies out of %d MASS entities"),
+                   Encounter.EncounterId, DestroyedCount, RetainedCount, ConcealedRetirementCount,
                    Encounter.SpawnedEntities.Num());
         }
     }

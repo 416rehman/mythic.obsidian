@@ -60,6 +60,7 @@ struct MYTHIC_API FMythicResidentRecord {
     FMythicCellCoord LastCell;
     FString Name;
     TArray<FMythicResidentPossession> Possessions;
+    TArray<uint8> InventorySnapshot;
     uint8 VisualArchetype = 0;
     uint8 DemographicFlags = 0;
     bool bPossessionsClaimed = false;
@@ -100,6 +101,9 @@ public:
     FMythicEntityId GetOrCreateAuthoredIdentity(const FGuid &DefinitionId);
     bool AddResident(const FMythicEntityId &EntityId, const FMythicResidentRecord &Resident);
     const FMythicResidentRecord *FindResident(const FMythicEntityId &EntityId) const;
+    const FMythicResidentRecord *FindNpcInventory(const FMythicEntityId &EntityId) const;
+    void DiscardTemporaryNpcInventory(const FMythicEntityId &EntityId);
+    bool StoreResidentInventory(const FMythicEntityId &EntityId, TArray<uint8> Snapshot);
     TConstArrayView<FMythicEntityId> FindResidentsAtHome(const FMythicCellCoord &Cell) const;
     int32 GetResidentCount() const { return Residents.Num() - DeceasedResidentCount; }
     void AppendResidentItemAssets(TArray<FSoftObjectPath> &OutPaths) const;
@@ -163,6 +167,7 @@ private:
                           EMythicEntityIdentityProvenance Provenance);
     void ResetSerializedState();
     bool RebuildIdentityIndex();
+    FMythicResidentRecord *FindMutableNpcInventory(const FMythicEntityId &EntityId);
 
     /** Removes an externally verified unreferenced record; only the LivingWorld retirement transaction may call it. */
     bool ReleaseUnreferencedEntityIdentity(const FMythicEntityId &EntityId);
@@ -173,6 +178,7 @@ private:
     TSet<FMythicEntityId> DeadEntityIds;
     TArray<FMythicPersistentDeathRecord> DeathRecords;
     TMap<FMythicEntityId, FMythicResidentRecord> Residents;
+    TMap<FMythicEntityId, FMythicResidentRecord> TemporaryNpcInventories;
     TMap<FMythicCellCoord, TArray<FMythicEntityId>> ResidentsByHome;
     int32 DeceasedResidentCount = 0;
 

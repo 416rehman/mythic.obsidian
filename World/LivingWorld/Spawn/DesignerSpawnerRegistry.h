@@ -18,10 +18,10 @@ public:
         return States.Find(DesignerId);
     }
 
-    void RecordSpawn(FName DesignerId) {
-        FMythicDesignerSpawnerState& S = States.FindOrAdd(DesignerId);
-        ++S.SpawnsEver;
-    }
+    bool RecordSpawn(FName DesignerId, const FMythicEntityId& Id, const FTransform& Placement);
+    void RecordPlacement(FName DesignerId, const FMythicEntityId& Id, const FTransform& Placement);
+    void RemoveLive(FName DesignerId, const FMythicEntityId& Id);
+    bool Owns(const FMythicEntityId& Id) const { return Owners.Contains(Id); }
 
     void RecordDeath(FName DesignerId, double WorldTime, bool bPerma) {
         FMythicDesignerSpawnerState& S = States.FindOrAdd(DesignerId);
@@ -36,6 +36,7 @@ public:
     virtual void Serialize(FArchive& Ar) override;
 
 private:
+    TMap<FMythicEntityId, TPair<FName, int32>> Owners;
     UPROPERTY()
     TMap<FName, FMythicDesignerSpawnerState> States;
 };

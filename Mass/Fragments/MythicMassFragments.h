@@ -73,6 +73,23 @@ struct MYTHIC_API FMythicScheduleFragment : public FMassFragment {
 
     FMythicCellCoord WorkCell;
     FMythicCellCoord HomeCell;
+    FMythicCellCoord TravelOrigin;
+    FMythicCellCoord TravelDestination;
+    double TravelArrivalTime = 0.;
+
+    bool CompleteTravelStep(FMythicCellCoord From, FMythicCellCoord To, double Now, double Duration) {
+        if (TravelArrivalTime <= 0. || TravelOrigin != From || TravelDestination != To) {
+            TravelOrigin = From;
+            TravelDestination = To;
+            TravelArrivalTime = Now + Duration;
+            return false;
+        }
+        if (Now < TravelArrivalTime) {
+            return false;
+        }
+        TravelArrivalTime = 0.;
+        return true;
+    }
 };
 
 
@@ -86,7 +103,22 @@ enum class EMythicBodyAdmissionStage : uint8 {
     Observed,
     Preparing,
     InvalidBody,
+    NoSpeciesBody,
     Active
+};
+
+enum class EMythicBodyAdmissionBlocker : uint8 {
+    None,
+    WaitingForScore,
+    NoViewerInRange,
+    NoBodyClass,
+    PromotionBudget,
+    HydratedBudget,
+    BodyBudget,
+    PlacementBudget,
+    PreparationBudget,
+    RetryCooldown,
+    BodyWorkBudget
 };
 
 USTRUCT()
@@ -101,6 +133,10 @@ struct MYTHIC_API FMythicSignificanceFragment : public FMassFragment {
     EMythicBodyAdmissionStage BodyAdmissionStage = EMythicBodyAdmissionStage::None;
 
     uint8 bDirty : 1;
+    EMythicBodyAdmissionBlocker BodyPromotionBlocker = EMythicBodyAdmissionBlocker::None;
+    EMythicBodyAdmissionBlocker BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::None;
+    EMythicBodyAdmissionStage LastBodyPlacementStage = EMythicBodyAdmissionStage::None;
+    uint8 BodyPlacementAttempts = 0;
 
     FMythicSignificanceFragment() : bDirty(true) {}
 };
@@ -142,9 +178,38 @@ struct MYTHIC_API FMythicCreatureFragment : public FMassFragment {
 
     float CurrentAggression = 0.0f;
 
+    float Hunger = -1.0f;
+    float EcologicalPressure = 0.0f;
+    float HerdThreat = 0.0f;
+
     FMythicCellCoord DenCell;
 
     uint8 TerritorialRadius = 2;
+    float LivestockRadius = 0.0f;
+
+    bool IsDomestic() const { return LivestockRadius > 0.0f; }
+};
+
+USTRUCT()
+struct MYTHIC_API FMythicEncounterRetirementFragment : public FMassFragment {
+    GENERATED_BODY()
+
+    double NextObserverCheck = 0.0;
+};
+
+enum class EMythicBodyReleaseCheck : uint8 { Cancel, Wait, CheckVisibility };
+
+USTRUCT()
+struct MYTHIC_API FMythicBodyReleaseFragment : public FMassFragment {
+    GENERATED_BODY()
+
+    double NextObserverCheck = 0.0;
+    bool bPopulationRemoval = false;
+
+    EMythicBodyReleaseCheck Evaluate(double Now, bool bDemand) const {
+        if (!bPopulationRemoval && bDemand) return EMythicBodyReleaseCheck::Cancel;
+        return Now < NextObserverCheck ? EMythicBodyReleaseCheck::Wait : EMythicBodyReleaseCheck::CheckVisibility;
+    }
 };
 
 

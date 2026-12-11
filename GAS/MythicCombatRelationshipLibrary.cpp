@@ -2,6 +2,7 @@
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
+#include "AIController.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Engine/HitResult.h"
@@ -123,6 +124,54 @@ bool UMythicCombatRelationshipLibrary::IsHostileTarget(const AActor *Source, con
     const UWorld *World = Source ? Source->GetWorld() : nullptr;
     return FMythicCombatRelationshipRules::IsTargetHostile(
         Relation, AMythicGameState::ResolveSessionRuleBool(World, SESSION_RULE_PVP));
+}
+
+bool UMythicCombatRelationshipLibrary::IsAbilityPartyMember(const AActor *Source, const AActor *Target) {
+    if (Source == Target) {
+        return true;
+    }
+    const auto FindPlayer = [](const AActor *Actor) -> const AMythicPlayerState * {
+        if (const auto *Player = Cast<AMythicPlayerState>(Actor)) {
+            return Player;
+        }
+        const APawn *Pawn = Cast<APawn>(Actor);
+        return Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
+    };
+    const AMythicPlayerState *Owner = FindPlayer(Source);
+    const UWorld *World = Source ? Source->GetWorld() : nullptr;
+    if (!Owner || !World) {
+        return false;
+    }
+    if (const AMythicPlayerState *Other = FindPlayer(Target)) {
+        const auto *Membership = World->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
+        FGuid SourceParty, TargetParty;
+        return Membership && Membership->TryResolveParty(Owner->GetCanonicalPlayerKey(), SourceParty)
+            && Membership->TryResolveParty(Other->GetCanonicalPlayerKey(), TargetParty) && SourceParty == TargetParty;
+    }
+    if (const auto *Parties = World->GetSubsystem<UMythicPartySubsystem>()) {
+        TArray<FMythicPartyMember> Members;
+        Parties->GetPartyMembers(Owner->GetCanonicalPlayerKey(), Members);
+        return Members.ContainsByPredicate([Target](const auto &Member) { return Member.NPCActor.Get() == Target; });
+    }
+    return false;
+}
+
+bool UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(const AActor *Source, const AActor *Target) {
+    if (!Source || !Target || IsAbilityPartyMember(Source, Target)) {
+        return false;
+    }
+    const EMythicCombatRelation Relation = Resolve(Source, Target);
+    if (Relation != EMythicCombatRelation::NPC) {
+        return FMythicCombatRelationshipRules::IsTargetHostile(Relation,
+            AMythicGameState::ResolveSessionRuleBool(Source->GetWorld(), SESSION_RULE_PVP));
+    }
+    const auto *TargetPawn = Cast<APawn>(Target);
+    if (const auto *AI = TargetPawn ? Cast<AAIController>(TargetPawn->GetController()) : nullptr) {
+        return AI->GetTeamAttitudeTowards(*Source) == ETeamAttitude::Hostile;
+    }
+    const auto *SourcePawn = Cast<APawn>(Source);
+    const auto *AI = SourcePawn ? Cast<AAIController>(SourcePawn->GetController()) : nullptr;
+    return AI && AI->GetTeamAttitudeTowards(*Target) == ETeamAttitude::Hostile;
 }
 
 void UMythicCombatRelationshipLibrary::RemoveRefusedTargets(TArray<FHitResult> &Hits, const AActor *Source) {

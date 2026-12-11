@@ -75,6 +75,7 @@ bool FMythicCharacterNameTest::RunTest(const FString &Parameters) {
 
     // A save written before this character had a name. Deserialize must not apply the empty string.
     FSerializedCharacterData Older;
+    Older.PlayerEntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
     Older.CharacterName = FString();
     Older.HarvestReceiptLedger = SeededLedger;
     Older.HarvestItemEscrow = SeededEscrow;
@@ -85,6 +86,7 @@ bool FMythicCharacterNameTest::RunTest(const FString &Parameters) {
 
     // A save that does carry a name is still allowed to restore it, or renaming could never persist.
     FSerializedCharacterData Named;
+    Named.PlayerEntityId = Older.PlayerEntityId;
     Named.CharacterName = TEXT("Aldreth");
     Named.HarvestReceiptLedger = SeededLedger;
     Named.HarvestItemEscrow = SeededEscrow;

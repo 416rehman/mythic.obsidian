@@ -111,6 +111,14 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     // effect causer. Building a generic ASC context here silently strips the provenance that weapon procs,
     // attribution, combat telemetry, and downstream execution calculations rely on.
     ReturnSpec.EffectContextHandle = MakeEffectContext(CurrentSpecHandle, ActorInfo);
+    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ReturnSpec.EffectContextHandle);
+    if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetCurrentSourceObject());
+        NPC && NPC == ActorInfo->AvatarActor.Get() && NPC->GetAttackAbility() == GetClass()
+        && (!Context || Context->DamageOrigin != EMythicDamageOrigin::NaturalAttack)) {
+        if (const UAttackFragment *Weapon = NPC->GetResidentWeapon()) {
+            ReturnSpec.EffectContextHandle.AddSourceObject(Weapon);
+        }
+    }
 
     if (Container.DamageCalculationEffect) {
         FGameplayEffectSpecHandle DamageCalculationSpecHandle = OwningASC->MakeOutgoingSpec(Container.DamageCalculationEffect, OverrideGameplayLevel,
@@ -131,8 +139,8 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     }
 
 
-    if (UObject *Src = GetCurrentSourceObject()) {
-        if (UItemFragment *SrcFragment = Cast<UItemFragment>(Src)) {
+    if (const UObject *Src = ReturnSpec.EffectContextHandle.GetSourceObject()) {
+        if (const UItemFragment *SrcFragment = Cast<UItemFragment>(Src)) {
             if (UMythicItemInstance *WeaponInst = SrcFragment->GetOwningItemInstance()) {
                 FGameplayTagContainer TypeProbe;
                 WeaponInst->GetTypeProbe(TypeProbe);
@@ -202,6 +210,9 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     AllEffects.Push(CalculationEffectHandle);
 
     if (ContainerSpec.TargetsHandle.Num() > 0) {
+        if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle)) {
+            Context->bDamagePreDispatched = true;
+        }
         SendEvent(ContainerSpec.TargetsHandle, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE);
 
         if (!ContainerSpec.DamageApplicationEffectSpec.IsValid()) {
@@ -209,7 +220,7 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
         }
         else {
             for (int32 i = 0; i < ContainerSpec.TargetsHandle.Data.Num(); ++i) {
-                if (!ContainerSpec.TargetsHandle.Data[i].IsValid()) {
+                if (!ContainerSpec.TargetsHandle.Data[i].IsValid() || !CanApplyDamageContainerTarget(*ContainerSpec.TargetsHandle.Data[i])) {
                     continue;
                 }
 
@@ -274,7 +285,11 @@ bool UMythicGameplayAbility::TryApplySourceDurabilityWear(const int32 Amount) {
         return false;
     }
     UObject *Source = GetCurrentSourceObject();
-    UItemFragment *SourceFragment = Cast<UItemFragment>(Source);
+    const UItemFragment *SourceFragment = Cast<UItemFragment>(Source);
+    if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Source);
+        NPC && NPC == CurrentActorInfo->AvatarActor.Get() && NPC->GetAttackAbility() == GetClass()) {
+        SourceFragment = NPC->GetResidentWeapon();
+    }
     UMythicItemInstance *Item = SourceFragment
         ? SourceFragment->GetOwningItemInstance()
         : nullptr;

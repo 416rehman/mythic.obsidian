@@ -4,15 +4,16 @@
 #include "Input/MythicCombatUtilityComponent.h"
 #include "Components/Navigation/MythicNavigationComponent.h"
 #include "Player/MythicAbilityIntentComponent.h"
+#include "Player/MythicPlayerCameraManager.h"
 #include "Misc/ScopeExit.h"
 #include "Input/CommonUIActionRouterBase.h"
 #include "Framework/Application/SlateApplication.h"
 
 #include "Mythic.h"
 #include "MythicPlayerState.h"
+#include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
-#include "OnlineSubsystem.h"
-#include "OnlineSubsystemUtils.h"
+#include "Player/MythicLocalPlayer.h"
 #include "TimerManager.h"
 #include "GameModes/MythicCheatManager.h"
 #include "GameModes/MythicTags_Session.h"
@@ -21,7 +22,6 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
-#include "Interfaces/OnlineIdentityInterface.h"
 
 #include "EngineUtils.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
@@ -45,6 +45,7 @@
 #include "Proficiency/ProficiencyDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
 #include "Objectives/MythicObjectiveEvents.h"
+#include "Narrative/Dialogue/MythicDialogueComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
@@ -67,6 +68,7 @@
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "Engine/AssetManager.h"
 #include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
@@ -99,6 +101,8 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
+#include "Mass/MythicMassWildlife.h"
+#include "Mass/MythicMassHumanoidView.h"
 
 namespace {
 FName MythicRarityTagName(EItemRarity Rarity) {
@@ -383,6 +387,8 @@ bool MythicValidateFocusedCombatPresentation(
 
 
 AMythicPlayerController::AMythicPlayerController() {
+    CreateDefaultSubobject<UMythicMassWildlifeView>(TEXT("MassWildlifeView"));
+    MassHumanoidView = CreateDefaultSubobject<UMythicMassHumanoidView>(TEXT("MassHumanoidView"));
     ControlsComponent=CreateDefaultSubobject<UMythicControlsComponent>(TEXT("CombatControls"));
     CreateDefaultSubobject<UMythicQuickUseComponent>(TEXT("QuickUseItems"));
     CreateDefaultSubobject<UMythicCombatUtilityComponent>(TEXT("CombatUtility"));
@@ -392,6 +398,7 @@ AMythicPlayerController::AMythicPlayerController() {
     bReplicateUsingRegisteredSubObjectList = true;
 
     CheatClass = UMythicCheatManager::StaticClass();
+    PlayerCameraManagerClass = AMythicPlayerCameraManager::StaticClass();
 
     ProficiencyComponent = CreateDefaultSubobject<UProficiencyComponent>(TEXT("ProficiencyComponent"));
     ProficiencyComponent->SetIsReplicated(true);
@@ -506,6 +513,14 @@ void AMythicPlayerController::OnRep_PlayerState() {
     OnLocalGameplayOwnerChanged.Broadcast();
 }
 
+void AMythicPlayerController::GetStreamingSourceLocationAndRotation(FVector &OutLocation, FRotator &OutRotation) const {
+    Super::GetStreamingSourceLocationAndRotation(OutLocation, OutRotation);
+    if (const AMythicCharacter *PlayerPawn = Cast<AMythicCharacter>(GetPawn());
+        PlayerPawn && PlayerPawn->GetPendingSpawnGroundingAnchor(OutLocation)) {
+        OutRotation = PlayerPawn->GetActorRotation();
+    }
+}
+
 void AMythicPlayerController::BeginPlay() {
     Super::BeginPlay();
     if (const auto* LocalPlayer=GetLocalPlayer()) {
@@ -533,9 +548,8 @@ void AMythicPlayerController::BeginPlay() {
                                                ZoneCheckInterval, true);
     }
 
-    if (auto LocalPlayer = this->GetLocalPlayer()) {
-        auto LocalIndex = LocalPlayer->GetLocalPlayerIndex();
-        this->Login(LocalIndex);
+    if (UMythicLocalPlayer* LocalPlayer = Cast<UMythicLocalPlayer>(GetLocalPlayer())) {
+        LocalPlayer->LoginToOnlineService();
     }
 }
 
@@ -1108,76 +1122,6 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
     }
     ScheduleContextActionOfferRefresh(
         Policy.AuthorityRefreshIntervalSeconds);
-}
-
-void AMythicPlayerController::Login(int32 LocalUserNum) {
-    UE_LOG(Myth, Log, TEXT("EOS: Connecting to Online Services"));
-
-    IOnlineSubsystem *OSS = Online::GetSubsystem(GetWorld());
-    if (!OSS) {
-        UE_LOG(Myth, Error, TEXT("EOS: No Online Subsystem available â€” skipping login"));
-        return;
-    }
-    IOnlineIdentityPtr Identity = OSS->GetIdentityInterface();
-    if (!Identity.IsValid()) {
-        UE_LOG(Myth, Error, TEXT("EOS: Identity interface unavailable â€” skipping login"));
-        return;
-    }
-
-
-    LoginDelegateHandle = Identity->
-        AddOnLoginCompleteDelegate_Handle(LocalUserNum, FOnLoginCompleteDelegate::CreateUObject(this, &ThisClass::CB_LoginResponse));
-
-    UE_LOG(Myth, Log, TEXT("EOS: Using Online Subsystem: %s"), *OSS->GetSubsystemName().ToString());
-
-    FString AuthType;
-    FParse::Value(FCommandLine::Get(), TEXT("AUTH_TYPE="), AuthType);
-
-    if (!AuthType.IsEmpty()) {
-        if (!Identity->AutoLogin(LocalUserNum)) {
-            UE_LOG(Myth, Error, TEXT("EOS: Failed to start AutoLogin"));
-
-            Identity->ClearOnLoginCompleteDelegate_Handle(LocalUserNum, LoginDelegateHandle);
-
-            LoginDelegateHandle.Reset();
-        }
-    }
-    else {
-        FOnlineAccountCredentials Credentials("AccountPortal", "", "");
-
-        UE_LOG(Myth, Log, TEXT("EOS: Logging in to Online service"));
-
-        if (!Identity->Login(LocalUserNum, Credentials)) {
-            UE_LOG(Myth, Error, TEXT("EOS: Failed to start Login"));
-
-            Identity->ClearOnLoginCompleteDelegate_Handle(LocalUserNum, LoginDelegateHandle);
-
-            LoginDelegateHandle.Reset();
-        }
-    }
-}
-
-void AMythicPlayerController::CB_LoginResponse(int32 LocalUserNum, bool bWasSuccessful, const FUniqueNetId &UserId, const FString &Error) {
-    if (bWasSuccessful) {
-        UE_LOG(Myth, Log, TEXT("EOS: Login successful - %s"), *UserId.ToString());
-    }
-    else {
-        UE_LOG(Myth, Error, TEXT("EOS: Login failed: %s"), *Error);
-    }
-
-    IOnlineSubsystem *OSS = Online::GetSubsystem(GetWorld());
-    if (!OSS) {
-        UE_LOG(Myth, Error, TEXT("EOS: No Online Subsystem available â€” cannot clear login delegate"));
-        return;
-    }
-    IOnlineIdentityPtr Identity = OSS->GetIdentityInterface();
-    if (!Identity.IsValid()) {
-        UE_LOG(Myth, Error, TEXT("EOS: Identity interface unavailable â€” cannot clear login delegate"));
-        return;
-    }
-
-    Identity->ClearOnLoginCompleteDelegate_Handle(LocalUserNum, LoginDelegateHandle);
-    LoginDelegateHandle.Reset();
 }
 
 UProficiencyComponent *AMythicPlayerController::GetProficiencyComponent() const {
@@ -2326,24 +2270,10 @@ void AMythicPlayerController::ServerDeployPlaceable_Implementation(UMythicInvent
     const bool bHasPlaceableItem = (Item != nullptr) && (Placeable != nullptr) && Inventory->CanPlayerTakeFromSlot(SlotIndex);
     const bool bHasDeployedClass = (Placeable != nullptr) && !Placeable->DeployedActorClass.IsNull();
 
-    EPlaceablePlacementResult Placement = EPlaceablePlacementResult::NoSurface;
-    FVector CandidatePoint = FVector::ZeroVector;
-    if (Placeable) {
-        const FVector Dir = AimDirection.GetSafeNormal();
-        const FVector TraceEnd = AimOrigin + Dir * Placeable->MaxPlacementReach;
-
-        FCollisionQueryParams TraceParams(FName(TEXT("MythicDeployPlaceable")), false, MyPawn);
-        FHitResult Hit;
-        const bool bHit = World->LineTraceSingleByChannel(Hit, AimOrigin, TraceEnd, ECC_Visibility, TraceParams);
-        CandidatePoint = bHit ? Hit.ImpactPoint : TraceEnd;
-
-        const bool bBlocked = World->OverlapAnyTestByChannel(CandidatePoint, FQuat::Identity, ECC_Pawn,
-                                                             FCollisionShape::MakeSphere(Placeable->RequiredClearanceRadius), TraceParams);
-
-        const FPlaceablePlacementQuery Query = UPlaceableFragment::BuildPlacementQuery(
-            bHit, Hit.ImpactPoint, Hit.ImpactNormal, TraceEnd, MyPawn->GetActorLocation(), bBlocked);
-        Placement = Placeable->EvaluatePlacement(Query);
-    }
+    FMythicPendingDeploy Pending;
+    const EPlaceablePlacementResult Placement = Placeable
+        ? MythicPlacement::FindDeployablePlacement(*Placeable, *MyPawn, AimOrigin, AimDirection, Pending.SpawnTransform)
+        : EPlaceablePlacementResult::NoSurface;
 
     const EPlaceableDeployResult Decision = UPlaceableFragment::PlanDeploy(bAuthorized, bHasPlaceableItem, bHasDeployedClass, Placement);
     if (Decision != EPlaceableDeployResult::Deployed) {
@@ -2354,11 +2284,9 @@ void AMythicPlayerController::ServerDeployPlaceable_Implementation(UMythicInvent
         return;
     }
 
-    FMythicPendingDeploy Pending;
     Pending.Inventory = Inventory;
     Pending.Item = Item;
     Pending.SlotIndex = SlotIndex;
-    Pending.SpawnTransform = FTransform(FRotator(0.0f, MyPawn->GetActorRotation().Yaw, 0.0f), CandidatePoint);
 
     if (UClass *Resident = Placeable->DeployedActorClass.Get()) {
         FinishDeployPlaceable(Resident, Pending);
@@ -2390,26 +2318,42 @@ void AMythicPlayerController::FinishDeployPlaceable(UClass *DeployedClass, const
         return;
     }
 
+    if (SpawnDeployedPlaceable(DeployedClass, Pending.SpawnTransform)) {
+        Item->ConsumeItem(1);
+    }
+}
+
+AActor *AMythicPlayerController::SpawnDeployedPlaceable(UClass *DeployedClass, const FTransform &Transform) {
+    UWorld *World = GetWorld();
+    APawn *MyPawn = GetPawn();
+    if (!HasAuthority() || !World || !IsValid(MyPawn) || !DeployedClass) {
+        return nullptr;
+    }
+
     const bool bCapped = MaxDeployedPlaceables > 0;
     if (bCapped) {
         DeployedPlaceables.RemoveAll([](const TWeakObjectPtr<AActor> &P) { return !P.IsValid(); });
         if (!CanDeployMore(DeployedPlaceables.Num(), MaxDeployedPlaceables)) {
             ClientNotifyDeployRejected(NSLOCTEXT("Placeable", "DeployAtCap", "Build limit reached"));
-            return;
+            return nullptr;
         }
     }
 
-    AActor *Deployed = World->SpawnActorDeferred<AActor>(DeployedClass, Pending.SpawnTransform, this, GetPawn(),
+    AActor *Deployed = World->SpawnActorDeferred<AActor>(DeployedClass, Transform, this, MyPawn,
                                                          ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
     if (!Deployed) {
-        return;
+        return nullptr;
     }
-    Deployed->FinishSpawning(Pending.SpawnTransform);
-    Item->ConsumeItem(1);
+    Deployed->FinishSpawning(Transform);
+    if (!IsValid(Deployed)) {
+        return nullptr;
+    }
+    MythicPlacement::RegisterDeployedFootprint(*Deployed);
 
     if (bCapped) {
         DeployedPlaceables.Add(Deployed);
     }
+    return Deployed;
 }
 
 bool AMythicPlayerController::CanDeployMore(int32 CurrentValidCount, int32 MaxAllowed) {
@@ -2929,15 +2873,20 @@ void AMythicPlayerController::OfferNpcQuestIfAny(AMythicNPCCharacter *NPC) {
 }
 
 void AMythicPlayerController::ServerRequestNpcDialogue_Implementation(AMythicNPCCharacter *NPC) {
-    if (!HasAuthority() || !IsValid(NPC)) {
+    if (!HasAuthority() || !IsValid(NPC) || NPC->GetWorld() != GetWorld() || !GetPawn()
+        || !NPC->IsActorInTradeRange(GetPawn())) {
         return;
     }
 
     OfferNpcQuestIfAny(NPC);
-    if (NPC->IsActorInTradeRange(GetPawn())) {
-        NotifyTalkedToNPC(NPC->GetQuestNpcTag());
-        if (ObjectiveTracker && InventoryComponent) {
-            ObjectiveTracker->ServerTurnInDeliveriesTo(NPC->GetQuestNpcTag(), InventoryComponent);
+    NotifyTalkedToNPC(NPC->GetQuestNpcTag());
+    if (ObjectiveTracker && InventoryComponent) {
+        ObjectiveTracker->ServerTurnInDeliveriesTo(NPC->GetQuestNpcTag(), InventoryComponent);
+    }
+
+    if (const AMythicPlayerState *PS = GetPlayerState<AMythicPlayerState>()) {
+        if (UMythicDialogueComponent *Dialogue = PS->GetDialogueComponent(); Dialogue && Dialogue->TryStartDialogue(NPC)) {
+            return;
         }
     }
 

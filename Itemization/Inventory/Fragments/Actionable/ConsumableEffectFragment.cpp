@@ -444,9 +444,7 @@ FMythicEffectDurationDisplayData UConsumableEffectFragment::ParseDuration(const 
 
 FMythicEffectStackingDisplayData UConsumableEffectFragment::ParseStacking(const UGameplayEffect *GE) {
     FMythicEffectStackingDisplayData Data;
-    PRAGMA_DISABLE_DEPRECATION_WARNINGS
-    Data.StackingType = GE->StackingType;
-    PRAGMA_ENABLE_DEPRECATION_WARNINGS
+    Data.StackingType = GE->GetStackingType();
     Data.StackLimitCount = GE->StackLimitCount;
     return Data;
 }

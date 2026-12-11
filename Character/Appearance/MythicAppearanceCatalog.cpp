@@ -139,7 +139,8 @@ bool UMythicAppearanceCatalog::ResolveOutfit(const FMythicAppearanceRecipe& Reci
 }
 
 bool UMythicAppearanceCatalog::ResolveAmbientOutfit(
-    uint32 Seed, bool bFemale, bool bUniformed, FMythicAppearancePublicState& Out) const {
+    uint32 Seed, bool bFemale, bool bUniformed, FMythicAppearancePublicState& Out,
+    TConstArrayView<FMythicAppearanceEquippedItem> Equipped) const {
     const FName FrameId = bFemale ? FName(TEXT("Female")) : FName(TEXT("Male"));
     const FMythicAppearanceFrame* Frame = FindFrame(FrameId);
     if (!Frame) {
@@ -164,10 +165,11 @@ bool UMythicAppearanceCatalog::ResolveAmbientOutfit(
     Recipe.EyePalette = PickPalette(Eyes, HashCombineFast(Seed, 3));
     const bool bWearHood = bUniformed || HashCombineFast(Seed, 4) % 5 == 0;
 
-    TArray<FMythicAppearanceEquippedItem> Outfit;
+    TArray<FMythicAppearanceEquippedItem> Outfit(Equipped);
     for (const EInventorySlotType Slot : { EInventorySlotType::Chest, EInventorySlotType::Legs,
                                           EInventorySlotType::Feet, EInventorySlotType::Helmet }) {
-        if (Slot == EInventorySlotType::Helmet && !bWearHood) {
+        if ((Slot == EInventorySlotType::Helmet && !bWearHood)
+            || Outfit.ContainsByPredicate([Slot](const FMythicAppearanceEquippedItem &Item) { return Item.Slot == Slot; })) {
             continue;
         }
         const FMythicAppearanceGear* Adapter = Gear.FindByPredicate(
@@ -209,6 +211,8 @@ bool UMythicAppearanceCatalog::ResolveAmbientOutfit(
 }
 
 bool UMythicAppearanceCatalog::ValidateCatalog(TArray<FText>& Errors) const {
+    IndexedCount = INDEX_NONE;
+    Index();
     const auto Error=[&](const FString& S){Errors.Add(FText::FromString(S));};
     auto Unique=[&](const auto& Rows,const TCHAR* Kind) {
         TSet<FName> Seen;
@@ -238,6 +242,14 @@ bool UMythicAppearanceCatalog::ValidateCatalog(TArray<FText>& Errors) const {
         }
         if (MaterialsBySlot.Num()>MythicAppearanceLimits::MaterialSlots) Error(TEXT("Too many material slots: ")+Part.Id.ToString());
     }
+    ValidateGearAdapters(Errors);
+    ValidateBaseFrames(Errors);
+    return Errors.IsEmpty();
+}
+
+// MSVC 14.50 reused the end of Gear as the address of Frames when it optimized both traversals together.
+FORCENOINLINE void UMythicAppearanceCatalog::ValidateGearAdapters(TArray<FText>& Errors) const {
+    const auto Error = [&](const FString& Message) { Errors.Add(FText::FromString(Message)); };
     TSet<FSoftObjectPath> Items;
     for (const auto& Adapter:Gear) {
         if (Adapter.Item.IsNull() || Items.Contains(Adapter.Item.ToSoftObjectPath()) || Adapter.Slot==EInventorySlotType::None) Error(TEXT("Invalid or duplicate gear adapter."));
@@ -249,8 +261,14 @@ bool UMythicAppearanceCatalog::ValidateCatalog(TArray<FText>& Errors) const {
             TSet<FName> Regions;
             for (FName Id:Fit.Parts) {
                 const auto* Part=FindPart(Id);
-                if (!Part || (!Part->Frame.IsNone() && Part->Frame!=Fit.Frame) || (Part && Regions.Contains(Part->Region))) Error(TEXT("Invalid fitted region: ")+Id.ToString());
-                if (Part) Regions.Add(Part->Region);
+                if (!Part) {
+                    Error(TEXT("Invalid fitted region: ") + Id.ToString());
+                    continue;
+                }
+                if ((!Part->Frame.IsNone() && Part->Frame != Fit.Frame) || Regions.Contains(Part->Region)) {
+                    Error(TEXT("Invalid fitted region: ") + Id.ToString());
+                }
+                Regions.Add(Part->Region);
             }
             for (FName Removed:Adapter.ReplacesRegions) if (!Regions.Contains(Removed) || Removed==Head) Error(TEXT("Gear removes a body region without replacing it."));
         }
@@ -260,6 +278,10 @@ bool UMythicAppearanceCatalog::ValidateCatalog(TArray<FText>& Errors) const {
             for (FName Id:Fit->Parts) if (!FindPart(Id)) Error(TEXT("Missing fitted part: ")+Id.ToString());
         }
     }
+}
+
+FORCENOINLINE void UMythicAppearanceCatalog::ValidateBaseFrames(TArray<FText>& Errors) const {
+    const auto Error = [&](const FString& Message) { Errors.Add(FText::FromString(Message)); };
     for (const auto& Frame:Frames) {
         if (Frame.BodyAnimation.IsNull() || Frame.GameplayAnimation.IsNull() || Frame.PreviewIdle.IsNull()) Error(TEXT("Missing frame animation: ")+Frame.Id.ToString());
         TSet<FName> Regions;
@@ -274,7 +296,6 @@ bool UMythicAppearanceCatalog::ValidateCatalog(TArray<FText>& Errors) const {
         FMythicAppearancePublicState Plan;
         if (!ResolveOutfit(Recipe,{},Plan)) Error(TEXT("Cannot resolve bare frame: ")+Frame.Id.ToString());
     }
-    return Errors.IsEmpty();
 }
 
 #if WITH_EDITOR

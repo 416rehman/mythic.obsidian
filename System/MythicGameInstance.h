@@ -31,5 +31,6 @@ protected:
     void OnLevelLoaded(UWorld *World, const ULevelStreaming *LevelStreaming, ULevel *Level, ELevelStreamingState OldState, ELevelStreamingState NewState);
 
 private:
+    void OnWorldBeginTearDown(UWorld *World);
     void OnLoadingScreenClassLoaded(TSubclassOf<UUserWidget> LoadedClass);
 };

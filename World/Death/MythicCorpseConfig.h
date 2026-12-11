@@ -11,6 +11,10 @@ class MYTHIC_API UMythicCorpseConfig : public UDataAsset {
     GENERATED_BODY()
 
 public:
+    // How a lethal hit and the victim's momentum throw a humanoid body. Creatures ignore it.
+    UPROPERTY(EditAnywhere, Category = "Corpse|Death Motion")
+    FMythicCorpseMotionSettings DeathMotion;
+
     // Base seconds a Normal-tier corpse persists before it is destroyed. Tier scales this up via
     // FMythicCorpseRules::DecayLifetimeForTier(Tier, DecayLifetime, DecayLifetimePerTier).
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Corpse|Decay", meta = (ClampMin = "1.0"))

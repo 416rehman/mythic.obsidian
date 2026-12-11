@@ -1,8 +1,10 @@
 #include "Misc/AutomationTest.h"
 
 #include "HAL/IConsoleManager.h"
+#include "Misc/ScopeExit.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingDefinition.h"
+#include "UI/Settings/MythicUserSettings.h"
 
 namespace {
 /** A cvar-backed setting pointed at a real engine cvar with a harmless value. */
@@ -211,5 +213,60 @@ bool FMythicSettingsProfileDefaultTest::RunTest(const FString &Parameters) {
               Companion->GetFloat(), LiveProfile.ExtraCVars[CompanionName]);
 
     UMythicSettingAccess::RevertStaged();
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicCameraShakeSettingTest,
+    "Mythic.UI.SettingsCameraShakeStaging",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCameraShakeSettingTest::RunTest(const FString &) {
+    UMythicUserSettings *Settings = UMythicUserSettings::Get();
+    const auto *Catalog = LoadObject<UMythicSettingsCatalog>(nullptr,
+        TEXT("/Game/Mythic/UI/Settings/DA_SettingsCatalog.DA_SettingsCatalog"));
+    if (!TestNotNull(TEXT("The local user settings are available"), Settings)
+        || !TestNotNull(TEXT("The menu catalog is available"), Catalog)) {
+        return false;
+    }
+
+    const FMythicSettingDefinition *Def = Catalog->Settings.FindByPredicate([](const FMythicSettingDefinition &Row) {
+        return Row.Source == EMythicSettingSource::Property && Row.SourceName == TEXT("CameraShakeIntensity");
+    });
+    if (!TestNotNull(TEXT("The menu exposes camera shake intensity"), Def)) {
+        return false;
+    }
+    const uint8 InitialIntensity = Settings->GetCameraShakeIntensity();
+    ON_SCOPE_EXIT {
+        UMythicSettingAccess::RevertStaged();
+        Settings->SetCameraShakeIntensity(InitialIntensity);
+        Settings->SaveSettings();
+    };
+
+    TestEqual(TEXT("Camera shake uses a select row"), Def->Control, EMythicSettingControl::Select);
+    TestEqual(TEXT("Camera shake offers four choices"), Def->Options.Num(), 4);
+    TestEqual(TEXT("Light is the authored default"), Def->DefaultValue, 1.0f);
+
+    Settings->SetCameraShakeIntensity(1);
+    UMythicSettingAccess::BeginStaging();
+    UMythicSettingAccess::WriteOptionIndex(*Def, 0);
+    TestEqual(TEXT("The row previews Off"), UMythicSettingAccess::ReadOptionIndex(*Def), 0);
+    TestEqual(TEXT("The active scale stays Light until Apply"), Settings->GetCameraShakeScale(), 0.25f);
+    UMythicSettingAccess::RevertStaged();
+    TestEqual(TEXT("Cancel returns the row to Light"), UMythicSettingAccess::ReadOptionIndex(*Def), 1);
+
+    constexpr float Scales[] = {0.0f, 0.25f, 0.5f, 1.0f};
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Scales); ++Index) {
+        UMythicSettingAccess::BeginStaging();
+        UMythicSettingAccess::WriteOptionIndex(*Def, Index);
+        UMythicSettingAccess::CommitStaged();
+        TestEqual(TEXT("Apply sets the selected scale"), Settings->GetCameraShakeScale(), Scales[Index]);
+    }
+
+    UMythicSettingAccess::BeginStaging();
+    UMythicSettingAccess::StageDefault(*Def);
+    TestEqual(TEXT("The default proposal leaves Strong active until Apply"), Settings->GetCameraShakeScale(), 1.0f);
+    UMythicSettingAccess::CommitStaged();
+    TestEqual(TEXT("Restore Defaults applies Light"), Settings->GetCameraShakeScale(), 0.25f);
     return true;
 }

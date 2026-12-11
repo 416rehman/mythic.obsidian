@@ -3,10 +3,13 @@
 
 #include "Mythic.h"
 #include "Net/UnrealNetwork.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/PlayerController.h"
 
 #include "Narrative/MythicQuestDefinition.h"
+#include "Narrative/MythicNarrativeImportSubsystem.h"
 #include "Narrative/MythicStorylineDefinition.h"
 #include "Narrative/MythicQuestOutcome.h"
 #include "Narrative/MythicNarrativeStateComponent.h"
@@ -18,6 +21,8 @@
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicStatLedgerComponent.h"
 #include "Progression/MythicTags_MetaProgression.h"
+#include "TimerManager.h"
+#include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 
 UMythicQuestJournalComponent::UMythicQuestJournalComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -47,6 +52,12 @@ void UMythicQuestJournalComponent::BeginPlay() {
 }
 
 void UMythicQuestJournalComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    if (UWorld *World = GetWorld()) {
+        for (auto &Timer : AuthorizationTimers) {
+            World->GetTimerManager().ClearTimer(Timer.Value);
+        }
+    }
+    AuthorizationTimers.Reset();
     if (bBoundToTracker) {
         if (UObjectiveTracker *Tracker = ResolveTracker()) {
             Tracker->OnObjectivesChanged.RemoveDynamic(this, &UMythicQuestJournalComponent::HandleObjectivesChanged);
@@ -93,14 +104,20 @@ EMythicQuestState UMythicQuestJournalComponent::DeriveQuestState(const TArray<EM
 
 
 void UMythicQuestJournalComponent::ServerStartQuest(UMythicQuestDefinition *Quest) {
+    StartQuestFromDialogue(Quest, nullptr);
+}
+
+bool UMythicQuestJournalComponent::StartQuestFromDialogue(UMythicQuestDefinition *Quest, AMythicNPCCharacter *Issuer) {
     const AActor *Owner = GetOwner();
     if (!Owner || !Owner->HasAuthority() || !Quest) {
-        return;
+        return false;
     }
     EnsureBoundToTracker();
-    if (StartQuestInternal(Quest)) {
+    if (StartQuestInternal(Quest, Issuer)) {
         RecomputeQuests();
+        return true;
     }
+    return false;
 }
 
 void UMythicQuestJournalComponent::ServerStartStoryline(UMythicStorylineDefinition *Storyline) {
@@ -124,7 +141,7 @@ void UMythicQuestJournalComponent::ServerStartStoryline(UMythicStorylineDefiniti
     RecomputeQuests();
 }
 
-bool UMythicQuestJournalComponent::StartQuestInternal(UMythicQuestDefinition *Quest) {
+bool UMythicQuestJournalComponent::StartQuestInternal(UMythicQuestDefinition *Quest, AMythicNPCCharacter *Issuer) {
     if (!Quest || FindEntry(Quest)) {
         return false;
     }
@@ -132,8 +149,21 @@ bool UMythicQuestJournalComponent::StartQuestInternal(UMythicQuestDefinition *Qu
     if (!FMythicStoryCondition::Evaluate(Quest->UnlockConditions, Owned)) {
         return false;
     }
+    if (Quest->FactionAuthorization.IsConfigured()) {
+        UWorld *World = GetWorld();
+        UMythicFactionLawSubsystem *Law = World ? World->GetSubsystem<UMythicFactionLawSubsystem>() : nullptr;
+        if (!Law || !Issuer || Owned.HasAny(Quest->ExclusiveLockTags)
+            || !Law->IssueQuestAuthorization(Issuer, Cast<AMythicPlayerState>(GetOwner()), *Quest)) {
+            return false;
+        }
+        World->GetTimerManager().SetTimer(AuthorizationTimers.Add(Quest),
+            FTimerDelegate::CreateUObject(this, &ThisClass::ExpireQuestAuthorization, Quest),
+            Quest->FactionAuthorization.DurationSeconds, false);
+    }
     FMythicQuestJournalEntry Entry;
     Entry.Quest = Quest;
+    Entry.NarrativeId = Quest->NarrativeId;
+    Entry.AuthoredAsset = Entry.NarrativeId.IsEmpty() && Quest->IsFullNameStableForNetworking() ? Quest : nullptr;
     Entry.State = EMythicQuestState::NotStarted;
     Quests.Add(Entry);
 
@@ -146,6 +176,43 @@ bool UMythicQuestJournalComponent::StartQuestInternal(UMythicQuestDefinition *Qu
     }
     UE_LOG(Myth, Log, TEXT("QuestJournal: started quest '%s' (%d tasks)"), *GetNameSafe(Quest), Quest->Tasks.Num());
     return true;
+}
+
+bool UMythicQuestJournalComponent::CanProgressTask(const UObjectiveDefinition *Task) const {
+    for (const FMythicQuestJournalEntry &Entry : Quests) {
+        if (Entry.Quest && Entry.Quest->FactionAuthorization.IsConfigured() && Entry.Quest->Tasks.Contains(Task)) {
+            const UWorld *World = GetWorld();
+            const UMythicFactionLawSubsystem *Law = World ? World->GetSubsystem<UMythicFactionLawSubsystem>() : nullptr;
+            return Entry.State == EMythicQuestState::Active && Law
+                && Law->HasQuestAuthorization(Cast<AMythicPlayerState>(GetOwner()), *Entry.Quest);
+        }
+    }
+    return true;
+}
+
+void UMythicQuestJournalComponent::HandleTaskAbandoned(const UObjectiveDefinition *Task) {
+    for (const FMythicQuestJournalEntry &Entry : Quests) {
+        if (Entry.Quest && Entry.Quest->FactionAuthorization.IsConfigured() && Entry.Quest->Tasks.Contains(Task)) {
+            ExpireQuestAuthorization(Entry.Quest.Get());
+            return;
+        }
+    }
+}
+
+void UMythicQuestJournalComponent::ExpireQuestAuthorization(UMythicQuestDefinition *Quest) {
+    if (FTimerHandle *Timer = AuthorizationTimers.Find(Quest)) {
+        GetWorld()->GetTimerManager().ClearTimer(*Timer);
+        AuthorizationTimers.Remove(Quest);
+    }
+    if (FMythicQuestJournalEntry *Entry = Quests.FindByPredicate([Quest](const FMythicQuestJournalEntry &Row) {
+        return Row.Quest == Quest;
+    }); Entry && (Entry->State == EMythicQuestState::Active || Entry->State == EMythicQuestState::NotStarted)) {
+        Entry->State = EMythicQuestState::Failed;
+        if (UMythicFactionLawSubsystem *Law = GetWorld()->GetSubsystem<UMythicFactionLawSubsystem>()) {
+            Law->EndQuestAuthorization(Cast<AMythicPlayerState>(GetOwner()), *Quest);
+        }
+        OnQuestsChanged.Broadcast();
+    }
 }
 
 
@@ -176,6 +243,18 @@ void UMythicQuestJournalComponent::RecomputeQuests() {
                 Entry.State = NewState;
                 bChangedAny = true;
             }
+            if (Entry.Quest->FactionAuthorization.IsConfigured()
+                && (NewState == EMythicQuestState::Completed || NewState == EMythicQuestState::Failed)) {
+                if (UWorld *World = GetWorld()) {
+                    if (FTimerHandle *Timer = AuthorizationTimers.Find(Entry.Quest.Get())) {
+                        World->GetTimerManager().ClearTimer(*Timer);
+                        AuthorizationTimers.Remove(Entry.Quest.Get());
+                    }
+                    if (UMythicFactionLawSubsystem *Law = World->GetSubsystem<UMythicFactionLawSubsystem>()) {
+                        Law->EndQuestAuthorization(Cast<AMythicPlayerState>(GetOwner()), *Entry.Quest);
+                    }
+                }
+            }
             if (NewState == EMythicQuestState::Completed) {
                 NewlyCompleted.Add(Entry.Quest);
             }
@@ -193,6 +272,11 @@ void UMythicQuestJournalComponent::RecomputeQuests() {
 }
 
 void UMythicQuestJournalComponent::OnRep_Quests() {
+    UGameInstance *GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+    const UMythicNarrativeImportSubsystem *Import = GameInstance ? GameInstance->GetSubsystem<UMythicNarrativeImportSubsystem>() : nullptr;
+    for (FMythicQuestJournalEntry &Entry : Quests) {
+        Entry.Quest = !Entry.NarrativeId.IsEmpty() && Import ? Import->GetQuestById(Entry.NarrativeId) : Entry.AuthoredAsset.Get();
+    }
     OnQuestsChanged.Broadcast();
 }
 
@@ -314,6 +398,7 @@ void UMythicQuestJournalComponent::GrantArcRewards(const UMythicStorylineDefinit
 FSerializedQuestJournalEntry UMythicQuestJournalComponent::MakeSerializedEntry(const FMythicQuestJournalEntry &Entry) {
     FSerializedQuestJournalEntry Data;
     Data.QuestPath = Entry.Quest ? FSoftObjectPath(Entry.Quest) : FSoftObjectPath();
+    Data.NarrativeId = Entry.Quest ? Entry.Quest->NarrativeId : FString();
     Data.State = static_cast<uint8>(Entry.State);
     return Data;
 }
@@ -353,9 +438,12 @@ void UMythicQuestJournalComponent::RestoreQuests(const TArray<FSerializedQuestJo
         return;
     }
 
+    UGameInstance *GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+    UMythicNarrativeImportSubsystem *Import = GameInstance ? GameInstance->GetSubsystem<UMythicNarrativeImportSubsystem>() : nullptr;
     Quests.Reset();
     for (const FSerializedQuestJournalEntry &Data : InQuests) {
-        UMythicQuestDefinition *Def = Cast<UMythicQuestDefinition>(Data.QuestPath.TryLoad());
+        UMythicQuestDefinition *Def = !Data.NarrativeId.IsEmpty() && Import
+            ? Import->GetQuestById(Data.NarrativeId) : Cast<UMythicQuestDefinition>(Data.QuestPath.TryLoad());
         if (!Def) {
             UE_LOG(Myth, Warning, TEXT("QuestJournal::RestoreQuests: failed to load quest asset %s; skipped."),
                    *Data.QuestPath.ToString());
@@ -363,8 +451,19 @@ void UMythicQuestJournalComponent::RestoreQuests(const TArray<FSerializedQuestJo
         }
         FMythicQuestJournalEntry Entry;
         Entry.Quest = Def;
+        Entry.NarrativeId = Def->NarrativeId;
+        Entry.AuthoredAsset = Entry.NarrativeId.IsEmpty() && Def->IsFullNameStableForNetworking() ? Def : nullptr;
         Entry.State = static_cast<EMythicQuestState>(Data.State);
         Quests.Add(Entry);
+    }
+    for (FMythicQuestJournalEntry &Entry : Quests) {
+        if (Entry.Quest->FactionAuthorization.IsConfigured()
+            && (Entry.State == EMythicQuestState::Active || Entry.State == EMythicQuestState::NotStarted)) {
+            const UMythicFactionLawSubsystem *Law = GetWorld() ? GetWorld()->GetSubsystem<UMythicFactionLawSubsystem>() : nullptr;
+            if (!Law || !Law->HasQuestAuthorization(Cast<AMythicPlayerState>(GetOwner()), *Entry.Quest)) {
+                Entry.State = EMythicQuestState::Failed;
+            }
+        }
     }
 
     ActiveStorylines.Reset();

@@ -8,7 +8,7 @@ UWeaponBlockFragment::UWeaponBlockFragment() { InputTag=INPUT_ACTION_ATTACK_ALT;
 bool UWeaponBlockFragment::HasUsableEffect() const {
     const auto* GE=GuardEffect.GetDefaultObject();
     return GE && GE->DurationPolicy==EGameplayEffectDurationType::Infinite && GE->Period.GetValueAtLevel(1)==0
-        && GE->StackingType==EGameplayEffectStackingType::None;
+        && GE->GetStackingType()==EGameplayEffectStackingType::None;
 }
 void UWeaponBlockFragment::OnItemActivated(UMythicItemInstance* Item) {
     Super::OnItemActivated(Item);

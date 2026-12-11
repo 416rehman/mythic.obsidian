@@ -25,7 +25,6 @@ class MYTHIC_API UMythicPartySubsystem : public UWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     virtual void Deinitialize() override;
     virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;

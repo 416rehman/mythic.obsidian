@@ -11,6 +11,7 @@
 #include "World/Harvesting/MythicHarvestPCGIdentity.h"
 #include "World/Harvesting/MythicHarvestReplicationCell.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
+#include "World/Harvesting/MythicHarvestSettings.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
 
@@ -457,6 +458,24 @@ bool FMythicHarvestExplicitAvailableReplicationTest::RunTest(
     TestTrue(TEXT("node B deadline update publishes"),
              Subsystem->PublishNodeDelta(*RuntimeB));
     Subsystem->ScheduleRespawn(*RuntimeB);
+    const int32 Budget = FMath::Clamp(GetDefault<UMythicHarvestSettings>()->RespawnEntriesPerFrame, 1, 256);
+    UMythicHarvestWorldSubsystem::FRespawnQueueEntry Obsolete;
+    Obsolete.NodeId = NodeB;
+    Obsolete.RespawnServerDeadline = World->GetTimeSeconds() - 1.;
+    auto Future = Obsolete;
+    Future.RespawnServerDeadline = World->GetTimeSeconds() + 60.;
+    Subsystem->RespawnQueue.HeapPush(Future);
+    for (int32 i = 0; i < Budget; ++i) Subsystem->RespawnQueue.HeapPush(Obsolete);
+    const int32 Before = Subsystem->RespawnQueue.Num();
+    Subsystem->TickRespawns(World->GetTimeSeconds());
+    TestEqual(TEXT("A burst of obsolete deadlines consumes only one frame's budget"), Subsystem->RespawnQueue.Num(), Before - Budget);
+    TestTrue(TEXT("The owner cell keeps the unavailable row until its valid deadline is processed"),
+        Cell->FindNodeDelta(NodeB) && Cell->FindNodeDelta(NodeB)->State != EMythicHarvestNodeState::Available);
+    RuntimeB->bMutationInProgress = true;
+    Subsystem->TickRespawns(World->GetTimeSeconds());
+    RuntimeB->bMutationInProgress = false;
+    TestTrue(TEXT("A busy due node retains priority over future work"),
+        Subsystem->RespawnQueue.Num() >= 2 && Subsystem->RespawnQueue.HeapTop().RespawnServerDeadline == RuntimeB->RespawnServerDeadline);
     Subsystem->TickRespawns(World->GetTimeSeconds());
     TestTrue(TEXT("all-Available cell retires through actor-channel close"),
              Subsystem->AuthorityCells.IsEmpty());

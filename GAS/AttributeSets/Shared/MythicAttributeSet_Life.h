@@ -7,6 +7,7 @@
 #include "MythicAttributeSet_Life.generated.h"
 
 class UMythicStatusEffectDefinition;
+struct FMythicTerminalKill;
 
 UENUM(BlueprintType)
 enum class EMythicLethalOutcome : uint8 {
@@ -36,12 +37,16 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData Healing;
 
-    float HealthBeforeAttributeChange;
-    float MaxHealthBeforeAttributeChange;
+    struct FHealthEffectWrite {
+        float PreviousHealth = 0.f;
+        TOptional<float> AppliedHealth;
+    };
+    TArray<FHealthEffectWrite, TInlineAllocator<2>> HealthEffectWrites;
 
     bool bOutOfHealth = false;
 
     bool bInDeathPreHook = false;
+    bool bInHealthLossPreHook = false;
 
     virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const override;
 
@@ -63,13 +68,14 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
     virtual bool PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) override;
+    virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
     // Tags describing the hit itself, beyond the source's own. Read from the Mythic effect context, which is
     // where the damage execution records what the hit turned out to be.
     static void AppendHitTags(const FGameplayEffectContextHandle &Context, FGameplayTagContainer &OutTags);
 
     void SendEventToInstigator(const FGameplayEffectModCallbackData &Data, AActor *Instigator, UAbilitySystemComponent *InstigatorASC,
                                UAbilitySystemComponent *OwnerASC,
-                               FGameplayTag EventTag, float Magnitude);
+                               FGameplayTag EventTag, float Magnitude, const FMythicTerminalKill *TerminalKill = nullptr);
     void SendEventToOwner(const FGameplayEffectModCallbackData &Data, UAbilitySystemComponent *OwnerASC, AActor *Instigator, FGameplayTag EventTag,
                           float Magnitude);
     virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) override;

@@ -64,6 +64,8 @@ bool ReadTask(const TSharedPtr<FJsonObject> &Obj, FMythicTaskSpec &Out) {
     Obj->TryGetStringField(TEXT("display"), Out.Display);
     Obj->TryGetStringField(TEXT("trigger"), Out.TriggerTag);
     Obj->TryGetStringField(TEXT("payload"), Out.PayloadTag);
+    Obj->TryGetStringField(TEXT("targetFaction"), Out.TargetFaction);
+    Obj->TryGetStringField(TEXT("targetRole"), Out.TargetRole);
     int32 Count = 1;
     if (Obj->TryGetNumberField(TEXT("count"), Count)) {
         Out.Count = Count;
@@ -95,6 +97,22 @@ void ReadOutcome(const TSharedPtr<FJsonObject> &Obj, FMythicOutcomeSpec &Out) {
     ReadStringArray(Obj, TEXT("grantStoryTags"), Out.GrantStoryTags);
 }
 
+bool ReadQuestAuthorization(const TSharedPtr<FJsonObject> &Obj, FMythicQuestFactionAuthorizationSpec &Out) {
+    double Duration = 0.0;
+    if (!Obj->TryGetStringField(TEXT("issuerFaction"), Out.IssuerFaction) || Out.IssuerFaction.IsEmpty()
+        || !Obj->TryGetNumberField(TEXT("durationSeconds"), Duration) || !FMath::IsFinite(Duration) || Duration <= 0.0) {
+        return false;
+    }
+    Out.DurationSeconds = static_cast<float>(Duration);
+    Obj->TryGetStringField(TEXT("targetFaction"), Out.TargetFaction);
+    Obj->TryGetStringField(TEXT("targetRole"), Out.TargetRole);
+    Obj->TryGetStringField(TEXT("serviceKind"), Out.ServiceKind);
+    ReadStringArray(Obj, TEXT("missionActions"), Out.MissionActions);
+    return FMath::IsFinite(Out.DurationSeconds)
+        && (Out.ServiceKind.IsEmpty() ? !Out.MissionActions.IsEmpty()
+            : Out.ServiceKind == TEXT("Enlisted") || Out.ServiceKind == TEXT("Attached"));
+}
+
 bool ReadQuest(const TSharedPtr<FJsonObject> &Obj, FMythicQuestSpec &Out) {
     Out = FMythicQuestSpec();
     if (!Obj->TryGetStringField(TEXT("id"), Out.Id) || Out.Id.IsEmpty()) {
@@ -104,6 +122,15 @@ bool ReadQuest(const TSharedPtr<FJsonObject> &Obj, FMythicQuestSpec &Out) {
     ReadCondition(Obj, TEXT("unlockCondition"), Out.UnlockCondition);
     ReadStringArray(Obj, TEXT("exclusiveLockTags"), Out.ExclusiveLockTags);
     Obj->TryGetBoolField(TEXT("optional"), Out.bOptional);
+    if (Obj->HasField(TEXT("factionAuthorization"))) {
+        const TSharedPtr<FJsonObject> *Authorization = nullptr;
+        FMythicQuestFactionAuthorizationSpec Spec;
+        if (!Obj->TryGetObjectField(TEXT("factionAuthorization"), Authorization) || !Authorization || !Authorization->IsValid()
+            || !ReadQuestAuthorization(*Authorization, Spec)) {
+            return false;
+        }
+        Out.FactionAuthorization = MoveTemp(Spec);
+    }
 
     const TArray<TSharedPtr<FJsonValue>> *TaskArr = nullptr;
     if (Obj->TryGetArrayField(TEXT("tasks"), TaskArr) && TaskArr) {
@@ -178,6 +205,12 @@ TSharedRef<FJsonObject> WriteTask(const FMythicTaskSpec &T) {
     O->SetStringField(TEXT("display"), T.Display);
     O->SetStringField(TEXT("trigger"), T.TriggerTag);
     O->SetStringField(TEXT("payload"), T.PayloadTag);
+    if (!T.TargetFaction.IsEmpty()) {
+        O->SetStringField(TEXT("targetFaction"), T.TargetFaction);
+    }
+    if (!T.TargetRole.IsEmpty()) {
+        O->SetStringField(TEXT("targetRole"), T.TargetRole);
+    }
     O->SetNumberField(TEXT("count"), T.Count);
     O->SetBoolField(TEXT("optional"), T.bOptional);
     O->SetObjectField(TEXT("precondition"), WriteCondition(T.Precondition));
@@ -208,6 +241,17 @@ TSharedRef<FJsonObject> WriteQuest(const FMythicQuestSpec &Q) {
     O->SetObjectField(TEXT("unlockCondition"), WriteCondition(Q.UnlockCondition));
     O->SetArrayField(TEXT("exclusiveLockTags"), MakeStringArray(Q.ExclusiveLockTags));
     O->SetBoolField(TEXT("optional"), Q.bOptional);
+    if (Q.FactionAuthorization.IsSet()) {
+        const FMythicQuestFactionAuthorizationSpec &Spec = Q.FactionAuthorization.GetValue();
+        const TSharedRef<FJsonObject> Authorization = MakeShared<FJsonObject>();
+        Authorization->SetStringField(TEXT("issuerFaction"), Spec.IssuerFaction);
+        Authorization->SetStringField(TEXT("targetFaction"), Spec.TargetFaction);
+        Authorization->SetStringField(TEXT("targetRole"), Spec.TargetRole);
+        Authorization->SetStringField(TEXT("serviceKind"), Spec.ServiceKind);
+        Authorization->SetNumberField(TEXT("durationSeconds"), Spec.DurationSeconds);
+        Authorization->SetArrayField(TEXT("missionActions"), MakeStringArray(Spec.MissionActions));
+        O->SetObjectField(TEXT("factionAuthorization"), Authorization);
+    }
     TArray<TSharedPtr<FJsonValue>> TaskVals;
     TaskVals.Reserve(Q.Tasks.Num());
     for (const FMythicTaskSpec &T : Q.Tasks) {

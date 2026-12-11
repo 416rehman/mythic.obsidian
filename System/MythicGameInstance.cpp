@@ -6,7 +6,9 @@
 #include "Kismet/GameplayStatics.h"
 #include "MythicAssetManager.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/World.h"
 #include "Streaming/LevelStreamingDelegates.h"
+#include "Streaming/ServerStreamingLevelsVisibility.h"
 #include "World/GameDirector/MythicGamePlayerSubsystem.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicGameInstance)
@@ -18,10 +20,23 @@ UMythicGameInstance::UMythicGameInstance(const FObjectInitializer &ObjectInitial
 
 void UMythicGameInstance::Init() {
     Super::Init();
+    FWorldDelegates::OnWorldBeginTearDown.AddUObject(this, &ThisClass::OnWorldBeginTearDown);
 }
 
 void UMythicGameInstance::Shutdown() {
+    FWorldDelegates::OnWorldBeginTearDown.RemoveAll(this);
     Super::Shutdown();
+}
+
+void UMythicGameInstance::OnWorldBeginTearDown(UWorld *World) {
+    if (World->GetGameInstance() != this || !World->IsNetMode(NM_ListenServer)) {
+        return;
+    }
+
+    // UE 5.9 drops the listen driver before unloading levels. Its visibility actor requires server net mode.
+    if (const auto *Visibility = World->GetServerStreamingLevelsVisibility(); IsValid(Visibility)) {
+        World->DestroyActor(const_cast<AServerStreamingLevelsVisibility*>(Visibility));
+    }
 }
 
 bool UMythicGameInstance::CanJoinRequestedSession() const {

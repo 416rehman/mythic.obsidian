@@ -1,5 +1,6 @@
 
 #include "AI/Party/PartySubsystem.h"
+#include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicAIController.h"
 #include "Player/MythicPlayerController.h"
@@ -53,10 +54,14 @@ bool UMythicPartySubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     return false;
 }
 
-void UMythicPartySubsystem::Initialize(FSubsystemCollectionBase &Collection) {
-    Super::Initialize(Collection);
+void UMythicPartySubsystem::OnWorldBeginPlay(UWorld &InWorld) {
+    Super::OnWorldBeginPlay(InWorld);
+    if (InWorld.GetNetMode() == NM_Client || !InWorld.GetAuthGameMode()) {
+        return;
+    }
 
-    if (UGameInstance *GI = GetWorld()->GetGameInstance()) {
+    UGameInstance *GI = InWorld.GetGameInstance();
+    if (GI) {
         if (UMythicLivingWorldSubsystem *LW = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
             LivingWorld = LW;
             CausalFabric = LW->GetCausalFabric();
@@ -81,6 +86,15 @@ void UMythicPartySubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     MaxBeliefPropagationHops = Settings->MaxBeliefPropagationHops;
 
     UE_LOG(LogMythParty, Log, TEXT("PartySubsystem initialized: MaxPartySize=%d"), MaxPartySize);
+    if (UMythicEnvironmentSubsystem *EnvSubsystem = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
+        if (AMythicEnvironmentController *Controller = EnvSubsystem->GetEnvironmentController()) {
+            BindEnvironmentController(Controller);
+        }
+        else {
+            EnvSubsystem->OnEnvironmentControllerRegisterDelegate.AddUniqueDynamic(
+                this, &UMythicPartySubsystem::OnEnvironmentControllerRegistered);
+        }
+    }
 }
 
 void UMythicPartySubsystem::Deinitialize() {
@@ -94,26 +108,6 @@ void UMythicPartySubsystem::Deinitialize() {
         CompanionRebuildTickHandle.Reset();
     }
     Super::Deinitialize();
-}
-
-void UMythicPartySubsystem::OnWorldBeginPlay(UWorld &InWorld) {
-    Super::OnWorldBeginPlay(InWorld);
-
-    if (InWorld.GetNetMode() == NM_Client) {
-        return;
-    }
-    UGameInstance *GI = InWorld.GetGameInstance();
-    UMythicEnvironmentSubsystem *EnvSubsystem = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr;
-    if (!EnvSubsystem) {
-        return;
-    }
-    if (AMythicEnvironmentController *Controller = EnvSubsystem->GetEnvironmentController()) {
-        BindEnvironmentController(Controller);
-    }
-    else {
-        EnvSubsystem->OnEnvironmentControllerRegisterDelegate.AddUniqueDynamic(
-            this, &UMythicPartySubsystem::OnEnvironmentControllerRegistered);
-    }
 }
 
 void UMythicPartySubsystem::OnEnvironmentControllerRegistered(AMythicEnvironmentController *Controller) {
@@ -1201,6 +1195,12 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
     CmdBuffer->AddFragment<FMythicPsychodynamicFragment>(Entity);
     CmdBuffer->AddFragment<FMythicPersonalityFragment>(Entity);
     CmdBuffer->AddFragment<FMythicSocialFragment>(Entity);
+#if WITH_GAMEPLAY_DEBUGGER
+    if (auto Watch = FMythicLivingWorldDecisionHistory::Find(*World, Member.PersistedEntityId)) {
+        Watch->Record(TEXT("Companion load"), TEXT("Restored companion at T2 and requested hydration"));
+        Watch->VerifyHydration(*CmdBuffer, Entity, true);
+    }
+#endif
     EntityManager.FlushCommands(CmdBuffer);
 
     UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase();

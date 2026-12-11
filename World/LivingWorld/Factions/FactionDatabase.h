@@ -325,6 +325,12 @@ struct MYTHIC_API FMythicFactionData {
     UPROPERTY(Transient)
     bool bHasBeenPopulated = false;
 
+    /** A zero-cell observation is a loss only after the authority has observed owned territory. */
+    bool bHasHeldTerritory = false;
+
+    /** Last founding event already accounted for by this faction's ideological split. */
+    uint32 LastSchismEventId = 0;
+
     UPROPERTY(Transient)
     bool bIdeologyDirty = false;
 

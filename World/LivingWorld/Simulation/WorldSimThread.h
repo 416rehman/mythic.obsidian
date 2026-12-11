@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HAL/Event.h"
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
 
@@ -20,6 +21,7 @@ class MYTHIC_API FMythicWorldSimThread : public FRunnable {
     friend class FLivingWorldSimEconomyTest;
     friend class FLivingWorldSimPopulationTest;
     friend class FLivingWorldSimDiplomacyTest;
+    friend class FMythicFactionEvolutionEvidenceTest;
 #endif
 
 public:
@@ -47,7 +49,7 @@ public:
 
     bool IsRunning() const { return bRunning.load(std::memory_order_relaxed); }
 
-    uint64 GetTickCount() const { return TickCount; }
+    uint64 GetTickCount() const { return TickCount.load(std::memory_order_relaxed); }
 
     float GetTickIntervalSeconds() const { return TickIntervalSeconds; }
 
@@ -92,12 +94,13 @@ private:
 
 
     FRunnableThread *Thread = nullptr;
+    FEventRef StopEvent;
 
     std::atomic<bool> bRunning{false};
 
     float TickIntervalSeconds = 1.0f;
 
-    uint64 TickCount = 0;
+    std::atomic<uint64> TickCount{0};
 
 
     UMythicCausalFabric *Fabric = nullptr;

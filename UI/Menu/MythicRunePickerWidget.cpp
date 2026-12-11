@@ -182,6 +182,9 @@ void UMythicRunePickerWidget::OpenForSlot(int32 SlotIndex, UMythicCharacterPageW
     SelectSocket(SlotIndex);
 
     ShowOnLayer();
+    if (PickerLayerTag.IsValid() && !bOnLayer) {
+        return;
+    }
     if (!IsActivated()) {
         ActivateWidget();
     }
@@ -370,8 +373,8 @@ void UMythicRunePickerWidget::ShowOnLayer() {
     if (!UIManager) {
         return;
     }
-    UIManager->AddWidgetInstanceToLayer(PickerLayerTag, GetOwningPlayer(), this);
-    bOnLayer = true;
+    TWeakObjectPtr<UCommonActivatableWidgetContainerBase> Layer;
+    bOnLayer = UIManager->TryAddWidgetInstanceToPlayerLayer(PickerLayerTag, GetOwningPlayer(), this, Layer);
 }
 
 void UMythicRunePickerWidget::HideFromLayer() {

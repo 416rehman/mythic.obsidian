@@ -510,5 +510,6 @@ bool UAttackFragment::CanBeStackedWith(const UItemFragment *Other) const {
 
     return Super::CanBeStackedWith(Other) &&
         AttackConfig.TriggerAbility == OtherConfig.TriggerAbility &&
-        AttackConfig.AttackMontage == OtherConfig.AttackMontage;
+        AttackConfig.AttackMontage == OtherConfig.AttackMontage &&
+        DeathImpactScale == OtherFragment->DeathImpactScale;
 }

@@ -57,6 +57,7 @@ class AMythicNPCCharacter;
 class UMythicCheatManager;
 class UMythicHUDLayout;
 class UMythicControlsComponent;
+class UMythicMassHumanoidView;
 
 USTRUCT(BlueprintType)
 struct FPlayerStatsSummary {
@@ -156,6 +157,9 @@ UCLASS(Config=Game)
 class AMythicPlayerController : public ACommonPlayerController, public IAbilitySystemInterface, public IInventoryProviderInterface {
     GENERATED_BODY()
 
+    UPROPERTY()
+    TObjectPtr<UMythicMassHumanoidView> MassHumanoidView;
+
 protected:
     /** Authoritative component that owns player and skill proficiency progression. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Proficiency")
@@ -200,6 +204,7 @@ protected:
     FMythicCombatPresentationProjectionPolicy CombatPresentationProjectionPolicy;
 
 public:
+    UMythicMassHumanoidView* GetMassHumanoidView() const { return MassHumanoidView; }
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Ability Aim")
     TObjectPtr<class UMythicAbilityIntentComponent> AbilityIntentComponent;
     bool IsGameplayAbilityInputBlocked() const;
@@ -233,6 +238,7 @@ public:
     virtual void PreClientTravel(const FString &PendingURL,
                                  ETravelType TravelType,
                                  bool bIsSeamlessTravel) override;
+    virtual void GetStreamingSourceLocationAndRotation(FVector &OutLocation, FRotator &OutRotation) const override;
 
     /** Blueprint event raised on the owning client after this controller possesses its player pawn. */
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic")
@@ -243,12 +249,6 @@ protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void PostProcessInput(const float DeltaTime, const bool bGamePaused) override;
-
-    void Login(int32 LocalUserNum);
-
-    void CB_LoginResponse(int32 LocalUserNum, bool bWasSuccessful, const FUniqueNetId &UserId, const FString &Error);
-
-    FDelegateHandle LoginDelegateHandle;
 
 public:
     /** Returns the authoritative proficiency component used for player-level and skill progression. */
@@ -933,6 +933,9 @@ private:
     void HandleDeployClassLoaded(FSoftObjectPath ClassPath, FMythicPendingDeploy Pending);
 
     void FinishDeployPlaceable(UClass *DeployedClass, const FMythicPendingDeploy &Pending);
+    AActor *SpawnDeployedPlaceable(UClass *DeployedClass, const FTransform &Transform);
+
+    friend class UMythicCheatManager;
 
     static bool CanDeployMore(int32 CurrentValidCount, int32 MaxAllowed);
 

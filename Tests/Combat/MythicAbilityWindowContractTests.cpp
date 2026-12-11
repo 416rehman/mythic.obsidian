@@ -23,6 +23,8 @@
 #include "Tests/Combat/MythicTestEffects.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Combat/MythicAbilityWindowTestProbe.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationTags.h"
 
 namespace {
 struct FAbilityCombatFixture {
@@ -353,6 +355,120 @@ bool FAbilityNestedKillTest::RunTest(const FString&) {
     TestTrue(TEXT("child owns the lethal transition"),B->ResolvedDamage.bKilled);
     TestEqual(TEXT("death is published exactly once"),Deaths,1);
     TestEqual(TEXT("kill is published exactly once"),Kills,1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityDirectHealthSettlementTest, "Mythic.Combat.Abilities.DirectHealthEventSettlement",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FAbilityDirectHealthSettlementTest::RunTest(const FString&) {
+    FAbilityCombatFixture Fixture;
+    UMythicAbilitySystemComponent *Source = Fixture.Combatant();
+    UMythicAbilitySystemComponent *Target = Fixture.Combatant();
+    AActor *Victim = Target->GetAvatarActor();
+    auto *Presentation = NewObject<UMythicEntityPresentationComponent>(Victim);
+    Victim->AddInstanceComponent(Presentation);
+    Presentation->RegisterComponent();
+    FMythicPublicIdentitySnapshot Appearance;
+    Appearance.PublicKindTag = MythicEntityPresentationTags::EntityKindHumanoid;
+    const auto Prepare = [&] {
+        return Presentation->AuthorityPrepareEmbodiment(FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid()), Appearance);
+    };
+    if (!TestTrue(TEXT("victim embodiment prepared and active"), Prepare() && Presentation->AuthorityActivateEmbodiment())) {
+        return false;
+    }
+    const FMythicEntityPresentationInstance VictimInstance = Presentation->GetPresentationInstance();
+    FGameplayEffectContextHandle Hit = Source->MakeEffectContext();
+    FGameplayEffectContextHandle Parent = Source->MakeEffectContext();
+    FGameplayEffectContextHandle Child = Source->MakeEffectContext();
+    FGameplayEffectContextHandle Periodic = Source->MakeEffectContext();
+    FGameplayEffectContextHandle Lethal = Source->MakeEffectContext();
+    auto *HitContext = FMythicGameplayEffectContext::ExtractEffectContext(Hit);
+    auto *ParentContext = FMythicGameplayEffectContext::ExtractEffectContext(Parent);
+    auto *ChildContext = FMythicGameplayEffectContext::ExtractEffectContext(Child);
+    auto *PeriodicContext = FMythicGameplayEffectContext::ExtractEffectContext(Periodic);
+    auto *LethalContext = FMythicGameplayEffectContext::ExtractEffectContext(Lethal);
+    if (!HitContext || !ParentContext || !ChildContext || !PeriodicContext || !LethalContext) {
+        AddError(TEXT("the project GAS context factory is required"));
+        return false;
+    }
+    HitContext->DamageOrigin = EMythicDamageOrigin::DirectWeapon;
+    ParentContext->bDamagePreDispatched = true;
+    PeriodicContext->DamageOrigin = EMythicDamageOrigin::Periodic;
+    const auto Apply = [&](const FGameplayEffectContextHandle &Context, float Amount) {
+        UGameplayEffect *Effect = AttributeEffect(UMythicAttributeSet_Life::GetHealthAttribute(), -Amount);
+        Source->ApplyGameplayEffectToTarget(Effect, Target, 1.f, Context);
+    };
+
+    int32 Pre = 0, Delivered = 0, Received = 0, PreDeath = 0, Death = 0, Kills = 0;
+    TOptional<FMythicTerminalKill> Receipt;
+    FGameplayEventData CopiedKillEvent;
+    Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData *Event) {
+        ++Pre;
+        if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle)) {
+            TestTrue(TEXT("raw health writes never advertise a weapon pre-hit"), Context->DamageOrigin != EMythicDamageOrigin::DirectWeapon);
+        }
+    });
+    Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddLambda([&](const FGameplayEventData *) { ++Delivered; });
+    Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FGameplayEventData *Event) {
+        ++Received;
+        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+        TestTrue(TEXT("received is backed by accepted health loss"), Context && Context->ResolvedDamage.bAccepted
+            && FMath::IsNearlyEqual(Context->ResolvedDamage.HealthLost, Event->EventMagnitude));
+    });
+    Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH_PRE).AddLambda([&](const FGameplayEventData *) { ++PreDeath; });
+    Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DEATH).AddLambda([&](const FGameplayEventData *) {
+        ++Death;
+        Presentation->AuthorityDeactivateEmbodiment();
+    });
+    Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_KILL).AddLambda([&](const FGameplayEventData *Event) {
+        ++Kills;
+        CopiedKillEvent = *Event;
+        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+        const auto *ActiveReceipt = Context ? Context->GetTerminalKill(*Event) : nullptr;
+        if (TestNotNull(TEXT("the canonical dispatch stamps a terminal receipt"), ActiveReceipt)) {
+            Receipt = *ActiveReceipt;
+            TestTrue(TEXT("kill retains the old victim incarnation after deactivation"), ActiveReceipt->Instance == VictimInstance
+                && ActiveReceipt->IsSameVictim(Victim) && !Presentation->GetPresentationInstance().IsValid());
+            TestNull(TEXT("a copied event cannot replay a terminal receipt"), Context->GetTerminalKill(CopiedKillEvent));
+            const auto Duplicate = Event->ContextHandle.Duplicate();
+            const auto *DuplicateContext = FMythicGameplayEffectContext::ExtractEffectContext(Duplicate);
+            TestTrue(TEXT("a derived effect cannot inherit a terminal receipt"), DuplicateContext && !DuplicateContext->GetTerminalKill(*Event));
+        }
+    });
+
+    Apply(Hit, 14.f);
+    bool bNested = false;
+    const auto Nested = Target->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).AddLambda(
+        [&](const FOnAttributeChangeData &) {
+            if (!bNested) {
+                bNested = true;
+                Apply(Child, 8.f);
+            }
+        });
+    Apply(Parent, 7.f);
+    Target->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).Remove(Nested);
+    TestEqual(TEXT("parent owns its seven points despite nested work"), ParentContext->ResolvedDamage.HealthLost, 7.f);
+    TestEqual(TEXT("child owns its eight points"), ChildContext->ResolvedDamage.HealthLost, 8.f);
+    Apply(Periodic, 3.f);
+    Apply(Lethal, 200.f);
+
+    TestEqual(TEXT("external direct Pre fires once unless already dispatched or periodic"), Pre, 3);
+    TestEqual(TEXT("four external nonperiodic hits deliver"), Delivered, 4);
+    TestEqual(TEXT("all five accepted losses are received"), Received, 5);
+    TestEqual(TEXT("one PreDeath"), PreDeath, 1);
+    TestEqual(TEXT("one Death"), Death, 1);
+    TestEqual(TEXT("one Kill"), Kills, 1);
+    TestTrue(TEXT("lethal direct Health write owns the kill"), LethalContext->ResolvedDamage.bKilled);
+    TestNull(TEXT("the terminal receipt expires on return"), LethalContext->GetTerminalKill(CopiedKillEvent));
+    TestTrue(TEXT("the same actor can prepare a new pooled incarnation"), Prepare() && Presentation->AuthorityActivateEmbodiment());
+    TestTrue(TEXT("an old terminal receipt rejects the pooled actor's new incarnation"), Receipt && !Receipt->IsSameVictim(Victim));
+    TSet<UMythicGA_AbilityWindow::FVisitedTarget> Visits;
+    const UMythicGA_AbilityWindow::FVisitedTarget Original{Victim, VictimInstance};
+    const UMythicGA_AbilityWindow::FVisitedTarget Reused{Victim, Presentation->GetPresentationInstance()};
+    Visits.Add(Original);
+    TestTrue(TEXT("terminal bookkeeping recognizes a previously visited victim generation"), Visits.Contains(Original));
+    TestFalse(TEXT("terminal bookkeeping does not alias pooled incarnations"), Visits.Contains(Reused));
     return true;
 }
 

@@ -9,6 +9,7 @@
 class UMythicActionEventSubsystem;
 class UMythicPlayerRegistrySubsystem;
 class APawn;
+class AMythicNPCCharacter;
 enum class EMythicCrimeKind : uint8;
 
 UCLASS()
@@ -25,6 +26,8 @@ public:
     static float ComputeCrimePenalty(EMythicCrimeKind Kind, EMythicMoralSeverity Severity, float BaseDelta);
 
     static bool ShouldDispatchGuards(float Notoriety, float Threshold, bool bAlreadyDispatched);
+    static TArray<AMythicNPCCharacter*> FindGuardResponders(UWorld& World, const FVector& Origin, float Radius, int32 Limit,
+        TFunctionRef<bool(const AMythicNPCCharacter&)> IsEligible);
 
 private:
     void DrainCrimeQueue();

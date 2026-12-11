@@ -25,6 +25,10 @@ class AMythicNPCCharacter;
 class USkeletalMesh;
 class USkeletalMeshComponent;
 class UMaterialInterface;
+class UAnimSequenceBase;
+class UPoseableMeshComponent;
+class USkinnedMeshComponent;
+class UMythicAppearanceCatalog;
 
 USTRUCT()
 struct FMythicCorpseBodyPart {
@@ -41,6 +45,28 @@ struct FMythicCorpseBodyPart {
 
     UPROPERTY(SaveGame)
     TArray<FMythicAppearanceColor> Colors;
+
+    UPROPERTY(SaveGame)
+    TObjectPtr<UAnimSequenceBase> DeathAnimation;
+
+    UPROPERTY(SaveGame)
+    uint8 CreatureSpeciesId = 0;
+
+    UPROPERTY(SaveGame)
+    uint8 CreatureCoatIndex = 0;
+
+    UPROPERTY(SaveGame)
+    FName RagdollFrame;
+
+    UPROPERTY()
+    TWeakObjectPtr<AMythicNPCCharacter> PoseSource;
+
+    UPROPERTY(SaveGame)
+    FMythicCorpseMotion DeathMotion;
+
+    /** Undoes the floor snap for a lying body, so a body that starts standing begins at the dying pawn's height. */
+    UPROPERTY()
+    float UprightHeightOffset = 0.f;
 };
 
 USTRUCT(BlueprintType)
@@ -86,7 +112,9 @@ public:
 
     void ServerInitializeFromDeath(const FMythicCorpseIdentity &Identity, int32 Tier, const FTransform &DeathTransform,
                                    UMythicInventoryComponent *ContentsToAbsorb = nullptr);
-    bool ServerCaptureBody(const AMythicNPCCharacter &Source);
+    bool ServerCaptureBody(const AMythicNPCCharacter &Source, const FVector &DeathVelocity = FVector::ZeroVector,
+        const FMythicLethalBodyImpact &Impact = {});
+    const FMythicCorpseMotion* GetDeathMotion() const { return BodyParts.IsEmpty() ? nullptr : &BodyParts[0].DeathMotion; }
     void ServerInitializeHarvest(TConstArrayView<FMythicCreatureHarvestYield> Yields);
     void ServerPublishLoot();
     void ServerSendLoot(AMythicPlayerController &Player, bool bOpen, const FText &Status = FText::GetEmpty()) const;
@@ -94,6 +122,13 @@ public:
     const FMythicEntityId &GetSourceEntityId() const { return SourceEntityId; }
     const FGuid &GetDeathIncidentId() const { return DeathIncidentId; }
     bool HasSearchableLoot() const { return bHasSearchableLoot; }
+    static void PreloadLocalRagdollRigs();
+
+    UFUNCTION(BlueprintPure, Category = "Corpse|Presentation")
+    FName GetLocalMotionState() const { return LocalMotionState; }
+
+    UFUNCTION(BlueprintPure, Category = "Corpse|Presentation")
+    FName GetLocalMotionReason() const { return LocalMotionReason; }
 
     virtual void Tick(float DeltaSeconds) override;
 
@@ -295,12 +330,68 @@ protected:
 private:
     UFUNCTION()
     void OnRep_BodyParts();
+    void PlayAuthoredDeath();
+    void SettleAuthoredDeath();
+    void StartAuthoredPoseBlend(float Age, float Remaining);
+    void FinishAuthoredPoseBlend();
+    bool StartLocalRagdoll(const UMythicAppearanceCatalog &Catalog, float Age);
+    void SettleLocalRagdoll();
+    bool StartGroundedCollapse();
+    void AlignLocalInteraction(const USkinnedMeshComponent &Pose);
+    void AttachBodyToPose(USkinnedMeshComponent &Pose);
+    void SetLocalMotion(FName State, FName Reason = NAME_None);
+    void CaptureSettledPose(USkeletalMeshComponent &Source);
 
     UPROPERTY(ReplicatedUsing = OnRep_BodyParts, SaveGame)
     TArray<FMythicCorpseBodyPart> BodyParts;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<USkeletalMeshComponent>> BodyMeshes;
+
+    UPROPERTY(Transient)
+    TObjectPtr<USkeletalMeshComponent> RagdollLeader;
+
+    FVector RagdollInitialPelvis = FVector::ZeroVector;
+    double RagdollStartTime = 0.0;
+    float RagdollSimulatedTime = 0.f;
+    float RagdollMaxStep = 0.f;
+    float RagdollMaxTravel = 0.f;
+    int32 RagdollSimulatedFrames = 0;
+    bool bRagdollBraked = false;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UPoseableMeshComponent> SettledPose;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UPoseableMeshComponent> AuthoredPoseBlend;
+
+    TArray<FTransform> EntryBonePose;
+    FTransform EntryMeshTransform;
+    float EntryBlendElapsed = 0.f;
+    float EntryBlendDuration = 0.f;
+    FName LocalMotionState = TEXT("Pending");
+    FName LocalMotionReason;
+    FTransform FallbackPoseTransform;
+    float FallbackBankDegrees = 0.f;
+
+    struct FGroundedJoint {
+        int32 Bone = INDEX_NONE;
+        FQuat Initial = FQuat::Identity;
+        FQuat Target = FQuat::Identity;
+    };
+    struct FGroundedCollapse {
+        FTransform InitialPose;
+        FQuat Rotation = FQuat::Identity;
+        FVector Pivot = FVector::ZeroVector;
+        FVector Slide = FVector::ZeroVector;
+        float HeightOffset = 0.f;
+        float BlendElapsed = 0.f;
+        float Duration = 0.f;
+        TArray<FGroundedJoint, TInlineAllocator<7>> Joints;
+    };
+    TOptional<FGroundedCollapse> GroundedCollapse;
+
+    FTimerHandle BodyMotionTimer;
 
     UPROPERTY(Replicated)
     bool bHasSearchableLoot = false;

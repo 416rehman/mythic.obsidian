@@ -6,6 +6,8 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "ItemizationSubsystem.generated.h"
 
+struct FStreamableHandle;
+
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnMythicItemCreationClosuresPrewarmed,
                                      bool /* bAllSucceeded */,
                                      int32 /* FailedDefinitionCount */);
@@ -16,6 +18,9 @@ class MYTHIC_API UItemizationSubsystem : public UGameInstanceSubsystem {
 
     UPROPERTY()
     TArray<FPrimaryAssetId> AllItemDefIds;
+
+    TSharedPtr<FStreamableHandle> DefinitionLoad;
+    TSharedPtr<FStreamableHandle> RequirementLoad;
 
     UPROPERTY()
     TArray<UItemDefinition *> CachedItemDefs;

@@ -1393,6 +1393,23 @@ bool FMythicEffectiveStaminaCostTest::RunTest(const FString &Parameters) {
 }
 
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPendingBodyReleaseTest, "Mythic.LivingWorld.Significance.PendingBodyRelease.VisibilityRetry",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPendingBodyReleaseTest::RunTest(const FString&) {
+    using ECheck = EMythicBodyReleaseCheck;
+    FMythicBodyReleaseFragment Release;
+    TestTrue(TEXT("First request checks sight"), Release.Evaluate(10., false) == ECheck::CheckVisibility);
+    Release.NextObserverCheck = 11.;
+    TestTrue(TEXT("Visible bodies wait until the recheck"), Release.Evaluate(10.99, false) == ECheck::Wait);
+    TestTrue(TEXT("Restored demand immediately cancels even while waiting"), Release.Evaluate(10.01, true) == ECheck::Cancel);
+    TestTrue(TEXT("At deadline a fresh sight check is required"), Release.Evaluate(11., false) == ECheck::CheckVisibility);
+    Release.bPopulationRemoval = true;
+    TestTrue(TEXT("Ecological removal keeps its existing observation deadline"), Release.Evaluate(10.99, true) == ECheck::Wait);
+    TestTrue(TEXT("Ecological retirement is not cancelled by proximity"), Release.Evaluate(11., true) == ECheck::CheckVisibility);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicSignificanceHysteresisTest,
     "Mythic.LivingWorld.Significance.TierHysteresis",
@@ -3537,6 +3554,110 @@ bool FLivingWorldSimDiplomacyTest::RunTest(const FString &Parameters) {
     return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicFactionEvolutionEvidenceTest,
+    "Mythic.LivingWorld.Factions.EvolutionEvidence",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicFactionEvolutionEvidenceTest::RunTest(const FString &Parameters) {
+    const auto ParentId = LivingWorldTestHelpers::MakeFactionId(0);
+    const auto ChildId = LivingWorldTestHelpers::MakeFactionId(1);
+    auto* Fabric = NewObject<UMythicCausalFabric>();
+    Fabric->Initialize(64);
+    auto* DB = NewObject<UMythicFactionDatabase>();
+    DB->Initialize(LivingWorldTestHelpers::CreateFactionSettings(8, 1));
+    auto* Parent = DB->GetFactionMutable(ParentId);
+    Parent->Population = 1000;
+    Parent->MilitaryStrength = 0.f;
+    Parent->Ideology.Violence = 1.f;
+    Parent->BaseProduction.Food = 90.f;
+    Parent->Reserves.Food = 40.f;
+    auto* GridSettings = LivingWorldTestHelpers::CreateGridSettings();
+    GridSettings->InfluenceBleedRate = 0.f;
+    auto* Grid = NewObject<UMythicTerritoryGrid>();
+    Grid->Initialize(GridSettings);
+    auto* Settings = LivingWorldTestHelpers::CreateLivingWorldSettings();
+    Settings->MinSchismSize = 4;
+    Settings->MinSchismPopulation = 10;
+    Settings->SchismIdeologyThreshold = .2f;
+    Settings->DevolveCellThreshold = 1;
+    FCriticalSection Lock;
+    FMythicWorldSimThread Sim;
+    Sim.Setup(Fabric, DB, Grid, nullptr, Settings, 1.f, &Lock);
+    auto Tick = [&] {
+        Sim.TickTerritoryPropagation();
+        Sim.TickFactionEvolution();
+        Sim.CommitAllSnapshots();
+    };
+    FMythicWorldEvent Event;
+    Event.PrimaryFaction = ParentId;
+    Event.CategoryFlags = EMythicEventCategory::Diplomacy;
+    Event.Significance = 1.f;
+    Fabric->AppendEvent(Event);
+    Fabric->AppendEvent(Event);
+    Fabric->CommitWrites();
+    Sim.TickIdeologyMetabolism();
+    for (int32 i = 0; i < 8; ++i) {
+        Tick();
+    }
+    TestEqual(TEXT("Administrative events preserve authored ideology"), Parent->Ideology.Violence, 1.f);
+    TestTrue(TEXT("A territorial faction awaits streamed claims"), Parent->bControlsTerritory);
+    TestEqual(TEXT("An unseeded world has no crisis"), DB->GetRegisteredCount(), 1);
+
+    for (int32 x = 0; x < 6; ++x) {
+        Grid->SetCellInfluence(FMythicCellCoord(x, 1), ParentId, .8f);
+    }
+    for (int32 x = 0; x < 3; ++x) {
+        Grid->SetCellInfluence(FMythicCellCoord(x, 5), ParentId, .7f);
+    }
+    Grid->SetCellPlayerOwned(FMythicCellCoord(1, 5), true);
+    Tick();
+    Tick();
+    TestTrue(TEXT("Observed ownership establishes territorial history"), Parent->bHasHeldTerritory);
+    TestEqual(TEXT("An enclave containing player property remains intact"), DB->GetRegisteredCount(), 1);
+    Grid->SetCellPlayerOwned(FMythicCellCoord(1, 5), false);
+    Tick();
+    if (!TestEqual(TEXT("A detached unprotected enclave creates one faction"), DB->GetRegisteredCount(), 2)) {
+        return false;
+    }
+    auto* Child = DB->GetFactionMutable(ChildId);
+    TestEqual(TEXT("Parent retains mainland"), Parent->ControlledCellCount, 6);
+    TestEqual(TEXT("Child owns exactly the detached region"), Child->ControlledCellCount, 3);
+    TestTrue(TEXT("Child may exercise control of its claims"), Child->bControlsTerritory);
+    TestTrue(TEXT("Detached cell has new canonical owner"), Grid->GetCell(FMythicCellCoord(2, 5)).DominantFaction == ChildId);
+    TestEqual(TEXT("Transfer preserves cell influence"), Grid->GetCell(FMythicCellCoord(2, 5)).Influence, .7f);
+    TestEqual(TEXT("Population is conserved"), Parent->Population + Child->Population, 1000);
+    TestEqual(TEXT("Reserves are conserved"), Parent->Reserves.Food + Child->Reserves.Food, 40.f);
+    TestNearlyEqual(TEXT("Production follows the actual detached land"), Child->BaseProduction.Food, 30.f, .001f);
+    TestNearlyEqual(TEXT("Production is conserved"), Parent->BaseProduction.Food + Child->BaseProduction.Food, 90.f, .001f);
+
+    Event.CategoryFlags = EMythicEventCategory::Crime;
+    Event.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Violence)] = -1.f;
+    Fabric->AppendEvent(Event);
+    Fabric->CommitWrites();
+    Tick();
+    TestEqual(TEXT("One dissenting event cannot cause another schism"), DB->GetRegisteredCount(), 2);
+    Fabric->AppendEvent(Event);
+    Fabric->CommitWrites();
+    Tick();
+    if (!TestEqual(TEXT("New directional evidence permits an ideological schism"), DB->GetRegisteredCount(), 3)) {
+        return false;
+    }
+    auto* Dissenters = DB->GetFactionMutableByIndex(2);
+    TestEqual(TEXT("Ideological split has no invented land"), Dissenters->ControlledCellCount, 0);
+    TestTrue(TEXT("Founding evidence is committed for both factions"), Parent->LastSchismEventId > 0 && Parent->LastSchismEventId == Dissenters->LastSchismEventId);
+    for (int32 i = 0; i < 8; ++i) {
+        Tick();
+    }
+    TestEqual(TEXT("Neither faction reuses the same crisis"), DB->GetRegisteredCount(), 3);
+    for (int32 x = 0; x < 6; ++x) {
+        Grid->SetCellInfluence(FMythicCellCoord(x, 1), FMythicFactionId(), 0.f);
+    }
+    Tick();
+    TestFalse(TEXT("Actual loss of the established mainland devolves its faction"), Parent->bControlsTerritory);
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FLivingWorldSocialGraphDecayTest,

@@ -97,4 +97,37 @@ bool FMythicAppearanceBoundsTest::RunTest(const FString&) {
     TestFalse(TEXT("Oversized authored ID rejected"),Request.IsBounded());
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAppearanceCatalogValidationTest, "Mythic.Appearance.CatalogValidation",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicAppearanceCatalogValidationTest::RunTest(const FString&) {
+    UMythicAppearanceCatalog* Authored = UMythicAppearanceCatalog::Get();
+    if (!TestNotNull(TEXT("The configured appearance catalog loads"), Authored)) {
+        return false;
+    }
+    TArray<FText> Errors;
+    TestTrue(TEXT("The complete authored catalog validates"), Authored->ValidateCatalog(Errors));
+    for (const FText& Error : Errors) {
+        AddError(Error.ToString());
+    }
+    if (!TestTrue(TEXT("Both frames and equipment fits are present"), Authored->Frames.Num() >= 2 && !Authored->Gear.IsEmpty())) {
+        return false;
+    }
+
+    UMythicAppearanceCatalog* Broken = DuplicateObject<UMythicAppearanceCatalog>(Authored, GetTransientPackage());
+    const FName Missing(TEXT("MissingAppearancePartForTest"));
+    Broken->Frames[0].BaseParts.Add(Missing);
+    auto& Fits = Broken->Gear[0].Fits;
+    Fits.Reset();
+    auto& Unknown = Fits.AddDefaulted_GetRef();
+    Unknown.Frame = FName(TEXT("MissingAppearanceFrameForTest"));
+    Unknown.Parts.Add(Missing);
+    Errors.Reset();
+    TestFalse(TEXT("Unknown and absent equipment and body rows fail validation"), Broken->ValidateCatalog(Errors));
+    for (const TCHAR* Expected : {TEXT("Invalid fitted region"), TEXT("Missing equipment fit"), TEXT("Invalid bare frame part")}) {
+        TestTrue(Expected, Errors.ContainsByPredicate([Expected](const FText& Error) { return Error.ToString().Contains(Expected); }));
+    }
+    return true;
+}
 #endif

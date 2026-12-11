@@ -13,6 +13,7 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
@@ -22,6 +23,12 @@
 #include "AbilitySystemComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
+#include "MassEntitySubsystem.h"
+#include "MassCommandBuffer.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "WorldPartition/WorldPartitionRuntimeCell.h"
+#include "WorldPartition/WorldPartitionStreamingSource.h"
+#include "WorldPartition/WorldPartitionSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
@@ -31,6 +38,17 @@ AMythicDesignerSpawner::AMythicDesignerSpawner() {
     PrimaryActorTick.bCanEverTick = false;
 
     bReplicates = false;
+}
+
+void AMythicDesignerSpawner::OnConstruction(const FTransform& Transform) {
+    Super::OnConstruction(Transform);
+    if (!GetRootComponent()) {
+        auto* Root = NewObject<USceneComponent>(this);
+        AddInstanceComponent(Root);
+        SetRootComponent(Root);
+        Root->SetWorldTransform(Transform);
+        Root->RegisterComponent();
+    }
 }
 
 UMythicLivingWorldSubsystem *AMythicDesignerSpawner::GetLWS() const {
@@ -55,24 +73,12 @@ void AMythicDesignerSpawner::BeginPlay() {
         return;
     }
 
-    if (UMythicLivingWorldSubsystem *LWS = GetLWS()) {
-        if (UMythicDesignerSpawnerRegistry *Reg = LWS->GetDesignerSpawnerRegistry()) {
-            const FMythicDesignerSpawnerState &State = Reg->FindOrAdd(DesignerId);
-            CachedSpawnsEver = State.SpawnsEver;
-            bCachedPermaDead = State.bPermaDead;
-            CachedLastDeathTime = State.LastDeathTime;
-        }
-    }
-
-    if (bCachedPermaDead || CachedSpawnsEver >= MaxSpawnsEver) {
-        return;
-    }
-
-    GetWorldTimerManager().SetTimer(EvalTimerHandle, this, &AMythicDesignerSpawner::TickEvaluate,
-                                    EvaluationIntervalSeconds,true);
+    CompleteLivingWorldRestore();
 }
 
 void AMythicDesignerSpawner::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    SnapshotLivingPlacements();
+    for (const auto& Pair : LiveEntityIds) ReleaseMassLink(Pair.Value);
     if (GetWorld()) {
         GetWorldTimerManager().ClearTimer(EvalTimerHandle);
     }
@@ -84,8 +90,10 @@ void AMythicDesignerSpawner::BeginLivingWorldRestore() {
         return;
     }
     StopEvaluation();
+    for (const auto& Pair : LiveEntityIds) ReleaseMassLink(Pair.Value);
     for (const TWeakObjectPtr<AMythicNPCCharacter> &WeakNPC : LiveNPCs) {
         if (AMythicNPCCharacter *NPC = WeakNPC.Get()) {
+            NPC->OnEndPlay.RemoveDynamic(this, &ThisClass::OnDesignerNPCEndPlay);
             if (NPC->LifeComponent) {
                 NPC->LifeComponent->OnDeath.RemoveDynamic(
                     this, &AMythicDesignerSpawner::OnDesignerNPCDeath);
@@ -95,6 +103,7 @@ void AMythicDesignerSpawner::BeginLivingWorldRestore() {
     }
     LiveNPCs.Reset();
     LiveEntityIds.Reset();
+    RestoreCursor = 0;
     CachedSpawnsEver = 0;
     bCachedPermaDead = false;
     CachedLastDeathTime = 0.0;
@@ -104,6 +113,7 @@ void AMythicDesignerSpawner::CompleteLivingWorldRestore() {
     if (!HasAuthority() || DesignerId.IsNone()) {
         return;
     }
+    bool bHasLiving = false;
     if (UMythicLivingWorldSubsystem *LWS = GetLWS()) {
         if (UMythicDesignerSpawnerRegistry *Registry =
                 LWS->GetDesignerSpawnerRegistry()) {
@@ -112,12 +122,62 @@ void AMythicDesignerSpawner::CompleteLivingWorldRestore() {
             CachedSpawnsEver = State.SpawnsEver;
             bCachedPermaDead = State.bPermaDead;
             CachedLastDeathTime = State.LastDeathTime;
+            bHasLiving = !State.Alive.IsEmpty();
         }
     }
-    if (!bCachedPermaDead && CachedSpawnsEver < MaxSpawnsEver) {
+    if (bHasLiving || (!bCachedPermaDead && CachedSpawnsEver < MaxSpawnsEver)) {
         GetWorldTimerManager().SetTimer(
             EvalTimerHandle, this, &AMythicDesignerSpawner::TickEvaluate,
             EvaluationIntervalSeconds, true);
+    }
+}
+
+void AMythicDesignerSpawner::SnapshotLivingPlacements() const {
+    const auto* LWS = GetLWS();
+    auto* Registry = LWS ? LWS->GetDesignerSpawnerRegistry() : nullptr;
+    if (!HasAuthority() || !Registry) return;
+    auto* Mass = GetWorld()->bIsTearingDown ? nullptr : GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    const auto* Grid = LWS->GetTerritoryGrid();
+    for (const auto& Pair : LiveEntityIds) {
+        if (const auto* NPC = Pair.Key.Get()) {
+            Registry->RecordPlacement(DesignerId, Pair.Value, NPC->GetActorTransform());
+            const auto* Link = MassLinks.Find(Pair.Value);
+            if (Mass && Grid && Link && Mass->GetEntityManager().IsEntityValid(*Link)) {
+                auto& Identity = Mass->GetMutableEntityManager().GetFragmentDataChecked<FMythicIdentityFragment>(*Link);
+                Identity.Cell = Grid->WorldToCell(NPC->GetActorLocation());
+            }
+        }
+    }
+}
+
+void AMythicDesignerSpawner::OnDesignerNPCEndPlay(AActor* Actor, EEndPlayReason::Type Reason) {
+    const auto Key = TWeakObjectPtr<AMythicNPCCharacter>(Cast<AMythicNPCCharacter>(Actor));
+    FMythicEntityId Id;
+    if (!LiveEntityIds.RemoveAndCopyValue(Key, Id)) return;
+    ReleaseMassLink(Id);
+    LiveNPCs.RemoveSwap(Key);
+    auto* LWS = GetLWS();
+    auto* Registry = LWS ? LWS->GetDesignerSpawnerRegistry() : nullptr;
+    if (!Registry) return;
+    Registry->RecordPlacement(DesignerId, Id, Actor->GetActorTransform());
+    if (Reason == EEndPlayReason::Destroyed) {
+        Registry->RemoveLive(DesignerId, Id);
+        LWS->TryRetireEntityIdentity(Id);
+    }
+    if (HasActorBegunPlay() && !IsActorBeingDestroyed() && !GetWorld()->bIsTearingDown) CompleteLivingWorldRestore();
+}
+
+void AMythicDesignerSpawner::ReleaseMassLink(const FMythicEntityId& Id) {
+    FMassEntityHandle Link;
+    if (!MassLinks.RemoveAndCopyValue(Id, Link)) return;
+    if (auto* LWS = GetLWS()) LWS->UnregisterEmbodiedActor(Link);
+    if (GetWorld()->bIsTearingDown) return;
+    if (auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>()) {
+        auto& Manager = Mass->GetMutableEntityManager();
+        if (Manager.IsEntityValid(Link)) {
+            if (Manager.RequiresDeferredCommands()) Manager.Defer().DestroyEntity(Link);
+            else Manager.DestroyEntity(Link);
+        }
     }
 }
 
@@ -145,6 +205,7 @@ void AMythicDesignerSpawner::ReapLiveNPCs() {
         if (!LiveNPCs[i].IsValid()) {
             if (LWS && IdentityRegistry) {
                 if (const FMythicEntityId *EntityId = LiveEntityIds.Find(LiveNPCs[i])) {
+                    ReleaseMassLink(*EntityId);
                     LWS->TryRetireEntityIdentity(*EntityId);
                 }
             }
@@ -160,9 +221,26 @@ void AMythicDesignerSpawner::TickEvaluate() {
     }
 
     ReapLiveNPCs();
+    SnapshotLivingPlacements();
 
+    auto* LWS = GetLWS();
+    auto* Registry = LWS ? LWS->GetDesignerSpawnerRegistry() : nullptr;
+    auto* State = Registry ? Registry->Find(DesignerId) : nullptr;
+    if (State && LiveEntityIds.Num() < State->Alive.Num()) {
+        if (LiveEntityIds.Num() >= MaxConcurrent) return;
+        constexpr int32 MaxSavedNPCChecksPerTick = 8;
+        for (int32 i = 0; i < FMath::Min(MaxSavedNPCChecksPerTick, State->Alive.Num()); ++i) {
+            RestoreCursor %= State->Alive.Num();
+            const auto Saved = State->Alive[RestoreCursor++];
+            if (!MassLinks.Contains(Saved.EntityId) && !LiveEntityIds.FindKey(Saved.EntityId)) {
+                SpawnNPC(&Saved);
+                return;
+            }
+        }
+        return;
+    }
     if (bCachedPermaDead || CachedSpawnsEver >= MaxSpawnsEver) {
-        StopEvaluation();
+        if (LiveEntityIds.IsEmpty()) StopEvaluation();
         return;
     }
     if (GetLiveCount() >= MaxConcurrent) {
@@ -284,7 +362,7 @@ bool AMythicDesignerSpawner::GatherInputs(FMythicDesignerConditionInputs &OutInp
     return true;
 }
 
-void AMythicDesignerSpawner::SpawnNPC() {
+void AMythicDesignerSpawner::SpawnNPC(const FMythicDesignerLiveNPC* Saved) {
     UWorld *World = GetWorld();
     if (!World || !*NPCClass) {
         UE_LOG(LogMythLivingWorld, Warning, TEXT("DesignerSpawner '%s': cannot spawn â€” null world or NPCClass."),
@@ -301,12 +379,31 @@ void AMythicDesignerSpawner::SpawnNPC() {
                *DesignerId.ToString());
         return;
     }
+    auto* SpawnerRegistry = LWS->GetDesignerSpawnerRegistry();
+    if (!SpawnerRegistry) return;
+    if (Saved) {
+        const auto* Identity = IdentityRegistry->FindIdentityRecord(Saved->EntityId);
+        if (!Identity || Identity->Provenance != EMythicEntityIdentityProvenance::DesignerSpawner || IdentityRegistry->IsPermaDead(Saved->EntityId)) {
+            SpawnerRegistry->RemoveLive(DesignerId, Saved->EntityId);
+            return;
+        }
+        const auto* Presentations = World->GetSubsystem<UMythicEntityPresentationRegistry>();
+        FMythicEntityPresentationInstance Existing;
+        if (Presentations && Presentations->FindAuthorityInstance(Saved->EntityId, Existing) && Presentations->ResolvePresentationComponent(Existing)) return;
+        if (auto* Partition = World->GetSubsystem<UWorldPartitionSubsystem>(); Partition && World->GetWorldPartition()) {
+            FWorldPartitionStreamingQuerySource Query(Saved->Placement.GetLocation());
+            Query.bUseGridLoadingRange = false;
+            Query.Radius = 100.f;
+            if (!Partition->IsStreamingCompleted(EWorldPartitionRuntimeCellState::Activated, {Query}, false)) return;
+        }
+    }
 
     FMythicPlacementParams Params;
-    Params.CellCenterXY = GetActorLocation();
+    FTransform SpawnTransform = Saved ? Saved->Placement : GetActorTransform();
+    Params.CellCenterXY = SpawnTransform.GetLocation();
+    Params.bRequireOutdoorSpace = !bUseExactPlacedTransform;
     MythicPlacement::SetCapsuleDimensions(NPCClass.Get(), Params);
-    FTransform SpawnTransform = GetActorTransform();
-    if (bUseExactPlacedTransform) {
+    if (Saved || bUseExactPlacedTransform) {
         if (MythicPlacement::CheckSpawn(World, Params, SpawnTransform.GetLocation()) != EMythicSpawnPlacementResult::Ready) {
             return;
         }
@@ -347,15 +444,16 @@ void AMythicDesignerSpawner::SpawnNPC() {
     const int32 SpawnIndex = static_cast<int32>(
         GetTypeHash(DesignerId) ^ (static_cast<uint32>(Cell.X) << 8)
         ^ static_cast<uint32>(Cell.Y) ^ static_cast<uint32>(CachedSpawnsEver));
-    const uint32 NameSeed = FMythicNPCGenerator::GenerateNameHash(
-        FactionIndex, Cell, SpawnIndex);
-    const FMythicEntityId EntityId = IdentityRegistry->AllocateEntityIdentity(
+    const uint32 NameSeed = Saved ? IdentityRegistry->FindIdentityRecord(Saved->EntityId)->NameSeed
+        : FMythicNPCGenerator::GenerateNameHash(FactionIndex, Cell, SpawnIndex);
+    const FMythicEntityId EntityId = Saved ? Saved->EntityId : IdentityRegistry->AllocateEntityIdentity(
         NameSeed, EMythicEntityIdentityProvenance::DesignerSpawner);
     if (!EntityId.IsValid()) {
         NPC->Destroy();
         return;
     }
 
+    NPC->BindDesignerIdentity(EntityId);
     NPC->FinishSpawning(SpawnTransform);
     NPC->StampCombatLevel(MythicCombat::ResolveCombatLevelAt(World, SpawnTransform.GetLocation()));
 
@@ -372,7 +470,7 @@ void AMythicDesignerSpawner::SpawnNPC() {
                TEXT("DesignerSpawner '%s': failed to prepare entity presentation."),
                *DesignerId.ToString());
         NPC->Destroy();
-        LWS->TryRetireEntityIdentity(EntityId);
+        if (!Saved) LWS->TryRetireEntityIdentity(EntityId);
         return;
     }
     if (!NPC->ActivatePreparedEmbodiment()) {
@@ -380,7 +478,7 @@ void AMythicDesignerSpawner::SpawnNPC() {
                TEXT("DesignerSpawner '%s': failed to activate prepared embodiment."),
                *DesignerId.ToString());
         NPC->Destroy();
-        LWS->TryRetireEntityIdentity(EntityId);
+        if (!Saved) LWS->TryRetireEntityIdentity(EntityId);
         return;
     }
 
@@ -389,15 +487,26 @@ void AMythicDesignerSpawner::SpawnNPC() {
     }
 
     const TWeakObjectPtr<AMythicNPCCharacter> WeakNPC(NPC);
+    NPC->OnEndPlay.AddUniqueDynamic(this, &ThisClass::OnDesignerNPCEndPlay);
     LiveNPCs.Add(WeakNPC);
     LiveEntityIds.Add(WeakNPC, EntityId);
-
-    if (LWS) {
-        if (UMythicDesignerSpawnerRegistry *Reg = LWS->GetDesignerSpawnerRegistry()) {
-            Reg->RecordSpawn(DesignerId);
-        }
+    if (auto* Mass = World->GetSubsystem<UMassEntitySubsystem>()) {
+        auto& Manager = Mass->GetMutableEntityManager();
+        const UScriptStruct* Composition[] = {FMythicIdentityFragment::StaticStruct()};
+        const auto Link = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
+        auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Link);
+        Identity.EntityId = EntityId;
+        Identity.NameSeed = NameSeed;
+        Identity.Faction.Index = FactionIndex;
+        Identity.Cell = Cell;
+        MassLinks.Add(EntityId, Link);
+        LWS->RegisterEmbodiedActor(Link, NPC);
     }
-    ++CachedSpawnsEver;
+
+    if (!Saved) {
+        SpawnerRegistry->RecordSpawn(DesignerId, EntityId, NPC->GetActorTransform());
+        ++CachedSpawnsEver;
+    }
 
     UE_LOG(LogMythLivingWorld, Log,
            TEXT("DesignerSpawner '%s' spawned NPC #%d (%s, NameSeed=%u, Cell=%s)."),
@@ -422,6 +531,7 @@ void AMythicDesignerSpawner::OnDesignerNPCDeath(AActor *DeadActor) {
         return Ptr == WeakDead || !Ptr.IsValid();
     });
     LiveEntityIds.Remove(WeakDead);
+    ReleaseMassLink(DeadEntityId);
 
     const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
     CachedLastDeathTime = Now;
@@ -432,6 +542,7 @@ void AMythicDesignerSpawner::OnDesignerNPCDeath(AActor *DeadActor) {
 
     if (LWS) {
         if (UMythicDesignerSpawnerRegistry *Reg = LWS->GetDesignerSpawnerRegistry()) {
+            Reg->RemoveLive(DesignerId, DeadEntityId);
             Reg->RecordDeath(DesignerId, Now, bPerma);
         }
     }
@@ -470,7 +581,5 @@ void AMythicDesignerSpawner::OnDesignerNPCDeath(AActor *DeadActor) {
         LWS->TryRetireEntityIdentity(DeadEntityId);
     }
 
-    if (bCachedPermaDead || CachedSpawnsEver >= MaxSpawnsEver) {
-        StopEvaluation();
-    }
+    if ((bCachedPermaDead || CachedSpawnsEver >= MaxSpawnsEver) && LiveEntityIds.IsEmpty()) StopEvaluation();
 }

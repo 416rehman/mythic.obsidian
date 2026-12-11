@@ -5,6 +5,7 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Mass/EntityHandle.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/MythicPlayerEconomyDelta.h"
@@ -20,7 +21,10 @@ enum class EMythicEntityRetirementResult : uint8 {
     Retired,
 };
 
+struct FActorsInitializedParams;
 class AMythicNPCCharacter;
+class AMythicCreatureCharacter;
+class UDataTable;
 class UMythicLivingWorldSettings;
 class UMythicCausalFabric;
 class UMythicFactionDatabase;
@@ -36,6 +40,10 @@ class UMythicSocialGraph;
 class UMythicSchemeEngine;
 class UMythicInventoryComponent;
 struct FMythicResidentRecord;
+struct FMythicCreatureSpeciesRow;
+struct FMythicCreaturePresentationRow;
+struct FMythicSpawnPoint;
+enum class EMythicBiome : uint8;
 struct FStreamableHandle;
 
 UCLASS()
@@ -131,6 +139,20 @@ public:
     void RegisterEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
     void UnregisterEmbodiedActor(FMassEntityHandle Entity);
     AMythicNPCCharacter *FindEmbodiedActor(FMassEntityHandle Entity) const;
+    const FMythicCreatureSpeciesRow *FindCreatureSpecies(uint8 SpeciesId) const;
+    const FMythicCreatureSpeciesRow *FindCreatureSpecies(FGameplayTag SpeciesTag) const;
+    const FMythicCreaturePresentationRow *FindCreaturePresentation(uint8 SpeciesId) const;
+    const FMythicCreatureAggressionMatrix &GetCreatureAggressionMatrix() const { return CreatureAggressionMatrix; }
+    FMythicCreatureInteraction GetCreatureInteraction(uint8 ObserverSpecies, uint8 TargetSpecies) const;
+    FMythicCreatureEcologyState ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const;
+    void RecordCreaturePredation(AMythicCreatureCharacter &Predator);
+    void RecordEncounterDamage(AActor &Source, AActor &Victim, float HealthLostFraction, bool bLethal);
+    float ReadRecentEncounterStrain(const AActor &Actor) const;
+    TConstArrayView<const FMythicCreatureSpeciesRow *> FindWildCreatureSpecies(EMythicBiome Biome) const;
+    TConstArrayView<const FMythicCreatureSpeciesRow *> GetDomesticCreatureSpecies() const { return DomesticCreatureSpecies; }
+    UClass *FindCreatureEmbodimentClass(uint8 SpeciesId) const;
+    UClass *FindCreatureEmbodimentClass(FGameplayTag SpeciesTag) const;
+    uint16 AllocateCreaturePackId();
 
 
     AMythicNPCCharacter *AcquireEmbodiedActor(UClass *ActorClass, const FVector &Loc, const FRotator &Rot);
@@ -160,6 +182,7 @@ public:
 
     void HandlePermanentEntityDeath(const FMythicEntityId &EntityId, double WorldTime);
     bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident);
+    const FMythicResidentRecord *ResolveTemporaryPedInventory(const FMythicEntityId &EntityId, FGameplayTag Role);
     bool TransferNpcPossessionsToCorpse(const FMythicEntityId &EntityId, UMythicInventoryComponent &Inventory);
 
     /**
@@ -184,10 +207,14 @@ public:
         const FMythicEntityId &EntityId);
 
     bool CopySettlementAtCell(const FMythicCellCoord &Cell, FMythicSettlementData &Out);
+    bool FindResidentScheduleStep(FMythicCellCoord From, const FMythicResidentRecord& Resident,
+        bool bWork, bool bSocial, FMythicCellCoord& Out);
+    bool IsSettlementCell(const FMythicCellCoord &Cell);
 
     bool CopySettlementById(int32 SettlementId, FMythicSettlementData &Out);
 
     void CopyAllSettlementIds(TArray<int32> &OutIds);
+    void CopyLivestockAnchors(TArray<FMythicSpawnPoint> &OutAnchors);
 
     int32 GetSettlementCountSafe();
 
@@ -204,6 +231,8 @@ private:
     bool LoadSettings();
 
     void InitializeSharedData();
+    void OnWorldReady(const FActorsInitializedParams &Params);
+    void OnWorldTearDown(UWorld *World);
 
     void StartSimulation();
 
@@ -216,9 +245,13 @@ private:
     bool CompleteEntityIdentityRestoreBarrier();
 
     void WarmEmbodimentPools();
+    void LoadCreatureSpecies();
+    void LoadCreatureEmbodiments();
+    void LoadCreaturePresentation();
+    void LoadCreatureInteractions();
     void PreloadResidentPossessions();
 
-    void OnSimCommitted();
+    void OnSimCommitted(TWeakObjectPtr<UWorld> World);
 
     void DrainPlayerResourceDeltas();
 
@@ -228,6 +261,30 @@ private:
     TSharedPtr<FStreamableHandle> ResidentPossessionLoad;
 
     TMap<TObjectPtr<UClass>, TArray<TWeakObjectPtr<AMythicNPCCharacter>>> EmbodimentPool;
+
+    UPROPERTY(Transient)
+    TMap<uint8, TObjectPtr<UClass>> CreatureEmbodimentClasses;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UDataTable> LoadedCreatureSpeciesTable;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UDataTable> LoadedCreaturePresentationTable;
+
+    TMap<uint8, const FMythicCreatureSpeciesRow *> CreatureSpeciesRows;
+    TMap<uint8, const FMythicCreaturePresentationRow *> CreaturePresentationRows;
+
+    struct FRecentEncounter {
+        float Strain = 0.0f;
+        double UpdatedAt = 0.0;
+    };
+    TMap<FMythicEntityId, FRecentEncounter> RecentEncounters;
+    TWeakObjectPtr<UWorld> RecentEncounterWorld;
+    FMythicCreatureAggressionMatrix CreatureAggressionMatrix;
+    TMap<EMythicBiome, TArray<const FMythicCreatureSpeciesRow *>> WildCreatureSpecies;
+    TArray<const FMythicCreatureSpeciesRow *> DomesticCreatureSpecies;
+    TMap<FGameplayTag, uint8> CreatureSpeciesIds;
+    uint16 NextCreaturePackId = 1;
 
 
     UPROPERTY()
@@ -242,6 +299,8 @@ private:
     UPROPERTY()
     TObjectPtr<UMythicTerritoryGrid> TerritoryGrid;
 
+    TWeakObjectPtr<UWorld> SimulationWorld;
+    bool bAuthorityAssetsLoaded = false;
     TUniquePtr<FMythicWorldSimThread> SimThread;
 
     UPROPERTY()

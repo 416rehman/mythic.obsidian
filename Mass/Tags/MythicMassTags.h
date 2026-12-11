@@ -21,6 +21,11 @@ struct MYTHIC_API FMythicEncounterEntityTag : public FMassTag {
 };
 
 USTRUCT()
+struct MYTHIC_API FMythicDebugPedTag : public FMassTag {
+    GENERATED_BODY()
+};
+
+USTRUCT()
 struct MYTHIC_API FMythicHydratedTag : public FMassTag {
     GENERATED_BODY()
 };

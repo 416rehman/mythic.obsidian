@@ -4,6 +4,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
+#include "System/MythicAssetManager.h"
 #include "UI/ViewModels/MythicEffectDescriber.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -12,6 +13,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicEffectDescriberTest::RunTest(const FString &Parameters) {
+    UAssetManager &Assets = UAssetManager::Get();
+    TArray<FSoftObjectPath> StatPaths;
+    for (const FName StatTag : {FName(TEXT("Stat.Attribute.Armor")), FName(TEXT("Stat.Attribute.CriticalHitChance")),
+             FName(TEXT("Stat.Attribute.Power")), FName(TEXT("Stat.Attribute.BurnDurationMultiplier")), FName(TEXT("Stat.Attribute.DamagePerHit"))}) {
+        const FSoftObjectPath Path = Assets.GetPrimaryAssetPath(FPrimaryAssetId(UMythicAssetManager::StatDefinitionType, StatTag));
+        if (!TestTrue(*StatTag.ToString(), Path.IsValid())) {
+            return false;
+        }
+        StatPaths.Add(Path);
+    }
+    const TSharedPtr<FStreamableHandle> Stats = Assets.GetStreamableManager().RequestSyncLoad(StatPaths);
+    if (!TestTrue(TEXT("the authored stats are resident for presentation"), Stats.IsValid() && !Stats->HasError())) {
+        return false;
+    }
     const FGameplayAttribute Armor = UMythicAttributeSet_Defense::GetArmorAttribute();
     const FGameplayAttribute Crit = UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute();
 

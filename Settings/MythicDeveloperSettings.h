@@ -4,6 +4,8 @@
 #include "Engine/DeveloperSettings.h"
 #include "UObject/SoftObjectPtr.h"
 #include "World/LivingWorld/Bounty/MythicBountyRules.h"
+#include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
+#include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
 #include "World/LivingWorld/Acquaintance/MythicMourningRules.h"
 #include "World/Camping/MythicCampsiteCore.h"
 #include "World/Gathering/MythicYieldQuality.h"
@@ -23,6 +25,7 @@
 class UMythicAbilityTagRelationshipMapping;
 class UMythicDamageNumberConfig;
 class UMythicLivingWorldSettings;
+class UDataTable;
 class UMythicLootTable;
 class AMythicWorldItem;
 class UMythicAchievementSet;
@@ -56,6 +59,21 @@ struct FMythicResidentPossessionRule {
 
     UPROPERTY(EditAnywhere, Category = "Possessions", meta = (ClampMin = "1", ClampMax = "64"))
     int32 MaxQuantity = 1;
+};
+
+USTRUCT(BlueprintType)
+struct FMythicFactionRecognitionRule {
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, Category = "Recognition", meta = (Categories = "Faction"))
+    FGameplayTag Faction;
+
+    UPROPERTY(EditAnywhere, Category = "Recognition", meta = (Categories = "LivingWorld.Event"))
+    FGameplayTag Event;
+
+    /** Standing change for a witnessed outcome under this faction's jurisdiction. */
+    UPROPERTY(EditAnywhere, Category = "Recognition", meta = (ClampMin = "-100.0", ClampMax = "100.0"))
+    float StandingDelta = 0.0f;
 };
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic"))
@@ -112,9 +130,25 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Living World")
     TSoftObjectPtr<UMythicLivingWorldSettings> LivingWorldSettings;
 
+    /** FMythicCreaturePresentationRow per species: movement speeds, run animation and visual variation. */
+    UPROPERTY(config, EditAnywhere, Category = "Living World|Creature Ecology")
+    TSoftObjectPtr<UDataTable> CreaturePresentationTable;
+
+    /** Predation, threat and competition between species. Replaces the legacy aggression table entry for each pair it matches. */
+    UPROPERTY(config, EditAnywhere, Category = "Living World|Creature Ecology")
+    TArray<FMythicCreatureInteractionRule> CreatureInteractionRules;
+
     /** Starting possessions assigned once when LivingWorld establishes a resident. */
     UPROPERTY(config, EditAnywhere, Category = "Living World|Residents")
     TArray<FMythicResidentPossessionRule> ResidentPossessions;
+
+    /** Faction responses to confirmed events. Rules use exact faction and event tags. */
+    UPROPERTY(config, EditAnywhere, Category = "Living World|Faction Recognition")
+    TArray<FMythicFactionRecognitionRule> FactionRecognitionRules;
+
+    /** How factions judge acts under territorial law or their own command authority. */
+    UPROPERTY(config, EditAnywhere, Category = "Living World|Faction Law")
+    TArray<FMythicFactionLawRule> FactionLawRules;
 
     /**
      * Default achievement set (the authored UMythicAchievementDefinition collection) the per-player

@@ -54,6 +54,10 @@ class MYTHIC_API UObjectiveDefinition : public UDataAsset {
     GENERATED_BODY()
 
 public:
+    /** Stable ID of an imported narrative task; empty on an authored asset. */
+    UPROPERTY(BlueprintReadOnly, Category = "Objective")
+    FString NarrativeTaskId;
+
     // The gameplay-event tag whose occurrences advance this objective (matched against FGameplayEventData::EventTag).
     // Defaults to GAS.Event.Kill — the proven-emitted kill event (UMythicLifeComponent::TriggerGameplayEvent_Kill).
     /** GAS gameplay-event tag whose matching occurrences advance this objective. */
@@ -72,6 +76,14 @@ public:
     /** Optional payload tag that a matching gameplay event must contain to count. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Objective")
     FGameplayTag RequiredPayloadTag;
+
+    /** Optional exact faction of the NPC event target. Shared kill credit does not count. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Objective", meta = (Categories = "Faction"))
+    FGameplayTag RequiredTargetFaction;
+
+    /** Optional exact role of the NPC event target. Shared kill credit does not count. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Objective", meta = (Categories = "NPC.Role"))
+    FGameplayTag RequiredTargetRole;
 
     // false (default): each matching event advances by 1 (kills, the original behaviour — kill events carry the damage
     // as magnitude, so magnitude counting would be wrong for them). true: advance by the event's EventMagnitude rounded
