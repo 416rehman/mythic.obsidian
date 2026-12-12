@@ -1,5 +1,6 @@
 
 #include "World/Trading/MythicTradeLedgerSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/Trading/MythicTags_Trading.h"
 #include "World/Trading/MythicCargoRisk.h"
@@ -78,7 +79,7 @@ void UMythicTradeLedgerSubsystem::HandleWorldSimCommitted() {
     if (!LWS || !LWS->IsSystemActive() || !World) {
         return;
     }
-    const double NowSeconds = World->GetTimeSeconds();
+    const double NowSeconds = UMythicClockSubsystem::Now(*World);
 
     SampleLedger(NowSeconds);
     EmitDeficitBeats();
@@ -255,7 +256,7 @@ bool UMythicTradeLedgerSubsystem::GetLedgerViewForPlayer(int32 SettlementId, AMy
     }
     const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
     const float HalfLife = Dev ? Dev->Trading.LedgerStalenessHalfLifeSeconds : 600.0f;
-    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : Rumor->SampledAtSeconds;
+    const double Now = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : Rumor->SampledAtSeconds;
     const float Staleness = MythicTradeLedger::ComputeStaleness(Now - Rumor->SampledAtSeconds, HalfLife);
     OutView.bLive = false;
     OutView.Staleness = Staleness;
@@ -287,7 +288,7 @@ int32 UMythicTradeLedgerSubsystem::RegisterContractOffer(FMythicTradeContractOff
     const float Lifetime = Dev ? Dev->Trading.ContractOfferLifetimeSeconds : 900.0f;
     const UWorld *World = GetWorld();
     Offer.OfferId = NextOfferId++;
-    Offer.ExpireTimeSeconds = (World ? World->GetTimeSeconds() : 0.0) + Lifetime;
+    Offer.ExpireTimeSeconds = (World ? UMythicClockSubsystem::Now(*World) : 0.0) + Lifetime;
     const int32 OfferId = Offer.OfferId;
     const int32 SettlementId = Offer.SettlementId;
     const FMythicFactionId Faction = Offer.FactionId;
@@ -326,7 +327,6 @@ void UMythicTradeLedgerSubsystem::SubmitTradeBeat(const FGameplayTag &EventTag, 
     FMythicWorldEvent Event;
     Event.EventTag = EventTag;
     Event.PrimaryFaction = PrimaryFaction;
-    Event.WorldTime = World->GetTimeSeconds();
     Event.Significance = Significance;
     Event.CategoryFlags = EMythicEventCategory::Trade;
     if (UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {

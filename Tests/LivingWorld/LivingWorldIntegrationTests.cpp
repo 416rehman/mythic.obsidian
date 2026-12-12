@@ -515,19 +515,18 @@ bool FLivingWorldIntegrationFullPipelineTest::RunTest(const FString &Parameters)
     FactionDB->Initialize(LivingWorldIntegrationHelpers::CreateFactionSettings());
 
     FMythicWorldEvent KillEvent;
-    KillEvent.WorldTime = 10.0;
     KillEvent.Cell = FMythicCellCoord(5, 5);
     KillEvent.PrimaryFaction = LivingWorldIntegrationHelpers::MakeFactionId(1);
     KillEvent.Significance = 0.9f;
     KillEvent.CategoryFlags = EMythicEventCategory::Combat | EMythicEventCategory::Death;
     KillEvent.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Violence)] = 1.0f;
 
-    const uint32 EventId = Fabric->AppendEvent(KillEvent);
+    const uint32 EventId = Fabric->Submit(KillEvent);
     Fabric->CommitWrites();
     TestTrue(TEXT("Event should be recorded in fabric"), EventId > 0);
 
-    const FMythicWorldEvent *StoredEvent = Fabric->GetEvent(EventId);
-    TestNotNull(TEXT("Event should be retrievable"), StoredEvent);
+    const auto StoredEvent = Fabric->GetEvent(EventId);
+    TestTrue(TEXT("Event should be retrievable"), StoredEvent.IsSet());
 
     const FMythicCellCoord WitnessCell(5, 5);
     const FMythicFactionId WitnessFaction = LivingWorldIntegrationHelpers::MakeFactionId(0);

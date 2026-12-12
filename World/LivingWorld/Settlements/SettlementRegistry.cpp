@@ -315,7 +315,7 @@ void UMythicSettlementRegistry::TransferSettlement(
         Event.Cell = Data->RasterizedCells[0];
         Event.Significance = Data->bIsCapital ? 1.0f : 0.7f;
         Event.CategoryFlags = EMythicEventCategory::Territory;
-        CausalFabric->AppendEvent(Event);
+        CausalFabric->Submit(Event);
     }
 
     UE_LOG(LogMythSettlement, Log, TEXT("Settlement '%s' (ID=%d) transferred: faction %d → %d (%d cells)"),

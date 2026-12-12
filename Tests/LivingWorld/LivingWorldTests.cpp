@@ -128,7 +128,7 @@ bool FLivingWorldCausalFabricInitTest::RunTest(const FString &Parameters) {
     Fabric->Initialize(128);
 
     TestEqual(TEXT("Capacity should match"), Fabric->GetCapacity(), 128);
-    TestEqual(TEXT("Event count starts at zero"), (int32)Fabric->GetTotalEventCount(), 1);
+    TestEqual(TEXT("Event count starts at zero"), Fabric->GetTotalEventCount(), 0u);
 
     auto RecentEvents = Fabric->GetRecentEvents(10);
     TestEqual(TEXT("No events in fresh fabric"), RecentEvents.Num(), 0);
@@ -146,19 +146,18 @@ bool FLivingWorldCausalFabricAppendReadTest::RunTest(const FString &Parameters) 
     Fabric->Initialize(64);
 
     FMythicWorldEvent Event;
-    Event.WorldTime = 100.0;
     Event.Cell = FMythicCellCoord(5, 5);
     Event.PrimaryFaction = LivingWorldTestHelpers::MakeFactionId(0);
     Event.Significance = 0.8f;
     Event.CategoryFlags = EMythicEventCategory::Combat;
 
-    const uint32 EventId = Fabric->AppendEvent(Event);
+    const uint32 EventId = Fabric->Submit(Event);
     TestTrue(TEXT("EventId should be valid"), EventId > 0);
 
     Fabric->CommitWrites();
 
-    const FMythicWorldEvent *Retrieved = Fabric->GetEvent(EventId);
-    TestNotNull(TEXT("Should retrieve committed event"), Retrieved);
+    const auto Retrieved = Fabric->GetEvent(EventId);
+    TestTrue(TEXT("Should retrieve committed event"), Retrieved.IsSet());
 
     if (Retrieved) {
         TestEqual(TEXT("Cell X matches"), Retrieved->Cell.X, 5);
@@ -184,20 +183,19 @@ bool FLivingWorldCausalFabricRingWrapTest::RunTest(const FString &Parameters) {
     TArray<uint32> EventIds;
     for (int32 i = 0; i < Capacity + 4; ++i) {
         FMythicWorldEvent Event;
-        Event.WorldTime = static_cast<double>(i + 1);
         Event.Cell = FMythicCellCoord(i, 0);
-        EventIds.Add(Fabric->AppendEvent(Event));
+        EventIds.Add(Fabric->Submit(Event));
     }
     Fabric->CommitWrites();
 
     for (int32 i = 0; i < 4; ++i) {
-        const FMythicWorldEvent *Old = Fabric->GetEvent(EventIds[i]);
-        TestNull(TEXT("Overwritten event should be null"), Old);
+        const auto Old = Fabric->GetEvent(EventIds[i]);
+        TestFalse(TEXT("Overwritten event should be null"), Old.IsSet());
     }
 
     for (int32 i = 4; i < Capacity + 4; ++i) {
-        const FMythicWorldEvent *Current = Fabric->GetEvent(EventIds[i]);
-        TestNotNull(TEXT("Recent event should exist"), Current);
+        const auto Current = Fabric->GetEvent(EventIds[i]);
+        TestTrue(TEXT("Recent event should exist"), Current.IsSet());
     }
 
     return true;
@@ -214,17 +212,15 @@ bool FLivingWorldCausalFabricQueryByCellTest::RunTest(const FString &Parameters)
 
     for (int32 i = 0; i < 5; ++i) {
         FMythicWorldEvent Event;
-        Event.WorldTime = static_cast<double>(i + 1);
         Event.Cell = FMythicCellCoord(0, 0);
         Event.CategoryFlags = EMythicEventCategory::Combat;
-        Fabric->AppendEvent(Event);
+        Fabric->Submit(Event);
     }
     for (int32 i = 0; i < 3; ++i) {
         FMythicWorldEvent Event;
-        Event.WorldTime = static_cast<double>(i + 5);
         Event.Cell = FMythicCellCoord(1, 1);
         Event.CategoryFlags = EMythicEventCategory::Crime;
-        Fabric->AppendEvent(Event);
+        Fabric->Submit(Event);
     }
     Fabric->CommitWrites();
 
@@ -254,24 +250,21 @@ bool FLivingWorldCausalFabricQueryByCategoryTest::RunTest(const FString &Paramet
 
     for (int32 i = 0; i < 4; ++i) {
         FMythicWorldEvent Event;
-        Event.WorldTime = static_cast<double>(i + 1);
         Event.Cell = FMythicCellCoord(0, 0);
         Event.CategoryFlags = EMythicEventCategory::Combat;
-        Fabric->AppendEvent(Event);
+        Fabric->Submit(Event);
     }
     for (int32 i = 0; i < 2; ++i) {
         FMythicWorldEvent Event;
-        Event.WorldTime = static_cast<double>(i + 4);
         Event.Cell = FMythicCellCoord(0, 0);
         Event.CategoryFlags = EMythicEventCategory::Crime;
-        Fabric->AppendEvent(Event);
+        Fabric->Submit(Event);
     }
     {
         FMythicWorldEvent Event;
-        Event.WorldTime = 6.0;
         Event.Cell = FMythicCellCoord(0, 0);
         Event.CategoryFlags = EMythicEventCategory::Combat | EMythicEventCategory::Death;
-        Fabric->AppendEvent(Event);
+        Fabric->Submit(Event);
     }
     Fabric->CommitWrites();
 
@@ -462,17 +455,15 @@ bool FLivingWorldCausalFabricSerializeTest::RunTest(const FString &Parameters) {
     E1.PrimaryFaction = LivingWorldTestHelpers::MakeFactionId(2);
     E1.Significance = 0.7f;
     E1.CategoryFlags = EMythicEventCategory::Combat | EMythicEventCategory::Death;
-    E1.WorldTime = 123.0;
     E1.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Violence)] = 0.9f;
-    const uint32 Id1 = Fabric->AppendEvent(E1);
+    const uint32 Id1 = Fabric->Submit(E1);
 
     FMythicWorldEvent E2;
     E2.Cell = FMythicCellCoord(7, 8);
     E2.PrimaryFaction = LivingWorldTestHelpers::MakeFactionId(1);
     E2.Significance = 0.4f;
     E2.CategoryFlags = EMythicEventCategory::Crime;
-    E2.WorldTime = 200.0;
-    const uint32 Id2 = Fabric->AppendEvent(E2);
+    const uint32 Id2 = Fabric->Submit(E2);
 
     Fabric->CommitWrites();
 
@@ -490,8 +481,8 @@ bool FLivingWorldCausalFabricSerializeTest::RunTest(const FString &Parameters) {
 
     TestEqual(TEXT("loaded capacity preserved"), Loaded->GetCapacity(), 16);
 
-    const FMythicWorldEvent *G1 = Loaded->GetEvent(Id1);
-    TestNotNull(TEXT("loaded: event 1 found by id"), G1);
+    const auto G1 = Loaded->GetEvent(Id1);
+    TestTrue(TEXT("loaded: event 1 found by id"), G1.IsSet());
     if (G1) {
         TestEqual(TEXT("e1 cell.X"), G1->Cell.X, 3);
         TestEqual(TEXT("e1 cell.Y"), G1->Cell.Y, 4);
@@ -502,8 +493,8 @@ bool FLivingWorldCausalFabricSerializeTest::RunTest(const FString &Parameters) {
         TestNearlyEqual(TEXT("e1 moral violence axis"),
                         G1->MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Violence)], 0.9f, 0.001f);
     }
-    const FMythicWorldEvent *G2 = Loaded->GetEvent(Id2);
-    TestNotNull(TEXT("loaded: event 2 found by id"), G2);
+    const auto G2 = Loaded->GetEvent(Id2);
+    TestTrue(TEXT("loaded: event 2 found by id"), G2.IsSet());
     if (G2) {
         TestEqual(TEXT("e2 cell.X"), G2->Cell.X, 7);
         TestEqual(TEXT("e2 category flags"), static_cast<int32>(G2->CategoryFlags),
@@ -3597,8 +3588,8 @@ bool FMythicFactionEvolutionEvidenceTest::RunTest(const FString &Parameters) {
     Event.PrimaryFaction = ParentId;
     Event.CategoryFlags = EMythicEventCategory::Diplomacy;
     Event.Significance = 1.f;
-    Fabric->AppendEvent(Event);
-    Fabric->AppendEvent(Event);
+    Fabric->Submit(Event);
+    Fabric->Submit(Event);
     Fabric->CommitWrites();
     Sim.TickIdeologyMetabolism();
     for (int32 i = 0; i < 8; ++i) {
@@ -3637,11 +3628,11 @@ bool FMythicFactionEvolutionEvidenceTest::RunTest(const FString &Parameters) {
 
     Event.CategoryFlags = EMythicEventCategory::Crime;
     Event.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Violence)] = -1.f;
-    Fabric->AppendEvent(Event);
+    Fabric->Submit(Event);
     Fabric->CommitWrites();
     Tick();
     TestEqual(TEXT("One dissenting event cannot cause another schism"), DB->GetRegisteredCount(), 2);
-    Fabric->AppendEvent(Event);
+    Fabric->Submit(Event);
     Fabric->CommitWrites();
     Tick();
     if (!TestEqual(TEXT("New directional evidence permits an ideological schism"), DB->GetRegisteredCount(), 3)) {
@@ -4204,7 +4195,8 @@ bool FLivingWorldSchemeEngineCompletionTest::RunTest(const FString &Parameters) 
     }
 
     Fabric->CommitWrites();
-    TestTrue(TEXT("Fabric should have scheme events"), Fabric->GetTotalEventCount() > 1);
+    Fabric->CommitWrites();
+    TestTrue(TEXT("Fabric should have scheme events"), Fabric->GetTotalEventCount() > 0);
 
     return true;
 }

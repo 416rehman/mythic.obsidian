@@ -145,5 +145,6 @@ struct FMythicPendingActionEvent {
 
     FString PerpPlayerKey;
 
+    float WitnessRadius = 0.0f;
     float StealthPerceptionScale = 1.0f;
 };

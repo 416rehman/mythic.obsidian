@@ -98,6 +98,9 @@ public:
     void ResetForReuse();
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicClockSimEventReachesBeliefTest;
+#endif
 
     void Think();
 
@@ -131,6 +134,8 @@ private:
 
     UPROPERTY()
     TObjectPtr<UMythicCausalFabric> CausalFabric;
+
+    double BeliefWindow = 0.0;
 
     UPROPERTY()
     TObjectPtr<UMythicFactionDatabase> FactionDB;

@@ -30,7 +30,6 @@
 #include "Player/MythicPlayerState.h"
 
 namespace {
-constexpr float CrimeWitnessSightRange = 1800.f;
 constexpr int32 MaxViolenceBystanderEvals = 8;
 constexpr int32 MaxDefenseWitnessPassesPerFrame = 2;
 constexpr int32 MaxDefenseWitnessIds = 4;
@@ -314,7 +313,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
     if (auto *PublicThreats = World->GetSubsystem<UMythicPublicThreatSubsystem>()) {
         for (const FMythicPendingActionEvent &DefenseEvent : DefenseEvents) {
             TArray<FMythicEntityId, TInlineAllocator<4>> WitnessIds;
-            const float Range = CrimeWitnessSightRange * PerceptionMul * DefenseEvent.StealthPerceptionScale;
+            const float Range = DefenseEvent.WitnessRadius * PerceptionMul * DefenseEvent.StealthPerceptionScale;
             CollectDefenseWitnesses(*World, *FactionDB, DefenseEvent, Range,
                 FMath::Clamp(Settings->MaxWitnessEvalsPerFrame, 1, MaxViolenceBystanderEvals), WitnessIds);
             PublicThreats->CompleteDefenseWitnessPass(DefenseEvent, WitnessIds);
@@ -364,7 +363,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
         Crime.WorldTime = Event.WorldTime;
         const bool bCrimeCandidate = Crime.Kind != EMythicCrimeKind::None && Crime.ViolatedFaction.IsValid()
             && !Crime.PerpPlayerKey.IsEmpty();
-        const float WitnessSightRange = CrimeWitnessSightRange * PerceptionMul * PendingEvent.StealthPerceptionScale;
+        const float WitnessSightRange = PendingEvent.WitnessRadius * PerceptionMul * PendingEvent.StealthPerceptionScale;
         const bool bViolenceCrime = Crime.Kind == EMythicCrimeKind::Assault || Crime.Kind == EMythicCrimeKind::Murder;
         if (bCrimeCandidate && bViolenceCrime) {
             CollectViolenceReports(*World, *FactionDB, PendingEvent, WitnessSightRange, WitnessBudget, Crime);

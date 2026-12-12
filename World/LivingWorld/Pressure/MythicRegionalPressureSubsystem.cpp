@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/LivingWorld/Pressure/MythicTags_Pressure.h"
 #include "World/Farming/MythicFarmPlot.h"
@@ -65,7 +66,7 @@ bool UMythicRegionalPressureSubsystem::IsAuthority() const {
 
 double UMythicRegionalPressureSubsystem::Now() const {
     const UWorld *World = GetWorld();
-    return World ? World->GetTimeSeconds() : 0.0;
+    return World ? UMythicClockSubsystem::Now(*World) : 0.0;
 }
 
 FIntPoint UMythicRegionalPressureSubsystem::CellOf(const FVector &Location) const {
@@ -461,7 +462,6 @@ void UMythicRegionalPressureSubsystem::SubmitFarmChronicle(const FVector &NearLo
     FMythicWorldEvent Event;
     Event.EventTag = bDispatched ? TAG_LIVINGWORLD_EVENT_SCHEME_COMPLETED : TAG_LIVINGWORLD_EVENT_SCHEME_DISCOVERED;
     Event.Cell = Cell;
-    Event.WorldTime = World ? World->GetTimeSeconds() : 0.0;
     Event.Significance = bDispatched ? 0.7f : 0.55f;
     Event.CategoryFlags = EMythicEventCategory::Scheme;
     LWS->SubmitWorldEvent(Event);

@@ -1,6 +1,7 @@
 
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -28,9 +29,7 @@ void FMythicWorldSimThread::Setup(
     float InTickIntervalSeconds,
     FCriticalSection *InSimulationLock,
     UMythicSchemeEngine *InSchemeEngine,
-    FMythicPlayerResourceDeltas *InPlayerResourceDeltas,
-    TArray<FMythicWorldEvent> *InPendingEvents,
-    FCriticalSection *InPendingEventsMutex
+    FMythicPlayerResourceDeltas *InPlayerResourceDeltas
     ) {
     Fabric = InFabric;
     FactionDB = InFactionDB;
@@ -40,24 +39,29 @@ void FMythicWorldSimThread::Setup(
     TickIntervalSeconds = InTickIntervalSeconds;
     SimulationLock = InSimulationLock;
     SchemeEngine = InSchemeEngine;
-    PendingEvents = InPendingEvents;
-    PendingEventsMutex = InPendingEventsMutex;
     PlayerResourceDeltas = InPlayerResourceDeltas;
     MaxReserveInjectionPerAxisPerTick = GetDefault<UMythicDeveloperSettings>()->Trading.MaxReserveInjectionPerAxisPerTick;
 
+    const auto *Clock = GetDefault<UMythicClockSettings>();
+    DiplomacyWindow = Clock->DiplomacyWindowSeconds;
+    IdeologyWindow = Clock->IdeologyWindowSeconds;
     MaxFactions = FactionDB ? FactionDB->GetMaxFactions() : 0;
     if (MaxFactions > 0) {
+        EventScores.Reserve(MaxFactions * MaxFactions);
+        Ideology.Reserve(MaxFactions);
         TradeVolume.SetNumZeroed(MaxFactions * MaxFactions);
     }
 }
 
-void FMythicWorldSimThread::StartThread() {
+void FMythicWorldSimThread::StartThread(double FirstTick) {
     if (Thread) {
         UE_LOG(LogMythWorldSim, Warning, TEXT("World sim thread already running."));
         return;
     }
 
-    StopEvent->Reset();
+    NextTickTime = FirstTick;
+    PendingTicks.store(0, std::memory_order_relaxed);
+    WakeEvent->Reset();
     bRunning.store(true, std::memory_order_relaxed);
     Thread = FRunnableThread::Create(
         this,
@@ -68,7 +72,7 @@ void FMythicWorldSimThread::StartThread() {
         );
 
     if (!Thread) {
-        bRunning.store(false, std::memory_order_relaxed);
+        bRunning.store(false, std::memory_order_release);
         UE_LOG(LogMythWorldSim, Error, TEXT("Failed to start the world simulation thread."));
         return;
     }
@@ -94,37 +98,30 @@ bool FMythicWorldSimThread::Init() {
 }
 
 uint32 FMythicWorldSimThread::Run() {
-    while (bRunning.load(std::memory_order_relaxed)) {
-        const double StartTime = FPlatformTime::Seconds();
-
-        SimTick();
-
-        const double ElapsedMs = (FPlatformTime::Seconds() - StartTime) * 1000.0;
-
-        const uint64 CompletedTick = TickCount.fetch_add(1, std::memory_order_relaxed);
-        if (CompletedTick % 100 == 0) {
-            UE_LOG(LogMythWorldSim, Verbose, TEXT("Sim tick %llu completed in %.2fms"), CompletedTick, ElapsedMs);
+    while (bRunning.load(std::memory_order_acquire)) {
+        WakeEvent->Wait();
+        const uint64 Steps = PendingTicks.exchange(0, std::memory_order_acquire);
+        for (uint64 Step = 0; Step < Steps && bRunning.load(std::memory_order_acquire); ++Step) {
+            SimTick(NextTickTime);
+            TickCount.fetch_add(1, std::memory_order_relaxed);
         }
-
-        const double SleepTime = static_cast<double>(TickIntervalSeconds) - (FPlatformTime::Seconds() - StartTime);
-        if (SleepTime > 0.0) {
-            StopEvent->Wait(FTimespan::FromSeconds(SleepTime));
+        if (RecordsPending.exchange(false, std::memory_order_acquire) && Fabric && bRunning.load(std::memory_order_acquire)) {
+            SimTick({}, EStep::RecordsOnly);
         }
     }
-
     return 0;
 }
 
 void FMythicWorldSimThread::Stop() {
-    bRunning.store(false, std::memory_order_relaxed);
-    StopEvent->Trigger();
+    bRunning.store(false, std::memory_order_release);
+    WakeEvent->Trigger();
 }
 
 void FMythicWorldSimThread::Exit() {
     UE_LOG(LogMythWorldSim, Log, TEXT("World sim thread exiting."));
 }
 
-void FMythicWorldSimThread::SimTick() {
+void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_SimTick);
 
     FScopeLock Lock(SimulationLock);
@@ -133,6 +130,13 @@ void FMythicWorldSimThread::SimTick() {
         return;
     }
 
+    if (Fabric) {
+        Fabric->BeginSimulationTick(Due);
+        if (Step == EStep::RecordsOnly) {
+            Fabric->CommitWrites();
+            return;
+        }
+    }
     TickEconomy();
     TickPopulation();
     TickDiplomacy();
@@ -144,26 +148,17 @@ void FMythicWorldSimThread::SimTick() {
     TickHistoryAppend();
 
     if (SettlementRegistry) {
-        const double CurrentSimTime = FPlatformTime::Seconds();
+        const double CurrentSimTime = Fabric ? Fabric->GetSimulationTime() : 0.0;
         SettlementRegistry->TickShopSuccession(CurrentSimTime, Settings->ShopSuccessionDelaySeconds);
 
         SettlementRegistry->TickConquest(TerritoryGrid, FactionDB, Fabric, Settings->SettlementConquestThreshold);
     }
 
-    if (PendingEvents && PendingEventsMutex && Fabric) {
-        TArray<FMythicWorldEvent> EventsToProcess;
-        {
-            FScopeLock EventLock(PendingEventsMutex);
-            EventsToProcess = *PendingEvents;
-            PendingEvents->Reset();
-        }
-        for (const FMythicWorldEvent &Event : EventsToProcess) {
-            Fabric->AppendEvent(Event);
-        }
-    }
-
     CommitAllSnapshots();
 
+    if (Due) {
+        NextTickTime = *Due + TickIntervalSeconds;
+    }
     OnWorldSimCommitted.Broadcast();
 }
 
@@ -413,7 +408,7 @@ void FMythicWorldSimThread::TickPopulation() {
                         ResEvent.SecondaryFaction = DeadId;
                         ResEvent.Significance = 0.9f;
                         ResEvent.CategoryFlags = EMythicEventCategory::Diplomacy | EMythicEventCategory::Combat;
-                        Fabric->AppendEvent(ResEvent);
+                        Fabric->Submit(ResEvent);
                     }
                 }
             }
@@ -426,7 +421,7 @@ void FMythicWorldSimThread::TickPopulation() {
                 AnnEvent.PrimaryFaction = DeadId;
                 AnnEvent.Significance = 1.0f;
                 AnnEvent.CategoryFlags = EMythicEventCategory::Diplomacy | EMythicEventCategory::Death;
-                Fabric->AppendEvent(AnnEvent);
+                Fabric->Submit(AnnEvent);
             }
 
             UE_LOG(LogMythWorldSim, Log, TEXT("Faction '%s' annihilated (pop=0, cells=0)"), *F->DisplayName.ToString());
@@ -444,7 +439,7 @@ void FMythicWorldSimThread::TickPopulation() {
                 RestEvent.PrimaryFaction = RestoredId;
                 RestEvent.Significance = 0.85f;
                 RestEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
-                Fabric->AppendEvent(RestEvent);
+                Fabric->Submit(RestEvent);
             }
         }
     }
@@ -505,15 +500,21 @@ void FMythicWorldSimThread::TickDiplomacy() {
 
     const int32 FactionCount = FactionDB->GetRegisteredCount();
 
-    TArray<FMythicWorldEvent> RecentEvents;
+    EventScores.Reset();
+    EventScores.AddZeroed(FactionCount * FactionCount);
     if (Fabric) {
-        const double CurrentTime = FPlatformTime::Seconds();
+        const double CurrentTime = Fabric->GetSimulationTime();
         Fabric->QueryEventsByCategory(
             EMythicEventCategory::Combat | EMythicEventCategory::Trade | EMythicEventCategory::Diplomacy,
-            CurrentTime - 60.0, CurrentTime,
-            Settings->DiplomacyEventScanCap,
-            RecentEvents
-            );
+            CurrentTime - DiplomacyWindow, CurrentTime, Settings->DiplomacyEventScanCap, RecentEvents);
+        for (const FMythicWorldEvent &Event : RecentEvents) {
+            const int32 First = FMath::Min(Event.PrimaryFaction.Index, Event.SecondaryFaction.Index);
+            const int32 Second = FMath::Max(Event.PrimaryFaction.Index, Event.SecondaryFaction.Index);
+            if (First < Second && Second < FactionCount) {
+                EventScores[First * FactionCount + Second] += (Event.CategoryFlags & EMythicEventCategory::Combat)
+                    ? -Event.Significance : Event.Significance * 0.5f;
+            }
+        }
     }
 
     for (int32 i = 0; i < FactionCount; ++i) {
@@ -546,24 +547,7 @@ void FMythicWorldSimThread::TickDiplomacy() {
             const float TradeBA = TradeVolume[j * MaxFactions + i];
             const float EconDep = (TradeAB + TradeBA) * 0.5f;
 
-            float EventScore = 0.0f;
-            for (const FMythicWorldEvent &EventRef : RecentEvents) {
-                const FMythicWorldEvent *Event = &EventRef;
-                const bool bInvolvesBoth =
-                    (Event->PrimaryFaction == IdA && Event->SecondaryFaction == IdB) ||
-                    (Event->PrimaryFaction == IdB && Event->SecondaryFaction == IdA);
-                if (!bInvolvesBoth) {
-                    continue;
-                }
-
-                if (Event->CategoryFlags & EMythicEventCategory::Combat) {
-                    EventScore -= Event->Significance;
-                }
-                else {
-                    EventScore += Event->Significance * 0.5f;
-                }
-            }
-
+            const float EventScore = EventScores[i * FactionCount + j];
             const float Score = -(IdeologyDist * Settings->IdeologyWeight)
                 + (EconDep * Settings->DependencyWeight)
                 + (EventScore * Settings->EventWeight);
@@ -585,7 +569,7 @@ void FMythicWorldSimThread::TickDiplomacy() {
                     DiploEvent.SecondaryFaction = IdB;
                     DiploEvent.Significance = DiplomacyShiftSignificance(NewRel);
                     DiploEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
-                    Fabric->AppendEvent(DiploEvent);
+                    Fabric->Submit(DiploEvent);
                 }
             }
         }
@@ -621,10 +605,21 @@ void FMythicWorldSimThread::TickIdeologyMetabolism() {
     }
 
     const int32 FactionCount = FactionDB->GetRegisteredCount();
-    const double CurrentTime = FPlatformTime::Seconds();
-
-    TArray<FMythicWorldEvent> RecentEvents;
-    Fabric->QueryEventsByCategory(0xFFFF, CurrentTime - 30.0, CurrentTime, Settings->IdeologyEventScanCap, RecentEvents);
+    const double CurrentTime = Fabric->GetSimulationTime();
+    Fabric->QueryEventsByCategory(MAX_uint16, CurrentTime - IdeologyWindow, CurrentTime, Settings->IdeologyEventScanCap, RecentEvents);
+    Ideology.Reset();
+    Ideology.AddDefaulted(FactionCount);
+    for (const FMythicWorldEvent &Event : RecentEvents) {
+        if (Event.Significance < Settings->DriftMinSignificance || !Event.MoralVector.HasDirection()) {
+            continue;
+        }
+        if (Ideology.IsValidIndex(Event.PrimaryFaction.Index)) {
+            Ideology[Event.PrimaryFaction.Index].Add(Event, Event.Significance);
+        }
+        if (Event.SecondaryFaction != Event.PrimaryFaction && Ideology.IsValidIndex(Event.SecondaryFaction.Index)) {
+            Ideology[Event.SecondaryFaction.Index].Add(Event, Event.Significance);
+        }
+    }
 
     for (int32 i = 0; i < FactionCount; ++i) {
         FMythicFactionData *F = FactionDB->GetFactionMutableByIndex(i);
@@ -632,32 +627,12 @@ void FMythicWorldSimThread::TickIdeologyMetabolism() {
             continue;
         }
 
-        FMythicFactionId FId;
-        FId.Index = static_cast<uint8>(i);
-
-        float AccumulatedVector[MoralAxisCount] = {};
-        int32 RelevantEventCount = 0;
-
-        for (const FMythicWorldEvent &EventRef : RecentEvents) {
-            const FMythicWorldEvent *Event = &EventRef;
-            if (Event->Significance < Settings->DriftMinSignificance || !Event->MoralVector.HasDirection()) {
-                continue;
-            }
-            if (Event->PrimaryFaction != FId && Event->SecondaryFaction != FId) {
-                continue;
-            }
-
-            for (int32 Axis = 0; Axis < MoralAxisCount; ++Axis) {
-                AccumulatedVector[Axis] += Event->MoralVector.AxisValues[Axis] * Event->Significance;
-            }
-            ++RelevantEventCount;
-        }
-
-        if (RelevantEventCount > 0) {
-            const float InvCount = 1.0f / static_cast<float>(RelevantEventCount);
+        const FIdeologyTotals &Totals = Ideology[i];
+        if (Totals.Count > 0) {
+            const float InvCount = 1.0f / static_cast<float>(Totals.Count);
             for (int32 Axis = 0; Axis < MoralAxisCount; ++Axis) {
                 const EMythicMoralAxis AxisEnum = static_cast<EMythicMoralAxis>(Axis);
-                const float EventMean = AccumulatedVector[Axis] * InvCount;
+                const float EventMean = Totals.Sum[Axis] * InvCount;
                 const float CurrentValue = F->Ideology.GetAxis(AxisEnum);
                 F->Ideology.GetAxisMutable(AxisEnum) = DriftTowardClamped(CurrentValue, EventMean, Settings->IdeologyDriftRate);
             }
@@ -697,12 +672,31 @@ void FMythicWorldSimThread::TickFactionEvolution() {
 
     const int32 FactionCount = FactionDB->GetRegisteredCount();
 
-    TArray<int32> AnnihilatedIndices;
-
-    TArray<FMythicWorldEvent> FactionEvents;
+    AnnihilatedIndices.Reset();
+    Ideology.Reset();
+    Ideology.AddDefaulted(FactionCount);
     if (Fabric) {
-        const double Now = FPlatformTime::Seconds();
-        Fabric->QueryEventsByCategory(0xFFFF, Now - 60.0, Now, Settings->IdeologyEventScanCap, FactionEvents);
+        const double Now = Fabric->GetSimulationTime();
+        Fabric->QueryEventsByCategory(MAX_uint16, Now - DiplomacyWindow, Now, Settings->IdeologyEventScanCap, RecentEvents);
+        // The record is newest first. A schism ends the evidence window for both factions.
+        for (const FMythicWorldEvent &Event : RecentEvents) {
+            if (Event.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_SCHISM) {
+                for (const FMythicFactionId Id : {Event.PrimaryFaction, Event.SecondaryFaction}) {
+                    if (Id.Index < FactionCount) {
+                        if (auto *Faction = FactionDB->GetFactionMutableByIndex(Id.Index)) {
+                            Faction->LastSchismEventId = FMath::Max(Faction->LastSchismEventId, Event.EventId);
+                        }
+                    }
+                }
+            }
+            const int32 Index = Event.PrimaryFaction.Index;
+            if (Ideology.IsValidIndex(Index) && Event.MoralVector.HasDirection()) {
+                const auto *Faction = FactionDB->GetFactionMutableByIndex(Index);
+                if (Faction && Event.EventId > Faction->LastSchismEventId) {
+                    Ideology[Index].Add(Event, 1.0f);
+                }
+            }
+        }
     }
 
     for (int32 i = 0; i < FactionCount; ++i) {
@@ -731,7 +725,7 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                 EvolutionEvent.PrimaryFaction = FId;
                 EvolutionEvent.Significance = 0.8f;
                 EvolutionEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
-                Fabric->AppendEvent(EvolutionEvent);
+                Fabric->Submit(EvolutionEvent);
             }
 
             UE_LOG(LogMythWorldSim, Log, TEXT("Faction '%s' evolved: gained territorial control (cells=%d, pop=%d)"),
@@ -749,7 +743,7 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                 DevolutionEvent.PrimaryFaction = FId;
                 DevolutionEvent.Significance = 0.8f;
                 DevolutionEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
-                Fabric->AppendEvent(DevolutionEvent);
+                Fabric->Submit(DevolutionEvent);
             }
 
             UE_LOG(LogMythWorldSim, Log, TEXT("Faction '%s' devolved: lost territorial control (cells=%d, military=%.2f)"),
@@ -767,40 +761,14 @@ void FMythicWorldSimThread::TickFactionEvolution() {
         }
 
         float InternalDivergence = 0.0f;
-        if (Fabric) {
-            // Saves from before LastSchismEventId load it as 0, so take it from the recent schism event.
-            for (const auto& Event : FactionEvents) {
-                if (Event.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_SCHISM
-                    && (Event.PrimaryFaction == FId || Event.SecondaryFaction == FId)) {
-                    F->LastSchismEventId = FMath::Max(F->LastSchismEventId, Event.EventId);
-                }
+        const FIdeologyTotals &Evidence = Ideology[i];
+        if (Evidence.Count > 1) {
+            const float InvCount = 1.0f / static_cast<float>(Evidence.Count);
+            for (int32 Axis = 0; Axis < MoralAxisCount; ++Axis) {
+                const float Delta = Evidence.Sum[Axis] * InvCount - F->Ideology.GetAxis(static_cast<EMythicMoralAxis>(Axis));
+                InternalDivergence += Delta * Delta;
             }
-            float MeanVector[MoralAxisCount] = {};
-            int32 EventCount = 0;
-            for (const FMythicWorldEvent &EventRef : FactionEvents) {
-                const FMythicWorldEvent *Event = &EventRef;
-                if (Event->PrimaryFaction != FId || Event->EventId <= F->LastSchismEventId || !Event->MoralVector.HasDirection()) {
-                    continue;
-                }
-                for (int32 Axis = 0; Axis < MoralAxisCount; ++Axis) {
-                    MeanVector[Axis] += Event->MoralVector.AxisValues[Axis];
-                }
-                ++EventCount;
-            }
-
-            if (EventCount > 1) {
-                const float InvCount = 1.0f / static_cast<float>(EventCount);
-                for (int32 Axis = 0; Axis < MoralAxisCount; ++Axis) {
-                    MeanVector[Axis] *= InvCount;
-                }
-
-                for (int32 Axis = 0; Axis < MoralAxisCount; ++Axis) {
-                    const EMythicMoralAxis AxisEnum = static_cast<EMythicMoralAxis>(Axis);
-                    const float Delta = MeanVector[Axis] - F->Ideology.GetAxis(AxisEnum);
-                    InternalDivergence += Delta * Delta;
-                }
-                InternalDivergence = FMath::Sqrt(InternalDivergence);
-            }
+            InternalDivergence = FMath::Sqrt(InternalDivergence);
         }
 
         if (ShouldFactionSchism(InternalDivergence, Settings->SchismIdeologyThreshold, !DetachedRegion.IsEmpty(),
@@ -895,7 +863,7 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                     SchismEvent.SecondaryFaction = NewId;
                     SchismEvent.Significance = 1.0f;
                     SchismEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
-                    const uint32 EventId = Fabric->AppendEvent(SchismEvent);
+                    const uint32 EventId = Fabric->Submit(SchismEvent);
                     Child->LastSchismEventId = F->LastSchismEventId = EventId;
                 }
 
@@ -959,7 +927,7 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                 AbsorbEvent.SecondaryFaction = DeadId;
                 AbsorbEvent.Significance = 0.6f;
                 AbsorbEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
-                Fabric->AppendEvent(AbsorbEvent);
+                Fabric->Submit(AbsorbEvent);
             }
 
             UE_LOG(LogMythWorldSim, Log, TEXT("Faction '%s' absorbed %d refugees from '%s'"),
@@ -988,7 +956,6 @@ void FMythicWorldSimThread::TickCrystallization() {
 
     const int32 FactionCount = FactionDB->GetRegisteredCount();
 
-    TArray<FMythicWorldEvent> RecentEvents;
 
     for (int32 i = 0; i < FactionCount; ++i) {
         FMythicFactionData *F = FactionDB->GetFactionMutableByIndex(i);
@@ -1089,7 +1056,7 @@ void FMythicWorldSimThread::TickHistoryAppend() {
             FamineEvent.PrimaryFaction = FId;
             FamineEvent.Significance = 0.4f;
             FamineEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
-            Fabric->AppendEvent(FamineEvent);
+            Fabric->Submit(FamineEvent);
         }
         else if (!bFamineNow) {
             F->bFamineActive = false;
@@ -1103,7 +1070,7 @@ void FMythicWorldSimThread::TickHistoryAppend() {
             WeaknessEvent.PrimaryFaction = FId;
             WeaknessEvent.Significance = 0.3f;
             WeaknessEvent.CategoryFlags = EMythicEventCategory::Diplomacy | EMythicEventCategory::Combat;
-            Fabric->AppendEvent(WeaknessEvent);
+            Fabric->Submit(WeaknessEvent);
         }
         else if (!bWeakNow) {
             F->bWeaknessActive = false;

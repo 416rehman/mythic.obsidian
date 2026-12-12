@@ -481,8 +481,6 @@ void UMythicLifeComponent::ServerReviveFromDowned() {
             }
             MercyAction.ActionTag = TAG_LIVINGWORLD_ACTION_MERCY_TEND;
             MercyAction.CategoryFlags = EMythicEventCategory::Social;
-            MercyAction.Significance = 1.0f;
-            MercyAction.MoralVector = MercyVector;
             ActionSub->SubmitAction(MercyAction);
         }
 
@@ -885,7 +883,6 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
     KillAction.PerpPlayerKey = KillerKey;
     KillAction.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL;
     KillAction.CategoryFlags = EMythicEventCategory::Combat | EMythicEventCategory::Death;
-    KillAction.Significance = 1.0f;
     if (bKilledByOther && VictimNpc) {
         if (!CrimeJurisdiction.IsValid()) {
             KillAction.CrimeJurisdictionOverride = ResolveViolenceJurisdiction(LivingWorld, DeathTransform.GetLocation(), VictimFaction);
@@ -1459,8 +1456,6 @@ void UMythicLifeComponent::RecordViolenceDamage(AActor *Instigator, bool bLethal
     Encounter.LastTerritorialRuling = TerritorialRuling;
     Encounter.LastCommandRuling = CommandRuling;
     if (IsTerritorialViolenceCrime(Attack) || Command.Verdict == EMythicFactionLawVerdict::Crime) {
-        Attack.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Violence)] = 0.45f;
-        Attack.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Mercy)] = -0.25f;
         ActionEvents->SubmitAction(Attack);
     } else {
         ActionEvents->RecordViolenceDecision(Attack);

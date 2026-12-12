@@ -3557,8 +3557,6 @@ void AMythicPlayerController::CheckZoneEntry() {
                 Trespass.OverrideCell = Cell;
                 Trespass.ActionTag = TAG_LIVINGWORLD_ACTION_PROPERTY_TRESPASS;
                 Trespass.CategoryFlags = EMythicEventCategory::Social;
-                Trespass.Significance = 0.3f;
-                Trespass.MoralVector = FMythicMoralSignature::MakeTrespassActionMoralVector();
                 if (PS) {
                     Trespass.PerpPlayerKey = PS->GetCanonicalPlayerKey();
                 }

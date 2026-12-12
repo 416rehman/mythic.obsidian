@@ -145,7 +145,7 @@ void UMythicSchemeEngine::GenerateSchemes() {
         NewScheme.Progress = 0.0f;
         NewScheme.ProgressRate = CalculateProgressRate(NewScheme, FIdx);
         NewScheme.DetectionRisk = CalculateDetectionRisk(NewScheme, TargetFaction.Index);
-        NewScheme.StartGameTime = 0.0;
+        NewScheme.StartGameTime = Fabric ? Fabric->GetSimulationTime() : 0.0;
 
         if (SchemeType == EMythicSchemeType::TerritoryReclaim && TerritoryGrid) {
             TerritoryGrid->GetSimulatedFactionCells(TargetFaction, 1, TargetCells);
@@ -397,7 +397,7 @@ void UMythicSchemeEngine::ExecuteScheme(FMythicScheme &Scheme) {
             break;
         }
 
-        Fabric->AppendEvent(Event);
+        Fabric->Submit(Event);
     }
 
     UE_LOG(LogMythScheme, Log,
@@ -425,7 +425,7 @@ void UMythicSchemeEngine::OnSchemeDiscovered(FMythicScheme &Scheme) {
         Event.CategoryFlags = EMythicEventCategory::Scheme | EMythicEventCategory::Diplomacy;
         Event.EventTag = TAG_LIVINGWORLD_EVENT_SCHEME_DISCOVERED;
 
-        Fabric->AppendEvent(Event);
+        Fabric->Submit(Event);
     }
 
     UE_LOG(LogMythScheme, Log,

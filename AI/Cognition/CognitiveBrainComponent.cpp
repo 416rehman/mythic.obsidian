@@ -2,6 +2,8 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
@@ -51,6 +53,7 @@ void UMythicCognitiveBrainComponent::BeginPlay() {
         return;
     }
 
+    BeliefWindow = GetDefault<UMythicClockSettings>()->BeliefWindowSeconds;
     Beliefs.Reserve(MaxBeliefsPerNPC);
     LastDesires.Reserve(DesireTypeCount);
 
@@ -344,7 +347,7 @@ void UMythicCognitiveBrainComponent::Think() {
         return;
     }
 
-    const double WorldTime = GetWorld()->GetTimeSeconds();
+    const double WorldTime = UMythicClockSubsystem::Now(*GetWorld());
 
     if (SourceEntity.IsSet()) {
         if (UMassEntitySubsystem *Ess = UWorld::GetSubsystem<UMassEntitySubsystem>(GetWorld())) {
@@ -445,7 +448,7 @@ void UMythicCognitiveBrainComponent::UpdateBeliefs(double WorldTime) {
     TArray<FMythicWorldEvent> NearbyEvents;
     CausalFabric->QueryEventsByCell(
         HomeCell,
-        WorldTime - 120.0,
+        WorldTime - BeliefWindow,
         WorldTime,
         8,
         NearbyEvents);

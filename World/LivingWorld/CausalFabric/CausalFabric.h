@@ -2,11 +2,19 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Templates/PimplPtr.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/Entity/MythicEntityId.h"
 #include "CausalFabric.generated.h"
 
+
+UENUM()
+enum class EMythicRecordRetention : uint8 {
+    Never,
+    Hot,
+    Summary
+};
 
 USTRUCT()
 struct MYTHIC_API FMythicWorldEvent {
@@ -15,6 +23,8 @@ struct MYTHIC_API FMythicWorldEvent {
     uint32 EventId = 0;
 
     uint32 ParentEventId = 0;
+
+    FGuid IncidentId;
 
     double WorldTime = 0.0;
 
@@ -47,6 +57,10 @@ struct MYTHIC_API FMythicWorldEvent {
     EMythicActionCategory ActionCategory = EMythicActionCategory::Melee;
 
     uint8 VisibilityGroup = 0;
+
+    EMythicRecordRetention Retention = EMythicRecordRetention::Summary;
+    bool bRetainSubject = true;
+    const FMythicEntityId &Subject() const;
 };
 
 namespace EMythicEventCategory {
@@ -63,13 +77,29 @@ namespace EMythicEventCategory {
     constexpr uint16 Encounter = 1 << 10;
 }
 
-
-struct FMythicCellEventRange {
-    int32 OldestIndex = -1;
-
-    int32 Count = 0;
+enum class EMythicRecordReader : uint8 {
+    Chronicle,
+    EmergentQuests,
+    Count
 };
 
+/** Authority-only totals for one subject, faction, cell and event tag. */
+struct FMythicWorldEventSummary {
+    FMythicCellCoord Cell;
+    FMythicEntityId Subject;
+    FMythicFactionId Faction;
+    FGameplayTag EventTag;
+    uint32 FirstEventId = 0;
+    uint32 LastEventId = 0;
+    uint32 Count = 0;
+    double LastWorldTime = 0.;
+    double TotalSignificance = 0.;
+    float LastSignificance = 0.f;
+    uint8 VisibilityGroup = 0;
+};
+
+struct FMythicWorldRecordPublication;
+struct FMythicWorldRecordIntake;
 
 UCLASS()
 class MYTHIC_API UMythicCausalFabric : public UObject {
@@ -78,15 +108,36 @@ class MYTHIC_API UMythicCausalFabric : public UObject {
 public:
     void Initialize(int32 InCapacity);
 
+    uint32 Submit(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr);
 
-    uint32 AppendEvent(const FMythicWorldEvent &Event);
+    void BindWorld(UWorld *World);
+    FSimpleDelegate OnPausedFrame;
+    void BeginSimulationTick(TOptional<double> Due = {});
+    double GetSimulationTime() const;
 
     void CommitWrites();
 
+    TOptional<FMythicWorldEvent> GetEvent(uint32 EventId) const;
 
-    const FMythicWorldEvent *GetEvent(uint32 EventId) const;
+    /** Reads committed events oldest first, advances through the last result and returns the count lost to retention. */
+    uint32 ReadSince(uint32 &LastEventId, TArray<FMythicWorldEvent> &OutEvents, int32 MaxResults = MAX_int32) const;
+
+    /** Game-thread readers resume from the world save. Summaries cover only missed rows retained for this reader. */
+    uint32 ReadSince(EMythicRecordReader Reader, TArray<FMythicWorldEvent> &OutEvents,
+                     TArray<FMythicWorldEventSummary> &OutSummaries, int32 MaxResults = MAX_int32) const;
+
+    void GetCompactedSummaries(TArray<FMythicWorldEventSummary> &OutSummaries) const;
 
     TArray<FMythicWorldEvent> GetRecentEvents(int32 MaxCount) const;
+
+    void GetRecentPublicEvents(uint16 CategoryMask, float MinSignificance, int32 MaxResults,
+                               TArray<FMythicWorldEvent> &OutEvents) const;
+
+    void QueryEventsByTag(const FGameplayTag &Tag, double MinWorldTime, double MaxWorldTime,
+                          int32 MaxResults, TArray<FMythicWorldEvent> &OutEvents) const;
+
+    void QueryEventsBySubject(const FMythicEntityId &Subject, double MinWorldTime, double MaxWorldTime,
+                              int32 MaxResults, TArray<FMythicWorldEvent> &OutEvents) const;
 
     void QueryEventsByCell(
         const FMythicCellCoord &Cell,
@@ -102,45 +153,27 @@ public:
         int32 MaxResults,
         TArray<FMythicWorldEvent> &OutEvents) const;
 
-    uint32 GetTotalEventCount() const { return NextEventId.load(std::memory_order_relaxed); }
+    uint32 GetTotalEventCount() const;
 
-    int32 GetCapacity() const { return Capacity; }
-
-    mutable FRWLock FabricLock;
+    int32 GetCapacity() const;
 
     void QueryEventsByFaction(
         const FMythicFactionId &Faction,
         TArray<FMythicWorldEvent> &OutEvents,
         int32 MaxResults) const;
 
-
     virtual void Serialize(FArchive &Ar) override;
 
 private:
-    int32 Capacity = 0;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend struct FMythicWorldClockFixture;
+#endif
+    void CompactPublishedEvents();
+    void ResetIntake();
+    void FlushIntake();
+    void PublishFrame(UWorld *World, ELevelTick TickType, float DeltaSeconds);
+    uint32 AppendEvent(const FMythicWorldEvent &Event);
 
-    std::atomic<uint32> NextEventId{1};
-
-    TArray<FMythicWorldEvent> WriteBuffer;
-
-    TArray<FMythicWorldEvent> ReadBuffer;
-
-    TMap<FMythicCellCoord, TArray<uint32>> WriteSpatialIndex;
-
-    TMap<FMythicCellCoord, TArray<uint32>> ReadSpatialIndex;
-
-    int32 WriteHead = 0;
-
-    int32 WriteCount = 0;
-
-    int32 ReadHead = 0;
-
-    int32 ReadCount = 0;
-
-    uint32 BaseEventId = 1;
-
-    uint32 ReadBaseEventId = 1;
-    uint32 ReadNewestEventId = 0;
-
-    int32 EventIdToIndex(uint32 EventId, int32 HeadPos, int32 Count) const;
+    TPimplPtr<FMythicWorldRecordIntake> Intake;
+    TPimplPtr<FMythicWorldRecordPublication> Publication;
 };

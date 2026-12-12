@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Bounty/MythicBountySubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -101,7 +102,7 @@ void UMythicBountySubsystem::HandleBountyCheck() {
     if (!World) {
         return;
     }
-    const double Now = World->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*World);
 
     RefreshHunterPursuit();
     ProcessDueDispatches(Now);
@@ -423,7 +424,6 @@ void UMythicBountySubsystem::SubmitBountyChronicle(FMythicFactionId Faction, APa
     Event.EventTag = bDispatched ? TAG_LIVINGWORLD_EVENT_SCHEME_COMPLETED : TAG_LIVINGWORLD_EVENT_SCHEME_DISCOVERED;
     Event.PrimaryFaction = Faction;
     Event.Cell = Cell;
-    Event.WorldTime = World ? World->GetTimeSeconds() : 0.0;
     Event.Significance = bDispatched ? 0.75f : 0.6f;
     Event.CategoryFlags = EMythicEventCategory::Scheme;
     LWS->SubmitWorldEvent(Event);

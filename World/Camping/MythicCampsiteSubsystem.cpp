@@ -1,5 +1,6 @@
 
 #include "World/Camping/MythicCampsiteSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/Camping/MythicCampComponent.h"
 #include "World/Camping/MythicCampfireComponent.h"
@@ -67,7 +68,7 @@ bool UMythicCampsiteSubsystem::IsAuthority() const {
 
 double UMythicCampsiteSubsystem::Now() const {
     const UWorld *World = GetWorld();
-    return World ? World->GetTimeSeconds() : 0.0;
+    return World ? UMythicClockSubsystem::Now(*World) : 0.0;
 }
 
 
@@ -519,7 +520,6 @@ void UMythicCampsiteSubsystem::SubmitCampChronicle(const FVector &NearLocation, 
     FMythicWorldEvent Event;
     Event.EventTag = bDispatched ? TAG_LIVINGWORLD_EVENT_SCHEME_COMPLETED : TAG_LIVINGWORLD_EVENT_SCHEME_DISCOVERED;
     Event.Cell = Cell;
-    Event.WorldTime = World ? World->GetTimeSeconds() : 0.0;
     Event.Significance = bDispatched ? 0.7f : 0.55f;
     Event.CategoryFlags = EMythicEventCategory::Scheme;
     LWS->SubmitWorldEvent(Event);

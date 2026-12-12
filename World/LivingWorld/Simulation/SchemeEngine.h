@@ -38,6 +38,9 @@ public:
     virtual void Serialize(FArchive &Ar) override;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicClockSimEventReachesBeliefTest;
+#endif
 
     using FEligibleTypes = TArray<EMythicSchemeType, TInlineAllocator<SchemeTypeCount>>;
 

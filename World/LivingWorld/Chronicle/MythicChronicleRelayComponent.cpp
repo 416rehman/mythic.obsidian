@@ -3,6 +3,7 @@
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
 #include "GameFramework/Actor.h"
 #include "Engine/GameInstance.h"
+#include "Settings/MythicWorldRecordSettings.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
 
@@ -21,36 +22,40 @@ void UMythicChronicleRelayComponent::BeginPlay() {
     if (!Chronicle) {
         return;
     }
-    Chronicle->OnChronicleEntry.AddDynamic(this, &UMythicChronicleRelayComponent::HandleChronicleEntry);
-    ReplicatedChronicle = Chronicle->GetRecentChronicle(MaxRelayEntries);
+    MaxRelayEntries = GetDefault<UMythicWorldRecordSettings>()->ChronicleLimit;
+    Chronicle->OnProjectionUpdate.AddUObject(this, &ThisClass::UpdateProjection);
+    ReplicatedChronicle = Chronicle->MakeProjection();
 }
 
 void UMythicChronicleRelayComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     if (GetOwner() && GetOwner()->HasAuthority()) {
         if (UMythicWorldChronicleSubsystem *Chronicle = ResolveChronicle()) {
-            Chronicle->OnChronicleEntry.RemoveDynamic(this, &UMythicChronicleRelayComponent::HandleChronicleEntry);
+            Chronicle->OnProjectionUpdate.RemoveAll(this);
         }
     }
     Super::EndPlay(EndPlayReason);
 }
 
-void UMythicChronicleRelayComponent::HandleChronicleEntry(const FMythicChronicleEntry &Entry) {
-    ReplicatedChronicle.Add(Entry);
-    if (ReplicatedChronicle.Num() > MaxRelayEntries) {
-        ReplicatedChronicle.RemoveAt(0, ReplicatedChronicle.Num() - MaxRelayEntries, EAllowShrinking::No);
+void UMythicChronicleRelayComponent::UpdateProjection(
+    const FGuid &Revision, uint32 ExpiredThrough, TConstArrayView<FMythicChronicleEntry> Changes) {
+    if (ReplicatedChronicle.Revision != Revision) {
+        ReplicatedChronicle.Revision = Revision;
+        ReplicatedChronicle.Oldest = 0;
+        ReplicatedChronicle.Entries.Reset(Changes.Num());
+        ReplicatedChronicle.Entries.Append(Changes.GetData(), Changes.Num());
+        ReplicatedChronicle.VisibleCount = Changes.Num();
+        GetOwner()->ForceNetUpdate();
+        return;
+    }
+    ReplicatedChronicle.ExpireThrough(ExpiredThrough);
+    for (int32 Index = FMath::Max(0, Changes.Num() - MaxRelayEntries); Index < Changes.Num(); ++Index) {
+        ReplicatedChronicle.Append(Changes[Index], MaxRelayEntries);
     }
 }
 
 void UMythicChronicleRelayComponent::OnRep_ReplicatedChronicle() {
-    UMythicWorldChronicleSubsystem *Chronicle = ResolveChronicle();
-    if (!Chronicle) {
-        return;
-    }
-    for (const FMythicChronicleEntry &Entry : ReplicatedChronicle) {
-        if (Entry.Sequence > LastIngestedSequence) {
-            Chronicle->IngestReplicatedEntry(Entry);
-            LastIngestedSequence = Entry.Sequence;
-        }
+    if (auto *Chronicle = ResolveChronicle()) {
+        Chronicle->IngestReplicatedProjection(*this);
     }
 }
 

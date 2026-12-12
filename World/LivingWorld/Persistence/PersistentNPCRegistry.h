@@ -7,10 +7,10 @@
 
 class UMythicLivingWorldSubsystem;
 
-/** Sticky save-backed ownership that must outlive disconnected runtime owners. */
 enum class EMythicEntityIdentityRetention : uint8 {
     None = 0,
     LearnedDossier = 1 << 0,
+    PermanentDeath = 1 << 1,
 };
 ENUM_CLASS_FLAGS(EMythicEntityIdentityRetention);
 
@@ -42,9 +42,9 @@ struct MYTHIC_API FMythicPersistentEntityIdentityRecord {
     EMythicEntityIdentityProvenance Provenance = EMythicEntityIdentityProvenance::Invalid;
 
     uint64 AllocationSequence = 0;
-
-    /** Sticky durable ownership; transient owners such as parties and faction roles are queried transactionally. */
     EMythicEntityIdentityRetention Retention = EMythicEntityIdentityRetention::None;
+
+    bool IsPermaDead() const { return EnumHasAnyFlags(Retention, EMythicEntityIdentityRetention::PermanentDeath); }
 };
 
 struct MYTHIC_API FMythicResidentPossession {
@@ -66,7 +66,7 @@ struct MYTHIC_API FMythicResidentRecord {
     bool bPossessionsClaimed = false;
 };
 
-/** Permanent-death tombstone keyed only by canonical authority identity. */
+/** Death details for persistent NPCs. The identity owns terminal status. */
 USTRUCT()
 struct MYTHIC_API FMythicPersistentDeathRecord {
     GENERATED_BODY()
@@ -94,7 +94,7 @@ class MYTHIC_API UMythicPersistentNPCRegistry : public UObject {
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 4;
+    static constexpr int32 SaveVersion = 5;
 
     /** Allocates and records a fresh canonical LivingWorld identity; invalid provenance fails closed. */
     FMythicEntityId AllocateEntityIdentity(
@@ -112,6 +112,8 @@ public:
     void AppendResidentItemAssets(TArray<FSoftObjectPath> &OutPaths) const;
     void UpdateResidentCell(const FMythicEntityId &EntityId, const FMythicCellCoord &Cell);
     bool MarkResidentPossessionsClaimed(const FMythicEntityId &EntityId);
+
+    bool KeepsHistory(const FMythicPersistentEntityIdentityRecord &Identity) const;
 
     /** Returns the immutable authority record for EntityId, or null for invalid/unregistered IDs. */
     const FMythicPersistentEntityIdentityRecord *FindIdentityRecord(
@@ -142,7 +144,8 @@ public:
 
     /** Returns true when the exact canonical entity has a permanent-death tombstone. */
     bool IsPermaDead(const FMythicEntityId &EntityId) const {
-        return EntityId.IsValid() && DeadEntityIds.Contains(EntityId);
+        const auto *Record = FindIdentityRecord(EntityId);
+        return Record && Record->IsPermaDead();
     }
 
     /** Allocates a persisted deterministic-generation serial. It is not an entity identity. */
@@ -153,14 +156,13 @@ public:
         return IdentityRecords;
     }
 
-    /** Returns all permanent-death tombstones in commit order. */
-    const TArray<FMythicPersistentDeathRecord> &GetDeathRecords() const { return DeathRecords; }
+    const TArray<FMythicPersistentDeathRecord> &GetDeathRecords() const { return PersistentDeaths; }
 
     /** Returns the number of canonical identities known by the authority registry. */
     int32 GetIdentityCount() const { return IdentityRecords.Num(); }
 
-    /** Returns the number of permanent-death tombstones. */
-    int32 GetDeathCount() const { return DeadEntityIds.Num(); }
+    /** Includes terminal identities whose detail has passed into World Record. */
+    int32 GetDeathCount() const { return PermanentDeathCount; }
 
     virtual void Serialize(FArchive &Ar) override;
 
@@ -178,8 +180,8 @@ private:
     TArray<FMythicPersistentEntityIdentityRecord> IdentityRecords;
     TMap<FMythicEntityId, int32> IdentityRecordIndex;
 
-    TSet<FMythicEntityId> DeadEntityIds;
-    TArray<FMythicPersistentDeathRecord> DeathRecords;
+    int32 PermanentDeathCount = 0;
+    TArray<FMythicPersistentDeathRecord> PersistentDeaths;
     TMap<FMythicEntityId, FMythicResidentRecord> Residents;
     TMap<FMythicEntityId, FMythicResidentRecord> TemporaryNpcInventories;
     TMap<FMythicCellCoord, TArray<FMythicEntityId>> ResidentsByHome;

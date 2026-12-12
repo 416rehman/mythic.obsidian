@@ -187,32 +187,13 @@ struct MYTHIC_API FMythicMoralSignature {
         return EMythicMoralSeverity::Ignore;
     }
 
-    static FMythicMoralAction MakeKillActionMoralVector() {
-        FMythicMoralAction V;
-        V.AxisValues[static_cast<int32>(EMythicMoralAxis::Violence)] = 0.9f;
-        V.AxisValues[static_cast<int32>(EMythicMoralAxis::Mercy)] = -0.5f;
-        return V;
-    }
+    static FMythicMoralAction MakeKillActionMoralVector();
 
-    static FMythicMoralAction MakeMercyActionMoralVector() {
-        FMythicMoralAction V;
-        V.AxisValues[static_cast<int32>(EMythicMoralAxis::Mercy)] = 0.8f;
-        V.AxisValues[static_cast<int32>(EMythicMoralAxis::Violence)] = -0.3f;
-        return V;
-    }
+    static FMythicMoralAction MakeMercyActionMoralVector();
 
-    static FMythicMoralAction MakeTrespassActionMoralVector() {
-        FMythicMoralAction V;
-        V.AxisValues[static_cast<int32>(EMythicMoralAxis::Authority)] = -0.4f;
-        V.AxisValues[static_cast<int32>(EMythicMoralAxis::Loyalty)] = -0.2f;
-        return V;
-    }
+    static FMythicMoralAction MakeTrespassActionMoralVector();
 
-    static FMythicMoralAction MakeTheftActionMoralVector() {
-        FMythicMoralAction V;
-        V.AxisValues[static_cast<int32>(EMythicMoralAxis::Theft)] = 0.7f;
-        return V;
-    }
+    static FMythicMoralAction MakeTheftActionMoralVector();
 
     void GetMeanVector(float OutVector[MoralAxisCount]) const {
         for (int32 i = 0; i < MoralAxisCount; ++i) {

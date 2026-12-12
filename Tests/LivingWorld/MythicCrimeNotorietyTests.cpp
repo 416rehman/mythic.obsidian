@@ -4,6 +4,7 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Engine/World.h"
@@ -296,9 +297,11 @@ bool FMythicIndependentFactionWitnessReviewTest::RunTest(const FString &Paramete
         return false;
     }
 
+    auto *Identities = LivingWorld->GetPersistentNPCRegistry();
     FMythicActionEvent Attack;
     Attack.IncidentId = FGuid::NewGuid();
-    Attack.SubjectEntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    Attack.SubjectEntityId = Identities->AllocateEntityIdentity(Identities->AllocateNameSeedSerial(),
+        EMythicEntityIdentityProvenance::Encounter);
     Attack.OverrideCell = FMythicCellCoord(7, 12);
     Attack.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
     Attack.CrimeKind = EMythicCrimeKind::Assault;
@@ -347,7 +350,8 @@ bool FMythicIndependentFactionWitnessReviewTest::RunTest(const FString &Paramete
     TestEqual(TEXT("The other jurisdiction remains unwitnessed"), Reviews[0].CommandReport.Outcome, EMythicViolenceReportOutcome::NoWitness);
 
     Attack.IncidentId = FGuid::NewGuid();
-    Attack.SubjectEntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    Attack.SubjectEntityId = Identities->AllocateEntityIdentity(Identities->AllocateNameSeedSerial(),
+        EMythicEntityIdentityProvenance::Encounter);
     Law.SubjectEntityId = Attack.SubjectEntityId;
     Law.Command.Verdict = EMythicFactionLawVerdict::Allow;
     Law.Command.CrimeKind = EMythicCrimeKind::None;

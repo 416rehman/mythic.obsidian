@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "Engine/World.h"
@@ -42,7 +43,7 @@ void UMythicDossierComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) 
 
 double UMythicDossierComponent::NowSeconds() const {
     const UWorld *World = GetWorld();
-    return World ? World->GetTimeSeconds() : 0.0;
+    return World ? UMythicClockSubsystem::Now(*World) : 0.0;
 }
 
 void UMythicDossierComponent::HandleRelationChanged(const FMythicNpcRelation &Relation, EMythicNpcInteraction Interaction) {

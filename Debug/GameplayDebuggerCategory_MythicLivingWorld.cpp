@@ -33,6 +33,7 @@
 #include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
 
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -1157,6 +1158,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     const float HystM = Settings ? Settings->SignificanceHysteresisMargin : 0.1f;
 
     const double WorldTime = World->GetTimeSeconds();
+    const double RecordTime = UMythicClockSubsystem::Now(*World);
     const APawn* PlayerPawn = OwnerPC->GetPawn();
     const FVector ObserverLocation = PlayerPawn ? PlayerPawn->GetActorLocation() : OwnerPC->GetFocalLocation();
 
@@ -2114,7 +2116,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 if (ShapesDrawn >= GMaxShapes) {
                     break;
                 }
-                if (WorldTime - Crime.WorldTime > CrimeMarkerLifetime || (CrimeFilter && Crime.Kind != CrimeKinds[CrimeFilter])
+                if (RecordTime - Crime.WorldTime > CrimeMarkerLifetime || (CrimeFilter && Crime.Kind != CrimeKinds[CrimeFilter])
                     || !IsWithinMarkerRange(ObserverLocation, Grid->CellToWorld(Crime.Cell))) {
                     continue;
                 }
@@ -2134,13 +2136,13 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     const int32 BeforeThreats = ShapesDrawn;
     if (bShowThreats && PublicThreats) {
         int32 Markers = 0;
-        PublicThreats->VisitDefenseMarkers(WorldTime, ThreatFilter != 2, ThreatFilter != 1, [&](const auto& Resolution) {
+        PublicThreats->VisitDefenseMarkers(RecordTime, ThreatFilter != 2, ThreatFilter != 1, [&](const auto& Resolution) {
             if (ShapesDrawn >= GMaxShapes || Markers >= MarkerFilter.GetBudget()) {
                 return false;
             }
             const bool bOpen = Resolution.Outcome == EMythicPublicDefenseOutcome::Active
                 || Resolution.Outcome == EMythicPublicDefenseOutcome::AwaitingWitness;
-            if ((!bOpen && WorldTime - Resolution.WorldTime > CrimeMarkerLifetime)
+            if ((!bOpen && RecordTime - Resolution.WorldTime > CrimeMarkerLifetime)
                 || !IsWithinMarkerRange(ObserverLocation, Resolution.Location)) {
                 return true;
             }
@@ -2572,12 +2574,12 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             const int32 Start = FMath::Max(0, Records.Num() - 10);
             for (int32 i = Records.Num() - 1; i >= Start; --i) {
                 const FMythicPersistentDeathRecord &Rec = Records[i];
-                const double Age = WorldTime - Rec.DeathTime;
+                const double Age = RecordTime - Rec.DeathTime;
                 Detail += FString::Printf(TEXT("  {grey}[X]{white} %s F%d @ (%d,%d) {grey}%.0fs ago{white}\n"),
                                           *Rec.RoleTag.GetTagName().ToString(), Rec.Faction.Index, Rec.DeathCell.X, Rec.DeathCell.Y, Age);
             }
             if (Records.Num() == 0) {
-                Detail += TEXT("{grey}(no permadeaths recorded)\n");
+                Detail += TEXT("{grey}(no persistent death details)\n");
             }
         }
         break;
@@ -2732,7 +2734,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             const int32 Start = FMath::Max(0, Queue.PendingReports.Num() - 16);
             for (int32 i = Queue.PendingReports.Num() - 1; i >= Start; --i) {
                 const FMythicCrimeRecord &Cr = Queue.PendingReports[i];
-                const double Age = WorldTime - Cr.WorldTime;
+                const double Age = RecordTime - Cr.WorldTime;
                 Detail += FString::Printf(TEXT("  %s%s{white} F%d>F%d @(%d,%d) wit %d hops %d conf {yellow}%.2f{white} %s {grey}%.0fs ago{white}\n"),
                                           MoralSeverityTint(Cr.Severity), MoralSeverityName(Cr.Severity),
                                           Cr.PerpFaction.Index, Cr.ViolatedFaction.Index, Cr.Cell.X, Cr.Cell.Y,
@@ -2941,7 +2943,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 double CooldownLeft = 0.0;
                 if (const UMythicDesignerSpawnerRegistry *Reg = LW->GetDesignerSpawnerRegistry()) {
                     if (const FMythicDesignerSpawnerState *St = Reg->Find(Sp->DesignerId)) {
-                        CooldownLeft = FMath::Max(0.0, (St->LastDeathTime + Sp->RespawnCooldownSeconds) - WorldTime);
+                        CooldownLeft = FMath::Max(0.0, (St->LastDeathTime + Sp->RespawnCooldownSeconds) - RecordTime);
                     }
                 }
                 const bool bAtCap = Live >= Sp->MaxConcurrent;

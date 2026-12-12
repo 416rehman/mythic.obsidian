@@ -1,4 +1,5 @@
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "AbilitySystemComponent.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
@@ -230,7 +231,7 @@ bool UMythicFactionLawSubsystem::IssuePlayerServiceOrder(AMythicNPCCharacter *Is
         DesignatedId = DesignatedTarget->GetNPCDataRef().EntityId;
     }
 
-    const double Now = World->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*World);
     for (auto It = ServiceOrders.CreateIterator(); It; ++It) {
         if (It.Value().ExpiresAt <= Now) {
             It.RemoveCurrent();
@@ -295,7 +296,7 @@ bool UMythicFactionLawSubsystem::GrantMissionExemption(AMythicNPCCharacter *Issu
         DesignatedId = DesignatedTarget->GetNPCDataRef().EntityId;
     }
 
-    const double Now = World->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*World);
     MissionExemptions.RemoveAll([Now](const FMissionExemption &Entry) { return Entry.ExpiresAt <= Now || !Entry.Quest.IsValid(); });
     FMissionExemption *Entry = MissionExemptions.FindByPredicate([&](const FMissionExemption &Existing) {
         return Existing.Faction == IssuerFaction && Existing.PlayerKey == PlayerKey && Existing.Quest.Get() == Quest
@@ -362,7 +363,7 @@ bool UMythicFactionLawSubsystem::IssueQuestAuthorization(AMythicNPCCharacter *Is
         }
     }
 
-    const double Now = World->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*World);
     for (auto It = ServiceOrders.CreateIterator(); It; ++It) {
         if (It.Value().ExpiresAt <= Now || It.Value().SourceQuest.IsStale()) {
             It.RemoveCurrent();
@@ -420,7 +421,7 @@ bool UMythicFactionLawSubsystem::HasQuestAuthorization(const AMythicPlayerState 
     if (PlayerKey.IsEmpty() || !HasActiveQuest(*Player, &Quest)) {
         return false;
     }
-    const double Now = World->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*World);
     if (Quest.FactionAuthorization.ServiceKind != EMythicFactionServiceKind::None) {
         const FServiceOrder *Order = ServiceOrders.Find(PlayerKey);
         return Order && Order->SourceQuest.Get() == &Quest && Order->ExpiresAt > Now;
@@ -439,7 +440,7 @@ FMythicFactionLawDecision UMythicFactionLawSubsystem::Evaluate(const FMythicFact
     const UMythicFactionDatabase *Factions = FindLawFactionDatabase(World);
     const UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
     const AMythicPlayerState *Player = Registry ? Registry->GetPlayerStateForKey(Context.PerpPlayerKey) : nullptr;
-    const double Now = World->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*World);
     const FServiceOrder *Order = Player ? ServiceOrders.Find(Context.PerpPlayerKey) : nullptr;
     if (Order && (Order->ExpiresAt <= Now || (Order->SourceQuest.IsStale()
         || (Order->SourceQuest.IsValid() && !HasActiveQuest(*Player, Order->SourceQuest.Get()))))) {

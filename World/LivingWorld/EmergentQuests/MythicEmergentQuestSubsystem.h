@@ -5,6 +5,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "Engine/TimerHandle.h"
 #include "GameplayTagContainer.h"
+#include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/EmergentQuests/MythicEmergentQuestRules.h"
 #include "MythicEmergentQuestSubsystem.generated.h"
@@ -13,7 +14,6 @@ class UMythicLivingWorldSubsystem;
 class UObjectiveDefinition;
 class UObjectiveTracker;
 class AMythicPlayerController;
-struct FMythicWorldEvent;
 
 UCLASS()
 class MYTHIC_API UMythicEmergentQuestSubsystem : public UWorldSubsystem {
@@ -51,8 +51,9 @@ private:
     FDelegateHandle CommitHandle;
     FTimerHandle CleanupTimerHandle;
 
-    uint32 LastSeenEventId = 0;
-    bool bSeeded = false;
+    TArray<FMythicWorldEvent> Fresh;
+    TArray<FMythicWorldEventSummary> Missed;
+    TArray<FGameplayTag> ActiveKinds;
 
     TArray<FMythicEmergentQuestRule> RulePool;
 

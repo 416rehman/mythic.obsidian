@@ -81,6 +81,7 @@ void UMythicClockSubsystem::Restore(double WorldTime, bool bPaused) {
     if (World->GetNetMode() == NM_Client || !FMath::IsFinite(WorldTime) || WorldTime < 0.0) {
         return;
     }
+    RebaseCadences(GetWorldTime(), WorldTime);
     Anchor.bPaused = bPaused;
     const double Elapsed = bUseRateCurve ? Settings->ConvertSeconds(WorldTime, true) : WorldTime;
     Anchor.Epoch = bPaused ? WorldTime : Elapsed - ServerSeconds(*World);
@@ -95,8 +96,10 @@ void UMythicClockSubsystem::Restore(double WorldTime, bool bPaused) {
 
 void UMythicClockSubsystem::ReceiveAnchor(const FMythicClockAnchor &Replicated) {
     if (GetWorld()->GetNetMode() == NM_Client) {
+        const double Previous = GetWorldTime();
         Anchor = Replicated;
         LastTime = 0.0;
+        RebaseCadences(Previous, GetWorldTime());
     }
 }
 
@@ -166,6 +169,23 @@ void UMythicClockSubsystem::Cancel(uint64 Handle) {
     }
 }
 
+void UMythicClockSubsystem::RebaseCadences(double Previous, double Current) {
+    if (Current >= Previous) {
+        return;
+    }
+    // Rolling back a save must not strand recurring jobs in the discarded future.
+    auto Shift = [&](TArray<FDeadline> &Queue) {
+        for (FDeadline &Entry : Queue) {
+            if (Entry.Cadence != INDEX_NONE) {
+                Entry.At = Current + FMath::Max(Entry.At - Previous, 0.0);
+            }
+        }
+    };
+    Shift(Deadlines);
+    Shift(Deferred);
+    Deadlines.Heapify();
+}
+
 void UMythicClockSubsystem::RunDue(double NowSeconds) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicClock_Deadlines);
     const ENetMode Mode = GetWorld()->GetNetMode();
@@ -174,7 +194,7 @@ void UMythicClockSubsystem::RunDue(double NowSeconds) {
         Remaining.Add(Mode == NM_Client ? Row.ClientBudget : Mode == NM_DedicatedServer ? Row.ServerBudget : Row.HostBudget);
     }
     const uint64 StartHandle = LastHandle;
-    while (!Deadlines.IsEmpty() && Deadlines.HeapTop().At <= NowSeconds) {
+    while (!IsPaused() && !Deadlines.IsEmpty() && Deadlines.HeapTop().At <= NowSeconds) {
         FDeadline Entry;
         Deadlines.HeapPop(Entry, EAllowShrinking::No);
         if (!Entry.Callback.IsBound()) {

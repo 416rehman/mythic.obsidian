@@ -304,7 +304,6 @@ void UMythicApexHuntSubsystem::SubmitApexChronicle(const FVector &NearLocation, 
     FMythicWorldEvent Event;
     Event.EventTag = bCompleted ? TAG_LIVINGWORLD_EVENT_SCHEME_COMPLETED : TAG_LIVINGWORLD_EVENT_SCHEME_DISCOVERED;
     Event.Cell = Cell;
-    Event.WorldTime = World ? World->GetTimeSeconds() : 0.0;
     Event.Significance = bCompleted ? 0.65f : 0.55f;
     Event.CategoryFlags = EMythicEventCategory::Scheme;
     LWS->SubmitWorldEvent(Event);

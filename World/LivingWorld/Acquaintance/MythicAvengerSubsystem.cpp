@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Acquaintance/MythicAvengerSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -133,7 +134,7 @@ void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(uint32 VictimNameHash, con
         }
     }
 
-    const double Now = World->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*World);
     const double *Last = LastDispatchTime.Find(PlayerKey);
     const double TimeSinceLast = Last ? (Now - *Last) : TNumericLimits<double>::Max();
     const int32 LiveAvengers = CountLiveAvengers(PlayerKey);
@@ -174,7 +175,7 @@ void UMythicAvengerSubsystem::HandleAvengerCheck() {
         return;
     }
     RefreshAvengerPursuit();
-    ProcessDueDispatches(World->GetTimeSeconds());
+    ProcessDueDispatches(UMythicClockSubsystem::Now(*World));
 }
 
 void UMythicAvengerSubsystem::ProcessDueDispatches(double Now) {
@@ -354,7 +355,6 @@ void UMythicAvengerSubsystem::SubmitAvengerChronicle(FMythicFactionId Faction, A
     Event.EventTag = bDispatched ? TAG_LIVINGWORLD_EVENT_SCHEME_COMPLETED : TAG_LIVINGWORLD_EVENT_SCHEME_DISCOVERED;
     Event.PrimaryFaction = Faction;
     Event.Cell = Cell;
-    Event.WorldTime = World ? World->GetTimeSeconds() : 0.0;
     Event.Significance = bDispatched ? 0.7f : 0.55f;
     Event.CategoryFlags = EMythicEventCategory::Scheme;
     LWS->SubmitWorldEvent(Event);

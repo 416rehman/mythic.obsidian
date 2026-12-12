@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/EmergentQuests/MythicEmergentQuestSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -237,40 +238,31 @@ void UMythicEmergentQuestSubsystem::HandleWorldSimCommitted() {
         return;
     }
 
-    const uint32 NewestId = Fabric->GetTotalEventCount();
-    if (!bSeeded) {
-        LastSeenEventId = (NewestId > 0) ? NewestId - 1 : 0;
-        bSeeded = true;
-        return;
-    }
-    if (NewestId == 0 || (NewestId - 1) <= LastSeenEventId) {
-        ReconcileCompletions();
-        return;
-    }
-
-    const int32 Unseen = static_cast<int32>((NewestId - 1) - LastSeenEventId);
-    const int32 Want = FMath::Min(Unseen, Fabric->GetCapacity());
-    const TArray<FMythicWorldEvent> Recent = Fabric->GetRecentEvents(Want);
-
-    uint32 MaxId = LastSeenEventId;
-    TArray<const FMythicWorldEvent *> Fresh;
-    for (const FMythicWorldEvent &E : Recent) {
-        if (E.EventId <= LastSeenEventId) {
-            continue;
+    Fabric->ReadSince(EMythicRecordReader::EmergentQuests, Fresh, Missed);
+    const double NowSeconds = UMythicClockSubsystem::Now(*World);
+    // Live needs win. A gap can contribute only the last unexpired public signal of each group.
+    if (!Missed.IsEmpty()) {
+        Missed.RemoveAllSwap([&](const auto &Row) {
+            return Row.VisibilityGroup || Row.LastSignificance < MinConsideredSignificance
+                || Row.LastWorldTime + OfferLifetimeSeconds <= NowSeconds;
+        }, EAllowShrinking::No);
+        Missed.Sort([](const auto &A, const auto &B) { return A.LastEventId > B.LastEventId; });
+        for (const auto &Row : Missed) {
+            auto &Signal = Fresh.AddDefaulted_GetRef();
+            Signal.EventId = Row.LastEventId;
+            Signal.EventTag = Row.EventTag;
+            Signal.PrimaryFaction = Row.Faction;
+            Signal.Cell = Row.Cell;
+            Signal.Significance = Row.LastSignificance;
+            Signal.WorldTime = Row.LastWorldTime;
         }
-        MaxId = FMath::Max(MaxId, E.EventId);
-        if (E.Significance < MinConsideredSignificance) {
-            continue;
-        }
-        Fresh.Add(&E);
     }
-    LastSeenEventId = MaxId;
-
-    if (Fresh.Num() > 0) {
-        Fresh.Sort([](const FMythicWorldEvent &A, const FMythicWorldEvent &B) { return A.EventId < B.EventId; });
-
-        TArray<FGameplayTag> ActiveKinds;
-        ActiveKinds.Reserve(ActiveQuests.Num() + Fresh.Num());
+    const auto CanOffer = [&](const FMythicWorldEvent &Event) {
+        return !Event.VisibilityGroup && Event.Significance >= MinConsideredSignificance
+            && Event.WorldTime + OfferLifetimeSeconds > NowSeconds;
+    };
+    if (Fresh.ContainsByPredicate(CanOffer)) {
+        ActiveKinds.Reset(ActiveQuests.Num() + RulePool.Num());
         for (const FMythicActiveEmergentQuest &Q : ActiveQuests) {
             ActiveKinds.Add(Q.QuestKind);
         }
@@ -278,10 +270,11 @@ void UMythicEmergentQuestSubsystem::HandleWorldSimCommitted() {
             Board->GetOpenOfferKinds(ActiveKinds);
         }
 
-        const double NowSeconds = World->GetTimeSeconds();
-
-        for (const FMythicWorldEvent *EPtr : Fresh) {
-            const FMythicWorldEvent &E = *EPtr;
+        TArray<AMythicPlayerController *, TInlineAllocator<4>> Recipients;
+        for (const FMythicWorldEvent &E : Fresh) {
+            if (!CanOffer(E)) {
+                continue;
+            }
             const FMythicCellCoord Cell = E.Cell;
             const FVector CellCenter = Grid->CellToWorld(Cell);
             const int32 DangerTier = static_cast<int32>(Grid->GetCellDangerTier(Cell));
@@ -306,7 +299,7 @@ void UMythicEmergentQuestSubsystem::HandleWorldSimCommitted() {
                 continue;
             }
 
-            TArray<AMythicPlayerController *> Recipients;
+            Recipients.Reset();
             for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
                 AMythicPlayerController *PC = Cast<AMythicPlayerController>(It->Get());
                 if (!PC || !PC->HasAuthority()) {
@@ -316,7 +309,7 @@ void UMythicEmergentQuestSubsystem::HandleWorldSimCommitted() {
                 if (!Pawn) {
                     continue;
                 }
-                const bool bInRange = FVector::Dist(Pawn->GetActorLocation(), CellCenter) <= OfferRadius ||
+                const bool bInRange = FVector::DistSquared(Pawn->GetActorLocation(), CellCenter) <= FMath::Square(OfferRadius) ||
                                       Grid->WorldToCell(Pawn->GetActorLocation()) == Cell;
                 if (!bInRange) {
                     continue;
@@ -352,7 +345,7 @@ void UMythicEmergentQuestSubsystem::HandleWorldSimCommitted() {
             Active.QuestKind = Rule.QuestKind;
             Active.RewardFaction = E.PrimaryFaction;
             Active.StandingReward = Rule.FactionStandingReward * static_cast<float>(FMath::Max(1, Reward.RewardTier));
-            Active.ExpireTimeSeconds = NowSeconds + OfferLifetimeSeconds;
+            Active.ExpireTimeSeconds = E.WorldTime + OfferLifetimeSeconds;
             ActiveObjectiveRoots.Add(Obj);
             ActiveQuests.Add(MoveTemp(Active));
             ActiveKinds.Add(Rule.QuestKind);
@@ -536,7 +529,7 @@ void UMythicEmergentQuestSubsystem::HandleCleanupTimer() {
         return;
     }
     UWorld *World = GetWorld();
-    const double NowSeconds = World ? World->GetTimeSeconds() : 0.0;
+    const double NowSeconds = World ? UMythicClockSubsystem::Now(*World) : 0.0;
 
     for (int32 i = ActiveQuests.Num() - 1; i >= 0; --i) {
         if (NowSeconds >= ActiveQuests[i].ExpireTimeSeconds) {

@@ -7,6 +7,8 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -53,7 +55,7 @@
 
 namespace {
 /** Bump on any change to a section's format. Another version is refused before the live world is torn down. */
-constexpr int32 LivingWorldSaveVersion = 6;
+constexpr int32 LivingWorldSaveVersion = 8;
 constexpr int32 MaxRecentEncounters = 256;
 
 FMythicEntityId GetEncounterEntityId(const AActor &Actor) {
@@ -112,6 +114,14 @@ void UMythicLivingWorldSubsystem::OnWorldReady(const FActorsInitializedParams &P
         OnWorldTearDown(PreviousWorld);
     }
     SimulationWorld = World;
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    double FirstTick = Clock->GetWorldTime() + Settings->SimTickIntervalSeconds;
+    if (TravelEpoch) {
+        Clock->Restore(TravelEpoch->WorldTime, TravelEpoch->bPaused);
+        FirstTick = TravelEpoch->NextTick;
+        TravelEpoch.Reset();
+    }
+    CausalFabric->BindWorld(World);
     FActorSpawnParameters SpawnParams;
     SpawnParams.Name = TEXT("MythicLivingWorldReplicator");
     Replicator = World->SpawnActor<AMythicLivingWorldReplicator>(SpawnParams);
@@ -122,14 +132,20 @@ void UMythicLivingWorldSubsystem::OnWorldReady(const FActorsInitializedParams &P
         bAuthorityAssetsLoaded = true;
     }
     WarmEmbodimentPools();
-    StartSimulation();
+    StartSimulation(FirstTick);
 }
 
 void UMythicLivingWorldSubsystem::OnWorldTearDown(UWorld *World) {
     if (SimulationWorld != World) {
         return;
     }
-    StopSimulation();
+    const double NextTick = StopSimulation();
+    if (const auto *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+        TravelEpoch = FSimulationEpoch{Clock->GetWorldTime(), NextTick, Clock->IsPaused()};
+    }
+    if (CausalFabric) {
+        CausalFabric->BindWorld(nullptr);
+    }
     SimulationWorld.Reset();
     EmbodiedActors.Reset();
     EmbodimentPool.Reset();
@@ -280,7 +296,7 @@ FMythicCreatureEcologyState UMythicLivingWorldSubsystem::ReadCreatureEcology(con
     const FMassEntityHandle Entity = Actor.GetCreatureMassHandle();
     if (!Entity.IsSet()) {
         if (Actor.DirectHungerUpdatedAt >= 0.0) {
-            const float TimeSinceUpdate = static_cast<float>(World->GetTimeSeconds() - Actor.DirectHungerUpdatedAt);
+            const float TimeSinceUpdate = static_cast<float>(UMythicClockSubsystem::Now(*World) - Actor.DirectHungerUpdatedAt);
             State.Hunger = FMath::Clamp(Actor.DirectHunger + TimeSinceUpdate * UMythicCreatureEcologyProcessor::HungerPerSecond, 0.0f, 1.0f);
         }
         return State;
@@ -316,7 +332,7 @@ void UMythicLivingWorldSubsystem::RecordCreaturePredation(AMythicCreatureCharact
     const FMassEntityHandle Entity = Predator.GetCreatureMassHandle();
     if (!Entity.IsSet()) {
         Predator.DirectHunger = FMath::Max(0.0f, ReadCreatureEcology(Predator).Hunger - HungerPerMeal);
-        Predator.DirectHungerUpdatedAt = World->GetTimeSeconds();
+        Predator.DirectHungerUpdatedAt = UMythicClockSubsystem::Now(*World);
         return;
     }
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
@@ -347,7 +363,7 @@ void UMythicLivingWorldSubsystem::RecordEncounterDamage(AActor &Source, AActor &
         RecentEncounters.Reset();
     }
 
-    const double Now = World->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*World);
     const FMythicEncounterTuning &Tuning = MythicEncounter::GetTuning();
     const auto AddStrain = [this, Now, &Tuning](const FMythicEntityId &Entity, float Amount) {
         if (FRecentEncounter *Existing = RecentEncounters.Find(Entity)) {
@@ -393,7 +409,7 @@ float UMythicLivingWorldSubsystem::ReadRecentEncounterStrain(const AActor &Actor
         return 0.0f;
     }
     const FRecentEncounter *Recent = RecentEncounters.Find(GetEncounterEntityId(Actor));
-    return Recent ? MythicEncounter::DecayStrain(Recent->Strain, World->GetTimeSeconds() - Recent->UpdatedAt, MythicEncounter::GetTuning()) : 0.0f;
+    return Recent ? MythicEncounter::DecayStrain(Recent->Strain, UMythicClockSubsystem::Now(*World) - Recent->UpdatedAt, MythicEncounter::GetTuning()) : 0.0f;
 }
 
 TConstArrayView<const FMythicCreatureSpeciesRow *> UMythicLivingWorldSubsystem::FindWildCreatureSpecies(EMythicBiome Biome) const {
@@ -415,6 +431,9 @@ void UMythicLivingWorldSubsystem::Deinitialize() {
     FWorldDelegates::OnWorldInitializedActors.RemoveAll(this);
     FWorldDelegates::OnWorldBeginTearDown.RemoveAll(this);
     StopSimulation();
+    if (CausalFabric) {
+        CausalFabric->BindWorld(nullptr);
+    }
     SimulationWorld.Reset();
     RecentEncounters.Reset();
     RecentEncounterWorld.Reset();
@@ -610,9 +629,26 @@ void UMythicLivingWorldSubsystem::WarmEmbodimentPool(UClass *ActorClass, int32 C
     }
 }
 
-void UMythicLivingWorldSubsystem::SubmitWorldEvent(const FMythicWorldEvent &Event) {
-    FScopeLock Lock(&PendingEventsMutex);
-    PendingEvents.Add(Event);
+bool UMythicLivingWorldSubsystem::SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius) {
+    check(IsInGameThread());
+    if (!CausalFabric || !SimulationWorld.IsValid() || !TerritoryGrid || !TerritoryGrid->IsValidCoord(Event.Cell)) {
+        return false;
+    }
+    const FMythicEntityId &Subject = Event.Subject();
+    for (const auto *Id : {&Event.PerpEntityId, &Event.VictimEntityId}) {
+        if (Id->GetDomain() != EMythicEntityDomain::LivingWorld) {
+            continue;
+        }
+        const auto *Identity = PersistentNPCRegistry->FindIdentityRecord(*Id);
+        if (!Identity) {
+            return false;
+        }
+        if (Id == &Subject) {
+            Event.bRetainSubject = PersistentNPCRegistry->KeepsHistory(*Identity);
+        }
+    }
+    CausalFabric->Submit(Event, OutWitnessRadius);
+    return true;
 }
 
 void UMythicLivingWorldSubsystem::RegisterSettlement(AMythicSettlement *Settlement) {
@@ -1046,6 +1082,10 @@ bool UMythicLivingWorldSubsystem::LoadSettings() {
         return false;
     }
 
+    if (!FMath::IsFinite(Settings->SimTickIntervalSeconds) || Settings->SimTickIntervalSeconds <= 0.0f) {
+        UE_LOG(LogMythLivingWorld, Error, TEXT("Living World needs a positive simulation tick interval."));
+        return false;
+    }
     return true;
 }
 
@@ -1089,21 +1129,35 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     SchemeEngine->Initialize(FactionDB, CausalFabric, TerritoryGrid, Settings);
 }
 
-void UMythicLivingWorldSubsystem::StartSimulation() {
+void UMythicLivingWorldSubsystem::StartSimulation(double FirstTick) {
     if (!PlayerResourceDeltas) {
         PlayerResourceDeltas = MakeUnique<FMythicPlayerResourceDeltas>();
     }
     SimThread = MakeUnique<FMythicWorldSimThread>();
     SimThread->Setup(CausalFabric, FactionDB, TerritoryGrid, SettlementRegistry, Settings, Settings->SimTickIntervalSeconds, &SimulationLock, SchemeEngine,
-                     PlayerResourceDeltas.Get(), &PendingEvents, &PendingEventsMutex);
-    SimThread->OnWorldSimCommitted.AddUObject(this, &ThisClass::OnSimCommitted, SimulationWorld);
-    SimThread->StartThread();
+                     PlayerResourceDeltas.Get());
+    SimThread->OnWorldSimCommitted.AddUObject(this, &ThisClass::OnSimCommitted, SimulationRun);
+    SimThread->StartThread(FirstTick);
+    CausalFabric->OnPausedFrame.BindRaw(SimThread.Get(), &FMythicWorldSimThread::WakeForRecords);
+    auto *Clock = SimulationWorld->GetSubsystem<UMythicClockSubsystem>();
+    SimulationDeadline = Clock->ScheduleAt(FirstTick, FSimpleDelegate::CreateUObject(this, &ThisClass::WakeSimulation, FirstTick));
 }
 
-void UMythicLivingWorldSubsystem::OnSimCommitted(TWeakObjectPtr<UWorld> World) {
-    AsyncTask(ENamedThreads::GameThread, [WeakThis = TWeakObjectPtr<UMythicLivingWorldSubsystem>(this), World]() {
+void UMythicLivingWorldSubsystem::WakeSimulation(double Due) {
+    if (!SimulationWorld.IsValid() || !SimThread || !SimThread->IsRunning()) {
+        return;
+    }
+    SimThread->Wake();
+    // Scheduling from the current time would lose ticks after a hitch.
+    const double Next = Due + SimThread->GetTickIntervalSeconds();
+    auto *Clock = SimulationWorld->GetSubsystem<UMythicClockSubsystem>();
+    SimulationDeadline = Clock->ScheduleAt(Next, FSimpleDelegate::CreateUObject(this, &ThisClass::WakeSimulation, Next));
+}
+
+void UMythicLivingWorldSubsystem::OnSimCommitted(uint64 Run) {
+    AsyncTask(ENamedThreads::GameThread, [WeakThis = TWeakObjectPtr<UMythicLivingWorldSubsystem>(this), Run]() {
         UMythicLivingWorldSubsystem *Subsystem = WeakThis.Get();
-        if (!Subsystem || !World.IsValid() || Subsystem->SimulationWorld != World) {
+        if (!Subsystem || Subsystem->SimulationRun != Run || !Subsystem->SimulationWorld.IsValid()) {
             return;
         }
         Subsystem->ApplySettlementSanitationPressure();
@@ -1142,11 +1196,24 @@ void UMythicLivingWorldSubsystem::ApplySettlementSanitationPressure() {
     }
 }
 
-void UMythicLivingWorldSubsystem::StopSimulation() {
-    if (SimThread.IsValid()) {
-        SimThread->StopThread();
-        SimThread.Reset();
+double UMythicLivingWorldSubsystem::StopSimulation() {
+    ++SimulationRun;
+    if (SimulationDeadline) {
+        if (UWorld *World = SimulationWorld.Get()) {
+            if (auto *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+                Clock->Cancel(SimulationDeadline);
+            }
+        }
+        SimulationDeadline = 0;
     }
+    if (!SimThread) {
+        return 0.0;
+    }
+    CausalFabric->OnPausedFrame.Unbind();
+    SimThread->StopThread();
+    const double NextTick = SimThread->GetNextTickTime();
+    SimThread.Reset();
+    return NextTick;
 }
 
 void UMythicLivingWorldSubsystem::RegisterClientReplicator(AMythicLivingWorldReplicator *InReplicator) {
@@ -1439,8 +1506,12 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
     int32 SectionMask = GetLiveSectionMask();
     Ar << Version;
     Ar << SectionMask;
-
+    const auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
     FScopeLock Lock(&SimulationLock);
+    double WorldTime = Clock->GetWorldTime();
+    double NextTick = SimThread ? SimThread->GetNextTickTime() : WorldTime + Settings->SimTickIntervalSeconds;
+    bool bPaused = Clock->IsPaused();
+    Ar << WorldTime << NextTick << bPaused;
 
     UE_LOG(LogMythLivingWorld, Log, TEXT("Saving Living World state..."));
 
@@ -1485,7 +1556,8 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_Load);
 
     FName Diagnostic;
-    if (!ReadSaveHeader(Ar, Diagnostic)) {
+    FSimulationEpoch Epoch;
+    if (!ReadSaveHeader(Ar, Diagnostic, Epoch)) {
         UE_LOG(LogMythLivingWorld, Error, TEXT("Living World load refused: %s"), *Diagnostic.ToString());
         return;
     }
@@ -1493,6 +1565,7 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
     const bool bRestartSimulation = SimThread.IsValid() && SimThread->IsRunning();
     StopSimulation();
     BeginEntityIdentityRestoreBarrier();
+    GetWorld()->GetSubsystem<UMythicClockSubsystem>()->Restore(Epoch.WorldTime, Epoch.bPaused);
 
     {
         FScopeLock Lock(&SimulationLock);
@@ -1552,8 +1625,14 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
                TEXT("Living World restore failed after entering the identity barrier; stale public mappings remain revoked."));
     }
 
-    if (bRestartSimulation && !Ar.IsError()) {
-        StartSimulation();
+    if (!Ar.IsError()) {
+        CausalFabric->BindWorld(GetWorld());
+        if (auto *Chronicle = GetGameInstance()->GetSubsystem<UMythicWorldChronicleSubsystem>()) {
+            Chronicle->OnRecordRestored();
+        }
+        if (bRestartSimulation) {
+            StartSimulation(Epoch.NextTick);
+        }
     }
 }
 
@@ -1571,13 +1650,18 @@ int32 UMythicLivingWorldSubsystem::GetLiveSectionMask() const {
     return Mask;
 }
 
-bool UMythicLivingWorldSubsystem::ReadSaveHeader(FArchive &Ar, FName &OutDiagnostic) const {
+bool UMythicLivingWorldSubsystem::ReadSaveHeader(FArchive &Ar, FName &OutDiagnostic, FSimulationEpoch &Epoch) const {
     int32 Version = 0;
     int32 SectionMask = 0;
     Ar << Version;
     Ar << SectionMask;
+    Ar << Epoch.WorldTime << Epoch.NextTick << Epoch.bPaused;
     if (Ar.IsError() || Version != LivingWorldSaveVersion) {
         OutDiagnostic = TEXT("UnsupportedLivingWorldVersion");
+    }
+    else if (!FMath::IsFinite(Epoch.WorldTime) || Epoch.WorldTime < 0.0
+             || !FMath::IsFinite(Epoch.NextTick) || Epoch.NextTick < 0.0) {
+        OutDiagnostic = TEXT("InvalidWorldTime");
     }
     else if (SectionMask != GetLiveSectionMask()) {
         // Sections are unframed, so a stream with a different set cannot be aligned.
@@ -1592,7 +1676,8 @@ bool UMythicLivingWorldSubsystem::ReadSaveHeader(FArchive &Ar, FName &OutDiagnos
 
 bool UMythicLivingWorldSubsystem::PreflightLoadLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const {
     FMemoryReader Reader(Blob, true);
-    return ReadSaveHeader(Reader, OutDiagnostic);
+    FSimulationEpoch Epoch;
+    return ReadSaveHeader(Reader, OutDiagnostic, Epoch);
 }
 
 bool UMythicLivingWorldSubsystem::IsAnyFactionInFamine() const {

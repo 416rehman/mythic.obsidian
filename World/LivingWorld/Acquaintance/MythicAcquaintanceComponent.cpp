@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -25,7 +26,7 @@ void UMythicAcquaintanceComponent::GetLifetimeReplicatedProps(TArray<FLifetimePr
 
 double UMythicAcquaintanceComponent::NowSeconds() const {
     const UWorld *World = GetWorld();
-    return World ? World->GetTimeSeconds() : 0.0;
+    return World ? UMythicClockSubsystem::Now(*World) : 0.0;
 }
 
 float UMythicAcquaintanceComponent::ServerRecordInteraction(uint32 NpcNameHash, FGameplayTag Faction,

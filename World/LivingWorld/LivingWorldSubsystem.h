@@ -164,7 +164,7 @@ public:
     void WarmEmbodimentPool(UClass *ActorClass, int32 Count);
 
 
-    void SubmitWorldEvent(const FMythicWorldEvent &Event);
+    bool SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr);
 
     void RegisterSettlement(AMythicSettlement *Settlement);
 
@@ -233,19 +233,29 @@ public:
     bool PreflightLoadLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend struct FMythicWorldClockFixture;
+#endif
     friend class FMythicTradingReserveInjectionHandoffTest;
 
     int32 GetLiveSectionMask() const;
-    bool ReadSaveHeader(FArchive &Ar, FName &OutDiagnostic) const;
+    struct FSimulationEpoch {
+        double WorldTime = 0.0;
+        double NextTick = 0.0;
+        bool bPaused = false;
+    };
+
+    bool ReadSaveHeader(FArchive &Ar, FName &OutDiagnostic, FSimulationEpoch &Epoch) const;
     bool LoadSettings();
 
     void InitializeSharedData();
     void OnWorldReady(const FActorsInitializedParams &Params);
     void OnWorldTearDown(UWorld *World);
 
-    void StartSimulation();
+    void StartSimulation(double FirstTick);
+    void WakeSimulation(double Due);
 
-    void StopSimulation();
+    double StopSimulation();
 
     void SeedTerritoryFromSettlements();
 
@@ -260,7 +270,7 @@ private:
     void LoadCreatureInteractions();
     void PreloadResidentPossessions();
 
-    void OnSimCommitted(TWeakObjectPtr<UWorld> World);
+    void OnSimCommitted(uint64 Run);
 
     void ApplySettlementSanitationPressure();
 
@@ -309,6 +319,9 @@ private:
     TWeakObjectPtr<UWorld> SimulationWorld;
     bool bAuthorityAssetsLoaded = false;
     TUniquePtr<FMythicWorldSimThread> SimThread;
+    uint64 SimulationDeadline = 0;
+    uint64 SimulationRun = 0;
+    TOptional<FSimulationEpoch> TravelEpoch;
 
     UPROPERTY()
     TObjectPtr<const UMythicFactionDatabaseSettings> FactionConfig;
@@ -333,10 +346,6 @@ private:
 
     UPROPERTY()
     TObjectPtr<class AMythicLivingWorldReplicator> Replicator;
-
-    TArray<FMythicWorldEvent> PendingEvents;
-
-    FCriticalSection PendingEventsMutex;
 
     TUniquePtr<FMythicPlayerResourceDeltas> PlayerResourceDeltas;
 

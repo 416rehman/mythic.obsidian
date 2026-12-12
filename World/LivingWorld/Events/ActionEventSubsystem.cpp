@@ -11,6 +11,7 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
 #include "Engine/World.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "VisualLogger/VisualLogger.h"
 #include "GameFramework/Actor.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
@@ -107,10 +108,6 @@ void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action)
         return;
     }
 
-    if (Action.ActionTag != TAG_LIVINGWORLD_ACTION_PUBLIC_DEFENSE) {
-        RecordDeed(PerpActor, Action.ActionTag);
-    }
-
     const FMythicFactionId PerpFaction = Action.PerpFactionOverride.IsValid()
         ? Action.PerpFactionOverride
         : (PerpActor ? ResolveActorFaction(PerpActor) : FMythicFactionId());
@@ -120,7 +117,6 @@ void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action)
 
     FMythicPendingActionEvent PendingEvent;
     FMythicWorldEvent &WorldEvent = PendingEvent.WorldEvent;
-    WorldEvent.WorldTime = World->GetTimeSeconds();
     WorldEvent.Cell = EventCell;
     WorldEvent.PrimaryFaction = PerpFaction;
     WorldEvent.SecondaryFaction = VictimFaction;
@@ -151,6 +147,7 @@ void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action)
         }
     }
     WorldEvent.VictimEntityId = PendingEvent.SubjectEntityId;
+    WorldEvent.IncidentId = PendingEvent.IncidentId;
     PendingEvent.Perpetrator = Action.Perpetrator;
     PendingEvent.Victim = Action.Victim;
     PendingEvent.IncidentLocation = IncidentActor ? IncidentActor->GetActorLocation() : FVector::ZeroVector;
@@ -218,14 +215,21 @@ void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action)
             Report.Jurisdiction = Ruling.Faction;
             Report.bProjectWitnessReactions = Reports.Num() == 1;
         }
-        AddFactionLawReview(PendingEvent, LawDecision, Reports);
     }
 
     if (Action.ViolenceDisposition != EMythicViolenceDisposition::None || IsViolentCrime(Action.CrimeKind)
         || (bLawReviewed && Reports.IsEmpty())) {
         WorldEvent.CategoryFlags &= ~EMythicEventCategory::Crime;
     }
-    LW->SubmitWorldEvent(WorldEvent);
+    if (!LW->SubmitWorldEvent(WorldEvent, &PendingEvent.WitnessRadius)) {
+        return;
+    }
+    if (Action.ActionTag != TAG_LIVINGWORLD_ACTION_PUBLIC_DEFENSE) {
+        RecordDeed(PerpActor, Action.ActionTag);
+    }
+    if (bLawReviewed) {
+        AddFactionLawReview(PendingEvent, LawDecision, Reports);
+    }
 
     if (Reports.IsEmpty()) {
         if (bLawReviewed && LawDecision.Territory.Verdict == EMythicFactionLawVerdict::Allow) {
@@ -237,6 +241,7 @@ void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action)
     } else {
         for (FMythicPendingActionEvent &Report : Reports) {
             Report.WorldEvent = WorldEvent;
+            Report.WitnessRadius = PendingEvent.WitnessRadius;
             if (Report.bProjectWitnessReactions) {
                 AddViolenceDecision(Report, true);
             }
@@ -269,7 +274,7 @@ void UMythicActionEventSubsystem::RecordViolenceDecision(const FMythicActionEven
     Decision.Perpetrator = Action.Perpetrator;
     Decision.Victim = Action.Victim;
     Decision.WorldEvent.EventTag = Action.ActionTag;
-    Decision.WorldEvent.WorldTime = World->GetTimeSeconds();
+    Decision.WorldEvent.WorldTime = UMythicClockSubsystem::Now(*World);
     const AActor *Site = Action.Victim.IsValid() ? Action.Victim.Get() : Action.Perpetrator.Get();
     Decision.IncidentLocation = Site ? Site->GetActorLocation() : FVector::ZeroVector;
     Decision.WorldEvent.Cell = Action.OverrideCell.X >= 0 ? Action.OverrideCell : ResolveActorCell(Site);
@@ -465,8 +470,8 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime) {
 
     if (UMythicLivingWorldSubsystem *LW = ResolveLivingWorld()) {
         FMythicWorldEvent Event;
-        Event.WorldTime = Crime.WorldTime;
         Event.Cell = Crime.Cell;
+        Event.IncidentId = Crime.IncidentId;
         if (Crime.Kind == EMythicCrimeKind::Assault) {
             Event.EventTag = TAG_LIVINGWORLD_EVENT_CRIME_CONFIRMED_ASSAULT;
         } else if (Crime.Kind == EMythicCrimeKind::Murder) {

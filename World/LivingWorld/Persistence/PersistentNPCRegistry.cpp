@@ -7,7 +7,6 @@
 
 namespace {
 constexpr int32 MaxSerializedIdentityRecords = 1'000'000;
-constexpr int32 MaxSerializedDeathRecords = 1'000'000;
 constexpr int32 MaxGuidAllocationAttempts = 32;
 constexpr int32 MaxResidentPossessions = 16;
 constexpr int32 MaxResidentInventoryBytes = 1024 * 1024;
@@ -142,7 +141,11 @@ bool UMythicPersistentNPCRegistry::AddResident(
         return false;
     }
     Residents.Add(EntityId, Resident);
-    ResidentsByHome.FindOrAdd(Resident.HomeCell).Add(EntityId);
+    if (Identity->IsPermaDead()) {
+        ++DeceasedResidentCount;
+    } else {
+        ResidentsByHome.FindOrAdd(Resident.HomeCell).Add(EntityId);
+    }
     return true;
 }
 
@@ -245,13 +248,9 @@ bool UMythicPersistentNPCRegistry::IsRetainedByLearnedDossier(
 bool UMythicPersistentNPCRegistry::ReleaseUnreferencedEntityIdentity(
     const FMythicEntityId &EntityId) {
     check(IsInGameThread());
-    if (!EntityId.IsValid() || DeadEntityIds.Contains(EntityId) || Residents.Contains(EntityId)
-        || IsRetainedByLearnedDossier(EntityId)) {
-        return false;
-    }
-
     const int32 *FoundIndex = IdentityRecordIndex.Find(EntityId);
-    if (!FoundIndex || !IdentityRecords.IsValidIndex(*FoundIndex)) {
+    if (!FoundIndex || IdentityRecords[*FoundIndex].Retention != EMythicEntityIdentityRetention::None
+        || Residents.Contains(EntityId)) {
         return false;
     }
 
@@ -270,6 +269,13 @@ bool UMythicPersistentNPCRegistry::ReleaseUnreferencedEntityIdentity(
     return true;
 }
 
+bool UMythicPersistentNPCRegistry::KeepsHistory(const FMythicPersistentEntityIdentityRecord &Identity) const {
+    return Residents.Contains(Identity.EntityId) || Identity.Provenance == EMythicEntityIdentityProvenance::SettlementPopulation
+        || Identity.Provenance == EMythicEntityIdentityProvenance::AuthoredNPC
+        || Identity.Provenance == EMythicEntityIdentityProvenance::DesignerSpawner
+        || EnumHasAnyFlags(Identity.Retention, EMythicEntityIdentityRetention::LearnedDossier);
+}
+
 bool UMythicPersistentNPCRegistry::RegisterDeath(
     const FMythicEntityId &EntityId,
     const FMythicFactionId &Faction,
@@ -279,51 +285,55 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
     UMythicLivingWorldSubsystem *OwningLWS) {
     check(IsInGameThread());
 
-    const FMythicPersistentEntityIdentityRecord *IdentityRecord =
-        FindIdentityRecord(EntityId);
-    if (!IdentityRecord) {
+    if (OwningLWS ? OwningLWS->GetPersistentNPCRegistry() != this || !OwningLWS->IsSystemActive()
+                  : !FMath::IsFinite(WorldTime)) {
+        return false;
+    }
+    const int32 *Index = IdentityRecordIndex.Find(EntityId);
+    if (!Index) {
         UE_LOG(LogMythLivingWorld, Error,
                TEXT("Permanent death rejected an invalid or unregistered canonical entity ID."));
         return false;
     }
-    if (DeadEntityIds.Contains(EntityId)) {
+    auto &Identity = IdentityRecords[*Index];
+    if (Identity.IsPermaDead()) {
         return false;
     }
 
-    DeadEntityIds.Add(EntityId);
-    if (const FMythicResidentRecord *Resident = Residents.Find(EntityId)) {
+    Identity.Retention |= EMythicEntityIdentityRetention::PermanentDeath;
+    ++PermanentDeathCount;
+    const auto *Resident = Residents.Find(EntityId);
+    if (Resident) {
         ResidentsByHome.FindChecked(Resident->HomeCell).RemoveSingle(EntityId);
         ++DeceasedResidentCount;
     }
 
-    FMythicPersistentDeathRecord Record;
-    Record.EntityId = EntityId;
-    Record.Faction = Faction;
-    Record.RoleTag = RoleTag;
-    Record.DeathTime = WorldTime;
-    Record.DeathCell = Cell;
-    DeathRecords.Add(Record);
-
-    UE_LOG(LogMythLivingWorld, Log,
-           TEXT("Permanent death registered: %s, Faction=%d, Role=%s, Cell=(%d,%d)"),
-           *EntityId.ToDebugString(), Faction.Index, *RoleTag.ToString(), Cell.X, Cell.Y);
-
+    double DeathTime = WorldTime;
     if (OwningLWS) {
         FMythicWorldEvent DeathEvent;
-        DeathEvent.WorldTime = WorldTime;
         DeathEvent.Cell = Cell;
         DeathEvent.PrimaryFaction = Faction;
         DeathEvent.EventTag = TAG_WORLD_EVENT_DEATH_PERMANENT;
-        DeathEvent.PerpEntityId = EntityId;
-        DeathEvent.PerpNameSeed = IdentityRecord->NameSeed;
-        DeathEvent.Significance = 1.0f;
+        DeathEvent.VictimEntityId = EntityId;
+        DeathEvent.VictimNameSeed = Identity.NameSeed;
         DeathEvent.CategoryFlags = EMythicEventCategory::Death;
-        DeathEvent.MoralVector = FMythicMoralSignature::MakeKillActionMoralVector();
 
         OwningLWS->SubmitWorldEvent(DeathEvent);
-        OwningLWS->HandlePermanentEntityDeath(EntityId, WorldTime);
+        DeathTime = DeathEvent.WorldTime;
     }
 
+    // Ambient history ages out with the World Record. Its identity stays terminal for late claims and restores.
+    if (KeepsHistory(Identity)) {
+        auto &Record = PersistentDeaths.AddDefaulted_GetRef();
+        Record.EntityId = EntityId;
+        Record.Faction = Faction;
+        Record.RoleTag = RoleTag;
+        Record.DeathTime = DeathTime;
+        Record.DeathCell = Cell;
+    }
+    if (OwningLWS) {
+        OwningLWS->HandlePermanentEntityDeath(EntityId, DeathTime);
+    }
     return true;
 }
 
@@ -338,8 +348,8 @@ void UMythicPersistentNPCRegistry::ResetSerializedState() {
     TemporaryNpcInventories.Reset();
     IdentityRecords.Reset();
     IdentityRecordIndex.Reset();
-    DeadEntityIds.Reset();
-    DeathRecords.Reset();
+    PermanentDeathCount = 0;
+    PersistentDeaths.Reset();
     Residents.Reset();
     ResidentsByHome.Reset();
     DeceasedResidentCount = 0;
@@ -350,8 +360,10 @@ void UMythicPersistentNPCRegistry::ResetSerializedState() {
 bool UMythicPersistentNPCRegistry::RebuildIdentityIndex() {
     IdentityRecordIndex.Reset();
     IdentityRecordIndex.Reserve(IdentityRecords.Num());
+    PermanentDeathCount = 0;
 
     TSet<uint64> AllocationSequences;
+    AllocationSequences.Reserve(IdentityRecords.Num());
     uint64 MaxAllocationSequence = 0;
     for (int32 Index = 0; Index < IdentityRecords.Num(); ++Index) {
         const FMythicPersistentEntityIdentityRecord &Record = IdentityRecords[Index];
@@ -365,6 +377,7 @@ bool UMythicPersistentNPCRegistry::RebuildIdentityIndex() {
         }
 
         IdentityRecordIndex.Add(Record.EntityId, Index);
+        PermanentDeathCount += Record.IsPermaDead();
         AllocationSequences.Add(Record.AllocationSequence);
         MaxAllocationSequence = FMath::Max(MaxAllocationSequence,
                                             Record.AllocationSequence);
@@ -388,7 +401,7 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
 
     int32 IdentityCount = IdentityRecords.Num();
     Ar << IdentityCount;
-    if (IdentityCount < 0 || IdentityCount > MaxSerializedIdentityRecords) {
+    if (Ar.IsError() || IdentityCount < 0 || IdentityCount > MaxSerializedIdentityRecords) {
         if (Ar.IsLoading()) {
             ResetSerializedState();
         }
@@ -420,7 +433,7 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         Ar << Retention;
         if (Ar.IsLoading()) {
             constexpr uint8 AllowedRetention = static_cast<uint8>(
-                EMythicEntityIdentityRetention::LearnedDossier);
+                EMythicEntityIdentityRetention::LearnedDossier | EMythicEntityIdentityRetention::PermanentDeath);
             if ((Retention & ~AllowedRetention) != 0) {
                 ResetSerializedState();
                 Ar.SetError();
@@ -437,9 +450,9 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         return;
     }
 
-    int32 DeathCount = DeathRecords.Num();
-    Ar << DeathCount;
-    if (DeathCount < 0 || DeathCount > MaxSerializedDeathRecords) {
+    int32 DetailCount = PersistentDeaths.Num();
+    Ar << DetailCount;
+    if (Ar.IsError() || DetailCount < 0 || DetailCount > PermanentDeathCount) {
         if (Ar.IsLoading()) {
             ResetSerializedState();
         }
@@ -447,34 +460,44 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         return;
     }
 
+    TBitArray<> Seen;
     if (Ar.IsLoading()) {
-        DeathRecords.SetNum(DeathCount);
-        DeadEntityIds.Reset();
-        DeadEntityIds.Reserve(DeathCount);
+        PersistentDeaths.SetNum(DetailCount);
+        if (DetailCount > 0) {
+            Seen.Init(false, IdentityCount);
+        }
     }
-    for (FMythicPersistentDeathRecord &Record : DeathRecords) {
-        SerializeEntityId(Ar, Record.EntityId);
+    for (auto &Record : PersistentDeaths) {
+        // These indices refer to the identity table in this archive only. Runtime swap-removal cannot invalidate it.
+        int32 Index = Ar.IsSaving() ? IdentityRecordIndex.FindChecked(Record.EntityId) : INDEX_NONE;
+        Ar << Index;
+        if (Ar.IsLoading()) {
+            if (!IdentityRecords.IsValidIndex(Index) || !IdentityRecords[Index].IsPermaDead() || Seen[Index]) {
+                ResetSerializedState();
+                Ar.SetError();
+                return;
+            }
+            Seen[Index] = true;
+            Record.EntityId = IdentityRecords[Index].EntityId;
+        }
         Ar << Record.Faction.Index;
         Ar << Record.RoleTag;
         Ar << Record.DeathTime;
         Ar << Record.DeathCell.X;
         Ar << Record.DeathCell.Y;
-
-        if (Ar.IsLoading()) {
-            if (!ContainsEntityIdentity(Record.EntityId)
-                || DeadEntityIds.Contains(Record.EntityId)) {
-                ResetSerializedState();
-                Ar.SetError();
-                return;
-            }
-            DeadEntityIds.Add(Record.EntityId);
+        if (Ar.IsLoading() && (Ar.IsError() || !FMath::IsFinite(Record.DeathTime))) {
+            ResetSerializedState();
+            Ar.SetError();
+            return;
         }
     }
 
     int32 ResidentCount = Residents.Num();
     Ar << ResidentCount;
-    if (ResidentCount < 0 || ResidentCount > IdentityCount) {
-        ResetSerializedState();
+    if (Ar.IsError() || ResidentCount < 0 || ResidentCount > IdentityCount) {
+        if (Ar.IsLoading()) {
+            ResetSerializedState();
+        }
         Ar.SetError();
         return;
     }
@@ -498,10 +521,6 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
             ResetSerializedState();
             Ar.SetError();
             return;
-        }
-        if (IsPermaDead(Id)) {
-            ResidentsByHome.FindChecked(Resident.HomeCell).RemoveSingle(Id);
-            ++DeceasedResidentCount;
         }
     }
 }

@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Crime/CrimeTypes.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -114,7 +115,7 @@ void UMythicCrimeConsequenceSubsystem::DrainCrimeQueue() {
     }
     UMythicPlayerRegistrySubsystem *Registry = CachedPlayerRegistry.Get();
 
-    const double Now = World->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*World);
     int32 Processed = 0;
 
     for (FMythicCrimeRecord &Crime : CrimeQueue.PendingReports) {

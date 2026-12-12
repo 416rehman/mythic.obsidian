@@ -90,8 +90,6 @@ bool TrySubmitTheft(AActor *Instigator, AActor *OwnedActor, const FMythicOwnersh
     Theft.VictimFactionOverride = OwnerFactionId;
     Theft.ActionTag = TAG_LIVINGWORLD_ACTION_THEFT_STEAL;
     Theft.CategoryFlags = EMythicEventCategory::Crime;
-    Theft.Significance = 0.6f;
-    Theft.MoralVector = FMythicMoralSignature::MakeTheftActionMoralVector();
     Theft.PerpPlayerKey = PerpPlayerKey;
     ActionSub->SubmitAction(Theft);
     return true;

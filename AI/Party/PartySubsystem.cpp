@@ -1,5 +1,6 @@
 
 #include "AI/Party/PartySubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicAIController.h"
@@ -204,7 +205,7 @@ bool UMythicPartySubsystem::AddCompanion(const FString &PlayerKey, AMythicNPCCha
     NewMember.SourceEntity = SourceEntity;
     NewMember.LoyaltyScore = 0.5f;
     NewMember.BetrayalPressure = 0.0f;
-    NewMember.JoinTime = GetWorld()->GetTimeSeconds();
+    NewMember.JoinTime = UMythicClockSubsystem::Now(*GetWorld());
 
     if (UMythicCognitiveBrainComponent *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
         NewMember.OriginalFaction = Brain->GetFaction();
@@ -742,7 +743,6 @@ bool UMythicPartySubsystem::IssueCompanionOrder(const FString &PlayerKey, AMythi
 
         if (LivingWorld) {
             FMythicWorldEvent Event;
-            Event.WorldTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
             Event.EventTag = TAG_WORLD_ACTION_BETRAYAL;
             Event.PrimaryFaction = Member.OriginalFaction;
             Event.Significance = 0.6f;
@@ -756,7 +756,7 @@ bool UMythicPartySubsystem::IssueCompanionOrder(const FString &PlayerKey, AMythi
     OrderBelief.Cell = OrderCell;
     OrderBelief.InvolvedFaction = Member.OriginalFaction;
     OrderBelief.Confidence = 1.0f;
-    OrderBelief.FormationTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    OrderBelief.FormationTime = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
     OrderBelief.PropagationHops = 0;
     Brain->InjectBelief(OrderBelief);
     Brain->OnSignificantEvent(OrderTag, OrderCell);
@@ -804,7 +804,6 @@ void UMythicPartySubsystem::HandleCompanionDeparture(const FString &PlayerKey, i
 
     if (LivingWorld) {
         FMythicWorldEvent Event;
-        Event.WorldTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
         Event.PrimaryFaction = Member.OriginalFaction;
         Event.Significance = 0.4f;
         Event.CategoryFlags = EMythicEventCategory::Social;
@@ -829,7 +828,6 @@ void UMythicPartySubsystem::HandleCompanionBetrayal(const FString &PlayerKey, in
 
     if (LivingWorld) {
         FMythicWorldEvent Event;
-        Event.WorldTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
         Event.EventTag = TAG_WORLD_ACTION_BETRAYAL;
         Event.PrimaryFaction = Member.OriginalFaction;
         Event.Significance = 0.9f;
@@ -860,7 +858,7 @@ void UMythicPartySubsystem::HandleCompanionBetrayal(const FString &PlayerKey, in
                 HostileBelief.EventTag = TAG_WORLD_ACTION_BETRAYAL;
                 HostileBelief.Cell = BetrayalCell;
                 HostileBelief.Confidence = 1.0f;
-                HostileBelief.FormationTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+                HostileBelief.FormationTime = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
                 HostileBelief.PropagationHops = 0;
                 Brain->InjectBelief(HostileBelief);
 

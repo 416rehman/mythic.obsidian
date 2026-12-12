@@ -3,16 +3,15 @@
 
 #include "CoreMinimal.h"
 #include "HAL/Event.h"
+#include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
 
-class UMythicCausalFabric;
 class UMythicFactionDatabase;
 class UMythicTerritoryGrid;
 class UMythicLivingWorldSettings;
 class UMythicSchemeEngine;
 class FMythicPlayerResourceDeltas;
-struct FMythicWorldEvent;
 enum class EMythicFactionRelation : uint8;
 
 DECLARE_MULTICAST_DELEGATE(FOnWorldSimCommitted);
@@ -41,12 +40,22 @@ public:
         float InTickIntervalSeconds,
         FCriticalSection *InSimulationLock,
         UMythicSchemeEngine *InSchemeEngine = nullptr,
-        FMythicPlayerResourceDeltas *InPlayerResourceDeltas = nullptr,
-        TArray<FMythicWorldEvent> *InPendingEvents = nullptr,
-        FCriticalSection *InPendingEventsMutex = nullptr
+        FMythicPlayerResourceDeltas *InPlayerResourceDeltas = nullptr
         );
 
-    void StartThread();
+    void StartThread(double FirstTick);
+    void WakeForRecords() {
+        if (!RecordsPending.exchange(true, std::memory_order_release)) {
+            WakeEvent->Trigger();
+        }
+    }
+    void Wake() {
+        if (PendingTicks.fetch_add(1, std::memory_order_release) == 0) {
+            WakeEvent->Trigger();
+        }
+    }
+    /** Read after stopping or while holding the simulation lock. */
+    double GetNextTickTime() const { return NextTickTime; }
 
     void StopThread();
 
@@ -80,7 +89,11 @@ public:
     static float DriftTowardClamped(float Current, float Target, float Rate);
 
 private:
-    void SimTick();
+#if WITH_DEV_AUTOMATION_TESTS
+    friend struct FMythicWorldClockFixture;
+#endif
+    enum class EStep : uint8 { Simulation, RecordsOnly };
+    void SimTick(TOptional<double> Due = {}, EStep Step = EStep::Simulation);
 
     void CommitAllSnapshots();
 
@@ -97,7 +110,10 @@ private:
 
 
     FRunnableThread *Thread = nullptr;
-    FEventRef StopEvent;
+    FEventRef WakeEvent;
+    std::atomic<uint64> PendingTicks{0};
+    std::atomic<bool> RecordsPending{false};
+    double NextTickTime = 0.0;
 
     std::atomic<bool> bRunning{false};
 
@@ -113,11 +129,27 @@ private:
     const UMythicLivingWorldSettings *Settings = nullptr;
     FCriticalSection *SimulationLock = nullptr;
     UMythicSchemeEngine *SchemeEngine = nullptr;
-    TArray<FMythicWorldEvent> *PendingEvents = nullptr;
-    FCriticalSection *PendingEventsMutex = nullptr;
     FMythicPlayerResourceDeltas *PlayerResourceDeltas = nullptr;
     float MaxReserveInjectionPerAxisPerTick = 0.0f;
 
+    struct FIdeologyTotals {
+        float Sum[MoralAxisCount] = {};
+        int32 Count = 0;
+
+        void Add(const FMythicWorldEvent &Event, float Weight) {
+            for (int32 Axis = 0; Axis < MoralAxisCount; ++Axis) {
+                Sum[Axis] += Event.MoralVector.AxisValues[Axis] * Weight;
+            }
+            ++Count;
+        }
+    };
+
+    double DiplomacyWindow = 0.0;
+    double IdeologyWindow = 0.0;
+    TArray<FMythicWorldEvent> RecentEvents;
+    TArray<FIdeologyTotals> Ideology;
+    TArray<float> EventScores;
+    TArray<int32> AnnihilatedIndices;
     TArray<float> TradeVolume;
     int32 MaxFactions = 0;
 };

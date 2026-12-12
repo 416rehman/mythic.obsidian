@@ -1,5 +1,6 @@
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "AI/Creatures/MythicCreatureAnimInstance.h"
 #include "AI/Creatures/MythicCreatureMovementComponent.h"
 #include "Animation/AnimSequenceBase.h"
@@ -203,7 +204,7 @@ void AMythicCreatureCharacter::InitializeIndividual(const FMythicEntityId &Entit
         IndividualSeed = StableSeed;
         if (!CreatureMassHandle.IsSet()) {
             DirectHunger = UMythicCreatureEcologyProcessor::InitialHunger(EntityId);
-            DirectHungerUpdatedAt = GetWorld()->GetTimeSeconds();
+            DirectHungerUpdatedAt = UMythicClockSubsystem::Now(*GetWorld());
             if (TerritorialDefenseDistance > 0.0f) {
                 CreatureHome = GetActorLocation();
             }

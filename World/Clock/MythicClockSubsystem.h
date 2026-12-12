@@ -68,6 +68,7 @@ private:
 
     void Advance(UWorld *World, ELevelTick TickType, float DeltaSeconds);
     void RunDue(double NowSeconds);
+    void RebaseCadences(double Previous, double Current);
 
     const UMythicClockSettings *Settings = nullptr;
     FMythicClockAnchor Anchor;

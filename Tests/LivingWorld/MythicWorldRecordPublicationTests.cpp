@@ -1,0 +1,447 @@
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "Async/Async.h"
+#include "HAL/Event.h"
+#include "Misc/ScopeExit.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "UObject/StrongObjectPtr.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "World/LivingWorld/Events/ActionEventSubsystem.h"
+#include "World/LivingWorld/LivingWorldSettings.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+
+#include <atomic>
+
+namespace MythicWorldRecordTests {
+// An odd capacity moves both ends of the hot window through every page offset.
+constexpr uint32 Capacity = 131;
+constexpr uint32 PublicStride = 13;
+
+struct FReadResult {
+    uint32 Samples = 0;
+    uint32 LastId = 0;
+    bool bCoherent = true;
+};
+
+FMythicWorldEvent MakeEvent(uint32 Id) {
+    FMythicWorldEvent Event;
+    Event.EventTag = TAG_LIVINGWORLD_EVENT_DIPLOMACY_SHIFT;
+    Event.CategoryFlags = EMythicEventCategory::Diplomacy;
+    Event.Cell = FMythicCellCoord(Id % 3, Id % 5);
+    Event.PrimaryFaction.Index = static_cast<uint8>(Id % 7);
+    Event.PerpNameSeed = Id;
+    Event.VictimNameSeed = ~Id;
+    Event.MoralVector.AxisValues[Id % MoralAxisCount] = 1.f;
+    Event.Significance = static_cast<float>(Id % 256) / 256.f;
+    Event.VisibilityGroup = static_cast<uint8>(Id % PublicStride);
+    Event.ActionCategory = EMythicActionCategory::Ranged;
+    return Event;
+}
+
+bool Matches(const FMythicWorldEvent &Event, uint32 Id) {
+    return Event.EventId == Id && Event.PerpNameSeed == Id && Event.VictimNameSeed == ~Id
+        && Event.Cell == FMythicCellCoord(Id % 3, Id % 5) && Event.PrimaryFaction.Index == Id % 7
+        && Event.MoralVector.AxisValues[Id % MoralAxisCount] == 1.f
+        && Event.Significance == static_cast<float>(Id % 256) / 256.f
+        && Event.VisibilityGroup == static_cast<uint8>(Id % PublicStride) && Event.ActionCategory == EMythicActionCategory::Ranged;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicWorldRecordNoTearTest,
+    "Mythic.WorldRecord.NoTear",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicWorldRecordNoTearTest::RunTest(const FString &Parameters) {
+    using namespace MythicWorldRecordTests;
+    TStrongObjectPtr<UMythicCausalFabric> Fabric(NewObject<UMythicCausalFabric>());
+    Fabric->Initialize(Capacity);
+    for (uint32 Id = 1; Id <= Capacity; ++Id) {
+        auto Event = MakeEvent(Id);
+        if (!TestEqual(TEXT("each submission receives a unique id"), Fabric->Submit(Event), Id)) {
+            return false;
+        }
+    }
+    TestEqual(TEXT("a pending batch is invisible"), Fabric->GetTotalEventCount(), 0u);
+    TestFalse(TEXT("an uncommitted id cannot be read"), Fabric->GetEvent(Capacity).IsSet());
+    Fabric->CommitWrites();
+    const auto Held = Fabric->GetEvent(Capacity);
+
+    std::atomic<bool> Finished{false};
+    std::atomic<int32> ReadyCount{0};
+    FEventRef Ready(EEventMode::AutoReset);
+    std::atomic<int32> ActiveCount{0};
+    FEventRef Active(EEventMode::AutoReset);
+    const auto Read = [&]() {
+        FReadResult Result;
+        TArray<FMythicWorldEvent> Rows;
+        do {
+            const uint32 Newest = Fabric->GetTotalEventCount();
+            const auto Current = Fabric->GetEvent(Newest);
+            // A lookup may race a whole ring of commits, but an id still in range must be readable.
+            Result.bCoherent &= Current ? Matches(*Current, Newest) : Fabric->GetTotalEventCount() - Newest >= Capacity;
+            const uint32 Previous = Result.LastId;
+            const uint32 Lost = Fabric->ReadSince(Result.LastId, Rows);
+            Result.bCoherent &= Result.LastId == Previous + Lost + Rows.Num();
+            for (int32 Index = 0; Index < Rows.Num(); ++Index) {
+                Result.bCoherent &= Matches(Rows[Index], Previous + Lost + Index + 1);
+            }
+            if (Previous <= Capacity && Result.LastId > Capacity && ++ActiveCount == 2) {
+                Active->Trigger();
+            }
+            const FMythicCellCoord Cell(Newest % 3, Newest % 5);
+            Fabric->QueryEventsByCell(Cell, 0., MAX_dbl, Capacity, Rows);
+            uint32 Prior = MAX_uint32;
+            Result.bCoherent &= !Rows.IsEmpty();
+            for (const auto &Event : Rows) {
+                Result.bCoherent &= Event.Cell == Cell && Event.EventId < Prior && Matches(Event, Event.EventId);
+                Prior = Event.EventId;
+            }
+            if (++Result.Samples == 1 && ++ReadyCount == 2) {
+                Ready->Trigger();
+            }
+        } while (!Finished.load());
+        return Result;
+    };
+
+    auto First = Async(EAsyncExecution::Thread, Read);
+    auto Second = Async(EAsyncExecution::Thread, Read);
+    const FTimespan WorkerTimeout = FTimespan::FromSeconds(10);
+    const bool bStarted = Ready->Wait(WorkerTimeout);
+    bool bSequential = true;
+    const uint32 Commits = Capacity * Capacity;
+    TArray<FMythicWorldEvent> Consumer;
+    TArray<FMythicWorldEventSummary> Missed;
+    bool bConcurrent = false;
+    const double Start = FPlatformTime::Seconds();
+    for (uint32 Id = Capacity + 1; Id <= Capacity + Commits; ++Id) {
+        auto Event = MakeEvent(Id);
+        bSequential &= Fabric->Submit(Event) == Id;
+        Fabric->CommitWrites();
+        if (Id % Capacity == 0) {
+            Fabric->ReadSince(EMythicRecordReader::Chronicle, Consumer, Missed);
+        }
+        if (Id == Capacity + Commits / 2) {
+            bConcurrent = Active->Wait(WorkerTimeout);
+        }
+    }
+    const double Duration = FPlatformTime::Seconds() - Start;
+    Finished.store(true);
+    const FReadResult A = First.Get();
+    const FReadResult B = Second.Get();
+    TestTrue(TEXT("both workers read during publication"), bStarted && bConcurrent);
+    TestTrue(TEXT("all commits advanced one id"), bSequential);
+    TestTrue(TEXT("all worker snapshots were coherent"), A.bCoherent && B.bCoherent);
+    TestTrue(TEXT("an owned event survives page reuse"), Held.IsSet() && Matches(*Held, Capacity));
+    TArray<FMythicWorldEventSummary> Totals;
+    Fabric->GetCompactedSummaries(Totals);
+    uint64 Folded = 0;
+    for (const auto &Total : Totals) {
+        Folded += Total.Count;
+    }
+    TestEqual(TEXT("every evicted row was compacted once during page reuse"), Folded, static_cast<uint64>(Commits));
+    AddInfo(FString::Printf(TEXT("%u submissions and commits in %.3f ms with %u concurrent read passes"),
+                            Commits, Duration * 1000., A.Samples + B.Samples));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicWorldRecordCursorSurvivesSaveTest,
+    "Mythic.WorldRecord.CursorSurvivesSave",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicWorldRecordCursorSurvivesSaveTest::RunTest(const FString &Parameters) {
+    using namespace MythicWorldRecordTests;
+    auto *Fabric = NewObject<UMythicCausalFabric>();
+    Fabric->Initialize(Capacity);
+    const uint32 Newest = Capacity * 3;
+    const auto Subject = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    for (uint32 Id = 1; Id <= Newest; ++Id) {
+        auto Event = MakeEvent(Id);
+        if (!Event.VisibilityGroup) {
+            Event.VictimEntityId = Subject;
+        }
+        Fabric->Submit(Event);
+    }
+    Fabric->CommitWrites();
+
+    const auto Cursor = EMythicRecordReader::Chronicle;
+    TArray<FMythicWorldEventSummary> Missed;
+    TArray<FMythicWorldEvent> Rows;
+    TestEqual(TEXT("the first read reports the exact gap"), Fabric->ReadSince(Cursor, Rows, Missed, 1), Newest - Capacity);
+    TestTrue(TEXT("the oldest retained event comes first"), Rows.Num() == 1 && Matches(Rows[0], Newest - Capacity + 1));
+
+    TArray<uint8> Bytes;
+    {
+        FMemoryWriter Writer(Bytes);
+        Fabric->Serialize(Writer);
+        TestFalse(TEXT("the wrapped record saves"), Writer.IsError());
+    }
+    auto *Restored = NewObject<UMythicCausalFabric>();
+    FMemoryReader Reader(Bytes);
+    Restored->Serialize(Reader);
+    if (!TestFalse(TEXT("the wrapped record restores"), Reader.IsError())) {
+        return false;
+    }
+    Restored->QueryEventsByTag(TAG_LIVINGWORLD_EVENT_DIPLOMACY_SHIFT, 0., MAX_dbl, MAX_int32, Rows);
+    TestTrue(TEXT("the restored tag index covers the hot window newest first"),
+             Rows.Num() == static_cast<int32>(Capacity) && Rows[0].EventId == Newest && Rows.Last().EventId == Newest - Capacity + 1);
+    Restored->QueryEventsBySubject(Subject, 0., MAX_dbl, MAX_int32, Rows);
+    const uint32 LatestPublic = Newest - Newest % PublicStride;
+    const int32 PublicCount = static_cast<int32>(Newest / PublicStride - (Newest - Capacity) / PublicStride);
+    TestTrue(TEXT("the restored subject index spans full and partial pages"),
+             Rows.Num() == PublicCount
+                 && Rows[0].EventId == LatestPublic && Rows[1].EventId == LatestPublic - PublicStride);
+    Restored->GetRecentPublicEvents(EMythicEventCategory::Diplomacy, .25f, 2, Rows);
+    TestTrue(TEXT("the Chronicle limit counts public matches across pages"),
+             Rows.Num() == 2 && Rows[0].EventId == LatestPublic && Rows[1].EventId == LatestPublic - PublicStride);
+    Restored->GetRecentPublicEvents(EMythicEventCategory::Diplomacy, 1.f, MAX_int32, Rows);
+    TestTrue(TEXT("insignificant events stay out of the Chronicle"), Rows.IsEmpty());
+
+    TestEqual(TEXT("the reader resumes without a second gap"), Restored->ReadSince(Cursor, Rows, Missed), 0u);
+    TestEqual(TEXT("all remaining events arrive exactly once"), Rows.Num(), static_cast<int32>(Capacity - 1));
+    for (int32 Index = 0; Index < Rows.Num(); ++Index) {
+        TestTrue(TEXT("restored fields match the original event"), Matches(Rows[Index], Newest - Capacity + 2 + Index));
+    }
+    Restored->ReadSince(Cursor, Rows, Missed);
+    TestTrue(TEXT("the saved reader is caught up"), Rows.IsEmpty());
+    auto Next = MakeEvent(Newest + 1);
+    TestEqual(TEXT("the restored writer continues the same sequence"), Restored->Submit(Next), Newest + 1);
+    Restored->CommitWrites();
+    Restored->ReadSince(Cursor, Rows, Missed);
+    TestTrue(TEXT("only the new event follows"), Rows.Num() == 1 && Matches(Rows[0], Newest + 1));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicWorldRecordCompactionSummariesTest,
+    "Mythic.WorldRecord.CompactionSummaries",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicWorldRecordCompactionSummariesTest::RunTest(const FString &Parameters) {
+    auto *Fabric = NewObject<UMythicCausalFabric>();
+    Fabric->Initialize(5);
+    FMythicWorldEvent Event = MythicWorldRecordTests::MakeEvent(1);
+    Event.Significance = .5f;
+    Event.Retention = EMythicRecordRetention::Never;
+    TestEqual(TEXT("transient records take no id"), Fabric->Submit(Event), 0u);
+    const auto First = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    const auto Second = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
+    TArray<FMythicWorldEvent> Rows;
+    TArray<FMythicWorldEventSummary> Summaries;
+    for (uint32 Id = 1; Id <= 11; ++Id) {
+        Event.PerpEntityId = Id % 2 ? First : Second;
+        Event.Retention = Id == 2 ? EMythicRecordRetention::Hot : EMythicRecordRetention::Summary;
+        Fabric->Submit(Event);
+        if (Id == 1) {
+            Fabric->CommitWrites();
+            Fabric->ReadSince(EMythicRecordReader::Chronicle, Rows, Summaries);
+        }
+    }
+    Fabric->CommitWrites();
+    TArray<uint8> Bytes;
+    {
+        FMemoryWriter Writer(Bytes);
+        Fabric->Serialize(Writer);
+        TestFalse(TEXT("the pending summaries save"), Writer.IsError());
+    }
+    auto *Restored = NewObject<UMythicCausalFabric>();
+    FMemoryReader Reader(Bytes);
+    Restored->Serialize(Reader);
+    if (!TestFalse(TEXT("the pending summaries restore"), Reader.IsError())) {
+        return false;
+    }
+    auto CheckTotals = [&](uint32 FirstCount) {
+        TestEqual(TEXT("one total per subject"), Summaries.Num(), 2);
+        for (const auto &Row : Summaries) {
+            const uint32 Count = Row.Subject == First ? FirstCount : 2u;
+            TestTrue(TEXT("the group retains its subject, cell, faction and tag"),
+                     (Row.Subject == First || Row.Subject == Second) && Row.Cell == Event.Cell
+                         && Row.Faction == Event.PrimaryFaction && Row.EventTag == Event.EventTag);
+            TestEqual(TEXT("only summary rows count"), Row.Count, Count);
+            TestEqual(TEXT("significance is conserved"), Row.TotalSignificance, .5 * Count);
+        }
+    };
+    Restored->GetCompactedSummaries(Summaries);
+    CheckTotals(3);
+    const auto Chronicle = EMythicRecordReader::Chronicle;
+    const auto Quests = EMythicRecordReader::EmergentQuests;
+    TestEqual(TEXT("the Chronicle excludes its first read"), Restored->ReadSince(Chronicle, Rows, Summaries, 1), 5u);
+    CheckTotals(2);
+    TestTrue(TEXT("the retained rows start after the summaries"), Rows.Num() == 1 && Rows[0].EventId == 7);
+    Restored->ReadSince(Chronicle, Rows, Summaries);
+    TestTrue(TEXT("a partial read does not repeat a summary"), Summaries.IsEmpty() && Rows.Num() == 4);
+    TestEqual(TEXT("quests retain their independent gap"), Restored->ReadSince(Quests, Rows, Summaries), 6u);
+    CheckTotals(3);
+
+    Fabric->Initialize(1);
+    Event.EventTag = TAG_WORLD_EVENT_DEATH_PERMANENT;
+    Event.CategoryFlags = EMythicEventCategory::Death;
+    Event.PerpEntityId = {};
+    Event.bRetainSubject = false;
+    Event.VisibilityGroup = 0;
+    for (const auto &Victim : {First, Second, First, Second}) {
+        Event.VictimEntityId = Victim;
+        Fabric->Submit(Event);
+        Fabric->CommitWrites();
+    }
+    Fabric->GetCompactedSummaries(Summaries);
+    TestTrue(TEXT("ambient deaths share one total without an individual key"),
+             Summaries.Num() == 1 && Summaries[0].Count == 3 && !Summaries[0].Subject.IsValid());
+    TestTrue(TEXT("the hot death keeps the individual identity"), Fabric->GetEvent(4)->VictimEntityId == Second);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicWorldRecordTerminalRetentionTest,
+    "Mythic.WorldRecord.TerminalRetention",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicWorldRecordTerminalRetentionTest::RunTest(const FString &Parameters) {
+    using ESource = EMythicEntityIdentityProvenance;
+    TStrongObjectPtr<UMythicPersistentNPCRegistry> Registry(NewObject<UMythicPersistentNPCRegistry>());
+    TArray<FMythicEntityId> Ambient;
+    for (uint32 Index = 0; Index < MythicWorldRecordTests::Capacity; ++Index) {
+        Ambient.Add(Registry->AllocateEntityIdentity(Index, ESource::Encounter));
+    }
+    const FGuid Definition = FGuid::NewGuid();
+    const auto Authored = Registry->GetOrCreateAuthoredIdentity(Definition);
+    const auto Known = Registry->AllocateEntityIdentity(GetTypeHash(Definition), ESource::Encounter);
+    Registry->MarkRetainedByLearnedDossier(Known);
+    auto Die = [&](const FMythicEntityId &Id) {
+        return Registry->RegisterDeath(Id, {}, TAG_NPC_ROLE_GUARD, {}, 0., nullptr);
+    };
+    if (!TestTrue(TEXT("authored and learned identities commit once"), Die(Authored) && Die(Known))) {
+        return false;
+    }
+    TArray<uint8> Bytes;
+    auto Save = [&] {
+        Bytes.Reset();
+        FMemoryWriter Writer(Bytes);
+        Registry->Serialize(Writer);
+        return !Writer.IsError();
+    };
+    if (!TestTrue(TEXT("the persistent rows save"), Save())) {
+        return false;
+    }
+    const int32 Before = Bytes.Num();
+    for (const auto &Id : Ambient) {
+        if (!Die(Id)) {
+            AddError(TEXT("an ambient death was rejected"));
+            return false;
+        }
+    }
+    if (!TestTrue(TEXT("the terminal identities save"), Save())) {
+        return false;
+    }
+    TestEqual(TEXT("ambient deaths add no bytes to the identity section"), Bytes.Num(), Before);
+    TStrongObjectPtr<UMythicPersistentNPCRegistry> Restored(NewObject<UMythicPersistentNPCRegistry>());
+    FMemoryReader Reader(Bytes);
+    Restored->Serialize(Reader);
+    if (!TestFalse(TEXT("the terminal identities restore"), Reader.IsError())) {
+        return false;
+    }
+    const auto &Details = Restored->GetDeathRecords();
+    TestTrue(TEXT("only persistent details survive, in original order"),
+             Details.Num() == 2 && Details[0].EntityId == Authored && Details[1].EntityId == Known);
+    TestTrue(TEXT("the authored definition still resolves the dead person"),
+             Restored->GetOrCreateAuthoredIdentity(Definition) == Authored && Restored->IsPermaDead(Authored));
+    TestTrue(TEXT("the learned dossier survives death"),
+             Restored->IsRetainedByLearnedDossier(Known) && Restored->IsPermaDead(Known));
+    for (const auto &Id : Ambient) {
+        if (!Restored->IsPermaDead(Id) || Restored->RegisterDeath(Id, {}, TAG_NPC_ROLE_GUARD, {}, 0., nullptr)
+            || Restored->GetOrCreateAuthoredIdentity(Id.GetAuthorityGuid()).IsValid()) {
+            AddError(TEXT("a compacted identity was lost, counted twice or reused"));
+            return false;
+        }
+    }
+    TestEqual(TEXT("every canonical death counts once"), Restored->GetDeathCount(), Ambient.Num() + Details.Num());
+    const auto Replacement = Restored->AllocateEntityIdentity(GetTypeHash(Definition), ESource::Encounter);
+    TestTrue(TEXT("a new person with the same name seed has a fresh identity"),
+             Replacement.IsValid() && Replacement != Known && !Restored->IsPermaDead(Replacement));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicWorldRecordOneIntakeTest,
+    "Mythic.WorldRecord.OneIntake",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicWorldRecordOneIntakeTest::RunTest(const FString &Parameters) {
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    UWorld *World = Game->GetWorld();
+    if (!TestTrue(TEXT("the authority world starts"), World && World->SetGameMode(FURL()))) {
+        return false;
+    }
+    World->InitializeActorsForPlay(FURL());
+    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Actions = World->GetSubsystem<UMythicActionEventSubsystem>();
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    if (!TestTrue(TEXT("the world has its record, action and clock owners"),
+                  Living && Living->IsSystemActive() && Living->GetCausalFabric() && Living->GetSettings()
+                      && Living->GetPersistentNPCRegistry() && Actions && Clock)) {
+        return false;
+    }
+    Clock->Restore(Clock->GetWorldTime() + Living->GetSettings()->SimTickIntervalSeconds);
+    const double Stamp = Clock->GetWorldTime();
+    FMythicActionEvent Action;
+    Action.ActionTag = TAG_LIVINGWORLD_ACTION_PUBLIC_DEFENSE;
+    Action.CategoryFlags = EMythicEventCategory::Social;
+    auto *Registry = Living->GetPersistentNPCRegistry();
+    const uint32 Seed = Registry->AllocateNameSeedSerial();
+    Action.SubjectEntityId = Registry->AllocateEntityIdentity(Seed, EMythicEntityIdentityProvenance::Encounter);
+    Action.OverrideCell = FMythicCellCoord();
+    Actions->SubmitAction(Action);
+    const auto &Pending = Actions->GetPendingEvents();
+    TestTrue(TEXT("witnesses receive the intake's clock time"),
+             !Pending.IsEmpty() && Pending.Last().WorldEvent.WorldTime == Stamp);
+
+    FMythicWorldEvent Outcome;
+    Outcome.EventTag = TAG_LIVINGWORLD_EVENT_DIPLOMACY_SHIFT;
+    Outcome.CategoryFlags = EMythicEventCategory::Diplomacy;
+    Outcome.PerpEntityId = Action.SubjectEntityId;
+    TestTrue(TEXT("the outcome refers to a registered subject"), Living->SubmitWorldEvent(Outcome));
+    TestFalse(TEXT("an ambient subject leaves no permanent outcome key"), Outcome.bRetainSubject);
+    FMythicWorldEvent Invalid = Outcome;
+    Invalid.PerpEntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    TestFalse(TEXT("an unknown NPC cannot write a deed"), Living->SubmitWorldEvent(Invalid));
+    Invalid = Outcome;
+    Invalid.Cell.X = INDEX_NONE;
+    TestFalse(TEXT("an invalid site cannot enter the record"), Living->SubmitWorldEvent(Invalid));
+    TestEqual(TEXT("the world producer receives the same clock time"), Outcome.WorldTime, Stamp);
+    auto RegisterDeath = [&] {
+        return Registry->RegisterDeath(Action.SubjectEntityId, {}, TAG_NPC_ROLE_GUARD, Outcome.Cell, Stamp, Living);
+    };
+    TestTrue(TEXT("a terminal outcome enters the record once"), RegisterDeath() && !RegisterDeath());
+
+    const auto *Fabric = Living->GetCausalFabric();
+    TArray<FMythicWorldEvent> Rows;
+    Fabric->QueryEventsBySubject(Action.SubjectEntityId, 0., MAX_dbl, MAX_int32, Rows);
+    TestTrue(TEXT("the unfinished game frame is private"), Rows.IsEmpty());
+
+    TArray<uint8> Bytes;
+    FMemoryWriter Writer(Bytes);
+    Living->SaveLivingWorld(Writer);
+    if (!TestFalse(TEXT("the authority flushes the unfinished frame at checkpoint"), Writer.IsError())) {
+        return false;
+    }
+    Fabric->QueryEventsBySubject(Action.SubjectEntityId, Stamp, Stamp, MAX_int32, Rows);
+    TestTrue(TEXT("all producers enter one ordered stream with the dead NPC as victim"),
+             Rows.Num() == 3 && Rows[0].EventTag == TAG_WORLD_EVENT_DEATH_PERMANENT
+                 && !Rows[0].bRetainSubject && Rows[0].VictimEntityId == Action.SubjectEntityId && Rows[0].VictimNameSeed == Seed
+                 && !Rows[0].PerpEntityId.IsValid() && Rows[1].EventTag == Outcome.EventTag
+                 && !Rows[2].bRetainSubject && Rows[2].EventTag == Action.ActionTag && Rows[2].Cell == Action.OverrideCell
+                 && Rows[0].EventId == Rows[1].EventId + 1 && Rows[1].EventId == Rows[2].EventId + 1);
+    return true;
+}
+
+#endif

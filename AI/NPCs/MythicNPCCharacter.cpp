@@ -1,6 +1,7 @@
 
 
 #include "MythicNPCCharacter.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "MythicNPCManager.h"
 
@@ -1496,7 +1497,7 @@ void AMythicNPCCharacter::HandleNPCDeath(AActor *DeadActor) {
                         LWS->GetPersistentNPCRegistry();
                     Reg && Reg->RegisterDeath(
                                DeadEntityId, DeadFaction, DeadRole, DeadCell,
-                               GetWorld()->GetTimeSeconds(), LWS) && !bDebugPed) {
+                               UMythicClockSubsystem::Now(*GetWorld()), LWS) && !bDebugPed) {
                     LWS->ReportNpcDeath(DeadFaction, DeadRole);
                 }
             }

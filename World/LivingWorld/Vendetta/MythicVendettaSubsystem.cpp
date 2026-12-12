@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Vendetta/MythicVendettaSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -146,7 +147,7 @@ void UMythicVendettaSubsystem::EvaluateAndExecuteVendettas() {
     UMythicLivingWorldSubsystem *LWS = LivingWorld.Get();
     UMythicFactionDatabase *FactionDB = LWS ? LWS->GetFactionDatabase() : nullptr;
 
-    const double Now = World->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*World);
 
     struct FPendingVendetta {
         FString PlayerKey;
@@ -298,7 +299,6 @@ void UMythicVendettaSubsystem::SubmitVendettaChronicle(FMythicFactionId Faction,
     Event.EventTag = TAG_LIVINGWORLD_EVENT_SCHEME_COMPLETED;
     Event.PrimaryFaction = Faction;
     Event.Cell = Cell;
-    Event.WorldTime = World ? World->GetTimeSeconds() : 0.0;
     Event.Significance = Type == EMythicVendettaType::RetaliationRaid  ? 0.9f
                          : Type == EMythicVendettaType::AssassinDispatch ? 0.8f
                                                                          : 0.7f;
