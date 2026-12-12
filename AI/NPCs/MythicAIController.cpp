@@ -30,8 +30,7 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Activities/ActivityTypes.h"
-#include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
-#include "World/EnvironmentController/MythicEnvironmentController.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "EngineUtils.h"
 #include "MassEntitySubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -664,36 +663,6 @@ void AMythicAIController::TickIdleBehavior() {
 }
 
 
-bool AMythicAIController::IsDayHour(float Hour) {
-    return Hour >= 6.0f && Hour < 20.0f;
-}
-
-float AMythicAIController::ResolveGameHour() const {
-    const UWorld *World = GetWorld();
-    if (!World) {
-        return 12.0f;
-    }
-    if (const UGameInstance *GI = World->GetGameInstance()) {
-        if (const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-            if (const AMythicEnvironmentController *Controller = Env->GetEnvironmentController()) {
-                const FTimespan Timespan = Controller->GetTimespan();
-                return Timespan.GetHours() + Timespan.GetMinutes() / 60.0f;
-            }
-        }
-        if (const UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            if (const UMythicLivingWorldSettings *Settings = LWS->GetSettings()) {
-                const float DayLengthSeconds = Settings->DayLengthSeconds;
-                if (DayLengthSeconds > 0.0f) {
-                    const double GameTime = World->GetTimeSeconds();
-                    const float DayProgress = FMath::Fmod(static_cast<float>(GameTime), DayLengthSeconds) / DayLengthSeconds;
-                    return DayProgress * 24.0f;
-                }
-            }
-        }
-    }
-    return 12.0f;
-}
-
 AActor *AMythicAIController::ScanNearbyMerchant(float Radius, bool &bOutFound) const {
     bOutFound = false;
     const APawn *MyPawn = GetPawn();
@@ -763,10 +732,14 @@ bool AMythicAIController::TickActivityBehavior(UMythicCognitiveBrainComponent *B
         return false;
     }
 
+    const UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    if (!Clock) {
+        return false;
+    }
     FMythicActivityContext Ctx;
     Ctx.Role = Brain->GetRole();
     Ctx.Biome = Grid->GetBiomeAtCell(LiveCell);
-    Ctx.bIsDay = IsDayHour(ResolveGameHour());
+    Ctx.bIsDay = Clock->GetDayPhase() != EDayTime::Night;
     Ctx.Phase = Brain->GetCachedSchedulePhase();
 
     Ctx.NameHash = 0;

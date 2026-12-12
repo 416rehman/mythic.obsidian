@@ -7,8 +7,7 @@
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
 #include "Mass/Tags/MythicMassTags.h"
-#include "World/EnvironmentController/MythicEnvironmentController.h"
-#include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
@@ -109,22 +108,6 @@ bool MythicPedFactory::GenerateCreature(UMythicPersistentNPCRegistry &Registry, 
     return true;
 }
 
-float MythicPedFactory::ResolveDayFactor(const UWorld &World, const UMythicLivingWorldSettings &Settings) {
-    const UGameInstance *GI = World.GetGameInstance();
-    const UMythicEnvironmentSubsystem *Environment = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr;
-    const AMythicEnvironmentController *Controller = Environment ? Environment->GetEnvironmentController() : nullptr;
-    float GameHour;
-    if (Controller) {
-        const FTimespan Time = Controller->GetTimespan();
-        GameHour = Time.GetHours() + Time.GetMinutes() / 60.0f;
-    } else {
-        const float DayLength = FMath::Max(1.0f, Settings.DayLengthSeconds);
-        const float DayProgress = FMath::Fmod(static_cast<float>(World.GetTimeSeconds()), DayLength) / DayLength;
-        GameHour = DayProgress * 24.0f;
-    }
-    return 0.5f * (1.0f + FMath::Cos(2.0f * UE_PI * (GameHour - 12.0f) / 24.0f));
-}
-
 FGameplayTag MythicPedFactory::ResolveGeneratedRole(TConstArrayView<FMythicArchetypeRow> Catalog, const UMythicRoleDatabase *RoleDB,
     const FMythicArchetypeContext &Context, uint32 NameHash) {
     const FMythicArchetypeRow *Chosen = nullptr;
@@ -217,7 +200,11 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
         ArchetypeContext.WealthNorm = FMath::Clamp(FactionData.Reserves.Wealth / FMath::Max(1.0f, Settings->MaxReserve), 0.0f, 1.0f);
         ArchetypeContext.Military = FMath::Clamp(FactionData.MilitaryStrength, 0.0f, 1.0f);
         ArchetypeContext.Economy = ResolveEconomy(Settlement.Economy, FactionData.BaseProduction);
-        ArchetypeContext.DayFactor = ResolveDayFactor(World, *Settings);
+        const UMythicClockSubsystem *Clock = World.GetSubsystem<UMythicClockSubsystem>();
+        if (!Clock) {
+            return Reject(TEXT("The world clock is unavailable."));
+        }
+        ArchetypeContext.DayFactor = Clock->GetDayFactor();
         ArchetypeContext.FactionTag = FactionData.FactionTag;
         ArchetypeContext.bWildernessContext = !bInSettlement;
     }

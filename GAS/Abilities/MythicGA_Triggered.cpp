@@ -277,10 +277,8 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
     // Exactly the three axes the environment subsystem publishes as tags. Gathered once, not per clause.
     FGameplayTagContainer WorldTags;
     if (const UGameInstance *GI = World ? World->GetGameInstance() : nullptr) {
-        if (const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>(); Env && IsValid(Env->GetEnvironmentController())) {
-            WorldTags.AddTag(Env->GetWeather());
-            WorldTags.AddTag(Env->GetDayTimeTag());
-            WorldTags.AddTag(Env->GetSeasonTag());
+        if (const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
+            Env->AppendWorldTags(WorldTags);
         }
     }
 

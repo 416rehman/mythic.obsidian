@@ -15,8 +15,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
-#include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
-#include "World/EnvironmentController/MythicEnvironmentController.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Engine/World.h"
 
 TRACE_DECLARE_INT_COUNTER(MythicResidentCellSteps, TEXT("Mythic/Population/ResidentScheduleSteps"));
@@ -110,29 +109,18 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
     }
     TimeSinceLastTick = 0.0f;
 
-    float GameHour;
-    const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>();
-    if (Env && Env->GetEnvironmentController() != nullptr) {
-        const FTimespan Timespan = Env->GetEnvironmentController()->GetTimespan();
-        GameHour = Timespan.GetHours() + Timespan.GetMinutes() / 60.0f;
+    const UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    if (!Clock || Clock->IsPaused()) {
+        return;
     }
-    else {
-        const float DayLengthSeconds = Settings->DayLengthSeconds;
-        if (DayLengthSeconds <= 0.0f) {
-            return;
-        }
-        const double GameTime = World->GetTimeSeconds();
-        const float DayProgress = FMath::Fmod(static_cast<float>(GameTime), DayLengthSeconds) / DayLengthSeconds;
-        GameHour = DayProgress * 24.0f;
-    }
-
+    const float GameHour = Clock->GetGameHour();
     const float StaggerHours = Settings->ScheduleStaggerHours;
 
     auto* Registry = LWS->GetPersistentNPCRegistry();
     const auto* Grid = LWS->GetTerritoryGrid();
     const auto* Party = World->GetSubsystem<UMythicPartySubsystem>();
     auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
-    const double Now = World->GetTimeSeconds();
+    const double Now = Clock->GetWorldTime();
     FMassMovementParameters Walk;
     Walk.DefaultDesiredSpeed = Settings->ResidentWalkSpeed;
     Walk.DefaultDesiredSpeedVariance = Settings->ResidentWalkSpeedVariance;

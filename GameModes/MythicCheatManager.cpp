@@ -5,6 +5,8 @@
 #include "UI/Menu/MythicEscapeMenuWidget.h"
 #include "Mythic/Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "Mythic/World/EnvironmentController/MythicEnvironmentSubsystem.h"
+#include "Settings/MythicClockSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Mythic/World/EnvironmentController/MythicEnvironmentController.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
 #include "Mythic/Itemization/Inventory/MythicItemInstance.h"
@@ -81,6 +83,14 @@
 #include "GameFramework/Pawn.h"
 
 namespace {
+UMythicClockSubsystem *AuthorityClock(APlayerController *Player) {
+    if (!Player || !Player->HasAuthority() || !Player->GetWorld()) {
+        UE_LOG(Myth, Error, TEXT("Clock commands require server authority."));
+        return nullptr;
+    }
+    return Player->GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+}
+
 UItemDefinition *FindCheatItemDefinition(const FString &ItemName) {
     if (ItemName.IsEmpty()) {
         return nullptr;
@@ -122,11 +132,10 @@ void UMythicCheatManager::MythHelp() {
     UE_LOG(Myth, Warning, TEXT("  MythSetWeatherInstant <Tag>        - Set weather instantly"));
     UE_LOG(Myth, Warning, TEXT(""));
     UE_LOG(Myth, Warning, TEXT("--- TIME OF DAY ---"));
-    UE_LOG(Myth, Warning, TEXT("  MythSetTime <Hour>                 - Set time (0-24)"));
+    UE_LOG(Myth, Warning, TEXT("  MythSetTime <Hour>                 - Advance to hour (0-24)"));
     UE_LOG(Myth, Warning, TEXT("  MythAddTime <Hours>                - Add hours"));
     UE_LOG(Myth, Warning, TEXT("  MythPauseTime                      - Pause time"));
     UE_LOG(Myth, Warning, TEXT("  MythResumeTime                     - Resume time"));
-    UE_LOG(Myth, Warning, TEXT("  MythSetTimeSpeed <Freq>            - Set update speed (Lower=Faster)"));
     UE_LOG(Myth, Warning, TEXT(""));
     UE_LOG(Myth, Warning, TEXT("--- ITEMS ---"));
     UE_LOG(Myth, Warning, TEXT("  MythListItems                      - List all item definitions"));
@@ -371,79 +380,42 @@ void UMythicCheatManager::MythSetWeatherInstant(const FString &WeatherTag) {
 
 
 void UMythicCheatManager::MythSetTime(float Hour) {
-    APlayerController *PC = GetOuterAPlayerController();
-    if (!PC) { return; }
-
-    UMythicEnvironmentSubsystem *EnvSys = PC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>();
-    if (auto Controller = EnvSys ? EnvSys->GetEnvironmentController() : nullptr) {
-        FDateTime Current = Controller->GetDateTime();
-        FDateTime NewTime = FDateTime(Current.GetYear(), Current.GetMonth(), Current.GetDay(), FMath::FloorToInt(Hour),
-                                      FMath::FloorToInt((Hour - FMath::FloorToInt(Hour)) * 60));
-
-        Controller->SetTime(NewTime);
-        UE_LOG(Myth, Warning, TEXT(">>> Time set to %s"), *NewTime.ToString());
+    UMythicClockSubsystem *Clock = AuthorityClock(GetOuterAPlayerController());
+    if (!Clock || !FMath::IsFinite(Hour) || Hour < 0.0f || Hour > 24.0f) {
+        return;
     }
-    else {
-        UE_LOG(Myth, Error, TEXT(">>> No Environment Controller"));
+    const FTimespan Current = Clock->GetTimespan();
+    FTimespan Delta = FTimespan::FromHours(Hour) - FTimespan(Current.GetTicks() % ETimespan::TicksPerDay);
+    if (Delta < FTimespan::Zero()) {
+        Delta += FTimespan::FromDays(1);
+    }
+    if (Delta <= FTimespan::MaxValue() - Current) {
+        Clock->SetTimespan(Current + Delta);
     }
 }
 
 void UMythicCheatManager::MythAddTime(float Hours) {
-    APlayerController *PC = GetOuterAPlayerController();
-    if (!PC) { return; }
-
-    UMythicEnvironmentSubsystem *EnvSys = PC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>();
-    if (auto Controller = EnvSys ? EnvSys->GetEnvironmentController() : nullptr) {
-        Controller->AddTime(FTimespan::FromHours(Hours));
-        UE_LOG(Myth, Warning, TEXT(">>> Added %.2f hours. New Time: %s"), Hours, *Controller->GetDateTime().ToString());
+    UMythicClockSubsystem *Clock = AuthorityClock(GetOuterAPlayerController());
+    if (!Clock || !FMath::IsFinite(Hours) || Hours <= 0.0f) {
+        return;
     }
-    else {
-        UE_LOG(Myth, Error, TEXT(">>> No Environment Controller"));
+    const FTimespan Current = Clock->GetTimespan();
+    if (Hours < (FTimespan::MaxValue() - Current).GetTotalHours()) {
+        Clock->SetTimespan(Current + FTimespan::FromHours(Hours));
     }
 }
 
 void UMythicCheatManager::MythPauseTime() {
-    APlayerController *PC = GetOuterAPlayerController();
-    if (!PC) { return; }
-
-    UMythicEnvironmentSubsystem *EnvSys = PC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>();
-    if (auto Controller = EnvSys ? EnvSys->GetEnvironmentController() : nullptr) {
-        Controller->PauseTime();
-        UE_LOG(Myth, Warning, TEXT(">>> Time Paused"));
-    }
-    else {
-        UE_LOG(Myth, Error, TEXT(">>> No Environment Controller"));
+    if (UMythicClockSubsystem *Clock = AuthorityClock(GetOuterAPlayerController())) {
+        Clock->SetPaused(true);
     }
 }
 
 void UMythicCheatManager::MythResumeTime() {
-    APlayerController *PC = GetOuterAPlayerController();
-    if (!PC) { return; }
-
-    UMythicEnvironmentSubsystem *EnvSys = PC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>();
-    if (auto Controller = EnvSys ? EnvSys->GetEnvironmentController() : nullptr) {
-        Controller->ResumeTime();
-        UE_LOG(Myth, Warning, TEXT(">>> Time Resumed"));
-    }
-    else {
-        UE_LOG(Myth, Error, TEXT(">>> No Environment Controller"));
+    if (UMythicClockSubsystem *Clock = AuthorityClock(GetOuterAPlayerController())) {
+        Clock->SetPaused(false);
     }
 }
-
-void UMythicCheatManager::MythSetTimeSpeed(float NewFrequency) {
-    APlayerController *PC = GetOuterAPlayerController();
-    if (!PC) { return; }
-
-    UMythicEnvironmentSubsystem *EnvSys = PC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>();
-    if (auto Controller = EnvSys ? EnvSys->GetEnvironmentController() : nullptr) {
-        Controller->SetTimeUpdateFrequency(NewFrequency);
-        UE_LOG(Myth, Warning, TEXT(">>> Time Update Frequency set to %.4f"), NewFrequency);
-    }
-    else {
-        UE_LOG(Myth, Error, TEXT(">>> No Environment Controller"));
-    }
-}
-
 
 void UMythicCheatManager::MythListItems() {
     UMythicAssetManager &AssetManager = UMythicAssetManager::Get();
@@ -2675,43 +2647,28 @@ void UMythicCheatManager::MythRecordStat(const FString &StatTag, int32 Delta) {
 }
 
 void UMythicCheatManager::MythSetSeason(const FString &Season) {
-    APlayerController *PC = GetOuterAPlayerController();
-    if (!PC) {
+    UMythicClockSubsystem *Clock = AuthorityClock(GetOuterAPlayerController());
+    if (!Clock) {
         return;
     }
-    UMythicEnvironmentSubsystem *EnvSys = PC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>();
-    AMythicEnvironmentController *Controller = EnvSys ? EnvSys->GetEnvironmentController() : nullptr;
-    if (!Controller) {
-        UE_LOG(Myth, Error, TEXT(">>> No Environment Controller"));
-        return;
-    }
-    if (!Controller->HasAuthority()) {
-        UE_LOG(Myth, Error, TEXT(">>> MythSetSeason needs authority - run it on the server or in standalone"));
-        return;
-    }
-
-    // First month of each season as MonthAsSeason reads them; Winter wraps to December.
-    int32 Month = 0;
-    if (Season.Equals(TEXT("Spring"), ESearchCase::IgnoreCase)) {
-        Month = 3;
-    }
-    else if (Season.Equals(TEXT("Summer"), ESearchCase::IgnoreCase)) {
-        Month = 6;
-    }
-    else if (Season.Equals(TEXT("Autumn"), ESearchCase::IgnoreCase)) {
-        Month = 9;
-    }
-    else if (Season.Equals(TEXT("Winter"), ESearchCase::IgnoreCase)) {
-        Month = 12;
-    }
-    else {
-        UE_LOG(Myth, Error, TEXT(">>> Unknown season '%s'. Spring, Summer, Autumn or Winter"), *Season);
+    int32 Target = INDEX_NONE;
+#define MYTHIC_MATCH_SEASON(Name) if (Season.Equals(TEXT(#Name), ESearchCase::IgnoreCase)) { Target = static_cast<int32>(ESeason::Name); }
+    FOREACH_ENUM_ESEASON(MYTHIC_MATCH_SEASON)
+#undef MYTHIC_MATCH_SEASON
+    if (Target == INDEX_NONE) {
+        UE_LOG(Myth, Error, TEXT("Unknown season '%s'."), *Season);
         return;
     }
 
-    const FDateTime Current = Controller->GetDateTime();
-    const FDateTime NewTime(Current.GetYear(), Month, 1, Current.GetHour(), Current.GetMinute());
-    Controller->SetTime(NewTime);
-    UE_LOG(Myth, Warning, TEXT(">>> Season set to %s (%s), now %s"), *Season, *NewTime.ToString(),
-           *EnvSys->GetSeasonTag().ToString());
+    const UMythicClockSettings *Settings = GetDefault<UMythicClockSettings>();
+    const FTimespan Current = Clock->GetTimespan();
+    constexpr int32 SeasonCount = UMythicClockSettings::SeasonCount;
+    const int32 Offset = (Target - static_cast<int32>(Settings->GetSeason(Current)) + SeasonCount) % SeasonCount;
+    if (Offset > 0) {
+        const int32 Days = Settings->GetSeasonLength().GetDays();
+        const FTimespan Delta = FTimespan::FromDays(Offset * Days - Current.GetDays() % Days);
+        if (Delta <= FTimespan::MaxValue() - Current) {
+            Clock->SetTimespan(Current + Delta);
+        }
+    }
 }

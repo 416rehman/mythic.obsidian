@@ -58,10 +58,6 @@ protected:
     UPROPERTY(Transient, meta = (BindWidgetAnimOptional))
     TObjectPtr<UWidgetAnimation> Anim_PhaseLine;
 
-    /** How often to look at the clock. Cheap: a look that finds no change does nothing at all. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "0.1"))
-    float PollInterval = 1.0f;
-
     /**
      * Sizes are set here rather than on the widgets because CommonTextBlock re-applies its style's font on every
      * construct, so a size typed into the designer is thrown away.
@@ -85,7 +81,10 @@ protected:
     bool bShowDayCount = false;
 
 private:
-    void Poll();
+    void HandleCalendarChanged(FTimespan Previous, FTimespan Current);
+    void RefreshCalendar(FTimespan Calendar);
+
+    UFUNCTION()
     void BindController(AMythicEnvironmentController *Controller);
     void UnbindController();
     UMythicHUDLayout *FindLayout() const;
@@ -104,22 +103,12 @@ private:
     UFUNCTION()
     void HandleWeatherChanged(FGameplayTag Previous, FGameplayTag New);
 
-    UFUNCTION()
-    void HandleDayTimeChanged(EDayTime PrevDayTime, EDayTime NewDayTime);
-
-    UFUNCTION()
-    void HandleDayChanged(int32 PrevDay, int32 NewDay);
-
-    UFUNCTION()
-    void HandleMonthChanged(int32 PrevMonth, int32 NewMonth, ESeason PrevSeason, ESeason NewSeason);
-
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> FaceMID;
 
     UPROPERTY(Transient)
     TWeakObjectPtr<AMythicEnvironmentController> BoundController;
 
-    FTimerHandle PollTimer;
     FTimerHandle PhaseWordTimer;
     FTimerHandle TransitionTimer;
 
@@ -127,11 +116,7 @@ private:
 
     uint8 CurrentKind = 0;
 
-    FString LastTime;
     FString LastPhase;
-
-    int32 LastMinuteKey = -1;
-    int32 LastDayKey = -1;
 
     bool bChildrenShown = false;
     bool bPhaseWordShown = false;

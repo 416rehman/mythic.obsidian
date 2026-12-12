@@ -40,6 +40,7 @@
 #include "Serialization/JsonWriter.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -636,6 +637,13 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         const double Now = World->GetGameState()->GetServerWorldTimeSeconds();
         FObject Out = MakeShared<FJsonObject>();
         Out->SetNumberField(TEXT("server_time"), Now);
+        if (const auto* Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+            Out->SetNumberField(TEXT("clock_seconds"), Clock->GetWorldTime());
+            Out->SetNumberField(TEXT("game_hour"), Clock->GetGameHour());
+            Out->SetNumberField(TEXT("season"), static_cast<int32>(Clock->GetSeason()));
+            Out->SetNumberField(TEXT("day_phase"), static_cast<int32>(Clock->GetDayPhase()));
+            Out->SetBoolField(TEXT("clock_paused"), Clock->IsPaused());
+        }
         Out->SetNumberField(TEXT("process_seconds"), FPlatformTime::Seconds() - GStartTime);
         Out->SetNumberField(TEXT("engine_frame"), GFrameCounter);
         Out->SetBoolField(TEXT("dedicated"), bServer);

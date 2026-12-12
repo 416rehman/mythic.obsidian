@@ -6,6 +6,7 @@
 #include "GameplayTagContainer.h"
 #include "MythicEnvironmentController.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "World/LivingWorld/Simulation/MythicWeatherState.h"
 #include "MythicEnvironmentSubsystem.generated.h"
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnEnvironmentControllerRegistered, AMythicEnvironmentController *, EnvironmentController);
@@ -33,6 +34,13 @@ public:
     UFUNCTION(BlueprintCallable, Category="Environment")
     FGameplayTag GetWeather() const;
 
+    UFUNCTION(BlueprintPure, Category="Environment")
+    bool MatchesWeather(FGameplayTag Required) const {
+        return FMythicWeatherState::MatchesWeather(GetWeather(), Required);
+    }
+
+    void AppendWorldTags(FGameplayTagContainer &Tags) const;
+
     // Returns the current season of the game world. Spring, Summer, Autumn, Winter
     UFUNCTION(BlueprintCallable, Category="Environment")
     ESeason GetSeason() const;
@@ -41,12 +49,9 @@ public:
     UFUNCTION(BlueprintCallable, Category="Environment")
     EDayTime GetDayTime() const;
 
-    // Returns the current time-of-day as an Environment.Time.* tag (the tag sibling of GetWeather), or an empty tag
-    // when the controller is absent. Lets world-state consumers (e.g. encounter gating) query the clock via a tag.
     UFUNCTION(BlueprintCallable, Category="Environment")
     FGameplayTag GetDayTimeTag() const;
 
-    // Returns the current season as an Environment.Season.* tag, or an empty tag when the controller is absent.
     UFUNCTION(BlueprintCallable, Category="Environment")
     FGameplayTag GetSeasonTag() const;
 

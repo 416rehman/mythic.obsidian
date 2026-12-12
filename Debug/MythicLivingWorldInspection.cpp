@@ -43,7 +43,7 @@ struct FInspectionRange {
     const TCHAR* Label;
 };
 
-constexpr FInspectionRange Ranges[] = {
+constexpr FInspectionRange InspectionRanges[] = {
     {2500., TEXT("25 m")}, {5000., TEXT("50 m")}, {10000., TEXT("100 m")}, {20000., TEXT("200 m")},
     {50000., TEXT("500 m")}, {100000., TEXT("1 km")}, {200000., TEXT("2 km")}, {500000., TEXT("5 km")},
     {1000000., TEXT("10 km")}, {0., TEXT("whole world")}
@@ -263,7 +263,7 @@ void FMythicWorldMarkerFilter::CycleDensity() {
 }
 
 void FMythicWorldMarkerFilter::CycleRange() {
-    RangeIndex = (RangeIndex + 1) % UE_ARRAY_COUNT(Ranges);
+    RangeIndex = (RangeIndex + 1) % UE_ARRAY_COUNT(InspectionRanges);
 }
 
 void FMythicWorldMarkerFilter::CycleTier() {
@@ -287,15 +287,15 @@ void FMythicWorldMarkerFilter::ClearPredicates() {
 }
 
 double FMythicWorldMarkerFilter::GetRange(double WholeWorldRadius) const {
-    return Ranges[RangeIndex].RadiusCm > 0. ? Ranges[RangeIndex].RadiusCm : WholeWorldRadius;
+    return InspectionRanges[RangeIndex].RadiusCm > 0. ? InspectionRanges[RangeIndex].RadiusCm : WholeWorldRadius;
 }
 
 FString FMythicWorldMarkerFilter::GetRangeLabel() const {
     if (!bOuterBand) {
-        return Ranges[RangeIndex].Label;
+        return InspectionRanges[RangeIndex].Label;
     }
-    const TCHAR* Inner = RangeIndex > 0 ? Ranges[RangeIndex - 1].Label : TEXT("0 m");
-    return Ranges[RangeIndex].RadiusCm > 0. ? FString::Printf(TEXT("%s - %s"), Inner, Ranges[RangeIndex].Label)
+    const TCHAR* Inner = RangeIndex > 0 ? InspectionRanges[RangeIndex - 1].Label : TEXT("0 m");
+    return InspectionRanges[RangeIndex].RadiusCm > 0. ? FString::Printf(TEXT("%s - %s"), Inner, InspectionRanges[RangeIndex].Label)
                                            : FString::Printf(TEXT("beyond %s"), Inner);
 }
 
@@ -322,9 +322,9 @@ bool FMythicWorldMarkerFilter::MatchesDistance(double DistanceSquared) const {
 }
 
 bool FMythicWorldMarkerFilter::MatchesDistanceSpan(double NearestSquared, double FarthestSquared) const {
-    const double Outer = Ranges[RangeIndex].RadiusCm;
+    const double Outer = InspectionRanges[RangeIndex].RadiusCm;
     return (Outer == 0. || NearestSquared <= FMath::Square(Outer))
-        && (!bOuterBand || RangeIndex == 0 || FarthestSquared > FMath::Square(Ranges[RangeIndex - 1].RadiusCm));
+        && (!bOuterBand || RangeIndex == 0 || FarthestSquared > FMath::Square(InspectionRanges[RangeIndex - 1].RadiusCm));
 }
 
 bool FMythicWorldMarkerFilter::MatchesPath(const FVector& Observer, TConstArrayView<FVector> Points) const {

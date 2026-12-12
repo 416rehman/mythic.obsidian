@@ -737,15 +737,6 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "0.0", ClampMax = "0.9"))
     float BeliefPropagationDecay = 0.3f;
 
-
-    /**
-     * Length of one full game day in real seconds.
-     * ScheduleTransitionProcessor maps elapsed game time modulo this value to a 24-hour cycle.
-     * Default: 1200s = 20 realtime minutes per game day.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "60.0", ClampMax = "7200.0"))
-    float DayLengthSeconds = 1200.0f;
-
     // ─── NPC daily schedule hours ────────────────────────
     // Hours of the game day [0,24) that drive ScheduleTransitionProcessor → the FollowSchedule desire → Tier-2 NPC
     // movement (work/social/rest), so designers can tune the town's daily rhythm. Phases cascade: Rest until DayStart,

@@ -54,7 +54,6 @@ namespace MythicPedFactory {
         FMythicCreaturePedData &Out);
 
     EMythicSettlementEconomy ResolveEconomy(EMythicSettlementEconomy Authored, const FMythicResourceStock &FactionBaseProduction);
-    float ResolveDayFactor(const UWorld &World, const UMythicLivingWorldSettings &Settings);
     FGameplayTag DeriveArchetype(TConstArrayView<FMythicArchetypeRow> Catalog, const FMythicArchetypeContext &Context,
         uint32 NameHash, const FMythicArchetypeRow *&OutChosen);
     FGameplayTag ResolveGeneratedRole(TConstArrayView<FMythicArchetypeRow> Catalog, const UMythicRoleDatabase *RoleDB,

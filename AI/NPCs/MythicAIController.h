@@ -89,8 +89,6 @@ public:
 
     static FMythicCellCoord GetPatrolCell(FMythicCellCoord Anchor, int32 LegIndex);
 
-    static bool IsDayHour(float Hour);
-
 protected:
     // Sight reports enemies and friendly support through GetTeamAttitudeTowards.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Mythic AI|Perception")
@@ -173,8 +171,6 @@ protected:
                               const class UMythicTerritoryGrid *Grid, FMythicCellCoord LiveCell);
 
     AActor *ScanNearbyMerchant(float Radius, bool &bOutFound) const;
-
-    float ResolveGameHour() const;
 
     // Radius (cm) within which a context activity's nearby-merchant gate searches. Designer-tunable.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic AI|Idle", meta = (ClampMin = "0.0"))

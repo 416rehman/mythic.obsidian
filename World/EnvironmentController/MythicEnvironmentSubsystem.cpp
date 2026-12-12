@@ -4,14 +4,15 @@
 
 #include "Mythic.h"
 #include "EnvironmentTags.h"
+#include "Settings/MythicClockSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 
 void UMythicEnvironmentSubsystem::SetEnvironmentController(AMythicEnvironmentController *Controller) {
     this->EnvironmentController = Controller;
     if (this->EnvironmentController) {
         UE_LOG(Myth_Environment, Log, TEXT("EnvironmentController set to %s"), *Controller->GetName());
         this->OnEnvironmentControllerRegisterDelegate.Broadcast(Controller);
-
-        this->OnEnvironmentControllerRegisterDelegate.Clear();
     }
     else {
         UE_LOG(Myth_Environment, Log, TEXT("EnvironmentController set to nullptr"));
@@ -23,47 +24,48 @@ AMythicEnvironmentController *UMythicEnvironmentSubsystem::GetEnvironmentControl
 }
 
 FDateTime UMythicEnvironmentSubsystem::GetCurrentTime() const {
-    if (!this->EnvironmentController) {
-        UE_LOG(Myth_Environment, Error, TEXT("EnvironmentController is not set!"));
-        return FDateTime::Now();
-    }
-
-    return this->EnvironmentController->GetDateTime();
+    const UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    const UMythicClockSettings *Settings = GetDefault<UMythicClockSettings>();
+    return Settings->GetDateTime(Clock ? Clock->GetTimespan() : Settings->CalendarStart);
 }
 
 FGameplayTag UMythicEnvironmentSubsystem::GetWeather() const {
-    if (this->EnvironmentController) {
-        if (auto currentWeather = this->EnvironmentController->GetCurrentWeather()) {
-            return currentWeather->Tag;
-        }
+    check(IsInGameThread());
+    const UWorld *World = GetWorld();
+    if (World && World->GetNetMode() != NM_Client) {
+        const UMythicLivingWorldSubsystem *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        return LivingWorld ? LivingWorld->Weather.Tag : FGameplayTag();
     }
+    const UWeatherType *Weather = EnvironmentController ? EnvironmentController->GetCurrentWeather() : nullptr;
+    return Weather ? Weather->Tag : FGameplayTag();
+}
 
-    UE_LOG(Myth_Environment, Error, TEXT("EnvironmentController is not set!"));
-    return FGameplayTag::EmptyTag;
+void UMythicEnvironmentSubsystem::AppendWorldTags(FGameplayTagContainer &Tags) const {
+    const FGameplayTag Weather = GetWeather();
+    if (Weather.IsValid()) {
+        Tags.AddTag(Weather);
+    }
+    Tags.AddTag(GetDayTimeTag());
+    Tags.AddTag(GetSeasonTag());
 }
 
 ESeason UMythicEnvironmentSubsystem::GetSeason() const {
-    if (this->EnvironmentController) {
-        auto Month = GetMonthOfYear(this->EnvironmentController->GetTimespan());
-        return MonthAsSeason(Month);
+    if (const UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
+        return Clock->GetSeason();
     }
-    UE_LOG(Myth_Environment, Error, TEXT("EnvironmentController is not set!"));
-    return ESeason::Winter;
+    const UMythicClockSettings *Settings = GetDefault<UMythicClockSettings>();
+    return Settings->GetSeason(Settings->CalendarStart);
 }
 
 EDayTime UMythicEnvironmentSubsystem::GetDayTime() const {
-    if (!this->EnvironmentController) {
-        UE_LOG(Myth_Environment, Error, TEXT("EnvironmentController is not set!"));
-        return EDayTime::Night;
+    if (const UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
+        return Clock->GetDayPhase();
     }
-
-    return HourAsDayTime(this->EnvironmentController->GetTimespan().GetHours());
+    const UMythicClockSettings *Settings = GetDefault<UMythicClockSettings>();
+    return Settings->GetDayPhase(Settings->CalendarStart.GetHours());
 }
 
 FGameplayTag UMythicEnvironmentSubsystem::GetDayTimeTag() const {
-    if (!this->EnvironmentController) {
-        return FGameplayTag::EmptyTag;
-    }
     switch (GetDayTime()) {
     case EDayTime::Morning:
         return Environment_Time_Morning;
@@ -79,9 +81,6 @@ FGameplayTag UMythicEnvironmentSubsystem::GetDayTimeTag() const {
 }
 
 FGameplayTag UMythicEnvironmentSubsystem::GetSeasonTag() const {
-    if (!this->EnvironmentController) {
-        return FGameplayTag::EmptyTag;
-    }
     switch (GetSeason()) {
     case ESeason::Spring:
         return Environment_Season_Spring;

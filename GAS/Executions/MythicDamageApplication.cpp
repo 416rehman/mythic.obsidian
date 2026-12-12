@@ -488,9 +488,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         if (WeatherCfg.IsConfigured() && World) {
             if (const UGameInstance *GI = World->GetGameInstance()) {
                 if (const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-                    if (Env->GetEnvironmentController() != nullptr) {
-                        ResolvedWeatherTag = Env->GetWeather();
-                    }
+                    ResolvedWeatherTag = Env->GetWeather();
                 }
             }
             if (ResolvedWeatherTag.IsValid()) {

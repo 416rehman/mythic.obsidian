@@ -9,6 +9,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GameModes/GameState/MythicSessionRuleValues.h"
 #include "World/Harvesting/MythicHarvestReplicationTypes.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "MythicGameState.generated.h"
 
 class URewardManager;
@@ -46,10 +47,13 @@ class MYTHIC_API AMythicGameState : public AGameStateBase, public IAbilitySystem
     bool SetHarvestPresentationStreamToken(
         const FMythicHarvestPresentationStreamToken &Token);
 
-    UPROPERTY()
-    bool IsSessionJoinTimeInitialized = false;
+    friend class UMythicClockSubsystem;
 
-    virtual void OnRep_ReplicatedWorldTimeSecondsDouble() override;
+    UPROPERTY(ReplicatedUsing = OnRep_ClockAnchor)
+    FMythicClockAnchor ClockAnchor;
+
+    UFUNCTION()
+    void OnRep_ClockAnchor();
 
 protected:
     /** GameState-owned replicated ASC for world-wide effects and cues; null is invalid after initialization. */

@@ -26,10 +26,8 @@ UMythicSurvivalComponent::UMythicSurvivalComponent() {
 }
 
 void UMythicSurvivalComponent::ClassifyWeather(const FGameplayTag &WeatherTag, bool &bOutCold, bool &bOutWet) {
-    const bool bSnow = WeatherTag.IsValid() && WeatherTag.MatchesTag(Environment_Weather_Snow);
-    const bool bRain = WeatherTag.IsValid() && WeatherTag.MatchesTag(Environment_Weather_Rain);
-    bOutCold = bSnow;
-    bOutWet = bSnow || bRain;
+    bOutCold = FMythicWeatherState::MatchesWeather(WeatherTag, Environment_Weather_Snow);
+    bOutWet = bOutCold || FMythicWeatherState::MatchesWeather(WeatherTag, Environment_Weather_Rain);
 }
 
 void UMythicSurvivalComponent::BeginPlay() {

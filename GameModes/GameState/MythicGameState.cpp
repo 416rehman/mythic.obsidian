@@ -38,18 +38,8 @@ void AMythicGameState::PostInitializeComponents() {
     AbilitySystemComponent->InitAbilityActorInfo( this, nullptr);
 }
 
-void AMythicGameState::OnRep_ReplicatedWorldTimeSecondsDouble() {
-    Super::OnRep_ReplicatedWorldTimeSecondsDouble();
-
-    if (this->IsSessionJoinTimeInitialized) {
-        return;
-    }
-
-    if (GetLocalRole() == ROLE_SimulatedProxy) {
-        this->GetWorld()->TimeSeconds = ReplicatedWorldTimeSecondsDouble;
-    }
-
-    IsSessionJoinTimeInitialized = true;
+void AMythicGameState::OnRep_ClockAnchor() {
+    GetWorld()->GetSubsystem<UMythicClockSubsystem>()->ReceiveAnchor(ClockAnchor);
 }
 
 void AMythicGameState::SetWorldTier(uint8 NewWorldTier) {
@@ -170,6 +160,7 @@ void AMythicGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Out
 
     DOREPLIFETIME(AMythicGameState, AbilitySystemComponent);
     DOREPLIFETIME(AMythicGameState, HighestWorldTier);
+    DOREPLIFETIME(AMythicGameState, ClockAnchor);
     DOREPLIFETIME(AMythicGameState, SessionRules);
     DOREPLIFETIME(AMythicGameState, HarvestPresentationStreamToken);
 }

@@ -1,4 +1,5 @@
 
+#include "Settings/MythicClockSettings.h"
 #include "Misc/AutomationTest.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
@@ -1576,16 +1577,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicHourAsDayTimeTest::RunTest(const FString &Parameters) {
-    TestEqual(TEXT("00:00 = Night"), HourAsDayTime(0), Night);
-    TestEqual(TEXT("06:00 = Night (Morning starts at 07:00)"), HourAsDayTime(6), Night);
-    TestEqual(TEXT("07:00 = Morning (lower boundary)"), HourAsDayTime(7), Morning);
-    TestEqual(TEXT("11:00 = Morning (upper boundary)"), HourAsDayTime(11), Morning);
-    TestEqual(TEXT("12:00 = Afternoon (lower boundary)"), HourAsDayTime(12), Afternoon);
-    TestEqual(TEXT("16:00 = Afternoon (upper boundary)"), HourAsDayTime(16), Afternoon);
-    TestEqual(TEXT("17:00 = Evening (lower boundary)"), HourAsDayTime(17), Evening);
-    TestEqual(TEXT("19:00 = Evening (upper boundary)"), HourAsDayTime(19), Evening);
-    TestEqual(TEXT("20:00 = Night (lower boundary)"), HourAsDayTime(20), Night);
-    TestEqual(TEXT("23:00 = Night"), HourAsDayTime(23), Night);
+    const auto *Clock = GetDefault<UMythicClockSettings>();
+    TestEqual(TEXT("00:00 = Night"), Clock->GetDayPhase(0), Night);
+    TestEqual(TEXT("06:00 = Morning"), Clock->GetDayPhase(6), Morning);
+    TestEqual(TEXT("07:00 = Morning"), Clock->GetDayPhase(7), Morning);
+    TestEqual(TEXT("11:00 = Morning (upper boundary)"), Clock->GetDayPhase(11), Morning);
+    TestEqual(TEXT("12:00 = Afternoon (lower boundary)"), Clock->GetDayPhase(12), Afternoon);
+    TestEqual(TEXT("16:00 = Afternoon (upper boundary)"), Clock->GetDayPhase(16), Afternoon);
+    TestEqual(TEXT("17:00 = Evening (lower boundary)"), Clock->GetDayPhase(17), Evening);
+    TestEqual(TEXT("19:00 = Evening (upper boundary)"), Clock->GetDayPhase(19), Evening);
+    TestEqual(TEXT("20:00 = Night (lower boundary)"), Clock->GetDayPhase(20), Night);
+    TestEqual(TEXT("23:00 = Night"), Clock->GetDayPhase(23), Night);
 
     return true;
 }

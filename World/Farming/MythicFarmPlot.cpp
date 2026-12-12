@@ -195,7 +195,7 @@ void AMythicFarmPlot::SampleMoisture(double Now) {
     if (!bCovered && FarmingConfig.bRainRefillsMoisture) {
         if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
             if (UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-                bCovered = Env->GetWeather() == Environment_Weather_Rain;
+                bCovered = Env->MatchesWeather(Environment_Weather_Rain);
             }
         }
     }

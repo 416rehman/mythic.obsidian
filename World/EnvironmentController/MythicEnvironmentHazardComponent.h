@@ -82,11 +82,8 @@ protected:
     UFUNCTION()
     void HandleWeatherChanged(FGameplayTag PreviousWeather, FGameplayTag NewWeather);
 
-    UFUNCTION()
-    void HandleDaytimeChanged(EDayTime PrevDayTime, EDayTime NewDayTime);
-
-    UFUNCTION()
-    void HandleMonthChanged(int32 PrevMonth, int32 NewMonth, ESeason PrevSeason, ESeason NewSeason);
+    void HandleDaytimeChanged(EDayTime Previous, EDayTime Current);
+    void HandleSeasonChanged(ESeason Previous, ESeason Current);
 
     void OnSuppressionTagChanged(const FGameplayTag CallbackTag, int32 NewCount);
 
@@ -97,7 +94,8 @@ private:
     void BindController(AMythicEnvironmentController *Controller);
     void ReevaluateAll();
     void ReevaluateAllOnce();
-    bool EvaluateCondition(const FEnvironmentHazardCondition &Condition, const FGameplayTagContainer &PlayerOwnedTags) const;
+    static bool EvaluateCondition(const FEnvironmentHazardCondition &Condition, const FGameplayTagContainer &PlayerOwnedTags,
+                                  FGameplayTag LiveWeather, EDayTime LiveDayTime, ESeason LiveSeason);
     UAbilitySystemComponent *ResolvePlayerASC() const;
 
     bool bReevaluating = false;

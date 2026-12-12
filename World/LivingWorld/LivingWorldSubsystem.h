@@ -7,6 +7,7 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
+#include "World/LivingWorld/Simulation/MythicWeatherState.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/MythicPlayerEconomyDelta.h"
 #include "LivingWorldSubsystem.generated.h"
@@ -51,6 +52,7 @@ class MYTHIC_API UMythicLivingWorldSubsystem : public UGameInstanceSubsystem {
     GENERATED_BODY()
 
 public:
+    FMythicWeatherState Weather;
 
     virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;

@@ -2,6 +2,7 @@
 
 #include "Mythic.h"
 #include "MythicEnvironmentSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 UEnvironmentComponent::UEnvironmentComponent() {}
 
@@ -10,6 +11,7 @@ void UEnvironmentComponent::BeginPlay() {
     UGameInstance *GameInstance = GetWorld()->GetGameInstance();
     if (!GameInstance) {
         UE_LOG(Myth, Error, TEXT("UEnvironmentComponent::BeginPlay: GameInstance is null"));
+        return;
     }
     UMythicEnvironmentSubsystem *EnvironmentSubsystem = GameInstance->GetSubsystem<UMythicEnvironmentSubsystem>();
     if (!EnvironmentSubsystem) {
@@ -39,9 +41,10 @@ void UEnvironmentComponent::OnEnvironmentControllerRegistered(AMythicEnvironment
     EnvironmentController->WeatherChangeDelegate.AddUniqueDynamic(this, &UEnvironmentComponent::CallOnWeatherChanged);
     EnvironmentController->TargetWeatherReachedDelegate.AddUniqueDynamic(this, &UEnvironmentComponent::CallOnTargetWeatherReached);
 
-    auto CurrentHour = EnvironmentController->GetTimespan().GetHours();
-    auto CurrentDayTime = HourAsDayTime(CurrentHour);
-    this->CallOnDaytimeChanged(CurrentDayTime, CurrentDayTime);
+    if (const UMythicClockSubsystem *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+        const EDayTime DayPhase = Clock->GetDayPhase();
+        CallOnDaytimeChanged(DayPhase, DayPhase);
+    }
 
     if (auto CurrentWeather = EnvironmentController->GetCurrentWeather()) {
         this->CallOnWeatherChanged(CurrentWeather->Tag, CurrentWeather->Tag);

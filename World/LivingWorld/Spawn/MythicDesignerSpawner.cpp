@@ -16,8 +16,7 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
-#include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
-#include "World/EnvironmentController/MythicEnvironmentController.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemComponent.h"
@@ -247,7 +246,7 @@ void AMythicDesignerSpawner::TickEvaluate() {
         return;
     }
 
-    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    const double Now = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
     if (RespawnCooldownSeconds > 0.0f && (Now - CachedLastDeathTime) < RespawnCooldownSeconds) {
         return;
     }
@@ -264,29 +263,6 @@ bool AMythicDesignerSpawner::AreConditionsMet() const {
     FMythicDesignerConditionInputs Inputs;
     GatherInputs(Inputs);
     return MythicDesignerSpawner::EvaluateConditions(Conditions, Inputs);
-}
-
-float AMythicDesignerSpawner::GetCurrentGameHour() const {
-    if (const UWorld *World = GetWorld()) {
-        if (UGameInstance *GI = World->GetGameInstance()) {
-            if (UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-                if (AMythicEnvironmentController *Controller = Env->GetEnvironmentController()) {
-                    const FTimespan Ts = Controller->GetTimespan();
-                    float Hour = static_cast<float>(Ts.GetHours()) + static_cast<float>(Ts.GetMinutes()) / 60.0f;
-                    Hour = FMath::Fmod(Hour, 24.0f);
-                    if (Hour < 0.0f) {
-                        Hour += 24.0f;
-                    }
-                    return Hour;
-                }
-            }
-        }
-        const double Seconds = World->GetTimeSeconds();
-        const double DayLengthSeconds = 1440.0;
-        const double Frac = FMath::Fmod(Seconds, DayLengthSeconds) / DayLengthSeconds;
-        return static_cast<float>(Frac * 24.0);
-    }
-    return 0.0f;
 }
 
 bool AMythicDesignerSpawner::AnyPlayerSatisfiesPlayerGate() const {
@@ -332,7 +308,11 @@ bool AMythicDesignerSpawner::AnyPlayerSatisfiesPlayerGate() const {
 }
 
 bool AMythicDesignerSpawner::GatherInputs(FMythicDesignerConditionInputs &OutInputs) const {
-    OutInputs.GameHour = GetCurrentGameHour();
+    const UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    if (!Clock) {
+        return false;
+    }
+    OutInputs.GameHour = Clock->GetGameHour();
 
     OutInputs.bAnyPlayerSatisfiesTags = AnyPlayerSatisfiesPlayerGate();
 
@@ -533,7 +513,7 @@ void AMythicDesignerSpawner::OnDesignerNPCDeath(AActor *DeadActor) {
     LiveEntityIds.Remove(WeakDead);
     ReleaseMassLink(DeadEntityId);
 
-    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    const double Now = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
     CachedLastDeathTime = Now;
 
     const bool bPerma = bMarkPermaDeadOnDeath && (CachedSpawnsEver >= MaxSpawnsEver);

@@ -37,9 +37,9 @@ struct FScalarWeatherAttribute {
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     float MaxValue = 1.0f;
 
-    FCollectionScalarParameter ComputeScalarParameter() const {
-        auto Value = FCollectionScalarParameter();
-        Value.DefaultValue = FMath::Lerp(MinValue, MaxValue, FMath::FRand());
+    FCollectionScalarParameter ComputeScalarParameter(const FRandomStream &Stream) const {
+        FCollectionScalarParameter Value;
+        Value.DefaultValue = Stream.FRandRange(MinValue, MaxValue);
         Value.ParameterName = Name;
 
         return Value;
@@ -75,13 +75,13 @@ struct FVectorWeatherAttribute {
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     FLinearColor MaxValue = FLinearColor::White;
 
-    FCollectionVectorParameter ComputeVectorParameter() const {
-        auto Value = FCollectionVectorParameter();
-        Value.DefaultValue = FLinearColor(FMath::Lerp(MinValue.R, MaxValue.R, FMath::FRand()),
-                                          FMath::Lerp(MinValue.G, MaxValue.G, FMath::FRand()),
-                                          FMath::Lerp(MinValue.B, MaxValue.B, FMath::FRand()),
-                                          FMath::Lerp(MinValue.A, MaxValue.A, FMath::FRand())
-            );
+    FCollectionVectorParameter ComputeVectorParameter(const FRandomStream &Stream) const {
+        FCollectionVectorParameter Value;
+        // Constructor arguments may evaluate in a different order on another platform.
+        Value.DefaultValue.R = Stream.FRandRange(MinValue.R, MaxValue.R);
+        Value.DefaultValue.G = Stream.FRandRange(MinValue.G, MaxValue.G);
+        Value.DefaultValue.B = Stream.FRandRange(MinValue.B, MaxValue.B);
+        Value.DefaultValue.A = Stream.FRandRange(MinValue.A, MaxValue.A);
         Value.ParameterName = Name;
 
         return Value;
@@ -214,26 +214,24 @@ struct FWeatherCycleInfo {
     FWeatherCycleInfo() {};
 
     FWeatherCycleInfo(UWeatherType *SelectedWeather, FTimespan InStartTime, bool SetInstantly = false) {
-        this->TransitionLength = FMath::RandRange(SelectedWeather->MinDurationInMinutes, SelectedWeather->MaxDurationInMinutes);
-        this->TransitionToWeather = SelectedWeather;
-        this->StartTime = InStartTime;
+        FRandomStream Stream(GetTypeHash(InStartTime.GetTicks()));
+        TransitionLength = Stream.FRandRange(SelectedWeather->MinDurationInMinutes, SelectedWeather->MaxDurationInMinutes);
+        TransitionToWeather = SelectedWeather;
+        StartTime = InStartTime;
 
-        this->TransitionToScalarValues.Empty();
-        this->TransitionToVectorValues.Empty();
+        TransitionToScalarValues.Reserve(SelectedWeather->ScalarAttributes.Num());
+        TransitionToVectorValues.Reserve(SelectedWeather->VectorAttributes.Num());
 
         for (const auto &ScalarAttribute : SelectedWeather->ScalarAttributes) {
-            this->TransitionToScalarValues.Add(ScalarAttribute.ComputeScalarParameter());
+            TransitionToScalarValues.Add(ScalarAttribute.ComputeScalarParameter(Stream));
         }
 
         for (const auto &VectorAttribute : SelectedWeather->VectorAttributes) {
-            this->TransitionToVectorValues.Add(VectorAttribute.ComputeVectorParameter());
+            TransitionToVectorValues.Add(VectorAttribute.ComputeVectorParameter(Stream));
         }
 
-        this->FogHeightFalloff = FMath::RandRange(SelectedWeather->FogHeightFalloff.X, SelectedWeather->FogHeightFalloff.Y);
-        this->FogDensity = FMath::RandRange(SelectedWeather->FogDensity.X, SelectedWeather->FogDensity.Y);
-
-        UE_LOG(Myth_Environment, Warning, TEXT("Computed Fog Density: %f"), this->FogDensity);
-        UE_LOG(Myth_Environment, Warning, TEXT("Computed Fog Height Falloff: %f"), this->FogHeightFalloff);
+        FogHeightFalloff = Stream.FRandRange(SelectedWeather->FogHeightFalloff.X, SelectedWeather->FogHeightFalloff.Y);
+        FogDensity = Stream.FRandRange(SelectedWeather->FogDensity.X, SelectedWeather->FogDensity.Y);
 
         bSetInstantly = SetInstantly;
     }

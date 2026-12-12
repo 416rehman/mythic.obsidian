@@ -1221,14 +1221,12 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     Header += TEXT("\n");
 
     if (UMythicEnvironmentSubsystem *Env = OwnerPC->GetGameInstance() ? OwnerPC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr) {
-        if (AMythicEnvironmentController *Ctrl = Env->GetEnvironmentController()) {
-            const FTimespan Ts = Ctrl->GetTimespan();
-            const FGameplayTag WeatherTag = Env->GetWeather();
-            Header += FString::Printf(TEXT("{white}Clock: {yellow}Y%d M%d (%s) D%d %02d:%02d{white}  %s  Weather: {yellow}%s{white}\n"),
-                                      GetYear(Ts), GetMonthOfYear(Ts), SeasonToString(Env->GetSeason()), GetDayOfMonth(Ts),
-                                      Ts.GetHours(), Ts.GetMinutes(), DayTimeToString(Env->GetDayTime()),
-                                      WeatherTag.IsValid() ? *WeatherTag.ToString() : TEXT("(none)"));
-        }
+        const FDateTime Date = Env->GetCurrentTime();
+        const FGameplayTag WeatherTag = Env->GetWeather();
+        Header += FString::Printf(TEXT("{white}Clock: {yellow}Y%d M%d (%s) D%d %02d:%02d{white}  %s  Weather: {yellow}%s{white}\n"),
+                                  Date.GetYear(), Date.GetMonth(), SeasonToString(Env->GetSeason()), Date.GetDay(),
+                                  Date.GetHour(), Date.GetMinute(), DayTimeToString(Env->GetDayTime()),
+                                  WeatherTag.IsValid() ? *WeatherTag.ToString() : TEXT("(none)"));
     }
 
     struct FRepresentationTotals {
@@ -2589,16 +2587,16 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         UMythicEnvironmentSubsystem *Env = OwnerPC->GetGameInstance() ? OwnerPC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr;
         AMythicEnvironmentController *Ctrl = Env ? Env->GetEnvironmentController() : nullptr;
         if (!Env || !Ctrl) {
-            Detail += TEXT("{red}Environment controller not found (no clock/weather in this world).\n");
+            Detail += TEXT("{red}Environment controller unavailable.\n");
             break;
         }
-        const FTimespan Ts = Ctrl->GetTimespan();
+        const FDateTime Date = Env->GetCurrentTime();
         const FGameplayTag WeatherTag = Env->GetWeather();
         const bool bPaused = Env->IsWeatherPaused();
         const float SunYaw = Ctrl->GetSunPositionForCurrentTime();
         Detail += FString::Printf(TEXT("{white}Clock: {yellow}Y%d M%d (%s) D%d %02d:%02d{white}  phase: {yellow}%s{white}\n"),
-                                  GetYear(Ts), GetMonthOfYear(Ts), SeasonToString(Env->GetSeason()), GetDayOfMonth(Ts),
-                                  Ts.GetHours(), Ts.GetMinutes(), DayTimeToString(Env->GetDayTime()));
+                                  Date.GetYear(), Date.GetMonth(), SeasonToString(Env->GetSeason()), Date.GetDay(),
+                                  Date.GetHour(), Date.GetMinute(), DayTimeToString(Env->GetDayTime()));
         Detail += FString::Printf(TEXT("{white}Weather: {yellow}%s{white}  cycle: %s\n"),
                                   WeatherTag.IsValid() ? *WeatherTag.ToString() : TEXT("(none)"), bPaused ? TEXT("{red}PAUSED{white}") : TEXT("{green}running{white}"));
         Detail += FString::Printf(TEXT("{white}Sun yaw: {yellow}%.1f deg{grey} (0=18h 90=00h 180=06h 270=12h){white}\n"), SunYaw);

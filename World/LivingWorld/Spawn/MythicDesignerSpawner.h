@@ -104,7 +104,6 @@ private:
 
     bool GatherInputs(FMythicDesignerConditionInputs &OutInputs) const;
 
-    float GetCurrentGameHour() const;
 
     bool AnyPlayerSatisfiesPlayerGate() const;
 

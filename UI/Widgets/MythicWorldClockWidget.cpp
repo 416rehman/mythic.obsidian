@@ -11,6 +11,8 @@
 #include "TimerManager.h"
 #include "UI/MythicHUDLayout.h"
 #include "UI/MythicUIStyle.h"
+#include "Settings/MythicClockSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/EnvironmentController/MythicEnvironmentController.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
@@ -31,16 +33,10 @@ const FName Clock_Sunset(TEXT("Sunset"));
 const FName Clock_FacePx(TEXT("FacePx"));
 const FName Clock_Wind(TEXT("Wind"));
 
-constexpr float Clock_SunriseHour = 7.0f;
-constexpr float Clock_SunsetHour = 20.0f;
-
 constexpr float Clock_FaceSizePx = 64.0f;
 constexpr float Clock_QuadPx = 80.0f;
 
 constexpr float Clock_EaseInterval = 1.0f / 30.0f;
-
-constexpr int32 Clock_SpringStartMonth = 3;
-constexpr int32 Clock_DaysPerMonth = 30;
 
 constexpr float Clock_DimTint = 0.60f;
 
@@ -74,12 +70,6 @@ FText SeasonText(ESeason Season) {
     }
 }
 
-float SeasonFraction(ESeason Season, int32 Month, int32 Day) {
-    const int32 MonthInSeason = ((Month - Clock_SpringStartMonth + 12) % 12) % 3;
-    const float Through = static_cast<float>(MonthInSeason * Clock_DaysPerMonth + FMath::Max(Day - 1, 0)) /
-                          static_cast<float>(3 * Clock_DaysPerMonth);
-    return static_cast<float>(Season) + FMath::Clamp(Through, 0.0f, 0.999f);
-}
 }
 
 
@@ -141,13 +131,13 @@ void UMythicWorldClockWidget::NativeConstruct() {
         Img_Face->SetVisibility(ESlateVisibility::HitTestInvisible);
     }
     if (FaceMID) {
-        FaceMID->SetScalarParameterValue(Clock_Sunrise, Clock_SunriseHour);
-        FaceMID->SetScalarParameterValue(Clock_Sunset, Clock_SunsetHour);
+        const UMythicClockSettings *Settings = GetDefault<UMythicClockSettings>();
+        FaceMID->SetScalarParameterValue(Clock_Sunrise, Settings->DawnHour);
+        FaceMID->SetScalarParameterValue(Clock_Sunset, Settings->NightHour);
         FaceMID->SetScalarParameterValue(Clock_FacePx, Clock_FaceSizePx);
         FaceMID->SetScalarParameterValue(Clock_Transition, 1.0f);
         FaceMID->SetScalarParameterValue(Clock_Weather, 0.0f);
         FaceMID->SetScalarParameterValue(Clock_PrevWeather, 0.0f);
-        FaceMID->SetScalarParameterValue(Clock_MoonPhase, 0.5f);
         FaceMID->SetScalarParameterValue(Clock_Wind, 0.0f);
     }
 
@@ -194,23 +184,34 @@ void UMythicWorldClockWidget::NativeConstruct() {
             }
             Layout->SetElementDimTint(Self, Clock_DimTint);
             Layout->OnHUDRevealChanged.AddUObject(Self, &UMythicWorldClockWidget::HandleRevealChanged);
+            Self->HandleRevealChanged(Layout->IsHUDRevealed());
         });
     }
 
-    Poll();
-
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().SetTimer(PollTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { Poll(); }),
-                                          PollInterval, true);
+    if (UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
+        Clock->OnCalendarChanged.AddUObject(this, &ThisClass::HandleCalendarChanged);
+        RefreshCalendar(Clock->GetTimespan());
+        RefreshPhaseLine();
+    }
+    const UGameInstance *GI = GetGameInstance();
+    if (UMythicEnvironmentSubsystem *Env = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr) {
+        Env->OnEnvironmentControllerRegisterDelegate.AddUniqueDynamic(this, &ThisClass::BindController);
+        BindController(Env->GetEnvironmentController());
     }
 }
 
 void UMythicWorldClockWidget::NativeDestruct() {
     if (const UWorld *World = GetWorld()) {
         FTimerManager &Timers = World->GetTimerManager();
-        Timers.ClearTimer(PollTimer);
+        if (UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+            Clock->OnCalendarChanged.RemoveAll(this);
+        }
         Timers.ClearTimer(PhaseWordTimer);
         Timers.ClearTimer(TransitionTimer);
+    }
+    const UGameInstance *GI = GetGameInstance();
+    if (UMythicEnvironmentSubsystem *Env = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr) {
+        Env->OnEnvironmentControllerRegisterDelegate.RemoveDynamic(this, &ThisClass::BindController);
     }
     UnbindController();
     if (UMythicHUDLayout *Layout = FindLayout()) {
@@ -231,9 +232,15 @@ void UMythicWorldClockWidget::BindController(AMythicEnvironmentController *Contr
     BoundController = Controller;
     Controller->WeatherTransitionDelegate.AddUniqueDynamic(this, &UMythicWorldClockWidget::HandleWeatherTransitionStart);
     Controller->WeatherChangeDelegate.AddUniqueDynamic(this, &UMythicWorldClockWidget::HandleWeatherChanged);
-    Controller->DayTimeChangeDelegate.AddUniqueDynamic(this, &UMythicWorldClockWidget::HandleDayTimeChanged);
-    Controller->DayChangeDelegate.AddUniqueDynamic(this, &UMythicWorldClockWidget::HandleDayChanged);
-    Controller->MonthChangeDelegate.AddUniqueDynamic(this, &UMythicWorldClockWidget::HandleMonthChanged);
+    if (const UWeatherType *Weather = Controller->GetCurrentWeather()) {
+        CurrentKind = WeatherKind(Weather->Tag);
+        TransitionT = 1.0f;
+        if (FaceMID) {
+            FaceMID->SetScalarParameterValue(Clock_Weather, static_cast<float>(CurrentKind));
+            FaceMID->SetScalarParameterValue(Clock_PrevWeather, static_cast<float>(CurrentKind));
+            FaceMID->SetScalarParameterValue(Clock_Transition, TransitionT);
+        }
+    }
 }
 
 void UMythicWorldClockWidget::UnbindController() {
@@ -244,24 +251,26 @@ void UMythicWorldClockWidget::UnbindController() {
     }
     Controller->WeatherTransitionDelegate.RemoveDynamic(this, &UMythicWorldClockWidget::HandleWeatherTransitionStart);
     Controller->WeatherChangeDelegate.RemoveDynamic(this, &UMythicWorldClockWidget::HandleWeatherChanged);
-    Controller->DayTimeChangeDelegate.RemoveDynamic(this, &UMythicWorldClockWidget::HandleDayTimeChanged);
-    Controller->DayChangeDelegate.RemoveDynamic(this, &UMythicWorldClockWidget::HandleDayChanged);
-    Controller->MonthChangeDelegate.RemoveDynamic(this, &UMythicWorldClockWidget::HandleMonthChanged);
 }
 
-
-void UMythicWorldClockWidget::Poll() {
-    const UGameInstance *GI = GetGameInstance();
-    UMythicEnvironmentSubsystem *Env = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr;
-    AMythicEnvironmentController *Controller = Env ? Env->GetEnvironmentController() : nullptr;
-    if (!Controller) {
-        UnbindController();
+void UMythicWorldClockWidget::HandleCalendarChanged(FTimespan Previous, FTimespan Current) {
+    if (Previous.GetTicks() / ETimespan::TicksPerMinute == Current.GetTicks() / ETimespan::TicksPerMinute) {
         return;
     }
+    RefreshCalendar(Current);
+    const UMythicClockSettings *Settings = GetDefault<UMythicClockSettings>();
+    if (Settings->GetDayPhase(Previous.GetHours()) != Settings->GetDayPhase(Current.GetHours())
+        || Settings->GetSeason(Previous) != Settings->GetSeason(Current)) {
+        if (UMythicHUDLayout *Layout = FindLayout()) {
+            Layout->PokeElement(this);
+        }
+        ShowPhaseWord(PhaseWordHoldSeconds);
+    } else if (bShowDayCount && Previous.GetDays() != Current.GetDays()) {
+        RefreshPhaseLine();
+    }
+}
 
-    const bool bFirstLook = BoundController.Get() != Controller;
-    BindController(Controller);
-
+void UMythicWorldClockWidget::RefreshCalendar(FTimespan Calendar) {
     if (!bChildrenShown) {
         bChildrenShown = true;
         const auto Show = [](UWidget *W) {
@@ -274,59 +283,18 @@ void UMythicWorldClockWidget::Poll() {
         Show(Txt_Phase);
     }
 
-    const FDateTime Now = Env->GetCurrentTime();
-
-    if (bFirstLook && FaceMID) {
-        CurrentKind = WeatherKind(Env->GetWeather());
-        TransitionT = 1.0f;
-        FaceMID->SetScalarParameterValue(Clock_Weather, static_cast<float>(CurrentKind));
-        FaceMID->SetScalarParameterValue(Clock_PrevWeather, static_cast<float>(CurrentKind));
-        FaceMID->SetScalarParameterValue(Clock_Transition, 1.0f);
-        LastDayKey = -1;
+    if (FaceMID) {
+        const UMythicClockSettings *Settings = GetDefault<UMythicClockSettings>();
+        const float DayFraction = static_cast<float>(FMath::Frac(Calendar.GetTotalDays()));
+        const float SeasonFraction = static_cast<float>(FMath::Frac(Calendar.GetTotalDays() / Settings->GetSeasonLength().GetTotalDays()));
+        FaceMID->SetScalarParameterValue(Clock_HourFrac, DayFraction);
+        FaceMID->SetScalarParameterValue(Clock_MoonPhase, Settings->GetMoonPhase(Calendar));
+        FaceMID->SetScalarParameterValue(Clock_Season, static_cast<float>(Settings->GetSeason(Calendar)) + SeasonFraction);
     }
-
-    const int32 MinuteKey = Now.GetHour() * 60 + Now.GetMinute();
-    if (MinuteKey != LastMinuteKey) {
-        LastMinuteKey = MinuteKey;
-        if (FaceMID) {
-            const float HourFrac = (static_cast<float>(Now.GetHour()) + Now.GetMinute() / 60.0f +
-                                    Now.GetSecond() / 3600.0f) / 24.0f;
-            FaceMID->SetScalarParameterValue(Clock_HourFrac, HourFrac);
-        }
-        const FString Time = FormatClockTime(Now.GetHour(), Now.GetMinute()).ToString();
-        if (Txt_Time && Time != LastTime) {
-            LastTime = Time;
-            Txt_Time->SetText(FText::FromString(Time));
-        }
-    }
-
-    const int32 DayKey = Now.GetMonth() * 100 + Now.GetDay();
-    if (DayKey != LastDayKey) {
-        LastDayKey = DayKey;
-        if (FaceMID) {
-            FaceMID->SetScalarParameterValue(Clock_MoonPhase,
-                                             static_cast<float>(FMath::Max(Now.GetDay() - 1, 0)) / 30.0f);
-            FaceMID->SetScalarParameterValue(Clock_Season,
-                                             SeasonFraction(Env->GetSeason(), Now.GetMonth(), Now.GetDay()));
-        }
-        RefreshPhaseLine();
-    }
-
-    if (bFirstLook) {
-        RefreshPhaseLine();
-    }
-
-    if (const UMythicHUDLayout *Layout = FindLayout()) {
-        const bool bRevealed = Layout->IsHUDRevealed();
-        if (bRevealed && !bPhaseWordShown) {
-            ShowPhaseWord(0.0f);
-        }
-        else if (!bRevealed && bPhaseWordShown && !GetWorld()->GetTimerManager().IsTimerActive(PhaseWordTimer)) {
-            HidePhaseWord();
-        }
+    if (Txt_Time) {
+        Txt_Time->SetText(FormatClockTime(Calendar.GetHours(), Calendar.GetMinutes()));
     }
 }
-
 
 void UMythicWorldClockWidget::BeginWeatherEase(uint8 FromKind, uint8 ToKind) {
     CurrentKind = ToKind;
@@ -388,44 +356,13 @@ void UMythicWorldClockWidget::HandleWeatherChanged(FGameplayTag Previous, FGamep
 }
 
 
-void UMythicWorldClockWidget::HandleDayTimeChanged(EDayTime PrevDayTime, EDayTime NewDayTime) {
-    RefreshPhaseLine();
-    if (UMythicHUDLayout *Layout = FindLayout()) {
-        Layout->PokeElement(this);
-    }
-    ShowPhaseWord(PhaseWordHoldSeconds);
-}
-
-void UMythicWorldClockWidget::HandleDayChanged(int32 PrevDay, int32 NewDay) {
-    if (FaceMID) {
-        FaceMID->SetScalarParameterValue(Clock_MoonPhase, static_cast<float>(FMath::Max(NewDay - 1, 0)) / 30.0f);
-    }
-    if (bShowDayCount) {
-        RefreshPhaseLine();
-    }
-}
-
-void UMythicWorldClockWidget::HandleMonthChanged(int32 PrevMonth, int32 NewMonth, ESeason PrevSeason, ESeason NewSeason) {
-    if (FaceMID) {
-        FaceMID->SetScalarParameterValue(Clock_Season, SeasonFraction(NewSeason, NewMonth, 1));
-    }
-    if (PrevSeason == NewSeason) {
-        return;
-    }
-    RefreshPhaseLine();
-    if (UMythicHUDLayout *Layout = FindLayout()) {
-        Layout->PokeElement(this);
-    }
-    ShowPhaseWord(PhaseWordHoldSeconds);
-}
-
 void UMythicWorldClockWidget::RefreshPhaseLine() {
     if (!Txt_Phase) {
         return;
     }
     const UGameInstance *GI = GetGameInstance();
     UMythicEnvironmentSubsystem *Env = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr;
-    if (!Env || !Env->GetEnvironmentController()) {
+    if (!Env) {
         return;
     }
     const int32 DayOfMonth = bShowDayCount ? Env->GetCurrentTime().GetDay() : -1;

@@ -15,69 +15,6 @@ class USkyAtmosphereComponent;
 class ASkyAtmosphere;
 class AExponentialHeightFog;
 
-static int GetDayOfMonth(FTimespan timespan) {
-    auto day = timespan.GetDays() % 30;
-    return day == 0 ? 30 : day;
-}
-
-static int GetYear(FTimespan timespan) {
-    return timespan.GetDays() / 360 + 1;
-}
-
-static int GetMonthOfYear(FTimespan timespan) {
-    auto month = timespan.GetDays() % 360 / 30;
-    return month == 0 ? 12 : month;
-}
-
-static FDateTime AsDateTime(FTimespan timespan) {
-    auto year = GetYear(timespan);
-    auto month = GetMonthOfYear(timespan);
-    auto day = GetDayOfMonth(timespan);
-    auto hour = timespan.GetHours();
-    auto minute = timespan.GetMinutes();
-    auto second = timespan.GetSeconds();
-
-    day = FMath::Min(day, FDateTime::DaysInMonth(year, month));
-
-    return FDateTime(year, month, day, hour, minute, second);
-}
-
-static ESeason MonthAsSeason(int32 Month) {
-    if (Month == 3 || Month == 4 || Month == 5) {
-        return Spring;
-    }
-
-    if (Month == 6 || Month == 7 || Month == 8) {
-        return Summer;
-    }
-
-    if (Month == 9 || Month == 10 || Month == 11) {
-        return Autumn;
-    }
-
-    if (Month < 1 || Month > 12) {
-        UE_LOG(Myth, Error, TEXT("Invalid month - %d"), Month);
-    }
-
-    return Winter;
-}
-
-static EDayTime HourAsDayTime(uint8 CurrentHour) {
-    if (CurrentHour >= 7 && CurrentHour < 12) {
-        return Morning;
-    }
-
-    if (CurrentHour >= 12 && CurrentHour < 17) {
-        return Afternoon;
-    }
-
-    if (CurrentHour >= 17 && CurrentHour < 20) {
-        return Evening;
-    }
-
-    return Night;
-}
-
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnDayTimeChangedSignature, EDayTime, PrevDayTime, EDayTime, NewDayTime);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnHourChangedSignature, int32, PrevHour, int32, NewHour);
@@ -103,8 +40,8 @@ class MYTHIC_API AMythicEnvironmentController : public AActor, public IMythicSav
     friend class FMythicFoliageWindTest;
 #endif
 
-    FTimerHandle TimeOfDayTimerHandle;
-    FTimerHandle WeatherTimerHandle;
+    uint64 WeatherHandle = 0;
+    bool bWeatherPaused = false;
 
     UPROPERTY()
     UExponentialHeightFogComponent *FogComponent = nullptr;
@@ -112,10 +49,12 @@ class MYTHIC_API AMythicEnvironmentController : public AActor, public IMythicSav
     UPROPERTY()
     USkyAtmosphereComponent *SkyAtmosphereComponent = nullptr;
 
-    inline void TimeTick();
-    inline void WeatherTick();
-    inline void HandleWeatherTransition();
-    inline void CycleWeather();
+    void HandleCalendarChanged(FTimespan Previous, FTimespan Current);
+    void UpdateLighting(FTimespan Calendar, bool bNewDay) const;
+    void PublishWeather() const;
+    void WeatherTick();
+    void HandleWeatherTransition();
+    void CycleWeather();
     void SetWeatherTransition(const FWeatherCycleInfo &NewWeatherCycle);
 
     float NightLightIntensity;
@@ -134,14 +73,6 @@ protected:
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
-    // How long should the day be, or how long it takes in real time seconds from 07:00 to 20:00 in game time
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Time of Day Controller", meta = (ClampMin = "2", Units = "Seconds"))
-    float DayLength = 720.0f;
-
-    // How long should the night be, or how long it takes in real time seconds from 20:00 to 07:00 in game time
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Time of Day Controller", meta = (ClampMin = "2", Units = "Seconds"))
-    float NightLength = 240.0f;
-
     // Bool to update the directional lights
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Time of Day Controller")
     bool bUpdateDirectionalLights = true;
@@ -153,18 +84,6 @@ protected:
     // Night time directional light that will act as the moon
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Time of Day Controller", meta = (EditCondition = "bUpdateDirectionalLights"))
     ADirectionalLight *NighttimeDirectionalLight;
-
-    // Timespan of the current time of day - The actual
-    UPROPERTY(BlueprintReadOnly, EditAnywhere, ReplicatedUsing=OnRep_Time, SaveGame, Category = "Time of Day Controller")
-    FTimespan Time;
-
-    // Update frequency of the time. In real time seconds, how often the time will be updated
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Time of Day Controller", meta = (ClampMin = "0.1"))
-    float TimeUpdateFrequency = 0.1f;
-
-    // Update frequency of the weather, this is how often the weather will be updated during a transition. In real time seconds
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Time of Day Controller", meta = (ClampMin = "0.1"))
-    float WeatherUpdateFrequency = 1.0f;
 
     // Weather types
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Time of Day Controller | Weather")
@@ -237,26 +156,18 @@ private:
     void ApplyWeatherVisuals(const UWeatherType *Weather);
 
 public:
-    void UpdateLighting() const;
-
-    UFUNCTION()
-    void OnRep_Time();
-
     UFUNCTION()
     void OnRep_CurrentWeather(UWeatherType *PreviousWeather);
 
     UFUNCTION()
     void OnRep_WeatherTransition();
 
-    UFUNCTION(NetMulticast, Reliable)
-    void MulticastSyncGameWorldTimer(const FTimespan &NewTimespan, const FTimespan &OldTimespan);
+    UFUNCTION(BlueprintPure, Category = "Time of Day Controller")
+    FTimespan GetTimespan() const;
 
-    UFUNCTION(NetMulticast, Reliable)
-    void MulticastSyncSkyAtmosphereAbsorption(FLinearColor Absorption, float AbsorptionScalar);
+    UFUNCTION(BlueprintPure, Category = "Time of Day Controller")
+    FDateTime GetDateTime() const;
 
-
-    FTimespan GetTimespan() const { return this->Time; }
-    FDateTime GetDateTime() const { return AsDateTime(this->Time); }
     bool IsWeatherPaused() const;
 
     UFUNCTION(BlueprintCallable, Category = "Time of Day Controller")
@@ -268,7 +179,7 @@ public:
         bActive = !this->WeatherTransition.TransitionToWeather.IsNull();
         const UWeatherType *Target = this->WeatherTransition.TransitionToWeather.Get();
         TargetTag = (Target && Target->Tag.IsValid()) ? Target->Tag : FGameplayTag();
-        ElapsedMinutes = (this->Time - this->TransitionStartedAt).GetTotalMinutes();
+        ElapsedMinutes = (GetTimespan() - TransitionStartedAt).GetTotalMinutes();
         LengthMinutes = this->TransitionDurationInMins;
         Progress = ComputeWeatherTransitionProgress(this->WeatherTransition.bSetInstantly, ElapsedMinutes, LengthMinutes);
     }
@@ -288,15 +199,9 @@ public:
         return FMath::Clamp(static_cast<float>(ElapsedMinutes / DurationMinutes), 0.0f, 1.0f);
     }
 
-    void SetTime(const FDateTime &DateTime);
-    void AddTime(const FTimespan &ByTime);
-    void SetTimeUpdateFrequency(float Frequency);
-    void PauseTime() const;
-    void ResumeTime() const;
-
     void SetGuaranteedTargetWeather(FGameplayTag TargetWeather);
-    void PauseWeather() const;
-    void ResumeWeather() const;
+    void PauseWeather();
+    void ResumeWeather();
 
     void SetWindTargetPosition(const FLinearColor &Position);
 
@@ -309,11 +214,11 @@ public:
     UPROPERTY(BlueprintAssignable, Category = "Time of Day Controller")
     FOnHourChangedSignature HourChangeDelegate;
 
-    // Called when the day changes - 1-30
+    // One-based day within the current season.
     UPROPERTY(BlueprintAssignable, Category = "Time of Day Controller")
     FOnDayChangedSignature DayChangeDelegate;
 
-    // Called when the month changes - 1-12
+    // Each season occupies one calendar month.
     UPROPERTY(BlueprintAssignable, Category = "Time of Day Controller")
     FOnMonthChangedSignature MonthChangeDelegate;
 

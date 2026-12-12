@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Containers/ArrayView.h"
+#include "World/LivingWorld/Simulation/MythicWeatherState.h"
 #include "MythicWeatherCombatRules.generated.h"
 
 USTRUCT(BlueprintType)
@@ -45,10 +46,7 @@ struct FMythicWeatherCombatConfig {
 struct FMythicWeatherCombatRules {
     static bool RowMatches(const FMythicWeatherDamageMod &Row, const FGameplayTag &Weather,
                            const FGameplayTagContainer &HitDamageTags) {
-        if (!Row.WeatherTag.IsValid() || !Weather.IsValid()) {
-            return false;
-        }
-        if (!Weather.MatchesTag(Row.WeatherTag)) {
+        if (!FMythicWeatherState::MatchesWeather(Weather, Row.WeatherTag)) {
             return false;
         }
         if (Row.DamageTypeTag.IsValid() && !HitDamageTags.HasTag(Row.DamageTypeTag)) {

@@ -14,6 +14,7 @@
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Roles/RoleTypes.h"
 #include "World/LivingWorld/Roles/ArchetypeTypes.h"
@@ -145,7 +146,11 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
         ArchetypeCatalog = MythicArchetypeDefaults::GetCodeDefaultArchetypes();
     }
 
-    const float DayFactor = MythicPedFactory::ResolveDayFactor(*World, *Settings);
+    const UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    if (!Clock) {
+        return;
+    }
+    const float DayFactor = Clock->GetDayFactor();
 
     const float MaxReserve = FMath::Max(1.0f, Settings->MaxReserve);
 

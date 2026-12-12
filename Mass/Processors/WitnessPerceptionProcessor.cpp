@@ -16,8 +16,7 @@
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Death/MythicCorpse.h"
-#include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
-#include "World/EnvironmentController/MythicEnvironmentController.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Engine/World.h"
 #include "Engine/HitResult.h"
 #include "Engine/OverlapResult.h"
@@ -288,17 +287,11 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
     }
 
     float EnvPerceptionMul = 1.0f;
-    if (const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-        if (const AMythicEnvironmentController *Ctrl = Env->GetEnvironmentController()) {
-            if (Env->GetDayTime() == EDayTime::Night) {
-                EnvPerceptionMul *= Settings->NightPerceptionMultiplier;
-            }
-            if (const UWeatherType *Weather = Ctrl->GetCurrentWeather()) {
-                if (Weather->bImpairsPerception) {
-                    EnvPerceptionMul *= Settings->WeatherPerceptionMultiplier;
-                }
-            }
-        }
+    if (const UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>(); Clock && Clock->GetDayPhase() == EDayTime::Night) {
+        EnvPerceptionMul *= Settings->NightPerceptionMultiplier;
+    }
+    if (LWS->Weather.bImpairsPerception) {
+        EnvPerceptionMul *= Settings->WeatherPerceptionMultiplier;
     }
     ActionSub->SetPerceptionMultiplier(EnvPerceptionMul);
 

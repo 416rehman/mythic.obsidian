@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Encounters/EncounterTemplateDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "AI/NPCs/MythicAIController.h"
@@ -191,7 +192,7 @@ void UMythicEncounterDirector::EvaluationTick() {
         return;
     }
 
-    const double WorldTime = GetWorld()->GetTimeSeconds();
+    const double WorldTime = UMythicClockSubsystem::Now(*GetWorld());
 
     UpdateActiveEncounters();
 
@@ -245,31 +246,7 @@ bool UMythicEncounterDirector::EvaluateTemplate(
         if (const UWorld *World = GetWorld()) {
             if (const UGameInstance *GI = World->GetGameInstance()) {
                 if (const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-                    if (Env->GetEnvironmentController() != nullptr) {
-                        const FGameplayTag Weather = Env->GetWeather();
-                        if (Weather.IsValid()) {
-                            WorldState.AddTag(Weather);
-                        }
-                        const FGameplayTag TimeOfDay = Env->GetDayTimeTag();
-                        if (TimeOfDay.IsValid()) {
-                            WorldState.AddTag(TimeOfDay);
-                        }
-                        const FGameplayTag Season = Env->GetSeasonTag();
-                        if (Season.IsValid()) {
-                            WorldState.AddTag(Season);
-                        }
-                    }
-                    else {
-                        static TSet<FGameplayTag> WarnedTemplates;
-                        if (!WarnedTemplates.Contains(Template.EncounterTag)) {
-                            WarnedTemplates.Add(Template.EncounterTag);
-                            UE_LOG(LogMythEncounter, Warning,
-                                   TEXT("EncounterDirector: template '%s' has a RequiredWorldState (weather/time/season) "
-                                       "query but no EnvironmentController is present — it will NOT spawn until one "
-                                       "registers. Place an AMythicEnvironmentController, or clear RequiredWorldState."),
-                                   *Template.EncounterTag.ToString());
-                        }
-                    }
+                    Env->AppendWorldTags(WorldState);
                 }
             }
         }
@@ -440,7 +417,7 @@ void UMythicEncounterDirector::SpawnEncounter(
     NewEncounter.State = EMythicEncounterState::Active;
     NewEncounter.Cell = Cell;
     NewEncounter.OriginFaction = Faction;
-    NewEncounter.ActivationTime = GetWorld()->GetTimeSeconds();
+    NewEncounter.ActivationTime = UMythicClockSubsystem::Now(*GetWorld());
     NewEncounter.MaxDurationSeconds = Template.MaxDurationSeconds;
 
     const EMythicDangerTier CellDanger =
@@ -552,7 +529,7 @@ void UMythicEncounterDirector::SpawnEncounter(
 }
 
 void UMythicEncounterDirector::UpdateActiveEncounters() {
-    const double WorldTime = GetWorld()->GetTimeSeconds();
+    const double WorldTime = UMythicClockSubsystem::Now(*GetWorld());
 
     UMassEntitySubsystem *MassSubsystem = GetWorld() ? GetWorld()->GetSubsystem<UMassEntitySubsystem>() : nullptr;
     const UMythicPersistentNPCRegistry *Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;

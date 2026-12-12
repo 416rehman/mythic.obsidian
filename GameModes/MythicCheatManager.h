@@ -76,9 +76,6 @@ public:
     UFUNCTION(Exec)
     void MythResumeTime();
 
-    UFUNCTION(Exec)
-    void MythSetTimeSpeed(float NewFrequency);
-
 
     UFUNCTION(Exec)
     void MythListItems();

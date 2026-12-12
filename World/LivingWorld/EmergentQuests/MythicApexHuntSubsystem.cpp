@@ -16,6 +16,8 @@
 #include "AI/NPCs/MythicNPCManager.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "World/Hunting/MythicSpoorTrail.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -72,18 +74,14 @@ bool UMythicApexHuntSubsystem::IsAuthority() const {
 
 double UMythicApexHuntSubsystem::Now() const {
     const UWorld *World = GetWorld();
-    return World ? World->GetTimeSeconds() : 0.0;
+    return World ? UMythicClockSubsystem::Now(*World) : 0.0;
 }
 
 bool UMythicApexHuntSubsystem::IsRainingNow() const {
     const UWorld *World = GetWorld();
     const UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    UMythicEnvironmentSubsystem *Env = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr;
-    if (!Env) {
-        return false;
-    }
-    const FGameplayTag Weather = Env->GetWeather();
-    return Weather.IsValid() && Weather.ToString().Contains(TEXT("Rain"));
+    const UMythicEnvironmentSubsystem *Env = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr;
+    return Env && Env->MatchesWeather(Environment_Weather_Rain);
 }
 
 

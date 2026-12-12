@@ -4,6 +4,8 @@
 
 #include "Mythic.h"
 #include "MythicEnvironmentSubsystem.h"
+#include "Settings/MythicClockSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Net/UnrealNetwork.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/LightComponent.h"
@@ -25,6 +27,11 @@
 namespace {
     const FName WindSpeedName(TEXT("WindSpeed"));
     const FName WindTargetName(TEXT("WindTargetPosition"));
+
+    float SunPitch(FTimespan Calendar) {
+        const double Day = (Calendar.GetTicks() % ETimespan::TicksPerDay) / static_cast<double>(ETimespan::TicksPerDay);
+        return static_cast<float>(90.0 + 360.0 * Day);
+    }
 
     FGameplayTag SeasonToEventTag(ESeason Season) {
         switch (Season) {
@@ -52,8 +59,6 @@ AMythicEnvironmentController::AMythicEnvironmentController() : FogComponent(null
                                                                CurrentWeather(),
                                                                CachedFogHeightFalloff(0), CachedFogDensity(0) {
     PrimaryActorTick.bCanEverTick = false;
-    this->TimeUpdateFrequency = 0.05f;
-    this->WeatherUpdateFrequency = 1.0f;
 
     bReplicates = true;
     bAlwaysRelevant = true;
@@ -62,12 +67,8 @@ AMythicEnvironmentController::AMythicEnvironmentController() : FogComponent(null
 void AMythicEnvironmentController::OnConstruction(const FTransform &Transform) {
     Super::OnConstruction(Transform);
 
-    UpdateLighting();
-
-    TimeTick();
-
-    if (this->WeatherTypes.Num() > 0 && WeatherMPC) {
-        WeatherTick();
+    if (GetWorld() && !GetWorld()->IsGameWorld() && bUpdateDirectionalLights && DaytimeDirectionalLight) {
+        DaytimeDirectionalLight->SetActorRotation(FRotator(GetSunPositionForCurrentTime(), 0, 0));
     }
 }
 
@@ -83,8 +84,10 @@ void AMythicEnvironmentController::DeserializeCustomData(const TArray<uint8> &In
         FObjectAndNameAsStringProxyArchive Ar(MemReader, true);
 
         FWeatherCycleInfo::StaticStruct()->SerializeItem(Ar, &WeatherTransition, nullptr);
+        TransitionStartedAt = WeatherTransition.StartTime;
     }
 
+    PublishWeather();
     OnRep_WindTarget();
     if (CurrentWeather) {
         ApplyWeatherVisuals(CurrentWeather);
@@ -93,43 +96,37 @@ void AMythicEnvironmentController::DeserializeCustomData(const TArray<uint8> &In
 
 void AMythicEnvironmentController::BeginPlay() {
     Super::BeginPlay();
+    PublishWeather();
     BindWindCollection();
 
-    if (ExponentialHeightFog) {
+    if (GetNetMode() != NM_DedicatedServer && ExponentialHeightFog) {
         FogComponent = Cast<UExponentialHeightFogComponent>(ExponentialHeightFog->GetComponent());
     }
-    else {
-        UE_LOG(Myth_Environment, Error, TEXT("ExponentialHeightFog is not set"));
+
+    if (UMythicClockSubsystem *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+        Clock->OnCalendarChanged.AddUObject(this, &ThisClass::HandleCalendarChanged);
+        if (!WeatherTypes.IsEmpty() && (HasAuthority() || WeatherMPC)) {
+            WeatherHandle = Clock->RegisterCadence(GetDefault<UMythicClockSettings>()->WeatherCadenceId, 0,
+                FSimpleDelegate::CreateUObject(this, &ThisClass::WeatherTick));
+        }
     }
 
-    if (SkyAtmosphere) {
-        SkyAtmosphereComponent = Cast<USkyAtmosphereComponent>(SkyAtmosphere->GetComponent());
+    if (GetNetMode() != NM_DedicatedServer) {
+        if (SkyAtmosphere) {
+            SkyAtmosphereComponent = Cast<USkyAtmosphereComponent>(SkyAtmosphere->GetComponent());
+        }
+        if (NighttimeDirectionalLight) {
+            NightLightIntensity = NighttimeDirectionalLight->GetLightComponent()->Intensity;
+        }
+        UpdateLighting(GetTimespan(), true);
     }
-    else {
-        UE_LOG(Myth_Environment, Error, TEXT("SkyAtmosphere is not set"));
-    }
-
-    GetWorldTimerManager().SetTimer(this->TimeOfDayTimerHandle, this, &AMythicEnvironmentController::TimeTick,
-                                    this->TimeUpdateFrequency, true);
-    if (this->WeatherTypes.Num() > 0 && WeatherMPC) {
-        GetWorldTimerManager().SetTimer(this->WeatherTimerHandle, this, &AMythicEnvironmentController::WeatherTick,
-                                        this->WeatherUpdateFrequency, true);
-    }
-
-    if (NighttimeDirectionalLight) {
-        NightLightIntensity = NighttimeDirectionalLight->GetLightComponent()->Intensity;
-    }
-
-    UpdateLighting();
 
     if (CurrentWeather) {
         ApplyWeatherVisuals(CurrentWeather);
     }
 
-    if (GetLocalRole() == ROLE_Authority) {
-        if (this->WeatherTypes.Num() > 0 && WeatherMPC && !CurrentWeather) {
-            CycleWeather();
-        }
+    if (HasAuthority() && !WeatherTypes.IsEmpty() && !CurrentWeather && WeatherTransition.TransitionToWeather.IsNull()) {
+        CycleWeather();
     }
 
     if (auto EnvironmentSubsystem = GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>()) {
@@ -140,16 +137,18 @@ void AMythicEnvironmentController::BeginPlay() {
     }
 }
 
-float AMythicEnvironmentController::GetSunPositionForCurrentTime() const {
-    const float todaysSeconds = static_cast<float>(FMath::Fmod(this->Time.GetTotalMilliseconds(), 86400000.0));
-
-    UE::Math::TVector2<float> timeRange(0, 86400000);
-    UE::Math::TVector2<float> sunRange(90.0f, 449.9f);
-    float sunPos = FMath::GetMappedRangeValueClamped(timeRange, sunRange, todaysSeconds);
-
-    return sunPos;
+FTimespan AMythicEnvironmentController::GetTimespan() const {
+    const UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    return Clock ? Clock->GetTimespan() : GetDefault<UMythicClockSettings>()->CalendarStart;
 }
 
+FDateTime AMythicEnvironmentController::GetDateTime() const {
+    return GetDefault<UMythicClockSettings>()->GetDateTime(GetTimespan());
+}
+
+float AMythicEnvironmentController::GetSunPositionForCurrentTime() const {
+    return SunPitch(GetTimespan());
+}
 
 bool AMythicEnvironmentController::isCurrentWeatherExpired() const {
     if (!this->CurrentWeather) {
@@ -158,14 +157,14 @@ bool AMythicEnvironmentController::isCurrentWeatherExpired() const {
     }
 
     const auto CurrentWeatherLifetime = this->WeatherTransition.TransitionLength;
-    const auto TimeSinceWeatherChange = this->Time - this->WeatherChangedAt;
+    const auto TimeSinceWeatherChange = GetTimespan() - WeatherChangedAt;
 
     return TimeSinceWeatherChange.GetTotalMinutes() >= CurrentWeatherLifetime;
 }
 
 UWeatherType *AMythicEnvironmentController::GetWeatherTypeByTag(FGameplayTag Tag) const {
     for (auto WeatherType : WeatherTypes) {
-        if (WeatherType->Tag == Tag) {
+        if (WeatherType && WeatherType->Tag == Tag) {
             return WeatherType;
         }
     }
@@ -195,7 +194,7 @@ UWeatherType *AMythicEnvironmentController::GetNextWeatherTypeToReachTargetWeath
         Queue.Dequeue(current_weather);
 
         for (auto Weather : WeatherTypes) {
-            if (Visited.Contains(Weather->Tag)) {
+            if (!Weather || Visited.Contains(Weather->Tag)) {
                 continue;
             }
 
@@ -221,73 +220,32 @@ UWeatherType *AMythicEnvironmentController::GetNextWeatherTypeToReachTargetWeath
     return nullptr;
 }
 
-void AMythicEnvironmentController::SetTime(const FDateTime &DateTime) {
-    checkf(GetLocalRole() == ROLE_Authority, TEXT("Only the server can set the time"));
+void AMythicEnvironmentController::UpdateLighting(FTimespan Calendar, bool bNewDay) const {
+    const UMythicClockSettings *Settings = GetDefault<UMythicClockSettings>();
+    if (bNewDay && SkyAtmosphereComponent) {
+        // The day seed also gives late joiners the host's tint without a replicated color.
+        FRandomStream Stream(Calendar.GetDays());
+        const float Red = Stream.FRand();
+        const float Green = Stream.FRand();
+        SkyAtmosphereComponent->SetOtherAbsorption(FLinearColor(Red, Green, Stream.FRand()));
+        SkyAtmosphereComponent->SetOtherAbsorptionScale(static_cast<float>(Stream.FRandRange(
+            Settings->SkyAbsorptionRange.X, Settings->SkyAbsorptionRange.Y)));
+    }
+    if (!bUpdateDirectionalLights) {
+        return;
+    }
 
-    auto NewHour = DateTime.GetHour();
-    auto NewMinute = DateTime.GetMinute();
-    auto NewSeconds = DateTime.GetSecond();
-    const int32 TargetYear = DateTime.GetYear();
-    const int32 ShownMonth = DateTime.GetMonth();
-    const int32 ShownDay = DateTime.GetDay();
-    const int32 RawMonth = (ShownMonth == 12) ? 0 : ShownMonth;
-    const int32 RawDay = (ShownDay == 30) ? 0 : ShownDay;
-    const int32 NewDays = (TargetYear - 1) * 360 + RawMonth * 30 + RawDay;
-
-    auto NewTime = FTimespan(NewDays, NewHour, NewMinute, NewSeconds);
-
-    this->MulticastSyncGameWorldTimer(NewTime, this->Time);
-    this->Time = NewTime;
-}
-
-void AMythicEnvironmentController::AddTime(const FTimespan &ByTime) {
-    checkf(GetLocalRole() == ROLE_Authority, TEXT("Only the server can add time"));
-
-    auto currentDateTime = this->GetDateTime();
-    auto newDateTime = currentDateTime + ByTime;
-
-    this->SetTime(newDateTime);
-}
-
-void AMythicEnvironmentController::SetTimeUpdateFrequency(float Frequency) {
-    checkf(GetLocalRole() == ROLE_Authority, TEXT("Only the server can set the time update frequency"));
-
-    this->TimeUpdateFrequency = Frequency;
-    GetWorldTimerManager().SetTimer(this->TimeOfDayTimerHandle, this, &AMythicEnvironmentController::TimeTick,
-                                    this->TimeUpdateFrequency, true);
-}
-
-void AMythicEnvironmentController::PauseTime() const {
-    checkf(GetLocalRole() == ROLE_Authority, TEXT("Only the server can pause time"));
-
-    GetWorldTimerManager().PauseTimer(this->TimeOfDayTimerHandle);
-}
-
-void AMythicEnvironmentController::ResumeTime() const {
-    checkf(GetLocalRole() == ROLE_Authority, TEXT("Only the server can resume time"));
-
-    GetWorldTimerManager().UnPauseTimer(this->TimeOfDayTimerHandle);
-}
-
-void AMythicEnvironmentController::UpdateLighting() const {
-    if (bUpdateDirectionalLights) {
-        auto yaw = this->GetSunPositionForCurrentTime();
-        if (DaytimeDirectionalLight) {
-            DaytimeDirectionalLight->SetActorRotation(FRotator(yaw, 0, 0));
-        }
-
-        if (NighttimeDirectionalLight) {
-            NighttimeDirectionalLight->SetActorRotation(FRotator(-30, yaw, 0));
-
-            auto Nightlight = NighttimeDirectionalLight->GetLightComponent();
-            const float Step = NightLightIntensity * 0.01f;
-            const bool bDaytime = Time.GetHours() >= 7 && Time.GetHours() <= 16;
-            const float Target = bDaytime ? 0.0f : NightLightIntensity;
-            if (!FMath::IsNearlyEqual(Nightlight->Intensity, Target, KINDA_SMALL_NUMBER)) {
-                const float Next = bDaytime ? Nightlight->Intensity - Step : Nightlight->Intensity + Step;
-                Nightlight->SetIntensity(FMath::Clamp(Next, 0.0f, NightLightIntensity));
-            }
-        }
+    const float Pitch = SunPitch(Calendar);
+    if (DaytimeDirectionalLight) {
+        DaytimeDirectionalLight->SetActorRotation(FRotator(Pitch, 0, 0));
+    }
+    if (NighttimeDirectionalLight) {
+        NighttimeDirectionalLight->SetActorRotation(FRotator(Settings->MoonPitch, Pitch, 0));
+        const float Hour = static_cast<float>((Calendar.GetTicks() % ETimespan::TicksPerDay) / static_cast<double>(ETimespan::TicksPerHour));
+        const float NightWeight = 1.0f - FMath::SmoothStep<float>(Settings->DawnHour, Settings->DayHour, Hour)
+            + FMath::SmoothStep<float>(Settings->DuskHour, Settings->NightHour, Hour);
+        const float Illuminated = 0.5f * (1.0f - FMath::Cos(UE_TWO_PI * Settings->GetMoonPhase(Calendar)));
+        NighttimeDirectionalLight->GetLightComponent()->SetIntensity(NightLightIntensity * NightWeight * Illuminated);
     }
 }
 
@@ -355,6 +313,19 @@ void AMythicEnvironmentController::OnRep_WindTarget() {
 }
 
 void AMythicEnvironmentController::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    if (UMythicClockSubsystem *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+        Clock->OnCalendarChanged.RemoveAll(this);
+        if (WeatherHandle) {
+            Clock->Cancel(WeatherHandle);
+            WeatherHandle = 0;
+        }
+    }
+    if (const UGameInstance *GI = GetGameInstance()) {
+        UMythicEnvironmentSubsystem *Environment = GI->GetSubsystem<UMythicEnvironmentSubsystem>();
+        if (Environment && Environment->GetEnvironmentController() == this) {
+            Environment->SetEnvironmentController(nullptr);
+        }
+    }
     if (UMaterialParameterCollectionInstance *Instance = WindCollection.Get()) {
         Instance->OnVectorParameterUpdated().RemoveAll(this);
         Instance->OnScalarParameterUpdated().RemoveAll(this);
@@ -363,94 +334,64 @@ void AMythicEnvironmentController::EndPlay(const EEndPlayReason::Type EndPlayRea
     Super::EndPlay(EndPlayReason);
 }
 
-void AMythicEnvironmentController::MulticastSyncGameWorldTimer_Implementation(const FTimespan &NewTimespan, const FTimespan &OldTimespan) {
-    this->Time = NewTimespan;
-    UE_LOG(Myth_Environment, Log, TEXT("Time of day synced to %s"), *this->Time.ToString());
-
-    auto NewHour = this->Time.GetHours();
-    auto PrevHour = OldTimespan.GetHours();
-    if (PrevHour != NewHour) {
-        this->HourChangeDelegate.Broadcast(PrevHour, NewHour);
-        this->DayTimeChangeDelegate.Broadcast(HourAsDayTime(PrevHour), HourAsDayTime(NewHour));
+void AMythicEnvironmentController::HandleCalendarChanged(FTimespan Previous, FTimespan Current) {
+    const bool bNewDay = Previous.GetDays() != Current.GetDays();
+    if (GetNetMode() != NM_DedicatedServer) {
+        UpdateLighting(Current, bNewDay);
+    }
+    if (!bNewDay && Previous.GetHours() == Current.GetHours()) {
+        return;
     }
 
-    auto NewDay = GetDayOfMonth(this->Time);
-    auto PrevDay = GetDayOfMonth(OldTimespan);
-    if (PrevDay != NewDay) {
-        this->DayChangeDelegate.Broadcast(PrevDay, NewDay);
+    const UMythicClockSettings *Settings = GetDefault<UMythicClockSettings>();
+    if (Previous.GetHours() != Current.GetHours()) {
+        HourChangeDelegate.Broadcast(Previous.GetHours(), Current.GetHours());
+        const EDayTime PrevPhase = Settings->GetDayPhase(Previous.GetHours());
+        const EDayTime NewPhase = Settings->GetDayPhase(Current.GetHours());
+        if (PrevPhase != NewPhase) {
+            DayTimeChangeDelegate.Broadcast(PrevPhase, NewPhase);
+        }
+    }
+    if (!bNewDay) {
+        return;
     }
 
-    auto NewMonth = GetMonthOfYear(this->Time);
-    auto PrevMonth = GetMonthOfYear(OldTimespan);
-    if (PrevMonth != NewMonth) {
-        auto oldSeason = MonthAsSeason(PrevMonth);
-        auto newSeason = MonthAsSeason(NewMonth);
-        this->MonthChangeDelegate.Broadcast(PrevMonth, NewMonth, oldSeason, newSeason);
+    const FDateTime PrevDate = Settings->GetDateTime(Previous);
+    const FDateTime NewDate = Settings->GetDateTime(Current);
+    DayChangeDelegate.Broadcast(PrevDate.GetDay(), NewDate.GetDay());
+    if (PrevDate.GetMonth() != NewDate.GetMonth()) {
+        const ESeason PrevSeason = Settings->GetSeason(Previous);
+        const ESeason NewSeason = Settings->GetSeason(Current);
+        MonthChangeDelegate.Broadcast(PrevDate.GetMonth(), NewDate.GetMonth(), PrevSeason, NewSeason);
 
-        if (oldSeason != newSeason && HasAuthority() && SeasonNewsSignificance > 0.0f) {
-            if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-                if (UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-                    const FGameplayTag SeasonTag = SeasonToEventTag(newSeason);
-                    if (SeasonTag.IsValid()) {
-                        FMythicWorldEvent SeasonEvent;
-                        SeasonEvent.EventTag = SeasonTag;
-                        SeasonEvent.CategoryFlags = EMythicEventCategory::Environment;
-                        SeasonEvent.Significance = SeasonNewsSignificance;
-                        LWS->SubmitWorldEvent(SeasonEvent);
-                    }
-                }
+        if (HasAuthority() && SeasonNewsSignificance > 0.0f && GetGameInstance()) {
+            if (UMythicLivingWorldSubsystem *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+                FMythicWorldEvent SeasonEvent;
+                SeasonEvent.EventTag = SeasonToEventTag(NewSeason);
+                SeasonEvent.CategoryFlags = EMythicEventCategory::Environment;
+                SeasonEvent.Significance = SeasonNewsSignificance;
+                LivingWorld->SubmitWorldEvent(SeasonEvent);
             }
         }
     }
-
-    auto NewYear = GetYear(this->Time);
-    auto PrevYear = GetYear(OldTimespan);
-    if (PrevYear != NewYear) {
-        this->YearChangeDelegate.Broadcast(PrevYear, NewYear);
+    if (PrevDate.GetYear() != NewDate.GetYear()) {
+        YearChangeDelegate.Broadcast(PrevDate.GetYear(), NewDate.GetYear());
     }
 }
 
-void AMythicEnvironmentController::TimeTick() {
-    const auto PreviousTime = this->Time;
-    const auto PreviousHour = PreviousTime.GetHours();
-
-    switch (HourAsDayTime(PreviousHour)) {
-    case Morning:
-    case Afternoon:
-    case Evening:
-        this->Time += FTimespan::FromSeconds(21600 / (this->DayLength / this->TimeUpdateFrequency));
-        break;
-    default:
-        this->Time += FTimespan::FromSeconds(21600 / (this->NightLength / this->TimeUpdateFrequency));
-        break;
+void AMythicEnvironmentController::PublishWeather() const {
+    if (!HasAuthority() || !CurrentWeather || !GetGameInstance()) {
+        return;
     }
-
-    UpdateLighting();
-
-    const auto NewHour = Time.GetHours();
-    if (PreviousHour != NewHour && GetLocalRole() == ROLE_Authority) {
-        this->MulticastSyncGameWorldTimer(Time, PreviousTime);
-
-        if (NewHour == 0) {
-            if (SkyAtmosphereComponent) {
-                FLinearColor Absorption = FLinearColor(FMath::RandRange(0.0f, 1.0f), FMath::RandRange(0.0f, 1.0f),
-                                                       FMath::RandRange(0.0f, 1.0f));
-                float AbsorptionScalar = FMath::RandRange(0.001f, 0.005f);
-                this->MulticastSyncSkyAtmosphereAbsorption(Absorption, AbsorptionScalar);
-            }
-        }
-    }
-}
-
-void AMythicEnvironmentController::MulticastSyncSkyAtmosphereAbsorption_Implementation(FLinearColor Absorption, float AbsorptionScalar) {
-    if (SkyAtmosphereComponent) {
-        UE_LOG(Myth_Environment, Warning, TEXT("SkyAtmosphere Absorption synced to %s"), *Absorption.ToString());
-        SkyAtmosphereComponent->SetOtherAbsorption(Absorption);
-        SkyAtmosphereComponent->SetOtherAbsorptionScale(AbsorptionScalar);
+    if (UMythicLivingWorldSubsystem *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+        LivingWorld->Weather = {CurrentWeather->Tag, CurrentWeather->bImpairsPerception};
     }
 }
 
 void AMythicEnvironmentController::WeatherTick() {
+    if (bWeatherPaused) {
+        return;
+    }
     if (!this->WeatherTransition.TransitionToWeather.IsNull()) {
         UWeatherType *TargetWeather = this->WeatherTransition.TransitionToWeather.Get();
         if (TargetWeather) {
@@ -465,9 +406,10 @@ void AMythicEnvironmentController::WeatherTick() {
 }
 
 void AMythicEnvironmentController::HandleWeatherTransition() {
+    const FTimespan Calendar = GetTimespan();
     const float TransitionProgress = ComputeWeatherTransitionProgress(
         this->WeatherTransition.bSetInstantly,
-        (this->Time - this->TransitionStartedAt).GetTotalMinutes(),
+        (Calendar - TransitionStartedAt).GetTotalMinutes(),
         TransitionDurationInMins);
 
     for (int i = 0; i < TransitionFromScalarValues.Num(); i++) {
@@ -495,13 +437,14 @@ void AMythicEnvironmentController::HandleWeatherTransition() {
     }
 
     UWeatherType *TargetWeather = this->WeatherTransition.TransitionToWeather.Get();
-    if (GetLocalRole() == ROLE_Authority && (TransitionProgress >= 1.0f || TargetWeather == this->CurrentWeather || Time < TransitionStartedAt)) {
+    if (GetLocalRole() == ROLE_Authority && (TransitionProgress >= 1.0f || TargetWeather == this->CurrentWeather || Calendar < TransitionStartedAt)) {
         auto NewWeatherTag = TargetWeather ? TargetWeather->Tag : FGameplayTag();
         auto OldWeatherTag = this->CurrentWeather ? this->CurrentWeather->Tag : FGameplayTag();
 
         this->CurrentWeather = TargetWeather;
+        PublishWeather();
         this->WeatherTransition.TransitionToWeather = nullptr;
-        this->WeatherChangedAt = Time;
+        WeatherChangedAt = Calendar;
         if (this->CurrentWeather == this->GuaranteedTargetWeather) {
             this->GuaranteedTargetWeather = nullptr;
             this->TargetWeatherReachedDelegate.Broadcast(this->CurrentWeather->Tag);
@@ -527,16 +470,10 @@ void AMythicEnvironmentController::HandleWeatherTransition() {
 void AMythicEnvironmentController::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
-    DOREPLIFETIME_CONDITION(AMythicEnvironmentController, Time, COND_InitialOnly);
     DOREPLIFETIME(AMythicEnvironmentController, WindTarget);
     DOREPLIFETIME(AMythicEnvironmentController, CurrentWeather);
     DOREPLIFETIME(AMythicEnvironmentController, WeatherTransition);
     DOREPLIFETIME(AMythicEnvironmentController, GuaranteedTargetWeather);
-}
-
-void AMythicEnvironmentController::OnRep_Time() {
-    UpdateLighting();
-    UE_LOG(Myth_Environment, Log, TEXT("OnRep_Time: Time synced to %s"), *Time.ToString());
 }
 
 void AMythicEnvironmentController::OnRep_CurrentWeather(UWeatherType *PreviousWeather) {
@@ -554,7 +491,7 @@ void AMythicEnvironmentController::OnRep_CurrentWeather(UWeatherType *PreviousWe
 }
 
 void AMythicEnvironmentController::ApplyWeatherVisuals(const UWeatherType *Weather) {
-    if (!Weather || !WeatherMPC) {
+    if (GetNetMode() == NM_DedicatedServer || !Weather || !WeatherMPC) {
         return;
     }
 
@@ -567,7 +504,7 @@ void AMythicEnvironmentController::ApplyWeatherVisuals(const UWeatherType *Weath
 
     if (bHasAuthoritativeData) {
         const float Progress = ComputeWeatherTransitionProgress(WeatherTransition.bSetInstantly,
-            (Time - WeatherTransition.StartTime).GetTotalMinutes(), TransitionDurationInMins);
+            (GetTimespan() - WeatherTransition.StartTime).GetTotalMinutes(), TransitionDurationInMins);
         for (const auto &Param : WeatherTransition.TransitionToScalarValues) {
             const bool bBlendWind = Param.ParameterName == WindSpeedName && WeatherTransition.WindSpeedAtStart >= 0.0f
                 && !WeatherTransition.TransitionToWeather.IsNull();
@@ -589,13 +526,19 @@ void AMythicEnvironmentController::ApplyWeatherVisuals(const UWeatherType *Weath
 void AMythicEnvironmentController::OnRep_WeatherTransition() {
     TransitionFromScalarValues.Reset();
     TransitionFromVectorValues.Reset();
+    TransitionStartedAt = WeatherTransition.StartTime;
     if (WeatherTransition.TransitionToWeather.IsNull()) {
         ApplyWeatherVisuals(CurrentWeather);
         return;
     }
 
     UMythicAssetManager::LoadAsync(this, WeatherTransition.TransitionToWeather, [this](UWeatherType *TargetWeather) {
-        if (!TargetWeather || TargetWeather != WeatherTransition.TransitionToWeather.Get() || !WeatherMPC) {
+        if (!TargetWeather || TargetWeather != WeatherTransition.TransitionToWeather.Get()) {
+            return;
+        }
+        const FGameplayTag FromTag = CurrentWeather ? CurrentWeather->Tag : FGameplayTag();
+        if (GetNetMode() == NM_DedicatedServer || !WeatherMPC) {
+            WeatherTransitionDelegate.Broadcast(FromTag, TargetWeather->Tag, WeatherTransition.TransitionLength);
             return;
         }
         TransitionFromScalarValues = WeatherTransition.TransitionToScalarValues;
@@ -614,8 +557,6 @@ void AMythicEnvironmentController::OnRep_WeatherTransition() {
             CachedFogHeightFalloff = FogComponent->FogHeightFalloff;
             CachedFogDensity = FogComponent->FogDensity;
         }
-        TransitionStartedAt = WeatherTransition.StartTime;
-        const FGameplayTag FromTag = CurrentWeather ? CurrentWeather->Tag : FGameplayTag();
         WeatherTransitionDelegate.Broadcast(FromTag, TargetWeather->Tag, WeatherTransition.TransitionLength);
     });
 }
@@ -623,35 +564,31 @@ void AMythicEnvironmentController::OnRep_WeatherTransition() {
 void AMythicEnvironmentController::CycleWeather() {
     checkf(GetLocalRole() == ROLE_Authority, TEXT("Only the server can cycle weather"));
 
-    UWeatherType *SelectedWeather;
-    if (this->GuaranteedTargetWeather) {
-        if (auto NextWeather = this->GetNextWeatherTypeToReachTargetWeather(this->CurrentWeather, this->GuaranteedTargetWeather)) {
-            SelectedWeather = NextWeather;
+    const FTimespan Calendar = GetTimespan();
+    UWeatherType *SelectedWeather = nullptr;
+    if (GuaranteedTargetWeather) {
+        SelectedWeather = CurrentWeather ? GetNextWeatherTypeToReachTargetWeather(CurrentWeather, GuaranteedTargetWeather) : GuaranteedTargetWeather;
+        if (!SelectedWeather) {
+            GuaranteedTargetWeather = nullptr;
         }
-        else {
-            SelectedWeather = this->GuaranteedTargetWeather;
-            this->GuaranteedTargetWeather = nullptr;
+    } else {
+        const int32 Month = GetDefault<UMythicClockSettings>()->GetDateTime(Calendar).GetMonth();
+        FRandomStream Stream(GetTypeHash(Calendar.GetTicks()));
+        int32 EligibleCount = 0;
+        for (UWeatherType *Candidate : WeatherTypes) {
+            if (!Candidate || !Candidate->MonthRange.Contains(Month) || (CurrentWeather && !CurrentWeather->CanTransitionTo(*Candidate))) {
+                continue;
+            }
+            // Reservoir sampling keeps every eligible type equally likely, even when most are out of season.
+            if (Stream.RandHelper(++EligibleCount) == 0) {
+                SelectedWeather = Candidate;
+            }
         }
     }
-    else {
-        SelectedWeather = WeatherTypes.Num() > 0 ? WeatherTypes[FMath::RandRange(0, WeatherTypes.Num() - 1)] : nullptr;
+
+    if (SelectedWeather) {
+        SetWeatherTransition(FWeatherCycleInfo(SelectedWeather, Calendar));
     }
-
-    if (!SelectedWeather) {
-        UE_LOG(Myth_Environment, Warning, TEXT("No weather type selected"));
-        return;
-    }
-
-    if (this->CurrentWeather && !this->CurrentWeather->CanTransitionTo(*SelectedWeather)) {
-        if (!SelectedWeather->MonthRange.Contains(GetMonthOfYear(this->Time))) {
-            this->CycleWeather();
-            return;
-        }
-
-        return;
-    }
-
-    SetWeatherTransition(FWeatherCycleInfo(SelectedWeather, Time));
 }
 
 void AMythicEnvironmentController::SetWeatherTransition(const FWeatherCycleInfo &NewWeatherCycle) {
@@ -669,20 +606,20 @@ void AMythicEnvironmentController::SetGuaranteedTargetWeather(FGameplayTag Targe
     this->GuaranteedTargetWeather = GetWeatherTypeByTag(TargetWeather);
 }
 
-void AMythicEnvironmentController::PauseWeather() const {
-    checkf(GetLocalRole() == ROLE_Authority, TEXT("Only the server can pause the weather"));
-
-    GetWorld()->GetTimerManager().PauseTimer(this->WeatherTimerHandle);
+void AMythicEnvironmentController::PauseWeather() {
+    if (HasAuthority()) {
+        bWeatherPaused = true;
+    }
 }
 
-void AMythicEnvironmentController::ResumeWeather() const {
-    checkf(GetLocalRole() == ROLE_Authority, TEXT("Only the server can resume the weather"));
-
-    GetWorld()->GetTimerManager().UnPauseTimer(this->WeatherTimerHandle);
+void AMythicEnvironmentController::ResumeWeather() {
+    if (HasAuthority()) {
+        bWeatherPaused = false;
+    }
 }
 
 bool AMythicEnvironmentController::IsWeatherPaused() const {
-    return GetWorld()->GetTimerManager().IsTimerPaused(this->WeatherTimerHandle);
+    return bWeatherPaused;
 }
 
 void AMythicEnvironmentController::SetWindTargetPosition(const FLinearColor &TargetPosition) {

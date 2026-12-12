@@ -1,4 +1,5 @@
 
+#include "Settings/MythicClockSettings.h"
 #include "Misc/AutomationTest.h"
 #include "World/LivingWorld/Activities/ActivityTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -234,17 +235,19 @@ bool FMythicActivityPickTest::RunTest(const FString &Parameters) {
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicActivityIsDayHourTest,
-    "Mythic.LivingWorld.Activities.IsDayHour.Boundaries",
+    FMythicDayPhaseBoundariesTest,
+    "Mythic.Environment.Clock.OneDayBand",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicActivityIsDayHourTest::RunTest(const FString &Parameters) {
-    TestFalse(TEXT("Midnight is night"), AMythicAIController::IsDayHour(0.0f));
-    TestFalse(TEXT("5:59 is night"), AMythicAIController::IsDayHour(5.99f));
-    TestTrue(TEXT("6:00 is day (inclusive start)"), AMythicAIController::IsDayHour(6.0f));
-    TestTrue(TEXT("Noon is day"), AMythicAIController::IsDayHour(12.0f));
-    TestTrue(TEXT("19:59 is day"), AMythicAIController::IsDayHour(19.99f));
-    TestFalse(TEXT("20:00 is night (exclusive end)"), AMythicAIController::IsDayHour(20.0f));
-    TestFalse(TEXT("23:00 is night"), AMythicAIController::IsDayHour(23.0f));
+bool FMythicDayPhaseBoundariesTest::RunTest(const FString &Parameters) {
+    const auto *Clock = GetDefault<UMythicClockSettings>();
+    TestEqual(TEXT("06:30 is morning"), Clock->GetDayPhase(6.5f), Morning);
+    TestEqual(TEXT("Midnight is night"), Clock->GetDayPhase(0.0f), Night);
+    TestFalse(TEXT("5:59 is night"), Clock->GetDayPhase(5.99f) != Night);
+    TestTrue(TEXT("6:00 is day (inclusive start)"), Clock->GetDayPhase(6.0f) != Night);
+    TestTrue(TEXT("Noon is day"), Clock->GetDayPhase(12.0f) != Night);
+    TestTrue(TEXT("19:59 is day"), Clock->GetDayPhase(19.99f) != Night);
+    TestFalse(TEXT("20:00 is night (exclusive end)"), Clock->GetDayPhase(20.0f) != Night);
+    TestFalse(TEXT("23:00 is night"), Clock->GetDayPhase(23.0f) != Night);
     return true;
 }
