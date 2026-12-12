@@ -367,13 +367,13 @@ void UMythicCognitiveBrainComponent::Think() {
     TWeakObjectPtr<UMythicCognitiveBrainComponent> WeakThis(this);
     AsyncThinkTask = UE::Tasks::Launch(
         TEXT("BDI_Think"),
-        [this, WorldTime, WeakThis]() {
+        [this, WorldTime, WeakThis, FactionPopulation = FactionDB->GetFactionPopulation(Faction)]() {
             {
                 FScopeLock BeliefsScope(&BeliefsLock);
 
                 UpdateBeliefs(WorldTime);
 
-                ScoreDesires(WorldTime);
+                ScoreDesires(WorldTime, FactionPopulation);
             }
 
             AsyncTask(ENamedThreads::GameThread, [WeakThis, WorldTime]() {
@@ -510,7 +510,7 @@ float UMythicCognitiveBrainComponent::DecayBeliefConfidence(float Confidence, fl
     return Confidence * FMath::Exp(-DecayRate * static_cast<float>(Delta));
 }
 
-void UMythicCognitiveBrainComponent::ScoreDesires(double WorldTime) {
+void UMythicCognitiveBrainComponent::ScoreDesires(double WorldTime, const TOptional<FMythicFactionPopulation> &FactionPopulation) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCognitiveBrain_ScoreDesires);
 
     LastDesires.Reset();
@@ -535,7 +535,7 @@ void UMythicCognitiveBrainComponent::ScoreDesires(double WorldTime) {
     LastDesires[static_cast<int32>(EMythicDesireType::Socialize)].Utility = ScoreSocialize(WorldTime);
 
     LastDesires[static_cast<int32>(EMythicDesireType::JoinPlayer)].Type = EMythicDesireType::JoinPlayer;
-    LastDesires[static_cast<int32>(EMythicDesireType::JoinPlayer)].Utility = ScoreJoinPlayer(WorldTime);
+    LastDesires[static_cast<int32>(EMythicDesireType::JoinPlayer)].Utility = ScoreJoinPlayer(WorldTime, FactionPopulation);
 
     LastDesires[static_cast<int32>(EMythicDesireType::Flee)].Type = EMythicDesireType::Flee;
     LastDesires[static_cast<int32>(EMythicDesireType::Flee)].Utility = ScoreFlee(WorldTime);
@@ -698,8 +698,9 @@ float UMythicCognitiveBrainComponent::ScoreSocialize(double WorldTime) const {
     return (TendWeight + RallyWeight) * 0.3f;
 }
 
-float UMythicCognitiveBrainComponent::ScoreJoinPlayer(double WorldTime) const {
-    if (!SocialGraph || !FactionDB) {
+float UMythicCognitiveBrainComponent::ScoreJoinPlayer(double WorldTime,
+                                                    const TOptional<FMythicFactionPopulation> &FactionPopulation) const {
+    if (!SocialGraph) {
         return 0.0f;
     }
 
@@ -726,12 +727,11 @@ float UMythicCognitiveBrainComponent::ScoreJoinPlayer(double WorldTime) const {
 
     Utility += bHasLifeDebt ? 0.5f : BestPlayerRelationStrength * 0.3f;
 
-    FMythicFactionData FactionData;
-    if (FactionDB->GetFaction(Faction, FactionData)) {
-        if (FactionData.ControlledCellCount <= 1) {
+    if (FactionPopulation) {
+        if (FactionPopulation->ControlledCellCount <= 1) {
             Utility += 0.3f;
         }
-        else if (FactionData.Population < 10) {
+        else if (FactionPopulation->Population < 10) {
             Utility += 0.2f;
         }
     }

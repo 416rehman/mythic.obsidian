@@ -231,6 +231,8 @@ public:
     bool PreflightLoadLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const;
 
 private:
+    friend class FMythicTradingReserveInjectionHandoffTest;
+
     int32 GetLiveSectionMask() const;
     bool ReadSaveHeader(FArchive &Ar, FName &OutDiagnostic) const;
     bool LoadSettings();
@@ -257,8 +259,6 @@ private:
     void PreloadResidentPossessions();
 
     void OnSimCommitted(TWeakObjectPtr<UWorld> World);
-
-    void DrainPlayerResourceDeltas();
 
     void ApplySettlementSanitationPressure();
 
@@ -336,9 +336,7 @@ private:
 
     FCriticalSection PendingEventsMutex;
 
-    TArray<FMythicPendingResourceDelta> PendingPlayerResourceDeltas;
-
-    FCriticalSection PendingPlayerResourceDeltasMutex;
+    TUniquePtr<FMythicPlayerResourceDeltas> PlayerResourceDeltas;
 
     FCriticalSection SimulationLock;
 };

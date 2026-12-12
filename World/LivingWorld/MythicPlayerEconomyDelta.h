@@ -2,55 +2,45 @@
 
 #include "CoreMinimal.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
-
-struct FMythicPendingResourceDelta {
-    FMythicFactionId FactionId;
-    EMythicResourceType Axis = EMythicResourceType::Food;
-    float Delta = 0.0f;
-};
+#include <atomic>
 
 namespace MythicPlayerEconomyDelta {
     inline uint32 MakeKey(const FMythicFactionId &FactionId, EMythicResourceType Axis) {
         return (static_cast<uint32>(FactionId.Index) << 8) | static_cast<uint32>(Axis);
     }
-
-    inline float ClampAppliedDelta(float TotalDelta, float MaxAbsPerKeyPerTick) {
-        if (MaxAbsPerKeyPerTick <= 0.0f) {
-            return 0.0f;
-        }
-        return FMath::Clamp(TotalDelta, -MaxAbsPerKeyPerTick, MaxAbsPerKeyPerTick);
-    }
-
-    inline TArray<FMythicPendingResourceDelta> DrainClamped(
-        const TArray<FMythicPendingResourceDelta> &Pending, float MaxAbsPerKeyPerTick,
-        TFunctionRef<void(const FMythicFactionId &, EMythicResourceType, float)> ApplyDelta) {
-        TMap<uint32, FMythicPendingResourceDelta> Totals;
-        for (const FMythicPendingResourceDelta &Row : Pending) {
-            if (!Row.FactionId.IsValid() || Row.Delta == 0.0f) {
-                continue;
-            }
-            FMythicPendingResourceDelta &Acc = Totals.FindOrAdd(MakeKey(Row.FactionId, Row.Axis));
-            Acc.FactionId = Row.FactionId;
-            Acc.Axis = Row.Axis;
-            Acc.Delta += Row.Delta;
-        }
-
-        TArray<FMythicPendingResourceDelta> Remainder;
-        for (const TPair<uint32, FMythicPendingResourceDelta> &Pair : Totals) {
-            const FMythicPendingResourceDelta &Total = Pair.Value;
-            const float Applied = ClampAppliedDelta(Total.Delta, MaxAbsPerKeyPerTick);
-            if (Applied != 0.0f) {
-                ApplyDelta(Total.FactionId, Total.Axis, Applied);
-            }
-            const float Left = Total.Delta - Applied;
-            if (!FMath::IsNearlyZero(Left)) {
-                FMythicPendingResourceDelta Carry;
-                Carry.FactionId = Total.FactionId;
-                Carry.Axis = Total.Axis;
-                Carry.Delta = Left;
-                Remainder.Add(Carry);
-            }
-        }
-        return Remainder;
-    }
 }
+
+class FMythicPlayerResourceDeltas {
+    static_assert(std::atomic<double>::is_always_lock_free);
+
+public:
+    void Enqueue(FMythicFactionId Faction, EMythicResourceType Axis, float Delta) {
+        if (Faction.IsValid() && Axis < EMythicResourceType::COUNT && FMath::IsFinite(Delta) && Delta != 0.0f) {
+            Totals[Faction.Index][static_cast<int32>(Axis)].fetch_add(Delta, std::memory_order_relaxed);
+        }
+    }
+
+    /** The simulation takes one capped share per axis before production and trade. */
+    void Apply(FMythicFactionId Faction, FMythicResourceStock &Reserves, double Limit, float MaxReserve) {
+        if (!Faction.IsValid() || Limit <= 0.0 || !FMath::IsFinite(Limit)) {
+            return;
+        }
+        for (int32 Index = 0; Index < ResourceTypeCount; ++Index) {
+            auto &Total = Totals[Faction.Index][Index];
+            double Pending = Total.load(std::memory_order_relaxed);
+            while (Pending != 0.0) {
+                const double Applied = FMath::Clamp(Pending, -Limit, Limit);
+                // A concurrent delivery can reverse the sign of the pending amount.
+                if (Total.compare_exchange_weak(Pending, Pending - Applied, std::memory_order_relaxed)) {
+                    float &Reserve = Reserves.GetResourceMutable(static_cast<EMythicResourceType>(Index));
+                    Reserve = FMath::Clamp(Reserve + static_cast<float>(Applied), -MaxReserve, MaxReserve);
+                    break;
+                }
+            }
+        }
+    }
+
+private:
+    // Relaxed ordering is enough because each total is the entire message.
+    std::atomic<double> Totals[FMythicFactionId::InvalidIndex][ResourceTypeCount]{};
+};

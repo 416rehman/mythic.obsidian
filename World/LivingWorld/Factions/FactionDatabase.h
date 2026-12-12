@@ -2,11 +2,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/TripleBuffer.h"
 #include "GameplayTagContainer.h"
 #include "GenericTeamAgentInterface.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Entity/MythicEntityId.h"
-#include <atomic>
 
 #include "Engine/DataAsset.h"
 #include "FactionDatabase.generated.h"
@@ -362,6 +362,23 @@ struct FMythicFactionMoralProfile {
 };
 
 
+struct FMythicFactionPopulation {
+    int32 Population;
+    int32 ControlledCellCount;
+};
+
+
+struct FMythicFactionSnapshot {
+    TArray<FMythicFactionData> Factions;
+    TArray<EMythicFactionRelation> Relationships;
+    int32 Capacity = 0;
+
+    int32 RelationIndex(FMythicFactionId A, FMythicFactionId B) const;
+    EMythicFactionRelation GetRelationship(FMythicFactionId A, FMythicFactionId B) const;
+    FMythicFactionId FindFactionId(const FGameplayTag &Tag) const;
+};
+
+
 UCLASS(BlueprintType, Const)
 class MYTHIC_API UMythicFactionDatabaseSettings : public UDataAsset {
     GENERATED_BODY()
@@ -401,9 +418,6 @@ public:
 
     void Initialize(const UMythicFactionDatabaseSettings *Settings);
 
-    virtual void BeginDestroy() override;
-
-
     FMythicFactionData *GetFactionMutable(FMythicFactionId Id);
 
     void SetRelationship(FMythicFactionId A, FMythicFactionId B, EMythicFactionRelation Relation);
@@ -416,7 +430,8 @@ public:
 
     void RestoreResistanceToFaction(FMythicFactionId Id);
 
-    int32 GetRegisteredCount() const { return RegisteredCount; }
+    /** Simulation count, including factions created in the current tick. */
+    int32 GetRegisteredCount() const { return Simulation.Factions.Num(); }
 
     FMythicFactionData *GetFactionMutableByIndex(int32 Index);
 
@@ -427,7 +442,12 @@ public:
     void CommitWrites();
 
 
+    /** Published queries run on the game thread. Workers take copies of the fields they need before launch. */
     bool GetFaction(FMythicFactionId Id, FMythicFactionData &OutData) const;
+
+    TOptional<FMythicFactionPopulation> GetFactionPopulation(FMythicFactionId Id) const;
+
+    bool HasEconomy(FMythicFactionId Id) const;
 
     bool GetFactionMoralProfile(FMythicFactionId Id, FMythicFactionMoralProfile &Out) const;
 
@@ -448,7 +468,7 @@ public:
 
     int32 GetActiveFactionCount() const;
 
-    int32 GetMaxFactions() const { return MaxFactions; }
+    int32 GetMaxFactions() const { return Simulation.Capacity; }
 
     void ForEachAliveFaction(TFunctionRef<void(FMythicFactionId, const FMythicFactionData &)> Callback) const;
 
@@ -475,30 +495,13 @@ public:
     virtual void Serialize(FArchive &Ar) override;
 
 private:
-    int32 MaxFactions = 0;
+    const FMythicFactionSnapshot &AdoptPublished() const;
+    const FMythicFactionData *FindPublished(FMythicFactionId Id) const;
 
-    UPROPERTY(Transient)
-    TArray<FMythicFactionData> WriteFactions;
-
-    UPROPERTY(Transient)
-    TArray<FMythicFactionData> ReadFactions;
-
-    UPROPERTY(Transient)
-    TArray<EMythicFactionRelation> WriteRelationships;
-
-    UPROPERTY(Transient)
-    TArray<EMythicFactionRelation> ReadRelationships;
-
-    std::atomic<int32> RegisteredCount = 0;
+    FMythicFactionSnapshot Simulation;
+    mutable TTripleBuffer<FMythicFactionSnapshot> Published;
+    mutable bool bVisitingPublished = false;
 
     UPROPERTY(Transient)
     TMap<EMythicFactionRelation, float> RelationStandingBaselines;
-
-    mutable FCriticalSection SnapshotLock;
-
-    int32 RelationIndex(FMythicFactionId A, FMythicFactionId B) const {
-        const int32 Low = FMath::Min(A.Index, B.Index);
-        const int32 High = FMath::Max(A.Index, B.Index);
-        return Low * MaxFactions + High;
-    }
 };

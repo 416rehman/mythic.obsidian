@@ -13,6 +13,7 @@ class UMythicCausalFabric;
 class UMythicFactionDatabase;
 class UMythicSocialGraph;
 class UMythicLivingWorldSettings;
+struct FMythicFactionPopulation;
 enum class EMythicSchedulePhase : uint8;
 
 UCLASS(ClassGroup=(LivingWorld), meta=(BlueprintSpawnableComponent))
@@ -104,7 +105,7 @@ private:
 
     void InjectBeliefInternal(const FMythicBelief &Belief);
 
-    void ScoreDesires(double WorldTime);
+    void ScoreDesires(double WorldTime, const TOptional<FMythicFactionPopulation> &FactionPopulation);
 
     void CommitIntention(double WorldTime);
 
@@ -119,7 +120,7 @@ private:
     float ScorePatrol(double WorldTime) const;
     float ScoreTrade(double WorldTime) const;
     float ScoreSocialize(double WorldTime) const;
-    float ScoreJoinPlayer(double WorldTime) const;
+    float ScoreJoinPlayer(double WorldTime, const TOptional<FMythicFactionPopulation> &FactionPopulation) const;
     float ScoreFlee(double WorldTime) const;
     float ScoreRest(double WorldTime) const;
     float ScoreExploit(double WorldTime) const;

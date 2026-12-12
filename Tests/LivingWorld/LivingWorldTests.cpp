@@ -1,6 +1,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicDeveloperSettings.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -2985,26 +2986,95 @@ bool FLivingWorldFactionDBInitTest::RunTest(const FString &Parameters) {
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FLivingWorldFactionDBDoubleBufferTest,
-    "Mythic.LivingWorld.Phase1.FactionDatabase.DoubleBuffer",
+    FLivingWorldFactionPublicationTest,
+    "Mythic.LivingWorld.Phase1.FactionDatabase.Publication",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FLivingWorldFactionDBDoubleBufferTest::RunTest(const FString &Parameters) {
+bool FLivingWorldFactionPublicationTest::RunTest(const FString &) {
+    const auto *World = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
+    const auto *Settings = World ? World->FactionSettings.LoadSynchronous() : nullptr;
+    if (!TestNotNull(TEXT("LivingWorld has a faction database"), Settings)) {
+        return false;
+    }
     auto *DB = NewObject<UMythicFactionDatabase>();
-    DB->Initialize(LivingWorldTestHelpers::CreateFactionSettings(20, 2));
+    DB->Initialize(Settings);
+    const int32 InitialCount = DB->GetActiveFactionCount();
+    FMythicFactionId Parent;
+    DB->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Data) {
+        if (Data.bHasEconomy && Data.FactionTag.IsValid()) {
+            Parent = Id;
+        }
+    });
+    if (!TestTrue(TEXT("A living faction has an economy"), DB->HasEconomy(Parent))) {
+        return false;
+    }
 
-    FMythicFactionData *WriteFaction = DB->GetFactionMutable(LivingWorldTestHelpers::MakeFactionId(0));
-    TestNotNull(TEXT("Mutable faction should exist"), WriteFaction);
-    WriteFaction->Population = 999;
+    TArray<uint8> Save;
+    FMemoryWriter Writer(Save);
+    DB->Serialize(Writer);
+    if (!TestFalse(TEXT("The authored factions save"), Writer.IsError())) {
+        return false;
+    }
 
-    FMythicFactionData ReadData;
-    DB->GetFaction(LivingWorldTestHelpers::MakeFactionId(0), ReadData);
-    TestEqual(TEXT("Pre-commit read should have original pop"), ReadData.Population, 100);
+    const auto Population = DB->GetFactionPopulation(Parent);
+    FMythicFactionData *Original = DB->GetFactionMutable(Parent);
+    if (!TestTrue(TEXT("The simulation and cognition see the same faction"), Original && Population.IsSet())) {
+        return false;
+    }
+    const FMythicFactionId Child = DB->CreateFactionFromConquest(Parent, Original->Population);
+    if (!TestTrue(TEXT("Conquest adds a faction without moving the parent"),
+                  Child.IsValid() && Original == DB->GetFactionMutable(Parent))) {
+        return false;
+    }
+    DB->SetRelationship(Child, Parent, EMythicFactionRelation::Hostile);
+    ++Original->Population;
+    FMythicFactionData Data;
+    FMythicFactionMoralProfile Profile;
+    TestFalse(TEXT("A pending faction has no published row"), DB->GetFaction(Child, Data));
+    TestFalse(TEXT("Witnesses cannot read a pending faction"), DB->GetFactionMoralProfile(Child, Profile));
+    TestEqual(TEXT("Even self relations wait for publication"), DB->GetRelationship(Child, Child), EMythicFactionRelation::Neutral);
+    TestEqual(TEXT("The new row stays out of the census"), DB->GetActiveFactionCount(), InitialCount);
+    TestTrue(TEXT("The parent still has its published population"),
+             DB->GetFaction(Parent, Data) && Data.Population == Population->Population);
 
     DB->CommitWrites();
-    DB->GetFaction(LivingWorldTestHelpers::MakeFactionId(0), ReadData);
-    TestEqual(TEXT("Post-commit read should have new pop"), ReadData.Population, 999);
+    TestTrue(TEXT("Witnesses now see the new faction"), DB->GetFactionMoralProfile(Child, Profile));
+    TestEqual(TEXT("Registration and diplomacy publish together"), DB->GetRelationship(Parent, Child), EMythicFactionRelation::Hostile);
+    TestTrue(TEXT("Cognition holds its own copy across commits"),
+             DB->GetFaction(Parent, Data) && Data.Population == Population->Population + 1);
 
+    int32 Visited = 0;
+    DB->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Row) {
+        ++Visited;
+        if (Id == Parent) {
+            DB->SetRelationship(Parent, Child, EMythicFactionRelation::Friendly);
+            DB->CommitWrites();
+            DB->AnnihilateFaction(Parent);
+            DB->CommitWrites();
+            TestEqual(TEXT("A nested read uses the same diplomacy as its visitor"),
+                      DB->GetRelationship(Parent, Child), EMythicFactionRelation::Hostile);
+            TestTrue(TEXT("The borrowed row remains alive throughout the visit"), Row.bAlive && DB->HasEconomy(Id));
+        }
+    });
+    TestEqual(TEXT("The visitor covered one complete census"), Visited, InitialCount + 1);
+    TestFalse(TEXT("After the visit the newest commit wins"), DB->HasEconomy(Parent));
+    TestEqual(TEXT("The newest diplomacy is visible"), DB->GetRelationship(Parent, Child), EMythicFactionRelation::Friendly);
+
+    TArray<uint8> Truncated = Save;
+    Truncated.Pop();
+    FMemoryReader Incomplete(Truncated);
+    DB->Serialize(Incomplete);
+    TestTrue(TEXT("A short relationship table rejects the restore"), Incomplete.IsError());
+    DB->CommitWrites();
+    TestTrue(TEXT("No partial restore enters the simulation"), DB->GetFaction(Child, Data) && !DB->HasEconomy(Parent));
+
+    FMemoryReader Reader(Save);
+    DB->Serialize(Reader);
+    TestFalse(TEXT("The complete save loads"), Reader.IsError());
+    TestFalse(TEXT("Loading removes factions absent from the save"), DB->GetFaction(Child, Data));
+    TestTrue(TEXT("Loading restores the parent's identity and population"),
+             DB->GetFaction(Parent, Data) && DB->FindFactionId(Data.FactionTag) == Parent
+                 && DB->HasEconomy(Parent) && Data.Population == Population->Population);
     return true;
 }
 
@@ -4024,12 +4094,36 @@ bool FLivingWorldSchemeEngineGenerateTest::RunTest(const FString &Parameters) {
 
     TestTrue(TEXT("Should have generated at least 1 scheme"), Engine->GetActiveSchemeCount() > 0);
 
-    TArray<FMythicScheme> Schemes = Engine->GetActiveSchemes();
+    const TArray<FMythicScheme> &Schemes = Engine->GetActiveSchemes();
     if (Schemes.Num() > 0) {
         const FMythicScheme &First = Schemes[0];
         TestTrue(TEXT("Scheme should be active"), First.IsActive());
         TestTrue(TEXT("SchemeId should be > 0"), First.SchemeId > 0);
         TestTrue(TEXT("Origin != Target"), First.OriginFaction != First.TargetFaction);
+
+        const uint32 FirstId = First.SchemeId;
+        const int32 Count = Schemes.Num();
+        TArray<uint8> Bytes;
+        FMemoryWriter Writer(Bytes);
+        Engine->Serialize(Writer);
+        Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestLivingWorldSettings());
+        TestEqual(TEXT("the reader retains its generation until it asks again"), Schemes.Num(), Count);
+        TestTrue(TEXT("an empty generation clears the prior view"), Engine->GetActiveSchemes().IsEmpty());
+        FMemoryReader Reader(Bytes);
+        Engine->Serialize(Reader);
+        const auto &Restored = Engine->GetActiveSchemes();
+        TestTrue(TEXT("a restore publishes immediately, before the next tick"),
+                 !Reader.IsError() && Restored.Num() == Count && Restored[0].SchemeId == FirstId);
+
+        TArray<uint8> Truncated = Bytes;
+        Truncated.Pop();
+        FMemoryReader Incomplete(Truncated);
+        Engine->Serialize(Incomplete);
+        TestTrue(TEXT("a truncated scheme is rejected"), Incomplete.IsError());
+        TArray<uint8> AfterFailure;
+        FMemoryWriter SaveAgain(AfterFailure);
+        Engine->Serialize(SaveAgain);
+        TestTrue(TEXT("a failed load preserves the whole simulation state"), AfterFailure == Bytes);
     }
 
     return true;

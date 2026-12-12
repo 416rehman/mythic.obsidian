@@ -694,76 +694,9 @@ void UMythicLivingWorldSubsystem::ReportNpcDeath(FMythicFactionId FactionId, FGa
 }
 
 void UMythicLivingWorldSubsystem::EnqueuePlayerResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta) {
-    if (!FactionId.IsValid() || Delta == 0.0f || !FMath::IsFinite(Delta)) {
-        return;
-    }
-    FScopeLock Lock(&PendingPlayerResourceDeltasMutex);
-    for (FMythicPendingResourceDelta &Row : PendingPlayerResourceDeltas) {
-        if (Row.FactionId == FactionId && Row.Axis == Axis) {
-            Row.Delta += Delta;
-            return;
-        }
-    }
-    FMythicPendingResourceDelta Row;
-    Row.FactionId = FactionId;
-    Row.Axis = Axis;
-    Row.Delta = Delta;
-    PendingPlayerResourceDeltas.Add(Row);
-}
-
-void UMythicLivingWorldSubsystem::DrainPlayerResourceDeltas() {
-    if (!FactionDB) {
-        return;
-    }
-    TArray<FMythicPendingResourceDelta> Work;
-    {
-        FScopeLock QueueLock(&PendingPlayerResourceDeltasMutex);
-        if (PendingPlayerResourceDeltas.Num() == 0) {
-            return;
-        }
-        Work = MoveTemp(PendingPlayerResourceDeltas);
-        PendingPlayerResourceDeltas.Reset();
-    }
-
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    const float MaxPerTick = Dev ? Dev->Trading.MaxReserveInjectionPerAxisPerTick : 5.0f;
-    const float MaxReserve = Settings ? FMath::Max(Settings->MaxReserve, 1.0f) : 100.0f;
-
-    TArray<FMythicPendingResourceDelta> Remainder;
-    {
-        FScopeLock Lock(&SimulationLock);
-        bool bAnyApplied = false;
-        Remainder = MythicPlayerEconomyDelta::DrainClamped(
-            Work, MaxPerTick,
-            [this, MaxReserve, &bAnyApplied](const FMythicFactionId &Id, EMythicResourceType Axis, float Applied) {
-                FMythicFactionData *F = FactionDB->GetFactionMutable(Id);
-                if (!F || !F->bHasEconomy) {
-                    return;
-                }
-                float &Res = F->Reserves.GetResourceMutable(Axis);
-                Res = FMath::Clamp(Res + Applied, -MaxReserve, MaxReserve);
-                bAnyApplied = true;
-            });
-        if (bAnyApplied) {
-            FactionDB->CommitWrites();
-        }
-    }
-
-    if (Remainder.Num() > 0) {
-        FScopeLock QueueLock(&PendingPlayerResourceDeltasMutex);
-        for (const FMythicPendingResourceDelta &Carry : Remainder) {
-            bool bMerged = false;
-            for (FMythicPendingResourceDelta &Row : PendingPlayerResourceDeltas) {
-                if (Row.FactionId == Carry.FactionId && Row.Axis == Carry.Axis) {
-                    Row.Delta += Carry.Delta;
-                    bMerged = true;
-                    break;
-                }
-            }
-            if (!bMerged) {
-                PendingPlayerResourceDeltas.Add(Carry);
-            }
-        }
+    check(IsInGameThread());
+    if (SimulationWorld.IsValid() && PlayerResourceDeltas && FactionDB && FactionDB->HasEconomy(FactionId)) {
+        PlayerResourceDeltas->Enqueue(FactionId, Axis, Delta);
     }
 }
 
@@ -1157,9 +1090,12 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
 }
 
 void UMythicLivingWorldSubsystem::StartSimulation() {
+    if (!PlayerResourceDeltas) {
+        PlayerResourceDeltas = MakeUnique<FMythicPlayerResourceDeltas>();
+    }
     SimThread = MakeUnique<FMythicWorldSimThread>();
     SimThread->Setup(CausalFabric, FactionDB, TerritoryGrid, SettlementRegistry, Settings, Settings->SimTickIntervalSeconds, &SimulationLock, SchemeEngine,
-                     &PendingEvents, &PendingEventsMutex);
+                     PlayerResourceDeltas.Get(), &PendingEvents, &PendingEventsMutex);
     SimThread->OnWorldSimCommitted.AddUObject(this, &ThisClass::OnSimCommitted, SimulationWorld);
     SimThread->StartThread();
 }
@@ -1171,7 +1107,6 @@ void UMythicLivingWorldSubsystem::OnSimCommitted(TWeakObjectPtr<UWorld> World) {
             return;
         }
         Subsystem->ApplySettlementSanitationPressure();
-        Subsystem->DrainPlayerResourceDeltas();
         if (IsValid(Subsystem->Replicator)) {
             Subsystem->Replicator->SyncProxies(Subsystem);
         }

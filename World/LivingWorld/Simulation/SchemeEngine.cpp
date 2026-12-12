@@ -20,21 +20,16 @@ void UMythicSchemeEngine::Initialize(
     TerritoryGrid = InTerritoryGrid;
     Settings = InSettings;
 
-    if (Settings) {
-        GenerationTickInterval = Settings->SchemeGenerationTickInterval;
-        MaxSchemesPerFaction = Settings->MaxSchemesPerFaction;
-        MaxTotalSchemes = Settings->MaxTotalSchemes;
-        SchemeBaseProbability = Settings->SchemeBaseProbability;
+    if (!ensure(Settings)) {
+        return;
     }
+    GenerationTickInterval = FMath::Max(1, Settings->SchemeGenerationTickInterval);
+    MaxSchemesPerFaction = FMath::Max(0, Settings->MaxSchemesPerFaction);
+    MaxTotalSchemes = FMath::Max(0, Settings->MaxTotalSchemes);
+    SchemeBaseProbability = Settings->SchemeBaseProbability;
 
-    if (GenerationTickInterval <= 0) {
-        UE_LOG(LogMythScheme, Warning,
-               TEXT("SchemeGenerationTickInterval misconfigured (%d <= 0); clamping to 1 to avoid a modulo-by-zero on the sim thread."),
-               GenerationTickInterval);
-        GenerationTickInterval = 1;
-    }
-
-    ActiveSchemes.Reserve(MaxTotalSchemes);
+    ActiveSchemes.Reset(MaxTotalSchemes);
+    PublishSchemes();
 
     UE_LOG(LogMythScheme, Log, TEXT("SchemeEngine initialized: MaxTotal=%d, MaxPerFaction=%d, GenInterval=%d"),
            MaxTotalSchemes, MaxSchemesPerFaction, GenerationTickInterval);
@@ -44,54 +39,49 @@ void UMythicSchemeEngine::Initialize(
 void UMythicSchemeEngine::TickSchemes(float SimDeltaTime, uint32 SimTickIndex) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicSchemeEngine_Tick);
 
-    if (!FactionDB || !Fabric) {
+    if (!FactionDB || !Fabric || !Settings) {
         return;
     }
 
     if (SimTickIndex % GenerationTickInterval == 0) {
-        GenerateSchemes(SimDeltaTime, SimTickIndex);
+        GenerateSchemes();
     }
-
-    {
-        FScopeLock Lock(&SchemeLock);
-
-        for (int32 i = ActiveSchemes.Num() - 1; i >= 0; --i) {
-            FMythicScheme &Scheme = ActiveSchemes[i];
-
-            if (!Scheme.IsActive()) {
-                ActiveSchemes.RemoveAtSwap(i);
-                continue;
-            }
-
-            ProgressScheme(Scheme, SimDeltaTime);
+    if (ActiveSchemes.IsEmpty()) {
+        return;
+    }
+    for (int32 i = ActiveSchemes.Num() - 1; i >= 0; --i) {
+        FMythicScheme &Scheme = ActiveSchemes[i];
+        if (!Scheme.IsActive()) {
+            ActiveSchemes.RemoveAtSwap(i, EAllowShrinking::No);
+            continue;
         }
+        ProgressScheme(Scheme, SimDeltaTime);
     }
+    PublishSchemes();
 }
 
-
-void UMythicSchemeEngine::GenerateSchemes(float SimDeltaTime, uint32 SimTickIndex) {
+void UMythicSchemeEngine::GenerateSchemes() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicSchemeEngine_Generate);
-
-    FScopeLock Lock(&SchemeLock);
 
     if (ActiveSchemes.Num() >= MaxTotalSchemes) {
         return;
     }
 
     const int32 FactionCount = FactionDB->GetRegisteredCount();
+    OriginCounts.Reset(FactionCount);
+    OriginCounts.AddZeroed(FactionCount);
+    for (const FMythicScheme &Scheme : ActiveSchemes) {
+        if (OriginCounts.IsValidIndex(Scheme.OriginFaction.Index)) {
+            ++OriginCounts[Scheme.OriginFaction.Index];
+        }
+    }
 
+    FEligibleTypes EligibleTypes;
     for (int32 FIdx = 0; FIdx < FactionCount; ++FIdx) {
         FMythicFactionId FactionId;
         FactionId.Index = static_cast<uint8>(FIdx);
 
-        int32 FactionSchemeCount = 0;
-        for (const FMythicScheme &S : ActiveSchemes) {
-            if (S.OriginFaction == FactionId) {
-                ++FactionSchemeCount;
-            }
-        }
-
-        if (FactionSchemeCount >= MaxSchemesPerFaction) {
+        if (OriginCounts[FIdx] >= MaxSchemesPerFaction) {
             continue;
         }
 
@@ -105,8 +95,7 @@ void UMythicSchemeEngine::GenerateSchemes(float SimDeltaTime, uint32 SimTickInde
             continue;
         }
 
-        TArray<EMythicSchemeType> EligibleTypes;
-        GetEligibleSchemeTypes(FIdx, EligibleTypes);
+        GetEligibleSchemeTypes(FactionData, EligibleTypes);
 
         if (EligibleTypes.Num() == 0) {
             continue;
@@ -159,7 +148,6 @@ void UMythicSchemeEngine::GenerateSchemes(float SimDeltaTime, uint32 SimTickInde
         NewScheme.StartGameTime = 0.0;
 
         if (SchemeType == EMythicSchemeType::TerritoryReclaim && TerritoryGrid) {
-            TArray<FMythicCellCoord> TargetCells;
             TerritoryGrid->GetSimulatedFactionCells(TargetFaction, 1, TargetCells);
             if (TargetCells.Num() > 0) {
                 NewScheme.TargetCell = TargetCells[0];
@@ -182,14 +170,8 @@ void UMythicSchemeEngine::GenerateSchemes(float SimDeltaTime, uint32 SimTickInde
     }
 }
 
-void UMythicSchemeEngine::GetEligibleSchemeTypes(int32 FactionIndex, TArray<EMythicSchemeType> &OutEligibleTypes) const {
+void UMythicSchemeEngine::GetEligibleSchemeTypes(const FMythicFactionData &Data, FEligibleTypes &OutEligibleTypes) {
     OutEligibleTypes.Reset();
-
-    FMythicFactionData *DataPtr = FactionDB->GetFactionMutableByIndex(FactionIndex);
-    if (!DataPtr) {
-        return;
-    }
-    const FMythicFactionData &Data = *DataPtr;
 
     if (Data.MilitaryStrength > 0.2f) {
         OutEligibleTypes.Add(EMythicSchemeType::Assassination);
@@ -455,16 +437,21 @@ void UMythicSchemeEngine::OnSchemeDiscovered(FMythicScheme &Scheme) {
 }
 
 
-TArray<FMythicScheme> UMythicSchemeEngine::GetActiveSchemes() const {
-    FScopeLock Lock(&SchemeLock);
-    return ActiveSchemes;
+void UMythicSchemeEngine::PublishSchemes() {
+    TArray<FMythicScheme> &Snapshot = Published.GetWriteBuffer();
+    Snapshot.Reset(MaxTotalSchemes);
+    Snapshot.Append(ActiveSchemes);
+    Published.SwapWriteBuffers();
+}
+
+const TArray<FMythicScheme> &UMythicSchemeEngine::GetActiveSchemes() const {
+    check(IsInGameThread());
+    return Published.SwapAndRead();
 }
 
 TArray<FMythicScheme> UMythicSchemeEngine::GetSchemesByFaction(FMythicFactionId Faction) const {
-    FScopeLock Lock(&SchemeLock);
-
     TArray<FMythicScheme> Result;
-    for (const FMythicScheme &S : ActiveSchemes) {
+    for (const FMythicScheme &S : GetActiveSchemes()) {
         if (S.OriginFaction == Faction) {
             Result.Add(S);
         }
@@ -473,8 +460,7 @@ TArray<FMythicScheme> UMythicSchemeEngine::GetSchemesByFaction(FMythicFactionId 
 }
 
 int32 UMythicSchemeEngine::GetActiveSchemeCount() const {
-    FScopeLock Lock(&SchemeLock);
-    return ActiveSchemes.Num();
+    return GetActiveSchemes().Num();
 }
 
 void UMythicSchemeEngine::Serialize(FArchive &Ar) {
@@ -486,22 +472,22 @@ void UMythicSchemeEngine::Serialize(FArchive &Ar) {
         return;
     }
 
-    Ar << NextSchemeId;
+    uint32 NextId = NextSchemeId;
+    Ar << NextId;
 
     int32 SchemeCount = ActiveSchemes.Num();
     Ar << SchemeCount;
 
+    TArray<FMythicScheme> Loaded;
     if (Ar.IsLoading()) {
-        if (SchemeCount < 0 || SchemeCount > 1000000) {
-            UE_LOG(LogMythScheme, Error, TEXT("SchemeEngine::Serialize: implausible SchemeCount %d — aborting load"), SchemeCount);
+        if (Ar.IsError() || SchemeCount < 0 || SchemeCount > MaxTotalSchemes) {
             Ar.SetError();
             return;
         }
-        ActiveSchemes.SetNum(SchemeCount);
+        Loaded.SetNum(SchemeCount);
     }
 
-    for (int32 i = 0; i < SchemeCount; ++i) {
-        FMythicScheme &S = ActiveSchemes[i];
+    for (FMythicScheme &S : Ar.IsLoading() ? Loaded : ActiveSchemes) {
         Ar << S.SchemeId;
         Ar << S.OriginFaction.Index;
         Ar << S.TargetFaction.Index;
@@ -524,5 +510,10 @@ void UMythicSchemeEngine::Serialize(FArchive &Ar) {
         Ar << S.StartGameTime;
         Ar << S.TargetCell.X;
         Ar << S.TargetCell.Y;
+    }
+    if (Ar.IsLoading() && !Ar.IsError()) {
+        NextSchemeId = NextId;
+        ActiveSchemes = MoveTemp(Loaded);
+        PublishSchemes();
     }
 }

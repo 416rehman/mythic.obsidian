@@ -31,107 +31,110 @@ bool SerializeFactionEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
 }
 }
 
+int32 FMythicFactionSnapshot::RelationIndex(FMythicFactionId A, FMythicFactionId B) const {
+    return FMath::Min(A.Index, B.Index) * Capacity + FMath::Max(A.Index, B.Index);
+}
+
+EMythicFactionRelation FMythicFactionSnapshot::GetRelationship(FMythicFactionId A, FMythicFactionId B) const {
+    if (!Factions.IsValidIndex(A.Index) || !Factions.IsValidIndex(B.Index)) {
+        return EMythicFactionRelation::Neutral;
+    }
+    return A == B ? EMythicFactionRelation::Allied : Relationships[RelationIndex(A, B)];
+}
+
+FMythicFactionId FMythicFactionSnapshot::FindFactionId(const FGameplayTag &Tag) const {
+    FMythicFactionId Id;
+    const int32 Index = Factions.IndexOfByPredicate([&Tag](const FMythicFactionData &Data) {
+        return Data.FactionTag == Tag;
+    });
+    if (Index != INDEX_NONE) {
+        Id.Index = static_cast<uint8>(Index);
+    }
+    return Id;
+}
+
 void UMythicFactionDatabase::Initialize(const UMythicFactionDatabaseSettings *Settings) {
     check(Settings);
-
-
-    MaxFactions = Settings->MaxFactions;
     RelationStandingBaselines = Settings->RelationStandingBaselines;
-    WriteFactions.SetNum(MaxFactions);
-    ReadFactions.SetNum(MaxFactions);
-
-    const int32 RelationCount = MaxFactions * MaxFactions;
-    WriteRelationships.SetNum(RelationCount);
-    ReadRelationships.SetNum(RelationCount);
-
-    for (int32 i = 0; i < RelationCount; ++i) {
-        WriteRelationships[i] = EMythicFactionRelation::Neutral;
-        ReadRelationships[i] = EMythicFactionRelation::Neutral;
+    Simulation.Capacity = FMath::Clamp(Settings->MaxFactions, 0, static_cast<int32>(FMythicFactionId::InvalidIndex));
+    const int32 Count = FMath::Min(Simulation.Capacity, Settings->InitialFactions.Num());
+    if (Count < Settings->InitialFactions.Num()) {
+        UE_LOG(LogMythFaction, Warning, TEXT("Max faction capacity reached during initialization. Remaining factions skipped."));
     }
-
-    RegisteredCount = 0;
-    for (int32 i = 0; i < Settings->InitialFactions.Num(); ++i) {
-        if (RegisteredCount >= MaxFactions) {
-            UE_LOG(LogMythFaction, Warning, TEXT("Max faction capacity reached during initialization. Remaining factions skipped."));
-            break;
-        }
-
-        const FMythicFactionData &InitialFaction = Settings->InitialFactions[i];
-
-        WriteFactions[RegisteredCount] = InitialFaction;
-        ++RegisteredCount;
-    }
-
+    // A schism can add a faction while the simulation still holds a pointer to its parent.
+    Simulation.Factions.Reset(Simulation.Capacity);
+    Simulation.Factions.Append(Settings->InitialFactions.GetData(), Count);
+    Simulation.Relationships.Init(EMythicFactionRelation::Neutral, Simulation.Capacity * Simulation.Capacity);
     CommitWrites();
 
     UE_LOG(LogMythFaction, Log, TEXT("Faction Database initialized: %d factions loaded, max capacity %d"),
-           RegisteredCount.load(), MaxFactions);
+           Count, Simulation.Capacity);
 }
 
-void UMythicFactionDatabase::BeginDestroy() {
-    Super::BeginDestroy();
-
-    WriteFactions.Empty();
-    ReadFactions.Empty();
-    WriteRelationships.Empty();
-    ReadRelationships.Empty();
+const FMythicFactionData *UMythicFactionDatabase::FindPublished(FMythicFactionId Id) const {
+    const auto &Factions = AdoptPublished().Factions;
+    return Factions.IsValidIndex(Id.Index) ? &Factions[Id.Index] : nullptr;
 }
 
 bool UMythicFactionDatabase::GetFaction(FMythicFactionId Id, FMythicFactionData &OutData) const {
-    if (!Id.IsValid() || Id.Index >= RegisteredCount) {
+    const FMythicFactionData *Data = FindPublished(Id);
+    if (!Data) {
         return false;
     }
-
-    FScopeLock Lock(&SnapshotLock);
-    OutData = ReadFactions[Id.Index];
+    OutData = *Data;
     return true;
 }
 
+TOptional<FMythicFactionPopulation> UMythicFactionDatabase::GetFactionPopulation(FMythicFactionId Id) const {
+    if (const FMythicFactionData *Data = FindPublished(Id)) {
+        return FMythicFactionPopulation{Data->Population, Data->ControlledCellCount};
+    }
+    return {};
+}
+
+bool UMythicFactionDatabase::HasEconomy(FMythicFactionId Id) const {
+    const FMythicFactionData *Data = FindPublished(Id);
+    return Data && Data->bAlive && Data->bHasEconomy;
+}
+
 bool UMythicFactionDatabase::GetFactionMoralProfile(FMythicFactionId Id, FMythicFactionMoralProfile &Out) const {
-    if (!Id.IsValid() || Id.Index >= RegisteredCount) {
+    const FMythicFactionData *Data = FindPublished(Id);
+    if (!Data) {
         return false;
     }
-    FScopeLock Lock(&SnapshotLock);
-    const FMythicFactionData &Data = ReadFactions[Id.Index];
-    Out.Ideology = Data.Ideology;
-    Out.DisapproveThreshold = Data.DisapproveThreshold;
-    Out.CondemnThreshold = Data.CondemnThreshold;
-    Out.HostileThreshold = Data.HostileThreshold;
+    Out.Ideology = Data->Ideology;
+    Out.DisapproveThreshold = Data->DisapproveThreshold;
+    Out.CondemnThreshold = Data->CondemnThreshold;
+    Out.HostileThreshold = Data->HostileThreshold;
     return true;
 }
 
 FMythicFactionData *UMythicFactionDatabase::GetFactionMutable(FMythicFactionId Id) {
-    if (!Id.IsValid() || Id.Index >= RegisteredCount) {
-        return nullptr;
-    }
-    return &WriteFactions[Id.Index];
+    return GetFactionMutableByIndex(Id.Index);
 }
 
 void UMythicFactionDatabase::SetRelationship(FMythicFactionId A, FMythicFactionId B, EMythicFactionRelation Relation) {
-    if (!A.IsValid() || !B.IsValid() || A.Index >= RegisteredCount || B.Index >= RegisteredCount) {
+    if (!Simulation.Factions.IsValidIndex(A.Index) || !Simulation.Factions.IsValidIndex(B.Index)) {
         return;
     }
 
-    WriteRelationships[RelationIndex(A, B)] = Relation;
-    WriteRelationships[RelationIndex(B, A)] = Relation;
+    Simulation.Relationships[Simulation.RelationIndex(A, B)] = Relation;
 }
 
 FMythicFactionId UMythicFactionDatabase::RegisterFaction(const FMythicFactionData &Data) {
-    if (RegisteredCount >= MaxFactions) {
+    if (GetRegisteredCount() >= Simulation.Capacity) {
         UE_LOG(LogMythFaction, Warning, TEXT("Cannot register faction '%s' — max capacity %d reached"),
-               *Data.DisplayName.ToString(), MaxFactions);
+               *Data.DisplayName.ToString(), Simulation.Capacity);
         return FMythicFactionId();
     }
 
-    const int32 NewIndex = RegisteredCount;
-    WriteFactions[NewIndex] = Data;
-    WriteFactions[NewIndex].bHasBeenPopulated = (Data.Population > 0);
-    ++RegisteredCount;
+    const int32 NewIndex = Simulation.Factions.Add(Data);
+    Simulation.Factions[NewIndex].bHasBeenPopulated = (Data.Population > 0);
 
     FMythicFactionId NewId;
     NewId.Index = static_cast<uint8>(NewIndex);
 
-    for (int32 i = 0; i < RegisteredCount - 1; ++i) {
+    for (int32 i = 0; i < NewIndex; ++i) {
         FMythicFactionId OtherId;
         OtherId.Index = static_cast<uint8>(i);
         SetRelationship(NewId, OtherId, EMythicFactionRelation::Neutral);
@@ -142,15 +145,11 @@ FMythicFactionId UMythicFactionDatabase::RegisterFaction(const FMythicFactionDat
 }
 
 FMythicFactionId UMythicFactionDatabase::CreateFactionFromConquest(FMythicFactionId OriginalFaction, int32 SurvivorCount) {
-    if (!OriginalFaction.IsValid() || OriginalFaction.Index >= RegisteredCount) {
+    if (!Simulation.Factions.IsValidIndex(OriginalFaction.Index) || GetRegisteredCount() >= Simulation.Capacity) {
         return FMythicFactionId();
     }
 
-    if (RegisteredCount >= MaxFactions) {
-        return FMythicFactionId();
-    }
-
-    const FMythicFactionData &Original = WriteFactions[OriginalFaction.Index];
+    const FMythicFactionData &Original = Simulation.Factions[OriginalFaction.Index];
 
     FMythicFactionData Resistance;
     Resistance.DisplayName = FText::Format(NSLOCTEXT("LivingWorld", "ResistanceFmt", "{0} Resistance"), Original.DisplayName);
@@ -203,66 +202,53 @@ void UMythicFactionDatabase::RestoreResistanceToFaction(FMythicFactionId Id) {
 }
 
 FMythicFactionData *UMythicFactionDatabase::GetFactionMutableByIndex(int32 Index) {
-    if (Index < 0 || Index >= RegisteredCount) {
-        return nullptr;
-    }
-    return &WriteFactions[Index];
+    return Simulation.Factions.IsValidIndex(Index) ? &Simulation.Factions[Index] : nullptr;
 }
 
 EMythicFactionRelation UMythicFactionDatabase::GetWriteRelationship(FMythicFactionId A, FMythicFactionId B) const {
-    if (!A.IsValid() || !B.IsValid() || A.Index >= RegisteredCount || B.Index >= RegisteredCount) {
-        return EMythicFactionRelation::Neutral;
-    }
-    if (A == B) {
-        return EMythicFactionRelation::Allied;
-    }
-    return WriteRelationships[RelationIndex(A, B)];
+    return Simulation.GetRelationship(A, B);
 }
 
 void UMythicFactionDatabase::ForEachAliveFactionMutable(TFunctionRef<void(FMythicFactionId, FMythicFactionData &)> Callback) {
-    for (int32 i = 0; i < RegisteredCount; ++i) {
-        if (WriteFactions[i].bAlive) {
+    for (int32 i = 0; i < Simulation.Factions.Num(); ++i) {
+        if (Simulation.Factions[i].bAlive) {
             FMythicFactionId Id;
             Id.Index = static_cast<uint8>(i);
-            Callback(Id, WriteFactions[i]);
+            Callback(Id, Simulation.Factions[i]);
         }
     }
 }
 
 void UMythicFactionDatabase::CommitWrites() {
-    FScopeLock Lock(&SnapshotLock);
-
-    ReadFactions = WriteFactions;
-    ReadRelationships = WriteRelationships;
+    FMythicFactionSnapshot &Snapshot = Published.GetWriteBuffer();
+    Snapshot.Capacity = Simulation.Capacity;
+    Snapshot.Factions.Reset(Simulation.Capacity);
+    Snapshot.Factions.Append(Simulation.Factions);
+    Snapshot.Relationships.Reset(Simulation.Relationships.Num());
+    Snapshot.Relationships.Append(Simulation.Relationships.GetData(), Simulation.Factions.Num() * Simulation.Capacity);
+    Published.SwapWriteBuffers();
 }
 
+const FMythicFactionSnapshot &UMythicFactionDatabase::AdoptPublished() const {
+    check(IsInGameThread());
+    return bVisitingPublished ? Published.Read() : Published.SwapAndRead();
+}
 
 bool UMythicFactionDatabase::FindFactionByTag(const FGameplayTag &Tag, FMythicFactionData &OutData, FMythicFactionId *OutId) const {
-    FScopeLock Lock(&SnapshotLock);
-
-    for (int32 i = 0; i < RegisteredCount; ++i) {
-        if (ReadFactions[i].FactionTag == Tag) {
-            OutData = ReadFactions[i];
-            if (OutId) {
-                OutId->Index = static_cast<uint8>(i);
-            }
-            return true;
-        }
+    const FMythicFactionSnapshot &Snapshot = AdoptPublished();
+    const FMythicFactionId Id = Snapshot.FindFactionId(Tag);
+    if (!Id.IsValid()) {
+        return false;
     }
-    return false;
+    OutData = Snapshot.Factions[Id.Index];
+    if (OutId) {
+        *OutId = Id;
+    }
+    return true;
 }
 
 FMythicFactionId UMythicFactionDatabase::FindFactionId(const FGameplayTag &Tag) const {
-    FScopeLock Lock(&SnapshotLock);
-
-    for (int32 i = 0; i < RegisteredCount; ++i) {
-        if (ReadFactions[i].FactionTag == Tag) {
-            FMythicFactionId Id;
-            Id.Index = static_cast<uint8>(i);
-            return Id;
-        }
-    }
-    return FMythicFactionId();
+    return AdoptPublished().FindFactionId(Tag);
 }
 
 float UMythicFactionDatabase::GetRelationStandingBaseline(const EMythicFactionRelation Relation) const {
@@ -283,49 +269,39 @@ ETeamAttitude::Type UMythicFactionDatabase::BandStanding(const float Stance, con
 }
 
 EMythicFactionRelation UMythicFactionDatabase::GetRelationship(FMythicFactionId A, FMythicFactionId B) const {
-    if (!A.IsValid() || !B.IsValid() || A.Index >= RegisteredCount || B.Index >= RegisteredCount) {
-        return EMythicFactionRelation::Neutral;
-    }
-
-    if (A == B) {
-        return EMythicFactionRelation::Allied;
-    }
-
-    FScopeLock Lock(&SnapshotLock);
-    return ReadRelationships[RelationIndex(A, B)];
+    return AdoptPublished().GetRelationship(A, B);
 }
 
 int32 UMythicFactionDatabase::GetActiveFactionCount() const {
-    FScopeLock Lock(&SnapshotLock);
     int32 Count = 0;
-    for (int32 i = 0; i < RegisteredCount; ++i) {
-        if (ReadFactions[i].bAlive) {
-            ++Count;
-        }
+    for (const FMythicFactionData &Faction : AdoptPublished().Factions) {
+        Count += Faction.bAlive;
     }
     return Count;
 }
 
 void UMythicFactionDatabase::ForEachAliveFaction(TFunctionRef<void(FMythicFactionId, const FMythicFactionData &)> Callback) const {
-    FScopeLock Lock(&SnapshotLock);
-    for (int32 i = 0; i < RegisteredCount; ++i) {
-        if (ReadFactions[i].bAlive) {
+    const auto &Factions = AdoptPublished().Factions;
+    // A nested query must not hand the callback's reference back to the writer.
+    TGuardValue<bool> Visiting(bVisitingPublished, true);
+    for (int32 i = 0; i < Factions.Num(); ++i) {
+        if (Factions[i].bAlive) {
             FMythicFactionId Id;
             Id.Index = static_cast<uint8>(i);
-            Callback(Id, ReadFactions[i]);
+            Callback(Id, Factions[i]);
         }
     }
 }
 
 void UMythicFactionDatabase::ReportLeaderCandidate(
     FMythicFactionId FactionId, const FMythicEntityId &EntityId, float Score) {
-    if (!FactionId.IsValid() || FactionId.Index >= RegisteredCount
+    if (!Simulation.Factions.IsValidIndex(FactionId.Index)
         || !EntityId.IsValid()
         || EntityId.GetDomain() != EMythicEntityDomain::LivingWorld) {
         return;
     }
 
-    FMythicFactionData &Faction = WriteFactions[FactionId.Index];
+    FMythicFactionData &Faction = Simulation.Factions[FactionId.Index];
 
     if (Score > Faction.LeaderSignificanceScore) {
         const FMythicEntityId PreviousLeader = Faction.LeaderEntityId;
@@ -346,9 +322,7 @@ bool UMythicFactionDatabase::ReferencesEntityIdentity(
     if (!EntityId.IsValid()) {
         return false;
     }
-    const int32 Count = FMath::Min(RegisteredCount.load(), WriteFactions.Num());
-    for (int32 Index = 0; Index < Count; ++Index) {
-        const FMythicFactionData &Faction = WriteFactions[Index];
+    for (const FMythicFactionData &Faction : Simulation.Factions) {
         if (Faction.bAlive && Faction.LeaderEntityId == EntityId) {
             return true;
         }
@@ -367,9 +341,7 @@ bool UMythicFactionDatabase::ClearLeaderReference(
         return false;
     }
     bool bCleared = false;
-    const int32 Count = FMath::Min(RegisteredCount.load(), WriteFactions.Num());
-    for (int32 Index = 0; Index < Count; ++Index) {
-        FMythicFactionData &Faction = WriteFactions[Index];
+    for (FMythicFactionData &Faction : Simulation.Factions) {
         if (Faction.LeaderEntityId == EntityId) {
             Faction.LeaderEntityId.Reset();
             Faction.LeaderSignificanceScore = 0.0f;
@@ -382,9 +354,7 @@ bool UMythicFactionDatabase::ClearLeaderReference(
 int32 UMythicFactionDatabase::ClearUnrestorableLeaderReferences(
     const TSet<FMythicEntityId> &RestorableEntityIds) {
     int32 ClearedCount = 0;
-    const int32 Count = FMath::Min(RegisteredCount.load(), WriteFactions.Num());
-    for (int32 Index = 0; Index < Count; ++Index) {
-        FMythicFactionData &Faction = WriteFactions[Index];
+    for (FMythicFactionData &Faction : Simulation.Factions) {
         if (!Faction.LeaderEntityId.IsValid()
             || RestorableEntityIds.Contains(Faction.LeaderEntityId)) {
             continue;
@@ -409,26 +379,23 @@ void UMythicFactionDatabase::Serialize(FArchive &Ar) {
         return;
     }
 
-    Ar << MaxFactions;
-    int32 RegCountTmp = RegisteredCount.load();
-    Ar << RegCountTmp;
-    RegisteredCount.store(RegCountTmp);
+    FMythicFactionSnapshot Restored;
+    FMythicFactionSnapshot &State = Ar.IsLoading() ? Restored : Simulation;
+    int32 Count = State.Factions.Num();
+    Ar << State.Capacity << Count;
 
     if (Ar.IsLoading()) {
-        if (MaxFactions < 0 || MaxFactions > 1024 || RegCountTmp < 0 || RegCountTmp > MaxFactions) {
+        if (Ar.IsError() || State.Capacity < 0 || State.Capacity > FMythicFactionId::InvalidIndex
+            || Count < 0 || Count > State.Capacity) {
             Ar.SetError();
             return;
         }
-        WriteFactions.SetNum(MaxFactions);
-        ReadFactions.SetNum(MaxFactions);
-        const int32 RelationCount = MaxFactions * MaxFactions;
-        WriteRelationships.SetNum(RelationCount);
-        ReadRelationships.SetNum(RelationCount);
+        State.Factions.Reserve(State.Capacity);
+        State.Factions.SetNum(Count);
+        State.Relationships.SetNum(State.Capacity * State.Capacity);
     }
 
-    for (int32 i = 0; i < RegisteredCount; ++i) {
-        FMythicFactionData &F = WriteFactions[i];
-
+    for (FMythicFactionData &F : State.Factions) {
         Ar << F.DisplayName;
         Ar << F.FactionTag;
         Ar << F.bAlive;
@@ -481,16 +448,16 @@ void UMythicFactionDatabase::Serialize(FArchive &Ar) {
         Ar << F.FactionColor;
     }
 
-    const int32 RelationCount = MaxFactions * MaxFactions;
-    for (int32 i = 0; i < RelationCount; ++i) {
-        uint8 RelVal = static_cast<uint8>(WriteRelationships[i]);
+    for (EMythicFactionRelation &Relation : State.Relationships) {
+        uint8 RelVal = static_cast<uint8>(Relation);
         Ar << RelVal;
         if (Ar.IsLoading()) {
-            WriteRelationships[i] = static_cast<EMythicFactionRelation>(RelVal);
+            Relation = static_cast<EMythicFactionRelation>(RelVal);
         }
     }
 
-    if (Ar.IsLoading()) {
+    if (Ar.IsLoading() && !Ar.IsError()) {
+        Simulation = MoveTemp(Restored);
         CommitWrites();
     }
 }

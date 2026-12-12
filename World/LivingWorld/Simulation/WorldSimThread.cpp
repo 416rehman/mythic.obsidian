@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
+#include "Settings/MythicDeveloperSettings.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -7,6 +8,7 @@
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
+#include "World/LivingWorld/MythicPlayerEconomyDelta.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
 #include "HAL/PlatformProcess.h"
@@ -26,6 +28,7 @@ void FMythicWorldSimThread::Setup(
     float InTickIntervalSeconds,
     FCriticalSection *InSimulationLock,
     UMythicSchemeEngine *InSchemeEngine,
+    FMythicPlayerResourceDeltas *InPlayerResourceDeltas,
     TArray<FMythicWorldEvent> *InPendingEvents,
     FCriticalSection *InPendingEventsMutex
     ) {
@@ -39,6 +42,8 @@ void FMythicWorldSimThread::Setup(
     SchemeEngine = InSchemeEngine;
     PendingEvents = InPendingEvents;
     PendingEventsMutex = InPendingEventsMutex;
+    PlayerResourceDeltas = InPlayerResourceDeltas;
+    MaxReserveInjectionPerAxisPerTick = GetDefault<UMythicDeveloperSettings>()->Trading.MaxReserveInjectionPerAxisPerTick;
 
     MaxFactions = FactionDB ? FactionDB->GetMaxFactions() : 0;
     if (MaxFactions > 0) {
@@ -188,6 +193,12 @@ void FMythicWorldSimThread::TickEconomy() {
         FMythicFactionData *F = FactionDB->GetFactionMutableByIndex(i);
         if (!F || !F->bAlive || !F->bHasEconomy) {
             continue;
+        }
+
+        if (PlayerResourceDeltas && i < FMythicFactionId::InvalidIndex) {
+            FMythicFactionId Id;
+            Id.Index = static_cast<uint8>(i);
+            PlayerResourceDeltas->Apply(Id, F->Reserves, MaxReserveInjectionPerAxisPerTick, Settings->MaxReserve);
         }
 
         FMythicResourceStock NewSupply;

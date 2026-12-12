@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/TripleBuffer.h"
 #include "World/LivingWorld/Simulation/SchemeTypes.h"
 #include "SchemeEngine.generated.h"
 
@@ -9,6 +10,7 @@ class UMythicFactionDatabase;
 class UMythicCausalFabric;
 class UMythicTerritoryGrid;
 class UMythicLivingWorldSettings;
+struct FMythicFactionData;
 
 UCLASS()
 class MYTHIC_API UMythicSchemeEngine : public UObject {
@@ -25,7 +27,8 @@ public:
     void TickSchemes(float SimDeltaTime, uint32 SimTickIndex);
 
 
-    TArray<FMythicScheme> GetActiveSchemes() const;
+    /** Game thread only. The view lasts until the next scheme query adopts a newer commit. */
+    const TArray<FMythicScheme> &GetActiveSchemes() const;
 
     TArray<FMythicScheme> GetSchemesByFaction(FMythicFactionId Faction) const;
 
@@ -36,9 +39,13 @@ public:
 
 private:
 
-    void GenerateSchemes(float SimDeltaTime, uint32 SimTickIndex);
+    using FEligibleTypes = TArray<EMythicSchemeType, TInlineAllocator<SchemeTypeCount>>;
 
-    void GetEligibleSchemeTypes(int32 FactionIndex, TArray<EMythicSchemeType> &OutEligibleTypes) const;
+    void PublishSchemes();
+
+    void GenerateSchemes();
+
+    static void GetEligibleSchemeTypes(const FMythicFactionData &Data, FEligibleTypes &OutEligibleTypes);
 
     float CalculateProgressRate(const FMythicScheme &Scheme, int32 FactionIndex) const;
 
@@ -68,15 +75,14 @@ private:
 
     TArray<FMythicScheme> ActiveSchemes;
 
-    mutable FCriticalSection SchemeLock;
+    mutable TTripleBuffer<TArray<FMythicScheme>> Published;
+    TArray<int32> OriginCounts;
+    TArray<FMythicCellCoord> TargetCells;
 
     uint32 NextSchemeId = 1;
 
-    int32 GenerationTickInterval = 10;
-
-    int32 MaxSchemesPerFaction = 5;
-
-    int32 MaxTotalSchemes = 50;
-
-    float SchemeBaseProbability = 0.05f;
+    int32 GenerationTickInterval = 0;
+    int32 MaxSchemesPerFaction = 0;
+    int32 MaxTotalSchemes = 0;
+    float SchemeBaseProbability = 0.0f;
 };

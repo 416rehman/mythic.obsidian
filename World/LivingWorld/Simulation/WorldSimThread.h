@@ -11,6 +11,7 @@ class UMythicFactionDatabase;
 class UMythicTerritoryGrid;
 class UMythicLivingWorldSettings;
 class UMythicSchemeEngine;
+class FMythicPlayerResourceDeltas;
 struct FMythicWorldEvent;
 enum class EMythicFactionRelation : uint8;
 
@@ -19,6 +20,7 @@ DECLARE_MULTICAST_DELEGATE(FOnWorldSimCommitted);
 class MYTHIC_API FMythicWorldSimThread : public FRunnable {
 #if WITH_AUTOMATION_WORKER
     friend class FLivingWorldSimEconomyTest;
+    friend class FMythicTradingReserveInjectionHandoffTest;
     friend class FLivingWorldSimPopulationTest;
     friend class FLivingWorldSimDiplomacyTest;
     friend class FMythicFactionEvolutionEvidenceTest;
@@ -39,6 +41,7 @@ public:
         float InTickIntervalSeconds,
         FCriticalSection *InSimulationLock,
         UMythicSchemeEngine *InSchemeEngine = nullptr,
+        FMythicPlayerResourceDeltas *InPlayerResourceDeltas = nullptr,
         TArray<FMythicWorldEvent> *InPendingEvents = nullptr,
         FCriticalSection *InPendingEventsMutex = nullptr
         );
@@ -112,6 +115,8 @@ private:
     UMythicSchemeEngine *SchemeEngine = nullptr;
     TArray<FMythicWorldEvent> *PendingEvents = nullptr;
     FCriticalSection *PendingEventsMutex = nullptr;
+    FMythicPlayerResourceDeltas *PlayerResourceDeltas = nullptr;
+    float MaxReserveInjectionPerAxisPerTick = 0.0f;
 
     TArray<float> TradeVolume;
     int32 MaxFactions = 0;

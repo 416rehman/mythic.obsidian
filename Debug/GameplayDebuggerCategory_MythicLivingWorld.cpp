@@ -1707,7 +1707,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         SocialEntities = G->GetEntityCount();
         SocialEdges = G->GetTotalEdgeCount();
     }
-    TArray<FMythicScheme> Schemes;
+    TConstArrayView<FMythicScheme> Schemes;
     if (UMythicSchemeEngine *SE = LW->GetSchemeEngine()) {
         Schemes = SE->GetActiveSchemes();
     }

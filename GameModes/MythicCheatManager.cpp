@@ -1740,7 +1740,7 @@ void UMythicCheatManager::MythLivingWorldSchemes() {
         return;
     }
 
-    TArray<FMythicScheme> Schemes = LW->GetSchemeEngine()->GetActiveSchemes();
+    const auto &Schemes = LW->GetSchemeEngine()->GetActiveSchemes();
 
     static const FString SchemeTypeNames[] = {
         TEXT("Assassination"), TEXT("TradeDisruption"), TEXT("TerritoryReclaim"),
