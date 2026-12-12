@@ -3313,8 +3313,7 @@ bool FLivingWorldSimEconomyTest::RunTest(const FString &Parameters) {
     const float InitialReservesFood = InitialData0.Reserves.Food;
 
     FMythicWorldSimThread SimThread;
-    FCriticalSection SimLock;
-    SimThread.Setup(Fabric, DB, Grid, nullptr, Settings, 1.0f, &SimLock);
+    SimThread.Setup(Fabric, DB, Grid, nullptr, Settings, 1.0f);
 
     SimThread.SimTick();
 
@@ -3353,8 +3352,7 @@ bool FLivingWorldSimPopulationTest::RunTest(const FString &Parameters) {
     auto *Settings = LivingWorldTestHelpers::CreateLivingWorldSettings();
 
     FMythicWorldSimThread SimThread;
-    FCriticalSection SimLock;
-    SimThread.Setup(Fabric, DB, Grid, nullptr, Settings, 1.0f, &SimLock);
+    SimThread.Setup(Fabric, DB, Grid, nullptr, Settings, 1.0f);
 
     SimThread.TickEconomy();
     SimThread.TickPopulation();
@@ -3402,8 +3400,7 @@ bool FLivingWorldSimDiplomacyTest::RunTest(const FString &Parameters) {
     auto *Settings = LivingWorldTestHelpers::CreateLivingWorldSettings();
 
     FMythicWorldSimThread SimThread;
-    FCriticalSection SimLock;
-    SimThread.Setup(Fabric, DB, Grid, nullptr, Settings, 1.0f, &SimLock);
+    SimThread.Setup(Fabric, DB, Grid, nullptr, Settings, 1.0f);
 
     for (int32 i = 0; i < 20; ++i) {
         SimThread.TickDiplomacy();
@@ -3451,9 +3448,8 @@ bool FMythicFactionEvolutionEvidenceTest::RunTest(const FString &Parameters) {
     Settings->MinSchismPopulation = 10;
     Settings->SchismIdeologyThreshold = .2f;
     Settings->DevolveCellThreshold = 1;
-    FCriticalSection Lock;
     FMythicWorldSimThread Sim;
-    Sim.Setup(Fabric, DB, Grid, nullptr, Settings, 1.f, &Lock);
+    Sim.Setup(Fabric, DB, Grid, nullptr, Settings, 1.f);
     auto Tick = [&] {
         Sim.TickTerritoryPropagation();
         Sim.TickFactionEvolution();

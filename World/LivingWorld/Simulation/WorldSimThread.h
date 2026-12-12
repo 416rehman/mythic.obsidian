@@ -38,24 +38,19 @@ public:
         class UMythicSettlementRegistry *InSettlementRegistry,
         const UMythicLivingWorldSettings *InSettings,
         float InTickIntervalSeconds,
-        FCriticalSection *InSimulationLock,
         UMythicSchemeEngine *InSchemeEngine = nullptr,
         FMythicPlayerResourceDeltas *InPlayerResourceDeltas = nullptr,
         class FMythicWeatherSimulation *InWeather = nullptr
         );
 
     void StartThread(double FirstTick);
-    void WakeForRecords() {
-        if (!RecordsPending.exchange(true, std::memory_order_release)) {
-            WakeEvent->Trigger();
-        }
-    }
-    void Wake() {
-        if (PendingTicks.fetch_add(1, std::memory_order_release) == 0) {
-            WakeEvent->Trigger();
-        }
-    }
-    /** Read after stopping or while holding the simulation lock. */
+    void WakeForRecords();
+    void Wake();
+
+    /** Only the game thread schedules work. Once drained it owns the writer state until its next dispatch. */
+    void FinishDispatchedWork() const;
+
+    /** Read after stopping or draining the worker. */
     double GetNextTickTime() const { return NextTickTime; }
 
     void StopThread();
@@ -98,6 +93,14 @@ private:
     friend struct FMythicWeatherFixture;
     friend struct FMythicDeathFixture;
 #endif
+    // A single exchange claims an exact tick count and coalesces paused record requests.
+    enum EDispatch : uint64 {
+        Idle,
+        Processing,
+        Records = Processing << 1,
+        Tick = Records << 1
+    };
+
     enum class EStep : uint8 { Simulation, RecordsOnly };
     void SimTick(TOptional<double> Due = {}, EStep Step = EStep::Simulation);
 
@@ -120,8 +123,7 @@ private:
 
     FRunnableThread *Thread = nullptr;
     FEventRef WakeEvent;
-    std::atomic<uint64> PendingTicks{0};
-    std::atomic<bool> RecordsPending{false};
+    std::atomic<uint64> Work{Idle};
     double NextTickTime = 0.0;
 
     std::atomic<bool> bRunning{false};
@@ -137,7 +139,6 @@ private:
     UMythicTerritoryGrid *TerritoryGrid = nullptr;
     class UMythicSettlementRegistry *SettlementRegistry = nullptr;
     const UMythicLivingWorldSettings *Settings = nullptr;
-    FCriticalSection *SimulationLock = nullptr;
     UMythicSchemeEngine *SchemeEngine = nullptr;
     FMythicPlayerResourceDeltas *PlayerResourceDeltas = nullptr;
     float MaxReserveInjectionPerAxisPerTick = 0.0f;

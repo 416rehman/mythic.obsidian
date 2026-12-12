@@ -617,7 +617,7 @@ void UMythicLivingWorldSubsystem::RegisterSettlement(AMythicSettlement *Settleme
         SettlementRegistry = NewObject<UMythicSettlementRegistry>(this);
     }
 
-    FScopeLock Lock(&SimulationLock);
+    if (SimThread) SimThread->FinishDispatchedWork();
 
     bool bRestored = false;
     const int32 SettlementId = SettlementRegistry->RegisterSettlement(Settlement, &bRestored);
@@ -845,17 +845,15 @@ UMythicLivingWorldSubsystem::HandleUnrestorableLogicalEntity(
         return EMythicEntityRetirementResult::RejectedInvalid;
     }
 
-    {
-        FScopeLock Lock(&SimulationLock);
-        if (SimThread && CausalFabric->HasPendingNomination(EntityId) && SimThread->FlushPopulationCommands()) {
-            OnSimCommitted(false, SimulationRun);
-        }
-        if (FactionDB && FactionDB->ClearLeaderReference(EntityId)) {
-            FactionDB->CommitWrites();
-        }
-        if (SettlementRegistry) {
-            SettlementRegistry->ClearUnrestorableShopOwner(EntityId);
-        }
+    if (SimThread) SimThread->FinishDispatchedWork();
+    if (SimThread && CausalFabric->HasPendingNomination(EntityId) && SimThread->FlushPopulationCommands()) {
+        OnSimCommitted(false, SimulationRun);
+    }
+    if (FactionDB && FactionDB->ClearLeaderReference(EntityId)) {
+        FactionDB->CommitWrites();
+    }
+    if (SettlementRegistry) {
+        SettlementRegistry->ClearUnrestorableShopOwner(EntityId);
     }
     return TryRetireEntityIdentity(EntityId);
 }
@@ -974,7 +972,6 @@ bool UMythicLivingWorldSubsystem::CopySimDiagnostics(uint64 &OutTickCount, float
     if (!SimThread.IsValid()) {
         return false;
     }
-    FScopeLock Lock(&SimulationLock);
     OutTickCount = SimThread->GetTickCount();
     OutTickIntervalSeconds = SimThread->GetTickIntervalSeconds();
     OutRunning = SimThread->IsRunning();
@@ -1095,7 +1092,7 @@ void UMythicLivingWorldSubsystem::StartSimulation(double FirstTick) {
         PlayerResourceDeltas = MakeUnique<FMythicPlayerResourceDeltas>();
     }
     SimThread = MakeUnique<FMythicWorldSimThread>();
-    SimThread->Setup(CausalFabric, FactionDB, TerritoryGrid, SettlementRegistry, Settings, Settings->SimTickIntervalSeconds, &SimulationLock, SchemeEngine,
+    SimThread->Setup(CausalFabric, FactionDB, TerritoryGrid, SettlementRegistry, Settings, Settings->SimTickIntervalSeconds, SchemeEngine,
                      PlayerResourceDeltas.Get(), WeatherSimulation.Get());
     SimThread->OnWorldSimCommitted.AddUObject(this, &ThisClass::OnSimCommitted, SimulationRun);
     SimThread->StartThread(FirstTick);
@@ -1244,13 +1241,11 @@ void UMythicLivingWorldSubsystem::SeedTerritoryFromSettlements() {
         return;
     }
 
-    {
-        FScopeLock Lock(&SimulationLock);
-        SettlementRegistry->SeedTerritoryFromSettlements(TerritoryGrid, FactionDB);
+    if (SimThread) SimThread->FinishDispatchedWork();
+    SettlementRegistry->SeedTerritoryFromSettlements(TerritoryGrid, FactionDB);
 
-        TerritoryGrid->CommitWrites();
-        FactionDB->CommitWrites();
-    }
+    TerritoryGrid->CommitWrites();
+    FactionDB->CommitWrites();
 
     UE_LOG(LogMythLivingWorld, Log, TEXT("Territory seeding complete."));
 }
@@ -1417,20 +1412,11 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
             }
         }
     }
+    if (SimThread) SimThread->FinishDispatchedWork();
+    if (SettlementRegistry) SettlementRegistry->ClearUnrestorableShopOwners(RestorableLogicalIdentities);
     if (FactionDB) {
-        FScopeLock Lock(&SimulationLock);
-        FactionDB->ClearUnrestorableLeaderReferences(
-            RestorableLogicalIdentities);
-        if (SettlementRegistry) {
-            SettlementRegistry->ClearUnrestorableShopOwners(
-                RestorableLogicalIdentities);
-        }
+        FactionDB->ClearUnrestorableLeaderReferences(RestorableLogicalIdentities);
         FactionDB->CommitWrites();
-    }
-    else if (SettlementRegistry) {
-        FScopeLock Lock(&SimulationLock);
-        SettlementRegistry->ClearUnrestorableShopOwners(
-            RestorableLogicalIdentities);
     }
 
     // Logical Mass state is intentionally rebuilt, so discard loaded ambient records that have no durable owner.
@@ -1480,7 +1466,7 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
     int32 SectionMask = GetLiveSectionMask();
     Ar << Version;
     Ar << SectionMask;
-    FScopeLock Lock(&SimulationLock);
+    if (SimThread) SimThread->FinishDispatchedWork();
     if (SimThread && SimThread->FlushPopulationCommands()) {
         OnSimCommitted(false, SimulationRun);
     }
@@ -1550,53 +1536,49 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
     BeginEntityIdentityRestoreBarrier();
     Clock->Restore(Epoch.WorldTime, Epoch.bPaused);
 
-    {
-        FScopeLock Lock(&SimulationLock);
+    UE_LOG(LogMythLivingWorld, Log, TEXT("Loading Living World state..."));
 
-        UE_LOG(LogMythLivingWorld, Log, TEXT("Loading Living World state..."));
+    WeatherSimulation->Serialize(Ar);
+    if (!Ar.IsError() && CausalFabric) {
+        CausalFabric->Serialize(Ar);
+    }
 
-        WeatherSimulation->Serialize(Ar);
-        if (!Ar.IsError() && CausalFabric) {
-            CausalFabric->Serialize(Ar);
-        }
+    if (!Ar.IsError() && FactionDB) {
+        FactionDB->Serialize(Ar);
+    }
 
-        if (!Ar.IsError() && FactionDB) {
-            FactionDB->Serialize(Ar);
-        }
+    if (!Ar.IsError() && TerritoryGrid) {
+        TerritoryGrid->Serialize(Ar);
+    }
 
-        if (!Ar.IsError() && TerritoryGrid) {
-            TerritoryGrid->Serialize(Ar);
-        }
+    if (!Ar.IsError() && SchemeEngine) {
+        SchemeEngine->Serialize(Ar);
+    }
 
-        if (!Ar.IsError() && SchemeEngine) {
-            SchemeEngine->Serialize(Ar);
-        }
+    if (!Ar.IsError() && PersistentNPCRegistry) {
+        PersistentNPCRegistry->Serialize(Ar);
+    }
 
-        if (!Ar.IsError() && PersistentNPCRegistry) {
-            PersistentNPCRegistry->Serialize(Ar);
-        }
+    if (!Ar.IsError() && SettlementRegistry) {
+        SettlementRegistry->Serialize(Ar);
+    }
 
-        if (!Ar.IsError() && SettlementRegistry) {
-            SettlementRegistry->Serialize(Ar);
-        }
+    // The grid published its danger anchors before the registry restored conquered governors.
+    if (!Ar.IsError() && TerritoryGrid) {
+        TerritoryGrid->CommitWrites();
+    }
 
-        // The grid published its danger anchors before the registry restored conquered governors.
-        if (!Ar.IsError() && TerritoryGrid) {
-            TerritoryGrid->CommitWrites();
-        }
-
-        if (!Ar.IsError()) {
-            if (UWorld *World = GetGameInstance()->GetWorld()) {
-                if (UMythicPartySubsystem *Party =
-                        World->GetSubsystem<UMythicPartySubsystem>()) {
-                    Party->Serialize(Ar);
-                }
+    if (!Ar.IsError()) {
+        if (UWorld *World = GetGameInstance()->GetWorld()) {
+            if (UMythicPartySubsystem *Party =
+                    World->GetSubsystem<UMythicPartySubsystem>()) {
+                Party->Serialize(Ar);
             }
         }
+    }
 
-        if (!Ar.IsError() && DesignerSpawnerRegistry) {
-            DesignerSpawnerRegistry->Serialize(Ar);
-        }
+    if (!Ar.IsError() && DesignerSpawnerRegistry) {
+        DesignerSpawnerRegistry->Serialize(Ar);
     }
 
     if (!Ar.IsError() && CompleteEntityIdentityRestoreBarrier()) {

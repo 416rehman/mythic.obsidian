@@ -360,6 +360,4 @@ private:
     TObjectPtr<class AMythicLivingWorldReplicator> Replicator;
 
     TUniquePtr<FMythicPlayerResourceDeltas> PlayerResourceDeltas;
-
-    FCriticalSection SimulationLock;
 };

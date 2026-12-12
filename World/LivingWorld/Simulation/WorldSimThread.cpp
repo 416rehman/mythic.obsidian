@@ -17,7 +17,7 @@
 #include "HAL/PlatformProcess.h"
 #include "ProfilingDebugging/CountersTrace.h"
 
-TRACE_DECLARE_FLOAT_COUNTER(MythicWorldSimWait, TEXT("Mythic/WorldSim/LockWaitSeconds"));
+TRACE_DECLARE_INT_COUNTER(MythicWorldSimDrains, TEXT("Mythic/WorldSim/BusyDrains"));
 TRACE_DECLARE_INT_COUNTER(MythicPopulationCommands, TEXT("Mythic/WorldSim/PopulationCommands"));
 
 FMythicWorldSimThread::FMythicWorldSimThread() {}
@@ -33,7 +33,6 @@ void FMythicWorldSimThread::Setup(
     UMythicSettlementRegistry *InSettlementRegistry,
     const UMythicLivingWorldSettings *InSettings,
     float InTickIntervalSeconds,
-    FCriticalSection *InSimulationLock,
     UMythicSchemeEngine *InSchemeEngine,
     FMythicPlayerResourceDeltas *InPlayerResourceDeltas,
     FMythicWeatherSimulation *InWeather
@@ -45,7 +44,6 @@ void FMythicWorldSimThread::Setup(
     SettlementRegistry = InSettlementRegistry;
     Settings = InSettings;
     TickIntervalSeconds = InTickIntervalSeconds;
-    SimulationLock = InSimulationLock;
     SchemeEngine = InSchemeEngine;
     PlayerResourceDeltas = InPlayerResourceDeltas;
     MaxReserveInjectionPerAxisPerTick = GetDefault<UMythicDeveloperSettings>()->Trading.MaxReserveInjectionPerAxisPerTick;
@@ -75,7 +73,7 @@ void FMythicWorldSimThread::StartThread(double FirstTick) {
     }
 
     NextTickTime = FirstTick;
-    PendingTicks.store(0, std::memory_order_relaxed);
+    Work.store(Idle, std::memory_order_relaxed);
     WakeEvent->Reset();
     bRunning.store(true, std::memory_order_relaxed);
     Thread = FRunnableThread::Create(
@@ -99,6 +97,7 @@ void FMythicWorldSimThread::StopThread() {
         return;
     }
 
+    FinishDispatchedWork();
     Stop();
     Thread->WaitForCompletion();
     delete Thread;
@@ -112,17 +111,50 @@ bool FMythicWorldSimThread::Init() {
     return true;
 }
 
+void FMythicWorldSimThread::WakeForRecords() {
+    check(IsInGameThread());
+    if (IsRunning() && Work.fetch_or(Records, std::memory_order_release) == Idle) {
+        WakeEvent->Trigger();
+    }
+}
+
+void FMythicWorldSimThread::Wake() {
+    check(IsInGameThread());
+    if (IsRunning() && Work.fetch_add(Tick, std::memory_order_release) == Idle) {
+        WakeEvent->Trigger();
+    }
+}
+
+void FMythicWorldSimThread::FinishDispatchedWork() const {
+    check(IsInGameThread());
+    uint64 Pending = Work.load(std::memory_order_acquire);
+    if (!Pending) return;
+
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_FinishDispatchedWork);
+    TRACE_COUNTER_INCREMENT(MythicWorldSimDrains);
+    do {
+        Work.wait(Pending, std::memory_order_acquire);
+        Pending = Work.load(std::memory_order_acquire);
+    } while (Pending);
+}
+
 uint32 FMythicWorldSimThread::Run() {
     while (bRunning.load(std::memory_order_acquire)) {
         WakeEvent->Wait();
-        const uint64 Steps = PendingTicks.exchange(0, std::memory_order_acquire);
-        for (uint64 Step = 0; Step < Steps && bRunning.load(std::memory_order_acquire); ++Step) {
-            SimTick(NextTickTime);
-            TickCount.fetch_add(1, std::memory_order_relaxed);
-        }
-        if (RecordsPending.exchange(false, std::memory_order_acquire) && Fabric && bRunning.load(std::memory_order_acquire)) {
-            SimTick({}, EStep::RecordsOnly);
-        }
+        if (!bRunning.load(std::memory_order_acquire)) break;
+
+        // The producer signals only on idle to ready. Work arriving during a batch must keep us running.
+        uint64 Expected;
+        do {
+            const uint64 Batch = Work.exchange(Processing, std::memory_order_acquire);
+            for (uint64 Step = 0; Step < Batch / Tick; ++Step) {
+                SimTick(NextTickTime);
+                TickCount.fetch_add(1, std::memory_order_relaxed);
+            }
+            if ((Batch & Records) && Fabric) SimTick({}, EStep::RecordsOnly);
+            Expected = Processing;
+        } while (!Work.compare_exchange_strong(Expected, Idle, std::memory_order_release, std::memory_order_relaxed));
+        Work.notify_one();
     }
     return 0;
 }
@@ -139,12 +171,6 @@ void FMythicWorldSimThread::Exit() {
 void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_SimTick);
 
-#if COUNTERSTRACE_ENABLED
-    const uint64 StartWait = FPlatformTime::Cycles64();
-#endif
-    FScopeLock Lock(SimulationLock);
-    TRACE_COUNTER_SET_ALWAYS(MythicWorldSimWait, FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartWait));
-
     if (!Settings || !FactionDB) {
         return;
     }
@@ -156,7 +182,6 @@ void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
             Fabric->CommitWrites();
             if (Applied) {
                 CommitPopulationChanges();
-                Lock.Unlock();
                 OnWorldSimCommitted.Broadcast(false);
             }
             return;
@@ -187,7 +212,6 @@ void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
     if (Due) {
         NextTickTime = *Due + TickIntervalSeconds;
     }
-    Lock.Unlock();
     OnWorldSimCommitted.Broadcast(true);
 }
 

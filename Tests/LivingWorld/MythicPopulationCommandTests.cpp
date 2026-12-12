@@ -2,7 +2,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "Async/Async.h"
 #include "MassEntitySubsystem.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -74,41 +73,60 @@ struct FMythicDeathFixture {
     }
 
     bool WhileWriterBusy(TFunctionRef<void()> Submit) const {
+        auto *Sim = Living->SimThread.Get();
+        Sim->FinishDispatchedWork();
+        Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Arms,
+            GetDefault<UMythicDeveloperSettings>()->Trading.MaxReserveInjectionPerAxisPerTick);
         FEventRef Busy, Done;
         const auto Timeout = FTimespan::FromSeconds(10);
-        auto Writer = Async(EAsyncExecution::Thread, [&] {
-            FScopeLock Lock(&Living->SimulationLock);
-            Busy->Trigger();
-            return Done->Wait(Timeout);
+        bool bSubmitted = false;
+        const auto Handle = Sim->OnWorldSimCommitted.AddLambda([&](bool bSimulated) {
+            if (bSimulated && !bSubmitted) {
+                Busy->Trigger();
+                bSubmitted = Done->Wait(Timeout);
+            }
         });
+        Sim->Wake();
         const bool bStarted = Busy->Wait(Timeout);
-        if (bStarted) {
-            Submit();
-        }
+        if (bStarted) Submit();
         Done->Trigger();
-        return Writer.Get() && bStarted;
+        Sim->FinishDispatchedWork();
+        Sim->OnWorldSimCommitted.Remove(Handle);
+        return bStarted && bSubmitted;
     }
 
     void Step() const {
         Fabric->PublishFrame(World, LEVELTICK_All, 0.f);
-        Async(EAsyncExecution::ThreadPool, [Sim = Living->SimThread.Get()] {
-            Sim->SimTick({}, FMythicWorldSimThread::EStep::RecordsOnly);
-        }).Get();
+        Living->SimThread->FinishDispatchedWork();
     }
 
-    void StockArms() const {
-        auto *Sim = Living->SimThread.Get();
-        Sim->StopThread();
-        Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Arms,
-            GetDefault<UMythicDeveloperSettings>()->Trading.MaxReserveInjectionPerAxisPerTick);
-        Async(EAsyncExecution::ThreadPool, [Sim] { Sim->SimTick(); }).Get();
-        Sim->StartThread(Sim->GetNextTickTime());
-    }
-
-    void StopWorker() const {
-        Living->SimThread->StopThread();
-    }
+    FMythicWorldSimThread &Worker() const { return *Living->SimThread; }
 };
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWorldSimDispatchTest, "Mythic.LivingWorld.Phase2.WorldSimThread.Dispatch",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicWorldSimDispatchTest::RunTest(const FString &) {
+    FMythicDeathFixture Server;
+    if (!Server.Open(*this)) return false;
+    auto &Worker = Server.Worker();
+    Worker.FinishDispatchedWork();
+    const uint64 Before = Worker.GetTickCount();
+    const double First = Worker.GetNextTickTime();
+    const double Interval = Worker.GetTickIntervalSeconds();
+    const bool bQueued = Server.WhileWriterBusy([&] {
+        Worker.WakeForRecords();
+        Worker.Wake();
+        Worker.WakeForRecords();
+    });
+    if (!TestTrue(TEXT("the next batch arrives before the first commit returns"), bQueued)) return false;
+    TestEqual(TEXT("mixed work preserves both Clock steps"), Worker.GetTickCount(), Before + 2);
+    TestEqual(TEXT("paused records do not advance the deadline"), Worker.GetNextTickTime(), First + Interval + Interval);
+    Worker.Wake();
+    Worker.FinishDispatchedWork();
+    TestEqual(TEXT("the worker accepts another batch after going idle"), Worker.GetTickCount(), Before + 3);
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPermanentDeathHandoff, "Mythic.LivingWorld.Phase5.KillFeedback.ReportNpcDeath",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -128,14 +146,12 @@ bool FMythicPermanentDeathHandoff::RunTest(const FString &Parameters) {
                   Leader.IsValid() && Successor.IsValid() && Preview.IsValid() && Civilian.IsValid())) {
         return false;
     }
-    Server.StockArms();
     FMythicFactionData Before;
-    if (!TestTrue(TEXT("the economy published arms"), Server.Factions->GetFaction(Server.Faction, Before)
-            && Before.Reserves.Arms >= Settings->KillMilitaryArmsLoss)) {
-        return false;
-    }
-    const auto Existing = Server.Fabric->GetTotalEventCount();
+    uint32 Existing = 0;
     const auto Accepted = Server.WhileWriterBusy([&] {
+        TestTrue(TEXT("the economy published arms"), Server.Factions->GetFaction(Server.Faction, Before)
+            && Before.Reserves.Arms >= Settings->KillMilitaryArmsLoss);
+        Existing = Server.Fabric->GetTotalEventCount();
         Server.Living->ReportLeaderCandidate(Server.Faction, Leader, 1.f);
         TestFalse(TEXT("invalid territory rejects the whole death"), Server.Registry->RegisterDeath(
             Leader, Server.Faction, Armed, {INDEX_NONE, INDEX_NONE}, Server.Clock->GetWorldTime(), Server.Living));
@@ -148,8 +164,7 @@ bool FMythicPermanentDeathHandoff::RunTest(const FString &Parameters) {
         TestTrue(TEXT("the civilian death is accepted"), Server.Kill(Civilian, TAG_NPC_ROLE_CIVILIAN));
         TestTrue(TEXT("a preview still retires its identity"), Server.Kill(Preview, Armed, false));
     });
-    Server.StopWorker();
-    if (!TestTrue(TEXT("the game thread submits every command before the writer releases its lock"), Accepted)) {
+    if (!TestTrue(TEXT("the game thread submits every command while the real worker is still committing"), Accepted)) {
         return false;
     }
     FMythicFactionData After;
@@ -197,7 +212,6 @@ bool FMythicPermanentDeathCheckpoint::RunTest(const FString &Parameters) {
             Server.Living->ReportLeaderCandidate(Faction, Victim, 1.f);
         }
         TestTrue(TEXT("the death follows a full budget"), Server.Kill(Victim, TAG_NPC_ROLE_CIVILIAN));
-        Server.StopWorker();
         Server.Step();
         FMythicFactionData Interim;
         TestTrue(TEXT("the paused step carries excess commands"), Server.Factions->GetFaction(Faction, Interim)
@@ -220,7 +234,6 @@ bool FMythicPermanentDeathCheckpoint::RunTest(const FString &Parameters) {
     }
     TestTrue(TEXT("the restored identity is terminal"), Loaded.Registry->IsPermaDead(Victim));
     TestFalse(TEXT("restore cannot accept another death"), Loaded.Kill(Victim, TAG_NPC_ROLE_CIVILIAN));
-    Loaded.StopWorker();
     Loaded.Step();
     FMythicFactionData After;
     TestTrue(TEXT("the dead leader stays cleared"), Loaded.Factions->GetFaction(Faction, After) && !After.LeaderEntityId.IsValid());
