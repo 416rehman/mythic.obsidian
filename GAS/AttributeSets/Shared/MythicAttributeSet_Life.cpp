@@ -17,9 +17,6 @@
 #include "Player/MythicPlayerController.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
-#include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Engine/GameInstance.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -385,25 +382,9 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
             if (!bDirectHealth && bAuthoritative) {
                 TRACE_COUNTER_INCREMENT(MythicCombatSettled);
                 TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ArmorWear);
-                if (AActor *OwnerActor = ASC->GetOwnerActor()) {
-                    if (IInventoryProviderInterface *Provider = Cast<IInventoryProviderInterface>(OwnerActor)) {
-                        for (UMythicInventoryComponent *Inv : Provider->GetAllInventoryComponents()) {
-                            if (!Inv) {
-                                continue;
-                            }
-                            for (const FMythicInventorySlotEntry &Slot : Inv->GetAllSlots()) {
-                                if (!Slot.AppliesEquipmentEffects()
-                                    || !Slot.SlottedItemInstance) {
-                                    continue;
-                                }
-                                if (Slot.SlottedItemInstance->GetFragment<UAttackFragment>()) {
-                                    continue;
-                                }
-                                if (const UDurabilityFragment *Dur = Slot.SlottedItemInstance->GetFragment<UDurabilityFragment>()) {
-                                    const_cast<UDurabilityFragment *>(Dur)->ServerApplyWear(1);
-                                }
-                            }
-                        }
+                if (const auto *Provider = Cast<IInventoryProviderInterface>(ASC->GetOwnerActor())) {
+                    if (UMythicInventoryComponent *Inventory = Provider->GetEquipmentInventory()) {
+                        Inventory->ServerApplyArmorWear();
                     }
                 }
             }

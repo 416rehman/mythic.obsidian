@@ -134,6 +134,10 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Status Baseline", meta = (ClampMin = "0.0"))
     float StatusDurationScale = 1.0f;
 
+    /** Durability points lost by each worn non-weapon on a settled damage hit. Higher values break gear and suppress its GAS bonuses sooner. Lower values delay repairs. Zero disables hit wear. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Equipment Wear", meta = (ClampMin = "0"))
+    int32 ArmorWearPerHit;
+
     /** Shortest scaled override for a GAS status, in seconds above zero up to MaxStatusDurationSeconds. Raise it to keep brief effects active longer or lower it for shorter effects. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Status Baseline", meta = (ClampMin = "0", Units = "s"))
     float MinStatusDurationSeconds;

@@ -104,9 +104,10 @@ public:
     }
 
 private:
-    bool bLowWarningFired = false;
+    friend class UMythicInventoryComponent;
 
+    TOptional<EMythicItemDurabilityBeat> ApplyWear(int32 Amount);
+    void PublishWear(EMythicItemDurabilityBeat Beat, bool bReconcileAffixes) const;
     void NotifyDurabilityBeat(EMythicItemDurabilityBeat Beat) const;
-
-    void NotifyAffixesOfBrokenState(bool bBroken) const;
+    void NotifyBrokenStateChanged(bool bReconcileAffixes = true) const;
 };

@@ -19,26 +19,30 @@ void UDurabilityFragment::ServerApplyWear(int32 Amount) {
     if (!Owner || !Owner->HasAuthority()) {
         return;
     }
+    if (const auto Beat = ApplyWear(Amount)) {
+        PublishWear(*Beat, true);
+    }
+}
+
+TOptional<EMythicItemDurabilityBeat> UDurabilityFragment::ApplyWear(int32 Amount) {
     if (Amount <= 0 || DurabilityConfig.MaxDurability <= 0 || DurabilityRuntimeReplicatedData.bBroken) {
-        return;
+        return {};
     }
 
-    DurabilityRuntimeReplicatedData.Current = FMath::Max(0, DurabilityRuntimeReplicatedData.Current - Amount);
+    const int32 Before = DurabilityRuntimeReplicatedData.Current;
+    DurabilityRuntimeReplicatedData.Current = FMath::Max(0, Before - Amount);
     if (DurabilityRuntimeReplicatedData.Current <= 0) {
         DurabilityRuntimeReplicatedData.bBroken = true;
         UE_LOG(Myth, Log, TEXT("UDurabilityFragment: item %s broke (durability hit 0)."), *GetNameSafe(GetOwningItemInstance()));
-        NotifyDurabilityBeat(EMythicItemDurabilityBeat::Broken);
-        NotifyAffixesOfBrokenState(true);
-        return;
+        return EMythicItemDurabilityBeat::Broken;
     }
 
-    if (!bLowWarningFired && DurabilityConfig.LowDurabilityWarnFraction > 0.0f) {
-        const int32 WarnThreshold = FMath::CeilToInt(DurabilityConfig.MaxDurability * DurabilityConfig.LowDurabilityWarnFraction);
-        if (DurabilityRuntimeReplicatedData.Current <= WarnThreshold) {
-            bLowWarningFired = true;
-            NotifyDurabilityBeat(EMythicItemDurabilityBeat::LowWarning);
-        }
+    // Derive the crossing from saved durability so a reload below the threshold cannot replay the warning.
+    const int32 Low = FMath::CeilToInt(DurabilityConfig.MaxDurability * DurabilityConfig.LowDurabilityWarnFraction);
+    if ((Before > Low || Before == DurabilityConfig.MaxDurability) && DurabilityRuntimeReplicatedData.Current <= Low) {
+        return EMythicItemDurabilityBeat::LowWarning;
     }
+    return {};
 }
 
 bool UDurabilityFragment::ServerConsumeReceiptWear(const int64 Amount) {
@@ -55,8 +59,9 @@ bool UDurabilityFragment::ServerConsumeReceiptWear(const int64 Amount) {
         || DurabilityRuntimeReplicatedData.Current <= 0) {
         return true;
     }
-    ServerApplyWear(static_cast<int32>(FMath::Min<int64>(Amount,
-                                                        MAX_int32)));
+    if (const auto Beat = ApplyWear(static_cast<int32>(FMath::Min<int64>(Amount, MAX_int32)))) {
+        PublishWear(*Beat, true);
+    }
     return true;
 }
 
@@ -69,19 +74,20 @@ void UDurabilityFragment::ServerRepair(int32 Amount) {
         return;
     }
 
-    DurabilityRuntimeReplicatedData.Current = FMath::Min(DurabilityConfig.MaxDurability, DurabilityRuntimeReplicatedData.Current + Amount);
+    DurabilityRuntimeReplicatedData.Current = static_cast<int32>(FMath::Min<int64>(
+        DurabilityConfig.MaxDurability, int64(DurabilityRuntimeReplicatedData.Current) + Amount));
     if (DurabilityRuntimeReplicatedData.Current > 0 && DurabilityRuntimeReplicatedData.bBroken) {
         DurabilityRuntimeReplicatedData.bBroken = false;
         UE_LOG(Myth, Log, TEXT("UDurabilityFragment: item %s repaired (durability %d)."),
                *GetNameSafe(GetOwningItemInstance()), DurabilityRuntimeReplicatedData.Current);
-        NotifyAffixesOfBrokenState(false);
+        NotifyBrokenStateChanged();
     }
+}
 
-    if (bLowWarningFired && DurabilityConfig.LowDurabilityWarnFraction > 0.0f) {
-        const int32 WarnThreshold = FMath::CeilToInt(DurabilityConfig.MaxDurability * DurabilityConfig.LowDurabilityWarnFraction);
-        if (DurabilityRuntimeReplicatedData.Current > WarnThreshold) {
-            bLowWarningFired = false;
-        }
+void UDurabilityFragment::PublishWear(EMythicItemDurabilityBeat Beat, bool bReconcileAffixes) const {
+    NotifyDurabilityBeat(Beat);
+    if (Beat == EMythicItemDurabilityBeat::Broken) {
+        NotifyBrokenStateChanged(bReconcileAffixes);
     }
 }
 
@@ -105,16 +111,14 @@ void UDurabilityFragment::NotifyDurabilityBeat(EMythicItemDurabilityBeat Beat) c
     PC->ClientNotifyItemDurability(ItemName, Beat);
 }
 
-void UDurabilityFragment::NotifyAffixesOfBrokenState(bool bBroken) const {
+void UDurabilityFragment::NotifyBrokenStateChanged(bool bReconcileAffixes) const {
     UMythicItemInstance *Inst = GetOwningItemInstance();
     if (!Inst) {
         return;
     }
     if (UMythicInventoryComponent *Inventory = Inst->GetInventoryComponent();
         Inventory && Inst->GetSlot() != INDEX_NONE) {
-        // The application component re-enumerates the whole host here. Breaking disables base and socket/gem
-        // snapshots together; repair restores the exact authoritative set and recomputes cross-item winners.
-        Inventory->NotifyItemInstanceUpdated(Inst->GetSlot());
+        Inventory->NotifyItemInstanceUpdated(Inst->GetSlot(), bReconcileAffixes);
     }
 }
 

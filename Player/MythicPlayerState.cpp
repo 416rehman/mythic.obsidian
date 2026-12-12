@@ -258,6 +258,11 @@ TArray<UMythicInventoryComponent *> AMythicPlayerState::GetAllInventoryComponent
     return TArray<UMythicInventoryComponent *>();
 }
 
+UMythicInventoryComponent *AMythicPlayerState::GetEquipmentInventory() const {
+    const auto *Provider = Cast<IInventoryProviderInterface>(GetPlayerController());
+    return Provider ? Provider->GetEquipmentInventory() : nullptr;
+}
+
 UAbilitySystemComponent *AMythicPlayerState::GetSchematicsASC() const {
     if (APlayerController *PC = GetPlayerController()) {
         if (IInventoryProviderInterface *InvProvider = Cast<IInventoryProviderInterface>(PC)) {

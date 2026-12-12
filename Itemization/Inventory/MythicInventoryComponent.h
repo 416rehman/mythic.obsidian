@@ -22,6 +22,7 @@ enum class ESortMode : uint8 {
 class UInventoryVM;
 class AMythicWorldItem;
 class UMythicAffixApplicationComponent;
+class UDurabilityFragment;
 struct FRolledAffix;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnActiveSlotChanged, int32, NewIndex, int32, OldIndex);
@@ -414,7 +415,16 @@ public:
 
     void NotifyItemInstanceUpdated(int32 SlotIndex, bool bReconcileAffixes = true);
 
+    void ServerApplyArmorWear();
+
 private:
+    /** In slot order so simultaneous durability warnings retain the inventory's presentation order. */
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UDurabilityFragment>> EquippedArmor;
+
+    void IndexEquippedArmor(UMythicItemInstance &Item);
+    void ReconcileEquippedAffixes();
+
     /** Only the synchronous reserved-use path may call this after an accepted action. No public mutation bypass. */
     void SettleReservedConsumableUse(UMythicItemInstance* Item, int32 SlotIndex, int32 ExpectedQuantity);
 

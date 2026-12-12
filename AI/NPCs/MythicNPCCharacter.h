@@ -530,6 +530,7 @@ public:
     bool IsBodyReadyForLocalPresentation() const;
     void GetBodyMeshes(TArray<USkeletalMeshComponent *> &Out) const;
     virtual TArray<UMythicInventoryComponent *> GetAllInventoryComponents() const override;
+    virtual UMythicInventoryComponent *GetEquipmentInventory() const override { return ResidentInventory.Get(); }
     virtual UAbilitySystemComponent *GetSchematicsASC() const override;
     bool ArchiveResidentInventory() const;
     const UAttackFragment *GetResidentWeapon() const;

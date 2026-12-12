@@ -22,6 +22,9 @@ class IInventoryProviderInterface {
     GENERATED_IINTERFACE_BODY()
     virtual TArray<UMythicInventoryComponent *> GetAllInventoryComponents() const = 0;
 
+    /** The inventory that supplies this combatant's worn effects. Storage providers have none. */
+    virtual UMythicInventoryComponent *GetEquipmentInventory() const { return nullptr; }
+
     virtual UAbilitySystemComponent *GetSchematicsASC() const = 0;
 
     virtual UMythicInventoryComponent *GetInventoryForItemType(const FGameplayTag &ItemType) const;

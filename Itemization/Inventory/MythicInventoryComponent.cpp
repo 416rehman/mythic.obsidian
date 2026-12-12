@@ -1,8 +1,11 @@
 #include "MythicInventoryComponent.h"
+#include "Algo/BinarySearch.h"
+#include "Fragments/Actionable/AttackFragment.h"
 #include "Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Fragments/Actionable/ConsumableActionFragment.h"
-
-
+#include "Fragments/Passive/DurabilityFragment.h"
+#include "ProfilingDebugging/CountersTrace.h"
+#include "Settings/MythicCombatSettings.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
@@ -28,6 +31,9 @@
 #include "Fragments/ActionableItemFragment.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "UI/HUD/MythicHudNotice.h"
+
+TRACE_DECLARE_INT_COUNTER(MythicArmorWearVisited, TEXT("Mythic/Combat/ArmorWearVisited"));
+TRACE_DECLARE_INT_COUNTER(MythicArmorBreakBatches, TEXT("Mythic/Combat/ArmorBreakBatches"));
 
 namespace {
 
@@ -635,6 +641,12 @@ bool UMythicInventoryComponent::CommitSlotMutationsTransactional(
     for (const FStagedSlotMutation &Mutation : Mutations) {
         if (Mutation.ExpectedItem && Mutation.ExpectedItem != Mutation.ProposedItem
             && !DetachedItems.Contains(Mutation.ExpectedItem)) {
+            if (Mutation.Inventory->Slots.Items[Mutation.SlotIndex].AppliesEquipmentEffects()) {
+                Mutation.Inventory->EquippedArmor.RemoveAll(
+                    [&Mutation](const UDurabilityFragment *Fragment) {
+                        return Fragment->GetOwningItemInstance() == Mutation.ExpectedItem;
+                    });
+            }
             Mutation.ExpectedItem->SetInventory(nullptr, INDEX_NONE);
             DetachedItems.Add(Mutation.ExpectedItem);
         }
@@ -649,6 +661,12 @@ bool UMythicInventoryComponent::CommitSlotMutationsTransactional(
         if (Mutation.ProposedItem) {
             Mutation.ProposedItem->SetOwner(Mutation.Inventory);
             Mutation.ProposedItem->SetInventory(Mutation.Inventory, Mutation.SlotIndex);
+        }
+    }
+
+    for (const auto &Equipment : EquipmentOverrides) {
+        if (Equipment.ProposedItem) {
+            Equipment.Inventory->IndexEquippedArmor(*Equipment.ProposedItem);
         }
     }
 
@@ -694,6 +712,53 @@ bool UMythicInventoryComponent::CommitSlotMutationsTransactional(
         Pair.Key->HandleSlotsChanged(Pair.Value, Pair.Key->Slots.Num());
     }
     return true;
+}
+
+void UMythicInventoryComponent::IndexEquippedArmor(UMythicItemInstance &Item) {
+    UDurabilityFragment *Durability = nullptr;
+    for (UItemFragment *Fragment : Item.GetFragmentsView()) {
+        if (Cast<UAttackFragment>(Fragment)) {
+            return;
+        }
+        if (!Durability) {
+            Durability = Cast<UDurabilityFragment>(Fragment);
+        }
+    }
+    if (Durability && Durability->GetMaxDurability() > 0) {
+        const int32 Index = Algo::LowerBoundBy(EquippedArmor, Item.GetSlot(),
+            [](const UDurabilityFragment *Fragment) { return Fragment->GetOwningItemInstance()->GetSlot(); });
+        EquippedArmor.Insert(Durability, Index);
+    }
+}
+
+void UMythicInventoryComponent::ServerApplyArmorWear() {
+    if (EquippedArmor.IsEmpty() || !GetOwner() || !GetOwner()->HasAuthority()) {
+        return;
+    }
+    const int32 Amount = GetDefault<UMythicCombatSettings>()->ArmorWearPerHit;
+    if (Amount <= 0) {
+        return;
+    }
+
+    // Callbacks can move gear. Settle the complete hit before publishing any threshold or recomputing GAS winners.
+    TRACE_COUNTER_ADD(MythicArmorWearVisited, EquippedArmor.Num());
+    TArray<TPair<UDurabilityFragment *, EMythicItemDurabilityBeat>, TInlineAllocator<4>> Beats;
+    bool bAnyBroken = false;
+    for (UDurabilityFragment *Fragment : EquippedArmor) {
+        if (const auto Beat = Fragment->ApplyWear(Amount)) {
+            Beats.Emplace(Fragment, *Beat);
+            bAnyBroken |= *Beat == EMythicItemDurabilityBeat::Broken;
+        }
+    }
+    for (const auto &Beat : Beats) {
+        if (IsValid(Beat.Key) && Beat.Key->GetOwningInventoryComponent() == this) {
+            Beat.Key->PublishWear(Beat.Value, false);
+        }
+    }
+    if (bAnyBroken) {
+        TRACE_COUNTER_INCREMENT(MythicArmorBreakBatches);
+        ReconcileEquippedAffixes();
+    }
 }
 
 bool UMythicInventoryComponent::ReconcileEquippedAffixSnapshotMutationTransactional(
@@ -1665,8 +1730,13 @@ void UMythicInventoryComponent::NotifyItemInstanceUpdated(const int32 SlotIndex,
     if (bReconcileAffixes && GetOwner() && GetOwner()->HasAuthority()
         && Slots.Items.IsValidIndex(SlotIndex)
         && Slots.Items[SlotIndex].AppliesEquipmentEffects()) {
-        UMythicAffixApplicationComponent *Application = ResolveAffixApplicationComponent();
-        if (Application) Application->RequestAuthoritativeReconciliation();
+        ReconcileEquippedAffixes();
+    }
+}
+
+void UMythicInventoryComponent::ReconcileEquippedAffixes() {
+    if (UMythicAffixApplicationComponent *Application = ResolveAffixApplicationComponent()) {
+        Application->RequestAuthoritativeReconciliation();
     }
 }
 

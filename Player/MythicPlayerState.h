@@ -407,6 +407,7 @@ public:
     FOnMythicSessionAdminChanged OnSessionAdminChangedNative;
 
     virtual TArray<UMythicInventoryComponent *> GetAllInventoryComponents() const override;
+    virtual UMythicInventoryComponent *GetEquipmentInventory() const override;
     virtual UAbilitySystemComponent *GetSchematicsASC() const override;
     virtual UMythicInventoryComponent *GetInventoryForItemType(const FGameplayTag &ItemType) const override;
 
