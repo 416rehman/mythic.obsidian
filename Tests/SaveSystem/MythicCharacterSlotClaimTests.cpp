@@ -2,22 +2,40 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Components/CapsuleComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
+#include "GameFramework/PlayerStart.h"
 #include "Kismet/GameplayStatics.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "MassCommonFragments.h"
+#include "MassEntitySubsystem.h"
+#include "MassExecutor.h"
+#include "MassNavigationProcessors.h"
+#include "MassNavigationSubsystem.h"
+#include "MassProcessingContext.h"
 #include "Misc/ScopeExit.h"
 #include "Settings/MythicSessionSettings.h"
 #include "UObject/StrongObjectPtr.h"
 
+#include "GameModes/MythicGameMode.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Player/MythicCharacter_Player.h"
+#include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "Translators/MassCharacterMovementTranslators.h"
 #include "World/Entity/MythicEntityId.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
 
 namespace {
 using EClaim = FMythicCharacterSlotClaims::EClaimResult;
@@ -71,17 +89,20 @@ int32 ReadSchemaVersion(const FString &Slot) {
 class FAfterCharacterLoads final : public IAutomationLatentCommand {
 public:
     FAfterCharacterLoads(FAutomationTestBase *InTest, UGameInstance *InGame, TArray<FString> InSlots,
-                         TFunction<void()> InChecks)
-        : Test(InTest), Game(InGame), Slots(MoveTemp(InSlots)), Checks(MoveTemp(InChecks)) {
+                         TFunction<void()> InChecks, const UMythicItemizationDataRegistrySubsystem *InRegistry = nullptr)
+        : Test(InTest), Game(InGame), Slots(MoveTemp(InSlots)), Checks(MoveTemp(InChecks)), Registry(InRegistry) {
     }
 
     virtual bool Update() override {
         UMythicSaveGameSubsystem *SaveSystem = Game->GetSubsystem<UMythicSaveGameSubsystem>();
-        if (SaveSystem->GetPendingLoadCount() > 0 || SaveSystem->GetInFlightSaveCount() > 0) {
+        // Possession can finish while proficiency restoration still awaits the game's Stat Definitions.
+        const bool bWaitingForStats = Registry && !Registry->IsCoreSemanticReady();
+        if (bWaitingForStats || SaveSystem->GetPendingLoadCount() > 0 || SaveSystem->GetInFlightSaveCount() > 0) {
             if (FPlatformTime::Seconds() < Deadline) {
                 return false;
             }
-            Test->AddError(TEXT("the character loads did not finish within 10 seconds"));
+            Test->AddError(bWaitingForStats ? TEXT("Stat Definitions did not load within 10 seconds")
+                                            : TEXT("the character loads did not finish within 10 seconds"));
         }
         else {
             Checks();
@@ -98,6 +119,7 @@ private:
     TStrongObjectPtr<UGameInstance> Game;
     TArray<FString> Slots;
     TFunction<void()> Checks;
+    const UMythicItemizationDataRegistrySubsystem *Registry;
     double Deadline = FPlatformTime::Seconds() + 10.0;
 };
 }
@@ -197,6 +219,11 @@ bool FMythicCharacterSlotHandOverTest::RunTest(const FString &Parameters) {
     Claims.EndLoad(Other, false);
 
     TestTrue(TEXT("the newer player is handed the character"), Claims.HandOver(Shared, Newer));
+    Claims.Release(Shared, Newer);
+    TestFalse(TEXT("a refused login cancels a handover before its load"), Claims.IsHandingOver(Shared));
+    TestTrue(TEXT("the earlier player retains the loaded character"), Claims.FindLoadedHolder(Shared) == Earlier);
+    TestTrue(TEXT("a third player still cannot load it"), Claims.BeginLoad(Shared, Third) == EClaim::HeldByAnotherPlayer);
+    TestTrue(TEXT("a later login can retry the handover"), Claims.HandOver(Shared, Newer));
     TestTrue(TEXT("the handover waits on the earlier player"), Claims.IsHandingOver(Shared));
     TestFalse(TEXT("a character is handed over once"), Claims.HandOver(Shared, Third));
     TestTrue(TEXT("the earlier player may still write it"), Claims.IsLoadedBy(Shared, Earlier));
@@ -399,6 +426,133 @@ bool FMythicCharacterSlotLoadGateTest::RunTest(const FString &Parameters) {
         TestFalse(TEXT("a pawn carrying the player's state still may not write it"),
                   AdmitsSave(*this, *SaveSystem, FirstPawn, Slot));
     }));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicCharacterLoginPossessionTest,
+    "Mythic.SaveSystem.CharacterSlot.LoginPossession",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
+    UGameInstance *Game = NewObject<UGameInstance>(GEngine);
+    Game->InitializeStandalone();
+    UWorld *World = Game->GetWorld();
+    World->InitializeActorsForPlay(FURL());
+    UMythicSaveGameSubsystem *Saves = Game->GetSubsystem<UMythicSaveGameSubsystem>();
+    const auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
+    AMythicGameMode *Mode = World->SpawnActor<AMythicGameMode>();
+    AMythicPlayerController *Player = World->SpawnActor<AMythicPlayerController>();
+    AMythicPlayerController *Refused = World->SpawnActor<AMythicPlayerController>();
+    AMythicPlayerState *State = World->SpawnActor<AMythicPlayerState>();
+    AMythicPlayerState *RefusedState = World->SpawnActor<AMythicPlayerState>();
+    if (!TestNotNull(TEXT("save system"), Saves) || !TestNotNull(TEXT("game mode"), Mode)
+        || !TestNotNull(TEXT("itemization data registry"), Registry)
+        || !TestNotNull(TEXT("player start"), World->SpawnActor<APlayerStart>())
+        || !TestNotNull(TEXT("player controller"), Player) || !TestNotNull(TEXT("player state"), State)
+        || !TestNotNull(TEXT("second controller"), Refused) || !TestNotNull(TEXT("second state"), RefusedState)) {
+        DestroyOwnedAbilityTestWorld(Game);
+        return false;
+    }
+    Mode->DefaultPawnClass = AMythicCharacter_Player::StaticClass();
+    const FString Slot = Saves->CreateNewCharacter(FString(), FString(), false);
+    const FString Newer = FGuid::NewGuid().ToString();
+    if (!TestFalse(TEXT("a new character is written"), Slot.IsEmpty())
+        || !TestTrue(TEXT("a newer schema is written"), WriteCharacterFromBuild(*Saves, Newer, CurrentCharacterSaveVersion + 1))) {
+        Saves->DeleteCharacter(Slot);
+        Saves->DeleteCharacter(Newer);
+        DestroyOwnedAbilityTestWorld(Game);
+        return false;
+    }
+
+    AddExpectedMessagePlain(TEXT("was written by a newer build"), ELogVerbosity::Error,
+                            EAutomationExpectedMessageFlags::Contains, 1);
+    AddExpectedMessagePlain(TEXT("login refused for"), ELogVerbosity::Error,
+                            EAutomationExpectedMessageFlags::Contains, 1);
+    const TSharedRef<int32> Logins = MakeShared<int32>(0);
+    const FDelegateHandle LoginHandle = FGameModeEvents::OnGameModePostLoginEvent().AddWeakLambda(Mode,
+        [this, Mode, State, Player, Logins](AGameModeBase *Source, APlayerController *Controller) {
+            if (Source == Mode) {
+                ++*Logins;
+                TestTrue(TEXT("Blueprint login sees only the identified player"),
+                         Controller == Player && State->GetPersistentEntityId().IsValid());
+            }
+        });
+    auto Join = [this, Mode](AMythicPlayerController *Controller, AMythicPlayerState *PS, const FString &SelectedSlot) {
+        Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
+        Controller->PlayerState = PS;
+        PS->SetOwner(Controller);
+        PS->SetPersistentCharacterId(SelectedSlot);
+        Mode->OnPostLogin(Controller);
+        Mode->HandleStartingNewPlayer(Controller);
+        Mode->RestartPlayer(Controller);
+        TestNull(TEXT("no pawn before identity, even after a second restart request"), Controller->GetPawn());
+    };
+    Join(Player, State, Slot);
+    Join(Refused, RefusedState, Newer);
+
+    ADD_LATENT_AUTOMATION_COMMAND(FAfterCharacterLoads(this, Game, {Slot, Newer}, [this, Mode, Player, State, Refused,
+                                                                    RefusedState, Saves, Slot, Logins, LoginHandle]() {
+        FGameModeEvents::OnGameModePostLoginEvent().Remove(LoginHandle);
+        TestEqual(TEXT("only the accepted login fires the spawn event, once"), *Logins, 1);
+        TestTrue(TEXT("the player owns its character"), Saves->IsCharacterLoadedBy(Slot, State));
+        TestTrue(TEXT("a failed local login stays out of play"), RefusedState->IsOnlyASpectator());
+        Mode->RestartPlayer(Refused);
+        TestNull(TEXT("restart cannot bypass the refusal"), Refused->GetPawn());
+        AMythicCharacter_Player *Pawn = Cast<AMythicCharacter_Player>(Player->GetPawn());
+        if (!TestNotNull(TEXT("the loaded player possesses a pawn"), Pawn)) {
+            return;
+        }
+        auto *Presentation = Pawn->GetEntityPresentationComponent_Implementation();
+        if (!TestTrue(TEXT("the pawn presents the player's identity"), Presentation
+                 && Presentation->GetPublicIdentitySnapshot().IsActive()
+                 && Presentation->GetAuthorityEntityId() == State->GetPersistentEntityId())) {
+            return;
+        }
+        TestTrue(TEXT("the player's GAS avatar is the possessed pawn"), State->GetAbilitySystemComponent()->GetAvatarActor() == Pawn);
+        TestFalse(TEXT("the restart callback is released"), State->OnPersistentEntityIdentityReady().IsBoundToObject(Mode));
+
+        UWorld *PlayerWorld = Pawn->GetWorld();
+        auto *Mass = PlayerWorld->GetSubsystem<UMassEntitySubsystem>();
+        auto *Players = PlayerWorld->GetSubsystem<UMythicPlayerRegistrySubsystem>();
+        auto *Navigation = PlayerWorld->GetSubsystem<UMassNavigationSubsystem>();
+        if (!TestNotNull(TEXT("Mass"), Mass) || !TestNotNull(TEXT("player registry"), Players)
+            || !TestNotNull(TEXT("navigation grid"), Navigation)) {
+            return;
+        }
+        auto &Manager = Mass->GetMutableEntityManager();
+        const auto Instance = Presentation->GetPublicIdentitySnapshot().Instance;
+        const auto Entity = Players->FindPlayerEntity(Instance);
+        if (!TestTrue(TEXT("the player enters Mass"), Manager.IsEntityActive(Entity))) {
+            return;
+        }
+        TestTrue(TEXT("the Mass obstacle has the saved identity"),
+                 Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId == State->GetPersistentEntityId());
+        const float Radius = Pawn->GetCapsuleComponent()->GetScaledCapsuleRadius();
+        TestEqual(TEXT("the obstacle fits the player's capsule"),
+                  Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius, Radius);
+        Pawn->AddActorWorldOffset(Pawn->GetActorForwardVector() * Radius);
+        auto Run = [&](UMassProcessor *Processor) {
+            Processor->CallInitialize(PlayerWorld, Manager.AsShared());
+            UE::Mass::FProcessingContext Context(Manager.AsShared(), PlayerWorld->GetDeltaSeconds());
+            UE::Mass::Executor::Run(*Processor, Context);
+        };
+        Run(NewObject<UMassCharacterMovementToMassTranslator>(PlayerWorld));
+        Run(NewObject<UMassNavigationObstacleGridProcessor>(PlayerWorld));
+        Manager.FlushCommands();
+        const FVector Location = Pawn->GetCharacterMovement()->GetActorNavLocation();
+        TestTrue(TEXT("stock movement sync follows the player"),
+                 Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation().Equals(Location));
+        auto InGrid = [&]() {
+            TArray<FMassNavigationObstacleItem> Obstacles;
+            Navigation->GetObstacleGrid().QuerySmall(FBox::BuildAABB(Location, FVector(Radius)), Obstacles);
+            return Obstacles.ContainsByPredicate([Entity](const auto &Item) { return Item.Entity == Entity; });
+        };
+        TestTrue(TEXT("NPC avoidance sees the player"), InGrid());
+        Presentation->AuthorityDeactivateEmbodiment();
+        TestFalse(TEXT("the retired generation leaves Mass"), Manager.IsEntityValid(Entity));
+        TestFalse(TEXT("the retired generation leaves the grid"), InGrid());
+    }, Registry));
     return true;
 }
 

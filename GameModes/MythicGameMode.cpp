@@ -111,8 +111,14 @@ void AMythicGameMode::HandleRespawnTimer(AController *Controller) {
 void AMythicGameMode::Logout(AController *Exiting) {
     if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())
         Parties->UnregisterController(Cast<AMythicPlayerController>(Exiting));
-    if (HasAuthority() && Exiting) if (auto* PS=Cast<AMythicPlayerState>(Exiting->PlayerState))
-        if (auto* ASC=Cast<UMythicAbilitySystemComponent>(PS->GetAbilitySystemComponent())) ASC->CancelAbilityWindows();
+    if (HasAuthority() && Exiting) {
+        if (auto *PS = Exiting->GetPlayerState<AMythicPlayerState>()) {
+            PS->OnPersistentEntityIdentityReady().RemoveAll(this);
+            if (auto *ASC = Cast<UMythicAbilitySystemComponent>(PS->GetAbilitySystemComponent())) {
+                ASC->CancelAbilityWindows();
+            }
+        }
+    }
     if (FTimerHandle *Existing = RespawnTimers.Find(Exiting)) {
         GetWorldTimerManager().ClearTimer(*Existing);
         RespawnTimers.Remove(Exiting);
@@ -181,9 +187,8 @@ void AMythicGameMode::StampSessionAdmin(AController *Controller) {
 }
 
 void AMythicGameMode::OnPostLogin(AController *NewPlayer) {
-    Super::OnPostLogin(NewPlayer);
-
     if (!HasAuthority() || !NewPlayer || !NewPlayer->PlayerState) {
+        Super::OnPostLogin(NewPlayer);
         return;
     }
     StampSessionAdmin(NewPlayer);
@@ -200,33 +205,56 @@ void AMythicGameMode::OnPostLogin(AController *NewPlayer) {
             UE_LOG(MythSaveLoad, Log, TEXT("MythicGameMode: %s signed in again; removing its earlier connection %s"),
                    *Slot, *GetNameSafe(EarlierController));
             if (!RemovePlayer(EarlierController, CharacterTakenOverReason())) {
-                UE_LOG(MythSaveLoad, Error,
-                       TEXT("MythicGameMode: %s has no connection to close, so %s waits for it to leave"),
-                       *GetNameSafe(EarlierController), *GetNameSafe(NewPlayer));
+                SaveSys->ReleaseCharacter(Slot, NewPlayer->PlayerState);
+                FailCharacterLogin(Cast<APlayerController>(NewPlayer),
+                                   CharacterLoginFailureReason(EMythicCharacterLoadResult::AlreadyInPlay));
+                return;
             }
         }
         if (!UGameplayStatics::DoesSaveGameExist(Slot, 0)) {
             SaveSys->CreateNewCharacter(FString(), FString(), false, Slot);
         }
 
-        // The manifest holds the name; without this it was written on creation and never read back, so the
-        // player state kept the engine default - the machine name - and the header read "Unnamed" forever.
-        // Applied before the load so a real saved name still wins, and an empty one no longer blanks it.
-        for (const FMythicCharacterMetadata &Metadata : SaveSys->GetCharacterList()) {
-            if (Metadata.CharacterID == Slot && !Metadata.DisplayName.IsEmpty()) {
-                NewPlayer->PlayerState->SetPlayerName(Metadata.DisplayName);
-                break;
-            }
+        // The authored PostLogin event can possess a pawn before the engine calls RestartPlayer.
+        AMythicPlayerState *State = NewPlayer->GetPlayerState<AMythicPlayerState>();
+        if (State && !State->GetPersistentEntityId().IsValid()) {
+            State->OnPersistentEntityIdentityReady().AddWeakLambda(this,
+                [this, State, Player = TWeakObjectPtr<AController>(NewPlayer)](const FMythicEntityId &) {
+                    State->OnPersistentEntityIdentityReady().RemoveAll(this);
+                    AController *Controller = Player.Get();
+                    if (!Controller || Controller->PlayerState != State || State->IsOnlyASpectator()) {
+                        return;
+                    }
+                    Super::OnPostLogin(Controller);
+                    APlayerController *PC = Cast<APlayerController>(Player.Get());
+                    if (PC && PC->PlayerState == State && !PC->GetPawn()) {
+                        Super::HandleStartingNewPlayer_Implementation(PC);
+                    }
+                });
+        } else if (State) {
+            Super::OnPostLogin(NewPlayer);
         }
-
         SaveSys->RequestCharacterLoad(NewPlayer->PlayerState, Slot, FMythicCharacterLoadComplete::CreateWeakLambda(
-            this, [this, Player = TWeakObjectPtr<APlayerController>(Cast<APlayerController>(NewPlayer))](
+            this, [this, Player = TWeakObjectPtr<APlayerController>(Cast<APlayerController>(NewPlayer)),
+                   State = TWeakObjectPtr<APlayerState>(NewPlayer->PlayerState)](
                       const EMythicCharacterLoadResult Result) {
-                if (Result != EMythicCharacterLoadResult::Loaded) {
+                if (Result != EMythicCharacterLoadResult::Loaded && Player.IsValid() && State.IsValid()
+                    && Player->PlayerState == State.Get()) {
                     FailCharacterLogin(Player.Get(), CharacterLoginFailureReason(Result));
                 }
             }));
+    } else {
+        FailCharacterLogin(Cast<APlayerController>(NewPlayer), CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
     }
+}
+
+void AMythicGameMode::RestartPlayer(AController *NewPlayer) {
+    APlayerController *Player = Cast<APlayerController>(NewPlayer);
+    AMythicPlayerState *State = Player ? Player->GetPlayerState<AMythicPlayerState>() : nullptr;
+    if (Player && (!State || State->IsOnlyASpectator() || !State->GetPersistentEntityId().IsValid())) {
+        return;
+    }
+    Super::RestartPlayer(NewPlayer);
 }
 
 void AMythicGameMode::PreLogin(const FString &Options, const FString &Address, const FUniqueNetIdRepl &UniqueId,
@@ -245,17 +273,32 @@ void AMythicGameMode::FailCharacterLogin(APlayerController *Player, const FText 
     if (!Player) {
         return;
     }
-    if (Player->IsLocalController()) {
-        // Nothing removes a local player, so its pawn stays in play without an identity until the session ends.
-        UE_LOG(MythSaveLoad, Error, TEXT("MythicGameMode: %s plays on without a character, so creatures and encounters ignore its pawn %s. %s"),
-               *GetNameSafe(Player), *GetNameSafe(Player->GetPawn()), *Reason.ToString());
-        return;
+    UE_LOG(MythSaveLoad, Error, TEXT("MythicGameMode: login refused for %s. %s"), *GetNameSafe(Player), *Reason.ToString());
+    if (APlayerState *State = Player->PlayerState) {
+        State->SetIsOnlyASpectator(true);
+        if (AMythicPlayerState *MythicState = Cast<AMythicPlayerState>(State)) {
+            MythicState->OnPersistentEntityIdentityReady().RemoveAll(this);
+        }
     }
-    UE_LOG(MythSaveLoad, Error, TEXT("MythicGameMode: removing %s. %s"), *GetNameSafe(Player), *Reason.ToString());
+    // A later part of the restore, such as inventory, can fail after possession.
+    if (APawn *Pawn = Player->GetPawn()) {
+        Player->UnPossess();
+        Pawn->Destroy();
+    }
     // A refusal can arrive inside PostLogin, and the engine still reads the new controller after it returns.
     GetWorldTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(
         this, [this, WeakPlayer = TWeakObjectPtr<APlayerController>(Player), Reason]() {
-            RemovePlayer(WeakPlayer.Get(), Reason);
+            APlayerController *Controller = WeakPlayer.Get();
+            if (!Controller) {
+                return;
+            }
+            if (Controller->IsLocalController()) {
+                if (AMythicPlayerController *Local = Cast<AMythicPlayerController>(Controller)) {
+                    Local->ShowSessionFailure(NSLOCTEXT("MythicGameMode", "LoginFailed", "Unable to join"), Reason);
+                }
+            } else {
+                RemovePlayer(Controller, Reason);
+            }
         }));
 }
 

@@ -23,6 +23,7 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void Logout(AController *Exiting) override;
     virtual void OnPostLogin(AController *NewPlayer) override;
+    virtual void RestartPlayer(AController *NewPlayer) override;
     virtual void HandleSeamlessTravelPlayer(AController*& Controller) override;
 
     /**
@@ -59,7 +60,7 @@ protected:
 
     UMythicSaveGameSubsystem *GetSaveSubsystem() const;
 
-    /** Removes a remote player whose character could not be loaded; a local player cannot leave its own session. */
+    /** Failed local logins stay out of play without closing the session for other players. */
     void FailCharacterLogin(APlayerController *Player, const FText &Reason);
 
     /**

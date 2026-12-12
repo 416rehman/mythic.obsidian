@@ -1,14 +1,17 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Mass/EntityHandle.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "UObject/ObjectKey.h"
 #include "UObject/WeakObjectPtr.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicPlayerRegistrySubsystem.generated.h"
 
 class AMythicPlayerState;
 class AMythicPlayerController;
 class APawn;
+class UMythicEntityPresentationComponent;
 
 UCLASS()
 class MYTHIC_API UMythicPlayerRegistrySubsystem : public UWorldSubsystem {
@@ -16,6 +19,10 @@ class MYTHIC_API UMythicPlayerRegistrySubsystem : public UWorldSubsystem {
 
 public:
     virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
+    virtual void Initialize(FSubsystemCollectionBase &Collection) override;
+    virtual void PreDeinitialize() override;
+
+    FMassEntityHandle FindPlayerEntity(const FMythicEntityPresentationInstance &Instance) const;
 
     void RegisterPlayer(const FString &CanonicalKey, AMythicPlayerState *PlayerState, AMythicPlayerController *PlayerController);
 
@@ -36,6 +43,11 @@ public:
     int32 GetRegisteredCount() const { return RegisteredPlayerStates.Num(); }
 
 private:
+    void RegisterPlayerEntity(const FMythicEntityPresentationInstance &Instance, UMythicEntityPresentationComponent *Component);
+    void UnregisterPlayerEntity(const FMythicEntityPresentationInstance &Instance, UMythicEntityPresentationComponent *Component);
+
+    TMap<FMythicEntityPresentationInstance, FMassEntityHandle> PlayerEntities;
+
     TMap<FString, TWeakObjectPtr<AMythicPlayerState>> RegisteredPlayerStates;
 
     TMap<FString, TWeakObjectPtr<AMythicPlayerController>> RegisteredPlayerControllers;

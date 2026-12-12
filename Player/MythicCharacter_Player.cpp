@@ -295,7 +295,7 @@ void AMythicCharacter_Player::BindPersistentEntityIdentity() {
     }
     UnbindPersistentEntityIdentity();
     BoundIdentityPlayerState = MythicPS;
-    if (!MythicPS) {
+    if (!MythicPS || MythicPS->GetPersistentEntityId().IsValid()) {
         return;
     }
     PersistentEntityIdentityReadyHandle =
@@ -307,10 +307,9 @@ void AMythicCharacter_Player::BindPersistentEntityIdentity() {
     const UGameInstance *GameInstance = GetGameInstance();
     const UMythicSaveGameSubsystem *SaveSystem = GameInstance
         ? GameInstance->GetSubsystem<UMythicSaveGameSubsystem>() : nullptr;
-    if (!MythicPS->GetPersistentEntityId().IsValid()
-        && !(SaveSystem && SaveSystem->IsCharacterLoadPending(MythicPS))) {
+    if (!SaveSystem || !SaveSystem->IsCharacterLoadPending(MythicPS)) {
         UE_LOG(Myth, Error,
-               TEXT("%s has no character identity and none is loading; creatures and encounters will ignore it"),
+               TEXT("%s has no character identity and none is loading. NPCs and encounters will ignore it."),
                *GetName());
     }
 }

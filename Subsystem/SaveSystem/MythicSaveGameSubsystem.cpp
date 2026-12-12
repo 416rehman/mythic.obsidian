@@ -103,9 +103,11 @@ void FMythicCharacterSlotClaims::EndLoad(const FString &SafeSlotName, const bool
 }
 
 void FMythicCharacterSlotClaims::DropHolder(const FString &SafeSlotName, FClaim &Claim) {
-    // The player the slot was handed over from may still write it.
+    // A failed handover leaves the earlier player in play with its original claim.
     if (Claim.HandedOverFrom.IsValid()) {
-        Claim.Player.Reset();
+        Claim.Player = Claim.HandedOverFrom;
+        Claim.HandedOverFrom.Reset();
+        Claim.bLoaded = true;
     }
     else {
         Claims.Remove(SafeSlotName);
@@ -418,13 +420,13 @@ void UMythicSaveGameSubsystem::LoadCharacter(AActor *TargetActor, const FString 
 
 bool UMythicSaveGameSubsystem::RequestCharacterLoad(AActor *TargetActor, const FString &CharacterID,
                                                     FMythicCharacterLoadComplete Completion) {
-    if (!TargetActor || CharacterID.IsEmpty()) {
-        UE_LOG(MythSaveLoad, Error, TEXT("LoadCharacter: Invalid TargetActor or CharacterID"));
+    if (!IsValid(TargetActor) || !TargetActor->HasAuthority() || CharacterID.IsEmpty()) {
+        UE_LOG(MythSaveLoad, Error, TEXT("LoadCharacter: expected an authority target and a character slot"));
         OnSaveGameActionFinished.Broadcast(CharacterID, false);
         Completion.ExecuteIfBound(EMythicCharacterLoadResult::Failed);
         return false;
     }
-    const AMythicPlayerState *Player = FSerializedCharacterData::ResolveCharacterPlayer(TargetActor);
+    AMythicPlayerState *Player = FSerializedCharacterData::ResolveCharacterPlayer(TargetActor);
     if (!Player) {
         UE_LOG(MythSaveLoad, Error,
                TEXT("LoadCharacter: %s is not a player's PlayerState or controller, so it carries no character identity"),
@@ -451,6 +453,14 @@ bool UMythicSaveGameSubsystem::RequestCharacterLoad(AActor *TargetActor, const F
     FPendingCharacterLoad &Pending = PendingCharacterLoads.Add(SafeSlotName);
     Pending.TargetActor = TargetActor;
     Pending.Completion = MoveTemp(Completion);
+    if (!Player->GetPersistentEntityId().IsValid()) {
+        // Another game instance can change the manifest. Hide the machine name while the character loads.
+        CharacterManifest = ReadManifest();
+        const FMythicCharacterMetadata *Row = CharacterManifest
+            ? CharacterManifest->CharacterSlots.Find(SafeSlotName) : nullptr;
+        Player->SetPlayerName(Row && !Row->DisplayName.IsEmpty() ? Row->DisplayName
+            : GetDefault<UMythicSessionSettings>()->UnnamedPlayerName.ToString());
+    }
     OnSaveGameActionStarted.Broadcast(SafeSlotName);
 
     if (!UGameplayStatics::DoesSaveGameExist(SafeSlotName, 0)) {
@@ -623,6 +633,13 @@ void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, 
     }
 
     SaveObj->DataChecksum = StoredChecksum;
+
+    // Copying a file preserves its checksum and identity, but must not grant a second claim.
+    if (SaveObj->SaveSlotName != SlotName || SaveObj->CharacterData.CharacterID != SlotName) {
+        UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: character does not belong to slot %s"), *SlotName);
+        FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
+        return;
+    }
 
     FString ValidationError;
     if (!ValidateCharacterSchema(SaveObj->CharacterData, ValidationError)) {

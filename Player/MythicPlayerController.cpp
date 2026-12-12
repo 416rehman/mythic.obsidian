@@ -532,7 +532,7 @@ void AMythicPlayerController::GetStreamingSourceLocationAndRotation(FVector &Out
 void AMythicPlayerController::ReceivedPlayer() {
     // The Common UI layout this shows on is built in the base class.
     Super::ReceivedPlayer();
-    ShowDisconnectReason();
+    ShowSessionFailure(NSLOCTEXT("Mythic", "DisconnectedTitle", "Disconnected"), TakeDisconnectReason(GetLocalPlayer()));
 }
 
 void AMythicPlayerController::ClientWasKicked_Implementation(const FText &KickReason) {
@@ -558,24 +558,22 @@ void AMythicPlayerController::KeepDisconnectReason(const FText &Reason) const {
     }
 }
 
-void AMythicPlayerController::ShowDisconnectReason() {
+void AMythicPlayerController::ShowSessionFailure(const FText &Title, const FText &Reason) {
     ULocalPlayer *LocalPlayer = GetLocalPlayer();
-    const FText Reason = TakeDisconnectReason(LocalPlayer);
     if (Reason.IsEmpty()) {
         return;
     }
     // The kit pushes onto the Common UI layout of a player with a viewport; anything else has no screen to show it on.
-    // Either answer only dismisses it: the player is already back at the menu, where quitting is its own choice.
     UCommonActivatableWidget *Prompt =
         Cast<UCommonLocalPlayer>(LocalPlayer) && LocalPlayer->GetGameInstance()
             ? FMythicUIStyle::PushConfirmPrompt(
                   LocalPlayer, nullptr, FGameplayTag(),
-                  NSLOCTEXT("Mythic", "DisconnectedTitle", "Disconnected"), Reason,
+                  Title, Reason,
                   NSLOCTEXT("Mythic", "DisconnectedOk", "OK"),
                   NSLOCTEXT("Mythic", "DisconnectedClose", "Close"), nullptr, NAME_None)
             : nullptr;
     if (!Prompt) {
-        UE_LOG(Myth, Warning, TEXT("%s was disconnected with no prompt to say why: %s"), *GetNameSafe(LocalPlayer),
+        UE_LOG(Myth, Warning, TEXT("Could not show the session error for %s: %s"), *GetNameSafe(LocalPlayer),
                *Reason.ToString());
     }
 }

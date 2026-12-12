@@ -247,6 +247,7 @@ public:
      * the reason dies in the travel the disconnect starts, so the local player's next controller shows it.
      */
     static FText TakeDisconnectReason(const ULocalPlayer *LocalPlayer);
+    void ShowSessionFailure(const FText &Title, const FText &Reason);
 
     /** Blueprint event raised on the owning client after this controller possesses its player pawn. */
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic")
@@ -809,7 +810,6 @@ private:
     UMythicHUDLayout *FindLocalHUDLayout();
 
     void KeepDisconnectReason(const FText &Reason) const;
-    void ShowDisconnectReason();
 
     TWeakObjectPtr<UMythicHUDLayout> LocalHUDLayout;
 

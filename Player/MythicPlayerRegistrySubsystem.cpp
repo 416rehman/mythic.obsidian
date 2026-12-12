@@ -1,14 +1,95 @@
 #include "MythicPlayerRegistrySubsystem.h"
 #include "MythicPlayerState.h"
 #include "MythicPlayerController.h"
+#include "Components/CapsuleComponent.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "MassCommandBuffer.h"
+#include "MassCommonFragments.h"
+#include "MassEntityBuilder.h"
+#include "MassEntityManager.h"
+#include "MassEntitySubsystem.h"
+#include "MassMovementFragments.h"
+#include "MassNavigationFragments.h"
+#include "Translators/MassCharacterMovementTranslators.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
 
 bool UMythicPlayerRegistrySubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     if (const UWorld *World = Cast<UWorld>(Outer)) {
         return World->IsGameWorld();
     }
     return false;
+}
+
+void UMythicPlayerRegistrySubsystem::Initialize(FSubsystemCollectionBase &Collection) {
+    Super::Initialize(Collection);
+    if (GetWorld()->GetNetMode() == NM_Client) {
+        return;
+    }
+    Collection.InitializeDependency<UMassEntitySubsystem>();
+    auto *Registry = Collection.InitializeDependency<UMythicEntityPresentationRegistry>();
+    Registry->OnPresentationRegistered.AddUObject(this, &ThisClass::RegisterPlayerEntity);
+    Registry->OnPresentationUnregistered.AddUObject(this, &ThisClass::UnregisterPlayerEntity);
+}
+
+void UMythicPlayerRegistrySubsystem::PreDeinitialize() {
+    // The presentation registry can broadcast its last releases after Mass has destroyed the world manager.
+    if (auto *Registry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>()) {
+        Registry->OnPresentationRegistered.RemoveAll(this);
+        Registry->OnPresentationUnregistered.RemoveAll(this);
+    }
+    PlayerEntities.Reset();
+    Super::PreDeinitialize();
+}
+
+FMassEntityHandle UMythicPlayerRegistrySubsystem::FindPlayerEntity(const FMythicEntityPresentationInstance &Instance) const {
+    return PlayerEntities.FindRef(Instance);
+}
+
+void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPresentationInstance &Instance,
+                                                        UMythicEntityPresentationComponent *Component) {
+    const FMythicEntityId &Id = Component->GetAuthorityEntityId();
+    if (Id.GetDomain() != EMythicEntityDomain::PlayerCharacter) {
+        return;
+    }
+    ACharacter *Player = Cast<ACharacter>(Component->GetOwner());
+    UMassEntitySubsystem *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    if (!Player || !Mass) {
+        return;
+    }
+
+    UCharacterMovementComponent *Movement = Player->GetCharacterMovement();
+    auto Builder = Mass->GetMutableEntityManager().MakeEntityBuilder();
+    Builder.Add_GetRef<FMythicIdentityFragment>().EntityId = Id;
+    Builder.Add_GetRef<FCharacterMovementComponentWrapperFragment>().Component = Movement;
+    Builder.Add_GetRef<FAgentRadiusFragment>().Radius = Player->GetCapsuleComponent()->GetScaledCapsuleRadius();
+    Builder.Add_GetRef<FTransformFragment>().GetMutableTransform() = FTransform(Player->GetActorQuat(), Movement->GetActorNavLocation());
+    Builder.Add_GetRef<FMassVelocityFragment>().Value = Movement->Velocity;
+    Builder.Add<FMassCharacterMovementCopyToMassTag>();
+    Builder.Add<FMassCharacterOrientationCopyToMassTag>();
+    Builder.Add<FMassNavigationObstacleGridCellLocationFragment>();
+    PlayerEntities.Add(Instance, Builder.Commit());
+}
+
+void UMythicPlayerRegistrySubsystem::UnregisterPlayerEntity(const FMythicEntityPresentationInstance &Instance,
+                                                          UMythicEntityPresentationComponent *Component) {
+    // A delayed release of the previous pawn must leave the new generation in the grid.
+    FMassEntityHandle Entity;
+    if (!PlayerEntities.RemoveAndCopyValue(Instance, Entity)) {
+        return;
+    }
+    if (UMassEntitySubsystem *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>()) {
+        FMassEntityManager &Manager = Mass->GetMutableEntityManager();
+        if (Manager.RequiresDeferredCommands()) {
+            Manager.Defer().DestroyEntity(Entity);
+        } else if (Manager.IsEntityValid(Entity)) {
+            Manager.DestroyEntity(Entity);
+        }
+    }
 }
 
 void UMythicPlayerRegistrySubsystem::RegisterPlayer(const FString &CanonicalKey, AMythicPlayerState *PlayerState, AMythicPlayerController *PlayerController) {

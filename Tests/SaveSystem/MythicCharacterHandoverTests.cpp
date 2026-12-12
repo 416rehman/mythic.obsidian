@@ -219,6 +219,40 @@ bool FMythicCharacterPlayerResolutionTest::RunTest(const FString &Parameters) {
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicCharacterCopiedSlotTest,
+    "Mythic.SaveSystem.CharacterSlot.CopiedSlot",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCharacterCopiedSlotTest::RunTest(const FString &Parameters) {
+    using namespace MythicCharacterHandoverTestsPrivate;
+    UGameInstance *Game = NewObject<UGameInstance>(GEngine);
+    Game->InitializeStandalone();
+    UMythicSaveGameSubsystem *Saves = Game->GetSubsystem<UMythicSaveGameSubsystem>();
+    const FString Original = FGuid::NewGuid().ToString();
+    const FString Copy = FGuid::NewGuid().ToString();
+    FTwoLogins Logins;
+    const FLoadResult Earlier = MakeLoadResult();
+    const FLoadResult Later = MakeLoadResult();
+    if (!TestNotNull(TEXT("the save system"), Saves) || !StartEarlierLogin(*this, *Saves, Original, Earlier, Logins)) {
+        DestroyOwnedAbilityTestWorld(Game);
+        return false;
+    }
+    USaveGame *Save = UGameplayStatics::LoadGameFromSlot(Original, 0);
+    if (TestTrue(TEXT("a copy of the original is written"), Save && UGameplayStatics::SaveGameToSlot(Save, Copy, 0))) {
+        AddExpectedMessagePlain(TEXT("character does not belong to slot"), ELogVerbosity::Error,
+                                EAutomationExpectedMessageFlags::Contains, 1);
+        TestTrue(TEXT("the second slot starts loading"), Saves->RequestCharacterLoad(Logins.Newer, Copy, TrackLoad(Later)));
+    }
+    ADD_LATENT_AUTOMATION_COMMAND(FWhenCharacterIO(this, Game, [this, Logins, Earlier, Later]() {
+        TestTrue(TEXT("the original loads"), LoadFinishedAs(Earlier, EMythicCharacterLoadResult::Loaded));
+        TestTrue(TEXT("the copied slot is refused"), LoadFinishedAs(Later, EMythicCharacterLoadResult::Failed));
+        TestFalse(TEXT("the copy grants no identity"), Logins.Newer->GetPersistentEntityId().IsValid());
+    }));
+    ADD_LATENT_AUTOMATION_COMMAND(FEndCharacterTest(Game, {Original, Copy}));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicCharacterQueuedSaveOutlivesPlayerTest,
     "Mythic.SaveSystem.CharacterSlot.QueuedSaveOutlivesPlayer",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -237,9 +271,11 @@ bool FMythicCharacterQueuedSaveOutlivesPlayerTest::RunTest(const FString &Parame
 
     const FString Slot = UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(TEXT("AutomationQueuedSave"));
     SaveSystem->DeleteCharacter(Slot);
-    SaveSystem->CreateNewCharacter(FString(), FString(), false, Slot);
+    const FString DisplayName = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    SaveSystem->CreateNewCharacter(DisplayName, FString(), false, Slot);
     const FLoadResult Load = MakeLoadResult();
     TestTrue(TEXT("the character starts loading"), SaveSystem->RequestCharacterLoad(Player, Slot, TrackLoad(Load)));
+    TestEqual(TEXT("the pending login shows the selected manifest name"), Player->GetPlayerName(), DisplayName);
 
     // A bare PlayerState carries no proficiencies; both saves below say so.
     AddExpectedMessagePlain(TEXT("No ProficiencyComponent found"), ELogVerbosity::Warning,
@@ -740,7 +776,7 @@ bool FMythicDisconnectReasonOutlivesControllerTest::RunTest(const FString &Param
              && AMythicPlayerController::TakeDisconnectReason(Local).IsEmpty());
 
     // The test's player has no viewport to show the prompt on, so the reason goes to the log instead.
-    AddExpectedMessagePlain(TEXT("was disconnected with no prompt to say why"), ELogVerbosity::Warning,
+    AddExpectedMessagePlain(TEXT("Could not show the session error"), ELogVerbosity::Warning,
                             EAutomationExpectedMessageFlags::Contains, 1);
     Kicked->ClientWasKicked_Implementation(Reason);
     Next->SetPlayer(Local);

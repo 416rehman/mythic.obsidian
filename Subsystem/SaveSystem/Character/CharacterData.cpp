@@ -405,9 +405,8 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
         }
     }
 
-    // A save with no name must not blank one the manifest already set. Saves written before a character had a
-    // name carry an empty string, and applying it would undo the name every load.
-    if (PS && !InData.CharacterName.IsEmpty()) {
+    // SetPlayerName forces a network update, even if the manifest already supplied the same name.
+    if (!InData.CharacterName.IsEmpty() && !PS->GetPlayerName().Equals(InData.CharacterName, ESearchCase::CaseSensitive)) {
         PS->SetPlayerName(InData.CharacterName);
     }
 
