@@ -58,8 +58,10 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     const auto Listener=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData*){++DamageEvents;});
     ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).Remove(Listener); };
     TestTrue(TEXT("solo self utility commits through GAS"),ASC->TryActivateAbility(Spec->Handle) && Window->IsWindowAuthority());
-    if (!TestTrue(TEXT("utility owns a frozen source without offensive capture work"),Window->ActionSource.IsValid()
-        && Window->ActionSource->Stats.IsEmpty() && Window->ActionSource->Captures.IsEmpty() && !Window->ActionSource->EffectDefinitions)) return false;
+    const auto FirstSource = Window->ActionSources.FindRef(TEXT("Escape"));
+    if (!TestTrue(TEXT("utility skips offensive capture work"), FirstSource && FirstSource->Stats.IsEmpty())) {
+        return false;
+    }
     const auto BeforeEffects=ASC->GetActiveEffects(FGameplayEffectQuery()).Num();
     const FGuid Handle=Window->BeginAbilityAction(TEXT("Escape"));
     TestTrue(TEXT("one utility group is admitted"),Handle.IsValid());
@@ -83,6 +85,8 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     Modifier.ModifierOp=EGameplayModOp::Additive; Modifier.ModifierMagnitude=FGameplayEffectModifierMagnitude(FScalableFloat(3));
     const auto Active=ASC->ApplyGameplayEffectToSelf(Effect,1,ASC->MakeEffectContext());
     TestTrue(TEXT("declared source-stat utility commits"),ASC->TryActivateAbility(Spec->Handle) && Window->IsWindowAuthority());
+    TestTrue(TEXT("reactivation captures a fresh source without changing the previous snapshot"),
+        Window->ActionSources.FindRef(TEXT("Escape")) != FirstSource && FirstSource->Stats.IsEmpty());
     const FGuid Captured=Window->BeginAbilityAction(TEXT("Escape"));
     ASC->RemoveActiveGameplayEffect(Active); ASC->SetNumericAttributeBase(Attribute,20.0f);
     TestTrue(TEXT("declared source stat survives effect removal and live base changes"),Window->TryReadUtilityActionSourceAttribute(Captured,Attribute,Value) && FMath::IsNearlyEqual(Value,5.0f));
@@ -105,6 +109,12 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     Definition->Actions.Add(Shed);
     auto* Probe=CastChecked<UMythicUtilityWindowTestProbe>(Window); Probe->bReserveBurn=true;
     TestTrue(TEXT("status utility reserves through precommit validation"),ASC->TryActivateAbility(Spec->Handle) && Probe->StatusReservation.IsValid());
+    const auto EscapeSource = Window->ActionSources.FindRef(Utility.ActionId);
+    const auto ShedSource = Window->ActionSources.FindRef(Shed.ActionId);
+    if (!TestTrue(TEXT("each profile owns its specialization"), EscapeSource && ShedSource && EscapeSource != ShedSource)) return false;
+    TestTrue(TEXT("movement and removal facets stay isolated"),
+        EscapeSource->EvaluationTags.HasAll(Utility.Facets) && !EscapeSource->EvaluationTags.HasAll(Shed.Facets)
+        && ShedSource->EvaluationTags.HasAll(Shed.Facets) && !ShedSource->EvaluationTags.HasAll(Utility.Facets));
     const FGuid ShedHandle=Window->BeginAbilityAction(TEXT("Shed")),OldReservation=Probe->StatusReservation;
     bool bObservedRemoval=false,bNestedActivation=false;
     const auto Reentry=ASC->OnAnyGameplayEffectRemovedDelegate().AddLambda([&](const FActiveGameplayEffect& Removed) {

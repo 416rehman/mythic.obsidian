@@ -1,6 +1,8 @@
 #include "MythicAttributeSet_Life.h"
 #include "MythicAttributeSet_Defense.h"
 #include "GameplayEffectExtension.h"
+#include "ProfilingDebugging/CountersTrace.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -21,6 +23,8 @@
 #include "Engine/GameInstance.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+
+TRACE_DECLARE_INT_COUNTER(MythicCombatSettled, TEXT("Mythic/Combat/Settled"));
 
 namespace {
 EMythicDamageOrigin ResolveHealthLossOrigin(EMythicDamageOrigin Origin, float Period) {
@@ -270,6 +274,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
     };
 
     const auto SettleDamage = [&](float HealthBeforeDamage, float DamageDone, float AppliedHealthDamage, bool bDirectHealth) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DamageSettlement);
         const bool bAuthoritative = ASC && ASC->IsOwnerActorAuthoritative();
         FMythicGameplayEffectContext *MythicCtx = FMythicGameplayEffectContext::ExtractEffectContext(EffectContext);
         TOptional<TGuardValue<EMythicDamageOrigin>> DirectOrigin;
@@ -378,6 +383,8 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
             }
 
             if (!bDirectHealth && bAuthoritative) {
+                TRACE_COUNTER_INCREMENT(MythicCombatSettled);
+                TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ArmorWear);
                 if (AActor *OwnerActor = ASC->GetOwnerActor()) {
                     if (IInventoryProviderInterface *Provider = Cast<IInventoryProviderInterface>(OwnerActor)) {
                         for (UMythicInventoryComponent *Inv : Provider->GetAllInventoryComponents()) {

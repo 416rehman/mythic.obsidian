@@ -187,7 +187,6 @@ private:
     TMap<FGameplayTag,float> Numbers;
     TMap<FName,float> Parameters;
     UPROPERTY() TMap<FName,FMythicAbilityActionProfile> ActionProfiles;
-    TSharedPtr<const FMythicAbilityActionSource> ActionSource;
     TMap<FName,TSharedPtr<const FMythicAbilityActionSource>> ActionSources;
     struct FActionGroup {
         FGuid Activation;

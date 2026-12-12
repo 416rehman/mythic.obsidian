@@ -4,6 +4,8 @@
 #include "MythicDamageCalculation.h"
 #include "GAS/MythicStatContribution.h"
 #include "AbilitySystemComponent.h"
+#include "ProfilingDebugging/CountersTrace.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include "Mythic.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -34,6 +36,10 @@
 #include "GAS/Executions/MythicDamageCompose.h"
 #include "GAS/MythicWeatherCombatRules.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
+
+TRACE_DECLARE_INT_COUNTER(MythicCombatAccepted, TEXT("Mythic/Combat/Accepted"));
+TRACE_DECLARE_INT_COUNTER(MythicCombatRefused, TEXT("Mythic/Combat/Refused"));
+TRACE_DECLARE_INT_COUNTER(MythicCombatDodged, TEXT("Mythic/Combat/Dodged"));
 
 struct FMythicGameplayEffectContext;
 
@@ -219,6 +225,7 @@ void UMythicDamageApplication::CaptureActionAttributes(const UAbilitySystemCompo
 
 void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &ExecutionParams,
                                                       FGameplayEffectCustomExecutionOutput &OutExecutionOutput) const {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DamageApplication);
     Super::Execute_Implementation(ExecutionParams, OutExecutionOutput);
     UE_LOG(Myth, Verbose, TEXT("DamageApplication:: Applying damage"));
 
@@ -249,6 +256,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     }
 
     if (!UMythicCombatRelationshipLibrary::CanHarm(SourceASC->GetAvatarActor(), TargetASC->GetAvatarActor())) {
+        TRACE_COUNTER_INCREMENT(MythicCombatRefused);
         MarkDamageExecutionAborted(OutExecutionOutput);
         UE_LOG(Myth, Verbose, TEXT("DamageApplication:: session rules refuse this source/target pair - hit negated"));
         return;
@@ -531,12 +539,14 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     }
 
     if (TargetTags && TargetTags->HasTag(GAS_BUFF_INVINCIBLE)) {
+        TRACE_COUNTER_INCREMENT(MythicCombatRefused);
         MarkDamageExecutionAborted(OutExecutionOutput);
         UE_LOG(Myth, Verbose, TEXT("DamageApplication:: Target INVINCIBLE - hit negated"));
         return;
     }
 
     MythicContext->ResolvedDamage.bAccepted=true;
+    TRACE_COUNTER_INCREMENT(MythicCombatAccepted);
     MythicContext->ResolvedDamage.Attempted=FinalDamage;
     float DodgeChance = 0.0f;
     CaptureMagnitude(Statics.DodgeChance, EvaluateParameters, DodgeChance);
@@ -544,6 +554,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     if (MythicCombat::RollSucceeds(DodgeChance, FMath::FRand())) {
         MythicContext->SetDodged(true);
         MythicContext->ResolvedDamage.bDodged=true;
+        TRACE_COUNTER_INCREMENT(MythicCombatDodged);
         MarkDamageExecutionAborted(OutExecutionOutput);
         UE_LOG(Myth, Verbose, TEXT("DamageApplication:: Attack DODGED (chance %.2f)"), DodgeChance);
         if (const APawn *VictimPawn = TargetASC ? Cast<APawn>(TargetASC->GetAvatarActor()) : nullptr) {

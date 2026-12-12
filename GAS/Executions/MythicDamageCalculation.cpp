@@ -2,6 +2,7 @@
 
 #include "MythicDamageCalculation.h"
 #include "AbilitySystemComponent.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include "Mythic.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -69,6 +70,7 @@ void UMythicDamageCalculation::CaptureActionAttributes(const UAbilitySystemCompo
 
 void UMythicDamageCalculation::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &ExecutionParams,
                                                       FGameplayEffectCustomExecutionOutput &OutExecutionOutput) const {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DamageCalculation);
     Super::Execute_Implementation(ExecutionParams, OutExecutionOutput);
     UE_LOG(Myth, Verbose, TEXT("Calculating damage"));
 
@@ -134,6 +136,7 @@ void UMythicDamageCalculation::Execute_Implementation(const FGameplayEffectCusto
 
 
 void UMythicDamageCalculation::ResolveActionIntents(FMythicGameplayEffectContext& Context,const FGameplayTagContainer* TargetTags) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ActionIntents);
     if (!Context.ActionSnapshot || !Context.ActionSnapshot->Source) return;
     const auto &Snapshot = *Context.ActionSnapshot;
     const auto &Source = *Snapshot.Source;

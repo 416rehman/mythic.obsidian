@@ -1,0 +1,185 @@
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+
+#include "AI/Creatures/MythicCreatureCharacter.h"
+#include "AbilitySystemComponent.h"
+#include "Containers/Ticker.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTags_GAS.h"
+#include "GameFramework/PlayerController.h"
+#include "GameModes/MythicCheatManager.h"
+#include "HAL/FileManager.h"
+#include "Mass/Tags/MythicMassTags.h"
+#include "MassEntityManager.h"
+#include "MassEntitySubsystem.h"
+#include "MassEntityView.h"
+#include "Misc/CommandLine.h"
+#include "Misc/DelayedAutoRegister.h"
+#include "Misc/Parse.h"
+#include "Mythic.h"
+#include "Player/MythicCharacter.h"
+#include "Player/MythicPlayerState.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+
+namespace MythicCombatQA {
+
+struct FReceipts {
+    int32 Hits = 0;
+    double HealthLost = 0;
+    double ShieldAbsorbed = 0;
+};
+
+struct FWorkload : TSharedFromThis<FWorkload> {
+    FString StopFile;
+    FString Spawn;
+    int32 ExpectedPlayers = 0;
+    double Warmup = 0;
+    double Duration = 0;
+    double ReadyAt = 0;
+    double FinishAt = 0;
+    bool bComplete = false;
+    TMap<int32, FReceipts> Receipts;
+
+    void OnDamage(const FGameplayEventData *Event, int32 PlayerId) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QAReceipt);
+        const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+        if (bComplete || !Context || Context->DamageOrigin != EMythicDamageOrigin::NaturalAttack
+            || !Context->ResolvedDamage.bAccepted || Context->ResolvedDamage.bDodged) {
+            return;
+        }
+        // Ambient wildlife can strike the same player during the measurement.
+        const auto *SourceASC = Event->ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
+        const auto *Source = SourceASC ? Cast<AMythicCreatureCharacter>(SourceASC->GetAvatarActor()) : nullptr;
+        const auto *Mass = Source ? Source->GetWorld()->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+        if (!Mass || !Mass->GetEntityManager().IsEntityValid(Source->GetCreatureMassHandle())
+            || !FMassEntityView(Mass->GetEntityManager(), Source->GetCreatureMassHandle()).HasTag<FMythicDebugPedTag>()) {
+            return;
+        }
+        FReceipts &Result = Receipts.FindChecked(PlayerId);
+        ++Result.Hits;
+        Result.HealthLost += Context->ResolvedDamage.HealthLost;
+        Result.ShieldAbsorbed += Context->ResolvedDamage.ShieldAbsorbed;
+    }
+
+    void OnReplicatedHealth(const FOnAttributeChangeData &Change, int32 PlayerId) {
+        if (Change.NewValue < Change.OldValue) {
+            UE_LOG(Myth, Display, TEXT("MythicCombatQA remote player=%d loss=%.6f ticks=%lld"),
+                   PlayerId, Change.OldValue - Change.NewValue, FDateTime::UtcNow().GetTicks());
+        }
+    }
+
+    void Prepare(UWorld &World, double Now) {
+        TArray<APlayerController *> Players;
+        APlayerController *Observer = nullptr;
+        for (auto It = World.GetPlayerControllerIterator(); It; ++It) {
+            APlayerController *PC = It->Get();
+            auto *State = PC ? PC->GetPlayerState<AMythicPlayerState>() : nullptr;
+            auto *ASC = State ? State->GetAbilitySystemComponent() : nullptr;
+            const auto *Pawn = ASC ? Cast<AMythicCharacter>(PC->GetPawn()) : nullptr;
+            FVector PendingAnchor;
+            if (!Pawn || ASC->GetAvatarActor() != Pawn || Pawn->GetPendingSpawnGroundingAnchor(PendingAnchor)) {
+                continue;
+            }
+            if (World.IsNetMode(NM_Client)) {
+                ASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute())
+                    .AddSP(AsShared(), &FWorkload::OnReplicatedHealth, State->GetPlayerId());
+                UE_LOG(Myth, Display, TEXT("MythicCombatQA ready player=%d"), State->GetPlayerId());
+                bComplete = true;
+                return;
+            }
+            Players.Add(PC);
+            if (!PC->IsLocalPlayerController() && (!Observer || State->GetPlayerId() < Observer->PlayerState->GetPlayerId())) {
+                Observer = PC;
+            }
+        }
+        const auto *LivingWorld = World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        if (!Observer || Players.Num() != ExpectedPlayers || !LivingWorld || !LivingWorld->IsSystemActive()) {
+            ReadyAt = 0;
+            return;
+        }
+        if (ReadyAt == 0) {
+            ReadyAt = Now + Warmup;
+        }
+        if (Now < ReadyAt) {
+            return;
+        }
+        Observer->EnableCheats();
+        auto *Cheats = Cast<UMythicCheatManager>(Observer->CheatManager);
+        if (!Cheats) {
+            UE_LOG(Myth, Error, TEXT("MythicCombatQA requires a Development runtime with Mythic cheats enabled"));
+            bComplete = true;
+            return;
+        }
+        for (APlayerController *PC : Players) {
+            auto *State = PC->GetPlayerState<AMythicPlayerState>();
+            Receipts.Add(State->GetPlayerId());
+            State->GetAbilitySystemComponent()->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED)
+                .AddSP(AsShared(), &FWorkload::OnDamage, State->GetPlayerId());
+        }
+        Cheats->MythSpawnPed(Spawn);
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QABegin);
+        FinishAt = FPlatformTime::Seconds() + Duration;
+        UE_LOG(Myth, Display, TEXT("MythicCombatQA begin dedicated=%d player=%d ticks=%lld"),
+               World.IsNetMode(NM_DedicatedServer), Observer->PlayerState->GetPlayerId(), FDateTime::UtcNow().GetTicks());
+    }
+
+    bool Poll(float) {
+        if (IFileManager::Get().FileExists(*StopFile)) {
+            FPlatformMisc::RequestExit(false, TEXT("Mythic combat benchmark complete"));
+            return false;
+        }
+        if (bComplete) {
+            return true;
+        }
+        const double Now = FPlatformTime::Seconds();
+        if (FinishAt == 0) {
+            for (const FWorldContext &Context : GEngine->GetWorldContexts()) {
+                UWorld *World = Context.World();
+                if (Context.WorldType == EWorldType::Game && World && World->HasBegunPlay() && World->GetGameInstance()
+                    && !World->IsNetMode(NM_Standalone) && World->IsNetMode(NM_Client) == Spawn.IsEmpty()) {
+                    Prepare(*World, Now);
+                    break;
+                }
+            }
+        } else if (Now >= FinishAt) {
+            TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QAEnd);
+            bComplete = true;
+            for (const auto &Entry : Receipts) {
+                UE_LOG(Myth, Display, TEXT("MythicCombatQA player=%d hits=%d health=%.6f shield=%.6f"),
+                       Entry.Key, Entry.Value.Hits, Entry.Value.HealthLost, Entry.Value.ShieldAbsorbed);
+            }
+            UE_LOG(Myth, Display, TEXT("MythicCombatQA end ticks=%lld"), FDateTime::UtcNow().GetTicks());
+        }
+        return true;
+    }
+};
+
+static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngineInit, [] {
+    const TCHAR *Args = FCommandLine::Get();
+    if (IsRunningCommandlet() || GIsEditor || !FParse::Param(Args, TEXT("MythicCombatQA"))) {
+        return;
+    }
+    auto Workload = MakeShared<FWorkload>();
+    float PollSeconds = 0;
+    FParse::Value(Args, TEXT("MythicCombatQAStop="), Workload->StopFile);
+    FParse::Value(Args, TEXT("MythicCombatQAPoll="), PollSeconds);
+    FParse::Value(Args, TEXT("MythicCombatQASpawn="), Workload->Spawn, false);
+    Workload->Spawn.ReplaceInline(TEXT("+"), TEXT(" "));
+    FParse::Value(Args, TEXT("MythicCombatQAPlayers="), Workload->ExpectedPlayers);
+    FParse::Value(Args, TEXT("MythicCombatQAWarmup="), Workload->Warmup);
+    FParse::Value(Args, TEXT("MythicCombatQADuration="), Workload->Duration);
+    if (Workload->StopFile.IsEmpty() || !(PollSeconds > 0)
+        || (!Workload->Spawn.IsEmpty() && (Workload->ExpectedPlayers <= 0 || !(Workload->Duration > 0) || Workload->Warmup < 0))) {
+        UE_LOG(Myth, Error, TEXT("Invalid MythicCombatQA launch options"));
+        return;
+    }
+    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Workload](float Delta) {
+        return Workload->Poll(Delta);
+    }), PollSeconds);
+});
+}
+#endif

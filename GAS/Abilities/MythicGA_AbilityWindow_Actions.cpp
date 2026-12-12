@@ -1,5 +1,6 @@
 #include "MythicGA_AbilityWindow.h"
 #include "AbilitySystemGlobals.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicStatContribution.h"
@@ -23,6 +24,7 @@ float UMythicGA_AbilityWindow::GetAbilityParameter(FName Name,float Fallback) co
 }
 
 bool UMythicGA_AbilityWindow::CaptureActionSource() {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_CaptureActionSource);
     if (ActionProfiles.IsEmpty()) return true;
     if (bCleaned || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority() || !WindowAvatar.IsValid()
         || WindowAvatar.Get()!=CurrentActorInfo->AvatarActor.Get() || !CheckTargetIncarnation(WindowAvatar.Get())) return false;
@@ -64,33 +66,31 @@ bool UMythicGA_AbilityWindow::CaptureActionSource() {
         if (!FMath::IsFinite(Value)) return false;
         Source->Stats.FindOrAdd(Attribute)=Value;
     }
-    if (!Source->Stats.IsEmpty()) Source->RetainEffectDefinitions(ASC);
-    for (const auto& Stat:Source->Stats) {
-        if (Source->Captures.Contains(Stat.Key) || !ASC->HasAttributeSetForAttribute(Stat.Key)) continue;
-        FGameplayEffectAttributeCaptureSpec Capture(FGameplayEffectAttributeCaptureDefinition(Stat.Key,EGameplayEffectAttributeCaptureSource::Source,true));
-        ASC->CaptureAttributeForGameplayEffect(Capture); Source->Captures.Add(Stat.Key,Capture);
-    }
+    Source->CaptureAdditionalAttributes(*ASC);
     FMythicActionAffixSnapshot Equipment;
     const auto* Affixes=ASC->GetOwner() ? ASC->GetOwner()->FindComponentByClass<UMythicAffixApplicationComponent>() : nullptr;
     if (Affixes && !Affixes->CaptureActionAffixState(Equipment)) return false;
+    int32 RemainingProfiles = ActionProfiles.Num();
+    ActionSources.Reserve(RemainingProfiles);
     for (const auto& Profile:ActionProfiles) {
         TMap<FGameplayAttribute,float> Bases;
         if (!UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Equipment,Profile.Value.Facets,Classification,Source->StateTags,Bases)) { ActionSources.Reset(); return false; }
-        auto PerAction=MakeShared<FMythicAbilityActionSource>(*Source); PerAction->EquipmentBases=MoveTemp(Bases);
-        Source->GetEvaluationTags(Profile.Value.Facets, PerAction->EvaluationTags);
+        // Only the last profile can change the original source without affecting its siblings.
+        auto PerAction = --RemainingProfiles == 0 ? Source : MakeShared<FMythicAbilityActionSource>(*Source);
+        PerAction->EquipmentBases = MoveTemp(Bases);
+        PerAction->GetEvaluationTags(Profile.Value.Facets, PerAction->EvaluationTags);
         for (auto& Stat:PerAction->Stats) {
             float Value=0;
             if (PerAction->EvaluateStat(Stat.Key,PerAction->EvaluationTags,nullptr,Value)) Stat.Value=Value;
             else if (ASC->HasAttributeSetForAttribute(Stat.Key)) { ActionSources.Reset(); return false; }
         }
-        ActionSources.Add(Profile.Key,PerAction);
+        ActionSources.Add(Profile.Key, MoveTemp(PerAction));
     }
-    ActionSource=Source;
     return true;
 }
 
 FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
-    if (!IsWindowAuthority() || !ActionSource || ActionGroups.Num()>=64 || !bHasReactionLineage || (bInsideReaction && CurrentGeneration>=4)) return {};
+    if (!IsWindowAuthority() || ActionGroups.Num()>=64 || !bHasReactionLineage || (bInsideReaction && CurrentGeneration>=4)) return {};
     const auto* Profile=ActionProfiles.Find(ActionId);
     const auto* PerActionSource=ActionSources.Find(ActionId);
     TArray<FText> Errors;
@@ -139,6 +139,7 @@ void UMythicGA_AbilityWindow::EndAbilityAction(FGuid ActionHandle) {
 }
 
 FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyAbilityAction(AActor* Target,FGuid ActionHandle,int32 ShareIndex) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ApplyAbilityAction);
     FMythicAbilityDamageResult Empty;
     const auto ValidTarget=[&](){ return IsValidAbilityTarget(Target,false,true) && !Target->GetActorLocation().ContainsNaN()
         && FVector::DistSquared(Origin,Target->GetActorLocation())<=FMath::Square(6000.0f); };

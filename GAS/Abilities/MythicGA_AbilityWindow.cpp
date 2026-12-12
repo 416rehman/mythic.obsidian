@@ -80,7 +80,7 @@ bool UMythicGA_AbilityWindow::CheckTargetIncarnation(AActor* Actor,bool bRetain)
     RetainedActors.Add(Actor,Record); return true;
 }
 void UMythicGA_AbilityWindow::ResolveSnapshot() {
-    Numbers.Reset(); Parameters.Reset(); ActionProfiles.Reset(); ActionGroups.Reset(); ActionSource.Reset(); ActionSources.Reset(); Flags.Reset(); Classification.Reset();
+    Numbers.Reset(); Parameters.Reset(); ActionProfiles.Reset(); ActionGroups.Reset(); ActionSources.Reset(); Flags.Reset(); Classification.Reset();
     const auto* Definition=GetSkillDefinition(); const auto* Skills=GetSkillComponent();
     if (!Definition || !Skills) return;
     Flags=Definition->BehaviorFlags;
@@ -628,7 +628,7 @@ void UMythicGA_AbilityWindow::CleanupWindow() {
     if (PendingUtilityMovement.IsSet()) FinishUtilityMovement(WindowAvatar.IsValid() && WindowAvatar.Get()==GetAvatarActorFromActorInfo()
         && CheckTargetIncarnation(WindowAvatar.Get()) ? EMythicAbilityMovementOutcome::Cancelled : EMythicAbilityMovementOutcome::AvatarLost);
     UAbilitySystemComponent* OwnerASC=CurrentActorInfo ? CurrentActorInfo->AbilitySystemComponent.Get() : nullptr;
-    ActionGroups.Reset(); ActionSource.Reset(); ActionSources.Reset();
+    ActionGroups.Reset(); ActionSources.Reset();
     StatusReservations.Reset();
     PreparedUtilityEscapes.Reset();
     SuccessfulUtilityRemovals.Reset(); ActivePoseRemnants.Reset();

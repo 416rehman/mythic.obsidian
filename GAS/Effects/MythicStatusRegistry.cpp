@@ -6,6 +6,7 @@
 #include "Mythic.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/World.h"
@@ -286,6 +287,7 @@ private:
 };
 
 float CombineControlMagnitudes(const UAbilitySystemComponent *ASC, const FGameplayTag &StateTag, float FallbackMagnitude, bool bBonus) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ControlMagnitudes);
     if (!ASC || !StateTag.IsValid()) {
         return 1.0f;
     }
@@ -428,6 +430,7 @@ UAbilitySystemComponent *UMythicStatusRegistry::ResolveStatusEffectSourceASC(AAc
 
 bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
                                                AActor *Causer, float DurationOverride, const FGameplayEffectContextHandle& SourceContext) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_StatusApplication);
     if (!TargetASC || !TargetASC->IsOwnerActorAuthoritative() || !Definition) {
         return false;
     }

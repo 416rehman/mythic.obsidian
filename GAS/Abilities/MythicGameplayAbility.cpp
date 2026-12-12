@@ -42,6 +42,7 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/GameStateBase.h"
 #include "GenericTeamAgentInterface.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicGameplayAbility)
 
@@ -198,6 +199,7 @@ void UMythicGameplayAbility::SendEvent(FGameplayAbilityTargetDataHandle TargetDa
 }
 
 TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainerSpec(const FMythicDamageContainerSpec &ContainerSpec) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ApplyDamageContainerSpec);
     TArray<FActiveGameplayEffectHandle> AllEffects;
 
     if (!CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()) {
@@ -256,6 +258,7 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     const TArray<AActor *> &TargetActors,
     const int32 OverrideGameplayLevel,
     const bool bApplySourceWear) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ApplyDamageContainer);
     TArray<FActiveGameplayEffectHandle> AllEffects;
 
     if (!CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()) {

@@ -78,15 +78,37 @@ bool FMythicAbilityActionSource::IsSupportedStat(const FGameplayAttribute& Attri
     return false;
 }
 
-void FMythicAbilityActionSource::RetainEffectDefinitions(const UAbilitySystemComponent* ASC) {
-    if (!ASC || EffectDefinitions) return;
-    auto Definitions=MakeShared<TArray<TStrongObjectPtr<const UGameplayEffect>>>();
-    TSet<const UGameplayEffect*> Seen;
-    for (const FActiveGameplayEffect &Active : &ASC->GetActiveGameplayEffects()) {
-        const auto *Definition = Active.Spec.Def.Get();
-        if (Definition && !Seen.Contains(Definition)) { Seen.Add(Definition); Definitions->Emplace(Definition); }
+struct FMythicAbilityActionSource::FCaptureSet {
+    // GAS captures keep pointers to tag requirements inside the original effect definitions.
+    TArray<TStrongObjectPtr<const UGameplayEffect>> Definitions;
+    TMap<FGameplayAttribute, FGameplayEffectAttributeCaptureSpec> Specs;
+
+    explicit FCaptureSet(const UAbilitySystemComponent &ASC) {
+        TSet<const UGameplayEffect *> Seen;
+        for (const FActiveGameplayEffect &Active : &ASC.GetActiveGameplayEffects()) {
+            if (const auto *Definition = Active.Spec.Def.Get()) {
+                bool bDuplicate;
+                Seen.Add(Definition, &bDuplicate);
+                if (!bDuplicate) {
+                    Definitions.Emplace(Definition);
+                }
+            }
+        }
     }
-    EffectDefinitions=Definitions;
+};
+
+const FGameplayEffectAttributeCaptureSpec *FMythicAbilityActionSource::FindCapture(const FGameplayAttribute &Attribute) const {
+    return Captured ? Captured->Specs.Find(Attribute) : nullptr;
+}
+
+void FMythicAbilityActionSource::Capture(UAbilitySystemComponent &ASC, const FGameplayAttribute &Attribute) {
+    if (!Captured) {
+        Captured = MakeShared<FCaptureSet>(ASC);
+    }
+    check(Captured.IsUnique());
+    auto &Spec = Captured->Specs.Emplace(Attribute, FGameplayEffectAttributeCaptureDefinition(
+        Attribute, EGameplayEffectAttributeCaptureSource::Source, true));
+    ASC.CaptureAttributeForGameplayEffect(Spec);
 }
 
 void FMythicAbilityActionSource::CaptureSourceAttributes(const UAbilitySystemComponent *ASC,
@@ -94,9 +116,8 @@ void FMythicAbilityActionSource::CaptureSourceAttributes(const UAbilitySystemCom
     if (!ASC) {
         return;
     }
-    RetainEffectDefinitions(ASC);
     for (const auto &Definition : Definitions) {
-        const FGameplayAttribute &Attribute = Definition.AttributeToCapture;
+        const auto &Attribute = Definition.AttributeToCapture;
         if (Definition.AttributeSource != EGameplayEffectAttributeCaptureSource::Source || Stats.Contains(Attribute)) {
             continue;
         }
@@ -104,10 +125,18 @@ void FMythicAbilityActionSource::CaptureSourceAttributes(const UAbilitySystemCom
         const float Value = bPresent ? ASC->GetNumericAttribute(Attribute) : 0.0f;
         Stats.Add(Attribute, FMath::IsFinite(Value) ? Value : 0.0f);
         if (bPresent) {
-            FGameplayEffectAttributeCaptureSpec Capture(FGameplayEffectAttributeCaptureDefinition(
-                Attribute, EGameplayEffectAttributeCaptureSource::Source, true));
-            const_cast<UAbilitySystemComponent *>(ASC)->CaptureAttributeForGameplayEffect(Capture);
-            Captures.Add(Attribute, MoveTemp(Capture));
+            Capture(*const_cast<UAbilitySystemComponent *>(ASC), Attribute);
+        }
+    }
+}
+
+void FMythicAbilityActionSource::CaptureAdditionalAttributes(UAbilitySystemComponent &ASC) {
+    if (Captured && Captured->Specs.Num() == Stats.Num()) {
+        return;
+    }
+    for (const auto &Stat : Stats) {
+        if (!FindCapture(Stat.Key) && ASC.HasAttributeSetForAttribute(Stat.Key)) {
+            Capture(ASC, Stat.Key);
         }
     }
 }
@@ -138,10 +167,10 @@ const FGameplayTagContainer &FMythicAbilityActionSource::GetEvaluationTags(
 
 bool FMythicAbilityActionSource::EvaluateStat(const FGameplayAttribute& Attribute,const FGameplayTagContainer& SourceTags,
     const FGameplayTagContainer* TargetTags,float& Out) const {
-    if (const auto* Capture=Captures.Find(Attribute)) {
+    if (const auto *Spec = FindCapture(Attribute)) {
         FAggregatorEvaluateParameters Evaluation; Evaluation.SourceTags=&SourceTags; Evaluation.TargetTags=TargetTags;
         const float* Base=EquipmentBases.Find(Attribute);
-        const bool Valid=Base ? Capture->AttemptCalculateAttributeMagnitudeWithBase(Evaluation,*Base,Out) : Capture->AttemptCalculateAttributeMagnitude(Evaluation,Out);
+        const bool Valid=Base ? Spec->AttemptCalculateAttributeMagnitudeWithBase(Evaluation,*Base,Out) : Spec->AttemptCalculateAttributeMagnitude(Evaluation,Out);
         return Valid && FMath::IsFinite(Out);
     }
     if (const float* Value=Stats.Find(Attribute)) { Out=*Value; return FMath::IsFinite(Out); }

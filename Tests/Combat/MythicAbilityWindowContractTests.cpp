@@ -452,6 +452,10 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     auto Sealed=MakeShared<FMythicAbilityActionSource>();
     GetDefault<UMythicDamageApplication>()->CaptureActionAttributes(Source,*Sealed);
     GetDefault<UMythicDamageCalculation>()->CaptureActionAttributes(Source,*Sealed);
+    const auto Power = UMythicAttributeSet_Offense::GetPowerAttribute();
+    const FMythicAbilityActionSource Sibling = *Sealed;
+    TestTrue(TEXT("profiles share the frozen GAS spec"), Sibling.FindCapture(Power)
+        && Sibling.FindCapture(Power) == Sealed->FindCapture(Power));
     auto Action=MakeShared<FMythicAbilityActionSnapshot>(); Action->Source=Sealed; Action->ActionId=TEXT("TestAction"); Action->RolledDamage=100;
     auto MakeContext=[&]() {
         auto Handle=Source->MakeEffectContext(); auto* C=FMythicGameplayEffectContext::ExtractEffectContext(Handle);
