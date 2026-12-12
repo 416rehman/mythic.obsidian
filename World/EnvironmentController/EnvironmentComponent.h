@@ -3,49 +3,68 @@
 
 #include "CoreMinimal.h"
 #include "EnvironmentTypes.h"
-#include "MythicEnvironmentController.h"
 #include "Components/ActorComponent.h"
 #include "EnvironmentComponent.generated.h"
+
+class UMythicLivingWorldSubsystem;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnDayTimeChangedSignature, EDayTime, PrevDayTime, EDayTime, NewDayTime);
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnHourChangedSignature, int32, PrevHour, int32, NewHour);
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnDayChangedSignature, int32, PrevDay, int32, NewDay);
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnMonthChangedSignature, int32, PrevMonth, int32, NewMonth, ESeason, PrevSeason, ESeason, NewSeason);
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnYearChangedSignature, int32, PrevYear, int32, NewYear);
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnWeatherChangeStartSignature, FGameplayTag, FromWeather, FGameplayTag, ToWeather, float, TransitionLength);
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnWeatherChangeSignature, FGameplayTag, PreviousWeather, FGameplayTag, NewWeather);
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnTargetWeatherReachedSignature, FGameplayTag, TargetWeather);
+
+struct FMythicWeatherChange {
+    const UWeatherType *Previous;
+    UWeatherType *Current;
+    UWeatherType *Next;
+    bool bCurrentChanged;
+    bool bNextChanged;
+    bool bReachedGoal;
+
+    void Broadcast(FOnWeatherChangeSignature &Changed, FOnWeatherChangeStartSignature &Started,
+                   FOnTargetWeatherReachedSignature &Reached) const;
+};
+
+// Each Blueprint listener remembers its own last observation, including listeners created mid-blend.
+struct FMythicEnvironmentEvents {
+    static void BroadcastCalendar(FTimespan Previous, FTimespan Current, FOnHourChangedSignature &Hour,
+                                  FOnDayTimeChangedSignature &Phase, FOnDayChangedSignature &Day,
+                                  FOnMonthChangedSignature &Month, FOnYearChangedSignature &Year);
+    FMythicWeatherChange ReadWeather(const UMythicLivingWorldSubsystem &Simulation);
+
+private:
+    int32 CurrentFront = INDEX_NONE;
+    int32 NextFront = INDEX_NONE;
+    int32 Goal = INDEX_NONE;
+    int32 CurrentSeed = 0;
+    int32 NextSeed = 0;
+};
 
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
 class MYTHIC_API UEnvironmentComponent : public UActorComponent {
     GENERATED_BODY()
-    UEnvironmentComponent();
 
 protected:
-    UFUNCTION()
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
-    UFUNCTION()
-    void OnEnvironmentControllerRegistered(AMythicEnvironmentController *EnvironmentController);
+private:
+    void HandleCalendarChanged(FTimespan Previous, FTimespan Current);
+    void HandleWeatherChanged();
 
-    UFUNCTION()
-    void CallOnHourChanged(int32 OldHour, int32 NewHour) {
-        this->OnHourChanged.Broadcast(OldHour, NewHour);
-    }
-
-    UFUNCTION()
-    void CallOnDaytimeChanged(EDayTime OldDayTime, EDayTime NewDayTime) { this->OnDaytimeChanged.Broadcast(OldDayTime, NewDayTime); }
-
-    UFUNCTION()
-    void CallOnDayChanged(int32 OldDay, int32 NewDay) { this->OnDayChanged.Broadcast(OldDay, NewDay); }
-
-    UFUNCTION()
-    void CallOnMonthChanged(int32 OldMonth, int32 NewMonth, ESeason OldSeason, ESeason NewSeason) {
-        this->OnMonthChanged.Broadcast(OldMonth, NewMonth, OldSeason, NewSeason);
-    }
-
-    UFUNCTION()
-    void CallOnYearChanged(int32 OldYear, int32 NewYear) { this->OnYearChanged.Broadcast(OldYear, NewYear); }
-
-    UFUNCTION()
-    void CallOnWeatherChangeStarted(FGameplayTag From, FGameplayTag To, float Length) { this->OnWeatherChangeStarted.Broadcast(From, To, Length); }
-
-    UFUNCTION()
-    void CallOnWeatherChanged(FGameplayTag OldWeather, FGameplayTag NewWeather) { this->OnWeatherChanged.Broadcast(OldWeather, NewWeather); }
-
-    UFUNCTION()
-    void CallOnTargetWeatherReached(FGameplayTag TargetWeather) { this->OnTargetWeatherReached.Broadcast(TargetWeather); }
+    TWeakObjectPtr<UMythicLivingWorldSubsystem> Simulation;
+    FMythicEnvironmentEvents Events;
 
 public:
     // When the hour changes. 0-23

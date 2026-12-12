@@ -1,6 +1,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -369,6 +370,9 @@ bool FMythicIndependentFactionWitnessReviewTest::RunTest(const FString &Paramete
     const auto &LawfulReview = Events->GetRecentFactionLawDecisions().Last();
     TestEqual(TEXT("A lawful-only decision is still available"), LawfulReview.IncidentId, Attack.IncidentId);
     TestEqual(TEXT("Lawful-only review queues no extra packet"), Pending.Num(), 1);
+    // This standalone world has no viewport to finish its frame. A paused Clock must still publish the report.
+    World->GetSubsystem<UMythicClockSubsystem>()->SetPaused(true);
+    World->Tick(LEVELTICK_All, 0.f);
     ADD_LATENT_AUTOMATION_COMMAND(FCheckFactionLawSceneEvent(*this, Game, Attack.ActionTag, FirstSubject));
     bOwnsWorld = false;
     return true;

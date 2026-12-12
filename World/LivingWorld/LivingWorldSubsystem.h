@@ -8,6 +8,7 @@
 #include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/Simulation/MythicWeatherState.h"
+#include "World/LivingWorld/Simulation/MythicWeatherCatalog.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/MythicPlayerEconomyDelta.h"
 #include "LivingWorldSubsystem.generated.h"
@@ -52,7 +53,16 @@ class MYTHIC_API UMythicLivingWorldSubsystem : public UGameInstanceSubsystem {
     GENERATED_BODY()
 
 public:
+    UPROPERTY(Transient)
+    FMythicWeatherCatalog WeatherCatalog;
+
+    FMythicWeatherProjection WeatherProjection;
     FMythicWeatherState Weather;
+    FSimpleMulticastDelegate OnWeatherChanged;
+
+    bool RequestWeather(FGameplayTag Tag, bool bInstant);
+    void SetWeatherPaused(bool bPaused);
+    void SetWindTarget(const FLinearColor &Position);
 
     virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
@@ -235,6 +245,7 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicWorldClockFixture;
+    friend struct FMythicWeatherFixture;
 #endif
     friend class FMythicTradingReserveInjectionHandoffTest;
 
@@ -252,6 +263,9 @@ private:
     void OnWorldReady(const FActorsInitializedParams &Params);
     void OnWorldTearDown(UWorld *World);
 
+    friend class AMythicLivingWorldReplicator;
+    bool AdoptWeather();
+    void ApplyWeather(const FMythicWeatherProjection &State);
     void StartSimulation(double FirstTick);
     void WakeSimulation(double Due);
 
@@ -318,6 +332,7 @@ private:
 
     TWeakObjectPtr<UWorld> SimulationWorld;
     bool bAuthorityAssetsLoaded = false;
+    TPimplPtr<class FMythicWeatherSimulation> WeatherSimulation;
     TUniquePtr<FMythicWorldSimThread> SimThread;
     uint64 SimulationDeadline = 0;
     uint64 SimulationRun = 0;

@@ -12,6 +12,7 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -90,6 +91,13 @@ struct FMythicWorldClockFixture {
     void Step() const {
         PublishFrame();
         Async(EAsyncExecution::ThreadPool, [Sim = Living->SimThread.Get()] { Sim->SimTick(); }).Get();
+    }
+
+    void WeatherStep(double When) const {
+        Clock->Restore(When);
+        PublishFrame();
+        Async(EAsyncExecution::ThreadPool, [Sim = Living->SimThread.Get(), When] { Sim->SimTick(When); }).Get();
+        Living->AdoptWeather();
     }
 
     FMassEntityHandle SpawnResident(FGameplayTag Role, FMythicFactionId Faction) const {
@@ -329,6 +337,77 @@ bool FMythicClockSaveRoundTripTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("the saved clock stays paused until explicitly resumed"), Restored.Clock->IsPaused());
     Restored.Clock->Restore(SavedTime + Restored.Time->DiplomacyWindowSeconds + Restored.Settings->SimTickIntervalSeconds);
     TestFalse(TEXT("the event expires as the restored clock advances"), InWindow());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWeatherSaveRoundTrip, "Mythic.LivingWorld.Weather.SaveRoundTrip",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicWeatherSaveRoundTrip::RunTest(const FString &Parameters) {
+    TArray<uint8> Bytes;
+    FMythicWeatherProjection Saved;
+    FMythicWeatherProjection Expected;
+    auto Continue = [&](FMythicWorldClockFixture &Server) {
+        const double Step = Server.Settings->SimTickIntervalSeconds;
+        const double Pause = Saved.BlendStartedAt + Step;
+        Server.WeatherStep(Pause);
+        const auto &Front = Server.Living->WeatherProjection;
+        TestEqual(TEXT("the pending pause runs once at the next deadline"), Front.PausedAt, Pause);
+        Server.WeatherStep(Pause + Server.Time->DayLengthSeconds);
+        TestEqual(TEXT("the same blend survives a paused day"), Front.NextSeed, Saved.NextSeed);
+        Server.Living->SetWeatherPaused(false);
+        Server.WeatherStep(Pause + Server.Time->DayLengthSeconds + Step);
+        TestTrue(TEXT("resume shifts the transition by the pause duration"),
+                 FMath::IsNearlyEqual(Front.BlendStartedAt, Saved.BlendStartedAt + Server.Time->DayLengthSeconds + Step));
+        const double Resume = Pause + Server.Time->DayLengthSeconds + Step;
+        for (int32 Index = 1; Index <= Server.Living->WeatherCatalog.Num(); ++Index) {
+            Server.WeatherStep(Resume + Server.Time->DayLengthSeconds * Index / Server.Living->WeatherCatalog.Num());
+        }
+        return Front;
+    };
+    {
+        FMythicWorldClockFixture Server;
+        if (!Server.Open(*this)) {
+            return false;
+        }
+        Server.StopAutomaticTicks();
+        if (!TestTrue(TEXT("clear and rain are authored"),
+                      Server.Living->RequestWeather(Environment_Weather_Clear, true)
+                          && Server.Living->RequestWeather(Environment_Weather_Rain, false))) {
+            return false;
+        }
+        Server.Living->SetWindTarget(FLinearColor::Transparent);
+        Server.WeatherStep(Server.Settings->SimTickIntervalSeconds);
+        Saved = Server.Living->WeatherProjection;
+        if (!TestTrue(TEXT("a blend has started without a presenter"), Saved.Next != INDEX_NONE && Saved.Goal != INDEX_NONE)) {
+            return false;
+        }
+        Server.Living->SetWeatherPaused(true);
+        FMemoryWriter Writer(Bytes);
+        Server.Living->SaveLivingWorld(Writer);
+        if (!TestFalse(TEXT("a blend with pending input saves"), Writer.IsError())) {
+            return false;
+        }
+        Expected = Continue(Server);
+    }
+    FMythicWorldClockFixture Restored;
+    if (!Restored.Open(*this)) {
+        return false;
+    }
+    FMemoryReader Reader(Bytes);
+    Restored.Living->LoadLivingWorld(Reader);
+    if (!TestFalse(TEXT("a different authority restores the weather"), Reader.IsError())) {
+        return false;
+    }
+    Restored.StopAutomaticTicks();
+    const auto &Loaded = Restored.Living->WeatherProjection;
+    TestTrue(TEXT("both assets, goal and seeds survive"), Saved.Current == Loaded.Current && Saved.Next == Loaded.Next
+             && Saved.Goal == Loaded.Goal && Saved.CurrentSeed == Loaded.CurrentSeed && Saved.NextSeed == Loaded.NextSeed);
+    TestTrue(TEXT("an explicit wind origin survives"), Loaded.Wind.bIsSet && Loaded.Wind.Position == Saved.Wind.Position);
+    const auto Actual = Continue(Restored);
+    TestTrue(TEXT("subsequent weather matches uninterrupted simulation"),
+             Actual.Current == Expected.Current && Actual.CurrentSeed == Expected.CurrentSeed && Actual.Next == Expected.Next
+             && Actual.NextSeed == Expected.NextSeed && Actual.BlendStartedAt == Expected.BlendStartedAt);
     return true;
 }
 

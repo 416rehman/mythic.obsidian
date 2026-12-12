@@ -1,13 +1,12 @@
 #include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
 
-#include "World/EnvironmentController/MythicEnvironmentController.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
-#include "Mythic.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
 #include "GameplayEffect.h"
 #include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Player/MythicPlayerController.h"
 
@@ -18,79 +17,52 @@ UMythicEnvironmentHazardComponent::UMythicEnvironmentHazardComponent() {
 void UMythicEnvironmentHazardComponent::BeginPlay() {
     Super::BeginPlay();
 
-    if (!GetOwner() || !GetOwner()->HasAuthority()) {
+    UWorld *World = GetWorld();
+    if (!World || World->GetNetMode() == NM_Client || !GetOwner() || !GetOwner()->HasAuthority()) {
         return;
     }
 
-    UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-    if (!Clock) {
-        return;
+    if (UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+        Clock->OnDayPhaseChanged.AddUObject(this, &ThisClass::HandleDaytimeChanged);
+        Clock->OnSeasonChanged.AddUObject(this, &ThisClass::HandleSeasonChanged);
     }
-    Clock->OnDayPhaseChanged.AddUObject(this, &ThisClass::HandleDaytimeChanged);
-    Clock->OnSeasonChanged.AddUObject(this, &ThisClass::HandleSeasonChanged);
-
-    UGameInstance *GI = GetWorld()->GetGameInstance();
-    if (UMythicEnvironmentSubsystem *EnvSubsystem = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr) {
-        EnvSubsystem->OnEnvironmentControllerRegisterDelegate.AddUniqueDynamic(this, &ThisClass::OnEnvironmentControllerRegistered);
-        if (AMythicEnvironmentController *Controller = EnvSubsystem->GetEnvironmentController()) {
-            BindController(Controller);
-        }
+    const UGameInstance *GI = World->GetGameInstance();
+    if (UMythicLivingWorldSubsystem *Simulation = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr) {
+        LivingWorld = Simulation;
+        Simulation->OnWeatherChanged.AddUObject(this, &ThisClass::ReevaluateAll);
     }
     ReevaluateAll();
 }
 
 void UMythicEnvironmentHazardComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (UAbilitySystemComponent *ASC = ResolvePlayerASC()) {
-        if (ASC == HandlesOwnerASC.Get()) {
-            for (const TPair<int32, FActiveGameplayEffectHandle> &Pair : ActiveHazardHandles) {
-                ASC->RemoveActiveGameplayEffect(Pair.Value);
-            }
+    if (UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
+        Clock->OnDayPhaseChanged.RemoveAll(this);
+        Clock->OnSeasonChanged.RemoveAll(this);
+    }
+    if (UMythicLivingWorldSubsystem *Simulation = LivingWorld.Get()) {
+        Simulation->OnWeatherChanged.RemoveAll(this);
+    }
+    LivingWorld.Reset();
+
+    // Removing an effect can change a suppression tag and reapply the hazard during teardown.
+    UnbindSuppressionTags();
+    if (UAbilitySystemComponent *ASC = HandlesOwnerASC.Get()) {
+        for (const TPair<int32, FActiveGameplayEffectHandle> &Pair : ActiveHazardHandles) {
+            ASC->RemoveActiveGameplayEffect(Pair.Value);
         }
     }
     ActiveHazardHandles.Empty();
     HandlesOwnerASC.Reset();
     NotifiedConditions.Empty();
 
-    UnbindSuppressionTags();
-    if (UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
-        Clock->OnDayPhaseChanged.RemoveAll(this);
-        Clock->OnSeasonChanged.RemoveAll(this);
-    }
-    const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-    if (UMythicEnvironmentSubsystem *Environment = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr) {
-        Environment->OnEnvironmentControllerRegisterDelegate.RemoveDynamic(this, &ThisClass::OnEnvironmentControllerRegistered);
-    }
-
-    if (AMythicEnvironmentController *Controller = BoundController.Get()) {
-        Controller->WeatherChangeDelegate.RemoveDynamic(this, &UMythicEnvironmentHazardComponent::HandleWeatherChanged);
-    }
-    BoundController.Reset();
-
     Super::EndPlay(EndPlayReason);
 }
 
-void UMythicEnvironmentHazardComponent::OnEnvironmentControllerRegistered(AMythicEnvironmentController *Controller) {
-    if (!Controller) {
-        return;
-    }
-    BindController(Controller);
-    ReevaluateAll();
-}
-
-void UMythicEnvironmentHazardComponent::BindController(AMythicEnvironmentController *Controller) {
-    if (AMythicEnvironmentController *Previous = BoundController.Get()) {
-        Previous->WeatherChangeDelegate.RemoveDynamic(this, &ThisClass::HandleWeatherChanged);
-    }
-    BoundController = Controller;
-    Controller->WeatherChangeDelegate.AddUniqueDynamic(this, &UMythicEnvironmentHazardComponent::HandleWeatherChanged);
-}
-
-void UMythicEnvironmentHazardComponent::HandleWeatherChanged(FGameplayTag, FGameplayTag) { ReevaluateAll(); }
 void UMythicEnvironmentHazardComponent::HandleDaytimeChanged(EDayTime, EDayTime) { ReevaluateAll(); }
 void UMythicEnvironmentHazardComponent::HandleSeasonChanged(ESeason, ESeason) { ReevaluateAll(); }
 
 void UMythicEnvironmentHazardComponent::ReevaluateAll() {
-    if (!GetOwner() || !GetOwner()->HasAuthority()) {
+    if (Conditions.IsEmpty() || !GetOwner() || !GetOwner()->HasAuthority()) {
         return;
     }
     if (bReevaluating) {
@@ -122,9 +94,8 @@ void UMythicEnvironmentHazardComponent::ReevaluateAllOnce() {
 
     FGameplayTagContainer OwnedTags;
     ASC->GetOwnedGameplayTags(OwnedTags);
-    const UGameInstance *GI = GetWorld()->GetGameInstance();
-    const UMythicEnvironmentSubsystem *Environment = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr;
-    const FGameplayTag LiveWeather = Environment ? Environment->GetWeather() : FGameplayTag();
+    const UMythicLivingWorldSubsystem *Simulation = LivingWorld.Get();
+    const FGameplayTag LiveWeather = Simulation ? Simulation->Weather.Tag : FGameplayTag();
     const EDayTime DayPhase = Clock->GetDayPhase();
     const ESeason Season = Clock->GetSeason();
 

@@ -2,6 +2,7 @@
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Settings/MythicClockSettings.h"
+#include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -29,8 +30,10 @@ void FMythicWorldSimThread::Setup(
     float InTickIntervalSeconds,
     FCriticalSection *InSimulationLock,
     UMythicSchemeEngine *InSchemeEngine,
-    FMythicPlayerResourceDeltas *InPlayerResourceDeltas
+    FMythicPlayerResourceDeltas *InPlayerResourceDeltas,
+    FMythicWeatherSimulation *InWeather
     ) {
+    Weather = InWeather;
     Fabric = InFabric;
     FactionDB = InFactionDB;
     TerritoryGrid = InTerritoryGrid;
@@ -135,6 +138,9 @@ void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
         if (Step == EStep::RecordsOnly) {
             Fabric->CommitWrites();
             return;
+        }
+        if (Weather) {
+            Weather->Tick(*Fabric);
         }
     }
     TickEconomy();

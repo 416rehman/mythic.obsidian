@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicNPCManager.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
@@ -9,6 +10,7 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
@@ -56,7 +58,7 @@
 
 namespace {
 /** Bump on any change to a section's format. Another version is refused before the live world is torn down. */
-constexpr int32 LivingWorldSaveVersion = 8;
+constexpr int32 LivingWorldSaveVersion = 9;
 constexpr int32 MaxRecentEncounters = 256;
 
 FMythicEntityId GetEncounterEntityId(const AActor &Actor) {
@@ -91,7 +93,7 @@ void UMythicLivingWorldSubsystem::Initialize(FSubsystemCollectionBase &Collectio
 
     UE_LOG(LogMythLivingWorld, Log, TEXT("Living World Subsystem initializing..."));
 
-    if (!LoadSettings()) {
+    if (!LoadSettings() || !WeatherCatalog.Initialize()) {
         UE_LOG(LogMythLivingWorld, Error, TEXT("Failed to load Living World settings. System will not start."));
         return;
     }
@@ -114,6 +116,9 @@ void UMythicLivingWorldSubsystem::OnWorldReady(const FActorsInitializedParams &P
     if (UWorld *PreviousWorld = SimulationWorld.Get()) {
         OnWorldTearDown(PreviousWorld);
     }
+    if (!TerritoryConfig || !FactionDB || !TerritoryGrid) {
+        return;
+    }
     SimulationWorld = World;
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     double FirstTick = Clock->GetWorldTime() + Settings->SimTickIntervalSeconds;
@@ -126,6 +131,13 @@ void UMythicLivingWorldSubsystem::OnWorldReady(const FActorsInitializedParams &P
     FActorSpawnParameters SpawnParams;
     SpawnParams.Name = TEXT("MythicLivingWorldReplicator");
     Replicator = World->SpawnActor<AMythicLivingWorldReplicator>(SpawnParams);
+    if (!WeatherSimulation) {
+        const uint32 Seed = HashCombineFast(TerritoryConfig->BiomeWorldSeed, GetTypeHash(GetDefault<UMythicClockSettings>()->CalendarStart.GetTicks()));
+        WeatherSimulation = MakePimpl<FMythicWeatherSimulation>(WeatherCatalog, Seed, Clock->GetWorldTime());
+    }
+    if (!AdoptWeather() && Replicator) {
+        Replicator->PublishWeather(WeatherProjection);
+    }
     if (!bAuthorityAssetsLoaded) {
         LoadCreatureEmbodiments();
         LoadCreatureInteractions();
@@ -1129,13 +1141,60 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     SchemeEngine->Initialize(FactionDB, CausalFabric, TerritoryGrid, Settings);
 }
 
+bool UMythicLivingWorldSubsystem::RequestWeather(FGameplayTag Tag, bool bInstant) {
+    check(IsInGameThread());
+    const int32 Target = WeatherCatalog.FindTag(Tag);
+    if (!SimulationWorld.IsValid() || !WeatherSimulation || Target == INDEX_NONE) {
+        return false;
+    }
+    WeatherSimulation->Request(Target, bInstant);
+    return true;
+}
+
+void UMythicLivingWorldSubsystem::SetWeatherPaused(bool bPaused) {
+    check(IsInGameThread());
+    if (SimulationWorld.IsValid() && WeatherSimulation) {
+        WeatherSimulation->SetPaused(bPaused);
+    }
+}
+
+void UMythicLivingWorldSubsystem::SetWindTarget(const FLinearColor &Position) {
+    check(IsInGameThread());
+    if (SimulationWorld.IsValid() && WeatherSimulation && FMythicWindTarget::IsFinite(Position)) {
+        WeatherSimulation->SetWind(Position);
+    }
+}
+
+void UMythicLivingWorldSubsystem::ApplyWeather(const FMythicWeatherProjection &State) {
+    check(IsInGameThread());
+    if (!WeatherCatalog.GetAsset(State.Current)) {
+        return;
+    }
+    WeatherProjection = State;
+    const auto &Front = WeatherCatalog.GetEntry(State.Current);
+    Weather = {Front.Tag, Front.bImpairsPerception};
+    OnWeatherChanged.Broadcast();
+}
+
+bool UMythicLivingWorldSubsystem::AdoptWeather() {
+    FMythicWeatherProjection State;
+    if (!WeatherSimulation || !WeatherSimulation->Read(State)) {
+        return false;
+    }
+    ApplyWeather(State);
+    if (IsValid(Replicator)) {
+        Replicator->PublishWeather(State);
+    }
+    return true;
+}
+
 void UMythicLivingWorldSubsystem::StartSimulation(double FirstTick) {
     if (!PlayerResourceDeltas) {
         PlayerResourceDeltas = MakeUnique<FMythicPlayerResourceDeltas>();
     }
     SimThread = MakeUnique<FMythicWorldSimThread>();
     SimThread->Setup(CausalFabric, FactionDB, TerritoryGrid, SettlementRegistry, Settings, Settings->SimTickIntervalSeconds, &SimulationLock, SchemeEngine,
-                     PlayerResourceDeltas.Get());
+                     PlayerResourceDeltas.Get(), WeatherSimulation.Get());
     SimThread->OnWorldSimCommitted.AddUObject(this, &ThisClass::OnSimCommitted, SimulationRun);
     SimThread->StartThread(FirstTick);
     CausalFabric->OnPausedFrame.BindRaw(SimThread.Get(), &FMythicWorldSimThread::WakeForRecords);
@@ -1160,6 +1219,7 @@ void UMythicLivingWorldSubsystem::OnSimCommitted(uint64 Run) {
         if (!Subsystem || Subsystem->SimulationRun != Run || !Subsystem->SimulationWorld.IsValid()) {
             return;
         }
+        Subsystem->AdoptWeather();
         Subsystem->ApplySettlementSanitationPressure();
         if (IsValid(Subsystem->Replicator)) {
             Subsystem->Replicator->SyncProxies(Subsystem);
@@ -1506,12 +1566,20 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
     int32 SectionMask = GetLiveSectionMask();
     Ar << Version;
     Ar << SectionMask;
-    const auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    if (!SimulationWorld.IsValid() || !WeatherSimulation) {
+        Ar.SetError();
+        return;
+    }
+    const auto *Clock = SimulationWorld->GetSubsystem<UMythicClockSubsystem>();
     FScopeLock Lock(&SimulationLock);
     double WorldTime = Clock->GetWorldTime();
     double NextTick = SimThread ? SimThread->GetNextTickTime() : WorldTime + Settings->SimTickIntervalSeconds;
     bool bPaused = Clock->IsPaused();
     Ar << WorldTime << NextTick << bPaused;
+    WeatherSimulation->Serialize(Ar);
+    if (Ar.IsError()) {
+        return;
+    }
 
     UE_LOG(LogMythLivingWorld, Log, TEXT("Saving Living World state..."));
 
@@ -1562,6 +1630,10 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
         return;
     }
 
+    if (!SimulationWorld.IsValid() || !WeatherSimulation) {
+        Ar.SetError();
+        return;
+    }
     const bool bRestartSimulation = SimThread.IsValid() && SimThread->IsRunning();
     StopSimulation();
     BeginEntityIdentityRestoreBarrier();
@@ -1572,7 +1644,8 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
 
         UE_LOG(LogMythLivingWorld, Log, TEXT("Loading Living World state..."));
 
-        if (CausalFabric) {
+        WeatherSimulation->Serialize(Ar);
+        if (!Ar.IsError() && CausalFabric) {
             CausalFabric->Serialize(Ar);
         }
 
@@ -1627,6 +1700,7 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
 
     if (!Ar.IsError()) {
         CausalFabric->BindWorld(GetWorld());
+        AdoptWeather();
         if (auto *Chronicle = GetGameInstance()->GetSubsystem<UMythicWorldChronicleSubsystem>()) {
             Chronicle->OnRecordRestored();
         }
@@ -1660,6 +1734,7 @@ bool UMythicLivingWorldSubsystem::ReadSaveHeader(FArchive &Ar, FName &OutDiagnos
         OutDiagnostic = TEXT("UnsupportedLivingWorldVersion");
     }
     else if (!FMath::IsFinite(Epoch.WorldTime) || Epoch.WorldTime < 0.0
+             || GetDefault<UMythicClockSettings>()->GetTimespan(Epoch.WorldTime) == FTimespan::MaxValue()
              || !FMath::IsFinite(Epoch.NextTick) || Epoch.NextTick < 0.0) {
         OutDiagnostic = TEXT("InvalidWorldTime");
     }

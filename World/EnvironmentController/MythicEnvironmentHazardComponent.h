@@ -10,7 +10,7 @@
 
 class UGameplayEffect;
 class UAbilitySystemComponent;
-class AMythicEnvironmentController;
+class UMythicLivingWorldSubsystem;
 
 USTRUCT(BlueprintType)
 struct FEnvironmentHazardCondition {
@@ -76,12 +76,6 @@ protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
-    UFUNCTION()
-    void OnEnvironmentControllerRegistered(AMythicEnvironmentController *Controller);
-
-    UFUNCTION()
-    void HandleWeatherChanged(FGameplayTag PreviousWeather, FGameplayTag NewWeather);
-
     void HandleDaytimeChanged(EDayTime Previous, EDayTime Current);
     void HandleSeasonChanged(ESeason Previous, ESeason Current);
 
@@ -91,7 +85,6 @@ public:
     static bool IsHazardSuppressed(const FGameplayTagContainer &PlayerOwnedTags, const TArray<FGameplayTag> &SuppressionTags);
 
 private:
-    void BindController(AMythicEnvironmentController *Controller);
     void ReevaluateAll();
     void ReevaluateAllOnce();
     static bool EvaluateCondition(const FEnvironmentHazardCondition &Condition, const FGameplayTagContainer &PlayerOwnedTags,
@@ -116,5 +109,5 @@ private:
 
     TArray<FGameplayTag> BoundSuppressionTags;
 
-    TWeakObjectPtr<AMythicEnvironmentController> BoundController;
+    TWeakObjectPtr<UMythicLivingWorldSubsystem> LivingWorld;
 };

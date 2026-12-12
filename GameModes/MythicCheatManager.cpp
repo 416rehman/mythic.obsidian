@@ -7,7 +7,6 @@
 #include "Mythic/World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "Mythic/World/EnvironmentController/MythicEnvironmentController.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
 #include "Mythic/Itemization/Inventory/MythicItemInstance.h"
 #include "Mythic/Itemization/Inventory/ItemDefinition.h"
@@ -305,79 +304,53 @@ void UMythicCheatManager::MythListSaves() {
 }
 
 
+namespace {
+UMythicLivingWorldSubsystem *Cheat_WeatherSimulation(const APlayerController *Player) {
+    const UGameInstance *GI = Player ? Player->GetGameInstance() : nullptr;
+    return GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+}
+
+void Cheat_RequestWeather(const APlayerController *Player, const FString &WeatherTag, bool bInstant) {
+    if (!Player || !Player->HasAuthority()) {
+        UE_LOG(Myth, Warning, TEXT("Weather commands require server authority."));
+        return;
+    }
+
+    auto *Simulation = Cheat_WeatherSimulation(Player);
+    const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName(*WeatherTag), false);
+    if (!Tag.IsValid() || !Simulation || !Simulation->RequestWeather(Tag, bInstant)) {
+        UE_LOG(Myth, Warning, TEXT("Could not request '%s'. Check the active world and MythListWeather."), *WeatherTag);
+        return;
+    }
+    UE_LOG(Myth, Warning, TEXT("Requested %s weather change to '%s'."), bInstant ? TEXT("instant") : TEXT("gradual"), *WeatherTag);
+}
+}
+
 void UMythicCheatManager::MythListWeather() {
-    APlayerController *PC = GetOuterAPlayerController();
-    if (!PC) {
+    const auto *Simulation = Cheat_WeatherSimulation(GetOuterAPlayerController());
+    if (!Simulation) {
+        UE_LOG(Myth, Warning, TEXT("No active World Simulation."));
         return;
     }
 
-    UMythicEnvironmentSubsystem *EnvSys = PC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>();
-    if (!EnvSys) {
-        UE_LOG(Myth, Error, TEXT(">>> No Environment Subsystem"));
-        return;
-    }
-
-    auto Controller = EnvSys->GetEnvironmentController();
-    if (!Controller) {
-        UE_LOG(Myth, Error, TEXT(">>> No Environment Controller"));
-        return;
-    }
-
-    FGameplayTag CurrentWeather = EnvSys->GetWeather();
-    UE_LOG(Myth, Warning, TEXT(">>> Current Weather: %s"), *CurrentWeather.ToString());
-    UE_LOG(Myth, Warning, TEXT(">>> Available Weather Types (%d):"), Controller->GetWeatherTypes().Num());
-
-    for (const auto &Type : Controller->GetWeatherTypes()) {
-        if (Type) {
-            UE_LOG(Myth, Warning, TEXT("    - %s"), *Type->Tag.ToString());
-        }
+    const auto &Catalog = Simulation->WeatherCatalog;
+    UE_LOG(Myth, Warning, TEXT(">>> Current Weather: %s (%s)"), *Simulation->Weather.Tag.ToString(),
+           *GetNameSafe(Catalog.GetAsset(Simulation->WeatherProjection.Current)));
+    UE_LOG(Myth, Warning, TEXT(">>> Available Weather Types (%d):"), Catalog.Num());
+    for (const UWeatherType *Type : Catalog.GetAssets()) {
+        const bool bTagTarget = Catalog.GetAsset(Catalog.FindTag(Type->Tag)) == Type;
+        UE_LOG(Myth, Warning, TEXT("    - %s (%s)%s"), *Type->Tag.ToString(), *Type->GetName(),
+               bTagTarget ? TEXT("") : TEXT(" [shared tag, reached by simulation]"));
     }
 }
 
 void UMythicCheatManager::MythSetWeather(const FString &WeatherTag) {
-    APlayerController *PC = GetOuterAPlayerController();
-    if (!PC) {
-        return;
-    }
-
-    UMythicEnvironmentSubsystem *EnvSys = PC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>();
-    if (!EnvSys) {
-        UE_LOG(Myth, Error, TEXT(">>> No Environment Subsystem"));
-        return;
-    }
-
-    FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName(*WeatherTag), false);
-    if (!Tag.IsValid()) {
-        UE_LOG(Myth, Error, TEXT(">>> Invalid tag '%s'. Use ListWeather."), *WeatherTag);
-        return;
-    }
-
-    EnvSys->SetTargetWeather(Tag);
-    UE_LOG(Myth, Warning, TEXT(">>> Weather target set to '%s'"), *WeatherTag);
+    Cheat_RequestWeather(GetOuterAPlayerController(), WeatherTag, false);
 }
 
 void UMythicCheatManager::MythSetWeatherInstant(const FString &WeatherTag) {
-    APlayerController *PC = GetOuterAPlayerController();
-    if (!PC) {
-        return;
-    }
-
-    UMythicEnvironmentSubsystem *EnvSys = PC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>();
-    if (!EnvSys) {
-        UE_LOG(Myth, Error, TEXT(">>> No Environment Subsystem"));
-        return;
-    }
-
-    FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName(*WeatherTag), false);
-    if (!Tag.IsValid()) {
-        UE_LOG(Myth, Error, TEXT(">>> Invalid tag '%s'. Use ListWeather."), *WeatherTag);
-        return;
-    }
-
-    EnvSys->SetWeatherInstantly(Tag);
-    UE_LOG(Myth, Warning, TEXT(">>> Weather set instantly to '%s'"), *WeatherTag);
+    Cheat_RequestWeather(GetOuterAPlayerController(), WeatherTag, true);
 }
-
 
 void UMythicCheatManager::MythSetTime(float Hour) {
     UMythicClockSubsystem *Clock = AuthorityClock(GetOuterAPlayerController());
@@ -2215,9 +2188,7 @@ FGameplayTagContainer Cheat_WorldTags(const APlayerController *PC) {
     FGameplayTagContainer Tags;
     const UGameInstance *GI = PC ? PC->GetGameInstance() : nullptr;
     if (const UMythicEnvironmentSubsystem *Env = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr) {
-        Tags.AddTag(Env->GetWeather());
-        Tags.AddTag(Env->GetDayTimeTag());
-        Tags.AddTag(Env->GetSeasonTag());
+        Env->AppendWorldTags(Tags);
     }
     return Tags;
 }

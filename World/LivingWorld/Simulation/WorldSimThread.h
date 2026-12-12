@@ -40,7 +40,8 @@ public:
         float InTickIntervalSeconds,
         FCriticalSection *InSimulationLock,
         UMythicSchemeEngine *InSchemeEngine = nullptr,
-        FMythicPlayerResourceDeltas *InPlayerResourceDeltas = nullptr
+        FMythicPlayerResourceDeltas *InPlayerResourceDeltas = nullptr,
+        class FMythicWeatherSimulation *InWeather = nullptr
         );
 
     void StartThread(double FirstTick);
@@ -91,6 +92,7 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicWorldClockFixture;
+    friend struct FMythicWeatherFixture;
 #endif
     enum class EStep : uint8 { Simulation, RecordsOnly };
     void SimTick(TOptional<double> Due = {}, EStep Step = EStep::Simulation);
@@ -123,6 +125,7 @@ private:
 
 
     UMythicCausalFabric *Fabric = nullptr;
+    FMythicWeatherSimulation *Weather = nullptr;
     UMythicFactionDatabase *FactionDB = nullptr;
     UMythicTerritoryGrid *TerritoryGrid = nullptr;
     class UMythicSettlementRegistry *SettlementRegistry = nullptr;

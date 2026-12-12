@@ -37,12 +37,8 @@ struct FScalarWeatherAttribute {
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     float MaxValue = 1.0f;
 
-    FCollectionScalarParameter ComputeScalarParameter(const FRandomStream &Stream) const {
-        FCollectionScalarParameter Value;
-        Value.DefaultValue = Stream.FRandRange(MinValue, MaxValue);
-        Value.ParameterName = Name;
-
-        return Value;
+    float Sample(const FRandomStream &Stream) const {
+        return Stream.FRandRange(MinValue, MaxValue);
     }
 };
 
@@ -75,15 +71,13 @@ struct FVectorWeatherAttribute {
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     FLinearColor MaxValue = FLinearColor::White;
 
-    FCollectionVectorParameter ComputeVectorParameter(const FRandomStream &Stream) const {
-        FCollectionVectorParameter Value;
+    FLinearColor Sample(const FRandomStream &Stream) const {
         // Constructor arguments may evaluate in a different order on another platform.
-        Value.DefaultValue.R = Stream.FRandRange(MinValue.R, MaxValue.R);
-        Value.DefaultValue.G = Stream.FRandRange(MinValue.G, MaxValue.G);
-        Value.DefaultValue.B = Stream.FRandRange(MinValue.B, MaxValue.B);
-        Value.DefaultValue.A = Stream.FRandRange(MinValue.A, MaxValue.A);
-        Value.ParameterName = Name;
-
+        FLinearColor Value;
+        Value.R = Stream.FRandRange(MinValue.R, MaxValue.R);
+        Value.G = Stream.FRandRange(MinValue.G, MaxValue.G);
+        Value.B = Stream.FRandRange(MinValue.B, MaxValue.B);
+        Value.A = Stream.FRandRange(MinValue.A, MaxValue.A);
         return Value;
     }
 };
@@ -107,17 +101,11 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Transition")
     FGameplayTag OnlyAllowTransitionToWeather;
 
-    // The month range this weather type can occur in
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Time", meta=(UIMin="1", UIMax="12"))
-    FInt32Interval MonthRange = FInt32Interval(1, 12);
-
-    // The minimum time this weather type can last
-    // No effect if used as a pre-weather, since the duration of this weather type will fit within the transition time to the target weather.
+    /** Minimum lifetime in calendar minutes after the sky settles. Raise it to keep this front longer before the next weather change. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Time")
     float MinDurationInMinutes = 25.0f;
 
-    // The maximum time this weather type can last
-    // No effect if used as a pre-weather, since the duration of this weather type will fit within the transition time to the target weather.
+    /** Maximum lifetime in calendar minutes, at least the minimum. Lower it to make the next change more predictable. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Time")
     float MaxDurationInMinutes = 60.0f;
 
@@ -171,68 +159,40 @@ USTRUCT()
 struct FMythicWindTarget {
     GENERATED_BODY()
 
-    UPROPERTY(SaveGame)
+    UPROPERTY()
     FLinearColor Position = FLinearColor::Transparent;
 
-    UPROPERTY(SaveGame)
+    UPROPERTY()
     bool bIsSet = false;
+
+    static bool IsFinite(const FLinearColor &Value) {
+        return FMath::IsFinite(Value.R) && FMath::IsFinite(Value.G) && FMath::IsFinite(Value.B) && FMath::IsFinite(Value.A);
+    }
+};
+
+template <typename T>
+struct TMythicWeatherParameter {
+    FName Name;
+    T DefaultValue;
+    T From;
+    T To;
+
+    bool operator==(FName Key) const { return Name == Key; }
 };
 
 USTRUCT(BlueprintType)
 struct FWeatherCycleInfo {
     GENERATED_BODY()
 
-    // If set, a transition is in progress. The controller interpolates values until complete.
-    UPROPERTY(BlueprintReadOnly, SaveGame, Category = "Time of Day Controller | Weather")
-    TSoftObjectPtr<UWeatherType> TransitionToWeather = nullptr;
+    UPROPERTY(BlueprintReadOnly, Category = "Time of Day Controller | Weather")
+    TSoftObjectPtr<UWeatherType> TransitionToWeather;
 
-    UPROPERTY(SaveGame)
-    TArray<FCollectionScalarParameter> TransitionToScalarValues = TArray<FCollectionScalarParameter>();
+    // Only parameters authored by weather participate. A missing endpoint uses the collection default.
+    TArray<TMythicWeatherParameter<float>> Scalars;
+    TArray<TMythicWeatherParameter<FLinearColor>> Vectors;
+    FVector2f FogDensity = FVector2f::ZeroVector;
+    FVector2f FogHeightFalloff = FVector2f::ZeroVector;
 
-    UPROPERTY(SaveGame)
-    TArray<FCollectionVectorParameter> TransitionToVectorValues = TArray<FCollectionVectorParameter>();
-
-    // Older saves omit this value and interpolate from the local collection.
-    UPROPERTY(SaveGame)
-    float WindSpeedAtStart = -1.0f;
-
-    UPROPERTY(SaveGame)
-    float TransitionLength = 15.0f;
-
-    UPROPERTY(SaveGame)
-    float FogDensity = 0.02f;
-
-    UPROPERTY(SaveGame)
-    float FogHeightFalloff = 0.2f;
-
-    UPROPERTY(SaveGame)
-    bool bSetInstantly = false;
-
-    UPROPERTY(SaveGame)
-    FTimespan StartTime;
-
-    FWeatherCycleInfo() {};
-
-    FWeatherCycleInfo(UWeatherType *SelectedWeather, FTimespan InStartTime, bool SetInstantly = false) {
-        FRandomStream Stream(GetTypeHash(InStartTime.GetTicks()));
-        TransitionLength = Stream.FRandRange(SelectedWeather->MinDurationInMinutes, SelectedWeather->MaxDurationInMinutes);
-        TransitionToWeather = SelectedWeather;
-        StartTime = InStartTime;
-
-        TransitionToScalarValues.Reserve(SelectedWeather->ScalarAttributes.Num());
-        TransitionToVectorValues.Reserve(SelectedWeather->VectorAttributes.Num());
-
-        for (const auto &ScalarAttribute : SelectedWeather->ScalarAttributes) {
-            TransitionToScalarValues.Add(ScalarAttribute.ComputeScalarParameter(Stream));
-        }
-
-        for (const auto &VectorAttribute : SelectedWeather->VectorAttributes) {
-            TransitionToVectorValues.Add(VectorAttribute.ComputeVectorParameter(Stream));
-        }
-
-        FogHeightFalloff = Stream.FRandRange(SelectedWeather->FogHeightFalloff.X, SelectedWeather->FogHeightFalloff.Y);
-        FogDensity = Stream.FRandRange(SelectedWeather->FogDensity.X, SelectedWeather->FogDensity.Y);
-
-        bSetInstantly = SetInstantly;
-    }
+    void Bind(const UMaterialParameterCollection &Collection, const TArray<TObjectPtr<UWeatherType>> &Assets);
+    void Sample(const UWeatherType &Weather, int32 Seed, bool bDestination);
 };

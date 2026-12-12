@@ -1,11 +1,15 @@
 
 #include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "Components/SplineComponent.h"
 #include "Engine/GameInstance.h"
-#include "NativeGameplayTags.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicDeveloperSettings.h"
-#include "UObject/UnrealType.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "UObject/StrongObjectPtr.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -17,8 +21,6 @@
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
 #endif
-
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_TEST_DANGER_CAPITAL, "Test.DangerMap.Capital");
 
 namespace MythicDangerMapTest {
     FMythicFactionId Faction(uint8 Index) {
@@ -34,72 +36,85 @@ namespace MythicDangerMapTest {
         return Cell;
     }
 
-    UMythicLivingWorldSubsystem *MakeLivingWorld() {
-        UGameInstance *GameInstance = NewObject<UGameInstance>(GetTransientPackage());
-        return NewObject<UMythicLivingWorldSubsystem>(GameInstance);
-    }
+    struct FAuthority {
+        TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
+        UWorld *World = nullptr;
+        UMythicLivingWorldSubsystem *Living = nullptr;
+        UMythicTerritoryGrid *Grid = nullptr;
+        UMythicFactionDatabase *Factions = nullptr;
+        const UMythicTerritoryGridSettings *Settings = nullptr;
+        TArray<FMythicFactionId> Nations;
 
-    UMythicTerritoryGrid *MakeGrid(UMythicLivingWorldSubsystem *LivingWorld, int32 Size, float CellWorldSize) {
-        UMythicTerritoryGridSettings *Settings = NewObject<UMythicTerritoryGridSettings>();
-        Settings->GridWidth = Size;
-        Settings->GridHeight = Size;
-        Settings->CellWorldSize = CellWorldSize;
-        UMythicTerritoryGrid *Grid = NewObject<UMythicTerritoryGrid>(LivingWorld);
-        Grid->Initialize(Settings);
-        return Grid;
-    }
-
-    /** Three registered factions, of which only A and B are at war. */
-    UMythicFactionDatabase *MakeFactions(UMythicLivingWorldSubsystem *LivingWorld, FMythicFactionId A, FMythicFactionId B) {
-        UMythicFactionDatabaseSettings *Settings = NewObject<UMythicFactionDatabaseSettings>();
-        Settings->MaxFactions = 4;
-        Settings->InitialFactions.SetNum(3);
-        UMythicFactionDatabase *Factions = NewObject<UMythicFactionDatabase>(LivingWorld);
-        Factions->Initialize(Settings);
-        Factions->SetRelationship(A, B, EMythicFactionRelation::Hostile);
-        Factions->CommitWrites();
-        return Factions;
-    }
-
-    /** The living world builds its grid and faction database in Initialize, which needs a world, so tests install their own. */
-    bool Install(FAutomationTestBase &Test, UMythicLivingWorldSubsystem *LivingWorld, const TCHAR *Field, UObject *Value) {
-        const FObjectProperty *Property = FindFProperty<FObjectProperty>(UMythicLivingWorldSubsystem::StaticClass(), Field);
-        if (!Test.TestNotNull(*FString::Printf(TEXT("the living world keeps %s in a reflected field"), Field), Property)) {
-            return false;
-        }
-        Property->SetObjectPropertyValue_InContainer(LivingWorld, Value);
-        return true;
-    }
-
-    /** Settlements built outside a world never ran BeginPlay, so the raster and governor are written after registering. */
-    int32 AddCapital(FAutomationTestBase &Test, UMythicLivingWorldSubsystem *LivingWorld, const FMythicCellCoord &Center,
-                     FMythicFactionId Governor, TConstArrayView<FMythicCellCoord> ExtraCells = {}) {
-        AMythicSettlement *Settlement = NewObject<AMythicSettlement>(GetTransientPackage());
-        LivingWorld->RegisterSettlement(Settlement);
-        UMythicSettlementRegistry *Registry = LivingWorld->GetSettlementRegistry();
-        if (!Test.TestNotNull(TEXT("registering a settlement creates the registry"), Registry)) {
-            return INDEX_NONE;
-        }
-        TArray<int32> Ids;
-        Registry->GetAllSettlementIds(Ids);
-        for (const int32 Id : Ids) {
-            if (Registry->GetSettlementActor(Id) != Settlement) {
-                continue;
+        ~FAuthority() {
+            if (World) {
+                DestroyOwnedAbilityTestWorld(Game.Get());
             }
-            FMythicSettlementData *Data = Registry->GetMutableSettlementData(Id);
-            Data->bIsCapital = true;
-            Data->CenterCell = Center;
-            Data->GoverningFaction = Governor;
-            for (int32 Y = Center.Y - 1; Y <= Center.Y + 1; ++Y) {
-                for (int32 X = Center.X - 1; X <= Center.X + 1; ++X) {
-                    Data->RasterizedCells.Add(FMythicCellCoord(X, Y));
+        }
+
+        bool Open(FAutomationTestBase &Test) {
+            Game->InitializeStandalone();
+            World = Game->GetWorld();
+            if (!Test.TestTrue(TEXT("standalone authority starts"), World && World->SetGameMode(FURL()))) {
+                return false;
+            }
+            World->InitializeActorsForPlay(FURL());
+            Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+            if (!Test.TestTrue(TEXT("the shipped simulation is running"), Living && Living->IsSystemActive() && Living->GetSettings())) {
+                return false;
+            }
+            Grid = Living->GetTerritoryGrid();
+            Factions = Living->GetFactionDatabase();
+            Settings = Living->GetSettings()->TerritorySettings.Get();
+            if (!Test.TestTrue(TEXT("the simulation owns the grid, factions and settlements"),
+                               Grid && Settings && Factions && Living->GetSettlementRegistry())) {
+                return false;
+            }
+            Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Data) {
+                if (Data.FactionTag.IsValid()) {
+                    Nations.Add(Id);
                 }
-            }
-            Data->RasterizedCells.Append(ExtraCells.GetData(), ExtraCells.Num());
-            return Id;
+            });
+            return Test.TestTrue(TEXT("the shipped factions include two rivals and a neutral neighbour"), Nations.Num() >= 3);
         }
-        return INDEX_NONE;
-    }
+
+        int32 Cells(float Distance) const {
+            return FMath::CeilToInt(Distance / Grid->GetCellSize());
+        }
+
+        int32 AddCapital(FAutomationTestBase &Test, FName Name, FMythicCellCoord Center, FMythicFactionId Governor = {},
+                         int32 HalfLength = 1) const {
+            AMythicSettlement *Town = World->SpawnActor<AMythicSettlement>();
+            if (!Test.TestNotNull(TEXT("the capital spawns on the authority"), Town)) {
+                return INDEX_NONE;
+            }
+            Town->SettlementTag = FGameplayTag::RequestGameplayTag(Name);
+            Town->bIsCapital = true;
+            FMythicFactionData Data;
+            if (Governor.IsValid() && Factions->GetFaction(Governor, Data)) {
+                Town->InitialFactionTag = Data.FactionTag;
+            }
+
+            // Put each edge between cell centres so the registered raster has a unique middle cell.
+            Town->SetActorLocation(Grid->CellToWorld(Center));
+            const double X = Grid->GetCellSize() * 1.5;
+            const double Y = Grid->GetCellSize() * (HalfLength + 0.5);
+            USplineComponent *Boundary = Town->GetBoundarySpline();
+            Boundary->SetSplinePoints({{-X, -Y, 0}, {X, -Y, 0}, {X, Y, 0}, {-X, Y, 0}}, ESplineCoordinateSpace::Local, false);
+            for (int32 Point = 0; Point < Boundary->GetNumberOfSplinePoints(); ++Point) {
+                Boundary->SetSplinePointType(Point, ESplinePointType::Linear, false);
+            }
+            Boundary->SetClosedLoop(true);
+            Town->DispatchBeginPlay();
+
+            const auto *Registered = Living->GetSettlementRegistry()->GetSettlementAtCell(Center);
+            if (!Test.TestTrue(TEXT("the settlement registered its actual footprint and governor"),
+                               Registered && Registered->CenterCell == Center && Registered->GoverningFaction == Governor
+                                   && Registered->SettlementTag == Town->SettlementTag && Registered->bIsCapital)) {
+                return INDEX_NONE;
+            }
+            return Registered->SettlementId;
+        }
+    };
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -247,50 +262,51 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDangerMapCapitalAnchorTest::RunTest(const FString &Parameters) {
-    using MythicDangerMapTest::AddCapital;
-
-    UMythicLivingWorldSubsystem *LivingWorld = MythicDangerMapTest::MakeLivingWorld();
-    UMythicTerritoryGrid *Grid = MythicDangerMapTest::MakeGrid(LivingWorld, 64, 5000.0f);
-    UMythicTerritoryGrid *FineGrid = MythicDangerMapTest::MakeGrid(LivingWorld, 128, 1000.0f);
-    const auto TierAt = [](const UMythicTerritoryGrid *Target, int32 X, int32 Y) {
-        return Target->GetCellDangerTier(FMythicCellCoord(X, Y));
+    MythicDangerMapTest::FAuthority Server;
+    if (!Server.Open(*this)) {
+        return false;
+    }
+    auto *Grid = Server.Grid;
+    const auto &Bands = Server.Settings->DangerTiers;
+    const int32 Low = Server.Cells(Bands.LowTierDistance);
+    const int32 District = Low + 1;
+    const FMythicCellCoord Center(1, District);
+    const FMythicCellCoord FarCorner(Grid->GetWidth() - 1, Grid->GetHeight() - 1);
+    const auto TierAt = [&](int32 X, int32 Y) {
+        return Grid->GetCellDangerTier({Center.X + X, Center.Y + Y});
     };
 
+    TestEqual(TEXT("with no capital the far corner is not frontier"), Grid->GetCellDangerTier(FarCorner), EMythicDangerTier::Safe);
+    if (Server.AddCapital(*this, TEXT("Settlement.IronHill"), Center, {}, District) == INDEX_NONE) {
+        return false;
+    }
+    TestEqual(TEXT("the capital centre is Safe"), TierAt(0, 0), EMythicDangerTier::Safe);
+    TestEqual(TEXT("the capital's edge is Safe"), TierAt(1, District), EMythicDangerTier::Safe);
+    TestEqual(TEXT("an outlying district stays Safe beyond the Low band"), TierAt(0, District), EMythicDangerTier::Safe);
+    TestEqual(TEXT("open ground at the same distance is Low"), TierAt(District, 0), EMythicDangerTier::Low);
+    TestEqual(TEXT("the cell before the Low band stays Safe"), TierAt(Low - 1, 0), EMythicDangerTier::Safe);
+    TestEqual(TEXT("the first Low cell reads Low"), TierAt(Low, 0), EMythicDangerTier::Low);
+    TestEqual(TEXT("the first Moderate cell reads Moderate"), TierAt(Server.Cells(Bands.ModerateTierDistance), 0), EMythicDangerTier::Moderate);
+    TestEqual(TEXT("the first High cell reads High"), TierAt(Server.Cells(Bands.HighTierDistance), 0), EMythicDangerTier::High);
+    TestEqual(TEXT("the first Extreme cell reads Extreme"), TierAt(Server.Cells(Bands.ExtremeTierDistance), 0), EMythicDangerTier::Extreme);
+    const int32 Diagonal = Server.Cells(Bands.ModerateTierDistance / UE_SQRT_2);
+    TestEqual(TEXT("diagonal distance also reaches Moderate"), TierAt(Diagonal, Diagonal), EMythicDangerTier::Moderate);
+    TestEqual(TEXT("the far corner is Extreme"), Grid->GetCellDangerTier(FarCorner), EMythicDangerTier::Extreme);
+
+    const FMythicCellCoord Claim(FarCorner.X - 1, FarCorner.Y);
+    Grid->SetCellPlayerOwned(Claim, true);
     Grid->CommitWrites();
-    TestEqual(TEXT("with no capital the far corner is not frontier"), TierAt(Grid, 63, 63), EMythicDangerTier::Safe);
+    TestEqual(TEXT("a player-owned cell is Safe in Extreme country"), Grid->GetCellDangerTier(Claim), EMythicDangerTier::Safe);
+    TestEqual(TEXT("the cell beside it is still Extreme"), Grid->GetCellDangerTier(FarCorner), EMythicDangerTier::Extreme);
 
-    AddExpectedError(TEXT("has no SettlementTag"), EAutomationExpectedErrorFlags::Contains, 2);
-    const FMythicCellCoord OutlyingDistrict[] = {FMythicCellCoord(4, 8)};
-    AddCapital(*this, LivingWorld, FMythicCellCoord(4, 4), FMythicFactionId(), OutlyingDistrict);
-    Grid->CommitWrites();
-    FineGrid->CommitWrites();
-
-    TestEqual(TEXT("the capital centre is Safe"), TierAt(Grid, 4, 4), EMythicDangerTier::Safe);
-    TestEqual(TEXT("the capital's edge is Safe"), TierAt(Grid, 5, 5), EMythicDangerTier::Safe);
-    TestEqual(TEXT("a capital district 200 m from the centre is Safe"), TierAt(Grid, 4, 8), EMythicDangerTier::Safe);
-    TestEqual(TEXT("open ground 200 m from the centre is Low"), TierAt(Grid, 8, 4), EMythicDangerTier::Low);
-    TestEqual(TEXT("100 m out is Safe"), TierAt(Grid, 6, 4), EMythicDangerTier::Safe);
-    TestEqual(TEXT("150 m out is Low"), TierAt(Grid, 7, 4), EMythicDangerTier::Low);
-    TestEqual(TEXT("400 m out is Moderate"), TierAt(Grid, 12, 4), EMythicDangerTier::Moderate);
-    TestEqual(TEXT("750 m out is High"), TierAt(Grid, 19, 4), EMythicDangerTier::High);
-    TestEqual(TEXT("1250 m out is Extreme"), TierAt(Grid, 29, 4), EMythicDangerTier::Extreme);
-    TestEqual(TEXT("300 m out on both axes is 424 m away, so Moderate"), TierAt(Grid, 10, 10), EMythicDangerTier::Moderate);
-    TestEqual(TEXT("the far corner is Extreme"), TierAt(Grid, 63, 63), EMythicDangerTier::Extreme);
-
-    TestEqual(TEXT("on 10 m cells, 140 m out is still Safe"), TierAt(FineGrid, 18, 4), EMythicDangerTier::Safe);
-    TestEqual(TEXT("on 10 m cells, 150 m out is Low"), TierAt(FineGrid, 19, 4), EMythicDangerTier::Low);
-
-    Grid->SetCellPlayerOwned(FMythicCellCoord(40, 40), true);
-    Grid->CommitWrites();
-    TestEqual(TEXT("a player-owned cell is Safe in Extreme country"), TierAt(Grid, 40, 40), EMythicDangerTier::Safe);
-    TestEqual(TEXT("the cell beside it is still Extreme"), TierAt(Grid, 41, 40), EMythicDangerTier::Extreme);
-
-    AddCapital(*this, LivingWorld, FMythicCellCoord(58, 58), FMythicFactionId());
-    Grid->CommitWrites();
-    TestEqual(TEXT("a capital registered later anchors its own surroundings"), TierAt(Grid, 60, 60), EMythicDangerTier::Safe);
-    TestEqual(TEXT("the far corner now measures from the nearer capital"), TierAt(Grid, 63, 63), EMythicDangerTier::Low);
-    TestEqual(TEXT("the first capital's surroundings are unchanged"), TierAt(Grid, 7, 4), EMythicDangerTier::Low);
-
+    const FMythicCellCoord Second(FarCorner.X - Low, FarCorner.Y - Low);
+    if (Server.AddCapital(*this, TEXT("Settlement.JoesVillage"), Second) == INDEX_NONE) {
+        return false;
+    }
+    TestEqual(TEXT("a capital registered later anchors its own surroundings"),
+              Grid->GetCellDangerTier({Second.X + 2, Second.Y}), EMythicDangerTier::Safe);
+    TestEqual(TEXT("the far corner now measures from the nearer capital"), Grid->GetCellDangerTier(FarCorner), EMythicDangerTier::Low);
+    TestEqual(TEXT("the first capital's surroundings are unchanged"), TierAt(Low, 0), EMythicDangerTier::Low);
     return true;
 }
 
@@ -300,39 +316,41 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDangerMapHostileGridTest::RunTest(const FString &Parameters) {
-    using MythicDangerMapTest::AddCapital;
-    using MythicDangerMapTest::Faction;
+    MythicDangerMapTest::FAuthority Server;
+    if (!Server.Open(*this)) {
+        return false;
+    }
+    const auto Home = Server.Nations[0];
+    const auto Bandits = Server.Nations[1];
+    const auto Traders = Server.Nations[2];
+    auto *Factions = Server.Factions;
+    Factions->SetRelationship(Home, Bandits, EMythicFactionRelation::Hostile);
+    Factions->SetRelationship(Home, Traders, EMythicFactionRelation::Neutral);
+    Factions->CommitWrites();
 
-    static constexpr uint8 Home = 0;
-    static constexpr uint8 Bandits = 1;
-    static constexpr uint8 Traders = 2;
-
-    UMythicLivingWorldSubsystem *LivingWorld = MythicDangerMapTest::MakeLivingWorld();
-    UMythicFactionDatabase *Factions = MythicDangerMapTest::MakeFactions(LivingWorld, Faction(Home), Faction(Bandits));
-    if (!MythicDangerMapTest::Install(*this, LivingWorld, TEXT("FactionDB"), Factions)
-        || !TestTrue(TEXT("the living world serves the test's faction database"), LivingWorld->GetFactionDatabase() == Factions)) {
+    auto *Grid = Server.Grid;
+    const FMythicCellCoord First(1, 1);
+    const FMythicCellCoord Second(Grid->GetWidth() - 2, Grid->GetHeight() - 2);
+    if (Server.AddCapital(*this, TEXT("Settlement.IronHill"), First, Home) == INDEX_NONE
+        || Server.AddCapital(*this, TEXT("Settlement.JoesVillage"), Second, Bandits) == INDEX_NONE) {
         return false;
     }
 
-    UMythicTerritoryGrid *Grid = MythicDangerMapTest::MakeGrid(LivingWorld, 64, 5000.0f);
-    AddExpectedError(TEXT("has no SettlementTag"), EAutomationExpectedErrorFlags::Contains, 2);
-    AddCapital(*this, LivingWorld, FMythicCellCoord(4, 4), Faction(Home));
-    AddCapital(*this, LivingWorld, FMythicCellCoord(58, 58), Faction(Bandits));
-
-    const FMythicCellCoord BanditCamp(6, 5);
-    const FMythicCellCoord BorderField(6, 4);
-    const FMythicCellCoord QuietField(6, 3);
-    const FMythicCellCoord DiagonalField(7, 4);
-    const FMythicCellCoord TradePost(4, 7);
-    const FMythicCellCoord HomeOutpost(56, 58);
-    const FMythicCellCoord BanditField(58, 56);
-    Grid->SetCellInfluence(BanditCamp, Faction(Bandits), 0.6f);
-    Grid->SetCellInfluence(BorderField, Faction(Home), 1.0f);
-    Grid->SetCellInfluence(QuietField, Faction(Home), 1.0f);
-    Grid->SetCellInfluence(DiagonalField, Faction(Home), 1.0f);
-    Grid->SetCellInfluence(TradePost, Faction(Traders), 1.0f);
-    Grid->SetCellInfluence(HomeOutpost, Faction(Home), 1.0f);
-    Grid->SetCellInfluence(BanditField, Faction(Bandits), 1.0f);
+    const int32 Low = Server.Cells(Server.Settings->DangerTiers.LowTierDistance);
+    const FMythicCellCoord BorderField(First.X + Low - 1, First.Y);
+    const FMythicCellCoord BanditCamp(BorderField.X, BorderField.Y + 1);
+    const FMythicCellCoord QuietField(BorderField.X, BorderField.Y - 1);
+    const FMythicCellCoord DiagonalField(BorderField.X + 1, BorderField.Y);
+    const FMythicCellCoord TradePost(First.X, First.Y + Low);
+    const FMythicCellCoord HomeOutpost(Second.X - 2, Second.Y);
+    const FMythicCellCoord BanditField(Second.X, Second.Y - 2);
+    Grid->SetCellInfluence(BanditCamp, Bandits, 0.6f);
+    Grid->SetCellInfluence(BorderField, Home, 1.0f);
+    Grid->SetCellInfluence(QuietField, Home, 1.0f);
+    Grid->SetCellInfluence(DiagonalField, Home, 1.0f);
+    Grid->SetCellInfluence(TradePost, Traders, 1.0f);
+    Grid->SetCellInfluence(HomeOutpost, Home, 1.0f);
+    Grid->SetCellInfluence(BanditField, Bandits, 1.0f);
     Grid->CommitWrites();
 
     TestEqual(TEXT("a bandit camp beside the home capital is Moderate"),
@@ -341,7 +359,7 @@ bool FMythicDangerMapHostileGridTest::RunTest(const FString &Parameters) {
               Grid->GetCellDangerTier(BorderField), EMythicDangerTier::Low);
     TestEqual(TEXT("a home field away from the camp stays Safe"),
               Grid->GetCellDangerTier(QuietField), EMythicDangerTier::Safe);
-    TestEqual(TEXT("a diagonal neighbour is not a border, so 150 m out stays Low"),
+    TestEqual(TEXT("a diagonal neighbour is not a border, so the edge of the Low band stays Low"),
               Grid->GetCellDangerTier(DiagonalField), EMythicDangerTier::Low);
     TestEqual(TEXT("a faction at peace with the capital holds ground without raising it"),
               Grid->GetCellDangerTier(TradePost), EMythicDangerTier::Low);
@@ -357,7 +375,7 @@ bool FMythicDangerMapHostileGridTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("unheld ground is not"), Grid->IsContestedBorder(FMythicCellCoord(30, 30)));
     TestFalse(TEXT("off the grid is not"), Grid->IsContestedBorder(FMythicCellCoord(-1, -1)));
 
-    Factions->SetRelationship(Faction(Home), Faction(Bandits), EMythicFactionRelation::Neutral);
+    Factions->SetRelationship(Home, Bandits, EMythicFactionRelation::Neutral);
     Factions->CommitWrites();
     TestEqual(TEXT("peace calms the camp without waiting for a territory commit"),
               Grid->GetCellDangerTier(BanditCamp), EMythicDangerTier::Safe);
@@ -373,23 +391,18 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDangerMapRegistrationPublishesTest::RunTest(const FString &Parameters) {
-    UMythicLivingWorldSubsystem *LivingWorld = MythicDangerMapTest::MakeLivingWorld();
-    UMythicTerritoryGrid *Grid = MythicDangerMapTest::MakeGrid(LivingWorld, 64, 5000.0f);
-    if (!MythicDangerMapTest::Install(*this, LivingWorld, TEXT("TerritoryGrid"), Grid)
-        || !TestTrue(TEXT("the living world serves the test's grid"), LivingWorld->GetTerritoryGrid() == Grid)) {
+    MythicDangerMapTest::FAuthority Server;
+    if (!Server.Open(*this)) {
         return false;
     }
-
-    AddExpectedError(TEXT("has no SettlementTag"), EAutomationExpectedErrorFlags::Contains, 2);
-    MythicDangerMapTest::AddCapital(*this, LivingWorld, FMythicCellCoord(4, 4), FMythicFactionId());
-    const FMythicCellCoord FarCorner(63, 63);
-    TestEqual(TEXT("a capital written after its registration is not yet published"),
-              Grid->GetCellDangerTier(FarCorner), EMythicDangerTier::Safe);
-
-    LivingWorld->RegisterSettlement(NewObject<AMythicSettlement>(GetTransientPackage()));
-    TestEqual(TEXT("registering a settlement with no governor publishes the capital at once"),
+    auto *Grid = Server.Grid;
+    const FMythicCellCoord FarCorner(Grid->GetWidth() - 1, Grid->GetHeight() - 1);
+    TestEqual(TEXT("without a capital the far corner is Safe"), Grid->GetCellDangerTier(FarCorner), EMythicDangerTier::Safe);
+    if (Server.AddCapital(*this, TEXT("Settlement.IronHill"), {1, 1}) == INDEX_NONE) {
+        return false;
+    }
+    TestEqual(TEXT("registration with no governor publishes the capital before the next tick"),
               Grid->GetCellDangerTier(FarCorner), EMythicDangerTier::Extreme);
-
     return true;
 }
 
@@ -399,52 +412,48 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDangerMapLoadRestoresGovernorTest::RunTest(const FString &Parameters) {
-    using MythicDangerMapTest::Faction;
-
-    static constexpr uint8 Home = 0;
-    static constexpr uint8 Bandits = 1;
-
-    UMythicLivingWorldSubsystem *LivingWorld = MythicDangerMapTest::MakeLivingWorld();
-    UMythicFactionDatabase *Factions = MythicDangerMapTest::MakeFactions(LivingWorld, Faction(Home), Faction(Bandits));
-    UMythicTerritoryGrid *Grid = MythicDangerMapTest::MakeGrid(LivingWorld, 64, 5000.0f);
-    if (!MythicDangerMapTest::Install(*this, LivingWorld, TEXT("FactionDB"), Factions)
-        || !MythicDangerMapTest::Install(*this, LivingWorld, TEXT("TerritoryGrid"), Grid)) {
+    MythicDangerMapTest::FAuthority Server;
+    if (!Server.Open(*this)) {
+        return false;
+    }
+    const auto Home = Server.Nations[0];
+    const auto Bandits = Server.Nations[1];
+    Server.Factions->SetRelationship(Home, Bandits, EMythicFactionRelation::Hostile);
+    Server.Factions->CommitWrites();
+    const FMythicCellCoord Center(1, 1);
+    const int32 CapitalId = Server.AddCapital(*this, TEXT("Settlement.IronHill"), Center, Home);
+    if (CapitalId == INDEX_NONE) {
         return false;
     }
 
-    AddExpectedError(TEXT("has no SettlementTag"), EAutomationExpectedErrorFlags::Contains, 1);
-    const int32 CapitalId = MythicDangerMapTest::AddCapital(*this, LivingWorld, FMythicCellCoord(4, 4), Faction(Home));
-    FMythicSettlementData *Capital =
-        CapitalId == INDEX_NONE ? nullptr : LivingWorld->GetSettlementRegistry()->GetMutableSettlementData(CapitalId);
-    if (!TestNotNull(TEXT("the capital is registered"), Capital)) {
-        return false;
-    }
-    Capital->SettlementTag = TAG_TEST_DANGER_CAPITAL;
-
-    const FMythicCellCoord BanditCamp(6, 5);
-    Grid->SetCellInfluence(BanditCamp, Faction(Bandits), 1.0f);
+    auto *Grid = Server.Grid;
+    const FMythicCellCoord BanditCamp(Center.X + 2, Center.Y + 1);
+    Grid->SetCellInfluence(BanditCamp, Bandits, 1.0f);
     Grid->CommitWrites();
     TestEqual(TEXT("a bandit camp beside the home capital is Moderate"),
               Grid->GetCellDangerTier(BanditCamp), EMythicDangerTier::Moderate);
 
     TArray<uint8> Saved;
     FMemoryWriter Writer(Saved);
-    LivingWorld->SaveLivingWorld(Writer);
+    Server.Living->SaveLivingWorld(Writer);
     if (!TestFalse(TEXT("the living world saves"), Writer.IsError())) {
         return false;
     }
 
-    LivingWorld->TransferSettlement(CapitalId, Faction(Bandits));
+    Server.Living->TransferSettlement(CapitalId, Bandits);
     Grid->CommitWrites();
     TestEqual(TEXT("once the bandits hold the capital their camp is home ground"),
               Grid->GetCellDangerTier(BanditCamp), EMythicDangerTier::Safe);
 
     FMemoryReader Reader(Saved);
-    LivingWorld->LoadLivingWorld(Reader);
-    TestFalse(TEXT("the living world loads"), Reader.IsError());
-    TestEqual(TEXT("a load hands the capital back to its saved governor, so the camp is enemy ground again"),
+    Server.Living->LoadLivingWorld(Reader);
+    if (!TestTrue(TEXT("the complete world save loads"), !Reader.IsError() && Reader.AtEnd())) {
+        return false;
+    }
+    const auto *Restored = Server.Living->GetSettlementRegistry()->GetSettlementAtCell(Center);
+    TestTrue(TEXT("the saved governor is restored"), Restored && Restored->GoverningFaction == Home);
+    TestEqual(TEXT("the restored governor makes the camp enemy ground again"),
               Grid->GetCellDangerTier(BanditCamp), EMythicDangerTier::Moderate);
-
     return true;
 }
 
@@ -488,4 +497,6 @@ bool FMythicDangerMapSettingsValidationTest::RunTest(const FString &Parameters) 
 
     return true;
 }
+#endif
+
 #endif

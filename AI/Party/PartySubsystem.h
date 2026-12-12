@@ -10,6 +10,7 @@
 
 class AMythicNPCCharacter;
 class UMythicCausalFabric;
+class UMythicClockSubsystem;
 class UMythicLivingWorldSubsystem;
 class UMythicSocialGraph;
 class UMythicLivingWorldSettings;
@@ -18,7 +19,6 @@ class APawn;
 class AActor;
 struct FMythicMoralAction;
 struct FMythicBelief;
-class AMythicEnvironmentController;
 
 UCLASS()
 class MYTHIC_API UMythicPartySubsystem : public UWorldSubsystem {
@@ -85,13 +85,8 @@ public:
     virtual void Serialize(FArchive &Ar) override;
 
 private:
-    UFUNCTION()
-    void OnEnvironmentControllerRegistered(AMythicEnvironmentController *Controller);
-    UFUNCTION()
     void OnDaytimeChanged(EDayTime PrevDayTime, EDayTime NewDayTime);
-    void BindEnvironmentController(AMythicEnvironmentController *Controller);
-    TWeakObjectPtr<AMythicEnvironmentController> BoundEnvController;
-
+    TWeakObjectPtr<UMythicClockSubsystem> BoundClock;
 
     void PropagateBeliefs(const FString &PlayerKey);
 

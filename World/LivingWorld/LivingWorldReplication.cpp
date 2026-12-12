@@ -1,4 +1,3 @@
-#include "LivingWorldReplication.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -32,6 +31,7 @@ void AMythicLivingWorldReplicator::BeginPlay() {
                 if (UMythicLivingWorldSubsystem *Sub = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
                     ClientSubsystem = Sub;
                     Sub->RegisterClientReplicator(this);
+                    OnRep_Weather();
                 }
             }
         }
@@ -46,6 +46,18 @@ void AMythicLivingWorldReplicator::EndPlay(const EEndPlayReason::Type EndPlayRea
     }
     ClientSubsystem.Reset();
     Super::EndPlay(EndPlayReason);
+}
+
+void AMythicLivingWorldReplicator::PublishWeather(const FMythicWeatherProjection &State) {
+    check(HasAuthority());
+    Weather = State;
+    ForceNetUpdate();
+}
+
+void AMythicLivingWorldReplicator::OnRep_Weather() {
+    if (auto *Subsystem = ClientSubsystem.Get()) {
+        Subsystem->ApplyWeather(Weather);
+    }
 }
 
 void AMythicLivingWorldReplicator::NotifyClientProxiesChanged() {
@@ -128,6 +140,7 @@ void AMythicLivingWorldReplicator::GetLifetimeReplicatedProps(TArray<FLifetimePr
     DOREPLIFETIME(AMythicLivingWorldReplicator, TerritoryProxies);
     DOREPLIFETIME(AMythicLivingWorldReplicator, EncounterProxies);
     DOREPLIFETIME(AMythicLivingWorldReplicator, SettlementProxies);
+    DOREPLIFETIME(AMythicLivingWorldReplicator, Weather);
 }
 
 bool AMythicLivingWorldReplicator::TerritoryProxyNeedsUpdate(const FMythicTerritoryProxyItem &Existing, FMythicFactionId NewFaction, uint8 NewContestedLevel) {

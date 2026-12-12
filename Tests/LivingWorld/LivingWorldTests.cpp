@@ -54,6 +54,7 @@
 #include "UObject/UnrealType.h"
 #include "World/EnvironmentController/MythicEnvironmentController.h"
 #include "World/EnvironmentController/EnvironmentTypes.h"
+#include "World/LivingWorld/Simulation/MythicWeatherCatalog.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Player/MythicCharacter.h"
@@ -1490,35 +1491,32 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicWeatherCanTransitionTest::RunTest(const FString &Parameters) {
-    const FGameplayTag TagA = GAS_STATE_DEAD;
-    const FGameplayTag TagB = GAS_STATE_DOWNED;
-    TestTrue(TEXT("test tags resolve + differ (prerequisite)"), TagA.IsValid() && TagB.IsValid() && TagA != TagB);
-    if (!(TagA.IsValid() && TagB.IsValid() && TagA != TagB)) {
+    FMythicWeatherCatalog Catalog;
+    if (!TestTrue(TEXT("the shipped weather graph compiles"), Catalog.Initialize())) {
         return false;
     }
-
-    UWeatherType *A = NewObject<UWeatherType>();
-    UWeatherType *B = NewObject<UWeatherType>();
-    A->Tag = TagA;
-    B->Tag = TagB;
-
-    TestTrue(TEXT("unrestricted → allowed"), A->CanTransitionTo(*B));
-
-    A->OnlyAllowTransitionToWeather = TagB;
-    TestTrue(TEXT("post-lock: matching target allowed"), A->CanTransitionTo(*B));
-    A->OnlyAllowTransitionToWeather = TagA;
-    TestFalse(TEXT("post-lock: non-matching target blocked"), A->CanTransitionTo(*B));
-    A->OnlyAllowTransitionToWeather = FGameplayTag();
-
-    B->OnlyAllowTransitionFromWeather = TagA;
-    TestTrue(TEXT("pre-lock: matching current allowed"), A->CanTransitionTo(*B));
-    B->OnlyAllowTransitionFromWeather = TagB;
-    TestFalse(TEXT("pre-lock: non-matching current blocked"), A->CanTransitionTo(*B));
-
-    A->OnlyAllowTransitionToWeather = TagB;
-    B->OnlyAllowTransitionFromWeather = TagB;
-    TestTrue(TEXT("post-lock precedence over pre-lock"), A->CanTransitionTo(*B));
-
+    bool bHasIndirectRoute = false;
+    for (int32 From = 0; From < Catalog.Num(); ++From) {
+        for (int32 Target = 0; Target < Catalog.Num(); ++Target) {
+            int32 Current = From;
+            for (int32 Steps = 0; Steps < Catalog.Num() && Current != Target; ++Steps) {
+                const int32 Next = Catalog.NextToward(Current, Target);
+                const UWeatherType *Asset = Catalog.GetAsset(Next);
+                if (!TestTrue(TEXT("each step follows the authored restriction"),
+                              Asset && Catalog.GetAsset(Current)->CanTransitionTo(*Asset))) {
+                    return false;
+                }
+                if (Next != Target) {
+                    bHasIndirectRoute = true;
+                    TestFalse(TEXT("an indirect route is only needed when a direct change is blocked"),
+                              Catalog.GetAsset(Current)->CanTransitionTo(*Catalog.GetAsset(Target)));
+                }
+                Current = Next;
+            }
+            TestEqual(TEXT("the route reaches its exact weather asset without looping"), Current, Target);
+        }
+    }
+    TestTrue(TEXT("the shipped graph exercises intermediate skies"), bHasIndirectRoute);
     return true;
 }
 

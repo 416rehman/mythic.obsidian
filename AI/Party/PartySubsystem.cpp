@@ -27,8 +27,6 @@
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
 #include "GameFramework/PlayerController.h"
-#include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
-#include "World/EnvironmentController/MythicEnvironmentController.h"
 
 DEFINE_LOG_CATEGORY(LogMythParty);
 
@@ -89,39 +87,23 @@ void UMythicPartySubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     MaxBeliefPropagationHops = Knowledge->MaxBeliefPropagationHops;
 
     UE_LOG(LogMythParty, Log, TEXT("PartySubsystem initialized: MaxPartySize=%d"), MaxPartySize);
-    if (UMythicEnvironmentSubsystem *EnvSubsystem = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-        if (AMythicEnvironmentController *Controller = EnvSubsystem->GetEnvironmentController()) {
-            BindEnvironmentController(Controller);
-        }
-        else {
-            EnvSubsystem->OnEnvironmentControllerRegisterDelegate.AddUniqueDynamic(
-                this, &UMythicPartySubsystem::OnEnvironmentControllerRegistered);
-        }
+    if (UMythicClockSubsystem *Clock = InWorld.GetSubsystem<UMythicClockSubsystem>()) {
+        BoundClock = Clock;
+        Clock->OnDayPhaseChanged.AddUObject(this, &ThisClass::OnDaytimeChanged);
     }
 }
 
 void UMythicPartySubsystem::Deinitialize() {
-    if (AMythicEnvironmentController *Controller = BoundEnvController.Get()) {
-        Controller->DayTimeChangeDelegate.RemoveDynamic(this, &UMythicPartySubsystem::OnDaytimeChanged);
+    if (UMythicClockSubsystem *Clock = BoundClock.Get()) {
+        Clock->OnDayPhaseChanged.RemoveAll(this);
     }
-    BoundEnvController.Reset();
+    BoundClock.Reset();
     PlayerParties.Empty();
     if (CompanionRebuildTickHandle.IsValid()) {
         FTSTicker::GetCoreTicker().RemoveTicker(CompanionRebuildTickHandle);
         CompanionRebuildTickHandle.Reset();
     }
     Super::Deinitialize();
-}
-
-void UMythicPartySubsystem::OnEnvironmentControllerRegistered(AMythicEnvironmentController *Controller) {
-    if (Controller) {
-        BindEnvironmentController(Controller);
-    }
-}
-
-void UMythicPartySubsystem::BindEnvironmentController(AMythicEnvironmentController *Controller) {
-    BoundEnvController = Controller;
-    Controller->DayTimeChangeDelegate.AddUniqueDynamic(this, &UMythicPartySubsystem::OnDaytimeChanged);
 }
 
 void UMythicPartySubsystem::OnDaytimeChanged(EDayTime PrevDayTime, EDayTime NewDayTime) {

@@ -17,7 +17,7 @@ class MYTHIC_API UMythicEnvironmentSubsystem : public UGameInstanceSubsystem {
 
 private:
     UPROPERTY()
-    AMythicEnvironmentController *EnvironmentController;
+    TWeakObjectPtr<AMythicEnvironmentController> EnvironmentController;
 
 public:
 
@@ -64,14 +64,17 @@ public:
     bool IsWeatherPaused();
 
 
-    // Set the target weather type to transition to. Will influence the weather processing to eventually transition to the target weather type
-    // The OnTargetWeatherReached event is called when the target weather is reached
-    UFUNCTION(BlueprintCallable, Category="Environment")
+    /** Request a path through the authored transitions. The presenter signals arrival at the requested weather. */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Environment")
     void SetTargetWeather(FGameplayTag TargetWeather);
 
     // Sets weather instantly
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Environment")
     void SetWeatherInstantly(FGameplayTag Weather);
+
+    /** Submit the wind marker's world position in centimetres. The origin is a valid target. */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Environment")
+    void SetWindTargetPosition(FVector WorldPosition);
 
     // Pause weather so it will stay at the current weather type
     // SERVER ONLY

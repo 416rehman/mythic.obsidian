@@ -7,6 +7,7 @@
 #include "Factions/FactionDatabase.h"
 #include "GameFramework/Info.h"
 #include "World/LivingWorld/Encounters/EncounterTemplate.h"
+#include "World/LivingWorld/Simulation/MythicWeatherState.h"
 #include "LivingWorldReplication.generated.h"
 
 
@@ -232,7 +233,14 @@ public:
     const TArray<FMythicSettlementProxyItem> &GetAllSettlementProxies() const { return SettlementProxies.Items; }
 
     void NotifyClientProxiesChanged();
+    void PublishWeather(const FMythicWeatherProjection &State);
 
 private:
+    UPROPERTY(ReplicatedUsing = OnRep_Weather)
+    FMythicWeatherProjection Weather;
+
+    UFUNCTION()
+    void OnRep_Weather();
+
     TWeakObjectPtr<class UMythicLivingWorldSubsystem> ClientSubsystem;
 };

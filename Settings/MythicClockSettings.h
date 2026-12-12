@@ -167,8 +167,12 @@ public:
         return FTimespan::FromDays(FMath::Max(1, DaysPerSeason));
     }
 
+    static ESeason SeasonAt(double ElapsedSeconds, double SeasonSeconds) {
+        return static_cast<ESeason>(FMath::FloorToInt64(ElapsedSeconds / SeasonSeconds) % SeasonCount);
+    }
+
     ESeason GetSeason(FTimespan Calendar) const {
-        return static_cast<ESeason>((Calendar.GetDays() / FMath::Max(1, DaysPerSeason)) % SeasonCount);
+        return SeasonAt(Calendar.GetTotalSeconds(), GetSeasonLength().GetTotalSeconds());
     }
 
     float GetMoonPhase(FTimespan Calendar) const {

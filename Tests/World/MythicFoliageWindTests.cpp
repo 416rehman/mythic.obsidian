@@ -2,18 +2,35 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Async/Async.h"
+#include "Components/ExponentialHeightFogComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/ExponentialHeightFog.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Settings/MythicClockSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/EnvironmentController/MythicEnvironmentController.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Survival/MythicSurvivalComponent.h"
+
+struct FMythicWeatherFixture {
+    static void StopAutomaticTicks(UMythicLivingWorldSubsystem &Living) {
+        Living.SimThread->StopThread();
+    }
+
+    static void Step(UMythicLivingWorldSubsystem &Living, double Time) {
+        Async(EAsyncExecution::ThreadPool, [Sim = Living.SimThread.Get(), Time] { Sim->SimTick(Time); }).Get();
+        Living.AdoptWeather();
+    }
+};
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicFoliageWindTest, "Mythic.World.FoliageWind",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -23,69 +40,34 @@ bool FMythicFoliageWindTest::RunTest(const FString &Parameters) {
     Instance->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Instance); };
     UWorld *World = Instance->GetWorld();
-    UMaterialParameterCollection *MPC = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/Game/Mythic/World/Weather/MPC_Weather.MPC_Weather"));
-    UWeatherType *Rain = LoadObject<UWeatherType>(nullptr, TEXT("/Game/Mythic/World/Weather/WeatherTypes/Weather_Rain.Weather_Rain"));
-    if (!TestNotNull(TEXT("game world"), World) || !TestNotNull(TEXT("authored wind collection"), MPC)
-        || !TestNotNull(TEXT("authored rain weather"), Rain)) {
+    if (!TestTrue(TEXT("the game world starts on authority"), World && World->SetGameMode(FURL()))) {
         return false;
     }
-    AMythicEnvironmentController *Controller = World->SpawnActor<AMythicEnvironmentController>();
-    if (!TestNotNull(TEXT("weather controller"), Controller)) {
+    World->InitializeActorsForPlay(FURL());
+    auto *Env = Instance->GetSubsystem<UMythicEnvironmentSubsystem>();
+    auto *LivingWorld = Instance->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    const auto *Settings = GetDefault<UMythicWorldSimulationSettings>();
+    if (!TestTrue(TEXT("simulation and Clock ready"), Env && Clock && LivingWorld && LivingWorld->IsSystemActive())) {
         return false;
     }
-    Controller->WeatherMPC = MPC;
-    Controller->BindWindCollection();
-    UMaterialParameterCollectionInstance *Collection = World->GetParameterCollectionInstance(MPC);
-    const FName TargetName(TEXT("WindTargetPosition"));
-    const FName SpeedName(TEXT("WindSpeed"));
-    const FLinearColor Marker(4200.0f, -1000.0f, 0.0f);
-    Collection->SetVectorParameterValue(TargetName, Marker);
-    TestTrue(TEXT("a material write from a placed wind target updates the replicated snapshot"),
-        Controller->WindTarget.bIsSet && Controller->WindTarget.Position == Marker);
-    Controller->SetWindTargetPosition(FLinearColor::Black);
-    FLinearColor Applied;
-    TestTrue(TEXT("a target at world origin remains a valid explicit target"),
-        Collection->GetVectorParameterValue(TargetName, Applied) && Applied == FLinearColor::Black && Controller->WindTarget.bIsSet);
+    FMythicWeatherFixture::StopAutomaticTicks(*LivingWorld);
+    const auto Step = [&] { FMythicWeatherFixture::Step(*LivingWorld, Clock->GetWorldTime()); };
+    UWeatherType *Rain = Env->GetWeatherTypeByTag(Environment_Weather_Rain);
+    UWeatherType *Clear = Env->GetWeatherTypeByTag(Environment_Weather_Clear);
+    if (!TestNotNull(TEXT("authored rain"), Rain) || !TestNotNull(TEXT("authored clear"), Clear)) {
+        return false;
+    }
 
-    Collection->SetScalarParameterValue(SpeedName, 0.2f);
-    FWeatherCycleInfo Cycle(Rain, Controller->GetTimespan());
-    const FWeatherCycleInfo Replay(Rain, Cycle.StartTime);
-    TestEqual(TEXT("the same weather start produces the same duration"), Replay.TransitionLength, Cycle.TransitionLength);
-    TestEqual(TEXT("the same weather start produces the same fog"), Replay.FogDensity, Cycle.FogDensity);
-    for (int32 Index = 0; Index < Cycle.TransitionToScalarValues.Num(); ++Index) {
-        TestEqual(TEXT("the weather replay restores scalar parameters"),
-            Replay.TransitionToScalarValues[Index].DefaultValue, Cycle.TransitionToScalarValues[Index].DefaultValue);
-    }
-    for (int32 Index = 0; Index < Cycle.TransitionToVectorValues.Num(); ++Index) {
-        TestEqual(TEXT("the weather replay restores vector parameters"),
-            Replay.TransitionToVectorValues[Index].DefaultValue, Cycle.TransitionToVectorValues[Index].DefaultValue);
-    }
-    for (auto &Scalar : Cycle.TransitionToScalarValues) {
-        if (Scalar.ParameterName == SpeedName) {
-            Scalar.DefaultValue = 0.8f;
-        }
-    }
-    Controller->SetWeatherTransition(Cycle);
-    TestEqual(TEXT("the server keeps the starting speed of the transition for joining clients"),
-        Controller->WeatherTransition.WindSpeedAtStart, 0.2f);
-    Controller->WeatherTransition.StartTime -= FTimespan::FromMinutes(Controller->TransitionDurationInMins * 0.5);
-    Collection->SetScalarParameterValue(SpeedName, 0.0f);
-    Controller->ApplyWeatherVisuals(Rain);
-    float AppliedSpeed = 0.0f;
-    TestTrue(TEXT("applying a halfway snapshot recovers the in-progress wind on a fresh collection"),
-        Collection->GetScalarParameterValue(SpeedName, AppliedSpeed) && FMath::IsNearlyEqual(AppliedSpeed, 0.5f));
-
-    UMythicEnvironmentSubsystem *Env = Instance->GetSubsystem<UMythicEnvironmentSubsystem>();
-    UMythicLivingWorldSubsystem *LivingWorld = Instance->GetSubsystem<UMythicLivingWorldSubsystem>();
-    if (!TestNotNull(TEXT("environment"), Env) || !TestNotNull(TEXT("living world"), LivingWorld)) {
-        return false;
-    }
-    Env->SetEnvironmentController(Controller);
-    Controller->WeatherTransition.bSetInstantly = true;
-    Controller->HandleWeatherTransition();
+    const FVector MarkerPosition = FVector::ForwardVector;
+    const FLinearColor Marker(MarkerPosition);
+    Env->SetWeatherInstantly(Rain->Tag);
+    Env->SetWindTargetPosition(MarkerPosition);
+    Step();
+    const auto &Projection = LivingWorld->WeatherProjection;
+    TestTrue(TEXT("a wind marker needs no presenter or material"), Projection.Wind.bIsSet && Projection.Wind.Position == Marker);
     TestEqual(TEXT("the world owns the completed weather"), LivingWorld->Weather.Tag, Rain->Tag);
     TestEqual(TEXT("witness visibility follows the same weather"), LivingWorld->Weather.bImpairsPerception, Rain->bImpairsPerception);
-    Env->SetEnvironmentController(nullptr);
     TestTrue(TEXT("rain persists without a presenter"), Env->MatchesWeather(Environment_Weather_Rain));
     TestTrue(TEXT("weather matches its parent tag"), Env->MatchesWeather(Environment_Weather));
     TestFalse(TEXT("rain is not snow"), Env->MatchesWeather(Environment_Weather_Snow));
@@ -97,6 +79,96 @@ bool FMythicFoliageWindTest::RunTest(const FString &Parameters) {
     Env->AppendWorldTags(WorldTags);
     TestTrue(TEXT("encounters and perks receive all three tags without a presenter"),
         WorldTags.HasTag(Environment_Weather_Rain) && WorldTags.HasTag(Environment_Time) && WorldTags.HasTag(Environment_Season));
+
+    auto *Fog = World->SpawnActor<AExponentialHeightFog>();
+    if (!TestNotNull(TEXT("scene fog"), Fog)) {
+        return false;
+    }
+    const auto SpawnPresenter = [&]() {
+        auto *Presenter = World->SpawnActor<AMythicEnvironmentController>();
+        if (Presenter) {
+            Presenter->ExponentialHeightFog = Fog;
+            Presenter->DispatchBeginPlay();
+        }
+        return Presenter;
+    };
+    auto *Controller = SpawnPresenter();
+    if (!TestTrue(TEXT("presenter binds the shipped collection"), Controller && Controller->WindCollection.IsValid())) {
+        return false;
+    }
+    TestFalse(TEXT("the presentation actor needs no replication"), Controller->GetIsReplicated());
+    TestTrue(TEXT("a settled front takes no Clock budget"), Controller->WeatherHandle == 0);
+    auto *Collection = Controller->WindCollection.Get();
+    const FName TargetName = Settings->WindTargetName;
+    const FName SpeedName = Settings->WindSpeedName;
+    FLinearColor Applied;
+    TestTrue(TEXT("joining restores the marker"), Collection->GetVectorParameterValue(TargetName, Applied) && Applied == Marker);
+    Collection->SetVectorParameterValue(TargetName, FLinearColor::Black);
+    Step();
+    TestTrue(TEXT("a local material write cannot override the authoritative wind"),
+        Projection.Wind.Position == Marker && Collection->GetVectorParameterValue(TargetName, Applied) && Applied == Marker);
+    Env->SetWindTargetPosition(FVector::ZeroVector);
+    Step();
+    TestTrue(TEXT("the world origin remains a valid explicit target"),
+        Collection->GetVectorParameterValue(TargetName, Applied) && Applied == FLinearColor::Black && Projection.Wind.bIsSet);
+
+    float StartSpeed = 0.f;
+    TestTrue(TEXT("the wind parameter exists"), Collection->GetScalarParameterValue(SpeedName, StartSpeed));
+    const float StartFog = Fog->GetComponent()->FogDensity;
+    const float StartFalloff = Fog->GetComponent()->FogHeightFalloff;
+    Env->SetTargetWeather(Clear->Tag);
+    Step();
+    if (!TestTrue(TEXT("the queued command starts an authored transition"),
+                  Controller->GetGuaranteedTargetWeather() == Clear && Controller->WeatherHandle != 0
+                  && LivingWorld->WeatherCatalog.GetAsset(Projection.Next) == Clear)) {
+        return false;
+    }
+
+    const double Duration = Settings->TransitionDurationInMins * GetDefault<UMythicClockSettings>()->DayLengthSeconds
+                            / FTimespan::FromDays(1).GetTotalMinutes();
+    Clock->Restore(Projection.BlendStartedAt + Duration * 0.5);
+    Env->PauseWeather();
+    Step();
+    TestTrue(TEXT("pausing cancels the blend cadence"), Env->IsWeatherPaused() && Controller->WeatherHandle == 0);
+    float HalfSpeed = 0.f;
+    Collection->GetScalarParameterValue(SpeedName, HalfSpeed);
+    const float HalfFog = Fog->GetComponent()->FogDensity;
+    const float HalfFalloff = Fog->GetComponent()->FogHeightFalloff;
+
+    // A late join has neither the old material values nor the old fog component's state.
+    World->DestroyActor(Controller);
+    Collection->SetScalarParameterValue(SpeedName, 0.f);
+    Collection->SetVectorParameterValue(TargetName, Marker);
+    Fog->GetComponent()->SetFogDensity(0.f);
+    Fog->GetComponent()->SetFogHeightFalloff(0.f);
+    Clock->Restore(Clock->GetWorldTime() + Duration);
+    auto *Joining = SpawnPresenter();
+    if (!TestTrue(TEXT("a late presenter sees the paused front"), Joining && Joining->GetCurrentWeather() == Rain
+                  && Joining->WeatherHandle == 0)) {
+        return false;
+    }
+    float ReplayedSpeed = 0.f;
+    TestTrue(TEXT("the same seeds restore the wind without sampling local values"),
+        Collection->GetScalarParameterValue(SpeedName, ReplayedSpeed) && FMath::IsNearlyEqual(ReplayedSpeed, HalfSpeed));
+    TestTrue(TEXT("replay restores the authoritative target"),
+        Collection->GetVectorParameterValue(TargetName, Applied) && Applied == FLinearColor::Black);
+    TestEqual(TEXT("replay restores fog density"), Fog->GetComponent()->FogDensity, HalfFog);
+    TestEqual(TEXT("replay restores fog falloff"), Fog->GetComponent()->FogHeightFalloff, HalfFalloff);
+
+    Env->ResumeWeather();
+    Step();
+    TestTrue(TEXT("only the resumed blend registers a cadence"), !Joining->IsWeatherPaused() && Joining->WeatherHandle != 0);
+    Clock->Restore(Projection.BlendStartedAt + Duration);
+    Step();
+    TestTrue(TEXT("the settled sky releases its Clock job"), Joining->GetCurrentWeather() == Clear && Joining->WeatherHandle == 0);
+    float EndSpeed = 0.f;
+    Collection->GetScalarParameterValue(SpeedName, EndSpeed);
+    TestTrue(TEXT("wind speed was halfway between the authored endpoints"),
+        FMath::IsNearlyEqual(HalfSpeed, FMath::Lerp(StartSpeed, EndSpeed, 0.5f)));
+    TestTrue(TEXT("fog density was halfway between the authored endpoints"),
+        FMath::IsNearlyEqual(HalfFog, FMath::Lerp(StartFog, Fog->GetComponent()->FogDensity, 0.5f)));
+    TestTrue(TEXT("fog falloff was halfway between the authored endpoints"),
+        FMath::IsNearlyEqual(HalfFalloff, FMath::Lerp(StartFalloff, Fog->GetComponent()->FogHeightFalloff, 0.5f)));
     return true;
 }
 

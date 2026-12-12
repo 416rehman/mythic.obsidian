@@ -3,15 +3,13 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
-#include "GameplayTagContainer.h"
-#include "World/EnvironmentController/EnvironmentTypes.h"
 #include "MythicWorldClockWidget.generated.h"
 
-class AMythicEnvironmentController;
 class UCommonTextBlock;
 class UImage;
 class UMaterialInstanceDynamic;
 class UMythicHUDLayout;
+class UMythicLivingWorldSubsystem;
 class UWidgetAnimation;
 
 UCLASS()
@@ -30,15 +28,6 @@ public:
     /** "Afternoon · Autumn", or "Day 12 · Afternoon · Autumn" when DayOfMonth >= 0. */
     UFUNCTION(BlueprintPure, Category = "Mythic|HUD")
     static FText FormatPhaseLine(uint8 DayTime, uint8 Season, int32 DayOfMonth);
-
-    /**
-     * The material's weather index. Clear 0, Cloudy 1, Overcast 2, Rain 3, Snow 4, Wind 5.
-     *
-     * EnvironmentTags.h only defines Clear / Overcast / Rain / Snow today; 1 and 5 are in the material already so
-     * that adding the tags later is a one-line change here and nothing in the shader.
-     */
-    UFUNCTION(BlueprintPure, Category = "Mythic|HUD")
-    static uint8 WeatherKind(FGameplayTag Tag);
 
 protected:
     virtual void NativeConstruct() override;
@@ -72,7 +61,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "0.0"))
     float PhaseWordHoldSeconds = 4.0f;
 
-    /** The weather ease. The controller's own fade takes game-minutes; the face leads it so the change reads. */
+    /** Seconds for the face to show an incoming front. Raise for a softer blend or lower for earlier warning. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "0.1"))
     float WeatherEaseSeconds = 2.0f;
 
@@ -84,9 +73,7 @@ private:
     void HandleCalendarChanged(FTimespan Previous, FTimespan Current);
     void RefreshCalendar(FTimespan Calendar);
 
-    UFUNCTION()
-    void BindController(AMythicEnvironmentController *Controller);
-    void UnbindController();
+    void RefreshWeather();
     UMythicHUDLayout *FindLayout() const;
 
     void BeginWeatherEase(uint8 FromKind, uint8 ToKind);
@@ -97,26 +84,18 @@ private:
     void HidePhaseWord();
     void HandleRevealChanged(bool bRevealed);
 
-    UFUNCTION()
-    void HandleWeatherTransitionStart(FGameplayTag From, FGameplayTag To, float Length);
-
-    UFUNCTION()
-    void HandleWeatherChanged(FGameplayTag Previous, FGameplayTag New);
-
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> FaceMID;
 
-    UPROPERTY(Transient)
-    TWeakObjectPtr<AMythicEnvironmentController> BoundController;
+    TWeakObjectPtr<UMythicLivingWorldSubsystem> Simulation;
 
+    FTimerHandle LayoutTimer;
     FTimerHandle PhaseWordTimer;
     FTimerHandle TransitionTimer;
 
     float TransitionT = 1.0f;
 
-    uint8 CurrentKind = 0;
-
-    FString LastPhase;
+    TOptional<uint8> CurrentKind;
 
     bool bChildrenShown = false;
     bool bPhaseWordShown = false;
