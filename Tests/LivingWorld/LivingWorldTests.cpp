@@ -25,6 +25,7 @@
 #include "Interaction/MythicInteractionComponent.h"
 #include "AI/Cognition/CognitiveTypes.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
@@ -740,22 +741,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FLivingWorldRoutineDesireCapTest::RunTest(const FString &Parameters) {
-    const float Ceiling = UMythicCognitiveBrainComponent::RoutineDesireCeiling;
+    const auto &Utility = GetDefault<UMythicDecisionSettings>()->Utility;
+    const float Ceiling = Utility.RoutineCeiling;
 
     TestEqual(TEXT("high-injustice Rally caps at ceiling"),
-              UMythicCognitiveBrainComponent::ScoreRoutineDesire(0.8f, 5.0f, 1.5f), Ceiling);
+              Utility.ScoreRoutineDesire(0.8f, 5.0f, Utility.RallyScale), Ceiling);
     TestEqual(TEXT("high-injustice Report caps at ceiling"),
-              UMythicCognitiveBrainComponent::ScoreRoutineDesire(0.8f, 5.0f, 1.2f), Ceiling);
+              Utility.ScoreRoutineDesire(0.8f, 5.0f, Utility.ReportScale), Ceiling);
 
-    const float Low = UMythicCognitiveBrainComponent::ScoreRoutineDesire(0.2f, 0.5f, 1.2f);
+    const float Low = Utility.ScoreRoutineDesire(0.2f, 0.5f, Utility.ReportScale);
     TestTrue(TEXT("low routine value passes through below the ceiling"),
-             Low < Ceiling && FMath::IsNearlyEqual(Low, 0.12f));
+             Low < Ceiling && FMath::IsNearlyEqual(Low, 0.2f * 0.5f * Utility.ReportScale));
 
     TestEqual(TEXT("value at ceiling preserved"),
-              UMythicCognitiveBrainComponent::ScoreRoutineDesire(Ceiling, 1.0f, 1.0f), Ceiling);
+              Utility.ScoreRoutineDesire(Ceiling, 1.0f, 1.0f), Ceiling);
 
     TestEqual(TEXT("negative product floored at 0"),
-              UMythicCognitiveBrainComponent::ScoreRoutineDesire(-1.0f, 1.0f, 1.0f), 0.0f);
+              Utility.ScoreRoutineDesire(-1.0f, 1.0f, 1.0f), 0.0f);
 
     return true;
 }

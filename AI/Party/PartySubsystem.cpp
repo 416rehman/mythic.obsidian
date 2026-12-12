@@ -429,7 +429,7 @@ void UMythicPartySubsystem::PropagateBeliefs(const FString &PlayerKey) {
             continue;
         }
 
-        const TArray<FMythicBelief> SourceBeliefs = SourceBrain->GetBeliefsCopy();
+        const auto &SourceBeliefs = SourceBrain->GetBeliefs();
 
         for (int32 j = 0; j < Party->Num(); ++j) {
             if (i == j) {
@@ -443,7 +443,7 @@ void UMythicPartySubsystem::PropagateBeliefs(const FString &PlayerKey) {
             }
 
             UMythicCognitiveBrainComponent *TargetBrain = TargetNPC->FindComponentByClass<UMythicCognitiveBrainComponent>();
-            if (!TargetBrain) {
+            if (!TargetBrain || TargetBrain == SourceBrain) {
                 continue;
             }
 
@@ -862,7 +862,7 @@ void UMythicPartySubsystem::Serialize(FArchive &Ar) {
 
                 if (AMythicNPCCharacter *NPC = Member.NPCActor.Get()) {
                     if (UMythicCognitiveBrainComponent *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-                        Member.SharedBeliefs = Brain->GetBeliefsCopy();
+                        Member.SharedBeliefs = Brain->GetBeliefs();
                     }
                 }
 

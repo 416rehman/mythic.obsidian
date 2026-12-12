@@ -65,8 +65,6 @@ struct FMythicBelief {
     uint32 SourceEventId = 0;
 };
 
-static constexpr int32 MaxBeliefsPerNPC = 16;
-
 
 USTRUCT()
 struct FMythicDesire {
@@ -92,7 +90,7 @@ struct FMythicIntention {
 
     double CommitTime = 0.0;
 
-    float TimeoutSeconds = 30.0f;
+    float TimeoutSeconds = 0.0f;
 
     bool bStarted = false;
 

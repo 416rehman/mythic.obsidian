@@ -225,7 +225,12 @@ bool FMythicClockSimEventReachesBeliefTest::RunTest(const FString &Parameters) {
         Brain->BeginPlay();
     }
     Brain->InitializeBrain(Identity.Faction, Identity.Cell, Personality, Resident, Identity.TrueFaction, Identity.RoleTag);
-    Brain->UpdateBeliefs(Server.Clock->GetWorldTime());
+    FMythicCellRecordRead Read;
+    Read.Cell = Identity.Cell;
+    const double Now = Server.Clock->GetWorldTime();
+    Server.Fabric->ReadCellsSince(MakeArrayView(&Read, 1), Now - Server.Time->BeliefWindowSeconds,
+        Now, Server.Settings->MaxFabricQueriesPerThink);
+    Brain->UpdateBeliefs(Now, Read);
     TestTrue(TEXT("the guard remembers the scheme by its record id"),
              Brain->GetBeliefs().ContainsByPredicate([SchemeId](const FMythicBelief &Belief) {
                  return Belief.SourceEventId == SchemeId && Belief.EventTag == TAG_LIVINGWORLD_EVENT_SCHEME_COMPLETED;

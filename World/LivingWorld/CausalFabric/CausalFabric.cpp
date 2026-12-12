@@ -169,6 +169,50 @@ struct FSnapshot {
         return Lost;
     }
 
+    void ReadCellSince(FMythicCellRecordRead &Read, double MinTime, double MaxTime, int32 Limit) const {
+        Read.Events.Reset();
+        Read.LostToRetention = 0;
+        if (Read.Epoch != Epoch) {
+            Read.Epoch = Epoch;
+            Read.LastEventId = 0;
+        }
+        if (Read.LastEventId >= Newest || Limit <= 0) {
+            return;
+        }
+        const uint32 Start = FMath::Max(Read.LastEventId, Newest - Count());
+        Read.LostToRetention = Start - Read.LastEventId;
+        const uint32 Bucket = GetTypeHash(Read.Cell) % PageSize;
+        for (uint32 Row = Start; Row < Newest;) {
+            const auto &Page = PageAt(Row);
+            const uint32 First = Row % PageSize;
+            const uint32 End = First + FMath::Min(PageSize - First, Newest - Row);
+            // Only sealed pages have immutable indices. The open tail is stable through the pinned count.
+            uint64 Bits = End == PageSize
+                ? (Page.Index.Latest < MinTime ? 0 : Page.Index.Cells[Bucket])
+                : (uint64(1) << End) - 1;
+            Bits &= MAX_uint64 << First;
+            while (Bits) {
+                const uint32 Offset = static_cast<uint32>(FMath::CountTrailingZeros64(Bits));
+                Bits &= Bits - 1;
+                const auto &Event = Page.Events[Offset];
+                if (Event.Cell != Read.Cell || Event.WorldTime < MinTime) {
+                    continue;
+                }
+                if (Event.WorldTime > MaxTime) {
+                    Read.LastEventId = Event.EventId - 1;
+                    return;
+                }
+                Read.Events.Add(Event);
+                if (Read.Events.Num() == Limit) {
+                    Read.LastEventId = Event.EventId;
+                    return;
+                }
+            }
+            Row += End - First;
+        }
+        Read.LastEventId = Newest;
+    }
+
     template <typename FPageMask, typename FMatches>
     void Query(int32 Limit, TArray<FMythicWorldEvent> &Out, FPageMask Mask, FMatches Matches) const {
         const uint32 Base = Newest - Count();
@@ -488,6 +532,22 @@ uint32 UMythicCausalFabric::ReadSince(uint32 &LastEventId, TArray<FMythicWorldEv
     }
     const MythicWorldRecord::FReadView View(Publication->Published);
     return View->ReadSince(LastEventId, OutEvents, MaxResults);
+}
+
+void UMythicCausalFabric::ReadCellsSince(TArrayView<FMythicCellRecordRead> Reads,
+    double MinTime, double MaxTime, int32 PerCellLimit) const {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldRecord_ReadCellsSince);
+    if (!Publication) {
+        for (auto &Read : Reads) {
+            Read.Events.Reset();
+            Read.LostToRetention = 0;
+        }
+        return;
+    }
+    const MythicWorldRecord::FReadView View(Publication->Published);
+    for (auto &Read : Reads) {
+        View->ReadCellSince(Read, MinTime, MaxTime, PerCellLimit);
+    }
 }
 
 uint32 UMythicCausalFabric::ReadSince(EMythicRecordReader Reader, TArray<FMythicWorldEvent> &OutEvents,

@@ -101,6 +101,15 @@ struct FMythicWorldEventSummary {
 struct FMythicWorldRecordPublication;
 struct FMythicWorldRecordIntake;
 
+/** Epoch changes on restore even if the replacement timeline has the same last event ID. */
+struct FMythicCellRecordRead {
+    FMythicCellCoord Cell;
+    uint64 Epoch = 0;
+    uint32 LastEventId = 0;
+    uint32 LostToRetention = 0;
+    TArray<FMythicWorldEvent> Events;
+};
+
 /** Combat supplies these facts with the terminal event. A preview NPC still releases its shop and leadership. */
 struct FMythicDeathImpact {
     const FGameplayTag Role;
@@ -142,6 +151,9 @@ public:
 
     /** Reads committed events oldest first, advances through the last result and returns the count lost to retention. */
     uint32 ReadSince(uint32 &LastEventId, TArray<FMythicWorldEvent> &OutEvents, int32 MaxResults = MAX_int32) const;
+
+    /** All cells read the same commit. Each cursor stops after its last delivered row at the per-cell cap. */
+    void ReadCellsSince(TArrayView<FMythicCellRecordRead> Reads, double MinTime, double MaxTime, int32 PerCellLimit) const;
 
     /** Game-thread readers resume from the world save. Summaries cover only missed rows retained for this reader. */
     uint32 ReadSince(EMythicRecordReader Reader, TArray<FMythicWorldEvent> &OutEvents,

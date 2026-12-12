@@ -1,0 +1,315 @@
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "AbilitySystemComponent.h"
+#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
+#include "GameFramework/WorldSettings.h"
+#include "MassEntitySubsystem.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "Misc/ScopeExit.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
+#include "Settings/MythicDecisionSettings.h"
+#include "Settings/MythicDeveloperSettings.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/LivingWorldSettings.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCognitiveBatchTest, "Mythic.LivingWorld.Cognition.MassBatch",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
+    auto *Game = NewObject<UGameInstance>(GEngine);
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
+    UWorld *World = Game->GetWorld();
+    if (!TestTrue(TEXT("standalone authority starts"), World && World->SetGameMode(FURL()))) {
+        return false;
+    }
+    World->InitializeActorsForPlay(FURL());
+    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Batch = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (!TestTrue(TEXT("the world has its decision owners"), Living && Living->IsSystemActive() && Mass && Batch && Clock)) {
+        return false;
+    }
+    const auto &Rules = GetDefault<UMythicDecisionSettings>()->Utility;
+    const auto &Settings = *Living->GetSettings();
+    FMythicFactionId Faction;
+    FMythicFactionData Data;
+    auto *Factions = Living->GetFactionDatabase();
+    Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Row) {
+        if (!Faction.IsValid() && Row.bHasCivilianPopulation) {
+            Faction = Id;
+        }
+    });
+    auto *People = Living->GetPersistentNPCRegistry();
+    UClass *BodyClass = Settings.EmbodiedNPCClass.LoadSynchronous();
+    if (!TestTrue(TEXT("the shipped decision weights and human population are available"),
+        Rules.MinParallelDecisions > 0 && Rules.IntentionSeconds > 0 && Settings.MaxCognitiveActors > 0
+        && People && BodyClass && Factions->GetFaction(Faction, Data))) {
+        return false;
+    }
+    FActorSpawnParameters Spawn;
+    Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto *Body = World->SpawnActor<AMythicNPCCharacter>(BodyClass, FTransform::Identity, Spawn);
+    if (!TestTrue(TEXT("an embodied NPC has GAS"), Body && Body->GetAbilitySystemComponent())) {
+        return false;
+    }
+    if (!Body->HasActorBegunPlay()) {
+        Body->DispatchBeginPlay();
+    }
+    auto *ASC = Body->GetAbilitySystemComponent();
+    auto &Manager = Mass->GetMutableEntityManager();
+    const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicPersonalityFragment::StaticStruct(),
+        FMythicPsychodynamicFragment::StaticStruct(), FMythicScheduleFragment::StaticStruct()};
+    const auto Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
+    TArray<UMythicCognitiveBrainComponent *> Brains;
+    const int32 Budget = Settings.MaxCognitiveActors;
+    for (int32 Index = 0; Index <= Budget; ++Index) {
+        const auto Entity = Manager.CreateEntity(Archetype);
+        auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        Identity.Faction = Identity.TrueFaction = Faction;
+        Identity.RoleTag = TAG_NPC_ROLE_GUARD;
+        if (!FMythicNPCGenerator::CreateGeneratedIdentity(*People,
+            EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true)) {
+            return false;
+        }
+        auto &Personality = Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entity);
+        Personality = FMythicNPCGenerator::GeneratePersonality(Identity.NameSeed, Data.Ideology, Identity.RoleTag);
+        auto &Psyche = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(Entity);
+        Psyche.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = Settings.DespairThreshold + Rules.FearThreshold;
+        Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity).Phase = EMythicSchedulePhase::Work;
+        auto *Brain = Index == 0 ? Body->FindComponentByClass<UMythicCognitiveBrainComponent>()
+                                 : NewObject<UMythicCognitiveBrainComponent>(World->GetWorldSettings());
+        if (!TestNotNull(TEXT("the NPC has a decision component"), Brain)) {
+            return false;
+        }
+        if (!Brain->IsRegistered()) {
+            Brain->RegisterComponent();
+        }
+        if (!Brain->HasBegunPlay()) {
+            Brain->RegisterAllComponentTickFunctions(true);
+            Brain->BeginPlay();
+        }
+        Brain->InitializeBrain(Faction, Identity.Cell, Personality, Entity, Faction, Identity.RoleTag);
+        Brain->StartThinking();
+        Brains.Add(Brain);
+    }
+    TestEqual(TEXT("repeat activation leaves one registration per brain"), Batch->Slots.Num(), Brains.Num());
+    FMythicWorldEvent Attack;
+    Attack.EventTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+    Attack.CategoryFlags = EMythicEventCategory::Combat | EMythicEventCategory::Crime;
+    Attack.PrimaryFaction = Faction;
+    if (!TestTrue(TEXT("an attack enters the real World Record"), Living->SubmitWorldEvent(Attack))) {
+        return false;
+    }
+    TArray<uint8> Bytes;
+    FMemoryWriter Writer(Bytes);
+    Living->SaveLivingWorld(Writer);
+    if (!TestFalse(TEXT("the open frame publishes before the decision"), Writer.IsError())) {
+        return false;
+    }
+    const uint32 Record = Living->GetCausalFabric()->GetTotalEventCount();
+    Clock->SetPaused(true);
+    const auto Alert = [&] {
+        for (auto *Brain : Brains) {
+            Brain->OnSignificantEvent(Attack.EventTag, Attack.Cell);
+        }
+    };
+    Alert();
+    Batch->RunDue(0.f);
+    TestTrue(TEXT("a paused authority keeps the alarm pending"), Brains[0]->GetLastDesires().IsEmpty());
+    Clock->SetPaused(false);
+    Batch->RunDue(0.f);
+    TestTrue(TEXT("a full batch leaves its last alarm pending"), Brains.Last()->GetLastDesires().IsEmpty());
+    Batch->RunDue(0.f);
+    UMythicCognitiveBrainComponent *Witness = nullptr;
+    for (auto *Brain : Brains) {
+        if (!TestTrue(TEXT("the two passes score all Mass identities and publish work schedules"),
+                Brain->GetLastDesires().Num() == DesireTypeCount && Brain->GetCurrentIntention().bValid
+                && Brain->GetCachedSchedulePhase() == EMythicSchedulePhase::Work && Brain->LastObservedRecord == Record)) {
+            return false;
+        }
+        if (Brain->GetBeliefs().ContainsByPredicate([Record](const FMythicBelief &Belief) { return Belief.SourceEventId == Record; })) {
+            Witness = Brain;
+        }
+    }
+    if (!TestNotNull(TEXT("the local attack reached a generated guard"), Witness)) {
+        return false;
+    }
+    const auto Confidence = [&] {
+        for (const auto &Belief : Witness->GetBeliefs()) {
+            if (Belief.SourceEventId == Record) {
+                return Belief.Confidence;
+            }
+        }
+        return 0.f;
+    };
+    const float Initial = Confidence();
+    const double Start = Clock->GetWorldTime();
+    for (int32 Step = 1; Step <= 2; ++Step) {
+        const double Elapsed = Step * Settings.CognitiveThinkIntervalMin;
+        Clock->Restore(Start + Elapsed);
+        Alert();
+        Batch->RunDue(0.f);
+        Batch->RunDue(0.f);
+        TestTrue(TEXT("repeated alarms cannot refresh old evidence"), FMath::IsNearlyEqual(Confidence(),
+            UMythicCognitiveBrainComponent::DecayBeliefConfidence(Initial, Settings.BeliefConfidenceDecayRate, Elapsed)));
+    }
+    TestEqual(TEXT("repeated threat does not stack fear tags"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 1);
+    ASC->AddLooseGameplayTag(TAG_LIVINGWORLD_EMOTION_FEAR);
+    auto *First = Brains[0];
+    auto &Pressure = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(First->GetSourceEntity());
+    Pressure.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = 0.f;
+    First->OnSignificantEvent(Attack.EventTag, Attack.Cell);
+    Batch->RunDue(0.f);
+    TestEqual(TEXT("calming down preserves independently granted fear"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 1);
+    ASC->RemoveLooseGameplayTag(TAG_LIVINGWORLD_EMOTION_FEAR);
+    TestEqual(TEXT("the decision has withdrawn its fear contribution"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 0);
+    First->OnSignificantEvent(Attack.EventTag, Attack.Cell);
+    First->ResetForReuse();
+    Brains.RemoveAtSwap(0);
+    Alert();
+    Batch->RunDue(0.f);
+    TestTrue(TEXT("pool return cancels pending work and clears the old mind"),
+        First->GetLastDesires().IsEmpty() && First->GetBeliefs().IsEmpty() && !First->GetCurrentIntention().bValid);
+    TestEqual(TEXT("the swapped slot stays registered"), Batch->Slots.Num(), Budget);
+
+    const int32 Limit = Settings.MaxFabricQueriesPerThink;
+    for (int32 Index = 0; Index <= Limit; ++Index) {
+        if (!TestTrue(TEXT("the record accepts the alarm burst"), Living->SubmitWorldEvent(Attack))) {
+            return false;
+        }
+    }
+    TArray<uint8> BurstBytes;
+    FMemoryWriter BurstWriter(BurstBytes);
+    Living->SaveLivingWorld(BurstWriter);
+    if (!TestFalse(TEXT("the burst commits before the next alarm"), BurstWriter.IsError())) {
+        return false;
+    }
+    Alert();
+    Batch->RunDue(0.f);
+    const uint32 Through = Record + Limit;
+    TestTrue(TEXT("the cell cursor stops at the per-think cap"), !Brains.ContainsByPredicate([&](const auto *Brain) {
+        return Brain->LastObservedRecord != Through;
+    }));
+    Alert();
+    Batch->RunDue(0.f);
+    TestTrue(TEXT("the next alarm resumes from the last examined row"), !Brains.ContainsByPredicate([&](const auto *Brain) {
+        return Brain->LastObservedRecord != Through + 1;
+    }));
+    TestTrue(TEXT("a guard remembers the evidence that exceeded the budget"), Brains.ContainsByPredicate([&](const auto *Brain) {
+        return Brain->GetBeliefs().ContainsByPredicate([&](const auto &Belief) { return Belief.SourceEventId == Through + 1; });
+    }));
+
+    Clock->Restore(Start);
+    Batch->RunDue(0.f);
+    TestTrue(TEXT("rewind discards memories from the future and leaves their evidence unread"),
+        !Brains.ContainsByPredicate([&](const auto *Brain) {
+            return Brain->LastObservedRecord != Record || Brain->GetBeliefs().ContainsByPredicate([&](const auto &Belief) {
+                return Belief.FormationTime > Start || Belief.LastDecayTime > Start || Belief.SourceEventId > Record;
+            });
+        }));
+
+    int32 Repeats = 0;
+    if (FParse::Value(FCommandLine::Get(), TEXT("MythicDecisionBatches="), Repeats) && Repeats > 0) {
+        Clock->Restore(Attack.WorldTime);
+        Alert();
+        Batch->RunDue(0.f);
+        Alert();
+        Batch->RunDue(0.f);
+        TArray<double> Samples;
+        Samples.Reserve(Repeats);
+        for (int32 Index = 0; Index < Repeats; ++Index) {
+            Alert();
+            const double Begin = FPlatformTime::Seconds();
+            Batch->RunDue(0.f);
+            Samples.Add((FPlatformTime::Seconds() - Begin) * 1.e6);
+        }
+        Samples.Sort();
+        AddInfo(FString::Printf(TEXT("Decision: %d warm batches of %d NPCs, median %.2f us, p95 %.2f us"),
+            Repeats, Budget, Samples[Repeats / 2], Samples[FMath::FloorToInt((Repeats - 1) * .95)]));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCellRecordCursorTest, "Mythic.WorldRecord.CellCursor",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCellRecordCursorTest::RunTest(const FString &Parameters) {
+    const auto *Settings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
+    if (!TestTrue(TEXT("shipped history supports capped reads"), Settings && Settings->MaxFabricQueriesPerThink > 0
+            && Settings->FabricCapacity > Settings->MaxFabricQueriesPerThink)) {
+        return false;
+    }
+    auto *Record = NewObject<UMythicCausalFabric>();
+    Record->Initialize(Settings->FabricCapacity);
+    FMythicCellRecordRead Reads[2];
+    Reads[1].Cell.X = Reads[0].Cell.X + 1;
+    FMythicWorldEvent Attack;
+    Attack.EventTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+    Attack.CategoryFlags = EMythicEventCategory::Combat;
+    const int32 Limit = Settings->MaxFabricQueriesPerThink;
+    const uint32 Capacity = Settings->FabricCapacity;
+    const uint32 Total = Capacity + Limit + 1;
+    Record->BeginSimulationTick(Settings->SimTickIntervalSeconds);
+    for (uint32 Index = 0; Index < Total; ++Index) {
+        Attack.Cell = Reads[Index % UE_ARRAY_COUNT(Reads)].Cell;
+        Record->Submit(Attack);
+    }
+    Record->CommitWrites();
+    TArray<uint8> Bytes;
+    FMemoryWriter Writer(Bytes);
+    Record->Serialize(Writer);
+    if (!TestFalse(TEXT("the shipped retention window saves"), Writer.IsError())) {
+        return false;
+    }
+    const auto Read = [&] {
+        Record->ReadCellsSince(MakeArrayView(Reads), 0., Settings->SimTickIntervalSeconds, Limit);
+    };
+    uint32 Delivered = 0;
+    for (int32 Pass = 0; Pass <= Settings->FabricCapacity / Limit + 1; ++Pass) {
+        Read();
+        bool bFinished = true;
+        for (const auto &Cell : Reads) {
+            if (!TestTrue(TEXT("each cell obeys its budget and reports expired rows only once"),
+                Cell.Events.Num() <= Limit && Cell.LostToRetention == (Pass ? 0 : Total - Capacity))) {
+                return false;
+            }
+            uint32 Previous = 0;
+            for (const auto &Event : Cell.Events) {
+                if (Event.Cell != Cell.Cell || Event.EventId <= Previous || Event.EventId <= Total - Capacity) {
+                    AddError(TEXT("a cell crossed a page or retention boundary out of order"));
+                    return false;
+                }
+                ++Delivered;
+                Previous = Event.EventId;
+            }
+            bFinished &= Cell.LastEventId == Total;
+        }
+        if (bFinished) {
+            break;
+        }
+    }
+    TestEqual(TEXT("every retained row appeared once"), Delivered, Capacity);
+    const uint64 PreviousEpoch = Reads[0].Epoch;
+    FMemoryReader Reader(Bytes);
+    Record->Serialize(Reader);
+    Read();
+    TestTrue(TEXT("an in-place restore with the same newest ID starts fresh cursors"), !Reader.IsError()
+        && Reads[0].Epoch != PreviousEpoch && Reads[0].Epoch == Reads[1].Epoch
+        && !Reads[0].Events.IsEmpty() && !Reads[1].Events.IsEmpty());
+    return true;
+}
+
+#endif

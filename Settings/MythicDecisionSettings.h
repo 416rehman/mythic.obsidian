@@ -4,11 +4,172 @@
 #include "Engine/DeveloperSettings.h"
 #include "MythicDecisionSettings.generated.h"
 
+USTRUCT()
+struct FMythicDecisionUtility {
+    GENERATED_BODY()
+
+    /** Minimum NPCs per parallel scoring task, at least one. Raise to keep small groups on the game thread or lower to split crowds sooner. */
+    UPROPERTY(EditAnywhere, Category = "Batch", meta = (ClampMin = "1"))
+    int32 MinParallelDecisions = 0;
+
+    /** Maximum world seconds per intention, zero or more. Raise to commit longer or lower to reconsider goals sooner. */
+    UPROPERTY(EditAnywhere, Category = "Commitment", meta = (ClampMin = "0"))
+    float IntentionSeconds = 0;
+
+    /** Highest routine utility, from 0 to 1. Raise to let trade-offs favour rallying, reporting and exploiting or lower to favour urgent responses. */
+    UPROPERTY(EditAnywhere, Category = "Commitment", meta = (ClampMin = "0", ClampMax = "1"))
+    float RoutineCeiling = 0;
+
+    /** Utility retained during despair except for rest and flight, from 0 to 1. Raise for more resolve or lower to retreat more readily. */
+    UPROPERTY(EditAnywhere, Category = "Commitment", meta = (ClampMin = "0", ClampMax = "1"))
+    float DespairScale = 0;
+
+    /** Threat pressure above which GAS marks fear, zero or higher. Raise to tolerate more threats or lower to show fear earlier. */
+    UPROPERTY(EditAnywhere, Category = "Emotions", meta = (ClampMin = "0"))
+    float FearThreshold = 0;
+
+    /** Grief pressure above which GAS marks grief, zero or higher. Raise for rarer grief or lower for earlier grief. */
+    UPROPERTY(EditAnywhere, Category = "Emotions", meta = (ClampMin = "0"))
+    float GriefThreshold = 0;
+
+    /** Total pressure below which rest and company bring joy in GAS, zero or higher. Raise for more joy or lower to require calmer conditions. */
+    UPROPERTY(EditAnywhere, Category = "Emotions", meta = (ClampMin = "0"))
+    float JoyThreshold = 0;
+
+    /** Initial relevance points per local event, zero or higher. Raise to notice more events or lower to rely on personality. */
+    UPROPERTY(EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0"))
+    float BaseRelevance = 0;
+
+    /** Relevance per point of fighting preference for combat, zero or higher. Raise to remember more fights or lower to ignore them. */
+    UPROPERTY(EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0"))
+    float FightRelevance = 0;
+
+    /** Relevance per point of enforcement preference for crime, zero or higher. Raise to notice more crimes or lower to overlook them. */
+    UPROPERTY(EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0"))
+    float EnforceRelevance = 0;
+
+    /** Relevance per point of reporting preference for crime, zero or higher. Raise to remember more offences or lower to overlook them. */
+    UPROPERTY(EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0"))
+    float ReportRelevance = 0;
+
+    /** Relevance per point of rallying preference for social events, zero or higher. Raise to remember more gatherings or lower to ignore them. */
+    UPROPERTY(EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0"))
+    float RallyRelevance = 0;
+
+    /** Relevance per point of tending preference for social events, zero or higher. Raise to remember more interaction or lower to ignore it. */
+    UPROPERTY(EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0"))
+    float TendRelevance = 0;
+
+    /** Minimum relevance points for a local belief, zero or higher. Raise for more selective memories or lower for broader recall. */
+    UPROPERTY(EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0"))
+    float MinRelevance = 0;
+
+    /** Initial belief confidence floor, from 0 to 1. Raise to retain weaker observations or lower to forget them sooner. */
+    UPROPERTY(EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0", ClampMax = "1"))
+    float MinConfidence = 0;
+
+    /** Baseline flight weight, zero or higher. Raise to prioritise survival sooner or lower to rely on temperament. */
+    UPROPERTY(EditAnywhere, Category = "Survival", meta = (ClampMin = "0"))
+    float SurvivalBias = 0;
+
+    /** Utility per weighted squared threat, zero or higher. Raise for earlier retreat or lower to favour other goals. */
+    UPROPERTY(EditAnywhere, Category = "Survival", meta = (ClampMin = "0"))
+    float SurvivalScale = 0;
+
+    /** Home defense radius in cells on each axis, zero or more. Raise to defend farther away or lower to stay near home. */
+    UPROPERTY(EditAnywhere, Category = "Defense", meta = (ClampMin = "0"))
+    int32 DefenseRadius = 0;
+
+    /** Home defense points per nearby belief confidence, zero or higher. Raise to respond to weaker reports or lower to require more evidence. */
+    UPROPERTY(EditAnywhere, Category = "Defense", meta = (ClampMin = "0"))
+    float DefenseConfidence = 0;
+
+    /** Defense weight per point of rallying preference, zero or higher. Raise to defend allies more often or lower to favour personal safety. */
+    UPROPERTY(EditAnywhere, Category = "Defense", meta = (ClampMin = "0"))
+    float DefenseLoyalty = 0;
+
+    /** Utility per weighted home threat, zero or higher. Raise to defend more often or lower to favour other goals. */
+    UPROPERTY(EditAnywhere, Category = "Defense", meta = (ClampMin = "0"))
+    float DefenseScale = 0;
+
+    /** Revenge weight per point of wrath, zero or higher. Raise to seek revenge more often or lower to resist anger. */
+    UPROPERTY(EditAnywhere, Category = "Revenge", meta = (ClampMin = "0"))
+    float WrathWeight = 0;
+
+    /** Revenge weight per point of grief, zero or higher. Raise to seek revenge after loss or lower to resist it. */
+    UPROPERTY(EditAnywhere, Category = "Revenge", meta = (ClampMin = "0"))
+    float GriefWeight = 0;
+
+    /** Utility per weighted grievance, zero or higher. Raise to seek vengeance or lower to favour other goals. */
+    UPROPERTY(EditAnywhere, Category = "Revenge", meta = (ClampMin = "0"))
+    float RevengeScale = 0;
+
+    /** Patrol utility per enforcement weight, zero or higher. Raise to patrol more often or lower to favour other duties. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float PatrolScale = 0;
+
+    /** Trade utility per safe opportunity, zero or higher. Raise to trade more often or lower to favour other goals. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float TradeScale = 0;
+
+    /** Social utility per point of tending and rallying preference, zero or higher. Raise to seek company or lower to favour solitude. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float SocialScale = 0;
+
+    /** Rest utility during scheduled rest, zero or higher. Raise to prioritise rest or lower to accept interruptions. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float RestScheduled = 0;
+
+    /** Rest utility outside scheduled rest, zero or higher. Raise for more breaks or lower to stay active. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float RestIdle = 0;
+
+    /** Belief confidence above which an opportunity counts, from 0 to 1. Raise to trust fewer reports or lower to act on rumours. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0", ClampMax = "1"))
+    float OpportunityThreshold = 0;
+
+    /** Extra exploit multiplier per trusted belief, zero or higher. Raise to act on reports more readily or lower to limit their influence. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float OpportunityScale = 0;
+
+    /** Utility per point of exploitation preference, zero or higher. Raise to favour seizing opportunities or lower to rely on desire. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float ExploitWeight = 0;
+
+    /** Exploit utility per point of desire pressure, zero or higher. Raise to act on cravings or lower to resist them. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float DesireWeight = 0;
+
+    /** Rally utility per weighted injustice, zero or higher. Raise to gather allies sooner or lower to favour other responses. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float RallyScale = 0;
+
+    /** Report utility per weighted injustice, zero or higher. Raise to report offences sooner or lower to favour other responses. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float ReportScale = 0;
+
+    /** Schedule utility during work, zero or higher. Raise for more reliable shifts or lower to accept interruptions. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float WorkScheduled = 0;
+
+    /** Schedule utility outside work, zero or higher. Raise to keep to routine or lower to favour leisure. */
+    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
+    float WorkIdle = 0;
+
+    float ScoreRoutineDesire(float Weight, float Pressure, float Multiplier) const {
+        return FMath::Clamp(Weight * Pressure * Multiplier, 0.f, RoutineCeiling);
+    }
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Decision"))
 class MYTHIC_API UMythicDecisionSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    /** Decision weights, time limits and memory thresholds for NPCs. Higher scores win once they clear the current intention's margin. */
+    UPROPERTY(Config, EditAnywhere, Category = "Decision", meta = (ShowOnlyInnerProperties))
+    FMythicDecisionUtility Utility;
+
     /** Friendship required for recruitment, from 0 to 1. Raise to require a closer bond or lower to let weaker friendships count. */
     UPROPERTY(Config, EditAnywhere, Category = "Recruitment", meta = (ClampMin = "0", ClampMax = "1"))
     float JoinFriendshipThreshold;

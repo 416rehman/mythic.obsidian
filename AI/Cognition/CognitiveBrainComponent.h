@@ -6,15 +6,48 @@
 #include "Mass/EntityHandle.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "AI/Cognition/CognitiveTypes.h"
-#include "Tasks/Task.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "Templates/PimplPtr.h"
 #include "CognitiveBrainComponent.generated.h"
 
-class UMythicCausalFabric;
+struct FMythicCellRecordRead;
 class UMythicFactionDatabase;
 class UMythicSocialGraph;
 class UMythicLivingWorldSettings;
-struct FMythicFactionPopulation;
+class UMythicCognitiveBrainComponent;
+struct FMythicBrainBatch;
+struct FMythicDecisionUtility;
 enum class EMythicSchedulePhase : uint8;
+
+UCLASS()
+class MYTHIC_API UMythicCognitiveBrainSubsystem : public UWorldSubsystem {
+    GENERATED_BODY()
+
+public:
+    virtual void OnWorldBeginPlay(UWorld &World) override;
+    virtual void OnWorldEndPlay(UWorld &World) override;
+
+private:
+    friend class UMythicCognitiveBrainComponent;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicCognitiveBatchTest;
+#endif
+    struct FSlot {
+        TWeakObjectPtr<UMythicCognitiveBrainComponent> Brain;
+        double Next;
+        float Interval;
+    };
+
+    void Register(UMythicCognitiveBrainComponent &Brain);
+    void Remove(int32 Index);
+    void RunDue(float DeltaSeconds);
+
+    TPimplPtr<FMythicBrainBatch> Batch;
+    TArray<FSlot> Slots;
+    double Earliest = 0.0;
+    double LastTime = 0.0;
+    int32 Cursor = 0;
+};
 
 UCLASS(ClassGroup=(LivingWorld), meta=(BlueprintSpawnableComponent))
 class MYTHIC_API UMythicCognitiveBrainComponent : public UActorComponent {
@@ -37,10 +70,6 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 
-    static constexpr float RoutineDesireCeiling = 0.65f;
-
-    static float ScoreRoutineDesire(float Weight, float Pressure, float Multiplier);
-
     static float DecayBeliefConfidence(float Confidence, float DecayRate, double DeltaSeconds);
 
     static bool ShouldOverrideIntention(float BestUtility, float CurrentUtility, float Hysteresis);
@@ -57,13 +86,13 @@ public:
 
     const FMythicIntention &GetCurrentIntention() const { return CurrentIntention; }
 
-    const TArray<FMythicBelief> &GetBeliefs() const { return Beliefs; }
+    const TArray<FMythicBelief> &GetBeliefs() const { check(IsInGameThread()); return Beliefs; }
 
-    TArray<FMythicBelief> GetBeliefsCopy() const;
+    TArray<FMythicBelief> GetBeliefsCopy() const { return GetBeliefs(); }
 
-    const TArray<FMythicDesire> &GetLastDesires() const { return LastDesires; }
+    const TArray<FMythicDesire> &GetLastDesires() const { check(IsInGameThread()); return LastDesires; }
 
-    TArray<FMythicDesire> GetLastDesiresCopy() const;
+    TArray<FMythicDesire> GetLastDesiresCopy() const { return GetLastDesires(); }
 
 
     bool IsSpyBrain() const { return TrueFaction.IsValid() && TrueFaction.Index != Faction.Index; }
@@ -98,15 +127,14 @@ public:
     void ResetForReuse();
 
 private:
+    friend class UMythicCognitiveBrainSubsystem;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicClockSimEventReachesBeliefTest;
+    friend class FMythicCognitiveBatchTest;
 #endif
 
-    void Think();
-
-    void UpdateBeliefs(double WorldTime);
-
-    void InjectBeliefInternal(const FMythicBelief &Belief);
+    void UpdateBeliefs(double WorldTime, const FMythicCellRecordRead &Read);
+    void ResetTimeline();
 
     struct FSocialDecision {
         float Join = 0;
@@ -114,32 +142,19 @@ private:
     };
 
     FSocialDecision CaptureSocialDecision(double WorldTime) const;
-    void ScoreDesires(double WorldTime, FSocialDecision Social);
-
-    void CommitIntention(double WorldTime);
+    void CommitIntention(double WorldTime, const FMythicDecisionUtility &Rules);
 
     void ValidateIntention(double WorldTime);
 
-    void OnAsyncThinkCompleted(double WorldTime);
+    void ApplyEmotions(float TotalPressure, const FMythicDecisionUtility &Rules);
+    void SetEmotions(uint8 Desired);
 
 
-    float ScoreSurvive(double WorldTime) const;
-    float ScoreDefend(double WorldTime) const;
-    float ScoreAvenge(double WorldTime) const;
-    float ScorePatrol(double WorldTime) const;
-    float ScoreTrade(double WorldTime) const;
-    float ScoreSocialize(double WorldTime) const;
-    float ScoreRest(double WorldTime) const;
-    float ScoreExploit(double WorldTime) const;
-    float ScoreRally(double WorldTime) const;
-    float ScoreReport(double WorldTime) const;
-    float ScoreFollowSchedule(double WorldTime) const;
+    uint64 RecordEpoch = 0;
+    uint32 LastObservedRecord = 0;
 
-
-    UPROPERTY()
-    TObjectPtr<UMythicCausalFabric> CausalFabric;
-
-    double BeliefWindow = 0.0;
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicCognitiveBrainSubsystem> Decisions;
 
     UPROPERTY()
     TObjectPtr<UMythicFactionDatabase> FactionDB;
@@ -162,16 +177,11 @@ private:
 
 
     TArray<FMythicBelief> Beliefs;
-    mutable FCriticalSection BeliefsLock;
     TArray<FMythicDesire> LastDesires;
     FMythicIntention CurrentIntention;
 
-    UE::Tasks::FTask AsyncThinkTask;
-
-    std::atomic<bool> bIsThinkingAsync{false};
-
-
-    FTimerHandle ThinkTimerHandle;
-    float ThinkInterval = 1.0f;
+    int32 Slot = INDEX_NONE;
+    uint32 Activation = 0;
+    uint8 ActiveEmotions = 0;
     bool bInitialized = false;
 };
