@@ -961,7 +961,7 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
                     Corpse->ServerInitializeHarvest(Creature->GetHarvestYields());
                 }
                 if (Corpse) {
-                    TInlineComponentArray<UMythicInventoryComponent *> Inventories(VictimNpc);
+                    const auto Inventories = VictimNpc->GetInventoryView();
                     bHasLiveInventory = !Inventories.IsEmpty();
                     TArray<UMythicItemInstance *, TInlineAllocator<16>> Possessions;
                     for (const UMythicInventoryComponent *Inventory : Inventories) {
@@ -1233,7 +1233,7 @@ void UMythicLifeComponent::SpawnDeathStakeGravestone(AController *PlayerControll
 
     int32 CarriedGold = 0;
     UItemDefinition *CurrencyDef = nullptr;
-    for (UMythicInventoryComponent *Inv : MythicPC->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : MythicPC->GetInventoryView()) {
         if (!Inv) {
             continue;
         }
@@ -1282,11 +1282,11 @@ void UMythicLifeComponent::SpawnDeathStakeGravestone(AController *PlayerControll
     int32 Deducted = 0;
     if (StakeAmount > 0) {
         int32 Remaining = StakeAmount;
-        for (UMythicInventoryComponent *Inv : MythicPC->GetAllInventoryComponents()) {
+        for (UMythicInventoryComponent *Inv : MythicPC->GetInventorySnapshot()) {
             if (Remaining <= 0) {
                 break;
             }
-            if (Inv) {
+            if (IsValid(Inv)) {
                 Remaining -= Inv->SpendCurrency(Remaining);
             }
         }
@@ -1588,13 +1588,13 @@ void UMythicLifeComponent::ReevaluateCrowdControl() {
     Move->MaxWalkSpeed = BaseWalkSpeed * MythicCombat::ComposeSpeedScale(SpeedMultiplier, SpeedScale, bSprinting);
 }
 
-TArray<UMythicInventoryComponent *> UMythicLifeComponent::GetOwnerInventoryComponents() const {
+TConstArrayView<UMythicInventoryComponent *> UMythicLifeComponent::GetOwnerInventoryComponents() const {
     const APawn *OwnerPawn = Cast<APawn>(GetOwner());
     AController *OwnerController = OwnerPawn ? OwnerPawn->GetController() : nullptr;
     if (IInventoryProviderInterface *Provider = Cast<IInventoryProviderInterface>(OwnerController)) {
-        return Provider->GetAllInventoryComponents();
+        return Provider->GetInventoryView();
     }
-    return TArray<UMythicInventoryComponent *>();
+    return {};
 }
 
 float UMythicLifeComponent::ComputeEncumbranceSpeedScale() const {

@@ -49,9 +49,7 @@ void UMythicSocketComponent::ServerSocketGem_Implementation(UMythicItemInstance 
     // the caller; otherwise a client could name another player's replicated item and consume/socket it.
     AController *Controller = GetOwningController();
     const AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(Controller);
-    const TArray<UMythicInventoryComponent *> OwnedInventories = MythicPC
-                                                                     ? MythicPC->GetAllInventoryComponents()
-                                                                     : TArray<UMythicInventoryComponent *>();
+    const auto OwnedInventories = MythicPC ? MythicPC->GetInventoryView() : TConstArrayView<UMythicInventoryComponent *>();
     if (!MythicPC || !OwnedInventories.Contains(HostItem->GetInventoryComponent())
         || !OwnedInventories.Contains(Gem->GetInventoryComponent())) {
         UE_LOG(Myth, Warning, TEXT("SocketComponent::Socket: caller does not own both item instances."));
@@ -108,7 +106,7 @@ void UMythicSocketComponent::ServerUnsocketGem_Implementation(UMythicItemInstanc
     }
 
     const AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(GetOwningController());
-    if (!MythicPC || !MythicPC->GetAllInventoryComponents().Contains(HostItem->GetInventoryComponent())) {
+    if (!MythicPC || !MythicPC->GetInventoryView().Contains(HostItem->GetInventoryComponent())) {
         UE_LOG(Myth, Warning, TEXT("SocketComponent::Unsocket: caller does not own the host item."));
         return;
     }

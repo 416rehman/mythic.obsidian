@@ -341,7 +341,7 @@ float UMythicTradeLedgerSubsystem::ComputeCargoValueForPlayer(AMythicPlayerContr
         return 0.0f;
     }
     float Total = 0.0f;
-    for (UMythicInventoryComponent *Inv : PC->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : PC->GetInventoryView()) {
         if (!Inv) {
             continue;
         }

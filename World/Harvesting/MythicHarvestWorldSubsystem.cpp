@@ -1629,7 +1629,7 @@ bool UMythicHarvestWorldSubsystem::ResolveEquippedHarvestTool(
     }
 
     for (UMythicInventoryComponent *Inventory :
-         Controller.GetAllInventoryComponents()) {
+         Controller.GetInventoryView()) {
         if (!Inventory) {
             continue;
         }

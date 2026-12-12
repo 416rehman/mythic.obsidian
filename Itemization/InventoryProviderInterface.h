@@ -20,7 +20,14 @@ class UInventoryProviderInterface : public UInterface {
 
 class IInventoryProviderInterface {
     GENERATED_IINTERFACE_BODY()
-    virtual TArray<UMythicInventoryComponent *> GetAllInventoryComponents() const = 0;
+    /** Borrowed until the provider's next layout change. Read-only iteration never copies a component list. */
+    virtual TConstArrayView<UMythicInventoryComponent *> GetInventoryView() const = 0;
+
+    /** Hold the original membership across synchronous inventory callbacks. Larger layouts spill normally. */
+    auto GetInventorySnapshot() const {
+        const auto View = GetInventoryView();
+        return TArray<UMythicInventoryComponent *, TInlineAllocator<2>>(View.GetData(), View.Num());
+    }
 
     /** The inventory that supplies this combatant's worn effects. Storage providers have none. */
     virtual UMythicInventoryComponent *GetEquipmentInventory() const { return nullptr; }

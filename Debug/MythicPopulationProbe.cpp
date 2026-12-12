@@ -750,7 +750,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
                 Row->SetNumberField(TEXT("interaction_distance_cm"), FVector::Dist(Viewer->GetPawn()->GetActorLocation(), NPCs[I]->GetActorLocation()));
                 if (bServer) {
                     TMap<FString, int32> Inventory;
-                    for (const auto* InventoryComponent : NPCs[I]->GetAllInventoryComponents()) {
+                    for (const auto* InventoryComponent : NPCs[I]->GetInventoryView()) {
                         for (const auto& Slot : InventoryComponent->GetAllSlots()) {
                             if (const auto* Item = Slot.SlottedItemInstance.Get()) {
                                 Inventory.FindOrAdd(GetPathNameSafe(Item->GetItemDefinition())) += Item->GetStacks();

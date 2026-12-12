@@ -780,11 +780,15 @@ AActor *UMythicItemInstance::GetInventoryOwner() const {
     return nullptr;
 }
 
-bool UMythicItemInstance::CanApplyWornEffects() const {
+bool UMythicItemInstance::IsEquipped() const {
     const auto *Inventory = GetInventoryComponent();
     if (!Inventory || !Inventory->GetAllSlots().IsValidIndex(SlotIndex)) return false;
     const auto &Slot = Inventory->GetAllSlots()[SlotIndex];
-    if (Slot.SlottedItemInstance != this || !Slot.AppliesEquipmentEffects()) return false;
+    return Slot.SlottedItemInstance == this && Slot.AppliesEquipmentEffects();
+}
+
+bool UMythicItemInstance::CanApplyWornEffects() const {
+    if (!IsEquipped()) return false;
     const auto *Durability = GetFragment<UDurabilityFragment>();
     return !Durability || !Durability->IsBroken();
 }

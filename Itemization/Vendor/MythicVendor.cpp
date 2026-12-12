@@ -375,7 +375,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteBuy(AMythicPlayerController *Buyer
     }
 
     UMythicInventoryComponent *Target = nullptr;
-    for (UMythicInventoryComponent *Inv : Buyer->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : Buyer->GetInventoryView()) {
         if (Inv && Inv->CanAcceptItemType(Def->ItemType)) {
             Target = Inv;
             break;
@@ -787,7 +787,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteBuyback(AMythicPlayerController *B
     }
 
     UMythicInventoryComponent *Target = nullptr;
-    for (UMythicInventoryComponent *Inv : Buyer->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : Buyer->GetInventoryView()) {
         if (Inv && Inv->CanAcceptItemType(Def->ItemType)) {
             Target = Inv;
             break;

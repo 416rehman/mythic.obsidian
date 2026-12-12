@@ -799,20 +799,27 @@ int32 UMythicGA_Rune::RepairRuneGear(int32 Amount) {
         return 0;
     }
 
+    // A repair can grant talents and dispatch slot callbacks. Finish reading the equipped layout first.
+    TArray<TWeakObjectPtr<UDurabilityFragment>, TInlineAllocator<8>> Targets;
+    for (const auto *Inventory : PC->GetInventoryView()) {
+        if (!Inventory) continue;
+        for (const auto &Slot : Inventory->GetAllSlots()) {
+            if (!Slot.AppliesEquipmentEffects() || !Slot.SlottedItemInstance) continue;
+            for (UItemFragment *Fragment : Slot.SlottedItemInstance->GetFragmentsView()) {
+                if (auto *Durability = Cast<UDurabilityFragment>(Fragment)) {
+                    Targets.Add(Durability);
+                    break;
+                }
+            }
+        }
+    }
     int32 Mended = 0;
-    for (UMythicInventoryComponent *Inventory : PC->GetAllInventoryComponents()) {
-        if (!Inventory) {
-            continue;
-        }
-        for (const FMythicInventorySlotEntry &Slot : Inventory->GetAllSlots()) {
-            if (!Slot.AppliesEquipmentEffects() || !Slot.SlottedItemInstance) {
-                continue;
-            }
-            if (const UDurabilityFragment *Durability = Slot.SlottedItemInstance->GetFragment<UDurabilityFragment>()) {
-                const_cast<UDurabilityFragment *>(Durability)->ServerRepair(Amount);
-                ++Mended;
-            }
-        }
+    for (const auto &Target : Targets) {
+        auto *Durability = Target.Get();
+        const auto *Item = Durability ? Durability->GetOwningItemInstance() : nullptr;
+        if (!Item || !Item->IsEquipped() || !PC->GetInventoryView().Contains(Item->GetInventoryComponent())) continue;
+        Durability->ServerRepair(Amount);
+        ++Mended;
     }
     return Mended;
 }

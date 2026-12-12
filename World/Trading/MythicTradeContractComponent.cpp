@@ -159,7 +159,7 @@ void UMythicTradeContractComponent::ServerDeliverToVendor_Implementation(AMythic
     if (!Vendor->AcceptsDeliveries() || !Pawn || !Vendor->IsActorInRange(Pawn)) {
         return;
     }
-    if (!PC->GetAllInventoryComponents().Contains(PlayerInventory)) {
+    if (!PC->GetInventoryView().Contains(PlayerInventory)) {
         return;
     }
     FMythicTradeContract *Contract = nullptr;

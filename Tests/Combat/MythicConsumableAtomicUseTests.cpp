@@ -81,10 +81,10 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
     Owner->Possess(Avatar);
     auto* ASC=Player->GetMythicAbilitySystemComponent(); auto* Life=UMythicLifeComponent::FindHealthComponent(Avatar);
     if (!TestTrue(TEXT("production possession initialized exact avatar life"),Life && Life->IsInitialized() && ASC->GetAvatarActor()==Avatar)) return false;
-    auto* Inventory=Owner->GetAllInventoryComponents()[0]; MakeConsumableTestSlots(Inventory,true);
+    auto* Inventory=Owner->GetInventoryView()[0]; MakeConsumableTestSlots(Inventory,true);
     auto* OtherOwner=World->SpawnActor<AMythicPlayerController>();
     if (!TestNotNull(TEXT("independent receiving owner"),OtherOwner)) return false;
-    auto* OtherInventory=OtherOwner->GetAllInventoryComponents()[0]; MakeConsumableTestSlots(OtherInventory,false);
+    auto* OtherInventory=OtherOwner->GetInventoryView()[0]; MakeConsumableTestSlots(OtherInventory,false);
     auto* Definition=MakeEffectUseDefinition(Game);
     auto* Item=PutUseItem(Inventory,Definition,0,2);
     auto* OtherItem=PutUseItem(OtherInventory,Definition,0,1);
@@ -222,7 +222,7 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     auto* ASC=Player->GetMythicAbilitySystemComponent();
     auto* Life=UMythicLifeComponent::FindHealthComponent(Avatar);
     if (!TestTrue(TEXT("actual actor-info/life initialized"),Life && Life->IsInitialized() && ASC->GetAvatarActor()==Avatar)) return false;
-    const auto Inventories=Owner->GetAllInventoryComponents();
+    const auto Inventories=Owner->GetInventoryView();
     if (!TestTrue(TEXT("canonical controller inventory exists"),Inventories.Num()>0 && Inventories[0])) return false;
     auto* Inventory=Inventories[0]; MakeConsumableTestSlots(Inventory,false);
     auto* Quick=Owner->FindComponentByClass<UMythicQuickUseComponent>();

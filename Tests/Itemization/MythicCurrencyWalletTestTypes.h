@@ -13,14 +13,15 @@ class AMythicCurrencyWalletTestController final : public AMythicPlayerController
 
 public:
     AMythicCurrencyWalletTestController() {
-        SecondInventory = CreateDefaultSubobject<UMythicInventoryComponent>(TEXT("SecondInventory"));
+        Purses.Add(InventoryComponent);
+        Purses.Add(CreateDefaultSubobject<UMythicInventoryComponent>(TEXT("SecondInventory")));
     }
 
     UPROPERTY()
-    TObjectPtr<UMythicInventoryComponent> SecondInventory;
+    TArray<TObjectPtr<UMythicInventoryComponent>> Purses;
 
-    virtual TArray<UMythicInventoryComponent *> GetAllInventoryComponents() const override {
-        return {InventoryComponent, SecondInventory};
+    virtual TConstArrayView<UMythicInventoryComponent *> GetInventoryView() const override {
+        return ObjectPtrDecay(Purses);
     }
 };
 

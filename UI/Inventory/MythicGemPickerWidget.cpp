@@ -116,7 +116,7 @@ void UMythicGemPickerWidget::CollectGems(const APlayerController *PC, TArray<UMy
     if (!Owner) {
         return;
     }
-    for (UMythicInventoryComponent *Inv : Owner->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : Owner->GetInventoryView()) {
         if (!Inv) {
             continue;
         }

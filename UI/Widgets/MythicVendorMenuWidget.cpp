@@ -68,7 +68,7 @@ void UMythicVendorMenuWidget::BindInventories() {
         Watch(BoundVendor->GetContainerInventory());
     }
     if (BoundPatron.IsValid()) {
-        for (UMythicInventoryComponent *Inv : BoundPatron->GetAllInventoryComponents()) {
+        for (UMythicInventoryComponent *Inv : BoundPatron->GetInventoryView()) {
             Watch(Inv);
         }
     }

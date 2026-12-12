@@ -1861,10 +1861,8 @@ void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEn
     }
 }
 
-TArray<UMythicInventoryComponent *> AMythicNPCCharacter::GetAllInventoryComponents() const {
-    TArray<UMythicInventoryComponent *> Inventories;
-    GetComponents(Inventories);
-    return Inventories;
+TConstArrayView<UMythicInventoryComponent *> AMythicNPCCharacter::GetInventoryView() const {
+    return {&ObjectPtrDecay(ResidentInventory), ResidentInventory ? 1 : 0};
 }
 
 UAbilitySystemComponent *AMythicNPCCharacter::GetSchematicsASC() const {

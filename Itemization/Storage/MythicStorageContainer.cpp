@@ -180,8 +180,8 @@ AController *AMythicStorageContainer::ResolveController(AActor *Interactor) {
     return nullptr;
 }
 
-TArray<UMythicInventoryComponent *> AMythicStorageContainer::GetAllInventoryComponents() const {
-    return {ContainerInventory};
+TConstArrayView<UMythicInventoryComponent *> AMythicStorageContainer::GetInventoryView() const {
+    return {&ContainerInventory, ContainerInventory ? 1 : 0};
 }
 
 UAbilitySystemComponent *AMythicStorageContainer::GetSchematicsASC() const {

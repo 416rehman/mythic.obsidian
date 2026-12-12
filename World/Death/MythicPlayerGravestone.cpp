@@ -179,7 +179,7 @@ void AMythicPlayerGravestone::ServerGrantGoldTo(AMythicPlayerController *PC, int
         return;
     }
     UMythicInventoryComponent *Inv = nullptr;
-    for (UMythicInventoryComponent *I : PC->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *I : PC->GetInventoryView()) {
         if (I) {
             Inv = I;
             break;

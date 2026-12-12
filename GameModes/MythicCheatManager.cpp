@@ -689,10 +689,9 @@ void UMythicCheatManager::MythClearInventory() {
         return;
     }
 
-    TArray<UMythicInventoryComponent *> Inventories;
-    if (IInventoryProviderInterface *InvProvider = Cast<IInventoryProviderInterface>(PC)) {
-        Inventories = InvProvider->GetAllInventoryComponents();
-    }
+    const auto *InvProvider = Cast<IInventoryProviderInterface>(PC);
+    if (!InvProvider) return;
+    const auto Inventories = InvProvider->GetInventorySnapshot();
 
     if (Inventories.Num() == 0) {
         UE_LOG(Myth, Error, TEXT(">>> No inventories found"));
@@ -701,7 +700,7 @@ void UMythicCheatManager::MythClearInventory() {
 
     int32 TotalCleared = 0;
     for (UMythicInventoryComponent *Inv : Inventories) {
-        if (!Inv) {
+        if (!IsValid(Inv)) {
             continue;
         }
         for (int32 i = 0; i < Inv->GetNumSlots(); ++i) {
@@ -1810,7 +1809,7 @@ void UMythicCheatManager::MythDeployPlaceable(int32 SlotIndex) {
         return;
     }
 
-    const TArray<UMythicInventoryComponent *> Inventories = PC->GetAllInventoryComponents();
+    const auto Inventories = PC->GetInventoryView();
     if (Inventories.Num() == 0 || !Inventories[0]) {
         UE_LOG(Myth, Error, TEXT(">>> DeployPlaceable: no inventory"));
         return;

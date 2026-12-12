@@ -117,7 +117,7 @@ bool IsSourceItemEquipped(const FGameplayAbilityActorInfo *ActorInfo,
     const IInventoryProviderInterface *Provider =
         ResolveInventoryProvider(ActorInfo);
     return Provider
-        && Provider->GetAllInventoryComponents().Contains(Inventory);
+        && Provider->GetInventoryView().Contains(Inventory);
 }
 
 AController *ResolveOwningController(const FGameplayAbilityActorInfo *ActorInfo) {
@@ -704,7 +704,7 @@ bool UMythicWeaponAttackAbility::CanActivateAbility(
                bSlotValid && (*Slots)[SlotIndex].SlottedItemInstance.Get() == SourceItem ? TEXT("yes") : TEXT("no"),
                ResolveInventoryProvider(ActorInfo)
                    && SourceInventory
-                   && ResolveInventoryProvider(ActorInfo)->GetAllInventoryComponents().Contains(
+                   && ResolveInventoryProvider(ActorInfo)->GetInventoryView().Contains(
                           const_cast<UMythicInventoryComponent *>(SourceInventory))
                    ? TEXT("yes") : TEXT("no"));
         return false;

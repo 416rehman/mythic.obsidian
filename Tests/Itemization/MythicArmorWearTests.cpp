@@ -64,7 +64,7 @@ void MeasureArmorWear(FAutomationTestBase &Test, AMythicPlayerState &Player,
     };
     for (int32 Batch = 0; Batch < Batches; ++Batch) {
         if (!Measure(Scan, [&] {
-            for (const auto *Inventory : Player.GetAllInventoryComponents()) {
+            for (const auto *Inventory : Player.GetInventorySnapshot()) {
                 for (const auto &Slot : Inventory->GetAllSlots()) {
                     const auto *Item = Slot.SlottedItemInstance.Get();
                     if (Slot.AppliesEquipmentEffects() && Item && !Item->GetFragment<UAttackFragment>()) {

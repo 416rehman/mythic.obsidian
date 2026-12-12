@@ -432,9 +432,12 @@ UAbilitySystemComponent *AMythicPlayerController::GetAbilitySystemComponent() co
 }
 
 TArray<UMythicInventoryComponent *> AMythicPlayerController::GetAllInventoryComponents() const {
-    return {
-        InventoryComponent
-    };
+    const auto View = GetInventoryView();
+    return TArray<UMythicInventoryComponent *>(View.GetData(), View.Num());
+}
+
+TConstArrayView<UMythicInventoryComponent *> AMythicPlayerController::GetInventoryView() const {
+    return {&InventoryComponent, InventoryComponent ? 1 : 0};
 }
 
 UAbilitySystemComponent *AMythicPlayerController::GetSchematicsASC() const {
@@ -1335,7 +1338,7 @@ bool AMythicPlayerController::CanPlayerAccessInventory(UMythicInventoryComponent
     if (!Inventory) {
         return false;
     }
-    if (GetAllInventoryComponents().Contains(Inventory)) {
+    if (GetInventoryView().Contains(Inventory)) {
         return true;
     }
     if (AMythicStorageContainer *Container = Cast<AMythicStorageContainer>(Inventory->GetOwner())) {
@@ -1349,7 +1352,7 @@ bool AMythicPlayerController::IsPlayerOwnedInventory(
     if (!Inventory) {
         return false;
     }
-    for (const UMythicInventoryComponent *OwnedInventory : GetAllInventoryComponents()) {
+    for (const UMythicInventoryComponent *OwnedInventory : GetInventoryView()) {
         if (OwnedInventory == Inventory) {
             return true;
         }
@@ -1815,7 +1818,7 @@ void AMythicPlayerController::ServerMoveItemBetweenInventories_Implementation(UM
 
     if (const AActor *SourceOwnerActor = Source->GetOwner()) {
         if (const UMythicOwnershipComponent *Ownership = SourceOwnerActor->FindComponentByClass<UMythicOwnershipComponent>()) {
-            if (Ownership->IsOwned() && GetAllInventoryComponents().Contains(Target)) {
+            if (Ownership->IsOwned() && GetInventoryView().Contains(Target)) {
                 MythicTheftCrime::TrySubmitTheft(GetPawn(), const_cast<AActor *>(SourceOwnerActor), Ownership->GetOwnership());
             }
         }
@@ -1824,7 +1827,7 @@ void AMythicPlayerController::ServerMoveItemBetweenInventories_Implementation(UM
 
 int32 AMythicPlayerController::GetCarriedCurrency() const {
     int32 Total = 0;
-    for (UMythicInventoryComponent *Inv : GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : GetInventoryView()) {
         if (Inv) {
             Total += Inv->GetTotalCurrency();
         }
@@ -1844,11 +1847,11 @@ bool AMythicPlayerController::TryChargeCurrency(int32 Amount) {
     }
 
     int32 Remaining = Amount;
-    for (UMythicInventoryComponent *Inv : GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : GetInventorySnapshot()) {
         if (Remaining <= 0) {
             break;
         }
-        if (Inv) {
+        if (IsValid(Inv)) {
             Remaining -= Inv->SpendCurrency(Remaining);
         }
     }
@@ -1890,7 +1893,7 @@ int32 AMythicPlayerController::GrantCurrencyOfDefinition(UItemDefinition *Curren
         return 0;
     }
     UMythicInventoryComponent *Target = nullptr;
-    for (UMythicInventoryComponent *Inv : GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : GetInventoryView()) {
         if (Inv && Inv->CanAcceptItemType(CurrencyDef->ItemType)) {
             Target = Inv;
             break;
@@ -1949,7 +1952,7 @@ void AMythicPlayerController::ServerVendorSell_Implementation(AMythicVendor *Ven
     if (!CanPlayerAccessInventory(Vendor->GetContainerInventory())) {
         return;
     }
-    if (!GetAllInventoryComponents().Contains(PlayerInventory)) {
+    if (!GetInventoryView().Contains(PlayerInventory)) {
         return;
     }
     const FMythicTradePlan Plan = Vendor->Server_ExecuteSell(this, PlayerInventory, PlayerSlotIndex, Quantity);
@@ -2011,7 +2014,7 @@ void AMythicPlayerController::ServerVendorRepair_Implementation(AMythicVendor *V
     if (!CanPlayerAccessInventory(Vendor->GetContainerInventory())) {
         return;
     }
-    if (!GetAllInventoryComponents().Contains(PlayerInventory)) {
+    if (!GetInventoryView().Contains(PlayerInventory)) {
         return;
     }
     const FMythicTradePlan Plan = Vendor->Server_ExecuteRepair(this, PlayerInventory, PlayerSlotIndex);
@@ -2038,7 +2041,7 @@ void AMythicPlayerController::ServerVendorRepairAll_Implementation(AMythicVendor
     if (!CanPlayerAccessInventory(Vendor->GetContainerInventory())) {
         return;
     }
-    if (!GetAllInventoryComponents().Contains(PlayerInventory)) {
+    if (!GetInventoryView().Contains(PlayerInventory)) {
         return;
     }
     const FMythicTradePlan Plan = Vendor->Server_ExecuteRepairAll(this, PlayerInventory);
@@ -2077,7 +2080,7 @@ void AMythicPlayerController::ServerSetItemJunk_Implementation(UMythicItemInstan
         return;
     }
     UMythicInventoryComponent *Inventory = Item->GetInventoryComponent();
-    if (!GetAllInventoryComponents().Contains(Inventory)) {
+    if (!GetInventoryView().Contains(Inventory)) {
         return;
     }
 
@@ -2101,7 +2104,7 @@ void AMythicPlayerController::ServerSellAllJunk_Implementation(AMythicVendor *Ve
         return;
     }
 
-    for (UMythicInventoryComponent *Inv : GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : GetInventoryView()) {
         if (!Inv) {
             continue;
         }
@@ -2168,7 +2171,7 @@ void AMythicPlayerController::ServerOfferGift_Implementation(AMythicPlayerContro
     if (!HasAuthority() || !Recipient || !SourceInv) {
         return;
     }
-    if (!GetAllInventoryComponents().Contains(SourceInv)) {
+    if (!GetInventoryView().Contains(SourceInv)) {
         return;
     }
     UMythicItemInstance *Item = SourceInv->GetItem(SourceSlotIndex);
@@ -3631,7 +3634,7 @@ bool AMythicPlayerController::IsOverloadedForFastTravel() const {
         return false;
     }
     float TotalWeight = 0.0f;
-    for (const UMythicInventoryComponent *Inv : GetAllInventoryComponents()) {
+    for (const UMythicInventoryComponent *Inv : GetInventoryView()) {
         if (Inv) {
             TotalWeight += Inv->GetTotalCarriedWeight();
         }
@@ -3774,7 +3777,7 @@ void AMythicPlayerController::ServerRerollItemAffixes_Implementation(UMythicItem
     if (!HasAuthority() || !IsValid(Item)) {
         return;
     }
-    if (!GetAllInventoryComponents().Contains(Item->GetInventoryComponent())) {
+    if (!GetInventoryView().Contains(Item->GetInventoryComponent())) {
         return;
     }
     const UAffixesFragment *Affixes = Item->GetFragment<UAffixesFragment>();
@@ -3840,7 +3843,7 @@ void AMythicPlayerController::ServerSetItemAffixLocked_Implementation(UMythicIte
     if (!HasAuthority() || !IsValid(Item)) {
         return;
     }
-    if (!GetAllInventoryComponents().Contains(Item->GetInventoryComponent())) {
+    if (!GetInventoryView().Contains(Item->GetInventoryComponent())) {
         return;
     }
     if (const UAffixesFragment *Affixes = Item->GetFragment<UAffixesFragment>()) {

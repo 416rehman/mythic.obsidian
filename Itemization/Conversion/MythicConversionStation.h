@@ -24,7 +24,7 @@ public:
 
     virtual void BeginPlay() override;
 
-    virtual TArray<UMythicInventoryComponent *> GetAllInventoryComponents() const override;
+    virtual TConstArrayView<UMythicInventoryComponent *> GetInventoryView() const override;
     virtual UAbilitySystemComponent *GetSchematicsASC() const override;
 
     virtual void OnPrimaryInteract_Implementation(AActor *Interactor) override;

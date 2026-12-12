@@ -76,7 +76,7 @@ bool IsEquippedSource(const UItemFragment* Fragment,const FGameplayAbilityActorI
         const auto* Provider=Cast<IInventoryProviderInterface>(Candidate);
         if (!Provider) if (const auto* Pawn=Cast<APawn>(Candidate)) Provider=Cast<IInventoryProviderInterface>(Pawn->GetController());
         if (!Provider) if (const auto* State=Cast<APlayerState>(Candidate)) Provider=Cast<IInventoryProviderInterface>(State->GetPlayerController());
-        if (Provider && Provider->GetAllInventoryComponents().Contains(Inventory)) return true;
+        if (Provider && Provider->GetInventoryView().Contains(Inventory)) return true;
     }
     return false;
 }

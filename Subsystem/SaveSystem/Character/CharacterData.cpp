@@ -252,13 +252,13 @@ bool FSerializedCharacterData::Serialize(AActor *SourceActor, FSerializedCharact
     }
 
     if (IInventoryProviderInterface *InvProvider = Cast<IInventoryProviderInterface>(InvHost)) {
-        TArray<UMythicInventoryComponent *> InventoryComponents = InvProvider->GetAllInventoryComponents();
+        const auto InventoryComponents = InvProvider->GetInventorySnapshot();
         UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Found %d inventory components"), InventoryComponents.Num());
 
         const FGuid InventorySaveGuid = FGuid::NewGuid();
         for (int32 InventoryIndex = 0; InventoryIndex < InventoryComponents.Num(); ++InventoryIndex) {
             UMythicInventoryComponent *InventoryComp = InventoryComponents[InventoryIndex];
-            if (InventoryComp) {
+            if (IsValid(InventoryComp)) {
                 FSerializedInventoryData InvData;
                 FMythicInventoryRestoreContext SaveContext;
                 SaveContext.SaveGameGuid = InventorySaveGuid;
@@ -590,9 +590,9 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
 
     bool bInventoriesRestored = true;
     if (IInventoryProviderInterface *InvProvider = Cast<IInventoryProviderInterface>(InvHost)) {
-        TArray<UMythicInventoryComponent *> InventoryComponents = InvProvider->GetAllInventoryComponents();
+        const auto InventoryComponents = InvProvider->GetInventorySnapshot();
         for (int32 i = 0; i < InventoryComponents.Num() && i < InData.Inventories.Num(); ++i) {
-            if (InventoryComponents[i]) {
+            if (IsValid(InventoryComponents[i])) {
                 bInventoriesRestored &= FSerializedInventoryData::Deserialize(
                     InventoryComponents[i], InData.Inventories[i]);
             }

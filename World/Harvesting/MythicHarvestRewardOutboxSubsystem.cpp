@@ -3631,7 +3631,7 @@ UMythicHarvestRewardOutboxSubsystem::ResolveDurabilityTool(
     }
     UMythicItemInstance *Match = nullptr;
     for (UMythicInventoryComponent *Inventory :
-         Controller.GetAllInventoryComponents()) {
+         Controller.GetInventoryView()) {
         if (!Inventory || Inventory->GetOwner() != &Controller) continue;
         for (const FMythicInventorySlotEntry &Slot :
              Inventory->GetAllSlots()) {

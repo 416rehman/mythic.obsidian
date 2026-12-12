@@ -60,8 +60,8 @@ AController *AMythicConversionStation::ResolveController(AActor *Interactor) {
     return nullptr;
 }
 
-TArray<UMythicInventoryComponent *> AMythicConversionStation::GetAllInventoryComponents() const {
-    return {StationInventory};
+TConstArrayView<UMythicInventoryComponent *> AMythicConversionStation::GetInventoryView() const {
+    return {&StationInventory, StationInventory ? 1 : 0};
 }
 
 UAbilitySystemComponent *AMythicConversionStation::GetSchematicsASC() const {

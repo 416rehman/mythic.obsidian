@@ -234,7 +234,7 @@ void UMythicSocketRowWidget::BindInventories() {
     if (!PC) {
         return;
     }
-    for (UMythicInventoryComponent *Inv : PC->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : PC->GetInventoryView()) {
         if (!Inv || WatchedInventories.Contains(Inv)) {
             continue;
         }

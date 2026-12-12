@@ -211,7 +211,7 @@ void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handl
 void AppendInventory(FString& Text, const AActor* Actor, const FMythicResidentRecord* Resident) {
     const auto* Provider = Cast<IInventoryProviderInterface>(Actor);
     if (Provider) {
-        for (const UMythicInventoryComponent* Inventory : Provider->GetAllInventoryComponents()) {
+        for (const UMythicInventoryComponent* Inventory : Provider->GetInventoryView()) {
             if (!Inventory) {
                 continue;
             }

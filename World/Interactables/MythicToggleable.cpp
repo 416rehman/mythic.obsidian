@@ -86,7 +86,7 @@ UMythicItemInstance *AMythicToggleable::FindMatchingKey(AActor *Interactor) cons
     }
 
     FGameplayTagContainer Probe;
-    for (UMythicInventoryComponent *Inventory : Provider->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inventory : Provider->GetInventoryView()) {
         if (!Inventory) {
             continue;
         }

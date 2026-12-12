@@ -386,7 +386,7 @@ UMythicItemInstance *AMythicAnimalPen::FindLivestockItem(AActor *Interactor, UMy
         return nullptr;
     }
     FGameplayTagContainer Probe;
-    for (UMythicInventoryComponent *Inventory : Provider->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inventory : Provider->GetInventoryView()) {
         if (!Inventory) {
             continue;
         }
@@ -412,7 +412,7 @@ UMythicItemInstance *AMythicAnimalPen::FindFeedItem(AActor *Interactor, EMythicY
         return nullptr;
     }
     FGameplayTagContainer Probe;
-    for (UMythicInventoryComponent *Inventory : Provider->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inventory : Provider->GetInventoryView()) {
         if (!Inventory) {
             continue;
         }

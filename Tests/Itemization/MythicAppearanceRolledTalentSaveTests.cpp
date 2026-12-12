@@ -19,7 +19,7 @@ bool FMythicSavedRolledTalentTextTest::RunTest(const FString&) {
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     auto* Owner=Game->GetWorld()->SpawnActor<AMythicPlayerController>();
     if (!TestNotNull(TEXT("real authority inventory owner"),Owner)) return false;
-    auto Inventories=Owner->GetAllInventoryComponents();
+    auto Inventories=Owner->GetInventoryView();
     if (!TestTrue(TEXT("production inventory exists"),Inventories.Num()>0)) return false;
     auto* Inventory=Inventories[0];
 
@@ -156,7 +156,7 @@ bool FMythicSavedEquippedSocketReadyTest::RunTest(const FString&) {
     for (const auto& Error:Errors) AddError(Error.ToString());
     if (!TestTrue(TEXT("canonical semantic core resident"),bPublished && Registry->IsCoreSemanticReady())) return false;
 
-    auto Inventories=PC->GetAllInventoryComponents();
+    auto Inventories=PC->GetInventoryView();
     if (!TestTrue(TEXT("production owner inventory"),Inventories.Num()>0)) return false;
     auto* Inventory=Inventories[0];
     // Unequip while the real registry, ASC and application are still alive.

@@ -245,9 +245,7 @@ protected:
     UFUNCTION()
     void HandleStationInventoryChanged(int32 Slot);
 
-    void GetSourceInventories(AController *JobController, TArray<UMythicInventoryComponent *> &OutInvs,
-                              FGameplayTag &OutInputGroup, FGameplayTag &OutCatalystGroup) const;
-    void GatherInstances(const TArray<UMythicInventoryComponent *> &Invs, const FGameplayTag &GroupFilter,
+    void GatherInstances(AController *JobController, const FGameplayTag &StationGroup,
                          TArray<UMythicItemInstance *> &Out) const;
 
     bool VerifyInputs(UConversionRecipe *R, AController *JobController, int32 Cycles, bool bCheckCatalysts) const;

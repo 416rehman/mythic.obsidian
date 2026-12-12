@@ -9,7 +9,7 @@ UInventoryProviderInterface::UInventoryProviderInterface(const FObjectInitialize
 
 
 UMythicInventoryComponent *IInventoryProviderInterface::GetInventoryForItemType(const FGameplayTag &ItemType) const {
-    for (UMythicInventoryComponent *Inventory : GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inventory : GetInventoryView()) {
         if (Inventory && Inventory->CanAcceptItemType(ItemType)) {
             return Inventory;
         }

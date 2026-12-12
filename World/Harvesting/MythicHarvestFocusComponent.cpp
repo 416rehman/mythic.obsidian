@@ -539,7 +539,7 @@ void UMythicHarvestFocusComponent::RefreshFocusedPresentation(const bool bNodeCh
     TArray<FMythicHarvestRuntimeToolCandidate> RuntimeCandidates;
     TArray<FMythicHarvestToolEligibilityProbe> EligibilityProbes;
     for (UMythicInventoryComponent *Inventory :
-         Controller->GetAllInventoryComponents()) {
+         Controller->GetInventoryView()) {
         if (!Inventory) {
             continue;
         }

@@ -20,7 +20,7 @@ bool UMythicAbilityCost_InventoryItem::CheckCost(const UMythicGameplayAbility *A
                                                  const FGameplayAbilityActorInfo *ActorInfo, FGameplayTagContainer *OptionalRelevantTags) const {
     if (AController *PC = Ability->GetControllerFromActorInfo()) {
         if (IInventoryProviderInterface *InvProvider = Cast<IInventoryProviderInterface>(PC)) {
-            auto Inventories = InvProvider->GetAllInventoryComponents();
+            auto Inventories = InvProvider->GetInventoryView();
 
             const int32 AbilityLevel = Ability->GetAbilityLevel(Handle, ActorInfo);
             const float NumItemsToConsumeReal = Quantity.GetValueAtLevel(AbilityLevel);
@@ -50,7 +50,7 @@ void UMythicAbilityCost_InventoryItem::ApplyCost(const UMythicGameplayAbility *A
 
     if (AController *PC = Ability->GetControllerFromActorInfo()) {
         if (auto InvProvider = Cast<IInventoryProviderInterface>(PC)) {
-            auto Inventories = InvProvider->GetAllInventoryComponents();
+            const auto Inventories = InvProvider->GetInventorySnapshot();
 
             const int32 AbilityLevel = Ability->GetAbilityLevel(Handle, ActorInfo);
             const float NumItemsToConsumeReal = Quantity.GetValueAtLevel(AbilityLevel);
@@ -58,6 +58,7 @@ void UMythicAbilityCost_InventoryItem::ApplyCost(const UMythicGameplayAbility *A
 
             auto RemainingToConsume = NumItemsToConsume;
             for (auto &InventoryComponent : Inventories) {
+                if (!IsValid(InventoryComponent)) continue;
                 const int32 AvailableInThisInventory = InventoryComponent->GetItemCount(ItemDefinition);
                 const int32 ToConsumeFromThisInventory = FMath::Min(AvailableInThisInventory, RemainingToConsume);
                 if (ToConsumeFromThisInventory > 0) {

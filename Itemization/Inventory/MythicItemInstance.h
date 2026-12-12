@@ -176,6 +176,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Item")
     AActor *GetInventoryOwner() const;
 
+    /** Repair also accepts broken equipment, but only while this exact item still occupies a worn slot. */
+    bool IsEquipped() const;
+
     bool CanApplyWornEffects() const;
 
     void AddTag(const FGameplayTag &Tag);

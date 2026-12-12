@@ -397,7 +397,7 @@ protected:
 
     float ComputeEncumbranceSpeedScale() const;
 
-    TArray<class UMythicInventoryComponent *> GetOwnerInventoryComponents() const;
+    TConstArrayView<class UMythicInventoryComponent *> GetOwnerInventoryComponents() const;
 
     UFUNCTION()
     void HandleInventoryChanged(int32 Slot);

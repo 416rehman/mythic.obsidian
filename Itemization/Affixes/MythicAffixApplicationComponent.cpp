@@ -436,7 +436,7 @@ UMythicAffixApplicationComponent::BuildAuthoritativeCandidateSet(
         return EAuthoritativeCollectionResult::Deferred;
     }
 
-    const TArray<UMythicInventoryComponent *> Inventories = Provider->GetAllInventoryComponents();
+    const auto Inventories = Provider->GetInventoryView();
     if (Inventories.IsEmpty()) {
         // A PlayerState can begin play before possession establishes its controller/inventory provider. An actually
         // initialized provider with zero equipment is authoritative; an unpossessed PlayerState is not.

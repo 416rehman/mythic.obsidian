@@ -27,7 +27,7 @@ void UMythicQuickUseComponent::HandleSize(int32,int32) { RebuildEntries(); }
 void UMythicQuickUseComponent::RefreshInventories() {
     for (auto& Weak:BoundInventories) if (auto* Inventory=Weak.Get()) { Inventory->OnSlotUpdated.RemoveAll(this); Inventory->OnInventorySizeChanged.RemoveAll(this); }
     BoundInventories.Reset();
-    if (auto* PC=Cast<AMythicPlayerController>(GetOwner())) for (auto* Inventory:PC->GetAllInventoryComponents()) if (Inventory) {
+    if (auto* PC=Cast<AMythicPlayerController>(GetOwner())) for (auto* Inventory:PC->GetInventoryView()) if (Inventory) {
         BoundInventories.Add(Inventory);
         Inventory->OnSlotUpdated.AddUniqueDynamic(this,&ThisClass::HandleSlot);
         Inventory->OnInventorySizeChanged.AddUniqueDynamic(this,&ThisClass::HandleSize);
@@ -92,7 +92,7 @@ void UMythicQuickUseComponent::UseSelected(bool bHealing) {
     auto* PC=Cast<AMythicPlayerController>(GetOwner()); if (!PC || !PC->IsLocalController()) return;
     const auto Key=GetSelected(bHealing); if (!Key.IsValid()) return;
     // Scan only on use, select one exact physical stack; no fallback to a different variant.
-    for (auto* Inventory:PC->GetAllInventoryComponents()) if (Inventory) {
+    for (auto* Inventory:PC->GetInventoryView()) if (Inventory) {
         const auto& Slots=Inventory->GetAllSlots();
         for (int32 Index=0;Index<Slots.Num();++Index) {
             auto* Item=Slots[Index].SlottedItemInstance.Get(); FMythicQuickUseEntry Entry;

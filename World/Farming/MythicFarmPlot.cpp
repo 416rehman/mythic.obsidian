@@ -540,7 +540,7 @@ UMythicItemInstance *AMythicFarmPlot::FindMatchingSeed(AActor *Interactor, UMyth
     }
 
     FGameplayTagContainer Probe;
-    for (UMythicInventoryComponent *Inventory : Provider->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inventory : Provider->GetInventoryView()) {
         if (!Inventory) {
             continue;
         }
@@ -567,7 +567,7 @@ UMythicItemInstance *AMythicFarmPlot::FindMatchingFertilizer(AActor *Interactor,
     }
 
     FGameplayTagContainer Probe;
-    for (UMythicInventoryComponent *Inventory : Provider->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inventory : Provider->GetInventoryView()) {
         if (!Inventory) {
             continue;
         }

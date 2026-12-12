@@ -51,7 +51,7 @@ private:
     void RequestSave(FGuid Request,const FMythicAppearanceSaveStamp& Wanted);
     void SaveCompleted(FGuid Request,FMythicAppearanceSaveStamp Wanted,const FMythicDurableCharacterSaveResult& Result);
     UMythicItemInstance* FindEquippedItem(FGuid Guid) const;
-    TArray<UMythicInventoryComponent*> Inventories() const;
+    TConstArrayView<UMythicInventoryComponent*> Inventories() const;
     UPROPERTY(ReplicatedUsing=OnRep_State) FMythicAppearanceOwnerState OwnerState;
     UPROPERTY(Transient) FMythicAppearanceReceipt LastReceipt;
     UPROPERTY(Transient) TObjectPtr<UMythicAppearanceCatalog> Catalog;

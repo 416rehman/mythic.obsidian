@@ -365,7 +365,7 @@ FMythicTradePlan AMythicPlayerStall::Server_ExecuteStallPurchase(AMythicPlayerCo
         return Reject;
     }
     UMythicInventoryComponent *Target = nullptr;
-    for (UMythicInventoryComponent *Inv : Buyer->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : Buyer->GetInventoryView()) {
         if (Inv && Inv->CanAcceptItemType(Def->ItemType)) {
             Target = Inv;
             break;

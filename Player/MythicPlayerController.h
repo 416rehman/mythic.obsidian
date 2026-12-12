@@ -220,7 +220,9 @@ public:
 
     /** Returns every inventory currently controlled by this player in deterministic traversal order. */
     UFUNCTION(BlueprintCallable, Category = "Inventory")
-    virtual TArray<UMythicInventoryComponent *> GetAllInventoryComponents() const override;
+    TArray<UMythicInventoryComponent *> GetAllInventoryComponents() const;
+
+    virtual TConstArrayView<UMythicInventoryComponent *> GetInventoryView() const override;
     virtual UMythicInventoryComponent *GetEquipmentInventory() const override { return InventoryComponent; }
 
     /** Returns the ability-system component that owns this player's learned schematic state. */

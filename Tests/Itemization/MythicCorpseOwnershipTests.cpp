@@ -31,7 +31,7 @@ bool FMythicCorpseOwnershipTest::RunTest(const FString &Parameters) {
     }
 
     UMythicInventoryComponent *CorpseInventory = Corpse->GetContainerInventory();
-    UMythicInventoryComponent *PlayerInventory = Player->GetAllInventoryComponents()[0];
+    UMythicInventoryComponent *PlayerInventory = Player->GetInventoryView()[0];
     UInventoryProfile *Profile = NewObject<UInventoryProfile>(PlayerInventory);
     FInventoryProfileEntry Entry;
     Entry.SlotDefinition = NewObject<UInventorySlotDefinition>(Profile);

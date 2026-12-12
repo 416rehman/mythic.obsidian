@@ -73,7 +73,7 @@ namespace {
 
     void GatherProviderInstances(AActor *Interactor, TArray<UMythicItemInstance *> &Out) {
         if (IInventoryProviderInterface *Prov = Cast<IInventoryProviderInterface>(Interactor)) {
-            for (UMythicInventoryComponent *Inv : Prov->GetAllInventoryComponents()) {
+            for (UMythicInventoryComponent *Inv : Prov->GetInventoryView()) {
                 if (!Inv) {
                     continue;
                 }

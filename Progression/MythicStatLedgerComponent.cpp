@@ -229,11 +229,11 @@ void UMythicStatLedgerComponent::HandleDeathEvent(const FGameplayEventData *) {
 }
 
 
-TArray<UMythicInventoryComponent *> UMythicStatLedgerComponent::GetOwnerInventories() const {
+TConstArrayView<UMythicInventoryComponent *> UMythicStatLedgerComponent::GetOwnerInventories() const {
     if (IInventoryProviderInterface *Provider = Cast<IInventoryProviderInterface>(GetOwner())) {
-        return Provider->GetAllInventoryComponents();
+        return Provider->GetInventoryView();
     }
-    return TArray<UMythicInventoryComponent *>();
+    return {};
 }
 
 int32 UMythicStatLedgerComponent::ComputeTotalCurrency() const {

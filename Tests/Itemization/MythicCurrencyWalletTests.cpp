@@ -37,8 +37,8 @@ struct FMythicWalletFixture {
     int32 SpentEvents = 0;
     float LastSpentMagnitude = 0.0f;
 
-    UMythicInventoryComponent *FirstPurse() const { return Controller->GetAllInventoryComponents()[0]; }
-    UMythicInventoryComponent *SecondPurse() const { return Controller->SecondInventory; }
+    UMythicInventoryComponent *FirstPurse() const { return Controller->GetInventoryView()[0]; }
+    UMythicInventoryComponent *SecondPurse() const { return Controller->GetInventoryView()[1]; }
 };
 
 UInventoryProfile *MakeCarriedProfile(UObject *Outer, int32 SlotCount) {
@@ -102,7 +102,7 @@ bool BuildWalletFixture(FAutomationTestBase &Test, FMythicWalletFixture &Out) {
     Out.Coin->StackSizeMax = 100;
 
     UInventoryProfile *Profile = MakeCarriedProfile(Out.GameInstance, 4);
-    for (UMythicInventoryComponent *Purse : Out.Controller->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Purse : Out.Controller->GetInventoryView()) {
         if (!Test.TestNotNull(TEXT("every purse exists"), Purse)) {
             return false;
         }

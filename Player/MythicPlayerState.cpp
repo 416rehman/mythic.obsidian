@@ -249,13 +249,11 @@ void AMythicPlayerState::EndPlay(const EEndPlayReason::Type EndPlayReason) {
 }
 
 
-TArray<UMythicInventoryComponent *> AMythicPlayerState::GetAllInventoryComponents() const {
-    if (APlayerController *PC = GetPlayerController()) {
-        if (IInventoryProviderInterface *InvProvider = Cast<IInventoryProviderInterface>(PC)) {
-            return InvProvider->GetAllInventoryComponents();
-        }
+TConstArrayView<UMythicInventoryComponent *> AMythicPlayerState::GetInventoryView() const {
+    if (const auto *Provider = Cast<IInventoryProviderInterface>(GetPlayerController())) {
+        return Provider->GetInventoryView();
     }
-    return TArray<UMythicInventoryComponent *>();
+    return {};
 }
 
 UMythicInventoryComponent *AMythicPlayerState::GetEquipmentInventory() const {

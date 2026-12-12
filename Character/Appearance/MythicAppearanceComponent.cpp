@@ -32,8 +32,9 @@ bool UMythicAppearanceComponent::IsReady() const {
     return bCatalogReady && OwnerState.Session.IsValid() && RestoreDepth==0 && State && State->GetPawn() && State->GetPlayerController()
         && (!GetOwner()->HasAuthority() || BoundPawn.Get()==State->GetPawn());
 }
-TArray<UMythicInventoryComponent*> UMythicAppearanceComponent::Inventories() const {
-    const auto* State=Cast<AMythicPlayerState>(GetOwner()); return State?State->GetAllInventoryComponents():TArray<UMythicInventoryComponent*>{};
+TConstArrayView<UMythicInventoryComponent*> UMythicAppearanceComponent::Inventories() const {
+    if (const auto *State = Cast<AMythicPlayerState>(GetOwner())) return State->GetInventoryView();
+    return {};
 }
 void UMythicAppearanceComponent::UnbindInventories() {
     for (auto Weak:BoundInventories) if (auto* Inv=Weak.Get()) {

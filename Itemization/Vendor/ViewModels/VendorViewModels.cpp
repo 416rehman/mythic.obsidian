@@ -215,7 +215,7 @@ void UVendorMenuVM::RebuildSellLines(AMythicVendor *Vendor, AMythicPlayerControl
     TArray<TObjectPtr<UVendorSellLineVM>> Lines = SellLines;
     int32 Written = 0;
 
-    for (UMythicInventoryComponent *Inv : Patron->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : Patron->GetInventoryView()) {
         if (!Inv) {
             continue;
         }

@@ -47,7 +47,7 @@ bool UTreasureMapFragment::ConsumeMatchingMap(APlayerController *PC, int32 SiteI
     if (!Provider) {
         return false;
     }
-    for (UMythicInventoryComponent *Inv : Provider->GetAllInventoryComponents()) {
+    for (UMythicInventoryComponent *Inv : Provider->GetInventoryView()) {
         if (!Inv) {
             continue;
         }

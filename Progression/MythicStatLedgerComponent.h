@@ -82,7 +82,7 @@ private:
 
     UAbilitySystemComponent *ResolveASC() const;
 
-    TArray<UMythicInventoryComponent *> GetOwnerInventories() const;
+    TConstArrayView<UMythicInventoryComponent *> GetOwnerInventories() const;
     int32 ComputeTotalCurrency() const;
 
     void BindGameplayEvents();

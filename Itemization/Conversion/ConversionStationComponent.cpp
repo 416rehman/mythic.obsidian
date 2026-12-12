@@ -180,7 +180,7 @@ void UConversionStationComponent::BeginPlay() {
     }
 
     if (IInventoryProviderInterface *Provider = Cast<IInventoryProviderInterface>(GetOwner())) {
-        const TArray<UMythicInventoryComponent *> Invs = Provider->GetAllInventoryComponents();
+        const auto Invs = Provider->GetInventoryView();
         if (Invs.Num() > 0) {
             StationInv = Invs[0];
         }
@@ -264,40 +264,20 @@ AController *UConversionStationComponent::ResolveInstigatorController(int32 JobI
     return nullptr;
 }
 
-void UConversionStationComponent::GetSourceInventories(AController *JobController, TArray<UMythicInventoryComponent *> &OutInvs,
-                                                       FGameplayTag &OutInputGroup, FGameplayTag &OutCatalystGroup) const {
-    OutInvs.Reset();
-    if (JobController) {
-        if (IInventoryProviderInterface *Prov = Cast<IInventoryProviderInterface>(JobController)) {
-            OutInvs = Prov->GetAllInventoryComponents();
-        }
-        OutInputGroup = FGameplayTag();
-        OutCatalystGroup = FGameplayTag();
-    }
-    else {
-        if (StationInv.IsValid()) {
-            OutInvs.Add(StationInv.Get());
-        }
-        OutInputGroup = InputGroupTag;
-        OutCatalystGroup = CatalystGroupTag;
-    }
-}
-
-void UConversionStationComponent::GatherInstances(const TArray<UMythicInventoryComponent *> &Invs, const FGameplayTag &GroupFilter,
+void UConversionStationComponent::GatherInstances(AController *JobController, const FGameplayTag &StationGroup,
                                                   TArray<UMythicItemInstance *> &Out) const {
-    for (UMythicInventoryComponent *Inv : Invs) {
-        if (!Inv) {
-            continue;
-        }
-        for (const FMythicInventorySlotEntry &Slot : Inv->GetAllSlots()) {
-            if (!Slot.SlottedItemInstance) {
-                continue;
+    auto Gather = [&](const UMythicInventoryComponent *Inventory) {
+        if (!Inventory) return;
+        for (const auto &Slot : Inventory->GetAllSlots()) {
+            if (Slot.SlottedItemInstance && (JobController || !StationGroup.IsValid() || Slot.GroupTag == StationGroup)) {
+                Out.Add(Slot.SlottedItemInstance);
             }
-            if (GroupFilter.IsValid() && Slot.GroupTag != GroupFilter) {
-                continue;
-            }
-            Out.Add(Slot.SlottedItemInstance);
         }
+    };
+    if (!JobController) {
+        Gather(StationInv.Get());
+    } else if (const auto *Provider = Cast<IInventoryProviderInterface>(JobController)) {
+        for (const auto *Inventory : Provider->GetInventoryView()) Gather(Inventory);
     }
 }
 
@@ -305,12 +285,8 @@ bool UConversionStationComponent::VerifyInputs(UConversionRecipe *R, AController
     if (!R) {
         return false;
     }
-    TArray<UMythicInventoryComponent *> Invs;
-    FGameplayTag InGroup, CatGroup;
-    GetSourceInventories(JobController, Invs, InGroup, CatGroup);
-
     TArray<UMythicItemInstance *> Insts;
-    GatherInstances(Invs, InGroup, Insts);
+    GatherInstances(JobController, InputGroupTag, Insts);
 
     for (const FConversionIngredient &Ing : R->Inputs) {
         if (!Ing.bConsumed) {
@@ -338,12 +314,8 @@ bool UConversionStationComponent::VerifyCatalystsPresent(UConversionRecipe *R, A
     if (!R) {
         return false;
     }
-    TArray<UMythicInventoryComponent *> Invs;
-    FGameplayTag InGroup, CatGroup;
-    GetSourceInventories(JobController, Invs, InGroup, CatGroup);
-
     TArray<UMythicItemInstance *> Insts;
-    GatherInstances(Invs, CatGroup, Insts);
+    GatherInstances(JobController, CatalystGroupTag, Insts);
 
     for (const FConversionIngredient &Ing : R->Inputs) {
         if (Ing.bConsumed) {
@@ -369,12 +341,8 @@ bool UConversionStationComponent::ConsumeInputs(UConversionRecipe *R, AControlle
         return false;
     }
 
-    TArray<UMythicInventoryComponent *> Invs;
-    FGameplayTag InGroup, CatGroup;
-    GetSourceInventories(JobController, Invs, InGroup, CatGroup);
-
     TArray<UMythicItemInstance *> Insts;
-    GatherInstances(Invs, InGroup, Insts);
+    GatherInstances(JobController, InputGroupTag, Insts);
 
     for (const FConversionIngredient &Ing : R->Inputs) {
         if (!Ing.bConsumed) {
@@ -685,7 +653,7 @@ void UConversionStationComponent::RouteInstance(UMythicItemInstance *Inst, EConv
                 ? Prov->GetInventoryForItemType(Inst->GetItemDefinition()->ItemType)
                 : nullptr;
             if (!Dest) {
-                const TArray<UMythicInventoryComponent *> Invs = Prov->GetAllInventoryComponents();
+                const auto Invs = Prov->GetInventoryView();
                 Dest = Invs.Num() > 0 ? Invs[0] : nullptr;
             }
             if (Dest) {
@@ -1132,7 +1100,7 @@ void UConversionStationComponent::TryAutoEnqueue() {
     }
 
     TArray<UMythicItemInstance *> Inputs;
-    GatherInstances({StationInv.Get()}, InputGroupTag, Inputs);
+    GatherInstances(nullptr, InputGroupTag, Inputs);
 
     UConversionRecipe *R = Subsystem->FindMatchingRecipe(StationTags, Inputs, nullptr, &RestrictTo);
     if (!R) {
@@ -1266,11 +1234,8 @@ void UConversionStationComponent::Server_RequestStart(AController *Controller, F
     }
 
     if (UMythicCookingRecipe *Fallback = Cast<UMythicCookingRecipe>(R); Fallback && Fallback->bExperimentFallback) {
-        TArray<UMythicInventoryComponent *> ExpInvs;
-        FGameplayTag ExpInGroup, ExpCatGroup;
-        GetSourceInventories(Controller, ExpInvs, ExpInGroup, ExpCatGroup);
         TArray<UMythicItemInstance *> ExpInputs;
-        GatherInstances(ExpInvs, ExpInGroup, ExpInputs);
+        GatherInstances(Controller, InputGroupTag, ExpInputs);
 
         if (UMythicCookingRecipe *Match = UMythicCookingRecipe::PickExperimentMatch(Subsystem->GetAllRecipes(), StationTags, ExpInputs)) {
             FText MatchGateReason;

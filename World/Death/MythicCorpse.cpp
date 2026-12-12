@@ -1255,8 +1255,8 @@ void AMythicCorpse::ServerMarkSkinned() {
 }
 
 
-TArray<UMythicInventoryComponent *> AMythicCorpse::GetAllInventoryComponents() const {
-    return {ContainerInventory};
+TConstArrayView<UMythicInventoryComponent *> AMythicCorpse::GetInventoryView() const {
+    return {&ContainerInventory, ContainerInventory ? 1 : 0};
 }
 
 UAbilitySystemComponent *AMythicCorpse::GetSchematicsASC() const {
