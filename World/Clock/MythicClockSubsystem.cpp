@@ -89,8 +89,7 @@ void UMythicClockSubsystem::Restore(double WorldTime, bool bPaused) {
     // Restoring in a different season must not manufacture a season change for the Chronicle.
     LastCalendar = Settings->GetTimespan(WorldTime);
     if (auto *State = World->GetGameState<AMythicGameState>()) {
-        State->ClockAnchor = Anchor;
-        State->ForceNetUpdate();
+        State->PublishClock(Anchor);
     }
 }
 

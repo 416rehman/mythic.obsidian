@@ -48,6 +48,7 @@ class MYTHIC_API AMythicGameState : public AGameStateBase, public IAbilitySystem
         const FMythicHarvestPresentationStreamToken &Token);
 
     friend class UMythicClockSubsystem;
+    void PublishClock(const FMythicClockAnchor &Anchor);
 
     UPROPERTY(ReplicatedUsing = OnRep_ClockAnchor)
     FMythicClockAnchor ClockAnchor;

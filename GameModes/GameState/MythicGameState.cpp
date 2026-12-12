@@ -3,6 +3,7 @@
 #include "AI/NPCs/MythicNPCManager.h"
 #include "GameModes/Attributes/WorldAttributes.h"
 #include "Net/UnrealNetwork.h"
+#include "Net/Core/PushModel/PushModel.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -36,6 +37,16 @@ void AMythicGameState::PostInitializeComponents() {
 
     check(AbilitySystemComponent);
     AbilitySystemComponent->InitAbilityActorInfo( this, nullptr);
+}
+
+void AMythicGameState::PublishClock(const FMythicClockAnchor &Anchor) {
+    check(HasAuthority());
+    if (ClockAnchor.Epoch == Anchor.Epoch && ClockAnchor.bPaused == Anchor.bPaused) {
+        return;
+    }
+    ClockAnchor = Anchor;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicGameState, ClockAnchor, this);
+    ForceNetUpdate();
 }
 
 void AMythicGameState::OnRep_ClockAnchor() {
@@ -160,7 +171,9 @@ void AMythicGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Out
 
     DOREPLIFETIME(AMythicGameState, AbilitySystemComponent);
     DOREPLIFETIME(AMythicGameState, HighestWorldTier);
-    DOREPLIFETIME(AMythicGameState, ClockAnchor);
+    FDoRepLifetimeParams Push;
+    Push.bIsPushBased = true;
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicGameState, ClockAnchor, Push);
     DOREPLIFETIME(AMythicGameState, SessionRules);
     DOREPLIFETIME(AMythicGameState, HarvestPresentationStreamToken);
 }

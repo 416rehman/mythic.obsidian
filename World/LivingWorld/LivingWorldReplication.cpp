@@ -5,6 +5,7 @@
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "Net/UnrealNetwork.h"
+#include "Net/Core/PushModel/PushModel.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -51,6 +52,7 @@ void AMythicLivingWorldReplicator::EndPlay(const EEndPlayReason::Type EndPlayRea
 void AMythicLivingWorldReplicator::PublishWeather(const FMythicWeatherProjection &State) {
     check(HasAuthority());
     Weather = State;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicLivingWorldReplicator, Weather, this);
     ForceNetUpdate();
 }
 
@@ -140,7 +142,9 @@ void AMythicLivingWorldReplicator::GetLifetimeReplicatedProps(TArray<FLifetimePr
     DOREPLIFETIME(AMythicLivingWorldReplicator, TerritoryProxies);
     DOREPLIFETIME(AMythicLivingWorldReplicator, EncounterProxies);
     DOREPLIFETIME(AMythicLivingWorldReplicator, SettlementProxies);
-    DOREPLIFETIME(AMythicLivingWorldReplicator, Weather);
+    FDoRepLifetimeParams Push;
+    Push.bIsPushBased = true;
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicLivingWorldReplicator, Weather, Push);
 }
 
 bool AMythicLivingWorldReplicator::TerritoryProxyNeedsUpdate(const FMythicTerritoryProxyItem &Existing, FMythicFactionId NewFaction, uint8 NewContestedLevel) {

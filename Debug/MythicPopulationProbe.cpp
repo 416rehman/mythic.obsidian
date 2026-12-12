@@ -4,6 +4,8 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AIController.h"
 #include "Animation/AnimInstance.h"
+#include "Async/TaskGraphInterfaces.h"
+#include "Net/Core/PushModel/PushModel.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "Components/CapsuleComponent.h"
@@ -617,7 +619,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         for (const FWorldContext& Context : GEngine->GetWorldContexts()) {
             UWorld* Candidate = Context.World();
             if (Context.WorldType == EWorldType::Game && Candidate && Candidate->HasBegunPlay()
-                    && (Candidate->GetNetMode() == NM_DedicatedServer || Candidate->GetNetMode() == NM_Client)
+                    && Candidate->GetNetMode() != NM_Standalone
                     && Candidate->GetMapName().Contains(TEXT("IslandMap_WP"))) {
                 World = Candidate;
                 break;
@@ -627,7 +629,8 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             return true;
         }
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicPopulationQA_Sample);
-        const bool bServer = World->GetNetMode() == NM_DedicatedServer;
+        const ENetMode Mode = World->GetNetMode();
+        const bool bServer = Mode == NM_DedicatedServer || Mode == NM_ListenServer;
         if (bServer) {
             ExerciseMovement(*World);
         } else {
@@ -646,8 +649,23 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         }
         Out->SetNumberField(TEXT("process_seconds"), FPlatformTime::Seconds() - GStartTime);
         Out->SetNumberField(TEXT("engine_frame"), GFrameCounter);
-        Out->SetBoolField(TEXT("dedicated"), bServer);
-        auto* LivingWorld = bServer ? World->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+        Out->SetBoolField(TEXT("dedicated"), Mode == NM_DedicatedServer);
+        Out->SetBoolField(TEXT("authority"), bServer);
+        Out->SetNumberField(TEXT("task_workers"), FTaskGraphInterface::Get().GetNumWorkerThreads());
+#if WITH_PUSH_MODEL
+        Out->SetBoolField(TEXT("push_model"), IS_PUSH_MODEL_ENABLED());
+#else
+        Out->SetBoolField(TEXT("push_model"), false);
+#endif
+        auto* Simulation = World->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        if (Simulation) {
+            const auto &Weather = Simulation->WeatherProjection;
+            Out->SetNumberField(TEXT("weather_asset"), Weather.Current);
+            Out->SetNumberField(TEXT("weather_seed"), Weather.CurrentSeed);
+            Out->SetNumberField(TEXT("weather_next"), Weather.Next);
+            Out->SetNumberField(TEXT("weather_blend_start"), Weather.BlendStartedAt);
+        }
+        auto* LivingWorld = bServer ? Simulation : nullptr;
         auto* Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
         TArray<APlayerController*> Players;
         for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
