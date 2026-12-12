@@ -28,9 +28,9 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     };
     auto* Burn=CopyStatus(TEXT("Status.Type.Burn"));
     auto* Poison=CopyStatus(TEXT("Status.Type.Poison"));
-    auto* Slow=CopyStatus(TEXT("Status.Type.Slow"));
+    auto* Weaken=CopyStatus(TEXT("Status.Type.Weaken"));
     if (!TestNotNull(TEXT("Burn definition exists"),Burn) || !TestNotNull(TEXT("Poison definition exists"),Poison)
-        || !TestNotNull(TEXT("Slow definition exists"),Slow)) return false;
+        || !TestNotNull(TEXT("Weaken definition exists"),Weaken)) return false;
     auto* SourceA=World->SpawnActor<AActor>();
     auto* SourceB=World->SpawnActor<AActor>();
     auto Apply=[&](UMythicStatusEffectDefinition* Definition,AActor* Source,float Seconds) {
@@ -44,7 +44,7 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
         return FActiveGameplayEffectHandle{};
     };
     auto Clear=[&]() { ASC->RemoveActiveEffects(FGameplayEffectQuery{}); };
-    const TArray<const UMythicStatusEffectDefinition*> Priority={Burn,Poison,Slow};
+    const TArray<const UMythicStatusEffectDefinition*> Priority={Burn,Poison,Weaken};
     TestFalse(TEXT("no affliction creates no reservation"),FMythicStatusGroupReservation::Reserve(ASC,Priority).IsValid());
 
     for (const float Roll:{7.0f,19.0f,31.0f}) {
@@ -113,18 +113,15 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     TestFalse(TEXT("external cleanse invalidates the reservation"),External->Consume().bRemoved);
 
     auto* SourceC=World->SpawnActor<AActor>();
-    Slow->ControlMagnitude.Min=Slow->ControlMagnitude.Max=0.2f;
-    TestTrue(TEXT("first source shared Slow applies"),Apply(Slow,SourceB,5));
-    const auto SlowB=Find(Slow,SourceB);
-    const auto* SlowBEffect=ASC->GetActiveGameplayEffect(SlowB);
-    if (!TestNotNull(TEXT("first source control group has an active effect"),SlowBEffect)) return false;
-    TestTrue(TEXT("canonical Slow explicitly aggregates across sources"),SlowBEffect->Spec.Def->GetStackingType()==EGameplayEffectStackingType::AggregateByTarget);
-    Slow->ControlMagnitude.Min=Slow->ControlMagnitude.Max=0.4f;
-    TestTrue(TEXT("second source updates the shared control group"),Apply(Slow,SourceC,12));
-    TestEqual(TEXT("second source shares the original Slow handle"),Find(Slow,SourceC),SlowB);
-    TestFalse(TEXT("opt-in cannot make shared Slow source-isolated"),FMythicStatusGroupReservation::Reserve(ASC,Priority).IsValid());
-    const auto* RemainingSlow=ASC->GetActiveGameplayEffect(SlowB);
-    if (!TestNotNull(TEXT("rejected reservation leaves shared Slow intact"),RemainingSlow)) return false;
+    TestTrue(TEXT("Weaken applies from the first source"),Apply(Weaken,SourceB,5));
+    const auto Shared=Find(Weaken,SourceB);
+    const auto* Group=ASC->GetActiveGameplayEffect(Shared);
+    if (!TestNotNull(TEXT("the shared control group exists"),Group)) return false;
+    TestTrue(TEXT("Weaken groups by target"),Group->Spec.Def->GetStackingType()==EGameplayEffectStackingType::AggregateByTarget);
+    TestTrue(TEXT("the second source refreshes Weaken"),Apply(Weaken,SourceC,12));
+    TestEqual(TEXT("both appliers share one handle"),Find(Weaken,SourceC),Shared);
+    TestFalse(TEXT("opt-in cannot isolate a shared effect"),FMythicStatusGroupReservation::Reserve(ASC,Priority).IsValid());
+    TestNotNull(TEXT("both contributions survive rejection"),ASC->GetActiveGameplayEffect(Shared));
     Clear();
     TestTrue(TEXT("finite Poison for protection check applies"),Apply(Poison,SourceB,5));
     const auto* Protectable=ASC->GetActiveGameplayEffect(Find(Poison,SourceB));

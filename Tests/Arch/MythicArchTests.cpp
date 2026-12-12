@@ -674,6 +674,10 @@ bool FMythicSlowSourcesTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("the shipped Slow definition selects a gameplay effect"), Slow && Slow->EffectToApply)) {
         return false;
     }
+    TestFalse(TEXT("Mortal Molt cannot consume Slow"), Slow->bAllowSourceGroupRemoval);
+    if (!TestFalse(TEXT("GAS must apply the combined rolls only once"), Slow->EffectToApply.GetDefaultObject()->bFactorInStackCount)) {
+        return false;
+    }
     auto *Target = Fixture.Combatant();
     auto *First = Fixture.Combatant();
     auto *Second = Fixture.Combatant();
