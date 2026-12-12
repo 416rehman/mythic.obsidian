@@ -2,8 +2,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/StaticBitArray.h"
 #include "Containers/TripleBuffer.h"
-#include <atomic>
 #include "Engine/DataAsset.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
@@ -93,25 +93,30 @@ struct FMythicDangerCapital {
 };
 
 
-struct FMythicDangerAnchors {
-    TArray<FMythicDangerCapital> Capitals;
-
-    TBitArray<> CapitalCells;
+struct FMythicDangerAnchor {
+    float Distance = 0.0f;
+    FMythicFactionId Faction;
+    bool bCapital = false;
 };
 
 
 /** One committed state of the grid, as the game thread reads it. */
 struct FMythicTerritorySnapshot {
+    static constexpr int32 FactionSlots = FMythicFactionId::InvalidIndex + 1;
+    using FFactionMask = TStaticBitArray<FactionSlots>;
+
     TArray<FMythicTerritoryCell> Cells;
 
-    TArray<TArray<FMythicCellCoord>> FactionCells;
+    /** One presence mask per dirty word. Faction queries still visit cells in row order. */
+    TArray<FFactionMask> Factions;
 
-    FMythicDangerAnchors DangerAnchors;
+    TSharedPtr<const TArray<FMythicDangerAnchor>, ESPMode::ThreadSafe> DangerAnchors;
 
-    /** Every cell changed since the game thread last adopted a snapshot, so a commit it never saw loses nothing. */
-    TBitArray<> ChangedCells;
+    /** The reader can hold either of the other two slots while a new snapshot is being written. */
+    TBitArray<> SincePrevious;
+    TBitArray<> SinceOlder;
 
-    uint32 Commit = 0;
+    uint64 Commit = 0;
 };
 
 
@@ -189,7 +194,21 @@ public:
     void FindDetachedRegion(FMythicFactionId Faction, int32 OwnedCount, int32 MinimumSize, TArray<FMythicCellCoord>& Out) const;
     int32 TransferRegion(FMythicFactionId Parent, FMythicFactionId Child, TConstArrayView<FMythicCellCoord> Region);
 
-    void GetChangedCells(TArray<FMythicCellCoord> &OutChangedCells) const;
+    /** Drain replication changes in row order. Nested queries see the same commit for the whole visit. */
+    template <typename Visitor>
+    void VisitChangedCells(Visitor &&Visit) const {
+        const auto &Snapshot = AdoptPublished();
+        const auto *Changes = PendingChanges;
+        if (!Changes) {
+            return;
+        }
+        PendingChanges = nullptr;
+        TGuardValue<bool> Visiting(bVisitingPublished, true);
+        for (TConstSetBitIterator<> It(*Changes); It; ++It) {
+            const int32 Index = It.GetIndex();
+            Visit(FMythicCellCoord(Index % Width, Index / Width), Snapshot.Cells[Index]);
+        }
+    }
 
 
     virtual void Serialize(FArchive &Ar) override;
@@ -208,10 +227,17 @@ private:
 
     FMythicDangerTierParams DangerTiers;
 
-    FMythicDangerAnchors DangerAnchors;
+    TArray<EMythicBiome> Biomes;
+    TArray<int32> SettlementIds;
+    TArray<FMythicDangerCapital> Capitals;
+    TArray<FMythicDangerCapital> CandidateCapitals;
+    TSharedPtr<const TArray<FMythicDangerAnchor>, ESPMode::ThreadSafe> DangerAnchors;
 
-    /** Republishes only when a capital is added, removed or changes hands. A quiet tick costs one pass over the settlements. */
-    void RefreshDangerAnchors();
+    bool RefreshDangerAnchors();
+    void RebuildGrid();
+    void SetControl(int32 Index, FMythicFactionId Faction, float Influence);
+    void CopyFactionCells(const FMythicTerritorySnapshot &Snapshot, FMythicFactionId Faction, int32 MaxResults,
+                          TArray<FMythicCellCoord> &OutCells) const;
 
     struct FNeighbourhood {
         FMythicTerritoryCell Cell;
@@ -230,23 +256,28 @@ private:
 
     static float BiomeValueNoise(int32 X, int32 Y, uint32 Seed, float Frequency);
 
+    struct FCellUpdate {
+        FMythicFactionId Faction;
+        float Influence;
+    };
+
+    TArray<FCellUpdate> Updates;
     TArray<FMythicTerritoryCell> WriteBuffer;
-
-    TArray<TArray<FMythicCellCoord>> WriteFactionCells;
-
+    int32 CellCounts[FMythicTerritorySnapshot::FactionSlots] = {};
     TBitArray<> DirtyCells;
+    TArray<uint64> ChangedAt;
 
-    /** Changes published since the game thread last adopted the newest commit. */
-    TBitArray<> UnadoptedChanges;
+    /** The producer's last commit remains read-only until the next swap, even if the consumer adopts it. */
+    const FMythicTerritorySnapshot *LastPublished = nullptr;
 
-    uint32 CommitCount = 0;
+    uint64 CommitCount = 0;
 
     mutable TTripleBuffer<FMythicTerritorySnapshot> Published;
 
-    mutable std::atomic<uint32> AdoptedCommit = 0;
-
-    /** Changed cells the game thread has adopted and GetChangedCells has not handed out yet. */
-    mutable TBitArray<> PendingChangedCells;
+    /** A single adoption borrows its mask directly. Only multiple adoptions between visits need a merge. */
+    mutable const TBitArray<> *PendingChanges = nullptr;
+    mutable TBitArray<> MergedChanges;
+    mutable bool bVisitingPublished = false;
 
     int32 CoordToIndex(const FMythicCellCoord &Coord) const {
         return static_cast<int32>(Coord.Y) * Width + static_cast<int32>(Coord.X);

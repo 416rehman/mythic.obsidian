@@ -207,13 +207,9 @@ void AMythicLivingWorldReplicator::SyncProxies(UMythicLivingWorldSubsystem *Subs
 
     UMythicTerritoryGrid *Grid = Subsystem->GetTerritoryGrid();
     if (Grid) {
-        TArray<FMythicCellCoord> ChangedCells;
-        Grid->GetChangedCells(ChangedCells);
-
         bool bTerritoryChanged = false;
-        for (const FMythicCellCoord &Cell : ChangedCells) {
-            FMythicFactionId ControllingFaction = Grid->GetDominantFaction(Cell);
-
+        Grid->VisitChangedCells([this, &bTerritoryChanged](const FMythicCellCoord &Cell, const FMythicTerritoryCell &State) {
+            const FMythicFactionId ControllingFaction = State.DominantFaction;
             constexpr uint8 NewContested = 0;
 
             if (int32 *ProxyIdxPtr = TerritoryProxyIndex.Find(Cell)) {
@@ -235,7 +231,7 @@ void AMythicLivingWorldReplicator::SyncProxies(UMythicLivingWorldSubsystem *Subs
                 TerritoryProxies.MarkItemDirty(TerritoryProxies.Items[NewIdx]);
                 bTerritoryChanged = true;
             }
-        }
+        });
 
         if (bTerritoryChanged) {
             TerritoryProxies.MarkArrayDirty();
