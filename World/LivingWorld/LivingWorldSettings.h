@@ -637,26 +637,6 @@ public:
     int32 MaxHerdContagionPerTick = 10;
 
 
-    /** Max outgoing social edges per entity. Higher = richer social networks, more memory. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Social Graph", meta = (ClampMin = "1", ClampMax = "32"))
-    int32 SocialMaxEdgesPerEntity = 8;
-
-    /** Interval between social graph pruning passes (seconds). */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Social Graph", meta = (ClampMin = "1.0", ClampMax = "30.0"))
-    float SocialPruneIntervalSeconds = 5.0f;
-
-    /** Edges with strength below this are removed during pruning. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Social Graph", meta = (ClampMin = "0.001", ClampMax = "0.5"))
-    float SocialPruneStrengthThreshold = 0.05f;
-
-    /** Strength decay per second of world time. Exponential: S(t) = S₀ × e^(-rate × Δt). */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Social Graph", meta = (ClampMin = "0.0", ClampMax = "0.01"))
-    float SocialEdgeDecayRate = 0.001f;
-
-    /** Max entities processed per social graph prune call (budget cap). */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Social Graph", meta = (ClampMin = "1", ClampMax = "50"))
-    int32 SocialPruneEntitiesPerTick = 10;
-
 
     /** Min think interval for cognitive NPCs (seconds). Think timer randomized within [min, max]. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cognitive", meta = (ClampMin = "0.1", ClampMax = "5.0"))
@@ -733,10 +713,6 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "0.0", ClampMax = "20.0"))
     float CompanionBetrayalPressureMultiplier = 2.0f;
 
-    /** Confidence reduction per belief propagation hop during rest phase [0.0, 1.0]. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "0.0", ClampMax = "0.9"))
-    float BeliefPropagationDecay = 0.3f;
-
     // ─── NPC daily schedule hours ────────────────────────
     // Hours of the game day [0,24) that drive ScheduleTransitionProcessor → the FollowSchedule desire → Tier-2 NPC
     // movement (work/social/rest), so designers can tune the town's daily rhythm. Phases cascade: Rest until DayStart,
@@ -775,22 +751,6 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Schedule", meta=(ClampMin="0", ClampMax="1"))
     float ResidentWalkSpeedVariance = .1f;
 
-
-    /**
-     * Max belief propagations processed per tick by the BeliefPropagationProcessor.
-     * Each propagation = one entity sharing a belief with one neighbor.
-     * Budget-capped to prevent cascading propagation from consuming the frame.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Social", meta = (ClampMin = "1", ClampMax = "64"))
-    int32 MaxBeliefPropagationsPerTick = 16;
-
-    /**
-     * Maximum hops a belief can propagate through the social graph.
-     * Higher = information travels further but degrades more.
-     * Each hop reduces confidence by BeliefPropagationDecay.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Social", meta = (ClampMin = "1", ClampMax = "10"))
-    int32 MaxBeliefPropagationHops = 3;
 
     /**
      * Per-second exponential decay rate for an NPC's belief confidence (Confidence *= exp(-rate * dt)). Higher = NPCs
@@ -839,13 +799,6 @@ public:
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Behavioral", meta = (ClampMin = "0.5", ClampMax = "5.0"))
     float GriefMultiplier = 2.0f;
-
-    /**
-     * Loyalty threshold above which an NPC will sacrifice self-preservation.
-     * When Loyalty for a social-linked entity exceeds this, NPC overrides Flee with Defend (REQ-BEH-009).
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Behavioral", meta = (ClampMin = "0.5", ClampMax = "1.0"))
-    float SacrificeThreshold = 0.8f;
 
     /**
      * Cell radius for guard assist propagation (REQ-BEH-002).

@@ -301,7 +301,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                     }
                     Sig.Tier = EMythicSignificanceTier::Tier0_Ambient;
                     Sig.Score = 0.0f;
-                    Sig.RelevantEventCount = 0;
+                    Sig.ClearEvents();
                     Sig.BodyPromotionBlocker = EMythicBodyAdmissionBlocker::None;
                     if (!bDebugPed) {
                         --(bChunkIsCreature ? CreatureActiveCount : CognitiveActorCount);
@@ -430,7 +430,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 }
 
                 Sig.Tier = EMythicSignificanceTier::Tier0_Ambient;
-                Sig.RelevantEventCount = 0;
+                Sig.ClearEvents();
 #if WITH_GAMEPLAY_DEBUGGER
                 Decision.Reason = TEXT("Effective significance fell to demotion threshold; releasing hydration");
                 Decision.EffectiveScore = Score;

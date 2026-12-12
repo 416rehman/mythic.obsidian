@@ -1,5 +1,6 @@
 
 #include "AI/Party/PartySubsystem.h"
+#include "Settings/MythicKnowledgeSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -83,8 +84,9 @@ void UMythicPartySubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     RestBetrayalDecay = Settings->CompanionRestBetrayalDecay;
     BetrayalTriggerDelta = Settings->CompanionBetrayalTriggerDelta;
     BetrayalPressureMultiplier = Settings->CompanionBetrayalPressureMultiplier;
-    BeliefPropagationDecay = Settings->BeliefPropagationDecay;
-    MaxBeliefPropagationHops = Settings->MaxBeliefPropagationHops;
+    const auto *Knowledge = GetDefault<UMythicKnowledgeSettings>();
+    BeliefPropagationDecay = Knowledge->BeliefPropagationDecay;
+    MaxBeliefPropagationHops = Knowledge->MaxBeliefPropagationHops;
 
     UE_LOG(LogMythParty, Log, TEXT("PartySubsystem initialized: MaxPartySize=%d"), MaxPartySize);
     if (UMythicEnvironmentSubsystem *EnvSubsystem = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {

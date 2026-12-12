@@ -7,6 +7,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -335,7 +336,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
         return;
     }
 
-    const double WorldTime = World->GetTimeSeconds();
+    const double WorldTime = UMythicClockSubsystem::Now(*World);
     Context.Defer().PushCommand<FMassDeferredCreateCommand>(
         [SpawnData = MoveTemp(SpawnData), GroupSpans = MoveTemp(GroupSpans), LWS, WorldTime](FMassEntityManager &Manager) {
             TRACE_CPUPROFILER_EVENT_SCOPE(MythicGroupSpawner_DeferredCreate);

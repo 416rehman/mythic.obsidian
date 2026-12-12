@@ -443,9 +443,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
                 }
 
                 if (PendingEvent.bProjectWitnessReactions) {
-                    FMythicSignificanceFragment &Significance = *SigPtr;
-                    Significance.bDirty = true;
-                    Significance.RelevantEventCount = static_cast<uint16>(FMath::Min<uint32>(static_cast<uint32>(Significance.RelevantEventCount) + 1u, 0xFFFFu));
+                    SigPtr->RecordWitness();
 
                     FMythicWitnessResult Result;
                     Result.WitnessEntity = WitnessEntity;

@@ -1,5 +1,7 @@
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
+#include "Settings/MythicKnowledgeSettings.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -367,16 +369,18 @@ void UMythicCognitiveBrainComponent::Think() {
         }
     }
 
+    // Both decisions must see the same bonds even if Mass retires a group during the task.
+    const FSocialDecision Social = CaptureSocialDecision(WorldTime);
     TWeakObjectPtr<UMythicCognitiveBrainComponent> WeakThis(this);
     AsyncThinkTask = UE::Tasks::Launch(
         TEXT("BDI_Think"),
-        [this, WorldTime, WeakThis, FactionPopulation = FactionDB->GetFactionPopulation(Faction)]() {
+        [this, WorldTime, WeakThis, Social]() {
             {
                 FScopeLock BeliefsScope(&BeliefsLock);
 
                 UpdateBeliefs(WorldTime);
 
-                ScoreDesires(WorldTime, FactionPopulation);
+                ScoreDesires(WorldTime, Social);
             }
 
             AsyncTask(ENamedThreads::GameThread, [WeakThis, WorldTime]() {
@@ -513,7 +517,7 @@ float UMythicCognitiveBrainComponent::DecayBeliefConfidence(float Confidence, fl
     return Confidence * FMath::Exp(-DecayRate * static_cast<float>(Delta));
 }
 
-void UMythicCognitiveBrainComponent::ScoreDesires(double WorldTime, const TOptional<FMythicFactionPopulation> &FactionPopulation) {
+void UMythicCognitiveBrainComponent::ScoreDesires(double WorldTime, FSocialDecision Social) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCognitiveBrain_ScoreDesires);
 
     LastDesires.Reset();
@@ -538,10 +542,10 @@ void UMythicCognitiveBrainComponent::ScoreDesires(double WorldTime, const TOptio
     LastDesires[static_cast<int32>(EMythicDesireType::Socialize)].Utility = ScoreSocialize(WorldTime);
 
     LastDesires[static_cast<int32>(EMythicDesireType::JoinPlayer)].Type = EMythicDesireType::JoinPlayer;
-    LastDesires[static_cast<int32>(EMythicDesireType::JoinPlayer)].Utility = ScoreJoinPlayer(WorldTime, FactionPopulation);
+    LastDesires[static_cast<int32>(EMythicDesireType::JoinPlayer)].Utility = Social.Join;
 
     LastDesires[static_cast<int32>(EMythicDesireType::Flee)].Type = EMythicDesireType::Flee;
-    LastDesires[static_cast<int32>(EMythicDesireType::Flee)].Utility = ScoreFlee(WorldTime);
+    LastDesires[static_cast<int32>(EMythicDesireType::Flee)].Utility = Social.Flee;
 
     LastDesires[static_cast<int32>(EMythicDesireType::Rest)].Type = EMythicDesireType::Rest;
     LastDesires[static_cast<int32>(EMythicDesireType::Rest)].Utility = ScoreRest(WorldTime);
@@ -701,78 +705,43 @@ float UMythicCognitiveBrainComponent::ScoreSocialize(double WorldTime) const {
     return (TendWeight + RallyWeight) * 0.3f;
 }
 
-float UMythicCognitiveBrainComponent::ScoreJoinPlayer(double WorldTime,
-                                                    const TOptional<FMythicFactionPopulation> &FactionPopulation) const {
-    if (!SocialGraph) {
-        return 0.0f;
-    }
-
-    float Utility = 0.0f;
-
-    TArray<FMythicSocialEdge> AllEdges;
-    SocialGraph->GetEdges(SourceEntity, WorldTime, AllEdges);
-
-    float BestPlayerRelationStrength = 0.0f;
-    bool bHasLifeDebt = false;
-    for (const FMythicSocialEdge &Edge : AllEdges) {
-        if (Edge.Relation == EMythicSocialRelation::Debt) {
-            bHasLifeDebt = true;
-            BestPlayerRelationStrength = FMath::Max(BestPlayerRelationStrength, Edge.Strength);
-        }
-        else if (Edge.Relation == EMythicSocialRelation::Friend && Edge.Strength > 0.6f) {
-            BestPlayerRelationStrength = FMath::Max(BestPlayerRelationStrength, Edge.Strength);
-        }
-    }
-
-    if (BestPlayerRelationStrength < 0.1f) {
-        return 0.0f;
-    }
-
-    Utility += bHasLifeDebt ? 0.5f : BestPlayerRelationStrength * 0.3f;
-
-    if (FactionPopulation) {
-        if (FactionPopulation->ControlledCellCount <= 1) {
-            Utility += 0.3f;
-        }
-        else if (FactionPopulation->Population < 10) {
-            Utility += 0.2f;
-        }
-    }
-
+UMythicCognitiveBrainComponent::FSocialDecision UMythicCognitiveBrainComponent::CaptureSocialDecision(double WorldTime) const {
+    const auto &Rules = *GetDefault<UMythicDecisionSettings>();
     const float Threat = PressureChannels[static_cast<int32>(EMythicPressureChannel::Threat)];
+    const float Flee = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Flee)];
+    const float Fight = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Fight)];
+    FSocialDecision Scores;
+    Scores.Flee = Threat * Flee * (1.f - Fight * Rules.FightSuppression) * Rules.ThreatFlightScale;
+    if (!SocialGraph || !SourceEntity.IsSet()) {
+        return Scores;
+    }
+
+    const auto Bonds = SocialGraph->CaptureStrengths(SourceEntity, WorldTime);
+    const float Friend = Bonds.Get(EMythicSocialRelation::Friend);
+    const float Debt = Bonds.Get(EMythicSocialRelation::Debt);
+    const float Closest = FMath::Max3(Friend, Debt, Bonds.Get(EMythicSocialRelation::Family));
+    if (Closest > GetDefault<UMythicKnowledgeSettings>()->SacrificeThreshold) {
+        Scores.Flee *= Rules.ProtectFlightScale;
+    }
+
+    const float Strength = Friend > Rules.JoinFriendshipThreshold ? FMath::Max(Friend, Debt) : Debt;
+    if (Strength <= 0 || Strength < Rules.JoinMinimumStrength) {
+        return Scores;
+    }
+    float Utility = Bonds.Has(EMythicSocialRelation::Debt) ? Rules.DebtUtility : Strength * Rules.FriendUtility;
+    if (const auto Population = FactionDB->GetFactionPopulation(Faction)) {
+        if (Population->ControlledCellCount <= Rules.FewCells) {
+            Utility += Rules.DisplacedUtility;
+        } else if (Population->Population < Rules.FewMembers) {
+            Utility += Rules.SmallFactionUtility;
+        }
+    }
     const float Grief = PressureChannels[static_cast<int32>(EMythicPressureChannel::Grief)];
-    Utility += FMath::Min((Threat + Grief) * 0.15f, 0.3f);
-
-    const float TendWeight = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Tend)];
-    const float RallyWeight = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Rally)];
-    Utility *= (0.5f + TendWeight * 0.3f + RallyWeight * 0.2f);
-
-    return FMath::Max(0.0f, Utility);
-}
-
-float UMythicCognitiveBrainComponent::ScoreFlee(double WorldTime) const {
-    const float Threat = PressureChannels[static_cast<int32>(EMythicPressureChannel::Threat)];
-    const float FleeWeight = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Flee)];
-    const float FightWeight = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Fight)];
-
-    float FleeScore = Threat * FleeWeight * (1.0f - FightWeight * 0.5f) * 1.5f;
-
-    if (Settings && SocialGraph) {
-        TArray<FMythicSocialEdge> SocialEdges;
-        if (SocialGraph->GetEdges(SourceEntity, WorldTime, SocialEdges)) {
-            for (const FMythicSocialEdge &Edge : SocialEdges) {
-                if (Edge.Relation == EMythicSocialRelation::Debt || Edge.Relation == EMythicSocialRelation::Family ||
-                    Edge.Relation == EMythicSocialRelation::Friend) {
-                    if (Edge.Strength > Settings->SacrificeThreshold) {
-                        FleeScore *= 0.1f;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    return FleeScore;
+    Utility += FMath::Min((Threat + Grief) * Rules.PressureUtility, Rules.PressureLimit);
+    const float Tend = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Tend)];
+    const float Rally = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Rally)];
+    Scores.Join = FMath::Max(0.f, Utility * (Rules.BaseAffinity + Tend * Rules.TendAffinity + Rally * Rules.RallyAffinity));
+    return Scores;
 }
 
 float UMythicCognitiveBrainComponent::ScoreRest(double WorldTime) const {

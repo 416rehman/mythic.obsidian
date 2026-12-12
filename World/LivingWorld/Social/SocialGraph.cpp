@@ -1,267 +1,266 @@
-
 #include "World/LivingWorld/Social/SocialGraph.h"
-
-#include "Misc/ScopeRWLock.h"
-
-DEFINE_LOG_CATEGORY(LogMythSocialGraph);
-
+#include "Settings/MythicKnowledgeSettings.h"
 
 void UMythicSocialGraph::Initialize(int32 InMaxEdgesPerEntity, float InPruneStrengthThreshold, float InEdgeDecayRate) {
-    MaxEdgesPerEntity = FMath::Clamp(InMaxEdgesPerEntity, 1, 32);
-    PruneStrengthThreshold = FMath::Max(InPruneStrengthThreshold, 0.001f);
-    EdgeDecayRate = FMath::Max(InEdgeDecayRate, 0.0f);
-    PruneIteratorIndex = 0;
-
-    UE_LOG(LogMythSocialGraph, Log,
-           TEXT("SocialGraph initialized: MaxEdges=%d, PruneThreshold=%.3f, DecayRate=%.4f"),
-           MaxEdgesPerEntity, PruneStrengthThreshold, EdgeDecayRate);
+    ResetForLivingWorldRestore();
+    MaxEdgesPerEntity = FMath::Max(1, InMaxEdgesPerEntity);
+    PruneStrengthThreshold = FMath::Clamp(InPruneStrengthThreshold, 0.f, 1.f);
+    EdgeDecayRate = FMath::Max(InEdgeDecayRate, 0.f);
 }
 
+void UMythicSocialGraph::ResetForLivingWorldRestore() {
+    check(IsInGameThread());
+    RowBySource.Reset();
+    Sources.Reset();
+    Edges.Reset();
+    FirstIncoming.Reset();
+    Incoming.Reset();
+    EdgeCount = 0;
+    NextPruneTime = 0;
+    PruneCursor = 0;
+}
+
+TConstArrayView<FMythicSocialEdge> UMythicSocialGraph::Outgoing(FMassEntityHandle Source) const {
+    check(IsInGameThread());
+    if (const int32 *Row = RowBySource.Find(Source)) {
+        return {Edges.GetData() + *Row * MaxEdgesPerEntity, Sources[*Row].Count};
+    }
+    return {};
+}
+
+FMythicSocialStrengths UMythicSocialGraph::CaptureStrengths(FMassEntityHandle Source, double WorldTime) const {
+    FMythicSocialStrengths Result;
+    for (const auto &Edge : Outgoing(Source)) {
+        const uint8 Relation = static_cast<uint8>(Edge.Relation);
+        Result.Present |= 1u << Relation;
+        float &Peak = Result.Peak[Relation];
+        if (Edge.Strength > Peak) {
+            Peak = FMath::Max(Peak, ApplyDecay(Edge, WorldTime, EdgeDecayRate));
+        }
+    }
+    return Result;
+}
 
 void UMythicSocialGraph::AddOrStrengthenEdge(
-    FMassEntityHandle Source,
-    FMassEntityHandle Target,
-    EMythicSocialRelation Relation,
-    float InitStrength,
-    double WorldTime,
-    FMythicFactionId TargetFaction) {
+    FMassEntityHandle Source, FMassEntityHandle Target, EMythicSocialRelation Relation,
+    float InitStrength, double WorldTime, FMythicFactionId TargetFaction) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicSocialGraph_AddOrStrengthen);
-
-    FWriteScopeLock Lock(GraphLock);
-
-    if (!Source.IsValid() || !Target.IsValid() || Source == Target) {
+    check(IsInGameThread());
+    if (!Source.IsValid() || !Target.IsValid() || Source == Target || Relation >= EMythicSocialRelation::COUNT
+        || !MaxEdgesPerEntity || !FMath::IsFinite(InitStrength) || !FMath::IsFinite(WorldTime)) {
         return;
     }
 
-    TArray<FMythicSocialEdge> &Edges = AdjacencyMap.FindOrAdd(Source);
-
-    for (FMythicSocialEdge &Edge : Edges) {
+    const int32 Row = RowBySource.FindOrAdd(Source, Sources.Num());
+    if (Row == Sources.Num()) {
+        Sources.Add(FSourceRow{Source});
+        Edges.AddDefaulted(MaxEdgesPerEntity);
+        Incoming.AddDefaulted(MaxEdgesPerEntity);
+    }
+    int32 &Count = Sources[Row].Count;
+    const int32 Start = Row * MaxEdgesPerEntity;
+    for (int32 Index = Start; Index < Start + Count; ++Index) {
+        auto &Edge = Edges[Index];
         if (Edge.TargetEntity == Target) {
-            Edge.Strength = FMath::Min(Edge.Strength + InitStrength, 1.0f);
-            Edge.LastInteractionTime = WorldTime;
+            // The elapsed decay belongs to the old interaction, before today's contribution.
+            Edge.Strength = FMath::Clamp(ApplyDecay(Edge, WorldTime, EdgeDecayRate) + InitStrength, 0.f, 1.f);
+            Edge.LastInteractionTime = FMath::Max(Edge.LastInteractionTime, WorldTime);
             Edge.Relation = Relation;
+            Edge.TargetFaction = TargetFaction;
             return;
         }
     }
 
-    if (Edges.Num() >= MaxEdgesPerEntity) {
-        int32 WeakestIndex = 0;
-        float WeakestStrength = ApplyDecay(Edges[0], WorldTime, EdgeDecayRate);
-
-        for (int32 i = 1; i < Edges.Num(); ++i) {
-            const float DecayedStrength = ApplyDecay(Edges[i], WorldTime, EdgeDecayRate);
-            if (DecayedStrength < WeakestStrength) {
-                WeakestStrength = DecayedStrength;
-                WeakestIndex = i;
+    int32 Slot = Start + Count;
+    if (Count == MaxEdgesPerEntity) {
+        Slot = Start;
+        float Weakest = ApplyDecay(Edges[Start], WorldTime, EdgeDecayRate);
+        for (int32 Index = Start + 1; Index < Start + Count; ++Index) {
+            const float Strength = ApplyDecay(Edges[Index], WorldTime, EdgeDecayRate);
+            if (Strength < Weakest) {
+                Slot = Index;
+                Weakest = Strength;
             }
         }
-
-        Edges.RemoveAtSwap(WeakestIndex);
+        DetachIncoming(Slot);
+    } else {
+        ++Count;
+        ++EdgeCount;
     }
 
-    FMythicSocialEdge &NewEdge = Edges.AddDefaulted_GetRef();
-    NewEdge.TargetEntity = Target;
-    NewEdge.Relation = Relation;
-    NewEdge.Strength = FMath::Clamp(InitStrength, 0.0f, 1.0f);
-    NewEdge.LastInteractionTime = WorldTime;
-    NewEdge.TargetFaction = TargetFaction;
+    Edges[Slot] = {Target, Relation, TargetFaction, FMath::Clamp(InitStrength, 0.f, 1.f), WorldTime};
+    int32 &Head = FirstIncoming.FindOrAdd(Target, INDEX_NONE);
+    Incoming[Slot] = {INDEX_NONE, Head};
+    if (Head != INDEX_NONE) {
+        Incoming[Head].Previous = Slot;
+    }
+    Head = Slot;
+}
+
+void UMythicSocialGraph::DetachIncoming(int32 Slot) {
+    const auto &Link = Incoming[Slot];
+    if (Link.Previous != INDEX_NONE) {
+        Incoming[Link.Previous].Next = Link.Next;
+    } else if (Link.Next != INDEX_NONE) {
+        FirstIncoming.FindChecked(Edges[Slot].TargetEntity) = Link.Next;
+    } else {
+        FirstIncoming.Remove(Edges[Slot].TargetEntity);
+    }
+    if (Link.Next != INDEX_NONE) {
+        Incoming[Link.Next].Previous = Link.Previous;
+    }
+}
+
+void UMythicSocialGraph::MoveSlot(int32 From, int32 To) {
+    Edges[To] = Edges[From];
+    Incoming[To] = Incoming[From];
+    const auto &Link = Incoming[To];
+    if (Link.Previous != INDEX_NONE) {
+        Incoming[Link.Previous].Next = To;
+    } else {
+        FirstIncoming.FindChecked(Edges[To].TargetEntity) = To;
+    }
+    if (Link.Next != INDEX_NONE) {
+        Incoming[Link.Next].Previous = To;
+    }
+}
+
+void UMythicSocialGraph::RemoveSlot(int32 Slot) {
+    DetachIncoming(Slot);
+    --EdgeCount;
+    const int32 Row = Slot / MaxEdgesPerEntity;
+    --Sources[Row].Count;
+    const int32 Last = Row * MaxEdgesPerEntity + Sources[Row].Count;
+    if (Last != Slot) {
+        MoveSlot(Last, Slot);
+    }
+    if (Sources[Row].Count) {
+        return;
+    }
+
+    RowBySource.Remove(Sources[Row].Source);
+    const int32 Tail = Sources.Num() - 1;
+    if (Row != Tail) {
+        for (int32 Index = 0; Index < Sources[Tail].Count; ++Index) {
+            MoveSlot(Tail * MaxEdgesPerEntity + Index, Row * MaxEdgesPerEntity + Index);
+        }
+        RowBySource.FindChecked(Sources[Tail].Source) = Row;
+    }
+    Sources.RemoveAtSwap(Row, 1, EAllowShrinking::No);
+    Edges.SetNum(Tail * MaxEdgesPerEntity, EAllowShrinking::No);
+    Incoming.SetNum(Edges.Num(), EAllowShrinking::No);
+    PruneCursor = FMath::Min(PruneCursor, Tail);
 }
 
 bool UMythicSocialGraph::RemoveEdge(FMassEntityHandle Source, FMassEntityHandle Target) {
-    FWriteScopeLock Lock(GraphLock);
-    TArray<FMythicSocialEdge> *Edges = AdjacencyMap.Find(Source);
-    if (!Edges) {
-        return false;
-    }
-
-    for (int32 i = 0; i < Edges->Num(); ++i) {
-        if ((*Edges)[i].TargetEntity == Target) {
-            Edges->RemoveAtSwap(i);
-
-            if (Edges->Num() == 0) {
-                AdjacencyMap.Remove(Source);
-            }
+    for (const auto &Edge : Outgoing(Source)) {
+        if (Edge.TargetEntity == Target) {
+            RemoveSlot(static_cast<int32>(&Edge - Edges.GetData()));
             return true;
         }
     }
-
     return false;
 }
 
 void UMythicSocialGraph::RemoveAllEdges(FMassEntityHandle Entity, TArray<FMassEntityHandle> &OutSeveredConnections) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicSocialGraph_RemoveAllEdges);
-
-    FWriteScopeLock Lock(GraphLock);
-
+    check(IsInGameThread());
     OutSeveredConnections.Reset();
-
-    if (TArray<FMythicSocialEdge> *Edges = AdjacencyMap.Find(Entity)) {
-        for (const FMythicSocialEdge &Edge : *Edges) {
-            OutSeveredConnections.Add(Edge.TargetEntity);
-        }
-        AdjacencyMap.Remove(Entity);
-    }
-
-    for (auto It = AdjacencyMap.CreateIterator(); It; ++It) {
-        TArray<FMythicSocialEdge> &Edges = It->Value;
-        for (int32 i = Edges.Num() - 1; i >= 0; --i) {
-            if (Edges[i].TargetEntity == Entity) {
-                if (!OutSeveredConnections.Contains(It->Key)) {
-                    OutSeveredConnections.Add(It->Key);
-                }
-                Edges.RemoveAtSwap(i);
+    if (const int32 *Row = RowBySource.Find(Entity)) {
+        const int32 Start = *Row * MaxEdgesPerEntity;
+        for (int32 Slot = Start + Sources[*Row].Count - 1; Slot >= Start; --Slot) {
+            const auto Other = Edges[Slot].TargetEntity;
+            // A reciprocal connection is reported once, when the reverse edge is severed.
+            if (!Outgoing(Other).ContainsByPredicate([Entity](const auto &Edge) { return Edge.TargetEntity == Entity; })) {
+                OutSeveredConnections.Add(Other);
             }
+            RemoveSlot(Slot);
         }
-
-        if (Edges.Num() == 0) {
-            It.RemoveCurrent();
-        }
+    }
+    while (const int32 *Slot = FirstIncoming.Find(Entity)) {
+        OutSeveredConnections.Add(Sources[*Slot / MaxEdgesPerEntity].Source);
+        RemoveSlot(*Slot);
     }
 }
 
+int32 UMythicSocialGraph::CopyEdges(FMassEntityHandle Source, TOptional<EMythicSocialRelation> Relation,
+                                   double WorldTime, TArray<FMythicSocialEdge> &OutEdges) const {
+    const auto Row = Outgoing(Source);
+    OutEdges.Reset(Row.Num());
+    for (const auto &Edge : Row) {
+        if (!Relation || Edge.Relation == *Relation) {
+            OutEdges.Add_GetRef(Edge).Strength = ApplyDecay(Edge, WorldTime, EdgeDecayRate);
+        }
+    }
+    return OutEdges.Num();
+}
 
 int32 UMythicSocialGraph::GetEdges(FMassEntityHandle Source, double WorldTime, TArray<FMythicSocialEdge> &OutEdges) const {
-    FReadScopeLock Lock(GraphLock);
-    OutEdges.Reset();
-
-    const TArray<FMythicSocialEdge> *Edges = AdjacencyMap.Find(Source);
-    if (!Edges) {
-        return 0;
-    }
-
-    OutEdges.Reserve(Edges->Num());
-    for (const FMythicSocialEdge &Edge : *Edges) {
-        FMythicSocialEdge DecayedEdge = Edge;
-        DecayedEdge.Strength = ApplyDecay(Edge, WorldTime, EdgeDecayRate);
-        OutEdges.Add(DecayedEdge);
-    }
-
-    return OutEdges.Num();
+    return CopyEdges(Source, {}, WorldTime, OutEdges);
 }
 
 int32 UMythicSocialGraph::GetEdgesByRelation(
-    FMassEntityHandle Source,
-    EMythicSocialRelation Relation,
-    double WorldTime,
-    TArray<FMythicSocialEdge> &OutEdges) const {
-    FReadScopeLock Lock(GraphLock);
-    OutEdges.Reset();
-
-    const TArray<FMythicSocialEdge> *Edges = AdjacencyMap.Find(Source);
-    if (!Edges) {
-        return 0;
-    }
-
-    for (const FMythicSocialEdge &Edge : *Edges) {
-        if (Edge.Relation == Relation) {
-            FMythicSocialEdge DecayedEdge = Edge;
-            DecayedEdge.Strength = ApplyDecay(Edge, WorldTime, EdgeDecayRate);
-            OutEdges.Add(DecayedEdge);
-        }
-    }
-
-    return OutEdges.Num();
+    FMassEntityHandle Source, EMythicSocialRelation Relation, double WorldTime, TArray<FMythicSocialEdge> &OutEdges) const {
+    return CopyEdges(Source, Relation, WorldTime, OutEdges);
 }
 
 bool UMythicSocialGraph::HasEdge(FMassEntityHandle Source, FMassEntityHandle Target, double WorldTime, FMythicSocialEdge &OutEdge) const {
-    FReadScopeLock Lock(GraphLock);
-    const TArray<FMythicSocialEdge> *Edges = AdjacencyMap.Find(Source);
-    if (!Edges) {
-        return false;
-    }
-
-    for (const FMythicSocialEdge &Edge : *Edges) {
+    for (const auto &Edge : Outgoing(Source)) {
         if (Edge.TargetEntity == Target) {
             OutEdge = Edge;
             OutEdge.Strength = ApplyDecay(Edge, WorldTime, EdgeDecayRate);
             return true;
         }
     }
-
     return false;
 }
 
 int32 UMythicSocialGraph::GetTotalEdgeCount() const {
-    FReadScopeLock Lock(GraphLock);
-    int32 Total = 0;
-    for (const auto &Pair : AdjacencyMap) {
-        Total += Pair.Value.Num();
-    }
-    return Total;
+    check(IsInGameThread());
+    return EdgeCount;
 }
 
 int32 UMythicSocialGraph::GetEntityCount() const {
-    FReadScopeLock Lock(GraphLock);
-    return AdjacencyMap.Num();
+    check(IsInGameThread());
+    return Sources.Num();
 }
 
-void UMythicSocialGraph::ResetForLivingWorldRestore() {
-    FWriteScopeLock Lock(GraphLock);
-    AdjacencyMap.Reset();
-    PruneIteratorIndex = 0;
+void UMythicSocialGraph::PruneDue(double WorldTime, const UMythicKnowledgeSettings &Settings) {
+    check(IsInGameThread());
+    if (Sources.IsEmpty() || WorldTime < NextPruneTime) {
+        return;
+    }
+    PruneStaleEdges(WorldTime, Settings.SocialPruneEntitiesPerTick);
+    if (!PruneCursor) {
+        NextPruneTime = WorldTime + Settings.SocialPruneIntervalSeconds;
+    }
 }
-
 
 int32 UMythicSocialGraph::PruneStaleEdges(double WorldTime, int32 MaxEntitiesPerCall) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicSocialGraph_PruneStaleEdges);
-
-    FWriteScopeLock Lock(GraphLock);
-
-    if (AdjacencyMap.Num() == 0) {
-        return 0;
+    check(IsInGameThread());
+    const int32 Before = EdgeCount;
+    if (!PruneCursor) {
+        PruneCursor = Sources.Num();
     }
-
-    int32 TotalPruned = 0;
-    int32 EntitiesProcessed = 0;
-
-    TArray<FMassEntityHandle> Keys;
-    AdjacencyMap.GetKeys(Keys);
-
-    if (Keys.Num() == 0) {
-        return 0;
-    }
-
-    PruneIteratorIndex = PruneIteratorIndex % Keys.Num();
-
-    for (int32 i = 0; i < Keys.Num() && EntitiesProcessed < MaxEntitiesPerCall; ++i) {
-        const int32 CurrentIndex = (PruneIteratorIndex + i) % Keys.Num();
-        const FMassEntityHandle &Key = Keys[CurrentIndex];
-
-        TArray<FMythicSocialEdge> *Edges = AdjacencyMap.Find(Key);
-        if (!Edges) {
-            continue;
-        }
-
-        for (int32 j = Edges->Num() - 1; j >= 0; --j) {
-            const float DecayedStrength = ApplyDecay((*Edges)[j], WorldTime, EdgeDecayRate);
-            if (DecayedStrength < PruneStrengthThreshold) {
-                Edges->RemoveAtSwap(j);
-                ++TotalPruned;
-            }
-            else {
-                (*Edges)[j].Strength = DecayedStrength;
-                (*Edges)[j].LastInteractionTime = WorldTime;
+    // Descending passes never revisit a tail row swapped into a vacated slot.
+    const int32 Budget = FMath::Min(PruneCursor, MaxEntitiesPerCall);
+    for (int32 Index = 0; Index < Budget; ++Index) {
+        const int32 Row = --PruneCursor;
+        const int32 Start = Row * MaxEdgesPerEntity;
+        for (int32 Slot = Start + Sources[Row].Count - 1; Slot >= Start; --Slot) {
+            if (ApplyDecay(Edges[Slot], WorldTime, EdgeDecayRate) < PruneStrengthThreshold) {
+                RemoveSlot(Slot);
             }
         }
-
-        if (Edges->Num() == 0) {
-            AdjacencyMap.Remove(Key);
-        }
-
-        ++EntitiesProcessed;
     }
-
-    PruneIteratorIndex = (PruneIteratorIndex + EntitiesProcessed) % FMath::Max(Keys.Num(), 1);
-
-    return TotalPruned;
+    return Before - EdgeCount;
 }
-
 
 float UMythicSocialGraph::ApplyDecay(const FMythicSocialEdge &Edge, double WorldTime, float DecayRate) {
     if (DecayRate <= 0.0f || WorldTime <= Edge.LastInteractionTime) {
         return Edge.Strength;
     }
-
     const double Elapsed = WorldTime - Edge.LastInteractionTime;
     return Edge.Strength * FMath::Exp(-DecayRate * static_cast<float>(Elapsed));
 }

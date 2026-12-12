@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Mass/EntityHandle.h"
 #include "MassProcessor.h"
 #include "MassEntityQuery.h"
 #include "BeliefPropagationProcessor.generated.h"
@@ -20,5 +21,7 @@ protected:
 private:
     FMassEntityQuery HydratedSocialQuery;
 
-    float TimeSinceLastTick = 0.0f;
+    double LastPropagationTime = 0.0;
+    int32 NextSource = 0;
+    TMap<FMassEntityHandle, uint32> ReportsByTarget;
 };

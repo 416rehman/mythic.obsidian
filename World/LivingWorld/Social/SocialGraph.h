@@ -1,14 +1,9 @@
-
 #pragma once
 
 #include "CoreMinimal.h"
-#include "HAL/CriticalSection.h"
 #include "Mass/EntityHandle.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "SocialGraph.generated.h"
-
-DECLARE_LOG_CATEGORY_EXTERN(LogMythSocialGraph, Log, All);
-
 
 UENUM(BlueprintType)
 enum class EMythicSocialRelation : uint8 {
@@ -27,20 +22,31 @@ enum class EMythicSocialRelation : uint8 {
     COUNT UMETA(Hidden)
 };
 
-
 struct FMythicSocialEdge {
     FMassEntityHandle TargetEntity;
-
     EMythicSocialRelation Relation = EMythicSocialRelation::Friend;
-
-    float Strength = 0.5f;
-
-    double LastInteractionTime = 0.0;
-
     FMythicFactionId TargetFaction;
+    float Strength = 0.0f;
+    double LastInteractionTime = 0.0;
 };
 
+struct FMythicSocialStrengths {
+    float Get(EMythicSocialRelation Relation) const {
+        return Relation < EMythicSocialRelation::COUNT ? Peak[static_cast<uint8>(Relation)] : 0.f;
+    }
 
+    bool Has(EMythicSocialRelation Relation) const {
+        return Relation < EMythicSocialRelation::COUNT && (Present & (1u << static_cast<uint8>(Relation))) != 0;
+    }
+
+private:
+    friend class UMythicSocialGraph;
+    float Peak[static_cast<uint8>(EMythicSocialRelation::COUNT)] = {};
+    static_assert(static_cast<uint8>(EMythicSocialRelation::COUNT) <= sizeof(uint32) * 8);
+    uint32 Present = 0;
+};
+
+/** The game thread owns every handle and link. Workers receive only captured strengths. */
 UCLASS()
 class MYTHIC_API UMythicSocialGraph : public UObject {
     GENERATED_BODY()
@@ -48,6 +54,8 @@ class MYTHIC_API UMythicSocialGraph : public UObject {
 public:
     void Initialize(int32 InMaxEdgesPerEntity, float InPruneStrengthThreshold, float InEdgeDecayRate);
 
+    TConstArrayView<FMythicSocialEdge> Outgoing(FMassEntityHandle Source) const;
+    FMythicSocialStrengths CaptureStrengths(FMassEntityHandle Source, double WorldTime) const;
 
     void AddOrStrengthenEdge(
         FMassEntityHandle Source,
@@ -60,7 +68,6 @@ public:
     bool RemoveEdge(FMassEntityHandle Source, FMassEntityHandle Target);
 
     void RemoveAllEdges(FMassEntityHandle Entity, TArray<FMassEntityHandle> &OutSeveredConnections);
-
 
     int32 GetEdges(FMassEntityHandle Source, double WorldTime, TArray<FMythicSocialEdge> &OutEdges) const;
 
@@ -79,22 +86,38 @@ public:
     /** Clears every Mass-handle edge during an in-place world restore before old entity handles are destroyed. */
     void ResetForLivingWorldRestore();
 
-
-    int32 PruneStaleEdges(double WorldTime, int32 MaxEntitiesPerCall = 10);
+    void PruneDue(double WorldTime, const class UMythicKnowledgeSettings &Settings);
+    int32 PruneStaleEdges(double WorldTime, int32 MaxEntitiesPerCall);
+    static float ApplyDecay(const FMythicSocialEdge &Edge, double WorldTime, float DecayRate);
 
 private:
-    TMap<FMassEntityHandle, TArray<FMythicSocialEdge>> AdjacencyMap;
+    struct FSourceRow {
+        FMassEntityHandle Source;
+        int32 Count = 0;
+    };
 
-    mutable FRWLock GraphLock;
+    struct FIncomingLink {
+        int32 Previous = INDEX_NONE;
+        int32 Next = INDEX_NONE;
+    };
 
-    int32 MaxEdgesPerEntity = 8;
+    int32 CopyEdges(FMassEntityHandle Source, TOptional<EMythicSocialRelation> Relation,
+                    double WorldTime, TArray<FMythicSocialEdge> &OutEdges) const;
+    void DetachIncoming(int32 Slot);
+    void MoveSlot(int32 From, int32 To);
+    void RemoveSlot(int32 Slot);
 
-    float PruneStrengthThreshold = 0.05f;
+    // Fixed-width rows let a decision read all neighbours without chasing the reverse links.
+    TMap<FMassEntityHandle, int32> RowBySource;
+    TArray<FSourceRow> Sources;
+    TArray<FMythicSocialEdge> Edges;
+    TMap<FMassEntityHandle, int32> FirstIncoming;
+    TArray<FIncomingLink> Incoming;
 
-    float EdgeDecayRate = 0.001f;
-
-    int32 PruneIteratorIndex = 0;
-
-public:
-    static float ApplyDecay(const FMythicSocialEdge &Edge, double WorldTime, float DecayRate);
+    int32 EdgeCount = 0;
+    double NextPruneTime = 0;
+    int32 PruneCursor = 0;
+    int32 MaxEdgesPerEntity = 0;
+    float PruneStrengthThreshold = 0.0f;
+    float EdgeDecayRate = 0.0f;
 };

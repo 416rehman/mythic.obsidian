@@ -137,8 +137,27 @@ struct MYTHIC_API FMythicSignificanceFragment : public FMassFragment {
     EMythicBodyAdmissionBlocker BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::None;
     EMythicBodyAdmissionStage LastBodyPlacementStage = EMythicBodyAdmissionStage::None;
     uint8 BodyPlacementAttempts = 0;
+    uint16 UnsharedWitnesses = 0;
 
     FMythicSignificanceFragment() : bDirty(true) {}
+
+    void AddRelevantEvents(uint32 Count) {
+        RelevantEventCount = static_cast<uint16>(FMath::Min<uint32>(MAX_uint16, RelevantEventCount + Count));
+        bDirty = true;
+    }
+
+    // Only first-hand events can start a report. A listener must never echo one back as a new witness.
+    void RecordWitness() {
+        AddRelevantEvents(1);
+        if (UnsharedWitnesses < MAX_uint16) {
+            ++UnsharedWitnesses;
+        }
+    }
+
+    void ClearEvents() {
+        RelevantEventCount = 0;
+        UnsharedWitnesses = 0;
+    }
 };
 
 
@@ -213,26 +232,11 @@ struct MYTHIC_API FMythicBodyReleaseFragment : public FMassFragment {
 };
 
 
-static constexpr int32 MaxSocialEdges = 16;
-
 USTRUCT()
 struct MYTHIC_API FMythicSocialFragment : public FMassFragment {
     GENERATED_BODY()
 
-    uint16 EdgeEntityIndices[MaxSocialEdges] = {};
-
-    int8 EdgeQuality[MaxSocialEdges] = {};
-
-    uint8 EdgeCount = 0;
-
-    bool bHasMetPlayer = false;
-
-    float PlayerLoyalty[8] = {};
-
-    static constexpr uint16 InvalidEdgeIndex = 0xFFFF;
-
-    FMythicSocialFragment() {
-        FMemory::Memset(EdgeEntityIndices, 0xFF, sizeof(EdgeEntityIndices));
-        FMemory::Memzero(PlayerLoyalty, sizeof(PlayerLoyalty));
-    }
+    // A budget can split one witness's contacts over several simulation steps.
+    int32 NextContact = 0;
+    uint16 ReportsInFlight = 0;
 };

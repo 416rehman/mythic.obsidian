@@ -9,6 +9,7 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicKnowledgeSettings.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -146,6 +147,7 @@ void UMythicLivingWorldSubsystem::OnWorldTearDown(UWorld *World) {
     if (CausalFabric) {
         CausalFabric->BindWorld(nullptr);
     }
+    SocialGraph->ResetForLivingWorldRestore();
     SimulationWorld.Reset();
     EmbodiedActors.Reset();
     EmbodimentPool.Reset();
@@ -1120,10 +1122,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     DesignerSpawnerRegistry = NewObject<UMythicDesignerSpawnerRegistry>(this);
 
     SocialGraph = NewObject<UMythicSocialGraph>(this);
-    SocialGraph->Initialize(
-        Settings->SocialMaxEdgesPerEntity,
-        Settings->SocialPruneStrengthThreshold,
-        Settings->SocialEdgeDecayRate);
+    const auto *Knowledge = GetDefault<UMythicKnowledgeSettings>();
+    SocialGraph->Initialize(Knowledge->SocialMaxEdgesPerEntity, Knowledge->SocialPruneStrengthThreshold, Knowledge->SocialEdgeDecayRate);
 
     SchemeEngine = NewObject<UMythicSchemeEngine>(this);
     SchemeEngine->Initialize(FactionDB, CausalFabric, TerritoryGrid, Settings);

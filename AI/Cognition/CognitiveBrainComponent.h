@@ -108,7 +108,13 @@ private:
 
     void InjectBeliefInternal(const FMythicBelief &Belief);
 
-    void ScoreDesires(double WorldTime, const TOptional<FMythicFactionPopulation> &FactionPopulation);
+    struct FSocialDecision {
+        float Join = 0;
+        float Flee = 0;
+    };
+
+    FSocialDecision CaptureSocialDecision(double WorldTime) const;
+    void ScoreDesires(double WorldTime, FSocialDecision Social);
 
     void CommitIntention(double WorldTime);
 
@@ -123,8 +129,6 @@ private:
     float ScorePatrol(double WorldTime) const;
     float ScoreTrade(double WorldTime) const;
     float ScoreSocialize(double WorldTime) const;
-    float ScoreJoinPlayer(double WorldTime, const TOptional<FMythicFactionPopulation> &FactionPopulation) const;
-    float ScoreFlee(double WorldTime) const;
     float ScoreRest(double WorldTime) const;
     float ScoreExploit(double WorldTime) const;
     float ScoreRally(double WorldTime) const;

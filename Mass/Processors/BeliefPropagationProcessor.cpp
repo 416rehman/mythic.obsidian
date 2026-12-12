@@ -1,14 +1,17 @@
 
 #include "Mass/Processors/BeliefPropagationProcessor.h"
 #include "Mass/Processors/PressureProcessor.h"
-#include "MassEntitySubsystem.h"
+#include "Mass/Processors/SignificanceProcessor.h"
+#include "MassEntityManager.h"
 #include "MassExecutionContext.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
+#include "Settings/MythicKnowledgeSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
-#include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
 UMythicBeliefPropagationProcessor::UMythicBeliefPropagationProcessor() {
@@ -23,7 +26,6 @@ UMythicBeliefPropagationProcessor::UMythicBeliefPropagationProcessor() {
 }
 
 void UMythicBeliefPropagationProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
-    HydratedSocialQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     HydratedSocialQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     HydratedSocialQuery.AddRequirement<FMythicSocialFragment>(EMassFragmentAccess::ReadWrite);
     HydratedSocialQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly);
@@ -34,107 +36,91 @@ void UMythicBeliefPropagationProcessor::Execute(FMassEntityManager &EntityManage
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicBeliefPropagation_Execute);
 
     UWorld *World = GetWorld();
-    if (!World) {
+    if (!World || World->GetNetMode() == NM_Client) {
+        return;
+    }
+    const UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    const UGameInstance *Game = World->GetGameInstance();
+    if (!Clock || Clock->IsPaused() || !Game) {
         return;
     }
 
-    UGameInstance *GI = World->GetGameInstance();
-    if (!GI) {
+    UMythicLivingWorldSubsystem *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Living || !Living->IsSystemActive()) {
         return;
     }
 
-    UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-    if (!LWS || !LWS->IsSystemActive()) {
+    const auto *Settings = Living->GetSettings();
+    const double WorldTime = Clock->GetWorldTime();
+    if (!Settings || (WorldTime >= LastPropagationTime && WorldTime - LastPropagationTime < Settings->SimTickIntervalSeconds)) {
+        return;
+    }
+    LastPropagationTime = WorldTime;
+
+    UMythicSocialGraph *Graph = Living->GetSocialGraph();
+    if (!Graph) {
+        return;
+    }
+    const auto *Knowledge = GetDefault<UMythicKnowledgeSettings>();
+    Graph->PruneDue(WorldTime, *Knowledge);
+    if (!Graph->GetTotalEdgeCount() || Knowledge->MaxBeliefPropagationsPerTick <= 0) {
         return;
     }
 
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
-
-    UMythicSocialGraph *SocialGraph = LWS->GetSocialGraph();
-    if (!SocialGraph) {
-        return;
-    }
-
-    TimeSinceLastTick += Context.GetDeltaTimeSeconds();
-    if (TimeSinceLastTick < 2.0f) {
-        return;
-    }
-    TimeSinceLastTick = 0.0f;
-
-    int32 PropagationBudget = Settings->MaxBeliefPropagationsPerTick;
-    const float DecayPerHop = Settings->BeliefPropagationDecay;
-
-
-    HydratedSocialQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
-        if (PropagationBudget <= 0) {
+    ReportsByTarget.Reset();
+    ReportsByTarget.Reserve(Knowledge->MaxBeliefPropagationsPerTick);
+    FMythicSignificanceRescorePass Pass(NextSource, Knowledge->MaxBeliefPropagationsPerTick);
+    HydratedSocialQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
+        const int32 Count = Chunk.GetNumEntities();
+        const int32 Start = Pass.BeginChunk(Count);
+        if (Pass.Remaining <= 0 || Start == Count) {
             return;
         }
-
-        const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-        auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
-        const auto PsychoView = ChunkContext.GetFragmentView<FMythicPsychodynamicFragment>();
-        const auto SocialView = ChunkContext.GetFragmentView<FMythicSocialFragment>();
-
-        for (int32 i = 0; i < NumEntities && PropagationBudget > 0; ++i) {
-            const FMythicSignificanceFragment &Sig = SignificanceView[i];
-            const FMythicSocialFragment &Social = SocialView[i];
-
-            if (Sig.RelevantEventCount == 0 || Social.EdgeCount == 0) {
+        auto Significance = Chunk.GetMutableFragmentView<FMythicSignificanceFragment>();
+        auto Social = Chunk.GetMutableFragmentView<FMythicSocialFragment>();
+        const auto Minds = Chunk.GetFragmentView<FMythicPsychodynamicFragment>();
+        for (int32 Index = Start; Index < Count && Pass.Remaining > 0; ++Index) {
+            auto &Witness = Significance[Index];
+            auto &Delivery = Social[Index];
+            if (!Witness.UnsharedWitnesses && !Delivery.ReportsInFlight) {
+                continue;
+            }
+            float Pressure = 0;
+            for (const float Amount : Minds[Index].Pressure) {
+                Pressure += Amount;
+            }
+            if (Pressure < Knowledge->BeliefPropagationPressureThreshold) {
                 continue;
             }
 
-            float TotalPressure = 0.0f;
-            for (int32 c = 0; c < PressureChannelCount; ++c) {
-                TotalPressure += PsychoView[i].Pressure[c];
-            }
-
-            if (TotalPressure < 0.5f) {
-                continue;
-            }
-
-            TArray<FMythicSocialEdge> SocialEdges;
-            SocialGraph->GetEdges(ChunkContext.GetEntity(i), World->GetTimeSeconds(), SocialEdges);
-
-            for (const FMythicSocialEdge &Edge : SocialEdges) {
-                if (PropagationBudget <= 0) {
-                    break;
-                }
-
-                if (Edge.Relation == EMythicSocialRelation::Rival) {
+            const auto Contacts = Graph->Outgoing(Chunk.GetEntity(Index));
+            if (!Delivery.ReportsInFlight) {
+                if (Contacts.IsEmpty()) {
                     continue;
                 }
-
-                --PropagationBudget;
-                const FMassEntityHandle NeighborEntity = Edge.TargetEntity;
-
-                const uint16 PropagatedEventCount = FMath::Max<uint16>(1,
-                                                                       static_cast<uint16>(static_cast<float>(Sig.RelevantEventCount) * (1.0f - DecayPerHop)));
-
-                Context.Defer().PushCommand<FMassDeferredChangeCompositionCommand>(
-                    [NeighborEntity, PropagatedEventCount](FMassEntityManager &Manager) {
-                        if (!Manager.IsEntityValid(NeighborEntity)) {
-                            return;
-                        }
-
-                        FMythicSignificanceFragment *NeighborSig =
-                            Manager.GetFragmentDataPtr<FMythicSignificanceFragment>(NeighborEntity);
-
-                        if (NeighborSig) {
-                            NeighborSig->bDirty = true;
-
-                            const uint32 NewCount = static_cast<uint32>(NeighborSig->RelevantEventCount) + PropagatedEventCount;
-                            NeighborSig->RelevantEventCount = static_cast<uint16>(FMath::Min<uint32>(NewCount, 0xFFFFu));
-                        }
-                    });
-
-                UE_LOG(LogMythLivingWorld, Verbose,
-                       TEXT("BeliefPropagation: Entity propagated %d events to neighbor (relation=%d, pressure=%.1f)"),
-                       PropagatedEventCount, static_cast<int32>(Edge.Relation), TotalPressure);
+                const float Retained = Witness.UnsharedWitnesses * (1.f - Knowledge->BeliefPropagationDecay);
+                Delivery.ReportsInFlight = static_cast<uint16>(FMath::Max(1, FMath::TruncToInt(Retained)));
+                Witness.UnsharedWitnesses = 0;
+            }
+            while (Delivery.NextContact < Contacts.Num() && Pass.Remaining > 0) {
+                const FMythicSocialEdge &Edge = Contacts[Delivery.NextContact++];
+                if (Edge.Relation == EMythicSocialRelation::Rival || !EntityManager.IsEntityActive(Edge.TargetEntity)) {
+                    continue;
+                }
+                ReportsByTarget.FindOrAdd(Edge.TargetEntity) += Delivery.ReportsInFlight;
+                Pass.Consume(Index);
+            }
+            if (Delivery.NextContact >= Contacts.Num()) {
+                Delivery = {};
             }
         }
     });
+    Pass.Finish();
+
+    // Collect before writing so reciprocal links and chunk order cannot affect this pass.
+    for (const auto &[Target, Reports] : ReportsByTarget) {
+        if (auto *Listener = EntityManager.GetFragmentDataPtr<FMythicSignificanceFragment>(Target)) {
+            Listener->AddRelevantEvents(Reports);
+        }
+    }
 }

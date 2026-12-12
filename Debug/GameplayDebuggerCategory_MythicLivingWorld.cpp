@@ -1595,8 +1595,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         bool bDespaired = false;
         int32 DomVent = 0;
         float DomVentValue = 0.0f;
-        int32 FragEdges = 0;
-        bool bHasMetPlayer = false;
         int32 FightTarget = INDEX_NONE;
         double LastEventTime = 0.0;
     };
@@ -1614,7 +1612,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         Q.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
         Q.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly);
         Q.AddRequirement<FMythicPersonalityFragment>(EMassFragmentAccess::ReadOnly);
-        Q.AddRequirement<FMythicSocialFragment>(EMassFragmentAccess::ReadOnly);
         Q.AddTagRequirement<FMythicHydratedTag>(EMassFragmentPresence::All);
         FMassExecutionContext Ctx(EM);
         Q.ForEachEntityChunk(Ctx, [&](FMassExecutionContext &C) {
@@ -1623,7 +1620,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             const TConstArrayView<FMythicSignificanceFragment> SigView = C.GetFragmentView<FMythicSignificanceFragment>();
             const TConstArrayView<FMythicPsychodynamicFragment> PsyView = C.GetFragmentView<FMythicPsychodynamicFragment>();
             const TConstArrayView<FMythicPersonalityFragment> PerView = C.GetFragmentView<FMythicPersonalityFragment>();
-            const TConstArrayView<FMythicSocialFragment> SocView = C.GetFragmentView<FMythicSocialFragment>();
             for (int32 i = 0; i < N; ++i) {
                 float Sum = 0.0f;
                 int32 Dom = 0;
@@ -1685,8 +1681,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     }
                     NH.DomVent = DomV;
                     NH.DomVentValue = PerView[i].VentWeights[DomV];
-                    NH.FragEdges = SocView[i].EdgeCount;
-                    NH.bHasMetPlayer = SocView[i].bHasMetPlayer;
                     NH.FightTarget = PsyView[i].FightTargetEntity;
                     NH.LastEventTime = PsyView[i].LastEventTime;
                     if (NearbyHydrated.Num() == 8) {
@@ -2018,7 +2012,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     break;
                 }
                 TArray<FMythicSocialEdge> Edges;
-                G->GetEdges(Src.Handle, WorldTime, Edges);
+                G->GetEdges(Src.Handle, RecordTime, Edges);
                 const FVector SrcPos = Src.Location + FVector(0.0f, 0.0f, 140.0f);
                 for (const FMythicSocialEdge &E : Edges) {
                     if (ShapesDrawn >= GMaxShapes) {
@@ -2284,15 +2278,15 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 }
                 ++ShownNpcs;
                 TArray<FMythicSocialEdge> Edges;
-                const int32 NumE = G->GetEdges(Src.Handle, WorldTime, Edges);
+                const int32 NumE = G->GetEdges(Src.Handle, RecordTime, Edges);
                 const double Agit = WorldTime - Src.LastEventTime;
-                Detail += FString::Printf(TEXT("{white}NPC i:%d (%d,%d) T%d %.2f %s: {green}%d gEdges{white} {grey}frag %d met:%s{white} vent {yellow}%s %.2f{white}%s\n"),
+                Detail += FString::Printf(TEXT("{white}NPC i:%d (%d,%d) T%d %.2f %s: {green}%d contacts{white} vent {yellow}%s %.2f{white}%s\n"),
                                           Src.Handle.Index, Src.Cell.X, Src.Cell.Y, static_cast<int32>(Src.Tier), Src.Score, *Src.Role, NumE,
-                                          Src.FragEdges, Src.bHasMetPlayer ? TEXT("Y") : TEXT("N"), VentChannelName(Src.DomVent), Src.DomVentValue,
+                                          VentChannelName(Src.DomVent), Src.DomVentValue,
                                           Src.FightTarget != INDEX_NONE ? *FString::Printf(TEXT(" {red}mob->i:%d{white} agit %.0fs"), Src.FightTarget, Agit) : TEXT(""));
                 for (const FMythicSocialEdge &E : Edges) {
                     const int32 R = FMath::Clamp(static_cast<int32>(E.Relation), 0, static_cast<int32>(EMythicSocialRelation::COUNT) - 1);
-                    const double Age = WorldTime - E.LastInteractionTime;
+                    const double Age = RecordTime - E.LastInteractionTime;
                     Detail += FString::Printf(TEXT("  {white}%s->i:%d F%d str {yellow}%.2f{white} age {grey}%.0fs{white}\n"),
                                               RelName[R], E.TargetEntity.Index, E.TargetFaction.Index, E.Strength, Age);
                 }
@@ -2663,7 +2657,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 const TCHAR *DTint = IsAcuteDesire(Intent.Desire.Type) ? TEXT("{red}") : TEXT("{yellow}");
                 Detail += FString::Printf(TEXT("  Intention: %s%s{white} u=%.2f age %.0fs%s\n"),
                                           DTint, DesireTypeName(Intent.Desire.Type), Intent.Desire.Utility,
-                                          WorldTime - Intent.CommitTime, Intent.bStarted ? TEXT(" {green}started{white}") : TEXT(""));
+                                          RecordTime - Intent.CommitTime, Intent.bStarted ? TEXT(" {green}started{white}") : TEXT(""));
             } else {
                 Detail += TEXT("  Intention: {grey}(none committed)\n");
             }
@@ -2672,8 +2666,9 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             const int32 NB = FMath::Min(Beliefs.Num(), 4);
             for (int32 b = 0; b < NB; ++b) {
                 const FMythicBelief &Bel = Beliefs[b];
-                Detail += FString::Printf(TEXT("    bel %s @(%d,%d) conf {yellow}%.2f{white} hops %d\n"),
-                                          *Bel.EventTag.ToString(), Bel.Cell.X, Bel.Cell.Y, Bel.Confidence, Bel.PropagationHops);
+                Detail += FString::Printf(TEXT("    bel %s @(%d,%d) conf {yellow}%.2f{white} hops %d age %.0fs\n"),
+                                          *Bel.EventTag.ToString(), Bel.Cell.X, Bel.Cell.Y, Bel.Confidence,
+                                          Bel.PropagationHops, RecordTime - Bel.FormationTime);
             }
             TArray<FMythicDesire> Desires = B->GetLastDesiresCopy();
             Desires.Sort([](const FMythicDesire &A, const FMythicDesire &C) { return A.Utility > C.Utility; });

@@ -147,9 +147,9 @@ private:
 
     float CompanionCommentaryLoyaltyDelta = 0.15f;
 
-    float BeliefPropagationDecay = 0.3f;
+    float BeliefPropagationDecay = 0;
 
-    int32 MaxBeliefPropagationHops = 3;
+    int32 MaxBeliefPropagationHops = 0;
 
 
     UPROPERTY()
