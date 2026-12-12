@@ -21,6 +21,7 @@
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
@@ -98,10 +99,8 @@ void UMythicLivingWorldSubsystem::Initialize(FSubsystemCollectionBase &Collectio
         return;
     }
 
+    if (!LoadSpawnCatalog()) return;
     InitializeSharedData();
-
-    LoadCreatureSpecies();
-    LoadCreaturePresentation();
     FWorldDelegates::OnWorldInitializedActors.AddUObject(this, &ThisClass::OnWorldReady);
     FWorldDelegates::OnWorldBeginTearDown.AddUObject(this, &ThisClass::OnWorldTearDown);
 }
@@ -183,49 +182,22 @@ void UMythicLivingWorldSubsystem::WarmEmbodimentPools() {
     WarmEmbodimentPool(HumanoidClass, Settings->EmbodimentPoolWarmCount);
 }
 
-void UMythicLivingWorldSubsystem::LoadCreatureSpecies() {
-    TArray<const FMythicCreatureSpeciesRow *> Rows;
-    if (Settings->CreatureSpeciesTable.IsNull()) {
-        for (const FMythicCreatureSpeciesRow &Row : MythicCreatureDefaults::GetCodeDefaultSpecies()) {
-            Rows.Add(&Row);
-        }
-    } else if (UDataTable *Table = Settings->CreatureSpeciesTable.LoadSynchronous();
-               Table && Table->GetRowStruct() == FMythicCreatureSpeciesRow::StaticStruct()) {
-        LoadedCreatureSpeciesTable = Table;
-        Table->ForeachRow<FMythicCreatureSpeciesRow>(TEXT("Creature species catalog"),
-            [&](const FName &, const FMythicCreatureSpeciesRow &Row) { Rows.Add(&Row); });
+bool UMythicLivingWorldSubsystem::LoadSpawnCatalog() {
+    LoadedCreatureSpeciesTable = Settings->CreatureSpeciesTable.LoadSynchronous();
+    LoadedCreaturePresentationTable = GetDefault<UMythicDeveloperSettings>()->CreaturePresentationTable.LoadSynchronous();
+    auto Catalog = MythicPedFactory::CompileSpawnCatalog(LoadedCreatureSpeciesTable, LoadedCreaturePresentationTable,
+        MythicPedFactory::EAudit::References);
+    UE_LOG(LogMythLivingWorld, Log, TEXT("%s"), *Catalog.Report());
+    if (!Catalog.Errors.IsEmpty()) {
+        for (const auto& Error : Catalog.Errors) UE_LOG(LogMythLivingWorld, Error, TEXT("%s"), *Error);
+        return false;
     }
-
-    TMap<uint8, int32> IdCounts;
-    TMap<FGameplayTag, int32> TagCounts;
-    for (const FMythicCreatureSpeciesRow *Row : Rows) {
-        ++IdCounts.FindOrAdd(Row->SpeciesId);
-        ++TagCounts.FindOrAdd(Row->SpeciesTag);
-    }
-    for (const FMythicCreatureSpeciesRow *Row : Rows) {
-        if (Row->SpeciesId == 0 || !Row->SpeciesTag.IsValid() || IdCounts.FindRef(Row->SpeciesId) != 1
-            || TagCounts.FindRef(Row->SpeciesTag) != 1) {
-            UE_LOG(LogMythLivingWorld, Warning, TEXT("Creature species %d (%s) has an invalid or duplicate identity."),
-                static_cast<int32>(Row->SpeciesId), *Row->SpeciesTag.ToString());
-            continue;
-        }
-        CreatureSpeciesRows.Add(Row->SpeciesId, Row);
-        CreatureSpeciesIds.Add(Row->SpeciesTag, Row->SpeciesId);
-        if (Row->Habitat == EMythicCreatureHabitat::Domestic) {
-            if (Row->DomesticAnimalsPerAnchor > 0) {
-                DomesticCreatureSpecies.Add(Row);
-            }
-        } else {
-            WildCreatureSpecies.FindOrAdd(Row->Biome).Add(Row);
-        }
-    }
-    const auto BySpeciesId = [](const FMythicCreatureSpeciesRow &A, const FMythicCreatureSpeciesRow &B) {
-        return A.SpeciesId < B.SpeciesId;
-    };
-    DomesticCreatureSpecies.Sort(BySpeciesId);
-    for (auto &Entry : WildCreatureSpecies) {
-        Entry.Value.Sort(BySpeciesId);
-    }
+    CreatureSpeciesRows = MoveTemp(Catalog.Species);
+    CreatureSpeciesIds = MoveTemp(Catalog.SpeciesIds);
+    CreaturePresentationRows = MoveTemp(Catalog.Presentation);
+    DomesticCreatureSpecies = MoveTemp(Catalog.Domestic);
+    WildCreatureSpecies = MoveTemp(Catalog.Wild);
+    return true;
 }
 
 void UMythicLivingWorldSubsystem::LoadCreatureEmbodiments() {
@@ -258,34 +230,6 @@ uint16 UMythicLivingWorldSubsystem::AllocateCreaturePackId() {
         NextCreaturePackId = 1;
     }
     return PackId;
-}
-
-void UMythicLivingWorldSubsystem::LoadCreaturePresentation() {
-    const auto &Reference = GetDefault<UMythicDeveloperSettings>()->CreaturePresentationTable;
-    if (Reference.IsNull()) {
-        return;
-    }
-    UDataTable *Table = Reference.LoadSynchronous();
-    if (!Table || Table->GetRowStruct() != FMythicCreaturePresentationRow::StaticStruct()) {
-        UE_LOG(LogMythLivingWorld, Warning, TEXT("Could not load creature presentation table %s."), *Reference.ToString());
-        return;
-    }
-    LoadedCreaturePresentationTable = Table;
-    TSet<uint8> SeenSpecies;
-    Table->ForeachRow<FMythicCreaturePresentationRow>(TEXT("Creature presentation catalog"),
-        [this, &SeenSpecies](const FName &Name, const FMythicCreaturePresentationRow &Row) {
-            bool bDuplicate = false;
-            SeenSpecies.Add(Row.SpeciesId, &bDuplicate);
-            if (bDuplicate) {
-                CreaturePresentationRows.Remove(Row.SpeciesId);
-            }
-            if (bDuplicate || !CreatureSpeciesRows.Contains(Row.SpeciesId)) {
-                UE_LOG(LogMythLivingWorld, Warning, TEXT("Creature presentation row %s has unknown or duplicate species %u."),
-                    *Name.ToString(), static_cast<uint32>(Row.SpeciesId));
-                return;
-            }
-            CreaturePresentationRows.Add(Row.SpeciesId, &Row);
-        });
 }
 
 const FMythicCreaturePresentationRow *UMythicLivingWorldSubsystem::FindCreaturePresentation(uint8 SpeciesId) const {

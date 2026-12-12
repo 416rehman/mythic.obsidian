@@ -85,27 +85,43 @@ void MythicPedFactory::CreateCreatureEntities(FMassEntityManager &Manager, TCons
     }
 }
 
-bool MythicPedFactory::GenerateCreature(UMythicPersistentNPCRegistry &Registry, const FMythicCreatureSpeciesRow &Species,
-    FMythicCellCoord Cell, uint16 PackId, TOptional<uint32> Seed, const FMythicSpawnPoint *LivestockAnchor,
-    FMythicCreaturePedData &Out) {
-    Out.Identity.Cell = Cell;
-    if (!FMythicNPCGenerator::CreateGeneratedIdentity(Registry, EMythicEntityIdentityProvenance::CreatureEcology,
-            Out.Identity, false, Seed)) {
-        return false;
-    }
-    Out.Creature.SpeciesId = Species.SpeciesId;
-    Out.Creature.PackId = PackId;
-    Out.Creature.DenCell = Cell;
-    if (LivestockAnchor) {
-        Out.Identity.bHasSpawnOverride = true;
-        Out.Identity.SpawnOverridePos = LivestockAnchor->WorldLocation;
-        Out.Creature.LivestockRadius = FMath::Max(100.0f, LivestockAnchor->LivestockRadius);
+bool MythicPedFactory::Resolve(const UMythicLivingWorldSubsystem& Living, const FMythicPedSpawnRequest& Request,
+    FMythicCreaturePedData& Out) {
+    Out = {};
+    if (Request.Count != 1 || Request.Role.IsValid() || Request.Faction.IsValid() || !Request.Species.IsValid()) return false;
+    const auto* Grid = Living.GetTerritoryGrid();
+    const auto* Kind = Living.FindCreatureSpecies(Request.Species);
+    if (!Kind || !Grid || !Grid->IsValidCoord(Request.Cell)) return false;
+
+    const bool bDomestic = Kind->Habitat == EMythicCreatureHabitat::Domestic;
+    const bool bFixed = bDomestic || Request.Purpose == EMythicPedPurpose::Ambient;
+    if (bFixed && Request.Location.ContainsNaN()) return false;
+    if (!FMath::IsFinite(Request.LivestockRadius) || Request.LivestockRadius < 0.f
+        || bDomestic != (Request.LivestockRadius > 0.f)) return false;
+    if (Request.Purpose == EMythicPedPurpose::Ambient && !Living.FindCreatureEmbodimentClass(Kind->SpeciesId)) return false;
+
+    Out.Identity.Cell = Request.Cell;
+    Out.Identity.bHasSpawnOverride = bFixed;
+    if (bFixed) Out.Identity.SpawnOverridePos = Request.Location;
+    Out.Creature.SpeciesId = Kind->SpeciesId;
+    Out.Creature.PackId = Request.PackId;
+    Out.Creature.DenCell = Request.Cell;
+    if (bDomestic) {
+        Out.Creature.LivestockRadius = Request.LivestockRadius;
     } else {
-        Out.Creature.BaseAggression = FMath::Clamp(Species.BaseAggression, 0.0f, 1.0f);
-        Out.Creature.CurrentAggression = Out.Creature.BaseAggression;
-        Out.Creature.TerritorialRadius = Species.DefaultTerritorialRadius;
+        Out.Creature.BaseAggression = Out.Creature.CurrentAggression = Kind->BaseAggression;
+        Out.Creature.TerritorialRadius = Kind->DefaultTerritorialRadius;
     }
     return true;
+}
+
+bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const FMythicPedSpawnRequest& Request,
+    FMythicCreaturePedData& Out) {
+    // A bad request must never consume a name serial or leave an unbound authority identity.
+    auto* Registry = Living.GetPersistentNPCRegistry();
+    if (!Registry || !Living.IsSystemActive() || !Resolve(Living, Request, Out)) return false;
+    return FMythicNPCGenerator::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::CreatureEcology,
+        Out.Identity, false, SeedForPed(Request.Seed, 0));
 }
 
 FGameplayTag MythicPedFactory::ResolveGeneratedRole(TConstArrayView<FMythicArchetypeRow> Catalog, const UMythicRoleDatabase *RoleDB,
@@ -120,7 +136,7 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
     if (!IsInGameThread() || !World.IsGameWorld() || World.IsNetMode(NM_Client) || World.bIsTearingDown) {
         return Reject(TEXT("Ped requests require the authoritative game world."));
     }
-    if (Request.Count < 1 || Request.Count > MaxPedsPerRequest || Request.Location.ContainsNaN()) {
+    if (Request.Purpose != EMythicPedPurpose::Ambient || Request.Count < 1 || Request.Count > MaxPedsPerRequest || Request.Location.ContainsNaN()) {
         return Reject(FString::Printf(TEXT("Provide a valid location and a count from 1 to %d."), MaxPedsPerRequest));
     }
     if (Request.Species.IsValid() && (Request.Role.IsValid() || Request.Faction.IsValid())) {
@@ -226,19 +242,18 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
             continue;
         }
         const TOptional<uint32> Seed = SeedForPed(Request.Seed, Index);
-        FMythicIdentityFragment *Identity;
         if (Species) {
+            FMythicPedSpawnRequest Single = Request;
+            Single.Count = 1;
+            Single.Location = Location;
+            Single.Cell = Cell;
+            Single.PackId = PackId;
+            if (Seed.IsSet()) Single.Seed = static_cast<int32>(Seed.GetValue());
+            if (Species->Habitat == EMythicCreatureHabitat::Domestic) {
+                Single.LivestockRadius = FMythicAuthoredSpawnAnchor{}.LivestockRadius;
+            }
             FMythicCreaturePedData Ped;
-            FMythicSpawnPoint LivestockAnchor;
-            const bool bDomestic = Species->Habitat == EMythicCreatureHabitat::Domestic;
-            if (bDomestic) {
-                LivestockAnchor.WorldLocation = Location;
-                LivestockAnchor.LivestockRadius = FMythicAuthoredSpawnAnchor{}.LivestockRadius;
-            }
-            if (!GenerateCreature(*Registry, *Species, Cell, PackId, Seed, bDomestic ? &LivestockAnchor : nullptr, Ped)) {
-                continue;
-            }
-            Identity = &Creatures.Add_GetRef(MoveTemp(Ped)).Identity;
+            if (PrepareSpawn(*LivingWorld, Single, Ped)) Creatures.Add(MoveTemp(Ped));
         } else {
             FMythicHumanoidPedData Ped;
             Ped.Identity.Faction = Faction;
@@ -252,10 +267,10 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
                 : ResolveGeneratedRole(Catalog, RoleDB, ArchetypeContext, Ped.Identity.NameSeed);
             Ped.Schedule.HomeCell = Cell;
             Ped.Schedule.WorkCell = Cell;
-            Identity = &Humanoids.Add_GetRef(MoveTemp(Ped)).Identity;
+            Ped.Identity.SpawnOverridePos = Location;
+            Ped.Identity.bHasSpawnOverride = true;
+            Humanoids.Add(MoveTemp(Ped));
         }
-        Identity->SpawnOverridePos = Location;
-        Identity->bHasSpawnOverride = true;
     }
     CreateHumanoidEntities(Manager, MakeArrayView(Humanoids), true);
     CreateCreatureEntities(Manager, MakeArrayView(Creatures), true);

@@ -25,7 +25,6 @@ class UMythicNameplatePolicy;
 class UMythicRoleDatabase;
 class UMythicUserSettings;
 class USceneComponent;
-class UDataTable;
 class UMythicEntityCombatPresentationComponent;
 struct FStreamableHandle;
 enum class EMythicEntityKnowledgeFactSection : uint8;
@@ -370,9 +369,6 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicRoleDatabase> RoleDatabase;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UDataTable> CreatureSpeciesTable;
 
     /** Localized semantic labels indexed once from canonical role/species data; tags are identity, never UI strings. */
     UPROPERTY(Transient)

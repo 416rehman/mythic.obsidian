@@ -3,11 +3,18 @@
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
 #include "Navigation/CrowdManager.h"
+#include "Settings/MythicDeveloperSettings.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 
 #define LOCTEXT_NAMESPACE "MythicLivingWorldSettings"
 
 EDataValidationResult UMythicLivingWorldSettings::IsDataValid(FDataValidationContext& Context) const {
     EDataValidationResult Result = Super::IsDataValid(Context);
+    const auto Catalog = MythicPedFactory::CompileSpawnCatalog(CreatureSpeciesTable.LoadSynchronous(),
+        GetDefault<UMythicDeveloperSettings>()->CreaturePresentationTable.LoadSynchronous(), MythicPedFactory::EAudit::LoadAssets);
+    Context.AddMessage(EMessageSeverity::Info, FText::FromString(Catalog.Report()));
+    for (const auto& Error : Catalog.Errors) Context.AddError(FText::FromString(Error));
+    if (!Catalog.Errors.IsEmpty()) Result = EDataValidationResult::Invalid;
     // Bodies past the crowd limit get no avoidance, and Detour logs a failure for each one.
     const FIntProperty* MaxAgentsProperty = FindFProperty<FIntProperty>(UCrowdManager::StaticClass(), TEXT("MaxAgents"));
     if (!MaxAgentsProperty) {
@@ -22,7 +29,7 @@ EDataValidationResult UMythicLivingWorldSettings::IsDataValid(FDataValidationCon
             MaxBodies, MaxCrowdAgents));
         Result = EDataValidationResult::Invalid;
     }
-    return Result;
+    return Result == EDataValidationResult::Invalid ? Result : EDataValidationResult::Valid;
 }
 
 #undef LOCTEXT_NAMESPACE

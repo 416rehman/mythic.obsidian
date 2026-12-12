@@ -106,8 +106,3 @@ struct MYTHIC_API FMythicCreatureSpeciesRow : public FTableRowBase {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Hunting")
     TArray<FMythicCreatureHarvestYield> HarvestYields;
 };
-
-
-namespace MythicCreatureDefaults {
-    MYTHIC_API TConstArrayView<FMythicCreatureSpeciesRow> GetCodeDefaultSpecies();
-}

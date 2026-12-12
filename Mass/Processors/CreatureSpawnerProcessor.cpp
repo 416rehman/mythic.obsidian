@@ -199,12 +199,19 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
 
     const auto QueueCreature = [&](const FMythicCreatureSpeciesRow &Species, FMythicCellCoord Cell, uint16 PackId,
                                    const FMythicSpawnPoint *LivestockAnchor) {
-        FMythicCreaturePedData Data;
-        uint32 Hash = HashCombine(GetTypeHash(Cell), static_cast<uint32>(Species.SpeciesId));
-        Hash = FMythicNPCGenerator::HashStep(HashCombine(Hash, ++SpawnCounter));
-        if (!MythicPedFactory::GenerateCreature(*PersistentRegistry, Species, Cell, PackId, Hash, LivestockAnchor, Data)) {
-            return false;
+        FMythicPedSpawnRequest Request;
+        Request.Purpose = EMythicPedPurpose::Ecology;
+        Request.Species = Species.SpeciesTag;
+        Request.Cell = Cell;
+        Request.PackId = PackId;
+        const uint32 Hash = HashCombine(GetTypeHash(Cell), static_cast<uint32>(Species.SpeciesId));
+        Request.Seed = static_cast<int32>(FMythicNPCGenerator::HashStep(HashCombine(Hash, ++SpawnCounter)));
+        if (LivestockAnchor) {
+            Request.Location = LivestockAnchor->WorldLocation;
+            Request.LivestockRadius = LivestockAnchor->LivestockRadius;
         }
+        FMythicCreaturePedData Data;
+        if (!MythicPedFactory::PrepareSpawn(*LWS, Request, Data)) return false;
         SpawnDataArray.Add(MoveTemp(Data));
         return true;
     };

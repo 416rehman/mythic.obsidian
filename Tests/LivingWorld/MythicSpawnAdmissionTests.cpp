@@ -14,6 +14,7 @@
 #include "Mass/Processors/CreatureSpawnerProcessor.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Spawn/MythicSpawnProtectionComponent.h"
@@ -231,24 +232,31 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLivestockAnchorRulesTest, "Mythic.Living
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicLivestockAnchorRulesTest::RunTest(const FString& Parameters) {
-    const auto Rows = MythicCreatureDefaults::GetCodeDefaultSpecies();
-    if (!TestTrue(TEXT("Species catalog has two distinct tags"), Rows.Num() >= 2
-        && Rows[0].SpeciesTag.IsValid() && Rows[1].SpeciesTag.IsValid() && Rows[0].SpeciesTag != Rows[1].SpeciesTag)) {
-        return false;
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    const auto* Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Living) return false;
+    const auto Domestic = Living->GetDomesticCreatureSpecies();
+    const FMythicCreatureSpeciesRow* Wild = nullptr;
+    for (int32 Index = 0; Index < MythicBiomeCount && !Wild; ++Index) {
+        const auto Rows = Living->FindWildCreatureSpecies(static_cast<EMythicBiome>(Index));
+        if (!Rows.IsEmpty()) Wild = Rows[0];
     }
-    FMythicCreatureSpeciesRow Species = Rows[0];
+    if (!TestNotNull(TEXT("A shipped wild kind"), Wild)
+        || !TestTrue(TEXT("Two shipped domestic kinds"), Domestic.Num() >= 2)) return false;
+    FMythicCreatureSpeciesRow Species = *Domestic[0];
     FMythicSpawnPoint Anchor;
     Anchor.Purpose = EMythicSpawnPointPurpose::Livestock;
     TestFalse(TEXT("A wild species cannot use a livestock anchor"),
-        UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, Species));
-    Species.Habitat = EMythicCreatureHabitat::Domestic;
+        UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, *Wild));
     TestTrue(TEXT("An unrestricted livestock anchor accepts a domestic species"),
         UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, Species));
     Anchor.Purpose = EMythicSpawnPointPurpose::Any;
     TestFalse(TEXT("General settlement anchors cannot populate livestock"),
         UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, Species));
     Anchor.Purpose = EMythicSpawnPointPurpose::Livestock;
-    Anchor.LivestockSpecies.AddTag(Rows[1].SpeciesTag);
+    Anchor.LivestockSpecies.AddTag(Domestic[1]->SpeciesTag);
     TestFalse(TEXT("A specific farm does not get an unrelated species"),
         UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, Species));
     Anchor.LivestockSpecies.AddTag(Species.SpeciesTag);

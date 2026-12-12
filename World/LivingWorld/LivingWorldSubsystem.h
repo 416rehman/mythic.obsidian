@@ -151,6 +151,7 @@ public:
     void RegisterEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
     void UnregisterEmbodiedActor(FMassEntityHandle Entity);
     AMythicNPCCharacter *FindEmbodiedActor(FMassEntityHandle Entity) const;
+    const TMap<uint8, const FMythicCreatureSpeciesRow *> &GetCreatureSpeciesRows() const { return CreatureSpeciesRows; }
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(uint8 SpeciesId) const;
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(FGameplayTag SpeciesTag) const;
     const FMythicCreaturePresentationRow *FindCreaturePresentation(uint8 SpeciesId) const;
@@ -275,9 +276,8 @@ private:
     bool CompleteEntityIdentityRestoreBarrier();
 
     void WarmEmbodimentPools();
-    void LoadCreatureSpecies();
+    bool LoadSpawnCatalog();
     void LoadCreatureEmbodiments();
-    void LoadCreaturePresentation();
     void LoadCreatureInteractions();
     void PreloadResidentPossessions();
 

@@ -1032,7 +1032,7 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Pool", meta = (ClampMin = "0", ClampMax = "64"))
     int32 EmbodimentPoolWarmCount = 4;
 
-    /** Wildlife species table (rowstruct FMythicCreatureSpeciesRow). Null => the built-in code-default species set. */
+    /** Required NPC ecology table. Each nonzero id and tag must be unique. Embodied kinds require matching presentation rows. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Creature Ecology")
     TSoftObjectPtr<UDataTable> CreatureSpeciesTable;
 

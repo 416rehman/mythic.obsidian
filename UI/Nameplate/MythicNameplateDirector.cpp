@@ -2,7 +2,6 @@
 
 #include "CommonUIExtensions.h"
 #include "Engine/AssetManager.h"
-#include "Engine/DataTable.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
@@ -201,7 +200,6 @@ void UMythicNameplateDirector::Deinitialize() {
     ActionDefinitions.Reset();
     KnowledgeFactDefinitions.Reset();
     RoleDatabase = nullptr;
-    CreatureSpeciesTable = nullptr;
     ArchetypeLabels.Reset();
     ActiveEntries.Reset();
     PendingAmbientWhisperChallenger.Reset();
@@ -2691,9 +2689,6 @@ void UMythicNameplateDirector::EnsureSemanticDatabasesRequested() {
     if (!Settings->RoleDatabase.IsNull()) {
         Paths.Add(Settings->RoleDatabase.ToSoftObjectPath());
     }
-    if (!Settings->CreatureSpeciesTable.IsNull()) {
-        Paths.Add(Settings->CreatureSpeciesTable.ToSoftObjectPath());
-    }
     if (Paths.IsEmpty()) {
         HandleSemanticDatabasesLoaded();
         return;
@@ -2706,12 +2701,6 @@ void UMythicNameplateDirector::EnsureSemanticDatabasesRequested() {
 
 void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
     ArchetypeLabels.Reset();
-    for (const FMythicCreatureSpeciesRow &Species :
-         MythicCreatureDefaults::GetCodeDefaultSpecies()) {
-        if (Species.SpeciesTag.IsValid() && !Species.DisplayName.IsEmpty()) {
-            ArchetypeLabels.Add(Species.SpeciesTag, Species.DisplayName);
-        }
-    }
 
     UWorld *World = GetTickableGameObjectWorld();
     UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
@@ -2722,10 +2711,6 @@ void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
         ? LivingWorld->GetSettings()
         : nullptr;
     RoleDatabase = Settings ? Settings->RoleDatabase.Get() : nullptr;
-    CreatureSpeciesTable = Settings
-        ? Settings->CreatureSpeciesTable.Get()
-        : nullptr;
-
     if (RoleDatabase) {
         for (const FMythicRoleDefinition &Role : RoleDatabase->Roles) {
             if (Role.RoleTag.IsValid() && !Role.DisplayName.IsEmpty()) {
@@ -2733,18 +2718,10 @@ void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
             }
         }
     }
-    if (CreatureSpeciesTable
-        && CreatureSpeciesTable->GetRowStruct()
-               == FMythicCreatureSpeciesRow::StaticStruct()) {
-        TArray<FMythicCreatureSpeciesRow *> Rows;
-        CreatureSpeciesTable->GetAllRows<FMythicCreatureSpeciesRow>(
-            TEXT("MythicNameplateDirector"), Rows);
-        for (const FMythicCreatureSpeciesRow *Species : Rows) {
-            if (Species && Species->SpeciesTag.IsValid()
-                && !Species->DisplayName.IsEmpty()) {
-                ArchetypeLabels.Add(Species->SpeciesTag,
-                                    Species->DisplayName);
-            }
+    if (LivingWorld) {
+        for (const auto& Pair : LivingWorld->GetCreatureSpeciesRows()) {
+            const auto& Kind = *Pair.Value;
+            if (!Kind.DisplayName.IsEmpty()) ArchetypeLabels.Add(Kind.SpeciesTag, Kind.DisplayName);
         }
     }
     SemanticDatabaseLoad.Reset();

@@ -3,17 +3,17 @@
 #include "CoreMinimal.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 
-class UMythicPersistentNPCRegistry;
+class UMythicLivingWorldSubsystem;
 class UMythicRoleDatabase;
 class UMythicLivingWorldSettings;
 class UWorld;
 struct FMythicArchetypeContext;
 struct FMassEntityManager;
 struct FMythicArchetypeRow;
-struct FMythicCreatureSpeciesRow;
 struct FMythicResourceStock;
-struct FMythicSpawnPoint;
 enum class EMythicSettlementEconomy : uint8;
+
+enum class EMythicPedPurpose : uint8 { Ambient, Ecology };
 
 struct FMythicPedSpawnRequest {
     FVector Location = FVector::ZeroVector;
@@ -22,6 +22,10 @@ struct FMythicPedSpawnRequest {
     FGameplayTag Species;
     int32 Count = 1;
     TOptional<int32> Seed;
+    EMythicPedPurpose Purpose = EMythicPedPurpose::Ambient;
+    FMythicCellCoord Cell;
+    uint16 PackId = 0;
+    float LivestockRadius = 0.f;
 };
 
 struct FMythicPedSpawnResult {
@@ -49,9 +53,8 @@ namespace MythicPedFactory {
     void CreateHumanoidEntities(FMassEntityManager &Manager, TConstArrayView<FMythicHumanoidPedData> Peds, bool bDebug = false);
     void CreateCreatureEntities(FMassEntityManager &Manager, TConstArrayView<FMythicCreaturePedData> Peds, bool bDebug = false);
 
-    bool GenerateCreature(UMythicPersistentNPCRegistry &Registry, const FMythicCreatureSpeciesRow &Species,
-        FMythicCellCoord Cell, uint16 PackId, TOptional<uint32> Seed, const FMythicSpawnPoint *LivestockAnchor,
-        FMythicCreaturePedData &Out);
+    bool Resolve(const UMythicLivingWorldSubsystem& Living, const FMythicPedSpawnRequest& Request, FMythicCreaturePedData& Out);
+    bool PrepareSpawn(UMythicLivingWorldSubsystem& Living, const FMythicPedSpawnRequest& Request, FMythicCreaturePedData& Out);
 
     EMythicSettlementEconomy ResolveEconomy(EMythicSettlementEconomy Authored, const FMythicResourceStock &FactionBaseProduction);
     FGameplayTag DeriveArchetype(TConstArrayView<FMythicArchetypeRow> Catalog, const FMythicArchetypeContext &Context,
