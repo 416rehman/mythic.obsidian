@@ -15,6 +15,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicMassHumanoidPlayback.h"
 #include "Mass/MythicMassVisualHandoff.h"
 #include "Mass/MythicMassGroundPose.h"
 #include "MassEntitySubsystem.h"
@@ -44,6 +45,8 @@
 #include "Misc/AutomationTest.h"
 #endif
 
+TRACE_DECLARE_INT_COUNTER(MythicMassWildlifeRequests, TEXT("Mythic/MassWildlife/PlaybackRequests"));
+TRACE_DECLARE_INT_COUNTER(MythicMassWildlifeResolves, TEXT("Mythic/MassWildlife/ResolvedDescriptors"));
 TRACE_DECLARE_INT_COUNTER(MythicMassResting, TEXT("Mythic/MassWildlife/RetainedGroundPositions"));
 TRACE_DECLARE_INT_COUNTER(MythicMassViewRows, TEXT("Mythic/MassWildlife/OwnerOnlyRows"));
 TRACE_DECLARE_INT_COUNTER(MythicMassDrawn, TEXT("Mythic/MassWildlife/SubmittedInstances"));
@@ -96,27 +99,6 @@ bool IsLoadedAt(UWorld& World, const FVector& Location) {
     return true;
 }
 
-UAnimSequenceTransformProviderDataInstance* FindPlayback(FMassInstancedSkinnedMeshInfo& Info, FMassEntityHandle Entity,
-    const USkinnedAsset* ExpectedAsset, int32& OutTrack) {
-    const auto* Range = Info.GetLODSignificanceRange(0.f);
-    if (!Range || Range->SkinnedMeshComponentRefs.IsEmpty() || !Range->InstancedSkinnedMeshSharedDataPtr) {
-        return nullptr;
-    }
-    const auto* Shared = Range->InstancedSkinnedMeshSharedDataPtr->GetDataForKey(Range->SkinnedMeshComponentRefs[0]);
-    const auto* Component = Shared ? Shared->GetInstancedSkinnedMeshComponent() : nullptr;
-    const int32* Track = Shared ? Shared->GetEntityToTrackMap().Find(Entity) : nullptr;
-    const auto* Primitive = Shared ? Shared->GetEntityToPrimitiveIdMap().Find(Entity) : nullptr;
-    auto* Player = Component ? Cast<UAnimSequenceTransformProviderDataInstance>(Component->GetTransformProvider()) : nullptr;
-    int32 AnimationIndex = INDEX_NONE;
-    if (!Track || !Primitive || !Player || !Component->IsRenderStateCreated() || !Component->IsVisible()
-        || (ExpectedAsset && Component->GetSkinnedAsset() != ExpectedAsset)
-        || !Component->GetInstanceAnimationIndex(*Primitive, AnimationIndex) || AnimationIndex != *Track) {
-        return nullptr;
-    }
-    OutTrack = *Track;
-    return Player;
-}
-
 void SetWeight(UAnimSequenceTransformProviderDataInstance& Player, int32 Track, int32 Layer, float Weight) {
     if (!FMath::IsNearlyEqual(Player.GetLayerWeight(Track, Layer), Weight, .001f)) Player.SetLayerWeight(Track, Layer, Weight);
 }
@@ -142,13 +124,27 @@ UMythicMassWildlifeView::UMythicMassWildlifeView() {
     SetIsReplicatedByDefault(true);
 }
 
+void UMythicMassWildlifeView::OnRegister() {
+    Super::OnRegister();
+    auto* PC = GetOwner<APlayerController>();
+    auto* Registry = UWorld::GetSubsystem<UMythicMassWildlifeSubsystem>(GetWorld());
+    if (PC && Registry) Registry->Views.Add(PC, this);
+}
+
+void UMythicMassWildlifeView::OnUnregister() {
+    auto* PC = GetOwner<APlayerController>();
+    auto* Registry = UWorld::GetSubsystem<UMythicMassWildlifeSubsystem>(GetWorld());
+    if (PC && Registry && Registry->Views.FindRef(PC).HasSameIndexAndSerialNumber(this)) Registry->Views.Remove(PC);
+    Super::OnUnregister();
+}
+
 void UMythicMassWildlifeView::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME_CONDITION(UMythicMassWildlifeView, Animals, COND_OwnerOnly);
 }
 
 void UMythicMassWildlifeView::SetVisible(TConstArrayView<const FMythicMassAnimal*> Selected) {
-    TSet<FMythicEntityPresentationInstance> Desired;
+    Desired.Reset();
     for (const FMythicMassAnimal* Animal : Selected) {
         Desired.Add(Animal->Instance);
     }
@@ -218,6 +214,7 @@ void UMythicMassWildlifeSubsystem::OnWorldEndPlay(UWorld& InWorld) {
     }
     Visible.Reset();
     PendingWithdrawals.Reset();
+    Views.Reset();
     Super::OnWorldEndPlay(InWorld);
 }
 
@@ -318,11 +315,8 @@ void UMythicMassWildlifeSubsystem::Remember(FMassEntityHandle Entity, AMythicCre
 void UMythicMassWildlifeSubsystem::Forget(FMassEntityHandle Entity) {
     FRestingAnimal Previous;
     if (Resting.RemoveAndCopyValue(Entity, Previous)) {
-        for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It) {
-            auto* PC = It->Get();
-            if (auto* View = PC ? PC->FindComponentByClass<UMythicMassWildlifeView>() : nullptr) {
-                View->RemoveVisible(Previous.Sample.Instance);
-            }
+        for (const auto& Pair : Views) {
+            if (auto* View = Pair.Value.Get()) View->RemoveVisible(Previous.Sample.Instance);
         }
     }
 }
@@ -364,28 +358,27 @@ void UMythicMassWildlifeSubsystem::RefreshAuthority() {
     TRACE_COUNTER_SET(MythicMassResting, Resting.Num());
     int32 RowCount = 0;
     const auto* Settings = GetDefault<UMythicMassWildlifeSettings>();
-    for (auto It = World.GetPlayerControllerIterator(); It; ++It) {
-        APlayerController* PC = It->Get();
-        auto* View = PC ? PC->FindComponentByClass<UMythicMassWildlifeView>() : nullptr;
-        if (!View || (Resting.IsEmpty() && View->GetVisible().IsEmpty())) {
-            continue;
-        }
-        TArray<const FMythicMassAnimal*> Selected;
+    for (const auto& [Controller, RegisteredView] : Views) {
+        const auto* PC = Controller.Get();
+        auto* View = RegisteredView.Get();
+        if (!PC || !View || (Resting.IsEmpty() && View->GetVisible().IsEmpty())) continue;
         if (const APawn* Pawn = PC->GetPawn()) {
             const FVector Location = Pawn->GetActorLocation();
             for (const auto& Entry : Resting) {
                 const double DistSq = FVector::DistSquared(Location, Entry.Value.Sample.Location);
                 if (DistSq >= FMath::Square(Settings->ExitDistance) && DistSq <= FMath::Square(Settings->MaxDistance)) {
-                    Selected.Add(&Entry.Value.Sample);
+                    Ranked.Add({&Entry.Value.Sample, DistSq});
                 }
             }
-            Selected.Sort([&](const FMythicMassAnimal& A, const FMythicMassAnimal& B) {
-                return FVector::DistSquared(Location, A.Location) < FVector::DistSquared(Location, B.Location);
-            });
-            Selected.SetNum(FMath::Min(Selected.Num(), FMath::Clamp(Settings->MaxInstancesPerView, 0, 128)), EAllowShrinking::No);
+            Ranked.Sort([](const FSelection& A, const FSelection& B) { return A.DistanceSquared < B.DistanceSquared; });
+            const int32 Count = FMath::Min(Ranked.Num(), FMath::Clamp(Settings->MaxInstancesPerView, 0, 128));
+            Selected.Reserve(Count);
+            for (int32 Index = 0; Index < Count; ++Index) Selected.Add(Ranked[Index].Sample);
         }
         View->SetVisible(Selected);
         RowCount += Selected.Num();
+        Selected.Reset();
+        Ranked.Reset();
     }
     TRACE_COUNTER_SET(MythicMassViewRows, RowCount);
     Stats.Retained = Resting.Num();
@@ -475,8 +468,10 @@ void UMythicMassWildlifeSubsystem::WithdrawNative(FMassEntityHandle Entity, FMyt
         if (Body && Visual.bHidMesh && !Body->HasAuthority() && CanDrawBody(*Body, Visual.Instance)) {
             auto* Mesh = Body->GetMesh();
             auto* Anim = Cast<UMythicCreatureAnimInstance>(Mesh->GetAnimInstance());
-            int32 Track = INDEX_NONE;
-            auto* Player = FindPlayback(*Info, Entity, Mesh->GetSkinnedAsset(), Track);
+            FMythicMassPlaybackPass Playback(1);
+            const auto Binding = Playback.Resolve(0, *Info, FMythicMassPlaybackPass::FKey(Entity), Mesh->GetSkinnedAsset());
+            auto* Player = Binding.bDrawable ? Binding.Player : nullptr;
+            const int32 Track = Binding.Index;
             if (Player && Anim && Player->GetSequenceIndex(Track, 0) == 0) {
                 Visual.GroundPose.IdleTime = Player->GetPosition(Track, 0).TargetPosition;
                 if (Visual.bHasLocomotionBlend && Player->GetBlendSpaceIndex(Track, 2) == 0 && Visual.GroundPose.GaitWeight() > .001f) {
@@ -540,15 +535,9 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
     if (!Mass || !Registry || Mass->GetEntityManager().RequiresDeferredCommands()) {
         return;
     }
-    struct FCandidate {
-        FMythicMassAnimal Sample;
-        AMythicCreatureCharacter* Body = nullptr;
-        double DistanceSquared = 0;
-    };
-    TMap<FMythicEntityPresentationInstance, FCandidate> Candidates;
     TArray<FVector, TInlineAllocator<2>> Cameras;
-    for (auto It = World.GetPlayerControllerIterator(); It; ++It) {
-        auto* PC = It->Get();
+    for (const auto& [Controller, RegisteredView] : Views) {
+        const auto* PC = Controller.Get();
         if (!PC || !PC->IsLocalController() || !PC->GetPawn()) {
             continue;
         }
@@ -556,7 +545,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
         FRotator Rotation;
         PC->GetPlayerViewPoint(Location, Rotation);
         Cameras.Add(Location);
-        if (auto* View = PC->FindComponentByClass<UMythicMassWildlifeView>()) {
+        if (auto* View = RegisteredView.Get()) {
             for (const auto& Sample : View->GetVisible()) {
                 if (!Registry->ResolvePresentationComponent(Sample.Instance)) {
                     Candidates.FindOrAdd(Sample.Instance).Sample = Sample;
@@ -580,7 +569,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
         Sample.Phase = Body->GetAnimationPhase();
     }
 
-    TArray<FCandidate*> Sorted;
+    Sorted.Reserve(Candidates.Num());
     for (auto& Entry : Candidates) {
         FCandidate& Candidate = Entry.Value;
         double Distance = TNumericLimits<double>::Max();
@@ -595,7 +584,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
     }
     Sorted.Sort([](const FCandidate& A, const FCandidate& B) { return A.DistanceSquared < B.DistanceSquared; });
     auto& Manager = Mass->GetMutableEntityManager();
-    TSet<FMythicEntityPresentationInstance> Keep;
+    Keep.Reset();
     int32 RemainingLoads = MaxProviderRequestsPerRefresh;
     SelectWildlifeCandidates(Sorted.Num(), FMath::Clamp(Settings->MaxInstancesPerView, 0, 128), OverflowCandidate,
         [&](int32 Index) { return Visible.Contains(Sorted[Index]->Sample.Instance); }, [&](int32 Index) {
@@ -640,6 +629,8 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
         Keep.Add(Sample.Instance);
         return true;
     });
+    Sorted.Reset();
+    Candidates.Reset();
     for (auto It = Visible.CreateIterator(); It; ++It) {
         if (!Keep.Contains(It.Key())) {
             WithdrawNative(It.Value(), Manager.GetFragmentDataChecked<FMythicMassAnimalVisual>(It.Value()));
@@ -672,6 +663,9 @@ void UMythicMassWildlifeProcessor::Execute(FMassEntityManager& EntityManager, FM
     }
     auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
     auto* Wildlife = GetWorld()->GetSubsystem<UMythicMassWildlifeSubsystem>();
+    if (!Wildlife) return;
+    const auto* VisComponent = Representation->GetVisualizationComponent();
+    FMythicMassPlaybackPass Playback(Infos.Num());
     const double Now = GetWorld()->GetTimeSeconds();
     int32 Submitted = 0;
     int32 Replaced = 0;
@@ -690,8 +684,11 @@ void UMythicMassWildlifeProcessor::Execute(FMassEntityManager& EntityManager, FM
             auto& Info = *MeshInfo;
             const FTransform Transform = Body ? Body->GetMesh()->GetComponentTransform() : Visual.LastTransform;
             const float Speed = Body ? Body->GetVelocity().Size2D() : 0.f;
-            int32 Track = INDEX_NONE;
-            auto* Player = Visual.bSubmitted ? FindPlayback(Info, Entity, Body ? Body->GetMesh()->GetSkinnedAsset() : nullptr, Track) : nullptr;
+            const auto Binding = Visual.bSubmitted
+                ? Playback.Resolve(Visual.Mesh.ToIndex(), Info, FMythicMassPlaybackPass::FKey(Entity), Body ? Body->GetMesh()->GetSkinnedAsset() : nullptr)
+                : FMythicMassPlaybackPass::FTrack{};
+            const int32 Track = Binding.Index;
+            auto* Player = Binding.bDrawable ? Binding.Player : nullptr;
             const bool bEntering = Body && !Visual.bNativeVisible;
             bool bPoseReady = true;
             if (bEntering && Player) {
@@ -745,7 +742,6 @@ void UMythicMassWildlifeProcessor::Execute(FMassEntityManager& EntityManager, FM
                     SetWeight(*Player, Track, 2, GaitWeight);
                 }
             }
-            const auto* VisComponent = Representation->GetVisualizationComponent();
             const auto* Resolved = Player && VisComponent ? VisComponent->FindResolvedAnimState(Entity) : nullptr;
             const bool bDraw = bPoseReady && Resolved && Resolved->AnimSequence.IsValid() && (!Body || Visual.bHidMesh
                 || (Body->GetMesh()->IsVisible() && !Body->GetMesh()->bPauseAnims));
@@ -771,6 +767,8 @@ void UMythicMassWildlifeProcessor::Execute(FMassEntityManager& EntityManager, FM
             Replaced += Visual.bHidMesh;
         }
     });
+    TRACE_COUNTER_SET(MythicMassWildlifeRequests, Playback.Requests);
+    TRACE_COUNTER_SET(MythicMassWildlifeResolves, Playback.ResolvedBatches);
     TRACE_COUNTER_SET(MythicMassDrawn, Submitted);
     TRACE_COUNTER_SET(MythicMassReplaced, Replaced);
     Wildlife->Stats.Instances = Submitted;

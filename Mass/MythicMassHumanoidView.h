@@ -70,6 +70,7 @@ class MYTHIC_API UMythicMassHumanoidView : public UActorComponent {
 public:
     UMythicMassHumanoidView();
     virtual void OnRegister() override;
+    virtual void OnUnregister() override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
     const TArray<FMythicMassHumanoidSample>& GetVisible() const { return Humanoids.Items; }
     void SubmitRendered(TConstArrayView<FMythicMassHumanoidAck> Rendered);
@@ -90,6 +91,7 @@ private:
     TMap<FMythicEntityPresentationInstance, FMythicMassHumanoidAck> Confirmed;
     struct FPendingMapping { FMythicEntityPresentationInstance Previous; double Expires; };
     TMap<FMythicEntityPresentationInstance, FPendingMapping> PendingMappings;
+    TSet<FMythicEntityPresentationInstance> Desired;
     TMap<FMythicEntityPresentationInstance, int32> RowIndices;
     TArray<FMythicMassHumanoidAck> LastSubmitted;
     bool bResendRendered = false;
@@ -117,6 +119,19 @@ public:
     int32 GetOwnerOnlyRowCount() const { return OwnerOnlyRows; }
 private:
     friend class FMythicRetainedHumanoidTest;
+    friend UMythicMassHumanoidView;
+    friend UMythicMassHumanoidSubsystem;
+    friend class FMythicMassViewRegistrationTest;
+    TMap<TWeakObjectPtr<const APlayerController>, TWeakObjectPtr<UMythicMassHumanoidView>> Views;
+    struct FSelection {
+        const FMythicMassHumanoidSample* Sample;
+        double DistanceSquared;
+        bool bNeedsBody;
+    };
+    TArray<FSelection> Ranked;
+    TArray<const FMythicMassHumanoidSample*> Selected;
+    TSet<FMythicEntityPresentationInstance> NeedsBody;
+    TSet<FMythicEntityPresentationInstance> PendingReplacements;
     struct FRetained {
         FMythicMassHumanoidSample Sample;
         FMythicEntityId Identity;

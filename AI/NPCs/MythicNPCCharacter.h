@@ -462,6 +462,8 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic NPC | Party")
     bool IsRecruitable() const { return bRecruitable; }
 
+    UMythicAppearanceRenderer* GetAmbientAppearanceRenderer() const { return AmbientAppearanceRenderer.Get(); }
+
     // Cognitive brain for Tier 2+ NPCs
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
     UMythicCognitiveBrainComponent *CognitiveBrain;

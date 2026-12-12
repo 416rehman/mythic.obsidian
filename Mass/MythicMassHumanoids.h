@@ -4,6 +4,7 @@
 #include "Engine/DeveloperSettings.h"
 #include "MassEntityQuery.h"
 #include "Mass/MythicMassGroundPose.h"
+#include "Mass/MythicMassPalette.h"
 #include "MassProcessor.h"
 #include "MassSkinnedMeshRepresentationTypes.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -52,21 +53,21 @@ struct FMythicMassHumanoidStats {
     UPROPERTY(BlueprintReadOnly, Category="Mass") int32 Bracing = 0;
 };
 
+// Mass copies this payload directly into the instance custom data stream.
+struct FMythicMassPaletteData {
+    float Values[MythicMassPalette::NumFloats];
+    explicit FMythicMassPaletteData(TConstArrayView<float> Encoded) {
+        check(Encoded.Num() == MythicMassPalette::NumFloats);
+        FMemory::Memcpy(Values, Encoded.GetData(), sizeof(Values));
+    }
+};
+static_assert(sizeof(FMythicMassPaletteData) == MythicMassPalette::NumFloats * sizeof(float));
+
 USTRUCT()
-struct FMythicMassHumanoidVisual : public FMassFragment {
+struct FMythicMassPresentationMotion : public FMassFragment {
     GENERATED_BODY()
-    FMythicEntityPresentationInstance Instance;
-    FMythicEntityPresentationInstance BodyInstance;
-    TWeakObjectPtr<AMythicNPCCharacter> Body;
-    TWeakObjectPtr<UMythicAppearanceRenderer> Renderer;
-    TArray<FSkinnedMeshInstanceVisualizationDescHandle, TInlineAllocator<8>> Meshes;
-    TArray<TArray<float>, TInlineAllocator<8>> Palettes;
-    TWeakObjectPtr<UAnimSequence> Idle;
-    TWeakObjectPtr<UBlendSpace> Gait;
     FTransform LastTransform;
     FTransform NetworkTransform;
-    FGuid OutfitIncarnation;
-    uint32 MotionEpoch = 0;
     float NetworkSpeed = 0.f;
     float RestingTimeLeft = 0.f;
     float LastBraceServerTime = -1.f;
@@ -81,14 +82,29 @@ struct FMythicMassHumanoidVisual : public FMassFragment {
     float LastDrawOffsetZ = 0.f;
     float ReturnFromZ = 0.f;
     double NextPoseCheck = 0.;
-    double ReturnStart = -1.;
     uint32 ReturnRevision = 0;
     bool bReturnSeeded = false;
     bool bReturnAligned = false;
     bool bReturnDrawMatched = false;
     bool bEntryOffsetCaptured = false;
-    int32 Revision = 0;
     bool bWasFalling = false;
+};
+
+USTRUCT()
+struct FMythicMassHumanoidVisual : public FMassFragment {
+    GENERATED_BODY()
+    FMythicEntityPresentationInstance Instance;
+    FMythicEntityPresentationInstance BodyInstance;
+    TWeakObjectPtr<AMythicNPCCharacter> Body;
+    TWeakObjectPtr<UMythicAppearanceRenderer> Renderer;
+    TArray<FSkinnedMeshInstanceVisualizationDescHandle, TInlineAllocator<8>> Meshes;
+    TArray<FMythicMassPaletteData> Palettes;
+    TWeakObjectPtr<UAnimSequence> Idle;
+    TWeakObjectPtr<UBlendSpace> Gait;
+    FGuid OutfitIncarnation;
+    uint32 MotionEpoch = 0;
+    double ReturnStart = -1.;
+    int32 Revision = 0;
     bool bEmbodied = false;
     bool bReplacedParts = false;
     bool bTracksReady = false;
@@ -118,6 +134,20 @@ private:
         uint32 MotionEpoch;
         float ServerTime;
     };
+    struct FCandidate {
+        FMythicEntityPresentationInstance Instance;
+        AMythicNPCCharacter* Body = nullptr;
+        UMythicAppearanceRenderer* Renderer = nullptr;
+        const FMythicAppearancePublicState* Outfit = nullptr;
+        FTransform Transform;
+        double Distance = 0.;
+        const FMythicMassHumanoidSample* Sample = nullptr;
+    };
+    TMap<FMythicEntityPresentationInstance, FCandidate> Candidates;
+    TMap<FMythicEntityPresentationInstance, const FMythicMassHumanoidSample*> Replacements;
+    TArray<FCandidate*> Sorted;
+    TArray<float> EncodedPalette;
+    TSet<FMythicEntityPresentationInstance> Keep;
     struct FPartResource {
         FSkinnedMeshInstanceVisualizationDescHandle Mesh;
         TWeakObjectPtr<UAnimSequenceTransformProviderData> Provider;

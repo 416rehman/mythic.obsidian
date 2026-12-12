@@ -115,6 +115,16 @@ UMythicMassHumanoidView::UMythicMassHumanoidView() {
 void UMythicMassHumanoidView::OnRegister() {
     Super::OnRegister();
     Humanoids.Presentation = UWorld::GetSubsystem<UMythicMassHumanoidSubsystem>(GetWorld());
+    auto* PC = GetOwner<APlayerController>();
+    auto* Registry = UWorld::GetSubsystem<UMythicMassHumanoidInterestSubsystem>(GetWorld());
+    if (PC && Registry) Registry->Views.Add(PC, this);
+}
+
+void UMythicMassHumanoidView::OnUnregister() {
+    auto* PC = GetOwner<APlayerController>();
+    auto* Registry = UWorld::GetSubsystem<UMythicMassHumanoidInterestSubsystem>(GetWorld());
+    if (PC && Registry && Registry->Views.FindRef(PC).HasSameIndexAndSerialNumber(this)) Registry->Views.Remove(PC);
+    Super::OnUnregister();
 }
 
 void FMythicMassHumanoidSample::PostReplicatedChange(const FMythicMassHumanoidArray& Array) {
@@ -135,7 +145,7 @@ void UMythicMassHumanoidView::SetVisible(TConstArrayView<const FMythicMassHumano
         for (const auto& Pair : Confirmed) WakeBody(*GetWorld(), Pair.Key);
         Confirmed.Reset();
     }
-    TSet<FMythicEntityPresentationInstance> Desired;
+    Desired.Reset();
     for (const auto* Sample : Selected) {
         Desired.Add(Sample->Instance);
     }
@@ -145,8 +155,8 @@ void UMythicMassHumanoidView::SetVisible(TConstArrayView<const FMythicMassHumano
             return true;
         }, EAllowShrinking::No)) {
         Humanoids.MarkArrayDirty();
+        IndexRows(Humanoids.Items, RowIndices);
     }
-    IndexRows(Humanoids.Items, RowIndices);
     for (const auto* Sample : Selected) {
         const int32* Found = RowIndices.Find(Sample->Instance);
         const bool bNeeds = NeedsBody.Contains(Sample->Instance);
@@ -259,7 +269,7 @@ bool UMythicMassHumanoidView::ShouldSuppress(const AMythicNPCCharacter& Body, co
     const bool bMappingInFlight = Mapping && IsConfirmed(Mapping->Previous) && GetWorld()->GetTimeSeconds() < Mapping->Expires;
     if ((!bMappingInFlight && !Confirmed.Contains(Instance)) || !ViewerAllowsMass(*PC, ViewTarget, Body)) return false;
     const auto* Party = GetWorld()->GetSubsystem<UMythicPartySubsystem>();
-    const auto* Brain = Body.FindComponentByClass<UMythicCognitiveBrainComponent>();
+    const auto* Brain = Body.CognitiveBrain;
     if (Party && Brain && Party->IsCompanionEntity(Brain->GetSourceEntity())) return false;
     if (bMappingInFlight) return CanReplaceBody(Body);
     const int32* Idx = RowIndices.Find(Instance);
@@ -267,7 +277,7 @@ bool UMythicMassHumanoidView::ShouldSuppress(const AMythicNPCCharacter& Body, co
     const auto& Row = Humanoids.Items[*Idx];
     const auto* Settings = GetDefault<UMythicMassHumanoidSettings>();
     const double RangeSq = FVector::DistSquaredXY(ViewLocation, Body.GetActorLocation());
-    const auto* Appearance = Body.FindComponentByClass<UMythicAppearanceRenderer>();
+    const auto* Appearance = Body.GetAmbientAppearanceRenderer();
     if (!Row.bEmbodied || Row.bNeedsBody || !Appearance || RangeSq < FMath::Square(Settings->ExitDistance)
         || RangeSq > FMath::Square(Settings->MaxDistance)
         || FVector::DistSquaredXY(Body.GetActorLocation(), Row.Location) > FMath::Square(TeleportDistance)
@@ -313,9 +323,8 @@ void UMythicMassHumanoidInterestSubsystem::RegisterBody(FMassEntityHandle Entity
         if (Previous->Identity == Presentation->GetAuthorityEntityId() && Previous->BodyTransform.GetLocation().Equals(Body.GetActorLocation(), 1.)) {
             Previous->Sample.ReplacementInstance = Tracked.Sample.Instance;
             Previous->ReplacementStarted = GetWorld()->GetTimeSeconds();
-            for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It) {
-                auto* View = It->IsValid() ? It->Get()->FindComponentByClass<UMythicMassHumanoidView>() : nullptr;
-                if (View) View->LinkReplacement(Previous->Sample.Instance, Tracked.Sample.Instance);
+            for (const auto& Pair : Views) {
+                if (auto* View = Pair.Value.Get()) View->LinkReplacement(Previous->Sample.Instance, Tracked.Sample.Instance);
             }
         } else {
             Forget(Entity);
@@ -340,6 +349,7 @@ void UMythicMassHumanoidInterestSubsystem::OnWorldBeginPlay(UWorld& World) {
 
 void UMythicMassHumanoidInterestSubsystem::OnWorldEndPlay(UWorld& World) {
     World.GetTimerManager().ClearTimer(RefreshTimer);
+    Views.Reset();
     Retained.Reset();
     Active.Reset();
     OwnerOnlyRows = 0;
@@ -360,7 +370,7 @@ void UMythicMassHumanoidInterestSubsystem::Remember(FMassEntityHandle Entity, AM
     const auto* Identity = Mass && Mass->GetEntityManager().IsEntityValid(Entity)
         ? Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity) : nullptr;
     const auto* Presentation = Body.GetEntityPresentationComponent_Implementation();
-    const auto* Appearance = Body.FindComponentByClass<UMythicAppearanceRenderer>();
+    const auto* Appearance = Body.GetAmbientAppearanceRenderer();
     const auto* Movement = Body.GetCharacterMovement();
     auto* Floor = Cast<UPrimitiveComponent>(Body.GetMovementBaseObject());
     if (!Identity || !Registry || !Grid || !Presentation || !Presentation->GetPublicIdentitySnapshot().IsActive()
@@ -411,7 +421,7 @@ bool UMythicMassHumanoidInterestSubsystem::GetRestingPlacement(FMassEntityHandle
 bool UMythicMassHumanoidInterestSubsystem::IsRestingRepresentationConfirmed(FMassEntityHandle Entity, const FMythicEntityId& Id,
     FMythicCellCoord Cell, const FVector& CapsuleCenter, const APlayerController& Viewer, const AMythicNPCCharacter* PreparedBody) const {
     const UWorld* World = GetWorld();
-    const auto* View = Viewer.FindComponentByClass<UMythicMassHumanoidView>();
+    const auto* View = Views.FindRef(&Viewer).Get();
     FTransform Grounded;
     if (Viewer.GetWorld() != World || World->GetNetMode() == NM_Client || !View || !GetRestingPlacement(Entity, Id, Cell, Grounded)
         || !Grounded.GetLocation().Equals(CapsuleCenter, 1.)) return false;
@@ -424,7 +434,7 @@ bool UMythicMassHumanoidInterestSubsystem::IsRestingRepresentationConfirmed(FMas
     const auto* Identity = Mass && Mass->GetEntityManager().IsEntityValid(Entity) ? Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity) : nullptr;
     if (!Identity || Identity->EntityId != Id || Identity->Cell != Cell || !Registry || !Registry->ContainsEntityIdentity(Id) || Registry->IsPermaDead(Id)) return false;
     if (!PreparedBody) return true;
-    const auto* Renderer = PreparedBody->FindComponentByClass<UMythicAppearanceRenderer>();
+    const auto* Renderer = PreparedBody->GetAmbientAppearanceRenderer();
     return Renderer && Renderer->GetPublicState().Incarnation.IsValid() && Sample.Outfit.SameLook(Renderer->GetPublicState());
 }
 
@@ -433,12 +443,8 @@ void UMythicMassHumanoidInterestSubsystem::Forget(FMassEntityHandle Entity) {
     if (!Retained.RemoveAndCopyValue(Entity, Previous)) {
         return;
     }
-    for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It) {
-        if (auto* PC = It->Get()) {
-            if (auto* View = PC->FindComponentByClass<UMythicMassHumanoidView>()) {
-                View->RemoveVisible(Previous.Sample.Instance);
-            }
-        }
+    for (const auto& Pair : Views) {
+        if (auto* View = Pair.Value.Get()) View->RemoveVisible(Previous.Sample.Instance);
     }
 }
 
@@ -469,7 +475,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                 It.RemoveCurrent();
                 continue;
             }
-            const auto* Appearance = Body->FindComponentByClass<UMythicAppearanceRenderer>();
+            const auto* Appearance = Body->GetAmbientAppearanceRenderer();
             if (!Appearance || !Appearance->GetPublicState().Incarnation.IsValid() || Appearance->GetPublicState().Parts.IsEmpty() || !Body->GetMesh()) {
                 Entry.bEligible = false;
                 continue;
@@ -514,14 +520,13 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
     const auto* Settings = GetDefault<UMythicMassHumanoidSettings>();
     const auto* Grid = Living ? Living->GetTerritoryGrid() : nullptr;
     TArray<FMassEntityHandle,TInlineAllocator<FMythicResidentAdmission::MaxReturningSlots>> NearReturning;
-    TSet<FMythicEntityPresentationInstance> PendingReplacements;
+    PendingReplacements.Reset();
     OwnerOnlyRows = 0;
-    for (auto It = World.GetPlayerControllerIterator(); It; ++It) {
-        const auto* PC = It->Get();
-        if (!PC) continue;
-        auto* View = PC->FindComponentByClass<UMythicMassHumanoidView>();
-        TArray<const FMythicMassHumanoidSample*> Selected;
-        TSet<FMythicEntityPresentationInstance> NeedsBody;
+    for (const auto& [Controller, RegisteredView] : Views) {
+        const auto* PC = Controller.Get();
+        auto* View = RegisteredView.Get();
+        if (!PC || !View) continue;
+        NeedsBody.Reset();
         if (const APawn* Pawn = PC->GetPawn()) {
             const FVector Observer = Pawn->GetActorLocation();
             for (const auto& Pair : Retained) {
@@ -530,21 +535,18 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                     && FMythicResidentAdmission::IsNear(FVector::DistSquaredXY(Observer, Pair.Value.BodyTransform.GetLocation()), Grid->GetCellSize())) {
                     NearReturning.AddUnique(Pair.Key);
                 }
-                if (!View) continue;
                 const double DistSq = FVector::DistSquared(Observer, Sample.Location);
                 if (Sample.ReplacementInstance.IsValid()) {
                     if (DistSq <= FMath::Square(Settings->MaxDistance) && View->RowIndices.Contains(Sample.Instance) && !View->IsConfirmed(Sample.ReplacementInstance)
                         && (View->IsConfirmed(Sample.Instance) || Now - Pair.Value.ReplacementStarted < LeaseSeconds)) {
-                        NeedsBody.Add(Sample.Instance);
-                        Selected.Add(&Sample);
+                        Ranked.Add({&Sample, DistSq, true});
                         PendingReplacements.Add(Sample.Instance);
                     }
                 } else if (DistSq <= FMath::Square(Settings->MaxDistance)) {
-                    if (DistSq < FMath::Square(Settings->ExitDistance)) NeedsBody.Add(Sample.Instance);
-                    Selected.Add(&Sample);
+                    Ranked.Add({&Sample, DistSq, DistSq < FMath::Square(Settings->ExitDistance)});
                 }
             }
-            if (!View) continue;
+            const AActor* ViewTarget = PC->GetViewTarget();
             for (const auto& Pair : Active) {
                 const auto& Entry = Pair.Value;
                 if (!Entry.bSampled) continue;
@@ -554,25 +556,31 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                 const double DistSq = FVector::DistSquared(Observer, Sample.Location);
                 const bool bConfirmed = View->IsConfirmed(Sample.Instance);
                 const auto* Body = Entry.Body.Get();
-                const bool bViewerAllows = Body && ViewerAllowsMass(*PC, PC->GetViewTarget(), *Body);
+                const bool bViewerAllows = Body && ViewerAllowsMass(*PC, ViewTarget, *Body);
                 const float Minimum = bConfirmed ? Settings->ExitDistance : Settings->EnterDistance;
                 if (bViewerAllows && Entry.bEligible && DistSq >= FMath::Square(Minimum) && DistSq <= FMath::Square(Settings->MaxDistance)) {
-                    Selected.Add(&Sample);
+                    Ranked.Add({&Sample, DistSq, false});
                 } else if (bConfirmed && DistSq <= FMath::Square(Settings->MaxDistance)) {
-                    NeedsBody.Add(Sample.Instance);
-                    Selected.Add(&Sample);
+                    Ranked.Add({&Sample, DistSq, true});
                 }
             }
-            Selected.Sort([&](const auto& A, const auto& B) {
-                if (NeedsBody.Contains(A.Instance) != NeedsBody.Contains(B.Instance)) return NeedsBody.Contains(A.Instance);
-                const double DA = FVector::DistSquared(Observer, A.Location);
-                const double DB = FVector::DistSquared(Observer, B.Location);
-                return DA == DB ? GetTypeHash(A.Instance) < GetTypeHash(B.Instance) : DA < DB;
+            Ranked.Sort([](const FSelection& A, const FSelection& B) {
+                if (A.bNeedsBody != B.bNeedsBody) return A.bNeedsBody;
+                if (A.DistanceSquared != B.DistanceSquared) return A.DistanceSquared < B.DistanceSquared;
+                return GetTypeHash(A.Sample->Instance) < GetTypeHash(B.Sample->Instance);
             });
-            Selected.SetNum(FMath::Min(Selected.Num(), FMath::Clamp(Settings->MaxInstancesPerView, 0, MaxRowsPerView)), EAllowShrinking::No);
+            const int32 Count = FMath::Min(Ranked.Num(), FMath::Clamp(Settings->MaxInstancesPerView, 0, MaxRowsPerView));
+            Selected.Reserve(Count);
+            for (int32 Index = 0; Index < Count; ++Index) {
+                const auto& Row = Ranked[Index];
+                Selected.Add(Row.Sample);
+                if (Row.bNeedsBody) NeedsBody.Add(Row.Sample->Instance);
+            }
         }
-        if (View) View->SetVisible(Selected, NeedsBody);
+        View->SetVisible(Selected, NeedsBody);
         OwnerOnlyRows += Selected.Num();
+        Selected.Reset();
+        Ranked.Reset();
     }
     NearReturningCount = NearReturning.Num();
     for (auto It = Retained.CreateIterator(); It; ++It) {

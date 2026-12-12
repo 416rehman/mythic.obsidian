@@ -17,6 +17,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerController.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "Mass/MythicMassHumanoidPlayback.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassPalette.h"
 #include "Mass/MythicMassPelvis.h"
@@ -56,6 +57,8 @@
 #include "WorldPartition/WorldPartitionStreamingSource.h"
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
 
+TRACE_DECLARE_INT_COUNTER(MythicMassPartRequests, TEXT("Mythic/MassHumanoids/PlaybackRequests"));
+TRACE_DECLARE_INT_COUNTER(MythicMassPartResolves, TEXT("Mythic/MassHumanoids/ResolvedDescriptors"));
 TRACE_DECLARE_INT_COUNTER(MythicMassPeople, TEXT("Mythic/MassHumanoids/SubmittedPeople"));
 TRACE_DECLARE_INT_COUNTER(MythicMassParts, TEXT("Mythic/MassHumanoids/SubmittedParts"));
 TRACE_DECLARE_INT_COUNTER(MythicMassReplacedPeople, TEXT("Mythic/MassHumanoids/ReplacedBodies"));
@@ -78,8 +81,10 @@ constexpr float MinReturnHeightSpeed = 150.f;
 constexpr float BraceStartSeconds = .08f;
 constexpr float BraceLengthSeconds = .45f;
 
-FMassEntityHandle CreateHumanoidVisual(FMassEntityManager& Manager, FMythicMassHumanoidVisual&& Visual, const FTransform& Transform) {
-    const UScriptStruct* Types[] = {FMythicMassHumanoidVisual::StaticStruct(), FTransformFragment::StaticStruct(),
+FMassEntityHandle CreateHumanoidVisual(FMassEntityManager& Manager, FMythicMassHumanoidVisual&& Visual,
+    const FMythicMassPresentationMotion& Motion, const FTransform& Transform) {
+    const UScriptStruct* Types[] = {FMythicMassHumanoidVisual::StaticStruct(), FMythicMassPresentationMotion::StaticStruct(),
+        FTransformFragment::StaticStruct(),
         FMassDesiredMovementFragment::StaticStruct(), FSpringMovementRuntime::StaticStruct(), FCharacterTrajectoryFragment::StaticStruct(),
         FSpringMovementSettings::StaticStruct(), FCharacterTrajectoryParameters::StaticStruct()};
     FMassArchetypeCompositionDescriptor Composition;
@@ -95,6 +100,7 @@ FMassEntityHandle CreateHumanoidVisual(FMassEntityManager& Manager, FMythicMassH
     const auto Creation = Manager.GetOrMakeCreationContext();
     const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(Composition), Shared);
     Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Entity) = MoveTemp(Visual);
+    Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(Entity) = Motion;
     Manager.GetFragmentDataChecked<FTransformFragment>(Entity).SetTransform(Transform);
     Manager.GetFragmentDataChecked<FMassDesiredMovementFragment>(Entity).DesiredFacing = Transform.GetRotation();
     return Entity;
@@ -128,21 +134,21 @@ bool TransferGroundedVisual(FMassEntityManager& Manager, TMap<FMythicEntityPrese
     return true;
 }
 
-bool AdvanceReturnHeight(FMythicMassHumanoidVisual& Visual, float BlendAlpha, float Speed, float Delta, bool bPoseCurrent, float& DrawOffsetZ) {
+bool AdvanceReturnHeight(FMythicMassPresentationMotion& Motion, float BlendAlpha, float Speed, float Delta, bool bPoseCurrent, float& DrawOffsetZ) {
     const float Step = FMath::Max(MinReturnHeightSpeed, Speed) * FMath::Min(Delta, .05f);
-    const float Target = FMath::Lerp(Visual.ReturnFromZ, Visual.HandoffOffsetZ, BlendAlpha);
-    const bool bReveal = bPoseCurrent && Visual.bReturnDrawMatched && FMath::Abs(Visual.LastDrawOffsetZ - Target) <= Step + 1.f;
-    DrawOffsetZ = Visual.LastDrawOffsetZ + FMath::Clamp(Target - Visual.LastDrawOffsetZ, -Step, Step);
-    Visual.bReturnDrawMatched = bPoseCurrent && BlendAlpha >= 1.f && FMath::IsNearlyEqual(DrawOffsetZ, Target, 1.f);
+    const float Target = FMath::Lerp(Motion.ReturnFromZ, Motion.HandoffOffsetZ, BlendAlpha);
+    const bool bReveal = bPoseCurrent && Motion.bReturnDrawMatched && FMath::Abs(Motion.LastDrawOffsetZ - Target) <= Step + 1.f;
+    DrawOffsetZ = Motion.LastDrawOffsetZ + FMath::Clamp(Target - Motion.LastDrawOffsetZ, -Step, Step);
+    Motion.bReturnDrawMatched = bPoseCurrent && BlendAlpha >= 1.f && FMath::IsNearlyEqual(DrawOffsetZ, Target, 1.f);
     return bReveal;
 }
 
-void AdvanceBrace(FMythicMassHumanoidVisual& Visual, bool bLocalBrace, float Delta, double ServerTime) {
-    Visual.BraceTime = bLocalBrace ? BraceStartSeconds : Visual.BraceTime + Delta;
-    if (Visual.LastBraceServerTime <= Visual.ConsumedBraceServerTime || ServerTime < Visual.LastBraceServerTime) return;
-    Visual.ConsumedBraceServerTime = Visual.LastBraceServerTime;
-    const float Position = BraceStartSeconds + float(ServerTime - Visual.LastBraceServerTime);
-    if (Position < BraceLengthSeconds) Visual.BraceTime = FMath::Min(Visual.BraceTime, Position);
+void AdvanceBrace(FMythicMassPresentationMotion& Motion, bool bLocalBrace, float Delta, double ServerTime) {
+    Motion.BraceTime = bLocalBrace ? BraceStartSeconds : Motion.BraceTime + Delta;
+    if (Motion.LastBraceServerTime <= Motion.ConsumedBraceServerTime || ServerTime < Motion.LastBraceServerTime) return;
+    Motion.ConsumedBraceServerTime = Motion.LastBraceServerTime;
+    const float Position = BraceStartSeconds + float(ServerTime - Motion.LastBraceServerTime);
+    if (Position < BraceLengthSeconds) Motion.BraceTime = FMath::Min(Motion.BraceTime, Position);
 }
 
 bool CanReplace(const AMythicNPCCharacter& Body, const FMythicEntityPresentationInstance& Instance) {
@@ -189,14 +195,8 @@ bool IsCellReady(UWorld& World, const FVector& Location) {
     return true;
 }
 
-const FMassInstancedSkinnedMeshComponentSharedData* GetPartData(FMassInstancedSkinnedMeshInfo& Info) {
-    const auto* Range = Info.GetLODSignificanceRange(0.f);
-    if (!Range || Range->SkinnedMeshComponentRefs.IsEmpty() || !Range->InstancedSkinnedMeshSharedDataPtr) return nullptr;
-    return Range->InstancedSkinnedMeshSharedDataPtr->GetDataForKey(Range->SkinnedMeshComponentRefs[0]);
-}
-
 bool HasGroundedDraw(FMassInstancedSkinnedMeshInfo& Info, FMassEntityHandle Entity, const FMythicMassHumanoidSample& Sample) {
-    const auto* Data = GetPartData(Info);
+    const auto* Data = FMythicMassPlaybackPass::GetPartData(Info);
     const auto* Component = Data ? Data->GetInstancedSkinnedMeshComponent() : nullptr;
     const auto* Id = Data ? Data->GetEntityToPrimitiveIdMap().Find(Entity) : nullptr;
     FTransform Draw;
@@ -205,21 +205,19 @@ bool HasGroundedDraw(FMassInstancedSkinnedMeshInfo& Info, FMassEntityHandle Enti
         && Draw.GetScale3D().Equals(FVector(Sample.Scale), .001);
 }
 
-bool ReadNativePose(FMassInstancedSkinnedMeshInfo& Info, FMassEntityHandle Entity, const FMythicMassHumanoidVisual& Visual,
+bool ReadNativePose(const FMythicMassPlaybackPass::FTrack& Binding, const FMythicMassHumanoidVisual& Visual,
     FMythicMassGroundPose& Pose) {
-    const auto* Shared = GetPartData(Info);
-    const auto* Component = Shared ? Shared->GetInstancedSkinnedMeshComponent() : nullptr;
-    const int32* Track = Shared ? Shared->GetEntityToTrackMap().Find(Entity) : nullptr;
-    const auto* Player = Component ? Cast<UAnimSequenceTransformProviderDataInstance>(Component->GetTransformProvider()) : nullptr;
-    if (!Track || !Player || !Visual.Idle.IsValid() || !Visual.Gait.IsValid() || Player->GetSequenceIndex(*Track, 0) != 0) return false;
-    Pose.IdlePhase = MythicMassGroundPose::Phase(Player->GetPosition(*Track, 0).TargetPosition, Visual.Idle->GetPlayLength());
-    Pose.GaitWeight = Player->GetBlendSpaceIndex(*Track, 1) == 0 ? Player->GetLayerWeight(*Track, 1) : 0.f;
+    const auto* Player = Binding.Player;
+    const int32 Track = Binding.Index;
+    if (!Player || !Visual.Idle.IsValid() || !Visual.Gait.IsValid() || Player->GetSequenceIndex(Track, 0) != 0) return false;
+    Pose.IdlePhase = MythicMassGroundPose::Phase(Player->GetPosition(Track, 0).TargetPosition, Visual.Idle->GetPlayLength());
+    Pose.GaitWeight = Player->GetBlendSpaceIndex(Track, 1) == 0 ? Player->GetLayerWeight(Track, 1) : 0.f;
     if (Pose.GaitWeight > ZERO_ANIMWEIGHT_THRESH) {
-        Pose.BlendInput = Player->GetBlendSpacePosition(*Track, 1);
+        Pose.BlendInput = Player->GetBlendSpacePosition(Track, 1);
         const float Cycle = MythicMassGroundPose::CycleLength(*Visual.Gait, Pose.BlendInput);
         if (Cycle <= UE_SMALL_NUMBER) return false;
-        Pose.GaitPhase = MythicMassGroundPose::Phase(Player->GetPosition(*Track, 1).TargetPosition, Cycle);
-        Pose.GaitRate = Player->GetPlayRate(*Track, 1);
+        Pose.GaitPhase = MythicMassGroundPose::Phase(Player->GetPosition(Track, 1).TargetPosition, Cycle);
+        Pose.GaitRate = Player->GetPlayRate(Track, 1);
     }
     return true;
 }
@@ -290,10 +288,13 @@ void UMythicMassHumanoidSubsystem::OnBodyAppearanceReady(AMythicNPCCharacter& Bo
     FMassEntityHandle Entity = FindVisual(Instance);
     bool bMatchingOutfit = true;
     if (!Entity.IsSet()) {
-        for (auto It = GetWorld()->GetPlayerControllerIterator(); It && !Entity.IsSet(); ++It) {
-            auto* PC = It->Get();
-            const auto* View = PC && PC->IsLocalController() ? PC->FindComponentByClass<UMythicMassHumanoidView>() : nullptr;
-            if (!View) continue;
+        const auto* Interest = GetWorld()->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
+        if (!Interest) return;
+        for (const auto& [Controller, RegisteredView] : Interest->Views) {
+            if (Entity.IsSet()) break;
+            const auto* PC = Controller.Get();
+            const auto* View = RegisteredView.Get();
+            if (!PC || !PC->IsLocalController() || !View) continue;
             for (const auto& Row : View->GetVisible()) {
                 if (Row.ReplacementInstance == Instance) {
                     Entity = FindVisual(Row.Instance);
@@ -464,7 +465,8 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
                 if (!Manager.IsEntityValid(Entity)) continue;
                 auto& Visual = Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Entity);
                 if (Visual.MotionEpoch == Cue.MotionEpoch && Visual.OutfitIncarnation == Cue.OutfitIncarnation) {
-                    Visual.LastBraceServerTime = FMath::Max(Visual.LastBraceServerTime, Cue.ServerTime);
+                    auto& Motion = Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(Entity);
+                    Motion.LastBraceServerTime = FMath::Max(Motion.LastBraceServerTime, Cue.ServerTime);
                 }
             }
         }
@@ -477,37 +479,27 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
     auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     const auto* Registry = World.GetSubsystem<UMythicEntityPresentationRegistry>();
     const auto* Catalog = UMythicAppearanceCatalog::Get();
-    if (!Mass || !Registry || !Catalog || Mass->GetEntityManager().RequiresDeferredCommands()) return;
+    const auto* Interest = World.GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
+    if (!Mass || !Registry || !Catalog || !Interest || Mass->GetEntityManager().RequiresDeferredCommands()) return;
     NextRefreshTime = Now + RefreshInterval;
     auto& Manager = Mass->GetMutableEntityManager();
     const auto* Settings = GetDefault<UMythicMassHumanoidSettings>();
     const int32 Limit = FMath::Clamp(Settings->MaxInstancesPerView, 0, 128);
-    struct FCandidate {
-        FMythicEntityPresentationInstance Instance;
-        AMythicNPCCharacter* Body = nullptr;
-        UMythicAppearanceRenderer* Renderer = nullptr;
-        const FMythicAppearancePublicState* Outfit = nullptr;
-        FTransform Transform;
-        double Distance = 0.;
-        const FMythicMassHumanoidSample* Sample = nullptr;
-    };
     TArray<FVector,TInlineAllocator<2>> Cameras;
-    TMap<FMythicEntityPresentationInstance, FCandidate> Candidates;
-    TMap<FMythicEntityPresentationInstance,const FMythicMassHumanoidSample*> Replacements;
-    for (auto It = World.GetPlayerControllerIterator(); It; ++It) {
-        auto* PC = It->Get();
+    for (const auto& [Controller, RegisteredView] : Interest->Views) {
+        const auto* PC = Controller.Get();
         if (!PC || !PC->IsLocalController() || !PC->GetPawn()) continue;
         FVector Location;
         FRotator Rotation;
         PC->GetPlayerViewPoint(Location, Rotation);
         Cameras.Add(Location);
-        if (const auto* View = PC->FindComponentByClass<UMythicMassHumanoidView>()) {
+        if (const auto* View = RegisteredView.Get()) {
             for (const auto& Row : View->GetVisible()) {
                 if (Row.ReplacementInstance.IsValid()) {
                     Replacements.Add(Row.ReplacementInstance, &Row);
                     const auto* Replacement = Registry->ResolvePresentationComponent(Row.ReplacementInstance);
                     auto* Actor = Replacement ? Cast<AMythicNPCCharacter>(Replacement->GetOwner()) : nullptr;
-                    auto* Renderer = Actor ? Actor->FindComponentByClass<UMythicAppearanceRenderer>() : nullptr;
+                    auto* Renderer = Actor ? Actor->GetAmbientAppearanceRenderer() : nullptr;
                     if (Actor && !Actor->IsHidden() && Renderer && Renderer->IsVisualReady() && !Renderer->IsUsingFallback()) {
                         if (Visible.Contains(Row.Instance)) OnBodyAppearanceReady(*Actor, *Renderer);
                         continue;
@@ -529,7 +521,7 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
             Candidates.Remove(Pair.Key);
             continue;
         }
-        auto* Renderer = Body->FindComponentByClass<UMythicAppearanceRenderer>();
+        auto* Renderer = Body->GetAmbientAppearanceRenderer();
         if (!Renderer || !Renderer->IsVisualReady() || Renderer->IsUsingFallback()) continue;
         auto& Candidate = Candidates.FindOrAdd(Pair.Key);
         Candidate.Instance = Pair.Key;
@@ -557,7 +549,8 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
             Candidates.Remove(NewInstance);
         }
     }
-    TArray<FCandidate*> Sorted;
+    Replacements.Reset();
+    Sorted.Reserve(Candidates.Num());
     for (auto& Pair : Candidates) {
         auto& Candidate = Pair.Value;
         double Distance = TNumericLimits<double>::Max();
@@ -585,7 +578,7 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
         }
     }
     Sorted.Sort([](const FCandidate& A, const FCandidate& B){return A.Distance < B.Distance;});
-    TSet<FMythicEntityPresentationInstance> Keep;
+    Keep.Reset();
     for (const auto& Pair : Visible) {
         const auto& Visual = Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Pair.Value);
         if (Keep.Num() < Limit && Visual.ReturnStart >= 0. && Visual.bReplacedParts && Visual.Body.IsValid() && CanReplace(*Visual.Body, Visual.BodyInstance)
@@ -607,30 +600,32 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
         const float Speed = Candidate.Sample ? Candidate.Sample->SpeedCmS : 0.f;
         const float Brace = Candidate.Sample ? Candidate.Sample->LastBraceServerTime : -1.f;
         if (Prior && Prior->OutfitIncarnation == Candidate.Outfit->Incarnation && Prior->Revision == Candidate.Outfit->Revision) {
-            if (!Candidate.Body && Speed == 0.f && (Prior->Body.IsValid() || Prior->NetworkSpeed != 0.f || !Prior->NetworkTransform.Equals(Candidate.Transform))) {
-                Prior->RestingTimeLeft = RefreshInterval;
+            auto& Motion = Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(*Existing);
+            if (!Candidate.Body && Speed == 0.f && (Prior->Body.IsValid() || Motion.NetworkSpeed != 0.f || !Motion.NetworkTransform.Equals(Candidate.Transform))) {
+                Motion.RestingTimeLeft = RefreshInterval;
             }
             if (Prior->Body != Candidate.Body) RestoreBodyParts(*Prior);
             Prior->Body = Candidate.Body;
             Prior->BodyInstance = Candidate.Instance;
             Prior->bEmbodied = Candidate.Body != nullptr;
             Prior->Renderer = Candidate.Renderer;
-            Prior->NetworkTransform = Candidate.Transform;
-            Prior->NetworkSpeed = Speed;
-            Prior->LastBraceServerTime = Epoch == Prior->MotionEpoch ? FMath::Max(Prior->LastBraceServerTime, Brace) : Brace;
+            Motion.NetworkTransform = Candidate.Transform;
+            Motion.NetworkSpeed = Speed;
+            Motion.LastBraceServerTime = Epoch == Prior->MotionEpoch ? FMath::Max(Motion.LastBraceServerTime, Brace) : Brace;
             if (Epoch && Prior->MotionEpoch != Epoch) {
-                Prior->LastTransform = Candidate.Transform;
+                Motion.LastTransform = Candidate.Transform;
                 Manager.GetFragmentDataChecked<FTransformFragment>(*Existing).SetTransform(Candidate.Transform);
                 Manager.GetFragmentDataChecked<FSpringMovementRuntime>(*Existing) = {};
                 Prior->bTracksReady = false;
                 Prior->bPaletteSubmitted = false;
-                Prior->bEntryOffsetCaptured = false;
+                Motion.bEntryOffsetCaptured = false;
             }
             Prior->MotionEpoch = Epoch;
             Keep.Add(Candidate.Instance);
             continue;
         }
         FMythicMassHumanoidVisual Next;
+        TArray<const FMythicAppearancePart*, TInlineAllocator<MythicAppearanceLimits::Parts>> Definitions;
         for (const auto& Row : Candidate.Outfit->Parts) {
             const auto* Part = Catalog->FindPart(Row.Part);
             const auto* Resource = Part ? ResolvePart(*Catalog, *Part, Loads, Batches) : nullptr;
@@ -642,35 +637,48 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
             if (!Idle || !Gait || (Next.Idle.IsValid() && (Idle != Next.Idle.Get() || Gait != Next.Gait.Get()))) break;
             Next.Idle = Idle;
             Next.Gait = Gait;
-            auto& Data = Next.Palettes.AddDefaulted_GetRef();
-            if (!MythicMassPalette::Encode(*Catalog, *Part, Row, Resource->SlotMasks, Data)) break;
+            Definitions.Add(Part);
             Next.Meshes.Add(Resource->Mesh);
         }
         if (Next.Meshes.Num() != Candidate.Outfit->Parts.Num()) continue;
+        // A missing part keeps the complete outfit on its existing renderer. Wait for all
+        // resources before encoding, since resolving another part can grow the resource map.
+        Next.Palettes.Reserve(Definitions.Num());
+        for (int32 PartIndex = 0; PartIndex < Definitions.Num(); ++PartIndex) {
+            const auto& Part = *Definitions[PartIndex];
+            const auto& Row = Candidate.Outfit->Parts[PartIndex];
+            if (!MythicMassPalette::Encode(*Catalog, Part, Row, Parts.FindChecked(Part.Id).SlotMasks, EncodedPalette)) break;
+            Next.Palettes.Emplace(EncodedPalette);
+        }
+        if (Next.Palettes.Num() != Next.Meshes.Num()) continue;
         Next.Body = Candidate.Body;
         Next.BodyInstance = Candidate.Instance;
         Next.bEmbodied = Candidate.Body != nullptr;
         Next.Renderer = Candidate.Renderer;
         Next.Revision = Candidate.Outfit->Revision;
         Next.Instance = Candidate.Instance;
-        Next.LastTransform = Candidate.Transform;
-        Next.NetworkTransform = Candidate.Transform;
+        FMythicMassPresentationMotion Motion;
+        Motion.LastTransform = Candidate.Transform;
+        Motion.NetworkTransform = Candidate.Transform;
         Next.OutfitIncarnation = Candidate.Outfit->Incarnation;
-        Next.NetworkSpeed = Speed;
-        Next.LastBraceServerTime = Brace;
+        Motion.NetworkSpeed = Speed;
+        Motion.LastBraceServerTime = Brace;
         Next.MotionEpoch = Epoch;
-        Next.Phase = Candidate.Outfit->AmbientAnimationPhase / 256.f;
+        Motion.Phase = Candidate.Outfit->AmbientAnimationPhase / 256.f;
         if (Prior) {
             HideSubmittedParts(World, *Prior, *Existing);
             RestoreBodyParts(*Prior);
             *Prior = MoveTemp(Next);
+            Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(*Existing) = Motion;
             Manager.GetFragmentDataChecked<FTransformFragment>(*Existing).SetTransform(Candidate.Transform);
             Manager.GetFragmentDataChecked<FSpringMovementRuntime>(*Existing) = {};
         } else {
-            Visible.Add(Candidate.Instance, CreateHumanoidVisual(Manager, MoveTemp(Next), Candidate.Transform));
+            Visible.Add(Candidate.Instance, CreateHumanoidVisual(Manager, MoveTemp(Next), Motion, Candidate.Transform));
         }
         Keep.Add(Candidate.Instance);
     }
+    Sorted.Reset();
+    Candidates.Reset();
     CandidateCursor = Tail ? (Start + Window) % Tail : 0;
     for (auto It = Visible.CreateIterator(); It; ++It) {
         if (!Keep.Contains(It.Key())) {
@@ -684,11 +692,13 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
     auto* Representation = World.GetSubsystem<UMassRepresentationSubsystem>();
     if (!Representation) return;
     auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
-    for (auto It = World.GetPlayerControllerIterator(); It; ++It) {
-        auto* PC = It->Get();
-        auto* View = PC && PC->IsLocalController() ? PC->FindComponentByClass<UMythicMassHumanoidView>() : nullptr;
-        if (!View) continue;
-        TArray<FMythicMassHumanoidAck,TInlineAllocator<32>> Rendered;
+    FMemMark Mark(FMemStack::Get());
+    TArray<FMythicMassHumanoidAck,TMemStackAllocator<>> Rendered;
+    for (const auto& [Controller, RegisteredView] : Interest->Views) {
+        const auto* PC = Controller.Get();
+        auto* View = RegisteredView.Get();
+        if (!PC || !PC->IsLocalController() || !View) continue;
+        Rendered.Reset(View->GetVisible().Num());
         for (const auto& Row : View->GetVisible()) {
             if (const auto* Entity = Visible.Find(Row.Instance)) {
                 const auto& Visual = Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(*Entity);
@@ -713,6 +723,7 @@ UMythicMassHumanoidProcessor::UMythicMassHumanoidProcessor() : Query(*this) {
 
 void UMythicMassHumanoidProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) {
     Query.AddRequirement<FMythicMassHumanoidVisual>(EMassFragmentAccess::ReadWrite);
+    Query.AddRequirement<FMythicMassPresentationMotion>(EMassFragmentAccess::ReadWrite);
     Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
     Query.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadWrite);
     Query.AddRequirement<FSpringMovementRuntime>(EMassFragmentAccess::ReadOnly);
@@ -726,7 +737,8 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
     auto* Population = GetWorld()->GetSubsystem<UMythicMassHumanoidSubsystem>();
     if (!Representation || !Population) return;
     auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
-    TBitArray<TInlineAllocator<4>> ActiveBatches(false, Infos.Num());
+    FMythicMassPlaybackPass Playback(Infos.Num(), MythicMassPalette::NumFloats);
+    const auto* VisComponent = Representation->GetVisualizationComponent();
     FMythicMassHumanoidStats Frame;
     const auto* GameState = GetWorld()->GetGameState();
     const double WorldTime = GetWorld()->GetTimeSeconds();
@@ -734,12 +746,14 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
     Frame.MaterialBatches = Population->Stats.MaterialBatches;
     Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         auto Visuals = Chunk.GetMutableFragmentView<FMythicMassHumanoidVisual>();
+        auto Motions = Chunk.GetMutableFragmentView<FMythicMassPresentationMotion>();
         auto Transforms = Chunk.GetMutableFragmentView<FTransformFragment>();
         auto Desired = Chunk.GetMutableFragmentView<FMassDesiredMovementFragment>();
         const auto Springs = Chunk.GetFragmentView<FSpringMovementRuntime>();
         const auto Trajectories = Chunk.GetFragmentView<FCharacterTrajectoryFragment>();
         for (int32 Index = 0; Index < Visuals.Num(); ++Index) {
             auto& Visual = Visuals[Index];
+            auto& Motion = Motions[Index];
             auto* Body = Visual.Body.Get();
             auto* Renderer = Visual.Renderer.Get();
             if (Visual.bEmbodied && (!Body || !Renderer || !CanReplace(*Body, Visual.BodyInstance) || !Renderer->IsVisualReady()
@@ -760,53 +774,60 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
             auto* RichAnim = Body && (bEntering || bReturning) ? Body->GetMesh()->GetAnimInstance() : nullptr;
             auto* RichHead = Renderer && (bEntering || bReturning) ? Renderer->GetWorldPoseDriver() : nullptr;
             if (bEntering) {
-                if (WorldTime < Visual.NextPoseCheck) continue;
-                if (!RichAnim || !RichHead || !MythicMassGroundPose::Read(*RichAnim, *Visual.Idle, *Visual.Gait, Visual.EntryPose)) {
-                    Visual.NextPoseCheck = WorldTime + RefreshInterval;
+                if (WorldTime < Motion.NextPoseCheck) continue;
+                if (!RichAnim || !RichHead || !MythicMassGroundPose::Read(*RichAnim, *Visual.Idle, *Visual.Gait, Motion.EntryPose)) {
+                    Motion.NextPoseCheck = WorldTime + RefreshInterval;
                     Visual.bTracksReady = false;
                     Visual.bPaletteSubmitted = false;
                     continue;
                 }
-                Visual.HandoffTime = 0.f;
+                Motion.HandoffTime = 0.f;
             }
-            if (bReturning && RichAnim && RichHead && !Visual.bReturnAligned && !Visual.Meshes.IsEmpty()) {
+            const auto Entity = Chunk.GetEntity(Index);
+            const FMythicMassPlaybackPass::FKey PlaybackKey(Entity);
+            auto ResolveTrack = [&](int32 Part) {
+                const int32 Descriptor = Visual.Meshes[Part].ToIndex();
+                return Playback.Resolve(Descriptor, Infos[Descriptor], PlaybackKey);
+            };
+            const auto FirstTrack = Visual.Meshes.IsEmpty() ? FMythicMassPlaybackPass::FTrack{} : ResolveTrack(0);
+            if (bReturning && RichAnim && RichHead && !Motion.bReturnAligned && !Visual.Meshes.IsEmpty()) {
                 FMythicMassGroundPose Native;
-                if (ReadNativePose(Infos[Visual.Meshes[0].ToIndex()], Chunk.GetEntity(Index), Visual, Native)) {
-                    if (!Visual.bReturnSeeded) {
+                if (ReadNativePose(FirstTrack, Visual, Native)) {
+                    if (!Motion.bReturnSeeded) {
                         // The hidden driver froze its locomotion while replaced, so its clocks must take the native phase.
                         if (MythicMassGroundPose::ApplyToReturningBody(*RichAnim, *Visual.Idle, *Visual.Gait, Native)) {
-                            Visual.ReturnRevision = RichHead->GetBoneTransformRevisionNumber();
-                            Visual.bReturnSeeded = true;
+                            Motion.ReturnRevision = RichHead->GetBoneTransformRevisionNumber();
+                            Motion.bReturnSeeded = true;
                         }
-                    } else if (Visual.ReturnRevision != RichHead->GetBoneTransformRevisionNumber()
-                        && MythicMassGroundPose::Read(*RichAnim, *Visual.Idle, *Visual.Gait, Visual.EntryPose)) {
-                        Visual.ReturnFromPose = Native;
-                        Visual.ReturnFromZ = Visual.LastDrawOffsetZ;
-                        Visual.HandoffTime = 0.f;
-                        Visual.bReturnAligned = true;
+                    } else if (Motion.ReturnRevision != RichHead->GetBoneTransformRevisionNumber()
+                        && MythicMassGroundPose::Read(*RichAnim, *Visual.Idle, *Visual.Gait, Motion.EntryPose)) {
+                        Motion.ReturnFromPose = Native;
+                        Motion.ReturnFromZ = Motion.LastDrawOffsetZ;
+                        Motion.HandoffTime = 0.f;
+                        Motion.bReturnAligned = true;
                     }
                 }
             }
             auto& Intent = Desired[Index];
             const auto& Spring = Springs[Index];
-            FTransform Transform = Body ? Body->GetMesh()->GetComponentTransform() : Visual.NetworkTransform;
+            FTransform Transform = Body ? Body->GetMesh()->GetComponentTransform() : Motion.NetworkTransform;
             if (Body) {
                 Intent.DesiredVelocity = Body->GetVelocity();
-            } else if (Visual.NetworkSpeed == 0.f) {
-                Transform = SettleAtSample(Visual.LastTransform, Visual.NetworkTransform, Chunk.GetDeltaTimeSeconds(), Visual.RestingTimeLeft);
+            } else if (Motion.NetworkSpeed == 0.f) {
+                Transform = SettleAtSample(Motion.LastTransform, Motion.NetworkTransform, Chunk.GetDeltaTimeSeconds(), Motion.RestingTimeLeft);
                 Intent.DesiredVelocity = FVector::ZeroVector;
             } else {
-                const FVector Previous = Visual.LastTransform.GetLocation();
-                const FVector ToGoal = Visual.NetworkTransform.GetLocation() - Previous;
-                Intent.DesiredVelocity = (ToGoal / RefreshInterval).GetClampedToMaxSize(FMath::Max(100.f, 2.f * Visual.NetworkSpeed));
+                const FVector Previous = Motion.LastTransform.GetLocation();
+                const FVector ToGoal = Motion.NetworkTransform.GetLocation() - Previous;
+                Intent.DesiredVelocity = (ToGoal / RefreshInterval).GetClampedToMaxSize(FMath::Max(100.f, 2.f * Motion.NetworkSpeed));
                 const FVector Step = Spring.CurrentPosition - Previous;
                 const double Alpha = ToGoal.SizeSquared() > 1. ? FMath::Clamp(FVector::DotProduct(Step, ToGoal) / ToGoal.SizeSquared(), 0., 1.) : 1.;
                 Transform.SetLocation(Previous + Alpha * ToGoal);
                 Transform.SetRotation(Spring.CurrentFacing);
             }
-            Intent.DesiredFacing = Body ? Transform.GetRotation() : Visual.NetworkTransform.GetRotation();
+            Intent.DesiredFacing = Body ? Transform.GetRotation() : Motion.NetworkTransform.GetRotation();
             Transforms[Index].SetTransform(Transform);
-            float Speed = Body ? Body->GetVelocity().Size2D() : Visual.NetworkSpeed;
+            float Speed = Body ? Body->GetVelocity().Size2D() : Motion.NetworkSpeed;
             const auto& Samples = Trajectories[Index].Trajectory.Samples;
             if (!Body && Samples.Num() >= 2) {
                 const auto& Current = Samples.Last(1);
@@ -820,21 +841,21 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
             const auto* Movement = Body ? Body->GetCharacterMovement() : nullptr;
             const bool bFalling = Movement && Movement->IsFalling();
             const float Delta = Chunk.GetDeltaTimeSeconds();
-            const bool bLocalBrace = Movement && Movement->IsMovingOnGround() && (Visual.bWasFalling || FMythicMassHumanoidSample::IsHardStop(Visual.PreviousSpeed, Speed));
-            AdvanceBrace(Visual, bLocalBrace, Delta, ServerTime);
-            Visual.bWasFalling = bFalling;
-            Visual.PreviousSpeed = Speed;
-            const float BlendAlpha = FMath::Clamp(Visual.HandoffTime / PoseHandoffSeconds, 0.f, 1.f);
-            const bool bCrossing = bEntering || Visual.bReturnAligned || Visual.HandoffTime < PoseHandoffSeconds;
-            const bool bSeek = bEntering || Visual.bReturnAligned;
+            const bool bLocalBrace = Movement && Movement->IsMovingOnGround() && (Motion.bWasFalling || FMythicMassHumanoidSample::IsHardStop(Motion.PreviousSpeed, Speed));
+            AdvanceBrace(Motion, bLocalBrace, Delta, ServerTime);
+            Motion.bWasFalling = bFalling;
+            Motion.PreviousSpeed = Speed;
+            const float BlendAlpha = FMath::Clamp(Motion.HandoffTime / PoseHandoffSeconds, 0.f, 1.f);
+            const bool bCrossing = bEntering || Motion.bReturnAligned || Motion.HandoffTime < PoseHandoffSeconds;
+            const bool bSeek = bEntering || Motion.bReturnAligned;
             const float TargetGaitWeight = Speed > 5.f ? 1.f : 0.f;
-            const float GaitWeight = Visual.bReturnAligned ? FMath::Lerp(Visual.ReturnFromPose.GaitWeight, Visual.EntryPose.GaitWeight, BlendAlpha)
-                : (bCrossing ? FMath::Lerp(Visual.EntryPose.GaitWeight, TargetGaitWeight, BlendAlpha) : TargetGaitWeight);
+            const float GaitWeight = Motion.bReturnAligned ? FMath::Lerp(Motion.ReturnFromPose.GaitWeight, Motion.EntryPose.GaitWeight, BlendAlpha)
+                : (bCrossing ? FMath::Lerp(Motion.EntryPose.GaitWeight, TargetGaitWeight, BlendAlpha) : TargetGaitWeight);
             const bool bMoving = GaitWeight > ZERO_ANIMWEIGHT_THRESH;
-            const bool bBracing = Visual.BraceTime < BraceLengthSeconds;
+            const bool bBracing = Motion.BraceTime < BraceLengthSeconds;
             FMassRepresentationAnimationFragment Animation;
             Animation.AnimData.SequenceIndex = 0;
-            Animation.AnimData.Position = Visual.Phase;
+            Animation.AnimData.Position = Motion.Phase;
             Animation.AnimData.BlendTime = .15f;
             FMassRepresentationAnimationBlendSpaceLayersFragment Locomotion;
             if (bMoving) {
@@ -842,35 +863,35 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
                 Layer.LayerIndex = 1;
                 Layer.Data.BlendSpaceIndex = 0;
                 Layer.Data.BlendPosition = FVector2f(FMath::Min(Speed, 500.f), 0.f);
-                Layer.Data.Position = Visual.Phase;
+                Layer.Data.Position = Motion.Phase;
                 Layer.Data.PlayRate = FMath::Clamp(Speed / 500.f, 1.f, 1.6f);
                 Layer.Data.BlendTime = .15f;
             }
             if (bCrossing && bMoving) {
                 auto& Data = Locomotion.BlendSpaceLayers[0].Data;
-                Data.BlendPosition = Visual.bReturnAligned ? Visual.EntryPose.BlendInput
-                    : FMath::Lerp(Visual.EntryPose.BlendInput, Data.BlendPosition, BlendAlpha);
-                Data.PlayRate = Visual.bReturnAligned ? Visual.EntryPose.GaitRate : FMath::Lerp(Visual.EntryPose.GaitRate, Data.PlayRate, BlendAlpha);
+                Data.BlendPosition = Motion.bReturnAligned ? Motion.EntryPose.BlendInput
+                    : FMath::Lerp(Motion.EntryPose.BlendInput, Data.BlendPosition, BlendAlpha);
+                Data.PlayRate = Motion.bReturnAligned ? Motion.EntryPose.GaitRate : FMath::Lerp(Motion.EntryPose.GaitRate, Data.PlayRate, BlendAlpha);
             }
             if (bSeek) {
                 auto CrossingPhase = [&](float From, float To, float Length, float Rate) {
-                    if (!Visual.bReturnAligned) return To;
+                    if (!Motion.bReturnAligned) return To;
                     const float Difference = FMath::UnwindDegrees((To - From) * 360.f) / 360.f;
-                    return MythicMassGroundPose::Phase(From + BlendAlpha * Difference + Visual.HandoffTime * Rate / FMath::Max(Length, UE_SMALL_NUMBER), 1.f);
+                    return MythicMassGroundPose::Phase(From + BlendAlpha * Difference + Motion.HandoffTime * Rate / FMath::Max(Length, UE_SMALL_NUMBER), 1.f);
                 };
                 const float IdleLength = Visual.Idle->GetPlayLength();
-                Animation.AnimData.Position = IdleLength * CrossingPhase(Visual.ReturnFromPose.IdlePhase, Visual.EntryPose.IdlePhase, IdleLength, 1.f);
+                Animation.AnimData.Position = IdleLength * CrossingPhase(Motion.ReturnFromPose.IdlePhase, Motion.EntryPose.IdlePhase, IdleLength, 1.f);
                 Animation.AnimData.BlendTime = 0.f;
                 if (bMoving) {
                     auto& Data = Locomotion.BlendSpaceLayers[0].Data;
                     const float Cycle = MythicMassGroundPose::CycleLength(*Visual.Gait, Data.BlendPosition);
-                    Data.Position = Cycle * CrossingPhase(Visual.ReturnFromPose.GaitPhase, Visual.EntryPose.GaitPhase, Cycle, Data.PlayRate);
+                    Data.Position = Cycle * CrossingPhase(Motion.ReturnFromPose.GaitPhase, Motion.EntryPose.GaitPhase, Cycle, Data.PlayRate);
                     Data.BlendTime = 0.f;
                 }
-                if (RichHead && bEntering && !Visual.bEntryOffsetCaptured) {
-                    Visual.HandoffOffsetZ = 0.f;
-                    Visual.bEntryOffsetCaptured = MythicMassPelvis::SampleOffset(*RichHead, *Visual.Idle, *Visual.Gait, Visual.EntryPose.BlendInput, Visual.EntryPose.IdlePhase,
-                        Visual.EntryPose.GaitPhase, Visual.EntryPose.GaitWeight, Transform, Visual.HandoffOffsetZ);
+                if (RichHead && bEntering && !Motion.bEntryOffsetCaptured) {
+                    Motion.HandoffOffsetZ = 0.f;
+                    Motion.bEntryOffsetCaptured = MythicMassPelvis::SampleOffset(*RichHead, *Visual.Idle, *Visual.Gait, Motion.EntryPose.BlendInput, Motion.EntryPose.IdlePhase,
+                        Motion.EntryPose.GaitPhase, Motion.EntryPose.GaitWeight, Transform, Motion.HandoffOffsetZ);
                 }
             }
             FMassRepresentationAnimationManualLayersFragment Gesture;
@@ -878,54 +899,49 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
                 auto& Layer = Gesture.ManualLayers.AddDefaulted_GetRef();
                 Layer.LayerIndex = 2;
                 Layer.Data.SequenceIndex = 3;
-                Layer.Data.Position = Visual.BraceTime;
+                Layer.Data.Position = Motion.BraceTime;
             }
-            const auto Entity = Chunk.GetEntity(Index);
             const bool bWasVisible = Visual.bTracksReady;
             bool bAllReady = Visual.bPaletteSubmitted;
             for (int32 PartIndex = 0; PartIndex < Visual.Meshes.Num(); ++PartIndex) {
-                auto& Info = Infos[Visual.Meshes[PartIndex].ToIndex()];
-                const auto* Shared = GetPartData(Info);
-                const auto* Component = Shared ? Shared->GetInstancedSkinnedMeshComponent() : nullptr;
-                const int32* Track = Shared ? Shared->GetEntityToTrackMap().Find(Entity) : nullptr;
-                auto* Player = Component ? Cast<UAnimSequenceTransformProviderDataInstance>(Component->GetTransformProvider()) : nullptr;
-                if (Track && Player && Component->IsVisible() && Component->IsRenderStateCreated()
-                    && Component->GetNumCustomDataFloats() == MythicMassPalette::NumFloats && Shared->GetEntityToPrimitiveIdMap().Find(Entity)) {
-                    const int32 Base = Player->GetSequenceIndex(*Track, 0);
+                const auto Binding = PartIndex == 0 ? FirstTrack : ResolveTrack(PartIndex);
+                if (Binding.bDrawable) {
+                    auto* Player = Binding.Player;
+                    const int32 Track = Binding.Index;
+                    const int32 Base = Player->GetSequenceIndex(Track, 0);
                     const bool bReady = Player->GetSequences().IsValidIndex(Base) && Player->GetSequences()[Base].Sequence.Get() != nullptr;
                     bAllReady &= bReady;
                     Frame.ReadyPartTracks += bReady;
-                    ActiveBatches[Visual.Meshes[PartIndex].ToIndex()] = true;
                     if (bSeek) {
-                        bAllReady &= Player->SetAutoPlayData(*Track, 0, Animation.AnimData);
-                        if (bMoving) bAllReady &= Player->SetBlendSpaceData(*Track, 1, Locomotion.BlendSpaceLayers[0].Data);
+                        bAllReady &= Player->SetAutoPlayData(Track, 0, Animation.AnimData);
+                        if (bMoving) bAllReady &= Player->SetBlendSpaceData(Track, 1, Locomotion.BlendSpaceLayers[0].Data);
                     }
-                    if (bMoving && !FMath::IsNearlyEqual(Player->GetLayerWeight(*Track,1), GaitWeight, .002f)) {
-                        Player->SetLayerWeight(*Track,1,GaitWeight);
+                    if (bMoving && !FMath::IsNearlyEqual(Player->GetLayerWeight(Track,1), GaitWeight, .002f)) {
+                        Player->SetLayerWeight(Track,1,GaitWeight);
                     }
-                    if (bMoving && !bSeek && Player->GetBlendSpaceIndex(*Track, 1) == 0) {
+                    if (bMoving && !bSeek && Player->GetBlendSpaceIndex(Track, 1) == 0) {
                         const float Rate = Locomotion.BlendSpaceLayers[0].Data.PlayRate;
-                        if (!FMath::IsNearlyEqual(Player->GetPlayRate(*Track, 1), Rate, .002f)) Player->SetPlayRate(*Track, 1, Rate);
+                        if (!FMath::IsNearlyEqual(Player->GetPlayRate(Track, 1), Rate, .002f)) Player->SetPlayRate(Track, 1, Rate);
                     }
                     if (bBracing) {
-                        const float Weight = FMath::Min(1.f, (BraceLengthSeconds - Visual.BraceTime) / .14f);
-                        Player->SetLayerWeight(*Track,2,Weight);
+                        const float Weight = FMath::Min(1.f, (BraceLengthSeconds - Motion.BraceTime) / .14f);
+                        Player->SetLayerWeight(Track,2,Weight);
                     }
                 } else bAllReady = false;
             }
             Visual.bPaletteSubmitted = true;
-            const auto* Resolved = bAllReady ? Representation->GetVisualizationComponent()->FindResolvedAnimState(Entity) : nullptr;
+            const auto* Resolved = bAllReady && VisComponent ? VisComponent->FindResolvedAnimState(Entity) : nullptr;
             Visual.bTracksReady = Resolved && Resolved->AnimSequence.IsValid();
-            float DrawOffsetZ = (1.f - BlendAlpha) * Visual.HandoffOffsetZ;
-            if (Visual.bReturnAligned && RichHead && Visual.bTracksReady && !Visual.Meshes.IsEmpty()) {
+            float DrawOffsetZ = (1.f - BlendAlpha) * Motion.HandoffOffsetZ;
+            if (Motion.bReturnAligned && RichHead && Visual.bTracksReady && !Visual.Meshes.IsEmpty()) {
                 const uint32 Revision = RichHead->GetBoneTransformRevisionNumber();
-                if (Revision != Visual.ReturnRevision) {
+                if (Revision != Motion.ReturnRevision) {
                     FMythicMassGroundPose Native;
-                    if (ReadNativePose(Infos[Visual.Meshes[0].ToIndex()], Entity, Visual, Native)
+                    if (ReadNativePose(FirstTrack, Visual, Native)
                         && MythicMassPelvis::SampleOffset(*RichHead, *Visual.Idle, *Visual.Gait, Native.BlendInput, Native.IdlePhase,
-                            Native.GaitPhase, Native.GaitWeight, Transform, Visual.HandoffOffsetZ)) Visual.ReturnRevision = Revision;
+                            Native.GaitPhase, Native.GaitWeight, Transform, Motion.HandoffOffsetZ)) Motion.ReturnRevision = Revision;
                 }
-                if (AdvanceReturnHeight(Visual, BlendAlpha, Speed, Delta, Revision == Visual.ReturnRevision, DrawOffsetZ)) {
+                if (AdvanceReturnHeight(Motion, BlendAlpha, Speed, Delta, Revision == Motion.ReturnRevision, DrawOffsetZ)) {
                     for (const auto& Mesh : Visual.Meshes) {
                         auto& Info = Infos[Mesh.ToIndex()];
                         MythicMassVisualHandoff::HidePrimitive(Info, Entity);
@@ -938,20 +954,20 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
             }
             FTransform DrawTransform = Transform;
             DrawTransform.AddToTranslation(FVector(0., 0., DrawOffsetZ));
-            FTransform PreviousDraw = Visual.LastTransform;
-            PreviousDraw.AddToTranslation(FVector(0., 0., Visual.LastDrawOffsetZ));
+            FTransform PreviousDraw = Motion.LastTransform;
+            PreviousDraw.AddToTranslation(FVector(0., 0., Motion.LastDrawOffsetZ));
             if (Renderer && Visual.bTracksReady) Visual.bTracksReady = Visual.bReplacedParts = Renderer->SetMassPartsReplaced(true);
             else RestoreBodyParts(Visual);
             MythicMassVisualHandoff::SetDrawVisibility(Visual.bTracksReady, bWasVisible, DrawTransform, PreviousDraw);
             for (int32 PartIndex = 0; PartIndex < Visual.Meshes.Num(); ++PartIndex) {
                 auto& Info = Infos[Visual.Meshes[PartIndex].ToIndex()];
                 UMassUpdateInstancedSkinnedMeshProcessor::UpdateMeshTransform(Entity, Info, DrawTransform, PreviousDraw, 0.f);
-                Info.AddBatchedCustomDataFloats(Visual.Palettes[PartIndex], 0.f);
+                Info.AddBatchedCustomData(Visual.Palettes[PartIndex], 0.f);
                 UMassConsumeInstancedSkinnedMeshAnimationProcessor::UpdateMeshAnimation(Entity, Info, Animation, &Locomotion, &Gesture, 0.f);
             }
-            Visual.LastTransform = Transform;
-            Visual.LastDrawOffsetZ = DrawOffsetZ;
-            if (!bEntering || Visual.bReplacedParts) Visual.HandoffTime += Delta;
+            Motion.LastTransform = Transform;
+            Motion.LastDrawOffsetZ = DrawOffsetZ;
+            if (!bEntering || Visual.bReplacedParts) Motion.HandoffTime += Delta;
             ++Frame.Instances;
             Frame.ReplacedBodies += Visual.bReplacedParts;
             Frame.PartInstances += Visual.Meshes.Num();
@@ -959,8 +975,10 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
             Frame.Bracing += bBracing;
         }
     });
-    Frame.ActiveMaterialBatches = ActiveBatches.CountSetBits();
+    Frame.ActiveMaterialBatches = Playback.ActiveBatches;
     Population->Stats = Frame;
+    TRACE_COUNTER_SET(MythicMassPartRequests, Playback.Requests);
+    TRACE_COUNTER_SET(MythicMassPartResolves, Playback.ResolvedBatches);
     TRACE_COUNTER_SET(MythicMassPeople, Frame.Instances);
     TRACE_COUNTER_SET(MythicMassParts, Frame.PartInstances);
     TRACE_COUNTER_SET(MythicMassReplacedPeople, Frame.ReplacedBodies);
@@ -993,8 +1011,9 @@ bool FMythicReplicatedContactTest::RunTest(const FString&) {
     Row.MotionEpoch = 1;
     Row.Outfit.Incarnation = FGuid::NewGuid();
     auto& Manager = Mass->GetMutableEntityManager();
-    const auto Entity = CreateHumanoidVisual(Manager, {}, FTransform::Identity);
+    const auto Entity = CreateHumanoidVisual(Manager, {}, {}, FTransform::Identity);
     auto& Visual = Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Entity);
+    auto& Motion = Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(Entity);
     Visual.Instance = Row.Instance;
     Visual.MotionEpoch = Row.MotionEpoch;
     Visual.OutfitIncarnation = Row.Outfit.Incarnation;
@@ -1007,9 +1026,9 @@ bool FMythicReplicatedContactTest::RunTest(const FString&) {
     Row.LastBraceServerTime = Contact;
     Row.PostReplicatedChange(Array);
     Presentation->Refresh(0.f);
-    AdvanceBrace(Visual, false, .016f, Contact + .212);
+    AdvanceBrace(Motion, false, .016f, Contact + .212);
     TestNearlyEqual(TEXT("Replicated contact reaches the current track at source age before the next selection pass"),
-        Visual.BraceTime, .292f, .001f);
+        Motion.BraceTime, .292f, .001f);
     Row.PostReplicatedChange(Array);
     TestTrue(TEXT("A repeated movement update does not queue the same contact again"), Presentation->PendingBraces.IsEmpty());
 
@@ -1017,7 +1036,7 @@ bool FMythicReplicatedContactTest::RunTest(const FString&) {
     Row.LastBraceServerTime = Contact + 1.f;
     Row.PostReplicatedChange(Array);
     Presentation->Refresh(0.f);
-    TestEqual(TEXT("A different movement epoch cannot play a gesture on the previous draw"), Visual.LastBraceServerTime, Contact);
+    TestEqual(TEXT("A different movement epoch cannot play a gesture on the previous draw"), Motion.LastBraceServerTime, Contact);
 
     FMythicMassHumanoidSample Late;
     Late.Instance = Row.Instance;
@@ -1026,9 +1045,9 @@ bool FMythicReplicatedContactTest::RunTest(const FString&) {
     Late.LastBraceServerTime = Contact + 2.f;
     Late.PostReplicatedAdd(Array);
     Presentation->Refresh(0.f);
-    AdvanceBrace(Visual, false, 2.f, Contact + 2.6);
+    AdvanceBrace(Motion, false, 2.f, Contact + 2.6);
     TestTrue(TEXT("An old contact on a newly received row does not restart the expired animation"),
-        Visual.ConsumedBraceServerTime == Late.LastBraceServerTime && Visual.BraceTime > .45f);
+        Motion.ConsumedBraceServerTime == Late.LastBraceServerTime && Motion.BraceTime > .45f);
     return true;
 }
 
@@ -1044,7 +1063,7 @@ bool FMythicNativeGroundMotionTest::RunTest(const FString&) {
     if (!Mass) return false;
     auto& Manager = Mass->GetMutableEntityManager();
     const FTransform Start(FRotator(8, 170, 4), FVector(-19242.5,-33511.4,-13770.9), FVector(1.1));
-    const auto Entity = CreateHumanoidVisual(Manager, {}, Start);
+    const auto Entity = CreateHumanoidVisual(Manager, {}, {}, Start);
     auto& Intent = Manager.GetFragmentDataChecked<FMassDesiredMovementFragment>(Entity);
     Intent.DesiredVelocity = FVector(100,0,-100);
     auto* Movement = NewObject<USpringUpdateProcessor>(World);
@@ -1090,7 +1109,8 @@ bool FMythicNativeGroundMotionTest::RunTest(const FString&) {
     auto& Resident = Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Entity);
     Resident.Instance = Old.Instance;
     Resident.OutfitIncarnation = Old.Outfit.Incarnation;
-    Resident.Phase = .32f;
+    auto& Motion = Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(Entity);
+    Motion.Phase = .32f;
     TestFalse(TEXT("A warming outfit cannot grant its tracks to a replacement"), TransferGroundedVisual(Manager, Visible, Old, New));
     Resident.bTracksReady = true;
     New.Outfit.Frame = TEXT("DifferentFrame");
@@ -1098,7 +1118,7 @@ bool FMythicNativeGroundMotionTest::RunTest(const FString&) {
     New.Outfit.Frame = Old.Outfit.Frame;
     TestTrue(TEXT("A ready matching outfit keeps the same native entity across the two public generations"),
         TransferGroundedVisual(Manager, Visible, Old, New) && Visible.Num() == 1 && !Visible.Contains(Old.Instance)
-        && Visible.FindRef(New.Instance) == Entity && Resident.bTracksReady && Resident.MotionEpoch == New.MotionEpoch && Resident.Phase == .32f);
+        && Visible.FindRef(New.Instance) == Entity && Resident.bTracksReady && Resident.MotionEpoch == New.MotionEpoch && Motion.Phase == .32f);
     Manager.DestroyEntity(Entity);
     return true;
 }
@@ -1120,30 +1140,28 @@ bool FMythicMassVisualOwnershipTest::RunTest(const FString&) {
     Draw = Source;
     MythicMassVisualHandoff::SetDrawVisibility(true, false, Draw, Previous);
     TestTrue(TEXT("A camera reversal restores a fresh whole-body draw"), Previous.Equals(Source));
-    FMythicMassHumanoidVisual Visual;
-    Visual.bEmbodied = true;
-    Visual.LastBraceServerTime = 101.41869f;
-    AdvanceBrace(Visual, false, .016f, 101.52);
-    TestNearlyEqual(TEXT("A native outfit on a still-relevant pawn uses actual authority landing age"), Visual.BraceTime, .18131f, .001f);
-    AdvanceBrace(Visual, true, .016f, 101.53);
-    TestNearlyEqual(TEXT("A newer local hard stop takes priority"), Visual.BraceTime, .08f);
-    AdvanceBrace(Visual, false, .1f, 101.54);
-    TestNearlyEqual(TEXT("A previously consumed timestamp cannot restart the gesture"), Visual.BraceTime, .18f);
-    Visual.bEmbodied = false;
-    Visual.LastBraceServerTime = 102.f;
-    AdvanceBrace(Visual, false, 1.f, 103.);
-    TestTrue(TEXT("A stale network landing on an ordinary dormant row does not play"), Visual.BraceTime > .45f);
-    Visual.LastDrawOffsetZ = Visual.ReturnFromZ = -4.f;
-    Visual.HandoffOffsetZ = -20.9f;
+    FMythicMassPresentationMotion Motion;
+    Motion.LastBraceServerTime = 101.41869f;
+    AdvanceBrace(Motion, false, .016f, 101.52);
+    TestNearlyEqual(TEXT("A native outfit on a still-relevant pawn uses actual authority landing age"), Motion.BraceTime, .18131f, .001f);
+    AdvanceBrace(Motion, true, .016f, 101.53);
+    TestNearlyEqual(TEXT("A newer local hard stop takes priority"), Motion.BraceTime, .08f);
+    AdvanceBrace(Motion, false, .1f, 101.54);
+    TestNearlyEqual(TEXT("A previously consumed timestamp cannot restart the gesture"), Motion.BraceTime, .18f);
+    Motion.LastBraceServerTime = 102.f;
+    AdvanceBrace(Motion, false, 1.f, 103.);
+    TestTrue(TEXT("A stale network landing on an ordinary dormant row does not play"), Motion.BraceTime > .45f);
+    Motion.LastDrawOffsetZ = Motion.ReturnFromZ = -4.f;
+    Motion.HandoffOffsetZ = -20.9f;
     float DrawZ = 0.f;
     for (int32 Frame = 0; Frame < 5; ++Frame) {
-        TestFalse(TEXT("The last native frame has to match before changing owner"), AdvanceReturnHeight(Visual, 1.f, 230.f, 1.f/60.f, true, DrawZ));
-        TestTrue(TEXT("Downhill correction is bounded each rendered frame"), FMath::Abs(DrawZ - Visual.LastDrawOffsetZ) <= 230.f/60.f + UE_KINDA_SMALL_NUMBER);
-        Visual.LastDrawOffsetZ = DrawZ;
+        TestFalse(TEXT("The last native frame has to match before changing owner"), AdvanceReturnHeight(Motion, 1.f, 230.f, 1.f/60.f, true, DrawZ));
+        TestTrue(TEXT("Downhill correction is bounded each rendered frame"), FMath::Abs(DrawZ - Motion.LastDrawOffsetZ) <= 230.f/60.f + UE_KINDA_SMALL_NUMBER);
+        Motion.LastDrawOffsetZ = DrawZ;
     }
-    Visual.HandoffOffsetZ = -18.3f;
-    TestTrue(TEXT("Fresh evaluated ground height can reveal after a normal stride step"), AdvanceReturnHeight(Visual, 1.f, 230.f, 1.f/60.f, true, DrawZ));
-    TestFalse(TEXT("An unverified pose revision cannot release the body"), AdvanceReturnHeight(Visual, 1.f, 230.f, 1.f/60.f, false, DrawZ));
+    Motion.HandoffOffsetZ = -18.3f;
+    TestTrue(TEXT("Fresh evaluated ground height can reveal after a normal stride step"), AdvanceReturnHeight(Motion, 1.f, 230.f, 1.f/60.f, true, DrawZ));
+    TestFalse(TEXT("An unverified pose revision cannot release the body"), AdvanceReturnHeight(Motion, 1.f, 230.f, 1.f/60.f, false, DrawZ));
     return true;
 }
 #endif

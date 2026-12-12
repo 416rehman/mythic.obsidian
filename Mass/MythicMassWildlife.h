@@ -71,12 +71,15 @@ class UMythicMassWildlifeView : public UActorComponent {
     GENERATED_BODY()
 public:
     UMythicMassWildlifeView();
+    virtual void OnRegister() override;
+    virtual void OnUnregister() override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
     void SetVisible(TConstArrayView<const FMythicMassAnimal*> Selected);
     void RemoveVisible(const FMythicEntityPresentationInstance& Instance);
     const TArray<FMythicMassAnimal>& GetVisible() const { return Animals.Items; }
 private:
     UPROPERTY(Replicated) FMythicMassAnimalArray Animals;
+    TSet<FMythicEntityPresentationInstance> Desired;
 };
 
 USTRUCT(BlueprintType)
@@ -127,6 +130,23 @@ public:
 private:
     friend class UMythicMassWildlifeProcessor;
     friend class FMythicWildlifeAdmissionTest;
+    friend UMythicMassWildlifeView;
+    friend class FMythicMassViewRegistrationTest;
+    TMap<TWeakObjectPtr<const APlayerController>, TWeakObjectPtr<UMythicMassWildlifeView>> Views;
+    struct FSelection {
+        const FMythicMassAnimal* Sample;
+        double DistanceSquared;
+    };
+    TArray<FSelection> Ranked;
+    TArray<const FMythicMassAnimal*> Selected;
+    struct FCandidate {
+        FMythicMassAnimal Sample;
+        AMythicCreatureCharacter* Body = nullptr;
+        double DistanceSquared = 0;
+    };
+    TMap<FMythicEntityPresentationInstance, FCandidate> Candidates;
+    TArray<FCandidate*> Sorted;
+    TSet<FMythicEntityPresentationInstance> Keep;
     FMythicMassWildlifeStats Stats;
     struct FRestingAnimal {
         FMythicMassAnimal Sample;
