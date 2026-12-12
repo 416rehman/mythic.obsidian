@@ -176,6 +176,8 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Item")
     AActor *GetInventoryOwner() const;
 
+    bool CanApplyWornEffects() const;
+
     void AddTag(const FGameplayTag &Tag);
 
     void RemoveTag(const FGameplayTag &Tag);

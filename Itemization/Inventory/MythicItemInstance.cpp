@@ -12,6 +12,7 @@
 #include "Fragments/Actionable/ConsumableActionFragment.h"
 #include "Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Fragments/Passive/AffixesFragment.h"
+#include "Fragments/Passive/DurabilityFragment.h"
 #include "Fragments/Passive/MythicGemFragment.h"
 #include "Fragments/Passive/SocketsFragment.h"
 #include "Fragments/Passive/YieldQualityFragment.h"
@@ -777,6 +778,15 @@ AActor *UMythicItemInstance::GetInventoryOwner() const {
         return InventoryComponent->GetOwner();
     }
     return nullptr;
+}
+
+bool UMythicItemInstance::CanApplyWornEffects() const {
+    const auto *Inventory = GetInventoryComponent();
+    if (!Inventory || !Inventory->GetAllSlots().IsValidIndex(SlotIndex)) return false;
+    const auto &Slot = Inventory->GetAllSlots()[SlotIndex];
+    if (Slot.SlottedItemInstance != this || !Slot.AppliesEquipmentEffects()) return false;
+    const auto *Durability = GetFragment<UDurabilityFragment>();
+    return !Durability || !Durability->IsBroken();
 }
 
 void UMythicItemInstance::AddTag(const FGameplayTag &Tag) {

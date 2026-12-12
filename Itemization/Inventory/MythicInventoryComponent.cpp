@@ -577,7 +577,10 @@ UMythicAffixApplicationComponent *UMythicInventoryComponent::ResolveAffixApplica
     if (!Application) {
         if (APawn *Pawn = Cast<APawn>(OwnerActor)) {
             Application = FindApplication(Pawn->GetPlayerState());
-            if (!Application) Application = FindApplication(Pawn->GetController());
+            if (AController *Controller = Pawn->GetController(); !Application && Controller) {
+                Application = FindApplication(Controller);
+                if (!Application) Application = FindApplication(Controller->GetPlayerState<APlayerState>());
+            }
         }
         else if (AController *Controller = Cast<AController>(OwnerActor)) {
             Application = FindApplication(Controller->GetPlayerState<APlayerState>());

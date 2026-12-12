@@ -7,8 +7,12 @@
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/MythicGemFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
+#include "Itemization/ItemizationSubsystem.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -21,9 +25,10 @@
 #include "UObject/StrongObjectPtr.h"
 
 namespace {
-UDurabilityFragment *FindDurability(const UMythicItemInstance &Item) {
+template <typename T>
+T *FindWearTestFragment(const UMythicItemInstance &Item) {
     for (UItemFragment *Fragment : Item.GetFragmentsView()) {
-        if (auto *Durability = Cast<UDurabilityFragment>(Fragment)) return Durability;
+        if (auto *Match = Cast<T>(Fragment)) return Match;
     }
     return nullptr;
 }
@@ -63,7 +68,7 @@ void MeasureArmorWear(FAutomationTestBase &Test, AMythicPlayerState &Player,
                 for (const auto &Slot : Inventory->GetAllSlots()) {
                     const auto *Item = Slot.SlottedItemInstance.Get();
                     if (Slot.AppliesEquipmentEffects() && Item && !Item->GetFragment<UAttackFragment>()) {
-                        if (auto *Piece = FindDurability(*Item)) Piece->ServerApplyWear(Wear);
+                        if (auto *Piece = FindWearTestFragment<UDurabilityFragment>(*Item)) Piece->ServerApplyWear(Wear);
                     }
                 }
             }
@@ -78,6 +83,65 @@ void MeasureArmorWear(FAutomationTestBase &Test, AMythicPlayerState &Player,
         TEXT("scan p50=%.1f p95=%.1f indexed p50=%.1f p95=%.1f"),
         Player.GetEquipmentInventory()->GetNumSlots(), Gear.Num(), Batches, Hits,
         Scan[Median], Scan[Tail], Indexed[Median], Indexed[Tail]));
+}
+
+void CheckWornTalents(FAutomationTestBase &Test, UAbilitySystemComponent &ASC,
+                      TConstArrayView<UDurabilityFragment *> Gear, bool bGranted) {
+    int32 Rolled = 0;
+    for (auto *Piece : Gear) {
+        const auto *Source = Piece->GetOwningItemInstance()->GetFragment<UTalentFragment>();
+        if (!Source) continue;
+        const auto &Talents = Source->TalentRuntimeReplicatedData.RolledTalents;
+        Rolled += Talents.Num();
+        int32 Grants = 0;
+        for (const auto &Spec : ASC.GetActivatableAbilities()) {
+            if (Spec.SourceObject.Get() == Source) ++Grants;
+        }
+        Test.TestEqual(TEXT("GAS grants match each current item's rolled talents"), Grants, bGranted ? Talents.Num() : 0);
+        for (const auto &Talent : Talents) {
+            Test.TestEqual(TEXT("talent's grant handle follows its host"), Talent.AbilitySpec.Handle.IsValid(), bGranted);
+        }
+    }
+    Test.TestTrue(TEXT("profile exercises real rolled talents"), Rolled > 0);
+}
+
+void CheckBrokenSockets(FAutomationTestBase &Test, UGameInstance &Game,
+                        TConstArrayView<UDurabilityFragment *> Gear, UMythicAffixApplicationComponent &Application) {
+    for (auto *Piece : Gear) {
+        auto *Item = Piece->GetOwningItemInstance();
+        auto *Sockets = FindWearTestFragment<USocketsFragment>(*Item);
+        if (!Sockets) continue;
+        if (!Sockets->GetSocketCount() && !Sockets->ServerAddSocket()) continue;
+        for (auto *Definition : Game.GetSubsystem<UItemizationSubsystem>()->GetItemDefinitions()) {
+            const auto *Template = UItemDefinition::GetFragment<UMythicGemFragment>(Definition);
+            if (!Template || !FMythicSocketMath::IsGemCompatible(Template->GetGemType(), Sockets->GetSocketColor(0))) continue;
+            FMythicCreateItemRequest Request;
+            Request.OwningActor = Item->GetInventoryOwner();
+            Request.ItemDefinition = Definition;
+            const auto Result = Game.GetSubsystem<UMythicItemFactorySubsystem>()->CreateItemReady(Request);
+            if (!Test.TestTrue(TEXT("factory materializes a compatible shipped gem"), Result.IsSuccess())) return;
+            const auto *Gem = Result.Item->GetFragment<UMythicGemFragment>();
+            if (!Test.TestNotNull(TEXT("factory gem has a grant source"), Gem)) return;
+            TArray<FRolledAffix> Grants;
+            Gem->GetGrantedAffixSnapshots(Grants);
+            auto Insert = [&] {
+                return Sockets->ServerSocketGem(0, Gem->GetGemType(), Result.Item->GetItemInstanceGuid(), Grants);
+            };
+            if (!Test.TestTrue(TEXT("set a gem while its host is broken"), Insert())) return;
+            const auto *Socket = Sockets->GetSocketState(0);
+            if (!Test.TestTrue(TEXT("gem keeps a host-local roll"), Socket && !Socket->SocketedAffixSnapshots.IsEmpty())) return;
+            const auto Roll = Socket->SocketedAffixSnapshots[0].RollGuid;
+            Test.TestFalse(TEXT("setting a gem cannot wake broken equipment"), Application.IsRegistered(Roll));
+            Test.TestTrue(TEXT("removing a silent gem needs no live stat source"), Sockets->ServerUnsocketGem(0) == Gem->GetGemType());
+            if (!Test.TestTrue(TEXT("same gem can be reset before repair"), Insert())) return;
+            Piece->ServerRepairFull();
+            Test.TestTrue(TEXT("repair admits the actual socket roll"), Application.IsRegistered(Roll));
+            Test.TestTrue(TEXT("remove an active gem"), Sockets->ServerUnsocketGem(0) == Gem->GetGemType());
+            Test.TestFalse(TEXT("unsocket removes the active source"), Application.IsRegistered(Roll));
+            return;
+        }
+    }
+    Test.AddError(TEXT("shipped armour must admit a compatible gem"));
 }
 
 void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
@@ -129,13 +193,15 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
         if (Definition->ItemType.MatchesTag(ITEMIZATION_TYPE_EQUIPMENT_TOOL)
             && UItemDefinition::GetFragment<UDurabilityFragment>(Definition)
             && UItemDefinition::GetFragment<UAttackFragment>(Definition)) ToolDefinition = Definition;
+    }
+    for (auto *Definition : Game.GetSubsystem<UItemizationSubsystem>()->GetItemDefinitions()) {
         if (Definition->ItemType.MatchesTag(ITEMIZATION_TYPE_EQUIPMENT_GEAR)) Armor.AddUnique(Definition);
     }
-    if (!Test.TestTrue(TEXT("resident loadouts provide a durable attack tool and multiple gear pieces"),
+    if (!Test.TestTrue(TEXT("a resident attack tool and multiple shipped armour pieces load"),
                        ToolDefinition && Armor.Num() > 1)) return;
     auto *Tool = Equip(ToolDefinition);
     if (!Tool) return;
-    auto *ToolDurability = FindDurability(*Tool);
+    auto *ToolDurability = FindWearTestFragment<UDurabilityFragment>(*Tool);
     if (!Test.TestNotNull(TEXT("equipped tool keeps its durability"), ToolDurability)) return;
     Inventory->ServerApplyArmorWear();
     Test.TestEqual(TEXT("equipped attack fragments never pay incoming wear"),
@@ -146,9 +212,12 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
         if (!Test.TestTrue(*FString::Printf(TEXT("%s provides wearable armour"), *Definition->GetName()),
                            UItemDefinition::GetFragment<UDurabilityFragment>(Definition)
                            && !UItemDefinition::GetFragment<UAttackFragment>(Definition))) return;
+        if (const auto *Talents = UItemDefinition::GetFragment<UTalentFragment>(Definition)) {
+            if (!Test.TestNotNull(TEXT("shipped gear talent pool loads"), Talents->TalentBuildData.TalentPool.LoadSynchronous())) return;
+        }
         auto *Item = Equip(Definition);
         if (!Item) return;
-        auto *Piece = FindDurability(*Item);
+        auto *Piece = FindWearTestFragment<UDurabilityFragment>(*Item);
         if (!Test.TestTrue(TEXT("factory issues fresh armour with room for an ordinary hit"),
                            Piece && Piece->GetCurrentDurability() == Piece->GetMaxDurability()
                            && !Piece->IsBroken() && Piece->GetMaxDurability() > Wear)) return;
@@ -188,7 +257,7 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
     for (const auto &Slot : Inventory->GetAllSlots()) {
         auto *Item = Slot.SlottedItemInstance.Get();
         if (!Slot.AppliesEquipmentEffects() || !Item || Item->GetFragment<UAttackFragment>()) continue;
-        if (auto *Piece = FindDurability(*Item)) {
+        if (auto *Piece = FindWearTestFragment<UDurabilityFragment>(*Item)) {
             Gear.Add(Piece);
             Test.TestEqual(TEXT("save retains exact wear between notifications"), Piece->GetCurrentDurability(),
                            Piece->GetMaxDurability() - Wear);
@@ -202,10 +271,15 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
     }
     if (!Test.TestEqual(TEXT("every worn gear piece restored"), Gear.Num(), Armor.Num())) return;
     Test.TestFalse(TEXT("the shipped armour rolls have active GAS contributions"), ActiveRolls.IsEmpty());
+    auto &ASC = *Player->GetMythicAbilitySystemComponent();
+    CheckWornTalents(Test, ASC, Gear, true);
     Inventory->ServerApplyArmorWear();
     for (auto *Piece : Gear) Test.TestTrue(TEXT("one hit breaks all remaining pieces"), Piece->IsBroken());
     for (const auto &Roll : ActiveRolls) Test.TestFalse(TEXT("broken gear loses GAS contributions"), Application->IsActive(Roll));
+    CheckWornTalents(Test, ASC, Gear, false);
+    CheckBrokenSockets(Test, Game, Gear, *Application);
     for (auto *Piece : Gear) Piece->ServerRepairFull();
+    CheckWornTalents(Test, ASC, Gear, true);
     for (const auto &Roll : ActiveRolls) Test.TestTrue(TEXT("repair restores the same rolled sources"), Application->IsActive(Roll));
     Inventory->ServerApplyArmorWear();
     for (auto *Piece : Gear) {
@@ -215,6 +289,7 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
         auto *Item = Piece->GetOwningItemInstance();
         if (!Test.TestTrue(TEXT("release through the equipment transaction"), Inventory->ReleaseFromSlot(Item->GetSlot()) == Item)) return;
     }
+    CheckWornTalents(Test, ASC, Gear, false);
     Inventory->ServerApplyArmorWear();
     for (auto *Piece : Gear) {
         Test.TestEqual(TEXT("released gear no longer wears"), Piece->GetCurrentDurability(), Piece->GetMaxDurability() - Wear);
@@ -231,7 +306,8 @@ public:
     }
     virtual bool Update() override {
         auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
-        if (Registry && Registry->IsActiveRulesetReady()) {
+        auto *Catalog = Game->GetSubsystem<UItemizationSubsystem>();
+        if (Registry && Registry->IsActiveRulesetReady() && Catalog && Catalog->AreItemCreationClosuresPrewarmed()) {
             ExerciseArmorWear(Test, *Game);
         } else if (FPlatformTime::Seconds() < Deadline) {
             return false;

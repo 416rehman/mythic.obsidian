@@ -112,54 +112,33 @@ void UTalentFragment::RollTalents(UTalentPool *TalentPool, int NumTalentsToRoll,
 void UTalentFragment::OnInstanced(UMythicItemInstance *ItemInstance) {
     Super::OnInstanced(ItemInstance);
 
-    auto Owner = ItemInstance->GetOwningActor();
-    if (!Owner) {
-        UE_LOG(Myth, Error, TEXT("UTalentFragment::OnInstanced: Invalid owner."));
-        return;
-    }
+    const auto *Owner = ItemInstance->GetOwningActor();
+    if (!Owner || !Owner->HasAuthority()) return;
 
-    UMythicAssetManager::LoadAsync(this, this->TalentBuildData.TalentPool,
-                                   [this, ItemInstance](UTalentPool *TalentPool) {
-                                       if (!TalentPool) {
-                                           UE_LOG(Myth, Error, TEXT("UTalentFragment::OnInstanced: Failed to load talent pool."));
-                                           return;
-                                       }
-
-                                       if (!ItemInstance || !ItemInstance->GetItemDefinition()) {
-                                           UE_LOG(Myth, Error, TEXT("UTalentFragment::OnInstanced: Item became invalid during async load."));
-                                           return;
-                                       }
-
-                                       const int32 RarityValue = ItemInstance->GetItemDefinition()->Rarity;
-                                       const UMythicLootSettings *LootSettings = GetDefault<UMythicLootSettings>();
-                                       const int32 NumTalentsToRoll = ResolveTalentCount(RarityValue, LootSettings);
-
-                                       FGameplayTagContainer TypeProbe;
-                                       ItemInstance->GetTypeProbe(TypeProbe);
-                                       RollTalents(TalentPool, NumTalentsToRoll, static_cast<EItemRarity>(RarityValue), TypeProbe);
-                                   });
+    UMythicAssetManager::LoadAsync(this, TalentBuildData.TalentPool, [this](UTalentPool *Pool) {
+        auto *Item = GetOwningItemInstance();
+        if (!IsValid(Item) || !Item->GetItemDefinition()) return;
+        if (!Pool) {
+            UE_LOG(Myth, Error, TEXT("Missing talent pool for %s"), *GetNameSafe(Item->GetItemDefinition()));
+            return;
+        }
+        const EItemRarity Rarity = Item->GetItemDefinition()->Rarity;
+        FGameplayTagContainer TypeProbe;
+        Item->GetTypeProbe(TypeProbe);
+        RollTalents(Pool, ResolveTalentCount(Rarity, GetDefault<UMythicLootSettings>()), Rarity, TypeProbe);
+        RefreshWornTalents();
+    });
 }
 
 void UTalentFragment::OnItemActivated(UMythicItemInstance *ItemInstance) {
     Super::OnItemActivated(ItemInstance);
-
-    if (!ItemInstance) {
-        UE_LOG(Myth, Error, TEXT("UTalentFragment::OnActiveItem: Invalid item instance."));
-        return;
-    }
-
-    ServerHandleGrantAbility();
+    RefreshWornTalents();
 }
 
 void UTalentFragment::OnItemDeactivated(UMythicItemInstance *ItemInstance) {
     Super::OnItemDeactivated(ItemInstance);
-
-    if (!ItemInstance) {
-        UE_LOG(Myth, Error, TEXT("UTalentFragment::OnInactiveItem: Invalid item instance."));
-        return;
-    }
-
-    ServerRemoveAbility();
+    // The equipment transaction removes grants before detaching the old slot.
+    ReconcileTalents(false);
 }
 
 bool UTalentFragment::CanBeStackedWith(const UItemFragment *Other) const {
@@ -181,77 +160,53 @@ bool UTalentFragment::GetRolledAbilityValue(const FGameplayAbilitySpecHandle &Ha
     return false;
 }
 
-void UTalentFragment::ServerRemoveAbility_Implementation() {
-    for (auto &TalentSpec : this->TalentRuntimeReplicatedData.RolledTalents) {
-        if (!TalentSpec.AbilitySpec.Handle.IsValid()) {
-            UE_LOG(Myth, Warning, TEXT("UTalentFragment::ServerHandleInHandRemoveAbility_Implementation: No ability to remove."));
-            continue;
-        }
-
-        if (!this->ParentItemInstance) {
-            UE_LOG(Myth, Error, TEXT("UTalentFragment::ServerHandleInHandRemoveAbility_Implementation: Invalid item instance."));
-            return;
-        }
-
-        auto ASC = this->GetOwningAbilitySystemComponent();
-        if (!ASC) {
-            UE_LOG(Myth, Error, TEXT("UTalentFragment::ServerHandleInHandRemoveAbility_Implementation: Invalid ASC."));
-            return;
-        }
-
-        ASC->ClearAbility(TalentSpec.AbilitySpec.Handle);
-        UE_LOG(Myth, Warning, TEXT("UGameplayAbilityFragment::OnInactiveItem: Canceled Ability"));
-
-        TalentSpec.AbilitySpec = FGameplayAbilitySpec();
-    }
+void UTalentFragment::RefreshWornTalents() {
+    const auto *Item = GetOwningItemInstance();
+    if (Item) ReconcileTalents(Item->CanApplyWornEffects());
 }
 
-void UTalentFragment::ServerHandleGrantAbility_Implementation() {
-    auto ItemInstance = this->ParentItemInstance;
-    if (!ItemInstance) {
-        UE_LOG(Myth, Error, TEXT("UTalentFragment::ServerHandleGrantAbility_Implementation: Invalid item instance."));
+void UTalentFragment::ReconcileTalents(bool bWorn) {
+    auto &Talents = TalentRuntimeReplicatedData.RolledTalents;
+    if (Talents.IsEmpty()) return;
+    auto *Item = GetOwningItemInstance();
+    auto *Owner = Item ? Item->GetInventoryOwner() : nullptr;
+    if (!Owner || !Owner->HasAuthority()) return;
+    auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Owner);
+    if (!ASC) return;
+
+    if (!bWorn) {
+        for (auto &Talent : Talents) {
+            const auto Handle = Talent.AbilitySpec.Handle;
+            if (!Handle.IsValid()) continue;
+            Talent.AbilitySpec = FGameplayAbilitySpec();
+            ASC->ClearAbility(Handle);
+        }
         return;
     }
 
-    auto ASC = this->GetOwningAbilitySystemComponent();
-    if (!ASC) {
-        UE_LOG(Myth, Error, TEXT("UTalentFragment::ServerHandleGrantAbility_Implementation: Invalid ASC."));
-        return;
+    // Save data carries soft talent identities. Resolve them together and recheck the live slot after loading.
+    if (bLoadingDefinitions) return;
+    TArray<FSoftObjectPath> Missing;
+    for (auto &Talent : Talents) {
+        if (Talent.AbilitySpec.Handle.IsValid()) continue;
+        const auto *Definition = Talent.TalentDef.Get();
+        if (!Definition) {
+            if (!Talent.TalentDef.IsNull()) Missing.AddUnique(Talent.TalentDef.ToSoftObjectPath());
+            continue;
+        }
+        if (!Definition->AbilityDef.Ability) continue;
+        // OnSpawn can query rolled parameters synchronously inside GiveAbility.
+        Talent.AbilitySpec = FGameplayAbilitySpec(Definition->AbilityDef.Ability, 1, INDEX_NONE, this);
+        if (!ASC->GiveAbility(Talent.AbilitySpec).IsValid()) {
+            Talent.AbilitySpec = FGameplayAbilitySpec();
+            UE_LOG(Myth, Error, TEXT("Failed to grant talent %s"), *Definition->GetName());
+        }
     }
-
-    for (auto &TalentSpec : this->TalentRuntimeReplicatedData.RolledTalents) {
-        if (TalentSpec.AbilitySpec.Handle.IsValid()) {
-            UE_LOG(Myth, Warning, TEXT("UTalentFragment::ServerHandleGrantAbility_Implementation: Already granted ability."));
-            continue;
-        }
-
-        auto TalentDefinition = TalentSpec.TalentDef;
-        if (!TalentDefinition) {
-            UE_LOG(Myth, Error, TEXT("UTalentFragment::ServerHandleGrantAbility_Implementation: Invalid talent definition."));
-            continue;
-        }
-
-        auto AbilityDef = TalentDefinition->AbilityDef;
-
-        if (!AbilityDef.Ability) {
-            UE_LOG(Myth, Error, TEXT("UTalentFragment::ServerHandleGrantAbility_Implementation: Invalid ability definition."));
-            continue;
-        }
-
-        auto Ability = AbilityDef.Ability;
-        if (!Ability) {
-            UE_LOG(Myth, Error, TEXT("UTalentFragment::ServerHandleGrantAbility_Implementation: Invalid ability."));
-            continue;
-        }
-
-        auto AbilitySpec = FGameplayAbilitySpec(Ability, 1, INDEX_NONE, this);
-        auto NewAbilityHandle = ASC->GiveAbility(AbilitySpec);
-        if (!NewAbilityHandle.IsValid()) {
-            UE_LOG(Myth, Error, TEXT("UTalentFragment::ServerHandleGrantAbility_Implementation: Failed to grant ability."));
-            continue;
-        }
-
-        AbilitySpec.Handle = NewAbilityHandle;
-        TalentSpec.AbilitySpec = AbilitySpec;
+    if (!Missing.IsEmpty()) {
+        bLoadingDefinitions = true;
+        UMythicAssetManager::LoadAsync(this, Missing, [this](const TArray<UObject *> &Loaded) {
+            bLoadingDefinitions = false;
+            if (!Loaded.Contains(nullptr)) RefreshWornTalents();
+        });
     }
 }

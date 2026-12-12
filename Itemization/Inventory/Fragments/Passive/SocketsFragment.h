@@ -66,8 +66,6 @@ public:
     virtual void PostLoad() override;
     virtual void OnInstanced(UMythicItemInstance *Instance) override;
     virtual void OnInventorySlotChanged(UMythicInventoryComponent *NewInventory, int32 NewSlot) override;
-    virtual void OnItemActivated(UMythicItemInstance *ItemInstance) override;
-    virtual void OnItemDeactivated(UMythicItemInstance *ItemInstance) override;
     virtual bool CanBeStackedWith(const UItemFragment *Other) const override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
@@ -85,7 +83,6 @@ public:
 private:
     bool HasServerAuthority() const;
     UMythicItemizationDataRegistrySubsystem *ResolveRegistry() const;
-    UMythicAffixApplicationComponent *ResolveApplicationComponent(UMythicItemInstance *ItemInstance) const;
     bool BuildSocketCandidates(const FGuid &SocketGuid, const FGuid &SourceGemItemGuid,
                                TConstArrayView<FRolledAffix> GemSnapshots,
                                TArray<FRolledAffix> &OutCandidates) const;
@@ -96,15 +93,7 @@ private:
                                    UMythicAffixApplicationComponent &Application);
     void RequestCanonicalSnapshotClosure(uint32 RequestRevision);
     void HandleCanonicalClosureReady(bool bSuccess, uint32 RequestRevision);
-    void RefreshOwningInventoryPresentation() const;
-
-    /** Cached permanent-stat application component used while the host item is equipped. */
-    UPROPERTY(Transient)
-    TObjectPtr<UMythicAffixApplicationComponent> ActiveApplicationComponent = nullptr;
-
-    /** True while the host item is equipped and socket mutations must reconcile permanent stats transactionally. */
-    UPROPERTY(Transient)
-    bool bItemActive = false;
+    void RefreshOwningInventoryPresentation(bool bReconcileAffixes = true) const;
 
     /** True while the typed definition closure for restored or replicated snapshots is loading. */
     UPROPERTY(Transient)

@@ -416,6 +416,7 @@ public:
     void NotifyItemInstanceUpdated(int32 SlotIndex, bool bReconcileAffixes = true);
 
     void ServerApplyArmorWear();
+    UMythicAffixApplicationComponent *ResolveAffixApplicationComponent() const;
 
 private:
     /** In slot order so simultaneous durability warnings retain the inventory's presentation order. */
@@ -438,7 +439,6 @@ protected:
 
     static bool CommitSlotMutationsTransactional(TConstArrayView<FStagedSlotMutation> Mutations);
     static bool ValidateFinalSlotLayout(TConstArrayView<FStagedSlotMutation> Mutations);
-    UMythicAffixApplicationComponent *ResolveAffixApplicationComponent() const;
 
     // Only the const presentation preflight may inspect client replicas. All mutation callers keep Authority.
     enum class ELocatorResolveMode : uint8 { Authority, ReplicatedPresentation };

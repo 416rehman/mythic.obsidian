@@ -1,5 +1,6 @@
 
 #include "DurabilityFragment.h"
+#include "TalentFragment.h"
 
 #include "Mythic.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -118,6 +119,9 @@ void UDurabilityFragment::NotifyBrokenStateChanged(bool bReconcileAffixes) const
     }
     if (UMythicInventoryComponent *Inventory = Inst->GetInventoryComponent();
         Inventory && Inst->GetSlot() != INDEX_NONE) {
+        for (UItemFragment *Fragment : Inst->GetFragmentsView()) {
+            if (auto *Talent = Cast<UTalentFragment>(Fragment)) Talent->RefreshWornTalents();
+        }
         Inventory->NotifyItemInstanceUpdated(Inst->GetSlot(), bReconcileAffixes);
     }
 }

@@ -2,9 +2,6 @@
 
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GameFramework/Controller.h"
-#include "GameFramework/Pawn.h"
-#include "GameFramework/PlayerState.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
 #include "Itemization/Affixes/MythicAffixRng.h"
@@ -224,38 +221,6 @@ UMythicItemizationDataRegistrySubsystem *USocketsFragment::ResolveRegistry() con
     const UWorld *World = GetWorld();
     const UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
     return GameInstance ? GameInstance->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
-}
-
-UMythicAffixApplicationComponent *USocketsFragment::ResolveApplicationComponent(
-    UMythicItemInstance *ItemInstance) const {
-    AActor *InventoryOwner = ItemInstance ? ItemInstance->GetInventoryOwner() : nullptr;
-    auto FindOnActor = [](AActor *Actor) -> UMythicAffixApplicationComponent * {
-        return Actor ? Actor->FindComponentByClass<UMythicAffixApplicationComponent>() : nullptr;
-    };
-    if (UMythicAffixApplicationComponent *Direct = FindOnActor(InventoryOwner)) {
-        return Direct;
-    }
-    if (APawn *Pawn = Cast<APawn>(InventoryOwner)) {
-        if (UMythicAffixApplicationComponent *OnState = FindOnActor(Pawn->GetPlayerState())) {
-            return OnState;
-        }
-        if (AController *Controller = Pawn->GetController()) {
-            if (UMythicAffixApplicationComponent *OnController = FindOnActor(Controller)) {
-                return OnController;
-            }
-            if (UMythicAffixApplicationComponent *OnState =
-                    FindOnActor(Controller->GetPlayerState<APlayerState>())) {
-                return OnState;
-            }
-        }
-    }
-    if (AController *Controller = Cast<AController>(InventoryOwner)) {
-        if (UMythicAffixApplicationComponent *OnState =
-                FindOnActor(Controller->GetPlayerState<APlayerState>())) {
-            return OnState;
-        }
-    }
-    return FindOnActor(InventoryOwner ? InventoryOwner->GetOwner() : nullptr);
 }
 
 FGuid USocketsFragment::DeriveSocketAffixRollGuid(const FGuid &HostItemGuid, const FGuid &SocketGuid,
@@ -543,15 +508,11 @@ bool USocketsFragment::ServerSocketGem(const int32 SocketIndex, const FGameplayT
         return false;
     }
 
-    if (bItemActive) {
-        UMythicAffixApplicationComponent *Application = ActiveApplicationComponent;
-        if (!Application) {
-            Application = ResolveApplicationComponent(GetOwningItemInstance());
-        }
+    if (auto *Host = GetOwningItemInstance(); Host && Host->CanApplyWornEffects()) {
+        auto *Application = Host->GetInventoryComponent()->ResolveAffixApplicationComponent();
         if (!Application || !ApplySnapshotsCommitLast(Candidates, *Application)) {
             return false;
         }
-        ActiveApplicationComponent = Application;
     }
 
     // Commit replicated/save state only after the active permanent-stat transaction succeeds.
@@ -560,7 +521,7 @@ bool USocketsFragment::ServerSocketGem(const int32 SocketIndex, const FGameplayT
     Socket.SocketedAffixSnapshots = MoveTemp(Candidates);
     Socket.bFilled = true;
     SocketStates.MarkItemDirty(Socket);
-    RefreshOwningInventoryPresentation();
+    RefreshOwningInventoryPresentation(false);
     return true;
 }
 
@@ -573,15 +534,11 @@ FGameplayTag USocketsFragment::ServerUnsocketGem(const int32 SocketIndex) {
     if (!Socket.bFilled) {
         return FGameplayTag();
     }
-    if (bItemActive) {
-        UMythicAffixApplicationComponent *Application = ActiveApplicationComponent;
-        if (!Application) {
-            Application = ResolveApplicationComponent(GetOwningItemInstance());
-        }
+    if (auto *Host = GetOwningItemInstance(); Host && Host->CanApplyWornEffects()) {
+        auto *Application = Host->GetInventoryComponent()->ResolveAffixApplicationComponent();
         if (!Application || !RemoveSnapshotsCommitLast(Socket.SocketedAffixSnapshots, *Application)) {
             return FGameplayTag();
         }
-        ActiveApplicationComponent = Application;
     }
 
     const FGameplayTag RemovedGemType = Socket.SocketedGemType;
@@ -590,7 +547,7 @@ FGameplayTag USocketsFragment::ServerUnsocketGem(const int32 SocketIndex) {
     Socket.SocketedAffixSnapshots.Reset();
     Socket.bFilled = false;
     SocketStates.MarkItemDirty(Socket);
-    RefreshOwningInventoryPresentation();
+    RefreshOwningInventoryPresentation(false);
     return RemovedGemType;
 }
 
@@ -655,21 +612,6 @@ bool USocketsFragment::IsSocketFilled(const int32 SocketIndex) const {
     return false;
 }
 
-void USocketsFragment::OnItemActivated(UMythicItemInstance *ItemInstance) {
-    Super::OnItemActivated(ItemInstance);
-    if (!HasServerAuthority()) {
-        return;
-    }
-    bItemActive = true;
-    RequestRuntimeData();
-}
-
-void USocketsFragment::OnItemDeactivated(UMythicItemInstance *ItemInstance) {
-    Super::OnItemDeactivated(ItemInstance);
-    bItemActive = false;
-    ActiveApplicationComponent = nullptr;
-}
-
 bool USocketsFragment::CanBeStackedWith(const UItemFragment *Other) const {
     if (!Super::CanBeStackedWith(Other)) {
         return false;
@@ -697,10 +639,10 @@ void USocketsFragment::OnSocketStatesReplicated() {
     RefreshOwningInventoryPresentation();
 }
 
-void USocketsFragment::RefreshOwningInventoryPresentation() const {
+void USocketsFragment::RefreshOwningInventoryPresentation(bool bReconcileAffixes) const {
     if (UMythicItemInstance *Item = GetOwningItemInstance()) {
         if (UMythicInventoryComponent *Inventory = Item->GetInventoryComponent()) {
-            Inventory->NotifyItemInstanceUpdated(Item->GetSlot());
+            Inventory->NotifyItemInstanceUpdated(Item->GetSlot(), bReconcileAffixes);
         }
     }
 }

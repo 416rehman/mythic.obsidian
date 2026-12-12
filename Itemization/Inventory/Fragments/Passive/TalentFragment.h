@@ -137,11 +137,7 @@ public:
         REP_FRAGMENT_DATA(Talent)
     }
 
-    UFUNCTION(Server, Reliable)
-    void ServerHandleGrantAbility();
-
-    UFUNCTION(Server, Reliable)
-    void ServerRemoveAbility();
+    void RefreshWornTalents();
 
     virtual bool GetRolledAbilityValue(const FGameplayAbilitySpecHandle &Handle, const FGameplayTag &Parameter, float &OutValue) const override;
 
@@ -157,4 +153,8 @@ public:
 
         return false;
     }
+
+private:
+    void ReconcileTalents(bool bWorn);
+    bool bLoadingDefinitions = false;
 };
