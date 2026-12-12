@@ -16,6 +16,10 @@
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
+#include "GameplayEffect.h"
+#include "Tests/Combat/MythicAbilityCombatFixture.h"
 #include "GameplayTagContainer.h"
 #include "GameplayTagsManager.h"
 #include "Interfaces/IPluginManager.h"
@@ -657,6 +661,53 @@ bool FMythicArchUniqueIdsTest::RunTest(const FString &Parameters) {
     AddInfo(FString::Printf(TEXT("%d Mythic data assets checked, %d loaded for Id properties, %d distinct identities."),
                             Assets.Num(), Loaded, Distinct));
     Report.FailStaleEntries();
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSlowSourcesTest, "Mythic.Arch.GAS.SlowSources",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSlowSourcesTest::RunTest(const FString &) {
+    FAbilityCombatFixture Fixture;
+    const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Slow = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetSlowBuildupAttribute()) : nullptr;
+    if (!TestTrue(TEXT("the shipped Slow definition selects a gameplay effect"), Slow && Slow->EffectToApply)) {
+        return false;
+    }
+    auto *Target = Fixture.Combatant();
+    auto *First = Fixture.Combatant();
+    auto *Second = Fixture.Combatant();
+    const auto Apply = [&](const UAbilitySystemComponent &Source) {
+        auto *Actor = Source.GetAvatarActor();
+        return UMythicStatusRegistry::ApplyStatusEffect(Target, Slow, Actor, Actor);
+    };
+    if (!TestTrue(TEXT("a second applier does not prevent the first from stacking"), Apply(*First) && Apply(*Second) && Apply(*First))) {
+        return false;
+    }
+
+    FActiveGameplayEffectHandle FirstGroup;
+    FActiveGameplayEffectHandle SecondGroup;
+    for (const auto &Effect : &Target->GetActiveGameplayEffects()) {
+        if (Effect.Spec.GetEffectContext().GetSourceObject() != Slow) {
+            continue;
+        }
+        const auto *Source = Effect.Spec.GetEffectContext().GetOriginalInstigatorAbilitySystemComponent();
+        if (Source == First) {
+            FirstGroup = Effect.Handle;
+            TestEqual(TEXT("the first applier owns both rolls"), Effect.Spec.GetStackCount(), 2);
+        } else if (Source == Second) {
+            SecondGroup = Effect.Handle;
+            TestEqual(TEXT("the other applier keeps its own roll"), Effect.Spec.GetStackCount(), 1);
+        }
+    }
+    if (!TestTrue(TEXT("Slow groups are keyed by source ASC"), FirstGroup.IsValid() && SecondGroup.IsValid())) {
+        return false;
+    }
+    Target->RemoveActiveGameplayEffect(FirstGroup);
+    TestNotNull(TEXT("clearing one source preserves the other"), Target->GetActiveGameplayEffect(SecondGroup));
+    TestTrue(TEXT("Slow remains until the last source expires"), Target->HasMatchingGameplayTag(Slow->GrantedStateTag));
+    Target->RemoveActiveGameplayEffect(SecondGroup);
+    TestFalse(TEXT("the last removal releases control"), Target->HasMatchingGameplayTag(Slow->GrantedStateTag));
     return true;
 }
 

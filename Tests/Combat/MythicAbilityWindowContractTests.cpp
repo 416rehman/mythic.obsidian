@@ -1,5 +1,5 @@
 #include "Misc/AutomationTest.h"
-#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "Tests/Combat/MythicAbilityCombatFixture.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -34,21 +34,6 @@
 #include "World/Entity/MythicEntityPresentationTags.h"
 
 namespace {
-struct FAbilityCombatFixture {
-    UGameInstance* Game=NewObject<UGameInstance>(GEngine);
-    UWorld* World=nullptr;
-    FAbilityCombatFixture() { Game->InitializeStandalone(); World=Game->GetWorld(); }
-    ~FAbilityCombatFixture() { DestroyOwnedAbilityTestWorld(Game); }
-    UMythicAbilitySystemComponent* Combatant(bool Defense=true) {
-        auto* Actor=World->SpawnActor<AActor>();
-        auto* ASC=NewObject<UMythicAbilitySystemComponent>(Actor);
-        Actor->AddInstanceComponent(ASC); ASC->RegisterComponent(); ASC->InitAbilityActorInfo(Actor,Actor);
-        ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Actor));
-        ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Actor));
-        if (Defense) ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Actor));
-        return ASC;
-    }
-};
 UGameplayEffect* AttributeEffect(FGameplayAttribute Attribute,float Amount,EGameplayEffectDurationType Duration=EGameplayEffectDurationType::Instant,EGameplayModOp::Type Op=EGameplayModOp::Additive) {
     auto* GE=NewObject<UGameplayEffect>(); GE->DurationPolicy=Duration;
     auto& Modifier=GE->Modifiers.AddDefaulted_GetRef(); Modifier.Attribute=Attribute;
@@ -245,53 +230,6 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
         TestEqual(*Attribute.GetName(), ASC->GetNumericAttribute(Attribute), 0.0f);
     }
     AddInfo(FString::Printf(TEXT("Checked %d status buildup attributes."), Buildups.Num()));
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSlowSourcesTest, "Mythic.Arch.GAS.SlowSources",
-                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicSlowSourcesTest::RunTest(const FString &) {
-    FAbilityCombatFixture Fixture;
-    const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Slow = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetSlowBuildupAttribute()) : nullptr;
-    if (!TestTrue(TEXT("the shipped Slow definition selects a gameplay effect"), Slow && Slow->EffectToApply)) {
-        return false;
-    }
-    auto *Target = Fixture.Combatant();
-    auto *First = Fixture.Combatant();
-    auto *Second = Fixture.Combatant();
-    const auto Apply = [&](const UAbilitySystemComponent &Source) {
-        auto *Actor = Source.GetAvatarActor();
-        return UMythicStatusRegistry::ApplyStatusEffect(Target, Slow, Actor, Actor);
-    };
-    if (!TestTrue(TEXT("a second applier does not prevent the first from stacking"), Apply(*First) && Apply(*Second) && Apply(*First))) {
-        return false;
-    }
-
-    FActiveGameplayEffectHandle FirstGroup;
-    FActiveGameplayEffectHandle SecondGroup;
-    for (const auto &Effect : &Target->GetActiveGameplayEffects()) {
-        if (Effect.Spec.GetEffectContext().GetSourceObject() != Slow) {
-            continue;
-        }
-        const auto *Source = Effect.Spec.GetEffectContext().GetOriginalInstigatorAbilitySystemComponent();
-        if (Source == First) {
-            FirstGroup = Effect.Handle;
-            TestEqual(TEXT("the first applier owns both rolls"), Effect.Spec.GetStackCount(), 2);
-        } else if (Source == Second) {
-            SecondGroup = Effect.Handle;
-            TestEqual(TEXT("the other applier keeps its own roll"), Effect.Spec.GetStackCount(), 1);
-        }
-    }
-    if (!TestTrue(TEXT("Slow groups are keyed by source ASC"), FirstGroup.IsValid() && SecondGroup.IsValid())) {
-        return false;
-    }
-    Target->RemoveActiveGameplayEffect(FirstGroup);
-    TestNotNull(TEXT("clearing one source preserves the other"), Target->GetActiveGameplayEffect(SecondGroup));
-    TestTrue(TEXT("Slow remains until the last source expires"), Target->HasMatchingGameplayTag(Slow->GrantedStateTag));
-    Target->RemoveActiveGameplayEffect(SecondGroup);
-    TestFalse(TEXT("the last removal releases control"), Target->HasMatchingGameplayTag(Slow->GrantedStateTag));
     return true;
 }
 
