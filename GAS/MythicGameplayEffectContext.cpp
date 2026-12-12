@@ -216,7 +216,6 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         REP_IsFreeze,
         REP_IsTerrify,
         REP_IsDodged,
-        REP_ApplierPlayerKey,
         REP_ShieldAbsorbed,
         REP_RuneHit,
         REP_Origin,
@@ -285,9 +284,6 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         if (bDodged) {
             RepBits |= 1 << REP_IsDodged;
         }
-        if (!ApplierPlayerKey.IsEmpty()) {
-            RepBits |= 1 << REP_ApplierPlayerKey;
-        }
         if (ShieldAbsorbed > 0.0f) {
             RepBits |= 1 << REP_ShieldAbsorbed;
         }
@@ -317,7 +313,6 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         bFreeze = false;
         bTerrify = false;
         bDodged = false;
-        ApplierPlayerKey.Reset();
         ShieldAbsorbed = 0.0f;
         BonusDamageMultiplier = 1.0f;
         HitTags.Reset();
@@ -384,9 +379,6 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
     }
     if (RepBits & (1 << REP_IsDodged)) {
         Ar << bDodged;
-    }
-    if (RepBits & (1 << REP_ApplierPlayerKey)) {
-        Ar << ApplierPlayerKey;
     }
     if (RepBits & (1 << REP_ShieldAbsorbed)) {
         Ar << ShieldAbsorbed;

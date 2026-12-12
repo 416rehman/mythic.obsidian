@@ -13,6 +13,7 @@
 #include "GameplayEffect.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Abilities/MythicAbilityRollSource.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -32,30 +33,22 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, "SetByC
                                "Snapshotted aggregate control strength handed to a control status effect");
 
 namespace {
-const FActiveGameplayEffect *FindActiveStatusStack(const UAbilitySystemComponent *TargetASC,
+const FActiveGameplayEffect *FindActiveStatusStack(const UAbilitySystemComponent &TargetASC,
                                                   const UMythicStatusEffectDefinition *Definition,
+                                                  const UGameplayEffect &EffectCDO,
                                                   const UAbilitySystemComponent *SourceASC) {
-    const UGameplayEffect *EffectCDO = Definition && Definition->EffectToApply
-                                           ? Definition->EffectToApply.GetDefaultObject()
-                                           : nullptr;
-    const EGameplayEffectStackingType StackingType = EffectCDO
-                                                         ? EffectCDO->GetStackingType()
-                                                         : EGameplayEffectStackingType::None;
-    if (!TargetASC || !EffectCDO || StackingType == EGameplayEffectStackingType::None
-        || (StackingType == EGameplayEffectStackingType::AggregateBySource && !SourceASC)) {
+    const EGameplayEffectStackingType StackingType = EffectCDO.GetStackingType();
+    if (StackingType == EGameplayEffectStackingType::None) {
         return nullptr;
     }
 
-    for (const FActiveGameplayEffectHandle &Handle : TargetASC->GetActiveEffects(FGameplayEffectQuery())) {
-        const FActiveGameplayEffect *ActiveEffect = TargetASC->GetActiveGameplayEffect(Handle);
-        if (!ActiveEffect) {
+    for (const FActiveGameplayEffect &Effect : &TargetASC.GetActiveGameplayEffects()) {
+        if (Effect.Spec.Def != &EffectCDO || Effect.Spec.GetEffectContext().GetSourceObject() != Definition) {
             continue;
         }
-        const bool bMatchingSource = StackingType != EGameplayEffectStackingType::AggregateBySource
-            || ActiveEffect->Spec.GetEffectContext().GetOriginalInstigatorAbilitySystemComponent() == SourceASC;
-        if (ActiveEffect->Spec.Def == EffectCDO && bMatchingSource
-            && ActiveEffect->Spec.GetEffectContext().GetSourceObject() == Definition) {
-            return ActiveEffect;
+        if (StackingType != EGameplayEffectStackingType::AggregateBySource
+            || Effect.Spec.GetEffectContext().GetOriginalInstigatorAbilitySystemComponent() == SourceASC) {
+            return &Effect;
         }
     }
     return nullptr;
@@ -74,6 +67,7 @@ void UMythicStatusRegistry::Deinitialize() {
         StatusIconResidency.Reset();
     }
     StatusByType.Reset();
+    StatusByBuildup.Reset();
     Library = nullptr;
     bIndexed = false;
     Super::Deinitialize();
@@ -84,10 +78,9 @@ void UMythicStatusRegistry::BuildIndex() {
         return;
     }
     bIndexed = true;
-    StatusByType.Reset();
 
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    if (!Settings || Settings->StatusEffectLibrary.IsNull()) {
+    if (Settings->StatusEffectLibrary.IsNull()) {
         UE_LOG(Myth, Warning, TEXT("StatusRegistry: no StatusEffectLibrary configured — no status effect can be applied."));
         return;
     }
@@ -102,6 +95,8 @@ void UMythicStatusRegistry::BuildIndex() {
     }
 
     TArray<FSoftObjectPath> IconPaths;
+    StatusByType.Reserve(Library->Statuses.Num());
+    StatusByBuildup.Reserve(Library->Statuses.Num());
     IconPaths.Reserve(Library->Statuses.Num());
     for (UMythicStatusEffectDefinition *Definition : Library->Statuses) {
         if (!Definition) {
@@ -117,6 +112,9 @@ void UMythicStatusRegistry::BuildIndex() {
             continue;
         }
         StatusByType.Add(Definition->StatusType, Definition);
+        if (Definition->BuildupAttribute.IsValid()) {
+            StatusByBuildup.FindOrAdd(Definition->BuildupAttribute, Definition);
+        }
         const FSoftObjectPath IconPath = Definition->Icon.ToSoftObjectPath();
         if (IconPath.IsValid()) {
             IconPaths.AddUnique(IconPath);
@@ -140,15 +138,7 @@ UMythicStatusEffectDefinition *UMythicStatusRegistry::FindStatus(FGameplayTag St
 
 UMythicStatusEffectDefinition *UMythicStatusRegistry::FindStatusByBuildupAttribute(const FGameplayAttribute &BuildupAttribute) const {
     EnsureIndexed();
-    if (!BuildupAttribute.IsValid()) {
-        return nullptr;
-    }
-    for (const TPair<FGameplayTag, TObjectPtr<UMythicStatusEffectDefinition>> &Pair : StatusByType) {
-        if (Pair.Value && Pair.Value->BuildupAttribute == BuildupAttribute) {
-            return Pair.Value;
-        }
-    }
-    return nullptr;
+    return StatusByBuildup.FindRef(BuildupAttribute);
 }
 
 TArray<UMythicStatusEffectDefinition *> UMythicStatusRegistry::GetAllStatuses() const {
@@ -225,105 +215,126 @@ float UMythicStatusRegistry::RollScaledMagnitude(const FRollDefinition &Range, i
     return FMath::Max(0.0f, Rolled * FMath::Max(0.0f, SourceMultiplier));
 }
 
-bool UMythicStatusRegistry::TryReadApplierStat(const AActor *Instigator, const FGameplayAttribute &Attribute, float &OutRaw, const FGameplayEffectContextHandle& SourceContext) {
-    OutRaw = 0.0f;
-    const auto* Source=FMythicGameplayEffectContext::ExtractEffectContext(SourceContext);
-    if (Source && Source->ActionSnapshot && Source->ActionSnapshot->Source) {
-        FGameplayTagContainer SourceTags=Source->ActionSnapshot->Source->StateTags; SourceTags.AppendTags(Source->ActionFacets); SourceTags.AddTag(GAS_ABILITY_TYPE_SKILL);
-        FGameplayTagContainer TargetTags;
-        const AActor* Target=SourceContext.GetHitResult() ? SourceContext.GetHitResult()->GetActor() : nullptr;
-        if (const auto* TargetASC=UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target)) TargetASC->GetOwnedGameplayTags(TargetTags);
-        return Source->ActionSnapshot->Source->EvaluateStat(Attribute,SourceTags,&TargetTags,OutRaw);
-    }
-    if (!Attribute.IsValid()) {
-        return false;
-    }
-    const UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Instigator);
-    // An applier without the stat is not an applier with zero of it. Traps, hazards and scripted sources have no
-    // ability system at all, and must inflict the authored band rather than nothing.
-    if (!ASC || !ASC->HasAttributeSetForAttribute(Attribute)) {
-        return false;
-    }
-    OutRaw = ASC->GetNumericAttribute(Attribute);
-    return true;
-}
-
-float UMythicStatusRegistry::ResolveApplierMultiplier(const AActor *Instigator, const FGameplayAttribute &Attribute, const FGameplayEffectContextHandle& SourceContext) {
-    float Raw = 0.0f;
-    if (!TryReadApplierStat(Instigator, Attribute, Raw, SourceContext)) {
-        return 1.0f;
-    }
-    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    return Settings ? FMythicStatDiminishingRules::Apply(Settings->StatDiminishing, Attribute, Raw)
-                    : FMath::Max(0.0f, Raw);
-}
-
-float UMythicStatusRegistry::ResolveApplierBonus(const AActor *Instigator, const FGameplayAttribute &Attribute, const FGameplayEffectContextHandle& SourceContext) {
-    float Raw = 0.0f;
-    if (!TryReadApplierStat(Instigator, Attribute, Raw, SourceContext)) {
-        return 1.0f;
-    }
-    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    return Settings ? FMythicStatDiminishingRules::ApplyToBonus(Settings->StatDiminishing, Attribute, Raw)
-                    : 1.0f + FMath::Max(0.0f, Raw);
-}
-
-float UMythicStatusRegistry::ResolveApplierPowerMultiplier(const AActor *Instigator, const FGameplayEffectContextHandle& SourceContext) {
-    float Power = 0.0f;
-    if (!TryReadApplierStat(Instigator, UMythicAttributeSet_Offense::GetPowerAttribute(), Power, SourceContext)) {
-        return 1.0f;
-    }
-    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    if (!Settings) {
-        return 1.0f;
-    }
-    // Ride the authored Power -> weapon-damage contribution, so a status's base damage scales with Power exactly as a
-    // weapon roll does - one curve for a designer to tune, and no second convention for Power to drift against.
-    return FMythicStatContributionRules::ApplyToBase(
-        Settings->StatContributions.Contributions, UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 1.0f,
-        [Instigator,&SourceContext](const FGameplayAttribute &Attr) -> float {
-            float Value=0; TryReadApplierStat(Instigator,Attr,Value,SourceContext); return Value;
-        });
-}
-
 namespace {
-// Walks the active control-status handles of one kind and folds their already-snapshotted aggregates into a single
-// ready-to-multiply factor. Handles with no authored band are ignored; the caller substitutes the pre-band constant
-// only when none carries an aggregate, so untuned content preserves its flat behaviour.
+class FStatusApplierStats {
+public:
+    FStatusApplierStats(const AActor *Instigator, const FGameplayEffectContextHandle &Context,
+                        const UAbilitySystemComponent *ResolvedASC = nullptr) {
+        const auto *Source = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+        if (Source && Source->ActionSnapshot && Source->ActionSnapshot->Source) {
+            Snapshot = Source->ActionSnapshot->Source.Get();
+            SourceTags = &Snapshot->GetEvaluationTags(Source->ActionFacets, Scratch);
+            if (const FHitResult *Hit = Context.GetHitResult()) {
+                if (const auto *Target = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Hit->GetActor())) {
+                    TargetTags = &Target->GetOwnedGameplayTags();
+                }
+            }
+        } else if (Instigator) {
+            ASC = ResolvedASC ? ResolvedASC : UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Instigator);
+        }
+    }
+
+    bool Read(const FGameplayAttribute &Attribute, float &OutRaw) const {
+        OutRaw = 0.0f;
+        if (Snapshot) {
+            return Snapshot->EvaluateStat(Attribute, *SourceTags, TargetTags, OutRaw);
+        }
+        // A missing multiplier must leave a hazard's authored roll intact.
+        if (!ASC || !Attribute.IsValid() || !ASC->HasAttributeSetForAttribute(Attribute)) {
+            return false;
+        }
+        OutRaw = ASC->GetNumericAttribute(Attribute);
+        return true;
+    }
+
+    float Multiplier(const FGameplayAttribute &Attribute) const {
+        float Raw;
+        return Read(Attribute, Raw) ? FMythicStatDiminishingRules::Apply(Settings->StatDiminishing, Attribute, Raw) : 1.0f;
+    }
+
+    float Bonus(const FGameplayAttribute &Attribute) const {
+        float Raw;
+        return Read(Attribute, Raw) ? FMythicStatDiminishingRules::ApplyToBonus(Settings->StatDiminishing, Attribute, Raw) : 1.0f;
+    }
+
+    float PowerMultiplier() const {
+        const FGameplayAttribute &Power = UMythicAttributeSet_Offense::GetPowerAttribute();
+        float Value;
+        if (!Read(Power, Value)) {
+            return 1.0f;
+        }
+        return FMythicStatContributionRules::ApplyToBase(
+            Settings->StatContributions.Contributions, UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 1.0f,
+            [&](const FGameplayAttribute &Attribute) {
+                if (Attribute == Power) {
+                    return Value;
+                }
+                float Other;
+                Read(Attribute, Other);
+                return Other;
+            });
+    }
+
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
+
+private:
+    const UAbilitySystemComponent *ASC = nullptr;
+    const FMythicAbilityActionSource *Snapshot = nullptr;
+    FGameplayTagContainer Scratch;
+    const FGameplayTagContainer *SourceTags = nullptr;
+    const FGameplayTagContainer *TargetTags = &FGameplayTagContainer::EmptyContainer;
+};
+
 float CombineControlMagnitudes(const UAbilitySystemComponent *ASC, const FGameplayTag &StateTag, float FallbackMagnitude, bool bBonus) {
     if (!ASC || !StateTag.IsValid()) {
         return 1.0f;
     }
-    const FGameplayEffectQuery Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(FGameplayTagContainer(StateTag));
-    const TArray<FActiveGameplayEffectHandle> Handles = ASC->GetActiveEffects(Query);
-    if (Handles.Num() == 0) {
-        return 1.0f;
-    }
-
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
+    const auto Factor = [Settings, bBonus](float Magnitude) {
+        const float Value = FMath::Max(0.0f, Magnitude);
+        return bBonus ? 1.0f + Value : 1.0f - FMath::Min(Value, Settings->MaxControlReduction);
+    };
     float Combined = 1.0f;
+    bool bMatched = false;
     bool bAnyAuthored = false;
-    for (const FActiveGameplayEffectHandle &Handle : Handles) {
-        const FActiveGameplayEffect *Effect = ASC->GetActiveGameplayEffect(Handle);
-        if (!Effect) {
+    for (const FActiveGameplayEffect &Effect : &ASC->GetActiveGameplayEffects()) {
+        const FGameplayEffectSpec &Spec = Effect.Spec;
+        // GAS owning-tag queries include both asset and granted tags, including runtime additions.
+        if (!Spec.Def || !(Spec.Def->GetGrantedTags().HasTag(StateTag) || Spec.DynamicGrantedTags.HasTag(StateTag)
+            || Spec.Def->GetAssetTags().HasTag(StateTag) || Spec.GetDynamicAssetTags().HasTag(StateTag))) {
             continue;
         }
-        const float Mag = Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.0f);
-        if (Mag < 0.0f) {
-            continue;
+        bMatched = true;
+        const float Magnitude = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.0f);
+        if (Magnitude >= 0.0f) {
+            bAnyAuthored = true;
+            Combined *= Factor(Magnitude);
         }
-        bAnyAuthored = true;
-        const float Clamped = FMath::Max(0.0f, Mag);
-        // One application can never fully stop on its own; the stacked product is floored below.
-        Combined *= bBonus ? (1.0f + Clamped) : (1.0f - FMath::Min(Clamped, 0.95f));
     }
-
     if (!bAnyAuthored) {
-        const float Base = FMath::Max(0.0f, FallbackMagnitude);
-        return bBonus ? (1.0f + Base) : FMath::Max(0.0f, 1.0f - FMath::Min(Base, 0.95f));
+        return bMatched ? Factor(FallbackMagnitude) : 1.0f;
     }
-    // A slow stack, however deep, always leaves the target a sliver of movement.
-    return bBonus ? Combined : FMath::Max(0.05f, Combined);
+    return bBonus ? Combined : FMath::Max(Settings->MinControlMultiplier, Combined);
 }
+}
+
+bool UMythicStatusRegistry::TryReadApplierStat(const AActor *Instigator, const FGameplayAttribute &Attribute,
+                                               float &OutRaw, const FGameplayEffectContextHandle &SourceContext) {
+    return FStatusApplierStats(Instigator, SourceContext).Read(Attribute, OutRaw);
+}
+
+float UMythicStatusRegistry::ResolveApplierMultiplier(const AActor *Instigator, const FGameplayAttribute &Attribute,
+                                                      const FGameplayEffectContextHandle &SourceContext) {
+    return FStatusApplierStats(Instigator, SourceContext).Multiplier(Attribute);
+}
+
+float UMythicStatusRegistry::ResolveApplierBonus(const AActor *Instigator, const FGameplayAttribute &Attribute,
+                                                 const FGameplayEffectContextHandle &SourceContext) {
+    return FStatusApplierStats(Instigator, SourceContext).Bonus(Attribute);
+}
+
+float UMythicStatusRegistry::ResolveApplierPowerMultiplier(const AActor *Instigator, const FGameplayEffectContextHandle &SourceContext) {
+    return FStatusApplierStats(Instigator, SourceContext).PowerMultiplier();
 }
 
 float UMythicStatusRegistry::GetControlReductionMultiplier(const UAbilitySystemComponent *TargetASC, FGameplayTag StateTag, float FallbackMagnitude) {
@@ -378,7 +389,7 @@ float UMythicStatusRegistry::ResolveStackedControlMagnitude(
     const double ExistingFactor = bHasExisting
                                       ? 1.0 - static_cast<double>(FMath::Clamp(SafeExisting, 0.0f, 1.0f))
                                       : 1.0;
-    const double NewFactor = 1.0 - static_cast<double>(FMath::Min(SafeRoll, 0.95f));
+    const double NewFactor = 1.0 - static_cast<double>(FMath::Min(SafeRoll, GetDefault<UMythicCombatSettings>()->MaxControlReduction));
     return static_cast<float>(FMath::Clamp(1.0 - ExistingFactor * NewFactor, 0.0, 1.0));
 }
 
@@ -472,12 +483,11 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         return false;
     }
 
-    const UMythicCombatSettings *CombatSettings = GetDefault<UMythicCombatSettings>();
-    const float BaseDamage = CombatSettings ? CombatSettings->StatusBaseDamagePerTick : 3.0f;
-    const float BaseDuration = CombatSettings ? CombatSettings->StatusBaseDurationSeconds : 5.0f;
-
-    const UGameplayEffect *EffectCDO = Definition->EffectToApply.GetDefaultObject();
-    if (EffectCDO && EffectCDO->GetStackingType() == EGameplayEffectStackingType::AggregateBySource
+    const UGameplayEffect *EffectCDO = Spec.Data->Def.Get();
+    if (!EffectCDO) {
+        return false;
+    }
+    if (EffectCDO->GetStackingType() == EGameplayEffectStackingType::AggregateBySource
         && EffectCDO->bFactorInStackCount) {
         UE_LOG(Myth, Error,
                TEXT("StatusRegistry: %s aggregates rolled damage itself, but %s also factors StackCount. "
@@ -485,17 +495,16 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
                *Definition->GetName(), *EffectCDO->GetName());
         return false;
     }
-    const FActiveGameplayEffect *ExistingStack = FindActiveStatusStack(TargetASC, Definition, SourceASC);
+    const FActiveGameplayEffect *ExistingStack = FindActiveStatusStack(*TargetASC, Definition, *EffectCDO, SourceASC);
     const int32 ExistingStackCount = ExistingStack ? ExistingStack->Spec.GetStackCount() : 0;
-    const int32 StackLimit = EffectCDO ? EffectCDO->StackLimitCount : 0;
-
-    // Two applications differ by the roll AND by what the applier has stacked, so a poison build hits harder than
-    // a passer-by inflicting the same poison. The global scale is the one knob that moves every status at once, Power
-    // keeps the base pacing with the character, and the applier's per-status bonus rewards specialising into it.
-    const float DamageScale = (CombatSettings ? CombatSettings->StatusDamageScale : 1.0f)
-        * ResolveApplierPowerMultiplier(Instigator,SourceContext)
-        * ResolveApplierBonus(Instigator, Definition->BonusDamageAttribute,SourceContext);
+    const int32 StackLimit = EffectCDO->StackLimitCount;
     const bool bAtStackLimit = StackLimit > 0 && ExistingStackCount >= StackLimit;
+    const FStatusApplierStats Applier(Instigator, SourceContext, SourceASC);
+    const UMythicCombatSettings *CombatSettings = Applier.Settings;
+    const float BaseDamage = CombatSettings->StatusBaseDamagePerTick;
+    const float BaseDuration = CombatSettings->StatusBaseDurationSeconds;
+    const float DamageScale = bAtStackLimit ? 0.0f : CombatSettings->StatusDamageScale
+        * Applier.PowerMultiplier() * Applier.Bonus(Definition->BonusDamageAttribute);
     const float NewDamageRoll = bAtStackLimit
                                     ? 0.0f
                                     : RollMagnitudeOrBase(Definition->DamagePerTick, BaseDamage, DamageScale, FMath::FRand());
@@ -508,10 +517,9 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     if (Damage > 0.0f) {
         Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, Damage);
     }
-    const float DurationScale = (CombatSettings ? CombatSettings->StatusDurationScale : 1.0f)
-        * ResolveApplierMultiplier(Instigator, Definition->DurationMultiplierAttribute,SourceContext);
+    const float DurationScale = CombatSettings->StatusDurationScale * Applier.Multiplier(Definition->DurationMultiplierAttribute);
     const float Duration = FMath::IsFinite(DurationOverride) && DurationOverride>0
-        ? FMath::Clamp(DurationOverride*DurationScale,0.01f,120.0f)
+        ? FMath::Clamp(DurationOverride * DurationScale, CombatSettings->MinStatusDurationSeconds, CombatSettings->MaxStatusDurationSeconds)
         : RollMagnitudeOrBase(Definition->DurationSeconds, BaseDuration, DurationScale, FMath::FRand());
     if (Duration > 0.0f) {
         Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DURATION, Duration);
@@ -522,7 +530,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     // nothing regresses before content is tuned. Consumers apply their own bound (a slow can never reach a full stop).
     const bool bControlAuthored = Definition->ControlMagnitude.Min > 0.0f || Definition->ControlMagnitude.Max > 0.0f;
     if (bControlAuthored) {
-        const float ControlScale = ResolveApplierBonus(Instigator, Definition->ControlMagnitudeAttribute,SourceContext);
+        const float ControlScale = bAtStackLimit ? 0.0f : Applier.Bonus(Definition->ControlMagnitudeAttribute);
         const float NewControlRoll = bAtStackLimit
                                          ? 0.0f
                                          : RollMagnitudeOrBase(
@@ -538,10 +546,11 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
 
     // Validate the complete payload before consuming another status or reserving a control trigger.
     Spec.Data->CaptureAttributeDataFromTarget(TargetASC);
-    if (!EffectCDO || !EffectCDO->CanApply(TargetASC->GetActiveGameplayEffects(),*Spec.Data.Get())) return false;
-    auto* Defense=const_cast<UMythicAttributeSet_Defense*>(TargetASC->GetSet<UMythicAttributeSet_Defense>());
+    if (!EffectCDO->CanApply(TargetASC->GetActiveGameplayEffects(),*Spec.Data.Get())) return false;
+    UMythicAttributeSet_Defense *Defense = nullptr;
     TOptional<FMythicCcTrackState> PreviousControl;
     if (Definition->bHardCrowdControl) {
+        Defense = const_cast<UMythicAttributeSet_Defense *>(TargetASC->GetSet<UMythicAttributeSet_Defense>());
         if (!Defense) return false;
         if (const auto* Previous=Defense->CcHardTrackStates.Find(Definition->StatusType)) PreviousControl=*Previous;
         if (!Defense->TryAdmitHardCrowdControl(Definition->StatusType,Instigator,Causer)) return false;
@@ -575,7 +584,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         return false;
     }
     RunReaction();
-    FGameplayEventData ApplyEvent; ApplyEvent.EventTag=FGameplayTag::RequestGameplayTag(TEXT("Event.ApplyStatus")); ApplyEvent.Instigator=Instigator;
+    FGameplayEventData ApplyEvent; ApplyEvent.EventTag=TAG_Event_ApplyStatus; ApplyEvent.Instigator=Instigator;
     ApplyEvent.Target=TargetASC->GetAvatarActor(); ApplyEvent.EventMagnitude=1; ApplyEvent.OptionalObject=Definition; ApplyEvent.ContextHandle=Context;
     TargetASC->HandleGameplayEvent(ApplyEvent.EventTag,&ApplyEvent);
     PlayStatusCue(TargetASC, Definition->OnsetCueTag);

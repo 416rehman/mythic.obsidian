@@ -144,6 +144,9 @@ private:
     UPROPERTY(Transient)
     TMap<FGameplayTag, TObjectPtr<UMythicStatusEffectDefinition>> StatusByType;
 
+    UPROPERTY(Transient)
+    TMap<FGameplayAttribute, TObjectPtr<UMythicStatusEffectDefinition>> StatusByBuildup;
+
     /** Bounded game-instance residency handle for the canonical status icon set used by all HUD surfaces. */
     TSharedPtr<FStreamableHandle> StatusIconResidency;
 };

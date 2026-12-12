@@ -28,7 +28,6 @@
 #include "Engine/World.h"
 #include "Player/MythicPlayerController.h"
 #include "GameFramework/Pawn.h"
-#include "AbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Settings/MythicCombatSettings.h"
 #include "GAS/MythicStatDiminishing.h"
@@ -215,18 +214,7 @@ bool UMythicDamageApplication::IsSourceAttribute(const FGameplayAttribute& Attri
 }
 
 void UMythicDamageApplication::CaptureActionAttributes(const UAbilitySystemComponent* ASC,FMythicAbilityActionSource& Out) const {
-    if (!ASC) return;
-    Out.RetainEffectDefinitions(ASC);
-    for (const auto& Capture:RelevantAttributesToCapture) {
-        if (Capture.AttributeSource!=EGameplayEffectAttributeCaptureSource::Source || Out.Stats.Contains(Capture.AttributeToCapture)) continue;
-        const float Value=ASC->HasAttributeSetForAttribute(Capture.AttributeToCapture) ? ASC->GetNumericAttribute(Capture.AttributeToCapture) : 0;
-        Out.Stats.Add(Capture.AttributeToCapture,FMath::IsFinite(Value) ? Value : 0);
-        if (ASC->HasAttributeSetForAttribute(Capture.AttributeToCapture)) {
-            FGameplayEffectAttributeCaptureSpec Sealed(FGameplayEffectAttributeCaptureDefinition(Capture.AttributeToCapture,EGameplayEffectAttributeCaptureSource::Source,true));
-            const_cast<UAbilitySystemComponent*>(ASC)->CaptureAttributeForGameplayEffect(Sealed);
-            Out.Captures.Add(Capture.AttributeToCapture,Sealed);
-        }
-    }
+    Out.CaptureSourceAttributes(ASC, RelevantAttributesToCapture);
 }
 
 void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &ExecutionParams,
@@ -267,14 +255,10 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     }
 
     FGameplayTagContainer ActionEvaluationTags;
-    const FGameplayTagContainer* SourceStateTags=Spec->CapturedSourceTags.GetAggregatedTags();
-    if (MythicContext->ActionSnapshot && MythicContext->ActionSnapshot->Source) {
-        SourceStateTags=&MythicContext->ActionSnapshot->Source->StateTags;
-        ActionEvaluationTags=*SourceStateTags;
-        ActionEvaluationTags.AppendTags(MythicContext->ActionFacets);
-        ActionEvaluationTags.AddTag(GAS_ABILITY_TYPE_SKILL);
-    }
-    const FGameplayTagContainer *SourceTags = MythicContext->ActionSnapshot ? &ActionEvaluationTags : SourceStateTags;
+    const auto *ActionSource = MythicContext->ActionSnapshot ? MythicContext->ActionSnapshot->Source.Get() : nullptr;
+    const FGameplayTagContainer *SourceStateTags = ActionSource ? &ActionSource->StateTags : Spec->CapturedSourceTags.GetAggregatedTags();
+    const FGameplayTagContainer *SourceTags = ActionSource
+        ? &ActionSource->GetEvaluationTags(MythicContext->ActionFacets, ActionEvaluationTags) : SourceStateTags;
     const FGameplayTagContainer *TargetTags = Spec->CapturedTargetTags.GetAggregatedTags();
     if (MythicContext->ActionSnapshot) UMythicDamageCalculation::ResolveActionIntents(*MythicContext,TargetTags);
 
@@ -283,53 +267,23 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     EvaluateParameters.TargetTags = TargetTags;
     // Authoritative source attributes are sealed once at commit; defenses still evaluate on the recipient.
     const auto CaptureMagnitude=[&](const FGameplayEffectAttributeCaptureDefinition& Capture,const FAggregatorEvaluateParameters& Evaluation,float& Out) {
-        if (MythicContext->ActionSnapshot && MythicContext->ActionSnapshot->Source
-            && Capture.AttributeSource==EGameplayEffectAttributeCaptureSource::Source) {
-            const auto& Source=*MythicContext->ActionSnapshot->Source;
-            const auto& Tags=Evaluation.SourceTags ? *Evaluation.SourceTags : Source.StateTags;
-            return Source.EvaluateStat(Capture.AttributeToCapture,Tags,Evaluation.TargetTags,Out);
+        if (ActionSource && Capture.AttributeSource==EGameplayEffectAttributeCaptureSource::Source) {
+            return ActionSource->EvaluateStat(Capture.AttributeToCapture, *Evaluation.SourceTags, Evaluation.TargetTags, Out);
         }
         return ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(Capture,Evaluation,Out);
     };
 
-    const UWorld *World = TargetASC ? TargetASC->GetWorld() : nullptr;
+    const UWorld *World = TargetASC->GetWorld();
     const AMythicGameState *GS = World ? World->GetGameState<AMythicGameState>() : nullptr;
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
 
-    float Power = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().Power, EvaluateParameters, Power);
-    float DmgPerHit = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().DamagePerHit, EvaluateParameters, DmgPerHit);
-    float CriticalHitDamage = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().CriticalHitDamage, EvaluateParameters, CriticalHitDamage);
-    float BonusSkillDamage = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().BonusSkillDamage, EvaluateParameters, BonusSkillDamage);
-    float BonusSwordDamage = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().BonusSwordDamage, EvaluateParameters, BonusSwordDamage);
-    float BonusAxeDamage = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().BonusAxeDamage, EvaluateParameters, BonusAxeDamage);
-    float BonusDaggerDamage = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().BonusDaggerDamage, EvaluateParameters, BonusDaggerDamage);
-    float BonusSickleDamage = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().BonusSickleDamage, EvaluateParameters, BonusSickleDamage);
-    float BonusSpearDamage = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().BonusSpearDamage, EvaluateParameters, BonusSpearDamage);
-    float BonusHammerDamage = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().BonusHammerDamage, EvaluateParameters, BonusHammerDamage);
-    float IncreasedDamageToEnemiesUnderStatusEffects = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().IncreasedDamageToEnemiesUnderStatusEffects, EvaluateParameters,
-                                                               IncreasedDamageToEnemiesUnderStatusEffects);
-    float BonusDamageToSuperiorEnemies = 0.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().BonusDamageToSuperiorEnemies, EvaluateParameters,
-                                                               BonusDamageToSuperiorEnemies);
+    const auto &Statics = MythicDamageApplicationStatics();
     float OutgoingDamageMultiplier = 1.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().OutgoingDamageMultiplier, EvaluateParameters,
-                                                               OutgoingDamageMultiplier);
+    CaptureMagnitude(Statics.OutgoingDamageMultiplier, EvaluateParameters, OutgoingDamageMultiplier);
     OutgoingDamageMultiplier = FMath::Max(0.0f, OutgoingDamageMultiplier);
 
     float IncomingDamageMultiplier = 1.0f;
-    CaptureMagnitude(MythicDamageApplicationStatics().IncomingDamageMultiplier, EvaluateParameters,
-                                                               IncomingDamageMultiplier);
+    CaptureMagnitude(Statics.IncomingDamageMultiplier, EvaluateParameters, IncomingDamageMultiplier);
     IncomingDamageMultiplier = FMath::Max(0.0f, IncomingDamageMultiplier);
 
     /**
@@ -361,21 +315,21 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     FGameplayTagContainer AttackSourceTags;
     const UAttackFragment *ExactAttackSource = Cast<UAttackFragment>(
         Spec->GetEffectContext().GetSourceObject());
-    const FGameplayTagContainer DynamicWeaponTags =
-        Spec->GetDynamicAssetTags().Filter(
-            FGameplayTagContainer(ITEMIZATION_TYPE_EQUIPMENT_WEAPON));
+    const auto &DynamicTags = Spec->GetDynamicAssetTags();
     bool bAttackSourceInvalid = false;
     if (ExactAttackSource) {
         switch (UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
             ExactAttackSource)) {
-        case EMythicAttackSourceDomain::Weapon:
+        case EMythicAttackSourceDomain::Weapon: {
+            static const FGameplayTagContainer WeaponTypes(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
             bAttackSourceInvalid =
                 !MythicCombat::ResolveWeaponTypeTags(
                     ExactAttackSource, AttackSourceTags)
-                || DynamicWeaponTags != AttackSourceTags;
+                || DynamicTags.Filter(WeaponTypes) != AttackSourceTags;
             break;
+        }
         case EMythicAttackSourceDomain::HarvestTool:
-            bAttackSourceInvalid = !DynamicWeaponTags.IsEmpty();
+            bAttackSourceInvalid = DynamicTags.HasTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
             break;
         case EMythicAttackSourceDomain::Invalid:
         default:
@@ -386,7 +340,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     else {
         // Skill/status/environment sources legitimately have no AttackFragment. A weapon-tagged spec without its
         // exact fragment provenance is corrupt; never reconstruct identity from the owner's aggregated tags.
-        bAttackSourceInvalid = !DynamicWeaponTags.IsEmpty();
+        bAttackSourceInvalid = DynamicTags.HasTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
     }
     if (bAttackSourceInvalid) {
         MarkDamageExecutionAborted(OutExecutionOutput);
@@ -394,37 +348,21 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
                TEXT("DamageApplication:: attack source fragment and sealed dynamic weapon-class tags disagree"));
         return;
     }
+    float DmgPerHit = 0.0f;
+    CaptureMagnitude(Statics.DamagePerHit, EvaluateParameters, DmgPerHit);
     if (!MythicCombat::ResolveWeaponDamageProjection(
             DmgPerHit,
             AttackSourceTags,
-            [SourceASC, Power, BonusSwordDamage, BonusAxeDamage,
-             BonusDaggerDamage, BonusSickleDamage, BonusSpearDamage,
-             BonusHammerDamage](const FGameplayAttribute &Attribute) -> float {
-                // Power remains a captured magnitude so source/target tag evaluation is identical to the rest of
-                // this execution. Any future data-authored source feeding weapon damage is read from the same live
-                // source ASC instead of requiring a second hardcoded formula in combat and every presentation path.
-                if (Attribute == UMythicAttributeSet_Offense::GetPowerAttribute()) {
-                    return Power;
+            [&](const FGameplayAttribute &Attribute) -> float {
+                for (const auto *Capture : {&Statics.Power, &Statics.BonusSwordDamage, &Statics.BonusAxeDamage,
+                        &Statics.BonusDaggerDamage, &Statics.BonusSickleDamage, &Statics.BonusSpearDamage, &Statics.BonusHammerDamage}) {
+                    if (Capture->AttributeToCapture == Attribute) {
+                        float Value = 0.0f;
+                        CaptureMagnitude(*Capture, EvaluateParameters, Value);
+                        return Value;
+                    }
                 }
-                if (Attribute == UMythicAttributeSet_Offense::GetBonusSwordDamageAttribute()) {
-                    return BonusSwordDamage;
-                }
-                if (Attribute == UMythicAttributeSet_Offense::GetBonusAxeDamageAttribute()) {
-                    return BonusAxeDamage;
-                }
-                if (Attribute == UMythicAttributeSet_Offense::GetBonusDaggerDamageAttribute()) {
-                    return BonusDaggerDamage;
-                }
-                if (Attribute == UMythicAttributeSet_Offense::GetBonusSickleDamageAttribute()) {
-                    return BonusSickleDamage;
-                }
-                if (Attribute == UMythicAttributeSet_Offense::GetBonusSpearDamageAttribute()) {
-                    return BonusSpearDamage;
-                }
-                if (Attribute == UMythicAttributeSet_Offense::GetBonusHammerDamageAttribute()) {
-                    return BonusHammerDamage;
-                }
-                return SourceASC && Attribute.IsValid()
+                return Attribute.IsValid()
                     && SourceASC->HasAttributeSetForAttribute(Attribute)
                     ? SourceASC->GetNumericAttribute(Attribute) : 0.0f;
             },
@@ -438,14 +376,13 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         WeaponDamage.EffectiveMinimumDamage,
         WeaponDamage.EffectiveMaximumDamage);
     UE_LOG(Myth, Verbose,
-           TEXT("DamageApplication:: Damage %f from effective range (%f - %f, expected %f); base (%f - %f), Power %f, primary +%.1f%%, weapon class %s x%.3f"),
+           TEXT("DamageApplication:: Damage %f from effective range (%f - %f, expected %f); base (%f - %f), primary +%.1f%%, weapon class %s x%.3f"),
            FinalDamage,
            WeaponDamage.EffectiveMinimumDamage,
            WeaponDamage.EffectiveMaximumDamage,
            WeaponDamage.EffectiveAverageDamage,
            WeaponDamage.BaseMinimumDamage,
            WeaponDamage.BaseMaximumDamage,
-           Power,
            WeaponDamage.PrimaryStatBonusFraction * 100.0f,
            *WeaponDamage.WeaponClassTag.ToString(),
            WeaponDamage.WeaponClassBonusMultiplier);
@@ -458,6 +395,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     };
 
     if (MythicContext->IsCriticalHit()) {
+        float CriticalHitDamage = 0.0f;
+        CaptureMagnitude(Statics.CriticalHitDamage, EvaluateParameters, CriticalHitDamage);
         FinalDamage = FMath::Max(0.0f, FinalDamage * CurveBonus(UMythicAttributeSet_Offense::GetCriticalHitDamageAttribute(), CriticalHitDamage));
         UE_LOG(Myth, Verbose, TEXT("DamageApplication:: Critical hit! Damage increased by %f Percent"), CriticalHitDamage * 100.0f);
     }
@@ -487,48 +426,43 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
 
     static const FGameplayTag DebuffParent = GAS_DEBUFF;
 
-    if (TargetTags && IncreasedDamageToEnemiesUnderStatusEffects != 0.0f && DebuffParent.IsValid() && TargetTags->HasTag(DebuffParent)) {
-        FinalDamage = FMath::Max(0.0f, FinalDamage * CurveBonus(UMythicAttributeSet_Offense::GetIncreasedDamageToEnemiesUnderStatusEffectsAttribute(),
-                                                                IncreasedDamageToEnemiesUnderStatusEffects));
+    if (TargetTags && TargetTags->HasTag(DebuffParent)) {
+        float Bonus = 0.0f;
+        CaptureMagnitude(Statics.IncreasedDamageToEnemiesUnderStatusEffects, EvaluateParameters, Bonus);
+        if (Bonus != 0.0f) {
+            FinalDamage = FMath::Max(0.0f, FinalDamage * CurveBonus(Statics.IncreasedDamageToEnemiesUnderStatusEffects.AttributeToCapture, Bonus));
+        }
     }
 
     if (SourceStateTags && DebuffParent.IsValid() && SourceStateTags->HasTag(DebuffParent)) {
         float DecreasedDamageFromEnemiesUnderStatusEffects = 0.0f;
-        CaptureMagnitude(MythicDamageApplicationStatics().DecreasedDamageFromEnemiesUnderStatusEffects,
+        CaptureMagnitude(Statics.DecreasedDamageFromEnemiesUnderStatusEffects,
                                                                    EvaluateParameters, DecreasedDamageFromEnemiesUnderStatusEffects);
         if (DecreasedDamageFromEnemiesUnderStatusEffects > 0.0f) {
             FinalDamage = FMath::Max(0.0f, FinalDamage * FMath::Max(0.0f, 1.0f - DecreasedDamageFromEnemiesUnderStatusEffects));
         }
     }
 
-    if (SourceTags && BonusSkillDamage != 0.0f) {
-        const bool bIsSkillHit = SourceTags->HasTag(GAS_ABILITY_TYPE_SKILL);
-        // Curve the raw bonus, then hand the bent fraction to the (1+x) skill helper so stacked skill damage bends
-        // like every other stacked stat while ApplySkillDamageBonus keeps its own tested contract.
-        const float CurvedSkillBonus = CurveBonus(UMythicAttributeSet_Offense::GetBonusSkillDamageAttribute(), BonusSkillDamage) - 1.0f;
-        FinalDamage = ApplySkillDamageBonus(FinalDamage, bIsSkillHit, CurvedSkillBonus);
-    }
-
-    FGameplayTag SuperiorRoot = AI_TIER_SUPERIOR;
-    bool bIsSuperior = false;
-    if (TargetTags) {
-        for (const FGameplayTag& Tag : *TargetTags) {
-            if ((SuperiorRoot.IsValid() && Tag.MatchesTag(SuperiorRoot)) ||
-                Tag.MatchesTag(AI_TIER_ELITE) ||
-                Tag.MatchesTag(AI_TIER_CHAMPION) ||
-                Tag.MatchesTag(AI_TIER_BOSS)) {
-                bIsSuperior = true;
-                break;
-            }
+    if (SourceTags && SourceTags->HasTag(GAS_ABILITY_TYPE_SKILL)) {
+        float Bonus = 0.0f;
+        CaptureMagnitude(Statics.BonusSkillDamage, EvaluateParameters, Bonus);
+        if (Bonus != 0.0f) {
+            FinalDamage = ApplySkillDamageBonus(FinalDamage, true, CurveBonus(Statics.BonusSkillDamage.AttributeToCapture, Bonus) - 1.0f);
         }
     }
-    if (bIsSuperior && BonusDamageToSuperiorEnemies != 0.0f) {
-        FinalDamage = FMath::Max(0.0f, FinalDamage * CurveBonus(UMythicAttributeSet_Offense::GetBonusDamageToSuperiorEnemiesAttribute(),
-                                                                BonusDamageToSuperiorEnemies));
+
+    static const auto SuperiorTiers = FGameplayTagContainer::CreateFromArray(
+        TArray<FGameplayTag>{AI_TIER_SUPERIOR, AI_TIER_ELITE, AI_TIER_CHAMPION, AI_TIER_BOSS});
+    if (TargetTags && TargetTags->HasAny(SuperiorTiers)) {
+        float Bonus = 0.0f;
+        CaptureMagnitude(Statics.BonusDamageToSuperiorEnemies, EvaluateParameters, Bonus);
+        if (Bonus != 0.0f) {
+            FinalDamage = FMath::Max(0.0f, FinalDamage * CurveBonus(Statics.BonusDamageToSuperiorEnemies.AttributeToCapture, Bonus));
+        }
     }
 
-    if (const UMythicCombatSettings *CombatSettings = GetDefault<UMythicCombatSettings>()) {
-        const FMythicDamageComposeConfig &ComposeCfg = CombatSettings->DamageCompose;
+    {
+        const FMythicDamageComposeConfig &ComposeCfg = Settings->DamageCompose;
         if (ComposeCfg.IsConfigured()) {
             float SumIncreased = 0.0f;
             for (const FGameplayEffectAttributeCaptureDefinition &Def : IncreasedComposeCaptures) {
@@ -549,8 +483,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
 
     FGameplayTag ResolvedWeatherTag;
     FGameplayTag WeatherBonusStatusTag;
-    if (const UMythicCombatSettings *CombatSettings = GetDefault<UMythicCombatSettings>()) {
-        const FMythicWeatherCombatConfig &WeatherCfg = CombatSettings->WeatherCombat;
+    {
+        const FMythicWeatherCombatConfig &WeatherCfg = Settings->WeatherCombat;
         if (WeatherCfg.IsConfigured() && World) {
             if (const UGameInstance *GI = World->GetGameInstance()) {
                 if (const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
@@ -597,8 +531,6 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
                TEXT("DamageApplication:: non-finite composed damage - aborting damage and status execution"));
         return;
     }
-
-    auto &Statics = MythicDamageApplicationStatics();
 
     if (TargetTags && TargetTags->HasTag(GAS_BUFF_INVINCIBLE)) {
         MarkDamageExecutionAborted(OutExecutionOutput);

@@ -4,13 +4,10 @@
 #include "AbilitySystemComponent.h"
 
 #include "Mythic.h"
-#include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "Engine/World.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "Settings/MythicCombatSettings.h"
-#include "GameModes/GameState/MythicGameState.h"
 
 struct FMythicDamageCalcStatics {
     FGameplayEffectAttributeCaptureDefinition CriticalHitChance;
@@ -67,18 +64,7 @@ bool UMythicDamageCalculation::IsSourceAttribute(const FGameplayAttribute& Attri
 }
 
 void UMythicDamageCalculation::CaptureActionAttributes(const UAbilitySystemComponent* ASC,FMythicAbilityActionSource& Out) const {
-    if (!ASC) return;
-    Out.RetainEffectDefinitions(ASC);
-    for (const auto& Capture:RelevantAttributesToCapture) {
-        if (Capture.AttributeSource!=EGameplayEffectAttributeCaptureSource::Source || Out.Stats.Contains(Capture.AttributeToCapture)) continue;
-        const float Value=ASC->HasAttributeSetForAttribute(Capture.AttributeToCapture) ? ASC->GetNumericAttribute(Capture.AttributeToCapture) : 0;
-        Out.Stats.Add(Capture.AttributeToCapture,FMath::IsFinite(Value) ? Value : 0);
-        if (ASC->HasAttributeSetForAttribute(Capture.AttributeToCapture)) {
-            FGameplayEffectAttributeCaptureSpec Sealed(FGameplayEffectAttributeCaptureDefinition(Capture.AttributeToCapture,EGameplayEffectAttributeCaptureSource::Source,true));
-            const_cast<UAbilitySystemComponent*>(ASC)->CaptureAttributeForGameplayEffect(Sealed);
-            Out.Captures.Add(Capture.AttributeToCapture,Sealed);
-        }
-    }
+    Out.CaptureSourceAttributes(ASC, RelevantAttributesToCapture);
 }
 
 void UMythicDamageCalculation::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &ExecutionParams,
@@ -102,14 +88,7 @@ void UMythicDamageCalculation::Execute_Implementation(const FGameplayEffectCusto
     FAggregatorEvaluateParameters EvaluateParameters;
     EvaluateParameters.SourceTags = SourceTags;
     EvaluateParameters.TargetTags = TargetTags;
-    // Authoritative source attributes are sealed once at commit; defenses still evaluate on the recipient.
     const auto CaptureMagnitude=[&](const FGameplayEffectAttributeCaptureDefinition& Capture,const FAggregatorEvaluateParameters& Evaluation,float& Out) {
-        if (MythicContext->ActionSnapshot && MythicContext->ActionSnapshot->Source
-            && Capture.AttributeSource==EGameplayEffectAttributeCaptureSource::Source) {
-            const auto& Source=*MythicContext->ActionSnapshot->Source;
-            const auto& Tags=Evaluation.SourceTags ? *Evaluation.SourceTags : Source.StateTags;
-            return Source.EvaluateStat(Capture.AttributeToCapture,Tags,Evaluation.TargetTags,Out);
-        }
         return ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(Capture,Evaluation,Out);
     };
 
@@ -156,24 +135,24 @@ void UMythicDamageCalculation::Execute_Implementation(const FGameplayEffectCusto
 
 void UMythicDamageCalculation::ResolveActionIntents(FMythicGameplayEffectContext& Context,const FGameplayTagContainer* TargetTags) {
     if (!Context.ActionSnapshot || !Context.ActionSnapshot->Source) return;
-    const auto& Snapshot=*Context.ActionSnapshot; const auto& Source=*Snapshot.Source;
-    FGameplayTagContainer Tags=Source.StateTags; Tags.AppendTags(Snapshot.Facets); Tags.AddTag(GAS_ABILITY_TYPE_SKILL);
-    const auto& Defs=MythicDamageCalcStatics();
-    const FGameplayEffectAttributeCaptureDefinition Captures[]={Defs.CriticalHitChance,Defs.ApplyBurnOnHitChance,Defs.ApplyBleedOnHitChance,
-        Defs.ApplyPoisonOnHitChance,Defs.ApplySlowOnHitChance,Defs.ApplyFreezeOnHitChance,Defs.ApplyStunOnHitChance,Defs.ApplyWeakenOnHitChance,Defs.ApplyTerrifyOnHitChance};
-    bool Intent[9]={};
-    for (int32 Index=0;Index<9;++Index) {
-        float Chance=0; Source.EvaluateStat(Captures[Index].AttributeToCapture,Tags,TargetTags,Chance);
-        Chance=MythicCombat::DiminishProbability(Chance,GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap);
-        Intent[Index]=MythicCombat::RollSucceeds(Chance,Snapshot.IntentRolls[Index]);
-    }
-    if (!Context.HasIntentOverride(0)) Context.SetCalculatedCriticalHit(Intent[0]);
-    if (!Context.HasIntentOverride(1)) Context.SetCalculatedBurn(Intent[1]);
-    if (!Context.HasIntentOverride(2)) Context.SetCalculatedBleed(Intent[2]);
-    if (!Context.HasIntentOverride(3)) Context.SetCalculatedPoison(Intent[3]);
-    if (!Context.HasIntentOverride(4)) Context.SetCalculatedSlow(Intent[4]);
-    if (!Context.HasIntentOverride(5)) Context.SetCalculatedFreeze(Intent[5]);
-    if (!Context.HasIntentOverride(6)) Context.SetCalculatedStun(Intent[6]);
-    if (!Context.HasIntentOverride(7)) Context.SetCalculatedWeaken(Intent[7]);
-    if (!Context.HasIntentOverride(8)) Context.SetCalculatedTerrify(Intent[8]);
+    const auto &Snapshot = *Context.ActionSnapshot;
+    const auto &Source = *Snapshot.Source;
+    FGameplayTagContainer Scratch;
+    const auto &Tags = Source.GetEvaluationTags(Snapshot.Facets, Scratch);
+    const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
+    const auto &Defs = MythicDamageCalcStatics();
+    const auto Roll = [&](int32 Index, const FGameplayEffectAttributeCaptureDefinition &Capture) {
+        float Chance = 0.0f;
+        Source.EvaluateStat(Capture.AttributeToCapture, Tags, TargetTags, Chance);
+        return MythicCombat::RollSucceeds(MythicCombat::DiminishProbability(Chance, SoftCap), Snapshot.IntentRolls[Index]);
+    };
+    if (!Context.HasIntentOverride(0)) Context.SetCalculatedCriticalHit(Roll(0, Defs.CriticalHitChance));
+    if (!Context.HasIntentOverride(1)) Context.SetCalculatedBurn(Roll(1, Defs.ApplyBurnOnHitChance));
+    if (!Context.HasIntentOverride(2)) Context.SetCalculatedBleed(Roll(2, Defs.ApplyBleedOnHitChance));
+    if (!Context.HasIntentOverride(3)) Context.SetCalculatedPoison(Roll(3, Defs.ApplyPoisonOnHitChance));
+    if (!Context.HasIntentOverride(4)) Context.SetCalculatedSlow(Roll(4, Defs.ApplySlowOnHitChance));
+    if (!Context.HasIntentOverride(5)) Context.SetCalculatedFreeze(Roll(5, Defs.ApplyFreezeOnHitChance));
+    if (!Context.HasIntentOverride(6)) Context.SetCalculatedStun(Roll(6, Defs.ApplyStunOnHitChance));
+    if (!Context.HasIntentOverride(7)) Context.SetCalculatedWeaken(Roll(7, Defs.ApplyWeakenOnHitChance));
+    if (!Context.HasIntentOverride(8)) Context.SetCalculatedTerrify(Roll(8, Defs.ApplyTerrifyOnHitChance));
 }

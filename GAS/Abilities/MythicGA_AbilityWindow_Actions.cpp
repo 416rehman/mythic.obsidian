@@ -76,11 +76,11 @@ bool UMythicGA_AbilityWindow::CaptureActionSource() {
     for (const auto& Profile:ActionProfiles) {
         TMap<FGameplayAttribute,float> Bases;
         if (!UMythicAffixApplicationComponent::ResolveActionEquipmentBases(Equipment,Profile.Value.Facets,Classification,Source->StateTags,Bases)) { ActionSources.Reset(); return false; }
-        auto PerAction=MakeShared<FMythicAbilityActionSource>(*Source); PerAction->EquipmentBases=Bases;
-        FGameplayTagContainer EvaluationTags=Source->StateTags; EvaluationTags.AppendTags(Profile.Value.Facets); EvaluationTags.AddTag(GAS_ABILITY_TYPE_SKILL);
+        auto PerAction=MakeShared<FMythicAbilityActionSource>(*Source); PerAction->EquipmentBases=MoveTemp(Bases);
+        Source->GetEvaluationTags(Profile.Value.Facets, PerAction->EvaluationTags);
         for (auto& Stat:PerAction->Stats) {
             float Value=0;
-            if (PerAction->EvaluateStat(Stat.Key,EvaluationTags,nullptr,Value)) Stat.Value=Value;
+            if (PerAction->EvaluateStat(Stat.Key,PerAction->EvaluationTags,nullptr,Value)) Stat.Value=Value;
             else if (ASC->HasAttributeSetForAttribute(Stat.Key)) { ActionSources.Reset(); return false; }
         }
         ActionSources.Add(Profile.Key,PerAction);
@@ -171,7 +171,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyAbilityAction(AActor* T
     Context->bDamagePreDispatched = true;
     SourceASC->HandleGameplayEvent(GAS_EVENT_DMG_PRE,&Pre);
     if (Group->Activation!=ActivationId || !IsWindowAuthority() || !ActionGroups.Contains(ActionHandle) || !ValidTarget()) return Empty;
-    FGameplayEffectSpec Spec(*Group->Application.Data.Get()); Spec.SetContext(Occurrence);
+    FGameplayEffectSpec Spec(*Group->Application.Data.Get(), Occurrence);
     SourceASC->ApplyGameplayEffectSpecToTarget(Spec,TargetASC);
     const FMythicAbilityDamageResult Result=Context->ResolvedDamage;
     if (!Result.bAccepted || Result.bDodged || !Group->bStatusIntent || Group->Profile.StatusApplication==EMythicAbilityStatusApplication::None

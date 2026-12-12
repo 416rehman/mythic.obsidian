@@ -139,12 +139,13 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     }
 
 
-    if (const UObject *Src = ReturnSpec.EffectContextHandle.GetSourceObject()) {
+    if (const UObject *Src = ReturnSpec.EffectContextHandle.GetSourceObject(); Src && Src != GetCurrentSourceObject()) {
         if (const UItemFragment *SrcFragment = Cast<UItemFragment>(Src)) {
             if (UMythicItemInstance *WeaponInst = SrcFragment->GetOwningItemInstance()) {
                 FGameplayTagContainer TypeProbe;
                 WeaponInst->GetTypeProbe(TypeProbe);
-                const FGameplayTagContainer WeaponClassTags = TypeProbe.Filter(FGameplayTagContainer(ITEMIZATION_TYPE_EQUIPMENT_WEAPON));
+                static const FGameplayTagContainer WeaponTypes(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
+                const FGameplayTagContainer WeaponClassTags = TypeProbe.Filter(WeaponTypes);
                 if (!WeaponClassTags.IsEmpty()) {
                     if (ReturnSpec.DamageApplicationEffectSpec.IsValid() && ReturnSpec.DamageApplicationEffectSpec.Data.IsValid()) {
                         ReturnSpec.DamageApplicationEffectSpec.Data->AppendDynamicAssetTags(WeaponClassTags);
@@ -203,6 +204,7 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
         return AllEffects;
     }
 
+    AllEffects.Reserve(1 + ContainerSpec.TargetsHandle.Num());
     if (!ContainerSpec.DamageCalculationEffectSpec.IsValid()) {
         UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::ApplyDamageContainerSpec: ContainerSpec.DamageCalculationEffectSpec is null"));
     }
@@ -219,20 +221,17 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
             UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::ApplyDamageContainerSpec: ContainerSpec.DamageApplicationEffectSpec is null"));
         }
         else {
-            for (int32 i = 0; i < ContainerSpec.TargetsHandle.Data.Num(); ++i) {
-                if (!ContainerSpec.TargetsHandle.Data[i].IsValid() || !CanApplyDamageContainerTarget(*ContainerSpec.TargetsHandle.Data[i])) {
+            FGameplayAbilityTargetDataHandle SingleTarget;
+            for (const auto &Target : ContainerSpec.TargetsHandle.Data) {
+                if (!Target.IsValid() || !CanApplyDamageContainerTarget(*Target)) {
                     continue;
                 }
 
-                FGameplayEffectContextHandle PerTargetContext = ContainerSpec.EffectContextHandle.Duplicate();
-
-                FGameplayEffectSpecHandle PerTargetSpec(new FGameplayEffectSpec(*ContainerSpec.DamageApplicationEffectSpec.Data));
-                PerTargetSpec.Data->SetContext(PerTargetContext);
-
-                FGameplayAbilityTargetDataHandle SingleTarget;
-                SingleTarget.Data.Add(ContainerSpec.TargetsHandle.Data[i]);
-
-                AllEffects.Append(K2_ApplyGameplayEffectSpecToTarget(PerTargetSpec, SingleTarget));
+                // Dmg.Pre and earlier hits can change source tags. GAS already copies the spec and context per target.
+                ContainerSpec.DamageApplicationEffectSpec.Data->RecaptureSourceActorTags();
+                SingleTarget.Data.Reset();
+                SingleTarget.Data.Add(Target);
+                AllEffects.Append(K2_ApplyGameplayEffectSpecToTarget(ContainerSpec.DamageApplicationEffectSpec, SingleTarget));
             }
         }
     }
@@ -806,7 +805,8 @@ FGameplayTagContainer UMythicGameplayAbility::BuildAbilityContextTags() const {
             if (UMythicItemInstance *WeaponInst = SrcFragment->GetOwningItemInstance()) {
                 FGameplayTagContainer TypeProbe;
                 WeaponInst->GetTypeProbe(TypeProbe);
-                Out.AppendTags(TypeProbe.Filter(FGameplayTagContainer(ITEMIZATION_TYPE_EQUIPMENT_WEAPON)));
+                static const FGameplayTagContainer WeaponTypes(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
+                Out.AppendTags(TypeProbe.Filter(WeaponTypes));
             }
         }
     }

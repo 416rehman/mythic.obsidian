@@ -6,6 +6,7 @@
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
 
@@ -51,7 +52,8 @@ bool FMythicAbilityActionProfile::Validate(TArray<FText>& Errors) const {
     double Total=0;
     for (float Share:Shares) { if (!FMath::IsFinite(Share) || Share<=0 || Share>1) Fail(TEXT("invalid share")); Total+=Share; }
     if (!FMath::IsFinite(Total) || Total>1.00001) Fail(TEXT("shares cannot exceed the whole action budget"));
-    if (!FMath::IsFinite(StatusChance) || StatusChance<0 || StatusChance>1 || !FMath::IsFinite(StatusDuration) || StatusDuration<0 || StatusDuration>120) Fail(TEXT("invalid status chance or duration"));
+    if (!FMath::IsFinite(StatusChance) || StatusChance<0 || StatusChance>1 || !FMath::IsFinite(StatusDuration) || StatusDuration<0
+        || StatusDuration>GetDefault<UMythicCombatSettings>()->MaxStatusDurationSeconds) Fail(TEXT("invalid status chance or duration"));
     if (StatusApplication!=EMythicAbilityStatusApplication::None && !StatusType.IsValid()) Fail(TEXT("status work requires a canonical status ID"));
     if (StatusApplication==EMythicAbilityStatusApplication::Buildup && (!BuildupEffect || !FMath::IsFinite(BuildupAmount) || BuildupAmount<=0 || BuildupAmount>100000)) Fail(TEXT("buildup requires an effect and a finite positive budget"));
     if (StatusApplication==EMythicAbilityStatusApplication::Direct && Shares.Num()!=1) Fail(TEXT("direct status admission cannot be multiplied by projectile shares; use partitioned buildup"));
@@ -80,12 +82,34 @@ void FMythicAbilityActionSource::RetainEffectDefinitions(const UAbilitySystemCom
     if (!ASC || EffectDefinitions) return;
     auto Definitions=MakeShared<TArray<TStrongObjectPtr<const UGameplayEffect>>>();
     TSet<const UGameplayEffect*> Seen;
-    for (const auto Handle:ASC->GetActiveEffects(FGameplayEffectQuery())) {
-        const auto* Active=ASC->GetActiveGameplayEffect(Handle);
-        const auto* Definition=Active ? Active->Spec.Def.Get() : nullptr;
+    for (const FActiveGameplayEffect &Active : &ASC->GetActiveGameplayEffects()) {
+        const auto *Definition = Active.Spec.Def.Get();
         if (Definition && !Seen.Contains(Definition)) { Seen.Add(Definition); Definitions->Emplace(Definition); }
     }
     EffectDefinitions=Definitions;
+}
+
+void FMythicAbilityActionSource::CaptureSourceAttributes(const UAbilitySystemComponent *ASC,
+                                                       TConstArrayView<FGameplayEffectAttributeCaptureDefinition> Definitions) {
+    if (!ASC) {
+        return;
+    }
+    RetainEffectDefinitions(ASC);
+    for (const auto &Definition : Definitions) {
+        const FGameplayAttribute &Attribute = Definition.AttributeToCapture;
+        if (Definition.AttributeSource != EGameplayEffectAttributeCaptureSource::Source || Stats.Contains(Attribute)) {
+            continue;
+        }
+        const bool bPresent = ASC->HasAttributeSetForAttribute(Attribute);
+        const float Value = bPresent ? ASC->GetNumericAttribute(Attribute) : 0.0f;
+        Stats.Add(Attribute, FMath::IsFinite(Value) ? Value : 0.0f);
+        if (bPresent) {
+            FGameplayEffectAttributeCaptureSpec Capture(FGameplayEffectAttributeCaptureDefinition(
+                Attribute, EGameplayEffectAttributeCaptureSource::Source, true));
+            const_cast<UAbilitySystemComponent *>(ASC)->CaptureAttributeForGameplayEffect(Capture);
+            Captures.Add(Attribute, MoveTemp(Capture));
+        }
+    }
 }
 
 bool FMythicAbilityActionSource::CaptureStat(UAbilitySystemComponent* ASC,const FGameplayAttribute& Attribute,
@@ -100,6 +124,17 @@ bool FMythicAbilityActionSource::CaptureStat(UAbilitySystemComponent* ASC,const 
     return Valid && FMath::IsFinite(Out);
 }
 
+
+const FGameplayTagContainer &FMythicAbilityActionSource::GetEvaluationTags(
+    const FGameplayTagContainer &Facets, FGameplayTagContainer &Scratch) const {
+    if (!EvaluationTags.IsEmpty()) {
+        return EvaluationTags;
+    }
+    Scratch = StateTags;
+    Scratch.AppendTags(Facets);
+    Scratch.AddTag(GAS_ABILITY_TYPE_SKILL);
+    return Scratch;
+}
 
 bool FMythicAbilityActionSource::EvaluateStat(const FGameplayAttribute& Attribute,const FGameplayTagContainer& SourceTags,
     const FGameplayTagContainer* TargetTags,float& Out) const {

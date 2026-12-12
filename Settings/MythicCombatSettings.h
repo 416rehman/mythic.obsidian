@@ -134,6 +134,22 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Status Baseline", meta = (ClampMin = "0.0"))
     float StatusDurationScale = 1.0f;
 
+    /** Shortest scaled override for a GAS status, in seconds above zero up to MaxStatusDurationSeconds. Raise it to keep brief effects active longer or lower it for shorter effects. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Status Baseline", meta = (ClampMin = "0", Units = "s"))
+    float MinStatusDurationSeconds;
+
+    /** Longest scaled override for a GAS status, in seconds at or above MinStatusDurationSeconds. Raise it for longer debuffs or lower it to limit extended effects. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Status Baseline", meta = (ClampMin = "0", Units = "s"))
+    float MaxStatusDurationSeconds;
+
+    /** Largest fraction any one control effect can remove from a GAS multiplier, from 0 to 1. Raise it for stronger individual effects or lower it to weaken each stack. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Crowd Control", meta = (ClampMin = "0", ClampMax = "1"))
+    float MaxControlReduction;
+
+    /** Smallest multiplier left after GAS combines control effects, from 0 to 1. Raise it to limit stacked penalties or lower it to let them compound further. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Crowd Control", meta = (ClampMin = "0", ClampMax = "1"))
+    float MinControlMultiplier;
+
     /**
      * Buildup a single landed proc contributes, before the source's StatusBuildupMultiplier. Against the
      * threshold below this decides how many procs an unmodified attacker needs to land a status.

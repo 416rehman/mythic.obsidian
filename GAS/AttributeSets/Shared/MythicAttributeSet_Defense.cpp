@@ -24,9 +24,7 @@ namespace {
         if (!ASC) {
             return -1;
         }
-        FGameplayTagContainer Owned;
-        ASC->GetOwnedGameplayTags(Owned);
-        for (const FGameplayTag &T : Owned) {
+        for (const FGameplayTag &T : ASC->GetOwnedGameplayTags()) {
             const int32 TierInt = GetAITierInt(T);
             if (TierInt > 0) {
                 return TierInt;
@@ -44,7 +42,6 @@ UE_DEFINE_GAMEPLAY_TAG(TAG_Status_Type_Freeze, "Status.Type.Freeze");
 UE_DEFINE_GAMEPLAY_TAG(TAG_Status_Type_Stun, "Status.Type.Stun");
 UE_DEFINE_GAMEPLAY_TAG(TAG_Status_State_Poisoned, "Status.State.Poisoned");
 UE_DEFINE_GAMEPLAY_TAG(TAG_Reaction_ExplosiveToxin, "Reaction.ExplosiveToxin");
-UE_DEFINE_GAMEPLAY_TAG(TAG_Event_ApplyStatus, "Event.ApplyStatus");
 
 UMythicAttributeSet_Defense::UMythicAttributeSet_Defense() {
     InitIncomingDamageMultiplier(1.0f);
@@ -169,13 +166,16 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     // The threshold answers to the attacker, not the defender. A defender's resistance already gates every proc
     // through 1 - Resist, so at full resistance nothing accrues to cross a threshold at all.
     float ThresholdReduction = 0.0f;
-    if (const UAbilitySystemComponent *SourceASC = Data.EffectSpec.GetContext().GetInstigatorAbilitySystemComponent()) {
+    const FGameplayEffectContextHandle &Handle = Data.EffectSpec.GetContext();
+    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+    if (Context && Context->ActionSnapshot && Context->ActionSnapshot->Source) {
+        UMythicStatusRegistry::TryReadApplierStat(Handle.GetOriginalInstigator(),
+            UMythicAttributeSet_Offense::GetStatusThresholdReductionAttribute(), ThresholdReduction, Handle);
+    } else if (const UAbilitySystemComponent *SourceASC = Handle.GetInstigatorAbilitySystemComponent()) {
         if (const UMythicAttributeSet_Offense *Offense = SourceASC->GetSet<UMythicAttributeSet_Offense>()) {
             ThresholdReduction = Offense->GetStatusThresholdReduction();
         }
     }
-    if (const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Data.EffectSpec.GetContext()); Context && Context->ActionSnapshot && Context->ActionSnapshot->Source)
-        UMythicStatusRegistry::TryReadApplierStat(Data.EffectSpec.GetContext().GetOriginalInstigator(),UMythicAttributeSet_Offense::GetStatusThresholdReductionAttribute(),ThresholdReduction,Data.EffectSpec.GetContext());
     const float Threshold = ComputeBuildupThreshold(ThresholdReduction);
     const bool bHardCC = Definition->bHardCrowdControl;
 
@@ -191,10 +191,9 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     FMythicCcEscalationConfig CcCfg;
     FMythicCcResolution CcRes;
     if (bHardCC) {
-        static const TArray<FMythicCcTierEscalation> EmptyCcTable;
         const UMythicCombatSettings *CcSettings = GetDefault<UMythicCombatSettings>();
         CcCfg = FMythicCrowdControlRules::ConfigForTier(
-            CcSettings ? CcSettings->CcEscalationByTier : EmptyCcTable, ResolveTargetTierInt(TargetASC));
+            CcSettings->CcEscalationByTier, ResolveTargetTierInt(TargetASC));
         const float Now = World ? World->GetTimeSeconds() : 0.0f;
         CcRes = FMythicCrowdControlRules::ResolveCcTrigger(CcHardTrackStates.FindRef(Definition->StatusType), CcCfg, Now);
         EffectiveThreshold = Threshold * CcRes.EffectiveThresholdMultiplier;
@@ -379,9 +378,8 @@ void UMythicAttributeSet_Defense::GetLifetimeReplicatedProps(TArray<FLifetimePro
 
 float UMythicAttributeSet_Defense::ComputeBuildupThreshold(float ThresholdReduction) {
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    const float Base = Settings ? Settings->StatusBuildupThreshold : 100.0f;
-    const float MaxCut = Settings ? Settings->MaxStatusThresholdReduction : 0.6f;
-    return FMath::Max(1.0f, Base * (1.0f - FMath::Clamp(ThresholdReduction, 0.0f, MaxCut)));
+    const float Cut = FMath::Clamp(ThresholdReduction, 0.0f, Settings->MaxStatusThresholdReduction);
+    return FMath::Max(1.0f, Settings->StatusBuildupThreshold * (1.0f - Cut));
 }
 
 bool UMythicAttributeSet_Defense::BuildupCrossesThreshold(float NewBuildup, float ThresholdReduction) {

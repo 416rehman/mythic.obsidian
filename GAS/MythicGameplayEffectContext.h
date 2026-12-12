@@ -97,11 +97,6 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
 
     MYTHIC_CONTEXT_BOOL_PROPERTY(Dodged)
 
-protected:
-    UPROPERTY()
-    FString ApplierPlayerKey;
-
-public:
     UPROPERTY() EMythicDamageOrigin DamageOrigin = EMythicDamageOrigin::Other;
     UPROPERTY() FGuid SourceActivationId;
     UPROPERTY() uint8 ReactionGeneration = 0;
@@ -119,8 +114,6 @@ public:
     TArray<FMythicOwnedShieldAbsorption> OwnedShieldAbsorption;
     bool bDamagePreDispatched = false;
     const FMythicTerminalKill *GetTerminalKill(const FGameplayEventData &Event) const { return TerminalKillEvent == &Event ? TerminalKill : nullptr; }
-    const FString &GetApplierPlayerKey() const { return ApplierPlayerKey; }
-    void SetApplierPlayerKey(const FString &InApplierPlayerKey) { ApplierPlayerKey = InApplierPlayerKey; }
 
 protected:
     UPROPERTY()

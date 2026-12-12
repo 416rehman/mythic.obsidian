@@ -5,6 +5,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameplayEffect.h"
+#include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -16,6 +17,7 @@
 #include "Serialization/BitReader.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
@@ -205,12 +207,16 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
     }
 
     TArray<FGameplayAttribute> Buildups;
+    TestNull(TEXT("an unrelated attribute has no status"),
+             Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetArmorAttribute()));
+    TestNull(TEXT("an unset attribute has no status"), Registry->FindStatusByBuildupAttribute({}));
     for (const auto *Status : Registry->GetAllStatuses()) {
         const FGameplayAttribute &Buildup = Status->BuildupAttribute;
         if (!Buildup.IsValid()) {
             continue;
         }
         TestTrue(*Buildup.GetName(), Defense->IsStateAttribute(Buildup));
+        TestTrue(TEXT("lookup returns the exact shipped definition"), Registry->FindStatusByBuildupAttribute(Buildup) == Status);
         TestEqual(TEXT("buildup cannot be negative"), Defense->ClampCurrentValue(Buildup, -Amount, nullptr), 0.0f);
         TestEqual(TEXT("resistance is capped"),
                   Defense->ClampCurrentValue(Status->ResistanceAttribute, 1.0f + Amount, nullptr), 1.0f);
@@ -239,6 +245,109 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
         TestEqual(*Attribute.GetName(), ASC->GetNumericAttribute(Attribute), 0.0f);
     }
     AddInfo(FString::Printf(TEXT("Checked %d status buildup attributes."), Buildups.Num()));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusReadTest, "Mythic.Combat.Attributes.StatusReads",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FMythicStatusReadTest::RunTest(const FString &) {
+    FAbilityCombatFixture Fixture;
+    const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Slow = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetSlowBuildupAttribute()) : nullptr;
+    if (!TestNotNull(TEXT("the status library contains Slow"), Slow)) {
+        return false;
+    }
+    const auto *Settings = GetDefault<UMythicCombatSettings>();
+    auto *Target = Fixture.Combatant();
+    const auto Read = [&] {
+        return UMythicStatusRegistry::GetControlReductionMultiplier(Target, Slow->GrantedStateTag, Settings->MaxControlReduction);
+    };
+    TestEqual(TEXT("an absent effect never applies the fallback"), Read(), 1.0f);
+    for (auto *Source : {Fixture.Combatant(), Fixture.Combatant()}) {
+        auto *Actor = Source->GetAvatarActor();
+        if (!TestTrue(TEXT("each applier owns a Slow stack"), UMythicStatusRegistry::ApplyStatusEffect(
+            Target, Slow, Actor, Actor, Settings->MaxStatusDurationSeconds + Settings->StatusBaseDurationSeconds))) {
+            return false;
+        }
+    }
+    const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Slow->GrantedStateTag.GetSingleTagContainer());
+    const auto Handles = Target->GetActiveEffects(Query);
+    if (!TestEqual(TEXT("two appliers retain distinct effects"), Handles.Num(), 2)) {
+        return false;
+    }
+    float Expected = 1.0f;
+    for (const auto Handle : Handles) {
+        const auto *Effect = Target->GetActiveGameplayEffect(Handle);
+        if (!TestNotNull(TEXT("the live effect resolves"), Effect)) {
+            return false;
+        }
+        TestEqual(TEXT("the authored duration cap applies"), Effect->GetDuration(), Settings->MaxStatusDurationSeconds);
+        const float Magnitude = Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE);
+        Expected *= 1.0f - FMath::Min(Settings->MaxControlReduction, Magnitude);
+    }
+    TestEqual(TEXT("independent source groups multiply once each"), Read(), FMath::Max(Settings->MinControlMultiplier, Expected));
+    int32 Reads = 0;
+    if (FParse::Value(FCommandLine::Get(), TEXT("MythicStatusReads="), Reads) && Reads > 0) {
+        const auto Measure = [&](const TCHAR *Label, auto ReadFactor) {
+            double Total = 0.0;
+            const uint64 Start = FPlatformTime::Cycles64();
+            for (int32 Index = 0; Index < Reads; ++Index) {
+                Total += ReadFactor();
+            }
+            const double Milliseconds = FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - Start);
+            AddInfo(FString::Printf(TEXT("%s, %d Slow reads in %.4f ms"), Label, Reads, Milliseconds));
+            return Total;
+        };
+        const double Queried = Measure(TEXT("GAS owning-tag query and handle lookups"), [&] {
+            float Product = 1.0f;
+            for (const auto Handle : Target->GetActiveEffects(Query)) {
+                const auto *Effect = Target->GetActiveGameplayEffect(Handle);
+                const float Value = Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE);
+                Product *= 1.0f - FMath::Min(Settings->MaxControlReduction, Value);
+            }
+            return FMath::Max(Settings->MinControlMultiplier, Product);
+        });
+        TestEqual(TEXT("both paths read the same combined control"), Measure(TEXT("status registry"), Read), Queried);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicTargetContextTest, "Mythic.Combat.WeaponDamage.TargetContexts",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FMythicTargetContextTest::RunTest(const FString &) {
+    FAbilityCombatFixture Fixture;
+    auto *Source = Fixture.Combatant();
+    const auto AbilityHandle = Source->GiveAbility(FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass()));
+    if (!TestTrue(TEXT("damage ability activates"), Source->TryActivateAbility(AbilityHandle))) {
+        return false;
+    }
+    auto *Granted = Source->FindAbilitySpecFromHandle(AbilityHandle);
+    auto *Ability = Granted ? Cast<UMythicGameplayAbility>(Granted->GetPrimaryInstance()) : nullptr;
+    if (!TestNotNull(TEXT("damage ability is instanced"), Ability)) {
+        return false;
+    }
+    const auto *Settings = GetDefault<UMythicCombatSettings>();
+    Source->ApplyGameplayEffectToSelf(AttributeEffect(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Settings->MinChipDamage),
+                                      1.0f, Source->MakeEffectContext());
+    auto Spec = Ability->MakeDamageContainerSpec(MythicWeaponDamage::MakeDamageContainer());
+    TArray<FHitResult> Hits;
+    TArray<FGameplayEffectContextHandle> Received;
+    for (auto *Target : {Fixture.Combatant(), Fixture.Combatant()}) {
+        AActor *Actor = Target->GetAvatarActor();
+        Hits.Emplace(Actor, nullptr, Actor->GetActorLocation(), FVector::UpVector);
+        Target->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda([&, Actor](const FGameplayEventData *Event) {
+            const FHitResult *Hit = Event->ContextHandle.GetHitResult();
+            TestTrue(TEXT("each recipient gets its own hit"), Hit && Hit->GetActor() == Actor);
+            Received.Add(Event->ContextHandle);
+        });
+    }
+    Ability->AddTargetsToDamageContainerSpec(Spec, Hits, {});
+    Ability->ApplyDamageContainerSpec(Spec);
+    TestNull(TEXT("the shared context remains free of target data"), Spec.EffectContextHandle.GetHitResult());
+    if (TestEqual(TEXT("one damage event per target"), Received.Num(), Hits.Num())) {
+        TestTrue(TEXT("settlement contexts are independent"), Received[0].Get() != Received[1].Get());
+    }
+    Source->ClearAbility(AbilityHandle);
     return true;
 }
 

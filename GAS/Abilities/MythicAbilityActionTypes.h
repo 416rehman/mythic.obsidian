@@ -86,6 +86,8 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FMythicAbilityUtilityMovementEvent,const FMy
 /** Server-only immutable source snapshot; no equipment rescan or private source-array replication per hit. */
 struct FMythicAbilityActionSource {
     void RetainEffectDefinitions(const UAbilitySystemComponent* ASC);
+    void CaptureSourceAttributes(const UAbilitySystemComponent *ASC,
+                                 TConstArrayView<FGameplayEffectAttributeCaptureDefinition> Definitions);
     static bool IsSupportedStat(const FGameplayAttribute& Attribute);
     static bool CaptureStat(UAbilitySystemComponent* ASC,const FGameplayAttribute& Attribute,const FGameplayTagContainer& SourceTags,
         const TMap<FGameplayAttribute,float>& ReplacementBases,float& Out);
@@ -95,7 +97,9 @@ struct FMythicAbilityActionSource {
     /** GAS snapshot mods retain raw tag-requirement pointers into these definitions. Shared by all actions in the cast. */
     TSharedPtr<const TArray<TStrongObjectPtr<const UGameplayEffect>>> EffectDefinitions;
     bool EvaluateStat(const FGameplayAttribute& Attribute,const FGameplayTagContainer& SourceTags,const FGameplayTagContainer* TargetTags,float& Out) const;
+    const FGameplayTagContainer &GetEvaluationTags(const FGameplayTagContainer &Facets, FGameplayTagContainer &Scratch) const;
     FGameplayTagContainer StateTags;
+    FGameplayTagContainer EvaluationTags;
     FGameplayTagContainer AbilityFacets;
     float ControlDamageMultiplier = 1;
 };

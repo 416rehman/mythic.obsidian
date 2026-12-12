@@ -16,10 +16,10 @@ namespace {
 bool ResolveWeaponClassBonusAttribute(
     const FGameplayTagContainer &SourceTags,
     FGameplayTag &OutWeaponClassTag,
-    FGameplayAttribute &OutBonusAttribute) {
+    const FGameplayAttribute *&OutBonusAttribute) {
     using Offense = UMythicAttributeSet_Offense;
     OutWeaponClassTag = FGameplayTag();
-    OutBonusAttribute = FGameplayAttribute();
+    OutBonusAttribute = nullptr;
 
     if (!SourceTags.HasTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON)) {
         return true;
@@ -29,7 +29,7 @@ bool ResolveWeaponClassBonusAttribute(
         FGameplayTag Tag;
         FGameplayAttribute BonusAttribute;
     };
-    const FWeaponClassBinding Bindings[] = {
+    static const FWeaponClassBinding Bindings[] = {
         {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SWORD, Offense::GetBonusSwordDamageAttribute()},
         {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_AXE, Offense::GetBonusAxeDamageAttribute()},
         {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_DAGGERS, Offense::GetBonusDaggerDamageAttribute()},
@@ -45,11 +45,11 @@ bool ResolveWeaponClassBonusAttribute(
         }
         ++MatchCount;
         OutWeaponClassTag = Binding.Tag;
-        OutBonusAttribute = Binding.BonusAttribute;
+        OutBonusAttribute = &Binding.BonusAttribute;
     }
     if (MatchCount != 1) {
         OutWeaponClassTag = FGameplayTag();
-        OutBonusAttribute = FGameplayAttribute();
+        OutBonusAttribute = nullptr;
         return false;
     }
     return true;
@@ -74,9 +74,6 @@ bool ResolveWeaponDamageProjection(
     }
 
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    if (!Settings) {
-        return false;
-    }
 
     bool bReadInvalidSourceStat = false;
     const auto ReadFiniteSourceStat =
@@ -102,17 +99,17 @@ bool ResolveWeaponDamageProjection(
     Candidate.PrimaryAdjustedMaximumDamage = Candidate.BaseMaximumDamage * PrimaryFactor;
     Candidate.PrimaryAdjustedAverageDamage = Candidate.BaseAverageDamage * PrimaryFactor;
 
-    FGameplayAttribute WeaponBonusAttribute;
+    const FGameplayAttribute *WeaponBonusAttribute = nullptr;
     if (!ResolveWeaponClassBonusAttribute(
             AttackSourceTags,
             Candidate.WeaponClassTag,
             WeaponBonusAttribute)) {
         return false;
     }
-    if (WeaponBonusAttribute.IsValid()) {
-        const float RawWeaponClassBonus = ReadFiniteSourceStat(WeaponBonusAttribute);
+    if (WeaponBonusAttribute) {
+        const float RawWeaponClassBonus = ReadFiniteSourceStat(*WeaponBonusAttribute);
         Candidate.WeaponClassBonusMultiplier = FMythicStatDiminishingRules::ApplyToBonus(
-            Settings->StatDiminishing, WeaponBonusAttribute, RawWeaponClassBonus);
+            Settings->StatDiminishing, *WeaponBonusAttribute, RawWeaponClassBonus);
     }
     if (bReadInvalidSourceStat
         || !FMath::IsFinite(Candidate.WeaponClassBonusMultiplier)
@@ -151,17 +148,17 @@ bool ResolveWeaponTypeTags(
 
     FGameplayTagContainer TypeProbe;
     Item->GetTypeProbe(TypeProbe);
-    OutWeaponTypeTags = TypeProbe.Filter(
-        FGameplayTagContainer(ITEMIZATION_TYPE_EQUIPMENT_WEAPON));
+    static const FGameplayTagContainer WeaponTypes(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
+    OutWeaponTypeTags = TypeProbe.Filter(WeaponTypes);
 
     FGameplayTag WeaponClassTag;
-    FGameplayAttribute BonusAttribute;
+    const FGameplayAttribute *BonusAttribute = nullptr;
     if (!ResolveWeaponClassBonusAttribute(
             OutWeaponTypeTags,
             WeaponClassTag,
             BonusAttribute)
         || !WeaponClassTag.IsValid()
-        || !BonusAttribute.IsValid()) {
+        || !BonusAttribute) {
         OutWeaponTypeTags.Reset();
         return false;
     }
@@ -201,7 +198,7 @@ bool BuildWeaponDamageProjection(
     const UAbilitySystemComponent *AbilitySystem,
     FMythicWeaponDamageProjection &OutProjection) {
     OutProjection = FMythicWeaponDamageProjection();
-    const FGameplayAttribute DamageAttribute =
+    const FGameplayAttribute &DamageAttribute =
         UMythicAttributeSet_Offense::GetDamagePerHitAttribute();
     if (!AbilitySystem
         || !AbilitySystem->HasAttributeSetForAttribute(DamageAttribute)) {
