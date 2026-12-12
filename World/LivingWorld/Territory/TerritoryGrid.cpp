@@ -1,5 +1,50 @@
 
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/Settlements/SettlementRegistry.h"
+
+namespace {
+/** Asked of the faction database on each query, so the grid never keeps its own copy of who is at war. Only Hostile counts. */
+auto HostilityOf(const UMythicTerritoryGrid &Grid) {
+    const UMythicLivingWorldSubsystem *LivingWorld = Grid.GetTypedOuter<UMythicLivingWorldSubsystem>();
+    const UMythicFactionDatabase *Factions = LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr;
+    return [Factions](FMythicFactionId A, FMythicFactionId B) {
+        return Factions && Factions->GetRelationship(A, B) == EMythicFactionRelation::Hostile;
+    };
+}
+
+void CopyFactionCells(const TArray<TArray<FMythicCellCoord>> &FactionCells, FMythicFactionId Faction, int32 MaxResults,
+                      TArray<FMythicCellCoord> &OutCells) {
+    OutCells.Reset();
+    if (!Faction.IsValid() || !FactionCells.IsValidIndex(Faction.Index)) {
+        return;
+    }
+    const TArray<FMythicCellCoord> &Cells = FactionCells[Faction.Index];
+    const int32 Count = FMath::Min(MaxResults, Cells.Num());
+    if (Count > 0) {
+        OutCells.Append(Cells.GetData(), Count);
+    }
+}
+}
+
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+
+#define LOCTEXT_NAMESPACE "MythicTerritoryGridSettings"
+
+EDataValidationResult UMythicTerritoryGridSettings::IsDataValid(FDataValidationContext &Context) const {
+    EDataValidationResult Result = CombineDataValidationResults(Super::IsDataValid(Context), EDataValidationResult::Valid);
+    if (!DangerTiers.AreBandsAscending()) {
+        Context.AddError(LOCTEXT("DangerTiersNotAscending",
+            "Danger tier distances must be above zero and rise from Low to Moderate to High to Extreme."));
+        Result = EDataValidationResult::Invalid;
+    }
+    return Result;
+}
+
+#undef LOCTEXT_NAMESPACE
+#endif
 
 void UMythicTerritoryGrid::Initialize(const UMythicTerritoryGridSettings *Settings) {
     check(Settings);
@@ -15,17 +60,26 @@ void UMythicTerritoryGrid::Initialize(const UMythicTerritoryGridSettings *Settin
     BiomeNoiseFrequency = Settings->BiomeNoiseFrequency;
     BiomeThresholds = Settings->BiomeThresholds;
 
+    DangerTiers = Settings->DangerTiers;
+    if (!DangerTiers.AreBandsAscending()) {
+        UE_LOG(LogMythTerritory, Error, TEXT("%s: danger tier distances must be above zero and rise from Low to Extreme."),
+               *Settings->GetPathName());
+    }
+    DangerAnchors = FMythicDangerAnchors();
+
     const int32 TotalCells = Width * Height;
     WriteBuffer.SetNum(TotalCells);
-    ReadBuffer.SetNum(TotalCells);
     DirtyCells.Init(false, TotalCells);
-    ReadDirtyCells.Init(false, TotalCells);
+    UnadoptedChanges.Init(false, TotalCells);
+    PendingChangedCells.Init(false, TotalCells);
 
     WriteFactionCells.SetNum(256);
-    ReadFactionCells.SetNum(256);
 
     UE_LOG(LogMythTerritory, Log, TEXT("Territory Grid initialized: %dx%d (%d cells), cell size %.0fcm"),
            Width, Height, TotalCells, CellWorldSize);
+
+    // Readers index the snapshot with this grid's size, so the empty grid is published before anyone reads.
+    CommitWrites();
 }
 
 void UMythicTerritoryGrid::SetCellInfluence(const FMythicCellCoord &Coord, FMythicFactionId Faction, float Influence) {
@@ -196,30 +250,89 @@ void UMythicTerritoryGrid::CommitWrites() {
         }
     }
 
-    FScopeLock Lock(&SnapshotLock);
-    FMemory::Memcpy(ReadBuffer.GetData(), WriteBuffer.GetData(), WriteBuffer.Num() * sizeof(FMythicTerritoryCell));
-    ReadFactionCells = WriteFactionCells;
+    RefreshDangerAnchors();
 
-    for (TConstSetBitIterator<> It(DirtyCells); It; ++It) {
-        ReadDirtyCells[It.GetIndex()] = true;
+    // Until the game thread adopts the newest commit, every change since its last adoption rides along.
+    if (AdoptedCommit.load(std::memory_order_acquire) == CommitCount) {
+        UnadoptedChanges = DirtyCells;
+    } else {
+        UnadoptedChanges.CombineWithBitwiseOR(DirtyCells, EBitwiseOperatorFlags::MaxSize);
     }
-    DirtyCells.Init(false, Width * Height);
+    DirtyCells.Init(false, WriteBuffer.Num());
+
+    FMythicTerritorySnapshot &Snapshot = Published.GetWriteBuffer();
+    Snapshot.Cells.Reset();
+    Snapshot.Cells.Append(WriteBuffer);
+    Snapshot.FactionCells.SetNum(WriteFactionCells.Num());
+    for (int32 i = 0; i < WriteFactionCells.Num(); ++i) {
+        Snapshot.FactionCells[i].Reset();
+        Snapshot.FactionCells[i].Append(WriteFactionCells[i]);
+    }
+    Snapshot.DangerAnchors = DangerAnchors;
+    Snapshot.ChangedCells = UnadoptedChanges;
+    Snapshot.Commit = ++CommitCount;
+    Published.SwapWriteBuffers();
+}
+
+const FMythicTerritorySnapshot &UMythicTerritoryGrid::AdoptPublished() const {
+    check(IsInGameThread());
+    if (Published.IsDirty()) {
+        Published.SwapReadBuffers();
+        const FMythicTerritorySnapshot &Snapshot = Published.Read();
+        PendingChangedCells.CombineWithBitwiseOR(Snapshot.ChangedCells, EBitwiseOperatorFlags::MaxSize);
+        AdoptedCommit.store(Snapshot.Commit, std::memory_order_release);
+    }
+    return Published.Read();
+}
+
+void UMythicTerritoryGrid::RefreshDangerAnchors() {
+    const UMythicLivingWorldSubsystem *LivingWorld = GetTypedOuter<UMythicLivingWorldSubsystem>();
+    const UMythicSettlementRegistry *Settlements = LivingWorld ? LivingWorld->GetSettlementRegistry() : nullptr;
+
+    TArray<FMythicDangerCapital> Capitals;
+    if (Settlements) {
+        TArray<int32> Ids;
+        Settlements->GetAllSettlementIds(Ids);
+        Ids.Sort();
+        for (const int32 Id : Ids) {
+            const FMythicSettlementData *Data = Settlements->GetSettlementData(Id);
+            if (Data && Data->bIsCapital && !Data->RasterizedCells.IsEmpty()) {
+                Capitals.Add(FMythicDangerCapital{Id, Data->CenterCell, Data->GoverningFaction, Data->RasterizedCells.Num()});
+            }
+        }
+    }
+
+    if (Capitals == DangerAnchors.Capitals && DangerAnchors.CapitalCells.Num() == Width * Height) {
+        return;
+    }
+
+    TBitArray<> CapitalCells;
+    CapitalCells.Init(false, Width * Height);
+    for (const FMythicDangerCapital &Capital : Capitals) {
+        for (const FMythicCellCoord &Cell : Settlements->GetSettlementData(Capital.SettlementId)->RasterizedCells) {
+            if (IsValidCoord(Cell)) {
+                CapitalCells[CoordToIndex(Cell)] = true;
+            }
+        }
+    }
+    UE_LOG(LogMythTerritory, Log, TEXT("Danger map anchored on %d capital(s)."), Capitals.Num());
+
+    DangerAnchors.Capitals = MoveTemp(Capitals);
+    DangerAnchors.CapitalCells = MoveTemp(CapitalCells);
 }
 
 FMythicTerritoryCell UMythicTerritoryGrid::GetCell(const FMythicCellCoord &Coord) const {
-    if (!IsValidCoord(Coord)) {
-        return FMythicTerritoryCell();
-    }
-    FScopeLock Lock(&SnapshotLock);
-    return ReadBuffer[CoordToIndex(Coord)];
+    const TArray<FMythicTerritoryCell> &Cells = AdoptPublished().Cells;
+    const int32 Index = IsValidCoord(Coord) ? CoordToIndex(Coord) : INDEX_NONE;
+    return Cells.IsValidIndex(Index) ? Cells[Index] : FMythicTerritoryCell();
 }
 
 FMythicFactionId UMythicTerritoryGrid::GetDominantFaction(const FMythicCellCoord &Coord) const {
-    if (!IsValidCoord(Coord)) {
-        return FMythicFactionId();
-    }
-    FScopeLock Lock(&SnapshotLock);
-    return ReadBuffer[CoordToIndex(Coord)].DominantFaction;
+    return GetCell(Coord).DominantFaction;
+}
+
+FMythicFactionId UMythicTerritoryGrid::GetSimulatedDominantFaction(const FMythicCellCoord &Coord) const {
+    return IsValidCoord(Coord) ? WriteBuffer[CoordToIndex(Coord)].DominantFaction : FMythicFactionId();
 }
 
 FMythicCellCoord UMythicTerritoryGrid::WorldToCell(const FVector &WorldPosition) const {
@@ -320,12 +433,58 @@ EMythicDangerTier UMythicTerritoryGrid::GetCellDangerTier(const FMythicCellCoord
         return EMythicDangerTier::Safe;
     }
 
-    const FMythicCellCoord Core(Width / 2, Height / 2);
-    const FMythicTerritoryCell CellData = GetCell(Cell);
+    const int32 Index = CoordToIndex(Cell);
+    const FMythicTerritorySnapshot &Snapshot = AdoptPublished();
+    const FMythicDangerAnchors &Anchors = Snapshot.DangerAnchors;
+    const FNeighbourhood Area = ReadNeighbourhood(Snapshot, Cell);
+    const bool bCapitalCell = Anchors.CapitalCells.IsValidIndex(Index) && Anchors.CapitalCells[Index];
+    FMythicFactionId CapitalFaction;
+    int32 NearestDistanceSquared = MAX_int32;
+    for (const FMythicDangerCapital &Capital : Anchors.Capitals) {
+        const int32 DistanceSquared = FMath::Square(Cell.X - Capital.Center.X) + FMath::Square(Cell.Y - Capital.Center.Y);
+        if (DistanceSquared < NearestDistanceSquared) {
+            NearestDistanceSquared = DistanceSquared;
+            CapitalFaction = Capital.Faction;
+        }
+    }
+    // Without a capital there is nothing to measure from. Reading the whole map as frontier would put the most
+    // dangerous NPCs beside new players, so only hostile holds raise danger.
+    const float Distance = Anchors.Capitals.IsEmpty() ? 0.0f : FMath::Sqrt(static_cast<float>(NearestDistanceSquared)) * CellWorldSize;
 
-    const int32 Distance = FMythicDanger::ChebyshevDistance(Cell, Core);
-    const bool bSafeZone = (Cell == Core) || CellData.bPlayerOwned;
-    return FMythicDanger::ComputeDangerTier(Distance, CellData.Influence, bSafeZone, FMythicDangerTierParams());
+    const bool bSafeZone = Area.Cell.bPlayerOwned || bCapitalCell;
+    const float HostileStrength = bSafeZone
+        ? 0.0f
+        : FMythicDanger::HostileHoldStrength(Area.Cell, Area.Neighbours, CapitalFaction, HostilityOf(*this));
+    return FMythicDanger::ComputeDangerTier(Distance, HostileStrength, bSafeZone, DangerTiers);
+}
+
+bool UMythicTerritoryGrid::IsContestedBorder(const FMythicCellCoord &Cell) const {
+    if (!IsValidCoord(Cell)) {
+        return false;
+    }
+
+    const FNeighbourhood Area = ReadNeighbourhood(AdoptPublished(), Cell);
+    return FMythicDanger::StrongestHostileNeighbour(Area.Cell, Area.Neighbours, HostilityOf(*this)).IsSet();
+}
+
+UMythicTerritoryGrid::FNeighbourhood UMythicTerritoryGrid::ReadNeighbourhood(const FMythicTerritorySnapshot &Snapshot,
+                                                                            const FMythicCellCoord &Cell) const {
+    const TArray<FMythicTerritoryCell> &Cells = Snapshot.Cells;
+    FNeighbourhood Area;
+    const int32 Index = CoordToIndex(Cell);
+    if (!Cells.IsValidIndex(Index)) {
+        return Area;
+    }
+    Area.Cell = Cells[Index];
+    const FMythicCellCoord NeighbourCoords[4] = {
+        FMythicCellCoord(Cell.X + 1, Cell.Y), FMythicCellCoord(Cell.X - 1, Cell.Y),
+        FMythicCellCoord(Cell.X, Cell.Y + 1), FMythicCellCoord(Cell.X, Cell.Y - 1)};
+    for (int32 i = 0; i < 4; ++i) {
+        if (IsValidCoord(NeighbourCoords[i])) {
+            Area.Neighbours[i] = Cells[CoordToIndex(NeighbourCoords[i])];
+        }
+    }
+    return Area;
 }
 
 void UMythicTerritoryGrid::FindDetachedRegion(FMythicFactionId Faction, int32 OwnedCount, int32 MinimumSize,
@@ -337,7 +496,7 @@ void UMythicTerritoryGrid::FindDetachedRegion(FMythicFactionId Faction, int32 Ow
         return;
     }
     TArray<FMythicCellCoord> Owned;
-    GetFactionCells(Faction, MaxCells + 1, Owned);
+    GetSimulatedFactionCells(Faction, MaxCells + 1, Owned);
     if (Owned.Num() != OwnedCount) {
         return;
     }
@@ -397,31 +556,25 @@ int32 UMythicTerritoryGrid::TransferRegion(FMythicFactionId Parent, FMythicFacti
 }
 
 void UMythicTerritoryGrid::GetFactionCells(FMythicFactionId Faction, int32 MaxResults, TArray<FMythicCellCoord> &OutCells) const {
-    OutCells.Reset();
-    if (!Faction.IsValid()) {
-        return;
-    }
+    CopyFactionCells(AdoptPublished().FactionCells, Faction, MaxResults, OutCells);
+}
 
-    FScopeLock Lock(&SnapshotLock);
-    const TArray<FMythicCellCoord> &CachedCells = ReadFactionCells[Faction.Index];
-
-    const int32 Count = FMath::Min(MaxResults, CachedCells.Num());
-    if (Count > 0) {
-        OutCells.Append(CachedCells.GetData(), Count);
-    }
+void UMythicTerritoryGrid::GetSimulatedFactionCells(FMythicFactionId Faction, int32 MaxResults,
+                                                    TArray<FMythicCellCoord> &OutCells) const {
+    CopyFactionCells(WriteFactionCells, Faction, MaxResults, OutCells);
 }
 
 void UMythicTerritoryGrid::GetChangedCells(TArray<FMythicCellCoord> &OutChangedCells) const {
     OutChangedCells.Reset();
-    FScopeLock Lock(&SnapshotLock);
-    for (TConstSetBitIterator<> It(ReadDirtyCells); It; ++It) {
+    AdoptPublished();
+    for (TConstSetBitIterator<> It(PendingChangedCells); It; ++It) {
         const int32 Index = It.GetIndex();
         OutChangedCells.Add(FMythicCellCoord(
             Index % Width,
             Index / Width
             ));
     }
-    ReadDirtyCells.Init(false, ReadDirtyCells.Num());
+    PendingChangedCells.Init(false, PendingChangedCells.Num());
 }
 
 void UMythicTerritoryGrid::Serialize(FArchive &Ar) {
@@ -450,9 +603,9 @@ void UMythicTerritoryGrid::Serialize(FArchive &Ar) {
         }
         const int32 SafeTotal = static_cast<int32>(TotalCells64);
         WriteBuffer.SetNum(SafeTotal);
-        ReadBuffer.SetNum(SafeTotal);
         DirtyCells.Init(false, SafeTotal);
-        ReadDirtyCells.Init(false, SafeTotal);
+        UnadoptedChanges.Init(false, SafeTotal);
+        PendingChangedCells.Init(false, SafeTotal);
     }
 
     const int32 TotalCells = static_cast<int32>(TotalCells64);

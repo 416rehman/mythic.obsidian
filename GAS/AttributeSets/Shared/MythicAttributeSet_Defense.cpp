@@ -60,32 +60,47 @@ UMythicAttributeSet_Defense::GetBoundedAttributePairs() const {
     return Pairs;
 }
 
+TConstArrayView<FGameplayAttribute>
+UMythicAttributeSet_Defense::GetStateAttributes() const {
+    static const FGameplayAttribute Attributes[] = {
+        GetBurnBuildupAttribute(), GetBleedBuildupAttribute(), GetPoisonBuildupAttribute(),
+        GetSlowBuildupAttribute(), GetFreezeBuildupAttribute(), GetStunBuildupAttribute(),
+        GetWeakenBuildupAttribute(), GetTerrifyBuildupAttribute()
+    };
+    return Attributes;
+}
+
 void UMythicAttributeSet_Defense::PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) {
     Super::PreAttributeChange(Attribute, NewValue);
 
     if (Attribute == GetShieldAttribute()) {
         ShieldBeforeChange = GetShield();
     }
-    else if (Attribute == GetDodgeChanceAttribute()
-        || Attribute == GetBurnResistanceAttribute() || Attribute == GetBleedResistanceAttribute()
+}
+
+float UMythicAttributeSet_Defense::ClampCurrentValue(const FGameplayAttribute &Attribute, const float Evaluated,
+                                                     FName *OutReason) const {
+    const float Value = Super::ClampCurrentValue(Attribute, Evaluated, OutReason);
+
+    if (Attribute == GetDodgeChanceAttribute()) {
+        return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("probability"), OutReason);
+    }
+    if (Attribute == GetBurnResistanceAttribute() || Attribute == GetBleedResistanceAttribute()
         || Attribute == GetPoisonResistanceAttribute() || Attribute == GetSlowResistanceAttribute()
         || Attribute == GetFreezeResistanceAttribute() || Attribute == GetStunResistanceAttribute()
         || Attribute == GetWeakenResistanceAttribute() || Attribute == GetTerrifyResistanceAttribute()
         || Attribute == GetDecreasedDamageFromEnemiesUnderStatusEffectsAttribute()) {
-        NewValue = FMath::Clamp(NewValue, 0.0f, 1.0f);
+        return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("fraction"), OutReason);
     }
-    else if (Attribute == GetBurnBuildupAttribute() || Attribute == GetBleedBuildupAttribute()
+    if (Attribute == GetBurnBuildupAttribute() || Attribute == GetBleedBuildupAttribute()
         || Attribute == GetPoisonBuildupAttribute() || Attribute == GetSlowBuildupAttribute()
         || Attribute == GetFreezeBuildupAttribute() || Attribute == GetStunBuildupAttribute()
-        || Attribute == GetWeakenBuildupAttribute() || Attribute == GetTerrifyBuildupAttribute()) {
-        NewValue = FMath::Max(0.0f, NewValue);
+        || Attribute == GetWeakenBuildupAttribute() || Attribute == GetTerrifyBuildupAttribute()
+        || Attribute == GetArmorAttribute()
+        || Attribute == GetIncomingDamageMultiplierAttribute() || Attribute == GetFallDamageTakenAttribute()) {
+        return ApplyClampRule(Value, FMath::Max(0.0f, Value), TEXT("non-negative"), OutReason);
     }
-    else if (Attribute == GetArmorAttribute()) {
-        NewValue = FMath::Max(0.0f, NewValue);
-    }
-    else if (Attribute == GetIncomingDamageMultiplierAttribute() || Attribute == GetFallDamageTakenAttribute()) {
-        NewValue = FMath::Max(0.0f, NewValue);
-    }
+    return Value;
 }
 
 void UMythicAttributeSet_Defense::PostAttributeChange(const FGameplayAttribute& Attribute,float OldValue,float NewValue) {

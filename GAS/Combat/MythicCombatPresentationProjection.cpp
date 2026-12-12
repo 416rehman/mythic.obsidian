@@ -28,7 +28,7 @@ float ReadCombatAttribute(const UAbilitySystemComponent *AbilitySystem,
         ? AbilitySystem->GetNumericAttribute(Attribute) : Fallback;
 }
 
-bool IsCombatCapable(AActor *Actor,
+bool IsCombatCapable(const AActor *Actor,
                      const UAbilitySystemComponent *AbilitySystem) {
     if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Actor)) {
         return NPC->GetAttackAbility() != nullptr;
@@ -51,7 +51,7 @@ bool IsCombatCapable(AActor *Actor,
 }
 
 float ResolveBasicAttacksPerSecond(
-    UAbilitySystemComponent *AbilitySystem,
+    const UAbilitySystemComponent *AbilitySystem,
     const UMythicCombatSettings *Settings) {
     const float Fallback = Settings
         && FMath::IsFinite(Settings->CombatRatingFallbackAttacksPerSecond)
@@ -140,8 +140,8 @@ bool FMythicCombatPresentationProjectionRules::HasPublicCombatCommitment(
 
 FMythicCombatPressureSnapshot
 FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(
-    const UObject *WorldContext, AActor *Actor,
-    UAbilitySystemComponent *AbilitySystem) {
+    const UObject *WorldContext, const AActor *Actor,
+    const UAbilitySystemComponent *AbilitySystem) {
     FMythicCombatPressureSnapshot Snapshot;
     Snapshot.bCombatCapable = IsCombatCapable(Actor, AbilitySystem);
     if (!AbilitySystem) {
@@ -223,7 +223,7 @@ FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(
 }
 
 int32 FMythicCombatPresentationProjectionRules::ResolveAuthorityCombatLevel(
-    AActor *Actor, const UAbilitySystemComponent *AbilitySystem) {
+    const AActor *Actor, const UAbilitySystemComponent *AbilitySystem) {
     if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Actor)) {
         return FMath::Max(1, NPC->GetNPCDataRef().CombatLevel);
     }

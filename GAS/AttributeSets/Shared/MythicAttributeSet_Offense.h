@@ -235,7 +235,7 @@ public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Offense, SkillTargetCountBonus);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Offense, SkillDurationBonus);
 
-    virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
+    virtual float ClampCurrentValue(const FGameplayAttribute &Attribute, float Evaluated, FName *OutReason) const override;
 
     virtual void PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const override;
 

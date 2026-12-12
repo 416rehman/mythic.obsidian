@@ -16,9 +16,12 @@
 
 namespace
 {
-bool ShouldUseAutoLogin(bool bHasExplicitCredentials, bool bIsEOS, bool bSteamSignedIn)
+// The engine's AutoLogin covers launcher and command-line credentials and Steam, so a Steam player's Epic link is used.
+// Other desktop players sign in silently with the token the EOS SDK stored last time, and see Account Portal only once.
+EMythicLoginRoute SelectLoginRoute(bool bHasExplicitCredentials, bool bIsEOS, bool bSteamSignedIn)
 {
-	return bHasExplicitCredentials || (bIsEOS && bSteamSignedIn);
+	if (bHasExplicitCredentials || (bIsEOS && bSteamSignedIn)) return EMythicLoginRoute::Automatic;
+	return bIsEOS ? EMythicLoginRoute::StoredToken : EMythicLoginRoute::AccountPortal;
 }
 
 bool IsSteamUserSignedIn(int32 LocalUserNum)
@@ -51,26 +54,56 @@ void UMythicLocalPlayer::LoginToOnlineService()
 	const bool bSteamSignedIn = !bHasExplicitCredentials && bEOS && IsSteamUserSignedIn(LocalUserNum);
 	PendingIdentity = Identity;
 	PendingUserNum = LocalUserNum;
-	LoginHandle = Identity->AddOnLoginCompleteDelegate_Handle(LocalUserNum,
-		FOnLoginCompleteDelegate::CreateWeakLambda(this, [this](int32 UserNum, bool bSuccess, const FUniqueNetId&, const FString&)
+	StartLogin(SelectLoginRoute(bHasExplicitCredentials, bEOS, bSteamSignedIn));
+}
+
+void UMythicLocalPlayer::StartLogin(EMythicLoginRoute Route)
+{
+	IOnlineIdentityPtr Identity = PendingIdentity.Pin();
+	if (!Identity) return;
+	PendingRoute = Route;
+	LoginHandle = Identity->AddOnLoginCompleteDelegate_Handle(PendingUserNum,
+		FOnLoginCompleteDelegate::CreateWeakLambda(this, [this](int32 UserNum, bool bSuccess, const FUniqueNetId&, const FString& Error)
 		{
-			ClearLoginRequest();
 			if (bSuccess)
 			{
 				UE_LOG(Myth, Log, TEXT("Online login succeeded for local player %d"), UserNum);
 			}
+			else if (PendingRoute == EMythicLoginRoute::StoredToken)
+			{
+				// No stored token, or the SDK revoked and deleted it.
+				UE_LOG(Myth, Log, TEXT("Stored online login unavailable for local player %d (%s)"), UserNum, *Error);
+				if (IOnlineIdentityPtr Pending = PendingIdentity.Pin())
+				{
+					Pending->ClearOnLoginCompleteDelegate_Handle(PendingUserNum, LoginHandle);
+				}
+				LoginHandle.Reset();
+				StartLogin(EMythicLoginRoute::AccountPortal);
+				return;
+			}
 			else
 			{
-				UE_LOG(Myth, Warning, TEXT("Online login failed for local player %d"), UserNum);
+				UE_LOG(Myth, Warning, TEXT("Online login failed for local player %d (%s)"), UserNum, *Error);
 			}
+			ClearLoginRequest();
 		}));
-	const bool bStarted = ShouldUseAutoLogin(bHasExplicitCredentials, bEOS, bSteamSignedIn)
-		? Identity->AutoLogin(LocalUserNum)
-		: Identity->Login(LocalUserNum, FOnlineAccountCredentials(TEXT("AccountPortal"), TEXT(""), TEXT("")));
+	bool bStarted = false;
+	switch (Route)
+	{
+	case EMythicLoginRoute::Automatic:
+		bStarted = Identity->AutoLogin(PendingUserNum);
+		break;
+	case EMythicLoginRoute::StoredToken:
+		bStarted = Identity->Login(PendingUserNum, FOnlineAccountCredentials(TEXT("persistentauth"), TEXT(""), TEXT("")));
+		break;
+	case EMythicLoginRoute::AccountPortal:
+		bStarted = Identity->Login(PendingUserNum, FOnlineAccountCredentials(TEXT("accountportal"), TEXT(""), TEXT("")));
+		break;
+	}
 	if (!bStarted && LoginHandle.IsValid())
 	{
+		UE_LOG(Myth, Warning, TEXT("Could not start online login for local player %d"), PendingUserNum);
 		ClearLoginRequest();
-		UE_LOG(Myth, Warning, TEXT("Could not start online login for local player %d"), LocalUserNum);
 	}
 }
 
@@ -97,11 +130,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicOnlineLoginSelectionTest, "Mythic.Player
 
 bool FMythicOnlineLoginSelectionTest::RunTest(const FString&)
 {
-	TestTrue(TEXT("Explicit credentials take precedence without a platform account"), ShouldUseAutoLogin(true, true, false));
-	TestTrue(TEXT("Explicit credentials also work with alternate online services"), ShouldUseAutoLogin(true, false, false));
-	TestTrue(TEXT("EOS uses the signed-in Steam account"), ShouldUseAutoLogin(false, true, true));
-	TestFalse(TEXT("EOS opens Account Portal without a signed-in Steam account"), ShouldUseAutoLogin(false, true, false));
-	TestFalse(TEXT("An alternate service does not assume EOS token exchange"), ShouldUseAutoLogin(false, false, true));
+	TestTrue(TEXT("Launcher and command-line credentials go through AutoLogin"), SelectLoginRoute(true, true, false) == EMythicLoginRoute::Automatic);
+	TestTrue(TEXT("Explicit credentials also work with alternate online services"), SelectLoginRoute(true, false, false) == EMythicLoginRoute::Automatic);
+	TestTrue(TEXT("EOS uses the signed-in Steam account"), SelectLoginRoute(false, true, true) == EMythicLoginRoute::Automatic);
+	TestTrue(TEXT("EOS without Steam tries the stored token first"), SelectLoginRoute(false, true, false) == EMythicLoginRoute::StoredToken);
+	TestTrue(TEXT("An alternate service does not assume EOS token exchange"), SelectLoginRoute(false, false, true) == EMythicLoginRoute::AccountPortal);
 	return true;
 }
 #endif

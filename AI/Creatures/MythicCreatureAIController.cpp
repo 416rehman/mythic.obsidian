@@ -9,29 +9,15 @@
 #include "NavigationSystem.h"
 #include "Perception/AIPerceptionComponent.h"
 #include "Perception/AISenseConfig_Sight.h"
-#include "Perception/AISense_Sight.h"
+#include "Perception/AISense_Damage.h"
 #include "TimerManager.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
-#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace {
 constexpr int32 MaxDecisionCandidates = 12;
-constexpr float MinimumInterest = 0.22f;
-constexpr float TargetCommitment = 0.06f;
-constexpr float FleePathLength = 790.0f;
-constexpr float AvoidPathLength = 450.0f;
-constexpr float PackSupportRadius = 690.0f;
-constexpr float ApproachSpeed = 240.0f;
-constexpr float RegroupDistance = 460.0f;
-constexpr float PursuitLeash = 3200.0f;
-constexpr float RecentHitDuration = 7.0f;
-constexpr float ForcedEngagementDuration = 12.0f;
-constexpr float FleeMemoryDuration = 3.5f;
-constexpr float ActorAwarenessInterval = 0.62f;
-constexpr float AttackApproachFraction = 0.76f;
 
 struct FCreatureCandidate {
     APawn *Pawn = nullptr;
@@ -54,14 +40,14 @@ struct FCreatureCandidate {
     bool bThreatening = false;
     bool bReadyAlly = false;
 
-    float PriorityDistance() const {
-        return bHitUs || bOrdered ? 0.0f : bHitAlly ? Distance * 0.5f : Distance;
+    float PriorityDistance(float AllyStruckScale) const {
+        return bHitUs || bOrdered ? 0.0f : bHitAlly ? Distance * AllyStruckScale : Distance;
     }
 };
 
 struct FCreatureChoice {
     const FCreatureCandidate *Target = nullptr;
-    FMythicCreatureEncounterChoice Action{EMythicCreatureBehaviorMode::Idle, MinimumInterest, 0.0f};
+    FMythicEncounterUtilityChoice Action;
     FMythicEncounterAssessment Assessment;
     float FriendlyStrength = 0.0f;
     float OpposingStrength = 0.0f;
@@ -96,13 +82,13 @@ bool IsPackMate(const AMythicCreatureCharacter &Creature, const AMythicCreatureC
         && Creature.GetSpeciesId() == Other->GetSpeciesId();
 }
 
-bool IsAttack(EMythicCreatureBehaviorMode Mode) {
-    return Mode == EMythicCreatureBehaviorMode::Hunt || Mode == EMythicCreatureBehaviorMode::Defend
-        || Mode == EMythicCreatureBehaviorMode::Contest;
+bool IsAttack(EMythicEncounterMode Mode) {
+    return Mode == EMythicEncounterMode::Hunt || Mode == EMythicEncounterMode::Defend
+        || Mode == EMythicEncounterMode::Contest;
 }
 
-bool IsRetreat(EMythicCreatureBehaviorMode Mode) {
-    return Mode == EMythicCreatureBehaviorMode::Flee || Mode == EMythicCreatureBehaviorMode::Avoid;
+bool IsRetreat(EMythicEncounterMode Mode) {
+    return Mode == EMythicEncounterMode::Flee || Mode == EMythicEncounterMode::Avoid;
 }
 
 void StopPathKeepingVelocity(AAIController &Controller) {
@@ -113,35 +99,39 @@ void StopPathKeepingVelocity(AAIController &Controller) {
 }
 }
 
-FMythicCreatureEncounterChoice ChooseMythicCreatureEncounter(const FMythicCreatureEncounterInput &Input) {
-    using Mode = EMythicCreatureBehaviorMode;
-    const bool bUnderAttack = Input.bHitUs || Input.bHitAlly || (Input.bThreatening && Input.Proximity >= 0.72f);
-    const float Intrusion = Input.bHomeIntrusion ? 0.42f + 0.40f * Input.Aggression : 0.0f;
-    const float Defense = Input.bOrdered ? 0.96f : Input.bHitUs ? 0.93f : Input.bHitAlly ? 0.72f : bUnderAttack ? 0.63f : 0.0f;
+FMythicEncounterUtilityChoice ChooseMythicEncounterUtility(const FMythicEncounterUtilityInput &Input, const FMythicEncounterTuning &Tuning) {
+    using Mode = EMythicEncounterMode;
+    const FMythicEncounterUtilityTuning &Rules = Tuning.Utility;
+    const bool bUnderAttack = Input.bHitUs || Input.bHitAlly || (Input.bThreatening && Input.Proximity >= Rules.UnderAttackProximity);
+    const float Intrusion = Input.bHomeIntrusion ? Rules.IntrusionStake + Rules.IntrusionStakePerAggression * Input.Aggression : 0.0f;
+    const float Defense = Input.bOrdered ? Rules.OrderedStake : Input.bHitUs ? Rules.StruckStake : Input.bHitAlly ? Rules.AllyStruckStake
+        : bUnderAttack ? Rules.UnderAttackStake : 0.0f;
     const float Stake = FMath::Max(Intrusion, Defense);
     const float Interest = FMath::Max3(Input.Threat, Input.Competition, Stake);
     const float Approach = Input.Approach * Interest;
-    const float Resolve = 0.64f * Stake * Input.Readiness * FMath::Max(0.0f, Input.Advantage + 0.20f);
-    const float Danger = Input.Risk * (0.28f + 0.48f * Input.Proximity + 0.16f * (1.0f - Input.Readiness)) + 0.12f * Approach
-        + (Input.bThreatening ? 0.23f : 0.0f) + (Input.bHitUs ? 0.33f : 0.0f)
-        + (Input.bHitAlly ? 0.11f : 0.0f) + (Input.bReported ? 0.13f : 0.0f) - Resolve;
-    FMythicCreatureEncounterChoice Choice{Mode::Idle, MinimumInterest, Stake};
+    const float Resolve = Rules.ResolveWeight * Stake * Input.Readiness * FMath::Max(0.0f, Input.Advantage + Rules.ResolveAdvantageOffset);
+    const float Danger = Input.Risk * (Rules.DangerRiskBase + Rules.DangerRiskPerProximity * Input.Proximity
+            + Rules.DangerRiskPerFatigue * (1.0f - Input.Readiness)) + Rules.DangerPerApproach * Approach
+        + (Input.bThreatening ? Rules.DangerWhenThreatened : 0.0f) + (Input.bHitUs ? Rules.DangerWhenStruck : 0.0f)
+        + (Input.bHitAlly ? Rules.DangerWhenAllyStruck : 0.0f) + (Input.bReported ? Rules.DangerWhenReported : 0.0f) - Resolve;
+    FMythicEncounterUtilityChoice Choice{Mode::Idle, Rules.MinimumInterest, Stake};
     const auto Consider = [&](Mode CandidateMode, float Utility) {
-        const float Score = Utility + (Utility > MinimumInterest && CandidateMode == Input.PreviousMode ? TargetCommitment : 0.0f);
+        const float Score = Utility + (Utility > Rules.MinimumInterest && CandidateMode == Input.PreviousMode ? Rules.TargetCommitment : 0.0f);
         if (Score > Choice.Utility) {
             Choice = {CandidateMode, Score, Stake};
         }
     };
 
     if (Interest > 0.0f || Input.bReported) {
-        if (Danger >= 0.52f) {
+        if (Danger >= Rules.FleeDanger) {
             Consider(Mode::Flee, Danger);
-        } else if (Danger >= 0.29f) {
-            Consider(Mode::Avoid, 0.78f * Danger + 0.03f);
+        } else if (Danger >= Rules.AvoidDanger) {
+            Consider(Mode::Avoid, Rules.AvoidUtilityScale * Danger + Rules.AvoidUtilityBias);
         }
         if (Input.bSeen || Input.bOrdered) {
-            Consider(Mode::Watch, 0.20f * (Input.Threat + Input.Competition) * (0.20f + 0.80f * Input.Proximity)
-                + 0.13f * Approach + 0.17f * Stake + 0.08f * Input.Risk + (Input.bOrdered ? MinimumInterest : 0.0f));
+            Consider(Mode::Watch, Rules.WatchInterestWeight * (Input.Threat + Input.Competition)
+                * FMath::Lerp(Rules.WatchProximityFloor, 1.0f, Input.Proximity) + Rules.WatchApproachWeight * Approach
+                + Rules.WatchStakeWeight * Stake + Rules.WatchRiskWeight * Input.Risk + (Input.bOrdered ? Rules.MinimumInterest : 0.0f));
         }
     }
     if (!Input.bCanEngage || !Input.bSeen) {
@@ -149,17 +139,21 @@ FMythicCreatureEncounterChoice ChooseMythicCreatureEncounter(const FMythicCreatu
     }
 
     const float Drive = Input.Temperament * Input.Readiness;
-    if (Input.Predation > 0.0f && Input.Hunger >= 0.18f) {
-        const float Opportunity = Input.Predation * (0.26f + 0.74f * Input.Hunger) * (0.56f + 0.44f * Input.Proximity);
-        Consider(Mode::Hunt, Opportunity * Drive + 0.18f * Input.Advantage - 0.33f * Input.Risk);
+    if (Input.Predation > 0.0f && Input.Hunger >= Rules.HuntMinimumHunger) {
+        const float Opportunity = Input.Predation * FMath::Lerp(Rules.HuntHungerFloor, 1.0f, Input.Hunger)
+            * FMath::Lerp(Rules.HuntProximityFloor, 1.0f, Input.Proximity);
+        Consider(Mode::Hunt, Opportunity * Drive + Rules.HuntAdvantageWeight * Input.Advantage - Rules.HuntRiskWeight * Input.Risk);
     }
-    if (Intrusion > 0.0f && Input.Competition > 0.0f && (Input.Proximity >= 0.68f || Approach >= 0.45f)) {
-        const float Opportunity = Intrusion * (0.64f + 0.40f * Input.Competition) * (0.59f + 0.41f * Input.Proximity);
-        Consider(Mode::Contest, Opportunity * Drive + 0.42f * Input.Advantage - 0.32f * Input.Risk);
+    if (Intrusion > 0.0f && Input.Competition > 0.0f
+        && (Input.Proximity >= Rules.ContestMinimumProximity || Approach >= Rules.ContestMinimumApproach)) {
+        const float Opportunity = Intrusion * (Rules.ContestCompetitionBase + Rules.ContestCompetitionWeight * Input.Competition)
+            * FMath::Lerp(Rules.ContestProximityFloor, 1.0f, Input.Proximity);
+        Consider(Mode::Contest, Opportunity * Drive + Rules.ContestAdvantageWeight * Input.Advantage - Rules.ContestRiskWeight * Input.Risk);
     }
     if (Defense > 0.0f) {
-        Consider(Mode::Defend, Defense * (0.71f + 0.29f * Input.Proximity) * Drive
-            + 0.15f * Input.Advantage - 0.28f * Input.Risk + (Input.bOrdered ? 0.24f : 0.0f));
+        Consider(Mode::Defend, Defense * FMath::Lerp(Rules.DefendProximityFloor, 1.0f, Input.Proximity) * Drive
+            + Rules.DefendAdvantageWeight * Input.Advantage - Rules.DefendRiskWeight * Input.Risk
+            + (Input.bOrdered ? Rules.DefendOrderedBonus : 0.0f));
     }
     return Choice;
 }
@@ -180,19 +174,21 @@ void AMythicCreatureAIController::OnPossess(APawn *InPawn) {
     RoamOrigin = Creature->GetActorLocation();
     NextRoamAt = GetWorld()->GetTimeSeconds() + FMath::FRandRange(1.0f, 4.0f);
     OrientForMovement(*Creature);
-    ScheduleBehavior(FMath::FRandRange(0.18f, ActorAwarenessInterval));
+    const FMythicEntityId Id = GetTargetEntityId(Creature);
+    BehaviorRandom.Initialize(Id.IsValid() ? GetTypeHash(Id) : GetUniqueID());
+    const FMythicEncounterUtilityTuning &Rules = MythicEncounter::GetTuning().Utility;
+    ScheduleBehavior(BehaviorRandom.FRandRange(Rules.FirstAwarenessDelay, Rules.AwarenessInterval));
 }
 
 void AMythicCreatureAIController::OnUnPossess() {
     GetWorldTimerManager().ClearTimer(BehaviorTimer);
     if (auto *Creature = Cast<AMythicCreatureCharacter>(GetPawn())) {
-        CommitBehavior(*Creature, EMythicCreatureBehaviorMode::Idle, nullptr, 0.0f);
+        CommitBehavior(*Creature, EMythicEncounterMode::Idle, nullptr, 0.0f);
         OrientForMovement(*Creature);
     }
     if (AIPerception) {
         AIPerception->ForgetAll();
     }
-    SeenActors.Reset();
     RecentAggressor.Reset();
     OrderedTarget.Reset();
     BehaviorTarget.Reset();
@@ -223,17 +219,18 @@ void AMythicCreatureAIController::ScheduleBehavior(float Delay) {
 }
 
 void AMythicCreatureAIController::HandlePerceivedActor(AActor &Actor, const FAIStimulus &Stimulus) {
-    if (&Actor == BehaviorTarget.Get() || (Stimulus.WasSuccessfullySensed() && GetAvailableTargetPresentation(GetTargetPawn(&Actor)))) {
+    APawn *Perceived = GetTargetPawn(&Actor);
+    if (Perceived && Stimulus.WasSuccessfullySensed() && Stimulus.Type == UAISense::GetSenseID<UAISense_Damage>()) {
+        RecentAggressor = Perceived;
+        RecentAggressorId = GetTargetEntityId(Perceived);
+        RecentAggressorLocation = Perceived->GetActorLocation();
+        AggressorUntil = GetWorld()->GetTimeSeconds() + MythicEncounter::GetTuning().Assessment.StruckMemorySeconds;
+        ScheduleBehavior(0.05f);
+        return;
+    }
+    if (&Actor == BehaviorTarget.Get() || (Stimulus.WasSuccessfullySensed() && GetAvailableTargetPresentation(Perceived))) {
         ScheduleBehavior(0.12f);
     }
-}
-
-void AMythicCreatureAIController::ReactToAcceptedHit(APawn &Attacker) {
-    RecentAggressor = &Attacker;
-    RecentAggressorId = GetTargetEntityId(&Attacker);
-    RecentAggressorLocation = Attacker.GetActorLocation();
-    AggressorUntil = GetWorld()->GetTimeSeconds() + RecentHitDuration;
-    ScheduleBehavior(0.05f);
 }
 
 void AMythicCreatureAIController::ForceEngageTarget(AActor *Target) {
@@ -244,7 +241,7 @@ void AMythicCreatureAIController::ForceEngageTarget(AActor *Target) {
     OrderedTarget = TargetPawn;
     OrderedTargetId = GetTargetEntityId(TargetPawn);
     OrderLocation = TargetPawn->GetActorLocation();
-    OrderUntil = GetWorld()->GetTimeSeconds() + ForcedEngagementDuration;
+    OrderUntil = GetWorld()->GetTimeSeconds() + MythicEncounter::GetTuning().Utility.OrderMemorySeconds;
     ScheduleBehavior(0.05f);
 }
 
@@ -254,11 +251,13 @@ void AMythicCreatureAIController::EvaluateBehavior() {
     if (!Creature || !Creature->LifeComponent || Creature->LifeComponent->IsDead()) {
         return;
     }
+    const FMythicEncounterTuning &Tuning = MythicEncounter::GetTuning();
+    const FMythicEncounterUtilityTuning &Rules = Tuning.Utility;
     // The firing timer reports 0 remaining, so ScheduleBehavior would keep it and schedule nothing.
     GetWorldTimerManager().ClearTimer(BehaviorTimer);
-    ScheduleBehavior(ActorAwarenessInterval + FMath::FRandRange(-0.11f, 0.11f));
+    ScheduleBehavior(Rules.AwarenessInterval + BehaviorRandom.FRandRange(-Rules.AwarenessJitter, Rules.AwarenessJitter));
     if (Creature->IsHidden() || !Creature->GetActorEnableCollision() || Creature->IsConfined()) {
-        const auto Mode = Creature->IsConfined() ? EMythicCreatureBehaviorMode::Confined : EMythicCreatureBehaviorMode::Idle;
+        const auto Mode = Creature->IsConfined() ? EMythicEncounterMode::Confined : EMythicEncounterMode::Idle;
         CommitBehavior(*Creature, Mode, nullptr, 0.0f);
         StopPathKeepingVelocity(*this);
         return;
@@ -267,8 +266,8 @@ void AMythicCreatureAIController::EvaluateBehavior() {
     RefreshLiveCell();
     const double Now = GetWorld()->GetTimeSeconds();
     if (bEncounterCombatEnded) {
-        if (Behavior != EMythicCreatureBehaviorMode::Roam || GetMoveStatus() != EPathFollowingStatus::Moving) {
-            CommitBehavior(*Creature, EMythicCreatureBehaviorMode::Idle, nullptr, 0.0f);
+        if (Behavior != EMythicEncounterMode::Roam || GetMoveStatus() != EPathFollowingStatus::Moving) {
+            CommitBehavior(*Creature, EMythicEncounterMode::Idle, nullptr, 0.0f);
             TryRoam(*Creature, Now);
         }
         return;
@@ -284,7 +283,7 @@ void AMythicCreatureAIController::EvaluateBehavior() {
     const auto Ecology = Creature->GetCreatureEcologyState();
     LastBehaviorHunger = Ecology.Hunger;
     const FVector Location = Creature->GetActorLocation();
-    const float SightRadius = FMath::Max(300.0f, Creature->GetNPCDataRef().SightRadius);
+    const float SightRadius = FMath::Max(Rules.MinimumAwarenessRange, Creature->GetNPCDataRef().SightRadius);
     const float AwarenessRange = FMath::Max(SightRadius, Creature->GetNPCDataRef().LoseSightRadius);
     APawn *Aggressor = Now < AggressorUntil ? RecentAggressor.Get() : nullptr;
     APawn *Order = Now < OrderUntil ? OrderedTarget.Get() : nullptr;
@@ -310,7 +309,7 @@ void AMythicCreatureAIController::EvaluateBehavior() {
         }
         const FVector Position = KnownPosition ? *KnownPosition : CandidatePawn->GetActorLocation();
         const float DistanceSq = FVector::DistSquared(Location, Position);
-        if (DistanceSq > FMath::Square(AwarenessRange * (CandidatePawn == Order ? 1.5f : 1.0f))) {
+        if (DistanceSq > FMath::Square(AwarenessRange * (CandidatePawn == Order ? Rules.OrderedAwarenessScale : 1.0f))) {
             return;
         }
         if (FCreatureCandidate *Existing = Candidates.FindByPredicate([CandidatePawn](const FCreatureCandidate &Entry) {
@@ -345,11 +344,12 @@ void AMythicCreatureAIController::EvaluateBehavior() {
         }
         int32 FarIndex = 0;
         for (int32 Index = 1; Index < Candidates.Num(); ++Index) {
-            if (Candidates[Index].PriorityDistance() > Candidates[FarIndex].PriorityDistance()) {
+            if (Candidates[Index].PriorityDistance(Rules.AllyStruckPriorityScale)
+                > Candidates[FarIndex].PriorityDistance(Rules.AllyStruckPriorityScale)) {
                 FarIndex = Index;
             }
         }
-        if (Candidate.PriorityDistance() < Candidates[FarIndex].PriorityDistance()) {
+        if (Candidate.PriorityDistance(Rules.AllyStruckPriorityScale) < Candidates[FarIndex].PriorityDistance(Rules.AllyStruckPriorityScale)) {
             Candidates[FarIndex] = Candidate;
         }
     };
@@ -359,19 +359,18 @@ void AMythicCreatureAIController::EvaluateBehavior() {
         && PreviousThreat && Now < FleeMemoryUntil && GetTargetEntityId(PreviousThreat) == BehaviorTargetId) {
         AddCandidate(PreviousThreat, &LastKnownThreatLocation);
     }
-    SeenActors.Reset();
-    AIPerception->GetCurrentlyPerceivedActors(UAISense_Sight::StaticClass(), SeenActors);
-    for (AActor *Actor : SeenActors) {
-        AddCandidate(GetTargetPawn(Actor));
+    for (auto It = AIPerception->GetPerceptualDataConstIterator(); It; ++It) {
+        if (IsSightedOrStruck(It.Value())) {
+            AddCandidate(GetTargetPawn(It.Value().Target.Get()));
+        }
     }
-    SeenActors.Reset();
 
     const auto ThreatensPack = [Creature](const AActor *Target) {
         return Target && (Target == Creature || IsPackMate(*Creature, Cast<AMythicCreatureCharacter>(Target)));
     };
     TArray<const AMythicCreatureAIController *, TInlineAllocator<MaxDecisionCandidates>> NearbyPack;
     for (const FCreatureCandidate &Candidate : Candidates) {
-        if (Candidate.bSeen && Candidate.bPackMate && Candidate.Distance <= PackSupportRadius) {
+        if (Candidate.bSeen && Candidate.bPackMate && Candidate.Distance <= Rules.PackSupportRadius) {
             if (const auto *Ally = Cast<AMythicCreatureAIController>(Candidate.Animal->GetController())) {
                 NearbyPack.Add(Ally);
             }
@@ -392,26 +391,26 @@ void AMythicCreatureAIController::EvaluateBehavior() {
     BehaviorCandidateCount = Candidates.Num();
 
     const bool bCanAttack = Creature->GetAttackAbility() && Creature->GetStrikeLength() > 0.0f;
-    const FMythicEncounterCondition OwnCondition = MythicEncounter::ReadCondition(*Creature, LivingWorld);
+    const FMythicEncounterCondition OwnCondition = MythicEncounter::ReadCondition(*Creature, LivingWorld, Rules.CapabilityExponent, Tuning);
     const float Temperament = Creature->GetTemperamentMultiplier();
     for (FCreatureCandidate &Candidate : Candidates) {
         const uint8 TargetSpecies = Candidate.Animal ? Candidate.Animal->GetSpeciesId() : FMythicCreatureAggressionMatrix::HumanoidTarget;
         Candidate.Interaction = LivingWorld ? LivingWorld->GetCreatureInteraction(Creature->GetSpeciesId(), TargetSpecies) : FMythicCreatureInteraction{};
         Candidate.Proximity = 1.0f - FMath::Clamp(Candidate.Distance / AwarenessRange, 0.0f, 1.0f);
         if (!Candidate.bSeen) {
-            Candidate.Strength = 1.0f;
+            Candidate.Strength = MythicEncounter::UnseenThreatStrength(OwnCondition, Tuning);
             continue;
         }
-        Candidate.Condition = MythicEncounter::ReadCondition(*Candidate.Pawn, LivingWorld);
+        Candidate.Condition = MythicEncounter::ReadCondition(*Candidate.Pawn, LivingWorld, Rules.CapabilityExponent, Tuning);
         Candidate.Strength = Candidate.Condition.Strength;
         const float ClosingSpeed = FVector::DotProduct(Candidate.Pawn->GetVelocity(), (Location - Candidate.Position).GetSafeNormal2D());
-        Candidate.Approach = FMath::Clamp(ClosingSpeed / ApproachSpeed, 0.0f, 1.0f);
+        Candidate.Approach = FMath::Clamp(ClosingSpeed / FMath::Max(Rules.FullApproachSpeed, 1.0f), 0.0f, 1.0f);
         Candidate.Controller = Candidate.Animal ? Cast<AMythicCreatureAIController>(Candidate.Animal->GetController()) : nullptr;
         if (Candidate.Controller) {
             const auto &Other = *Candidate.Controller;
             const AActor *OtherTarget = Other.BehaviorTarget.Get();
             Candidate.bThreatening = IsAttack(Other.Behavior) && ThreatensPack(OtherTarget);
-            Candidate.bReadyAlly = Candidate.Condition.Readiness >= 0.45f && Candidate.Animal->GetAttackAbility()
+            Candidate.bReadyAlly = Candidate.Condition.Readiness >= Rules.ReadyAllyReadiness && Candidate.Animal->GetAttackAbility()
                 && !IsRetreat(Other.Behavior);
         } else if (const auto *NPC = Cast<AMythicNPCCharacter>(Candidate.Pawn)) {
             Candidate.bThreatening = !NPC->IsUnarmedCivilian() && NPC->GetAttackAbility() && ThreatensPack(NPC->GetEngagedTarget());
@@ -424,18 +423,19 @@ void AMythicCreatureAIController::EvaluateBehavior() {
         }
     }
 
-    const float LeashRangeSq = FMath::Square(PursuitLeash);
+    const float LeashRangeSq = FMath::Square(Rules.PursuitLeash);
     const bool bWithinPursuit = FVector::DistSquared2D(Location, RoamOrigin) <= LeashRangeSq
         && (!IsAttack(Behavior) || !BehaviorTarget.IsValid() || FVector::DistSquared2D(Location, EngageAnchorLocation) <= LeashRangeSq);
     FCreatureChoice Choice;
+    Choice.Action.Utility = Rules.MinimumInterest;
     FVector EscapeHeading = FVector::ZeroVector;
     TArray<FVector, TInlineAllocator<MaxDecisionCandidates>> ThreatPositions;
     for (const FCreatureCandidate &Candidate : Candidates) {
         if (Candidate.bPackMate && !Candidate.bHitUs && !Candidate.bOrdered) {
-            if (Candidate.bSeen && Candidate.Distance > RegroupDistance && Candidate.Pawn->GetUniqueID() < Creature->GetUniqueID()) {
-                const float Interest = MinimumInterest + 0.025f * (1.0f - Candidate.Proximity);
+            if (Candidate.bSeen && Candidate.Distance > Rules.RegroupDistance && Candidate.Pawn->GetUniqueID() < Creature->GetUniqueID()) {
+                const float Interest = Rules.MinimumInterest + Rules.RegroupInterest * (1.0f - Candidate.Proximity);
                 if (Interest > Choice.Action.Utility) {
-                    Choice = {&Candidate, {EMythicCreatureBehaviorMode::Regroup, Interest, 0.0f}};
+                    Choice = {&Candidate, {EMythicEncounterMode::Regroup, Interest, 0.0f}};
                 }
             }
             continue;
@@ -452,25 +452,27 @@ void AMythicCreatureAIController::EvaluateBehavior() {
             if (&Other == &Candidate || !Other.bSeen) {
                 continue;
             }
-            if (Other.bPackMate && Other.bReadyAlly && Other.Distance <= PackSupportRadius) {
+            if (Other.bPackMate && Other.bReadyAlly && Other.Distance <= Rules.PackSupportRadius) {
                 const bool bSupporting = IsAttack(Other.Controller->Behavior) && Other.Controller->BehaviorTarget.Get() == Candidate.Pawn
                     && Other.Controller->BehaviorTargetId == Candidate.Id;
-                const float Weight = bSupporting ? 0.95f : IsAttack(Other.Controller->Behavior) ? 0.0f : 0.65f;
+                const float Weight = bSupporting ? Rules.EngagedSupportWeight : IsAttack(Other.Controller->Behavior) ? 0.0f : Rules.NearbySupportWeight;
                 FriendlyStrength += Other.Strength * Weight;
             } else if (Candidate.bSeen && Other.bReadyAlly && Candidate.Animal && IsPackMate(*Candidate.Animal, Other.Animal)
-                && FVector::DistSquared2D(Candidate.Position, Other.Position) <= FMath::Square(PackSupportRadius)) {
-                OpposingStrength += Other.Strength * (Other.bThreatening ? 0.95f : 0.65f);
+                && FVector::DistSquared2D(Candidate.Position, Other.Position) <= FMath::Square(Rules.PackSupportRadius)) {
+                OpposingStrength += Other.Strength * (Other.bThreatening ? Rules.EngagedSupportWeight : Rules.NearbySupportWeight);
             } else if (!Other.bPackMate) {
-                const float Danger = FMath::Max(Other.Interaction.Threat, Other.bThreatening ? 0.85f : 0.0f) * Other.Proximity;
+                const float Danger = FMath::Max(Other.Interaction.Threat, Other.bThreatening ? Rules.ThreatenedDanger : 0.0f) * Other.Proximity;
                 SurroundingDanger = FMath::Max(SurroundingDanger, Danger);
             }
         }
 
-        const float ImmediateThreat = Candidate.bHitUs ? 0.75f : Candidate.bThreatening ? 0.66f : Candidate.bHitAlly ? 0.55f : 0.0f;
+        const float ImmediateThreat = Candidate.bHitUs ? Rules.StruckThreat : Candidate.bThreatening ? Rules.ThreatenedThreat
+            : Candidate.bHitAlly ? Rules.AllyStruckThreat : 0.0f;
         const float Threat = FMath::Max(Interaction.Threat, ImmediateThreat);
-        const float Pressure = FMath::Clamp(Ecology.Pressure * 0.55f + SurroundingDanger * 0.45f, 0.0f, 1.0f);
-        const auto Assessment = MythicEncounter::Assess(Threat, Pressure, FriendlyStrength, OpposingStrength);
-        FMythicCreatureEncounterInput Input;
+        const float Pressure = FMath::Clamp(Ecology.Pressure * Rules.EcologyPressureWeight + SurroundingDanger * Rules.SurroundingDangerWeight,
+            0.0f, 1.0f);
+        const auto Assessment = MythicEncounter::Assess(Threat, Pressure, FriendlyStrength, OpposingStrength, Tuning);
+        FMythicEncounterUtilityInput Input;
         Input.Predation = Interaction.Predation;
         Input.Threat = Threat;
         Input.Competition = Interaction.Competition;
@@ -483,7 +485,7 @@ void AMythicCreatureAIController::EvaluateBehavior() {
         Input.Risk = Assessment.Risk;
         Input.Advantage = Assessment.Advantage;
         Input.PreviousMode = Candidate.Pawn == BehaviorTarget.Get() && Candidate.Id == BehaviorTargetId
-            ? Behavior : EMythicCreatureBehaviorMode::Idle;
+            ? Behavior : EMythicEncounterMode::Idle;
         Input.bHomeIntrusion = Candidate.bSeen && (Threat > 0.0f || Interaction.Competition > 0.0f)
             && Creature->IsIntrudingOnCreatureHome(Candidate.Position);
         Input.bThreatening = Candidate.bThreatening;
@@ -493,10 +495,12 @@ void AMythicCreatureAIController::EvaluateBehavior() {
         Input.bReported = Candidate.bReportedThreat && !Candidate.bSeen;
         Input.bCanEngage = bCanAttack && (bWithinPursuit || Candidate.bHitUs || Candidate.bOrdered);
         Input.bSeen = Candidate.bSeen;
-        const auto Action = ChooseMythicCreatureEncounter(Input);
-        if (IsRetreat(Action.Mode) || (Threat > 0.30f && Assessment.Risk > 0.26f && Candidate.Proximity >= 0.30f)) {
+        const auto Action = ChooseMythicEncounterUtility(Input, Tuning);
+        if (IsRetreat(Action.Mode)
+            || (Threat > Rules.SteerAwayThreat && Assessment.Risk > Rules.SteerAwayRisk && Candidate.Proximity >= Rules.SteerAwayProximity)) {
             const FVector Away = (Location - Candidate.Position).GetSafeNormal2D();
-            EscapeHeading += Away * (Assessment.Risk + (IsRetreat(Action.Mode) ? 0.25f : 0.0f)) * (0.25f + Candidate.Proximity);
+            EscapeHeading += Away * (Assessment.Risk + (IsRetreat(Action.Mode) ? Rules.SteerRetreatWeight : 0.0f))
+                * (Rules.SteerProximityBase + Candidate.Proximity);
             ThreatPositions.Add(Candidate.Position);
         }
         if (Action.Utility > Choice.Action.Utility) {
@@ -504,7 +508,7 @@ void AMythicCreatureAIController::EvaluateBehavior() {
         }
     }
 
-    if (!Choice.Target && Behavior == EMythicCreatureBehaviorMode::Roam && GetMoveStatus() == EPathFollowingStatus::Moving) {
+    if (!Choice.Target && Behavior == EMythicEncounterMode::Roam && GetMoveStatus() == EPathFollowingStatus::Moving) {
         return;
     }
     APawn *const TargetPawn = Choice.Target ? Choice.Target->Pawn : nullptr;
@@ -523,14 +527,14 @@ void AMythicCreatureAIController::EvaluateBehavior() {
     } else if (IsRetreat(Behavior)) {
         LastKnownThreatLocation = Choice.Target->Position;
         if (Choice.Target->bSeen || Choice.Target->bHitUs) {
-            FleeMemoryUntil = Now + FleeMemoryDuration;
+            FleeMemoryUntil = Now + Rules.FleeMemorySeconds;
         }
         TryRetreat(*Creature, Now, EscapeHeading.GetSafeNormal2D(), ThreatPositions);
-    } else if (Behavior == EMythicCreatureBehaviorMode::Regroup) {
+    } else if (Behavior == EMythicEncounterMode::Regroup) {
         OrientForMovement(*Creature);
         Creature->GetCharacterMovement()->MaxWalkSpeed = Creature->GetAnimationWalkSpeed();
         if ((!bMoveRequested || GetMoveStatus() == EPathFollowingStatus::Idle) && Now >= NextPathAt) {
-            const auto Result = MoveToActor(TargetPawn, RegroupDistance * 0.58f, true, true, false, nullptr, false);
+            const auto Result = MoveToActor(TargetPawn, Rules.RegroupDistance * 0.58f, true, true, false, nullptr, false);
             bMoveRequested = Result == EPathFollowingRequestResult::RequestSuccessful;
             NextPathAt = Now + 1.25;
         }
@@ -546,7 +550,7 @@ void AMythicCreatureAIController::EvaluateBehavior() {
     }
 }
 
-void AMythicCreatureAIController::CommitBehavior(AMythicCreatureCharacter &Creature, EMythicCreatureBehaviorMode Mode,
+void AMythicCreatureAIController::CommitBehavior(AMythicCreatureCharacter &Creature, EMythicEncounterMode Mode,
                                                 APawn *Target, float Utility) {
     BehaviorUtility = Utility;
     if (!Target) {
@@ -561,7 +565,7 @@ void AMythicCreatureAIController::CommitBehavior(AMythicCreatureCharacter &Creat
         return;
     }
     const bool bNewAttack = IsAttack(Mode) && (!IsAttack(Behavior) || BehaviorTarget.Get() != Target || BehaviorTargetId != NewTargetId);
-    const bool bFlee = Mode == EMythicCreatureBehaviorMode::Flee;
+    const bool bFlee = Mode == EMythicEncounterMode::Flee;
     Behavior = Mode;
     BehaviorTarget = Target;
     BehaviorTargetId = NewTargetId;
@@ -602,14 +606,14 @@ void AMythicCreatureAIController::TryRoam(AMythicCreatureCharacter &Creature, do
     }
     Creature.GetCharacterMovement()->MaxWalkSpeed = Creature.GetAnimationWalkSpeed();
     if (MoveToLocation(Goal.Location, 30.0f, true, true, false, false, nullptr, false) == EPathFollowingRequestResult::RequestSuccessful) {
-        Behavior = EMythicCreatureBehaviorMode::Roam;
+        Behavior = EMythicEncounterMode::Roam;
     }
 }
 
 void AMythicCreatureAIController::TryRetreat(AMythicCreatureCharacter &Creature, double Now, const FVector &AwayDirection,
                                            TConstArrayView<FVector> ThreatPositions) {
     OrientForMovement(Creature);
-    const bool bRun = Behavior == EMythicCreatureBehaviorMode::Flee;
+    const bool bRun = Behavior == EMythicEncounterMode::Flee;
     Creature.GetCharacterMovement()->MaxWalkSpeed = bRun ? Creature.GetAnimationRunSpeed() : Creature.GetAnimationWalkSpeed();
     const FVector ThreatLocation = LastKnownThreatLocation;
     const FVector Location = Creature.GetActorLocation();
@@ -638,8 +642,10 @@ void AMythicCreatureAIController::TryRetreat(AMythicCreatureCharacter &Creature,
         return Value;
     };
     const float CurrentExposure = Exposure(Location);
+    const FMythicEncounterUtilityTuning &Rules = MythicEncounter::GetTuning().Utility;
+    const float PathLength = bRun ? Rules.FleePathLength : Rules.AvoidPathLength;
     for (const float Angle : {Spread, AlternateTurn, -AlternateTurn}) {
-        const FVector Destination = Location + Away.RotateAngleAxis(Angle, FVector::UpVector) * (bRun ? FleePathLength : AvoidPathLength);
+        const FVector Destination = Location + Away.RotateAngleAxis(Angle, FVector::UpVector) * PathLength;
         FNavLocation Projected;
         if (Nav->ProjectPointToNavigation(Destination, Projected, FVector(180.0f, 180.0f, 360.0f), &Creature.GetNavAgentPropertiesRef())
             && Exposure(Projected.Location) < CurrentExposure
@@ -656,7 +662,7 @@ void AMythicCreatureAIController::TryRetreat(AMythicCreatureCharacter &Creature,
 void AMythicCreatureAIController::TryPursue(AMythicCreatureCharacter &Creature, APawn &Target, double Now) {
     const FVector Offset = Target.GetActorLocation() - Creature.GetActorLocation();
     const float StrikeReach = Creature.GetStrikeReach();
-    const float StopRange = StrikeReach * AttackApproachFraction;
+    const float StopRange = StrikeReach * MythicEncounter::GetTuning().Utility.StrikeApproachFraction;
     UCharacterMovementComponent *Movement = Creature.GetCharacterMovement();
     const bool bClosing = GetMoveStatus() == EPathFollowingStatus::Moving;
     if (Offset.SizeSquared() > FMath::Square(bClosing ? StopRange : StrikeReach * 0.95f)) {

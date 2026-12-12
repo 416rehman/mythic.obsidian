@@ -1735,6 +1735,82 @@ ObserveDurableCharacterReceiptSnapshot(
     return true;
 }
 
+FGuid UMythicHarvestRewardOutboxSubsystem::FindContributorLedgerEpoch(
+    const FString &ContributorKey) const {
+    const FMythicSavedHarvestContributorLedgerFenceV1 *Fence =
+        ContributorLedgerFenceByKey.Find(ContributorKey);
+    return Fence ? Fence->LedgerEpoch : FGuid();
+}
+
+bool UMythicHarvestRewardOutboxSubsystem::RetireContributorLineage(
+    const FString &ContributorKey, FGuid &OutRetiredLedgerEpoch) {
+    OutRetiredLedgerEpoch.Invalidate();
+    if (ContributorKey.IsEmpty()) {
+        return false;
+    }
+    FMythicSavedHarvestContributorLedgerFenceV1 RetiredFence;
+    if (ContributorLedgerFenceByKey.RemoveAndCopyValue(
+            ContributorKey, RetiredFence)) {
+        OutRetiredLedgerEpoch = RetiredFence.LedgerEpoch;
+    }
+    ReservedContributorLedgerFenceKeys.Remove(ContributorKey);
+    CharacterSaveRequestsByContributor.Remove(ContributorKey);
+
+    const auto IsRetired = [&ContributorKey](const auto &Row) {
+        return Row.ContributorKey == ContributorKey;
+    };
+    const int32 RetiredGrants = PendingDeliveries.RemoveAll(
+        [&ContributorKey](const FMythicPendingHarvestRewardDelivery &Pending) {
+            return Pending.Grant.ContributorKey == ContributorKey;
+        });
+    const int32 RetiredRows = RetiredGrants
+        + PendingCompletionDeliveries.RemoveAll(IsRetired)
+        + PendingWorkDeliveries.RemoveAll(IsRetired);
+    AdjustPendingContributorRows(ContributorKey, -RetiredRows);
+    AdjustPendingItemContributorRows(ContributorKey, -RetiredGrants);
+
+    TArray<FMythicHarvestReceiptKey> RetiredDurabilityReceipts;
+    for (const TPair<FMythicHarvestReceiptKey,
+                     FMythicPendingHarvestDurabilityCost> &Series :
+         DurabilityCostsByReceipt) {
+        if (Series.Value.ContributorKey == ContributorKey) {
+            RetiredDurabilityReceipts.Add(Series.Key);
+        }
+    }
+    for (const FMythicHarvestReceiptKey &ReceiptKey :
+         RetiredDurabilityReceipts) {
+        RemoveDurabilityCostSeries(ReceiptKey);
+    }
+    return true;
+}
+
+bool UMythicHarvestRewardOutboxSubsystem::StripRetiredContributorLineage(
+    FMythicHarvestRewardOutboxSaveV1 &InOutSnapshot,
+    const FString &ContributorKey,
+    const TConstArrayView<FGuid> RetiredLedgerEpochs) {
+    if (ContributorKey.IsEmpty()) {
+        return false;
+    }
+    const FMythicSavedHarvestContributorLedgerFenceV1 *Fence =
+        InOutSnapshot.ContributorLedgerFences.FindByPredicate(
+            [&ContributorKey](
+                const FMythicSavedHarvestContributorLedgerFenceV1 &Row) {
+                return Row.ContributorKey == ContributorKey;
+            });
+    if (!Fence || !RetiredLedgerEpochs.Contains(Fence->LedgerEpoch)) {
+        return false;
+    }
+    const auto IsRetired = [&ContributorKey](const auto &Row) {
+        return Row.ContributorKey == ContributorKey;
+    };
+    InOutSnapshot.ContributorLedgerFences.RemoveAll(IsRetired);
+    InOutSnapshot.PendingGrants.RemoveAll(IsRetired);
+    InOutSnapshot.PendingCompletionDeliveries.RemoveAll(IsRetired);
+    InOutSnapshot.PendingWorkDeliveries.RemoveAll(IsRetired);
+    InOutSnapshot.DurabilityCosts.RemoveAll(IsRetired);
+    return true;
+}
+
 void UMythicHarvestRewardOutboxSubsystem::
 HandleDurableCharacterSaveResult(
     FString ExpectedContributorKey,
@@ -2846,9 +2922,12 @@ bool UMythicHarvestRewardOutboxSubsystem::RestoreSaveSnapshot(
     }
 
     TMap<FString, int32> RestoredPendingContributorCounts;
+    TMap<FString, int32> RestoredPendingItemContributorCounts;
     for (const FMythicPendingHarvestRewardDelivery &Pending :
          RestoredGrants) {
         ++RestoredPendingContributorCounts.FindOrAdd(
+            Pending.Grant.ContributorKey);
+        ++RestoredPendingItemContributorCounts.FindOrAdd(
             Pending.Grant.ContributorKey);
     }
     for (const FMythicPendingHarvestCompletionDelivery &Pending :
@@ -2881,6 +2960,8 @@ bool UMythicHarvestRewardOutboxSubsystem::RestoreSaveSnapshot(
         MoveTemp(RestoredContributorFences);
     PendingRowCountByContributor =
         MoveTemp(RestoredPendingContributorCounts);
+    PendingItemRowCountByContributor =
+        MoveTemp(RestoredPendingItemContributorCounts);
     ++RestoreDomainEpoch;
     TrackedReceiptOwners.Reset();
     InFlightDefinitionLoads.Reset();

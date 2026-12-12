@@ -14,19 +14,21 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicPerPlayerSaveSlotTest::RunTest(const FString &Parameters) {
-    const FString Shared = FString(UMythicSaveGameSubsystem::DebugCharacterSlot);
+    const FString SlotA = UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(TEXT("accountA"));
+    const FString SlotB = UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(TEXT("accountB"));
+    TestNotEqual(TEXT("two different accounts resolve to two different slots"), SlotA, SlotB);
 
-    TestEqual(TEXT("empty id falls back to the shared debug slot"),
-              UMythicSaveGameSubsystem::ResolvePerPlayerCharacterSlot(FString()), Shared);
+    TestEqual(TEXT("the same account is stable across calls"),
+              UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(TEXT("accountA")), SlotA);
 
-    const FString SlotA = UMythicSaveGameSubsystem::ResolvePerPlayerCharacterSlot(TEXT("accountA"));
-    const FString SlotB = UMythicSaveGameSubsystem::ResolvePerPlayerCharacterSlot(TEXT("accountB"));
-    TestNotEqual(TEXT("a real id does NOT use the shared debug slot"), SlotA, Shared);
+    // EOS ids join two account ids with a bar, which no save file name may hold.
+    TestFalse(TEXT("an EOS-style id resolves to a slot that is a valid file name"),
+              UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(TEXT("0002a1b2|0003c4d5")).Contains(TEXT("|")));
 
-    TestNotEqual(TEXT("two different players resolve to two different slots"), SlotA, SlotB);
-
-    TestEqual(TEXT("the same id is stable across calls"),
-              UMythicSaveGameSubsystem::ResolvePerPlayerCharacterSlot(TEXT("accountA")), SlotA);
+    const FString FirstGuest = UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(0);
+    TestNotEqual(TEXT("two guest ordinals are two slots"), FirstGuest,
+                 UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(1));
+    TestNotEqual(TEXT("a guest never lands on an account's slot"), FirstGuest, SlotA);
 
     return true;
 }

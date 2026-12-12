@@ -50,6 +50,8 @@ protected:
 
     virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const override;
 
+    virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override;
+
 public:
     UMythicAttributeSet_Life();
 

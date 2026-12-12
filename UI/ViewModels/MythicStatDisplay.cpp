@@ -2,11 +2,32 @@
 
 #include "UI/ViewModels/MythicStatDisplay.h"
 
+#include "Abilities/GameplayAbility.h"
 #include "Engine/AssetManager.h"
+#include "GameplayEffect.h"
+#include "GameplayModMagnitudeCalculation.h"
+#include "GAS/MythicAttributeProvenance.h"
+#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Stats/MythicStatDefinition.h"
 #include "System/MythicAssetManager.h"
 
 namespace {
+struct FBreakdownOpLabel {
+    EGameplayModOp::Type Op;
+    const TCHAR* Label;
+};
+
+constexpr FBreakdownOpLabel BreakdownEngineOrder[] = {
+    {EGameplayModOp::AddBase, TEXT("add")},
+    {EGameplayModOp::MultiplyAdditive, TEXT("increased")},
+    {EGameplayModOp::DivideAdditive, TEXT("divide")},
+    {EGameplayModOp::MultiplyCompound, TEXT("more")},
+    {EGameplayModOp::AddFinal, TEXT("add final")},
+    {EGameplayModOp::Override, TEXT("override")},
+};
+
 bool IsStatDisplayMultiplyOperation(const TEnumAsByte<EGameplayModOp::Type> ModifierOp) {
     return ModifierOp == EGameplayModOp::MultiplyAdditive
         || ModifierOp == EGameplayModOp::MultiplyCompound
@@ -75,6 +96,141 @@ FMythicStatNumberPresentation DefaultPresentationForFormat(EMythicStatFormat For
         break;
     }
     return Presentation;
+}
+
+FString BreakdownClassName(const UClass* Class) {
+    if (!Class) {
+        return FString();
+    }
+    FString Name = Class->GetName();
+    Name.RemoveFromEnd(TEXT("_C"));
+    return Name;
+}
+
+FString BreakdownObjectName(const UObject* Object) {
+    if (!Object) {
+        return FString();
+    }
+    return Object->HasAnyFlags(RF_ClassDefaultObject) ? BreakdownClassName(Object->GetClass()) : Object->GetName();
+}
+
+FString BreakdownItemName(const UMythicItemInstance* Item) {
+    const UItemDefinition* Definition = Item ? Item->GetItemDefinition() : nullptr;
+    if (!Definition) {
+        return BreakdownObjectName(Item);
+    }
+    return Definition->Name.IsEmpty() ? BreakdownObjectName(Definition) : Definition->Name.ToString();
+}
+
+const UTalentDefinition* FindBreakdownTalent(const UTalentFragment& Fragment, const UGameplayAbility* Ability) {
+    if (!Ability) {
+        return nullptr;
+    }
+    for (const FTalentSpec& Spec : Fragment.TalentRuntimeReplicatedData.RolledTalents) {
+        const UTalentDefinition* Talent = Spec.TalentDef.Get();
+        if (Talent && Talent->AbilityDef.Ability.Get() == Ability->GetClass()) {
+            return Talent;
+        }
+    }
+    return nullptr;
+}
+
+FString BreakdownNumber(const float Value) {
+    return FString::Printf(TEXT("%.3f"), Value);
+}
+
+FString BreakdownMagnitude(const EGameplayModOp::Type Op, const float Magnitude) {
+    switch (Op) {
+    case EGameplayModOp::AddBase:
+    case EGameplayModOp::AddFinal:
+        return (Magnitude < 0.0f ? FString() : FString(TEXT("+"))) + BreakdownNumber(Magnitude);
+    case EGameplayModOp::DivideAdditive:
+        return TEXT("/") + BreakdownNumber(Magnitude);
+    case EGameplayModOp::Override:
+        return TEXT("=") + BreakdownNumber(Magnitude);
+    default:
+        return TEXT("x") + BreakdownNumber(Magnitude);
+    }
+}
+
+const TCHAR* BreakdownTermState(const FMythicAttributeTerm& Term) {
+    if (Term.bInhibited) {
+        return TEXT("off: inhibited");
+    }
+    if (!Term.bQualified) {
+        return TEXT("off: tag requirements");
+    }
+    if (Term.bOverrideWinner) {
+        return TEXT("wins");
+    }
+    return Term.bCounts ? nullptr : TEXT("off: overridden");
+}
+
+const TCHAR* BreakdownBaseOrigin(const EMythicAttributeBaseOrigin Origin) {
+    switch (Origin) {
+    case EMythicAttributeBaseOrigin::SetDefault:
+        return TEXT("set default");
+    case EMythicAttributeBaseOrigin::State:
+        return TEXT("state");
+    default:
+        return TEXT("not explained");
+    }
+}
+
+bool IsSameBreakdownGroup(const FMythicAttributeTerm& A, const FMythicAttributeTerm& B) {
+    return A.Definition == B.Definition
+        && A.ModifierIndex == B.ModifierIndex
+        && A.Op == B.Op
+        && A.Channel == B.Channel
+        && A.Context.GetAbility() == B.Context.GetAbility()
+        && A.Context.GetSourceObject() == B.Context.GetSourceObject()
+        && A.PerStackMagnitude == B.PerStackMagnitude
+        && A.StackCount == B.StackCount
+        && A.Magnitude == B.Magnitude
+        && A.bCounts == B.bCounts
+        && A.bQualified == B.bQualified
+        && A.bInhibited == B.bInhibited
+        && A.bOverrideWinner == B.bOverrideWinner
+        && A.bPredicted == B.bPredicted
+        && (A.TimeRemaining < 0.0f) == (B.TimeRemaining < 0.0f);
+}
+
+FString BreakdownGroupLine(const TCHAR* Label, const FMythicAttributeTerm& Term, const FMythicAttributeTermGroup& Group) {
+    FString Line = FString::Printf(TEXT("  %-10s %10s"), Label, *BreakdownMagnitude(Term.Op, Term.Magnitude));
+    if (Group.Count > 1) {
+        Line += FString::Printf(TEXT(" x%d"), Group.Count);
+    }
+    const FString Source = MythicStatDisplay::DescribeEffectSource(Term.Context);
+    if (!Source.IsEmpty()) {
+        Line += TEXT("  ") + Source;
+    }
+    Line += TEXT("  | ");
+    Line += Term.Definition ? MythicStatDisplay::DescribeEffectName(Term.Definition) : FString(TEXT("no active effect"));
+    if (Term.ModifierIndex != INDEX_NONE) {
+        Line += FString::Printf(TEXT(" #%d"), Term.ModifierIndex);
+    }
+    const FString Factor = MythicStatDisplay::DescribeModifierFactor(Term.Definition, Term.ModifierIndex);
+    if (!Factor.IsEmpty()) {
+        Line += TEXT(" ") + Factor;
+    }
+    if (Term.StackCount > 1) {
+        Line += FString::Printf(TEXT(" | %d stacks of %s"), Term.StackCount,
+                                *BreakdownMagnitude(Term.Op, Term.PerStackMagnitude));
+    }
+    Line += TEXT(" | ") + MythicStatDisplay::DescribeTimeRemaining(Group.MinTimeRemaining, Group.MaxTimeRemaining);
+    if (const TCHAR* State = BreakdownTermState(Term)) {
+        Line += FString::Printf(TEXT(" [%s]"), State);
+    }
+    if (Term.bPredicted) {
+        Line += TEXT(" [predicted]");
+    }
+    return Line;
+}
+
+FString BreakdownAttributeLabel(const FGameplayAttribute& Attribute) {
+    const FString PropertyName = Attribute.GetName();
+    const FString StatName = MythicStatDisplay::GetAttributeName(Attribute);
+    return StatName == PropertyName ? PropertyName : FString::Printf(TEXT("%s [%s]"), *StatName, *PropertyName);
 }
 }
 
@@ -223,5 +379,143 @@ FText GetUnknownStatDiagnostic() {
 #else
     return NSLOCTEXT("MythicStats", "UnknownStatDiagnostic", "Unknown Stat");
 #endif
+}
+
+FString GetAttributeName(const FGameplayAttribute& Attribute) {
+    const UMythicStatDefinition* Definition = FindResidentDefinition(Attribute);
+    return Definition && !Definition->DisplayName.IsEmpty() ? Definition->DisplayName.ToString() : Attribute.GetName();
+}
+
+FString DescribeEffectName(const UGameplayEffect* Definition) {
+    return BreakdownObjectName(Definition);
+}
+
+FString DescribeEffectSource(const FGameplayEffectContextHandle& Context) {
+    const UGameplayAbility* Ability = Context.GetAbility();
+    const UObject* Source = Context.GetSourceObject();
+    const UItemFragment* Fragment = Cast<UItemFragment>(Source);
+    const UMythicItemInstance* Item = Fragment ? Fragment->GetOwningItemInstance() : Cast<UMythicItemInstance>(Source);
+
+    if (const UTalentFragment* TalentFragment = Cast<UTalentFragment>(Source)) {
+        if (const UTalentDefinition* Talent = FindBreakdownTalent(*TalentFragment, Ability)) {
+            const FString TalentName = Talent->Name.IsEmpty() ? BreakdownObjectName(Talent) : Talent->Name.ToString();
+            return Item ? FString::Printf(TEXT("talent %s on %s"), *TalentName, *BreakdownItemName(Item))
+                        : FString::Printf(TEXT("talent %s"), *TalentName);
+        }
+    }
+    if (Item) {
+        return Ability ? FString::Printf(TEXT("%s on %s"), *BreakdownObjectName(Ability), *BreakdownItemName(Item))
+                       : BreakdownItemName(Item);
+    }
+    if (Ability) {
+        return Source ? FString::Printf(TEXT("%s from %s"), *BreakdownObjectName(Ability), *BreakdownObjectName(Source))
+                      : BreakdownObjectName(Ability);
+    }
+    return BreakdownObjectName(Source);
+}
+
+FString DescribeModifierFactor(const UGameplayEffect* Definition, const int32 ModifierIndex) {
+    if (!Definition || !Definition->Modifiers.IsValidIndex(ModifierIndex)) {
+        return FString();
+    }
+    const FGameplayEffectModifierMagnitude& Magnitude = Definition->Modifiers[ModifierIndex].ModifierMagnitude;
+    switch (Magnitude.GetMagnitudeCalculationType()) {
+    case EGameplayEffectMagnitudeCalculation::SetByCaller: {
+        const FSetByCallerFloat& SetByCaller = Magnitude.GetSetByCallerFloat();
+        return SetByCaller.DataTag.IsValid() ? SetByCaller.DataTag.GetTagLeafName().ToString()
+                                             : SetByCaller.DataName.ToString();
+    }
+    case EGameplayEffectMagnitudeCalculation::CustomCalculationClass:
+        return BreakdownClassName(Magnitude.GetCustomMagnitudeCalculationClass().Get());
+    default:
+        return FString();
+    }
+}
+
+FString DescribeTimeRemaining(const float MinSeconds, const float MaxSeconds) {
+    if (MinSeconds < 0.0f) {
+        return TEXT("permanent");
+    }
+    return FMath::IsNearlyEqual(MinSeconds, MaxSeconds, 0.05f)
+        ? FString::Printf(TEXT("%.1f s left"), MinSeconds)
+        : FString::Printf(TEXT("%.1f-%.1f s left"), MinSeconds, MaxSeconds);
+}
+
+void GroupAttributeTerms(const TArray<FMythicAttributeTerm>& Terms, TArray<FMythicAttributeTermGroup>& OutGroups) {
+    OutGroups.Reset();
+    for (int32 Index = 0; Index < Terms.Num(); ++Index) {
+        const FMythicAttributeTerm& Term = Terms[Index];
+        FMythicAttributeTermGroup* Group = OutGroups.FindByPredicate([&Terms, &Term](const FMythicAttributeTermGroup& Candidate) {
+            return IsSameBreakdownGroup(Terms[Candidate.First], Term);
+        });
+        if (!Group) {
+            Group = &OutGroups.AddDefaulted_GetRef();
+            Group->First = Index;
+            Group->MinTimeRemaining = Term.TimeRemaining;
+            Group->MaxTimeRemaining = Term.TimeRemaining;
+        }
+        ++Group->Count;
+        Group->MinTimeRemaining = FMath::Min(Group->MinTimeRemaining, Term.TimeRemaining);
+        Group->MaxTimeRemaining = FMath::Max(Group->MaxTimeRemaining, Term.TimeRemaining);
+    }
+}
+
+FString DescribeBreakdownSummary(const FMythicAttributeBreakdown& Breakdown, const float LiveValue) {
+    TArray<FString> Notes;
+    if (Breakdown.Evaluated != Breakdown.Stored) {
+        Notes.Add(TEXT("evaluated ") + BreakdownNumber(Breakdown.Evaluated));
+    }
+    if (!Breakdown.ClampReason.IsNone()) {
+        Notes.Add(TEXT("clamp: ") + Breakdown.ClampReason.ToString());
+    }
+    if (Breakdown.BaseOrigin == EMythicAttributeBaseOrigin::Unexplained) {
+        Notes.Add(TEXT("base ") + BreakdownNumber(Breakdown.Base) + TEXT(" not explained"));
+    }
+    if (LiveValue != Breakdown.Stored) {
+        Notes.Add(TEXT("live ") + BreakdownNumber(LiveValue));
+    }
+    FString Line = BreakdownAttributeLabel(Breakdown.Attribute) + TEXT("  ") + BreakdownNumber(Breakdown.Stored);
+    if (!Notes.IsEmpty()) {
+        Line += TEXT("  [") + FString::Join(Notes, TEXT(" | ")) + TEXT("]");
+    }
+    return Line;
+}
+
+void AppendBreakdownLines(const FMythicAttributeBreakdown& Breakdown, const float LiveValue, TArray<FString>& OutLines) {
+    OutLines.Add(TEXT("-- ") + BreakdownAttributeLabel(Breakdown.Attribute));
+    OutLines.Add(FString::Printf(TEXT("  %-10s %10s  %s"), TEXT("base"), *BreakdownNumber(Breakdown.Base),
+                                 BreakdownBaseOrigin(Breakdown.BaseOrigin)));
+
+    TArray<FMythicAttributeTermGroup> Groups;
+    GroupAttributeTerms(Breakdown.Terms, Groups);
+    TArray<uint8> Channels;
+    for (const FMythicAttributeTerm& Term : Breakdown.Terms) {
+        Channels.AddUnique(Term.Channel);
+    }
+    Channels.Sort();
+    for (const uint8 Channel : Channels) {
+        if (Channels.Num() > 1) {
+            OutLines.Add(FString::Printf(TEXT("  channel %d"), Channel));
+        }
+        for (const FBreakdownOpLabel& Row : BreakdownEngineOrder) {
+            for (const FMythicAttributeTermGroup& Group : Groups) {
+                const FMythicAttributeTerm& Term = Breakdown.Terms[Group.First];
+                if (Term.Channel == Channel && Term.Op == Row.Op) {
+                    OutLines.Add(BreakdownGroupLine(Row.Label, Term, Group));
+                }
+            }
+        }
+    }
+
+    if (!Breakdown.Terms.IsEmpty()) {
+        OutLines.Add(FString::Printf(TEXT("  %-10s %10s  evaluated"), TEXT("="), *BreakdownNumber(Breakdown.Evaluated)));
+    }
+    if (!Breakdown.ClampReason.IsNone()) {
+        OutLines.Add(FString::Printf(TEXT("  %-10s %10s  %s"), TEXT("clamp"), *BreakdownNumber(Breakdown.Stored),
+                                     *Breakdown.ClampReason.ToString()));
+    }
+    if (LiveValue != Breakdown.Stored) {
+        OutLines.Add(FString::Printf(TEXT("  %-10s %10s  differs from stored"), TEXT("live"), *BreakdownNumber(LiveValue)));
+    }
 }
 }

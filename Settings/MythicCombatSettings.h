@@ -12,6 +12,7 @@
 #include "GAS/MythicWeatherCombatRules.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Combat/MythicCombatThreatAssessment.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "MythicCombatSettings.generated.h"
 
 class UGameplayEffect;
@@ -192,6 +193,13 @@ public:
     float CombatantDamageTailGrowth = 1.04f;
 
     /**
+     * How NPCs of every kind read a fight and choose to fight, hold or flee. Strength comes from the same combat
+     * pressure the nameplates rate, so an NPC weighs a foe by its health pool and its damage.
+     */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Encounter")
+    FMythicEncounterTuning Encounter;
+
+    /**
      * The authored growth of each primary with character level - the whole "primaries rise with level"
      * model in two curves a designer can read. Consumed by MythicGE_PrimaryGrowth through non-snapshot
      * magnitudes, so a level-up moves the primary and its derived values the same frame.
@@ -291,6 +299,16 @@ public:
     /** Instant effect that adds SetByCaller.Generic to the Healing meta attribute. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes")
     TSoftClassPtr<UGameplayEffect> RuneHealEffect;
+
+    /**
+     * The number of hits a normal enemy should take to die: the target every weapon, affix and enemy health number is
+     * tuned against, measured for a solo player at world tier 1 with a fresh first-tier weapon and no other gear,
+     * against every normal enemy from level 1 to 30. Unit: hits, Min at least 1 and no greater than Max. Raising it
+     * makes fights longer and enemies tougher; lowering it makes the player feel stronger. Play never reads it: the
+     * hits-to-kill balance test fails when the shipped weapons, affixes or enemy health fall outside it.
+     */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "1.0"))
+    FFloatInterval HitsToKillTarget;
 
     /**
      * Post-mitigation floor under any hit that was not negated outright, in damage points. It is what stops a

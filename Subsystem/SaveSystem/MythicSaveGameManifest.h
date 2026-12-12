@@ -33,6 +33,19 @@ struct FMythicCharacterMetadata {
         : LastPlayed(FDateTime::MinValue()) {}
 };
 
+/**
+ * Harvest ledger lineages of characters a slot no longer plays, because they were replaced or deleted. A world saved
+ * before then still fences one; that fence is dropped on restore, and a save carrying one is replaced instead of loaded.
+ * Never pruned: a world slot not loaded since keeps its fence however many characters the slot has had in between.
+ */
+USTRUCT()
+struct FMythicRetiredHarvestLineages {
+    GENERATED_BODY()
+
+    UPROPERTY()
+    TArray<FGuid> LedgerEpochs;
+};
+
 UCLASS()
 class MYTHIC_API UMythicSaveGameManifest : public USaveGame {
     GENERATED_BODY()
@@ -40,4 +53,8 @@ class MYTHIC_API UMythicSaveGameManifest : public USaveGame {
 public:
     UPROPERTY()
     TMap<FString, FMythicCharacterMetadata> CharacterSlots;
+
+    /** Keyed by slot, and kept when the slot's character is deleted, so the next character made in it is not fenced. */
+    UPROPERTY()
+    TMap<FString, FMythicRetiredHarvestLineages> RetiredHarvestLineages;
 };

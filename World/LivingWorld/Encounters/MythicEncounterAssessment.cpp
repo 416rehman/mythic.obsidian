@@ -1,39 +1,79 @@
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 
+#include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "Components/CapsuleComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Combat/MythicCombatPresentationProjection.h"
+#include "Settings/MythicCombatSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
-FMythicEncounterCondition MythicEncounter::ReadCondition(const AActor &Actor, const UMythicLivingWorldSubsystem *LivingWorld) {
-    const auto *Life = UMythicLifeComponent::FindHealthComponent(&Actor);
-    if (!Life || Life->IsDead() || Life->IsDowned()) {
-        return {0.0f, 0.0f, 0.0f};
-    }
-
-    const auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor);
-    const auto *Utility = ASC ? ASC->GetSet<UMythicAttributeSet_Utility>() : nullptr;
-    const float Stamina = Utility && Utility->GetMaxStamina() > 0.0f
-        ? FMath::Clamp(Utility->GetCurrentStamina() / Utility->GetMaxStamina(), 0.0f, 1.0f) : 1.0f;
-    const float Strain = LivingWorld ? LivingWorld->ReadRecentEncounterStrain(Actor) : 0.0f;
-    const float Readiness = FMath::Clamp((0.20f + 0.80f * Life->GetHealthNormalized())
-        * (0.35f + 0.65f * Stamina) * (1.0f - 0.65f * Strain), 0.0f, 1.0f);
-
-    const auto *Character = Cast<ACharacter>(&Actor);
-    const auto *Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
-    const float Size = Capsule ? FMath::Clamp(Capsule->GetScaledCapsuleHalfHeight() / 90.0f, 0.25f, 1.60f) : 1.0f;
-    const auto *NPC = Cast<AMythicNPCCharacter>(&Actor);
-    const float Capability = NPC && (NPC->IsUnarmedCivilian() || !NPC->GetAttackAbility()) ? 0.25f : 1.0f;
-    return {Size * Capability * Readiness, Readiness, Strain};
+const FMythicEncounterTuning &MythicEncounter::GetTuning() {
+    return GetDefault<UMythicCombatSettings>()->Encounter;
 }
 
-FMythicEncounterAssessment MythicEncounter::Assess(float Threat, float Pressure, float FriendlyStrength, float OpposingStrength) {
+FMythicEncounterCondition MythicEncounter::MakeCondition(const FMythicEncounterVitals &Vitals, float CapabilityExponent,
+                                                         const FMythicEncounterTuning &Tuning) {
+    const FMythicEncounterAssessmentTuning &Rules = Tuning.Assessment;
+    const float Strain = FMath::Clamp(Vitals.Strain, 0.0f, 1.0f);
+    const float Readiness = FMath::Clamp(FMath::Lerp(Rules.HealthReadinessFloor, 1.0f, FMath::Clamp(Vitals.HealthFraction, 0.0f, 1.0f))
+        * FMath::Lerp(Rules.StaminaReadinessFloor, 1.0f, FMath::Clamp(Vitals.StaminaFraction, 0.0f, 1.0f))
+        * (1.0f - Rules.StrainReadinessLoss * Strain), 0.0f, 1.0f);
+    const float Pressure = FMath::IsFinite(Vitals.EffectivePressure) ? static_cast<float>(FMath::Max(0.0, Vitals.EffectivePressure)) : 0.0f;
+    // A combatant that cannot fight brings nothing, whatever the exponent.
+    const float Capability = Pressure > 0.0f ? FMath::Pow(Pressure, FMath::Max(0.0f, CapabilityExponent)) : 0.0f;
+    return {Capability * Readiness, Readiness, Strain, Capability};
+}
+
+FMythicEncounterCondition MythicEncounter::ReadCondition(const AActor &Actor, const UMythicLivingWorldSubsystem *LivingWorld,
+                                                        float CapabilityExponent, const FMythicEncounterTuning &Tuning) {
+    const auto *Life = UMythicLifeComponent::FindHealthComponent(&Actor);
+    if (!Life || Life->IsDead() || Life->IsDowned()) {
+        return {0.0f, 0.0f, 0.0f, 0.0f};
+    }
+
+    const UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor);
+    const auto *Utility = ASC ? ASC->GetSet<UMythicAttributeSet_Utility>() : nullptr;
+    FMythicEncounterVitals Vitals;
+    Vitals.HealthFraction = Life->GetHealthNormalized();
+    Vitals.StaminaFraction = Utility && Utility->GetMaxStamina() > 0.0f ? Utility->GetCurrentStamina() / Utility->GetMaxStamina() : 1.0f;
+    Vitals.Strain = LivingWorld ? LivingWorld->ReadRecentEncounterStrain(Actor) : 0.0f;
+    Vitals.EffectivePressure = FMythicCombatPresentationProjectionRules::ComputeEffectivePressure(
+        FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(&Actor, &Actor, ASC));
+    return MakeCondition(Vitals, CapabilityExponent, Tuning);
+}
+
+float MythicEncounter::UnseenThreatStrength(const FMythicEncounterCondition &Own, const FMythicEncounterTuning &Tuning) {
+    // A combatant that cannot fight still reads any unseen threat as stronger than itself.
+    return FMath::Max(Own.Capability, UE_KINDA_SMALL_NUMBER) * Tuning.Assessment.UnseenThreatStrengthRatio;
+}
+
+FMythicEncounterAssessment MythicEncounter::Assess(float Threat, float Pressure, float FriendlyStrength, float OpposingStrength,
+                                                   const FMythicEncounterTuning &Tuning) {
+    const FMythicEncounterAssessmentTuning &Rules = Tuning.Assessment;
     const float Friendly = FMath::Max(0.0f, FriendlyStrength);
     const float Opposing = FMath::Max(0.0f, OpposingStrength);
     const float Combined = Friendly + Opposing;
     const float Advantage = Combined > UE_SMALL_NUMBER ? (Friendly - Opposing) / Combined : 0.0f;
-    const float Risk = FMath::Clamp(Threat * (1.0f - 0.72f * Advantage) + 0.22f * Pressure, 0.0f, 1.0f);
+    const float Risk = FMath::Clamp(Threat * (1.0f - Rules.RiskAdvantageWeight * Advantage) + Rules.RiskPressureWeight * Pressure, 0.0f, 1.0f);
     return {Advantage, Risk};
+}
+
+float MythicEncounter::VictimStrain(float HealthLostFraction, const FMythicEncounterTuning &Tuning) {
+    return Tuning.Strain.VictimPerHealthLost * FMath::Clamp(HealthLostFraction, 0.0f, 1.0f);
+}
+
+float MythicEncounter::AttackerStrain(float HealthRemovedFraction, bool bLethal, const FMythicEncounterTuning &Tuning) {
+    const FMythicEncounterStrainTuning &Rules = Tuning.Strain;
+    return Rules.AttackerPerHit + Rules.AttackerPerHealthRemoved * FMath::Clamp(HealthRemovedFraction, 0.0f, 1.0f)
+        + (bLethal ? Rules.AttackerPerKill : 0.0f);
+}
+
+float MythicEncounter::DecayStrain(float Strain, double ElapsedSeconds, const FMythicEncounterTuning &Tuning) {
+    const float RecoverySeconds = FMath::Max(Tuning.Strain.RecoverySeconds, UE_KINDA_SMALL_NUMBER);
+    return FMath::Max(0.0f, Strain - static_cast<float>(FMath::Max(0.0, ElapsedSeconds)) / RecoverySeconds);
+}
+
+float MythicEncounter::HerdThreatFromWound(float HealthLostFraction, const FMythicEncounterTuning &Tuning) {
+    return Tuning.Utility.HerdThreatPerHealthLost * FMath::Clamp(HealthLostFraction, 0.0f, 1.0f);
 }

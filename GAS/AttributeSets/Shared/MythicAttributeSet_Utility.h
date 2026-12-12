@@ -65,7 +65,7 @@ protected:
 public:
     UMythicAttributeSet_Utility();
 
-    virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
+    virtual float ClampCurrentValue(const FGameplayAttribute &Attribute, float Evaluated, FName *OutReason) const override;
 
     virtual void PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const override;
 

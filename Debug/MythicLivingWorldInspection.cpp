@@ -18,6 +18,8 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicAttributeProvenance.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/InventoryProviderInterface.h"
@@ -25,6 +27,7 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntityView.h"
 #include "MassExecutionContext.h"
+#include "UI/ViewModels/MythicStatDisplay.h"
 #include "World/Death/MythicCorpse.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
@@ -59,6 +62,7 @@ constexpr FInspectionTier Tiers[] = {
 };
 constexpr int32 Densities[] = {12, 24, 48};
 constexpr int32 BrowseLimit = 32;
+constexpr int32 UnchangedAttributesPerLine = 6;
 
 const TCHAR* YesNo(bool bValue) { return bValue ? TEXT("yes") : TEXT("no"); }
 
@@ -98,6 +102,47 @@ FString EnumLabel(T Value) {
 void AddLine(FString& Text, FString Row) {
     Text += SafeText(MoveTemp(Row));
     Text += TEXT("\n");
+}
+
+void AppendAttributeBreakdowns(FString& Text, UAbilitySystemComponent& ASC) {
+    auto* MythicASC = Cast<UMythicAbilitySystemComponent>(&ASC);
+    if (!MythicASC) {
+        AddLine(Text, TEXT("No Mythic ability system, so no breakdown."));
+        return;
+    }
+    TArray<FMythicAttributeBreakdown> Modified;
+    MythicASC->ReadModifiedAttributes(Modified);
+    Modified.Sort([](const FMythicAttributeBreakdown& A, const FMythicAttributeBreakdown& B) {
+        return A.Attribute.GetName() < B.Attribute.GetName();
+    });
+    AddLine(Text, FString::Printf(TEXT("Modified (%d)"), Modified.Num()));
+    for (const FMythicAttributeBreakdown& Breakdown : Modified) {
+        AddLine(Text, TEXT("  ") + MythicStatDisplay::DescribeBreakdownSummary(Breakdown, ASC.GetNumericAttribute(Breakdown.Attribute)));
+    }
+
+    TArray<FGameplayAttribute> Attributes;
+    ASC.GetAllAttributes(Attributes);
+    Attributes.Sort([](const FGameplayAttribute& A, const FGameplayAttribute& B) { return A.GetName() < B.GetName(); });
+    TArray<FString> Unchanged;
+    for (const FGameplayAttribute& Attribute : Attributes) {
+        if (!Modified.ContainsByPredicate([&Attribute](const FMythicAttributeBreakdown& Breakdown) { return Breakdown.Attribute == Attribute; })) {
+            Unchanged.Add(FString::Printf(TEXT("%s=%s"), *Attribute.GetName(), *FString::SanitizeFloat(ASC.GetNumericAttribute(Attribute))));
+        }
+    }
+    AddLine(Text, FString::Printf(TEXT("Unchanged (%d)"), Unchanged.Num()));
+    for (int32 First = 0; First < Unchanged.Num(); First += UnchangedAttributesPerLine) {
+        const int32 Count = FMath::Min(UnchangedAttributesPerLine, Unchanged.Num() - First);
+        AddLine(Text, TEXT("  ") + FString::Join(TArrayView<const FString>(Unchanged.GetData() + First, Count), TEXT(" ")));
+    }
+
+    TArray<FString> Lines;
+    for (const FMythicAttributeBreakdown& Breakdown : Modified) {
+        Lines.Reset();
+        MythicStatDisplay::AppendBreakdownLines(Breakdown, ASC.GetNumericAttribute(Breakdown.Attribute), Lines);
+        for (FString& Line : Lines) {
+            AddLine(Text, MoveTemp(Line));
+        }
+    }
 }
 
 void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handle, const FMassEntityManager& Mass,
@@ -174,7 +219,7 @@ void AppendInventory(FString& Text, const AActor* Actor, const FMythicResidentRe
             AddLine(Text, FString::Printf(TEXT("%s | %d slots"), *Inventory->GetName(), Slots.Num()));
             for (const FMythicInventorySlotEntry& Slot : Slots) {
                 if (const auto* Item = Slot.SlottedItemInstance.Get()) {
-                    AddLine(Text, FString::Printf(TEXT("  [%d] %s | %s ×%d | equipment effects %s"),
+                    AddLine(Text, FString::Printf(TEXT("  [%d] %s | %s x%d | equipment effects %s"),
                         Slot.EntryIndex, *Slot.GroupTag.ToString(), *GetNameSafe(Item->GetItemDefinition()),
                         Item->GetStacks(), YesNo(Slot.AppliesEquipmentEffects())));
                 }
@@ -185,7 +230,7 @@ void AppendInventory(FString& Text, const AActor* Actor, const FMythicResidentRe
         AddLine(Text, FString::Printf(TEXT("Resident inventory snapshot %d bytes | claimed from corpse %s"),
             Resident->InventorySnapshot.Num(), YesNo(Resident->bPossessionsClaimed)));
         for (const FMythicResidentPossession& Possession : Resident->Possessions) {
-            AddLine(Text, FString::Printf(TEXT("  Possession %s ×%d"), *Possession.Definition.GetAssetName(), Possession.Quantity));
+            AddLine(Text, FString::Printf(TEXT("  Possession %s x%d"), *Possession.Definition.GetAssetName(), Possession.Quantity));
         }
     }
     if (Text.IsEmpty()) {
@@ -662,29 +707,29 @@ FString MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic Topic, con
             break;
         }
         if (Topic == EMythicInspectionTopic::Attributes) {
-            TArray<FGameplayAttribute> Attributes;
-            ASC->GetAllAttributes(Attributes);
-            Attributes.Sort([](const FGameplayAttribute& A, const FGameplayAttribute& B) { return A.GetName() < B.GetName(); });
-            for (const FGameplayAttribute& Attribute : Attributes) {
-                AddLine(Text, FString::Printf(TEXT("%s | current %.2f | base %.2f"), *Attribute.GetName(),
-                    ASC->GetNumericAttribute(Attribute), ASC->GetNumericAttributeBase(Attribute)));
-            }
+            AppendAttributeBreakdowns(Text, *ASC);
         } else if (Topic == EMythicInspectionTopic::Abilities) {
             for (const FGameplayAbilitySpec& Spec : ASC->GetActivatableAbilities()) {
                 AddLine(Text, FString::Printf(TEXT("%s | level %d | active %s | source %s"), *GetNameSafe(Spec.Ability),
                     Spec.Level, YesNo(Spec.IsActive()), *GetNameSafe(Spec.SourceObject.Get())));
             }
         } else {
+            const float WorldTime = ASC->GetActiveGameplayEffects().GetWorldTime();
             for (const FActiveGameplayEffectHandle Handle : ASC->GetActiveEffects(FGameplayEffectQuery{})) {
                 if (const FActiveGameplayEffect* Effect = ASC->GetActiveGameplayEffect(Handle)) {
-                    AddLine(Text, FString::Printf(TEXT("Effect %s | stacks %d | duration %.1fs"),
-                        *GetNameSafe(Effect->Spec.Def), Effect->Spec.GetStackCount(), Effect->Spec.GetDuration()));
+                    const float Remaining = MythicAttributeProvenance::ReadTimeRemaining(*Effect, WorldTime);
+                    const FString Source = MythicStatDisplay::DescribeEffectSource(Effect->Spec.GetContext());
+                    AddLine(Text, FString::Printf(TEXT("Effect %s | stacks %d | %s%s%s%s"),
+                        *MythicStatDisplay::DescribeEffectName(Effect->Spec.Def), Effect->Spec.GetStackCount(),
+                        *MythicStatDisplay::DescribeTimeRemaining(Remaining, Remaining),
+                        Source.IsEmpty() ? TEXT("") : TEXT(" | source "), *Source,
+                        Effect->bIsInhibited ? TEXT(" | inhibited") : TEXT("")));
                 }
             }
             FGameplayTagContainer Tags;
             ASC->GetOwnedGameplayTags(Tags);
             for (const FGameplayTag& Tag : Tags) {
-                AddLine(Text, FString::Printf(TEXT("Tag %s ×%d"), *Tag.ToString(), ASC->GetTagCount(Tag)));
+                AddLine(Text, FString::Printf(TEXT("Tag %s x%d"), *Tag.ToString(), ASC->GetTagCount(Tag)));
             }
         }
         if (Text.IsEmpty()) {

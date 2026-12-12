@@ -615,14 +615,10 @@ FGameplayEffectContextHandle UMythicGameplayAbility::MakeEffectContext(const FGa
     EffectContext->SetAbilitySource(AbilitySource, SourceLevel);
     EffectContext->AddInstigator(Instigator, EffectCauser);
     EffectContext->AddSourceObject(SourceObject);
-
-    if (const auto* Window=Cast<UMythicGA_AbilityWindow>(this)) {
-        EffectContext->DamageOrigin=EMythicDamageOrigin::Skill;
-        EffectContext->SourceActivationId=Window->GetWindowActivationId();
-    } else if (IsA<UMythicGA_Skill>()) EffectContext->DamageOrigin=EMythicDamageOrigin::Skill;
-    else if (IsA<UMythicGA_Rune>()) EffectContext->DamageOrigin=EMythicDamageOrigin::Rune;
-    else if (const auto* Attack=Cast<UAttackFragment>(SourceObject); Attack && Attack->GetOwningItemInstance()) EffectContext->DamageOrigin=EMythicDamageOrigin::DirectWeapon;
-    else if (const auto* NPC=Cast<AMythicNPCCharacter>(SourceObject); NPC && NPC==GetAvatarActorFromActorInfo() && NPC->GetAttackAbility()==GetClass()) EffectContext->DamageOrigin=EMythicDamageOrigin::DirectWeapon;
+    EffectContext->DamageOrigin = MythicEffectOrigin::Classify(this, SourceObject);
+    if (const auto *Window = Cast<UMythicGA_AbilityWindow>(this)) {
+        EffectContext->SourceActivationId = Window->GetWindowActivationId();
+    }
 
     return ContextHandle;
 }

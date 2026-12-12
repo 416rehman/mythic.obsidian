@@ -20,6 +20,7 @@ FMythicSessionRuleDefinition MakeRule(const FGameplayTag &Id, const FText &Label
 }
 
 UMythicSessionSettings::UMythicSessionSettings() {
+    UnnamedPlayerName = NSLOCTEXT("MythicSession", "UnnamedPlayerName", "Adventurer");
     if (Rules.Rules.IsEmpty()) {
         Rules.Rules = {
             MakeRule(SESSION_RULE_FRIENDLYFIRE, LOCTEXT("FriendlyFire", "Friendly Fire"), EMythicSessionRuleKind::Toggle,

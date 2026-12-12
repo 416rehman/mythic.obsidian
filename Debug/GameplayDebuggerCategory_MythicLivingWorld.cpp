@@ -3072,8 +3072,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         }
 
         if (bHasPlayerCell && FDB) {
-            static const FMythicCellCoord NeighborOffsets[4] = {
-                FMythicCellCoord(1, 0), FMythicCellCoord(-1, 0), FMythicCellCoord(0, 1), FMythicCellCoord(0, -1)};
             const int32 Half = 3;
             int32 ContestedCells = 0;
             int32 ShownGarrison = 0;
@@ -3101,18 +3099,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                         FacData.MilitaryStrength, TC.Influence, MaxSoldiers, MaxPerCell);
                     int32 SoldierTarget = FMath::CeilToInt(static_cast<float>(BaseTarget) * BiomeMod);
                     SoldierTarget = FMath::Clamp(SoldierTarget, 0, FMath::Min(MaxSoldiers, MaxPerCell));
-                    bool bContested = false;
-                    for (const FMythicCellCoord &Offset : NeighborOffsets) {
-                        const FMythicCellCoord NCell(Coord.X + Offset.X, Coord.Y + Offset.Y);
-                        const FMythicTerritoryCell NTC = Grid->GetCell(NCell);
-                        if (!NTC.DominantFaction.IsValid() || NTC.DominantFaction == TC.DominantFaction) {
-                            continue;
-                        }
-                        if (FDB->GetRelationship(TC.DominantFaction, NTC.DominantFaction) == EMythicFactionRelation::Hostile) {
-                            bContested = true;
-                            break;
-                        }
-                    }
+                    const bool bContested = Grid->IsContestedBorder(Coord);
                     const int32 BoostedTarget = UMythicTerritoryPatrolSpawnerProcessor::ApplyContestedBorderBoost(
                         SoldierTarget, bContested, Settings ? Settings->ContestedBorderSoldierMultiplier : 1.0f,
                         MaxSoldiers, MaxPerCell);

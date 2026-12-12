@@ -361,14 +361,15 @@ void UMythicGameplayWheel::SelectDirection(FVector2D Direction,bool bStick) {
 bool UMythicGameplayWheel::OwnsUser(int32 UserIndex) const { const auto* LP=GetOwningLocalPlayer(); const auto User=LP ? LP->GetSlateUser():nullptr; return User && User->GetUserIndex()==UserIndex; }
 FReply UMythicGameplayWheel::RouteKey(FKey Key,EInputEvent Event,bool bRepeat) {
     if (!bOpen || !Controls.IsValid()) return FReply::Unhandled();
-    if (Event==IE_Released) { Controls->HandleKey(Key,Event); return FReply::Handled(); }
-    if (bRepeat) return FReply::Handled();
-    if (Controls->IsControlKey(Key,EMythicControl::Jump)) { Controls->HandleKey(Key,IE_Pressed); return FReply::Handled(); }
-    if (Controls->IsControlKey(Key,EMythicControl::Dash)) { Controls->HandleKey(Key,IE_Pressed); return FReply::Handled(); }
-    if (Controls->IsControlKey(Key,EMythicControl::CharacterMenu) || Controls->IsControlKey(Key,EMythicControl::SystemMenu)) { Controls->CloseWheel(false); Controls->HandleKey(Key,Event); return FReply::Handled(); }
-    if (Key==EKeys::Gamepad_LeftShoulder || Key==EKeys::PageUp) { ChangePage(-1); return FReply::Handled(); }
-    if (Key==EKeys::Gamepad_RightShoulder || Key==EKeys::PageDown) { ChangePage(1); return FReply::Handled(); }
-    Controls->HandleKey(Key,Event); return FReply::Handled();
+    // Injected keys reach the controls component without passing this widget, so the wheel's key rules live there.
+    if (!bRepeat || Event==IE_Released) Controls->HandleKey(Key,Event);
+    return FReply::Handled();
+}
+bool UMythicGameplayWheel::HandlePageKey(FKey Key) {
+    if (!bOpen) return false;
+    if (Key==EKeys::Gamepad_LeftShoulder || Key==EKeys::PageUp) { ChangePage(-1); return true; }
+    if (Key==EKeys::Gamepad_RightShoulder || Key==EKeys::PageDown) { ChangePage(1); return true; }
+    return false;
 }
 FReply UMythicGameplayWheel::NativeOnPreviewKeyDown(const FGeometry&,const FKeyEvent& Event) { return OwnsUser(Event.GetUserIndex()) ? RouteKey(Event.GetKey(),IE_Pressed,Event.IsRepeat()):FReply::Unhandled(); }
 FReply UMythicGameplayWheel::NativeOnKeyUp(const FGeometry&,const FKeyEvent& Event) { return OwnsUser(Event.GetUserIndex()) ? RouteKey(Event.GetKey(),IE_Released):FReply::Unhandled(); }

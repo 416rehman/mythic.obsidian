@@ -90,6 +90,12 @@ UMythicAttributeSet_Life::GetBoundedAttributePairs() const {
     return Pairs;
 }
 
+TConstArrayView<FGameplayAttribute>
+UMythicAttributeSet_Life::GetStateAttributes() const {
+    static const FGameplayAttribute Attributes[] = {GetDamageAttribute(), GetHealingAttribute()};
+    return Attributes;
+}
+
 void UMythicAttributeSet_Life::OnRep_MaxHealth(const FGameplayAttributeData &OldMaxHealth) {
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Life, MaxHealth, OldMaxHealth);
 }

@@ -166,30 +166,8 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                 int32 SoldierTarget = FMath::CeilToInt(static_cast<float>(BaseSoldierTarget) * BiomeMod);
                 SoldierTarget = FMath::Clamp(SoldierTarget, 0, FMath::Min(Settings->MaxSoldiersPerControlledCell, Settings->MaxEntitiesPerCell));
 
-                bool bContestedBorder = false;
-                {
-                    static const FMythicCellCoord NeighborOffsets[4] = {
-                        FMythicCellCoord(1, 0), FMythicCellCoord(-1, 0),
-                        FMythicCellCoord(0, 1), FMythicCellCoord(0, -1)};
-                    for (const FMythicCellCoord &Offset : NeighborOffsets) {
-                        const FMythicCellCoord NeighborCell(CandidateCell.X + Offset.X, CandidateCell.Y + Offset.Y);
-                        const FMythicTerritoryCell NeighborTC = Grid->GetCell(NeighborCell);
-
-                        if (!NeighborTC.DominantFaction.IsValid() ||
-                            NeighborTC.DominantFaction == TC.DominantFaction) {
-                            continue;
-                        }
-
-                        if (FactionDB->GetRelationship(TC.DominantFaction, NeighborTC.DominantFaction) ==
-                            EMythicFactionRelation::Hostile) {
-                            bContestedBorder = true;
-                            break;
-                        }
-                    }
-                }
-
                 SoldierTarget = ApplyContestedBorderBoost(
-                    SoldierTarget, bContestedBorder, Settings->ContestedBorderSoldierMultiplier,
+                    SoldierTarget, Grid->IsContestedBorder(CandidateCell), Settings->ContestedBorderSoldierMultiplier,
                     Settings->MaxSoldiersPerControlledCell, Settings->MaxEntitiesPerCell);
 
                 const int32 CurrentCount = CellEntityCounts.FindRef(CandidateCell);

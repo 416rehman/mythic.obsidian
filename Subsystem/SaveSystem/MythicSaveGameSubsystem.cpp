@@ -12,9 +12,9 @@
 #include "Mythic/Mythic.h"
 #include "Mythic/GameModes/GameState/MythicGameState.h"
 #include "Mythic/Player/MythicPlayerState.h"
+#include "GameFramework/OnlineReplStructs.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameStateBase.h"
-#include "GameFramework/Pawn.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
 #include "Mythic/Player/Proficiency/ProficiencyComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -30,6 +30,171 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Serialization/MemoryReader.h"
+#include "Settings/MythicSessionSettings.h"
+
+namespace {
+    FString ManifestSlotName() {
+        return UMythicSaveGameManifest::StaticClass()->GetName();
+    }
+
+    UMythicSaveGameManifest *ReadManifest() {
+        if (UMythicSaveGameManifest *Saved = Cast<UMythicSaveGameManifest>(UGameplayStatics::LoadGameFromSlot(ManifestSlotName(), 0))) {
+            return Saved;
+        }
+        return Cast<UMythicSaveGameManifest>(UGameplayStatics::CreateSaveGameObject(UMythicSaveGameManifest::StaticClass()));
+    }
+
+    /** The harvest lineage of the character saved in SafeSlotName; invalid when there is none. */
+    FGuid ReadSavedLedgerEpoch(const FString &SafeSlotName) {
+        const UMythicSaveGame *Saved = UGameplayStatics::DoesSaveGameExist(SafeSlotName, 0)
+            ? Cast<UMythicSaveGame>(UGameplayStatics::LoadGameFromSlot(SafeSlotName, 0))
+            : nullptr;
+        return Saved ? Saved->CharacterData.HarvestReceiptLedger.LedgerEpoch : FGuid();
+    }
+
+    const TCHAR *DescribeClaimRefusal(const FMythicCharacterSlotClaims::EClaimResult Result) {
+        switch (Result) {
+            case FMythicCharacterSlotClaims::EClaimResult::AlreadyLoading:
+                return TEXT("a load of this character is already in flight");
+            case FMythicCharacterSlotClaims::EClaimResult::HeldByAnotherPlayer:
+                return TEXT("another player is playing this character");
+            case FMythicCharacterSlotClaims::EClaimResult::PlayerHoldsAnotherCharacter:
+                return TEXT("this player already plays a different character");
+            default:
+                return TEXT("claimed");
+        }
+    }
+}
+
+FMythicCharacterSlotClaims::EClaimResult FMythicCharacterSlotClaims::BeginLoad(const FString &SafeSlotName,
+                                                                               const AActor *Player) {
+    for (TMap<FString, FClaim>::TIterator It = Claims.CreateIterator(); It; ++It) {
+        const AActor *Holder = It.Value().Player.Get();
+        if (!Holder && !It.Value().bLoading && !It.Value().HandedOverFrom.IsValid()) {
+            It.RemoveCurrent();
+        }
+        else if (Holder && Holder == Player && It.Key() != SafeSlotName) {
+            return EClaimResult::PlayerHoldsAnotherCharacter;
+        }
+    }
+
+    FClaim &Claim = Claims.FindOrAdd(SafeSlotName);
+    if (Claim.bLoading) {
+        return EClaimResult::AlreadyLoading;
+    }
+    if ((Claim.Player.IsValid() && Claim.Player.Get() != Player) || (Player && Claim.HandedOverFrom.Get() == Player)) {
+        return EClaimResult::HeldByAnotherPlayer;
+    }
+    Claim.Player = Player;
+    Claim.bLoading = true;
+    return EClaimResult::Claimed;
+}
+
+void FMythicCharacterSlotClaims::EndLoad(const FString &SafeSlotName, const bool bLoaded) {
+    FClaim *Claim = Claims.Find(SafeSlotName);
+    if (!Claim) {
+        return;
+    }
+    Claim->bLoading = false;
+    Claim->bLoaded |= bLoaded;
+    if (!Claim->bLoaded) {
+        DropHolder(SafeSlotName, *Claim);
+    }
+}
+
+void FMythicCharacterSlotClaims::DropHolder(const FString &SafeSlotName, FClaim &Claim) {
+    // The player the slot was handed over from may still write it.
+    if (Claim.HandedOverFrom.IsValid()) {
+        Claim.Player.Reset();
+    }
+    else {
+        Claims.Remove(SafeSlotName);
+    }
+}
+
+bool FMythicCharacterSlotClaims::IsHeldByAnother(const FString &SafeSlotName, const AActor *Player) const {
+    const FClaim *Claim = Claims.Find(SafeSlotName);
+    if (!Claim) {
+        return false;
+    }
+    if (const AActor *Holder = Claim->Player.Get()) {
+        return Holder != Player;
+    }
+    // A load in flight still owns the slot after its player leaves; its completion releases it.
+    const AActor *HandedOverFrom = Claim->HandedOverFrom.Get();
+    return Claim->bLoading || (HandedOverFrom && HandedOverFrom != Player);
+}
+
+bool FMythicCharacterSlotClaims::IsLoadedBy(const FString &SafeSlotName, const AActor *Player) const {
+    const FClaim *Claim = Claims.Find(SafeSlotName);
+    if (!Player || !Claim) {
+        return false;
+    }
+    return Claim->HandedOverFrom.Get() == Player
+        || (Claim->bLoaded && !Claim->bLoading && Claim->Player.Get() == Player);
+}
+
+bool FMythicCharacterSlotClaims::IsLoadingFor(const AActor *Player) const {
+    if (!Player) {
+        return false;
+    }
+    for (const TPair<FString, FClaim> &Claim : Claims) {
+        if (Claim.Value.bLoading && Claim.Value.Player.Get() == Player) {
+            return true;
+        }
+    }
+    return false;
+}
+
+FString FMythicCharacterSlotClaims::FindSlotHeldBy(const AActor *Player) const {
+    if (!Player) {
+        return FString();
+    }
+    for (const TPair<FString, FClaim> &Claim : Claims) {
+        if (Claim.Value.Player.Get() == Player) {
+            return Claim.Key;
+        }
+    }
+    return FString();
+}
+
+const AActor *FMythicCharacterSlotClaims::FindLoadedHolder(const FString &SafeSlotName) const {
+    const FClaim *Claim = Claims.Find(SafeSlotName);
+    return Claim && Claim->bLoaded && !Claim->bLoading ? Claim->Player.Get() : nullptr;
+}
+
+bool FMythicCharacterSlotClaims::HandOver(const FString &SafeSlotName, const AActor *NewPlayer) {
+    const AActor *Holder = FindLoadedHolder(SafeSlotName);
+    if (!NewPlayer || !Holder || Holder == NewPlayer || !FindSlotHeldBy(NewPlayer).IsEmpty()) {
+        return false;
+    }
+    FClaim &Claim = Claims.FindChecked(SafeSlotName);
+    Claim.HandedOverFrom = Holder;
+    Claim.Player = NewPlayer;
+    Claim.bLoaded = false;
+    return true;
+}
+
+bool FMythicCharacterSlotClaims::IsHandingOver(const FString &SafeSlotName) const {
+    const FClaim *Claim = Claims.Find(SafeSlotName);
+    return Claim && Claim->HandedOverFrom.IsValid();
+}
+
+void FMythicCharacterSlotClaims::Release(const FString &SafeSlotName, const AActor *Player) {
+    FClaim *Claim = Claims.Find(SafeSlotName);
+    if (!Claim || !Player) {
+        return;
+    }
+    if (Claim->HandedOverFrom.Get() == Player) {
+        Claim->HandedOverFrom.Reset();
+        if (!Claim->Player.IsValid() && !Claim->bLoading) {
+            Claims.Remove(SafeSlotName);
+        }
+    }
+    else if (Claim->Player.Get() == Player && !Claim->bLoading) {
+        DropHolder(SafeSlotName, *Claim);
+    }
+}
 
 FString UMythicSaveGameSubsystem::SanitizeSlotName(const FString &Input) {
     FString Safe = Input;
@@ -110,19 +275,51 @@ bool UMythicSaveGameSubsystem::QueueCharacterSave(
     const bool bBroadcastPresentationEvents,
     FGuid *OutOperationId) {
     if (OutOperationId) OutOperationId->Invalidate();
-    if (!SourceActor || CharacterID.IsEmpty()) {
-        UE_LOG(MythSaveLoad, Error,
-               TEXT("SaveCharacter: Invalid SourceActor or CharacterID"));
+    auto RefuseSave = [&CharacterID, &Completion]() {
         FMythicDurableCharacterSaveResult Result;
         Result.RoutingCharacterId = CharacterID;
         Completion.ExecuteIfBound(Result);
+        return false;
+    };
+    if (!SourceActor || CharacterID.IsEmpty()) {
+        UE_LOG(MythSaveLoad, Error,
+               TEXT("SaveCharacter: Invalid SourceActor or CharacterID"));
         if (bBroadcastPresentationEvents) {
             OnSaveGameActionFinished.Broadcast(CharacterID, false);
         }
-        return false;
+        return RefuseSave();
     }
 
+    // These refusals name a slot the caller may not write, so they are not broadcast: the slot's holder would read
+    // them as its own save failing.
+    const AMythicPlayerState *Player = FSerializedCharacterData::ResolveCharacterPlayer(SourceActor);
+    if (!Player) {
+        UE_LOG(MythSaveLoad, Error,
+               TEXT("SaveCharacter: %s is not a player's PlayerState or controller, so it carries no character identity"),
+               *GetNameSafe(SourceActor));
+        return RefuseSave();
+    }
     const FString SafeSlotName = SanitizeSlotName(CharacterID);
+    if (!CharacterSlotClaims.IsLoadedBy(SafeSlotName, Player)) {
+        UE_LOG(MythSaveLoad, Warning,
+               TEXT("SaveCharacter: %s does not hold loaded character %s, so it may not write it"),
+               *GetNameSafe(SourceActor), *SafeSlotName);
+        return RefuseSave();
+    }
+
+    // Captured at the request, not when the write starts: a save queued behind an in-flight write must outlive its
+    // player, and Logout destroys the PlayerState straight after asking for one.
+    FSerializedCharacterData Payload;
+    if (!FSerializedCharacterData::Serialize(SourceActor, Payload)) {
+        UE_LOG(MythSaveLoad, Error,
+               TEXT("SaveCharacter: Failed to serialize character data"));
+        if (bBroadcastPresentationEvents) {
+            OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
+        }
+        return RefuseSave();
+    }
+    Payload.CharacterID = SafeSlotName;
+
     FQueuedCharacterSave &Queued =
         QueuedCharacterSaves.FindOrAdd(SafeSlotName);
     if (!Queued.OperationId.IsValid()) {
@@ -131,7 +328,7 @@ bool UMythicSaveGameSubsystem::QueueCharacterSave(
         } while (!Queued.OperationId.IsValid());
     }
     if (OutOperationId) *OutOperationId = Queued.OperationId;
-    Queued.SourceActor = SourceActor;
+    Queued.Payload = MoveTemp(Payload);
     if (Completion.IsBound()) {
         Queued.Completions.Add(MoveTemp(Completion));
     }
@@ -172,23 +369,9 @@ bool UMythicSaveGameSubsystem::StartCharacterSave(
         }
     };
 
-    AActor *SourceActor = Request.SourceActor.Get();
-    if (!SourceActor) {
-        FailRequest(Request);
-        return false;
-    }
     if (Request.bBroadcastPresentationEvents) {
         OnSaveGameActionStarted.Broadcast(SafeSlotName);
     }
-
-    FSerializedCharacterData CharacterData;
-    if (!FSerializedCharacterData::Serialize(SourceActor, CharacterData)) {
-        UE_LOG(MythSaveLoad, Error,
-               TEXT("SaveCharacter: Failed to serialize character data"));
-        FailRequest(Request);
-        return false;
-    }
-    CharacterData.CharacterID = SafeSlotName;
 
     UMythicSaveGame *SaveObj = Cast<UMythicSaveGame>(
         UGameplayStatics::CreateSaveGameObject(
@@ -197,7 +380,8 @@ bool UMythicSaveGameSubsystem::StartCharacterSave(
         FailRequest(Request);
         return false;
     }
-    SaveObj->CharacterData = CharacterData;
+    SaveObj->CharacterData = MoveTemp(Request.Payload);
+    const FSerializedCharacterData &CharacterData = SaveObj->CharacterData;
     SaveObj->SaveSlotName = SafeSlotName;
     SaveObj->CreationTime = FDateTime::Now();
 
@@ -229,28 +413,109 @@ bool UMythicSaveGameSubsystem::StartCharacterSave(
 }
 
 void UMythicSaveGameSubsystem::LoadCharacter(AActor *TargetActor, const FString &CharacterID) {
+    RequestCharacterLoad(TargetActor, CharacterID, FMythicCharacterLoadComplete());
+}
+
+bool UMythicSaveGameSubsystem::RequestCharacterLoad(AActor *TargetActor, const FString &CharacterID,
+                                                    FMythicCharacterLoadComplete Completion) {
     if (!TargetActor || CharacterID.IsEmpty()) {
         UE_LOG(MythSaveLoad, Error, TEXT("LoadCharacter: Invalid TargetActor or CharacterID"));
         OnSaveGameActionFinished.Broadcast(CharacterID, false);
-        return;
+        Completion.ExecuteIfBound(EMythicCharacterLoadResult::Failed);
+        return false;
+    }
+    const AMythicPlayerState *Player = FSerializedCharacterData::ResolveCharacterPlayer(TargetActor);
+    if (!Player) {
+        UE_LOG(MythSaveLoad, Error,
+               TEXT("LoadCharacter: %s is not a player's PlayerState or controller, so it carries no character identity"),
+               *GetNameSafe(TargetActor));
+        Completion.ExecuteIfBound(EMythicCharacterLoadResult::Failed);
+        return false;
     }
 
     const FString SafeSlotName = SanitizeSlotName(CharacterID);
+    // A load still waiting for a player whose world has ended never starts, and would hold the character forever.
+    if (const FPendingCharacterLoad *Abandoned = PendingCharacterLoads.Find(SafeSlotName);
+        Abandoned && !Abandoned->bReading && !Abandoned->TargetActor.IsValid()) {
+        FinishCharacterLoad(SafeSlotName, EMythicCharacterLoadResult::Failed);
+    }
+    const FMythicCharacterSlotClaims::EClaimResult Claim = CharacterSlotClaims.BeginLoad(SafeSlotName, Player);
+    if (Claim != FMythicCharacterSlotClaims::EClaimResult::Claimed) {
+        // Not broadcast: the slot's events belong to the load or player that holds it.
+        UE_LOG(MythSaveLoad, Error, TEXT("LoadCharacter: refused %s for %s: %s"),
+               *SafeSlotName, *GetNameSafe(TargetActor), DescribeClaimRefusal(Claim));
+        Completion.ExecuteIfBound(EMythicCharacterLoadResult::AlreadyInPlay);
+        return false;
+    }
 
+    FPendingCharacterLoad &Pending = PendingCharacterLoads.Add(SafeSlotName);
+    Pending.TargetActor = TargetActor;
+    Pending.Completion = MoveTemp(Completion);
     OnSaveGameActionStarted.Broadcast(SafeSlotName);
 
     if (!UGameplayStatics::DoesSaveGameExist(SafeSlotName, 0)) {
         UE_LOG(MythSaveLoad, Log, TEXT("LoadCharacter: Save slot %s does not exist (first run for this character)"), *SafeSlotName);
-        OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
-        return;
+        FinishCharacterLoad(SafeSlotName, EMythicCharacterLoadResult::Failed);
+        return false;
     }
+    StartCharacterLoadWhenReady(SafeSlotName);
+    return true;
+}
 
-    PendingLoadTargets.Add(SafeSlotName, TargetActor);
+void UMythicSaveGameSubsystem::StartCharacterLoadWhenReady(const FString &SafeSlotName) {
+    // A player who just left, or one this character was taken from, may still be writing it; reading it now would see a
+    // partial or stale save. The last write landing or that player's release starts the load.
+    const FPendingCharacterLoad *Pending = PendingCharacterLoads.Find(SafeSlotName);
+    if (Pending && !Pending->bReading && !InFlightSaveSlots.Contains(SafeSlotName)
+        && !CharacterSlotClaims.IsHandingOver(SafeSlotName)) {
+        StartCharacterLoad(SafeSlotName);
+    }
+}
 
+void UMythicSaveGameSubsystem::StartCharacterLoad(const FString &SafeSlotName) {
+    PendingCharacterLoads.FindChecked(SafeSlotName).bReading = true;
     FAsyncLoadGameFromSlotDelegate LoadedDelegate;
     LoadedDelegate.BindUObject(this, &UMythicSaveGameSubsystem::HandleAsyncLoadFinished);
 
     UGameplayStatics::AsyncLoadGameFromSlot(SafeSlotName, 0, LoadedDelegate);
+}
+
+void UMythicSaveGameSubsystem::FinishCharacterLoad(const FString &SlotName, const EMythicCharacterLoadResult Result) {
+    FPendingCharacterLoad Pending;
+    PendingCharacterLoads.RemoveAndCopyValue(SlotName, Pending);
+    const bool bLoaded = Result == EMythicCharacterLoadResult::Loaded;
+    CharacterSlotClaims.EndLoad(SlotName, bLoaded);
+    OnSaveGameActionFinished.Broadcast(SlotName, bLoaded);
+    Pending.Completion.ExecuteIfBound(Result);
+}
+
+bool UMythicSaveGameSubsystem::ReplaceUnusableCharacter(const FString &SlotName, const FString &Reason,
+                                                        const FGuid &UnusableLedgerEpoch) {
+    FPendingCharacterLoad &Pending = PendingCharacterLoads.FindChecked(SlotName);
+    if (Pending.bReplaced) {
+        UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: the new character written to %s is unusable too: %s"),
+               *SlotName, *Reason);
+        return false;
+    }
+
+    const UMythicSaveGameManifest *Manifest = GetManifest();
+    const FMythicCharacterMetadata *Kept = Manifest ? Manifest->CharacterSlots.Find(SlotName) : nullptr;
+    FMythicCharacterMetadata Character;
+    UMythicSaveGame *Replacement = MakeNewCharacter(SlotName, Kept ? Kept->DisplayName : FString(),
+                                                    Kept ? Kept->ClassName : FString(), Kept && Kept->bIsHardcore,
+                                                    Character);
+    if (!Replacement) {
+        return false;
+    }
+
+    UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: discarding %s and replacing it with a new character: %s"),
+           *SlotName, *Reason);
+    if (!WriteNewCharacter(*Replacement, Character, UnusableLedgerEpoch)) {
+        return false;
+    }
+    Pending.bReplaced = true;
+    StartCharacterLoad(SlotName);
+    return true;
 }
 
 void UMythicSaveGameSubsystem::HandleAsyncSaveFinished(const FString &SlotName, const int32 UserIndex, bool bSuccess) {
@@ -278,6 +543,7 @@ void UMythicSaveGameSubsystem::HandleAsyncSaveFinished(const FString &SlotName, 
             OnSaveGameActionFinished.Broadcast(SlotName, bSuccess);
         }
         StartNextQueuedCharacterSave(SlotName);
+        StartCharacterLoadWhenReady(SlotName);
         return;
     }
     FMythicHarvestRewardOutboxSaveV1 DurableWorldOutbox;
@@ -301,34 +567,44 @@ void UMythicSaveGameSubsystem::HandleAsyncSaveFinished(const FString &SlotName, 
 }
 
 void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, const int32 UserIndex, USaveGame *LoadedSaveGame) {
-    TWeakObjectPtr<AActor> *TargetPtr = PendingLoadTargets.Find(SlotName);
-    AActor *TargetActor = TargetPtr ? TargetPtr->Get() : nullptr;
-    PendingLoadTargets.Remove(SlotName);
+    const FPendingCharacterLoad *Pending = PendingCharacterLoads.Find(SlotName);
+    AActor *TargetActor = Pending ? Pending->TargetActor.Get() : nullptr;
 
     if (!TargetActor) {
         UE_LOG(MythSaveLoad, Warning, TEXT("AsyncLoadFinished: Target Actor for %s is no longer valid or was cancelled"), *SlotName);
-        OnSaveGameActionFinished.Broadcast(SlotName, false);
+        FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
         return;
     }
 
     UMythicSaveGame *SaveObj = Cast<UMythicSaveGame>(LoadedSaveGame);
     if (!SaveObj) {
         UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: Failed to cast loaded object"));
-        OnSaveGameActionFinished.Broadcast(SlotName, false);
+        FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
         return;
     }
 
     if (SaveObj->DataChecksum.IsEmpty()) {
         UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: No checksum"));
-        OnSaveGameActionFinished.Broadcast(SlotName, false);
+        FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
         return;
     }
 
-    // The checksum is taken over the serialized format, so a save of another version must be refused first.
-    FString ValidationError;
-    if (!ValidateCharacterData(SaveObj->CharacterData, ValidationError)) {
-        UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: Invalid character data for %s: %s"), *SlotName, *ValidationError);
-        OnSaveGameActionFinished.Broadcast(SlotName, false);
+    // The checksum is taken over the serialized format, so a save of another schema cannot be verified. An older one is
+    // replaced; a newer one belongs to a newer build and must survive this one.
+    const int32 SavedVersion = SaveObj->CharacterData.DataVersion;
+    const FGuid SavedLedgerEpoch = SaveObj->CharacterData.HarvestReceiptLedger.LedgerEpoch;
+    if (SavedVersion > CurrentCharacterSaveVersion) {
+        UE_LOG(MythSaveLoad, Error,
+               TEXT("AsyncLoadFinished: %s was written by a newer build (schema %d, this build reads %d); the save is left as it is"),
+               *SlotName, SavedVersion, CurrentCharacterSaveVersion);
+        FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
+        return;
+    }
+    if (SavedVersion < CurrentCharacterSaveVersion) {
+        const FString Reason = FString::Printf(TEXT("schema %d, current %d"), SavedVersion, CurrentCharacterSaveVersion);
+        if (!ReplaceUnusableCharacter(SlotName, Reason, SavedLedgerEpoch)) {
+            FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
+        }
         return;
     }
 
@@ -342,11 +618,32 @@ void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, 
 
     if (!ValidateChecksum(TempBuffer, StoredChecksum)) {
         UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: Checksum failed for %s"), *SlotName);
-        OnSaveGameActionFinished.Broadcast(SlotName, false);
+        FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
         return;
     }
 
     SaveObj->DataChecksum = StoredChecksum;
+
+    FString ValidationError;
+    if (!ValidateCharacterSchema(SaveObj->CharacterData, ValidationError)) {
+        if (!ReplaceUnusableCharacter(SlotName, ValidationError, SavedLedgerEpoch)) {
+            FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
+        }
+        return;
+    }
+    // A save a replacement or deletion should have removed, left on disk by a crash or a failed write.
+    if (IsRetiredHarvestLineage(SlotName, SavedLedgerEpoch)) {
+        if (!ReplaceUnusableCharacter(SlotName, TEXT("its harvest lineage was retired"), SavedLedgerEpoch)) {
+            FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
+        }
+        return;
+    }
+    if (!ValidateCharacterData(SaveObj->CharacterData, ValidationError)) {
+        UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: Invalid character data for %s: %s"), *SlotName, *ValidationError);
+        FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
+        return;
+    }
+
     SaveObj->FixupData();
 
     UWorld *ActiveWorld = TargetActor->GetWorld();
@@ -363,27 +660,20 @@ void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, 
         UE_LOG(MythSaveLoad, Error,
                TEXT("AsyncLoadFinished: character/world harvest fence rejected %s (%s)"),
                *SlotName, *CharacterFenceDiagnostic.ToString());
-        OnSaveGameActionFinished.Broadcast(SlotName, false);
+        FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
         return;
     }
 
     if (!FSerializedCharacterData::Deserialize(TargetActor, SaveObj->CharacterData)) {
         UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: Failed to deserialize"));
-        OnSaveGameActionFinished.Broadcast(SlotName, false);
+        FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
         return;
     }
 
-    AMythicPlayerState *MythPS = nullptr;
-    if (const APawn *Pawn = Cast<APawn>(TargetActor)) {
-        MythPS = Pawn->GetPlayerState<AMythicPlayerState>();
-    }
-    else if (const APlayerController *PC = Cast<APlayerController>(TargetActor)) {
-        MythPS = PC->GetPlayerState<AMythicPlayerState>();
-    }
-    else {
-        MythPS = Cast<AMythicPlayerState>(TargetActor);
-    }
-    if (MythPS) {
+    // Persistence readiness below can ask for a durable save of this character straight away.
+    CharacterSlotClaims.EndLoad(SlotName, true);
+
+    if (AMythicPlayerState *MythPS = FSerializedCharacterData::ResolveCharacterPlayer(TargetActor)) {
         MythPS->SetPersistentCharacterId(SlotName);
     }
     if (ActiveHarvestOutbox
@@ -397,7 +687,7 @@ void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, 
     }
 
     UE_LOG(MythSaveLoad, Log, TEXT("AsyncLoadFinished: Successfully loaded %s"), *SlotName);
-    OnSaveGameActionFinished.Broadcast(SlotName, true);
+    FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Loaded);
 }
 
 
@@ -407,8 +697,71 @@ TArray<FString> UMythicSaveGameSubsystem::GetLocalSaveFiles() const {
     return Result;
 }
 
-FString UMythicSaveGameSubsystem::ResolvePerPlayerCharacterSlot(const FString &StablePlayerId) {
-    return StablePlayerId.IsEmpty() ? FString(DebugCharacterSlot) : FString::Printf(TEXT("Character_%s"), *StablePlayerId);
+FString UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(const FString &AccountId) {
+    return SanitizeSlotName(FString::Printf(TEXT("Character_%s"), *AccountId));
+}
+
+FString UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(const int32 GuestOrdinal) {
+    return FString::Printf(TEXT("GuestCharacter_%d"), GuestOrdinal);
+}
+
+FString UMythicSaveGameSubsystem::ResolveCharacterSlot(const APlayerState *PlayerState,
+                                                       const FMythicCharacterSlotClaims &Claims) {
+    if (!PlayerState) {
+        return FString();
+    }
+    if (const AMythicPlayerState *MythicPlayerState = Cast<AMythicPlayerState>(PlayerState)) {
+        const FString &LoadedSlot = MythicPlayerState->GetPersistentCharacterId();
+        if (!LoadedSlot.IsEmpty()) {
+            return LoadedSlot;
+        }
+    }
+    const FString HeldSlot = Claims.FindSlotHeldBy(PlayerState);
+    if (!HeldSlot.IsEmpty()) {
+        return HeldSlot;
+    }
+    const FUniqueNetIdRepl &NetId = PlayerState->GetUniqueId();
+    if (NetId.IsValid()) {
+        return ResolveAccountCharacterSlot(NetId.ToString());
+    }
+    int32 GuestOrdinal = 0;
+    while (Claims.IsHeldByAnother(ResolveGuestCharacterSlot(GuestOrdinal), PlayerState)) {
+        ++GuestOrdinal;
+    }
+    return ResolveGuestCharacterSlot(GuestOrdinal);
+}
+
+FString UMythicSaveGameSubsystem::ResolveCharacterSlotForPlayer(const APlayerState *PlayerState) const {
+    return ResolveCharacterSlot(PlayerState, CharacterSlotClaims);
+}
+
+bool UMythicSaveGameSubsystem::IsCharacterLoadPending(const AActor *Player) const {
+    return CharacterSlotClaims.IsLoadingFor(FSerializedCharacterData::ResolveCharacterPlayer(Player));
+}
+
+bool UMythicSaveGameSubsystem::IsCharacterLoadedBy(const FString &CharacterID, const AActor *Player) const {
+    return CharacterSlotClaims.IsLoadedBy(SanitizeSlotName(CharacterID),
+                                          FSerializedCharacterData::ResolveCharacterPlayer(Player));
+}
+
+const AMythicPlayerState *UMythicSaveGameSubsystem::TakeCharacterFromEarlierLogin(const FString &CharacterID,
+                                                                                  const AActor *NewPlayer) {
+    const FString SafeSlotName = SanitizeSlotName(CharacterID);
+    const AMythicPlayerState *Earlier = Cast<AMythicPlayerState>(CharacterSlotClaims.FindLoadedHolder(SafeSlotName));
+    const APlayerController *EarlierController = Earlier ? Earlier->GetPlayerController() : nullptr;
+    if (!EarlierController || EarlierController->IsLocalController()
+        || !CharacterSlotClaims.HandOver(SafeSlotName, FSerializedCharacterData::ResolveCharacterPlayer(NewPlayer))) {
+        return nullptr;
+    }
+    UE_LOG(MythSaveLoad, Log, TEXT("TakeCharacterFromEarlierLogin: %s goes to %s once %s leaves"),
+           *SafeSlotName, *GetNameSafe(NewPlayer), *GetNameSafe(Earlier));
+    return Earlier;
+}
+
+void UMythicSaveGameSubsystem::ReleaseCharacter(const FString &CharacterID, const AActor *Player) {
+    const FString SafeSlotName = SanitizeSlotName(CharacterID);
+    CharacterSlotClaims.Release(SafeSlotName, FSerializedCharacterData::ResolveCharacterPlayer(Player));
+    StartCharacterLoadWhenReady(SafeSlotName);
 }
 
 bool UMythicSaveGameSubsystem::TryResolveAuthorityWorldSlot(
@@ -450,7 +803,7 @@ bool UMythicSaveGameSubsystem::DeserializeCharacterFromStruct(AActor *TargetActo
     return FSerializedCharacterData::Deserialize(TargetActor, InData);
 }
 
-bool UMythicSaveGameSubsystem::ValidateCharacterData(const FSerializedCharacterData &InData, FString &OutError) {
+bool UMythicSaveGameSubsystem::ValidateCharacterSchema(const FSerializedCharacterData &InData, FString &OutError) {
     if (InData.DataVersion != CurrentCharacterSaveVersion) {
         OutError = FString::Printf(TEXT("Data version %d does not match current unreleased schema %d"),
                                    InData.DataVersion, CurrentCharacterSaveVersion);
@@ -460,6 +813,13 @@ bool UMythicSaveGameSubsystem::ValidateCharacterData(const FSerializedCharacterD
         || InData.PlayerEntityId.GetDomain()
                != EMythicEntityDomain::PlayerCharacter) {
         OutError = TEXT("Missing or invalid canonical PlayerCharacter identity");
+        return false;
+    }
+    return true;
+}
+
+bool UMythicSaveGameSubsystem::ValidateCharacterData(const FSerializedCharacterData &InData, FString &OutError) {
+    if (!ValidateCharacterSchema(InData, OutError)) {
         return false;
     }
 
@@ -726,6 +1086,7 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(const FString &SlotN
     SaveObj->FixupData();
 
     if (World) {
+        StripRetiredHarvestLineages(SaveObj->WorldData.HarvestRewardOutbox);
         const FSerializedWorldData &Data = SaveObj->WorldData;
 
         UMythicHarvestRewardOutboxSubsystem *HarvestOutbox =
@@ -914,8 +1275,10 @@ void UMythicSaveGameSubsystem::FindSaveGames(TArray<FString> &OutSaveFiles) cons
 TArray<FMythicCharacterMetadata> UMythicSaveGameSubsystem::GetCharacterList() {
     TArray<FMythicCharacterMetadata> Result;
 
-    if (UMythicSaveGameManifest *Manifest = Cast<UMythicSaveGameManifest>(UGameplayStatics::LoadGameFromSlot(TEXT("MythicCharacterManifest"), 0))) {
-        Manifest->CharacterSlots.GenerateValueArray(Result);
+    // Read again: another game instance in this process may have changed the list.
+    CharacterManifest = ReadManifest();
+    if (CharacterManifest) {
+        CharacterManifest->CharacterSlots.GenerateValueArray(Result);
     }
 
     Result.Sort([](const FMythicCharacterMetadata &A, const FMythicCharacterMetadata &B) {
@@ -929,19 +1292,28 @@ FString UMythicSaveGameSubsystem::CreateNewCharacter(const FString &DisplayName,
     const FString NewSlotName = ExplicitCharacterID.IsEmpty() ? FGuid::NewGuid().ToString() : SanitizeSlotName(ExplicitCharacterID);
 
     FMythicCharacterMetadata NewChar;
-    NewChar.CharacterID = NewSlotName;
-    NewChar.DisplayName = DisplayName;
-    NewChar.ClassName = ClassName;
-    NewChar.bIsHardcore = bHardcore;
-    NewChar.Level = 1;
-    NewChar.LastPlayed = FDateTime::Now();
+    UMythicSaveGame *NewSave = MakeNewCharacter(NewSlotName, DisplayName, ClassName, bHardcore, NewChar);
+    return NewSave && WriteNewCharacter(*NewSave, NewChar, ReadSavedLedgerEpoch(NewSlotName)) ? NewSlotName : FString();
+}
+
+UMythicSaveGame *UMythicSaveGameSubsystem::MakeNewCharacter(const FString &SafeSlotName, const FString &DisplayName,
+                                                            const FString &ClassName, const bool bHardcore,
+                                                            FMythicCharacterMetadata &OutCharacter) {
+    OutCharacter = FMythicCharacterMetadata();
+    OutCharacter.CharacterID = SafeSlotName;
+    OutCharacter.DisplayName =
+        DisplayName.IsEmpty() ? GetDefault<UMythicSessionSettings>()->UnnamedPlayerName.ToString() : DisplayName;
+    OutCharacter.ClassName = ClassName;
+    OutCharacter.bIsHardcore = bHardcore;
+    OutCharacter.Level = 1;
+    OutCharacter.LastPlayed = FDateTime::Now();
 
     UMythicSaveGame *NewSave = Cast<UMythicSaveGame>(UGameplayStatics::CreateSaveGameObject(UMythicSaveGame::StaticClass()));
     if (NewSave) {
-        NewSave->SaveSlotName = NewSlotName;
-        NewSave->CreationTime = NewChar.LastPlayed;
-        NewSave->CharacterData.CharacterID = NewSlotName;
-        NewSave->CharacterData.CharacterName = DisplayName;
+        NewSave->SaveSlotName = SafeSlotName;
+        NewSave->CreationTime = OutCharacter.LastPlayed;
+        NewSave->CharacterData.CharacterID = SafeSlotName;
+        NewSave->CharacterData.CharacterName = OutCharacter.DisplayName;
         NewSave->CharacterData.DataVersion = CurrentCharacterSaveVersion;
         do {
             NewSave->CharacterData.PlayerEntityId =
@@ -964,13 +1336,72 @@ FString UMythicSaveGameSubsystem::CreateNewCharacter(const FString &DisplayName,
         FObjectAndNameAsStringProxyArchive Ar(MemWriter, false);
         NewSave->Serialize(Ar);
         NewSave->DataChecksum = ComputeChecksum(TempBuffer);
+    }
+    return NewSave;
+}
 
-        UGameplayStatics::SaveGameToSlot(NewSave, NewSlotName, 0);
+bool UMythicSaveGameSubsystem::WriteNewCharacter(UMythicSaveGame &Save, const FMythicCharacterMetadata &Character,
+                                                 const FGuid &OverwrittenLedgerEpoch) {
+    const FString &SafeSlotName = Character.CharacterID;
+    // Retired before the save is written, so a crash between the writes leaves a retired save that is replaced again on
+    // load, never a new lineage that a world on disk refuses.
+    if (!RetireHarvestLineages(SafeSlotName, OverwrittenLedgerEpoch)) {
+        return false;
+    }
+    if (!UGameplayStatics::SaveGameToSlot(&Save, SafeSlotName, 0)) {
+        UE_LOG(MythSaveLoad, Error, TEXT("WriteNewCharacter: could not write the new character to %s"), *SafeSlotName);
+        return false;
+    }
+    UpdateManifestInternal(Character);
+    return true;
+}
+
+bool UMythicSaveGameSubsystem::RetireHarvestLineages(const FString &SafeSlotName, const FGuid &OverwrittenLedgerEpoch) {
+    UWorld *World = GetWorld();
+    UMythicHarvestRewardOutboxSubsystem *HarvestOutbox =
+        World ? World->GetSubsystem<UMythicHarvestRewardOutboxSubsystem>() : nullptr;
+    TArray<FGuid, TInlineAllocator<2>> Retiring;
+    for (const FGuid &LedgerEpoch : {OverwrittenLedgerEpoch,
+                                     HarvestOutbox ? HarvestOutbox->FindContributorLedgerEpoch(SafeSlotName) : FGuid()}) {
+        if (LedgerEpoch.IsValid() && !IsRetiredHarvestLineage(SafeSlotName, LedgerEpoch)) {
+            Retiring.AddUnique(LedgerEpoch);
+        }
+    }
+    if (!Retiring.IsEmpty() && !ChangeManifest([&SafeSlotName, &Retiring](UMythicSaveGameManifest &Manifest) {
+            FMythicRetiredHarvestLineages &Retired = Manifest.RetiredHarvestLineages.FindOrAdd(SafeSlotName);
+            for (const FGuid &LedgerEpoch : Retiring) {
+                Retired.LedgerEpochs.AddUnique(LedgerEpoch);
+            }
+        })) {
+        return false;
     }
 
-    UpdateManifestInternal(NewChar);
+    if (HarvestOutbox) {
+        FGuid DroppedLedgerEpoch;
+        HarvestOutbox->RetireContributorLineage(SafeSlotName, DroppedLedgerEpoch);
+    }
+    return true;
+}
 
-    return NewSlotName;
+void UMythicSaveGameSubsystem::StripRetiredHarvestLineages(FMythicHarvestRewardOutboxSaveV1 &Outbox) {
+    const UMythicSaveGameManifest *Manifest = GetManifest();
+    if (!Manifest) {
+        return;
+    }
+    for (const TPair<FString, FMythicRetiredHarvestLineages> &Retired : Manifest->RetiredHarvestLineages) {
+        if (UMythicHarvestRewardOutboxSubsystem::StripRetiredContributorLineage(
+                Outbox, Retired.Key, Retired.Value.LedgerEpochs)) {
+            UE_LOG(MythSaveLoad, Log, TEXT("StripRetiredHarvestLineages: dropped the retired harvest lineage of %s"),
+                   *Retired.Key);
+        }
+    }
+}
+
+bool UMythicSaveGameSubsystem::IsRetiredHarvestLineage(const FString &CharacterID, const FGuid &LedgerEpoch) {
+    const UMythicSaveGameManifest *Manifest = GetManifest();
+    const FMythicRetiredHarvestLineages *Retired =
+        Manifest ? Manifest->RetiredHarvestLineages.Find(SanitizeSlotName(CharacterID)) : nullptr;
+    return LedgerEpoch.IsValid() && Retired && Retired->LedgerEpochs.Contains(LedgerEpoch);
 }
 
 bool UMythicSaveGameSubsystem::DeleteCharacter(const FString &CharacterID) {
@@ -978,11 +1409,14 @@ bool UMythicSaveGameSubsystem::DeleteCharacter(const FString &CharacterID) {
         return false;
     }
 
-    FMythicCharacterMetadata Dummy;
-    Dummy.CharacterID = CharacterID;
-    UpdateManifestInternal(Dummy, true);
-
     const FString SafeSlot = SanitizeSlotName(CharacterID);
+    if (!RetireHarvestLineages(SafeSlot, ReadSavedLedgerEpoch(SafeSlot))) {
+        return false;
+    }
+    FMythicCharacterMetadata Deleted;
+    Deleted.CharacterID = SafeSlot;
+    UpdateManifestInternal(Deleted, true);
+
     if (UGameplayStatics::DoesSaveGameExist(SafeSlot, 0)) {
         return UGameplayStatics::DeleteGameInSlot(SafeSlot, 0);
     }
@@ -990,23 +1424,34 @@ bool UMythicSaveGameSubsystem::DeleteCharacter(const FString &CharacterID) {
     return true;
 }
 
+UMythicSaveGameManifest *UMythicSaveGameSubsystem::GetManifest() {
+    if (!CharacterManifest) {
+        CharacterManifest = ReadManifest();
+    }
+    return CharacterManifest;
+}
+
+bool UMythicSaveGameSubsystem::ChangeManifest(TFunctionRef<void(UMythicSaveGameManifest &)> Change) {
+    UMythicSaveGameManifest *Manifest = ReadManifest();
+    if (!Manifest) {
+        return false;
+    }
+    Change(*Manifest);
+    if (!UGameplayStatics::SaveGameToSlot(Manifest, ManifestSlotName(), 0)) {
+        UE_LOG(MythSaveLoad, Error, TEXT("ChangeManifest: could not write the character manifest"));
+        return false;
+    }
+    CharacterManifest = Manifest;
+    return true;
+}
+
 void UMythicSaveGameSubsystem::UpdateManifestInternal(const FMythicCharacterMetadata &Metadata, bool bRemove) {
-    UMythicSaveGameManifest *Manifest = Cast<UMythicSaveGameManifest>(UGameplayStatics::LoadGameFromSlot(TEXT("MythicCharacterManifest"), 0));
-
-    if (!Manifest) {
-        Manifest = Cast<UMythicSaveGameManifest>(UGameplayStatics::CreateSaveGameObject(UMythicSaveGameManifest::StaticClass()));
-    }
-
-    if (!Manifest) {
-        return;
-    }
-
-    if (bRemove) {
-        Manifest->CharacterSlots.Remove(Metadata.CharacterID);
-    }
-    else {
-        Manifest->CharacterSlots.Add(Metadata.CharacterID, Metadata);
-    }
-
-    UGameplayStatics::SaveGameToSlot(Manifest, TEXT("MythicCharacterManifest"), 0);
+    ChangeManifest([&Metadata, bRemove](UMythicSaveGameManifest &Manifest) {
+        if (bRemove) {
+            Manifest.CharacterSlots.Remove(Metadata.CharacterID);
+        }
+        else {
+            Manifest.CharacterSlots.Add(Metadata.CharacterID, Metadata);
+        }
+    });
 }

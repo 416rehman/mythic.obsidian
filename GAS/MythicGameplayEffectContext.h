@@ -19,6 +19,8 @@ class FArchive;
 class UObject;
 class UPhysicalMaterial;
 class UMythicAttributeSet_Life;
+class UGameplayAbility;
+class UMythicStatusEffectDefinition;
 struct FGameplayEventData;
 
 struct FMythicTerminalKill {
@@ -147,6 +149,59 @@ public:
     void AddHitTag(const FGameplayTag &Tag) { HitTags.AddTag(Tag); }
     const FGameplayTagContainer &GetHitTags() const { return HitTags; }
 
+    static constexpr uint32 TriggerClauseNetBits = 5;
+    // The wire width caps how many Triggers an ability can name.
+    static constexpr uint8 MaxTriggerClause = (1u << TriggerClauseNetBits) - 1;
+
+    /**
+     * True when both contexts come from the same ability and the same source object, so an event raised by one
+     * counts as "from this source" for the other. A missing source object never matches: two unattributed effects
+     * are not one source.
+     */
+    static bool IsSameSource(const FGameplayEffectContext &A, const FGameplayEffectContext &B);
+
+    /**
+     * Records the event this effect answers and the trigger clause that fired, as a 1-based index into this
+     * context's ability Triggers (0 for none). Call after the ability and source object are set: a cause from the
+     * same source stores nothing more, so only a cross-source cause pays for two object references.
+     */
+    void SetCause(const FGameplayEffectContext &Cause, uint8 InTriggerClause);
+    bool HasCause() const { return bHasCause; }
+    EMythicDamageOrigin GetCauseOrigin() const { return CauseOrigin; }
+    uint8 GetTriggerClause() const { return TriggerClause; }
+    bool IsCauseSameSource() const { return bCauseSameSource; }
+    const UGameplayAbility *GetCauseAbility() const;
+    const UObject *GetCauseSourceObject() const;
+
+    // The status this effect belongs to. It sits apart from the source object so a status keeps the source that
+    // applied it, and a kill by the status still counts as that source's.
+    const UMythicStatusEffectDefinition *GetStatusDefinition() const;
+    void SetStatusDefinition(const UMythicStatusEffectDefinition *InStatusDefinition);
+
+protected:
+    UPROPERTY()
+    EMythicDamageOrigin CauseOrigin = EMythicDamageOrigin::Other;
+
+    UPROPERTY()
+    uint8 TriggerClause = 0;
+
+    UPROPERTY()
+    bool bHasCause = false;
+
+    UPROPERTY()
+    bool bCauseSameSource = false;
+
+    // Empty for a same-source cause; the getters then answer with this context's own ability and source object.
+    UPROPERTY()
+    TWeakObjectPtr<const UGameplayAbility> CauseAbility;
+
+    UPROPERTY()
+    TWeakObjectPtr<const UObject> CauseSourceObject;
+
+    UPROPERTY()
+    TWeakObjectPtr<const UMythicStatusEffectDefinition> StatusDefinition;
+
+public:
     virtual FGameplayEffectContext *Duplicate() const override {
         FMythicGameplayEffectContext *NewContext = new FMythicGameplayEffectContext();
         *NewContext = *this;
@@ -181,6 +236,14 @@ struct TStructOpsTypeTraits<FMythicGameplayEffectContext> : TStructOpsTypeTraits
         WithCopy = true
     };
 };
+
+namespace MythicEffectOrigin {
+/**
+ * The one rule for which kind of source an effect comes from. Ability may be an instance or its CDO: only its class
+ * is read, so both give the same answer.
+ */
+MYTHIC_API EMythicDamageOrigin Classify(const UGameplayAbility *Ability, const UObject *Source);
+}
 
 UCLASS()
 class MYTHIC_API UMythicGameplayEffectContextLibrary : public UBlueprintFunctionLibrary {

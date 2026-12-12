@@ -25,6 +25,13 @@ public:
     virtual void OnPostLogin(AController *NewPlayer) override;
     virtual void HandleSeamlessTravelPlayer(AController*& Controller) override;
 
+    /**
+     * Shipping dedicated servers refuse a connection without an account, which would otherwise play a guest character
+     * shared by strangers. An account already in play is let in: OnPostLogin hands it the character.
+     */
+    virtual void PreLogin(const FString &Options, const FString &Address, const FUniqueNetIdRepl &UniqueId,
+                          FString &ErrorMessage) override;
+
     /** Server only. Authored DedicatedServerAdminNetIds plus -MythicAdminNetIds=a,b, resolved once in BeginPlay. */
     TArray<FString> AdminNetIds;
 
@@ -52,7 +59,14 @@ protected:
 
     UMythicSaveGameSubsystem *GetSaveSubsystem() const;
 
-    FString GetCharacterSlotForPlayer(const APlayerState *PS) const;
+    /** Removes a remote player whose character could not be loaded; a local player cannot leave its own session. */
+    void FailCharacterLogin(APlayerController *Player, const FText &Reason);
+
+    /**
+     * Sends a remote player back to its main menu with Reason and closes its connection; its Logout follows once the
+     * connection is gone. False when Player has no connection to close.
+     */
+    bool RemovePlayer(APlayerController *Player, const FText &Reason);
 
     FTimerHandle AutosaveTimerHandle;
 

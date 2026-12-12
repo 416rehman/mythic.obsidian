@@ -6,6 +6,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 
 #include "MythicPlayerState.h"
+#include "Mythic.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -13,12 +14,14 @@
 #include "GameFramework/GameplayCameraComponent.h"
 #include "EnhancedInputComponent.h"
 #include "Materials/Material.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Settings/MythicDeveloperSettings.h"
+#include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "MythicPlayerController.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
@@ -298,6 +301,18 @@ void AMythicCharacter_Player::BindPersistentEntityIdentity() {
     PersistentEntityIdentityReadyHandle =
         MythicPS->OnPersistentEntityIdentityReady().AddUObject(
             this, &ThisClass::HandlePersistentEntityIdentityReady);
+
+    // Without an identity TryActivateEntityPresentation never activates this pawn. Binding runs once per player state,
+    // so this reports each such pawn once; a load still pending reports its own failure through the game mode.
+    const UGameInstance *GameInstance = GetGameInstance();
+    const UMythicSaveGameSubsystem *SaveSystem = GameInstance
+        ? GameInstance->GetSubsystem<UMythicSaveGameSubsystem>() : nullptr;
+    if (!MythicPS->GetPersistentEntityId().IsValid()
+        && !(SaveSystem && SaveSystem->IsCharacterLoadPending(MythicPS))) {
+        UE_LOG(Myth, Error,
+               TEXT("%s has no character identity and none is loading; creatures and encounters will ignore it"),
+               *GetName());
+    }
 }
 
 void AMythicCharacter_Player::UnbindPersistentEntityIdentity() {

@@ -99,17 +99,18 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicEncounterAssessmentTest, "Mythic.LivingW
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicEncounterAssessmentTest::RunTest(const FString &) {
-    const FMythicEncounterAssessment Even = MythicEncounter::Assess(.6f, 0.0f, 1.0f, 1.0f);
-    const FMythicEncounterAssessment Supported = MythicEncounter::Assess(.6f, 0.0f, 2.0f, 1.0f);
-    const FMythicEncounterAssessment Outnumbered = MythicEncounter::Assess(.6f, 0.0f, 1.0f, 2.0f);
+    const FMythicEncounterTuning &Tuning = MythicEncounter::GetTuning();
+    const FMythicEncounterAssessment Even = MythicEncounter::Assess(.6f, 0.0f, 1.0f, 1.0f, Tuning);
+    const FMythicEncounterAssessment Supported = MythicEncounter::Assess(.6f, 0.0f, 2.0f, 1.0f, Tuning);
+    const FMythicEncounterAssessment Outnumbered = MythicEncounter::Assess(.6f, 0.0f, 1.0f, 2.0f, Tuning);
     TestTrue(TEXT("Relative strength reverses the advantage and risk for the same perceived threat"),
         Supported.Advantage > Even.Advantage && Even.Advantage > Outnumbered.Advantage
         && Supported.Risk < Even.Risk && Even.Risk < Outnumbered.Risk);
     TestTrue(TEXT("Pressure raises risk without changing the opposing side's strength"),
-        MythicEncounter::Assess(.6f, .5f, 1.0f, 1.0f).Risk > Even.Risk);
-    TestEqual(TEXT("Equal calm actors have no risk"), MythicEncounter::Assess(0.0f, 0.0f, 1.0f, 1.0f).Risk, 0.0f);
+        MythicEncounter::Assess(.6f, .5f, 1.0f, 1.0f, Tuning).Risk > Even.Risk);
+    TestEqual(TEXT("Equal calm actors have no risk"), MythicEncounter::Assess(0.0f, 0.0f, 1.0f, 1.0f, Tuning).Risk, 0.0f);
     TestEqual(TEXT("A fight with no known strength has no side advantage"),
-        MythicEncounter::Assess(.6f, 0.0f, 0.0f, 0.0f).Advantage, 0.0f);
+        MythicEncounter::Assess(.6f, 0.0f, 0.0f, 0.0f, Tuning).Advantage, 0.0f);
     return true;
 }
 
@@ -117,46 +118,47 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCreatureEncounterChoicesTest, "Mythic.Li
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicCreatureEncounterChoicesTest::RunTest(const FString &) {
-    using Mode = EMythicCreatureBehaviorMode;
-    FMythicCreatureEncounterInput Rival;
+    using Mode = EMythicEncounterMode;
+    const FMythicEncounterTuning &Tuning = MythicEncounter::GetTuning();
+    FMythicEncounterUtilityInput Rival;
     Rival.bSeen = true;
     Rival.bCanEngage = true;
     Rival.Threat = .60f;
     Rival.Competition = .68f;
     Rival.Aggression = .86f;
     Rival.Proximity = .20f;
-    Rival.Risk = MythicEncounter::Assess(Rival.Threat, 0.0f, 1.0f, 1.0f).Risk;
+    Rival.Risk = MythicEncounter::Assess(Rival.Threat, 0.0f, 1.0f, 1.0f, Tuning).Risk;
     TestTrue(TEXT("Distant rivals with no stake can keep going"),
-        ChooseMythicCreatureEncounter(Rival).Mode == Mode::Idle);
+        ChooseMythicEncounterUtility(Rival, Tuning).Mode == Mode::Idle);
 
     Rival.Proximity = .90f;
     Rival.bHomeIntrusion = true;
-    const auto Supported = MythicEncounter::Assess(Rival.Threat, 0.0f, 2.0f, 0.5f);
+    const auto Supported = MythicEncounter::Assess(Rival.Threat, 0.0f, 2.0f, 0.5f, Tuning);
     Rival.Risk = Supported.Risk;
     Rival.Advantage = Supported.Advantage;
     TestTrue(TEXT("A capable animal can contest a threatened den with enough support"),
-        ChooseMythicCreatureEncounter(Rival).Mode == Mode::Contest);
+        ChooseMythicEncounterUtility(Rival, Tuning).Mode == Mode::Contest);
 
-    const auto Outmatched = MythicEncounter::Assess(Rival.Threat, 0.0f, 0.5f, 2.0f);
+    const auto Outmatched = MythicEncounter::Assess(Rival.Threat, 0.0f, 0.5f, 2.0f, Tuning);
     Rival.Risk = Outmatched.Risk;
     Rival.Advantage = Outmatched.Advantage;
     Rival.Readiness = .40f;
     TestTrue(TEXT("The same animal can abandon the same den when outmatched"),
-        ChooseMythicCreatureEncounter(Rival).Mode == Mode::Flee);
+        ChooseMythicEncounterUtility(Rival, Tuning).Mode == Mode::Flee);
 
-    FMythicCreatureEncounterInput Prey;
+    FMythicEncounterUtilityInput Prey;
     Prey.bCanEngage = true;
     Prey.bSeen = true;
     Prey.Predation = .85f;
     Prey.Proximity = .58f;
     Prey.Hunger = .83f;
-    TestTrue(TEXT("Hunger can drive pursuit of suitable prey"), ChooseMythicCreatureEncounter(Prey).Mode == Mode::Hunt);
+    TestTrue(TEXT("Hunger can drive pursuit of suitable prey"), ChooseMythicEncounterUtility(Prey, Tuning).Mode == Mode::Hunt);
     Prey.Hunger = .10f;
-    TestTrue(TEXT("A fed animal can leave the same prey alone"), ChooseMythicCreatureEncounter(Prey).Mode == Mode::Idle);
+    TestTrue(TEXT("A fed NPC can leave the same prey alone"), ChooseMythicEncounterUtility(Prey, Tuning).Mode == Mode::Idle);
     Prey.Hunger = .83f;
     Prey.bSeen = false;
     Prey.bReported = true;
-    TestTrue(TEXT("A report alone cannot start a strike or hunt"), ChooseMythicCreatureEncounter(Prey).Mode != Mode::Hunt);
+    TestTrue(TEXT("A report alone cannot start a strike or hunt"), ChooseMythicEncounterUtility(Prey, Tuning).Mode != Mode::Hunt);
     return true;
 }
 

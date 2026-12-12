@@ -79,6 +79,16 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Admin")
     TArray<FString> DedicatedServerAdminNetIds;
 
+    /**
+     * The name a player's character carries when it was created without one, such as a character the server makes
+     * for a player who joins with no save. Every player sees it over that character's head and in the party roster,
+     * and the character keeps it until renamed. Plain text, localised; an empty value leaves such a character
+     * nameless. Read by the save system when it writes the character and by the nameplates when a player state
+     * carries no name.
+     */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Players")
+    FText UnnamedPlayerName;
+
     /** Rule writes one controller may land per second before the rest are dropped. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Admin", meta = (ClampMin = "1"))
     int32 MaxRuleWritesPerSecond = 8;

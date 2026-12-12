@@ -338,7 +338,7 @@ void UMythicSettlementRegistry::TickConquest(UMythicTerritoryGrid *TerritoryGrid
 
         TMap<FMythicFactionId, int32> FactionCellCounts;
         for (const FMythicCellCoord &Cell : Data.RasterizedCells) {
-            const FMythicFactionId Dom = TerritoryGrid->GetDominantFaction(Cell);
+            const FMythicFactionId Dom = TerritoryGrid->GetSimulatedDominantFaction(Cell);
             if (Dom.IsValid()) {
                 FactionCellCounts.FindOrAdd(Dom)++;
             }

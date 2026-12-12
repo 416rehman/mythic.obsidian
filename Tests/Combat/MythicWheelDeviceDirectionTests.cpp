@@ -40,6 +40,7 @@ struct FMythicGameplayWheelDirectionTestAccess {
     static void Direction(UMythicGameplayWheel* Wheel,FVector2D Value) { Wheel->SelectDirection(Value,true); }
     static void Page(UMythicGameplayWheel* Wheel,int32 Delta) { Wheel->ChangePage(Delta); }
     static int32 Selection(const UMythicGameplayWheel* Wheel) { return Wheel->Selected; }
+    static int32 CurrentPage(const UMythicGameplayWheel* Wheel) { return Wheel->Page; }
     static FVector2D Raw(const UMythicGameplayWheel* Wheel) { return Wheel->Stick; }
     static FVector2D Gate(const UMythicGameplayWheel* Wheel) { return Wheel->PageDirection; }
     static bool PreviewVisible(const UMythicGameplayWheel* Wheel) { return Wheel->ItemPreview->GetVisibility()!=ESlateVisibility::Collapsed; }
@@ -47,6 +48,22 @@ struct FMythicGameplayWheelDirectionTestAccess {
     static void DepleteSelected(UMythicGameplayWheel* Wheel) { Wheel->Entries[Wheel->ItemIndex(Wheel->Selected)].Quantity=0; Wheel->Highlight(Wheel->Selected); }
     static void Pointer(UMythicGameplayWheel* Wheel,FVector2D Value) { Wheel->SelectDirection(Value,false); }
 };
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWheelPageKeys,
+    "Mythic.Controls.WheelPageKeys",
+    EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
+bool FMythicWheelPageKeys::RunTest(const FString&) {
+    using Access=FMythicGameplayWheelDirectionTestAccess;
+    TStrongObjectPtr<UMythicGameplayWheel> Wheel(Access::Create());
+    TestTrue(TEXT("page down is a wheel key"),Wheel->HandlePageKey(EKeys::PageDown));
+    TestEqual(TEXT("page down turns the page"),Access::CurrentPage(Wheel.Get()),1);
+    TestTrue(TEXT("left shoulder is a wheel key"),Wheel->HandlePageKey(EKeys::Gamepad_LeftShoulder));
+    TestEqual(TEXT("left shoulder turns back"),Access::CurrentPage(Wheel.Get()),0);
+    TestFalse(TEXT("other keys reach the controls"),Wheel->HandlePageKey(EKeys::Tab));
+    Wheel->CloseWithoutCommit();
+    TestFalse(TEXT("a closed wheel pages nothing"),Wheel->HandlePageKey(EKeys::PageDown));
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWheelDeviceDirection,
     "Mythic.Controls.WheelDeviceRequiresFreshDirection",

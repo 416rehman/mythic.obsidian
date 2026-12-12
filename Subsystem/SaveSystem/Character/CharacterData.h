@@ -23,7 +23,12 @@
 #include "Character/Appearance/MythicAppearanceTypes.h"
 #include "CharacterData.generated.h"
 
-/** Bump on any change to the character save format. A save of another version is refused, not migrated. */
+class AMythicPlayerState;
+
+/**
+ * Bump on any change to the character save format. Nothing is migrated: a save of an older version is replaced by a new
+ * character, and a newer version is refused and left on disk for the build that wrote it.
+ */
 constexpr int32 CurrentCharacterSaveVersion = 25;
 
 USTRUCT(BlueprintType)
@@ -243,8 +248,18 @@ struct FSerializedCharacterData {
     UPROPERTY(BlueprintReadWrite)
     bool bHasSavedTransform = false;
 
+    /**
+     * The player a save or load acts for. Only a PlayerState or its controller qualifies, because those are the only
+     * sources the character identity is captured from; a pawn would write a save with no identity.
+     */
+    static AMythicPlayerState *ResolveCharacterPlayer(AActor *Actor);
+
+    static const AMythicPlayerState *ResolveCharacterPlayer(const AActor *Actor);
+
+    /** Fails without writing OutData when SourceActor resolves to no player. */
     static bool Serialize(AActor *SourceActor, FSerializedCharacterData &OutData);
 
+    /** Fails without touching any actor when TargetActor resolves to no player. */
     static bool Deserialize(AActor *TargetActor, const FSerializedCharacterData &InData);
 };
 

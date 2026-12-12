@@ -40,6 +40,7 @@ FMythicCcTierEscalation MakeCcTier(int32 Tier, float Step, int32 ImmunityAt, flo
 }
 
 UMythicCombatSettings::UMythicCombatSettings() {
+    HitsToKillTarget = FFloatInterval(8.0f, 20.0f);
     HealthBands.Bands = {
         MakeBand(GAS_STATE_HEALTH_CRITICAL, 0.0f, 0.20f),
         MakeBand(GAS_STATE_HEALTH_LOW, 0.0f, 0.50f),
@@ -109,6 +110,124 @@ UMythicCombatSettings::UMythicCombatSettings() {
         {EMythicDangerTier::High, 20},
         {EMythicDangerTier::Extreme, 30},
     };
+
+    FMythicEncounterAssessmentTuning &Assessment = Encounter.Assessment;
+    Assessment.HealthReadinessFloor = 0.20f;
+    Assessment.StaminaReadinessFloor = 0.35f;
+    Assessment.StrainReadinessLoss = 0.65f;
+    Assessment.UnseenThreatStrengthRatio = 1.0f;
+    Assessment.RiskAdvantageWeight = 0.72f;
+    Assessment.RiskPressureWeight = 0.22f;
+    Assessment.StruckMemorySeconds = 7.0f;
+
+    FMythicEncounterStrainTuning &Strain = Encounter.Strain;
+    Strain.RecoverySeconds = 32.0f;
+    Strain.VictimPerHealthLost = 0.8f;
+    Strain.AttackerPerHit = 0.07f;
+    Strain.AttackerPerHealthRemoved = 0.16f;
+    Strain.AttackerPerKill = 0.12f;
+
+    FMythicEncounterUtilityTuning &Utility = Encounter.Utility;
+    // The square law: a fighter with double the health and double the damage is worth two of the other.
+    Utility.CapabilityExponent = 0.5f;
+    Utility.AwarenessInterval = 0.62f;
+    Utility.FirstAwarenessDelay = 0.18f;
+    Utility.AwarenessJitter = 0.11f;
+    Utility.MinimumAwarenessRange = 300.0f;
+    Utility.OrderedAwarenessScale = 1.5f;
+    Utility.AllyStruckPriorityScale = 0.5f;
+    Utility.HerdThreatPerHealthLost = 2.0f;
+    Utility.OrderMemorySeconds = 12.0f;
+    Utility.FleeMemorySeconds = 3.5f;
+    Utility.PackSupportRadius = 690.0f;
+    Utility.RegroupDistance = 460.0f;
+    Utility.PursuitLeash = 3200.0f;
+    Utility.FullApproachSpeed = 240.0f;
+    Utility.FleePathLength = 790.0f;
+    Utility.AvoidPathLength = 450.0f;
+    Utility.StrikeApproachFraction = 0.76f;
+    Utility.MinimumInterest = 0.22f;
+    Utility.TargetCommitment = 0.06f;
+    Utility.RegroupInterest = 0.025f;
+    Utility.StruckThreat = 0.75f;
+    Utility.ThreatenedThreat = 0.66f;
+    Utility.AllyStruckThreat = 0.55f;
+    Utility.ThreatenedDanger = 0.85f;
+    Utility.EcologyPressureWeight = 0.55f;
+    Utility.SurroundingDangerWeight = 0.45f;
+    Utility.EngagedSupportWeight = 0.95f;
+    Utility.NearbySupportWeight = 0.65f;
+    Utility.ReadyAllyReadiness = 0.45f;
+    Utility.UnderAttackProximity = 0.72f;
+    Utility.IntrusionStake = 0.42f;
+    Utility.IntrusionStakePerAggression = 0.40f;
+    Utility.OrderedStake = 0.96f;
+    Utility.StruckStake = 1.1f;
+    Utility.AllyStruckStake = 0.72f;
+    Utility.UnderAttackStake = 0.63f;
+    // A struck NPC holds its nerve at even odds and only gives way to a clearly stronger attacker.
+    Utility.ResolveWeight = 1.0f;
+    Utility.ResolveAdvantageOffset = 0.50f;
+    Utility.DangerRiskBase = 0.28f;
+    Utility.DangerRiskPerProximity = 0.48f;
+    Utility.DangerRiskPerFatigue = 0.16f;
+    Utility.DangerPerApproach = 0.12f;
+    Utility.DangerWhenThreatened = 0.23f;
+    Utility.DangerWhenStruck = 0.15f;
+    Utility.DangerWhenAllyStruck = 0.11f;
+    Utility.DangerWhenReported = 0.13f;
+    Utility.FleeDanger = 0.52f;
+    Utility.AvoidDanger = 0.29f;
+    Utility.AvoidUtilityScale = 0.78f;
+    Utility.AvoidUtilityBias = 0.03f;
+    Utility.WatchInterestWeight = 0.20f;
+    Utility.WatchProximityFloor = 0.20f;
+    Utility.WatchApproachWeight = 0.13f;
+    Utility.WatchStakeWeight = 0.17f;
+    Utility.WatchRiskWeight = 0.08f;
+    Utility.HuntMinimumHunger = 0.18f;
+    Utility.HuntHungerFloor = 0.26f;
+    Utility.HuntProximityFloor = 0.56f;
+    Utility.HuntAdvantageWeight = 0.18f;
+    Utility.HuntRiskWeight = 0.33f;
+    Utility.ContestMinimumProximity = 0.68f;
+    Utility.ContestMinimumApproach = 0.45f;
+    Utility.ContestCompetitionBase = 0.64f;
+    Utility.ContestCompetitionWeight = 0.40f;
+    Utility.ContestProximityFloor = 0.59f;
+    Utility.ContestAdvantageWeight = 0.42f;
+    Utility.ContestRiskWeight = 0.32f;
+    Utility.DefendProximityFloor = 0.71f;
+    // Odds carry real weight when answering a hit: an NPC far stronger than its attacker stands its ground at any
+    // temperament, one far weaker gives way.
+    Utility.DefendAdvantageWeight = 0.30f;
+    Utility.DefendRiskWeight = 0.20f;
+    Utility.DefendOrderedBonus = 0.24f;
+    Utility.SteerAwayThreat = 0.30f;
+    Utility.SteerAwayRisk = 0.26f;
+    Utility.SteerAwayProximity = 0.30f;
+    Utility.SteerRetreatWeight = 0.25f;
+    Utility.SteerProximityBase = 0.25f;
+
+    FMythicArmedResponseTuning &ArmedResponse = Encounter.ArmedResponse;
+    // A tenfold gap in power reads as about one and a half times the strength.
+    ArmedResponse.CapabilityExponent = 0.2f;
+    ArmedResponse.AssessmentInterval = 1.0f;
+    ArmedResponse.SupportRange = 950.0f;
+    ArmedResponse.WatchRisk = 0.71f;
+    ArmedResponse.ResumeRisk = 0.58f;
+    ArmedResponse.RetreatRisk = 0.90f;
+    ArmedResponse.StopRetreatRisk = 0.76f;
+    // A lone, healthy NPC struck by a far better-equipped player still fights; badly hurt or outnumbered, it breaks off.
+    ArmedResponse.OutmatchedAdvantage = -0.50f;
+    ArmedResponse.ExhaustedReadiness = 0.25f;
+    ArmedResponse.StruckThreat = 0.86f;
+    ArmedResponse.ThreatAtRange = 0.30f;
+    ArmedResponse.ThreatAtContact = 0.77f;
+    ArmedResponse.AllySupportAtRange = 0.40f;
+    ArmedResponse.AllySupportAtContact = 0.75f;
+    ArmedResponse.HostileSupportAtRange = 0.35f;
+    ArmedResponse.HostileSupportAtContact = 0.85f;
 
     MinChipDamage = 1.0f;
     MaxArmorMitigation = 0.85f;

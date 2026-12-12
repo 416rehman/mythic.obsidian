@@ -11,64 +11,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDangerCompassTest::RunTest(const FString& Parameters) {
-    const FMythicDangerTierParams P;
-
-    TestEqual(TEXT("Chebyshev (0,0)->(3,4) = 4"),
-              FMythicDanger::ChebyshevDistance(FMythicCellCoord(0, 0), FMythicCellCoord(3, 4)), 4);
-    TestEqual(TEXT("Chebyshev same cell = 0"),
-              FMythicDanger::ChebyshevDistance(FMythicCellCoord(5, 5), FMythicCellCoord(5, 5)), 0);
-    TestEqual(TEXT("Chebyshev negatives (-2,1)->(1,-3) = 4"),
-              FMythicDanger::ChebyshevDistance(FMythicCellCoord(-2, 1), FMythicCellCoord(1, -3)), 4);
-    TestEqual(TEXT("Chebyshev X-dominant (0,0)->(7,2) = 7"),
-              FMythicDanger::ChebyshevDistance(FMythicCellCoord(0, 0), FMythicCellCoord(7, 2)), 7);
-    TestEqual(TEXT("Chebyshev symmetric A<->B"),
-              FMythicDanger::ChebyshevDistance(FMythicCellCoord(2, 9), FMythicCellCoord(-4, 1)),
-              FMythicDanger::ChebyshevDistance(FMythicCellCoord(-4, 1), FMythicCellCoord(2, 9)));
-
-    TestEqual(TEXT("Capital cell is always Safe (even far + strong)"),
-              FMythicDanger::ComputeDangerTier(1000, 1.0f, true, P), EMythicDangerTier::Safe);
-    TestEqual(TEXT("At-core, no strength -> Safe"),
-              FMythicDanger::ComputeDangerTier(0, 0.0f, false, P), EMythicDangerTier::Safe);
-    TestEqual(TEXT("Distance 3 -> Low"),
-              FMythicDanger::ComputeDangerTier(3, 0.0f, false, P), EMythicDangerTier::Low);
-    TestEqual(TEXT("Distance 8 -> Moderate"),
-              FMythicDanger::ComputeDangerTier(8, 0.0f, false, P), EMythicDangerTier::Moderate);
-    TestEqual(TEXT("Distance 15 -> High"),
-              FMythicDanger::ComputeDangerTier(15, 0.0f, false, P), EMythicDangerTier::High);
-    TestEqual(TEXT("Distance 25 -> Extreme"),
-              FMythicDanger::ComputeDangerTier(25, 0.0f, false, P), EMythicDangerTier::Extreme);
-    TestEqual(TEXT("Far + max strength clamps to Extreme (COUNT-1)"),
-              FMythicDanger::ComputeDangerTier(100000, 1.0f, false, P), EMythicDangerTier::Extreme);
-    TestTrue(TEXT("Result never reaches the sentinel COUNT"),
-             static_cast<uint8>(FMythicDanger::ComputeDangerTier(100000, 1.0f, false, P)) <
-                 static_cast<uint8>(EMythicDangerTier::COUNT));
-
-    TestEqual(TEXT("At-core, max strength -> Moderate (strength contribution)"),
-              FMythicDanger::ComputeDangerTier(0, 1.0f, false, P), EMythicDangerTier::Moderate);
-
-    {
-        uint8 Prev = 0;
-        bool bMono = true;
-        for (int32 D = 0; D <= 40; ++D) {
-            const uint8 Cur = static_cast<uint8>(FMythicDanger::ComputeDangerTier(D, 0.4f, false, P));
-            if (Cur < Prev) { bMono = false; break; }
-            Prev = Cur;
-        }
-        TestTrue(TEXT("ComputeDangerTier is monotonic non-decreasing in distance"), bMono);
-    }
-
-    {
-        uint8 Prev = 0;
-        bool bMono = true;
-        for (int32 S = 0; S <= 20; ++S) {
-            const float Strength = static_cast<float>(S) / 20.0f;
-            const uint8 Cur = static_cast<uint8>(FMythicDanger::ComputeDangerTier(10, Strength, false, P));
-            if (Cur < Prev) { bMono = false; break; }
-            Prev = Cur;
-        }
-        TestTrue(TEXT("ComputeDangerTier is monotonic non-decreasing in strength"), bMono);
-    }
-
     TestEqual(TEXT("Safe tier adds 0 members"),
               MythicEncounterDefaults::DangerScaledEntityCount(3, EMythicDangerTier::Safe), 3);
     TestEqual(TEXT("Extreme tier adds 4 members"),

@@ -210,8 +210,7 @@ public:
     bool IsGameplayAbilityInputBlocked() const;
     /** Local projections may bind before PlayerState replication; no polling deadline can replace this readiness edge. */
     FSimpleMulticastDelegate OnLocalGameplayOwnerChanged;
-    virtual void FlushPressedKeys() override;
-    virtual bool InputKey(const FInputKeyEventArgs& Args) override;
+    void ReleaseHeldGameplayInput();
     friend class UMythicControlsComponent;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Input") TObjectPtr<UMythicControlsComponent> ControlsComponent;
 
@@ -239,6 +238,15 @@ public:
                                  ETravelType TravelType,
                                  bool bIsSeamlessTravel) override;
     virtual void GetStreamingSourceLocationAndRotation(FVector &OutLocation, FRotator &OutRotation) const override;
+    virtual void ReceivedPlayer() override;
+    virtual void ClientWasKicked_Implementation(const FText &KickReason) override;
+    virtual void ClientReturnToMainMenuWithTextReason_Implementation(const FText &ReturnReason) override;
+
+    /**
+     * Why LocalPlayer was last disconnected; empty when it was not, and taking it clears it. The controller that hears
+     * the reason dies in the travel the disconnect starts, so the local player's next controller shows it.
+     */
+    static FText TakeDisconnectReason(const ULocalPlayer *LocalPlayer);
 
     /** Blueprint event raised on the owning client after this controller possesses its player pawn. */
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic")
@@ -799,6 +807,9 @@ private:
 
     /** The HUD drawn for this controller on its own machine; null on a server or before the HUD exists. */
     UMythicHUDLayout *FindLocalHUDLayout();
+
+    void KeepDisconnectReason(const FText &Reason) const;
+    void ShowDisconnectReason();
 
     TWeakObjectPtr<UMythicHUDLayout> LocalHUDLayout;
 

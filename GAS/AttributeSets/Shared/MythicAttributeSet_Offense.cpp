@@ -43,16 +43,18 @@ bool UMythicAttributeSet_Offense::IsProbabilityAttribute(const FGameplayAttribut
         || Attribute == GetApplyTerrifyOnHitChanceAttribute();
 }
 
-void UMythicAttributeSet_Offense::PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) {
-    Super::PreAttributeChange(Attribute, NewValue);
+float UMythicAttributeSet_Offense::ClampCurrentValue(const FGameplayAttribute &Attribute, const float Evaluated,
+                                                     FName *OutReason) const {
+    const float Value = Super::ClampCurrentValue(Attribute, Evaluated, OutReason);
 
     if (IsProbabilityAttribute(Attribute)) {
-        NewValue = FMath::Clamp(NewValue, 0.0f, 1.0f);
+        return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("probability"), OutReason);
     }
     // A negative multiplier would drain buildup on hit, which reads as curing the status by attacking.
-    else if (Attribute == GetStatusBuildupMultiplierAttribute() || IsStatusScalingAttribute(Attribute)) {
-        NewValue = FMath::Max(0.0f, NewValue);
+    if (Attribute == GetStatusBuildupMultiplierAttribute() || IsStatusScalingAttribute(Attribute)) {
+        return ApplyClampRule(Value, FMath::Max(0.0f, Value), TEXT("non-negative"), OutReason);
     }
+    return Value;
 }
 
 void UMythicAttributeSet_Offense::PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const {

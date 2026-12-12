@@ -747,6 +747,26 @@ public:
         const FMythicHarvestItemEscrowSaveV1 &EscrowSnapshot,
         FName &OutDiagnosticCode);
 
+    /** The harvest lineage this world fences for ContributorKey; invalid when it fences none. */
+    FGuid FindContributorLedgerEpoch(const FString &ContributorKey) const;
+
+    /**
+     * Forgets ContributorKey's lineage once its character has been replaced or deleted: the ledger fence, pending
+     * grants, XP deliveries and durability series. The fence would refuse the next lineage, and the old rewards have no
+     * character left to reach. OutRetiredLedgerEpoch is the fenced lineage, invalid when this world fenced none.
+     */
+    bool RetireContributorLineage(const FString &ContributorKey,
+                                  FGuid &OutRetiredLedgerEpoch);
+
+    /**
+     * RetireContributorLineage for a candidate world snapshot before it is restored. Applies only when the snapshot
+     * fences ContributorKey at one of RetiredLedgerEpochs; true when it dropped anything.
+     */
+    static bool StripRetiredContributorLineage(
+        FMythicHarvestRewardOutboxSaveV1 &InOutSnapshot,
+        const FString &ContributorKey,
+        TConstArrayView<FGuid> RetiredLedgerEpochs);
+
     /** Returns the next never-issued lifecycle generation in O(1), failing closed on invalid identity/exhaustion. */
     bool TryResolveNextGeneration(const FGuid &WorldEpoch,
                                   const FMythicHarvestNodeId &NodeId,

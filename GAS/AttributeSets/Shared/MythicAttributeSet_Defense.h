@@ -235,11 +235,15 @@ public:
 
     virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
 
+    virtual float ClampCurrentValue(const FGameplayAttribute &Attribute, float Evaluated, FName *OutReason) const override;
+
     virtual bool PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) override;
     virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) override;
 
 protected:
     virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const override;
+
+    virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override;
 
 private:
     float ShieldBeforeChange = 0.0f;

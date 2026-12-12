@@ -209,6 +209,7 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
         SuppressedKeys.Add(Key); return true;
     }
     if (Event!=IE_Pressed || Presses.Contains(Key) || SuppressedKeys.Contains(Key)) return Presses.Contains(Key) || SuppressedKeys.Contains(Key);
+    if (Wheel && Wheel->HandlePageKey(Key)) { SuppressedKeys.Add(Key); return true; }
     const auto Control=ResolvePress(EffectiveBindings,Key,IsAbilityLayerHeld()); if (Control==EMythicControl::Count || Control==EMythicControl::Interact) return false;
     auto* PC=Player(); if (!PC) return false;
     if ((bCameraAdjustment || IsGameplayWheelOpen()) && (Control==EMythicControl::Jump || Control==EMythicControl::Dash)) {
@@ -222,6 +223,7 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
             FMythicControlPress Press; Press.Control=Control; Press.StartedAt=FPlatformTime::Seconds(); Presses.Add(Key,Press); ++HeldActions.FindOrAdd(Control); return true;
         } else { SuppressedKeys.Add(Key); return true; }
     }
+    if (IsGameplayWheelOpen() && (Control==EMythicControl::CharacterMenu || Control==EMythicControl::SystemMenu)) CloseWheel(false);
     if (IsGameplayWheelOpen()) {
         if (!IsMovement(Control)) { SuppressedKeys.Add(Key); return true; }
     } else if (PC->IsGameplayAbilityInputBlocked() && Control!=EMythicControl::SystemMenu && Control!=EMythicControl::CharacterMenu) { SuppressedKeys.Add(Key); return true; }

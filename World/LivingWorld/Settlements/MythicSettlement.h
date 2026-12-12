@@ -206,6 +206,10 @@ class MYTHIC_API AMythicSettlement : public AActor {
 public:
     AMythicSettlement();
 
+#if WITH_EDITOR
+    virtual bool CanChangeIsSpatiallyLoadedFlag() const override { return false; }
+#endif
+
 
     /** Settlement display name shown to players */
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Settlement")

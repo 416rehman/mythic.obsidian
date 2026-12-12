@@ -280,4 +280,85 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicClientBoundedAttributeTest,
+    "Mythic.Combat.Attributes.ClientKeepsServerValue",
+    EAutomationTestFlags_ApplicationContextMask
+        | EAutomationTestFlags::ProductFilter)
+
+bool FMythicClientBoundedAttributeTest::RunTest(const FString &Parameters) {
+    if (!TestNotNull(TEXT("engine is available"), GEngine)) {
+        return false;
+    }
+
+    UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
+    GameInstance->InitializeStandalone();
+    ON_SCOPE_EXIT { GameInstance->Shutdown(); };
+
+    UWorld *World = GameInstance->GetWorld();
+    AActor *Owner = World ? World->SpawnActor<AActor>() : nullptr;
+    if (!TestNotNull(TEXT("attribute owner spawned"), Owner)) {
+        return false;
+    }
+
+    UMythicAbilitySystemComponent *AbilitySystem =
+        NewObject<UMythicAbilitySystemComponent>(Owner);
+    AbilitySystem->SetIsReplicated(true);
+    AbilitySystem->RegisterComponent();
+    UMythicAttributeSet_Life *Life = NewObject<UMythicAttributeSet_Life>(Owner);
+    AbilitySystem->AddAttributeSetSubobject(Life);
+    AbilitySystem->InitAbilityActorInfo(Owner, Owner);
+
+    const FGameplayAttribute Health =
+        UMythicAttributeSet_Life::GetHealthAttribute();
+    const FGameplayAttribute MaxHealth =
+        UMythicAttributeSet_Life::GetMaxHealthAttribute();
+    FGameplayAttributeData *HealthData =
+        Health.GetGameplayAttributeData(Life);
+
+    const auto SetRole = [&](const ENetRole Role) {
+        Owner->SetRole(Role);
+        AbilitySystem->CacheIsNetSimulated();
+    };
+
+    // The owning client receives the server's refilled health before the
+    // effect that raised its maximum, then the effect.
+    const auto ReceiveServerHealthThenRaisedMaximum = [&](const TCHAR *Case) {
+        SetRole(ROLE_Authority);
+        AbilitySystem->SetNumericAttributeBase(MaxHealth, 130.0f);
+        AbilitySystem->SetNumericAttributeBase(Health, 130.0f);
+        SetRole(ROLE_AutonomousProxy);
+
+        const FGameplayAttributeData Previous = *HealthData;
+        *HealthData = FGameplayAttributeData(650.0f);
+        AbilitySystem->SetBaseAttributeValueFromReplication(
+            Health, *HealthData, Previous);
+        Life->PostRepNotifies();
+        AbilitySystem->SetNumericAttributeBase(MaxHealth, 650.0f);
+
+        TestTrue(
+            *FString::Printf(
+                TEXT("%s: the client shows the server's health once the "
+                     "raised maximum arrives"),
+                Case),
+            MaxInvariantNearlyEqual(
+                AbilitySystem->GetNumericAttribute(Health), 650.0f));
+    };
+
+    ReceiveServerHealthThenRaisedMaximum(TEXT("without a health modifier"));
+
+    SetRole(ROLE_Authority);
+    UGameplayEffect *Modifier = NewObject<UGameplayEffect>();
+    Modifier->DurationPolicy = EGameplayEffectDurationType::Infinite;
+    FGameplayModifierInfo &Info = Modifier->Modifiers.AddDefaulted_GetRef();
+    Info.Attribute = Health;
+    Info.ModifierOp = EGameplayModOp::Additive;
+    Info.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(0.0f));
+    AbilitySystem->ApplyGameplayEffectToSelf(
+        Modifier, 1.0f, AbilitySystem->MakeEffectContext());
+
+    ReceiveServerHealthThenRaisedMaximum(TEXT("with a health modifier"));
+    return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

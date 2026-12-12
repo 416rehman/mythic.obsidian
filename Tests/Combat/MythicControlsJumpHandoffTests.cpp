@@ -4,6 +4,7 @@
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Input/MythicControlsComponent.h"
+#include "Input/MythicPlayerInput.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Input/MythicTags_Input.h"
 #include "Tests/Combat/MythicAbilityInputTestAbility.h"
@@ -27,6 +28,7 @@ struct FMythicControlsJumpHandoffTestAccess {
     static int32 JumpOwners(const UMythicControlsComponent* Controls) {
         return Controls->HeldActions.FindRef(EMythicControl::Jump);
     }
+    static bool Holds(const UMythicControlsComponent* Controls,FKey Key) { return Controls->Presses.Contains(Key); }
 };
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicControlsJumpHandoff,
@@ -90,6 +92,48 @@ bool FMythicControlsJumpHandoff::RunTest(const FString&) {
         auto* Character=SpawnCharacter(); if (!TestNotNull(TEXT("jump character"),Character)) return false;
         Possess(Character); Open(bWheel,[&]() { PC->FlushPressedKeys(); });
         VerifyJump(Character,Key);
+    }
+    // The viewport and the engine's input injection both deliver keys through the player input.
+    {
+        auto* Character=SpawnCharacter(); if (!Character) return false;
+        Possess(Character);
+        if (!TestTrue(TEXT("project player input class"),PC->PlayerInput && PC->PlayerInput->IsA<UMythicPlayerInput>())) return false;
+        const auto Send=[PC](FKey Key,EInputEvent Event) {
+            PC->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(Key,Event,Event==IE_Released ? 0.f:1.f,1));
+        };
+        // A flush only synthesizes releases for keys the engine already counts as down.
+        const auto Hold=[&](FKey Key) { Send(Key,IE_Pressed); PC->PlayerTick(1.f/60.f); return PC->PlayerInput->IsPressed(Key); };
+        if (!TestTrue(TEXT("engine holds the key before the flush"),Hold(EKeys::W))) return false;
+        TestTrue(TEXT("player input reaches the physical owner"),Controls->GetMovementIntent().SizeSquared()>0.);
+        Open(true,[&]() { PC->FlushPressedKeys(); });
+        Send(EKeys::SpaceBar,IE_Pressed);
+        TestFalse(TEXT("traversal press closes the wheel"),Controls->IsGameplayWheelOpen());
+        TestTrue(TEXT("traversal press jumps"),Character->bPressedJump);
+        TestTrue(TEXT("close flush keeps the held movement key"),Controls->GetMovementIntent().SizeSquared()>0.);
+        Send(EKeys::W,IE_Released); Send(EKeys::SpaceBar,IE_Released);
+        TestFalse(TEXT("real release clears the jump"),Character->bPressedJump);
+        TestEqual(TEXT("real release clears movement"),Controls->GetMovementIntent().SizeSquared(),0.);
+
+        // The console flushes the player input directly, without the controller.
+        Hold(EKeys::W);
+        PC->PlayerInput->FlushPressedKeys();
+        TestEqual(TEXT("direct flush ends held movement"),Controls->GetMovementIntent().SizeSquared(),0.);
+        Send(EKeys::W,IE_Released);
+        // A release and a press inside one engine frame cancel out and keep the old state, so the release lands first.
+        PC->PlayerTick(1.f/60.f);
+        TestTrue(TEXT("the engine holds a fresh press after a direct flush"),Hold(EKeys::W));
+        TestTrue(TEXT("a fresh press after a direct flush moves again"),Controls->GetMovementIntent().SizeSquared()>0.);
+        Send(EKeys::W,IE_Released);
+
+        Send(EKeys::LeftMouseButton,IE_Pressed); Send(EKeys::LeftMouseButton,IE_Released);
+        Send(EKeys::LeftMouseButton,IE_DoubleClick);
+        TestTrue(TEXT("the second click of a pair is a press"),FMythicControlsJumpHandoffTestAccess::Holds(Controls,EKeys::LeftMouseButton));
+        Send(EKeys::LeftMouseButton,IE_Released);
+
+        Open(true,[]() {});
+        Send(EKeys::Tab,IE_Pressed);
+        TestFalse(TEXT("an injected menu key closes the wheel like a real one"),Controls->IsGameplayWheelOpen());
+        Send(EKeys::Tab,IE_Released);
     }
     // Explicit cancellation during close must defeat the handoff even though UI flush itself is exempt.
     for (bool bWheel:{false,true}) {

@@ -7,20 +7,27 @@
 #include "DetourCrowdAIController.h"
 #include "Perception/AIPerceptionTypes.h"
 #include "World/LivingWorld/Activities/ActivityTypes.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicAIController.generated.h"
 
 class UMythicAbilitySystemComponent;
 class UAIPerceptionComponent;
+class UAISenseConfig_Damage;
 class UAISenseConfig_Sight;
+struct FActorPerceptionInfo;
 class UMythicActivityCatalog;
 
-enum class EMythicHumanoidEncounterResponse : uint8 {
+enum class EMythicArmedResponse : uint8 {
     None,
     Commit,
     Watch,
     Retreat
 };
+
+/** Whether an armed NPC presses a fight it has read, holds off and watches, or breaks off. Previous keeps the answer steady. */
+EMythicArmedResponse ChooseMythicArmedResponse(const FMythicEncounterAssessment &Assessment, float Readiness,
+                                               EMythicArmedResponse Previous, const FMythicEncounterTuning &Tuning);
 
 struct FMythicAIDebugState {
     FVector EngageAnchorLocation = FVector::ZeroVector;
@@ -30,7 +37,7 @@ struct FMythicAIDebugState {
     bool bCompanionFollowActive = false;
     FString CompanionLeaderKey;
     bool bHasHostileTarget = false;
-    EMythicHumanoidEncounterResponse EncounterResponse = EMythicHumanoidEncounterResponse::None;
+    EMythicArmedResponse EncounterResponse = EMythicArmedResponse::None;
     bool bEncounterOrdered = false;
     bool bEncounterAssessed = false;
     float EncounterAdvantage = 0.0f;
@@ -50,6 +57,9 @@ public:
     virtual void OnUnPossess() override;
 
     static void SanitizePerception(float &SightRadius, float &LoseSightRadius, float &PeripheralAngleDegrees);
+
+    // Struck lasts as long as the damage sense remembers the blow.
+    static bool IsSightedOrStruck(const FActorPerceptionInfo &Info);
 
     static int32 SelectClosestHostileIndex(TConstArrayView<float> DistancesSq);
 
@@ -88,6 +98,9 @@ protected:
 
     UPROPERTY()
     TObjectPtr<UAISenseConfig_Sight> SightConfig;
+
+    UPROPERTY()
+    TObjectPtr<UAISenseConfig_Damage> DamageConfig;
 
     // Current hostile target selected from perception (server-only; AI controllers don't replicate).
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Mythic AI|Combat")
@@ -185,7 +198,8 @@ protected:
     void OnTargetPerceptionUpdated(AActor *Actor, FAIStimulus Stimulus);
 
     virtual void HandlePerceivedActor(AActor &Actor, const FAIStimulus &Stimulus);
-    virtual void ReactToAcceptedHit(APawn &Attacker);
+
+    bool IsStruckBy(const AActor &Actor) const;
 
     void TryAttackCurrentTarget();
 
@@ -206,13 +220,10 @@ private:
     void BeginHostileResponse(AActor *Target, bool bOrdered);
     void TrackEncounterSight(APawn &Other, bool bSensed);
     void UpdateEncounterAssessment(const APawn &MyPawn, const AActor &Target, double Now);
-    EMythicHumanoidEncounterResponse ChooseEncounterResponse() const;
 
     TArray<TWeakObjectPtr<APawn>, TInlineAllocator<MaxEncounterSightPawns>> EncounterSightPawns;
-    TWeakObjectPtr<AActor> RecentEncounterAggressor;
-    double RecentEncounterAggressionUntil = 0.0;
     double NextEncounterAssessmentAt = 0.0;
-    EMythicHumanoidEncounterResponse EncounterResponse = EMythicHumanoidEncounterResponse::None;
+    EMythicArmedResponse EncounterResponse = EMythicArmedResponse::None;
     bool bEncounterOrdered = false;
     bool bEncounterAssessed = false;
     bool bEngageHookFired = false;

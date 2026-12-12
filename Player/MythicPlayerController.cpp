@@ -103,6 +103,8 @@
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 #include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicMassHumanoidView.h"
+#include "UI/MythicUIStyle.h"
+#include "UObject/ObjectKey.h"
 
 namespace {
 FName MythicRarityTagName(EItemRarity Rarity) {
@@ -383,6 +385,12 @@ bool MythicValidateFocusedCombatPresentation(
     return FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(
         DistanceSquared, ViewDot, bHasLineOfSight, Policy);
 }
+
+/** Outlives every world, as the reason has to: it is heard in the world being left and shown in the next one. */
+TMap<TObjectKey<ULocalPlayer>, FText> &DisconnectReasons() {
+    static TMap<TObjectKey<ULocalPlayer>, FText> Reasons;
+    return Reasons;
+}
 }
 
 
@@ -518,6 +526,57 @@ void AMythicPlayerController::GetStreamingSourceLocationAndRotation(FVector &Out
     if (const AMythicCharacter *PlayerPawn = Cast<AMythicCharacter>(GetPawn());
         PlayerPawn && PlayerPawn->GetPendingSpawnGroundingAnchor(OutLocation)) {
         OutRotation = PlayerPawn->GetActorRotation();
+    }
+}
+
+void AMythicPlayerController::ReceivedPlayer() {
+    // The Common UI layout this shows on is built in the base class.
+    Super::ReceivedPlayer();
+    ShowDisconnectReason();
+}
+
+void AMythicPlayerController::ClientWasKicked_Implementation(const FText &KickReason) {
+    KeepDisconnectReason(KickReason);
+    Super::ClientWasKicked_Implementation(KickReason);
+}
+
+void AMythicPlayerController::ClientReturnToMainMenuWithTextReason_Implementation(const FText &ReturnReason) {
+    KeepDisconnectReason(ReturnReason);
+    Super::ClientReturnToMainMenuWithTextReason_Implementation(ReturnReason);
+}
+
+FText AMythicPlayerController::TakeDisconnectReason(const ULocalPlayer *LocalPlayer) {
+    FText Reason;
+    DisconnectReasons().RemoveAndCopyValue(TObjectKey<ULocalPlayer>(LocalPlayer), Reason);
+    return Reason;
+}
+
+void AMythicPlayerController::KeepDisconnectReason(const FText &Reason) const {
+    const ULocalPlayer *LocalPlayer = GetLocalPlayer();
+    if (LocalPlayer && !Reason.IsEmpty()) {
+        DisconnectReasons().Add(TObjectKey<ULocalPlayer>(LocalPlayer), Reason);
+    }
+}
+
+void AMythicPlayerController::ShowDisconnectReason() {
+    ULocalPlayer *LocalPlayer = GetLocalPlayer();
+    const FText Reason = TakeDisconnectReason(LocalPlayer);
+    if (Reason.IsEmpty()) {
+        return;
+    }
+    // The kit pushes onto the Common UI layout of a player with a viewport; anything else has no screen to show it on.
+    // Either answer only dismisses it: the player is already back at the menu, where quitting is its own choice.
+    UCommonActivatableWidget *Prompt =
+        Cast<UCommonLocalPlayer>(LocalPlayer) && LocalPlayer->GetGameInstance()
+            ? FMythicUIStyle::PushConfirmPrompt(
+                  LocalPlayer, nullptr, FGameplayTag(),
+                  NSLOCTEXT("Mythic", "DisconnectedTitle", "Disconnected"), Reason,
+                  NSLOCTEXT("Mythic", "DisconnectedOk", "OK"),
+                  NSLOCTEXT("Mythic", "DisconnectedClose", "Close"), nullptr, NAME_None)
+            : nullptr;
+    if (!Prompt) {
+        UE_LOG(Myth, Warning, TEXT("%s was disconnected with no prompt to say why: %s"), *GetNameSafe(LocalPlayer),
+               *Reason.ToString());
     }
 }
 
@@ -3822,13 +3881,11 @@ bool AMythicPlayerController::IsGameplayAbilityInputBlocked() const {
     return Router && !Router->CanProcessNormalGameInput();
 }
 
-void AMythicPlayerController::FlushPressedKeys() {
+void AMythicPlayerController::ReleaseHeldGameplayInput() {
     if (ControlsComponent && !ControlsComponent->IsGameplayWheelOpen() && !ControlsComponent->IsClosingForTraversalInput()) ControlsComponent->CancelHeldInput();
     if (auto* Navigation=FindComponentByClass<UMythicNavigationComponent>()) Navigation->CancelDestinationCommand();
     if (AbilityIntentComponent) AbilityIntentComponent->ResetHeldInput();
-    // The superclass flush may synthesize release. Cancel owned gameplay edges first.
     if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->ClearAbilityInput();
-    Super::FlushPressedKeys();
 }
 
 void AMythicPlayerController::HandleAbilityInputModeChanged(ECommonInputMode Mode) {
@@ -3844,10 +3901,4 @@ void AMythicPlayerController::HandleAbilityApplicationActivation(bool bActive) {
     if (!bActive) if (auto* Navigation=FindComponentByClass<UMythicNavigationComponent>()) Navigation->CancelDestinationCommand();
     if (AbilityIntentComponent) AbilityIntentComponent->ResetHeldInput();
     if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->SetAbilityInputSuppressed(IsGameplayAbilityInputBlocked());
-}
-
-bool AMythicPlayerController::InputKey(const FInputKeyEventArgs& Args) {
-    const bool bOwned=ControlsComponent && ControlsComponent->HandleKey(Args.Key,Args.Event);
-    const bool bEngine=Super::InputKey(Args);
-    return bOwned || bEngine;
 }

@@ -50,20 +50,25 @@ bool UMythicAttributeSet_Utility::IsReductionFractionAttribute(const FGameplayAt
     return Attribute == GetStaminaCostReductionAttribute() || Attribute == GetCooldownReductionAttribute();
 }
 
-void UMythicAttributeSet_Utility::PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) {
-    Super::PreAttributeChange(Attribute, NewValue);
+float UMythicAttributeSet_Utility::ClampCurrentValue(const FGameplayAttribute &Attribute, const float Evaluated,
+                                                     FName *OutReason) const {
+    const float Value = Super::ClampCurrentValue(Attribute, Evaluated, OutReason);
 
     if (Attribute == GetStaminaCostReductionAttribute()) {
-        NewValue = FMath::Clamp(NewValue, 0.0f, 1.0f);
+        return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("fraction"), OutReason);
     }
     // A full stop is the crowd-control path's job (Stunned and Frozen disable movement outright), so stacked slows
     // bottom out at the authored floor instead: never negative, and never an accidental standstill.
-    else if (Attribute == GetMovementSpeedMultiplierAttribute()) {
-        NewValue = FMath::Max(MythicCombat::GetMinSpeedScale(), NewValue);
+    if (Attribute == GetMovementSpeedMultiplierAttribute()) {
+        return ApplyClampRule(Value, FMath::Max(MythicCombat::GetMinSpeedScale(), Value), TEXT("speed floor"),
+                              OutReason);
     }
-    else if (Attribute == GetHarvestWorkMultiplierAttribute()) {
-        ClampHarvestWorkAttribute(NewValue);
+    if (Attribute == GetHarvestWorkMultiplierAttribute()) {
+        float Clamped = Value;
+        ClampHarvestWorkAttribute(Clamped);
+        return ApplyClampRule(Value, Clamped, TEXT("harvest range"), OutReason);
     }
+    return Value;
 }
 
 void UMythicAttributeSet_Utility::PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const {

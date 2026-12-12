@@ -38,6 +38,8 @@ public:
     void OpenFor(UMythicControlsComponent* Owner, const FMythicWheelOpenToken& Token);
     void CommitHighlighted();
     void CloseWithoutCommit();
+    /** Paging keys turn the page instead of reaching a control while the wheel is open. */
+    bool HandlePageKey(FKey Key);
 
 protected:
     virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;

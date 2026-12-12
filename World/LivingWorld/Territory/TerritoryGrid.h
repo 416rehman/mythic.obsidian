@@ -2,6 +2,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/TripleBuffer.h"
+#include <atomic>
 #include "Engine/DataAsset.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
@@ -66,9 +68,59 @@ public:
     /** Designer-tunable elevation/moisture bands that map the two noise channels to a biome. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
     FMythicBiomeThresholds BiomeThresholds;
+
+    /**
+     * How far from the nearest capital each danger tier begins, and how much a hostile hold adds. The bands must be above 0
+     * and ascend, or validation fails and the grid logs an error. Every reader of a cell's danger tier sees the change: encounters, NPC strength and
+     * affixes, the compass, region feedback, camping and emergent quests.
+     */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
+    FMythicDangerTierParams DangerTiers;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 };
 
 
+struct FMythicDangerCapital {
+    int32 SettlementId = INDEX_NONE;
+    FMythicCellCoord Center;
+    FMythicFactionId Faction;
+    int32 CellCount = 0;
+
+    bool operator==(const FMythicDangerCapital &) const = default;
+};
+
+
+struct FMythicDangerAnchors {
+    TArray<FMythicDangerCapital> Capitals;
+
+    TBitArray<> CapitalCells;
+};
+
+
+/** One committed state of the grid, as the game thread reads it. */
+struct FMythicTerritorySnapshot {
+    TArray<FMythicTerritoryCell> Cells;
+
+    TArray<TArray<FMythicCellCoord>> FactionCells;
+
+    FMythicDangerAnchors DangerAnchors;
+
+    /** Every cell changed since the game thread last adopted a snapshot, so a commit it never saw loses nothing. */
+    TBitArray<> ChangedCells;
+
+    uint32 Commit = 0;
+};
+
+
+/**
+ * Faction control over the world, one cell per CellWorldSize square. The simulation side (the setters, propagation,
+ * region moves and the Simulated reads) belongs to whoever holds the living world's simulation lock, normally the
+ * world sim thread. CommitWrites hands its state to the game thread through a lock-free triple buffer, and every
+ * other read runs on the game thread against the newest snapshot it has adopted.
+ */
 UCLASS()
 class MYTHIC_API UMythicTerritoryGrid : public UObject {
     GENERATED_BODY()
@@ -92,6 +144,9 @@ public:
 
     FMythicFactionId GetDominantFaction(const FMythicCellCoord &Coord) const;
 
+    /** What a sim tick has written, committed or not. Only for code inside the simulation. */
+    FMythicFactionId GetSimulatedDominantFaction(const FMythicCellCoord &Coord) const;
+
     FMythicCellCoord WorldToCell(const FVector &WorldPosition) const;
 
     FVector CellToWorld(const FMythicCellCoord &Coord) const;
@@ -111,24 +166,24 @@ public:
 
 
     /**
-     * Danger tier of a cell (Safe..Extreme), derived from LIVE grid state via FMythicDanger::ComputeDangerTier:
-     *   - Anchor: the grid CENTER is treated as the safe "civilization core"; danger rises with Chebyshev distance
-     *     toward the frontier edges. (A future slice can feed the real player/faction capital cell instead — the pure
-     *     ComputeDangerTier already takes an explicit distance, so only this glue changes.)
-     *   - Strength: the cell's controlling INFLUENCE [0,1] is the contested-strength signal (a strongly-held frontier
-     *     cell is more dangerous than a lightly-held one).
-     *   - Safe zones: the core cell itself and any player-owned cell read Safe.
-     * Takes the snapshot lock once (via GetCell). Out-of-bounds coords read Safe (no threat off-grid).
-     * Exposed to Blueprint so a war-map danger overlay / debug HUD can tint cells by tier.
+     * Danger tier of a cell from the last committed snapshot. Straight-line distance to the nearest capital's centre
+     * sets the base tier and a hostile hold on or beside the cell raises it. Capital and player-owned cells are Safe,
+     * and so is anything off-grid.
      */
     UFUNCTION(BlueprintCallable, Category = "Living World|Danger")
     EMythicDangerTier GetCellDangerTier(const FMythicCellCoord &Cell) const;
+
+    /** The contested-border rule: an edge neighbour is held by a faction hostile to this cell's holder. */
+    bool IsContestedBorder(const FMythicCellCoord &Cell) const;
 
     int32 GetWidth() const { return Width; }
     int32 GetHeight() const { return Height; }
     float GetCellSize() const { return CellWorldSize; }
 
     void GetFactionCells(FMythicFactionId Faction, int32 MaxResults, TArray<FMythicCellCoord> &OutCells) const;
+
+    /** The simulation's own faction cells as of its last commit. Only for code inside the simulation. */
+    void GetSimulatedFactionCells(FMythicFactionId Faction, int32 MaxResults, TArray<FMythicCellCoord> &OutCells) const;
 
     /** Finds Faction's largest region cut off from its main landmass with no player-owned cell. Out is empty when the committed cells are stale. */
     void FindDetachedRegion(FMythicFactionId Faction, int32 OwnedCount, int32 MinimumSize, TArray<FMythicCellCoord>& Out) const;
@@ -151,6 +206,24 @@ private:
     float BiomeNoiseFrequency = 0.08f;
     FMythicBiomeThresholds BiomeThresholds;
 
+    FMythicDangerTierParams DangerTiers;
+
+    FMythicDangerAnchors DangerAnchors;
+
+    /** Republishes only when a capital is added, removed or changes hands. A quiet tick costs one pass over the settlements. */
+    void RefreshDangerAnchors();
+
+    struct FNeighbourhood {
+        FMythicTerritoryCell Cell;
+        FMythicTerritoryCell Neighbours[4];
+    };
+
+    /** Off-grid neighbours read as unheld. */
+    FNeighbourhood ReadNeighbourhood(const FMythicTerritorySnapshot &Snapshot, const FMythicCellCoord &Cell) const;
+
+    /** Takes the newest commit if one is waiting and returns the snapshot the game thread reads. */
+    const FMythicTerritorySnapshot &AdoptPublished() const;
+
     static EMythicBiome ComputeBiome(float Elevation, float Moisture, const FMythicBiomeThresholds &T);
 
     static uint32 BiomeHash2D(int32 X, int32 Y, uint32 Seed);
@@ -159,17 +232,21 @@ private:
 
     TArray<FMythicTerritoryCell> WriteBuffer;
 
-    TArray<FMythicTerritoryCell> ReadBuffer;
-
     TArray<TArray<FMythicCellCoord>> WriteFactionCells;
-
-    TArray<TArray<FMythicCellCoord>> ReadFactionCells;
-
-    mutable FCriticalSection SnapshotLock;
 
     TBitArray<> DirtyCells;
 
-    mutable TBitArray<> ReadDirtyCells;
+    /** Changes published since the game thread last adopted the newest commit. */
+    TBitArray<> UnadoptedChanges;
+
+    uint32 CommitCount = 0;
+
+    mutable TTripleBuffer<FMythicTerritorySnapshot> Published;
+
+    mutable std::atomic<uint32> AdoptedCommit = 0;
+
+    /** Changed cells the game thread has adopted and GetChangedCells has not handed out yet. */
+    mutable TBitArray<> PendingChangedCells;
 
     int32 CoordToIndex(const FMythicCellCoord &Coord) const {
         return static_cast<int32>(Coord.Y) * Width + static_cast<int32>(Coord.X);

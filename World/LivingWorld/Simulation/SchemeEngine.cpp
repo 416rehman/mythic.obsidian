@@ -160,7 +160,7 @@ void UMythicSchemeEngine::GenerateSchemes(float SimDeltaTime, uint32 SimTickInde
 
         if (SchemeType == EMythicSchemeType::TerritoryReclaim && TerritoryGrid) {
             TArray<FMythicCellCoord> TargetCells;
-            TerritoryGrid->GetFactionCells(TargetFaction, 1, TargetCells);
+            TerritoryGrid->GetSimulatedFactionCells(TargetFaction, 1, TargetCells);
             if (TargetCells.Num() > 0) {
                 NewScheme.TargetCell = TargetCells[0];
             }
@@ -355,7 +355,7 @@ void UMythicSchemeEngine::ApplySchemeEffects(const FMythicScheme &Scheme) {
     }
     case EMythicSchemeType::TerritoryReclaim: {
         if (Origin && TerritoryGrid &&
-            TerritoryGrid->GetDominantFaction(Scheme.TargetCell).Index == Scheme.TargetFaction.Index) {
+            TerritoryGrid->GetSimulatedDominantFaction(Scheme.TargetCell).Index == Scheme.TargetFaction.Index) {
             TerritoryGrid->SetCellInfluence(Scheme.TargetCell, Scheme.OriginFaction, 1.0f);
             const int32 N = Settings->SchemeTerritoryReclaimCells;
             Target->ControlledCellCount = FMath::Max(0, Target->ControlledCellCount - N);

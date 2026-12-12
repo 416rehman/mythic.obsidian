@@ -8,6 +8,13 @@
 
 class IOnlineIdentity;
 
+enum class EMythicLoginRoute : uint8
+{
+	Automatic,
+	StoredToken,
+	AccountPortal
+};
+
 UCLASS()
 class MYTHIC_API UMythicLocalPlayer : public UCommonLocalPlayer
 {
@@ -18,9 +25,11 @@ public:
 	virtual void PlayerRemoved() override;
 
 private:
+	void StartLogin(EMythicLoginRoute Route);
 	void ClearLoginRequest();
 
 	TWeakPtr<IOnlineIdentity, ESPMode::ThreadSafe> PendingIdentity;
 	FDelegateHandle LoginHandle;
 	int32 PendingUserNum = INDEX_NONE;
+	EMythicLoginRoute PendingRoute = EMythicLoginRoute::Automatic;
 };

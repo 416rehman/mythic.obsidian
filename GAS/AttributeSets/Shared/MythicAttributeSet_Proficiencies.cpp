@@ -52,6 +52,20 @@ UMythicAttributeSet_Proficiencies::GetBoundedAttributePairs() const {
     return Pairs;
 }
 
+TConstArrayView<FGameplayAttribute>
+UMythicAttributeSet_Proficiencies::GetStateAttributes() const {
+    static const FGameplayAttribute Attributes[] = {
+        GetCombatProficiencyMaxAttribute(), GetWoodcuttingProficiencyMaxAttribute(),
+        GetMiningProficiencyMaxAttribute(), GetConstructionProficiencyMaxAttribute(),
+        GetTradingProficiencyMaxAttribute(), GetHuntingProficiencyMaxAttribute(),
+        GetFishingProficiencyMaxAttribute(), GetFarmingProficiencyMaxAttribute(),
+        GetHarvestingProficiencyMaxAttribute(), GetCraftingProficiencyMaxAttribute(),
+        GetAlchemyProficiencyMaxAttribute(), GetCookingProficiencyMaxAttribute(),
+        GetOverallXpMaxAttribute()
+    };
+    return Attributes;
+}
+
 void UMythicAttributeSet_Proficiencies::OnRep_CombatProficiency(const FGameplayAttributeData &OldValue) {
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Proficiencies, CombatProficiency, OldValue);
 }

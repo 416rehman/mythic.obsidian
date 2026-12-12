@@ -29,6 +29,7 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Resources/MythicResourceISM.h"
+#include "Settings/MythicSessionSettings.h"
 #include "UnrealClient.h"
 #include "UI/Nameplate/MythicNameplateLayer.h"
 #include "UI/Nameplate/MythicNameplatePolicy.h"
@@ -2440,7 +2441,7 @@ FText UMythicNameplateDirector::ResolveIdentity(
         return LOCTEXT("UnknownCreature", "Creature");
     }
     if (PublicKind == EntityKindPlayer) {
-        return LOCTEXT("UnknownPlayer", "Adventurer");
+        return GetDefault<UMythicSessionSettings>()->UnnamedPlayerName;
     }
     if (PublicKind == EntityKindHumanoid) {
         return LOCTEXT("UnknownHumanoid", "Stranger");

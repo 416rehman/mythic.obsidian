@@ -2,12 +2,13 @@
 
 #include "AI/NPCs/MythicAIController.h"
 #include "World/Entity/MythicEntityId.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "MythicCreatureAIController.generated.h"
 
 class AMythicCreatureCharacter;
 
 UENUM(BlueprintType)
-enum class EMythicCreatureBehaviorMode : uint8 {
+enum class EMythicEncounterMode : uint8 {
     Idle,
     Roam,
     Regroup,
@@ -20,7 +21,7 @@ enum class EMythicCreatureBehaviorMode : uint8 {
     Avoid
 };
 
-struct FMythicCreatureEncounterInput {
+struct FMythicEncounterUtilityInput {
     float Predation = 0.0f;
     float Threat = 0.0f;
     float Competition = 0.0f;
@@ -32,7 +33,7 @@ struct FMythicCreatureEncounterInput {
     float Aggression = 0.0f;
     float Risk = 0.0f;
     float Advantage = 0.0f;
-    EMythicCreatureBehaviorMode PreviousMode = EMythicCreatureBehaviorMode::Idle;
+    EMythicEncounterMode PreviousMode = EMythicEncounterMode::Idle;
     bool bHomeIntrusion = false;
     bool bThreatening = false;
     bool bHitUs = false;
@@ -43,13 +44,13 @@ struct FMythicCreatureEncounterInput {
     bool bSeen = false;
 };
 
-struct FMythicCreatureEncounterChoice {
-    EMythicCreatureBehaviorMode Mode = EMythicCreatureBehaviorMode::Idle;
+struct FMythicEncounterUtilityChoice {
+    EMythicEncounterMode Mode = EMythicEncounterMode::Idle;
     float Utility = 0.0f;
     float Stake = 0.0f;
 };
 
-FMythicCreatureEncounterChoice ChooseMythicCreatureEncounter(const FMythicCreatureEncounterInput &Input);
+FMythicEncounterUtilityChoice ChooseMythicEncounterUtility(const FMythicEncounterUtilityInput &Input, const FMythicEncounterTuning &Tuning);
 
 UCLASS()
 class AMythicCreatureAIController final : public AMythicAIController {
@@ -64,7 +65,7 @@ public:
     virtual void ForceEngageTarget(AActor *Target) override;
 
     UFUNCTION(BlueprintPure, Category = "Mythic AI|Ecology")
-    EMythicCreatureBehaviorMode GetBehaviorMode() const { return Behavior; }
+    EMythicEncounterMode GetBehaviorMode() const { return Behavior; }
 
     UFUNCTION(BlueprintPure, Category = "Mythic AI|Ecology")
     AActor *GetBehaviorTarget() const { return BehaviorTarget.Get(); }
@@ -80,11 +81,10 @@ public:
 
 private:
     virtual void HandlePerceivedActor(AActor &Actor, const FAIStimulus &Stimulus) override;
-    virtual void ReactToAcceptedHit(APawn &Attacker) override;
 
     void ScheduleBehavior(float Delay);
     void EvaluateBehavior();
-    void CommitBehavior(AMythicCreatureCharacter &Creature, EMythicCreatureBehaviorMode Mode, APawn *Target, float Utility);
+    void CommitBehavior(AMythicCreatureCharacter &Creature, EMythicEncounterMode Mode, APawn *Target, float Utility);
     void Watch(AMythicCreatureCharacter &Creature, const FVector &Position);
     void TryRoam(AMythicCreatureCharacter &Creature, double Now);
     void TryRetreat(AMythicCreatureCharacter &Creature, double Now, const FVector &AwayDirection,
@@ -104,13 +104,12 @@ private:
     FMythicEntityId BehaviorTargetId;
     FMythicEntityId RecentAggressorId;
     FMythicEntityId OrderedTargetId;
-    TArray<AActor *> SeenActors;
     double AggressorUntil = 0.0;
     double OrderUntil = 0.0;
     double FleeMemoryUntil = 0.0;
     double NextRoamAt = 0.0;
     double NextPathAt = 0.0;
-    EMythicCreatureBehaviorMode Behavior = EMythicCreatureBehaviorMode::Idle;
+    EMythicEncounterMode Behavior = EMythicEncounterMode::Idle;
     float BehaviorUtility = 0.0f;
     float LastBehaviorHunger = 0.0f;
     float LastBehaviorRisk = 0.0f;
@@ -121,4 +120,6 @@ private:
     int32 BehaviorCandidateCount = 0;
     bool bMoveRequested = false;
     FTimerHandle BehaviorTimer;
+    // Seeded from the NPC's entity id, so its thinking rhythm is its own and repeats across runs.
+    FRandomStream BehaviorRandom;
 };

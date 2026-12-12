@@ -35,15 +35,23 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 
+AMythicPlayerState *FSerializedCharacterData::ResolveCharacterPlayer(AActor *Actor) {
+    if (const APlayerController *Controller = Cast<APlayerController>(Actor)) {
+        return Controller->GetPlayerState<AMythicPlayerState>();
+    }
+    return Cast<AMythicPlayerState>(Actor);
+}
+
+const AMythicPlayerState *FSerializedCharacterData::ResolveCharacterPlayer(const AActor *Actor) {
+    return ResolveCharacterPlayer(const_cast<AActor *>(Actor));
+}
+
 namespace {
     void ResolveCharacterActors(AActor *InActor, APlayerState *&OutPS, APlayerController *&OutPC) {
-        OutPS = Cast<APlayerState>(InActor);
+        OutPS = FSerializedCharacterData::ResolveCharacterPlayer(InActor);
         OutPC = Cast<APlayerController>(InActor);
         if (OutPS && !OutPC) {
             OutPC = OutPS->GetPlayerController();
-        }
-        else if (OutPC && !OutPS) {
-            OutPS = OutPC->PlayerState;
         }
     }
 }
@@ -57,6 +65,12 @@ bool FSerializedCharacterData::Serialize(AActor *SourceActor, FSerializedCharact
     APlayerState *PS = nullptr;
     APlayerController *PC = nullptr;
     ResolveCharacterActors(SourceActor, PS, PC);
+    if (!PS) {
+        UE_LOG(MythSaveLoad, Error,
+               TEXT("SerializedCharacterData::Serialize: %s resolves to no player, so its save would have no identity"),
+               *GetNameSafe(SourceActor));
+        return false;
+    }
     OutData.AppearanceStamp={}; OutData.AppearanceRecipe={}; OutData.bHasAppearanceRecipe=false;
     if (PS) if (auto* Appearance=PS->FindComponentByClass<UMythicAppearanceComponent>()) {
         if (!Appearance->CanCaptureSave()) return false;
@@ -317,6 +331,12 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
     APlayerState *PS = nullptr;
     APlayerController *PC = nullptr;
     ResolveCharacterActors(TargetActor, PS, PC);
+    if (!PS) {
+        UE_LOG(MythSaveLoad, Error,
+               TEXT("SerializedCharacterData::Deserialize: %s resolves to no player to restore the character onto"),
+               *GetNameSafe(TargetActor));
+        return false;
+    }
     const TWeakObjectPtr<UMythicAppearanceComponent> Appearance=PS?PS->FindComponentByClass<UMythicAppearanceComponent>():nullptr;
     bool bAppearanceRestored=false;
     if (Appearance.IsValid()) Appearance->BeginRestore();

@@ -11,6 +11,7 @@ DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicOwnedShieldAbsorbed, FGuid, float,
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicOwnedShieldRemoved, FGuid);
 class UMythicGA_Skill;
 class UMythicStatusEffectDefinition;
+struct FMythicAttributeBreakdown;
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicAbilityMovement, UMythicGA_Skill*, const FVector&);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicStatusGroupWillApply, const UMythicStatusEffectDefinition*, const UAbilitySystemComponent*);
 
@@ -70,6 +71,16 @@ public:
 
     /** Reconciles native Current/Maximum contracts after actor-info setup or bulk attribute initialization. */
     void ReconcileAllBoundedAttributes();
+
+    /**
+     * Reads how an attribute reaches its live value: base, every active modifier, then the attribute set's clamp.
+     * False when no Mythic attribute set on this component owns the attribute. Not const: when an effect names the
+     * attribute but no aggregator exists yet, GAS creates one to capture it.
+     */
+    bool ReadAttribute(const FGameplayAttribute &Attribute, FMythicAttributeBreakdown &OutBreakdown);
+
+    /** Reads every attribute with a modifier, a clamp, or a base nothing explains, from one pass over the effects. */
+    void ReadModifiedAttributes(TArray<FMythicAttributeBreakdown> &OutBreakdowns);
 
     /** Active ability count for each activation group on this local authority or predicting client ASC. */
     int32 ActivationGroupCounts[static_cast<uint8>(EMythicAbilityActivationGroup::MAX)] = {};

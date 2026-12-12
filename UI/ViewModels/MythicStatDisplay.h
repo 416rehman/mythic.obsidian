@@ -9,9 +9,12 @@
 #include "Stats/MythicStatTypes.h"
 #include "MythicStatDisplay.generated.h"
 
+class UGameplayEffect;
 class UMythicStatDefinition;
 class UMythicStatSummaryLibrary;
 class UTexture2D;
+struct FMythicAttributeBreakdown;
+struct FMythicAttributeTerm;
 
 /** Display-ready state for one canonical StatDefinition and the ASC values it addresses. */
 USTRUCT(BlueprintType)
@@ -226,6 +229,21 @@ struct MYTHIC_API FMythicStatContributionLine {
     bool bDiminished = false;
 };
 
+/** Attribute terms that differ only in effect instance and time left, read as one line. */
+struct FMythicAttributeTermGroup {
+    /** Index of the group's first term in the grouped array; the line prints that term's values. */
+    int32 First = INDEX_NONE;
+
+    /** Terms in the group. */
+    int32 Count = 0;
+
+    /** Shortest seconds left across the group, or -1 when its effects are infinite. */
+    float MinTimeRemaining = -1.0f;
+
+    /** Longest seconds left across the group, or -1 when its effects are infinite. */
+    float MaxTimeRemaining = -1.0f;
+};
+
 namespace MythicStatDisplay {
     /** Rounds a source-unit value into the exact numeric bucket rendered by FormatValue. */
     MYTHIC_API float QuantizeValueToDisplayPrecision(
@@ -263,4 +281,33 @@ namespace MythicStatDisplay {
 
     /** Non-shipping diagnostic only. Shipping presentation defers instead of inventing a stat identity. */
     MYTHIC_API FText GetUnknownStatDiagnostic();
+
+    /** The stat's player-facing name, or the attribute's property name when no Stat Definition is resident. */
+    MYTHIC_API FString GetAttributeName(const FGameplayAttribute& Attribute);
+
+    /** An effect's short name: its Blueprint class without the _C suffix, or the object's own name. */
+    MYTHIC_API FString DescribeEffectName(const UGameplayEffect* Definition);
+
+    /**
+     * Who applied an effect, most specific first: a talent and the item carrying it, an ability and its item, an
+     * item, an ability and its source object, then the source object. Empty when the context names none of them.
+     */
+    MYTHIC_API FString DescribeEffectSource(const FGameplayEffectContextHandle& Context);
+
+    /** What a modifier reads its magnitude from: a SetByCaller tag leaf or name, or a calculation class. */
+    MYTHIC_API FString DescribeModifierFactor(const UGameplayEffect* Definition, int32 ModifierIndex);
+
+    /** "permanent" when the shortest time is infinite, otherwise the seconds left as one value or a range. */
+    MYTHIC_API FString DescribeTimeRemaining(float MinSeconds, float MaxSeconds);
+
+    /** Groups terms from the same modifier, ability, source object and stacks that count the same way. */
+    MYTHIC_API void GroupAttributeTerms(const TArray<FMythicAttributeTerm>& Terms,
+                                        TArray<FMythicAttributeTermGroup>& OutGroups);
+
+    /** One ASCII line: the stored value, then the evaluated value, clamp, base and live value where they matter. */
+    MYTHIC_API FString DescribeBreakdownSummary(const FMythicAttributeBreakdown& Breakdown, float LiveValue);
+
+    /** ASCII lines in engine order: base, add, increased, divide, more, add final, override, evaluated, clamp. */
+    MYTHIC_API void AppendBreakdownLines(const FMythicAttributeBreakdown& Breakdown, float LiveValue,
+                                        TArray<FString>& OutLines);
 }

@@ -1,0 +1,735 @@
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Tests/Arch/MythicArchBaseline.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "AssetRegistry/ARFilter.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "Components/ActorComponent.h"
+#include "Engine/DataAsset.h"
+#include "Engine/DeveloperSettings.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
+#include "Engine/World.h"
+#include "Framework/Application/SlateApplication.h"
+#include "GameplayTagContainer.h"
+#include "GameplayTagsManager.h"
+#include "Interfaces/IPluginManager.h"
+#include "Internationalization/Regex.h"
+#include "Misc/Guid.h"
+#include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
+#include "Modules/ModuleManager.h"
+#include "Subsystems/EngineSubsystem.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "Subsystems/LocalPlayerSubsystem.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "UObject/StrongObjectPtr.h"
+#include "UObject/UObjectHash.h"
+#include "UObject/UnrealType.h"
+
+namespace MythicArchTests {
+
+/** One rule's failures in check.py's format. arch/baseline.json keeps recorded failures green up to their count. */
+class FReport {
+public:
+    FReport(FAutomationTestBase &InTest, const TCHAR *InRule, const TCHAR *InDecision)
+        : Test(InTest), Rule(InRule), Decision(InDecision) {}
+
+    bool LoadBaseline() {
+        FString Error;
+        if (Baseline.Load(Rule, Error)) {
+            return true;
+        }
+        Test.AddError(Error);
+        return false;
+    }
+
+    void Fail(const FString &Subject, const FString &Detail, const FString &Fix) {
+        const int32 Seen = ++Failures.FindOrAdd(Subject);
+        const FString Line = FString::Printf(
+            TEXT("[%s] %s (%s) violates \"%s\". %s"), *Rule, *Subject, *Detail, *Decision, *Fix);
+        if (Seen <= Baseline.Allowance(Rule, Subject)) {
+            Test.AddInfo(Line + TEXT(" Grandfathered by arch/baseline.json."));
+        } else {
+            Test.AddError(Line);
+        }
+    }
+
+    /** Paid-off debt must leave the baseline, or the spare allowance would hide the next regression. */
+    void FailStaleEntries() {
+        for (const FString &Subject : Baseline.Subjects(Rule)) {
+            const int32 Seen = Failures.FindRef(Subject);
+            const int32 Allowed = Baseline.Allowance(Rule, Subject);
+            if (Seen < Allowed) {
+                Test.AddError(FString::Printf(
+                    TEXT("[%s] %s fails %d times but arch/baseline.json still allows %d. Lower that entry's count to %d, ")
+                    TEXT("or delete the entry when it reaches 0."),
+                    *Rule, *Subject, Seen, Allowed, Seen));
+            }
+        }
+    }
+
+private:
+    FAutomationTestBase &Test;
+    FString Rule;
+    FString Decision;
+    FMythicArchBaseline Baseline;
+    TMap<FString, int32> Failures;
+};
+
+struct FClassEntry {
+    FString Name;
+    FString Domain;
+    FString Kind;
+    FString Module;
+    bool bRequiredInGameWorld = false;
+};
+
+struct FDomainEntry {
+    FString Name;
+    FString OwnerModule;
+    FString OwnerClass;
+    FString SettingsSection;
+};
+
+/** arch/ownership.json: the domain that owns each registry-gated class. */
+struct FOwnership {
+    TMap<FString, FClassEntry> Classes;
+    TMap<FString, FDomainEntry> Domains;
+
+    bool Load(FAutomationTestBase &Test) {
+        FString Error;
+        TSharedPtr<FJsonObject> Root;
+        if (!FMythicArchBaseline::LoadJson(TEXT("ownership.json"), Root, Error)) {
+            Test.AddError(Error);
+            return false;
+        }
+        const TSharedPtr<FJsonObject> *DomainObjects = nullptr;
+        const TSharedPtr<FJsonObject> *ClassObjects = nullptr;
+        if (!Root->TryGetObjectField(TEXT("domains"), DomainObjects)
+            || !Root->TryGetObjectField(TEXT("classes"), ClassObjects)) {
+            Test.AddError(TEXT("arch/ownership.json needs top-level \"domains\" and \"classes\" objects."));
+            return false;
+        }
+        for (const auto &Pair : (*DomainObjects)->Values) {
+            const FString Name = *Pair.Key;
+            const TSharedPtr<FJsonObject> *Fields = nullptr;
+            if (!Pair.Value.IsValid() || !Pair.Value->TryGetObject(Fields)) {
+                Test.AddError(FString::Printf(TEXT("arch/ownership.json domain %s is not an object."), *Name));
+                return false;
+            }
+            FDomainEntry Domain;
+            Domain.Name = Name;
+            (*Fields)->TryGetStringField(TEXT("owner_module"), Domain.OwnerModule);
+            (*Fields)->TryGetStringField(TEXT("owner_class"), Domain.OwnerClass);
+            (*Fields)->TryGetStringField(TEXT("settings_section"), Domain.SettingsSection);
+            Domains.Add(Name, MoveTemp(Domain));
+        }
+        for (const auto &Pair : (*ClassObjects)->Values) {
+            const FString Name = *Pair.Key;
+            const TSharedPtr<FJsonObject> *Fields = nullptr;
+            if (!Pair.Value.IsValid() || !Pair.Value->TryGetObject(Fields)) {
+                Test.AddError(FString::Printf(TEXT("arch/ownership.json class %s is not an object."), *Name));
+                return false;
+            }
+            FClassEntry Entry;
+            Entry.Name = Name;
+            (*Fields)->TryGetStringField(TEXT("domain"), Entry.Domain);
+            (*Fields)->TryGetStringField(TEXT("kind"), Entry.Kind);
+            (*Fields)->TryGetStringField(TEXT("module"), Entry.Module);
+            (*Fields)->TryGetBoolField(TEXT("required_in_game_world"), Entry.bRequiredInGameWorld);
+            Classes.Add(Name, MoveTemp(Entry));
+        }
+        return true;
+    }
+};
+
+/** What a registry kind promises. Manager and System promise only a class, which may be a plain C++ one. */
+struct FKind {
+    const TCHAR *Name;
+    const UClass *Base;
+    bool bPlainClassAllowed;
+};
+
+TArray<FKind> Kinds() {
+    return {
+        {TEXT("WorldSubsystem"), UWorldSubsystem::StaticClass(), false},
+        {TEXT("GameInstanceSubsystem"), UGameInstanceSubsystem::StaticClass(), false},
+        {TEXT("LocalPlayerSubsystem"), ULocalPlayerSubsystem::StaticClass(), false},
+        {TEXT("EngineSubsystem"), UEngineSubsystem::StaticClass(), false},
+        // The runtime module cannot link the editor's base class; it exists only where the editor is loaded.
+        {TEXT("EditorSubsystem"), FindObject<UClass>(FTopLevelAssetPath(TEXT("/Script/EditorSubsystem.EditorSubsystem"))), false},
+        {TEXT("ActorComponent"), UActorComponent::StaticClass(), false},
+        {TEXT("DeveloperSettings"), UDeveloperSettings::StaticClass(), false},
+        {TEXT("Manager"), UObject::StaticClass(), true},
+        {TEXT("System"), UObject::StaticClass(), true},
+    };
+}
+
+FString KindNames(const TArray<FKind> &AllKinds) {
+    TArray<FString> Names;
+    for (const FKind &Kind : AllKinds) {
+        Names.Add(Kind.Name);
+    }
+    return FString::Join(Names, TEXT(", "));
+}
+
+/** The most specific registry kind a class actually is. */
+FString ActualKind(const TArray<FKind> &AllKinds, const UClass *Class) {
+    for (const FKind &Kind : AllKinds) {
+        if (!Kind.bPlainClassAllowed && Kind.Base && Class->IsChildOf(Kind.Base)) {
+            return Kind.Name;
+        }
+    }
+    return TEXT("Manager or System");
+}
+
+bool IsReflectedName(const FString &CppName) {
+    return CppName.Len() > 1 && (CppName[0] == TEXT('U') || CppName[0] == TEXT('A'));
+}
+
+/** Finds the reflected class a registry name such as UMythicCombatSettings names in Module; OutProblem says why not. */
+UClass *ResolveClass(const FString &CppName, const FString &Module, FString &OutProblem) {
+    if (!IsReflectedName(CppName)) {
+        OutProblem = TEXT("is not a reflected class name with a U or A prefix");
+        return nullptr;
+    }
+    const FString ScriptName = CppName.RightChop(1);
+    const FName ScriptPackage = FPackageName::GetModuleScriptPackageName(FName(*Module));
+    if (UClass *Class = FindObject<UClass>(FTopLevelAssetPath(ScriptPackage, FName(*ScriptName)))) {
+        const FString Declared = FString(Class->GetPrefixCPP()) + Class->GetName();
+        if (Declared == CppName) {
+            return Class;
+        }
+        OutProblem = FString::Printf(TEXT("is declared as %s"), *Declared);
+        return nullptr;
+    }
+    if (const UClass *Elsewhere = FindFirstObject<UClass>(*ScriptName, EFindFirstObjectOptions::NativeFirst)) {
+        const FString PackageName = Elsewhere->GetPackage()->GetName();
+        FStringView ElsewhereModule;
+        if (FPackageName::TryConvertScriptPackageNameToModuleName(PackageName, ElsewhereModule)) {
+            OutProblem = FString::Printf(TEXT("lives in module %s, not %s"), *FString(ElsewhereModule), *Module);
+            return nullptr;
+        }
+    }
+    OutProblem = FString::Printf(TEXT("does not exist in module %s"), *Module);
+    return nullptr;
+}
+
+/** The discovered plugin whose descriptor lists Module, enabled or not. */
+TSharedPtr<IPlugin> PluginDeclaring(const FName Module) {
+    for (const TSharedRef<IPlugin> &Plugin : IPluginManager::Get().GetDiscoveredPlugins()) {
+        if (Plugin->GetDescriptor().Modules.ContainsByPredicate(
+                [Module](const FModuleDescriptor &Descriptor) { return Descriptor.Name == Module; })) {
+            return Plugin;
+        }
+    }
+    return nullptr;
+}
+
+/**
+ * The editor can find every project and plugin module, so there a module it cannot find is a wrong name. Cooked targets
+ * leave editor modules out, game features load theirs on demand and a disabled plugin builds nothing, so an unloaded
+ * module only skips its classes.
+ */
+bool RequireLoadedModule(FAutomationTestBase &Test, FReport &Report, const FString &Subject, const FString &Module) {
+    FModuleManager &Modules = FModuleManager::Get();
+    if (!Module.IsEmpty() && Modules.IsModuleLoaded(FName(*Module))) {
+        return true;
+    }
+    const TSharedPtr<IPlugin> Plugin = Module.IsEmpty() ? TSharedPtr<IPlugin>() : PluginDeclaring(FName(*Module));
+    if (Plugin.IsValid() && !Plugin->IsEnabled()) {
+        Test.AddInfo(FString::Printf(TEXT("%s is skipped: plugin %s, which declares module %s, is disabled."), *Subject,
+                                     *Plugin->GetName(), *Module));
+        return false;
+    }
+    if (Module.IsEmpty() || (GIsEditor && !Plugin.IsValid() && !Modules.ModuleExists(*Module))) {
+        Report.Fail(Subject, FString::Printf(TEXT("module '%s' does not exist"), *Module),
+                    TEXT("Set \"module\" to the module that declares the class, as in its MODULE_API macro."));
+    } else {
+        Test.AddInfo(FString::Printf(TEXT("%s is skipped: module %s is not loaded in this session."), *Subject, *Module));
+    }
+    return false;
+}
+
+/** Top-level Name, GameplayTag or Guid properties named after their class, such as NPCId on UNPCDefinition: the
+ *  asset's own identity, as opposed to a reference to another asset's. */
+TArray<const FProperty *> IdentityProperties(const UClass *Class) {
+    TArray<const FProperty *> Out;
+    for (TFieldIterator<FProperty> It(Class); It; ++It) {
+        const FProperty *Property = *It;
+        const UClass *Owner = Property->GetOwnerClass();
+        const FString Name = Property->GetName();
+        if (!Owner || Property->ArrayDim != 1 || !Name.EndsWith(TEXT("Id"), ESearchCase::CaseSensitive)) {
+            continue;
+        }
+        const FString Stem = Name.LeftChop(2);
+        if (!Stem.IsEmpty() && !Owner->GetName().Contains(Stem, ESearchCase::CaseSensitive)) {
+            continue;
+        }
+        const FStructProperty *Struct = CastField<FStructProperty>(Property);
+        if (Property->IsA<FNameProperty>()
+            || (Struct && (Struct->Struct == FGameplayTag::StaticStruct() || Struct->Struct == TBaseStructure<FGuid>::Get()))) {
+            Out.Add(Property);
+        }
+    }
+    return Out;
+}
+
+FString IdentityFamily(const FProperty &Property) {
+    const UClass *Owner = Property.GetOwnerClass();
+    return FString::Printf(TEXT("%s%s::%s"), Owner->GetPrefixCPP(), *Owner->GetName(), *Property.GetName());
+}
+
+/** The identity an asset carries in Property, empty when unset. */
+FString ReadIdentity(const FProperty &Property, const UObject *Asset) {
+    if (const FNameProperty *NameProperty = CastField<FNameProperty>(&Property)) {
+        const FName Value = NameProperty->GetPropertyValue_InContainer(Asset);
+        return Value.IsNone() ? FString() : Value.ToString();
+    }
+    const FStructProperty *StructProperty = CastFieldChecked<FStructProperty>(&Property);
+    if (StructProperty->Struct == FGameplayTag::StaticStruct()) {
+        const FGameplayTag *Tag = StructProperty->ContainerPtrToValuePtr<FGameplayTag>(Asset);
+        return Tag->IsValid() ? Tag->ToString() : FString();
+    }
+    const FGuid *Guid = StructProperty->ContainerPtrToValuePtr<FGuid>(Asset);
+    return Guid->IsValid() ? Guid->ToString() : FString();
+}
+
+bool IsLiveMythicNativeClass(const UClass *Class, const FName MythicPackage) {
+    return Class->HasAnyClassFlags(CLASS_Native)
+        && !Class->HasAnyClassFlags(CLASS_Deprecated | CLASS_NewerVersionExists)
+        && Class->GetPackage()->GetFName() == MythicPackage;
+}
+
+FName MythicScriptPackage() {
+    return FPackageName::GetModuleScriptPackageName(FName(TEXT("Mythic")));
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchOwnershipRegisteredTest, "Mythic.Arch.Ownership.Registered",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicArchOwnershipRegisteredTest::RunTest(const FString &Parameters) {
+    MythicArchTests::FOwnership Ownership;
+    MythicArchTests::FReport Report(*this, TEXT("ARCH-TEST-OWNERSHIP"),
+        TEXT("Every class in arch/ownership.json is a live class of its declared kind in a declared domain whose owner ")
+        TEXT("class exists, so each system has exactly one owner"));
+    if (!Ownership.Load(*this) || !Report.LoadBaseline()) {
+        return false;
+    }
+    if (Ownership.Classes.IsEmpty() || Ownership.Domains.IsEmpty()) {
+        AddError(TEXT("arch/ownership.json registers no classes or no domains, so nothing proves who owns what."));
+        return false;
+    }
+
+    const TArray<MythicArchTests::FKind> AllKinds = MythicArchTests::Kinds();
+    int32 Verified = 0;
+    for (const TPair<FString, MythicArchTests::FClassEntry> &Pair : Ownership.Classes) {
+        const MythicArchTests::FClassEntry &Entry = Pair.Value;
+        if (!Ownership.Domains.Contains(Entry.Domain)) {
+            Report.Fail(Entry.Name, FString::Printf(TEXT("domain '%s' is not declared"), *Entry.Domain),
+                        TEXT("Set \"domain\" to one of the domains declared in arch/ownership.json."));
+            continue;
+        }
+        const MythicArchTests::FKind *Kind = AllKinds.FindByPredicate([&Entry](const MythicArchTests::FKind &Candidate) {
+            return Entry.Kind == Candidate.Name;
+        });
+        if (!Kind) {
+            Report.Fail(Entry.Name, FString::Printf(TEXT("kind '%s' is unknown"), *Entry.Kind),
+                        FString::Printf(TEXT("Set \"kind\" to one of %s."), *MythicArchTests::KindNames(AllKinds)));
+            continue;
+        }
+        if (!MythicArchTests::IsReflectedName(Entry.Name)) {
+            if (Kind->bPlainClassAllowed) {
+                AddInfo(FString::Printf(TEXT("%s is a plain C++ %s; check.py verifies its header."), *Entry.Name, Kind->Name));
+            } else {
+                Report.Fail(Entry.Name, FString::Printf(TEXT("a %s must be a UCLASS"), Kind->Name),
+                            TEXT("Register the UCLASS name with its U or A prefix."));
+            }
+            continue;
+        }
+        if (!MythicArchTests::RequireLoadedModule(*this, Report, Entry.Name, Entry.Module)) {
+            continue;
+        }
+        FString Problem;
+        const UClass *Class = MythicArchTests::ResolveClass(Entry.Name, Entry.Module, Problem);
+        if (!Class) {
+            Report.Fail(Entry.Name, Problem,
+                        FString::Printf(TEXT("Point the entry at the class that does this job now, or move the job into ")
+                                        TEXT("domain %s's owner class."), *Entry.Domain));
+            continue;
+        }
+        if (!Kind->Base) {
+            AddInfo(FString::Printf(TEXT("%s is a %s, which only the editor can check."), *Entry.Name, Kind->Name));
+            continue;
+        }
+        if (!Class->IsChildOf(Kind->Base)) {
+            const FString Actual = MythicArchTests::ActualKind(AllKinds, Class);
+            Report.Fail(Entry.Name, FString::Printf(TEXT("is a %s, not a %s"), *Actual, Kind->Name),
+                        FString::Printf(TEXT("Set its \"kind\" to %s."), *Actual));
+            continue;
+        }
+        ++Verified;
+    }
+
+    for (const TPair<FString, MythicArchTests::FDomainEntry> &Pair : Ownership.Domains) {
+        const MythicArchTests::FDomainEntry &Domain = Pair.Value;
+        if (Domain.OwnerClass.IsEmpty()) {
+            Report.Fail(Domain.Name, TEXT("declares no owner_class"),
+                        TEXT("Name the one class that owns this domain in its \"owner_class\"."));
+            continue;
+        }
+        const MythicArchTests::FClassEntry *Registered = Ownership.Classes.Find(Domain.OwnerClass);
+        if (Registered && Registered->Domain != Domain.Name) {
+            Report.Fail(Domain.OwnerClass,
+                        FString::Printf(TEXT("owns domain %s but is registered under %s"), *Domain.Name, *Registered->Domain),
+                        FString::Printf(TEXT("Register %s under %s, or name that domain's real owner."),
+                                        *Domain.OwnerClass, *Domain.Name));
+            continue;
+        }
+        const FString &Module = Registered ? Registered->Module : Domain.OwnerModule;
+        if (!MythicArchTests::RequireLoadedModule(*this, Report, Domain.OwnerClass, Module)) {
+            continue;
+        }
+        FString Problem;
+        if (!MythicArchTests::ResolveClass(Domain.OwnerClass, Module, Problem)) {
+            Report.Fail(Domain.OwnerClass, FString::Printf(TEXT("owner of domain %s %s"), *Domain.Name, *Problem),
+                        TEXT("Point \"owner_class\" at the class that runs this domain today."));
+        }
+    }
+
+    AddInfo(FString::Printf(TEXT("%d of %d registered classes resolve to their declared kind across %d domains."),
+                            Verified, Ownership.Classes.Num(), Ownership.Domains.Num()));
+    Report.FailStaleEntries();
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchCoreSubsystemsTest, "Mythic.Arch.Ownership.CoreSubsystems",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicArchCoreSubsystemsTest::RunTest(const FString &Parameters) {
+    MythicArchTests::FOwnership Ownership;
+    MythicArchTests::FReport Report(*this, TEXT("ARCH-TEST-CORE-SUBSYSTEM"),
+        TEXT("Core systems marked required_in_game_world exist in every game world, so callers extend them instead of ")
+        TEXT("building parallel owners"));
+    if (!Ownership.Load(*this) || !Report.LoadBaseline()) {
+        return false;
+    }
+
+    TArray<TPair<FString, UClass *>> Required;
+    int32 Declared = 0;
+    bool bNeedsLocalPlayer = false;
+    for (const TPair<FString, MythicArchTests::FClassEntry> &Pair : Ownership.Classes) {
+        const MythicArchTests::FClassEntry &Entry = Pair.Value;
+        if (!Entry.bRequiredInGameWorld) {
+            continue;
+        }
+        ++Declared;
+        FString Problem;
+        UClass *Class = !Entry.Module.IsEmpty() && FModuleManager::Get().IsModuleLoaded(FName(*Entry.Module))
+            ? MythicArchTests::ResolveClass(Entry.Name, Entry.Module, Problem) : nullptr;
+        if (!Class) {
+            AddInfo(FString::Printf(TEXT("%s is skipped; Mythic.Arch.Ownership.Registered reports why it does not resolve."),
+                                    *Entry.Name));
+            continue;
+        }
+        bNeedsLocalPlayer |= Class->IsChildOf(ULocalPlayerSubsystem::StaticClass());
+        Required.Emplace(Entry.Name, Class);
+    }
+    if (Declared == 0) {
+        AddError(TEXT("arch/ownership.json marks no class required_in_game_world, so nothing proves the core systems ")
+                 TEXT("exist. Mark the owner subsystem of each core domain."));
+        return false;
+    }
+
+    UGameInstance *Game = NewObject<UGameInstance>(GEngine);
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
+    UWorld *World = Game->GetWorld();
+    TStrongObjectPtr<UGameViewportClient> Viewport;
+    ULocalPlayer *Local = nullptr;
+    ON_SCOPE_EXIT {
+        if (Local) {
+            Game->RemoveLocalPlayer(Local);
+        }
+    };
+    if (bNeedsLocalPlayer) {
+        if (!TestTrue(TEXT("Slate runs, so a real local player can join the fixture world"),
+                      FSlateApplication::IsInitialized())) {
+            return false;
+        }
+        // A local player resolves its world through its viewport; bind one to this fixture's own context only.
+        FWorldContext *Context = Game->GetWorldContext();
+        if (!TestNotNull(TEXT("the fixture game instance owns a world context"), Context)) {
+            return false;
+        }
+        Viewport.Reset(NewObject<UGameViewportClient>(GEngine));
+        Viewport->Init(*Context, Game, false);
+        Context->GameViewport = Viewport.Get();
+        ULocalPlayer *Candidate = NewObject<ULocalPlayer>(GEngine);
+        if (!TestTrue(TEXT("the fixture local player joins its game instance"),
+                      Game->AddLocalPlayer(Candidate, FPlatformUserId::CreateFromInternalId(0)) != INDEX_NONE)) {
+            return false;
+        }
+        Local = Candidate;
+    }
+
+    int32 Present = 0;
+    for (const TPair<FString, UClass *> &Item : Required) {
+        UClass *Class = Item.Value;
+        const USubsystem *Instance = nullptr;
+        if (Class->IsChildOf(UWorldSubsystem::StaticClass())) {
+            Instance = World->GetSubsystemBase(Class);
+        } else if (Class->IsChildOf(UGameInstanceSubsystem::StaticClass())) {
+            Instance = Game->GetSubsystemBase(Class);
+        } else if (Class->IsChildOf(ULocalPlayerSubsystem::StaticClass())) {
+            Instance = Local->GetSubsystemBase(Class);
+        } else if (Class->IsChildOf(UEngineSubsystem::StaticClass())) {
+            Instance = GEngine->GetEngineSubsystemBase(Class);
+        } else {
+            Report.Fail(Item.Key, TEXT("is not a world, game instance, local player or engine subsystem"),
+                        TEXT("Clear required_in_game_world: only those subsystems live in a game world."));
+            continue;
+        }
+        if (!Instance) {
+            Report.Fail(Item.Key, TEXT("has no instance in a standalone game world"),
+                        FString::Printf(TEXT("Let %s::ShouldCreateSubsystem accept game worlds, or clear ")
+                                        TEXT("required_in_game_world if the system is optional."), *Item.Key));
+            continue;
+        }
+        ++Present;
+    }
+
+    AddInfo(FString::Printf(TEXT("%d of %d required core subsystems exist in a standalone game world."),
+                            Present, Declared));
+    Report.FailStaleEntries();
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchRequiredTagsTest, "Mythic.Arch.Tags.Required",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicArchRequiredTagsTest::RunTest(const FString &Parameters) {
+    MythicArchTests::FReport Report(*this, TEXT("ARCH-TEST-REQUIRED-TAG"),
+        TEXT("Gameplay tags the architecture depends on are registered natively or in config, so lookups never ")
+        TEXT("silently resolve to an empty tag"));
+    FString Error;
+    TSharedPtr<FJsonObject> Root;
+    if (!FMythicArchBaseline::LoadJson(TEXT("rules/tags.json"), Root, Error)) {
+        AddError(Error);
+        return false;
+    }
+    if (!Report.LoadBaseline()) {
+        return false;
+    }
+    const TArray<TSharedPtr<FJsonValue>> *Tags = nullptr;
+    if (!Root->TryGetArrayField(TEXT("required_tags"), Tags) || Tags->IsEmpty()) {
+        AddError(TEXT("arch/rules/tags.json has no \"required_tags\" entries; list the tags the core systems depend on."));
+        return false;
+    }
+
+    UGameplayTagsManager &Manager = UGameplayTagsManager::Get();
+    int32 Registered = 0;
+    for (const TSharedPtr<FJsonValue> &Value : *Tags) {
+        FString Tag;
+        const TSharedPtr<FJsonObject> *Object = nullptr;
+        const bool bRead = Value.IsValid()
+            && (Value->Type == EJson::String
+                    ? Value->TryGetString(Tag)
+                    : Value->TryGetObject(Object) && (*Object)->TryGetStringField(TEXT("tag"), Tag));
+        if (!bRead || Tag.IsEmpty()) {
+            AddError(TEXT("arch/rules/tags.json has a required_tags entry that is neither a tag string nor an object ")
+                     TEXT("with a \"tag\" string."));
+            continue;
+        }
+        FText Invalid;
+        if (!Manager.IsValidGameplayTagString(Tag, &Invalid)) {
+            Report.Fail(Tag, Invalid.ToString(), TEXT("Correct the tag's spelling in arch/rules/tags.json."));
+            continue;
+        }
+        if (!Manager.RequestGameplayTag(FName(*Tag), false).IsValid()) {
+            Report.Fail(Tag, TEXT("is not registered"),
+                        TEXT("Declare it with UE_DEFINE_GAMEPLAY_TAG in the owning system's MythicTags_*.cpp or in ")
+                        TEXT("Config/DefaultGameplayTags.ini, or drop it from required_tags if no system uses it."));
+            continue;
+        }
+        ++Registered;
+    }
+
+    AddInfo(FString::Printf(TEXT("%d of %d required tags are registered."), Registered, Tags->Num()));
+    Report.FailStaleEntries();
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchUniqueIdsTest, "Mythic.Arch.Data.UniqueIds",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicArchUniqueIdsTest::RunTest(const FString &Parameters) {
+    MythicArchTests::FReport Report(*this, TEXT("ARCH-TEST-UNIQUE-ID"),
+        TEXT("Every data asset identity, its primary asset id or its own Id property, is unique within its class ")
+        TEXT("family, so saves, replication and lookups resolve exactly one asset"));
+    if (!Report.LoadBaseline()) {
+        return false;
+    }
+
+    // Each Mythic data asset root class once; the registry adds every subclass, Blueprint ones included.
+    const FName MythicPackage = MythicArchTests::MythicScriptPackage();
+    TArray<UClass *> DataAssetClasses;
+    GetDerivedClasses(UDataAsset::StaticClass(), DataAssetClasses, true);
+    FARFilter Filter;
+    Filter.bRecursiveClasses = true;
+    for (const UClass *Class : DataAssetClasses) {
+        const UClass *Super = Class->GetSuperClass();
+        if (MythicArchTests::IsLiveMythicNativeClass(Class, MythicPackage)
+            && (!Super || Super->GetPackage()->GetFName() != MythicPackage)) {
+            Filter.ClassPaths.Add(Class->GetClassPathName());
+        }
+    }
+    if (!TestFalse(TEXT("the Mythic module declares data asset classes"), Filter.ClassPaths.IsEmpty())) {
+        return false;
+    }
+
+    IAssetRegistry &Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+    Registry.SearchAllAssets(true);
+    TArray<FAssetData> Assets;
+    Registry.GetAssets(Filter, Assets);
+    Assets.Sort([](const FAssetData &A, const FAssetData &B) { return A.PackageName.LexicalLess(B.PackageName); });
+
+    // Identity family -> value -> packages carrying it, in package order so the first holder is stable.
+    TMap<FString, TMap<FString, TArray<FName>>> Identities;
+    TMap<const UClass *, TArray<const FProperty *>> PropertiesByClass;
+    int32 Loaded = 0;
+    for (const FAssetData &Asset : Assets) {
+        // The asset manager resolves primary assets from these registry tags, so they are what must be unique.
+        const FPrimaryAssetId PrimaryId = Asset.GetPrimaryAssetId();
+        if (PrimaryId.IsValid()) {
+            Identities.FindOrAdd(TEXT("primary asset id")).FindOrAdd(PrimaryId.ToString()).Add(Asset.PackageName);
+        }
+        const UClass *Class = Asset.GetClass(EResolveClass::Yes);
+        if (!Class) {
+            AddWarning(FString::Printf(TEXT("%s has no loadable class, so its Id properties are unchecked."),
+                                       *Asset.PackageName.ToString()));
+            continue;
+        }
+        if (!PropertiesByClass.Contains(Class)) {
+            PropertiesByClass.Add(Class, MythicArchTests::IdentityProperties(Class));
+        }
+        const TArray<const FProperty *> &Properties = PropertiesByClass[Class];
+        if (Properties.IsEmpty()) {
+            continue;
+        }
+        const UObject *Object = Asset.GetAsset();
+        if (!Object) {
+            AddWarning(FString::Printf(TEXT("%s does not load, so its Id properties are unchecked."),
+                                       *Asset.PackageName.ToString()));
+            continue;
+        }
+        ++Loaded;
+        for (const FProperty *Property : Properties) {
+            const FString Value = MythicArchTests::ReadIdentity(*Property, Object);
+            if (!Value.IsEmpty()) {
+                Identities.FindOrAdd(MythicArchTests::IdentityFamily(*Property)).FindOrAdd(Value).Add(Asset.PackageName);
+            }
+        }
+    }
+
+    int32 Distinct = 0;
+    for (const TPair<FString, TMap<FString, TArray<FName>>> &Family : Identities) {
+        for (const TPair<FString, TArray<FName>> &Holders : Family.Value) {
+            ++Distinct;
+            const FString First = Holders.Value[0].ToString();
+            for (int32 Index = 1; Index < Holders.Value.Num(); ++Index) {
+                const FString Duplicate = Holders.Value[Index].ToString();
+                Report.Fail(Duplicate,
+                            FString::Printf(TEXT("%s '%s' is also used by %s"), *Family.Key, *Holders.Key, *First),
+                            FString::Printf(TEXT("Give %s its own %s; a duplicated asset keeps its source's identity."),
+                                            *Duplicate, *Family.Key));
+            }
+        }
+    }
+
+    AddInfo(FString::Printf(TEXT("%d Mythic data assets checked, %d loaded for Id properties, %d distinct identities."),
+                            Assets.Num(), Loaded, Distinct));
+    Report.FailStaleEntries();
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchSettingsRegisteredTest, "Mythic.Arch.Settings.Registered",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicArchSettingsRegisteredTest::RunTest(const FString &Parameters) {
+    MythicArchTests::FOwnership Ownership;
+    MythicArchTests::FReport Report(*this, TEXT("ARCH-TEST-SETTINGS"),
+        TEXT("Each core system owns one Project Settings section titled Mythic <System> in the Game category, stored in ")
+        TEXT("DefaultGame.ini and registered in arch/ownership.json, so no value has two owners"));
+    if (!Ownership.Load(*this) || !Report.LoadBaseline()) {
+        return false;
+    }
+
+    const FName MythicPackage = MythicArchTests::MythicScriptPackage();
+    TArray<UClass *> Classes;
+    GetDerivedClasses(UDeveloperSettings::StaticClass(), Classes, true);
+    Classes.Sort([](const UClass &A, const UClass &B) { return A.GetName() < B.GetName(); });
+#if WITH_EDITOR
+    const FRegexPattern SectionPattern(TEXT("^Mythic [A-Z][A-Za-z ]+$"));
+    TMap<FString, FString> SectionOwners;
+#endif
+    int32 Checked = 0;
+    for (UClass *Class : Classes) {
+        if (!MythicArchTests::IsLiveMythicNativeClass(Class, MythicPackage) || Class->HasAnyClassFlags(CLASS_Abstract)) {
+            continue;
+        }
+        ++Checked;
+        const FString Name = FString(Class->GetPrefixCPP()) + Class->GetName();
+        const UDeveloperSettings *Settings = Class->GetDefaultObject<UDeveloperSettings>();
+        const MythicArchTests::FClassEntry *Entry = Ownership.Classes.Find(Name);
+        if (!Entry || Entry->Kind != TEXT("DeveloperSettings")) {
+            Report.Fail(Name, Entry ? FString::Printf(TEXT("is registered as %s"), *Entry->Kind) : FString(TEXT("is not registered")),
+                        FString::Printf(TEXT("Register %s in arch/ownership.json with kind DeveloperSettings under the ")
+                                        TEXT("domain whose values it holds, or move its properties into that domain's ")
+                                        TEXT("settings class."), *Name));
+        }
+        if (Class->ClassConfigName != NAME_Game) {
+            Report.Fail(Name, FString::Printf(TEXT("stores its values in %s config"), *Class->ClassConfigName.ToString()),
+                        TEXT("Declare UCLASS(Config = Game, DefaultConfig) so its values live in DefaultGame.ini."));
+        }
+        if (Settings->GetCategoryName() != NAME_Game) {
+            Report.Fail(Name, FString::Printf(TEXT("appears in the %s category"), *Settings->GetCategoryName().ToString()),
+                        TEXT("Keep it in the Game category: Config = Game selects it, so do not override GetCategoryName."));
+        }
+#if WITH_EDITOR
+        const FString Section = Settings->GetSectionText().ToString();
+        FRegexMatcher Matcher(SectionPattern, Section);
+        if (!Matcher.FindNext()) {
+            Report.Fail(Name, FString::Printf(TEXT("is titled '%s'"), *Section),
+                        TEXT("Title it meta = (DisplayName = \"Mythic <System>\"), naming the core system it configures."));
+        }
+        const MythicArchTests::FDomainEntry *Domain = Entry ? Ownership.Domains.Find(Entry->Domain) : nullptr;
+        if (Domain && !Domain->SettingsSection.IsEmpty() && Section != Domain->SettingsSection) {
+            Report.Fail(Name, FString::Printf(TEXT("is titled '%s' but domain %s's section is '%s'"), *Section,
+                                              *Domain->Name, *Domain->SettingsSection),
+                        FString::Printf(TEXT("Move these properties into the '%s' settings class, the one section of ")
+                                        TEXT("domain %s."), *Domain->SettingsSection, *Domain->Name));
+        }
+        if (const FString *Owner = SectionOwners.Find(Section)) {
+            Report.Fail(Name, FString::Printf(TEXT("shares section '%s' with %s"), *Section, **Owner),
+                        FString::Printf(TEXT("Merge its properties into %s; one section has one settings class."), **Owner));
+        } else {
+            SectionOwners.Add(Section, Name);
+        }
+#endif
+    }
+
+    if (!TestTrue(TEXT("the Mythic module declares settings classes"), Checked > 0)) {
+        return false;
+    }
+    AddInfo(FString::Printf(TEXT("%d Mythic settings classes checked."), Checked));
+    Report.FailStaleEntries();
+    return true;
+}
+#endif

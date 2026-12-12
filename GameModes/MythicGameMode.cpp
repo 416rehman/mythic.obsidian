@@ -7,7 +7,9 @@
 #include "Mythic.h"
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
+#include "Engine/NetConnection.h"
 #include "GameFramework/Controller.h"
+#include "GameFramework/GameSession.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/GameStateBase.h"
@@ -30,17 +32,14 @@
 #include "UObject/Package.h"
 
 namespace {
-    /**
-     * Deliberately never the OS login name. The character page treats a name starting with the OS user or the
-     * machine name as a leaked identity and prints "Unnamed" instead - so seeding the manifest with it produced
-     * a name the game refuses to show, and the header read "Unnamed" exactly as it did before the manifest was
-     * ever read. It is also someone's real login name on a character sheet.
-     *
-     * A placeholder until a character-create screen supplies a chosen one; the manifest carries whatever it is
-     * given, so that screen only has to call CreateNewCharacter with the typed name.
-     */
-    FString DefaultCharacterName(const AController *Player) {
-        return TEXT("Adventurer");
+    FText CharacterLoginFailureReason(const EMythicCharacterLoadResult Result) {
+        return Result == EMythicCharacterLoadResult::AlreadyInPlay
+            ? NSLOCTEXT("MythicGameMode", "CharacterAlreadyInPlay", "Your character is already in play on this server.")
+            : NSLOCTEXT("MythicGameMode", "CharacterLoadFailed", "Your character could not be loaded. The server log has the details.");
+    }
+
+    FText CharacterTakenOverReason() {
+        return NSLOCTEXT("MythicGameMode", "CharacterSignedInElsewhere", "Your character was signed in from another connection.");
     }
 }
 
@@ -135,7 +134,13 @@ void AMythicGameMode::Logout(AController *Exiting) {
         if (APlayerController *PC = Cast<APlayerController>(Exiting)) {
             if (PC->PlayerState) {
                 if (UMythicSaveGameSubsystem *SaveSys = GetSaveSubsystem()) {
-                    SaveSys->SaveCharacter(PC->PlayerState, GetCharacterSlotForPlayer(PC->PlayerState));
+                    // A player whose load failed has nothing of its own to save. One whose character a newer login took
+                    // writes it here a last time, and that login loads it once this write lands.
+                    const FString Slot = SaveSys->ResolveCharacterSlotForPlayer(PC->PlayerState);
+                    if (SaveSys->IsCharacterLoadedBy(Slot, PC->PlayerState)) {
+                        SaveSys->SaveCharacter(PC->PlayerState, Slot);
+                    }
+                    SaveSys->ReleaseCharacter(Slot, PC->PlayerState);
                 }
             }
         }
@@ -186,9 +191,22 @@ void AMythicGameMode::OnPostLogin(AController *NewPlayer) {
     if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())
         Parties->RegisterController(Cast<AMythicPlayerController>(NewPlayer));
     if (UMythicSaveGameSubsystem *SaveSys = GetSaveSubsystem()) {
-        const FString Slot = GetCharacterSlotForPlayer(NewPlayer->PlayerState);
+        const FString Slot = SaveSys->ResolveCharacterSlotForPlayer(NewPlayer->PlayerState);
+        // Newest login wins, so a connection that dropped without the server noticing cannot lock its account out
+        // until it times out. The earlier connection keeps the character until its Logout writes it, and the load
+        // below waits for that write. It is removed now rather than next tick, so it plays on as briefly as possible.
+        if (const AMythicPlayerState *Earlier = SaveSys->TakeCharacterFromEarlierLogin(Slot, NewPlayer->PlayerState)) {
+            APlayerController *EarlierController = Earlier->GetPlayerController();
+            UE_LOG(MythSaveLoad, Log, TEXT("MythicGameMode: %s signed in again; removing its earlier connection %s"),
+                   *Slot, *GetNameSafe(EarlierController));
+            if (!RemovePlayer(EarlierController, CharacterTakenOverReason())) {
+                UE_LOG(MythSaveLoad, Error,
+                       TEXT("MythicGameMode: %s has no connection to close, so %s waits for it to leave"),
+                       *GetNameSafe(EarlierController), *GetNameSafe(NewPlayer));
+            }
+        }
         if (!UGameplayStatics::DoesSaveGameExist(Slot, 0)) {
-            SaveSys->CreateNewCharacter(DefaultCharacterName(NewPlayer), TEXT(""), false, Slot);
+            SaveSys->CreateNewCharacter(FString(), FString(), false, Slot);
         }
 
         // The manifest holds the name; without this it was written on creation and never read back, so the
@@ -201,8 +219,52 @@ void AMythicGameMode::OnPostLogin(AController *NewPlayer) {
             }
         }
 
-        SaveSys->LoadCharacter(NewPlayer->PlayerState, Slot);
+        SaveSys->RequestCharacterLoad(NewPlayer->PlayerState, Slot, FMythicCharacterLoadComplete::CreateWeakLambda(
+            this, [this, Player = TWeakObjectPtr<APlayerController>(Cast<APlayerController>(NewPlayer))](
+                      const EMythicCharacterLoadResult Result) {
+                if (Result != EMythicCharacterLoadResult::Loaded) {
+                    FailCharacterLogin(Player.Get(), CharacterLoginFailureReason(Result));
+                }
+            }));
     }
+}
+
+void AMythicGameMode::PreLogin(const FString &Options, const FString &Address, const FUniqueNetIdRepl &UniqueId,
+                               FString &ErrorMessage) {
+    Super::PreLogin(Options, Address, UniqueId, ErrorMessage);
+#if UE_BUILD_SHIPPING
+    // Guest characters are shared by every connection without an account, so a public server would hand one
+    // stranger's character to the next.
+    if (ErrorMessage.IsEmpty() && !UniqueId.IsValid() && GetNetMode() == NM_DedicatedServer) {
+        ErrorMessage = NSLOCTEXT("MythicGameMode", "AccountRequired", "This server requires a signed-in account.").ToString();
+    }
+#endif
+}
+
+void AMythicGameMode::FailCharacterLogin(APlayerController *Player, const FText &Reason) {
+    if (!Player) {
+        return;
+    }
+    if (Player->IsLocalController()) {
+        // Nothing removes a local player, so its pawn stays in play without an identity until the session ends.
+        UE_LOG(MythSaveLoad, Error, TEXT("MythicGameMode: %s plays on without a character, so creatures and encounters ignore its pawn %s. %s"),
+               *GetNameSafe(Player), *GetNameSafe(Player->GetPawn()), *Reason.ToString());
+        return;
+    }
+    UE_LOG(MythSaveLoad, Error, TEXT("MythicGameMode: removing %s. %s"), *GetNameSafe(Player), *Reason.ToString());
+    // A refusal can arrive inside PostLogin, and the engine still reads the new controller after it returns.
+    GetWorldTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(
+        this, [this, WeakPlayer = TWeakObjectPtr<APlayerController>(Player), Reason]() {
+            RemovePlayer(WeakPlayer.Get(), Reason);
+        }));
+}
+
+bool AMythicGameMode::RemovePlayer(APlayerController *Player, const FText &Reason) {
+    if (!Player || !GameSession || !Cast<UNetConnection>(Player->Player)) {
+        return false;
+    }
+    Player->ClientReturnToMainMenuWithTextReason(Reason);
+    return GameSession->KickPlayer(Player, Reason);
 }
 
 void AMythicGameMode::HandleSeamlessTravelPlayer(AController*& Controller) {
@@ -270,7 +332,7 @@ void AMythicGameMode::HandleAutosaveTimer() {
     if (GameState) {
         for (APlayerState *PS : GameState->PlayerArray) {
             if (PS) {
-                SaveSys->SaveCharacter(PS, GetCharacterSlotForPlayer(PS));
+                SaveSys->SaveCharacter(PS, SaveSys->ResolveCharacterSlotForPlayer(PS));
             }
         }
     }
@@ -279,22 +341,4 @@ void AMythicGameMode::HandleAutosaveTimer() {
 UMythicSaveGameSubsystem *AMythicGameMode::GetSaveSubsystem() const {
     UGameInstance *GI = GetGameInstance();
     return GI ? GI->GetSubsystem<UMythicSaveGameSubsystem>() : nullptr;
-}
-
-FString AMythicGameMode::GetCharacterSlotForPlayer(const APlayerState *PS) const {
-    if (const AMythicPlayerState *MythPS = Cast<AMythicPlayerState>(PS)) {
-        const FString &Persistent = MythPS->GetPersistentCharacterId();
-        if (!Persistent.IsEmpty()) {
-            return Persistent;
-        }
-    }
-
-    FString StableId;
-    if (PS) {
-        const FUniqueNetIdRepl &NetId = PS->GetUniqueId();
-        if (NetId.IsValid()) {
-            StableId = NetId->ToString();
-        }
-    }
-    return UMythicSaveGameSubsystem::ResolvePerPlayerCharacterSlot(StableId);
 }

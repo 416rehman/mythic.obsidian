@@ -37,6 +37,17 @@ UMythicAttributeSet::GetBoundedAttributePairs() const {
     return {};
 }
 
+TConstArrayView<FGameplayAttribute>
+UMythicAttributeSet::GetStateAttributes() const {
+    return {};
+}
+
+bool UMythicAttributeSet::IsStateAttribute(
+    const FGameplayAttribute &Attribute) const {
+    return FindBoundedPairByCurrent(Attribute) != nullptr
+        || GetStateAttributes().Contains(Attribute);
+}
+
 const FMythicBoundedAttributePair *
 UMythicAttributeSet::FindBoundedPairByCurrent(
     const FGameplayAttribute &Attribute) const {
@@ -79,24 +90,66 @@ float UMythicAttributeSet::ReadEffectiveMaximum(
         Pair, Pair.MaximumAttribute.GetNumericValue(this));
 }
 
-void UMythicAttributeSet::PreAttributeChange(
-    const FGameplayAttribute &Attribute, float &NewValue) {
-    Super::PreAttributeChange(Attribute, NewValue);
+float UMythicAttributeSet::ApplyClampRule(
+    const float Value, const float Clamped, const TCHAR *Reason,
+    FName *OutReason) {
+    const bool bBothNaN = FMath::IsNaN(Value) && FMath::IsNaN(Clamped);
+    if (OutReason && Clamped != Value && !bBothNaN) {
+        *OutReason = FName(Reason);
+    }
+    return Clamped;
+}
+
+float UMythicAttributeSet::ClampCurrentValue(
+    const FGameplayAttribute &Attribute, const float Evaluated,
+    FName *OutReason) const {
+    if (OutReason) {
+        *OutReason = NAME_None;
+    }
 
     if (const FMythicBoundedAttributePair *Pair =
             FindBoundedPairByMaximum(Attribute)) {
-        NewValue = SanitizeMaximum(*Pair, NewValue);
-        return;
+        const float MaximumFloor = SanitizeFloor(Pair->MaximumFloor);
+        if (!FMath::IsFinite(Evaluated)) {
+            return ApplyClampRule(Evaluated, MaximumFloor, TEXT("not finite"),
+                                  OutReason);
+        }
+        return ApplyClampRule(Evaluated, SanitizeMaximum(*Pair, Evaluated),
+                              MaximumFloor == 0.0f ? TEXT("non-negative")
+                                                   : TEXT("floor"),
+                              OutReason);
     }
     if (const FMythicBoundedAttributePair *Pair =
             FindBoundedPairByCurrent(Attribute)) {
         const float CurrentFloor = SanitizeFloor(Pair->CurrentFloor);
         const float Maximum =
             FMath::Max(ReadEffectiveMaximum(*Pair), CurrentFloor);
-        NewValue = FMath::IsFinite(NewValue)
-            ? FMath::Clamp(NewValue, CurrentFloor, Maximum)
-            : CurrentFloor;
+        if (!FMath::IsFinite(Evaluated)) {
+            return ApplyClampRule(Evaluated, CurrentFloor, TEXT("not finite"),
+                                  OutReason);
+        }
+        const float Clamped =
+            FMath::Clamp(Evaluated, CurrentFloor, Maximum);
+        if (Evaluated > Maximum) {
+            if (OutReason) {
+                *OutReason = FName(*FString::Printf(
+                    TEXT("max %s"), *Pair->MaximumAttribute.GetName()));
+            }
+            return Clamped;
+        }
+        return ApplyClampRule(Evaluated, Clamped,
+                              CurrentFloor == 0.0f ? TEXT("non-negative")
+                                                   : TEXT("floor"),
+                              OutReason);
     }
+    return Evaluated;
+}
+
+void UMythicAttributeSet::PreAttributeChange(
+    const FGameplayAttribute &Attribute, float &NewValue) {
+    Super::PreAttributeChange(Attribute, NewValue);
+
+    NewValue = ClampCurrentValue(Attribute, NewValue, nullptr);
 }
 
 void UMythicAttributeSet::PreAttributeBaseChange(
@@ -138,6 +191,23 @@ void UMythicAttributeSet::ReconcileBoundedAttribute(
         return;
     }
 
+    UAbilitySystemComponent *AbilitySystem =
+        GetOwningAbilitySystemComponent();
+    if (AbilitySystem && !AbilitySystem->IsOwnerActorAuthoritative()) {
+        // The server owns this value, and the effect that raised its maximum
+        // can arrive after it. Writing a clamp here would outlive that effect,
+        // so only an aggregator re-evaluates the replicated base. Without one,
+        // the server's clamped value arrives in the same bunch as the maximum.
+        if (bMaximumChanged) {
+            if (const FGameplayAttributeData *Data =
+                    ResolveAttributeData(Pair.CurrentAttribute, *this)) {
+                AbilitySystem->SetBaseAttributeValueFromReplication(
+                    Pair.CurrentAttribute, *Data, *Data);
+            }
+        }
+        return;
+    }
+
     const float CurrentFloor = SanitizeFloor(Pair.CurrentFloor);
     const float Maximum =
         FMath::Max(ReadEffectiveMaximum(Pair), CurrentFloor);
@@ -152,9 +222,7 @@ void UMythicAttributeSet::ReconcileBoundedAttribute(
         return;
     }
 
-    UAbilitySystemComponent *AbilitySystem =
-        GetOwningAbilitySystemComponent();
-    if (AbilitySystem && AbilitySystem->IsOwnerActorAuthoritative()) {
+    if (AbilitySystem) {
         float BaseValue = AbilitySystem->GetNumericAttributeBase(
             Pair.CurrentAttribute);
         if (!FMath::IsFinite(BaseValue)) {
@@ -172,14 +240,6 @@ void UMythicAttributeSet::ReconcileBoundedAttribute(
         // PreAttributeChange then clamps the effective value exactly once.
         AbilitySystem->SetNumericAttributeBase(
             Pair.CurrentAttribute, BaseValue);
-    }
-    else if (AbilitySystem) {
-        // Replication/prediction may repair the evaluated client value, but
-        // must never author or destroy a client-side base contribution.
-        float LocalValue = FMath::IsFinite(Current)
-            ? FMath::Clamp(Current, CurrentFloor, Maximum)
-            : CurrentFloor;
-        Pair.CurrentAttribute.SetNumericValueChecked(LocalValue, this);
     }
     else if (FGameplayAttributeData *Data =
                  ResolveAttributeData(Pair.CurrentAttribute, *this)) {

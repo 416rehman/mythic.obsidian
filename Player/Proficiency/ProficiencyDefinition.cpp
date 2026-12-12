@@ -59,7 +59,8 @@ FPrimaryAssetId UProficiencyDefinition::GetPrimaryAssetId() const {
 }
 
 const UMythicStatDefinition *UProficiencyDefinition::GetProgressStatDefinition() const {
-    return ProgressStat.GetAsset();
+    // A definition loaded without its Runtime bundle, as registry lookups and tools load it, has no stat in memory yet.
+    return ProgressStat.Asset.LoadSynchronous();
 }
 
 FGameplayAttribute UProficiencyDefinition::GetProgressAttribute() const {

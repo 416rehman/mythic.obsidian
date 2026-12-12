@@ -110,12 +110,12 @@ struct MYTHIC_API FMythicCombatPresentationProjectionRules {
      * UMythicCombatSettings fallback until their combat domain supplies a canonical cadence provider.
      */
     static FMythicCombatPressureSnapshot BuildAuthorityPressureSnapshot(
-        const UObject *WorldContext, AActor *Actor,
-        UAbilitySystemComponent *AbilitySystem);
+        const UObject *WorldContext, const AActor *Actor,
+        const UAbilitySystemComponent *AbilitySystem);
 
     /** Samples the authority combat level for an exact actor; disclosure remains a separate caller permission. */
     static int32 ResolveAuthorityCombatLevel(
-        AActor *Actor, const UAbilitySystemComponent *AbilitySystem);
+        const AActor *Actor, const UAbilitySystemComponent *AbilitySystem);
 
     /** Computes sustained-offense times effective-survivability pressure, or zero for an incomplete sample. */
     static double ComputeEffectivePressure(const FMythicCombatPressureSnapshot &Snapshot);

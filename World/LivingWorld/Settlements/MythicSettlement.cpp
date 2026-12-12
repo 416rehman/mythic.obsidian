@@ -13,6 +13,10 @@
 
 AMythicSettlement::AMythicSettlement() {
     PrimaryActorTick.bCanEverTick = false;
+#if WITH_EDITORONLY_DATA
+    // Settlements anchor the danger map and the LivingWorld, so they register at world start, not when streamed in.
+    bIsSpatiallyLoaded = false;
+#endif
 
     BoundarySpline = CreateDefaultSubobject<USplineComponent>(TEXT("BoundarySpline"));
     BoundarySpline->SetClosedLoop(true);

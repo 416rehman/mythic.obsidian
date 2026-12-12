@@ -20,6 +20,7 @@
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
@@ -53,12 +54,7 @@
 namespace {
 /** Bump on any change to a section's format. Another version is refused before the live world is torn down. */
 constexpr int32 LivingWorldSaveVersion = 6;
-constexpr float EncounterRecoverySeconds = 32.0f;
 constexpr int32 MaxRecentEncounters = 256;
-
-float DecayEncounterStrain(float Strain, double Elapsed) {
-    return FMath::Max(0.0f, Strain - static_cast<float>(FMath::Max(0.0, Elapsed)) / EncounterRecoverySeconds);
-}
 
 FMythicEntityId GetEncounterEntityId(const AActor &Actor) {
     const auto *Presentation = Actor.FindComponentByClass<UMythicEntityPresentationComponent>();
@@ -352,9 +348,10 @@ void UMythicLivingWorldSubsystem::RecordEncounterDamage(AActor &Source, AActor &
     }
 
     const double Now = World->GetTimeSeconds();
-    const auto AddStrain = [this, Now](const FMythicEntityId &Entity, float Amount) {
+    const FMythicEncounterTuning &Tuning = MythicEncounter::GetTuning();
+    const auto AddStrain = [this, Now, &Tuning](const FMythicEntityId &Entity, float Amount) {
         if (FRecentEncounter *Existing = RecentEncounters.Find(Entity)) {
-            Existing->Strain = FMath::Min(1.0f, DecayEncounterStrain(Existing->Strain, Now - Existing->UpdatedAt) + Amount);
+            Existing->Strain = FMath::Min(1.0f, MythicEncounter::DecayStrain(Existing->Strain, Now - Existing->UpdatedAt, Tuning) + Amount);
             Existing->UpdatedAt = Now;
             return;
         }
@@ -372,8 +369,8 @@ void UMythicLivingWorldSubsystem::RecordEncounterDamage(AActor &Source, AActor &
         RecentEncounters.Add(Entity, FRecentEncounter{Amount, Now});
     };
     const float DamageShare = FMath::Min(1.0f, HealthLostFraction);
-    AddStrain(SourceId, 0.07f + 0.16f * DamageShare + (bLethal ? 0.12f : 0.0f));
-    AddStrain(VictimId, 0.10f + 0.43f * DamageShare);
+    AddStrain(SourceId, MythicEncounter::AttackerStrain(DamageShare, bLethal, Tuning));
+    AddStrain(VictimId, MythicEncounter::VictimStrain(DamageShare, Tuning));
 
     if (const auto *Animal = Cast<AMythicCreatureCharacter>(&Victim); Animal && Animal->GetCreatureMassHandle().IsSet()) {
         if (auto *Mass = World->GetSubsystem<UMassEntitySubsystem>()) {
@@ -383,7 +380,7 @@ void UMythicLivingWorldSubsystem::RecordEncounterDamage(AActor &Source, AActor &
                 const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
                 auto *Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
                 if (Identity && Identity->EntityId == VictimId && Creature && Creature->PackId != 0) {
-                    Creature->HerdThreat = FMath::Min(1.0f, Creature->HerdThreat + 0.25f + 0.55f * DamageShare);
+                    Creature->HerdThreat = FMath::Min(1.0f, Creature->HerdThreat + MythicEncounter::HerdThreatFromWound(DamageShare, Tuning));
                 }
             }
         }
@@ -396,7 +393,7 @@ float UMythicLivingWorldSubsystem::ReadRecentEncounterStrain(const AActor &Actor
         return 0.0f;
     }
     const FRecentEncounter *Recent = RecentEncounters.Find(GetEncounterEntityId(Actor));
-    return Recent ? DecayEncounterStrain(Recent->Strain, World->GetTimeSeconds() - Recent->UpdatedAt) : 0.0f;
+    return Recent ? MythicEncounter::DecayStrain(Recent->Strain, World->GetTimeSeconds() - Recent->UpdatedAt, MythicEncounter::GetTuning()) : 0.0f;
 }
 
 TConstArrayView<const FMythicCreatureSpeciesRow *> UMythicLivingWorldSubsystem::FindWildCreatureSpecies(EMythicBiome Biome) const {
@@ -626,26 +623,29 @@ void UMythicLivingWorldSubsystem::RegisterSettlement(AMythicSettlement *Settleme
     FScopeLock Lock(&SimulationLock);
 
     const int32 SettlementId = SettlementRegistry->RegisterSettlement(Settlement);
-
-    if (SettlementId != INDEX_NONE && TerritoryGrid && FactionDB) {
-        const FMythicSettlementData *Data = SettlementRegistry->GetSettlementData(SettlementId);
-        if (Data && Data->GoverningFaction.IsValid()) {
-            for (const FMythicCellCoord &Cell : Data->RasterizedCells) {
-                TerritoryGrid->SetCellInfluence(Cell, Data->GoverningFaction, 1.0f);
-            }
-
-            FMythicFactionData *FactionData = FactionDB->GetFactionMutable(Data->GoverningFaction);
-            if (FactionData) {
-                FactionData->ControlledCellCount += Data->RasterizedCells.Num();
-            }
-
-            TerritoryGrid->CommitWrites();
-            FactionDB->CommitWrites();
-
-            UE_LOG(LogMythLivingWorld, Log, TEXT("Settlement '%s' seeded %d cells for faction %d."),
-                   *Data->DisplayName.ToString(), Data->RasterizedCells.Num(), Data->GoverningFaction.Index);
-        }
+    if (SettlementId == INDEX_NONE || !TerritoryGrid) {
+        return;
     }
+
+    const FMythicSettlementData *Data = SettlementRegistry->GetSettlementData(SettlementId);
+    if (FactionDB && Data && Data->GoverningFaction.IsValid()) {
+        for (const FMythicCellCoord &Cell : Data->RasterizedCells) {
+            TerritoryGrid->SetCellInfluence(Cell, Data->GoverningFaction, 1.0f);
+        }
+
+        FMythicFactionData *FactionData = FactionDB->GetFactionMutable(Data->GoverningFaction);
+        if (FactionData) {
+            FactionData->ControlledCellCount += Data->RasterizedCells.Num();
+        }
+
+        FactionDB->CommitWrites();
+
+        UE_LOG(LogMythLivingWorld, Log, TEXT("Settlement '%s' seeded %d cells for faction %d."),
+               *Data->DisplayName.ToString(), Data->RasterizedCells.Num(), Data->GoverningFaction.Index);
+    }
+
+    // A capital anchors the danger map whether or not it has a governor, so every registration publishes.
+    TerritoryGrid->CommitWrites();
 }
 
 void UMythicLivingWorldSubsystem::TransferSettlement(int32 SettlementId, FMythicFactionId NewFaction) {
@@ -1586,6 +1586,11 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
 
         if (!Ar.IsError() && SettlementRegistry) {
             SettlementRegistry->Serialize(Ar);
+        }
+
+        // The grid published its danger anchors before the registry restored conquered governors.
+        if (!Ar.IsError() && TerritoryGrid) {
+            TerritoryGrid->CommitWrites();
         }
 
         if (!Ar.IsError()) {

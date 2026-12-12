@@ -104,6 +104,9 @@ protected:
 
     virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const override;
 
+    /** Each track's capacity is written by its proficiency definition, so it is state, not a stat. */
+    virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override;
+
 public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Proficiencies, CombatProficiency);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Proficiencies, CombatProficiencyMax);

@@ -64,6 +64,17 @@ public:
 
     virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
 
+    /**
+     * The value GAS stores for an evaluated attribute. PreAttributeChange stores exactly this, so a reader can
+     * reproduce the stored value without writing it. OutReason, when given, names the rule that changed the value,
+     * such as "probability" or "max MaxHealth", and is NAME_None when the value is unchanged. PreAttributeChange
+     * passes none, so a clamp on that hot path builds no name.
+     */
+    virtual float ClampCurrentValue(const FGameplayAttribute &Attribute, float Evaluated, FName *OutReason) const;
+
+    /** True when the base is runtime state the game writes (a gauge, a buildup, progress), not a stat. */
+    bool IsStateAttribute(const FGameplayAttribute &Attribute) const;
+
     virtual void PreAttributeBaseChange(const FGameplayAttribute &Attribute, float &NewValue) const override;
 
     virtual void PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) override;
@@ -73,6 +84,12 @@ public:
 protected:
     /** Returns this concrete set's bounded pairs. Derived sets must use generated typed attribute accessors. */
     virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const;
+
+    /** State attributes beyond the Current side of each bounded pair, which is always state. */
+    virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const;
+
+    /** Returns Clamped. Writes Reason to OutReason, if given, when Clamped differs from Value. */
+    static float ApplyClampRule(float Value, float Clamped, const TCHAR *Reason, FName *OutReason);
 
     const FMythicBoundedAttributePair *FindBoundedPairByCurrent(
         const FGameplayAttribute &Attribute) const;
