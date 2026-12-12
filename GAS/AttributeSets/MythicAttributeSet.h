@@ -4,8 +4,13 @@
 #include "AttributeSet.h"
 #include "MythicAttributeSet.generated.h"
 
+// Constructing a GAS descriptor copies the field name into a string, even for an equality check.
 #define ATTRIBUTE_ACCESSORS(ClassName, PropertyName) \
-GAMEPLAYATTRIBUTE_PROPERTY_GETTER(ClassName, PropertyName) \
+static const FGameplayAttribute &Get##PropertyName##Attribute() { \
+    static const FGameplayAttribute Descriptor(FindFieldChecked<FProperty>( \
+        ClassName::StaticClass(), GET_MEMBER_NAME_CHECKED(ClassName, PropertyName))); \
+    return Descriptor; \
+} \
 GAMEPLAYATTRIBUTE_VALUE_GETTER(PropertyName) \
 GAMEPLAYATTRIBUTE_VALUE_SETTER(PropertyName) \
 GAMEPLAYATTRIBUTE_VALUE_INITTER(PropertyName)
@@ -58,10 +63,6 @@ public:
 
     virtual void InitFromMetaDataTable(const UDataTable *DataTable) override;
 
-    virtual void PostNetReceive() override;
-
-    virtual void PostRepNotifies() override;
-
     virtual void PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) override;
 
     /**
@@ -98,6 +99,8 @@ protected:
         const FGameplayAttribute &Attribute) const;
 
 private:
+    friend class FMythicArchAttributeMetadataTest;
+
     static float SanitizeFloor(float Floor);
     static float SanitizeMaximum(
         const FMythicBoundedAttributePair &Pair, float Value);
@@ -106,7 +109,6 @@ private:
     void ReconcileBoundedAttribute(
         const FMythicBoundedAttributePair &Pair,
         bool bMaximumChanged);
-    void ReconcileAllBoundedAttributesInternal();
 
     bool bReconcilingBoundedAttributes = false;
 };

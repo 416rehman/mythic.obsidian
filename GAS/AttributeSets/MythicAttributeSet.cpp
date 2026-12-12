@@ -267,48 +267,21 @@ void UMythicAttributeSet::ReconcileBoundedAttribute(
         Pair.CurrentAttribute.GetNumericValue(this), Maximum);
 }
 
-void UMythicAttributeSet::ReconcileAllBoundedAttributesInternal() {
+void UMythicAttributeSet::ReconcileAllBoundedAttributes() {
     if (bReconcilingBoundedAttributes) {
         return;
     }
 
     TGuardValue<bool> ReentryGuard(bReconcilingBoundedAttributes, true);
-    TSet<FGameplayAttribute> SeenCurrentAttributes;
-    TSet<FGameplayAttribute> SeenMaximumAttributes;
-    for (const FMythicBoundedAttributePair &Pair :
-         GetBoundedAttributePairs()) {
-        const bool bUnique =
-            !SeenCurrentAttributes.Contains(Pair.CurrentAttribute)
-            && !SeenMaximumAttributes.Contains(Pair.MaximumAttribute);
-        if (!ensureMsgf(bUnique,
-                        TEXT("%s declares a duplicate bounded attribute pair."),
-                        *GetClass()->GetPathName())) {
-            continue;
-        }
-        SeenCurrentAttributes.Add(Pair.CurrentAttribute);
-        SeenMaximumAttributes.Add(Pair.MaximumAttribute);
+    for (const FMythicBoundedAttributePair &Pair : GetBoundedAttributePairs()) {
         ReconcileBoundedAttribute(Pair, false);
     }
-}
-
-void UMythicAttributeSet::ReconcileAllBoundedAttributes() {
-    ReconcileAllBoundedAttributesInternal();
 }
 
 void UMythicAttributeSet::InitFromMetaDataTable(
     const UDataTable *DataTable) {
     Super::InitFromMetaDataTable(DataTable);
-    ReconcileAllBoundedAttributesInternal();
-}
-
-void UMythicAttributeSet::PostNetReceive() {
-    Super::PostNetReceive();
-    ReconcileAllBoundedAttributesInternal();
-}
-
-void UMythicAttributeSet::PostRepNotifies() {
-    Super::PostRepNotifies();
-    ReconcileAllBoundedAttributesInternal();
+    ReconcileAllBoundedAttributes();
 }
 
 void UMythicAttributeSet::PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) {

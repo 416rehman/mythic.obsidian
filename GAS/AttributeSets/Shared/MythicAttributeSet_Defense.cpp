@@ -61,7 +61,7 @@ UMythicAttributeSet_Defense::GetBoundedAttributePairs() const {
 }
 
 TConstArrayView<FGameplayAttribute>
-UMythicAttributeSet_Defense::GetStateAttributes() const {
+UMythicAttributeSet_Defense::GetBuildupAttributes() {
     static const FGameplayAttribute Attributes[] = {
         GetBurnBuildupAttribute(), GetBleedBuildupAttribute(), GetPoisonBuildupAttribute(),
         GetSlowBuildupAttribute(), GetFreezeBuildupAttribute(), GetStunBuildupAttribute(),
@@ -80,23 +80,21 @@ void UMythicAttributeSet_Defense::PreAttributeChange(const FGameplayAttribute &A
 
 float UMythicAttributeSet_Defense::ClampCurrentValue(const FGameplayAttribute &Attribute, const float Evaluated,
                                                      FName *OutReason) const {
+    static const FGameplayAttribute Fractions[] = {
+        GetBurnResistanceAttribute(), GetBleedResistanceAttribute(), GetPoisonResistanceAttribute(),
+        GetSlowResistanceAttribute(), GetFreezeResistanceAttribute(), GetStunResistanceAttribute(),
+        GetWeakenResistanceAttribute(), GetTerrifyResistanceAttribute(),
+        GetDecreasedDamageFromEnemiesUnderStatusEffectsAttribute()
+    };
     const float Value = Super::ClampCurrentValue(Attribute, Evaluated, OutReason);
 
     if (Attribute == GetDodgeChanceAttribute()) {
         return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("probability"), OutReason);
     }
-    if (Attribute == GetBurnResistanceAttribute() || Attribute == GetBleedResistanceAttribute()
-        || Attribute == GetPoisonResistanceAttribute() || Attribute == GetSlowResistanceAttribute()
-        || Attribute == GetFreezeResistanceAttribute() || Attribute == GetStunResistanceAttribute()
-        || Attribute == GetWeakenResistanceAttribute() || Attribute == GetTerrifyResistanceAttribute()
-        || Attribute == GetDecreasedDamageFromEnemiesUnderStatusEffectsAttribute()) {
+    if (MakeConstArrayView(Fractions).Contains(Attribute)) {
         return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("fraction"), OutReason);
     }
-    if (Attribute == GetBurnBuildupAttribute() || Attribute == GetBleedBuildupAttribute()
-        || Attribute == GetPoisonBuildupAttribute() || Attribute == GetSlowBuildupAttribute()
-        || Attribute == GetFreezeBuildupAttribute() || Attribute == GetStunBuildupAttribute()
-        || Attribute == GetWeakenBuildupAttribute() || Attribute == GetTerrifyBuildupAttribute()
-        || Attribute == GetArmorAttribute()
+    if (GetBuildupAttributes().Contains(Attribute) || Attribute == GetArmorAttribute()
         || Attribute == GetIncomingDamageMultiplierAttribute() || Attribute == GetFallDamageTakenAttribute()) {
         return ApplyClampRule(Value, FMath::Max(0.0f, Value), TEXT("non-negative"), OutReason);
     }
@@ -396,7 +394,7 @@ float UMythicAttributeSet_Defense::ComputeBuildupAfterDecay(float Cur, float Dec
 }
 
 void UMythicAttributeSet_Defense::DecayAllBuildups(UAbilitySystemComponent *ASC, float DecayPerSecond, float DeltaSeconds) {
-    if (!ASC || DecayPerSecond <= 0.0f || DeltaSeconds <= 0.0f) {
+    if (!ASC || !ASC->IsOwnerActorAuthoritative() || DecayPerSecond <= 0.0f || DeltaSeconds <= 0.0f) {
         return;
     }
     const UMythicAttributeSet_Defense *Def = ASC->GetSet<UMythicAttributeSet_Defense>();
@@ -404,39 +402,25 @@ void UMythicAttributeSet_Defense::DecayAllBuildups(UAbilitySystemComponent *ASC,
         return;
     }
 
-    const TPair<FGameplayAttribute, float> Buildups[] = {
-        {GetBurnBuildupAttribute(), Def->GetBurnBuildup()},
-        {GetBleedBuildupAttribute(), Def->GetBleedBuildup()},
-        {GetPoisonBuildupAttribute(), Def->GetPoisonBuildup()},
-        {GetSlowBuildupAttribute(), Def->GetSlowBuildup()},
-        {GetFreezeBuildupAttribute(), Def->GetFreezeBuildup()},
-        {GetStunBuildupAttribute(), Def->GetStunBuildup()},
-        {GetWeakenBuildupAttribute(), Def->GetWeakenBuildup()},
-        {GetTerrifyBuildupAttribute(), Def->GetTerrifyBuildup()},
-    };
-    for (const TPair<FGameplayAttribute, float> &B : Buildups) {
-        if (B.Value > 0.0f) {
-            const float NewV = ComputeBuildupAfterDecay(B.Value, DecayPerSecond, DeltaSeconds);
-            if (NewV != B.Value) {
-                ASC->SetNumericAttributeBase(B.Key, NewV);
+    for (const FGameplayAttribute &Attribute : GetBuildupAttributes()) {
+        const float Current = Attribute.GetNumericValue(Def);
+        if (Current > 0.0f) {
+            const float Decayed = ComputeBuildupAfterDecay(Current, DecayPerSecond, DeltaSeconds);
+            if (Decayed != Current) {
+                ASC->SetNumericAttributeBase(Attribute, Decayed);
             }
         }
     }
 }
 
 void UMythicAttributeSet_Defense::ResetCcAndBuildupState() {
-    CcHardTrackStates.Reset();
-
-    if (UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent()) {
-        ASC->SetNumericAttributeBase(GetBurnBuildupAttribute(), 0.0f);
-        ASC->SetNumericAttributeBase(GetBleedBuildupAttribute(), 0.0f);
-        ASC->SetNumericAttributeBase(GetPoisonBuildupAttribute(), 0.0f);
-        ASC->SetNumericAttributeBase(GetSlowBuildupAttribute(), 0.0f);
-        ASC->SetNumericAttributeBase(GetFreezeBuildupAttribute(), 0.0f);
-        ASC->SetNumericAttributeBase(GetStunBuildupAttribute(), 0.0f);
-        ASC->SetNumericAttributeBase(GetWeakenBuildupAttribute(), 0.0f);
-        ASC->SetNumericAttributeBase(GetTerrifyBuildupAttribute(), 0.0f);
-
-        ASC->SetNumericAttributeBase(GetShieldAttribute(), 0.0f);
+    UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
+    if (!ASC || !ASC->IsOwnerActorAuthoritative()) {
+        return;
     }
+    CcHardTrackStates.Reset();
+    for (const FGameplayAttribute &Attribute : GetBuildupAttributes()) {
+        ASC->SetNumericAttributeBase(Attribute, 0.0f);
+    }
+    ASC->SetNumericAttributeBase(GetShieldAttribute(), 0.0f);
 }

@@ -15,6 +15,7 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GameplayTagContainer.h"
 #include "GameplayTagsManager.h"
 #include "Interfaces/IPluginManager.h"
@@ -657,6 +658,45 @@ bool FMythicArchUniqueIdsTest::RunTest(const FString &Parameters) {
                             Assets.Num(), Loaded, Distinct));
     Report.FailStaleEntries();
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchAttributeMetadataTest, "Mythic.Arch.GAS.AttributeMetadata",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicArchAttributeMetadataTest::RunTest(const FString &Parameters) {
+    const FGameplayAttribute &First = UMythicAttributeSet_Defense::GetBurnBuildupAttribute();
+    const FGameplayAttribute &Second = UMythicAttributeSet_Defense::GetBurnBuildupAttribute();
+    TestTrue(TEXT("native getters reuse a valid GAS descriptor"), First.IsValid() && &First == &Second);
+
+    const FName MythicPackage = MythicArchTests::MythicScriptPackage();
+    TArray<UClass *> Classes;
+    GetDerivedClasses(UMythicAttributeSet::StaticClass(), Classes, true);
+    int32 SetCount = 0;
+    int32 PairCount = 0;
+    for (UClass *Class : Classes) {
+        if (!MythicArchTests::IsLiveMythicNativeClass(Class, MythicPackage) || Class->HasAnyClassFlags(CLASS_Abstract)) {
+            continue;
+        }
+        ++SetCount;
+        const UMythicAttributeSet *Set = Class->GetDefaultObject<UMythicAttributeSet>();
+        TSet<const FProperty *> Seen;
+        for (const FMythicBoundedAttributePair &Pair : Set->GetBoundedAttributePairs()) {
+            ++PairCount;
+            for (const FGameplayAttribute *Attribute : {&Pair.CurrentAttribute, &Pair.MaximumAttribute}) {
+                const FProperty *Field = Attribute->GetUProperty();
+                if (!Field || !Class->IsChildOf(Field->GetOwnerClass())) {
+                    AddError(FString::Printf(TEXT("%s declares a bound outside its own set"), *Class->GetName()));
+                } else if (Seen.Contains(Field)) {
+                    AddError(FString::Printf(TEXT("%s uses %s more than once in its bounds"),
+                                             *Class->GetName(), *Field->GetName()));
+                } else {
+                    Seen.Add(Field);
+                }
+            }
+        }
+    }
+    AddInfo(FString::Printf(TEXT("Checked %d current and maximum pairs across %d attribute sets."), PairCount, SetCount));
+    return TestTrue(TEXT("the shipped sets have bounded attributes"), PairCount > 0);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchSettingsRegisteredTest, "Mythic.Arch.Settings.Registered",

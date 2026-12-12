@@ -9,6 +9,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "Serialization/BitWriter.h"
@@ -18,8 +19,12 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
+#include "HAL/PlatformTime.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Rewards/LootScaling.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicDeveloperSettings.h"
 #include "Tests/Combat/MythicTestEffects.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Combat/MythicAbilityWindowTestProbe.h"
@@ -146,6 +151,94 @@ bool FAbilityLootFractionTest::RunTest(const FString&) {
     TestEqual(TEXT("Crown cannot defeat a rune's no-drop rule"),FMythicLootScaling::ResolveDropCount(1,Bonus,1,0),0);
     Bonus.DropCountScale=1; Bonus.AbilityDropScale=100;
     TestEqual(TEXT("ability contribution is capped at25 percent"),FMythicLootScaling::ResolveDropCount(4,Bonus,1,1),5);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAttributeReadTest, "Mythic.Combat.Attributes.DescriptorReads",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FMythicAttributeReadTest::RunTest(const FString &) {
+    using FDefense = UMythicAttributeSet_Defense;
+    const FGameplayAttribute &Buildup = FDefense::GetBurnBuildupAttribute();
+    FProperty *Field = Buildup.GetUProperty();
+    if (!TestNotNull(TEXT("buildup resolves on the native class"), Field)) {
+        return false;
+    }
+    TestTrue(TEXT("the cached descriptor matches the current class"),
+             Field == FDefense::StaticClass()->FindPropertyByName(Field->GetFName()));
+    TestEqual(TEXT("the GAS name matches reflection"), Buildup.GetName(), Field->GetName());
+
+    int32 Reads = 0;
+    if (FParse::Value(FCommandLine::Get(), TEXT("MythicAttributeReads="), Reads) && Reads > 0) {
+        const FGameplayAttribute Compared(Field);
+        const auto Measure = [&](const TCHAR *Label, auto Read) {
+            int32 Matches = 0;
+            const uint64 Start = FPlatformTime::Cycles64();
+            for (int32 Index = 0; Index < Reads; ++Index) {
+                Matches += Read() == Compared;
+            }
+            const double Milliseconds = FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - Start);
+            TestEqual(Label, Matches, Reads);
+            AddInfo(FString::Printf(TEXT("%s, %d attribute comparisons in %.4f ms"), Label, Reads, Milliseconds));
+        };
+        Measure(TEXT("GAS construction from a cached field"), [Field] { return FGameplayAttribute(Field); });
+        Measure(TEXT("Mythic getter"), []() -> const FGameplayAttribute & { return FDefense::GetBurnBuildupAttribute(); });
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusAttributeTest, "Mythic.Combat.Attributes.StatusBuildup",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FMythicStatusAttributeTest::RunTest(const FString &) {
+    FAbilityCombatFixture Fixture;
+    UMythicAbilitySystemComponent *ASC = Fixture.Combatant();
+    ASC->SetIsReplicated(true);
+    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>());
+    const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    if (!TestNotNull(TEXT("defense is registered"), Defense) || !TestNotNull(TEXT("status registry exists"), Registry)) {
+        return false;
+    }
+    const float Amount = GetDefault<UMythicCombatSettings>()->StatusBuildupPerProc;
+    const float Rate = GetDefault<UMythicDeveloperSettings>()->StatusBuildupDecayPerSecond;
+    const float Interval = GetDefault<UMythicLifeComponent>()->RegenInterval;
+    if (!TestTrue(TEXT("shipped buildup decays"), Amount > 0 && Rate > 0 && Interval > 0)) {
+        return false;
+    }
+
+    TArray<FGameplayAttribute> Buildups;
+    for (const auto *Status : Registry->GetAllStatuses()) {
+        const FGameplayAttribute &Buildup = Status->BuildupAttribute;
+        if (!Buildup.IsValid()) {
+            continue;
+        }
+        TestTrue(*Buildup.GetName(), Defense->IsStateAttribute(Buildup));
+        TestEqual(TEXT("buildup cannot be negative"), Defense->ClampCurrentValue(Buildup, -Amount, nullptr), 0.0f);
+        TestEqual(TEXT("resistance is capped"),
+                  Defense->ClampCurrentValue(Status->ResistanceAttribute, 1.0f + Amount, nullptr), 1.0f);
+        ASC->ApplyGameplayEffectToSelf(AttributeEffect(Buildup, Amount), 1.0f, ASC->MakeEffectContext());
+        Buildups.Add(Buildup);
+    }
+    if (!TestTrue(TEXT("the registry supplies buildup attributes"), !Buildups.IsEmpty())) {
+        return false;
+    }
+    ASC->GetOwner()->SetRole(ROLE_AutonomousProxy);
+    ASC->CacheIsNetSimulated();
+    UMythicAttributeSet_Defense::DecayAllBuildups(ASC, Rate, Interval);
+    Defense->ResetCcAndBuildupState();
+    for (const FGameplayAttribute &Attribute : Buildups) {
+        TestEqual(*Attribute.GetName(), ASC->GetNumericAttribute(Attribute), Amount);
+    }
+    ASC->GetOwner()->SetRole(ROLE_Authority);
+    ASC->CacheIsNetSimulated();
+    UMythicAttributeSet_Defense::DecayAllBuildups(ASC, Rate, Interval);
+    const float Expected = FMath::Max(0.0f, Amount - Rate * Interval);
+    for (const FGameplayAttribute &Attribute : Buildups) {
+        TestEqual(*Attribute.GetName(), ASC->GetNumericAttribute(Attribute), Expected);
+    }
+    Defense->ResetCcAndBuildupState();
+    for (const FGameplayAttribute &Attribute : Buildups) {
+        TestEqual(*Attribute.GetName(), ASC->GetNumericAttribute(Attribute), 0.0f);
+    }
+    AddInfo(FString::Printf(TEXT("Checked %d status buildup attributes."), Buildups.Num()));
     return true;
 }
 

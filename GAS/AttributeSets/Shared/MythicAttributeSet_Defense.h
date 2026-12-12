@@ -243,9 +243,11 @@ public:
 protected:
     virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const override;
 
-    virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override;
+    virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override { return GetBuildupAttributes(); }
 
 private:
+    static TConstArrayView<FGameplayAttribute> GetBuildupAttributes();
+
     float ShieldBeforeChange = 0.0f;
 
     TMap<FGameplayTag, FMythicCcTrackState> CcHardTrackStates;
