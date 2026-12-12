@@ -19,11 +19,16 @@ public:
     int32 RegisterSettlement(AMythicSettlement *Settlement, bool *OutRestored = nullptr);
 
     void UnregisterSettlement(AMythicSettlement *Settlement);
+    void CommitWrites();
     void DetachForTravel();
 
 
     const FMythicSettlementData *GetSettlementData(int32 SettlementId) const;
-    FMythicSettlementData *GetMutableSettlementData(int32 SettlementId);
+    FORCEINLINE int32 SettlementAt(const FMythicCellCoord &Cell) const {
+        check(IsInGameThread());
+        return static_cast<uint32>(Cell.X) < static_cast<uint32>(Width) && static_cast<uint32>(Cell.Y) < static_cast<uint32>(Height)
+            ? CellToSettlement[Cell.Y * Width + Cell.X] : INDEX_NONE;
+    }
 
     const FMythicSettlementData *GetSettlementAtCell(const FMythicCellCoord &Cell) const;
 
@@ -31,7 +36,23 @@ public:
 
     void GetSettlementsForFaction(FMythicFactionId Faction, TArray<int32> &OutSettlementIds) const;
 
-    int32 GetSettlementCount() const { return Settlements.Num(); }
+    int32 GetSettlementCount() const { return ActiveIds.Num(); }
+    TConstArrayView<int32> GetActiveIds() const { return ActiveIds; }
+    /** Pin one publication across a game-thread batch including any nested town reads. */
+    class FReadScope {
+    public:
+        explicit FReadScope(const UMythicSettlementRegistry &Registry)
+            : Revision(Registry.GetPublicRevision()), Visiting(Registry.bVisiting, true) {}
+        FReadScope(const FReadScope &) = delete;
+        FReadScope &operator=(const FReadScope &) = delete;
+
+        const uint64 Revision;
+
+    private:
+        TGuardValue<bool> Visiting;
+    };
+
+    uint64 GetPublicRevision() const;
 
     void GetAllSettlementIds(TArray<int32> &OutIds) const;
 
@@ -84,9 +105,17 @@ private:
 
     TMap<int32, TWeakObjectPtr<AMythicSettlement>> SettlementActors;
 
-    TMap<FMythicCellCoord, int32> CellToSettlement;
+    // Only registration and restore change the layout. The worker never writes the cell index or the presentation rows.
+    int32 Width = 0;
+    int32 Height = 0;
+    TArray<int32> CellToSettlement;
+    TArray<int32> ActiveIds;
+    mutable TArray<FMythicSettlementData> ReadTowns;
+    mutable uint64 PublicRevision = 0;
+    mutable bool bVisiting = false;
 
-    TMap<FMythicFactionId, TArray<int32>> FactionSettlements;
+    friend class UMythicTerritoryGrid;
+    const FMythicSettlementData *GetSimulatedSettlement(int32 Id) const { return Settlements.Find(Id); }
 
     int32 NextSettlementId = 0;
 
@@ -108,13 +137,31 @@ private:
     };
 
     TMap<FSettlementKey, FDetachedSettlement> Detached;
-    mutable TTripleBuffer<TSet<FMythicEntityId>> PublishedOwners;
+    struct FShopState {
+        FMythicEntityId Owner;
+        TOptional<double> Vacancy;
+    };
+    struct FTownState {
+        FMythicFactionId Governor;
+        int32 ShopCount;
+    };
+    struct FSnapshot {
+        TArray<FTownState> Towns;
+        TArray<FShopState> Shops;
+        TSet<FMythicEntityId> Owners;
+    };
+    mutable TTripleBuffer<FSnapshot> Published;
+    TArray<TPair<int32, FMythicFactionId>> Conquests;
+    TArray<int32> Votes;
+    TOptional<float> CapitalWeight;
+    bool bDirty = false;
     bool bHasNPCOwners = false;
     double EarliestVacancy = TNumericLimits<double>::Max();
 
     static FSettlementKey KeyFor(const FMythicSettlementData &Data) { return {Data.CenterCell, Data.SettlementTag}; }
     void Detach(int32 SettlementId, FMythicSettlementData &Data);
-    void RefreshShopIndex();
+    void MarkChanged();
+    const FSnapshot &AdoptPublished() const;
     int32 ClearOwners(TFunctionRef<bool(const FMythicEntityId &)> ShouldClear);
 
     template <typename Visitor>

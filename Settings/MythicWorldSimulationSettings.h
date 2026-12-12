@@ -41,7 +41,7 @@ class MYTHIC_API UMythicWorldSimulationSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
-    /** Maximum nominations and permanent deaths applied per simulation step, at least one. Raise it for faster succession or lower it to spread large battles across more steps. */
+    /** Maximum nominations, settlement transfers and permanent deaths applied per simulation step, at least one. Raise it for faster succession or lower it to spread large battles across more steps. */
     UPROPERTY(Config, EditAnywhere, Category = "Population", meta = (ClampMin = "1"))
     int32 MaxPopulationCommandsPerTick;
 

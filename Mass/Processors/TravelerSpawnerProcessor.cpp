@@ -13,6 +13,7 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -109,8 +110,12 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         return;
     }
 
-    TArray<int32> AllSettlementIds;
-    LWS->CopyAllSettlementIds(AllSettlementIds);
+    const auto *Registry = LWS->GetSettlementRegistry();
+    if (!Registry) {
+        return;
+    }
+    const UMythicSettlementRegistry::FReadScope Towns(*Registry);
+    const auto AllSettlementIds = Registry->GetActiveIds();
     if (AllSettlementIds.Num() < 2) {
         return;
     }
@@ -126,10 +131,7 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
 
     const float OriginRadiusSq = FMath::Square(Settings->TravelerSpawnPlayerRadiusCells);
     for (int32 SettlementId : AllSettlementIds) {
-        FMythicSettlementData Data;
-        if (!LWS->CopySettlementById(SettlementId, Data)) {
-            continue;
-        }
+        const auto &Data = *Registry->GetSettlementData(SettlementId);
         if (!Data.GoverningFaction.IsValid()) {
             continue;
         }

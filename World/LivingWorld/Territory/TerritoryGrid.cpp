@@ -318,7 +318,7 @@ bool UMythicTerritoryGrid::RefreshDangerAnchors() {
     if (Settlements) {
         Settlements->GetAllSettlementIds(SettlementIds);
         for (const int32 Id : SettlementIds) {
-            const FMythicSettlementData *Data = Settlements->GetSettlementData(Id);
+            const FMythicSettlementData *Data = Settlements->GetSimulatedSettlement(Id);
             if (Data && Data->bIsCapital && !Data->RasterizedCells.IsEmpty()) {
                 CandidateCapitals.Add(FMythicDangerCapital{Id, Data->CenterCell, Data->GoverningFaction, Data->RasterizedCells.Num()});
             }
@@ -352,7 +352,7 @@ bool UMythicTerritoryGrid::RefreshDangerAnchors() {
         Anchor.Distance = FMath::Sqrt(static_cast<float>(Nearest)) * CellWorldSize;
     }
     for (const FMythicDangerCapital &Capital : Capitals) {
-        for (const FMythicCellCoord &Cell : Settlements->GetSettlementData(Capital.SettlementId)->RasterizedCells) {
+        for (const FMythicCellCoord &Cell : Settlements->GetSimulatedSettlement(Capital.SettlementId)->RasterizedCells) {
             if (IsValidCoord(Cell)) {
                 (*Field)[CoordToIndex(Cell)].bCapital = true;
             }

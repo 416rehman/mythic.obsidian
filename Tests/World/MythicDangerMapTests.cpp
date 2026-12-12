@@ -3,7 +3,10 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Async/Async.h"
 #include "Components/SplineComponent.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Engine/GameInstance.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -407,6 +410,66 @@ bool FMythicDangerMapRegistrationPublishesTest::RunTest(const FString &Parameter
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicTownPublicationTest,
+    "Mythic.LivingWorld.Settlement.Publication",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicTownPublicationTest::RunTest(const FString &Parameters) {
+    MythicDangerMapTest::FAuthority Server;
+    if (!Server.Open(*this)) {
+        return false;
+    }
+    const auto Home = Server.Nations[0];
+    const auto Next = Server.Nations[1];
+    const auto Third = Server.Nations[2];
+    const FMythicCellCoord Center(1, 1);
+    const int32 Id = Server.AddCapital(*this, TEXT("Settlement.IronHill"), Center, Home);
+    if (Id == INDEX_NONE) {
+        return false;
+    }
+    auto *Registry = Server.Living->GetSettlementRegistry();
+    TestEqual(TEXT("negative X never aliases the preceding row"), Registry->SettlementAt({-1, Center.Y}), INDEX_NONE);
+    TestEqual(TEXT("the first cell outside the grid is excluded"), Registry->SettlementAt({Server.Grid->GetWidth(), 0}), INDEX_NONE);
+    const uint64 Before = Registry->GetPublicRevision();
+    {
+        const UMythicSettlementRegistry::FReadScope Read(*Registry);
+        const auto *Pinned = Registry->GetSettlementAtCell(Center);
+        Async(EAsyncExecution::ThreadPool, [&, Registry] {
+            for (const auto Governor : {Next, Home, Next, Third}) {
+                Registry->TransferSettlement(Id, Governor, Server.Grid, Server.Factions, Server.Living->GetCausalFabric());
+                Registry->CommitWrites();
+            }
+        }).Get();
+        TestTrue(TEXT("nested reads preserve the entire publication"),
+                 Pinned && Pinned->GoverningFaction == Home && Registry->GetSettlementData(Id)->GoverningFaction == Home);
+    }
+    TestTrue(TEXT("the next read adopts the last of several transfers"),
+             Registry->GetSettlementAtCell(Center)->GoverningFaction == Third && Registry->GetPublicRevision() > Before);
+    const uint64 Current = Registry->GetPublicRevision();
+    Registry->CommitWrites();
+    TestEqual(TEXT("idle commits leave the public revision alone"), Registry->GetPublicRevision(), Current);
+
+    int32 Reads = 0;
+    if (FParse::Value(FCommandLine::Get(), TEXT("MythicSettlementReads="), Reads) && Reads > 0) {
+        int32 Hits = 0;
+        FMythicSettlementData Copy;
+        const double Start = FPlatformTime::Seconds();
+        for (int32 Index = 0; Index < Reads; ++Index) {
+            Hits += Server.Living->CopySettlementAtCell(Center, Copy);
+        }
+        const double Middle = FPlatformTime::Seconds();
+        for (int32 Index = 0; Index < Reads; ++Index) {
+            Hits -= Server.Living->IsSettlementCell(Center);
+        }
+        const double End = FPlatformTime::Seconds();
+        TestEqual(TEXT("membership and full reads agree"), Hits, 0);
+        AddInfo(FString::Printf(TEXT("Settlement reads=%d full_ms=%.4f membership_ms=%.4f"), Reads,
+                                (Middle - Start) * 1000., (End - Middle) * 1000.));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicDangerMapLoadRestoresGovernorTest,
     "Mythic.World.DangerMap.LoadRestoresGovernor",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -441,7 +504,14 @@ bool FMythicDangerMapLoadRestoresGovernorTest::RunTest(const FString &Parameters
     }
 
     Server.Living->TransferSettlement(CapitalId, Bandits);
-    Grid->CommitWrites();
+    const auto *Registry = Server.Living->GetSettlementRegistry();
+    TestTrue(TEXT("a request leaves the current publication intact"),
+             Registry->GetSettlementData(CapitalId)->GoverningFaction == Home);
+    TArray<uint8> Changed;
+    FMemoryWriter Checkpoint(Changed);
+    Server.Living->SaveLivingWorld(Checkpoint);
+    TestTrue(TEXT("the checkpoint drains the request before saving"),
+             !Checkpoint.IsError() && Registry->GetSettlementData(CapitalId)->GoverningFaction == Bandits);
     TestEqual(TEXT("once the bandits hold the capital their camp is home ground"),
               Grid->GetCellDangerTier(BanditCamp), EMythicDangerTier::Safe);
 

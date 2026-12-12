@@ -14,6 +14,7 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Groups/GroupTypes.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -85,9 +86,12 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
 
     UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid();
     UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase();
-    if (!Grid || !FactionDB) {
+    const auto *Registry = LWS->GetSettlementRegistry();
+    if (!Grid || !FactionDB || !Registry) {
         return;
     }
+    const UMythicSettlementRegistry::FReadScope Towns(*Registry);
+    const UMythicFactionDatabase::FReadScope Factions(*FactionDB);
 
     UMythicPersistentNPCRegistry *PersistentRegistry = LWS->GetPersistentNPCRegistry();
     if (!PersistentRegistry) {
@@ -184,21 +188,16 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 }
                 ConsideredCells.Add(CandidateCell);
 
-                FMythicSettlementData Settlement;
-                if (!LWS->CopySettlementAtCell(CandidateCell, Settlement) || !Settlement.GoverningFaction.IsValid()) {
+                const auto *Town = Registry->GetSettlementAtCell(CandidateCell);
+                if (!Town || Town->bIsHostileCamp) {
                     continue;
                 }
-                if (Settlement.bIsHostileCamp) {
+                const auto &Settlement = *Town;
+                const auto *Governor = Factions.Find(Settlement.GoverningFaction);
+                if (!Governor || !Governor->bAlive || Governor->Status != EMythicFactionStatus::Active) {
                     continue;
                 }
-
-                FMythicFactionData FactionData;
-                if (!FactionDB->GetFaction(Settlement.GoverningFaction, FactionData)) {
-                    continue;
-                }
-                if (!FactionData.bAlive || FactionData.Status != EMythicFactionStatus::Active) {
-                    continue;
-                }
+                const auto &FactionData = *Governor;
 
                 const uint32 ChanceSeed = FMythicNPCGenerator::GenerateNameHash(
                     Settlement.GoverningFaction.Index, CandidateCell, static_cast<int32>(GroupChanceSalt));

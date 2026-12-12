@@ -1347,7 +1347,7 @@ void UMythicCheatManager::MythLivingWorldTransferSettlement(int32 SettlementId, 
 
     LW->TransferSettlement(SettlementId, NewFaction);
 
-    UE_LOG(Myth, Warning, TEXT(">>> Settlement '%s' (ID=%d) transferred: %s -> %s"),
+    UE_LOG(Myth, Warning, TEXT(">>> Requested transfer of '%s' (ID=%d) from %s to %s"),
            *Data.DisplayName.ToString(),
            SettlementId,
            *OldFactionName,

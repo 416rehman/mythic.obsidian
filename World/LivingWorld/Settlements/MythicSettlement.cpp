@@ -121,6 +121,7 @@ void AMythicSettlement::BeginPlay() {
     SettlementData.DisplayName = SettlementName;
     SettlementData.MaxPopulationDensity = MaxPopulationDensity;
     SettlementData.SettlementTag = SettlementTag;
+    SettlementData.Shops = AuthoredShops;
     SettlementData.bIsCapital = bIsCapital;
     SettlementData.Economy = Economy;
     SettlementData.bIsHostileCamp = bIsHostileCamp;

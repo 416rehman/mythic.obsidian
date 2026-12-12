@@ -29,6 +29,7 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Activities/ActivityTypes.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "EngineUtils.h"
@@ -642,9 +643,9 @@ void AMythicAIController::TickIdleBehavior() {
     }
 
     if (DesireType == EMythicDesireType::Socialize) {
-        FMythicSettlementData Settlement;
-        if (LW && LW->CopySettlementAtCell(Grid->WorldToCell(MyPawn->GetActorLocation()), Settlement)) {
-            const FVector CenterLoc = Grid->CellToWorld(Settlement.CenterCell);
+        const auto *Towns = LW ? LW->GetSettlementRegistry() : nullptr;
+        if (const auto *Settlement = Towns ? Towns->GetSettlementAtCell(Grid->WorldToCell(MyPawn->GetActorLocation())) : nullptr) {
+            const FVector CenterLoc = Grid->CellToWorld(Settlement->CenterCell);
             if (FVector::DistSquared2D(MyPawn->GetActorLocation(), CenterLoc) > FMath::Square(IdleMoveAcceptanceRadius)
                 && GetMoveStatus() != EPathFollowingStatus::Moving) {
                 MoveToLocation(CenterLoc, IdleMoveAcceptanceRadius);
@@ -786,9 +787,9 @@ bool AMythicAIController::TickActivityBehavior(UMythicCognitiveBrainComponent *B
         bHasTargetLoc = true;
         break;
     case EMythicActivityTargetKind::SettlementCenter: {
-        FMythicSettlementData Settlement;
-        if (LW && LW->CopySettlementAtCell(LiveCell, Settlement)) {
-            TargetLoc = Grid->CellToWorld(Settlement.CenterCell);
+        const auto *Towns = LW ? LW->GetSettlementRegistry() : nullptr;
+        if (const auto *Settlement = Towns ? Towns->GetSettlementAtCell(LiveCell) : nullptr) {
+            TargetLoc = Grid->CellToWorld(Settlement->CenterCell);
             bHasTargetLoc = true;
         }
         break;

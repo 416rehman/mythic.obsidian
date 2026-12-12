@@ -78,7 +78,7 @@ void UMythicCausalFabric::BindWorld(UWorld *World) {
     }
 }
 
-uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death) {
+uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death, float SignificanceScale) {
     const bool bFrame = IsInGameThread() && Intake->World;
     Event.WorldTime = bFrame ? UMythicClockSubsystem::Now(*Intake->World) : Intake->SimulationTime;
     const auto *Rule = Intake->Rules->Find(Event.EventTag);
@@ -89,7 +89,7 @@ uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRa
         if (!Rule->bRequiresRuling) {
             Event.MoralVector = Rule->Vector;
         }
-        Event.Significance = Rule->Significance;
+        Event.Significance = FMath::Clamp(Rule->Significance * SignificanceScale, 0.f, 1.f);
         Event.Retention = Rule->Retention;
     }
     if (Death && bFrame) {
@@ -107,6 +107,16 @@ uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRa
         return 0;
     }
     return AppendEvent(Event);
+}
+
+void UMythicCausalFabric::QueueTransfer(int32 SettlementId, FMythicFactionId Governor) {
+    check(IsInGameThread() && Intake->World);
+    Intake->Frame.Time = UMythicClockSubsystem::Now(*Intake->World);
+    auto &Transfer = Intake->Frame.Commands.AddDefaulted_GetRef();
+    Transfer.Kind = FMythicPopulationCommand::EKind::Transfer;
+    Transfer.Faction = Governor;
+    Transfer.SettlementId = SettlementId;
+    Transfer.Time = Intake->Frame.Time;
 }
 
 void UMythicCausalFabric::NominateLeader(FMythicFactionId Faction, const FMythicEntityId &EntityId, float Score) {

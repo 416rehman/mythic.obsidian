@@ -255,6 +255,8 @@ bool FMythicClockShopSuccessionWaitsTest::RunTest(const FString &Parameters) {
         return false;
     }
     Town->SettlementTag = FGameplayTag::RequestGameplayTag(TEXT("Settlement.IronHill"));
+    const int32 Shop = Town->AuthoredShops.AddDefaulted();
+    Town->AuthoredShops[Shop].RequiredRole = TAG_NPC_ROLE_MERCHANT;
     Town->DispatchBeginPlay();
     TArray<int32> Ids;
     Registry->GetAllSettlementIds(Ids);
@@ -270,9 +272,6 @@ bool FMythicClockShopSuccessionWaitsTest::RunTest(const FString &Parameters) {
     const auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
     const auto OwnerId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Merchant).EntityId;
     const auto NextId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Successor).EntityId;
-    auto &Shops = Registry->GetMutableSettlementData(*Id)->Shops;
-    const int32 Shop = Shops.AddDefaulted();
-    Shops[Shop].RequiredRole = TAG_NPC_ROLE_MERCHANT;
     TestEqual(TEXT("the first merchant claims the shop"), Registry->ClaimVacantShop(*Id, OwnerId, TAG_NPC_ROLE_MERCHANT), Shop);
     Server.Clock->Restore(Server.Time->DayLengthSeconds);
     const double Death = Server.Clock->GetWorldTime();

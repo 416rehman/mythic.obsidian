@@ -122,13 +122,14 @@ private:
 
 /** Transient work carried by the same frame as the event, independent of history retention. */
 struct FMythicPopulationCommand {
-    enum class EKind : uint8 { Death, Nomination };
+    enum class EKind : uint8 { Death, Nomination, Transfer };
     FMythicEntityId EntityId;
     double Time;
     FMythicFactionId Faction;
     EKind Kind;
     FGameplayTag Role;
     float Score = 0.f;
+    int32 SettlementId = INDEX_NONE;
 };
 
 UCLASS()
@@ -138,7 +139,8 @@ class MYTHIC_API UMythicCausalFabric : public UObject {
 public:
     void Initialize(int32 InCapacity);
 
-    uint32 Submit(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr);
+    uint32 Submit(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr,
+                  float SignificanceScale = 1.f);
 
     void BindWorld(UWorld *World);
     FSimpleDelegate OnPausedFrame;
@@ -205,6 +207,7 @@ private:
     friend struct FMythicDeathFixture;
 #endif
     void CompactPublishedEvents();
+    void QueueTransfer(int32 SettlementId, FMythicFactionId Governor);
     void NominateLeader(FMythicFactionId Faction, const FMythicEntityId &EntityId, float Score);
     bool HasPendingNomination(const FMythicEntityId &EntityId) const;
     int32 ConsumePopulationCommands(int32 Budget, TFunctionRef<void(TConstArrayView<FMythicPopulationCommand>)> Visit);

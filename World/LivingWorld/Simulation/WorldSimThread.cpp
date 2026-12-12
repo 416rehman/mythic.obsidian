@@ -155,8 +155,7 @@ void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
         if (Step == EStep::RecordsOnly) {
             Fabric->CommitWrites();
             if (Applied) {
-                FactionDB->CommitWrites();
-                Fabric->ReleasePopulationCommands();
+                CommitPopulationChanges();
                 Lock.Unlock();
                 OnWorldSimCommitted.Broadcast(false);
             }
@@ -204,9 +203,20 @@ bool FMythicWorldSimThread::FlushPopulationCommands() {
     while (Count == MaxPopulationCommandsPerTick) {
         Count = ApplyPopulationCommands();
     }
-    FactionDB->CommitWrites();
-    Fabric->ReleasePopulationCommands();
+    CommitPopulationChanges();
     return true;
+}
+
+void FMythicWorldSimThread::CommitPopulationChanges() {
+    if (bTransferred && TerritoryGrid) {
+        TerritoryGrid->CommitWrites();
+        bTransferred = false;
+    }
+    FactionDB->CommitWrites();
+    if (SettlementRegistry) {
+        SettlementRegistry->CommitWrites();
+    }
+    Fabric->ReleasePopulationCommands();
 }
 
 int32 FMythicWorldSimThread::ApplyPopulationCommands() {
@@ -216,6 +226,13 @@ int32 FMythicWorldSimThread::ApplyPopulationCommands() {
         for (const auto &Command : Commands) {
             if (Command.Kind == FMythicPopulationCommand::EKind::Nomination) {
                 FactionDB->ReportLeaderCandidate(Command.Faction, Command.EntityId, Command.Score, &DeathTimes);
+                continue;
+            }
+            if (Command.Kind == FMythicPopulationCommand::EKind::Transfer) {
+                if (SettlementRegistry && Command.Faction.Index < Registered) {
+                    SettlementRegistry->TransferSettlement(Command.SettlementId, Command.Faction, TerritoryGrid, FactionDB, Fabric);
+                    bTransferred = true;
+                }
                 continue;
             }
             DeathTimes.Add(Command.EntityId, Command.Time);
@@ -260,11 +277,15 @@ void FMythicWorldSimThread::CommitAllSnapshots() {
     if (FactionDB) {
         FactionDB->CommitWrites();
     }
+    if (SettlementRegistry) {
+        SettlementRegistry->CommitWrites();
+    }
     if (Fabric) {
         Fabric->ReleasePopulationCommands();
     }
     if (TerritoryGrid) {
         TerritoryGrid->CommitWrites();
+        bTransferred = false;
     }
 }
 

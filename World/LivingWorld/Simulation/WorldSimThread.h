@@ -103,6 +103,8 @@ private:
 
     void CommitAllSnapshots();
     int32 ApplyPopulationCommands();
+    void CommitPopulationChanges();
+    bool bTransferred = false;
 
 
     void TickEconomy();

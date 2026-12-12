@@ -3,7 +3,7 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
-#include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "Net/UnrealNetwork.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
@@ -293,44 +293,41 @@ void AMythicLivingWorldReplicator::SyncProxies(UMythicLivingWorldSubsystem *Subs
         }
     }
 
-    {
-        TArray<int32> SettlementIds;
-        Subsystem->CopyAllSettlementIds(SettlementIds);
-
-        bool bSettlementsChanged = false;
-        for (const int32 SettlementId : SettlementIds) {
-            FMythicSettlementData SData;
-            if (!Subsystem->CopySettlementById(SettlementId, SData)) {
-                continue;
-            }
-
-            FMythicSettlementProxyItem *Proxy = SettlementProxies.Items.FindByPredicate(
-                [SettlementId](const FMythicSettlementProxyItem &P) { return P.SettlementId == SettlementId; });
-
-            if (!Proxy) {
-                FMythicSettlementProxyItem NewProxy;
-                NewProxy.SettlementId = SettlementId;
-                NewProxy.CenterCell = SData.CenterCell;
-                NewProxy.GoverningFaction = SData.GoverningFaction;
-                NewProxy.DisplayName = SData.DisplayName;
-                NewProxy.bIsCapital = SData.bIsCapital;
-                const int32 NewIdx = SettlementProxies.Items.Add(NewProxy);
-                SettlementProxies.MarkItemDirty(SettlementProxies.Items[NewIdx]);
-                bSettlementsChanged = true;
-            }
-            else if (Proxy->GoverningFaction.Index != SData.GoverningFaction.Index ||
-                     Proxy->bIsCapital != SData.bIsCapital ||
-                     Proxy->CenterCell != SData.CenterCell) {
-                Proxy->CenterCell = SData.CenterCell;
-                Proxy->GoverningFaction = SData.GoverningFaction;
-                Proxy->bIsCapital = SData.bIsCapital;
-                SettlementProxies.MarkItemDirty(*Proxy);
-                bSettlementsChanged = true;
-            }
-        }
-
-        if (bSettlementsChanged) {
+    const auto *Towns = Subsystem->GetSettlementRegistry();
+    if (!Towns) {
+        return;
+    }
+    const UMythicSettlementRegistry::FReadScope Read(*Towns);
+    if (SettlementRevision == Read.Revision) {
+        return;
+    }
+    SettlementRevision = Read.Revision;
+    const auto Ids = Towns->GetActiveIds();
+    auto &Items = SettlementProxies.Items;
+    int32 Index = 0;
+    for (int32 Id : Ids) {
+        while (Items.IsValidIndex(Index) && Items[Index].SettlementId < Id) {
+            Items.RemoveAt(Index, 1, EAllowShrinking::No);
             SettlementProxies.MarkArrayDirty();
         }
+        const auto &Data = *Towns->GetSettlementData(Id);
+        const bool bAdded = !Items.IsValidIndex(Index) || Items[Index].SettlementId != Id;
+        if (bAdded) {
+            Items.InsertDefaulted(Index);
+        }
+        auto &Proxy = Items[Index++];
+        if (bAdded || Proxy.GoverningFaction != Data.GoverningFaction || Proxy.CenterCell != Data.CenterCell
+            || Proxy.bIsCapital != Data.bIsCapital || !Proxy.DisplayName.IdenticalTo(Data.DisplayName)) {
+            Proxy.SettlementId = Id;
+            Proxy.CenterCell = Data.CenterCell;
+            Proxy.GoverningFaction = Data.GoverningFaction;
+            Proxy.bIsCapital = Data.bIsCapital;
+            Proxy.DisplayName = Data.DisplayName;
+            SettlementProxies.MarkItemDirty(Proxy);
+        }
+    }
+    if (Items.Num() > Index) {
+        Items.SetNum(Index, EAllowShrinking::No);
+        SettlementProxies.MarkArrayDirty();
     }
 }

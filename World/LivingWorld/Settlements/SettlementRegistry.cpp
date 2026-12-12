@@ -2,6 +2,7 @@
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "Engine/GameInstance.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -14,6 +15,13 @@ int32 UMythicSettlementRegistry::RegisterSettlement(AMythicSettlement *Settlemen
         return INDEX_NONE;
     }
 
+    if (!CapitalWeight.IsSet()) {
+        const auto *Living = GetTypedOuter<UMythicLivingWorldSubsystem>();
+        const auto *Settings = Living ? Living->GetSettings() : nullptr;
+        if (const auto *Tuning = Settings ? Settings->SettlementSettings.LoadSynchronous() : nullptr) {
+            CapitalWeight = Tuning->CapitalSignificanceMultiplier;
+        }
+    }
     FMythicSettlementData Data = Settlement->GetSettlementData();
     const FSettlementKey Key = KeyFor(Data);
     for (const auto &Pair : Settlements) {
@@ -39,16 +47,7 @@ int32 UMythicSettlementRegistry::RegisterSettlement(AMythicSettlement *Settlemen
     SettlementActors.Add(AssignedId, Settlement);
 
     const FMythicSettlementData &StoredData = Settlements[AssignedId];
-    for (const FMythicCellCoord &Cell : StoredData.RasterizedCells) {
-        if (!CellToSettlement.Contains(Cell)) {
-            CellToSettlement.Add(Cell, AssignedId);
-        }
-    }
-
-    FactionSettlements.FindOrAdd(StoredData.GoverningFaction).Add(AssignedId);
-    if (!bRestored && !StoredData.Shops.IsEmpty()) {
-        RefreshShopIndex();
-    }
+    RebuildIndices();
 
     UE_LOG(LogMythSettlement, Log, TEXT("Registered settlement '%s' (ID=%d, Faction=%d, Cells=%d)"),
            *StoredData.DisplayName.ToString(), AssignedId, StoredData.GoverningFaction.Index, StoredData.RasterizedCells.Num());
@@ -68,8 +67,7 @@ void UMythicSettlementRegistry::DetachForTravel() {
     }
     SettlementActors.Reset();
     Settlements.Reset();
-    CellToSettlement.Reset();
-    FactionSettlements.Reset();
+    RebuildIndices();
 }
 
 void UMythicSettlementRegistry::UnregisterSettlement(AMythicSettlement *Settlement) {
@@ -88,19 +86,14 @@ void UMythicSettlementRegistry::UnregisterSettlement(AMythicSettlement *Settleme
 }
 
 const FMythicSettlementData *UMythicSettlementRegistry::GetSettlementData(int32 SettlementId) const {
-    return Settlements.Find(SettlementId);
-}
-
-FMythicSettlementData *UMythicSettlementRegistry::GetMutableSettlementData(int32 SettlementId) {
-    return Settlements.Find(SettlementId);
+    AdoptPublished();
+    return ReadTowns.IsValidIndex(SettlementId) && ReadTowns[SettlementId].SettlementId != INDEX_NONE
+        ? &ReadTowns[SettlementId] : nullptr;
 }
 
 const FMythicSettlementData *UMythicSettlementRegistry::GetSettlementAtCell(const FMythicCellCoord &Cell) const {
-    const int32 *SettlementId = CellToSettlement.Find(Cell);
-    if (SettlementId) {
-        return Settlements.Find(*SettlementId);
-    }
-    return nullptr;
+    const int32 Id = SettlementAt(Cell);
+    return Id == INDEX_NONE ? nullptr : GetSettlementData(Id);
 }
 
 AMythicSettlement *UMythicSettlementRegistry::GetSettlementActor(int32 SettlementId) const {
@@ -112,35 +105,95 @@ AMythicSettlement *UMythicSettlementRegistry::GetSettlementActor(int32 Settlemen
 }
 
 void UMythicSettlementRegistry::GetSettlementsForFaction(FMythicFactionId Faction, TArray<int32> &OutSettlementIds) const {
-    const TArray<int32> *FactionList = FactionSettlements.Find(Faction);
-    if (FactionList) {
-        OutSettlementIds = *FactionList;
-    }
-    else {
-        OutSettlementIds.Reset();
+    AdoptPublished();
+    OutSettlementIds.Reset();
+    for (int32 Id : ActiveIds) {
+        if (ReadTowns[Id].GoverningFaction == Faction) {
+            OutSettlementIds.Add(Id);
+        }
     }
 }
 
 void UMythicSettlementRegistry::GetAllSettlementIds(TArray<int32> &OutIds) const {
-    Settlements.GetKeys(OutIds);
+    OutIds = ActiveIds;
 }
 
-void UMythicSettlementRegistry::RefreshShopIndex() {
-    TSet<FMythicEntityId> &Owners = PublishedOwners.GetWriteBuffer();
-    Owners.Reset();
+void UMythicSettlementRegistry::MarkChanged() {
+    bDirty = true;
+    if (IsInGameThread()) {
+        CommitWrites();
+    }
+}
+
+void UMythicSettlementRegistry::CommitWrites() {
+    if (!bDirty) {
+        return;
+    }
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicSettlement_Publish);
+    auto &View = Published.GetWriteBuffer();
+    View.Towns.Reset(ActiveIds.Num());
+    View.Shops.Reset();
+    View.Owners.Reset();
     EarliestVacancy = TNumericLimits<double>::Max();
-    ForEachShop([&](const FMythicShopSlot &Shop) {
-        if (Shop.bPlayerOwned) {
-            return;
+    const auto RecordOwner = [&](const FMythicShopSlot &Shop) {
+        if (!Shop.bPlayerOwned) {
+            if (Shop.OwnerEntityId.IsValid()) {
+                View.Owners.Add(Shop.OwnerEntityId);
+            } else if (Shop.VacatedTime.IsSet()) {
+                EarliestVacancy = FMath::Min(EarliestVacancy, Shop.VacatedTime.GetValue());
+            }
         }
-        if (Shop.OwnerEntityId.IsValid()) {
-            Owners.Add(Shop.OwnerEntityId);
-        } else if (Shop.VacatedTime.IsSet()) {
-            EarliestVacancy = FMath::Min(EarliestVacancy, Shop.VacatedTime.GetValue());
+    };
+    for (int32 Id : ActiveIds) {
+        const auto &Data = Settlements.FindChecked(Id);
+        View.Towns.Add({Data.GoverningFaction, Data.Shops.Num()});
+        for (const auto &Shop : Data.Shops) {
+            View.Shops.Add({Shop.OwnerEntityId, Shop.VacatedTime});
+            RecordOwner(Shop);
         }
-    });
-    bHasNPCOwners = !Owners.IsEmpty();
-    PublishedOwners.SwapWriteBuffers();
+    }
+    for (const auto &Pair : Detached) {
+        for (const auto &Shop : Pair.Value.Shops) {
+            RecordOwner(Shop);
+        }
+    }
+    bHasNPCOwners = !View.Owners.IsEmpty();
+    bDirty = false;
+    Published.SwapWriteBuffers();
+    if (IsInGameThread()) {
+        AdoptPublished();
+    }
+}
+
+const UMythicSettlementRegistry::FSnapshot &UMythicSettlementRegistry::AdoptPublished() const {
+    check(IsInGameThread());
+    if (bVisiting || !Published.IsDirty()) {
+        return Published.Read();
+    }
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicSettlement_Adopt);
+    const auto &View = Published.SwapAndRead();
+    check(View.Towns.Num() == ActiveIds.Num());
+    int32 Slot = 0;
+    for (int32 Index = 0; Index < ActiveIds.Num(); ++Index) {
+        auto &Data = ReadTowns[ActiveIds[Index]];
+        const auto &State = View.Towns[Index];
+        if (Data.GoverningFaction != State.Governor) {
+            Data.GoverningFaction = State.Governor;
+            ++PublicRevision;
+        }
+        check(Data.Shops.Num() == State.ShopCount);
+        for (auto &Shop : Data.Shops) {
+            const auto &Current = View.Shops[Slot++];
+            Shop.OwnerEntityId = Current.Owner;
+            Shop.VacatedTime = Current.Vacancy;
+        }
+    }
+    return View;
+}
+
+uint64 UMythicSettlementRegistry::GetPublicRevision() const {
+    AdoptPublished();
+    return PublicRevision;
 }
 
 void UMythicSettlementRegistry::HandleNPCDeaths(const TMap<FMythicEntityId, double> &Deaths) {
@@ -155,12 +208,13 @@ void UMythicSettlementRegistry::HandleNPCDeaths(const TMap<FMythicEntityId, doub
             if (DeathTime && *DeathTime >= 0.0 && FMath::IsFinite(*DeathTime)) {
                 Shop.OwnerEntityId.Reset();
                 Shop.VacatedTime = *DeathTime;
+                EarliestVacancy = FMath::Min(EarliestVacancy, *DeathTime);
                 bChanged = true;
             }
         }
     });
     if (bChanged) {
-        RefreshShopIndex();
+        MarkChanged();
     }
 }
 
@@ -168,17 +222,12 @@ void UMythicSettlementRegistry::TickShopSuccession(double CurrentWorldTime, doub
     if (CurrentWorldTime < EarliestVacancy + SuccessionDelay) {
         return;
     }
-    EarliestVacancy = TNumericLimits<double>::Max();
     ForEachShop([&](FMythicShopSlot &Shop) {
-        if (Shop.bPlayerOwned || Shop.OwnerEntityId.IsValid() || !Shop.VacatedTime.IsSet()) {
-            return;
-        }
-        if (CurrentWorldTime >= Shop.VacatedTime.GetValue() + SuccessionDelay) {
+        if (Shop.VacatedTime.IsSet() && CurrentWorldTime >= Shop.VacatedTime.GetValue() + SuccessionDelay) {
             Shop.VacatedTime.Reset();
-        } else {
-            EarliestVacancy = FMath::Min(EarliestVacancy, Shop.VacatedTime.GetValue());
         }
     });
+    MarkChanged();
 }
 
 bool UMythicSettlementRegistry::CanClaimShop(const FMythicShopSlot &Shop, const FGameplayTag &ClaimantRole) {
@@ -205,7 +254,7 @@ int32 UMythicSettlementRegistry::ClaimVacantShop(
             FMythicShopSlot &Shop = Data->Shops[Index];
             if (CanClaimShop(Shop, ClaimantRole)) {
                 Shop.OwnerEntityId = ClaimantEntityId;
-                RefreshShopIndex();
+                MarkChanged();
                 return Index;
             }
         }
@@ -215,7 +264,7 @@ int32 UMythicSettlementRegistry::ClaimVacantShop(
 
 bool UMythicSettlementRegistry::ReferencesEntityIdentity(const FMythicEntityId &EntityId) const {
     check(IsInGameThread());
-    return EntityId.IsValid() && PublishedOwners.SwapAndRead().Contains(EntityId);
+    return EntityId.IsValid() && AdoptPublished().Owners.Contains(EntityId);
 }
 
 int32 UMythicSettlementRegistry::ClearOwners(TFunctionRef<bool(const FMythicEntityId &)> ShouldClear) {
@@ -228,7 +277,7 @@ int32 UMythicSettlementRegistry::ClearOwners(TFunctionRef<bool(const FMythicEnti
         }
     });
     if (Cleared) {
-        RefreshShopIndex();
+        MarkChanged();
     }
     return Cleared;
 }
@@ -260,13 +309,8 @@ void UMythicSettlementRegistry::TransferSettlement(
         return;
     }
 
-    TArray<int32> *OldFactionList = FactionSettlements.Find(OldFaction);
-    if (OldFactionList) {
-        OldFactionList->Remove(SettlementId);
-    }
-    FactionSettlements.FindOrAdd(NewFaction).Add(SettlementId);
-
     Data->GoverningFaction = NewFaction;
+    MarkChanged();
 
     if (TerritoryGrid) {
         for (const FMythicCellCoord &Cell : Data->RasterizedCells) {
@@ -294,9 +338,8 @@ void UMythicSettlementRegistry::TransferSettlement(
         Event.PrimaryFaction = NewFaction;
         Event.SecondaryFaction = OldFaction;
         Event.Cell = Data->RasterizedCells[0];
-        Event.Significance = Data->bIsCapital ? 1.0f : 0.7f;
         Event.CategoryFlags = EMythicEventCategory::Territory;
-        CausalFabric->Submit(Event);
+        CausalFabric->Submit(Event, nullptr, nullptr, Data->bIsCapital ? CapitalWeight.Get(1.f) : 1.f);
     }
 
     UE_LOG(LogMythSettlement, Verbose, TEXT("Settlement %d transferred from faction %d to %d (%d cells)"),
@@ -309,34 +352,34 @@ void UMythicSettlementRegistry::TickConquest(UMythicTerritoryGrid *TerritoryGrid
         return;
     }
 
-    TArray<TPair<int32, FMythicFactionId>> Conquests;
-    for (const TPair<int32, FMythicSettlementData> &Pair : Settlements) {
-        const FMythicSettlementData &Data = Pair.Value;
+    Conquests.Reset();
+    Votes.SetNumZeroed(FMythicFactionId::InvalidIndex);
+    for (int32 SettlementId : ActiveIds) {
+        const auto &Data = Settlements.FindChecked(SettlementId);
         const int32 CellCount = Data.RasterizedCells.Num();
-        if (CellCount == 0) {
+        if (!CellCount) {
             continue;
         }
-
-        TMap<FMythicFactionId, int32> FactionCellCounts;
-        for (const FMythicCellCoord &Cell : Data.RasterizedCells) {
-            const FMythicFactionId Dom = TerritoryGrid->GetSimulatedDominantFaction(Cell);
-            if (Dom.IsValid()) {
-                FactionCellCounts.FindOrAdd(Dom)++;
-            }
-        }
-
         FMythicFactionId TopFaction;
         int32 TopCount = 0;
-        for (const TPair<FMythicFactionId, int32> &FC : FactionCellCounts) {
-            if (FC.Value > TopCount) {
-                TopCount = FC.Value;
-                TopFaction = FC.Key;
+        for (const auto &Cell : Data.RasterizedCells) {
+            const auto Faction = TerritoryGrid->GetSimulatedDominantFaction(Cell);
+            if (!Faction.IsValid()) {
+                continue;
+            }
+            const int32 Count = ++Votes[Faction.Index];
+            if (Count > TopCount || (Count == TopCount && Faction.Index < TopFaction.Index)) {
+                TopCount = Count;
+                TopFaction = Faction;
             }
         }
-
+        if (!TopCount) {
+            continue;
+        }
+        FMemory::Memzero(Votes.GetData(), Votes.Num() * sizeof(int32));
         if (TopFaction.IsValid() && TopFaction != Data.GoverningFaction
             && static_cast<float>(TopCount) / static_cast<float>(CellCount) > ConquestThreshold) {
-            Conquests.Add(TPair<int32, FMythicFactionId>(Pair.Key, TopFaction));
+            Conquests.Emplace(SettlementId, TopFaction);
         }
     }
 
@@ -468,26 +511,28 @@ void UMythicSettlementRegistry::Serialize(FArchive &Ar) {
     }
     Detached = MoveTemp(Restored);
     RebuildIndices();
-    RefreshShopIndex();
 }
 
 void UMythicSettlementRegistry::RebuildIndices() {
-    CellToSettlement.Reset();
-    FactionSettlements.Reset();
-
-    TArray<int32> OrderedIds;
-    Settlements.GetKeys(OrderedIds);
-    OrderedIds.Sort();
-
-    for (const int32 SettlementId : OrderedIds) {
-        const FMythicSettlementData &Data = Settlements[SettlementId];
-
-        for (const FMythicCellCoord &Cell : Data.RasterizedCells) {
-            if (!CellToSettlement.Contains(Cell)) {
-                CellToSettlement.Add(Cell, SettlementId);
+    check(IsInGameThread());
+    const auto *Living = GetTypedOuter<UMythicLivingWorldSubsystem>();
+    const auto *Grid = Living ? Living->GetTerritoryGrid() : nullptr;
+    Width = Grid ? Grid->GetWidth() : 0;
+    Height = Grid ? Grid->GetHeight() : 0;
+    CellToSettlement.Init(INDEX_NONE, Width * Height);
+    Settlements.GetKeys(ActiveIds);
+    ActiveIds.Sort();
+    ReadTowns.Reset(NextSettlementId);
+    ReadTowns.SetNum(NextSettlementId);
+    for (int32 Id : ActiveIds) {
+        auto &Data = ReadTowns[Id];
+        Data = Settlements.FindChecked(Id);
+        for (const auto &Cell : Data.RasterizedCells) {
+            if (Grid && Grid->IsValidCoord(Cell) && SettlementAt(Cell) == INDEX_NONE) {
+                CellToSettlement[Cell.Y * Width + Cell.X] = Id;
             }
         }
-
-        FactionSettlements.FindOrAdd(Data.GoverningFaction).Add(SettlementId);
     }
+    ++PublicRevision;
+    MarkChanged();
 }

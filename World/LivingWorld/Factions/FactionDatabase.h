@@ -448,6 +448,24 @@ public:
 
 
     /** Published queries run on the game thread. Workers take copies of the fields they need before launch. */
+    /** A game-thread batch holds one publication through nested reads. Row references expire with the scope. */
+    class FReadScope {
+    public:
+        explicit FReadScope(const UMythicFactionDatabase &Database)
+            : Rows(Database.AdoptPublished().Factions), Visiting(Database.bVisitingPublished, true) {}
+        FReadScope(const FReadScope &) = delete;
+        FReadScope &operator=(const FReadScope &) = delete;
+
+        const FMythicFactionData *Find(FMythicFactionId Id) const {
+            return Rows.IsValidIndex(Id.Index) ? &Rows[Id.Index] : nullptr;
+        }
+
+        TConstArrayView<FMythicFactionData> Rows;
+
+    private:
+        TGuardValue<bool> Visiting;
+    };
+
     bool GetFaction(FMythicFactionId Id, FMythicFactionData &OutData) const;
 
     TOptional<FMythicFactionPopulation> GetFactionPopulation(FMythicFactionId Id) const;

@@ -678,7 +678,11 @@ void UMythicLivingWorldSubsystem::RegisterSettlement(AMythicSettlement *Settleme
     bool bRestored = false;
     const int32 SettlementId = SettlementRegistry->RegisterSettlement(Settlement, &bRestored);
     // A restored town already contributes to the saved territory and faction counts.
-    if (SettlementId == INDEX_NONE || bRestored || !TerritoryGrid) {
+    if (SettlementId == INDEX_NONE || !TerritoryGrid) {
+        return;
+    }
+    if (bRestored) {
+        TerritoryGrid->CommitWrites();
         return;
     }
 
@@ -704,12 +708,11 @@ void UMythicLivingWorldSubsystem::RegisterSettlement(AMythicSettlement *Settleme
 }
 
 void UMythicLivingWorldSubsystem::TransferSettlement(int32 SettlementId, FMythicFactionId NewFaction) {
-    if (!SettlementRegistry || !TerritoryGrid || !FactionDB) {
-        return;
+    check(IsInGameThread());
+    if (SimulationWorld.IsValid() && IsSystemActive() && SettlementRegistry && TerritoryGrid && FactionDB
+        && SettlementRegistry->GetSettlementData(SettlementId) && FactionDB->GetFactionPopulation(NewFaction).IsSet()) {
+        CausalFabric->QueueTransfer(SettlementId, NewFaction);
     }
-
-    FScopeLock Lock(&SimulationLock);
-    SettlementRegistry->TransferSettlement(SettlementId, NewFaction, TerritoryGrid, FactionDB, CausalFabric);
 }
 
 void UMythicLivingWorldSubsystem::ReportLeaderCandidate(
@@ -917,7 +920,6 @@ bool UMythicLivingWorldSubsystem::CopySettlementAtCell(const FMythicCellCoord &C
     if (!SettlementRegistry) {
         return false;
     }
-    FScopeLock Lock(&SimulationLock);
     if (const FMythicSettlementData *Found = SettlementRegistry->GetSettlementAtCell(Cell)) {
         Out = *Found;
         return true;
@@ -929,8 +931,7 @@ bool UMythicLivingWorldSubsystem::IsSettlementCell(const FMythicCellCoord &Cell)
     if (!SettlementRegistry) {
         return false;
     }
-    FScopeLock Lock(&SimulationLock);
-    return SettlementRegistry->GetSettlementAtCell(Cell) != nullptr;
+    return SettlementRegistry->SettlementAt(Cell) != INDEX_NONE;
 }
 
 bool UMythicLivingWorldSubsystem::FindResidentScheduleStep(FMythicCellCoord From, const FMythicResidentRecord& Resident,
@@ -939,32 +940,31 @@ bool UMythicLivingWorldSubsystem::FindResidentScheduleStep(FMythicCellCoord From
     if (!SettlementRegistry || !TerritoryGrid || !TerritoryGrid->IsValidCoord(From) || !TerritoryGrid->IsValidCoord(Destination)) {
         return false;
     }
-    FScopeLock Lock(&SimulationLock);
-    const auto* Settlement = SettlementRegistry->GetSettlementAtCell(Resident.HomeCell);
+    const int32 Settlement = SettlementRegistry->SettlementAt(Resident.HomeCell);
     if (bSocial) {
-        if (!Settlement) {
+        if (Settlement == INDEX_NONE) {
             return false;
         }
-        Destination = Settlement->CenterCell;
+        Destination = SettlementRegistry->GetSettlementData(Settlement)->CenterCell;
     }
     if (From == Destination) {
         return false;
     }
     const auto Next = UMythicTravelerSpawnerProcessor::StepToward(From, Destination);
-    if (!Settlement) {
+    if (Settlement == INDEX_NONE) {
         // Both endpoints of a resident's one-cell commute were verified when the roster was authored.
         if ((From != Resident.HomeCell && From != Resident.WorkCell) || Next != Destination
-            || SettlementRegistry->GetSettlementAtCell(From) || SettlementRegistry->GetSettlementAtCell(Next)) {
+            || SettlementRegistry->SettlementAt(From) != INDEX_NONE || SettlementRegistry->SettlementAt(Next) != INDEX_NONE) {
             return false;
         }
         Out = Next;
         return true;
     }
-    if (SettlementRegistry->GetSettlementAtCell(From) != Settlement || SettlementRegistry->GetSettlementAtCell(Destination) != Settlement) {
+    if (SettlementRegistry->SettlementAt(From) != Settlement || SettlementRegistry->SettlementAt(Destination) != Settlement) {
         return false;
     }
     for (const auto Candidate : {Next, FMythicCellCoord(Next.X, From.Y), FMythicCellCoord(From.X, Next.Y)}) {
-        if (Candidate != From && SettlementRegistry->GetSettlementAtCell(Candidate) == Settlement) {
+        if (Candidate != From && SettlementRegistry->SettlementAt(Candidate) == Settlement) {
             Out = Candidate;
             return true;
         }
@@ -976,7 +976,6 @@ bool UMythicLivingWorldSubsystem::CopySettlementById(int32 SettlementId, FMythic
     if (!SettlementRegistry) {
         return false;
     }
-    FScopeLock Lock(&SimulationLock);
     if (const FMythicSettlementData *Found = SettlementRegistry->GetSettlementData(SettlementId)) {
         Out = *Found;
         return true;
@@ -989,7 +988,6 @@ void UMythicLivingWorldSubsystem::CopyAllSettlementIds(TArray<int32> &OutIds) {
     if (!SettlementRegistry) {
         return;
     }
-    FScopeLock Lock(&SimulationLock);
     SettlementRegistry->GetAllSettlementIds(OutIds);
 }
 
@@ -998,11 +996,7 @@ void UMythicLivingWorldSubsystem::CopyLivestockAnchors(TArray<FMythicSpawnPoint>
     if (!SettlementRegistry) {
         return;
     }
-    FScopeLock Lock(&SimulationLock);
-    TArray<int32> Ids;
-    SettlementRegistry->GetAllSettlementIds(Ids);
-    Ids.Sort();
-    for (int32 Id : Ids) {
+    for (int32 Id : SettlementRegistry->GetActiveIds()) {
         const FMythicSettlementData *Settlement = SettlementRegistry->GetSettlementData(Id);
         if (!Settlement || Settlement->bIsHostileCamp) {
             continue;
@@ -1019,7 +1013,6 @@ int32 UMythicLivingWorldSubsystem::GetSettlementCountSafe() {
     if (!SettlementRegistry) {
         return 0;
     }
-    FScopeLock Lock(&SimulationLock);
     return SettlementRegistry->GetSettlementCount();
 }
 
@@ -1027,7 +1020,6 @@ AMythicSettlement *UMythicLivingWorldSubsystem::GetSettlementActorSafe(int32 Set
     if (!SettlementRegistry) {
         return nullptr;
     }
-    FScopeLock Lock(&SimulationLock);
     return SettlementRegistry->GetSettlementActor(SettlementId);
 }
 
@@ -1211,11 +1203,12 @@ void UMythicLivingWorldSubsystem::ApplySettlementSanitationPressure() {
         return;
     }
 
-    TArray<int32> SettlementIds;
-    CopyAllSettlementIds(SettlementIds);
-    for (const int32 Id : SettlementIds) {
-        FMythicSettlementData Data;
-        if (!CopySettlementById(Id, Data) || !Data.GoverningFaction.IsValid()) {
+    if (!SettlementRegistry) {
+        return;
+    }
+    for (const int32 Id : SettlementRegistry->GetActiveIds()) {
+        const auto &Data = *SettlementRegistry->GetSettlementData(Id);
+        if (!Data.GoverningFaction.IsValid()) {
             continue;
         }
         const float Penalty = Hazard->GetSanitationPenaltyForLocation(TerritoryGrid->CellToWorld(Data.CenterCell));

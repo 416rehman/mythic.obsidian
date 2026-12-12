@@ -159,16 +159,15 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
 
 
     TSet<FMythicEntityId> ActiveIdentities;
-    ExistingNPCQuery.ForEachEntityChunk(Context, [&ActiveIdentities, PersistentRegistry](FMassExecutionContext &Chunk) {
+    ExistingNPCQuery.ForEachEntityChunk(Context, [&ActiveIdentities](FMassExecutionContext &Chunk) {
         for (const FMythicIdentityFragment &Identity : Chunk.GetFragmentView<FMythicIdentityFragment>()) {
             ActiveIdentities.Add(Identity.EntityId);
-            PersistentRegistry->UpdateResidentCell(Identity.EntityId, Identity.Cell);
         }
     });
 
-    TArray<int32> SettlementIds;
-    LWS->CopyAllSettlementIds(SettlementIds);
-    SettlementIds.Sort();
+    const UMythicSettlementRegistry::FReadScope Towns(*Registry);
+    const auto SettlementIds = Registry->GetActiveIds();
+    const UMythicFactionDatabase::FReadScope Factions(*FactionDB);
 
     int32 RosterBudget = FMath::Max(1, Settings->MaxSpawnsPerTick);
     int32 ProjectionBudget = RosterBudget;
@@ -179,14 +178,12 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     const int32 StartOffset = SettlementCount > 0 ? NextSettlementOffset % SettlementCount : 0;
     for (int32 Offset = 0; Offset < SettlementCount && (RosterBudget > 0 || ProjectionBudget > 0); ++Offset) {
         const int32 SettlementIndex = (StartOffset + Offset) % SettlementCount;
-        FMythicSettlementData Settlement;
-        FMythicFactionData Faction;
-        if (!LWS->CopySettlementById(SettlementIds[SettlementIndex], Settlement)
-            || !FactionDB->GetFaction(Settlement.GoverningFaction, Faction)
-            || Settlement.RasterizedCells.IsEmpty()) {
+        const auto &Settlement = *Registry->GetSettlementData(SettlementIds[SettlementIndex]);
+        const auto *Governor = Factions.Find(Settlement.GoverningFaction);
+        if (!Governor || Settlement.RasterizedCells.IsEmpty()) {
             continue;
         }
-
+        const auto &Faction = *Governor;
         const int32 Cells = Settlement.RasterizedCells.Num();
         const int32 Capacity = Faction.ControlledCellCount * Settings->PopulationPerCell;
         const int32 TargetDensity = ComputeTargetDensity(

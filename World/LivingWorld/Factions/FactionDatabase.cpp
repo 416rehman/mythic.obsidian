@@ -281,9 +281,8 @@ int32 UMythicFactionDatabase::GetActiveFactionCount() const {
 }
 
 void UMythicFactionDatabase::ForEachAliveFaction(TFunctionRef<void(FMythicFactionId, const FMythicFactionData &)> Callback) const {
-    const auto &Factions = AdoptPublished().Factions;
-    // A nested query must not hand the callback's reference back to the writer.
-    TGuardValue<bool> Visiting(bVisitingPublished, true);
+    const FReadScope Read(*this);
+    const auto Factions = Read.Rows;
     for (int32 i = 0; i < Factions.Num(); ++i) {
         if (Factions[i].bAlive) {
             FMythicFactionId Id;

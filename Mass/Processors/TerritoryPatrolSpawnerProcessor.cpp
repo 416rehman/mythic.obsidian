@@ -78,6 +78,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
     if (!Grid || !FactionDB) {
         return;
     }
+    const UMythicFactionDatabase::FReadScope Factions(*FactionDB);
 
     UMythicPersistentNPCRegistry *PersistentRegistry = LWS->GetPersistentNPCRegistry();
     if (!PersistentRegistry) {
@@ -143,15 +144,14 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                     continue;
                 }
 
-                FMythicSettlementData SettlementScratch;
-                if (LWS->CopySettlementAtCell(CandidateCell, SettlementScratch)) {
+                if (LWS->IsSettlementCell(CandidateCell)) {
                     continue;
                 }
-
-                FMythicFactionData FactionData;
-                if (!FactionDB->GetFaction(TC.DominantFaction, FactionData)) {
+                const auto *Governor = Factions.Find(TC.DominantFaction);
+                if (!Governor) {
                     continue;
                 }
+                const auto &FactionData = *Governor;
                 if (!FactionData.bAlive || FactionData.Status != EMythicFactionStatus::Active) {
                     continue;
                 }

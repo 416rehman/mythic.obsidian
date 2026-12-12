@@ -5,7 +5,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/GameInstance.h"
@@ -119,14 +119,16 @@ void AMythicLivingWorldDebugActor::DrawTerritoryGrid(const UMythicTerritoryGrid 
 }
 
 void AMythicLivingWorldDebugActor::DrawSettlements() {
-    TArray<int32> Ids;
-    LivingWorldSubsystem->CopyAllSettlementIds(Ids);
-    FMythicSettlementData Data;
-    for (const int32 Id : Ids) {
-        const auto *Settlement = LivingWorldSubsystem->GetSettlementActorSafe(Id);
-        if (!Settlement || !LivingWorldSubsystem->CopySettlementById(Id, Data)) {
+    const auto *Registry = LivingWorldSubsystem->GetSettlementRegistry();
+    if (!Registry) {
+        return;
+    }
+    for (int32 Id : Registry->GetActiveIds()) {
+        const auto *Settlement = Registry->GetSettlementActor(Id);
+        if (!Settlement) {
             continue;
         }
+        const auto &Data = *Registry->GetSettlementData(Id);
         FVector Center = Settlement->GetActorLocation();
 
         FColor Color = FColor::White;

@@ -178,11 +178,8 @@ public:
 
     void RegisterSettlement(AMythicSettlement *Settlement);
 
-    /**
-     * Transfer a settlement to a new faction. Thread-safe (locks simulation).
-     * Updates territory control, cell counts, and events.
-     */
-    UFUNCTION(BlueprintCallable, Category = "Living World")
+    /** The authority queues conquest for the next simulation step, including a paused records step. */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Living World")
     void TransferSettlement(int32 SettlementId, FMythicFactionId NewFaction);
 
     void ReportLeaderCandidate(FMythicFactionId FactionId,

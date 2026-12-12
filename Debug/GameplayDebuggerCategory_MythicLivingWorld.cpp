@@ -3078,8 +3078,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     if (!TC.DominantFaction.IsValid() || TC.bPlayerOwned) {
                         continue;
                     }
-                    FMythicSettlementData SettlementScratch;
-                    if (LW->CopySettlementAtCell(Coord, SettlementScratch)) {
+                    if (LW->IsSettlementCell(Coord)) {
                         continue;
                     }
                     FMythicFactionData FacData;

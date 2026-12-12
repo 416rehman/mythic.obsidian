@@ -188,7 +188,7 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "1", ClampMax = "100"))
     int32 DefaultMaxPopulationDensity = 20;
 
-    /** Significance score boost multiplier for faction capitals */
+    /** Capital transfer weight, from 1 to 5 times the World Record rule. Raising it gives a conquest more prominence in the Chronicle. At 1 it has ordinary town weight. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "1.0", ClampMax = "5.0"))
     float CapitalSignificanceMultiplier = 2.0f;
 
@@ -225,6 +225,10 @@ public:
     /** Gameplay tag for referencing this settlement from quests/scripts */
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Settlement")
     FGameplayTag SettlementTag;
+
+    /** Slots in save order. Add one entry for each independent keeper. Removing or reordering entries changes the identity of shop vacancies, claims and ownership within this settlement. */
+    UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Settlement")
+    TArray<FMythicShopSlot> AuthoredShops;
 
     /** Is this the faction's capital settlement? */
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Settlement")

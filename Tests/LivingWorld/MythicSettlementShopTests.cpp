@@ -19,10 +19,11 @@ struct FSettlementWorld {
     TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
     ~FSettlementWorld() { DestroyOwnedAbilityTestWorld(Game.Get()); }
 
-    AMythicSettlement *SpawnTown(FGameplayTag Tag) const {
+    AMythicSettlement *SpawnTown(FGameplayTag Tag, TArray<FMythicShopSlot> Slots) const {
         auto *Town = Game->GetWorld()->SpawnActor<AMythicSettlement>();
         if (Town) {
             Town->SettlementTag = Tag;
+            Town->AuthoredShops = MoveTemp(Slots);
             Town->DispatchBeginPlay();
         }
         return Town;
@@ -60,8 +61,12 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
     // Register before the automatic simulation starts so the test controls the exact adoption boundaries.
     auto *Registry = Living->GetSettlementRegistry();
     auto *People = Living->GetPersistentNPCRegistry();
-    auto *Hill = Server.SpawnTown(FGameplayTag::RequestGameplayTag(TEXT("Settlement.IronHill")));
-    auto *Village = Server.SpawnTown(FGameplayTag::RequestGameplayTag(TEXT("Settlement.JoesVillage")));
+    FMythicShopSlot Vendor;
+    Vendor.RequiredRole = TAG_NPC_ROLE_MERCHANT;
+    auto Stall = Vendor;
+    Stall.bPlayerOwned = true;
+    auto *Hill = Server.SpawnTown(FGameplayTag::RequestGameplayTag(TEXT("Settlement.IronHill")), {Vendor, Vendor, Stall});
+    auto *Village = Server.SpawnTown(FGameplayTag::RequestGameplayTag(TEXT("Settlement.JoesVillage")), {Vendor});
     TArray<int32> Ids;
     Registry->GetAllSettlementIds(Ids);
     auto TownId = [&](AMythicSettlement *Town) {
@@ -81,19 +86,13 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
     const auto Survivor = People->GetOrCreateAuthoredIdentity(FGuid::NewGuid());
     const auto Successor = People->GetOrCreateAuthoredIdentity(FGuid::NewGuid());
     const FGameplayTag Role = TAG_NPC_ROLE_MERCHANT;
-    auto Assign = [&](int32 Town, const FMythicEntityId &Owner) {
-        auto &Shops = Registry->GetMutableSettlementData(Town)->Shops;
-        const int32 Slot = Shops.AddDefaulted();
-        Shops[Slot].RequiredRole = Role;
-        TestEqual(TEXT("a canonical owner takes the available slot"), Registry->ClaimVacantShop(Town, Owner, Role), Slot);
-        return Slot;
-    };
-    const int32 EpochShop = Assign(HillId, First);
-    const int32 LaterShop = Assign(HillId, Second);
-    const int32 OpenShop = Assign(VillageId, Survivor);
-    auto &PlayerShop = Registry->GetMutableSettlementData(HillId)->Shops.AddDefaulted_GetRef();
-    PlayerShop.RequiredRole = Role;
-    PlayerShop.bPlayerOwned = true;
+    const int32 EpochShop = Registry->ClaimVacantShop(HillId, First, Role);
+    const int32 LaterShop = Registry->ClaimVacantShop(HillId, Second, Role);
+    const int32 OpenShop = Registry->ClaimVacantShop(VillageId, Survivor, Role);
+    if (!TestTrue(TEXT("registered owners claim distinct slots"), EpochShop != INDEX_NONE && LaterShop != INDEX_NONE
+            && OpenShop != INDEX_NONE && EpochShop != LaterShop)) {
+        return false;
+    }
     TestTrue(TEXT("the owner protects identity retention"), Registry->ReferencesEntityIdentity(First));
 
     const double Delay = Living->GetSettings()->ShopSuccessionDelaySeconds;
@@ -116,7 +115,10 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
         }
     }
     Registry->DetachForTravel();
-    Async(EAsyncExecution::ThreadPool, [Registry, &Deaths] { Registry->HandleNPCDeaths(Deaths); }).Get();
+    Async(EAsyncExecution::ThreadPool, [Registry, &Deaths] {
+        Registry->HandleNPCDeaths(Deaths);
+        Registry->CommitWrites();
+    }).Get();
     TestFalse(TEXT("the whole death batch detached while the actors were absent"), Registry->ReferencesEntityIdentity(First)
               || Registry->ReferencesEntityIdentity(Second));
     TestTrue(TEXT("a detached owner is retained"), Registry->ReferencesEntityIdentity(Survivor));

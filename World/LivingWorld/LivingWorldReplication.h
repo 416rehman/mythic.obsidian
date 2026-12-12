@@ -211,6 +211,8 @@ public:
     UPROPERTY(Replicated)
     FMythicSettlementProxyArray SettlementProxies;
 
+    uint64 SettlementRevision = 0;
+
     TMap<FMythicFactionId, int32> FactionProxyIndex;
 
     TMap<FMythicCellCoord, int32> TerritoryProxyIndex;
