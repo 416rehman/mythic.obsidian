@@ -17,6 +17,7 @@ MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_DURATION);
 MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE);
 
 class UAbilitySystemComponent;
+class UMythicGameplayAbility;
 class UMythicStatusEffectDefinition;
 struct FStreamableHandle;
 enum class EMythicStatusControlOperation : uint8;
@@ -55,7 +56,8 @@ public:
     static bool ApplyStatusToActor(AActor *Target, FGameplayTag StatusType, AActor *Instigator, float DurationOverride = 0);
 
     /** Native reactive producers retain activation/depth without changing the existing Blueprint call surface. */
-    static bool ApplyStatusToActorWithContext(AActor* Target,FGameplayTag StatusType,AActor* Instigator,float DurationOverride,const FGameplayEffectContextHandle& SourceContext);
+    static bool ApplyStatusToActorWithContext(AActor *Target, FGameplayTag StatusType, AActor *Instigator, float DurationOverride,
+                                              const FGameplayEffectContextHandle &SourceContext, const UMythicGameplayAbility *Ability = nullptr);
 
     /**
      * Resolves the ASC that owns an applied status stack. Player/NPC sources retain their gameplay ASC; an ASC-less
@@ -65,7 +67,9 @@ public:
     static UAbilitySystemComponent *ResolveStatusEffectSourceASC(AActor *Instigator, UAbilitySystemComponent *TargetASC);
 
     /** Applies an already-resolved status to an ASC. Returns false when the status has no effect authored. */
-    static bool ApplyStatusEffect(UAbilitySystemComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator, AActor *Causer, float DurationOverride = 0, const FGameplayEffectContextHandle& SourceContext = {});
+    static bool ApplyStatusEffect(UAbilitySystemComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
+                                  AActor *Causer, float DurationOverride = 0, const FGameplayEffectContextHandle &SourceContext = {},
+                                  const UMythicGameplayAbility *Ability = nullptr);
 
     // Plays a cue on the target through the Mythic ASC multicast path. No-op for an unset tag.
     static void PlayStatusCue(UAbilitySystemComponent *TargetASC, const FGameplayTag &CueTag);

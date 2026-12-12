@@ -13,6 +13,7 @@
 class UMythicAbilitySystemComponent;
 class AMythicPlayerController;
 class UAttackFragment;
+class FMythicHarmScope;
 
 UENUM(BlueprintType)
 enum class EMythicAbilityActivationPolicy : uint8 {
@@ -38,7 +39,11 @@ UCLASS()
 class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
     GENERATED_BODY()
 
-    void SendEvent(FGameplayAbilityTargetDataHandle TargetData, FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag);
+    friend class FMythicHarmScope;
+    mutable FMythicHarmScope *ActiveHarmScope = nullptr;
+    mutable uint64 HarmSequence = 0;
+
+    void SendEvent(const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag);
 
 public:
     /**

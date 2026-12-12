@@ -3,10 +3,66 @@
 #include "CoreMinimal.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "GAS/MythicCombatRelationship.h"
+#include "Experimental/ConcurrentLinearAllocator.h"
+#include "World/Entity/MythicEntityId.h"
 #include "MythicCombatRelationshipLibrary.generated.h"
 
 class AActor;
+class AMythicPlayerState;
+class UMythicGameplayAbility;
+class UMythicHarvestClaimMembershipSubsystem;
+class UMythicPartySubsystem;
+struct FGameplayEffectContextHandle;
+struct FGameplayEffectSpec;
 struct FHitResult;
+
+/** One synchronous authority dispatch. Nested calls restore the enclosing ability's scope on return. */
+class MYTHIC_API FMythicHarmScope {
+public:
+    FMythicHarmScope(const UMythicGameplayAbility &Ability, const AActor *Attacker);
+    FMythicHarmScope(const FMythicHarmScope &) = delete;
+    FMythicHarmScope &operator=(const FMythicHarmScope &) = delete;
+
+    static FMythicHarmScope *Find(const UMythicGameplayAbility &Ability);
+    static void Bind(const UMythicGameplayAbility &Ability, const FGameplayEffectContextHandle &Context);
+    static bool Admit(const UMythicGameplayAbility &Ability, const AActor *Source, const AActor *Target);
+    static bool Allows(const FGameplayEffectSpec &Spec, const AActor *Source, const AActor *Target);
+    static bool Allows(const FGameplayEffectContextHandle &Context, const AActor *Source, const AActor *Target);
+
+#if WITH_DEV_AUTOMATION_TESTS
+    int32 ResolutionCount = 0;
+    int32 ReuseCount = 0;
+#endif
+
+private:
+    friend class UMythicGameplayAbility;
+    struct FParticipant {
+        const AMythicPlayerState *Player = nullptr;
+        FMythicEntityId Identity;
+        uint32 KeyRevision = 0;
+        int32 SessionId = 0;
+        bool bPlayerPawn = false;
+        bool Read(const AActor *Actor);
+        bool operator==(const FParticipant &Other) const;
+    };
+    struct FVerdict {
+        FParticipant Target;
+        EMythicCombatRelation Relation;
+    };
+
+    bool Check(const AActor *Source, const AActor *Target);
+    const AActor *Attacker;
+    const UWorld *World;
+    const UMythicHarvestClaimMembershipSubsystem *Roster;
+    const UMythicPartySubsystem *Companions;
+    uint64 Sequence;
+    bool bApplying = false;
+    uint64 RosterRevision = 0;
+    uint64 BindingRevision = 0;
+    FParticipant Instigator;
+    TGuardValue<FMythicHarmScope *> Binding;
+    TMap<TWeakObjectPtr<const AActor>, FVerdict, TInlineSetAllocator<1, FConcurrentLinearSetAllocator>> Verdicts;
+};
 
 /** The one door every damage, status and targeting path asks before touching another player's side. */
 UCLASS()

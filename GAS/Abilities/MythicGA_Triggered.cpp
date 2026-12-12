@@ -117,7 +117,7 @@ void UMythicGA_Triggered::GatherClauseTargets(const FMythicTriggerSpec &Spec, AA
             continue;
         }
         // The same rule the damage execution applies, so a sweep cannot hit what a swing would not.
-        if (!UMythicCombatRelationshipLibrary::CanHarm(Owner, Candidate)) {
+        if (!FMythicHarmScope::Admit(*this, Owner, Candidate)) {
             continue;
         }
         Out.Add(Candidate);
@@ -242,6 +242,8 @@ bool UMythicGA_Triggered::ApplyClauseEffect(const FMythicTriggerSpec &Spec, AAct
     }
 
     FGameplayEffectContextHandle Context = OwnerASC->MakeEffectContext();
+    Context.SetAbility(this);
+    FMythicHarmScope::Bind(*this, Context);
     if (auto* Mythic=FMythicGameplayEffectContext::ExtractEffectContext(Context)) { Mythic->DamageOrigin=EMythicDamageOrigin::Talent; Mythic->ReactionGeneration=IncomingGeneration+1; Mythic->SourceActivationId=IncomingActivation; }
     Context.AddInstigator(Owner, Owner);
 
@@ -334,6 +336,7 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
             continue;
         }
 
+        FMythicHarmScope Harm(*this, Owner);
         TArray<AActor *> Recipients;
         GatherClauseTargets(Spec, Target, Owner, Recipients);
 
@@ -353,7 +356,7 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
                         Mythic->ReactionGeneration=IncomingGeneration+1; Mythic->SourceActivationId=IncomingActivation;
                     }
                     bLanded |= UMythicStatusRegistry::ApplyStatusToActorWithContext(Recipient,Spec.StatusToApply,Owner,
-                        FMath::IsFinite(Duration) && Duration>0 ? Duration:0,Context);
+                        FMath::IsFinite(Duration) && Duration>0 ? Duration:0,Context,this);
                 }
             }
             if (Spec.EffectToApply) {

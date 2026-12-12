@@ -395,6 +395,81 @@ bool FMythicSessionRulesContractTest::RunTest(const FString &Parameters) {
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicHarmScopeTest,
+    "Mythic.Combat.SessionRules.HarmScope",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicHarmScopeTest::RunTest(const FString &Parameters) {
+    FSessionRulesWorld Fixture;
+    if (!Fixture.Build(*this)) {
+        return false;
+    }
+    UWorld *World = Fixture.World;
+    const auto A = SpawnProductionPlayer(World);
+    const auto B = SpawnProductionPlayer(World);
+    if (!TestTrue(TEXT("two players enter combat"), A.IsReady() && B.IsReady()
+        && AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f))) {
+        return false;
+    }
+    const auto Handle = A.ASC->GiveAbility(FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE, A.State));
+    const auto *Granted = A.ASC->FindAbilitySpecFromHandle(Handle);
+    auto *Ability = Granted ? Cast<UMythicGameplayAbility>(Granted->GetPrimaryInstance()) : nullptr;
+    if (!TestNotNull(TEXT("the weapon uses an instanced ability"), Ability)) {
+        return false;
+    }
+
+    const auto Weapon = MythicWeaponDamage::MakeDamageContainer();
+    FHitResult Hit;
+    Hit.HitObjectHandle = FActorInstanceHandle(B.Avatar);
+    FGameplayEffectContextHandle Earlier;
+    {
+        FMythicHarmScope Dispatch(*Ability, A.Avatar);
+        TestTrue(TEXT("the sweep accepts the target"), FMythicHarmScope::Admit(*Ability, A.Avatar, B.Avatar));
+        auto Spec = Ability->MakeDamageContainerSpec(Weapon);
+        Ability->AddTargetsToDamageContainerSpec(Spec, {Hit}, {});
+        TestTrue(TEXT("the allowed hit reaches Health"), HealthDropped(B.ASC, [&] { Ability->ApplyDamageContainerSpec(Spec); }));
+        TestEqual(TEXT("one relation for the complete hit"), Dispatch.ResolutionCount, 1);
+        TestTrue(TEXT("target admission, execution and Life consume the same verdict"), Dispatch.ReuseCount >= 3);
+        Earlier = Spec.EffectContextHandle.Duplicate();
+        {
+            FMythicHarmScope Nested(*Ability, A.Avatar);
+            TestTrue(TEXT("a nested hit resolves independently"), FMythicHarmScope::Admit(*Ability, A.Avatar, B.Avatar));
+            TestEqual(TEXT("the nested hit has a new verdict"), Nested.ResolutionCount, 1);
+        }
+        TestTrue(TEXT("the previous dispatch resumes"), FMythicHarmScope::Find(*Ability) == &Dispatch);
+        TestTrue(TEXT("PvP turns off"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 0.0f));
+        TestFalse(TEXT("the same hit sees new session rules"), FMythicHarmScope::Allows(Earlier, A.State, B.Avatar));
+        TestEqual(TEXT("a rule flip does not change the relation"), Dispatch.ResolutionCount, 1);
+    }
+    TestTrue(TEXT("the completed call retains no verdict"), FMythicHarmScope::Find(*Ability) == nullptr);
+    TestTrue(TEXT("PvP turns on again"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
+    auto Delayed = Ability->MakeDamageContainerSpec(Weapon);
+    Ability->AddTargetsToDamageContainerSpec(Delayed, {}, {B.Avatar});
+    bool bJoined = false;
+    int32 PreEvents = 0;
+    auto &Callbacks = A.ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE);
+    const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
+        if (Event && Event->Target == B.Avatar) {
+            ++PreEvents;
+            bJoined = JoinSameParty(World, A.Key, B.Key);
+        }
+    });
+    {
+        FMythicHarmScope Dispatch(*Ability, A.Avatar);
+        TestTrue(TEXT("an old context still obeys live rules"), FMythicHarmScope::Allows(Earlier, A.State, B.Avatar));
+        TestEqual(TEXT("an old context cannot borrow the new dispatch"), Dispatch.ResolutionCount, 0);
+        const bool bDropped = HealthDropped(B.ASC, [&] { Ability->ApplyDamageContainer(Weapon, {Hit}, {}); });
+        TestTrue(TEXT("the roster changes in the pre-hit event"), bJoined);
+        TestFalse(TEXT("the hit cannot land on a new party member"), bDropped);
+        TestEqual(TEXT("the roster replacement forces a fresh relation"), Dispatch.ResolutionCount, 2);
+    }
+    TestFalse(TEXT("the delayed hit also observes the roster"), HealthDropped(B.ASC, [&] { Ability->ApplyDamageContainerSpec(Delayed); }));
+    A.ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).Remove(Listener);
+    TestEqual(TEXT("a delayed spec cannot name the refused target in another pre-hit event"), PreEvents, 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicSessionRulesPvPOffBlocksEveryPathTest,
     "Mythic.Combat.SessionRules.PvPOffBlocksEveryPath",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)

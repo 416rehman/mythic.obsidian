@@ -169,7 +169,7 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     return ReturnSpec;
 }
 
-void UMythicGameplayAbility::SendEvent(FGameplayAbilityTargetDataHandle TargetData, FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag) {
+void UMythicGameplayAbility::SendEvent(const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag) {
     if (!EventTag.IsValid()) {
         UE_LOG(Myth, Warning, TEXT("UMythicGameplayAbility::SendEvent: EventTag is not valid"));
         return;
@@ -183,11 +183,18 @@ void UMythicGameplayAbility::SendEvent(FGameplayAbilityTargetDataHandle TargetDa
     EventData.InstigatorTags.AppendTags(BuildAbilityContextTags());
 
     for (int32 i = 0; i < TargetData.Num(); ++i) {
-        const TArray<TWeakObjectPtr<AActor>> Actors = TargetData.Get(i) ? TargetData.Get(i)->GetActors() : TArray<TWeakObjectPtr<AActor>>();
-        for (const TWeakObjectPtr<AActor> &Weak : Actors) {
-            if (AActor *Hit = Weak.Get()) {
-                EventData.Target = Hit;
-                break;
+        const auto *Entry = TargetData.Get(i);
+        if (!Entry) {
+            continue;
+        }
+        if (const auto *Hit = Entry->GetHitResult()) {
+            EventData.Target = Hit->GetActor();
+        } else {
+            for (const auto &Weak : Entry->GetActors()) {
+                if (AActor *Actor = Weak.Get()) {
+                    EventData.Target = Actor;
+                    break;
+                }
             }
         }
         if (EventData.Target) {
@@ -214,17 +221,55 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     AllEffects.Push(CalculationEffectHandle);
 
     if (ContainerSpec.TargetsHandle.Num() > 0) {
+        TOptional<FMythicHarmScope> LocalHarm;
+        const auto *Targets = &ContainerSpec.TargetsHandle;
+        FGameplayAbilityTargetDataHandle Revalidated;
+        if (!ActiveHarmScope || ActiveHarmScope->bApplying) {
+            // Blueprint can hold a spec across a roster change. Filter before Dmg.Pre can trigger other effects.
+            const AActor *Source = GetAvatarActorFromActorInfo();
+            LocalHarm.Emplace(*this, Source);
+            const auto Refused = [&](const TWeakObjectPtr<AActor> &Actor) {
+                return !Actor.IsValid() || !FMythicHarmScope::Admit(*this, Source, Actor.Get());
+            };
+            for (const auto &Entry : Targets->Data) {
+                if (!Entry.IsValid()) {
+                    continue;
+                }
+                if (const auto *Hit = Entry->GetHitResult()) {
+                    if (!Refused(Hit->GetActor())) {
+                        Revalidated.Data.Add(Entry);
+                    }
+                    continue;
+                }
+                auto Actors = Entry->GetActors();
+                const int32 Removed = Actors.RemoveAll(Refused);
+                if (!Actors.IsEmpty()) {
+                    if (!Removed) {
+                        Revalidated.Data.Add(Entry);
+                    } else if (Entry->GetScriptStruct() == FGameplayAbilityTargetData_ActorArray::StaticStruct()) {
+                        auto *Group = new FGameplayAbilityTargetData_ActorArray();
+                        Group->TargetActorArray = MoveTemp(Actors);
+                        Revalidated.Add(Group);
+                    }
+                }
+            }
+            Targets = &Revalidated;
+        }
+        TGuardValue<bool> Applying(ActiveHarmScope->bApplying, true);
+        FMythicHarmScope::Bind(*this, ContainerSpec.EffectContextHandle);
         if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle)) {
             Context->bDamagePreDispatched = true;
         }
-        SendEvent(ContainerSpec.TargetsHandle, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE);
+        if (Targets->Num() > 0) {
+            SendEvent(*Targets, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE);
+        }
 
         if (!ContainerSpec.DamageApplicationEffectSpec.IsValid()) {
             UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::ApplyDamageContainerSpec: ContainerSpec.DamageApplicationEffectSpec is null"));
         }
         else {
             FGameplayAbilityTargetDataHandle SingleTarget;
-            for (const auto &Target : ContainerSpec.TargetsHandle.Data) {
+            for (const auto &Target : Targets->Data) {
                 if (!Target.IsValid() || !CanApplyDamageContainerTarget(*Target)) {
                     continue;
                 }
@@ -277,6 +322,10 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
         return AllEffects;
     }
 
+    TOptional<FMythicHarmScope> LocalHarm;
+    if (!ActiveHarmScope || ActiveHarmScope->bApplying) {
+        LocalHarm.Emplace(*this, GetAvatarActorFromActorInfo());
+    }
     FMythicDamageContainerSpec Spec = MakeDamageContainerSpec(Container, OverrideGameplayLevel);
     AddTargetsToDamageContainerSpec(Spec, HitResults, TargetActors);
     return ApplyDamageContainerSpec(Spec);
@@ -317,12 +366,7 @@ void UMythicGameplayAbility::AddTargetsToDamageContainerSpec(FMythicDamageContai
                                                              const TArray<AActor *> &TargetActors) {
     // Dmg.Pre names every target in the spec before the execution's own gate runs, so a refused player must
     // never enter it: a trigger clause riding that event would otherwise land its effect on someone the hit cannot touch.
-    const AActor *Attacker = GetAvatarActorFromActorInfo();
-    TArray<FHitResult> AllowedHits = HitResults;
-    UMythicCombatRelationshipLibrary::RemoveRefusedTargets(AllowedHits, Attacker);
-    TArray<AActor *> AllowedActors = TargetActors;
-    UMythicCombatRelationshipLibrary::RemoveRefusedTargets(AllowedActors, Attacker);
-    ContainerSpec.AddTargets(AllowedHits, AllowedActors);
+    ContainerSpec.AddTargets(HitResults, TargetActors, this);
 }
 
 bool UMythicGameplayAbility::CanChangeActivationGroup(EMythicAbilityActivationGroup NewGroup) const {

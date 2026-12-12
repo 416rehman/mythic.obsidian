@@ -255,7 +255,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         return;
     }
 
-    if (!UMythicCombatRelationshipLibrary::CanHarm(SourceASC->GetAvatarActor(), TargetASC->GetAvatarActor())) {
+    if (!FMythicHarmScope::Allows(*Spec, SourceASC->GetAvatarActor(), TargetASC->GetAvatarActor())) {
         TRACE_COUNTER_INCREMENT(MythicCombatRefused);
         MarkDamageExecutionAborted(OutExecutionOutput);
         UE_LOG(Myth, Verbose, TEXT("DamageApplication:: session rules refuse this source/target pair - hit negated"));

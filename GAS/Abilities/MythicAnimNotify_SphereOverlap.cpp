@@ -71,6 +71,7 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
         return;
     }
 
+    FMythicHarmScope Harm(*ActiveAttack, Attacker);
     FGameplayAbilityTargetDataHandle TargetData;
     if (SourceDomain == EMythicAttackSourceDomain::Weapon) {
         if (!IsRuntimeQueryConfigurationValid(HitboxRadius, HitboxLocationOffset, MaxTargets)) {
@@ -84,7 +85,7 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
                                       ObjectTypes,
                                       FCollisionShape::MakeSphere(HitboxRadius), Params);
         UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(Valid, SourceDomain, Attacker);
-        RemoveRefusedTargets(Valid, Attacker);
+        Valid.RemoveAll([&](const FHitResult &Hit) { return !FMythicHarmScope::Admit(*ActiveAttack, Attacker, Hit.GetActor()); });
         UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(Valid, Attacker, SourceDomain);
         if (Valid.IsEmpty()) {
             return;

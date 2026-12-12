@@ -112,7 +112,7 @@ bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCal
         && UMythicAttributeSet_Life::ModifierLowersPool(Data.EvaluatedData, GetShield())) {
         const UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
         if (ASC && ASC->IsOwnerActorAuthoritative()
-            && !UMythicCombatRelationshipLibrary::CanHarm(Data.EffectSpec.GetContext().GetOriginalInstigator(), ASC->GetAvatarActor())) {
+            && !FMythicHarmScope::Allows(Data.EffectSpec, Data.EffectSpec.GetContext().GetOriginalInstigator(), ASC->GetAvatarActor())) {
             return false;
         }
     }

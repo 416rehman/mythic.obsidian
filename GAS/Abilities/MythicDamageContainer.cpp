@@ -3,6 +3,8 @@
 #include "Components/PrimitiveComponent.h"
 #include "Destructible.h"
 #include "GameFramework/Actor.h"
+#include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 
 FMythicDestructibleTargetIdentity
 FMythicDestructibleTargetIdentity::ResolveActor(const AActor *Actor) {
@@ -32,9 +34,13 @@ FMythicDestructibleTargetIdentity::Resolve(const FHitResult &Hit) {
 
 void FMythicDamageContainerSpec::AddTargets(
     const TArray<FHitResult> &HitResults,
-    const TArray<AActor *> &TargetActors) {
+    const TArray<AActor *> &TargetActors, const UMythicGameplayAbility *Ability) {
+    const AActor *Attacker = Ability ? Ability->GetAvatarActorFromActorInfo() : nullptr;
+    const auto Admit = [&](const AActor *Target) {
+        return IsValid(Target) && (!Ability || FMythicHarmScope::Admit(*Ability, Attacker, Target));
+    };
     for (const FHitResult &HitResult : HitResults) {
-        if (!IsValid(HitResult.GetActor())) {
+        if (!Admit(HitResult.GetActor())) {
             continue;
         }
 
@@ -51,35 +57,25 @@ void FMythicDamageContainerSpec::AddTargets(
     }
 
     if (TargetActors.Num() > 0) {
-        FGameplayAbilityTargetData_ActorArray *DestructibleActors =
-            new FGameplayAbilityTargetData_ActorArray();
-        FGameplayAbilityTargetData_ActorArray *Actors =
-            new FGameplayAbilityTargetData_ActorArray();
-
+        FGameplayAbilityTargetData_ActorArray *DestructibleActors = nullptr;
+        FGameplayAbilityTargetData_ActorArray *Actors = nullptr;
         for (AActor *Actor : TargetActors) {
-            if (!IsValid(Actor)) {
+            if (!Admit(Actor)) {
                 continue;
             }
 
-            if (FMythicDestructibleTargetIdentity::ResolveActor(Actor).IsValid()) {
-                DestructibleActors->TargetActorArray.Add(Actor);
+            auto *&Group = FMythicDestructibleTargetIdentity::ResolveActor(Actor).IsValid() ? DestructibleActors : Actors;
+            if (!Group) {
+                Group = new FGameplayAbilityTargetData_ActorArray();
             }
-            else {
-                Actors->TargetActorArray.Add(Actor);
-            }
+            Group->TargetActorArray.Add(Actor);
         }
 
-        if (DestructibleActors->TargetActorArray.Num() > 0) {
+        if (DestructibleActors) {
             DestructibleTargetsHandle.Add(DestructibleActors);
         }
-        else {
-            delete DestructibleActors;
-        }
-        if (Actors->TargetActorArray.Num() > 0) {
+        if (Actors) {
             TargetsHandle.Add(Actors);
-        }
-        else {
-            delete Actors;
         }
     }
 }

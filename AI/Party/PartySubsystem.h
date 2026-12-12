@@ -45,8 +45,9 @@ public:
 
     bool RemoveCompanionFromAnyParty(AMythicNPCCharacter *NPC, bool bVoluntary = false);
 
-    /** Canonical key of the player whose party holds this companion; false when no party does. */
-    bool TryResolveLeaderKey(const AActor *Companion, FString &OutPlayerKey) const;
+    /** Borrow the existing leader key until the next roster edit. A reused body must still represent the same person. */
+    const FString *FindLeaderKey(const AMythicNPCCharacter *Companion) const;
+    uint64 GetBindingRevision() const { return BindingRevision; }
 
     int32 GetPartyMembers(const FString &PlayerKey, TArray<FMythicPartyMember> &OutMembers) const;
 
@@ -104,7 +105,7 @@ private:
 
     void HandleCompanionBetrayal(const FString &PlayerKey, int32 MemberIndex);
 
-    void RemoveMemberAt(const FString &PlayerKey, TArray<FMythicPartyMember> &Party, int32 Index);
+    void RemoveMemberAt(TArray<FMythicPartyMember> &Party, int32 Index);
 
     void NotifyCompanionLost(const FString &PlayerKey, const FMythicPartyMember &Member, bool bBetrayed);
 
@@ -123,6 +124,16 @@ private:
 
 
     TMap<FString, TArray<FMythicPartyMember>> PlayerParties;
+
+    // Reindex after structural edits to PlayerParties. This index owns neither actors nor copies of keys.
+    struct FCompanionBinding {
+        FSetElementId Party;
+        FMythicEntityId Identity;
+    };
+    TMap<TWeakObjectPtr<const AMythicNPCCharacter>, FCompanionBinding> CompanionBindings;
+    uint64 BindingRevision = 0;
+    void BindCompanion(const FString &PlayerKey, FMythicPartyMember &Member, AMythicNPCCharacter *NPC);
+    void ResetParties(int32 ExpectedParties = 0);
 
     TSet<FMassEntityHandle> CompanionEntities;
 

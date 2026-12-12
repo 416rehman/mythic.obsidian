@@ -5,6 +5,7 @@
 
 class URPGAbilitySystemComponent;
 class UGameplayEffect;
+class UMythicGameplayAbility;
 class URPGTargetType;
 
 /**
@@ -85,5 +86,6 @@ struct FMythicDamageContainerSpec {
      * Adds exact hit data and actor-only data without inferring destructible sibling components. Component-backed
      * destructibles must arrive as FHitResult entries so their component, instance Item, and geometry survive.
      */
-    void AddTargets(const TArray<FHitResult> &HitResults, const TArray<AActor *> &TargetActors);
+    void AddTargets(const TArray<FHitResult> &HitResults, const TArray<AActor *> &TargetActors,
+                    const UMythicGameplayAbility *Ability = nullptr);
 };

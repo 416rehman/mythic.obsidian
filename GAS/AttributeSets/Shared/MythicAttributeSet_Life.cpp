@@ -132,7 +132,7 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
             const FGameplayEffectContextHandle ContextHandle = Data.EffectSpec.GetContext();
             AActor *Instigator = ContextHandle.GetOriginalInstigator();
             AActor *Victim = ASC->GetAvatarActor();
-            if (!UMythicCombatRelationshipLibrary::CanHarm(Instigator, Victim)) {
+            if (!FMythicHarmScope::Allows(Data.EffectSpec, Instigator, Victim)) {
                 return false;
             }
             UAbilitySystemComponent *SourceASC = ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
@@ -152,7 +152,7 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
                 }
                 if (GetHealth() <= 0.f || !IsValid(Victim) || ASC->GetAvatarActor() != Victim
                     || (Presentation && (!IsValid(Presentation) || Presentation->GetPresentationInstance() != Instance))
-                    || !UMythicCombatRelationshipLibrary::CanHarm(Instigator, Victim)) {
+                    || !FMythicHarmScope::Allows(Data.EffectSpec, Instigator, Victim)) {
                     return false;
                 }
             }

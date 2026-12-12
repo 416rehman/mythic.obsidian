@@ -12,6 +12,8 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/Party/PartySubsystem.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "AI/NPCs/MythicNPCAIController.h"
 #include "AIController.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
@@ -161,6 +163,16 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     auto Actions=MakeShared<FJsonObject>(); Record(Actions,TEXT("old_recipient_retained_before_release"),WindowA->TryVisitAbilityTarget(TEXT("RecycleProbe"),OriginalActor,1));
     const FGuid H1=WindowA->BeginAbilityAction(TEXT("Probe")); if (!TestTrue(TEXT("first unspent action exists"),H1.IsValid())) return false;
     const FGuid ActivationA=WindowA->GetWindowActivationId();
+    auto *Parties = World->GetSubsystem<UMythicPartySubsystem>();
+    if (!TestNotNull(TEXT("the authority party registry exists"), Parties)) return false;
+    TOptional<FMythicHarmScope> Harm;
+    Harm.Emplace(*WindowA, Avatar);
+    TestTrue(TEXT("an independent NPC can be hit"), FMythicHarmScope::Admit(*WindowA, Avatar, OriginalActor));
+    TestTrue(TEXT("the real Mass identity joins the party"), Parties->AddCompanion(Player->GetCanonicalPlayerKey(), OriginalActor, EA));
+    TestFalse(TEXT("recruitment invalidates the previous verdict"), FMythicHarmScope::Admit(*WindowA, Avatar, OriginalActor));
+    TestTrue(TEXT("the companion departs through the owner index"), Parties->RemoveCompanionFromAnyParty(OriginalActor));
+    TestTrue(TEXT("departure restores ordinary harm"), FMythicHarmScope::Admit(*WindowA, Avatar, OriginalActor));
+    const int32 BeforeReuse = Harm->ResolutionCount;
     LWS->ReleaseEmbodiedActor(EA,OriginalActor); Recipient.Reset();
     auto Release=MakeShared<FJsonObject>(); Record(Release,TEXT("actor_alive"),OriginalWeak.IsValid()); Record(Release,TEXT("lookup_removed"),LWS->FindEmbodiedActor(EA)==nullptr);
     if (!OriginalWeak.IsValid()) return false;
@@ -174,6 +186,10 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     EB=CreateEntity(139); if (!TestTrue(TEXT("second real Mass entity hydrates through production pooling"),Embody(EB))) return false;
     auto* Reused=Recipient.Get();
     if (!TestTrue(TEXT("pool reuses the exact living UObject and weak identity"),Reused==OriginalActor && OriginalWeak.Get()==Reused && FObjectKey(Reused)==OriginalKey)) return false;
+    TestNull(TEXT("the new person has no previous party binding"), Parties->FindLeaderKey(Reused));
+    TestTrue(TEXT("the new person receives a fresh verdict"), FMythicHarmScope::Admit(*WindowA, Avatar, Reused));
+    TestEqual(TEXT("body reuse costs one required re-resolution"), Harm->ResolutionCount, BeforeReuse + 1);
+    Harm.Reset();
     const auto NewInstance=Reused->GetEntityPresentationComponent_Implementation()->GetPresentationInstance();
     bProof &= TestTrue(TEXT("reused body has new Mass identity and public incarnation"),EA!=EB && OldIdentity!=Manager.GetFragmentDataChecked<FMythicIdentityFragment>(EB).EntityId && NewInstance!=OldInstance);
     Evidence->SetObjectField(TEXT("after"),Describe(EB,Reused));

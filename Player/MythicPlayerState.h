@@ -231,6 +231,8 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Identity")
     FString PersistentCharacterId;
 
+    uint32 CharacterKeyRevision = 0;
+
     /**
      * Whether this player may change session rules. Presentation only: the settings page dims rows on it, while the
      * rule RPC re-reads the server copy, so a client that flips its own bit still gets refused.
@@ -385,6 +387,7 @@ public:
     /** Returns the stable character identifier used by persistence; empty until character data has been assigned. */
     UFUNCTION(BlueprintPure, Category = "Identity")
     const FString &GetPersistentCharacterId() const { return PersistentCharacterId; }
+    uint32 GetCharacterKeyRevision() const { return CharacterKeyRevision; }
 
     /**
      * Returns the live registry key: the persistent character id after load, otherwise a session-only fallback.

@@ -2,6 +2,7 @@
 #include "AbilitySystemGlobals.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicTags_GAS.h"
@@ -153,9 +154,12 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyAbilityAction(AActor* T
     auto* TargetASC=UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
     auto* SourceASC=CurrentActorInfo->AbilitySystemComponent.Get();
     if (!TargetASC || !SourceASC) return Empty;
+    FMythicHarmScope Harm(*this, WindowAvatar.Get());
+    if (!FMythicHarmScope::Admit(*this, WindowAvatar.Get(), Target)) return Empty;
     // Reserve before callbacks, so recursive delivery cannot spend the same target/share twice.
     Claims.Add(Target); Group->AllTargets.Add(Target);
     FGameplayEffectContextHandle Occurrence=Group->Context.Duplicate();
+    FMythicHarmScope::Bind(*this, Occurrence);
     auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Occurrence);
     Context->ActionOccurrenceId=FGuid::NewGuid(); Context->ActionShare=Group->Profile.Shares[ShareIndex];
     Context->ResolvedDamage={}; Context->ResolvedHealing={}; Context->OwnedShieldAbsorption.Reset();

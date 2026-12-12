@@ -113,6 +113,8 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
     FMythicAbilityHealResult ResolvedHealing;
     TArray<FMythicOwnedShieldAbsorption> OwnedShieldAbsorption;
     bool bDamagePreDispatched = false;
+    // Only a synchronous call on the same ability instance can use this local sequence.
+    uint64 HarmSequence = 0;
     const FMythicTerminalKill *GetTerminalKill(const FGameplayEventData &Event) const { return TerminalKillEvent == &Event ? TerminalKill : nullptr; }
 
 protected:

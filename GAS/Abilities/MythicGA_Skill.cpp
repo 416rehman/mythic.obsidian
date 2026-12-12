@@ -318,6 +318,7 @@ void UMythicGA_Skill::ExecutePayload() {
     const FVector Forward = Owner->GetActorForwardVector();
     const FVector Origin = FMythicSkillTargeting::ResolveOrigin(Scaled, Owner->GetActorLocation(), Forward);
 
+    FMythicHarmScope Harm(*this, Owner);
     TArray<FHitResult> Hits;
     GatherTargets(Scaled, Origin, Forward, Hits);
     if (Hits.IsEmpty()) {
@@ -362,7 +363,7 @@ void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVect
             continue;
         }
         // The same rule the damage execution applies, so a skill cannot reach what a hit would be refused.
-        if (!UMythicCombatRelationshipLibrary::CanHarm(Owner, Victim)) {
+        if (!FMythicHarmScope::Admit(*this, Owner, Victim)) {
             continue;
         }
         Seen.Add(Victim);
@@ -414,7 +415,7 @@ void UMythicGA_Skill::ApplyStatus(const TArray<FHitResult> &Hits, AActor *Instig
         if (!MythicCombat::RollSucceeds(Survives, FMath::FRand())) {
             continue;
         }
-        UMythicStatusRegistry::ApplyStatusToActor(Target, Status, Instigator, DurationOverride);
+        UMythicStatusRegistry::ApplyStatusToActorWithContext(Target, Status, Instigator, DurationOverride, {}, this);
     }
 }
 

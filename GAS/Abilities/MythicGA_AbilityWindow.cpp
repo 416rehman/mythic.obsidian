@@ -416,6 +416,7 @@ void UMythicGA_AbilityWindow::ApplyAbilityPayload(AActor* Target,FName Row,float
     const auto* Payload=Payloads.Find(Row);
     if (!IsWindowAuthority() || !Payload || !IsValidAbilityTarget(Target,false,false) || !FMath::IsFinite(Scalar) || Scalar<0 || CurrentGeneration>=4
         || FVector::DistSquared(Target->GetActorLocation(),Origin)>FMath::Square(6000.0f)) return;
+    FMythicHarmScope Harm(*this, WindowAvatar.Get());
     if (Payload->Damage.DamageCalculationEffect && Payload->Damage.DamageApplicationEffect && Scalar>0) {
         auto Spec=MakeDamageContainerSpec(Payload->Damage); MarkSpecAsSkill(Spec);
         if (auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Spec.EffectContextHandle)) { Context->SetBonusDamageMultiplier(FMath::Clamp(Scalar,0.0f,20.0f)); Context->ReactionGeneration=CurrentGeneration+1; }

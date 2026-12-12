@@ -133,6 +133,7 @@ void AMythicPlayerState::SetPersistentCharacterId(const FString &InCharacterId) 
         return;
     }
     PersistentCharacterId = InCharacterId;
+    ++CharacterKeyRevision;
     if (UWorld *World = GetWorld()) {
         if (UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>()) {
             AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(GetPlayerController());

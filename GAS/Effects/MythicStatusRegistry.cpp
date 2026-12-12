@@ -429,7 +429,8 @@ UAbilitySystemComponent *UMythicStatusRegistry::ResolveStatusEffectSourceASC(AAc
 }
 
 bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
-                                               AActor *Causer, float DurationOverride, const FGameplayEffectContextHandle& SourceContext) {
+                                               AActor *Causer, float DurationOverride, const FGameplayEffectContextHandle &SourceContext,
+                                               const UMythicGameplayAbility *Ability) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_StatusApplication);
     if (!TargetASC || !TargetASC->IsOwnerActorAuthoritative() || !Definition) {
         return false;
@@ -437,7 +438,9 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     if (!Definition->EffectToApply) return false;
 
     AActor *StatusSourceActor = Instigator ? Instigator : Causer;
-    if (!UMythicCombatRelationshipLibrary::CanHarm(StatusSourceActor, TargetASC->GetAvatarActor())) {
+    const bool bAllowed = Ability ? FMythicHarmScope::Admit(*Ability, StatusSourceActor, TargetASC->GetAvatarActor())
+                                  : FMythicHarmScope::Allows(SourceContext, StatusSourceActor, TargetASC->GetAvatarActor());
+    if (!bAllowed) {
         return false;
     }
     UAbilitySystemComponent *SourceASC = ResolveStatusEffectSourceASC(StatusSourceActor, TargetASC);
@@ -599,7 +602,8 @@ bool UMythicStatusRegistry::ApplyStatusToActor(AActor *Target, FGameplayTag Stat
     return ApplyStatusToActorWithContext(Target,StatusType,Instigator,DurationOverride,{});
 }
 
-bool UMythicStatusRegistry::ApplyStatusToActorWithContext(AActor* Target,FGameplayTag StatusType,AActor* Instigator,float DurationOverride,const FGameplayEffectContextHandle& SourceContext) {
+bool UMythicStatusRegistry::ApplyStatusToActorWithContext(AActor *Target, FGameplayTag StatusType, AActor *Instigator, float DurationOverride,
+                                                         const FGameplayEffectContextHandle &SourceContext, const UMythicGameplayAbility *Ability) {
     if (!Target || !Target->HasAuthority()) {
         return false;
     }
@@ -615,5 +619,5 @@ bool UMythicStatusRegistry::ApplyStatusToActorWithContext(AActor* Target,FGamepl
         return false;
     }
     const UMythicStatusEffectDefinition *Definition = Registry->FindStatus(StatusType);
-    return ApplyStatusEffect(TargetASC, Definition, Instigator, Instigator, DurationOverride,SourceContext);
+    return ApplyStatusEffect(TargetASC, Definition, Instigator, Instigator, DurationOverride, SourceContext, Ability);
 }
