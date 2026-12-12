@@ -113,14 +113,14 @@ void UMythicLivingWorldSubsystem::OnWorldReady(const FActorsInitializedParams &P
         return;
     }
 
-    if (UWorld *PreviousWorld = SimulationWorld.Get()) {
-        OnWorldTearDown(PreviousWorld);
+    if (SimulationWorld.IsValid() || SimThread) {
+        OnWorldTearDown(SimulationWorld.Get());
     }
-    if (!TerritoryConfig || !FactionDB || !TerritoryGrid) {
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    if (!Clock || !TerritoryConfig || !FactionDB || !TerritoryGrid) {
         return;
     }
     SimulationWorld = World;
-    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     double FirstTick = Clock->GetWorldTime() + Settings->SimTickIntervalSeconds;
     if (TravelEpoch) {
         Clock->Restore(TravelEpoch->WorldTime, TravelEpoch->bPaused);
@@ -149,11 +149,14 @@ void UMythicLivingWorldSubsystem::OnWorldReady(const FActorsInitializedParams &P
 }
 
 void UMythicLivingWorldSubsystem::OnWorldTearDown(UWorld *World) {
-    if (SimulationWorld != World) {
+    if (SimulationWorld.Get() != World) {
         return;
     }
     const double NextTick = StopSimulation();
-    if (const auto *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+    if (SettlementRegistry) {
+        SettlementRegistry->DetachForTravel();
+    }
+    if (const auto *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
         TravelEpoch = FSimulationEpoch{Clock->GetWorldTime(), NextTick, Clock->IsPaused()};
     }
     if (CausalFabric) {
@@ -643,7 +646,7 @@ void UMythicLivingWorldSubsystem::WarmEmbodimentPool(UClass *ActorClass, int32 C
     }
 }
 
-bool UMythicLivingWorldSubsystem::SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius) {
+bool UMythicLivingWorldSubsystem::SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death) {
     check(IsInGameThread());
     if (!CausalFabric || !SimulationWorld.IsValid() || !TerritoryGrid || !TerritoryGrid->IsValidCoord(Event.Cell)) {
         return false;
@@ -661,7 +664,7 @@ bool UMythicLivingWorldSubsystem::SubmitWorldEvent(FMythicWorldEvent &Event, flo
             Event.bRetainSubject = PersistentNPCRegistry->KeepsHistory(*Identity);
         }
     }
-    CausalFabric->Submit(Event, OutWitnessRadius);
+    CausalFabric->Submit(Event, OutWitnessRadius, Death);
     return true;
 }
 
@@ -672,8 +675,10 @@ void UMythicLivingWorldSubsystem::RegisterSettlement(AMythicSettlement *Settleme
 
     FScopeLock Lock(&SimulationLock);
 
-    const int32 SettlementId = SettlementRegistry->RegisterSettlement(Settlement);
-    if (SettlementId == INDEX_NONE || !TerritoryGrid) {
+    bool bRestored = false;
+    const int32 SettlementId = SettlementRegistry->RegisterSettlement(Settlement, &bRestored);
+    // A restored town already contributes to the saved territory and faction counts.
+    if (SettlementId == INDEX_NONE || bRestored || !TerritoryGrid) {
         return;
     }
 
@@ -709,60 +714,26 @@ void UMythicLivingWorldSubsystem::TransferSettlement(int32 SettlementId, FMythic
 
 void UMythicLivingWorldSubsystem::ReportLeaderCandidate(
     FMythicFactionId FactionId, const FMythicEntityId &EntityId, float Score) {
-    if (!FactionDB || !PersistentNPCRegistry
-        || !PersistentNPCRegistry->ContainsEntityIdentity(EntityId)) {
-        UE_LOG(LogMythLivingWorld, Warning,
-               TEXT("Rejected faction leadership candidate without a registered LivingWorld identity."));
+    check(IsInGameThread());
+    if (!SimulationWorld.IsValid() || !IsSystemActive() || !FactionId.IsValid() || !PersistentNPCRegistry || !FMath::IsFinite(Score)) {
         return;
     }
-    FScopeLock Lock(&SimulationLock);
-    FactionDB->ReportLeaderCandidate(FactionId, EntityId, Score);
+    const auto *Identity = PersistentNPCRegistry->FindIdentityRecord(EntityId);
+    if (Identity && !Identity->IsPermaDead()) {
+        CausalFabric->NominateLeader(FactionId, EntityId, Score);
+    }
 }
 
-void UMythicLivingWorldSubsystem::ReportNpcDeath(FMythicFactionId FactionId, FGameplayTag RoleTag) {
-    if (!FactionDB || !Settings || !FactionId.IsValid()) {
-        return;
-    }
-
-    const int32 PopLoss = FMath::Max(0, Settings->KillPopulationLoss);
-    const bool bArmed = RoleTag == TAG_NPC_ROLE_SOLDIER || RoleTag == TAG_NPC_ROLE_GUARD;
-    const float ArmsLoss = FMath::Max(0.0f, Settings->KillMilitaryArmsLoss);
-
-    FScopeLock Lock(&SimulationLock);
-    FMythicFactionData *F = FactionDB->GetFactionMutable(FactionId);
-    if (!F) {
-        return;
-    }
-
-    F->Population = FMath::Max(0, F->Population - PopLoss);
-
-    if (bArmed && ArmsLoss > 0.0f) {
-        F->Reserves.Arms = FMath::Max(0.0f, F->Reserves.Arms - ArmsLoss);
-    }
-
-    FactionDB->CommitWrites();
+bool UMythicLivingWorldSubsystem::IsLeaderOrShopOwner(const FMythicEntityId &EntityId) const {
+    return (CausalFabric && CausalFabric->HasPendingNomination(EntityId))
+        || (FactionDB && FactionDB->ReferencesEntityIdentity(EntityId))
+        || (SettlementRegistry && SettlementRegistry->ReferencesEntityIdentity(EntityId));
 }
 
 void UMythicLivingWorldSubsystem::EnqueuePlayerResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta) {
     check(IsInGameThread());
     if (SimulationWorld.IsValid() && PlayerResourceDeltas && FactionDB && FactionDB->HasEconomy(FactionId)) {
         PlayerResourceDeltas->Enqueue(FactionId, Axis, Delta);
-    }
-}
-
-void UMythicLivingWorldSubsystem::HandlePermanentEntityDeath(
-    const FMythicEntityId &EntityId, double WorldTime) {
-    if (!SettlementRegistry && !FactionDB) {
-        return;
-    }
-    FScopeLock Lock(&SimulationLock);
-    if (SettlementRegistry) {
-        SettlementRegistry->HandleNPCDeath(EntityId, WorldTime);
-    }
-    if (FactionDB) {
-        if (FactionDB->HandlePermanentEntityDeath(EntityId)) {
-            FactionDB->CommitWrites();
-        }
     }
 }
 
@@ -781,13 +752,13 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
         return EMythicEntityRetirementResult::Tombstoned;
     }
 
-    if (PersistentNPCRegistry->FindResident(EntityId) || (DesignerSpawnerRegistry && DesignerSpawnerRegistry->Owns(EntityId))
-        || PersistentNPCRegistry->FindIdentityRecord(EntityId)->Provenance == EMythicEntityIdentityProvenance::AuthoredNPC) {
+    if (PersistentNPCRegistry->FindResident(EntityId)
+        || (DesignerSpawnerRegistry && DesignerSpawnerRegistry->Owns(EntityId))
+        || PersistentNPCRegistry->FindIdentityRecord(EntityId)->Provenance == EMythicEntityIdentityProvenance::AuthoredNPC
+        || PersistentNPCRegistry->IsRetainedByLearnedDossier(EntityId) || IsLeaderOrShopOwner(EntityId)) {
         return EMythicEntityRetirementResult::RetainedByDurableReference;
     }
 
-    // World subsystems and player components mutate on the game thread, so these checks remain stable for the rest
-    // of this transaction. The simulation-owned references are checked while its lock is held below.
     if (UWorld *World = GetWorld()) {
         if (const UMythicPartySubsystem *Party =
                 World->GetSubsystem<UMythicPartySubsystem>();
@@ -810,14 +781,6 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
                 return EMythicEntityRetirementResult::RetainedByDurableReference;
             }
         }
-    }
-
-    FScopeLock Lock(&SimulationLock);
-    if (PersistentNPCRegistry->IsRetainedByLearnedDossier(EntityId)
-        || (FactionDB && FactionDB->ReferencesEntityIdentity(EntityId))
-        || (SettlementRegistry
-            && SettlementRegistry->ReferencesEntityIdentity(EntityId))) {
-        return EMythicEntityRetirementResult::RetainedByDurableReference;
     }
 
     return PersistentNPCRegistry->ReleaseUnreferencedEntityIdentity(EntityId)
@@ -937,6 +900,9 @@ UMythicLivingWorldSubsystem::HandleUnrestorableLogicalEntity(
 
     {
         FScopeLock Lock(&SimulationLock);
+        if (SimThread && CausalFabric->HasPendingNomination(EntityId) && SimThread->FlushPopulationCommands()) {
+            OnSimCommitted(false, SimulationRun);
+        }
         if (FactionDB && FactionDB->ClearLeaderReference(EntityId)) {
             FactionDB->CommitWrites();
         }
@@ -1213,18 +1179,22 @@ void UMythicLivingWorldSubsystem::WakeSimulation(double Due) {
     SimulationDeadline = Clock->ScheduleAt(Next, FSimpleDelegate::CreateUObject(this, &ThisClass::WakeSimulation, Next));
 }
 
-void UMythicLivingWorldSubsystem::OnSimCommitted(uint64 Run) {
-    AsyncTask(ENamedThreads::GameThread, [WeakThis = TWeakObjectPtr<UMythicLivingWorldSubsystem>(this), Run]() {
+void UMythicLivingWorldSubsystem::OnSimCommitted(bool bSimulated, uint64 Run) {
+    AsyncTask(ENamedThreads::GameThread, [WeakThis = TWeakObjectPtr<UMythicLivingWorldSubsystem>(this), Run, bSimulated]() {
         UMythicLivingWorldSubsystem *Subsystem = WeakThis.Get();
         if (!Subsystem || Subsystem->SimulationRun != Run || !Subsystem->SimulationWorld.IsValid()) {
             return;
         }
-        Subsystem->AdoptWeather();
-        Subsystem->ApplySettlementSanitationPressure();
+        if (bSimulated) {
+            Subsystem->AdoptWeather();
+            Subsystem->ApplySettlementSanitationPressure();
+        }
         if (IsValid(Subsystem->Replicator)) {
             Subsystem->Replicator->SyncProxies(Subsystem);
         }
-        Subsystem->OnWorldSimCommitted.Broadcast();
+        if (bSimulated) {
+            Subsystem->OnWorldSimCommitted.Broadcast();
+        }
     });
 }
 
@@ -1271,6 +1241,7 @@ double UMythicLivingWorldSubsystem::StopSimulation() {
     }
     CausalFabric->OnPausedFrame.Unbind();
     SimThread->StopThread();
+    SimThread->FlushPopulationCommands();
     const double NextTick = SimThread->GetNextTickTime();
     SimThread.Reset();
     return NextTick;
@@ -1552,13 +1523,19 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
 void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_Save);
 
-    if (UWorld *World = GetGameInstance()->GetWorld()) {
-        for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) It->SnapshotLivingPlacements();
-        for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
-            if (!It->ArchiveResidentInventory()) {
-                Ar.SetError();
-                return;
-            }
+    UWorld *World = SimulationWorld.Get();
+    const auto *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    if (!Clock || !WeatherSimulation) {
+        Ar.SetError();
+        return;
+    }
+    for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
+        It->SnapshotLivingPlacements();
+    }
+    for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
+        if (!It->ArchiveResidentInventory()) {
+            Ar.SetError();
+            return;
         }
     }
 
@@ -1566,12 +1543,10 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
     int32 SectionMask = GetLiveSectionMask();
     Ar << Version;
     Ar << SectionMask;
-    if (!SimulationWorld.IsValid() || !WeatherSimulation) {
-        Ar.SetError();
-        return;
-    }
-    const auto *Clock = SimulationWorld->GetSubsystem<UMythicClockSubsystem>();
     FScopeLock Lock(&SimulationLock);
+    if (SimThread && SimThread->FlushPopulationCommands()) {
+        OnSimCommitted(false, SimulationRun);
+    }
     double WorldTime = Clock->GetWorldTime();
     double NextTick = SimThread ? SimThread->GetNextTickTime() : WorldTime + Settings->SimTickIntervalSeconds;
     bool bPaused = Clock->IsPaused();
@@ -1607,10 +1582,8 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
         SettlementRegistry->Serialize(Ar);
     }
 
-    if (UWorld *World = GetGameInstance()->GetWorld()) {
-        if (UMythicPartySubsystem *Party = World->GetSubsystem<UMythicPartySubsystem>()) {
-            Party->Serialize(Ar);
-        }
+    if (UMythicPartySubsystem *Party = World->GetSubsystem<UMythicPartySubsystem>()) {
+        Party->Serialize(Ar);
     }
 
     if (DesignerSpawnerRegistry) {
@@ -1630,14 +1603,15 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
         return;
     }
 
-    if (!SimulationWorld.IsValid() || !WeatherSimulation) {
+    auto *Clock = SimulationWorld.IsValid() ? SimulationWorld->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    if (!Clock || !WeatherSimulation) {
         Ar.SetError();
         return;
     }
     const bool bRestartSimulation = SimThread.IsValid() && SimThread->IsRunning();
     StopSimulation();
     BeginEntityIdentityRestoreBarrier();
-    GetWorld()->GetSubsystem<UMythicClockSubsystem>()->Restore(Epoch.WorldTime, Epoch.bPaused);
+    Clock->Restore(Epoch.WorldTime, Epoch.bPaused);
 
     {
         FScopeLock Lock(&SimulationLock);

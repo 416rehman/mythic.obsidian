@@ -1,30 +1,38 @@
 
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
+#include "Engine/GameInstance.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
-int32 UMythicSettlementRegistry::RegisterSettlement(AMythicSettlement *Settlement) {
-    if (!Settlement) {
-        UE_LOG(LogMythSettlement, Warning, TEXT("Attempted to register null settlement."));
+int32 UMythicSettlementRegistry::RegisterSettlement(AMythicSettlement *Settlement, bool *OutRestored) {
+    check(IsInGameThread());
+    if (!Settlement || !Settlement->HasAuthority() || Settlement->GetNetMode() == NM_Client) {
         return INDEX_NONE;
     }
 
-    const int32 AssignedId = NextSettlementId++;
-
     FMythicSettlementData Data = Settlement->GetSettlementData();
-    Data.SettlementId = AssignedId;
-
-    const FName SettlementKey = Data.SettlementTag.GetTagName();
-    if (SettlementKey.IsNone()) {
-        UE_LOG(LogMythSettlement, Warning,
-               TEXT("Settlement '%s' (ID=%d) has no SettlementTag — its conquered governance will NOT persist across save/load."),
-               *Data.DisplayName.ToString(), AssignedId);
+    const FSettlementKey Key = KeyFor(Data);
+    for (const auto &Pair : Settlements) {
+        if (KeyFor(Pair.Value) == Key) {
+            // A second registration must not seed territory twice or overwrite the first town's owners.
+            return INDEX_NONE;
+        }
     }
-    else if (const uint8 *SavedFaction = LoadedGoverningFactionOverrides.Find(SettlementKey)) {
-        Data.GoverningFaction.Index = *SavedFaction;
-        LoadedGoverningFactionOverrides.Remove(SettlementKey);
+
+    FDetachedSettlement Saved;
+    const bool bRestored = Detached.RemoveAndCopyValue(Key, Saved);
+    if (OutRestored) {
+        *OutRestored = bRestored;
+    }
+    const int32 AssignedId = Saved.RuntimeId == INDEX_NONE ? NextSettlementId++ : Saved.RuntimeId;
+    Data.SettlementId = AssignedId;
+    if (bRestored) {
+        Data.GoverningFaction = Saved.GoverningFaction;
+        Data.Shops = MoveTemp(Saved.Shops);
     }
 
     Settlements.Add(AssignedId, MoveTemp(Data));
@@ -38,6 +46,9 @@ int32 UMythicSettlementRegistry::RegisterSettlement(AMythicSettlement *Settlemen
     }
 
     FactionSettlements.FindOrAdd(StoredData.GoverningFaction).Add(AssignedId);
+    if (!bRestored && !StoredData.Shops.IsEmpty()) {
+        RefreshShopIndex();
+    }
 
     UE_LOG(LogMythSettlement, Log, TEXT("Registered settlement '%s' (ID=%d, Faction=%d, Cells=%d)"),
            *StoredData.DisplayName.ToString(), AssignedId, StoredData.GoverningFaction.Index, StoredData.RasterizedCells.Num());
@@ -45,42 +56,35 @@ int32 UMythicSettlementRegistry::RegisterSettlement(AMythicSettlement *Settlemen
     return AssignedId;
 }
 
+void UMythicSettlementRegistry::Detach(int32 SettlementId, FMythicSettlementData &Data) {
+    Detached.Add(KeyFor(Data), FDetachedSettlement{Data.GoverningFaction, MoveTemp(Data.Shops), SettlementId});
+}
+
+void UMythicSettlementRegistry::DetachForTravel() {
+    check(IsInGameThread());
+    Detached.Reserve(Detached.Num() + Settlements.Num());
+    for (auto &Pair : Settlements) {
+        Detach(Pair.Key, Pair.Value);
+    }
+    SettlementActors.Reset();
+    Settlements.Reset();
+    CellToSettlement.Reset();
+    FactionSettlements.Reset();
+}
+
 void UMythicSettlementRegistry::UnregisterSettlement(AMythicSettlement *Settlement) {
+    check(IsInGameThread());
     if (!Settlement) {
         return;
     }
-
-    int32 FoundId = INDEX_NONE;
-    for (const auto &Pair : SettlementActors) {
-        if (Pair.Value.Get() == Settlement) {
-            FoundId = Pair.Key;
-            break;
-        }
+    const int32 *Id = SettlementActors.FindKey(TWeakObjectPtr<AMythicSettlement>(Settlement));
+    if (Id) {
+        const int32 SettlementId = *Id;
+        Detach(SettlementId, Settlements[SettlementId]);
+        SettlementActors.Remove(SettlementId);
+        Settlements.Remove(SettlementId);
+        RebuildIndices();
     }
-
-    if (FoundId == INDEX_NONE) {
-        return;
-    }
-
-    const FMythicSettlementData *Data = Settlements.Find(FoundId);
-    if (Data) {
-        for (const FMythicCellCoord &Cell : Data->RasterizedCells) {
-            if (CellToSettlement.FindRef(Cell) == FoundId) {
-                CellToSettlement.Remove(Cell);
-            }
-        }
-
-        TArray<int32> *FactionList = FactionSettlements.Find(Data->GoverningFaction);
-        if (FactionList) {
-            FactionList->Remove(FoundId);
-        }
-
-        UE_LOG(LogMythSettlement, Log, TEXT("Unregistered settlement '%s' (ID=%d)"),
-               *Data->DisplayName.ToString(), FoundId);
-    }
-
-    Settlements.Remove(FoundId);
-    SettlementActors.Remove(FoundId);
 }
 
 const FMythicSettlementData *UMythicSettlementRegistry::GetSettlementData(int32 SettlementId) const {
@@ -121,139 +125,120 @@ void UMythicSettlementRegistry::GetAllSettlementIds(TArray<int32> &OutIds) const
     Settlements.GetKeys(OutIds);
 }
 
-void UMythicSettlementRegistry::HandleNPCDeath(
-    const FMythicEntityId &DeadEntityId, double DeathTime) {
-    if (!DeadEntityId.IsValid()) {
+void UMythicSettlementRegistry::RefreshShopIndex() {
+    TSet<FMythicEntityId> &Owners = PublishedOwners.GetWriteBuffer();
+    Owners.Reset();
+    EarliestVacancy = TNumericLimits<double>::Max();
+    ForEachShop([&](const FMythicShopSlot &Shop) {
+        if (Shop.bPlayerOwned) {
+            return;
+        }
+        if (Shop.OwnerEntityId.IsValid()) {
+            Owners.Add(Shop.OwnerEntityId);
+        } else if (Shop.VacatedTime.IsSet()) {
+            EarliestVacancy = FMath::Min(EarliestVacancy, Shop.VacatedTime.GetValue());
+        }
+    });
+    bHasNPCOwners = !Owners.IsEmpty();
+    PublishedOwners.SwapWriteBuffers();
+}
+
+void UMythicSettlementRegistry::HandleNPCDeaths(const TMap<FMythicEntityId, double> &Deaths) {
+    if (!bHasNPCOwners || Deaths.IsEmpty()) {
         return;
     }
-
-    for (auto &Pair : Settlements) {
-        FMythicSettlementData &Data = Pair.Value;
-
-        for (FMythicShopSlot &Shop : Data.Shops) {
-            if (Shop.OwnerEntityId == DeadEntityId && !Shop.bPlayerOwned) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicSettlementRegistry_HandleNPCDeaths);
+    bool bChanged = false;
+    ForEachShop([&](FMythicShopSlot &Shop) {
+        if (!Shop.bPlayerOwned && Shop.OwnerEntityId.IsValid()) {
+            const double *DeathTime = Deaths.Find(Shop.OwnerEntityId);
+            if (DeathTime && *DeathTime >= 0.0 && FMath::IsFinite(*DeathTime)) {
                 Shop.OwnerEntityId.Reset();
-                Shop.VacatedTime = DeathTime;
-
-                UE_LOG(LogMythSettlement, Log,
-                       TEXT("Shop '%s' in '%s' vacated due to %s death."),
-                       *Shop.ShopName, *Data.DisplayName.ToString(),
-                       *DeadEntityId.ToDebugString());
+                Shop.VacatedTime = *DeathTime;
+                bChanged = true;
             }
         }
+    });
+    if (bChanged) {
+        RefreshShopIndex();
     }
 }
 
 void UMythicSettlementRegistry::TickShopSuccession(double CurrentWorldTime, double SuccessionDelay) {
-    for (auto &Pair : Settlements) {
-        FMythicSettlementData &Data = Pair.Value;
-
-        for (FMythicShopSlot &Shop : Data.Shops) {
-            if (!Shop.OwnerEntityId.IsValid() && !Shop.bPlayerOwned && Shop.VacatedTime > 0.0) {
-                if (CurrentWorldTime - Shop.VacatedTime >= SuccessionDelay) {
-                    Shop.VacatedTime = 0.0;
-
-                    UE_LOG(LogMythSettlement, Log, TEXT("Shop '%s' in '%s' ready for succession (delay %.1fs elapsed)."),
-                           *Shop.ShopName, *Data.DisplayName.ToString(), SuccessionDelay);
-                }
-            }
-        }
+    if (CurrentWorldTime < EarliestVacancy + SuccessionDelay) {
+        return;
     }
+    EarliestVacancy = TNumericLimits<double>::Max();
+    ForEachShop([&](FMythicShopSlot &Shop) {
+        if (Shop.bPlayerOwned || Shop.OwnerEntityId.IsValid() || !Shop.VacatedTime.IsSet()) {
+            return;
+        }
+        if (CurrentWorldTime >= Shop.VacatedTime.GetValue() + SuccessionDelay) {
+            Shop.VacatedTime.Reset();
+        } else {
+            EarliestVacancy = FMath::Min(EarliestVacancy, Shop.VacatedTime.GetValue());
+        }
+    });
 }
 
 bool UMythicSettlementRegistry::CanClaimShop(const FMythicShopSlot &Shop, const FGameplayTag &ClaimantRole) {
-    if (Shop.OwnerEntityId.IsValid() || Shop.bPlayerOwned || Shop.VacatedTime != 0.0) {
-        return false;
-    }
-    return Shop.RequiredRole.IsValid() && ClaimantRole.IsValid() && ClaimantRole.MatchesTag(Shop.RequiredRole);
+    return !Shop.OwnerEntityId.IsValid() && !Shop.bPlayerOwned && !Shop.VacatedTime.IsSet()
+        && Shop.RequiredRole.IsValid() && ClaimantRole.MatchesTag(Shop.RequiredRole);
 }
 
 int32 UMythicSettlementRegistry::ClaimVacantShop(
-    int32 SettlementId, const FMythicEntityId &ClaimantEntityId,
-    const FGameplayTag &ClaimantRole) {
-    if (!ClaimantEntityId.IsValid()
-        || ClaimantEntityId.GetDomain()
-               != EMythicEntityDomain::LivingWorld) {
+    int32 SettlementId, const FMythicEntityId &ClaimantEntityId, const FGameplayTag &ClaimantRole) {
+    check(IsInGameThread());
+    const UWorld *World = GetWorld();
+    if (!World || World->GetNetMode() == NM_Client || ClaimantEntityId.GetDomain() != EMythicEntityDomain::LivingWorld) {
         return INDEX_NONE;
     }
-    FMythicSettlementData *Data = Settlements.Find(SettlementId);
-    if (!Data) {
+    const UGameInstance *Game = World->GetGameInstance();
+    const auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto *People = Living ? Living->GetPersistentNPCRegistry() : nullptr;
+    const auto *Identity = People ? People->FindIdentityRecord(ClaimantEntityId) : nullptr;
+    if (!Identity || Identity->IsPermaDead()) {
         return INDEX_NONE;
     }
-    for (int32 i = 0; i < Data->Shops.Num(); ++i) {
-        FMythicShopSlot &Shop = Data->Shops[i];
-        if (CanClaimShop(Shop, ClaimantRole)) {
-            Shop.OwnerEntityId = ClaimantEntityId;
-            UE_LOG(LogMythSettlement, Log,
-                   TEXT("Shop '%s' in '%s' claimed by %s (role %s)."),
-                   *Shop.ShopName, *Data->DisplayName.ToString(),
-                   *ClaimantEntityId.ToDebugString(), *ClaimantRole.ToString());
-            return i;
+    if (auto *Data = Settlements.Find(SettlementId)) {
+        for (int32 Index = 0; Index < Data->Shops.Num(); ++Index) {
+            FMythicShopSlot &Shop = Data->Shops[Index];
+            if (CanClaimShop(Shop, ClaimantRole)) {
+                Shop.OwnerEntityId = ClaimantEntityId;
+                RefreshShopIndex();
+                return Index;
+            }
         }
     }
     return INDEX_NONE;
 }
 
-bool UMythicSettlementRegistry::ReferencesEntityIdentity(
-    const FMythicEntityId &EntityId) const {
-    if (!EntityId.IsValid()) {
-        return false;
-    }
-    for (const TPair<int32, FMythicSettlementData> &Pair : Settlements) {
-        for (const FMythicShopSlot &Shop : Pair.Value.Shops) {
-            if (!Shop.bPlayerOwned && Shop.OwnerEntityId == EntityId) {
-                return true;
-            }
-        }
-    }
-    return false;
+bool UMythicSettlementRegistry::ReferencesEntityIdentity(const FMythicEntityId &EntityId) const {
+    check(IsInGameThread());
+    return EntityId.IsValid() && PublishedOwners.SwapAndRead().Contains(EntityId);
 }
 
-int32 UMythicSettlementRegistry::ClearUnrestorableShopOwners(
-    const TSet<FMythicEntityId> &RestorableEntityIds) {
-    int32 ClearedCount = 0;
-    for (TPair<int32, FMythicSettlementData> &Pair : Settlements) {
-        FMythicSettlementData &Settlement = Pair.Value;
-        for (FMythicShopSlot &Shop : Settlement.Shops) {
-            if (Shop.bPlayerOwned || !Shop.OwnerEntityId.IsValid()
-                || RestorableEntityIds.Contains(Shop.OwnerEntityId)) {
-                continue;
-            }
-
-            UE_LOG(LogMythSettlement, Warning,
-                   TEXT("Shop '%s' in '%s': cleared unrestorable owner %s during LivingWorld restore."),
-                   *Shop.ShopName, *Settlement.DisplayName.ToString(),
-                   *Shop.OwnerEntityId.ToDebugString());
+int32 UMythicSettlementRegistry::ClearOwners(TFunctionRef<bool(const FMythicEntityId &)> ShouldClear) {
+    int32 Cleared = 0;
+    ForEachShop([&](FMythicShopSlot &Shop) {
+        if (!Shop.bPlayerOwned && Shop.OwnerEntityId.IsValid() && ShouldClear(Shop.OwnerEntityId)) {
             Shop.OwnerEntityId.Reset();
-            Shop.VacatedTime = 0.0;
-            ++ClearedCount;
+            Shop.VacatedTime.Reset();
+            ++Cleared;
         }
+    });
+    if (Cleared) {
+        RefreshShopIndex();
     }
-    return ClearedCount;
+    return Cleared;
 }
 
-bool UMythicSettlementRegistry::ClearUnrestorableShopOwner(
-    const FMythicEntityId &EntityId) {
-    if (!EntityId.IsValid()) {
-        return false;
-    }
+int32 UMythicSettlementRegistry::ClearUnrestorableShopOwners(const TSet<FMythicEntityId> &RestorableEntityIds) {
+    return ClearOwners([&](const FMythicEntityId &Owner) { return !RestorableEntityIds.Contains(Owner); });
+}
 
-    bool bCleared = false;
-    for (TPair<int32, FMythicSettlementData> &Pair : Settlements) {
-        FMythicSettlementData &Settlement = Pair.Value;
-        for (FMythicShopSlot &Shop : Settlement.Shops) {
-            if (!Shop.bPlayerOwned && Shop.OwnerEntityId == EntityId) {
-                UE_LOG(LogMythSettlement, Warning,
-                       TEXT("Shop '%s' in '%s': cleared owner %s after logical rehydration failed."),
-                       *Shop.ShopName, *Settlement.DisplayName.ToString(),
-                       *EntityId.ToDebugString());
-                Shop.OwnerEntityId.Reset();
-                Shop.VacatedTime = 0.0;
-                bCleared = true;
-            }
-        }
-    }
-    return bCleared;
+bool UMythicSettlementRegistry::ClearUnrestorableShopOwner(const FMythicEntityId &EntityId) {
+    return EntityId.IsValid() && ClearOwners([&](const FMythicEntityId &Owner) { return Owner == EntityId; }) != 0;
 }
 
 void UMythicSettlementRegistry::TransferSettlement(
@@ -303,10 +288,6 @@ void UMythicSettlementRegistry::TransferSettlement(
         }
     }
 
-    if (AMythicSettlement *Actor = GetSettlementActor(SettlementId)) {
-        Actor->TransferToFaction(NewFaction);
-    }
-
     if (CausalFabric && Data->RasterizedCells.Num() > 0) {
         FMythicWorldEvent Event;
         Event.EventTag = TAG_LIVINGWORLD_EVENT_TERRITORY_SETTLEMENT_TRANSFER;
@@ -318,8 +299,8 @@ void UMythicSettlementRegistry::TransferSettlement(
         CausalFabric->Submit(Event);
     }
 
-    UE_LOG(LogMythSettlement, Log, TEXT("Settlement '%s' (ID=%d) transferred: faction %d → %d (%d cells)"),
-           *Data->DisplayName.ToString(), SettlementId, OldFaction.Index, NewFaction.Index, Data->RasterizedCells.Num());
+    UE_LOG(LogMythSettlement, Verbose, TEXT("Settlement %d transferred from faction %d to %d (%d cells)"),
+           SettlementId, OldFaction.Index, NewFaction.Index, Data->RasterizedCells.Num());
 }
 
 void UMythicSettlementRegistry::TickConquest(UMythicTerritoryGrid *TerritoryGrid, UMythicFactionDatabase *FactionDB,
@@ -401,55 +382,93 @@ void UMythicSettlementRegistry::SeedTerritoryFromSettlements(UMythicTerritoryGri
 }
 
 void UMythicSettlementRegistry::Serialize(FArchive &Ar) {
-    constexpr int32 CurrentVersion = 2;
-    int32 Version = CurrentVersion;
-    Ar << Version;
-    if (Ar.IsLoading() && Version != CurrentVersion) {
+    if (!Ar.IsSaving() && !Ar.IsLoading()) {
+        Super::Serialize(Ar);
+        return;
+    }
+    check(IsInGameThread());
+    if (const UWorld *World = GetWorld(); !World || World->GetNetMode() == NM_Client) {
         Ar.SetError();
         return;
     }
 
-    if (Ar.IsSaving()) {
-        int32 Count = Settlements.Num();
-        Ar << Count;
-        for (TPair<int32, FMythicSettlementData> &Pair : Settlements) {
-            FName Tag = Pair.Value.SettlementTag.GetTagName();
-            uint8 GovFaction = Pair.Value.GoverningFaction.Index;
-            Ar << Tag;
-            Ar << GovFaction;
-        }
+    constexpr int32 CurrentVersion = 3;
+    int32 Version = CurrentVersion;
+    int32 Count = Settlements.Num() + Detached.Num();
+    Ar << Version << Count;
+    const auto InvalidCount = [&Ar](int32 Entries, int64 MinimumBytes) {
+        return Ar.IsError() || Entries < 0 || (Ar.IsLoading() && Entries > (Ar.TotalSize() - Ar.Tell()) / MinimumBytes);
+    };
+    if (Version != CurrentVersion || InvalidCount(Count, sizeof(FMythicCellCoord) + sizeof(uint8) + sizeof(int32))) {
+        Ar.SetError();
+        return;
     }
-    else {
-        LoadedGoverningFactionOverrides.Reset();
-        int32 Count = 0;
-        Ar << Count;
-        if (Count < 0 || Count > 1000000) {
+
+    auto SerializeRow = [&](FSettlementKey &Key, FMythicFactionId &Faction, TArray<FMythicShopSlot> &Shops) {
+        int32 ShopCount = Shops.Num();
+        Ar << Key.Cell.X << Key.Cell.Y << Key.Template << Faction.Index << ShopCount;
+        if (InvalidCount(ShopCount, sizeof(int32) + sizeof(uint8))) {
             Ar.SetError();
             return;
         }
-        for (int32 i = 0; i < Count; ++i) {
-            FName Tag;
-            uint8 GovFaction = 0;
-            Ar << Tag;
-            Ar << GovFaction;
-            if (!Tag.IsNone()) {
-                LoadedGoverningFactionOverrides.Add(Tag, GovFaction);
+        if (Ar.IsLoading()) {
+            Shops.SetNum(ShopCount);
+        }
+        for (auto &Shop : Shops) {
+            // Slot order belongs to the settlement template. A display name is payload, never identity.
+            Ar << Shop.ShopName << Shop.RequiredRole << Shop.bPlayerOwned << Shop.OwningPlayerIndex << Shop.VacatedTime;
+            bool bValidOwner = false;
+            Shop.OwnerEntityId.NetSerialize(Ar, nullptr, bValidOwner);
+            if (!bValidOwner || (Shop.OwnerEntityId.IsValid() && Shop.OwnerEntityId.GetDomain() != EMythicEntityDomain::LivingWorld)
+                || (Shop.bPlayerOwned && Shop.OwnerEntityId.IsValid())
+                || (Shop.VacatedTime.IsSet() && (Shop.bPlayerOwned || Shop.OwnerEntityId.IsValid()
+                    || !FMath::IsFinite(Shop.VacatedTime.GetValue()) || Shop.VacatedTime.GetValue() < 0.0))) {
+                Ar.SetError();
+                return;
             }
         }
+    };
 
-        bool bPatchedAny = false;
-        for (TPair<int32, FMythicSettlementData> &Pair : Settlements) {
-            const FName Key = Pair.Value.SettlementTag.GetTagName();
-            if (const uint8 *SavedFaction = LoadedGoverningFactionOverrides.Find(Key)) {
-                Pair.Value.GoverningFaction.Index = *SavedFaction;
-                LoadedGoverningFactionOverrides.Remove(Key);
-                bPatchedAny = true;
-            }
+    if (Ar.IsSaving()) {
+        for (auto &Pair : Settlements) {
+            auto Key = KeyFor(Pair.Value);
+            SerializeRow(Key, Pair.Value.GoverningFaction, Pair.Value.Shops);
         }
-        if (bPatchedAny) {
-            RebuildIndices();
+        for (auto &Pair : Detached) {
+            auto Key = Pair.Key;
+            SerializeRow(Key, Pair.Value.GoverningFaction, Pair.Value.Shops);
+        }
+        return;
+    }
+
+    TMap<FSettlementKey, FDetachedSettlement> Restored;
+    Restored.Reserve(Count);
+    for (int32 Index = 0; Index < Count; ++Index) {
+        FSettlementKey Key;
+        FDetachedSettlement Row;
+        SerializeRow(Key, Row.GoverningFaction, Row.Shops);
+        if (Ar.IsError() || Restored.Contains(Key)) {
+            Ar.SetError();
+            return;
+        }
+        Restored.Add(Key, MoveTemp(Row));
+    }
+
+    // Actors may register on either side of restore. Publish only after validating the entire section.
+    for (auto &Pair : Settlements) {
+        auto &Data = Pair.Value;
+        FDetachedSettlement Saved;
+        if (Restored.RemoveAndCopyValue(KeyFor(Data), Saved)) {
+            Data.GoverningFaction = Saved.GoverningFaction;
+            Data.Shops = MoveTemp(Saved.Shops);
+        } else if (const auto *Actor = GetSettlementActor(Pair.Key)) {
+            Data.GoverningFaction = Actor->GetSettlementData().GoverningFaction;
+            Data.Shops = Actor->GetSettlementData().Shops;
         }
     }
+    Detached = MoveTemp(Restored);
+    RebuildIndices();
+    RefreshShopIndex();
 }
 
 void UMythicSettlementRegistry::RebuildIndices() {

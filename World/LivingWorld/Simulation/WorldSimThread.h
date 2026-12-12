@@ -14,7 +14,7 @@ class UMythicSchemeEngine;
 class FMythicPlayerResourceDeltas;
 enum class EMythicFactionRelation : uint8;
 
-DECLARE_MULTICAST_DELEGATE(FOnWorldSimCommitted);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnWorldSimCommitted, bool);
 
 class MYTHIC_API FMythicWorldSimThread : public FRunnable {
 #if WITH_AUTOMATION_WORKER
@@ -60,6 +60,9 @@ public:
 
     void StopThread();
 
+    /** Only while stopped or holding the checkpoint barrier. */
+    bool FlushPopulationCommands();
+
     bool IsRunning() const { return bRunning.load(std::memory_order_relaxed); }
 
     uint64 GetTickCount() const { return TickCount.load(std::memory_order_relaxed); }
@@ -93,11 +96,13 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicWorldClockFixture;
     friend struct FMythicWeatherFixture;
+    friend struct FMythicDeathFixture;
 #endif
     enum class EStep : uint8 { Simulation, RecordsOnly };
     void SimTick(TOptional<double> Due = {}, EStep Step = EStep::Simulation);
 
     void CommitAllSnapshots();
+    int32 ApplyPopulationCommands();
 
 
     void TickEconomy();
@@ -134,6 +139,17 @@ private:
     UMythicSchemeEngine *SchemeEngine = nullptr;
     FMythicPlayerResourceDeltas *PlayerResourceDeltas = nullptr;
     float MaxReserveInjectionPerAxisPerTick = 0.0f;
+
+    struct FCasualties {
+        int32 Population = 0;
+        int32 Armed = 0;
+    };
+    TArray<FCasualties> Casualties;
+    TMap<FMythicEntityId, double> DeathTimes;
+    TArray<FGameplayTag> ArmedRoles;
+    int32 KillPopulationLoss = 0;
+    float KillMilitaryArmsLoss = 0.f;
+    int32 MaxPopulationCommandsPerTick = 0;
 
     struct FIdeologyTotals {
         float Sum[MoralAxisCount] = {};

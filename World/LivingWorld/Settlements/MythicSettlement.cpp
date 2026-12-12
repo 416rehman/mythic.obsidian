@@ -295,14 +295,6 @@ FMythicCellCoord AMythicSettlement::ComputeCenterCell(const TArray<FMythicCellCo
     return Best;
 }
 
-void AMythicSettlement::TransferToFaction(FMythicFactionId NewFaction) {
-    const FMythicFactionId OldFaction = SettlementData.GoverningFaction;
-    SettlementData.GoverningFaction = NewFaction;
-
-    UE_LOG(LogMythSettlement, Log, TEXT("Settlement '%s' transferred from faction %d to faction %d."),
-           *SettlementData.DisplayName.ToString(), OldFaction.Index, NewFaction.Index);
-}
-
 bool AMythicSettlement::IsPointInsideSpline(const FVector2D &TestPoint, const TArray<FVector2D> &SplinePolygon) {
     const int32 NumVertices = SplinePolygon.Num();
     if (NumVertices < 3) {

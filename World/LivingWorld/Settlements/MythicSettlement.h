@@ -31,9 +31,8 @@ struct MYTHIC_API FMythicShopSlot {
     /** Authority/private canonical identity of the current NPC owner; invalid means vacated. */
     FMythicEntityId OwnerEntityId;
 
-    /** If vacant, when did the previous owner die? (World Time) */
-    UPROPERTY(BlueprintReadOnly)
-    double VacatedTime = 0.0;
+    /** Clock seconds when the owner died. An unset stamp means no pending succession. */
+    TOptional<double> VacatedTime;
 
     /** Is this shop currently owned by a player? (Overrides NPC succession) */
     UPROPERTY(BlueprintReadOnly)
@@ -270,8 +269,6 @@ public:
     static FMythicCellCoord ComputeCenterCell(const TArray<FMythicCellCoord> &Cells);
 
     static EMythicSpawnPointPurpose DerivePurpose(const FMythicCellCoord &Cell, int32 Index, bool bHostile);
-
-    void TransferToFaction(FMythicFactionId NewFaction);
 
 protected:
     virtual void BeginPlay() override;

@@ -8,7 +8,6 @@
 class UMythicLivingWorldSubsystem;
 class UMythicTerritoryGrid;
 class UMythicFactionDatabase;
-class UMythicSettlementRegistry;
 
 UCLASS()
 class MYTHIC_API AMythicLivingWorldDebugActor : public AActor {
@@ -23,7 +22,7 @@ public:
 private:
     void DrawTerritoryGrid(const UMythicTerritoryGrid *Grid, const UMythicFactionDatabase *FactionDB, const FVector &ViewLocation);
 
-    void DrawSettlements(const UMythicSettlementRegistry *Registry, const UMythicFactionDatabase *FactionDB);
+    void DrawSettlements();
 
     FColor GetFactionColor(uint8 FactionIndex) const;
 

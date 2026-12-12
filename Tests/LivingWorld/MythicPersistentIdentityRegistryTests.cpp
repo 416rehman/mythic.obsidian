@@ -271,6 +271,7 @@ bool FMythicPersistentIdentityDurableReferenceRetirementTest::RunTest(
     Faction.Index = 0;
 
     FactionDatabase->ReportLeaderCandidate(Faction, FirstLeader, 0.5f);
+    FactionDatabase->CommitWrites();
     TestTrue(TEXT("the active leader is a durable identity reference"),
              FactionDatabase->ReferencesEntityIdentity(FirstLeader));
     TestFalse(TEXT("durably referenced entities cannot be logically destroyed"),
@@ -278,6 +279,7 @@ bool FMythicPersistentIdentityDurableReferenceRetirementTest::RunTest(
                   EMythicEntityRetirementResult::RetainedByDurableReference));
 
     FactionDatabase->ReportLeaderCandidate(Faction, Successor, 0.75f);
+    FactionDatabase->CommitWrites();
     TestFalse(TEXT("succession releases the previous leadership reference"),
               FactionDatabase->ReferencesEntityIdentity(FirstLeader));
     TestTrue(TEXT("succession transfers durable ownership to the new leader"),
@@ -287,6 +289,7 @@ bool FMythicPersistentIdentityDurableReferenceRetirementTest::RunTest(
         FMythicEntityId::FromAuthorityGuid(
             EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
     FactionDatabase->ReportLeaderCandidate(Faction, WrongDomainCandidate, 1.0f);
+    FactionDatabase->CommitWrites();
     TestFalse(TEXT("non-LivingWorld IDs cannot become faction leaders"),
               FactionDatabase->ReferencesEntityIdentity(
                   WrongDomainCandidate));
@@ -305,13 +308,8 @@ bool FMythicPersistentIdentityDurableReferenceRetirementTest::RunTest(
               FactionDatabase->ClearUnrestorableLeaderReferences(
                   NoRestorableLogicalPeople),
               1);
+    FactionDatabase->CommitWrites();
     TestFalse(TEXT("clearing an unrestorable leader releases its durable reference"),
-              FactionDatabase->ReferencesEntityIdentity(Successor));
-
-    FactionDatabase->ReportLeaderCandidate(Faction, Successor, 0.75f);
-    TestTrue(TEXT("permanent death clears the active leadership reference"),
-             FactionDatabase->HandlePermanentEntityDeath(Successor));
-    TestFalse(TEXT("a dead leader no longer blocks succession or retirement"),
               FactionDatabase->ReferencesEntityIdentity(Successor));
 
     TestTrue(TEXT("learned dossiers establish offline-safe sticky ownership"),

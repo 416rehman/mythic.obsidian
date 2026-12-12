@@ -5,10 +5,8 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "Kismet/GameplayStatics.h"
-#include "EngineUtils.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/GameInstance.h"
 
@@ -46,7 +44,6 @@ void AMythicLivingWorldDebugActor::Tick(float DeltaTime) {
 
     const UMythicTerritoryGrid *Grid = LivingWorldSubsystem->GetTerritoryGrid();
     const UMythicFactionDatabase *FactionDB = LivingWorldSubsystem->GetFactionDatabase();
-    const UMythicSettlementRegistry *SettlementRegistry = LivingWorldSubsystem->GetSettlementRegistry();
 
     FVector ViewLocation = FVector::ZeroVector;
     if (APlayerController *PC = UGameplayStatics::GetPlayerController(this, 0)) {
@@ -65,9 +62,7 @@ void AMythicLivingWorldDebugActor::Tick(float DeltaTime) {
         DrawTerritoryGrid(Grid, FactionDB, ViewLocation);
     }
 
-    if (SettlementRegistry && FactionDB) {
-        DrawSettlements(SettlementRegistry, FactionDB);
-    }
+    DrawSettlements();
 }
 
 void AMythicLivingWorldDebugActor::DrawTerritoryGrid(const UMythicTerritoryGrid *Grid, const UMythicFactionDatabase *FactionDB, const FVector &ViewLocation) {
@@ -123,14 +118,15 @@ void AMythicLivingWorldDebugActor::DrawTerritoryGrid(const UMythicTerritoryGrid 
     }
 }
 
-void AMythicLivingWorldDebugActor::DrawSettlements(const UMythicSettlementRegistry *Registry, const UMythicFactionDatabase *FactionDB) {
-    for (TActorIterator<AMythicSettlement> It(GetWorld()); It; ++It) {
-        AMythicSettlement *Settlement = *It;
-        if (!Settlement) {
+void AMythicLivingWorldDebugActor::DrawSettlements() {
+    TArray<int32> Ids;
+    LivingWorldSubsystem->CopyAllSettlementIds(Ids);
+    FMythicSettlementData Data;
+    for (const int32 Id : Ids) {
+        const auto *Settlement = LivingWorldSubsystem->GetSettlementActorSafe(Id);
+        if (!Settlement || !LivingWorldSubsystem->CopySettlementById(Id, Data)) {
             continue;
         }
-
-        const FMythicSettlementData &Data = Settlement->GetSettlementData();
         FVector Center = Settlement->GetActorLocation();
 
         FColor Color = FColor::White;
@@ -146,9 +142,6 @@ void AMythicLivingWorldDebugActor::DrawSettlements(const UMythicSettlementRegist
         DrawDebugString(GetWorld(), Center + FVector(0, 0, 600.0f),
                         FString::Printf(TEXT("%s\nFaction: %d\nPop: %d"), *DispName, GovFaction, PopCount),
                         nullptr, Color, 0.11f, false, 3.0f);
-
-        for (const FMythicCellCoord &Cell : Data.RasterizedCells) {
-        }
     }
 }
 

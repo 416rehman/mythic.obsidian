@@ -41,6 +41,14 @@ class MYTHIC_API UMythicWorldSimulationSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    /** Maximum nominations and permanent deaths applied per simulation step, at least one. Raise it for faster succession or lower it to spread large battles across more steps. */
+    UPROPERTY(Config, EditAnywhere, Category = "Population", meta = (ClampMin = "1"))
+    int32 MaxPopulationCommandsPerTick;
+
+    /** NPC roles whose deaths cost military supplies as well as population. Add a role to include it in the faction's arms loss. */
+    UPROPERTY(Config, EditAnywhere, Category = "Population", meta = (Categories = "NPC.Role"))
+    TArray<FGameplayTag> ArmedRoles;
+
     /** One row per weather asset. Order breaks ties between equally short routes and decides which front a shared gameplay tag requests. */
     UPROPERTY(Config, EditAnywhere, Category = "Weather", meta = (TitleProperty = "Asset"))
     TArray<FMythicSeasonalWeather> WeatherTypes;

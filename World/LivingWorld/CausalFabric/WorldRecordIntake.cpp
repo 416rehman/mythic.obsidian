@@ -1,19 +1,58 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 
+#include "Containers/Deque.h"
 #include "Containers/SpscQueue.h"
 #include "Engine/World.h"
 #include "Settings/MythicWorldRecordSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 struct FMythicWorldRecordIntake {
+    struct FFrame {
+        TArray<FMythicWorldEvent> Events;
+        TArray<FMythicPopulationCommand> Commands;
+        double Time = 0.0;
+    };
+
     TSharedPtr<const UMythicWorldRecordSettings::FRuleTable> Rules;
     float DefaultWitnessRadius = 0.0f;
     UWorld *World = nullptr;
-    TArray<FMythicWorldEvent> Frame;
-    TSpscQueue<TArray<FMythicWorldEvent>> Ready;
-    TSpscQueue<TArray<FMythicWorldEvent>> Recycled;
+    FFrame Frame;
+    TSpscQueue<FFrame> Ready;
+    TSpscQueue<FFrame> Recycled;
+    TArray<FFrame> Spare;
+    TMap<FMythicEntityId, int32> Nominations;
+    TDeque<FFrame> Pending;
+    int32 Completed = 0;
+    int32 Offset = 0;
+    std::atomic<bool> NeedsDrain{false};
     std::atomic<double> PublishedTime{0.0};
     double SimulationTime = 0.0;
+
+    void Reclaim() {
+        while (auto Used = Recycled.Dequeue()) {
+            for (const auto &Command : Used->Commands) {
+                if (Command.Kind == FMythicPopulationCommand::EKind::Nomination && --Nominations.FindChecked(Command.EntityId) == 0) {
+                    Nominations.Remove(Command.EntityId);
+                }
+            }
+            Used->Commands.Reset();
+            Spare.Add(MoveTemp(*Used));
+        }
+    }
+
+    bool Publish(double Time) {
+        Reclaim();
+        const bool bNewBatch = !Frame.Events.IsEmpty() || !Frame.Commands.IsEmpty();
+        if (bNewBatch) {
+            Time = FMath::Max(Time, Frame.Time);
+            Ready.Enqueue(MoveTemp(Frame));
+            if (!Spare.IsEmpty()) {
+                Frame = Spare.Pop(EAllowShrinking::No);
+            }
+        }
+        PublishedTime.store(Time, std::memory_order_release);
+        return bNewBatch;
+    }
 };
 
 void UMythicCausalFabric::ResetIntake() {
@@ -39,8 +78,8 @@ void UMythicCausalFabric::BindWorld(UWorld *World) {
     }
 }
 
-uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRadius) {
-    const bool bFrame = Intake->World && IsInGameThread();
+uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death) {
+    const bool bFrame = IsInGameThread() && Intake->World;
     Event.WorldTime = bFrame ? UMythicClockSubsystem::Now(*Intake->World) : Intake->SimulationTime;
     const auto *Rule = Intake->Rules->Find(Event.EventTag);
     if (OutWitnessRadius) {
@@ -53,46 +92,95 @@ uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRa
         Event.Significance = Rule->Significance;
         Event.Retention = Rule->Retention;
     }
+    if (Death && bFrame) {
+        Intake->Frame.Commands.Add({Event.VictimEntityId, Event.WorldTime,
+            Death->bAffectsFaction ? Event.PrimaryFaction : FMythicFactionId(), FMythicPopulationCommand::EKind::Death, Death->Role});
+        Intake->Frame.Time = Event.WorldTime;
+    }
     if (Event.Retention == EMythicRecordRetention::Never || !FMath::IsFinite(Event.Significance)
         || Event.ActionCategory >= EMythicActionCategory::COUNT) {
         return 0;
     }
     if (bFrame) {
-        Intake->Frame.Add(Event);
+        Intake->Frame.Events.Add(Event);
+        Intake->Frame.Time = Event.WorldTime;
         return 0;
     }
     return AppendEvent(Event);
 }
 
+void UMythicCausalFabric::NominateLeader(FMythicFactionId Faction, const FMythicEntityId &EntityId, float Score) {
+    check(IsInGameThread() && Intake->World);
+    Intake->Frame.Time = UMythicClockSubsystem::Now(*Intake->World);
+    Intake->Frame.Commands.Add({EntityId, Intake->Frame.Time, Faction, FMythicPopulationCommand::EKind::Nomination, {}, Score});
+    ++Intake->Nominations.FindOrAdd(EntityId);
+}
+
+bool UMythicCausalFabric::HasPendingNomination(const FMythicEntityId &EntityId) const {
+    check(IsInGameThread());
+    return Intake->Nominations.Contains(EntityId);
+}
+
 void UMythicCausalFabric::PublishFrame(UWorld *World, ELevelTick TickType, float DeltaSeconds) {
-    if (World != Intake->World) {
+    if (!World || World != Intake->World) {
+        return;
+    }
+    const auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    if (!Clock) {
         return;
     }
     CompactPublishedEvents();
-    const auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
-    const bool bNewBatch = !Intake->Frame.IsEmpty();
-    if (bNewBatch) {
-        Intake->Ready.Enqueue(MoveTemp(Intake->Frame));
-        Intake->Recycled.Dequeue(Intake->Frame);
-    }
-    Intake->PublishedTime.store(Clock->GetWorldTime(), std::memory_order_release);
-    if (bNewBatch && Clock->IsPaused()) {
+    const bool bNewBatch = Intake->Publish(Clock->GetWorldTime());
+    if (Clock->IsPaused() && (bNewBatch || Intake->NeedsDrain.load(std::memory_order_acquire))) {
         OnPausedFrame.ExecuteIfBound();
     }
 }
 
 void UMythicCausalFabric::BeginSimulationTick(TOptional<double> Due) {
     Intake->SimulationTime = Due ? *Due : Intake->PublishedTime.load(std::memory_order_acquire);
-    while (const TArray<FMythicWorldEvent> *Batch = Intake->Ready.Peek()) {
-        if (Batch->Last().WorldTime > Intake->SimulationTime) {
+    while (const auto *Batch = Intake->Ready.Peek()) {
+        if (Batch->Time > Intake->SimulationTime) {
             break;
         }
-        auto Events = Intake->Ready.Dequeue();
-        for (const FMythicWorldEvent &Event : *Events) {
+        auto Input = Intake->Ready.Dequeue();
+        for (const FMythicWorldEvent &Event : Input->Events) {
             AppendEvent(Event);
         }
-        Events->Reset();
-        Intake->Recycled.Enqueue(MoveTemp(*Events));
+        Input->Events.Reset();
+        if (Input->Commands.IsEmpty()) {
+            Intake->Recycled.Enqueue(MoveTemp(*Input));
+        } else {
+            Intake->Pending.PushLast(MoveTemp(*Input));
+        }
+    }
+}
+
+int32 UMythicCausalFabric::ConsumePopulationCommands(int32 Budget, TFunctionRef<void(TConstArrayView<FMythicPopulationCommand>)> Visit) {
+    int32 Consumed = 0;
+    while (Intake->Completed < Intake->Pending.Num() && Consumed < Budget) {
+        auto &Batch = Intake->Pending[Intake->Completed];
+        const int32 Count = FMath::Min(Batch.Commands.Num() - Intake->Offset, Budget - Consumed);
+        Visit(MakeConstArrayView(Batch.Commands.GetData() + Intake->Offset, Count));
+        Consumed += Count;
+        Intake->Offset += Count;
+        if (Intake->Offset == Batch.Commands.Num()) {
+            ++Intake->Completed;
+            Intake->Offset = 0;
+        }
+    }
+    return Consumed;
+}
+
+void UMythicCausalFabric::ReleasePopulationCommands() {
+    // Recycling unpins candidates on the game thread. The new leader must already be visible.
+    while (Intake->Completed > 0) {
+        Intake->Recycled.Enqueue(MoveTemp(Intake->Pending.First()));
+        Intake->Pending.PopFirst();
+        --Intake->Completed;
+    }
+    Intake->NeedsDrain.store(!Intake->Pending.IsEmpty(), std::memory_order_release);
+    if (IsInGameThread()) {
+        Intake->Reclaim();
     }
 }
 
@@ -101,9 +189,9 @@ double UMythicCausalFabric::GetSimulationTime() const {
 }
 
 void UMythicCausalFabric::FlushIntake() {
-    // Save and travel hold the writer while the last frame is still open.
+    // The world or Clock can already be gone at shutdown. Every accepted row carries its own stamp.
     if (Intake->World) {
-        PublishFrame(Intake->World, LEVELTICK_All, 0.0f);
+        Intake->Publish(Intake->PublishedTime.load(std::memory_order_relaxed));
         BeginSimulationTick();
     }
 }

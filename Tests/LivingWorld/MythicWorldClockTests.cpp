@@ -244,7 +244,6 @@ bool FMythicClockShopSuccessionWaitsTest::RunTest(const FString &Parameters) {
     if (!Server.Open(*this)) {
         return false;
     }
-    Server.StopAutomaticTicks();
     auto *Registry = Server.Living->GetSettlementRegistry();
     auto *Town = Server.World->SpawnActor<AMythicSettlement>();
     if (!TestTrue(TEXT("the settlement owner is available"), Registry && Town)) {
@@ -273,7 +272,11 @@ bool FMythicClockShopSuccessionWaitsTest::RunTest(const FString &Parameters) {
     Server.Clock->Restore(Server.Time->DayLengthSeconds);
     const double Death = Server.Clock->GetWorldTime();
     const double Delay = Server.Settings->ShopSuccessionDelaySeconds;
-    Server.Living->HandlePermanentEntityDeath(OwnerId, Death);
+    if (!TestTrue(TEXT("the authority accepts the merchant's death"), Server.Living->GetPersistentNPCRegistry()->RegisterDeath(
+            OwnerId, Server.Origin, TAG_NPC_ROLE_MERCHANT, {}, Death, Server.Living))) {
+        return false;
+    }
+    Server.StopAutomaticTicks();
     Server.Clock->Restore(Death + Delay * .5);
     Server.Step();
     TestEqual(TEXT("the vacancy stays reserved during the delay"),

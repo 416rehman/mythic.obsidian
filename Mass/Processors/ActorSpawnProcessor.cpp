@@ -18,11 +18,9 @@
 #include "ProfilingDebugging/CountersTrace.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
-#include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -469,8 +467,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             const auto* Capsule = Body->GetCapsuleComponent();
             if (!Capsule || !UMythicMassHumanoidInterestSubsystem::CanReleaseIdleBody(*Body) ||
                 (Party && (Party->IsCompanionEntity(Candidate.Entity) || Party->ReferencesEntityIdentity(Candidate.EntityId))) ||
-                (LivingWorld->GetFactionDatabase() && LivingWorld->GetFactionDatabase()->ReferencesEntityIdentity(Candidate.EntityId)) ||
-                (LivingWorld->GetSettlementRegistry() && LivingWorld->GetSettlementRegistry()->ReferencesEntityIdentity(Candidate.EntityId)) ||
+                LivingWorld->IsLeaderOrShopOwner(Candidate.EntityId) ||
                 MythicPlacement::IsObserved(World, Body->GetActorLocation(), Capsule->GetScaledCapsuleRadius(),
                     Capsule->GetScaledCapsuleHalfHeight(), Body)) continue;
 

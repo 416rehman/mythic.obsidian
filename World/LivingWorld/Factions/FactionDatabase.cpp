@@ -294,26 +294,21 @@ void UMythicFactionDatabase::ForEachAliveFaction(TFunctionRef<void(FMythicFactio
 }
 
 void UMythicFactionDatabase::ReportLeaderCandidate(
-    FMythicFactionId FactionId, const FMythicEntityId &EntityId, float Score) {
+    FMythicFactionId FactionId, const FMythicEntityId &EntityId, float Score, const TMap<FMythicEntityId, double> *Deaths) {
     if (!Simulation.Factions.IsValidIndex(FactionId.Index)
         || !EntityId.IsValid()
-        || EntityId.GetDomain() != EMythicEntityDomain::LivingWorld) {
+        || EntityId.GetDomain() != EMythicEntityDomain::LivingWorld || (Deaths && Deaths->Contains(EntityId))) {
         return;
     }
 
     FMythicFactionData &Faction = Simulation.Factions[FactionId.Index];
-
+    // A successor nominated after a death should not have to beat the departed leader's score.
+    if (Deaths && Deaths->Contains(Faction.LeaderEntityId)) {
+        Faction.ClearLeader();
+    }
     if (Score > Faction.LeaderSignificanceScore) {
-        const FMythicEntityId PreviousLeader = Faction.LeaderEntityId;
         Faction.LeaderEntityId = EntityId;
         Faction.LeaderSignificanceScore = Score;
-
-        if (PreviousLeader != EntityId) {
-            UE_LOG(LogMythFaction, Log,
-                   TEXT("Faction '%s': new leader nominated (%s, score=%.2f, prev=%s)"),
-                   *Faction.DisplayName.ToString(), *EntityId.ToDebugString(), Score,
-                   *PreviousLeader.ToDebugString());
-        }
     }
 }
 
@@ -322,17 +317,12 @@ bool UMythicFactionDatabase::ReferencesEntityIdentity(
     if (!EntityId.IsValid()) {
         return false;
     }
-    for (const FMythicFactionData &Faction : Simulation.Factions) {
+    for (const FMythicFactionData &Faction : AdoptPublished().Factions) {
         if (Faction.bAlive && Faction.LeaderEntityId == EntityId) {
             return true;
         }
     }
     return false;
-}
-
-bool UMythicFactionDatabase::HandlePermanentEntityDeath(
-    const FMythicEntityId &EntityId) {
-    return ClearLeaderReference(EntityId);
 }
 
 bool UMythicFactionDatabase::ClearLeaderReference(
@@ -343,8 +333,7 @@ bool UMythicFactionDatabase::ClearLeaderReference(
     bool bCleared = false;
     for (FMythicFactionData &Faction : Simulation.Factions) {
         if (Faction.LeaderEntityId == EntityId) {
-            Faction.LeaderEntityId.Reset();
-            Faction.LeaderSignificanceScore = 0.0f;
+            Faction.ClearLeader();
             bCleared = true;
         }
     }
@@ -364,8 +353,7 @@ int32 UMythicFactionDatabase::ClearUnrestorableLeaderReferences(
                TEXT("Faction '%s': cleared unrestorable leader %s during LivingWorld restore; succession may resume."),
                *Faction.DisplayName.ToString(),
                *Faction.LeaderEntityId.ToDebugString());
-        Faction.LeaderEntityId.Reset();
-        Faction.LeaderSignificanceScore = 0.0f;
+        Faction.ClearLeader();
         ++ClearedCount;
     }
     return ClearedCount;

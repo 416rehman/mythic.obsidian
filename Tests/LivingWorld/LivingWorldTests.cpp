@@ -2230,9 +2230,6 @@ bool FMythicShopClaimEligibilityTest::RunTest(const FString &Parameters) {
     auto MakeShop = [](const FGameplayTag &Required) {
         FMythicShopSlot S;
         S.RequiredRole = Required;
-        S.OwnerEntityId.Reset();
-        S.VacatedTime = 0.0;
-        S.bPlayerOwned = false;
         return S;
     };
     using Reg = UMythicSettlementRegistry;
@@ -2252,8 +2249,8 @@ bool FMythicShopClaimEligibilityTest::RunTest(const FString &Parameters) {
     }
     {
         FMythicShopSlot S = MakeShop(RoleA);
-        S.VacatedTime = 123.0;
-        TestFalse(TEXT("mid-succession slot not claimable"), Reg::CanClaimShop(S, RoleA));
+        S.VacatedTime = 0.0;
+        TestFalse(TEXT("a death at the epoch still reserves the shop"), Reg::CanClaimShop(S, RoleA));
     }
     TestFalse(TEXT("invalid claimant role cannot claim"), Reg::CanClaimShop(MakeShop(RoleA), FGameplayTag()));
     TestFalse(TEXT("slot with no required role is not claimable"), Reg::CanClaimShop(MakeShop(FGameplayTag()), RoleA));
@@ -3107,89 +3104,6 @@ bool FLivingWorldFactionDBRegisterAnnihilateTest::RunTest(const FString &Paramet
     return true;
 }
 
-
-namespace KillFeedbackTestHelpers {
-    void ApplyKillFeedback(FMythicFactionData &F, const FGameplayTag &RoleTag, int32 KillPopulationLoss,
-                           float KillMilitaryArmsLoss) {
-        const int32 PopLoss = FMath::Max(0, KillPopulationLoss);
-        const bool bArmed = RoleTag == TAG_NPC_ROLE_SOLDIER || RoleTag == TAG_NPC_ROLE_GUARD;
-        const float ArmsLoss = FMath::Max(0.0f, KillMilitaryArmsLoss);
-        F.Population = FMath::Max(0, F.Population - PopLoss);
-        if (bArmed && ArmsLoss > 0.0f) {
-            F.Reserves.Arms = FMath::Max(0.0f, F.Reserves.Arms - ArmsLoss);
-        }
-    }
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FLivingWorldReportNpcDeathTest,
-    "Mythic.LivingWorld.Phase5.KillFeedback.ReportNpcDeath",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FLivingWorldReportNpcDeathTest::RunTest(const FString &Parameters) {
-    auto *DB = NewObject<UMythicFactionDatabase>();
-    DB->Initialize(LivingWorldTestHelpers::CreateFactionSettings(20, 3));
-
-    const FMythicFactionId Id = LivingWorldTestHelpers::MakeFactionId(0);
-
-    {
-        FMythicFactionData *W = DB->GetFactionMutable(Id);
-        TestNotNull(TEXT("Seed faction should exist"), W);
-        W->Population = 100;
-        W->Reserves.Arms = 5.0f;
-        W->MilitaryStrength = 0.5f;
-        DB->CommitWrites();
-    }
-
-    {
-        FMythicFactionData *W = DB->GetFactionMutable(Id);
-        KillFeedbackTestHelpers::ApplyKillFeedback(*W, TAG_NPC_ROLE_CIVILIAN, 1, 0.75f);
-        DB->CommitWrites();
-
-        FMythicFactionData R;
-        DB->GetFaction(Id, R);
-        TestEqual(TEXT("Civilian death decrements Population by 1"), R.Population, 99);
-        TestEqual(TEXT("Civilian death leaves Arms untouched"), R.Reserves.Arms, 5.0f);
-        TestEqual(TEXT("Civilian death leaves MilitaryStrength untouched"), R.MilitaryStrength, 0.5f);
-    }
-
-    {
-        FMythicFactionData *W = DB->GetFactionMutable(Id);
-        KillFeedbackTestHelpers::ApplyKillFeedback(*W, TAG_NPC_ROLE_SOLDIER, 1, 0.75f);
-        DB->CommitWrites();
-
-        FMythicFactionData R;
-        DB->GetFaction(Id, R);
-        TestEqual(TEXT("Soldier death decrements Population by 1"), R.Population, 98);
-        TestTrue(TEXT("Soldier death decrements Arms by 0.75"), FMath::IsNearlyEqual(R.Reserves.Arms, 4.25f));
-        TestEqual(TEXT("Soldier death leaves MilitaryStrength untouched"), R.MilitaryStrength, 0.5f);
-    }
-
-    {
-        FMythicFactionData *W = DB->GetFactionMutable(Id);
-        KillFeedbackTestHelpers::ApplyKillFeedback(*W, TAG_NPC_ROLE_GUARD, 1, 0.75f);
-        DB->CommitWrites();
-
-        FMythicFactionData R;
-        DB->GetFaction(Id, R);
-        TestTrue(TEXT("Guard death decrements Arms"), FMath::IsNearlyEqual(R.Reserves.Arms, 3.5f));
-    }
-
-    {
-        FMythicFactionData *W = DB->GetFactionMutable(Id);
-        W->Population = 0;
-        W->Reserves.Arms = 0.25f;
-        KillFeedbackTestHelpers::ApplyKillFeedback(*W, TAG_NPC_ROLE_SOLDIER, 5, 1.0f);
-        DB->CommitWrites();
-
-        FMythicFactionData R;
-        DB->GetFaction(Id, R);
-        TestEqual(TEXT("Population floors at 0"), R.Population, 0);
-        TestEqual(TEXT("Arms floors at 0"), R.Reserves.Arms, 0.0f);
-    }
-
-    return true;
-}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FLivingWorldFactionDBRelationshipsTest,

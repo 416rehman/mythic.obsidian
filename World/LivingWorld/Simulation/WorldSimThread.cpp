@@ -2,6 +2,7 @@
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Settings/MythicClockSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -14,6 +15,10 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
 #include "HAL/PlatformProcess.h"
+#include "ProfilingDebugging/CountersTrace.h"
+
+TRACE_DECLARE_FLOAT_COUNTER(MythicWorldSimWait, TEXT("Mythic/WorldSim/LockWaitSeconds"));
+TRACE_DECLARE_INT_COUNTER(MythicPopulationCommands, TEXT("Mythic/WorldSim/PopulationCommands"));
 
 FMythicWorldSimThread::FMythicWorldSimThread() {}
 
@@ -49,6 +54,13 @@ void FMythicWorldSimThread::Setup(
     DiplomacyWindow = Clock->DiplomacyWindowSeconds;
     IdeologyWindow = Clock->IdeologyWindowSeconds;
     MaxFactions = FactionDB ? FactionDB->GetMaxFactions() : 0;
+    const auto *Simulation = GetDefault<UMythicWorldSimulationSettings>();
+    MaxPopulationCommandsPerTick = FMath::Max(1, Simulation->MaxPopulationCommandsPerTick);
+    ArmedRoles = Simulation->ArmedRoles;
+    KillPopulationLoss = Settings ? FMath::Max(0, Settings->KillPopulationLoss) : 0;
+    KillMilitaryArmsLoss = Settings ? FMath::Max(0.f, Settings->KillMilitaryArmsLoss) : 0.f;
+    DeathTimes.Reserve(MaxPopulationCommandsPerTick);
+    Casualties.SetNum(MaxFactions);
     if (MaxFactions > 0) {
         EventScores.Reserve(MaxFactions * MaxFactions);
         Ideology.Reserve(MaxFactions);
@@ -127,7 +139,11 @@ void FMythicWorldSimThread::Exit() {
 void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_SimTick);
 
+#if COUNTERSTRACE_ENABLED
+    const uint64 StartWait = FPlatformTime::Cycles64();
+#endif
     FScopeLock Lock(SimulationLock);
+    TRACE_COUNTER_SET_ALWAYS(MythicWorldSimWait, FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartWait));
 
     if (!Settings || !FactionDB) {
         return;
@@ -135,8 +151,15 @@ void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
 
     if (Fabric) {
         Fabric->BeginSimulationTick(Due);
+        const int32 Applied = ApplyPopulationCommands();
         if (Step == EStep::RecordsOnly) {
             Fabric->CommitWrites();
+            if (Applied) {
+                FactionDB->CommitWrites();
+                Fabric->ReleasePopulationCommands();
+                Lock.Unlock();
+                OnWorldSimCommitted.Broadcast(false);
+            }
             return;
         }
         if (Weather) {
@@ -165,7 +188,67 @@ void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
     if (Due) {
         NextTickTime = *Due + TickIntervalSeconds;
     }
-    OnWorldSimCommitted.Broadcast();
+    Lock.Unlock();
+    OnWorldSimCommitted.Broadcast(true);
+}
+
+bool FMythicWorldSimThread::FlushPopulationCommands() {
+    if (!Fabric || !FactionDB) {
+        return false;
+    }
+    Fabric->FlushIntake();
+    int32 Count = ApplyPopulationCommands();
+    if (!Count) {
+        return false;
+    }
+    while (Count == MaxPopulationCommandsPerTick) {
+        Count = ApplyPopulationCommands();
+    }
+    FactionDB->CommitWrites();
+    Fabric->ReleasePopulationCommands();
+    return true;
+}
+
+int32 FMythicWorldSimThread::ApplyPopulationCommands() {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_PopulationCommands);
+    const int32 Registered = FactionDB->GetRegisteredCount();
+    const int32 Count = Fabric->ConsumePopulationCommands(MaxPopulationCommandsPerTick, [&](TConstArrayView<FMythicPopulationCommand> Commands) {
+        for (const auto &Command : Commands) {
+            if (Command.Kind == FMythicPopulationCommand::EKind::Nomination) {
+                FactionDB->ReportLeaderCandidate(Command.Faction, Command.EntityId, Command.Score, &DeathTimes);
+                continue;
+            }
+            DeathTimes.Add(Command.EntityId, Command.Time);
+            if (Command.Faction.Index < Registered) {
+                auto &Loss = Casualties[Command.Faction.Index];
+                ++Loss.Population;
+                Loss.Armed += ArmedRoles.Contains(Command.Role);
+            }
+        }
+    });
+    TRACE_COUNTER_ADD_IF_NOT_ZERO(MythicPopulationCommands, Count);
+    if (!DeathTimes.IsEmpty()) {
+        for (int32 Index = 0; Index < Registered; ++Index) {
+            auto &Faction = *FactionDB->GetFactionMutableByIndex(Index);
+            if (Faction.LeaderEntityId.IsValid() && DeathTimes.Contains(Faction.LeaderEntityId)) {
+                Faction.ClearLeader();
+            }
+            auto &Loss = Casualties[Index];
+            if (Loss.Population) {
+                const int64 PopulationLoss = static_cast<int64>(Loss.Population) * KillPopulationLoss;
+                Faction.Population = static_cast<int32>(FMath::Max<int64>(0, Faction.Population - PopulationLoss));
+                if (Loss.Armed && KillMilitaryArmsLoss > 0.f) {
+                    Faction.Reserves.Arms = FMath::Max(0.f, Faction.Reserves.Arms - Loss.Armed * KillMilitaryArmsLoss);
+                }
+                Loss = {};
+            }
+        }
+        if (SettlementRegistry) {
+            SettlementRegistry->HandleNPCDeaths(DeathTimes);
+        }
+        DeathTimes.Reset();
+    }
+    return Count;
 }
 
 void FMythicWorldSimThread::CommitAllSnapshots() {
@@ -176,6 +259,9 @@ void FMythicWorldSimThread::CommitAllSnapshots() {
     }
     if (FactionDB) {
         FactionDB->CommitWrites();
+    }
+    if (Fabric) {
+        Fabric->ReleasePopulationCommands();
     }
     if (TerritoryGrid) {
         TerritoryGrid->CommitWrites();
@@ -1026,11 +1112,7 @@ void FMythicWorldSimThread::TickCrystallization() {
 
 
         if (F->LeaderEntityId.IsValid() && F->LeaderSignificanceScore <= 0.0f) {
-            UE_LOG(LogMythWorldSim, Log,
-                   TEXT("Crystallization: Faction '%s' leader vacancy (prev %s deceased/irrelevant)"),
-                   *F->DisplayName.ToString(), *F->LeaderEntityId.ToDebugString());
-            F->LeaderEntityId.Reset();
-            F->LeaderSignificanceScore = 0.0f;
+            F->ClearLeader();
         }
     }
 }

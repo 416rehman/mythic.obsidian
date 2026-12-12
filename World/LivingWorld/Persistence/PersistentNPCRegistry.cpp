@@ -282,7 +282,7 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
     const FGameplayTag &RoleTag,
     const FMythicCellCoord &Cell,
     const double WorldTime,
-    UMythicLivingWorldSubsystem *OwningLWS) {
+    UMythicLivingWorldSubsystem *OwningLWS, bool bAffectsFaction) {
     check(IsInGameThread());
 
     if (OwningLWS ? OwningLWS->GetPersistentNPCRegistry() != this || !OwningLWS->IsSystemActive()
@@ -300,14 +300,6 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
         return false;
     }
 
-    Identity.Retention |= EMythicEntityIdentityRetention::PermanentDeath;
-    ++PermanentDeathCount;
-    const auto *Resident = Residents.Find(EntityId);
-    if (Resident) {
-        ResidentsByHome.FindChecked(Resident->HomeCell).RemoveSingle(EntityId);
-        ++DeceasedResidentCount;
-    }
-
     double DeathTime = WorldTime;
     if (OwningLWS) {
         FMythicWorldEvent DeathEvent;
@@ -318,8 +310,18 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
         DeathEvent.VictimNameSeed = Identity.NameSeed;
         DeathEvent.CategoryFlags = EMythicEventCategory::Death;
 
-        OwningLWS->SubmitWorldEvent(DeathEvent);
+        const FMythicDeathImpact Death{RoleTag, bAffectsFaction};
+        if (!OwningLWS->SubmitWorldEvent(DeathEvent, nullptr, &Death)) {
+            return false;
+        }
         DeathTime = DeathEvent.WorldTime;
+    }
+
+    Identity.Retention |= EMythicEntityIdentityRetention::PermanentDeath;
+    ++PermanentDeathCount;
+    if (const auto *Resident = Residents.Find(EntityId)) {
+        ResidentsByHome.FindChecked(Resident->HomeCell).RemoveSingle(EntityId);
+        ++DeceasedResidentCount;
     }
 
     // Ambient history ages out with the World Record. Its identity stays terminal for late claims and restores.
@@ -330,9 +332,6 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
         Record.RoleTag = RoleTag;
         Record.DeathTime = DeathTime;
         Record.DeathCell = Cell;
-    }
-    if (OwningLWS) {
-        OwningLWS->HandlePermanentEntityDeath(EntityId, DeathTime);
     }
     return true;
 }

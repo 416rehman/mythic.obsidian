@@ -347,6 +347,11 @@ struct MYTHIC_API FMythicFactionData {
     UPROPERTY(BlueprintReadOnly, Category = "Population")
     float LeaderSignificanceScore = 0.0f;
 
+    void ClearLeader() {
+        LeaderEntityId.Reset();
+        LeaderSignificanceScore = 0.f;
+    }
+
 
     /** Number of territory grid cells this faction currently dominates. Sim-written from territory propagation. */
     UPROPERTY(BlueprintReadOnly, Category = "Territory")
@@ -473,13 +478,10 @@ public:
     void ForEachAliveFaction(TFunctionRef<void(FMythicFactionId, const FMythicFactionData &)> Callback) const;
 
     void ReportLeaderCandidate(FMythicFactionId FactionId,
-                               const FMythicEntityId &EntityId, float Score);
+                               const FMythicEntityId &EntityId, float Score, const TMap<FMythicEntityId, double> *Deaths = nullptr);
 
-    /** Returns true when the mutable authority snapshot currently assigns EntityId as any living faction's leader. */
+    /** Game thread only. The last published leaders retain their identities until succession. */
     bool ReferencesEntityIdentity(const FMythicEntityId &EntityId) const;
-
-    /** Clears leadership owned by a permanently dead entity so normal candidate succession can resume. */
-    bool HandlePermanentEntityDeath(const FMythicEntityId &EntityId);
 
     /** Clears an exact current leader assignment without implying why that logical reference became invalid. */
     bool ClearLeaderReference(const FMythicEntityId &EntityId);

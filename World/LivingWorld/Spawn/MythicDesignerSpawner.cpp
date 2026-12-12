@@ -548,9 +548,6 @@ void AMythicDesignerSpawner::OnDesignerNPCDeath(AActor *DeadActor) {
         }
         bCommittedPersonDeath = PersistentRegistry->RegisterDeath(
             DeadEntityId, Faction, FGameplayTag(), Cell, Now, LWS);
-        if (bCommittedPersonDeath) {
-            LWS->ReportNpcDeath(Faction, FGameplayTag());
-        }
     }
 
     // Spawner terminal state governs whether another distinct person may spawn; the person that just died is always

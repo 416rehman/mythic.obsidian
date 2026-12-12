@@ -101,6 +101,27 @@ struct FMythicWorldEventSummary {
 struct FMythicWorldRecordPublication;
 struct FMythicWorldRecordIntake;
 
+/** Combat supplies these facts with the terminal event. A preview NPC still releases its shop and leadership. */
+struct FMythicDeathImpact {
+    const FGameplayTag Role;
+    const bool bAffectsFaction;
+
+private:
+    friend class UMythicPersistentNPCRegistry;
+    FMythicDeathImpact(FGameplayTag InRole, bool bAffects) : Role(InRole), bAffectsFaction(bAffects) {}
+};
+
+/** Transient work carried by the same frame as the event, independent of history retention. */
+struct FMythicPopulationCommand {
+    enum class EKind : uint8 { Death, Nomination };
+    FMythicEntityId EntityId;
+    double Time;
+    FMythicFactionId Faction;
+    EKind Kind;
+    FGameplayTag Role;
+    float Score = 0.f;
+};
+
 UCLASS()
 class MYTHIC_API UMythicCausalFabric : public UObject {
     GENERATED_BODY()
@@ -108,7 +129,7 @@ class MYTHIC_API UMythicCausalFabric : public UObject {
 public:
     void Initialize(int32 InCapacity);
 
-    uint32 Submit(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr);
+    uint32 Submit(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr);
 
     void BindWorld(UWorld *World);
     FSimpleDelegate OnPausedFrame;
@@ -165,10 +186,17 @@ public:
     virtual void Serialize(FArchive &Ar) override;
 
 private:
+    friend class FMythicWorldSimThread;
+    friend class UMythicLivingWorldSubsystem;
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicWorldClockFixture;
+    friend struct FMythicDeathFixture;
 #endif
     void CompactPublishedEvents();
+    void NominateLeader(FMythicFactionId Faction, const FMythicEntityId &EntityId, float Score);
+    bool HasPendingNomination(const FMythicEntityId &EntityId) const;
+    int32 ConsumePopulationCommands(int32 Budget, TFunctionRef<void(TConstArrayView<FMythicPopulationCommand>)> Visit);
+    void ReleasePopulationCommands();
     void ResetIntake();
     void FlushIntake();
     void PublishFrame(UWorld *World, ELevelTick TickType, float DeltaSeconds);

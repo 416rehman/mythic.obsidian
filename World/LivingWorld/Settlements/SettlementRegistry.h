@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/TripleBuffer.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "SettlementRegistry.generated.h"
 
@@ -15,9 +16,10 @@ class MYTHIC_API UMythicSettlementRegistry : public UObject {
     GENERATED_BODY()
 
 public:
-    int32 RegisterSettlement(AMythicSettlement *Settlement);
+    int32 RegisterSettlement(AMythicSettlement *Settlement, bool *OutRestored = nullptr);
 
     void UnregisterSettlement(AMythicSettlement *Settlement);
+    void DetachForTravel();
 
 
     const FMythicSettlementData *GetSettlementData(int32 SettlementId) const;
@@ -34,7 +36,7 @@ public:
     void GetAllSettlementIds(TArray<int32> &OutIds) const;
 
 
-    void HandleNPCDeath(const FMythicEntityId &DeadEntityId, double DeathTime);
+    void HandleNPCDeaths(const TMap<FMythicEntityId, double> &Deaths);
 
     void TickShopSuccession(double CurrentWorldTime, double SuccessionDelay);
 
@@ -88,7 +90,46 @@ private:
 
     int32 NextSettlementId = 0;
 
-    TMap<FName, uint8> LoadedGoverningFactionOverrides;
+    // A cell can contain more than one settlement. The authored template distinguishes them.
+    struct FSettlementKey {
+        FMythicCellCoord Cell;
+        FGameplayTag Template;
+
+        bool operator==(const FSettlementKey &Other) const { return Cell == Other.Cell && Template == Other.Template; }
+        friend uint32 GetTypeHash(const FSettlementKey &Key) {
+            return HashCombineFast(GetTypeHash(Key.Cell), GetTypeHash(Key.Template));
+        }
+    };
+
+    struct FDetachedSettlement {
+        FMythicFactionId GoverningFaction;
+        TArray<FMythicShopSlot> Shops;
+        int32 RuntimeId = INDEX_NONE;
+    };
+
+    TMap<FSettlementKey, FDetachedSettlement> Detached;
+    mutable TTripleBuffer<TSet<FMythicEntityId>> PublishedOwners;
+    bool bHasNPCOwners = false;
+    double EarliestVacancy = TNumericLimits<double>::Max();
+
+    static FSettlementKey KeyFor(const FMythicSettlementData &Data) { return {Data.CenterCell, Data.SettlementTag}; }
+    void Detach(int32 SettlementId, FMythicSettlementData &Data);
+    void RefreshShopIndex();
+    int32 ClearOwners(TFunctionRef<bool(const FMythicEntityId &)> ShouldClear);
+
+    template <typename Visitor>
+    void ForEachShop(Visitor &&Visit) {
+        for (auto &Pair : Settlements) {
+            for (auto &Shop : Pair.Value.Shops) {
+                Visit(Shop);
+            }
+        }
+        for (auto &Pair : Detached) {
+            for (auto &Shop : Pair.Value.Shops) {
+                Visit(Shop);
+            }
+        }
+    }
 
     void RebuildIndices();
 };

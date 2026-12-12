@@ -174,7 +174,7 @@ public:
     void WarmEmbodimentPool(UClass *ActorClass, int32 Count);
 
 
-    bool SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr);
+    bool SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr);
 
     void RegisterSettlement(AMythicSettlement *Settlement);
 
@@ -188,11 +188,10 @@ public:
     void ReportLeaderCandidate(FMythicFactionId FactionId,
                                const FMythicEntityId &EntityId, float Score);
 
-    void ReportNpcDeath(FMythicFactionId FactionId, FGameplayTag RoleTag);
+    bool IsLeaderOrShopOwner(const FMythicEntityId &EntityId) const;
 
     void EnqueuePlayerResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta);
 
-    void HandlePermanentEntityDeath(const FMythicEntityId &EntityId, double WorldTime);
     bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident);
     const FMythicResidentRecord *ResolveTemporaryPedInventory(const FMythicEntityId &EntityId, FGameplayTag Role);
     bool TransferNpcPossessionsToCorpse(const FMythicEntityId &EntityId, UMythicInventoryComponent &Inventory);
@@ -246,6 +245,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicWorldClockFixture;
     friend struct FMythicWeatherFixture;
+    friend struct FMythicDeathFixture;
 #endif
     friend class FMythicTradingReserveInjectionHandoffTest;
 
@@ -284,7 +284,7 @@ private:
     void LoadCreatureInteractions();
     void PreloadResidentPossessions();
 
-    void OnSimCommitted(uint64 Run);
+    void OnSimCommitted(bool bSimulated, uint64 Run);
 
     void ApplySettlementSanitationPressure();
 

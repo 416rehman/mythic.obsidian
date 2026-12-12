@@ -1493,12 +1493,9 @@ void AMythicNPCCharacter::HandleNPCDeath(AActor *DeadActor) {
                 if (UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
                     DeadCell = Grid->WorldToCell(GetActorLocation());
                 }
-                if (UMythicPersistentNPCRegistry *Reg =
-                        LWS->GetPersistentNPCRegistry();
-                    Reg && Reg->RegisterDeath(
-                               DeadEntityId, DeadFaction, DeadRole, DeadCell,
-                               UMythicClockSubsystem::Now(*GetWorld()), LWS) && !bDebugPed) {
-                    LWS->ReportNpcDeath(DeadFaction, DeadRole);
+                if (UMythicPersistentNPCRegistry *Reg = LWS->GetPersistentNPCRegistry()) {
+                    Reg->RegisterDeath(DeadEntityId, DeadFaction, DeadRole, DeadCell,
+                                       UMythicClockSubsystem::Now(*GetWorld()), LWS, !bDebugPed);
                 }
             }
         }
