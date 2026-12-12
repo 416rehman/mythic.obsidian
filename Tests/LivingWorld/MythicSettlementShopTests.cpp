@@ -74,7 +74,8 @@ bool FLivingWorldSettlementRegistrySerializeGuardTest::RunTest(const FString &Pa
 
     const int64 CountOffset = Header.Tell();
     FMemoryWriter Overwrite(Bytes, true);
-    for (int32 Count : {INDEX_NONE, MAX_int32}) {
+    const int32 InvalidCounts[] = {INDEX_NONE, MAX_int32};
+    for (int32 Count : InvalidCounts) {
         Overwrite.Seek(CountOffset);
         Overwrite << Count;
         TestFalse(TEXT("a count outside the section is rejected before allocating"), LoadSettlements(*Registry, Bytes));
