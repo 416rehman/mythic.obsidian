@@ -125,6 +125,11 @@ bool FMythicWorldSimDispatchTest::RunTest(const FString &) {
     Worker.Wake();
     Worker.FinishDispatchedWork();
     TestEqual(TEXT("the worker accepts another batch after going idle"), Worker.GetTickCount(), Before + 3);
+    Worker.Wake();
+    Worker.Stop();
+    Worker.Wake();
+    Worker.StopThread();
+    TestEqual(TEXT("shutdown completes accepted work and rejects later dispatch"), Worker.GetTickCount(), Before + 4);
     return true;
 }
 

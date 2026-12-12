@@ -97,7 +97,6 @@ void FMythicWorldSimThread::StopThread() {
         return;
     }
 
-    FinishDispatchedWork();
     Stop();
     Thread->WaitForCompletion();
     delete Thread;
@@ -139,9 +138,9 @@ void FMythicWorldSimThread::FinishDispatchedWork() const {
 }
 
 uint32 FMythicWorldSimThread::Run() {
-    while (bRunning.load(std::memory_order_acquire)) {
+    // Stop may arrive after the final dispatch but before this thread consumes its wake.
+    while (bRunning.load(std::memory_order_acquire) || Work.load(std::memory_order_acquire) != Idle) {
         WakeEvent->Wait();
-        if (!bRunning.load(std::memory_order_acquire)) break;
 
         // The producer signals only on idle to ready. Work arriving during a batch must keep us running.
         uint64 Expected;
