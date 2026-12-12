@@ -609,45 +609,6 @@ bool FLivingWorldFactionDatabaseSerializeGuardTest::RunTest(const FString &Param
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FLivingWorldSettlementRegistrySerializeGuardTest,
-    "Mythic.LivingWorld.Phase3.SettlementRegistry.SerializeGuard",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FLivingWorldSettlementRegistrySerializeGuardTest::RunTest(const FString &Parameters) {
-    {
-        TArray<uint8> Bytes;
-        {
-            FMemoryWriter Writer(Bytes);
-            int32 Version = 2;
-            int32 Count = 0;
-            Writer << Version;
-            Writer << Count;
-        }
-        auto *Reg = NewObject<UMythicSettlementRegistry>();
-        FMemoryReader Reader(Bytes);
-        Reg->Serialize(Reader);
-        TestFalse(TEXT("valid empty override stream loads without error"), Reader.IsError());
-    }
-
-    {
-        TArray<uint8> BadBytes;
-        {
-            FMemoryWriter Writer(BadBytes);
-            int32 Version = 2;
-            int32 GarbageCount = 2000000000;
-            Writer << Version;
-            Writer << GarbageCount;
-        }
-        auto *Reg = NewObject<UMythicSettlementRegistry>();
-        FMemoryReader Reader(BadBytes);
-        Reg->Serialize(Reader);
-        TestTrue(TEXT("corrupted Count → archive error (no hang/OOM)"), Reader.IsError());
-    }
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FLivingWorldBeliefHopCapTest,
     "Mythic.LivingWorld.Party.BeliefHopCap",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)

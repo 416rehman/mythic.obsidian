@@ -43,6 +43,52 @@ bool LoadSettlements(UMythicSettlementRegistry &Registry, const TArray<uint8> &B
 }
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FLivingWorldSettlementRegistrySerializeGuardTest,
+    "Mythic.LivingWorld.Phase3.SettlementRegistry.SerializeGuard",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FLivingWorldSettlementRegistrySerializeGuardTest::RunTest(const FString &Parameters) {
+    FSettlementWorld Server;
+    Server.Game->InitializeStandalone();
+    auto *World = Server.Game->GetWorld();
+    if (!TestTrue(TEXT("the game world has an authority"), World && World->SetGameMode(FURL()))) {
+        return false;
+    }
+    auto *Living = Server.Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Registry = Living ? Living->GetSettlementRegistry() : nullptr;
+    TArray<uint8> Bytes;
+    if (!TestTrue(TEXT("the authority writes the current empty section"), Registry && SaveSettlements(*Registry, Bytes))
+        || !TestTrue(TEXT("an empty section round trips"), LoadSettlements(*Registry, Bytes))) {
+        return false;
+    }
+
+    auto *Unbound = NewObject<UMythicSettlementRegistry>();
+    TestFalse(TEXT("a registry without a world cannot restore authority data"), LoadSettlements(*Unbound, Bytes));
+    FMemoryReader Header(Bytes, true);
+    int32 Version = 0;
+    Header << Version;
+    if (!TestFalse(TEXT("the section has a version"), Header.IsError())) {
+        return false;
+    }
+
+    const int64 CountOffset = Header.Tell();
+    FMemoryWriter Overwrite(Bytes, true);
+    for (int32 Count : {INDEX_NONE, MAX_int32}) {
+        Overwrite.Seek(CountOffset);
+        Overwrite << Count;
+        TestFalse(TEXT("a count outside the section is rejected before allocating"), LoadSettlements(*Registry, Bytes));
+    }
+    Overwrite.Seek(CountOffset);
+    int32 Empty = 0;
+    Overwrite << Empty;
+    Overwrite.Seek(0);
+    --Version;
+    Overwrite << Version;
+    TestFalse(TEXT("an obsolete layout cannot be decoded as the current version"), LoadSettlements(*Registry, Bytes));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSettlementShopRoundTripTest,
     "Mythic.LivingWorld.Settlement.ShopRoundTrip",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
