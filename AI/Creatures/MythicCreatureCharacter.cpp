@@ -30,11 +30,19 @@ AMythicCreatureCharacter::AMythicCreatureCharacter(const FObjectInitializer &Obj
     CreatureKind = AI_KIND_CREATURE;
 }
 
+void AMythicCreatureCharacter::PrepareAuthoredSpecies() {
+    if (!HasAuthority() || SpeciesId || !AuthoredSpeciesId) return;
+    SpeciesId = AuthoredSpeciesId;
+    ResolveSpeciesPresentation(true);
+}
+
+bool AMythicCreatureCharacter::OnSpawnedFromPool(const FMythicNPCData &InNPCData) {
+    PrepareAuthoredSpecies();
+    return Super::OnSpawnedFromPool(InNPCData);
+}
+
 void AMythicCreatureCharacter::BeginPlay() {
-    if (HasAuthority() && AuthoredSpeciesId != 0) {
-        SpeciesId = AuthoredSpeciesId;
-        ResolveSpeciesPresentation(true);
-    }
+    PrepareAuthoredSpecies();
     if (const FMythicCreaturePresentationRow *Tuning = FindPresentation(SpeciesId > 0 ? SpeciesId : AuthoredSpeciesId)) {
         AnimationWalkSpeed = Tuning->WalkSpeed;
         AnimationRunSpeed = Tuning->RunSpeed;
@@ -139,7 +147,6 @@ void AMythicCreatureCharacter::InitializeFromMassEntity(const FMassEntityHandle 
     }
 
     const FMassEntityManager &EntityManager = EntitySubsystem->GetEntityManager();
-    CreatureMassHandle = InEntityHandle;
 
     const FMythicCreatureFragment *CreatureFrag = EntityManager.GetFragmentDataPtr<FMythicCreatureFragment>(InEntityHandle);
     if (CreatureFrag) {
@@ -172,6 +179,8 @@ void AMythicCreatureCharacter::InitializeFromMassEntity(const FMassEntityHandle 
 }
 
 void AMythicCreatureCharacter::OnReturnedToPool() {
+    Super::OnReturnedToPool();
+    if (!HasAuthority() || !IsParkedInPool()) return;
     SpeciesId = 0;
     SpeciesTag = FGameplayTag();
     PublicIdentityDefinitionId = FPrimaryAssetId();
@@ -181,8 +190,6 @@ void AMythicCreatureCharacter::OnReturnedToPool() {
     StrikeStartedAt = -1.0;
     LivestockRadius = 0.0f;
     bConfined = false;
-    Super::OnReturnedToPool();
-    CreatureMassHandle.Reset();
     CreatureHome.Reset();
     IndividualSeed = 0;
     ApplyIndividualVariation(false);
@@ -199,9 +206,6 @@ void AMythicCreatureCharacter::InitializeIndividual(const FMythicEntityId &Entit
     const uint32 StableSeed = Seed == 0 ? 1u : Seed;
     if (IndividualSeed != StableSeed) {
         IndividualSeed = StableSeed;
-        if (!CreatureMassHandle.IsSet() && TerritorialDefenseDistance > 0.0f) {
-            CreatureHome = GetActorLocation();
-        }
         ApplyIndividualVariation(true);
     }
 }
@@ -272,6 +276,7 @@ bool AMythicCreatureCharacter::IsIntrudingOnCreatureHome(const FVector &Position
 
 void AMythicCreatureCharacter::RestoreMovementFromPool() {
     if (HasAuthority() && IndividualSeed == 0) {
+        if (TerritorialDefenseDistance > 0.f && !CreatureHome.IsSet()) CreatureHome = GetActorLocation();
         InitializeIndividual(GetNPCDataRef().EntityId);
     }
     if (bConfined) {
@@ -329,10 +334,7 @@ float AMythicCreatureCharacter::GetStrikePresentationTime() const {
 void AMythicCreatureCharacter::BuildMassPublicIdentity(
     const FMythicIdentityFragment & /*Identity*/,
     FMythicPublicIdentitySnapshot &OutIdentity) const {
-    OutIdentity.Reset();
-    OutIdentity.PublicKindTag =
-        MythicEntityPresentationTags::EntityKindCreature;
-    OutIdentity.PublicIdentityDefinitionId = PublicIdentityDefinitionId;
+    BuildDirectPublicIdentity(OutIdentity);
 }
 
 void AMythicCreatureCharacter::BuildDirectPublicIdentity(

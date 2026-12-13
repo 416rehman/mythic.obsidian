@@ -906,13 +906,7 @@ void AMythicAIController::RefreshLiveCell() {
         return;
     }
 
-    FMassEntityHandle SourceEntity;
-    if (const auto *Creature = Cast<AMythicCreatureCharacter>(NPC)) {
-        SourceEntity = Creature->GetCreatureMassHandle();
-    }
-    else if (const auto *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-        SourceEntity = Brain->GetSourceEntity();
-    }
+    const auto SourceEntity = NPC->GetMassSource();
     if (!SourceEntity.IsSet()) {
         return;
     }

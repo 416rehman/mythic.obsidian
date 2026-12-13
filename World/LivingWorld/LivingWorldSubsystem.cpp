@@ -332,19 +332,15 @@ FMythicCreatureEcologyState UMythicLivingWorldSubsystem::ReadCreatureEcology(con
     const auto *ASC = LivingBodyASC(Actor, Expected);
     const auto *Survival = ASC ? ASC->GetSet<UMythicAttributeSet_Survival>() : nullptr;
     if (!Survival || !World || World != GetWorld()) return State;
-    const FMassEntityHandle Entity = Actor.GetCreatureMassHandle();
-    if (!Entity.IsSet()) {
-        State.Hunger = Survival->GetHunger();
-        return State;
-    }
-    if (!Settings || FindEmbodiedActor(Entity) != &Actor || !FindBodyCondition(*GetWorld(), Entity, Expected)) return State;
+    const auto Entity = Actor.GetMassSource();
+    if (!Settings || !Entity.IsSet() || FindEmbodiedActor(Entity) != &Actor || !FindBodyCondition(*GetWorld(), Entity, Expected)) return State;
+    State.Hunger = Survival->GetHunger();
     const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
     const auto *Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
     if (!Creature) return State;
     const auto *Identity = &Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
     const FMythicCellCoord Cell = TerritoryGrid ? TerritoryGrid->WorldToCell(Actor.GetActorLocation()) : Identity->Cell;
     State.bNearHome = UMythicCreatureEcologyProcessor::IsNearDen(*Creature, Cell);
-    State.Hunger = Survival->GetHunger();
     State.Pressure = FMath::Max(Creature->EcologicalPressure, Creature->HerdThreat);
     State.Aggression = Creature->CurrentAggression;
     if (!Creature->IsDomestic() && Cell != Identity->Cell) {
@@ -358,8 +354,8 @@ bool UMythicLivingWorldSubsystem::RecordCreaturePredation(AMythicCreatureCharact
     auto *ASC = LivingBodyASC(Predator, Expected);
     auto *World = GetWorld();
     if (!World || Predator.GetWorld() != World || !ASC || !CreatureAggressionMatrix.Hunts(Predator.GetSpeciesId())) return false;
-    const auto Entity = Predator.GetCreatureMassHandle();
-    if (Entity.IsSet() && (FindEmbodiedActor(Entity) != &Predator || !FindBodyCondition(*World, Entity, Expected))) return false;
+    const auto Entity = Predator.GetMassSource();
+    if (!Entity.IsSet() || FindEmbodiedActor(Entity) != &Predator || !FindBodyCondition(*World, Entity, Expected)) return false;
     const FGameplayEffectSpec Meal(GetDefault<UMythicGE_PredationMeal>(), ASC->MakeEffectContext(), 1.f);
     return ASC->ApplyGameplayEffectSpecToSelf(Meal).WasSuccessfullyApplied();
 }
@@ -382,10 +378,10 @@ void UMythicLivingWorldSubsystem::RecordEncounterDamage(UAbilitySystemComponent 
     if (!IsValid(Victim) || Defender.GetAvatarActor() != Victim || GetEncounterEntityId(*Victim) != VictimId) return;
     UMythicAttributeSet_Life::AddEncounterStrain(Defender, MythicEncounter::VictimStrain(DamageShare, Tuning), Now);
 
-    if (const auto *Animal = Cast<AMythicCreatureCharacter>(Victim); Animal && Animal->GetCreatureMassHandle().IsSet()) {
+    if (const auto *Animal = Cast<AMythicCreatureCharacter>(Victim)) {
         if (auto *Mass = World->GetSubsystem<UMassEntitySubsystem>()) {
             FMassEntityManager &Manager = Mass->GetMutableEntityManager();
-            const FMassEntityHandle Entity = Animal->GetCreatureMassHandle();
+            const auto Entity = Animal->GetMassSource();
             if (Manager.IsEntityValid(Entity)) {
                 const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
                 auto *Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
@@ -918,7 +914,8 @@ bool UMythicLivingWorldSubsystem::ActivateEmbodiedActor(FMassEntityHandle Entity
 
 bool UMythicLivingWorldSubsystem::CommitBodyCondition(FMassEntityHandle Entity, AMythicNPCCharacter *Actor, bool bConditionOnly) {
     UWorld *World = GetWorld();
-    if (!World || !IsValid(Actor) || !Actor->HasAuthority() || Actor->GetWorld() != World || FindEmbodiedActor(Entity)) return false;
+    if (!World || !IsValid(Actor) || !Actor->HasAuthority() || Actor->GetWorld() != World
+        || Actor->GetMassSource() != Entity || FindEmbodiedActor(Entity)) return false;
     const FMythicEntityId Expected = Actor->GetNPCDataRef().EntityId;
     auto *Before = FindBodyCondition(*World, Entity, Expected);
     if (!Before) return false;
@@ -927,7 +924,8 @@ bool UMythicLivingWorldSubsystem::CommitBodyCondition(FMassEntityHandle Entity, 
     FMythicCondition Saved;
     if (!ReadBodyCondition(Entity, Expected, Saved)) return false;
     const bool bReady = bConditionOnly ? Actor->RestorePreparedCondition(Saved) : Actor->ActivatePreparedEmbodiment(&Saved);
-    if (!bReady || !IsValid(Actor) || Actor->GetNPCDataRef().EntityId != Expected || FindEmbodiedActor(Entity)) return false;
+    if (!bReady || !IsValid(Actor) || Actor->GetNPCDataRef().EntityId != Expected
+        || Actor->GetMassSource() != Entity || FindEmbodiedActor(Entity)) return false;
     if (bConditionOnly) {
         const auto *ASC = LivingBodyASC(*Actor, Expected);
         if (!ASC || !ASC->IsStatusPulseDue()) return false;

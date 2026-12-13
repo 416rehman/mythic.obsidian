@@ -25,6 +25,7 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Out) const override;
     virtual void InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole) override;
 
+    virtual bool OnSpawnedFromPool(const FMythicNPCData &InNPCData) override;
     virtual void OnReturnedToPool() override;
 
     /** Runtime species id this creature was embodied as (0 until InitializeFromMassEntity runs). */
@@ -53,7 +54,6 @@ public:
     float GetAnimationRunSpeed() const { return FMath::Max(1.0f, AnimationRunSpeed * Individual.BodyScale); }
     float GetStrikeReach() const { return StrikeReach * Individual.BodyScale; }
     float GetTemperamentMultiplier() const { return Individual.Temperament; }
-    const FMassEntityHandle &GetCreatureMassHandle() const { return CreatureMassHandle; }
     FMythicCreatureEcologyState GetCreatureEcologyState() const;
     UFUNCTION(BlueprintPure, Category = "Creature|Variation")
     EMythicCreatureAge GetIndividualAge() const { return Individual.Age; }
@@ -153,6 +153,7 @@ protected:
 private:
     friend class UMythicLivingWorldSubsystem;
 
+    void PrepareAuthoredSpecies();
     void ResolveSpeciesPresentation(bool bUseBaseAggression = false);
     void ApplyIndividualVariation(bool bKeepGroundContact);
     void InitializeIndividual(const FMythicEntityId &EntityId, TOptional<uint32> GenerationSeed = {});
@@ -167,7 +168,6 @@ private:
     uint32 IndividualSeed = 0;
 
     FMythicCreatureIndividual Individual;
-    FMassEntityHandle CreatureMassHandle;
     TOptional<FVector> CreatureHome;
     FVector LivestockAnchor = FVector::ZeroVector;
     float LivestockRadius = 0.0f;

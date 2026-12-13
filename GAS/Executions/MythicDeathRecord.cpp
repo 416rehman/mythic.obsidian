@@ -118,7 +118,7 @@ bool FMythicDeathRecord::Publish(UMythicLivingWorldSubsystem &Living) {
     return bPlayer || Registry->RegisterDeath(VictimId, VictimFaction, VictimRole, Cell, WorldTime);
 }
 
-void FMythicDeathRecord::FindVictim(AActor &Owner, AMythicNPCCharacter *Npc, const UMythicLivingWorldSubsystem *Living) {
+void FMythicDeathRecord::FindVictim(AActor &Owner, const UMythicLivingWorldSubsystem *Living) {
     const auto *Brain = Owner.FindComponentByClass<UMythicCognitiveBrainComponent>();
     if (Brain) {
         Entity = Brain->GetSourceEntity();
@@ -126,7 +126,6 @@ void FMythicDeathRecord::FindVictim(AActor &Owner, AMythicNPCCharacter *Npc, con
         VictimRole = Brain->GetRole();
         Cell = Brain->GetHomeCell();
     }
-    if (const auto *Animal = Cast<AMythicCreatureCharacter>(Npc)) Entity = Animal->GetCreatureMassHandle();
     if (const auto *Grid = Living ? Living->GetTerritoryGrid() : nullptr) Cell = Grid->WorldToCell(Pose.GetLocation());
     if (Entity.IsSet()) {
         auto *Mass = Owner.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
@@ -298,7 +297,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     Origin = Life.LethalOrigin;
     Status = Life.LethalStatus;
     HitTags = MoveTemp(Life.LethalHitTags);
-    FindVictim(*Owner, VictimNpc, LivingWorld);
+    FindVictim(*Owner, LivingWorld);
 
     APawn *KillerPawn = nullptr;
     AController *KillerController = nullptr;

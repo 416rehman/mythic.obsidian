@@ -44,7 +44,7 @@ struct MYTHIC_API FMythicDeathRecord {
 
 private:
     void Settle(UMythicLifeComponent &Life, AActor *Killer);
-    void FindVictim(AActor &Owner, AMythicNPCCharacter *Npc, const UMythicLivingWorldSubsystem *Living);
+    void FindVictim(AActor &Owner, const UMythicLivingWorldSubsystem *Living);
     void CollectCredit(UWorld &World, AController *Controller, float Range);
     void AwardCredit(UMythicLifeComponent &Life, AActor &Owner, FGameplayTag Tier, int32 Rank, bool bLoot) const;
     void CaptureCorpse(UMythicLifeComponent &Life, AMythicNPCCharacter &Npc, const FMythicCorpseIdentity &Identity,

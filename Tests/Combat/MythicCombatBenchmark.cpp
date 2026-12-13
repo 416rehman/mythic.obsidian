@@ -65,9 +65,11 @@ struct FWorkload : TSharedFromThis<FWorkload> {
         // Ambient wildlife can strike the same player during the measurement.
         const auto *SourceASC = Event->ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
         const auto *Source = SourceASC ? Cast<AMythicCreatureCharacter>(SourceASC->GetAvatarActor()) : nullptr;
-        const auto *Mass = Source ? Source->GetWorld()->GetSubsystem<UMassEntitySubsystem>() : nullptr;
-        if (!Mass || !Mass->GetEntityManager().IsEntityValid(Source->GetCreatureMassHandle())
-            || !FMassEntityView(Mass->GetEntityManager(), Source->GetCreatureMassHandle()).HasTag<FMythicDebugPedTag>()) {
+        if (!Source) return;
+        const auto *Mass = Source->GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+        const auto Entity = Source->GetMassSource();
+        if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)
+            || !FMassEntityView(Mass->GetEntityManager(), Entity).HasTag<FMythicDebugPedTag>()) {
             return;
         }
         FReceipts &Result = Receipts.FindChecked(PlayerId);

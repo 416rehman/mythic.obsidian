@@ -432,11 +432,7 @@ FMythicDebugEntity MythicLivingWorldInspection::FromActor(AActor* Actor, const F
     }
     Result.Actor = Actor;
     Result.Id = ReadId(*Actor);
-    if (const auto* Creature = Cast<AMythicCreatureCharacter>(Actor)) {
-        Result.Mass = Creature->GetCreatureMassHandle();
-    } else if (const auto* Brain = Actor->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-        Result.Mass = Brain->GetSourceEntity();
-    }
+    if (const auto* NPC = Cast<AMythicNPCCharacter>(Actor)) Result.Mass = NPC->GetMassSource();
     const auto* Identity = Fragment<FMythicIdentityFragment>(Mass, Result.Mass);
     if (!Identity || !Result.Id.IsValid() || Identity->EntityId != Result.Id) {
         Result.Mass.Reset();

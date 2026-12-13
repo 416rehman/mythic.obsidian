@@ -187,16 +187,9 @@ bool AMythicNPCCharacter::OnSpawnedFromPool(const struct FMythicNPCData &InNPCDa
 
     InitializeBrainFromNPCData();
 
-    if (EntityPresentationComponent) {
-        FMythicPublicIdentitySnapshot SafeIdentity;
-        SafeIdentity.PublicKindTag =
-            MythicEntityPresentationTags::EntityKindHumanoid;
-        SafeIdentity.PublicIdentityDefinitionId =
-            UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(
-                NPCData.PublicIdentityDefinition);
-        EntityPresentationComponent->AuthorityPrepareEmbodiment(
-            NPCData.EntityId, SafeIdentity);
-    }
+    FMythicPublicIdentitySnapshot SafeIdentity;
+    BuildDirectPublicIdentity(SafeIdentity);
+    if (!EntityPresentationComponent || !EntityPresentationComponent->AuthorityPrepareEmbodiment(NPCData.EntityId, SafeIdentity)) return false;
 
     const bool bActivated = ActivatePreparedEmbodiment();
     if (!bActivated) {
@@ -999,6 +992,10 @@ void AMythicNPCCharacter::PrepareForEmbodiment() {
     SetActorTickEnabled(false);
 }
 
+FMassEntityHandle AMythicNPCCharacter::GetMassSource() const {
+    return CognitiveBrain ? CognitiveBrain->GetSourceEntity() : FMassEntityHandle{};
+}
+
 bool AMythicNPCCharacter::ActivatePreparedEmbodiment() {
     if (!HasAuthority() || bMassEmbodimentSpawn || BodyLink.IsSet() || !EntityPresentationComponent) return false;
     const auto Prepared = EntityPresentationComponent->GetAuthorityEntityId();
@@ -1020,7 +1017,7 @@ bool AMythicNPCCharacter::ActivatePreparedEmbodiment() {
 }
 
 bool AMythicNPCCharacter::ActivateLinkedBody(const FMythicIdentityFragment &Identity) {
-    if (!HasAuthority() || BodyLink.IsSet() || !Identity.EntityId.IsValid() || Identity.EntityId != NPCData.EntityId) return false;
+    if (!HasAuthority() || !CognitiveBrain || BodyLink.IsSet() || !Identity.EntityId.IsValid() || Identity.EntityId != NPCData.EntityId) return false;
     auto *World = GetWorld();
     auto *Mass = UWorld::GetSubsystem<UMassEntitySubsystem>(World);
     auto *Game = GetGameInstance();
@@ -1031,7 +1028,7 @@ bool AMythicNPCCharacter::ActivateLinkedBody(const FMythicIdentityFragment &Iden
     const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
     BodyLink = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
     Manager.GetFragmentDataChecked<FMythicIdentityFragment>(BodyLink) = Identity;
-    if (CognitiveBrain) CognitiveBrain->BindSourceEntity(BodyLink);
+    CognitiveBrain->BindSourceEntity(BodyLink);
     if (Living->ActivateEmbodiedActor(BodyLink, this)) return true;
     ReleaseLinkedBody(true);
     return false;

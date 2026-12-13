@@ -554,6 +554,7 @@ public:
 
     /** A placed or manager-owned body binds a Mass identity before publishing its presentation. */
     bool ActivatePreparedEmbodiment();
+    FMassEntityHandle GetMassSource() const;
     FMassEntityHandle GetBodyLink() const { return BodyLink; }
     virtual EMythicNPCBodyStatus GetPreparedBodyStatus() const;
     bool IsBodyReadyForLocalPresentation() const;

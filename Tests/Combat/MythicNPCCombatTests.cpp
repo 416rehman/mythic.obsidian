@@ -701,6 +701,7 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
     auto *Class = Living->FindCreatureEmbodimentClass(Hunter.Creature.SpeciesId);
     auto *Body = Cast<AMythicCreatureCharacter>(Living->AcquireEmbodiedActor(Entity, Class, FVector::ZeroVector, FRotator::ZeroRotator));
     if (!Living->ActivateEmbodiedActor(Entity, Body) || !Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
+    TestTrue(TEXT("ecology reads the same Mass source as combat"), Body->GetMassSource() == Entity);
     TestEqual(TEXT("appetite accrues before the first borrow"), Hunger, Initial.Hunger(Interval), UE_KINDA_SMALL_NUMBER);
     const auto Other = Fixture.Create(TAG_NPC_ROLE_GUARD);
     const auto WrongId = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Other).EntityId;
@@ -717,6 +718,25 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
     if (!Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
     TestEqual(TEXT("a meal survives release and subsequent travel time"), Hunger,
               FMath::Min(1.f, Fed + static_cast<float>(Interval) * Values.HunterHungerPerSecond), UE_KINDA_SMALL_NUMBER);
+
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto *Linked = Fixture.World->SpawnActor<AMythicCreatureCharacter>(Class, FTransform::Identity, Params);
+    if (!Linked) return false;
+    FMythicNPCData Data;
+    Data.EntityId = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(GetTypeHash(Request.Species),
+        EMythicEntityIdentityProvenance::AuthoredNPC);
+    if (!Linked->OnSpawnedFromPool(Data)) return false;
+    const auto Link = Linked->GetMassSource();
+    if (!TestTrue(TEXT("a placed creature has one authoritative Mass source"), Link.IsSet() && Link == Linked->GetBodyLink()
+            && Living->FindEmbodiedActor(Link) == Linked && !Fixture.Manager->DoesEntityHaveElement<FMythicCreatureTag>(Link))
+        || !Living->ReadNpcNeeds(Link, Data.EntityId, Hunger, Thirst)) return false;
+    const auto *PublicBody = Linked->GetEntityPresentationComponent_Implementation();
+    TestTrue(TEXT("a managed creature publishes its own kind"), PublicBody
+        && PublicBody->GetPublicIdentitySnapshot().PublicKindTag == MythicEntityPresentationTags::EntityKindCreature);
+    TestEqual(TEXT("a placement reads appetite through its own link"), Linked->GetCreatureEcologyState().Hunger, Hunger, UE_KINDA_SMALL_NUMBER);
+    Linked->OnReturnedToPool();
+    TestTrue(TEXT("withdrawal clears the entire link"), !Linked->GetMassSource().IsSet() && !Fixture.Manager->IsEntityValid(Link));
     return true;
 }
 

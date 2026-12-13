@@ -1,6 +1,7 @@
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicAIController.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
 #include "Perception/AIPerceptionComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
@@ -536,7 +537,7 @@ void UMythicCognitiveBrainComponent::EndPlay(const EEndPlayReason::Type EndPlayR
     if (SourceEntity.IsSet()) {
         if (UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
             if (auto *Living = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-                Living->UnregisterEmbodiedActor(SourceEntity);
+                if (Living->FindEmbodiedActor(SourceEntity) == GetOwner()) Living->UnregisterEmbodiedActor(SourceEntity);
             }
         }
     }
