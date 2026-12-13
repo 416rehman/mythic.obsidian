@@ -55,9 +55,6 @@ protected:
 
     TMap<TWeakObjectPtr<AController>, FTimerHandle> RespawnTimers;
 
-
-    void HandleAutosaveTimer();
-
     UMythicSaveGameSubsystem *GetSaveSubsystem() const;
 
     /** Failed local logins stay out of play without closing the session for other players. */
@@ -68,11 +65,4 @@ protected:
      * connection is gone. False when Player has no connection to close.
      */
     bool RemovePlayer(APlayerController *Player, const FText &Reason);
-
-    FTimerHandle AutosaveTimerHandle;
-
-    /** Authority persistence route resolved once from deployment command line; empty disables automatic world I/O. */
-    FString AuthorityWorldSaveSlot;
-
-    static constexpr float AutosaveIntervalSeconds = 300.0f;
 };

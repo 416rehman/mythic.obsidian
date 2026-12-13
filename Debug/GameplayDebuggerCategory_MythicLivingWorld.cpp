@@ -2893,7 +2893,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             if (Remain >= 0.0f) {
                 Detail += FString::Printf(TEXT("{white}Autosave in {yellow}%.0fs{white}  pending respawns {yellow}%d{white}\n"), Remain, GM->GetPendingRespawnCount());
             } else {
-                Detail += FString::Printf(TEXT("{white}Autosave {grey}(timer inactive){white}  pending respawns {yellow}%d{white}\n"), GM->GetPendingRespawnCount());
+                Detail += FString::Printf(TEXT("{white}Autosave {grey}(inactive){white}  pending respawns {yellow}%d{white}\n"), GM->GetPendingRespawnCount());
             }
         } else {
             Detail += TEXT("{grey}(autosave/respawn - client, N/A)\n");

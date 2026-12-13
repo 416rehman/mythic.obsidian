@@ -15,6 +15,14 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Save Data")
     FString SaveSlotName;
 
+    /** Deployment checkpoint sequence. A zero value is an independent slot. */
+    UPROPERTY()
+    uint64 CheckpointNumber = 0;
+
+    /** Positive only on a deployment index. Payloads never redirect to another slot. */
+    UPROPERTY()
+    uint64 OldestCheckpoint = 0;
+
     /** Local capture timestamp shown to Blueprint for presentation; it is not authoritative gameplay time. */
     UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Save Data")
     FDateTime CreationTime;

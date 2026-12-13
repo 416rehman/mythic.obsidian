@@ -12,7 +12,6 @@
 #include "GameFramework/GameSession.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
-#include "GameFramework/GameStateBase.h"
 #include "GameFramework/Pawn.h"
 #include "TimerManager.h"
 #include "AbilitySystemInterface.h"
@@ -63,10 +62,8 @@ void AMythicGameMode::RequestRespawn(AController *Controller, float Delay) {
 }
 
 float AMythicGameMode::GetAutosaveTimeRemaining() const {
-    if (const UWorld *W = GetWorld()) {
-        return W->GetTimerManager().GetTimerRemaining(AutosaveTimerHandle);
-    }
-    return -1.0f;
+    const auto *Saves = GetSaveSubsystem();
+    return Saves ? Saves->GetAutosaveTimeRemaining() : -1.0f;
 }
 
 void AMythicGameMode::HandleRespawnTimer(AController *Controller) {
@@ -337,43 +334,13 @@ void AMythicGameMode::BeginPlay() {
         StampSessionAdmin(It->Get());
         if (Parties) Parties->RegisterController(Cast<AMythicPlayerController>(It->Get()));
     }
-
-    if (UMythicSaveGameSubsystem::TryResolveAuthorityWorldSlot(
-            AuthorityWorldSaveSlot)) {
-        GetWorldTimerManager().SetTimer(
-            AutosaveTimerHandle, this,
-            &AMythicGameMode::HandleAutosaveTimer,
-            AutosaveIntervalSeconds, true);
-    }
 }
 
 void AMythicGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    GetWorldTimerManager().ClearTimer(AutosaveTimerHandle);
-
+    if (UMythicSaveGameSubsystem *Saves = GetSaveSubsystem()) {
+        Saves->EndAuthorityWorld(*GetWorld());
+    }
     Super::EndPlay(EndPlayReason);
-}
-
-void AMythicGameMode::HandleAutosaveTimer() {
-    if (!HasAuthority()) {
-        return;
-    }
-    UMythicSaveGameSubsystem *SaveSys = GetSaveSubsystem();
-    if (!SaveSys) {
-        return;
-    }
-
-    if (AuthorityWorldSaveSlot.IsEmpty()) {
-        return;
-    }
-    SaveSys->SaveWorld(AuthorityWorldSaveSlot);
-
-    if (GameState) {
-        for (APlayerState *PS : GameState->PlayerArray) {
-            if (PS) {
-                SaveSys->SaveCharacter(PS, SaveSys->ResolveCharacterSlotForPlayer(PS));
-            }
-        }
-    }
 }
 
 UMythicSaveGameSubsystem *AMythicGameMode::GetSaveSubsystem() const {

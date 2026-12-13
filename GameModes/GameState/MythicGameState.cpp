@@ -9,7 +9,6 @@
 #include "Engine/GameInstance.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
-#include "Kismet/GameplayStatics.h"
 #include "GameFramework/Controller.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicSessionPartySubsystem.h"
@@ -138,17 +137,8 @@ void AMythicGameState::BeginPlay() {
             ? GI->GetSubsystem<UMythicSaveGameSubsystem>() : nullptr;
         FString AuthorityWorldSlot;
         if (SaveSys
-            && UMythicSaveGameSubsystem::TryResolveAuthorityWorldSlot(
-                AuthorityWorldSlot)) {
-            if (UGameplayStatics::DoesSaveGameExist(
-                    AuthorityWorldSlot, 0)) {
-                SaveSys->LoadWorld(AuthorityWorldSlot);
-            }
-            else {
-                UE_LOG(Myth, Display,
-                       TEXT("MythicGameState: authority world slot '%s' has no snapshot; starting a new world."),
-                       *AuthorityWorldSlot);
-            }
+            && UMythicSaveGameSubsystem::TryResolveAuthorityWorldSlot(*World, AuthorityWorldSlot)) {
+            SaveSys->BeginAuthorityWorld(*World, AuthorityWorldSlot);
         }
         else if (World && World->GetNetMode() == NM_DedicatedServer) {
 #if UE_BUILD_SHIPPING

@@ -33,8 +33,18 @@
 #include "Engine/World.h"
 #include "Serialization/MemoryReader.h"
 #include "Settings/MythicSessionSettings.h"
+#include "Settings/MythicPersistenceSettings.h"
+#include "GameMapsSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 namespace {
+    bool IsCheckpointFilename(const FString &Slot) {
+        FString Id, Number;
+        FGuid Deployment;
+        return Slot.Split(TEXT("_"), &Id, &Number)
+            && FGuid::ParseExact(Id, EGuidFormats::Digits, Deployment) && Number.IsNumeric();
+    }
+
     void ReadSlotAsync(const FString &Slot, FAsyncLoadGameFromSlotDelegate Complete) {
         ISaveGameSystem *System = IPlatformFeaturesModule::Get().GetSaveGameSystem();
         if (!System) {
@@ -238,6 +248,7 @@ void UMythicSaveGameSubsystem::Initialize(FSubsystemCollectionBase &Collection) 
 }
 
 void UMythicSaveGameSubsystem::Deinitialize() {
+    if (UWorld *World = AuthorityWorld.Get()) EndAuthorityWorld(*World);
     // At shutdown the game-thread continuations may never run. Hand completed bytes to the platform before teardown.
     TArray<FString> Slots;
     PendingSeals.GenerateKeyArray(Slots);
@@ -292,7 +303,15 @@ void UMythicSaveGameSubsystem::StartSlotWrite(UMythicSaveGame &Save, const FStri
         CharacterSave->CapturedHarvestReceipts = MoveTemp(Save.CharacterData.HarvestReceiptLedger);
         CharacterSave->CapturedHarvestItemEscrow = MoveTemp(Save.CharacterData.HarvestItemEscrow);
     } else {
-        InFlightWorldRewardOutboxSnapshots.Add(Slot, MoveTemp(Save.WorldData.HarvestRewardOutbox));
+        auto &Write = WorldWrites.Add(Slot);
+        Write.Source = GetWorld();
+        Write.Outbox = MoveTemp(Save.WorldData.HarvestRewardOutbox);
+        if (Save.CheckpointNumber) {
+            const uint64 Count = FMath::Max(1, UMythicPersistenceSettings::Get().AutosaveHistoryCount);
+            Write.RetireFrom = History.Oldest;
+            Write.Next.Latest = Save.CheckpointNumber;
+            Write.Next.Oldest = FMath::Max(History.Oldest, Save.CheckpointNumber - FMath::Min(Count, History.Latest));
+        }
     }
     auto &Pending = PendingSeals.Add(Slot);
     Pending.Bytes = Bytes;
@@ -312,6 +331,10 @@ void UMythicSaveGameSubsystem::SubmitSealedSlot(const FString &Slot) {
     ISaveGameSystem *System = IPlatformFeaturesModule::Get().GetSaveGameSystem();
     if (!System || Pending.Bytes->IsEmpty()) {
         HandleAsyncSaveFinished(Slot, 0, false);
+        return;
+    }
+    if (const auto *Write = WorldWrites.Find(Slot); Write && Write->Next.Latest) {
+        WriteCheckpoint(Slot, Pending.Bytes.ToSharedRef());
         return;
     }
     System->SaveGameAsync(false, *Slot, FPlatformMisc::GetPlatformUserForUserIndex(0), Pending.Bytes.ToSharedRef(),
@@ -338,7 +361,7 @@ bool UMythicSaveGameSubsystem::QueueCharacterSave(
     AActor *SourceActor, const FString &CharacterID,
     FMythicDurableCharacterSaveComplete Completion,
     const bool bBroadcastPresentationEvents,
-    FGuid *OutOperationId) {
+    FGuid *OutOperationId, FGuid RequiredCheckpoint) {
     if (OutOperationId) OutOperationId->Invalidate();
     auto RefuseSave = [&CharacterID, &Completion]() {
         FMythicDurableCharacterSaveResult Result;
@@ -394,11 +417,12 @@ bool UMythicSaveGameSubsystem::QueueCharacterSave(
     }
     if (OutOperationId) *OutOperationId = Queued.OperationId;
     Queued.Payload = MoveTemp(Payload);
+    Queued.RequiredCheckpoint = RequiredCheckpoint;
     if (Completion.IsBound()) {
         Queued.Completions.Add(MoveTemp(Completion));
     }
     Queued.bBroadcastPresentationEvents |= bBroadcastPresentationEvents;
-    if (InFlightSaveSlots.Contains(SafeSlotName)) {
+    if (RequiredCheckpoint.IsValid() || InFlightSaveSlots.Contains(SafeSlotName)) {
         return true;
     }
     StartNextQueuedCharacterSave(SafeSlotName);
@@ -407,6 +431,8 @@ bool UMythicSaveGameSubsystem::QueueCharacterSave(
 
 void UMythicSaveGameSubsystem::StartNextQueuedCharacterSave(
     const FString &SafeSlotName) {
+    const FQueuedCharacterSave *Waiting = QueuedCharacterSaves.Find(SafeSlotName);
+    if (!Waiting || Waiting->RequiredCheckpoint.IsValid()) return;
     FQueuedCharacterSave Request;
     if (!QueuedCharacterSaves.RemoveAndCopyValue(SafeSlotName, Request)) {
         return;
@@ -523,7 +549,7 @@ void UMythicSaveGameSubsystem::StartCharacterLoadWhenReady(const FString &SafeSl
     // partial or stale save. The last write landing or that player's release starts the load.
     const FPendingCharacterLoad *Pending = PendingCharacterLoads.Find(SafeSlotName);
     if (Pending && !Pending->bReading && !InFlightSaveSlots.Contains(SafeSlotName)
-        && !CharacterSlotClaims.IsHandingOver(SafeSlotName)) {
+        && !QueuedCharacterSaves.Contains(SafeSlotName) && !CharacterSlotClaims.IsHandingOver(SafeSlotName)) {
         StartCharacterLoad(SafeSlotName);
     }
 }
@@ -600,25 +626,27 @@ void UMythicSaveGameSubsystem::HandleAsyncSaveFinished(const FString &SlotName, 
         StartCharacterLoadWhenReady(SlotName);
         return;
     }
-    FMythicHarvestRewardOutboxSaveV1 DurableWorldOutbox;
-    if (InFlightWorldRewardOutboxSnapshots.RemoveAndCopyValue(
-            SlotName, DurableWorldOutbox) && bSuccess) {
-        UWorld *World = GetWorld();
-        UMythicHarvestRewardOutboxSubsystem *Outbox = World
-            ? World->GetSubsystem<
-                UMythicHarvestRewardOutboxSubsystem>() : nullptr;
+    FWorldWrite Write;
+    WorldWrites.RemoveAndCopyValue(SlotName, Write);
+    UWorld *World = Write.Source.Get();
+    if (bSuccess && World && World == GetWorld()) {
+        if (Write.Next.Latest && AuthorityWorld.Get() == World && AuthoritySlot == SlotName) {
+            History = Write.Next;
+        }
+        auto *Outbox = World->GetSubsystem<UMythicHarvestRewardOutboxSubsystem>();
         FName Diagnostic;
         if (!Outbox
             || !Outbox->MarkWorldSnapshotDurable(
-                DurableWorldOutbox, Diagnostic)) {
+                Write.Outbox, Diagnostic)) {
             UE_LOG(MythSaveLoad, Error,
                    TEXT("Durable world harvest-outbox boundary rejected for %s: %s"),
                    *SlotName, *Diagnostic.ToString());
         }
     }
+    FinishCheckpoint(Write, bSuccess);
     if (PendingWorldLoadSlots.Remove(SlotName)) {
-        if (bSuccess) StartWorldRead(SlotName);
-        else OnSaveGameActionFinished.Broadcast(SlotName, false);
+        RestoringWorld.Reset();
+        StartWorldRead(SlotName);
     }
     OnSaveGameActionFinished.Broadcast(SlotName, bSuccess);
     StartNextQueuedCharacterSave(SlotName);
@@ -806,36 +834,39 @@ void UMythicSaveGameSubsystem::ReleaseCharacter(const FString &CharacterID, cons
     StartCharacterLoadWhenReady(SafeSlotName);
 }
 
-bool UMythicSaveGameSubsystem::TryResolveAuthorityWorldSlot(
-    FString &OutSlotName) {
-    OutSlotName.Reset();
-    FString ExplicitSlot;
-    if (FParse::Value(FCommandLine::Get(), TEXT("MythicWorldSlot="),
-                      ExplicitSlot)) {
-        ExplicitSlot.TrimStartAndEndInline();
-        if (ExplicitSlot.IsEmpty()) {
-            return false;
-        }
-        OutSlotName = SanitizeSlotName(ExplicitSlot);
-#if UE_BUILD_SHIPPING
-        if (OutSlotName.Equals(DebugWorldSlot,
-                               ESearchCase::IgnoreCase)) {
-            OutSlotName.Reset();
-            return false;
-        }
-#endif
-        return true;
-    }
-
-#if !UE_BUILD_SHIPPING
-    if (FParse::Param(FCommandLine::Get(), TEXT("MythicUseDebugWorld"))) {
-        OutSlotName = DebugWorldSlot;
-        return true;
-    }
-#endif
-    return false;
+bool UMythicSaveGameSubsystem::TryResolveAuthorityWorldSlot(const UWorld &World, FString &OutSlotName) {
+    return ResolveWorldSlot(World.GetNetMode(), World.GetPackage()->GetFName(), FCommandLine::Get(), OutSlotName);
 }
 
+bool UMythicSaveGameSubsystem::ResolveWorldSlot(ENetMode Mode, FName Map, const TCHAR *Options, FString &OutSlotName) {
+    OutSlotName.Reset();
+    if (Mode == NM_Client) return false;
+
+    const auto &Settings = UMythicPersistenceSettings::Get();
+    FString Slot;
+    if (FParse::Value(Options, TEXT("MythicWorldSlot="), Slot)) {
+        Slot.TrimStartAndEndInline();
+    } else if (FParse::Param(Options, TEXT("MythicUseDebugWorld"))) {
+#if UE_BUILD_SHIPPING
+        return false;
+#else
+        Slot = Settings.DebugWorldSlot;
+#endif
+    } else {
+        if ((Mode != NM_Standalone && Mode != NM_ListenServer) || !Settings.LocalWorldId.IsValid()) return false;
+        const FSoftObjectPath PlayMap(UGameMapsSettings::GetGameDefaultMap(EDefaultMapRequestType::Server));
+        // The menu, editor preview worlds and transient test levels cannot claim the player's campaign.
+        if (PlayMap.IsNull() || Map != PlayMap.GetLongPackageFName()) return false;
+        Slot = Settings.LocalWorldId.ToString(EGuidFormats::Digits);
+    }
+#if UE_BUILD_SHIPPING
+    if (Slot.Equals(Settings.DebugWorldSlot, ESearchCase::IgnoreCase)) return false;
+#endif
+    // Two deployment names must never collapse onto the same platform file.
+    if (Slot.IsEmpty() || SanitizeSlotName(Slot) != Slot || IsCheckpointFilename(Slot)) return false;
+    OutSlotName = MoveTemp(Slot);
+    return true;
+}
 
 bool UMythicSaveGameSubsystem::SerializeCharacterToStruct(AActor *SourceActor, FSerializedCharacterData &OutData) {
     return FSerializedCharacterData::Serialize(SourceActor, OutData);
@@ -913,6 +944,208 @@ bool UMythicSaveGameSubsystem::ValidateCharacterData(const FSerializedCharacterD
     return true;
 }
 
+FString UMythicSaveGameSubsystem::CheckpointSlot(const FString &Slot, uint64 Number) {
+    // Derive a bounded, deployment-specific filename even when the authority slot already fills the filename limit.
+    const FGuid Deployment = FGuid::NewDeterministicGuid(Slot.ToLower());
+    return FString::Printf(TEXT("%s_%llu"), *Deployment.ToString(EGuidFormats::Digits), Number);
+}
+
+FString UMythicSaveGameSubsystem::IndexSlot(const FString &Slot, uint64 Number) {
+    return (Number & 1u) ? Slot : CheckpointSlot(Slot, 0);
+}
+
+bool UMythicSaveGameSubsystem::WorldSlotExists(const FString &Slot) const {
+    return UGameplayStatics::DoesSaveGameExist(Slot, 0)
+        || (Slot == AuthoritySlot && UGameplayStatics::DoesSaveGameExist(CheckpointSlot(Slot, 0), 0));
+}
+
+void UMythicSaveGameSubsystem::WriteCheckpoint(const FString &Slot, TSharedRef<const TArray<uint8>> Bytes) {
+    const FWorldWrite &Write = WorldWrites.FindChecked(Slot);
+    const FHistory Next = Write.Next;
+    auto *Index = NewObject<UMythicSaveGame>();
+    Index->SaveSlotName = Slot;
+    Index->CheckpointNumber = Next.Latest;
+    Index->OldestCheckpoint = Next.Oldest;
+    auto Directory = MakeShared<TArray<uint8>>();
+    if (!Index->CaptureArchive(*Directory) || !UMythicSaveGame::SealFrame(*Directory, {})) {
+        HandleAsyncSaveFinished(Slot, 0, false);
+        return;
+    }
+
+    // The platform can truncate its target on failure. Never replace the last committed index or its payload.
+    ISaveGameSystem *System = IPlatformFeaturesModule::Get().GetSaveGameSystem();
+    const auto User = FPlatformMisc::GetPlatformUserForUserIndex(0);
+    const FString IndexName = IndexSlot(Slot, Next.Latest);
+    System->SaveGameAsync(false, *CheckpointSlot(Slot, Next.Latest), User, Bytes,
+        [System, Directory, Slot, IndexName, Previous = Write.RetireFrom, Keep = Next.Oldest,
+         Weak = TWeakObjectPtr<ThisClass>(this)](const FString &, FPlatformUserId UserId, bool bSaved) {
+            if (!bSaved) {
+                if (auto *Owner = Weak.Get()) Owner->HandleAsyncSaveFinished(Slot, 0, false);
+                return;
+            }
+            System->SaveGameAsync(false, *IndexName, UserId, Directory,
+                [System, Weak, Slot, Previous, Keep](const FString &, FPlatformUserId Id, bool bCommitted) {
+                    if (bCommitted && Previous) {
+                        for (uint64 Retired = Previous; Retired < Keep; ++Retired) {
+                            System->DeleteGameAsync(false, *CheckpointSlot(Slot, Retired), Id,
+                                [](const FString &Name, FPlatformUserId, bool bDeleted) {
+                                    if (!bDeleted) UE_LOG(MythSaveLoad, Warning,
+                                        TEXT("Could not retire world checkpoint %s"), *Name);
+                                });
+                        }
+                    }
+                    if (auto *Owner = Weak.Get()) Owner->HandleAsyncSaveFinished(Slot, 0, bCommitted);
+                });
+        });
+}
+
+bool UMythicSaveGameSubsystem::IsCurrentRestore(uint64 Sequence) const {
+    return Sequence == RestoreSequence && RestoringWorld.IsValid() && RestoringWorld.Get() == GetWorld();
+}
+
+void UMythicSaveGameSubsystem::ReadWorldCheckpoint(const FString &Slot, uint64 Sequence, FHistory Best, bool bBackup) {
+    // Choose the newest checked index by checkpoint sequence. A partial overwrite can't outrank a complete frame.
+    FAsyncLoadGameFromSlotDelegate IndexRead;
+    IndexRead.BindWeakLambda(this, [this, Slot, Sequence, Best, bBackup](const FString &Key, int32, USaveGame *Object) {
+        if (!IsCurrentRestore(Sequence)) return;
+        auto *Save = Cast<UMythicSaveGame>(Object);
+        FHistory Candidate = Best;
+        if (Save && Save->SaveSlotName == Slot && Save->OldestCheckpoint
+            && Save->OldestCheckpoint <= Save->CheckpointNumber
+            && Save->CheckpointNumber > Best.Latest && Save->CheckpointNumber < MAX_uint64
+            && Save->CheckpointNumber - Save->OldestCheckpoint <= MAX_int32
+            && IndexSlot(Slot, Save->CheckpointNumber) == Key) {
+            Candidate = {Save->CheckpointNumber, Save->OldestCheckpoint};
+        }
+        if (bBackup) {
+            ReadWorldCheckpoint(Slot, Sequence, Candidate, false);
+            return;
+        }
+        if (!Candidate.Latest) {
+            const bool bPayload = Save && !Save->OldestCheckpoint && (Save->CheckpointNumber
+                ? CheckpointSlot(Save->SaveSlotName, Save->CheckpointNumber) == Slot : Save->SaveSlotName == Slot);
+            HandleAsyncWorldLoadFinished(Slot, bPayload ? Save : nullptr, {});
+            return;
+        }
+        FAsyncLoadGameFromSlotDelegate Payload;
+        Payload.BindWeakLambda(this, [this, Slot, Sequence, Candidate](const FString &, int32, USaveGame *Frame) {
+            if (!IsCurrentRestore(Sequence)) return;
+            auto *Data = Cast<UMythicSaveGame>(Frame);
+            const bool bMatches = Data && Data->SaveSlotName == Slot && !Data->OldestCheckpoint
+                && Data->CheckpointNumber == Candidate.Latest;
+            HandleAsyncWorldLoadFinished(Slot, bMatches ? Data : nullptr, Candidate);
+        });
+        ReadSlotAsync(CheckpointSlot(Slot, Candidate.Latest), Payload);
+    });
+    ReadSlotAsync(bBackup ? CheckpointSlot(Slot, 0) : Slot, IndexRead);
+}
+
+void UMythicSaveGameSubsystem::BeginAuthorityWorld(UWorld &World, const FString &Slot) {
+    if (&World != GetWorld() || World.GetNetMode() == NM_Client || Slot.IsEmpty() || IsCheckpointFilename(Slot)) return;
+    if (UWorld *Previous = AuthorityWorld.Get()) {
+        if (Previous == &World) return;
+        EndAuthorityWorld(*Previous);
+    }
+    AuthorityWorld = &World;
+    AuthoritySlot = SanitizeSlotName(Slot);
+    // An outgoing map may still be sealing the first snapshot of this deployment.
+    if (WorldWrites.Contains(AuthoritySlot) || WorldSlotExists(AuthoritySlot)) {
+        LoadWorld(AuthoritySlot);
+    } else {
+        bAuthorityReady = true;
+        ArmAutosave();
+    }
+}
+
+void UMythicSaveGameSubsystem::EndAuthorityWorld(UWorld &World) {
+    if (RestoringWorld.Get() == &World) {
+        ++RestoreSequence;
+        RestoringWorld.Reset();
+        PendingWorldLoadSlots.Reset();
+        if (auto *Harvest = World.GetSubsystem<UMythicHarvestWorldSubsystem>()) {
+            Harvest->AbortSaveRestore();
+        }
+    }
+    if (AuthorityWorld.Get() == &World) {
+        CancelAutosave();
+        AuthorityWorld.Reset();
+        AuthoritySlot.Reset();
+        History = {};
+        bAuthorityReady = false;
+    }
+}
+
+void UMythicSaveGameSubsystem::CancelAutosave() {
+    if (!AutosaveHandle) return;
+    if (UWorld *World = AuthorityWorld.Get()) {
+        if (auto *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+            Clock->Cancel(AutosaveHandle);
+        }
+    }
+    AutosaveHandle = 0;
+}
+
+void UMythicSaveGameSubsystem::ArmAutosave() {
+    CancelAutosave();
+    UWorld *World = AuthorityWorld.Get();
+    const double Interval = UMythicPersistenceSettings::Get().AutosaveIntervalSeconds;
+    if (!bAuthorityReady || !World || World != GetWorld() || Interval <= 0.0 || !PendingWorldLoadSlots.IsEmpty()) return;
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    if (!Clock) return;
+    // A time skip needs one checkpoint of the resulting world, regardless of how many intervals elapsed.
+    AutosaveDue = Clock->GetWorldTime() + Interval;
+    AutosaveHandle = Clock->ScheduleAt(AutosaveDue, FSimpleDelegate::CreateUObject(this, &ThisClass::Autosave));
+}
+
+float UMythicSaveGameSubsystem::GetAutosaveTimeRemaining() const {
+    const UWorld *World = AuthorityWorld.Get();
+    if (AutosaveHandle && World) {
+        return static_cast<float>(FMath::Max(0.0, AutosaveDue - UMythicClockSubsystem::Now(*World)));
+    }
+    return -1.0f;
+}
+
+void UMythicSaveGameSubsystem::Autosave() {
+    AutosaveHandle = 0;
+    UWorld *World = AuthorityWorld.Get();
+    if (!World || World != GetWorld() || World->GetNetMode() == NM_Client || !PendingWorldLoadSlots.IsEmpty()) return;
+    ArmAutosave();
+    if (InFlightSaveSlots.Contains(AuthoritySlot)) return;
+    const FString Slot = AuthoritySlot;
+    SaveWorld(Slot);
+    FWorldWrite *Write = WorldWrites.Find(Slot);
+    const AGameStateBase *State = World->GetGameState();
+    if (!Write || Write->Source.Get() != World || !State) return;
+
+    // Stage this frame's loaded characters in the normal queue. An independent newer save always takes precedence.
+    Write->Checkpoint = FGuid::NewGuid();
+    const FGuid Checkpoint = Write->Checkpoint;
+    Write->Characters.Reserve(State->PlayerArray.Num());
+    for (APlayerState *Player : State->PlayerArray) {
+        if (!IsValid(Player)) continue;
+        FString Character = CharacterSlotClaims.FindSlotHeldBy(Player);
+        if (Character.IsEmpty() || !CharacterSlotClaims.IsLoadedBy(Character, Player)
+            || QueuedCharacterSaves.Contains(Character)) continue;
+        if (QueueCharacterSave(Player, Character, {}, true, nullptr, Checkpoint)) {
+            WorldWrites.FindChecked(Slot).Characters.Add(MoveTemp(Character));
+        }
+    }
+}
+
+void UMythicSaveGameSubsystem::FinishCheckpoint(const FWorldWrite &Write, bool bSuccess) {
+    for (const FString &Character : Write.Characters) {
+        FQueuedCharacterSave *Queued = QueuedCharacterSaves.Find(Character);
+        if (!Queued || Queued->RequiredCheckpoint != Write.Checkpoint) continue;
+        if (bSuccess) {
+            Queued->RequiredCheckpoint.Invalidate();
+            if (!InFlightSaveSlots.Contains(Character)) StartNextQueuedCharacterSave(Character);
+        } else {
+            QueuedCharacterSaves.Remove(Character);
+            OnSaveGameActionFinished.Broadcast(Character, false);
+        }
+        StartCharacterLoadWhenReady(Character);
+    }
+}
 
 void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
     if (SlotName.IsEmpty()) {
@@ -923,7 +1156,12 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
 
     const FString SafeSlotName = SanitizeSlotName(SlotName);
 
-    if (InFlightSaveSlots.Contains(SafeSlotName) || PendingWorldLoadSlots.Contains(SafeSlotName)) {
+    if (IsCheckpointFilename(SafeSlotName)
+        || (SafeSlotName == AuthoritySlot && !bAuthorityReady)) {
+        OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
+        return;
+    }
+    if (InFlightSaveSlots.Contains(SafeSlotName) || !PendingWorldLoadSlots.IsEmpty()) {
         UE_LOG(MythSaveLoad, Warning, TEXT("SaveWorld: slot '%s' has an operation in flight"), *SafeSlotName);
         OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
         return;
@@ -932,7 +1170,7 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
     OnSaveGameActionStarted.Broadcast(SafeSlotName);
 
     UWorld *World = GetWorld();
-    if (!World) {
+    if (!World || World->GetNetMode() == NM_Client) {
         OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
         return;
     }
@@ -1022,6 +1260,7 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
         return;
     }
 
+    if (SafeSlotName == AuthoritySlot) SaveObj->CheckpointNumber = History.Latest + 1;
     SaveObj->WorldData = MoveTemp(WorldData);
     SaveObj->SaveSlotName = SafeSlotName;
     SaveObj->CreationTime = FDateTime::Now();
@@ -1030,8 +1269,8 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
 }
 
 void UMythicSaveGameSubsystem::LoadWorld(const FString &SlotName) {
-    if (SlotName.IsEmpty()) {
-        UE_LOG(MythSaveLoad, Error, TEXT("LoadWorld: SlotName is empty"));
+    UWorld *World = GetWorld();
+    if (!World || World->GetNetMode() == NM_Client || SlotName.IsEmpty()) {
         OnSaveGameActionFinished.Broadcast(SlotName, false);
         return;
     }
@@ -1039,7 +1278,9 @@ void UMythicSaveGameSubsystem::LoadWorld(const FString &SlotName) {
     const FString SafeSlotName = SanitizeSlotName(SlotName);
     OnSaveGameActionStarted.Broadcast(SafeSlotName);
     // A read issued during the worker seal must not overtake that slot's platform write.
-    if (InFlightWorldRewardOutboxSnapshots.Contains(SafeSlotName) && PendingWorldLoadSlots.IsEmpty()) {
+    if (WorldWrites.Contains(SafeSlotName) && PendingWorldLoadSlots.IsEmpty()) {
+        CancelAutosave();
+        RestoringWorld = World;
         PendingWorldLoadSlots.Add(SafeSlotName);
         return;
     }
@@ -1047,7 +1288,8 @@ void UMythicSaveGameSubsystem::LoadWorld(const FString &SlotName) {
 }
 
 void UMythicSaveGameSubsystem::StartWorldRead(const FString &SafeSlotName) {
-    if (!UGameplayStatics::DoesSaveGameExist(SafeSlotName, 0)) {
+    if (!WorldSlotExists(SafeSlotName)) {
+        if (!AutosaveHandle) ArmAutosave();
         UE_LOG(MythSaveLoad, Warning, TEXT("LoadWorld: Slot %s does not exist"), *SafeSlotName);
         OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
         return;
@@ -1066,6 +1308,7 @@ void UMythicSaveGameSubsystem::StartWorldRead(const FString &SafeSlotName) {
     FName HarvestDiagnostic;
     if (!HarvestWorld
         || !HarvestWorld->BeginSaveRestore(HarvestDiagnostic)) {
+        if (!AutosaveHandle) ArmAutosave();
         UE_LOG(MythSaveLoad, Error,
                TEXT("LoadWorld: could not gate harvest state (%s)"),
                *HarvestDiagnostic.ToString());
@@ -1073,25 +1316,26 @@ void UMythicSaveGameSubsystem::StartWorldRead(const FString &SafeSlotName) {
         return;
     }
 
-    FAsyncLoadGameFromSlotDelegate LoadedDelegate;
-    LoadedDelegate.BindUObject(this, &UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished);
-
+    CancelAutosave();
+    RestoringWorld = World;
     PendingWorldLoadSlots.Add(SafeSlotName);
-    ReadSlotAsync(SafeSlotName, LoadedDelegate);
+    ReadWorldCheckpoint(SafeSlotName, ++RestoreSequence, {}, SafeSlotName == AuthoritySlot);
 }
 
-void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(const FString &SlotName, const int32 UserIndex, USaveGame *LoadedSaveGame) {
+void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
+    const FString &SlotName, UMythicSaveGame *SaveObj, FHistory Loaded) {
     PendingWorldLoadSlots.Remove(SlotName);
+    RestoringWorld.Reset();
     UWorld *World = GetWorld();
     UMythicHarvestWorldSubsystem *HarvestWorld = World
         ? World->GetSubsystem<UMythicHarvestWorldSubsystem>() : nullptr;
-    auto AbortHarvestRestore = [HarvestWorld]() {
+    auto AbortHarvestRestore = [this, HarvestWorld]() {
+        ArmAutosave();
         if (HarvestWorld) {
             HarvestWorld->AbortSaveRestore();
         }
     };
 
-    UMythicSaveGame *SaveObj = Cast<UMythicSaveGame>(LoadedSaveGame);
     if (!SaveObj) {
         UE_LOG(MythSaveLoad, Error, TEXT("AsyncWorldLoadFinished: missing or invalid world frame for %s"), *SlotName);
         AbortHarvestRestore();
@@ -1270,6 +1514,11 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(const FString &SlotN
         return;
     }
 
+    if (SlotName == AuthoritySlot) {
+        History = Loaded;
+        bAuthorityReady = true;
+    }
+    ArmAutosave();
     UE_LOG(MythSaveLoad, Log, TEXT("AsyncWorldLoadFinished: Success for %s"), *SlotName);
     OnSaveGameActionFinished.Broadcast(SlotName, true);
 }
@@ -1284,6 +1533,9 @@ void UMythicSaveGameSubsystem::FindSaveGames(TArray<FString> &OutSaveFiles) cons
     for (FString &File : OutSaveFiles) {
         File = FPaths::GetBaseFilename(File);
     }
+    OutSaveFiles.RemoveAll([](const FString &File) {
+        return File.EndsWith(TEXT("_0")) && IsCheckpointFilename(File);
+    });
 }
 
 

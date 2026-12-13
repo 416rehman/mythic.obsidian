@@ -9,6 +9,7 @@
 #include "Tasks/Task.h"
 #include "MythicSaveGameSubsystem.generated.h"
 
+enum ENetMode : int;
 class AActor;
 class AMythicPlayerState;
 class APlayerState;
@@ -126,9 +127,6 @@ public:
     UPROPERTY(BlueprintAssignable, Category = "Save System | Events")
     FOnSaveGameActionFinished OnSaveGameActionFinished;
 
-    /** Development-only world slot selected only by the explicit -MythicUseDebugWorld command-line opt-in. */
-    static constexpr const TCHAR *DebugWorldSlot = TEXT("DebugWorld");
-
     static FString ResolveAccountCharacterSlot(const FString &AccountId);
 
     static FString ResolveGuestCharacterSlot(int32 GuestOrdinal);
@@ -165,11 +163,13 @@ public:
      */
     void ReleaseCharacter(const FString &CharacterID, const AActor *Player);
 
-    /**
-     * Resolves the authority world's one persistence route from -MythicWorldSlot=<deployment-instance-id>.
-     * Non-Shipping builds may explicitly opt into DebugWorld with -MythicUseDebugWorld; Shipping never may.
-     */
-    static bool TryResolveAuthorityWorldSlot(FString &OutSlotName);
+    /** Deployment options take precedence over the configured solo or listen world. Clients never select a world save. */
+    static bool TryResolveAuthorityWorldSlot(const UWorld &World, FString &OutSlotName);
+
+    /** Bind the resolved authority slot to this world. Existing slots must restore successfully before autosave. */
+    void BeginAuthorityWorld(UWorld &World, const FString &Slot);
+    void EndAuthorityWorld(UWorld &World);
+    float GetAutosaveTimeRemaining() const;
 
     /**
      * Captures SourceActor now and writes its validated character slot in the background, after any write of that slot
@@ -258,8 +258,14 @@ public:
 
 private:
 
+    struct FHistory {
+        uint64 Latest = 0;
+        uint64 Oldest = 0;
+    };
+
     struct FQueuedCharacterSave {
         FGuid OperationId;
+        FGuid RequiredCheckpoint;
         FSerializedCharacterData Payload;
         TArray<FMythicDurableCharacterSaveComplete> Completions;
         bool bBroadcastPresentationEvents = false;
@@ -286,7 +292,8 @@ private:
         const FString &CharacterID,
         FMythicDurableCharacterSaveComplete Completion,
         bool bBroadcastPresentationEvents,
-        FGuid *OutOperationId = nullptr);
+        FGuid *OutOperationId = nullptr,
+        FGuid RequiredCheckpoint = {});
     bool StartCharacterSave(const FString &SafeSlotName,
                             FQueuedCharacterSave &&Request);
     void StartNextQueuedCharacterSave(const FString &SafeSlotName);
@@ -295,7 +302,7 @@ private:
 
     void HandleAsyncSaveFinished(const FString &SlotName, const int32 UserIndex, bool bSuccess);
     void HandleAsyncLoadFinished(const FString &SlotName, const int32 UserIndex, USaveGame *LoadedSaveGame);
-    void HandleAsyncWorldLoadFinished(const FString &SlotName, const int32 UserIndex, USaveGame *LoadedSaveGame);
+    void HandleAsyncWorldLoadFinished(const FString &SlotName, UMythicSaveGame *SaveObj, FHistory Loaded);
 
     void StartCharacterLoad(const FString &SafeSlotName);
 
@@ -353,9 +360,35 @@ private:
 
     TMap<FString, FInFlightCharacterSave> InFlightCharacterSaves;
 
-    /** Exact outbox snapshots captured by in-flight world writes, used only to publish successful durability bounds. */
-    TMap<FString, FMythicHarvestRewardOutboxSaveV1>
-        InFlightWorldRewardOutboxSnapshots;
+    FHistory History;
+    bool bAuthorityReady = false;
+
+    static FString CheckpointSlot(const FString &Slot, uint64 Number);
+    static FString IndexSlot(const FString &Slot, uint64 Number);
+    bool WorldSlotExists(const FString &Slot) const;
+    void WriteCheckpoint(const FString &Slot, TSharedRef<const TArray<uint8>> Bytes);
+    void ReadWorldCheckpoint(const FString &Slot, uint64 Sequence, FHistory Best, bool bBackup);
+    bool IsCurrentRestore(uint64 Sequence) const;
+
+    struct FWorldWrite {
+        TWeakObjectPtr<UWorld> Source;
+        FMythicHarvestRewardOutboxSaveV1 Outbox;
+        FGuid Checkpoint;
+        TArray<FString> Characters;
+        FHistory Next;
+        uint64 RetireFrom = 0;
+    };
+    TMap<FString, FWorldWrite> WorldWrites;
+    TWeakObjectPtr<UWorld> AuthorityWorld;
+    TWeakObjectPtr<UWorld> RestoringWorld;
+    FString AuthoritySlot;
+    uint64 RestoreSequence = 0;
+    uint64 AutosaveHandle = 0;
+    double AutosaveDue = 0.0;
+    void CancelAutosave();
+    void ArmAutosave();
+    void Autosave();
+    void FinishCheckpoint(const FWorldWrite &Write, bool bSuccess);
 
     /** Placed records whose cell was not resident at restore; applied on stream-in and re-emitted by the next save. */
     TArray<FSerializedWorldActorData> DeferredPlacedActorRestores;
@@ -366,6 +399,8 @@ private:
     static FString SanitizeSlotName(const FString &Input);
 
     friend struct FMythicSlotFrameFixture;
+    friend class FMythicWorldSlotRouting;
+    static bool ResolveWorldSlot(ENetMode Mode, FName Map, const TCHAR *Options, FString &OutSlotName);
     static bool WriteSlot(UMythicSaveGame &Save, const FString &Slot);
     static UMythicSaveGame *ReadSlot(const FString &Slot);
     static FGuid ReadSavedLedgerEpoch(const FString &SafeSlotName);

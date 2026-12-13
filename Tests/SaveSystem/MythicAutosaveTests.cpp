@@ -1,0 +1,180 @@
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "GameModes/GameState/MythicGameState.h"
+#include "GameMapsSettings.h"
+#include "Kismet/GameplayStatics.h"
+#include "Settings/MythicPersistenceSettings.h"
+#include "Subsystem/SaveSystem/MythicSaveGame.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "Tests/SaveSystem/MythicSlotFrameFixture.h"
+#include "UObject/StrongObjectPtr.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/Harvesting/MythicHarvestWorldSubsystem.h"
+
+namespace {
+class FAuthorityCheckpointRun final : public IAutomationLatentCommand {
+public:
+    explicit FAuthorityCheckpointRun(FAutomationTestBase *InTest) : Test(InTest) {}
+
+    virtual bool Update() override {
+        if (!Game.IsValid()) return Open();
+        if (FPlatformTime::Seconds() >= Deadline) {
+            Test->AddError(TEXT("The authority checkpoint did not settle"));
+            return Close();
+        }
+        if (Saves->GetInFlightSaveCount() || Saves->GetPendingWorldLoadCount()) return false;
+
+        if (Phase == EPhase::Writing) {
+            const auto *Index = FMythicSlotFrameFixture::Read(FMythicSlotFrameFixture::Index(Route, Number));
+            if (!Test->TestTrue(TEXT("one logical index for each completed write"),
+                                Index && Index->CheckpointNumber == Number && Index->SaveSlotName == Route)) return Close();
+            if (Number < Writes) {
+                ++Number;
+                Clock->Restore(Clock->GetWorldTime() + Interval);
+                if (Number == Writes) {
+                    // Manual save and immediate restore must not race a seal or generation publication.
+                    SavedTime = Clock->GetWorldTime();
+                    Saves->SaveWorld(Route);
+                    Saves->LoadWorld(Route);
+                    Test->TestTrue(TEXT("restore suspends the deadline"), Saves->GetAutosaveTimeRemaining() < 0.f);
+                } else {
+                    World->Tick(LEVELTICK_All, 0.f);
+                }
+                return false;
+            }
+            if (UGameplayStatics::DoesSaveGameExist(FMythicSlotFrameFixture::Generation(Route, 1), 0)) return false;
+            Test->TestEqual(TEXT("only the oldest checkpoint aged out"), Index->OldestCheckpoint, uint64(2));
+            for (uint64 Retained = Index->OldestCheckpoint; Retained <= Number; ++Retained) {
+                const auto *Payload = FMythicSlotFrameFixture::Read(FMythicSlotFrameFixture::Generation(Route, Retained));
+                Test->TestTrue(TEXT("each retained payload carries the deployment, generation and LivingWorld"),
+                               Payload && Payload->CheckpointNumber == Retained && Payload->SaveSlotName == Route
+                               && !Payload->WorldData.LivingWorldBlob.IsEmpty());
+            }
+            VerifyRestored();
+            Saves->EndAuthorityWorld(*World);
+            Clock->Restore(SavedTime + Interval);
+            World->Tick(LEVELTICK_All, 0.f);
+            Test->TestEqual(TEXT("travel cancelled the departing deadline"), Saves->GetInFlightSaveCount(), 0);
+            // Interrupt the next index write. The last complete index and its payload must win even if the
+            // deployment slot itself is now truncated.
+            const FString Interrupted = FMythicSlotFrameFixture::Index(Route, Number + 1);
+            TArray<uint8> IndexBytes;
+            if (!Test->TestTrue(TEXT("read the previous index"),
+                                UGameplayStatics::LoadDataFromSlot(IndexBytes, Interrupted, 0) && !IndexBytes.IsEmpty())) return Close();
+            IndexBytes.Pop(EAllowShrinking::No);
+            if (!Test->TestTrue(TEXT("interrupt the next index write"),
+                                UGameplayStatics::SaveDataToSlot(IndexBytes, Interrupted, 0))) return Close();
+            Saves->BeginAuthorityWorld(*World, Route);
+            Phase = EPhase::Restart;
+            return false;
+        }
+        VerifyRestored();
+        return Close();
+    }
+
+private:
+    enum class EPhase : uint8 { Writing, Restart };
+    EPhase Phase = EPhase::Writing;
+    FAutomationTestBase *Test;
+    TStrongObjectPtr<UGameInstance> Game;
+    UWorld *World = nullptr;
+    UMythicSaveGameSubsystem *Saves = nullptr;
+    UMythicClockSubsystem *Clock = nullptr;
+    FString Route;
+    uint64 Number = 1;
+    uint64 Writes = 0;
+    double SavedTime = 0.0;
+    double Interval = 0.0;
+    double Deadline = 0.0;
+
+    bool Open() {
+        const auto &Settings = UMythicPersistenceSettings::Get();
+        Interval = Settings.AutosaveIntervalSeconds;
+        if (!Test->TestTrue(TEXT("shipped Persistence has an active cadence and valid retention"),
+                            Interval > 0.0 && Settings.AutosaveHistoryCount >= 1)) return true;
+        Writes = uint64(Settings.AutosaveHistoryCount) + 2;
+        Game.Reset(NewObject<UGameInstance>(GEngine));
+        Game->InitializeStandalone();
+        World = Game->GetWorld();
+        if (!Test->TestTrue(TEXT("standalone authority starts"), World && World->SetGameMode(FURL()))) return Close();
+        World->InitializeActorsForPlay(FURL());
+        if (!World->GetGameState<AMythicGameState>()) {
+            auto *State = World->SpawnActor<AMythicGameState>();
+            if (!Test->TestNotNull(TEXT("the authority has its Harvest coordinator"), State)) return Close();
+            World->SetGameState(State);
+        }
+        Clock = World->GetSubsystem<UMythicClockSubsystem>();
+        Saves = Game->GetSubsystem<UMythicSaveGameSubsystem>();
+        auto *Harvest = World->GetSubsystem<UMythicHarvestWorldSubsystem>();
+        if (!Test->TestTrue(TEXT("Clock, Harvest and Persistence are installed"), Clock && Saves && Harvest)) return Close();
+        // Open the real capture gate without letting GameState start a command-line deployment in this fixture.
+        Harvest->OnWorldBeginPlay(*World);
+
+        Route = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        Deadline = FPlatformTime::Seconds() + 30.0;
+        Saves->BeginAuthorityWorld(*World, Route);
+        Clock->Restore(Clock->GetWorldTime() + Interval * static_cast<double>(Writes), true);
+        World->Tick(LEVELTICK_All, 0.f);
+        Test->TestEqual(TEXT("a paused skip writes nothing"), Saves->GetInFlightSaveCount(), 0);
+        Clock->SetPaused(false);
+        World->Tick(LEVELTICK_All, 0.f);
+        const double NextDue = Clock->GetWorldTime() + Interval;
+        World->Tick(LEVELTICK_All, 0.f);
+        Test->TestEqual(TEXT("unpausing coalesces the missed deadlines"), Saves->GetInFlightSaveCount(), 1);
+        Test->TestEqual(TEXT("the next deadline uses the new Clock epoch"), Saves->GetAutosaveTimeRemaining(),
+                        static_cast<float>(NextDue - Clock->GetWorldTime()));
+        return false;
+    }
+
+    void VerifyRestored() const {
+        Test->TestEqual(TEXT("the world restores the latest saved Clock"), Clock->GetWorldTime(), SavedTime);
+        Test->TestEqual(TEXT("the restored Clock receives a fresh deadline"), Saves->GetAutosaveTimeRemaining(),
+                        static_cast<float>(Interval));
+    }
+
+    bool Close() {
+        if (Saves && World) Saves->EndAuthorityWorld(*World);
+        if (!Route.IsEmpty()) {
+            UGameplayStatics::DeleteGameInSlot(Route, 0);
+            for (uint64 Generation = 0; Generation <= Number; ++Generation) {
+                const auto Path = FMythicSlotFrameFixture::Generation(Route, Generation);
+                if (UGameplayStatics::DoesSaveGameExist(Path, 0)) UGameplayStatics::DeleteGameInSlot(Path, 0);
+            }
+        }
+        if (World) DestroyOwnedAbilityTestWorld(Game.Get());
+        return true;
+    }
+};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWorldSlotRouting, "Mythic.Persistence.AuthorityWorldRouting",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicWorldSlotRouting::RunTest(const FString &) {
+    const FSoftObjectPath PlayMap(UGameMapsSettings::GetGameDefaultMap(EDefaultMapRequestType::Server));
+    const FSoftObjectPath Menu(UGameMapsSettings::GetGameDefaultMap(EDefaultMapRequestType::Client));
+    const FName Map = PlayMap.GetLongPackageFName();
+    const auto Resolve = &UMythicSaveGameSubsystem::ResolveWorldSlot;
+    FString Slot;
+    if (!TestTrue(TEXT("the solo campaign has a slot"), Resolve(NM_Standalone, Map, TEXT(""), Slot))) return false;
+    const FString Solo = Slot;
+    TestTrue(TEXT("hosting the campaign retains its world"), Resolve(NM_ListenServer, Map, TEXT(""), Slot) && Slot == Solo);
+    TestFalse(TEXT("the menu cannot open a campaign"), Resolve(NM_Standalone, Menu.GetLongPackageFName(), TEXT(""), Slot));
+    TestFalse(TEXT("a deployment cannot borrow the local campaign"), Resolve(NM_DedicatedServer, Map, TEXT(""), Slot));
+    const FString Deployment = FGuid::NewGuid().ToString();
+    const FString Options = FString(TEXT("-MythicWorldSlot=")) + Deployment;
+    TestTrue(TEXT("an explicit deployment wins"), Resolve(NM_DedicatedServer, Map, *Options, Slot) && Slot == Deployment);
+    TestFalse(TEXT("the client cannot choose a slot"), Resolve(NM_Client, Map, *Options, Slot));
+    TestTrue(TEXT("failed resolution clears the route"), Slot.IsEmpty());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAuthorityAutosave, "Mythic.Persistence.AuthorityAutosave",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicAuthorityAutosave::RunTest(const FString &Parameters) {
+    ADD_LATENT_AUTOMATION_COMMAND(FAuthorityCheckpointRun(this));
+    return true;
+}
+#endif
