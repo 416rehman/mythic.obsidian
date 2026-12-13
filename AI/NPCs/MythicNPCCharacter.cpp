@@ -70,17 +70,12 @@
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
-#include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 
 namespace {
 constexpr int32 ResidentCarriedSlots = 16;
-
-FMythicInventoryRestoreContext ResidentInventoryContext(const FMythicEntityId &EntityId) {
-    return {EntityId.GetAuthorityGuid(), FString(TEXT("resident/")) + EntityId.ToDebugString()};
-}
 
 UInventoryProfile *CreateResidentInventoryProfile(UObject *Outer) {
     UInventorySlotDefinition *Weapon = LoadObject<UInventorySlotDefinition>(nullptr,
@@ -1855,29 +1850,18 @@ void AMythicNPCCharacter::PrepareResidentInventory(const FMythicResidentRecord &
 
     bool bReady = false;
     if (!Resident.InventorySnapshot.IsEmpty()) {
-        FMemoryReader Reader(Resident.InventorySnapshot, true);
-        Reader.ArMaxSerializeSize = Resident.InventorySnapshot.Num();
-        FObjectAndNameAsStringProxyArchive Ar(Reader, false);
-        Ar.ArMaxSerializeSize = Reader.ArMaxSerializeSize;
         FSerializedInventoryData Data;
-        FSerializedInventoryData::StaticStruct()->SerializeItem(Ar, &Data, nullptr);
-        bReady = !Ar.IsError() && Reader.AtEnd() && FSerializedInventoryData::Deserialize(
-            ResidentInventory, Data, ResidentInventoryContext(ResidentInventoryEntityId), ItemOuter);
+        bReady = Data.ReadResident(Resident.InventorySnapshot, ResidentInventoryEntityId) && FSerializedInventoryData::Deserialize(
+            ResidentInventory, Data, FMythicInventoryRestoreContext::Resident(ResidentInventoryEntityId), ItemOuter);
     } else {
         bReady = true;
         for (int32 Index = 0; Index < Resident.Possessions.Num(); ++Index) {
             const FMythicResidentPossession &Possession = Resident.Possessions[Index];
-            FMythicCreateItemRequest Request;
-            Request.ItemDefinition = Cast<UItemDefinition>(Possession.Definition.ResolveObject());
-            Request.OwningActor = ItemOuter;
-            Request.Quantity = Possession.Quantity;
-            Request.ServerSeed = HashCombine(GetTypeHash(NPCData.EntityId), GetTypeHash(Index));
-            FMythicCreateItemResult Result = Factory->CreateItemReady(Request);
-            if (!Result.IsSuccess()) {
+            auto *Item = Possession.Materialize(*Factory, *ItemOuter, ResidentInventoryEntityId, Index);
+            if (!Item) {
                 bReady = false;
                 break;
             }
-            UMythicItemInstance *Item = Result.Item.Get();
             const TArray<FMythicInventorySlotEntry> &Slots = ResidentInventory->GetAllSlots();
             bool bPlaced = false;
             for (int32 Slot = 0; Slot < Slots.Num(); ++Slot) {
@@ -1909,11 +1893,12 @@ bool AMythicNPCCharacter::ArchiveResidentInventory() const {
     }
     UMythicLivingWorldSubsystem *LivingWorld = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
     UMythicPersistentNPCRegistry *Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
-    if (!Registry || Registry->IsPermaDead(ResidentInventoryEntityId)) {
-        return Registry != nullptr;
+    if (!Registry) return false;
+    if (Registry->IsPermaDead(ResidentInventoryEntityId)) {
+        return LivingWorld->ReleaseNpcPossessions(ResidentInventoryEntityId, *ResidentInventory);
     }
     FSerializedInventoryData Data;
-    if (!FSerializedInventoryData::Serialize(ResidentInventory, Data, ResidentInventoryContext(ResidentInventoryEntityId))) {
+    if (!FSerializedInventoryData::Serialize(ResidentInventory, Data, FMythicInventoryRestoreContext::Resident(ResidentInventoryEntityId))) {
         return false;
     }
     TArray<uint8> Bytes;

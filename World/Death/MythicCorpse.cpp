@@ -1405,11 +1405,22 @@ bool AMythicCorpse::ServerHarvest(AMythicPlayerController &Player) {
     return true;
 }
 
-void AMythicCorpse::ServerPublishLoot() {
+bool AMythicCorpse::CanReceivePossessions() const {
+    return HasAuthority() && !IsActorBeingDestroyed() && ContainerInventory && (!Config || Config->bLootable)
+        && (!BodyParts.IsEmpty() || CorpseMesh->GetStaticMesh());
+}
+
+void AMythicCorpse::ServerPublishLoot(bool bAdmitPossessions) {
     if (!HasAuthority()) {
         return;
     }
-    bHasSearchableLoot = (!Config || Config->bLootable) && (!BodyParts.IsEmpty() || CorpseMesh->GetStaticMesh())
+    const bool bLootable = CanReceivePossessions();
+    if (bAdmitPossessions && bLootable && DeathIncidentId.IsValid()) {
+        if (auto *Living = UGameInstance::GetSubsystem<UMythicLivingWorldSubsystem>(GetGameInstance())) {
+            Living->TransferNpcPossessionsToCorpse(*this);
+        }
+    }
+    bHasSearchableLoot = bLootable
         && ContainerInventory->GetAllSlots().ContainsByPredicate([](const FMythicInventorySlotEntry &Slot) {
             return Slot.bCanPlayerTake && IsValid(Slot.SlottedItemInstance);
         });
@@ -1595,7 +1606,8 @@ void AMythicCorpse::DeserializeCustomData(const TArray<uint8> &InCustomData) {
         bDecayStarted = true;
     }
     OnRep_BodyParts();
-    ServerPublishLoot();
+    // Actors restore before Identity. The outgoing generation must never settle into the incoming body.
+    ServerPublishLoot(false);
     PrepareHarvestDefinitions();
     RegisterCorpseHazard();
 }

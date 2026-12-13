@@ -23,6 +23,7 @@
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Tests/Itemization/MythicNpcPossessionProbe.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace MythicCombatQA {
@@ -42,6 +43,9 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     double ReadyAt = 0;
     double FinishAt = 0;
     bool bComplete = false;
+    bool bPossessions = false;
+    bool bReady = false;
+    TSet<FString> Observed;
     TMap<int32, FReceipts> Receipts;
 
     void OnDamage(const FGameplayEventData *Event, int32 PlayerId) {
@@ -85,6 +89,14 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                 continue;
             }
             if (World.IsNetMode(NM_Client)) {
+                if (bPossessions) {
+                    if (!bReady) {
+                        UE_LOG(Myth, Display, TEXT("MythicCombatQA ready player=%d"), State->GetPlayerId());
+                        bReady = true;
+                    }
+                    MythicNpcPossessionTests::Observe(*PC, Observed);
+                    return;
+                }
                 ASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute())
                     .AddSP(AsShared(), &FWorkload::OnReplicatedHealth, State->GetPlayerId());
                 UE_LOG(Myth, Display, TEXT("MythicCombatQA ready player=%d"), State->GetPlayerId());
@@ -105,6 +117,14 @@ struct FWorkload : TSharedFromThis<FWorkload> {
             ReadyAt = Now + Warmup;
         }
         if (Now < ReadyAt) {
+            return;
+        }
+        if (bPossessions) {
+            if (!MythicNpcPossessionTests::Ready(World)) return;
+            const bool bPassed = MythicNpcPossessionTests::RunAuthority(World, *Observer);
+            UE_LOG(Myth, Display, TEXT("MythicPossessionQA authority dedicated=%d player=%d passed=%d"),
+                World.IsNetMode(NM_DedicatedServer), Observer->PlayerState->GetPlayerId(), bPassed);
+            FinishAt = FPlatformTime::Seconds() + Duration;
             return;
         }
         Observer->EnableCheats();
@@ -140,7 +160,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
             for (const FWorldContext &Context : GEngine->GetWorldContexts()) {
                 UWorld *World = Context.World();
                 if (Context.WorldType == EWorldType::Game && World && World->HasBegunPlay() && World->GetGameInstance()
-                    && !World->IsNetMode(NM_Standalone) && World->IsNetMode(NM_Client) == Spawn.IsEmpty()) {
+                    && !World->IsNetMode(NM_Standalone) && World->IsNetMode(NM_Client) == (ExpectedPlayers == 0)) {
                     Prepare(*World, Now);
                     break;
                 }
@@ -164,6 +184,7 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
         return;
     }
     auto Workload = MakeShared<FWorkload>();
+    Workload->bPossessions = FParse::Param(Args, TEXT("MythicNpcPossessionsQA"));
     float PollSeconds = 0;
     FParse::Value(Args, TEXT("MythicCombatQAStop="), Workload->StopFile);
     FParse::Value(Args, TEXT("MythicCombatQAPoll="), PollSeconds);
@@ -173,7 +194,9 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
     FParse::Value(Args, TEXT("MythicCombatQAWarmup="), Workload->Warmup);
     FParse::Value(Args, TEXT("MythicCombatQADuration="), Workload->Duration);
     if (Workload->StopFile.IsEmpty() || !(PollSeconds > 0)
-        || (!Workload->Spawn.IsEmpty() && (Workload->ExpectedPlayers <= 0 || !(Workload->Duration > 0) || Workload->Warmup < 0))) {
+        || (Workload->ExpectedPlayers != 0 && (Workload->ExpectedPlayers < 0 || !(Workload->Duration > 0)
+            || Workload->Warmup < 0 || (!Workload->bPossessions && Workload->Spawn.IsEmpty())))
+        || (!Workload->Spawn.IsEmpty() && (Workload->bPossessions || Workload->ExpectedPlayers == 0))) {
         UE_LOG(Myth, Error, TEXT("Invalid MythicCombatQA launch options"));
         return;
     }

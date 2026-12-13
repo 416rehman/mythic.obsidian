@@ -3,15 +3,20 @@
 #include "CoreMinimal.h"
 #include "Character/Appearance/MythicAppearanceTypes.h"
 #include "UObject/SoftObjectPath.h"
+#include "UObject/StrongObjectPtr.h"
 #include "SavedInventory.generated.h"
 
 class UMythicInventoryComponent;
+class UMythicItemInstance;
+struct FMythicEntityId;
 class UMythicSaveGameSubsystem;
 
 /** Explicit identity metadata supplied by the owning save/container schema. */
 struct MYTHIC_API FMythicInventoryRestoreContext {
     FGuid SaveGameGuid;
     FString StableContainerId;
+
+    static FMythicInventoryRestoreContext Resident(const FMythicEntityId &Id);
 
     bool IsValid() const { return SaveGameGuid.IsValid() && !StableContainerId.IsEmpty(); }
 };
@@ -27,6 +32,9 @@ struct FSerializedItemData {
     /** Bounded framed item payload produced by the item's save serializer. */
     UPROPERTY(BlueprintReadWrite)
     TArray<uint8> ByteData;
+
+    bool Capture(UMythicItemInstance &Item);
+    bool Stage(UObject *ItemOuter, int32 Index, TStrongObjectPtr<UMythicItemInstance> &OutItem) const;
 };
 
 USTRUCT(BlueprintType)
@@ -44,12 +52,18 @@ struct FSerializedSlotData {
     /** Whether this slot contains an item payload. */
     UPROPERTY(BlueprintReadWrite)
     bool bHasItem = false;
+
+    // Off-body deaths have no live profile from which to read the take permission.
+    UPROPERTY()
+    bool bCanPlayerTake = false;
 };
 
 USTRUCT(BlueprintType)
 struct FSerializedInventoryData {
     GENERATED_BODY()
+
     TArray<FMythicAppearanceItemStamp> AppearanceStamps;
+    bool ReadResident(const TArray<uint8> &Snapshot, const FMythicEntityId &Id);
 
     /** Exact current save schema version; unsupported layouts are rejected rather than converted at runtime. */
     UPROPERTY(BlueprintReadWrite)

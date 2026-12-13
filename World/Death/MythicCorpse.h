@@ -116,11 +116,12 @@ public:
         const FMythicLethalBodyImpact &Impact = {});
     const FMythicCorpseMotion* GetDeathMotion() const { return BodyParts.IsEmpty() ? nullptr : &BodyParts[0].DeathMotion; }
     void ServerInitializeHarvest(TConstArrayView<FMythicCreatureHarvestYield> Yields);
-    void ServerPublishLoot();
+    void ServerPublishLoot(bool bAdmitPossessions = true);
     void ServerSendLoot(AMythicPlayerController &Player, bool bOpen, const FText &Status = FText::GetEmpty()) const;
     void ServerRefreshLoot();
     const FMythicEntityId &GetSourceEntityId() const { return SourceEntityId; }
     const FGuid &GetDeathIncidentId() const { return DeathIncidentId; }
+    bool CanReceivePossessions() const;
     bool HasSearchableLoot() const { return bHasSearchableLoot; }
     static void PreloadLocalRagdollRigs();
 

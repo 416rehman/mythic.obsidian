@@ -13,6 +13,9 @@ class MYTHIC_API IMythicSaveableActor {
     GENERATED_BODY()
 
 public:
+    /** A transient presentation can opt out when its durable owner already captures the same goods. */
+    virtual bool ShouldCaptureWorldActor() const { return true; }
+
     virtual FString GetSaveableActorId() const {
         if (const AActor *Actor = Cast<AActor>(this)) {
             return Actor->GetPathName();

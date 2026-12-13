@@ -1,33 +1,31 @@
 #include "SavedInventory.h"
 
+#include "Settings/MythicPersistenceSettings.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
 #include "Mythic/Itemization/Inventory/MythicItemInstance.h"
 #include "Mythic/Mythic.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
-#include "UObject/StrongObjectPtr.h"
+#include "World/Entity/MythicEntityId.h"
 
 namespace {
-constexpr int32 CurrentInventorySaveFormatVersion = 2;
-constexpr int32 MaxInventorySlots = 1024;
-constexpr int32 MaxStableContainerIdCharacters = 1024;
-constexpr int32 MaxSerializedItemBytes = 16 * 1024 * 1024;
-constexpr int64 MaxSerializedInventoryBytes = 64 * 1024 * 1024;
+constexpr int32 CurrentInventorySaveFormatVersion = 3;
 
 bool ValidateInventoryEnvelope(const FSerializedInventoryData &Data) {
+    const auto &Limits = UMythicPersistenceSettings::Get();
     if (Data.SaveFormatVersion != CurrentInventorySaveFormatVersion
         || !Data.SaveGameGuid.IsValid() || Data.StableContainerId.IsEmpty()
-        || Data.StableContainerId.Len() > MaxStableContainerIdCharacters
-        || Data.Slots.Num() > MaxInventorySlots) {
+        || Data.StableContainerId.Len() > Limits.MaxStableContainerIdCharacters
+        || Data.Slots.Num() > Limits.MaxInventorySlots) {
         return false;
     }
 
     int64 TotalBytes = 0;
     for (const FSerializedSlotData &Slot : Data.Slots) {
-        if (Slot.ItemData.ByteData.Num() > MaxSerializedItemBytes) return false;
+        if (Slot.ItemData.ByteData.Num() > Limits.MaxItemBytes) return false;
         TotalBytes += Slot.ItemData.ByteData.Num();
-        if (TotalBytes > MaxSerializedInventoryBytes) return false;
+        if (TotalBytes > Limits.MaxInventoryBytes) return false;
 
         const bool bHasClass = Slot.ItemData.ItemClass.IsValid();
         const bool bHasPayload = !Slot.ItemData.ByteData.IsEmpty();
@@ -36,41 +34,71 @@ bool ValidateInventoryEnvelope(const FSerializedInventoryData &Data) {
     return true;
 }
 
-bool StageItem(UObject *ItemOuter, const int32 SaveIndex,
-               const FSerializedSlotData &SavedSlot,
-               TStrongObjectPtr<UMythicItemInstance> &OutItem) {
-    if (!SavedSlot.bHasItem || SavedSlot.ItemData.ByteData.IsEmpty()
-        || SavedSlot.ItemData.ByteData.Num() > MaxSerializedItemBytes
-        || !SavedSlot.ItemData.ItemClass.IsValid()) {
+}
+
+FMythicInventoryRestoreContext FMythicInventoryRestoreContext::Resident(const FMythicEntityId &Id) {
+    return {Id.GetAuthorityGuid(), FString(TEXT("resident/")) + Id.ToDebugString()};
+}
+
+bool FSerializedInventoryData::ReadResident(const TArray<uint8> &Snapshot, const FMythicEntityId &Id) {
+    if (Snapshot.IsEmpty() || !Id.IsValid()) return false;
+    FMemoryReader Reader(Snapshot, true);
+    Reader.ArMaxSerializeSize = Snapshot.Num();
+    FObjectAndNameAsStringProxyArchive Ar(Reader, false);
+    Ar.ArMaxSerializeSize = Reader.ArMaxSerializeSize;
+    StaticStruct()->SerializeItem(Ar, this, nullptr);
+    const auto Expected = FMythicInventoryRestoreContext::Resident(Id);
+    return !Ar.IsError() && Reader.AtEnd() && SaveGameGuid == Expected.SaveGameGuid
+        && StableContainerId == Expected.StableContainerId && ValidateInventoryEnvelope(*this);
+}
+
+bool FSerializedItemData::Capture(UMythicItemInstance &Item) {
+    const auto &Limits = UMythicPersistenceSettings::Get();
+    if (!Item.GetItemInstanceGuid().IsValid() || !Item.GetItemDefinition()) return false;
+    ItemClass = FSoftClassPath(Item.GetClass());
+    ByteData.Reset();
+    FMemoryWriter Writer(ByteData);
+    FObjectAndNameAsStringProxyArchive Ar(Writer, false);
+    Ar.ArIsSaveGame = true;
+    Item.Serialize(Ar);
+    return !Ar.IsError() && !ByteData.IsEmpty() && ByteData.Num() <= Limits.MaxItemBytes;
+}
+
+bool FSerializedItemData::Stage(UObject *ItemOuter, const int32 SaveIndex,
+                                TStrongObjectPtr<UMythicItemInstance> &OutItem) const {
+    const auto &Limits = UMythicPersistenceSettings::Get();
+    if (!ItemOuter || ByteData.IsEmpty()
+        || ByteData.Num() > Limits.MaxItemBytes
+        || !ItemClass.IsValid()) {
         UE_LOG(MythSaveLoad, Error, TEXT("  Slot[%d]: empty or oversized item payload rejected"), SaveIndex);
         return false;
     }
 
-    UClass *ItemClass = SavedSlot.ItemData.ItemClass.ResolveClass();
-    if (!ItemClass || !ItemClass->IsChildOf(UMythicItemInstance::StaticClass())
-        || ItemClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)
-        || FSoftClassPath(ItemClass).ToString() != SavedSlot.ItemData.ItemClass.ToString()) {
+    UClass *ResolvedClass = ItemClass.ResolveClass();
+    if (!ResolvedClass || !ResolvedClass->IsChildOf(UMythicItemInstance::StaticClass())
+        || ResolvedClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)
+        || FSoftClassPath(ResolvedClass) != ItemClass) {
         UE_LOG(MythSaveLoad, Error, TEXT("  Slot[%d]: item class is not preloaded or allowed: %s"),
-               SaveIndex, *SavedSlot.ItemData.ItemClass.ToString());
+               SaveIndex, *ItemClass.ToString());
         return false;
     }
 
-    UMythicItemInstance *NewItem = NewObject<UMythicItemInstance>(ItemOuter, ItemClass);
+    UMythicItemInstance *NewItem = NewObject<UMythicItemInstance>(ItemOuter, ResolvedClass);
     if (!NewItem) return false;
     TStrongObjectPtr<UMythicItemInstance> StagedItem(NewItem);
 
-    FMemoryReader MemReader(SavedSlot.ItemData.ByteData, true);
-    MemReader.ArMaxSerializeSize = MaxSerializedItemBytes;
+    FMemoryReader MemReader(ByteData, true);
+    MemReader.ArMaxSerializeSize = Limits.MaxItemBytes;
     // Match the ordinary save writer: network archives omit FText fields.
     FObjectAndNameAsStringProxyArchive Ar(MemReader, false);
     Ar.ArIsSaveGame = true;
-    Ar.ArMaxSerializeSize = MaxSerializedItemBytes;
+    Ar.ArMaxSerializeSize = Limits.MaxItemBytes;
     NewItem->Serialize(Ar);
     if (Ar.IsError() || !MemReader.AtEnd() || !NewItem->GetItemDefinition()
         || !NewItem->GetItemInstanceGuid().IsValid()) {
         UE_LOG(MythSaveLoad, Error,
                TEXT("  Slot[%d]: invalid current item payload (archive=%d, consumed=%lld/%d, definition=%s, guid=%s)"),
-               SaveIndex, Ar.IsError() ? 1 : 0, MemReader.Tell(), SavedSlot.ItemData.ByteData.Num(),
+               SaveIndex, Ar.IsError() ? 1 : 0, MemReader.Tell(), ByteData.Num(),
                NewItem->GetItemDefinition() ? TEXT("valid") : TEXT("missing"),
                NewItem->GetItemInstanceGuid().IsValid() ? TEXT("valid") : TEXT("missing"));
         return false;
@@ -79,21 +107,21 @@ bool StageItem(UObject *ItemOuter, const int32 SaveIndex,
     OutItem = MoveTemp(StagedItem);
     return true;
 }
-}
 
 bool FSerializedInventoryData::Serialize(
     UMythicInventoryComponent *Component,
     FSerializedInventoryData &OutData,
     const FMythicInventoryRestoreContext &Context) {
+    const auto &Limits = UMythicPersistenceSettings::Get();
     if (!Component) {
         UE_LOG(MythSaveLoad, Error, TEXT("Inventory Serialize: Component is null"));
         return false;
     }
 
     const TArray<FMythicInventorySlotEntry> &SourceSlots = Component->GetAllSlots();
-    if (SourceSlots.Num() > MaxInventorySlots) {
+    if (SourceSlots.Num() > Limits.MaxInventorySlots) {
         UE_LOG(MythSaveLoad, Error, TEXT("Inventory Serialize: %d slots exceeds limit %d"),
-               SourceSlots.Num(), MaxInventorySlots);
+               SourceSlots.Num(), Limits.MaxInventorySlots);
         return false;
     }
 
@@ -107,7 +135,7 @@ bool FSerializedInventoryData::Serialize(
         EffectiveContext.SaveGameGuid = FGuid::NewGuid();
         EffectiveContext.StableContainerId = TEXT("inventory/root");
     }
-    if (EffectiveContext.StableContainerId.Len() > MaxStableContainerIdCharacters) {
+    if (EffectiveContext.StableContainerId.Len() > Limits.MaxStableContainerIdCharacters) {
         UE_LOG(MythSaveLoad, Error, TEXT("Inventory Serialize: stable container identity exceeds limit"));
         return false;
     }
@@ -123,31 +151,19 @@ bool FSerializedInventoryData::Serialize(
             SavedSlot.SlotDefinition = FSoftObjectPath(SlotEntry.SlotDefinition);
         }
         SavedSlot.bHasItem = SlotEntry.SlottedItemInstance != nullptr;
+        SavedSlot.bCanPlayerTake = SlotEntry.bCanPlayerTake;
 
         if (UMythicItemInstance *Item = SlotEntry.SlottedItemInstance) {
-            if (!Item->GetItemInstanceGuid().IsValid()) {
-                UE_LOG(MythSaveLoad, Error,
-                       TEXT("  Slot[%d]: current-format items require a stable item GUID"), Index);
-                return false;
-            }
-            SavedSlot.ItemData.ItemClass = FSoftClassPath(Item->GetClass());
-            FMemoryWriter MemWriter(SavedSlot.ItemData.ByteData);
-            FObjectAndNameAsStringProxyArchive Ar(MemWriter, false);
-            Ar.ArIsSaveGame = true;
-            Item->Serialize(Ar);
-            if (Ar.IsError() || SavedSlot.ItemData.ByteData.IsEmpty()
-                || SavedSlot.ItemData.ByteData.Num() > MaxSerializedItemBytes) {
-                UE_LOG(MythSaveLoad, Error,
-                       TEXT("  Slot[%d]: item serialization failed or exceeded %d bytes"),
-                       Index, MaxSerializedItemBytes);
+            if (!SavedSlot.ItemData.Capture(*Item)) {
+                UE_LOG(MythSaveLoad, Error, TEXT("  Slot[%d]: invalid physical item or payload"), Index);
                 return false;
             }
             TotalSerializedBytes += SavedSlot.ItemData.ByteData.Num();
             AppearanceStamps.Add({Item->GetItemInstanceGuid(),Item->GetAppearanceData().Revision});
-            if (TotalSerializedBytes > MaxSerializedInventoryBytes) {
+            if (TotalSerializedBytes > Limits.MaxInventoryBytes) {
                 UE_LOG(MythSaveLoad, Error,
                        TEXT("Inventory Serialize: aggregate item payload exceeded %lld bytes"),
-                       MaxSerializedInventoryBytes);
+                       Limits.MaxInventoryBytes);
                 return false;
             }
         }
@@ -249,7 +265,7 @@ bool FSerializedInventoryData::Deserialize(
 
         auto &Row = Staged.AddDefaulted_GetRef();
         Row.TargetIndex = Mapping[Index];
-        if (Saved.bHasItem && !StageItem(ItemOuter ? ItemOuter : Component, Index, Saved, Row.Item)) {
+        if (Saved.bHasItem && !Saved.ItemData.Stage(ItemOuter ? ItemOuter : Component, Index, Row.Item)) {
             return false;
         }
     }

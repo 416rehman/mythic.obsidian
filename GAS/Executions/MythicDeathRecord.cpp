@@ -31,8 +31,6 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
-#include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/InventoryProviderInterface.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -47,8 +45,6 @@
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "Itemization/Inventory/ItemDefinition.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Engine/GameInstance.h"
 #include "AI/MythicTags_AI.h"
@@ -259,8 +255,6 @@ void FMythicDeathRecord::NotifyMemory(AActor *Owner, const FMythicCorpseIdentity
 
 void FMythicDeathRecord::CaptureCorpse(UMythicLifeComponent &Life, AMythicNPCCharacter &Npc,
     const FMythicCorpseIdentity &Identity, UMythicLivingWorldSubsystem *LivingWorld) {
-    bool bHasLiveInventory = false;
-    bool bSettledLiveInventory = false;
     FActorSpawnParameters Params;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     const TSubclassOf<AMythicCorpse> SpawnClass = Life.CorpseClass ? Life.CorpseClass : TSubclassOf<AMythicCorpse>(AMythicCorpse::StaticClass());
@@ -273,42 +267,15 @@ void FMythicDeathRecord::CaptureCorpse(UMythicLifeComponent &Life, AMythicNPCCha
         } else if (const AMythicCreatureCharacter *Creature = Cast<AMythicCreatureCharacter>(&Npc)) {
             Body->ServerInitializeHarvest(Creature->GetHarvestYields());
         }
-        if (Body) {
-            const auto Inventories = Npc.GetInventoryView();
-            bHasLiveInventory = !Inventories.IsEmpty();
-            TArray<UMythicItemInstance *, TInlineAllocator<16>> Possessions;
-            for (const UMythicInventoryComponent *Inventory : Inventories) {
-                for (const FMythicInventorySlotEntry &Slot : Inventory->GetAllSlots()) {
-                    if (Slot.bCanPlayerTake && IsValid(Slot.SlottedItemInstance)) {
-                        Possessions.Add(Slot.SlottedItemInstance);
-                    }
-                }
-            }
-            bSettledLiveInventory = Possessions.IsEmpty() || Body->GetContainerInventory()->TryInsertItemsIntoEmptyCarriedSlots(Possessions, true);
-            if (!bSettledLiveInventory) {
-                UE_LOG(Myth, Warning, TEXT("Live possessions could not be moved to the corpse of %s"), *GetNameSafe(&Npc));
-            }
-        }
+    }
+    if (LivingWorld) {
+        LivingWorld->SettleNpcPossessions(VictimId, IncidentId, Pose.GetLocation(), Npc.GetEquipmentInventory(), Body);
     }
 
     Corpse = Body;
     if (Body) {
         Npc.SetActorHiddenInGame(true);
-        if (bHasLiveInventory && bSettledLiveInventory && LivingWorld) {
-            if (UMythicPersistentNPCRegistry *Registry = LivingWorld->GetPersistentNPCRegistry()) {
-                Registry->MarkResidentPossessionsClaimed(VictimId);
-            }
-        }
-        if (!bHasLiveInventory && LivingWorld && VictimId.IsValid()
-            && !LivingWorld->TransferNpcPossessionsToCorpse(VictimId, *Body->GetContainerInventory())) {
-            UE_LOG(Myth, Verbose, TEXT("No personal possessions transferred to corpse for %s"), *VictimId.ToDebugString());
-        }
         Body->ServerPublishLoot();
-    }
-    if (LivingWorld && VictimId.IsValid()) {
-        if (UMythicPersistentNPCRegistry *Registry = LivingWorld->GetPersistentNPCRegistry()) {
-            Registry->DiscardTemporaryNpcInventory(VictimId);
-        }
     }
 }
 
@@ -432,7 +399,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
         }
     }
 
-    if (VictimNpc && !bVictimIsPlayer) CaptureCorpse(Life, *VictimNpc, CorpseIdentity, LivingWorld);
+    if (VictimNpc && !bVictimIsPlayer) CaptureCorpse(Life, *VictimNpc, CorpseIdentity, bRecorded ? LivingWorld : nullptr);
     if (VictimNpc) NotifyMemory(Owner, CorpseIdentity, KillerPS, KillerController, Killer);
     AwardCredit(Life, *Owner, EnemyTierTag, CorpseIdentity.SourceTier, !VictimNpc || bCreature || bOutlaw);
 

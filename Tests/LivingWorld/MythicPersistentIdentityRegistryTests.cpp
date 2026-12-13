@@ -147,7 +147,6 @@ bool FMythicPersistentResidentRoundTripTest::RunTest(const FString &Parameters) 
     TestTrue(TEXT("Death commits once"), Registry->RegisterDeath(
         ResidentId, Resident.Faction, Resident.RoleTag, Resident.LastCell, 60.0));
     TestEqual(TEXT("Death vacates the home without deleting the person"), Registry->FindResidentsAtHome(Resident.HomeCell).Num(), 0);
-    TestTrue(TEXT("Possessions can be claimed at the corpse"), Registry->MarkResidentPossessionsClaimed(ResidentId));
 
     TArray<uint8> Bytes;
     {
@@ -165,9 +164,9 @@ bool FMythicPersistentResidentRoundTripTest::RunTest(const FString &Parameters) 
     }
     TestTrue(TEXT("Authored identity survives save and reload"), Restored->GetOrCreateAuthoredIdentity(DefinitionId) == AuthoredId);
     TestTrue(TEXT("Death remains permanent"), Restored->IsPermaDead(ResidentId));
-    TestFalse(TEXT("A reload cannot duplicate the claim"), Restored->MarkResidentPossessionsClaimed(ResidentId));
     TestEqual(TEXT("Deceased records do not count as residents"), Restored->GetResidentCount(), 0);
     if (const FMythicResidentRecord *SavedResident = Restored->FindResident(ResidentId)) {
+        TestFalse(TEXT("death and reload alone cannot claim possessions"), SavedResident->bPossessionsClaimed);
         TestEqual(TEXT("The same role and name survived"), SavedResident->RoleTag, Resident.RoleTag);
         TestEqual(TEXT("The same role and name survived"), SavedResident->Name, Resident.Name);
         TestTrue(TEXT("Schedule anchors survived"), SavedResident->WorkCell == Resident.WorkCell);

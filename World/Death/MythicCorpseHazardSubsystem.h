@@ -55,6 +55,7 @@ public:
     const FMythicCorpseHazardConfig &GetConfig() const { return Config; }
 
     int32 GetRegisteredCorpseCount() const;
+    TConstArrayView<TWeakObjectPtr<AMythicCorpse>> GetRegisteredCorpses() const { return Corpses; }
 
 private:
     void TickHazards();

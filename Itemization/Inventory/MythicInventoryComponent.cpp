@@ -31,6 +31,7 @@
 #include "Fragments/ActionableItemFragment.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "UI/HUD/MythicHudNotice.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 
 TRACE_DECLARE_INT_COUNTER(MythicArmorWearVisited, TEXT("Mythic/Combat/ArmorWearVisited"));
 TRACE_DECLARE_INT_COUNTER(MythicArmorBreakBatches, TEXT("Mythic/Combat/ArmorBreakBatches"));
@@ -477,11 +478,20 @@ bool UMythicInventoryComponent::TryRestoreSlots(TConstArrayView<FMythicInventory
     return CommitRetiringItems(Plan);
 }
 
+int32 UMythicInventoryComponent::CountEmptyPickupSlots(int32 Needed) const {
+    int32 Free = 0;
+    for (const auto &Slot : Slots.Items) {
+        if (Free >= Needed) break;
+        if (Slot.IsEmptyPickupSlot()) ++Free;
+    }
+    return Free;
+}
+
 bool UMythicInventoryComponent::TryInsertItemsIntoEmptyCarriedSlots(TConstArrayView<UMythicItemInstance *> Items, bool bMoveFromSourceSlots) {
     if (!GetOwner() || !GetOwner()->HasAuthority() || Items.IsEmpty() || Items.Num() > Slots.Num()) {
         return false;
     }
-    TArray<FStagedSlotMutation> Plan;
+    TArray<FStagedSlotMutation, TInlineAllocator<2>> Plan;
     Plan.Reserve(bMoveFromSourceSlots ? Items.Num() * 2 : Items.Num());
     TBitArray<> Reserved(false, Slots.Num());
     for (UMythicItemInstance *Item : Items) {
@@ -497,7 +507,7 @@ bool UMythicInventoryComponent::TryInsertItemsIntoEmptyCarriedSlots(TConstArrayV
         int32 TargetSlot = INDEX_NONE;
         for (int32 Index = 0; Index < Slots.Num(); ++Index) {
             const FMythicInventorySlotEntry &Slot = Slots.Items[Index];
-            if (!Reserved[Index] && !Slot.IsGearSlot() && !Slot.SlottedItemInstance && CanSlotAcceptItem(Index, Item)) {
+            if (!Reserved[Index] && Slot.IsEmptyPickupSlot() && CanSlotAcceptItem(Index, Item)) {
                 TargetSlot = Index;
                 break;
             }
@@ -1476,7 +1486,13 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryPickupWorldItem(
     }
 
     const int32 OriginalQuantity = Item->GetStacks();
-    const int32 AmountAdded = AddToAnySlot(Item);
+    int32 AmountAdded = 0;
+    if (WorldItem->IsPossessionProjection()) {
+        auto *Living = UGameInstance::GetSubsystem<UMythicLivingWorldSubsystem>(InventoryOwner->GetGameInstance());
+        if (Living && Living->CollectNpcPossession(*WorldItem, *this)) AmountAdded = OriginalQuantity;
+    } else {
+        AmountAdded = AddToAnySlot(Item);
+    }
 
     if (AmountAdded < OriginalQuantity && (bNotifyOnFullRejection || AmountAdded > 0)) {
         if (AMythicPlayerController *PlayerController = Cast<AMythicPlayerController>(Controller)) {
@@ -1493,8 +1509,6 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryPickupWorldItem(
 
     USoundBase *PickupSound = WorldItem->GetPickupSound();
     if (AmountAdded >= OriginalQuantity) {
-        // AddToAnySlot either merged/destroyed the source or transferred this exact physical identity. The dying
-        // world representation must not keep publishing a pointer now owned by an inventory.
         WorldItem->ItemInstance = nullptr;
         WorldItem->Destroy();
     }

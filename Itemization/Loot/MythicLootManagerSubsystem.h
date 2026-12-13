@@ -93,7 +93,10 @@ public:
                                     TScriptInterface<IInventoryProviderInterface> InventoryProvider, AController* TargetRecipient, int32 Lvl = 0);
 
     AMythicWorldItem *Spawn(UMythicItemInstance *item, const FVector &location, float radius,
-                           AController *TargetRecipient, bool bAllowAutoPickup = true);
+                           AController *TargetRecipient, bool bAllowAutoPickup = true,
+                           const FMythicEntityId &PossessionVictim = {});
+
+    bool HasWorldItemCapacity();
 
     /** Returns whether the server destroyed the world item for the requesting controller. */
     bool DestroyWorldItem(AMythicWorldItem *WorldItem, AController *Controller);

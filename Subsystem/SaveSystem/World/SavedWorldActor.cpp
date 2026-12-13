@@ -196,7 +196,7 @@ bool FSerializedWorldActorHelper::SerializeAll(UWorld *World,
         }
 
         IMythicSaveableActor *Saveable = Cast<IMythicSaveableActor>(Actor);
-        if (!Saveable) {
+        if (!Saveable || !Saveable->ShouldCaptureWorldActor()) {
             continue;
         }
 

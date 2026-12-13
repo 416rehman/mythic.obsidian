@@ -120,8 +120,16 @@ AMythicWorldItem *UMythicLootManagerSubsystem::CreateAndGive(UItemDefinition *It
     return Inventory->AddItem(ItemInstance, TargetRecipient);
 }
 
+bool UMythicLootManagerSubsystem::HasWorldItemCapacity() {
+    if (MaxLiveWorldItems <= 0) return false;
+    if (LiveWorldItems.Num() >= MaxLiveWorldItems) EnforceWorldItemBudget();
+    return LiveWorldItems.Num() < MaxLiveWorldItems;
+}
+
 AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
-    UMythicItemInstance *item, const FVector &location, float radius, AController *TargetRecipient, bool bAllowAutoPickup) {
+    UMythicItemInstance *item, const FVector &location, float radius, AController *TargetRecipient, bool bAllowAutoPickup,
+    const FMythicEntityId &PossessionVictim) {
+    if (PossessionVictim.IsValid() && !HasWorldItemCapacity()) return nullptr;
     if (!DefaultWorldItemClass) {
         UE_LOG(Myth, Warning, TEXT("Default world item class is not configured in Mythic developer settings."));
         return nullptr;
@@ -132,7 +140,7 @@ AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
         return nullptr;
     }
 
-    if (location == FVector::ZeroVector) {
+    if (!PossessionVictim.IsValid() && location == FVector::ZeroVector) {
         UE_LOG(Myth, Error, TEXT("Location for the drop is not set"));
     }
 
@@ -159,6 +167,7 @@ AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
     }
 
     WorldItem->bOnlyRelevantToOwner = TargetRecipient != nullptr;
+    WorldItem->PossessionVictim = PossessionVictim;
     WorldItem->SetTargetRecipient(TargetRecipient);
     if (!bAllowAutoPickup) {
         WorldItem->DisableAutomaticPickup();
@@ -169,7 +178,7 @@ AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
     WorldItem->EmulateDropPhysics(start_location, radius);
 
     LiveWorldItems.Add(WorldItem);
-    if (WorldItemLifetimeSeconds > 0.0f) {
+    if (!PossessionVictim.IsValid() && WorldItemLifetimeSeconds > 0.0f) {
         WorldItem->SetLifeSpan(WorldItemLifetimeSeconds);
     }
     EnforceWorldItemBudget();
@@ -312,6 +321,7 @@ bool UMythicLootManagerSubsystem::DestroyWorldItem(AMythicWorldItem *WorldItem, 
 
     const APawn *Pawn = Controller->GetPawn();
     if (Controller->HasAuthority() && IsValid(Pawn) && IsValid(WorldItem) && !WorldItem->IsActorBeingDestroyed()
+        && !WorldItem->IsPossessionProjection()
         && UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *WorldItem)
         && (!WorldItem->GetTargetRecipient() || WorldItem->GetTargetRecipient() == Controller)) {
         return WorldItem->Destroy();

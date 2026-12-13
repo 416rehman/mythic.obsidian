@@ -40,6 +40,8 @@ class UMythicFactionDatabaseSettings;
 class UMythicTerritoryGridSettings;
 class UMythicSocialGraph;
 class UMythicSchemeEngine;
+class AMythicCorpse;
+class AMythicWorldItem;
 class UMythicInventoryComponent;
 struct FMythicResidentRecord;
 struct FMythicCreatureSpeciesRow;
@@ -192,7 +194,12 @@ public:
 
     bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident);
     const FMythicResidentRecord *ResolveTemporaryPedInventory(const FMythicEntityId &EntityId, FGameplayTag Role);
-    bool TransferNpcPossessionsToCorpse(const FMythicEntityId &EntityId, UMythicInventoryComponent &Inventory);
+    bool SettleNpcPossessions(FMythicEntityId Id, FGuid Incident, FVector Location,
+                              UMythicInventoryComponent *Source, AMythicCorpse *Body);
+    bool ReleaseNpcPossessions(FMythicEntityId Id, UMythicInventoryComponent &Source);
+    bool TransferNpcPossessionsToCorpse(AMythicCorpse &Body);
+    bool CollectNpcPossession(AMythicWorldItem &Drop, UMythicInventoryComponent &Destination);
+    void RetryNpcPossessions();
 
     /**
      * Atomically checks all durable LivingWorld owners before retiring a canonical identity record. Tombstoned
@@ -280,6 +287,7 @@ private:
     bool LoadSpawnCatalog();
     void LoadCreatureEmbodiments();
     void LoadCreatureInteractions();
+    bool RetireNpcPossessions(const FMythicEntityId &Id, UMythicInventoryComponent &Source);
     void PreloadResidentPossessions();
 
     void OnSimCommitted(bool bSimulated, uint64 Run);

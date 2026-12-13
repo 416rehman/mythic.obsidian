@@ -81,6 +81,7 @@ struct FMythicInventorySlotEntry : public FFastArraySerializerItem {
 
     /** Placement/UI classification; use AppliesEquipmentEffects for gameplay lifecycle and contributions. */
     bool IsGearSlot() const { return SlotDomain == EMythicInventorySlotDomain::Equipment; }
+    bool IsEmptyPickupSlot() const { return !IsGearSlot() && bCanPlayerTake && !SlottedItemInstance; }
     bool AppliesEquipmentEffects() const { return IsGearSlot() && bAppliesEquipmentEffects; }
 
     UPROPERTY(Transient, NotReplicated)
@@ -250,6 +251,7 @@ public:
     /** Replaces mapped slots together, including saved empties. Failure preserves the live inventory. */
     bool TryRestoreSlots(TConstArrayView<FMythicInventoryRestoreSlot> Restored);
 
+    int32 CountEmptyPickupSlots(int32 Needed) const;
     bool TryInsertItemsIntoEmptyCarriedSlots(TConstArrayView<UMythicItemInstance *> Items, bool bMoveFromSourceSlots = false);
 
     bool SetItemInSlot(int32 SlotIndex, UMythicItemInstance *ItemInstance);

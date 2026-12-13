@@ -8,6 +8,7 @@
 #include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "Mythic/Subsystem/SaveSystem/World/MythicSaveableActor.h"
 #include "Net/UnrealNetwork.h"
+#include "World/Entity/MythicEntityId.h"
 #include "MythicWorldItem.generated.h"
 
 class UMythicItemInstance;
@@ -44,6 +45,8 @@ protected:
 
 public:
     AMythicWorldItem();
+
+    bool IsPossessionProjection() const { return PossessionVictim.IsValid(); }
 
     /** Authoritative item instance represented by this replicated world drop. */
     UPROPERTY(ReplicatedUsing = OnRep_ItemInstance, VisibleAnywhere, BlueprintReadOnly, Category = "Item")
@@ -91,6 +94,7 @@ public:
     USoundBase *GetPickupSound() const { return PickupSound; }
     bool IsPickupBlockedByCapacity(const AController *Controller, FGameplayTag Action) const;
 
+    virtual bool ShouldCaptureWorldActor() const override { return !IsPossessionProjection(); }
     virtual FString GetSaveableActorId() const override;
 
     /**
@@ -126,6 +130,10 @@ public:
     virtual void DeserializeCustomData(const TArray<uint8> &InCustomData) override;
 
 private:
+    friend class UMythicLootManagerSubsystem;
+    friend class UMythicLivingWorldSubsystem;
+    FMythicEntityId PossessionVictim;
+
     UPROPERTY(VisibleAnywhere, Category = "Interaction")
     TObjectPtr<UMythicEntityPresentationComponent> EntityPresentation;
 

@@ -282,6 +282,7 @@ void AMythicWorldItem::GatherContextActions_Implementation(
         Pickup && InventoryProvider && InventoryProvider->GetInventoryForWorldItem(this)) {
         OutOffers.Add({Pickup, EMythicContextActionAvailability::Available, {}, InteractionRevision});
     }
+    if (IsPossessionProjection()) return;
     if (UMythicContextActionDefinition *Dismantle = DismantleAction.LoadSynchronous()) {
         OutOffers.Add({Dismantle, EMythicContextActionAvailability::Available, {}, InteractionRevision});
     }
@@ -298,7 +299,7 @@ bool AMythicWorldItem::CanExecuteContextAction_Implementation(
         const IInventoryProviderInterface *InventoryProvider = Cast<IInventoryProviderInterface>(RequestingController);
         return InventoryProvider && InventoryProvider->GetInventoryForWorldItem(this);
     }
-    return DismantleAction.IsValid() && ActionTag == DismantleAction->ActionTag;
+    return !IsPossessionProjection() && DismantleAction.IsValid() && ActionTag == DismantleAction->ActionTag;
 }
 
 bool AMythicWorldItem::ExecuteContextAction_Implementation(
@@ -346,6 +347,10 @@ void AMythicWorldItem::OnUnfocused_Implementation(AActor *) {
 }
 
 void AMythicWorldItem::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    if (IsPossessionProjection() && IsValid(ItemInstance) && ItemInstance->GetOwningActor() == this) {
+        ItemInstance->Destroy();
+        ItemInstance = nullptr;
+    }
     Super::EndPlay(EndPlayReason);
 
     UE_LOG(Myth, Verbose, TEXT("AMythicWorldItem::EndPlay: %s"), *GetName());
@@ -359,6 +364,7 @@ void AMythicWorldItem::SetItemInstance(UMythicItemInstance *ItemInst) {
         return;
     }
 
+    if (IsPossessionProjection() && ItemInstance) return;
     ItemInst->SetOwner(this);
     this->ItemInstance = ItemInst;
 
@@ -389,17 +395,15 @@ void AMythicWorldItem::EmulateDropPhysics(const FVector &location, float radius)
     FVector TargetLoc = location;
     FNavLocation RandomizedLocation;
     UNavigationSystemV1 *NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
-    if (NavSys && NavSys->GetRandomPointInNavigableRadius(location, radius, RandomizedLocation, nullptr)) {
+    if (!IsPossessionProjection() && NavSys && NavSys->GetRandomPointInNavigableRadius(location, radius, RandomizedLocation, nullptr)) {
         TargetLoc = RandomizedLocation.Location;
         UE_LOG(Myth, Warning, TEXT("Randomized location in %f radius from %s to %s"), radius, *location.ToString(), *RandomizedLocation.Location.ToString());
     }
 
-    FVector SuggestedVelocity;
-    UGameplayStatics::SuggestProjectileVelocity_CustomArc(
-        GetWorld(),
-        SuggestedVelocity,
-        location,
-        TargetLoc);
+    FVector SuggestedVelocity = FVector::ZeroVector;
+    if (TargetLoc != location) {
+        UGameplayStatics::SuggestProjectileVelocity_CustomArc(GetWorld(), SuggestedVelocity, location, TargetLoc);
+    }
 
     this->StaticMesh->SetCollisionResponseToAllChannels(ECR_Block);
     this->StaticMesh->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);

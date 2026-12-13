@@ -1,5 +1,6 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
+#include "Settings/MythicPersistenceSettings.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -8,8 +9,6 @@
 namespace {
 constexpr int32 MaxSerializedIdentityRecords = 1'000'000;
 constexpr int32 MaxGuidAllocationAttempts = 32;
-constexpr int32 MaxResidentPossessions = 16;
-constexpr int32 MaxResidentInventoryBytes = 1024 * 1024;
 
 void SerializeEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
     uint8 Domain = static_cast<uint8>(EntityId.GetDomain());
@@ -28,6 +27,7 @@ void SerializeEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
 }
 
 void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident) {
+    const auto &Limits = UMythicPersistenceSettings::Get();
     Ar << Resident.Faction.Index;
     Ar << Resident.RoleTag;
     Ar << Resident.HomeCell.X << Resident.HomeCell.Y;
@@ -39,7 +39,7 @@ void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident) {
     Ar << Resident.bPossessionsClaimed;
     int32 PossessionCount = Resident.Possessions.Num();
     Ar << PossessionCount;
-    if (PossessionCount < 0 || PossessionCount > MaxResidentPossessions) {
+    if (PossessionCount < 0 || PossessionCount > Limits.MaxResidentPossessions) {
         Ar.SetError();
         return;
     }
@@ -52,7 +52,7 @@ void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident) {
     }
     int32 NumBytes = Resident.InventorySnapshot.Num();
     Ar << NumBytes;
-    if (NumBytes < 0 || NumBytes > MaxResidentInventoryBytes) {
+    if (NumBytes < 0 || NumBytes > Limits.MaxResidentInventoryBytes) {
         Ar.SetError();
         return;
     }
@@ -132,12 +132,13 @@ FMythicEntityId UMythicPersistentNPCRegistry::GetOrCreateAuthoredIdentity(const 
 
 bool UMythicPersistentNPCRegistry::AddResident(
     const FMythicEntityId &EntityId, const FMythicResidentRecord &Resident) {
+    const auto &Limits = UMythicPersistenceSettings::Get();
     check(IsInGameThread());
     const FMythicPersistentEntityIdentityRecord *Identity = FindIdentityRecord(EntityId);
     if (!Identity || (Identity->Provenance != EMythicEntityIdentityProvenance::SettlementPopulation
         && Identity->Provenance != EMythicEntityIdentityProvenance::RouteTraveler)
         || Residents.Contains(EntityId) || !Resident.Faction.IsValid() || !Resident.RoleTag.IsValid()
-        || Resident.Possessions.Num() > MaxResidentPossessions) {
+        || Resident.Possessions.Num() > Limits.MaxResidentPossessions) {
         return false;
     }
     Residents.Add(EntityId, Resident);
@@ -168,8 +169,9 @@ void UMythicPersistentNPCRegistry::DiscardTemporaryNpcInventory(const FMythicEnt
 }
 
 bool UMythicPersistentNPCRegistry::StoreResidentInventory(const FMythicEntityId &EntityId, TArray<uint8> Snapshot) {
+    const auto &Limits = UMythicPersistenceSettings::Get();
     FMythicResidentRecord *Resident = FindMutableNpcInventory(EntityId);
-    if (!Resident || IsPermaDead(EntityId) || Snapshot.IsEmpty() || Snapshot.Num() > MaxResidentInventoryBytes) {
+    if (!Resident || IsPermaDead(EntityId) || Snapshot.IsEmpty() || Snapshot.Num() > Limits.MaxResidentInventoryBytes) {
         return false;
     }
     Resident->InventorySnapshot = MoveTemp(Snapshot);
@@ -182,6 +184,11 @@ TConstArrayView<FMythicEntityId> UMythicPersistentNPCRegistry::FindResidentsAtHo
 }
 
 void UMythicPersistentNPCRegistry::AppendResidentItemAssets(TArray<FSoftObjectPath> &OutPaths) const {
+    for (const auto &Pair : PendingPossessions) {
+        for (const auto &Line : Pair.Value->Lines) {
+            if (Line.Authored.Definition.IsValid()) OutPaths.AddUnique(Line.Authored.Definition);
+        }
+    }
     for (const auto &Pair : Residents) {
         if (!Pair.Value.bPossessionsClaimed && !IsPermaDead(Pair.Key)) {
             for (const FMythicResidentPossession &Possession : Pair.Value.Possessions) {
@@ -198,15 +205,35 @@ void UMythicPersistentNPCRegistry::UpdateResidentCell(const FMythicEntityId &Ent
     }
 }
 
-bool UMythicPersistentNPCRegistry::MarkResidentPossessionsClaimed(const FMythicEntityId &EntityId) {
-    check(IsInGameThread());
-    FMythicResidentRecord *Resident = FindMutableNpcInventory(EntityId);
-    if (!Resident || Resident->bPossessionsClaimed || !IsPermaDead(EntityId)) {
-        return false;
+FMythicPendingPossessions *UMythicPersistentNPCRegistry::FindPossessions(const FMythicEntityId &Id) const {
+    const auto *Entry = PendingPossessions.Find(Id);
+    return Entry ? Entry->Get() : nullptr;
+}
+
+bool UMythicPersistentNPCRegistry::HasPendingPossessions(const FMythicEntityId &Id, const FGuid &Incident) const {
+    const auto *Pending = FindPossessions(Id);
+    return Pending && Pending->Incident == Incident;
+}
+
+FMythicPendingPossessions &UMythicPersistentNPCRegistry::AddPossessions(const FMythicEntityId &Id) {
+    auto &Entry = PendingPossessions.Add(Id, MakeUnique<FMythicPendingPossessions>());
+    Entry->OrderIndex = PossessionOrder.Add(Id);
+    return *Entry;
+}
+
+void UMythicPersistentNPCRegistry::CompletePossessions(const FMythicEntityId &Id) {
+    if (auto *Pending = FindPossessions(Id)) {
+        const int32 Index = Pending->OrderIndex;
+        PossessionOrder.RemoveAtSwap(Index, 1, EAllowShrinking::No);
+        if (PossessionOrder.IsValidIndex(Index)) FindPossessions(PossessionOrder[Index])->OrderIndex = Index;
+        PendingPossessions.Remove(Id);
     }
-    Resident->bPossessionsClaimed = true;
-    Resident->InventorySnapshot.Reset();
-    return true;
+    if (auto *Resident = Residents.Find(Id)) {
+        Resident->InventorySnapshot.Empty();
+        Resident->Possessions.Empty();
+        Resident->bPossessionsClaimed = true;
+    }
+    DiscardTemporaryNpcInventory(Id);
 }
 
 const FMythicPersistentEntityIdentityRecord *
@@ -326,6 +353,9 @@ int32 UMythicPersistentNPCRegistry::AllocateNameSeedSerial() {
 
 void UMythicPersistentNPCRegistry::ResetSerializedState() {
     TemporaryNpcInventories.Reset();
+    PendingPossessions.Reset();
+    PossessionOrder.Reset();
+    NextPossession = 0;
     IdentityRecords.Reset();
     IdentityRecordIndex.Reset();
     PermanentDeathCount = 0;
@@ -367,7 +397,52 @@ bool UMythicPersistentNPCRegistry::RebuildIdentityIndex() {
            && NextIdentityAllocationSequence != 0;
 }
 
+bool UMythicPersistentNPCRegistry::SerializePossessions(FArchive &Ar) {
+    const auto &Limits = UMythicPersistenceSettings::Get();
+    int32 Count = PossessionOrder.Num();
+    Ar << Count;
+    if (Ar.IsError() || Count < 0 || Count > PermanentDeathCount) return false;
+    for (int32 Index = 0; Index < Count; ++Index) {
+        FMythicEntityId Id;
+        if (Ar.IsSaving()) Id = PossessionOrder[Index];
+        SerializeEntityId(Ar, Id);
+        if (!IsPermaDead(Id) || (Ar.IsLoading() && PendingPossessions.Contains(Id))) return false;
+        auto &Pending = Ar.IsLoading() ? AddPossessions(Id) : *FindPossessions(Id);
+        if (Pending.Source.IsValid()) return false;
+        int32 NumLines = Pending.Lines.Num();
+        Ar << Pending.Incident << Pending.Map << Pending.Location << NumLines;
+        if (Ar.IsError() || !Pending.Incident.IsValid() || Pending.Map.IsNone() || Pending.Location.ContainsNaN()
+            || NumLines <= 0 || NumLines > Limits.MaxInventorySlots) return false;
+        if (Ar.IsLoading()) Pending.Lines.SetNum(NumLines);
+        int64 Total = 0;
+        for (auto &Line : Pending.Lines) {
+            auto &Bytes = Line.Item.ByteData;
+            int32 Size = Bytes.Num();
+            Line.Authored.Definition.SerializePath(Ar);
+            Ar << Line.Authored.Quantity;
+            Line.Item.ItemClass.SerializePath(Ar);
+            Ar << Size;
+            Total += Size;
+            if (Ar.IsError() || Size < 0 || Size > Limits.MaxItemBytes
+                || Total > Limits.MaxInventoryBytes || (Size > 0) != Line.Item.ItemClass.IsValid()
+                || (!Size && (!Line.Authored.Definition.IsValid() || Line.Authored.Quantity <= 0))) return false;
+            if (Ar.IsLoading()) Bytes.SetNumUninitialized(Size);
+            if (Size) Ar.Serialize(Bytes.GetData(), Size);
+            if (Ar.IsError()) return false;
+        }
+    }
+    return true;
+}
+
 void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
+    if (!Ar.IsSaving() && !Ar.IsLoading()) {
+        Super::Serialize(Ar);
+        return;
+    }
+    if (!DeliveringPossessions.IsEmpty()) {
+        Ar.SetError();
+        return;
+    }
     int32 Version = SaveVersion;
     Ar << Version;
     if (Ar.IsLoading() && Version != SaveVersion) {
@@ -392,6 +467,9 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
     if (Ar.IsLoading()) {
         IdentityRecords.SetNum(IdentityCount);
         TemporaryNpcInventories.Reset();
+        PendingPossessions.Reset();
+        PossessionOrder.Reset();
+        NextPossession = 0;
         Residents.Reset();
         ResidentsByHome.Reset();
         DeceasedResidentCount = 0;
@@ -472,6 +550,12 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         }
     }
 
+    if (!SerializePossessions(Ar)) {
+        if (Ar.IsLoading()) ResetSerializedState();
+        Ar.SetError();
+        return;
+    }
+
     int32 ResidentCount = Residents.Num();
     Ar << ResidentCount;
     if (Ar.IsError() || ResidentCount < 0 || ResidentCount > IdentityCount) {
@@ -497,7 +581,11 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         FMythicResidentRecord Resident;
         SerializeEntityId(Ar, Id);
         SerializeResident(Ar, Resident);
-        if (Ar.IsError() || !AddResident(Id, Resident)) {
+        FSerializedInventoryData Inventory;
+        if (Ar.IsError() || (!Resident.InventorySnapshot.IsEmpty() && !Inventory.ReadResident(Resident.InventorySnapshot, Id))
+            || (PendingPossessions.Contains(Id)
+            && (Resident.bPossessionsClaimed || !Resident.InventorySnapshot.IsEmpty() || !Resident.Possessions.IsEmpty()))
+            || !AddResident(Id, Resident)) {
             ResetSerializedState();
             Ar.SetError();
             return;

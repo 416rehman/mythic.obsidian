@@ -1,10 +1,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "PersistentNPCRegistry.generated.h"
 
+class AMythicCorpse;
+class AMythicWorldItem;
+class UMythicItemFactorySubsystem;
 class UMythicLivingWorldSubsystem;
 
 enum class EMythicEntityIdentityRetention : uint8 {
@@ -50,6 +54,26 @@ struct MYTHIC_API FMythicPersistentEntityIdentityRecord {
 struct MYTHIC_API FMythicResidentPossession {
     FSoftObjectPath Definition;
     int32 Quantity = 1;
+
+    UMythicItemInstance *Materialize(UMythicItemFactorySubsystem &Factory, AActor &Owner,
+                                    const FMythicEntityId &Id, int32 Index) const;
+};
+
+struct FMythicPossessionLine {
+    // The authored roll is needed only until the first successful materialization.
+    FMythicResidentPossession Authored;
+    FSerializedItemData Item;
+};
+
+struct FMythicPendingPossessions {
+    FGuid Incident;
+    FName Map;
+    FVector Location = FVector::ZeroVector;
+    TArray<FMythicPossessionLine> Lines;
+    TWeakObjectPtr<UMythicInventoryComponent> Source;
+    TWeakObjectPtr<AMythicCorpse> Body;
+    TWeakObjectPtr<AMythicWorldItem> Drop;
+    int32 OrderIndex = INDEX_NONE;
 };
 
 struct MYTHIC_API FMythicResidentRecord {
@@ -94,7 +118,7 @@ class MYTHIC_API UMythicPersistentNPCRegistry : public UObject {
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 5;
+    static constexpr int32 SaveVersion = 6;
 
     /** Allocates and records a fresh canonical LivingWorld identity; invalid provenance fails closed. */
     FMythicEntityId AllocateEntityIdentity(
@@ -111,7 +135,7 @@ public:
     int32 GetResidentCount() const { return Residents.Num() - DeceasedResidentCount; }
     void AppendResidentItemAssets(TArray<FSoftObjectPath> &OutPaths) const;
     void UpdateResidentCell(const FMythicEntityId &EntityId, const FMythicCellCoord &Cell);
-    bool MarkResidentPossessionsClaimed(const FMythicEntityId &EntityId);
+    bool HasPendingPossessions(const FMythicEntityId &Id, const FGuid &Incident) const;
 
     bool KeepsHistory(const FMythicPersistentEntityIdentityRecord &Identity) const;
 
@@ -183,6 +207,17 @@ private:
     TArray<FMythicPersistentDeathRecord> PersistentDeaths;
     TMap<FMythicEntityId, FMythicResidentRecord> Residents;
     TMap<FMythicEntityId, FMythicResidentRecord> TemporaryNpcInventories;
+
+    // Inventory commits can broadcast callbacks that add other deaths. Keep the active receipt stable.
+    TMap<FMythicEntityId, TUniquePtr<FMythicPendingPossessions>> PendingPossessions;
+    TArray<FMythicEntityId> PossessionOrder;
+    TSet<FMythicEntityId> DeliveringPossessions;
+    int32 NextPossession = 0;
+
+    FMythicPendingPossessions *FindPossessions(const FMythicEntityId &Id) const;
+    FMythicPendingPossessions &AddPossessions(const FMythicEntityId &Id);
+    void CompletePossessions(const FMythicEntityId &Id);
+    bool SerializePossessions(FArchive &Ar);
     TMap<FMythicCellCoord, TArray<FMythicEntityId>> ResidentsByHome;
     int32 DeceasedResidentCount = 0;
 
