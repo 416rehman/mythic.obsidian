@@ -47,9 +47,12 @@ bool FMythicAttributeReplicationIndexTest::RunTest(const FString &Parameters) {
         Class->GetDefaultObject()->GetLifetimeReplicatedProps(LifetimeProps);
 
         TArray<uint16> Indices;
-        for (TFieldIterator<FProperty> Prop(Class, EFieldIteratorFlags::ExcludeSuper); Prop; ++Prop) {
+        for (TFieldIterator<FProperty> Prop(Class); Prop; ++Prop) {
             if (Prop->HasAnyPropertyFlags(CPF_Net)) {
-                Indices.Add(Prop->RepIndex);
+                // A fixed array has one reflected field but one lifetime entry per element.
+                for (int32 Element = 0; Element < Prop->ArrayDim; ++Element) {
+                    Indices.Add(Prop->RepIndex + Element);
+                }
             }
         }
         if (Indices.Num() == 0) {
@@ -57,11 +60,14 @@ bool FMythicAttributeReplicationIndexTest::RunTest(const FString &Parameters) {
         }
         ++Checked;
 
-        const TSet<uint16> Unique(Indices);
-        TestEqual(*FString::Printf(TEXT("%s: every replicated attribute has its own RepIndex"), *Class->GetName()),
-                  Unique.Num(), Indices.Num());
-        TestEqual(*FString::Printf(TEXT("%s: every replicated attribute registers its own lifetime entry"), *Class->GetName()),
-                  LifetimeProps.Num(), Indices.Num());
+        TSet<uint16> Missing(Indices);
+        TestEqual(*FString::Printf(TEXT("%s assigns unique replication indices"), *Class->GetName()),
+                  Missing.Num(), Indices.Num());
+        for (const FLifetimeProperty &Entry : LifetimeProps) {
+            TestEqual(*FString::Printf(TEXT("%s registers index %u exactly once"), *Class->GetName(), Entry.RepIndex),
+                      Missing.Remove(Entry.RepIndex), 1);
+        }
+        TestTrue(*FString::Printf(TEXT("%s registers every replicated element"), *Class->GetName()), Missing.IsEmpty());
     }
 
     // A sweep that checked nothing would report the same clean bill of health as one that checked everything.

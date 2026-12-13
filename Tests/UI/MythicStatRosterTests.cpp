@@ -3,6 +3,7 @@
 #include "Misc/AutomationTest.h"
 #include "UObject/UObjectIterator.h"
 
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Stats/MythicStatRegistry.h"
@@ -54,7 +55,6 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
     LoadPrimaryAssetsForTest(UMythicAssetManager::StatDefinitionType, Stats);
 
     TestEqual(TEXT("the migrated semantic category roster is exact"), Categories.Num(), 7);
-    TestEqual(TEXT("105 authored rows plus 13 real capacity properties are canonical assets"), Stats.Num(), 118);
 
     FMythicStatRegistry Registry;
     TArray<FText> Errors;
@@ -97,6 +97,14 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
     CollectMythicAttributes(Attributes);
     if (!TestTrue(TEXT("the GAS sweep found the real roster"), Attributes.Num() > 50)) {
         return false;
+    }
+
+    TestEqual(TEXT("each GAS attribute has one canonical stat"), Stats.Num(), Attributes.Num());
+    const auto* Strain = Registry.FindStat(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
+    if (TestNotNull(TEXT("encounter strain has a stat definition"), Strain)) {
+        TestTrue(TEXT("encounter strain stays off the character sheet"),
+                 Strain->SheetVisibility == EMythicStatSheetVisibility::Hidden);
+        TestFalse(TEXT("equipment cannot roll encounter strain"), Strain->bCanBeAffixTarget);
     }
 
     TArray<FString> Missing;
