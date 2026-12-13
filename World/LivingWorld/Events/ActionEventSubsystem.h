@@ -2,22 +2,23 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/Crime/CrimeTypes.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "ActionEventSubsystem.generated.h"
 
+class APawn;
 class UMythicLivingWorldSubsystem;
 class UMythicTerritoryGrid;
 
 UCLASS()
-class MYTHIC_API UMythicActionEventSubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicActionEventSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
+    virtual void Deinitialize() override;
 
     MythicCombat::FIncidents &GetCombatIncidents() { return Incidents; }
     void SubmitAction(const FMythicActionEvent &Action);
@@ -30,6 +31,8 @@ public:
     TArray<FMythicPendingActionEvent> &GetPendingEvents() { return PendingEvents; }
 
     void FlushProcessedEvents();
+    bool HasRunnableReviews() const { return PendingEvents.Num() > WaitingForPawn; }
+    void RebindWitnessClaims();
 
     TArray<FMythicWitnessResult> &GetPendingWitnessResults() { return PendingWitnessResults; }
 
@@ -40,7 +43,7 @@ public:
 
     FMythicCrimeReportQueue& GetCrimeReportQueue() { return CrimeReports; }
     TConstArrayView<FMythicCrimeRecord> GetRecentCrimeIncidents() const { return RecentCrimeIncidents; }
-    void ConfirmCrime(FMythicCrimeRecord Crime);
+    void ConfirmCrime(FMythicCrimeRecord Crime, const FMythicWitnessClaim &Claim = {});
     float ConsumeAdditionalCrimePenalty(const FMythicCrimeRecord &Crime, float TotalPenalty);
     bool ClaimGuardDispatch(const FMythicCrimeRecord &Crime);
 
@@ -74,8 +77,16 @@ private:
     UPROPERTY()
     TObjectPtr<UMythicLivingWorldSubsystem> LivingWorldSubsystem;
 
-    UMythicLivingWorldSubsystem *ResolveLivingWorld() const;
 
+    friend class UMythicCausalFabric;
+    void InstallWitnessClaims(TArray<FMythicPendingActionEvent> &&Restored);
+    int32 PendingActionLimit = 0;
+    int32 UnboundClaims = 0;
+    int32 WaitingForPawn = 0;
+    uint64 WitnessDeadline = 0;
+    void ResumeWitnessClaims(const FString &PlayerKey, APawn *Pawn);
+    void ExpireWitnessClaims();
+    void ReleaseWaiters();
     TArray<FMythicPendingActionEvent> PendingEvents;
 
     TArray<FMythicWitnessResult> PendingWitnessResults;

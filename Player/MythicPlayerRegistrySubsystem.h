@@ -30,6 +30,9 @@ public:
     void StopGrounding(AMythicCharacter &Pawn);
     bool IsArrivalOccupied(const AMythicCharacter &Pawn, const FVector &Site, float Radius, float HalfHeight) const;
 
+    DECLARE_MULTICAST_DELEGATE_TwoParams(FPawnAvailable, const FString &, APawn *);
+    FPawnAvailable OnPawnAvailable;
+
     void RegisterPlayer(const FString &CanonicalKey, AMythicPlayerState *PlayerState, AMythicPlayerController *PlayerController);
 
     void UnregisterPlayer(const FString &CanonicalKey);

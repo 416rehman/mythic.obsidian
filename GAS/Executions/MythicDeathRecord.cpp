@@ -93,7 +93,7 @@ void EvaluateViolenceLaw(const UWorld *World, const UMythicLivingWorldSubsystem 
 
 }
 
-bool FMythicDeathRecord::Publish(UMythicLivingWorldSubsystem &Living) {
+bool FMythicDeathRecord::Publish(UMythicLivingWorldSubsystem &Living, const FMythicWitnessClaim *Claim) {
     check(IsInGameThread());
     if (!Living.IsSystemActive() || !VictimId.IsValid()) return false;
     const bool bPlayer = VictimId.GetDomain() == EMythicEntityDomain::PlayerCharacter;
@@ -112,7 +112,7 @@ bool FMythicDeathRecord::Publish(UMythicLivingWorldSubsystem &Living) {
     Event.IncidentId = IncidentId;
     Event.CategoryFlags = EMythicEventCategory::Death;
     const FMythicDeathImpact Impact{VictimRole, bAffectsFaction};
-    if (!Living.SubmitWorldEvent(Event, nullptr, bPlayer ? nullptr : &Impact)) return false;
+    if (!Living.SubmitWorldEvent(Event, nullptr, bPlayer ? nullptr : &Impact, Claim)) return false;
     WorldTime = Event.WorldTime;
     return bPlayer || Registry->RegisterDeath(VictimId, VictimFaction, VictimRole, Cell, WorldTime);
 }
@@ -332,6 +332,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     KillAction.VictimFactionOverride = VictimFaction;
     KillAction.CrimeJurisdictionOverride = Outcome.Jurisdiction;
     KillAction.IncidentId = IncidentId;
+    KillAction.Claim = Outcome.Claim;
     KillAction.SubjectEntityId = VictimId;
     KillAction.OverrideCell = Cell;
     const EMythicViolenceDisposition DefaultDisposition = ViolenceDisposition == EMythicViolenceDisposition::DefenseOfOthers
@@ -350,6 +351,9 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     const bool bTerritorialCrime = MythicCombat::IsTerritorialViolenceCrime(KillAction);
     if (bTerritorialCrime || KillAction.FactionLawDecision.Command.Verdict == EMythicFactionLawVerdict::Crime) {
         KillAction.MoralVector = FMythicMoralSignature::MakeKillActionMoralVector();
+        if (LivingWorld && !KillAction.Claim.IsBound()) {
+            if (auto *Record = LivingWorld->GetCausalFabric()) KillAction.Claim = Record->OpenWitnessClaim();
+        }
     }
 
     FGameplayTagContainer Tags;
@@ -386,7 +390,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     Life.CommitDeathState(Owner);
     if (bVictimIsPlayer) UMythicCognitiveBrainSubsystem::ClosePlayerEngagements(*Owner);
     MoralVector = KillAction.MoralVector;
-    const bool bRecorded = (VictimNpc || bVictimIsPlayer) && LivingWorld && Publish(*LivingWorld);
+    const bool bRecorded = (VictimNpc || bVictimIsPlayer) && LivingWorld && Publish(*LivingWorld, &KillAction.Claim);
     if (bRecorded && VictimNpc && Entity.IsSet()) MythicMass::MarkDead(*World, Entity, VictimId);
     if (LivingWorld && bKilledByOther) {
         auto *Predator = Cast<AMythicCreatureCharacter>(KillerPawn);

@@ -16,6 +16,15 @@ enum class EMythicRecordRetention : uint8 {
     Summary
 };
 
+/** One authority review can outlive the hot ring. Only the writer assigns an id, at append. */
+struct FMythicWitnessClaim {
+    bool IsBound() const { return Root.IsValid(); }
+
+private:
+    friend class UMythicCausalFabric;
+    TSharedPtr<uint32, ESPMode::ThreadSafe> Root;
+};
+
 USTRUCT()
 struct MYTHIC_API FMythicWorldEvent {
     GENERATED_BODY()
@@ -144,7 +153,8 @@ public:
 
     void PrepareEvent(FMythicWorldEvent &Event, float *OutWitnessRadius, float SignificanceScale = 1.f) const;
     uint32 Submit(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr,
-                  float SignificanceScale = 1.f);
+                  float SignificanceScale = 1.f, const FMythicWitnessClaim *Claim = nullptr);
+    FMythicWitnessClaim OpenWitnessClaim();
 
     void BindWorld(UWorld *World);
     FSimpleDelegate OnPausedFrame;
@@ -201,7 +211,7 @@ public:
         TArray<FMythicWorldEvent> &OutEvents,
         int32 MaxResults) const;
 
-    static constexpr int32 SaveVersion = 5;
+    static constexpr int32 SaveVersion = 6;
     virtual void Serialize(FArchive &Ar) override;
 
     using FCheckpoint = TSharedPtr<FMythicWorldRecordRestore>;
@@ -225,7 +235,8 @@ private:
     void ResetIntake();
     void FlushIntake();
     void PublishFrame(UWorld *World, ELevelTick TickType, float DeltaSeconds);
-    uint32 AppendEvent(const FMythicWorldEvent &Event);
+    uint32 AppendEvent(const FMythicWorldEvent &Event, const FMythicWitnessClaim *Claim = nullptr);
+    UWorld *GetBoundWorld() const;
 
     TPimplPtr<FMythicWorldRecordIntake> Intake;
     TPimplPtr<FMythicWorldRecordPublication> Publication;

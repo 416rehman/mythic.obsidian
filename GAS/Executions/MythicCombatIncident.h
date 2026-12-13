@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "UObject/ObjectKey.h"
 #include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
@@ -18,6 +19,7 @@ MYTHIC_API FHitRollKey ReserveHit(AActor *Source, AActor *Target);
 
 struct FIncidentOutcome {
     FGuid IncidentId;
+    FMythicWitnessClaim Claim;
     FMythicEntityId KillerId;
     FMythicFactionId Jurisdiction;
     EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::Unattributed;
@@ -71,6 +73,7 @@ private:
         uint32 Hits = 0;
     };
     struct FReview {
+        FMythicWitnessClaim Claim;
         FMythicAssaultLawState Law;
         FMythicFactionId Jurisdiction;
         EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::None;

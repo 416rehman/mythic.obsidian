@@ -219,6 +219,10 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     Attack.FactionLawDecision = MoveTemp(Decision);
     auto *Actions = World.GetSubsystem<UMythicActionEventSubsystem>();
     if (IsTerritorialViolenceCrime(Attack) || Attack.FactionLawDecision.Command.Verdict == EMythicFactionLawVerdict::Crime) {
+        if (Living && !Review.Claim.IsBound()) {
+            if (auto *Record = Living->GetCausalFabric()) Review.Claim = Record->OpenWitnessClaim();
+        }
+        Attack.Claim = Review.Claim;
         Actions->ObserveViolence(Attack);
     } else {
         Actions->RecordViolenceDecision(Attack);
@@ -232,7 +236,11 @@ void FIncidents::Settle(FGuid Id) {
     ByPair.Remove(Row.Key);
     ByParticipant.RemoveSingle(Row.Key.Source, Id);
     ByParticipant.RemoveSingle(Row.Key.Victim, Id);
-    Reviews.Remove(Id);
+    FMythicWitnessClaim Claim;
+    if (const auto *Review = Reviews.Find(Id)) {
+        Claim = Review->Claim;
+        Reviews.Remove(Id);
+    }
     auto *Living = LivingWorld.Get();
     if (!Row.Hits || !Living || !Living->IsSystemActive()) return;
 
@@ -247,7 +255,7 @@ void FIncidents::Settle(FGuid Id) {
     Event.EventTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
     Event.Strikes = Row.Hits;
     Event.HealthLost = Row.Damage;
-    Living->SubmitWorldEvent(Event);
+    Living->SubmitWorldEvent(Event, nullptr, nullptr, &Claim);
 }
 
 void FIncidents::Unlink(const FEngagement &Row) {
@@ -305,6 +313,7 @@ FIncidentOutcome FIncidents::CloseDeath(AActor *Killer, AActor &Victim) {
     if (const FGuid *Id = ByPair.Find(Key)) {
         Outcome.IncidentId = *Id;
         if (const auto *Review = Reviews.Find(*Id)) {
+            Outcome.Claim = Review->Claim;
             Outcome.Jurisdiction = Review->Jurisdiction;
             Outcome.Disposition = Review->Disposition;
             Outcome.bNpcInitiated = Review->bNpcInitiated;

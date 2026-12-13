@@ -993,7 +993,8 @@ void UMythicLivingWorldSubsystem::WarmEmbodimentPool(UClass *ActorClass, int32 C
     }
 }
 
-bool UMythicLivingWorldSubsystem::SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death) {
+bool UMythicLivingWorldSubsystem::SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death,
+                                                  const FMythicWitnessClaim *Claim) {
     check(IsInGameThread());
     if (!CausalFabric || !SimulationWorld.IsValid() || !TerritoryGrid || !TerritoryGrid->IsValidCoord(Event.Cell)) {
         return false;
@@ -1011,7 +1012,7 @@ bool UMythicLivingWorldSubsystem::SubmitWorldEvent(FMythicWorldEvent &Event, flo
             Event.bRetainSubject = PersistentNPCRegistry->KeepsHistory(*Identity);
         }
     }
-    CausalFabric->Submit(Event, OutWitnessRadius, Death);
+    CausalFabric->Submit(Event, OutWitnessRadius, Death, 1.f, Claim);
     return true;
 }
 

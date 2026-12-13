@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
 #include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
@@ -41,6 +42,7 @@ bool CheckWorldOwners(FAutomationTestBase &Test, UWorld &World, bool bExpected) 
     Check(World.GetSubsystem<UMythicNPCManager>(), TEXT("NPC manager"));
     Check(World.GetSubsystem<UMythicWorldSaveSubsystem>(), TEXT("streaming and startup"));
     Check(World.GetSubsystem<UMythicWorldStateSubsystem>(), TEXT("world flags"));
+    Check(World.GetSubsystem<UMythicActionEventSubsystem>(), TEXT("witness reviews"));
     return bOK;
 }
 

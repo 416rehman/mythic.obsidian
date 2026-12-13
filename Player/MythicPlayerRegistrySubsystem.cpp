@@ -202,6 +202,7 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayer(const FString &CanonicalKey,
     if (Pawn) {
         RegisteredPawns.Add(CanonicalKey, Pawn);
         ObjectToKeyMap.Add(FObjectKey(Pawn), CanonicalKey);
+        OnPawnAvailable.Broadcast(CanonicalKey, Pawn);
     }
 }
 

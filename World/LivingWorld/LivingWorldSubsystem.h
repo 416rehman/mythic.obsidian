@@ -154,7 +154,8 @@ public:
     void WarmEmbodimentPool(UClass *ActorClass, int32 Count);
 
 
-    bool SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr);
+    bool SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr,
+                          const FMythicWitnessClaim *Claim = nullptr);
 
     void RegisterSettlement(AMythicSettlement *Settlement);
 

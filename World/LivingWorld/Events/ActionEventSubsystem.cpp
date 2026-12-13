@@ -1,5 +1,10 @@
 
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
+#include "Settings/MythicClockSettings.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
+#include "Player/MythicPlayerRegistrySubsystem.h"
+#include "Settings/MythicWorldRecordSettings.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -22,7 +27,6 @@
 DEFINE_LOG_CATEGORY_STATIC(LogMythActionEvent, Log, All);
 
 namespace {
-constexpr int32 MaxPendingActions = 256;
 constexpr int32 MaxViolenceDecisions = 128;
 constexpr int32 MaxTrackedConfirmations = 4096;
 
@@ -60,23 +64,14 @@ bool IsReportable(const FMythicPendingActionEvent &Event) {
 }
 
 
-bool UMythicActionEventSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    if (!World) {
-        return false;
-    }
-
-    const ENetMode NetMode = World->GetNetMode();
-    return NetMode != NM_Client;
-}
-
 void UMythicActionEventSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
 
-    ResolveLivingWorld();
+    LivingWorldSubsystem = Collection.InitializeDependency<UMythicLivingWorldSubsystem>();
 
-    PendingEvents.Reserve(16);
-    PendingWitnessResults.Reserve(64);
+    PendingActionLimit = GetDefault<UMythicWorldRecordSettings>()->PendingActionLimit;
+    checkf(PendingActionLimit > 0 && PendingActionLimit <= MAX_uint16, TEXT("Configure the World Record pending action limit"));
+    PendingWitnessResults.Reserve(PendingActionLimit);
 }
 
 void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action) {
@@ -94,7 +89,7 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
     if (!World || World->GetNetMode() == NM_Client) {
         return;
     }
-    UMythicLivingWorldSubsystem *LW = ResolveLivingWorld();
+    UMythicLivingWorldSubsystem *LW = LivingWorldSubsystem.Get();
     if (!LW || !LW->IsSystemActive()) {
         RecordViolenceDecision(Action);
         return;
@@ -229,12 +224,16 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
         || (bLawReviewed && Reports.IsEmpty())) {
         WorldEvent.CategoryFlags &= ~EMythicEventCategory::Crime;
     }
+    PendingEvent.Claim = Action.Claim;
+    if (!PendingEvent.Claim.IsBound() && Delivery == EDelivery::Record && (IsReportable(PendingEvent) || !Reports.IsEmpty())) {
+        if (auto *Record = LW->GetCausalFabric()) PendingEvent.Claim = Record->OpenWitnessClaim();
+    }
     if (Delivery == EDelivery::WitnessesOnly) {
         // Witnesses can react immediately. Combat publishes the totals only when the incident closes.
         auto *Record = LW->GetCausalFabric();
         if (!Record || !Grid || !Grid->IsValidCoord(EventCell)) return;
         Record->PrepareEvent(WorldEvent, &PendingEvent.WitnessRadius);
-    } else if (!LW->SubmitWorldEvent(WorldEvent, &PendingEvent.WitnessRadius)) {
+    } else if (!LW->SubmitWorldEvent(WorldEvent, &PendingEvent.WitnessRadius, nullptr, &PendingEvent.Claim)) {
         return;
     }
     if (Action.ActionTag != TAG_LIVINGWORLD_ACTION_PUBLIC_DEFENSE) {
@@ -254,6 +253,7 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
     } else {
         for (FMythicPendingActionEvent &Report : Reports) {
             Report.WorldEvent = WorldEvent;
+            Report.Claim = PendingEvent.Claim;
             Report.WitnessRadius = PendingEvent.WitnessRadius;
             if (Report.bProjectWitnessReactions) {
                 AddViolenceDecision(Report, true);
@@ -303,7 +303,8 @@ void UMythicActionEventSubsystem::RecordViolenceDecision(const FMythicActionEven
 }
 
 void UMythicActionEventSubsystem::EnqueuePendingAction(FMythicPendingActionEvent Event) {
-    if (PendingEvents.Num() >= MaxPendingActions) {
+    if (PendingActionLimit <= 0) return;
+    if (PendingEvents.Num() >= PendingActionLimit) {
         const FMythicPendingActionEvent &Dropped = PendingEvents[0];
         if (Dropped.DefenseFaction.IsValid()) {
             if (auto *Threats = GetWorld()->GetSubsystem<UMythicPublicThreatSubsystem>()) {
@@ -317,6 +318,8 @@ void UMythicActionEventSubsystem::EnqueuePendingAction(FMythicPendingActionEvent
         DroppedCrime.ViolatedFaction = Dropped.Jurisdiction;
         DroppedCrime.WorldTime = Dropped.WorldEvent.WorldTime;
         ResolveCrimeReport(DroppedCrime, EMythicViolenceReportOutcome::Rejected);
+        if (Dropped.bAwaitingPawn && --WaitingForPawn == 0) ReleaseWaiters();
+        if (UnboundClaims > 0) --UnboundClaims;
         PendingEvents.RemoveAt(0, 1, EAllowShrinking::No);
     }
     PendingEvents.Add(MoveTemp(Event));
@@ -423,7 +426,7 @@ void UMythicActionEventSubsystem::ResolveCrimeReport(
     }
 }
 
-void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime) {
+void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime, const FMythicWitnessClaim &Claim) {
     if (!GetWorld() || GetWorld()->GetNetMode() == NM_Client) {
         return;
     }
@@ -481,7 +484,7 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime) {
            static_cast<int32>(Crime.ViolatedFaction.Index), static_cast<int32>(Crime.DirectWitnessCount),
            static_cast<int32>(Crime.bVictimReported));
 
-    if (UMythicLivingWorldSubsystem *LW = ResolveLivingWorld()) {
+    if (UMythicLivingWorldSubsystem *LW = LivingWorldSubsystem.Get()) {
         FMythicWorldEvent Event;
         Event.Cell = Crime.Cell;
         Event.IncidentId = Crime.IncidentId;
@@ -498,7 +501,7 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime) {
         Event.Significance = 1.0f;
         Event.MoralVector = Crime.ActionMoralVector;
         Event.CategoryFlags = EMythicEventCategory::Crime;
-        LW->SubmitWorldEvent(Event);
+        LW->SubmitWorldEvent(Event, nullptr, nullptr, &Claim);
     }
 }
 
@@ -524,6 +527,103 @@ bool UMythicActionEventSubsystem::ClaimGuardDispatch(const FMythicCrimeRecord &C
     }
     Confirmation->bGuardDispatchClaimed = true;
     return true;
+}
+
+void UMythicActionEventSubsystem::InstallWitnessClaims(TArray<FMythicPendingActionEvent> &&Restored) {
+    if (auto *Threats = GetWorld()->GetSubsystem<UMythicPublicThreatSubsystem>()) {
+        for (const auto &Event : PendingEvents) {
+            if (Event.DefenseFaction.IsValid()) Threats->DiscardDefenseWitnessPass(Event);
+        }
+    }
+    ReleaseWaiters();
+    PendingEvents = MoveTemp(Restored);
+    UnboundClaims = PendingEvents.Num();
+    PendingWitnessResults.Reset();
+    CrimeReports.PendingReports.Reset();
+    RecentCrimeIncidents.Reset();
+    RecentViolenceDecisions.Reset();
+    RecentFactionLawDecisions.Reset();
+    ConfirmedCrimes.Reset();
+    ConfirmationOrder.Reset();
+    NextExpiredConfirmationIndex = 0;
+}
+
+void UMythicActionEventSubsystem::RebindWitnessClaims() {
+    if (!UnboundClaims) return;
+    // Checkpoint installation precedes the new identity bindings. Resolve only the first restored batch.
+    auto *Players = GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>();
+    const auto *Presentations = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
+    for (int32 Index = 0; Index < FMath::Min(PendingEvents.Num(), UnboundClaims); ++Index) {
+        auto &Event = PendingEvents[Index];
+        if (Players) Event.Perpetrator = Players->GetPawnForKey(Event.PerpPlayerKey);
+        Event.bAwaitingPawn = IsViolentCrime(Event.CrimeKind) && !Event.Perpetrator.IsValid();
+        if (Event.bAwaitingPawn) ++WaitingForPawn;
+        FMythicEntityPresentationInstance Instance;
+        if (Presentations && Presentations->FindAuthorityInstance(Event.SubjectEntityId, Instance)) {
+            if (auto *View = Presentations->ResolvePresentationComponent(Instance)) {
+                Event.Victim = View->GetOwner();
+            }
+        }
+    }
+    UnboundClaims = 0;
+    if (WaitingForPawn) {
+        if (Players) Players->OnPawnAvailable.AddUObject(this, &ThisClass::ResumeWitnessClaims);
+        ExpireWitnessClaims();
+    }
+}
+
+void UMythicActionEventSubsystem::ResumeWitnessClaims(const FString &PlayerKey, APawn *Pawn) {
+    for (auto &Row : PendingEvents) {
+        if (Row.bAwaitingPawn && Row.PerpPlayerKey == PlayerKey) {
+            Row.Perpetrator = Pawn;
+            Row.bAwaitingPawn = false;
+            --WaitingForPawn;
+        }
+    }
+    if (!WaitingForPawn) ReleaseWaiters();
+}
+
+void UMythicActionEventSubsystem::ExpireWitnessClaims() {
+    WitnessDeadline = 0;
+    auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    const double Now = Clock->GetWorldTime();
+    const double Window = GetDefault<UMythicClockSettings>()->BeliefWindowSeconds;
+    double Next = MAX_dbl;
+    for (auto &Row : PendingEvents) {
+        if (!Row.bAwaitingPawn) continue;
+        const double End = Row.WorldEvent.WorldTime + Window;
+        if (End > Now) {
+            Next = FMath::Min(Next, End);
+        } else {
+            Row.bFullyProcessed = true;
+            Row.bAwaitingPawn = false;
+            --WaitingForPawn;
+        }
+    }
+    FlushProcessedEvents();
+    if (WaitingForPawn) {
+        WitnessDeadline = Clock->ScheduleAt(Next, FSimpleDelegate::CreateUObject(this, &ThisClass::ExpireWitnessClaims));
+    } else {
+        ReleaseWaiters();
+    }
+}
+
+void UMythicActionEventSubsystem::ReleaseWaiters() {
+    if (auto *Players = GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>()) {
+        Players->OnPawnAvailable.RemoveAll(this);
+    }
+    if (WitnessDeadline) {
+        if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) Clock->Cancel(WitnessDeadline);
+        WitnessDeadline = 0;
+    }
+    WaitingForPawn = 0;
+}
+
+void UMythicActionEventSubsystem::Deinitialize() {
+    ReleaseWaiters();
+    PendingEvents.Reset();
+    LivingWorldSubsystem = nullptr;
+    Super::Deinitialize();
 }
 
 void UMythicActionEventSubsystem::FlushProcessedEvents() {
@@ -554,11 +654,11 @@ void UMythicActionEventSubsystem::FlushProcessedWitnessResults() {
 }
 
 FMythicCellCoord UMythicActionEventSubsystem::ResolveActorCell(const AActor *Actor) const {
-    if (!Actor || !ResolveLivingWorld()) {
+    if (!Actor || !LivingWorldSubsystem.Get()) {
         return FMythicCellCoord(0, 0);
     }
 
-    const UMythicTerritoryGrid *Grid = ResolveLivingWorld()->GetTerritoryGrid();
+    const UMythicTerritoryGrid *Grid = LivingWorldSubsystem.Get()->GetTerritoryGrid();
     if (!Grid) {
         return FMythicCellCoord(0, 0);
     }
@@ -576,17 +676,6 @@ FMythicFactionId UMythicActionEventSubsystem::ResolveActorFaction(const AActor *
     return FMythicFactionId();
 }
 
-UMythicLivingWorldSubsystem *UMythicActionEventSubsystem::ResolveLivingWorld() const {
-    if (LivingWorldSubsystem) {
-        return LivingWorldSubsystem;
-    }
-    UMythicActionEventSubsystem *Self = const_cast<UMythicActionEventSubsystem *>(this);
-    if (const UWorld *World = GetWorld()) {
-        Self->LivingWorldSubsystem = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
-    }
-    return LivingWorldSubsystem;
-}
-
 void UMythicActionEventSubsystem::RecordDeed(const AActor *Perpetrator, const FGameplayTag &ActionTag) const {
     if (!Perpetrator || !ActionTag.IsValid()) {
         return;
@@ -602,7 +691,7 @@ void UMythicActionEventSubsystem::RecordDeed(const AActor *Perpetrator, const FG
         return;
     }
 
-    const UMythicLivingWorldSubsystem *LW = ResolveLivingWorld();
+    const UMythicLivingWorldSubsystem *LW = LivingWorldSubsystem.Get();
     const UMythicLivingWorldSettings *Settings = LW ? LW->GetSettings() : nullptr;
     if (!Settings) {
         return;

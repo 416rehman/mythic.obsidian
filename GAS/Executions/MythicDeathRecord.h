@@ -40,7 +40,7 @@ struct MYTHIC_API FMythicDeathRecord {
         : VictimId(Victim), VictimFaction(Faction), VictimRole(Role), Cell(At), bAffectsFaction(bAffects) {}
 
     static void Resolve(UMythicLifeComponent &Life, AActor *Killer);
-    bool Publish(UMythicLivingWorldSubsystem &Living);
+    bool Publish(UMythicLivingWorldSubsystem &Living, const FMythicWitnessClaim *Claim = nullptr);
 
 private:
     void Settle(UMythicLifeComponent &Life, AActor *Killer);

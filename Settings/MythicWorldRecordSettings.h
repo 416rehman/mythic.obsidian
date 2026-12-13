@@ -65,6 +65,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Chronicle", meta = (ClampMin = "1"))
     int32 ChronicleLimit;
 
+    /** Unfinished actions per world, from 1 to 65,535. Raise to tolerate longer witness backlogs and larger saves, or lower to discard the oldest review sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Witnesses", meta = (ClampMin = "1", ClampMax = "65535"))
+    int32 PendingActionLimit;
+
     using FRuleTable = TMap<FGameplayTag, FMythicResolvedRecordRule>;
     const TSharedPtr<const FRuleTable> &GetRules() const;
     FMythicMoralAction MoralVector(FGameplayTag Tag) const;

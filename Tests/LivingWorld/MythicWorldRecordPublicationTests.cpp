@@ -1,4 +1,6 @@
 #include "GAS/Executions/MythicDeathRecord.h"
+#include "Settings/MythicWorldRecordSettings.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 
@@ -369,6 +371,93 @@ bool FMythicWorldRecordTerminalRetentionTest::RunTest(const FString &Parameters)
     const auto Replacement = Restored->AllocateEntityIdentity(GetTypeHash(Definition), ESource::Encounter);
     TestTrue(TEXT("a new person with the same name seed has a fresh identity"),
              Replacement.IsValid() && Replacement != Known && !Restored->IsPermaDead(Replacement));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicWorldRecordWitnessParentTest,
+    "Mythic.WorldRecord.WitnessParentAfterRestore",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicWorldRecordWitnessParentTest::RunTest(const FString &Parameters) {
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    UWorld *World = Game->GetWorld();
+    if (!TestTrue(TEXT("the authority world starts"), World && World->SetGameMode(FURL()))) return false;
+    World->InitializeActorsForPlay(FURL());
+    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Actions = World->GetSubsystem<UMythicActionEventSubsystem>();
+    auto *Record = Living ? Living->GetCausalFabric() : nullptr;
+    if (!TestTrue(TEXT("real world, record and law owners"),
+                  Actions && Record && Living->IsSystemActive() && Living->GetFactionDatabase())) return false;
+
+    FMythicActionEvent Theft;
+    Theft.ActionTag = TAG_LIVINGWORLD_ACTION_THEFT_STEAL;
+    Theft.OverrideCell = FMythicCellCoord();
+    Theft.PerpPlayerKey = FGuid::NewGuid().ToString();
+    Living->GetFactionDatabase()->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &) {
+        if (!Theft.CrimeJurisdictionOverride.IsValid()) Theft.CrimeJurisdictionOverride = Id;
+    });
+    if (!TestTrue(TEXT("an authored jurisdiction exists"), Theft.CrimeJurisdictionOverride.IsValid())) return false;
+    const auto Save = [&] (TArray<uint8> &Bytes) {
+        Bytes.Reset();
+        FMemoryWriter Writer(Bytes);
+        Living->SaveLivingWorld(Writer);
+        return !Writer.IsError() && !Bytes.IsEmpty();
+    };
+    auto &Pending = Actions->GetPendingEvents();
+    Actions->SubmitAction(Theft);
+    TArray<uint8> Bytes;
+    if (!TestTrue(TEXT("the writer assigns the claim its incident id"), Save(Bytes)
+                  && !Pending.IsEmpty() && Pending.Last().Claim.IsBound())) return false;
+    const FGuid Incident = Pending.Last().IncidentId;
+    const auto Source = Record->GetRecentEvents(1);
+    if (!TestTrue(TEXT("the source is a real retained theft"), !Source.IsEmpty() && Source[0].IncidentId == Incident)) return false;
+    const uint32 Root = Source[0].EventId;
+    for (int32 Index = 0; Index < Living->GetSettings()->FabricCapacity; ++Index) {
+        FMythicWorldEvent Event;
+        Event.EventTag = TAG_LIVINGWORLD_EVENT_DIPLOMACY_SHIFT;
+        Event.CategoryFlags = EMythicEventCategory::Diplomacy;
+        Event.Cell = Theft.OverrideCell;
+        if (!Living->SubmitWorldEvent(Event)) return false;
+    }
+    if (!TestTrue(TEXT("the claim survives eviction without retaining the hot row"),
+                  Save(Bytes) && !Record->GetEvent(Root).IsSet())) return false;
+    Pending.Last().bFullyProcessed = true;
+    Actions->FlushProcessedEvents();
+    TestTrue(TEXT("no-witness review releases the pending claim"), Pending.IsEmpty());
+    {
+        FMemoryReader Reader(Bytes);
+        Living->LoadLivingWorld(Reader);
+        if (!TestTrue(TEXT("restore replaces the queue with the saved review"),
+                      !Reader.IsError() && Pending.Num() == 1 && Pending[0].IncidentId == Incident && Pending[0].Claim.IsBound())) return false;
+    }
+    FMythicCrimeRecord Crime;
+    Crime.IncidentId = Pending[0].IncidentId;
+    Crime.Kind = Pending[0].CrimeKind;
+    Crime.PerpPlayerKey = Pending[0].PerpPlayerKey;
+    Crime.ViolatedFaction = Pending[0].Jurisdiction;
+    Crime.ActionTag = Pending[0].WorldEvent.EventTag;
+    Crime.WorldTime = Pending[0].WorldEvent.WorldTime;
+    Crime.Cell = Pending[0].WorldEvent.Cell;
+    Crime.DirectWitnessCount = 1;
+    Actions->ConfirmCrime(MoveTemp(Crime), Pending[0].Claim);
+    Pending[0].bFullyProcessed = true;
+    Actions->FlushProcessedEvents();
+    if (!TestTrue(TEXT("confirmation drained the only pending claim"), Pending.IsEmpty() && Save(Bytes))) return false;
+    const auto Confirmation = Record->GetRecentEvents(1);
+    TestTrue(TEXT("the ruling names the exact pre-wrap parent in the restored world"),
+             !Confirmation.IsEmpty() && Confirmation[0].IncidentId == Incident && Confirmation[0].ParentEventId == Root);
+    const int32 Limit = GetDefault<UMythicWorldRecordSettings>()->PendingActionLimit;
+    for (int32 Index = 0; Index <= Limit; ++Index) Actions->SubmitAction(Theft);
+    if (!TestEqual(TEXT("the queue stays at the configured limit"), Pending.Num(), Limit)) return false;
+    const FGuid OldestRetained = Pending[0].IncidentId;
+    if (!TestTrue(TEXT("the bounded batch saves"), Save(Bytes))) return false;
+    FMemoryReader AfterDiscard(Bytes);
+    Living->LoadLivingWorld(AfterDiscard);
+    TestTrue(TEXT("restore cannot resurrect an overflow discard"), !AfterDiscard.IsError()
+             && Pending.Num() == Limit && Pending[0].IncidentId == OldestRetained);
     return true;
 }
 

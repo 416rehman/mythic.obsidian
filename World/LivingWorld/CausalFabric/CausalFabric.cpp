@@ -1,4 +1,8 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "Engine/World.h"
+#include "Settings/MythicWorldRecordSettings.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Events/ActionEventSubsystem.h"
 
 #include <atomic>
 #include <climits>
@@ -470,7 +474,7 @@ void UMythicCausalFabric::Initialize(int32 InCapacity) {
     ResetIntake();
 }
 
-uint32 UMythicCausalFabric::AppendEvent(const FMythicWorldEvent &Event) {
+uint32 UMythicCausalFabric::AppendEvent(const FMythicWorldEvent &Event, const FMythicWitnessClaim *Claim) {
     auto &Writer = Publication->BeginWrite();
     if (Writer.Newest == MAX_uint32 || Event.ParentEventId > Writer.Newest) {
         return 0;
@@ -486,14 +490,17 @@ uint32 UMythicCausalFabric::AppendEvent(const FMythicWorldEvent &Event) {
     }
     if (Event.IncidentId.IsValid()) {
         const uint32 NextId = Writer.Newest + 1;
+        uint32 *Receipt = Claim ? Claim->Root.Get() : nullptr;
+        const uint32 Parent = Receipt && *Receipt ? *Receipt : Event.ParentEventId;
         auto &Link = Publication->IncidentRoots.FindOrAdd(Event.IncidentId,
-            FMythicWorldRecordPublication::FIncidentLink{Event.ParentEventId ? Event.ParentEventId : NextId, NextId});
+            FMythicWorldRecordPublication::FIncidentLink{Parent ? Parent : NextId, NextId});
         Link.Latest = NextId;
         FMythicWorldEvent Linked = Event;
         if (Link.Root != NextId && !Linked.ParentEventId) {
             Linked.ParentEventId = Link.Root;
         }
         Publication->Append(Writer, Linked);
+        if (Receipt) *Receipt = Link.Root;
     } else {
         Publication->Append(Writer, Event);
     }
@@ -739,6 +746,48 @@ void SerializeSummaries(FArchive &Ar, MythicWorldRecord::FSummaries &Rows, uint3
     }
 }
 
+void SerializeWitnessClaims(FArchive &Ar, TArray<FMythicPendingActionEvent> &Rows, uint32 Newest) {
+    if (Rows.Num() > MAX_uint16) {
+        Ar.SetError();
+        return;
+    }
+    uint16 Count = static_cast<uint16>(Rows.Num());
+    Ar << Count;
+    if (Ar.IsLoading()) {
+        if (Ar.IsError() || Count > GetDefault<UMythicWorldRecordSettings>()->PendingActionLimit) {
+            Ar.SetError();
+            return;
+        }
+        Rows.SetNum(Count);
+    }
+    for (auto &Row : Rows) {
+        auto &Event = Row.WorldEvent;
+        SerializeWorldRecordEvent(Ar, Event);
+        Ar << Row.CrimeKind << Row.ViolenceDisposition << Row.Jurisdiction.Index << Row.IncidentLocation;
+        Ar << Row.bProjectWitnessReactions << Row.PerpPlayerKey << Row.WitnessRadius << Row.StealthPerceptionScale;
+        if (Ar.IsError() || !Event.IncidentId.IsValid() || !Event.ParentEventId || Event.ParentEventId > Newest
+            || Event.ActionCategory >= EMythicActionCategory::COUNT || !Event.EventTag.IsValid()
+            || !FMath::IsFinite(Event.WorldTime) || Event.WorldTime < 0.0 || !FMath::IsFinite(Event.Significance)
+            || !FMath::IsFinite(Event.HealthLost) || Event.HealthLost < 0.0 || Row.IncidentLocation.ContainsNaN()
+            || !FMath::IsFinite(Row.WitnessRadius) || Row.WitnessRadius < 0.f
+            || !FMath::IsFinite(Row.StealthPerceptionScale) || Row.StealthPerceptionScale < 0.f
+            || Row.CrimeKind == EMythicCrimeKind::None || Row.CrimeKind > EMythicCrimeKind::Assault
+            || Row.ViolenceDisposition > EMythicViolenceDisposition::DefenseOfOthers
+            || !Row.Jurisdiction.IsValid() || Row.PerpPlayerKey.IsEmpty()) {
+            Ar.SetError();
+            return;
+        }
+        for (float Moral : Event.MoralVector.AxisValues) {
+            if (!FMath::IsFinite(Moral)) {
+                Ar.SetError();
+                return;
+            }
+        }
+        Row.IncidentId = Event.IncidentId;
+        Row.SubjectEntityId = Event.VictimEntityId;
+    }
+}
+
 void SerializeHistory(FArchive &Ar, MythicWorldRecord::FHistory &History, uint32 Newest) {
     SerializeSummaries(Ar, History.Totals, 0, History.Through);
     for (auto &Cursor : History.Cursors) {
@@ -756,6 +805,7 @@ struct FMythicWorldRecordRestore {
     uint32 Capacity = 0;
     MythicWorldRecord::FHistory History;
     TArray<FMythicWorldEvent> Events;
+    TArray<FMythicPendingActionEvent> Claims;
 };
 
 void UMythicCausalFabric::Serialize(FArchive &Ar) {
@@ -781,6 +831,21 @@ bool UMythicCausalFabric::CaptureCheckpoint(FCheckpoint &Pending) {
     // The publication cursor belongs to the live page chain. Only the folded rows cross threads.
     Pending->History.NextPage = nullptr;
     View->CopyRange(View->Newest - View->Count(), View->Count(), Pending->Events);
+    if (const auto *Actions = UWorld::GetSubsystem<UMythicActionEventSubsystem>(GetBoundWorld())) {
+        const auto *Living = Actions->LivingWorldSubsystem.Get();
+        if (Living && Living->GetCausalFabric() == this) {
+            // The worker has drained every accepted row. Unpublished attacks have no parent id to preserve.
+            for (const auto &Row : Actions->PendingEvents) {
+                if (Row.bFullyProcessed || !Row.Claim.Root || !*Row.Claim.Root || Row.DefenseFaction.IsValid()
+                    || Row.CrimeKind == EMythicCrimeKind::None || !Row.Jurisdiction.IsValid() || Row.PerpPlayerKey.IsEmpty()) continue;
+                auto &Saved = Pending->Claims.Add_GetRef(Row);
+                Saved.WorldEvent.ParentEventId = *Row.Claim.Root;
+                Saved.Claim = {};
+                Saved.Perpetrator.Reset();
+                Saved.Victim.Reset();
+            }
+        }
+    }
     return true;
 }
 
@@ -799,6 +864,7 @@ void UMythicCausalFabric::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
         uint32 Newest = Pending->History.Through + static_cast<uint32>(Pending->Events.Num());
         Ar << Pending->Capacity << Newest;
         SerializeHistory(Ar, Pending->History, Newest);
+        if (!Ar.IsError()) SerializeWitnessClaims(Ar, Pending->Claims, Newest);
         for (auto &Event : Pending->Events) {
             if (Ar.IsError()) break;
             SerializeWorldRecordEvent(Ar, Event);
@@ -821,6 +887,8 @@ void UMythicCausalFabric::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
     }
     Pending = MakeShared<FMythicWorldRecordRestore>();
     Pending->Capacity = Capacity;
+    SerializeWitnessClaims(Ar, Pending->Claims, Newest);
+    if (Ar.IsError()) return;
     Pending->Events.Reserve(Newest - History.Through);
     for (uint32 Row = History.Through; Row < Newest; ++Row) {
         auto &Event = Pending->Events.AddDefaulted_GetRef();
@@ -829,6 +897,15 @@ void UMythicCausalFabric::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
         if (Ar.IsError() || !bRetained || Event.ParentEventId > Row || !FMath::IsFinite(Event.WorldTime) || Event.WorldTime < 0.0
             || !FMath::IsFinite(Event.HealthLost) || Event.HealthLost < 0.
             || Event.ActionCategory >= EMythicActionCategory::COUNT || !FMath::IsFinite(Event.Significance)) {
+            Ar.SetError();
+            return;
+        }
+    }
+    for (const auto &Claim : Pending->Claims) {
+        const uint32 Root = Claim.WorldEvent.ParentEventId;
+        if (Root <= History.Through) continue;
+        const auto &Parent = Pending->Events[Root - History.Through - 1];
+        if (Parent.ParentEventId || Parent.IncidentId != Claim.IncidentId) {
             Ar.SetError();
             return;
         }
@@ -843,4 +920,15 @@ void UMythicCausalFabric::InstallCheckpoint(FCheckpoint &&Pending) {
     for (const auto &Event : Pending->Events) Publication->Append(Restored, Event);
     Publication->Restore(Restored, MoveTemp(Pending->History));
     ResetIntake();
+    if (auto *Actions = UWorld::GetSubsystem<UMythicActionEventSubsystem>(GetBoundWorld())) {
+        const auto *Living = Actions->LivingWorldSubsystem.Get();
+        if (Living && Living->GetCausalFabric() == this) {
+            for (auto &Row : Pending->Claims) {
+                Row.Claim = OpenWitnessClaim();
+                *Row.Claim.Root = Row.WorldEvent.ParentEventId;
+                Row.WorldEvent.ParentEventId = 0;
+            }
+            Actions->InstallWitnessClaims(MoveTemp(Pending->Claims));
+        }
+    }
 }

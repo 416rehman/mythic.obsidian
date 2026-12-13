@@ -22,6 +22,7 @@ struct MYTHIC_API FMythicActionEvent {
     UPROPERTY()
     TWeakObjectPtr<AActor> Victim;
 
+    FMythicWitnessClaim Claim;
     FMythicMoralAction MoralVector;
 
     /** Gameplay tag describing the action (e.g. "Action.Combat.MeleeKill") */
@@ -127,6 +128,7 @@ struct FMythicWitnessResult {
 
 struct FMythicPendingActionEvent {
     FMythicWorldEvent WorldEvent;
+    FMythicWitnessClaim Claim;
 
     FGuid IncidentId;
     FMythicEntityId SubjectEntityId;
@@ -141,6 +143,7 @@ struct FMythicPendingActionEvent {
     int32 WitnessesProcessed = 0;
 
     bool bFullyProcessed = false;
+    bool bAwaitingPawn = false;
     bool bProjectWitnessReactions = true;
 
     FString PerpPlayerKey;

@@ -58,6 +58,7 @@ bool CanSeeIncident(UWorld &World, const AMythicNPCCharacter *Witness, const FMy
     const AActor *Perpetrator = PendingEvent.Perpetrator.Get();
     const AActor *Victim = PendingEvent.Victim.Get();
     if (!IsValid(Witness) || Witness->IsHidden() || Witness == Perpetrator || Witness == Victim
+        || (PendingEvent.SubjectEntityId.IsValid() && Witness->GetNPCDataRef().EntityId == PendingEvent.SubjectEntityId)
         || (Witness->LifeComponent && Witness->LifeComponent->IsDead())) {
         return false;
     }
@@ -261,10 +262,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
         return;
     }
 
-    TArray<FMythicPendingActionEvent> &PendingEvents = ActionSub->GetPendingEvents();
-    if (PendingEvents.Num() == 0) {
-        return;
-    }
+    if (!ActionSub->HasRunnableReviews()) return;
 
 
     UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
@@ -272,6 +270,9 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
         return;
     }
 
+    ActionSub->RebindWitnessClaims();
+    if (!ActionSub->HasRunnableReviews()) return;
+    auto &PendingEvents = ActionSub->GetPendingEvents();
     const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
     if (!Settings) {
         return;
@@ -317,7 +318,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
         }
     }
     if (!PendingEvents.ContainsByPredicate([](const FMythicPendingActionEvent &Event) {
-            return !Event.bFullyProcessed && !Event.DefenseFaction.IsValid();
+            return !Event.bFullyProcessed && !Event.bAwaitingPawn && !Event.DefenseFaction.IsValid();
         })) {
         ActionSub->FlushProcessedEvents();
         return;
@@ -333,7 +334,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
     });
 
     for (FMythicPendingActionEvent &PendingEvent : PendingEvents) {
-        if (PendingEvent.bFullyProcessed || PendingEvent.DefenseFaction.IsValid()) {
+        if (PendingEvent.bFullyProcessed || PendingEvent.bAwaitingPawn || PendingEvent.DefenseFaction.IsValid()) {
             continue;
         }
         if (WitnessBudget <= 0) {
@@ -367,7 +368,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
         }
         if (bViolenceCrime && !PendingEvent.bProjectWitnessReactions) {
             if (Crime.DirectWitnessCount > 0) {
-                ActionSub->ConfirmCrime(MoveTemp(Crime));
+                ActionSub->ConfirmCrime(MoveTemp(Crime), PendingEvent.Claim);
             }
             PendingEvent.bFullyProcessed = true;
             continue;
@@ -467,7 +468,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
         }
 
         if (Crime.DirectWitnessCount > 0) {
-            ActionSub->ConfirmCrime(MoveTemp(Crime));
+            ActionSub->ConfirmCrime(MoveTemp(Crime), PendingEvent.Claim);
         }
         PendingEvent.bFullyProcessed = true;
     }

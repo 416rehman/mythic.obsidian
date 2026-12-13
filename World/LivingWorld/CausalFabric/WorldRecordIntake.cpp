@@ -1,5 +1,6 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 
+#include <climits>
 #include "Containers/Deque.h"
 #include "Containers/SpscQueue.h"
 #include "Engine/World.h"
@@ -7,7 +8,18 @@
 #include "World/Clock/MythicClockSubsystem.h"
 
 struct FMythicWorldRecordIntake {
+    struct FReceiptPage {
+        uint32 Roots[sizeof(uint64) * CHAR_BIT] = {};
+    };
+    struct FStamp {
+        int32 EventIndex;
+        FMythicWitnessClaim Claim;
+    };
+    TSharedPtr<FReceiptPage, ESPMode::ThreadSafe> Page;
+    uint32 Next = 0;
+
     struct FFrame {
+        TArray<FStamp> Stamps;
         TArray<FMythicWorldEvent> Events;
         TArray<FMythicPopulationCommand> Commands;
         double Time = 0.0;
@@ -94,7 +106,24 @@ void UMythicCausalFabric::PrepareEvent(FMythicWorldEvent &Event, float *OutWitne
     }
 }
 
-uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death, float SignificanceScale) {
+UWorld *UMythicCausalFabric::GetBoundWorld() const {
+    return Intake ? Intake->World : nullptr;
+}
+
+FMythicWitnessClaim UMythicCausalFabric::OpenWitnessClaim() {
+    check(IsInGameThread());
+    // Unrelated world events stay plain rows. Only the sparse review queue shares a page with the writer.
+    if (!Intake->Page || Intake->Next == UE_ARRAY_COUNT(Intake->Page->Roots)) {
+        Intake->Page = MakeShared<FMythicWorldRecordIntake::FReceiptPage, ESPMode::ThreadSafe>();
+        Intake->Next = 0;
+    }
+    FMythicWitnessClaim Claim;
+    Claim.Root = TSharedPtr<uint32, ESPMode::ThreadSafe>(Intake->Page, &Intake->Page->Roots[Intake->Next++]);
+    return Claim;
+}
+
+uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death,
+                                    float SignificanceScale, const FMythicWitnessClaim *Claim) {
     const bool bFrame = IsInGameThread() && Intake->World;
     PrepareEvent(Event, OutWitnessRadius, SignificanceScale);
     if (Death && bFrame) {
@@ -107,11 +136,14 @@ uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRa
         return 0;
     }
     if (bFrame) {
+        if (Claim && Claim->IsBound()) {
+            Intake->Frame.Stamps.Add({Intake->Frame.Events.Num(), *Claim});
+        }
         Intake->Frame.Events.Add(Event);
         Intake->Frame.Time = Event.WorldTime;
         return 0;
     }
-    return AppendEvent(Event);
+    return AppendEvent(Event, Claim);
 }
 
 void UMythicCausalFabric::QueueTransfer(int32 SettlementId, FMythicFactionId Governor) {
@@ -158,9 +190,13 @@ void UMythicCausalFabric::BeginSimulationTick(TOptional<double> Due) {
             break;
         }
         auto Input = Intake->Ready.Dequeue();
-        for (const FMythicWorldEvent &Event : Input->Events) {
-            AppendEvent(Event);
+        int32 Next = 0;
+        for (const auto &Stamp : Input->Stamps) {
+            while (Next < Stamp.EventIndex) AppendEvent(Input->Events[Next++]);
+            AppendEvent(Input->Events[Next++], &Stamp.Claim);
         }
+        while (Next < Input->Events.Num()) AppendEvent(Input->Events[Next++]);
+        Input->Stamps.Reset();
         Input->Events.Reset();
         if (Input->Commands.IsEmpty()) {
             Intake->Recycled.Enqueue(MoveTemp(*Input));
