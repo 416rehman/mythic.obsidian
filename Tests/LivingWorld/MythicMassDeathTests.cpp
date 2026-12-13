@@ -129,7 +129,7 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
     Request.Purpose = EMythicPedPurpose::Ecology;
     Request.Cell = Living->GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
     for (const auto& [Id, Kind] : Living->GetCreatureSpeciesRows()) {
-        if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetCreatureAggressionMatrix().Hunts(Id)) {
+        if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetKindRelations().Hunts(Living->GetKindRelations().FromSource(Id))) {
             Request.Species = Kind->SpeciesTag;
             break;
         }

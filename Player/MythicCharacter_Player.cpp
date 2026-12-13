@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MythicCharacter_Player.h"
+#include "Settings/MythicIdentitySettings.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "Input/MythicTraversalComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -337,7 +338,7 @@ void AMythicCharacter_Player::TryActivateEntityPresentation() {
     SafeIdentity.PublicKindTag =
         MythicEntityPresentationTags::EntityKindPlayer;
     if (!EntityPresentationComponent->AuthorityPrepareEmbodiment(
-            EntityId, SafeIdentity)) {
+            EntityId, SafeIdentity, UMythicIdentitySettings::Get().RoleKind)) {
         return;
     }
     EntityPresentationComponent->AuthorityBindAbilitySystem(

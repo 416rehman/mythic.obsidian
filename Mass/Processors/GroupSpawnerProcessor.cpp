@@ -295,7 +295,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                             EMythicEntityIdentityProvenance::DynamicGroup, D.Identity, FactionData.Population > 50, Seed)) {
                         continue;
                     }
-                    D.Identity.RoleTag = RM.RoleTag;
+                    LWS->GetRoleCatalog().Assign(D.Identity, RM.RoleTag);
 
                     D.Schedule.Phase = EMythicSchedulePhase::Social;
                     D.Schedule.HomeCell = CandidateCell;

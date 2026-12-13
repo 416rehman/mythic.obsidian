@@ -144,7 +144,9 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPre
 
     UCharacterMovementComponent *Movement = Player->GetCharacterMovement();
     auto Builder = Mass->GetMutableEntityManager().MakeEntityBuilder();
-    Builder.Add_GetRef<FMythicIdentityFragment>().EntityId = Id;
+    auto &Identity = Builder.Add_GetRef<FMythicIdentityFragment>();
+    Identity.EntityId = Id;
+    Identity.KindTag = Component->GetAuthorityKind();
     Builder.Add_GetRef<FCharacterMovementComponentWrapperFragment>().Component = Movement;
     Builder.Add_GetRef<FAgentRadiusFragment>().Radius = Player->GetCapsuleComponent()->GetScaledCapsuleRadius();
     Builder.Add_GetRef<FTransformFragment>().GetMutableTransform() = FTransform(Player->GetActorQuat(), Movement->GetActorNavLocation());

@@ -36,11 +36,8 @@ struct MYTHIC_API FMythicCreatureSpeciesRow : public FTableRowBase {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature")
     uint8 SpeciesId = 0;
 
-    /**
-     * Canonical Creature.Species.* identity used by codex, presentation, ecology, and authored rules. It is never an
-     * array index or localized string, and must be unique across the species table.
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature", meta = (Categories = "Creature.Species"))
+    /** Unique kind tag used for Mass, Decision and the bestiary. A child kind inherits its parent's relation rules. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity", meta = (Categories = "Npc.Kind"))
     FGameplayTag SpeciesTag;
 
     /** Player-facing localized species name used when the viewer has not learned an individual creature's name. */

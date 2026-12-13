@@ -227,7 +227,7 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
                 EMythicEntityIdentityProvenance::RouteTraveler, SpawnData.Identity, true)) {
             continue;
         }
-        SpawnData.Identity.RoleTag = bCaravan ? CaravanRole : PatrolRole;
+        LWS->GetRoleCatalog().Assign(SpawnData.Identity, bCaravan ? CaravanRole : PatrolRole);
 
         const FMythicCellCoord FirstStep = StepToward(Origin.Center, Dest.Center);
         SpawnData.Schedule.Phase = EMythicSchedulePhase::Work;

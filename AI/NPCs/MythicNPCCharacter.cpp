@@ -1,6 +1,7 @@
 
 
 #include "MythicNPCCharacter.h"
+#include "Settings/MythicIdentitySettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 #include "MythicNPCManager.h"
@@ -189,7 +190,7 @@ bool AMythicNPCCharacter::OnSpawnedFromPool(const struct FMythicNPCData &InNPCDa
 
     FMythicPublicIdentitySnapshot SafeIdentity;
     BuildDirectPublicIdentity(SafeIdentity);
-    if (!EntityPresentationComponent || !EntityPresentationComponent->AuthorityPrepareEmbodiment(NPCData.EntityId, SafeIdentity)) return false;
+    if (!EntityPresentationComponent || !EntityPresentationComponent->AuthorityPrepareEmbodiment(NPCData.EntityId, SafeIdentity, GetKindTag())) return false;
 
     const bool bActivated = ActivatePreparedEmbodiment();
     if (!bActivated) {
@@ -598,6 +599,10 @@ TArray<FGameplayTag> AMythicNPCCharacter::ResolveIndividualAffixes() const {
     return FMonsterAffixSelector::Select(EnemyTierInt, Danger, Budget, Pool, Rng);
 }
 
+FGameplayTag AMythicNPCCharacter::GetKindTag() const {
+    return UMythicIdentitySettings::Get().RoleKind;
+}
+
 void AMythicNPCCharacter::PublishIdentityTags() {
     if (!HasAuthority() || !AbilitySystemComponent) {
         return;
@@ -610,7 +615,7 @@ void AMythicNPCCharacter::PublishIdentityTags() {
     };
 
     PublishOnce(CreatureKind);
-    PublishOnce(GetCombatSpeciesTag());
+    PublishOnce(GetKindTag());
     PublishOnce(EnemyTier);
 
     // CodexBestiaryKey is the explicit override and the mapper reads it first. Without the type published too,
@@ -1811,7 +1816,7 @@ void AMythicNPCCharacter::TryActivateDirectEntityPresentation() {
     FMythicPublicIdentitySnapshot SafeIdentity;
     BuildDirectPublicIdentity(SafeIdentity);
     if (!EntityPresentationComponent->AuthorityPrepareEmbodiment(
-            EntityId, SafeIdentity)) {
+            EntityId, SafeIdentity, GetKindTag())) {
         UE_LOG(Myth, Warning,
                TEXT("Direct entity presentation could not prepare %s."),
                *GetNameSafe(this));
@@ -1976,7 +1981,7 @@ void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEn
             FMythicPublicIdentitySnapshot SafeIdentity;
             BuildMassPublicIdentity(*IdentityFrag, SafeIdentity);
             EntityPresentationComponent->AuthorityPrepareEmbodiment(
-                IdentityFrag->EntityId, SafeIdentity);
+                IdentityFrag->EntityId, SafeIdentity, IdentityFrag->KindTag);
         }
     }
 }

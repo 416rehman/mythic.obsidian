@@ -78,7 +78,7 @@ struct MYTHIC_API FMythicAuthoredSpawnAnchor {
     EMythicSpawnPointPurpose Purpose = EMythicSpawnPointPurpose::Any;
 
     /** Species this livestock anchor may host. Empty picks one local species. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (Categories = "Creature.Species"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (Categories = "Npc.Kind"))
     FGameplayTagContainer LivestockSpecies;
 
     /** Reachable scatter distance from this livestock anchor in centimeters. */

@@ -152,7 +152,6 @@ void UMythicLivingWorldSubsystem::OnWorldReady(const FActorsInitializedParams &P
     }
     if (!bAuthorityAssetsLoaded) {
         LoadCreatureEmbodiments();
-        LoadCreatureInteractions();
         PreloadResidentPossessions();
         bAuthorityAssetsLoaded = true;
     }
@@ -216,6 +215,7 @@ bool UMythicLivingWorldSubsystem::LoadSpawnCatalog() {
         return false;
     }
     Roles = MoveTemp(Compiled);
+    KindRelations = MoveTemp(Catalog.KindRelations);
     CreatureSpeciesRows = MoveTemp(Catalog.Species);
     CreatureSpeciesIds = MoveTemp(Catalog.SpeciesIds);
     CreaturePresentationRows = MoveTemp(Catalog.Presentation);
@@ -258,17 +258,6 @@ uint16 UMythicLivingWorldSubsystem::AllocateCreaturePackId() {
 
 const FMythicCreaturePresentationRow *UMythicLivingWorldSubsystem::FindCreaturePresentation(uint8 SpeciesId) const {
     return CreaturePresentationRows.FindRef(SpeciesId);
-}
-
-void UMythicLivingWorldSubsystem::LoadCreatureInteractions() {
-    TArray<const FMythicCreatureSpeciesRow *> Species;
-    CreatureSpeciesRows.GenerateValueArray(Species);
-    const auto *Developer = GetDefault<UMythicDeveloperSettings>();
-    CreatureAggressionMatrix.Build(Settings->CreatureAggressionMatrix.LoadSynchronous(), Species, Developer->CreatureInteractionRules);
-}
-
-FMythicCreatureInteraction UMythicLivingWorldSubsystem::GetCreatureInteraction(uint8 ObserverSpecies, uint8 TargetSpecies) const {
-    return CreatureAggressionMatrix.Get(ObserverSpecies, TargetSpecies);
 }
 
 static FMythicConditionFragment *FindBodyCondition(const FMassEntityView &View, const FMythicEntityId &Expected) {
@@ -324,15 +313,15 @@ bool UMythicLivingWorldSubsystem::ReadNpcNeeds(const FMassEntityView &View, cons
     } else {
         if (Values.Subject.IsValid()) return false;
         const auto *Creature = View.GetFragmentDataPtr<FMythicCreatureFragment>();
-        const auto Needs = FMythicMetabolism::Initial(Expected, Creature && CreatureAggressionMatrix.Hunts(Creature->SpeciesId));
+        const auto Needs = FMythicMetabolism::Initial(Expected, Creature && KindRelations.HuntsSource(Creature->SpeciesId));
         Hunger = Needs.Hunger(Elapsed);
         Thirst = Needs.Thirst(Elapsed);
     }
     return true;
 }
 
-FMythicCreatureEcologyState UMythicLivingWorldSubsystem::ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const {
-    FMythicCreatureEcologyState State;
+FMythicNpcEcologyState UMythicLivingWorldSubsystem::ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const {
+    FMythicNpcEcologyState State;
     State.Aggression = Actor.GetCurrentAggression();
     const UWorld *World = Actor.GetWorld();
     const auto &Expected = Actor.GetNPCDataRef().EntityId;
@@ -360,7 +349,7 @@ FMythicCreatureEcologyState UMythicLivingWorldSubsystem::ReadCreatureEcology(con
 bool UMythicLivingWorldSubsystem::RecordCreaturePredation(AMythicCreatureCharacter &Predator, const FMythicEntityId &Expected) {
     auto *ASC = LivingBodyASC(Predator, Expected);
     auto *World = GetWorld();
-    if (!World || Predator.GetWorld() != World || !ASC || !CreatureAggressionMatrix.Hunts(Predator.GetSpeciesId())) return false;
+    if (!World || Predator.GetWorld() != World || !ASC || !KindRelations.HuntsSource(Predator.GetSpeciesId())) return false;
     const auto Entity = Predator.GetMassSource();
     if (!Entity.IsSet() || FindEmbodiedActor(Entity) != &Predator || !FindBodyCondition(*World, Entity, Expected)) return false;
     const FGameplayEffectSpec Meal(GetDefault<UMythicGE_PredationMeal>(), ASC->MakeEffectContext(), 1.f);
@@ -436,7 +425,7 @@ void UMythicLivingWorldSubsystem::Deinitialize() {
     CreatureSpeciesIds.Reset();
     CreatureSpeciesRows.Reset();
     CreaturePresentationRows.Reset();
-    CreatureAggressionMatrix = {};
+    KindRelations = {};
     WildCreatureSpecies.Reset();
     DomesticCreatureSpecies.Reset();
     LoadedCreatureSpeciesTable = nullptr;

@@ -219,7 +219,7 @@ void UMythicCheatManager::MythSpawnPed(const FString &Options) {
     if (!ReadPedOptions(Text, Values, Error)
         || !ReadSpawnTag(Values, TEXT("role"), TEXT("NPC.Role."), Request.Role, Error)
         || !ReadSpawnTag(Values, TEXT("faction"), TEXT("Faction."), Request.Faction, Error)
-        || !ReadSpawnTag(Values, TEXT("species"), TEXT("Creature.Species."), Request.Species, Error)
+        || !ReadSpawnTag(Values, TEXT("species"), TEXT("Npc.Kind."), Request.Species, Error)
         || !ReadSpawnLocation(Values, *Controller, *Pawn, Request.Location, Error)) {
         UE_LOG(Myth, Warning, TEXT("MythSpawnPed: %s"), *Error);
         return;

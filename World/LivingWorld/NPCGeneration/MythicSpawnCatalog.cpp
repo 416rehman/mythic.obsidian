@@ -1,5 +1,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "Mass/Fragments/MythicMassFragments.h"
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
@@ -10,12 +11,18 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Engine/DataTable.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicIdentitySettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 
 namespace MythicPedFactory {
+void FRoleCatalog::Assign(FMythicIdentityFragment& Identity, FGameplayTag Role) const {
+    Identity.KindTag = Kind;
+    Identity.RoleTag = Role;
+}
+
 FString FRoleCatalog::Report() const {
     return FString::Printf(TEXT("Role catalog: %d/%d registered roles, %d definitions, %d possessions, %d distinct items, %d errors."),
         ByTag.Num(), RoleKeys, Definitions, Possessions, ItemAssets.Num(), Errors.Num());
@@ -23,6 +30,7 @@ FString FRoleCatalog::Report() const {
 
 FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, EAudit Audit) {
     FRoleCatalog Catalog;
+    Catalog.Kind = UMythicIdentitySettings::Get().RoleKind;
     auto* Manager = UAssetManager::GetIfInitialized();
     if (!Manager || !Factions || Factions->InitialFactions.IsEmpty()) {
         Catalog.Errors.Add(TEXT("Role selection requires the Asset Manager and authored factions."));
@@ -119,8 +127,9 @@ FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, EAudit Au
 FString FSpawnCatalog::Report() const {
     int32 Reachable = Domestic.Num();
     for (const auto& Pair : Wild) Reachable += Pair.Value.Num();
-    return FString::Printf(TEXT("Spawn catalog: %d/%d reachable kinds, %d embodied, %d/%d presentations, %d Mass providers, %d references, %d errors."),
-        Reachable, SpeciesRows, Embodied, Presentation.Num(), PresentationRows, Providers, References, Errors.Num());
+    return FString::Printf(TEXT("Spawn catalog: %d/%d reachable kinds, %d embodied, %d/%d presentations, %d Mass providers, %d references, %d/%d kind pairs, %d/%d rules, %d errors."),
+        Reachable, SpeciesRows, Embodied, Presentation.Num(), PresentationRows, Providers, References,
+        KindRelations.ResolvedPairs(), KindRelations.NumPairs(), KindRelations.UsedRules(), RelationRules, Errors.Num());
 }
 
 FSpawnCatalog CompileSpawnCatalog(const UDataTable* SpeciesTable, const UDataTable* PresentationTable, EAudit Audit) {
@@ -139,7 +148,6 @@ FSpawnCatalog CompileSpawnCatalog(const UDataTable* SpeciesTable, const UDataTab
     Catalog.Species.Reserve(Catalog.SpeciesRows);
     Catalog.SpeciesIds.Reserve(Catalog.SpeciesRows);
     Catalog.Presentation.Reserve(Catalog.PresentationRows);
-    FGameplayTagContainer Kinds;
     SpeciesTable->ForeachRow<FMythicCreatureSpeciesRow>(TEXT("Spawn definitions"),
         [&](FName Name, const FMythicCreatureSpeciesRow& Row) {
             if (!Row.SpeciesId || !Row.SpeciesTag.IsValid() || Catalog.Species.Contains(Row.SpeciesId)
@@ -150,7 +158,6 @@ FSpawnCatalog CompileSpawnCatalog(const UDataTable* SpeciesTable, const UDataTab
             }
             Catalog.Species.Add(Row.SpeciesId, &Row);
             Catalog.SpeciesIds.Add(Row.SpeciesTag, Row.SpeciesId);
-            Kinds.AddTag(Row.SpeciesTag);
             if (Row.Habitat == EMythicCreatureHabitat::Domestic && Row.DomesticAnimalsPerAnchor > 0) {
                 Catalog.Domestic.Add(&Row);
             } else if (Row.Habitat == EMythicCreatureHabitat::Wild && Row.Biome < EMythicBiome::COUNT
@@ -190,7 +197,7 @@ FSpawnCatalog CompileSpawnCatalog(const UDataTable* SpeciesTable, const UDataTab
             ++Catalog.References;
             if (Audit == EAudit::LoadAssets) {
                 const auto* Public = Kind->PublicIdentityDefinition.LoadSynchronous();
-                if (!Public || !Public->GetPrimaryAssetId().IsValid()
+                if (!Public || !Kind->SpeciesTag.MatchesTag(Public->PublicArchetypeTag) || !Public->GetPrimaryAssetId().IsValid()
                     || UAssetManager::Get().GetPrimaryAssetPath(Public->GetPrimaryAssetId()) != Kind->PublicIdentityDefinition.ToSoftObjectPath()) {
                     Catalog.Errors.Add(FString::Printf(TEXT("%s references an unresolved public identity %s."),
                         *Kind->SpeciesTag.ToString(), *Kind->PublicIdentityDefinition.ToString()));
@@ -220,19 +227,10 @@ FSpawnCatalog CompileSpawnCatalog(const UDataTable* SpeciesTable, const UDataTab
         }
     }
 
-    auto CheckSelector = [&](const FGameplayTagContainer& Selector) {
-        for (const auto& Tag : Selector) {
-            ++Catalog.References;
-            // A parent selector can match several regional kinds in the same rule.
-            if (!Kinds.HasTag(Tag)) {
-                Catalog.Errors.Add(FString::Printf(TEXT("No authored species matches interaction selector %s."), *Tag.ToString()));
-            }
-        }
-    };
-    for (const auto& Rule : GetDefault<UMythicDeveloperSettings>()->CreatureInteractionRules) {
-        CheckSelector(Rule.Observers);
-        CheckSelector(Rule.Targets);
-    }
+    const auto& Rules = UMythicRelationsAndLawSettings::Get().KindRules;
+    Catalog.RelationRules = Rules.Num();
+    Catalog.References += Rules.Num() * 2;
+    Catalog.KindRelations.Compile(Catalog.SpeciesIds, UMythicIdentitySettings::Get().RoleKind, Rules, Catalog.Errors);
     const auto ById = [](const FMythicCreatureSpeciesRow& A, const FMythicCreatureSpeciesRow& B) {
         return A.SpeciesId < B.SpeciesId;
     };

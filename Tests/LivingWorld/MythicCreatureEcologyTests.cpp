@@ -3,59 +3,228 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/Creatures/MythicCreatureAIController.h"
+#include "Algo/Reverse.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "Mass/Processors/CreatureEcologyProcessor.h"
 #include "Mass/Processors/CreatureSpawnerProcessor.h"
+#include "Settings/MythicIdentitySettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCreatureEcologyAuthoringTest, "Mythic.LivingWorld.CreatureEcology.AuthoredInteractions",
+namespace {
+enum class EKindDensity { Isolated, Habitat, Crowded };
+
+bool ProfileKindPressure(FAutomationTestBase &Test, const MythicPedFactory::FSpawnCatalog &Catalog,
+                         EKindDensity Density, int32 Sites, int32 Passes) {
+    const auto &Matrix = Catalog.KindRelations;
+    struct FMember {
+        FMythicCellCoord Cell;
+        FMythicKindId Kind;
+    };
+    TArray<FMember> Members;
+    // Repeat the same shipped roster at independent sites. Each kind brings its authored pack or anchor count.
+    for (int32 Site = 0; Site < Sites; ++Site) {
+        for (const auto Key : Matrix.GetTags()) {
+            const uint8 *Source = Catalog.SpeciesIds.Find(Key);
+            if (!Source) continue;
+            const auto *Row = Catalog.Species.FindChecked(*Source);
+            const bool bDomestic = Row->Habitat == EMythicCreatureHabitat::Domestic;
+            const int32 Habitat = static_cast<int32>(bDomestic ? EMythicBiome::COUNT : Row->Biome);
+            const int32 Cell = Density == EKindDensity::Isolated ? *Source : Density == EKindDensity::Habitat ? Habitat : 0;
+            const int32 Count = bDomestic ? Row->DomesticAnimalsPerAnchor : Row->bIsPackAnimal ? Row->MaxPackSize : 1;
+            for (int32 Member = 0; Member < Count; ++Member) {
+                Members.Add({FMythicCellCoord(Site, Cell), Matrix.FromSource(*Source)});
+            }
+        }
+    }
+    if (!Test.TestFalse(TEXT("Kind pressure has an authored population"), Members.IsEmpty())) return false;
+
+    struct FPressure {
+        float Threat;
+        float Competition;
+        bool operator==(const FPressure &) const = default;
+    };
+    TArray<FPressure> Reference, Measured;
+    Reference.SetNumUninitialized(Members.Num());
+    Measured.SetNumUninitialized(Members.Num());
+    // Both paths read the same compiled relations. The old scan retained eight kinds inline per cell.
+    const auto Scan = [&]() {
+        TMap<FMythicCellCoord, TArray<FMythicKindId, TInlineAllocator<8>>> Local;
+        for (const auto &Member : Members) Local.FindOrAdd(Member.Cell).AddUnique(Member.Kind);
+        for (int32 Index = 0; Index < Members.Num(); ++Index) {
+            const auto &Member = Members[Index];
+            FPressure Scores{};
+            for (const auto Other : Local.FindChecked(Member.Cell)) {
+                if (Other == Member.Kind) continue;
+                const auto Stance = Matrix.Get(Member.Kind, Other);
+                Scores.Threat = FMath::Max(Scores.Threat, Stance.Threat);
+                Scores.Competition = FMath::Max(Scores.Competition, Stance.Competition);
+            }
+            Reference[Index] = Scores;
+        }
+    };
+    FMythicNpcCellPressure Pressure;
+    const auto Batch = [&]() {
+        Pressure.Reset();
+        for (const auto &Member : Members) Pressure.Add(Member.Cell, Member.Kind, Matrix);
+        for (int32 Index = 0; Index < Members.Num(); ++Index) {
+            const auto &Member = Members[Index];
+            const auto *Entry = Pressure.Find(Member.Cell, Member.Kind);
+            if (!Entry) return false;
+            Measured[Index] = {Entry->Threat, Entry->Competition};
+        }
+        return true;
+    };
+    Scan();
+    if (!Test.TestTrue(TEXT("Each member sees the same pressure after grouping"), Batch() && Reference == Measured)) return false;
+    if (!Passes) return true;
+    TArray<uint64> Scans, Batches;
+    Scans.Reserve(Passes);
+    Batches.Reserve(Passes);
+    const auto TimeScan = [&]() {
+        const uint64 Start = FPlatformTime::Cycles64();
+        Scan();
+        Scans.Add(FPlatformTime::Cycles64() - Start);
+    };
+    const auto TimeBatch = [&]() {
+        const uint64 Start = FPlatformTime::Cycles64();
+        const bool bComplete = Batch();
+        Batches.Add(FPlatformTime::Cycles64() - Start);
+        return bComplete;
+    };
+    for (int32 Pass = 0; Pass < Passes; ++Pass) {
+        if (Pass & 1) TimeScan();
+        if (!TimeBatch()) return false;
+        if (!(Pass & 1)) TimeScan();
+        if (Reference != Measured) return false;
+    }
+    Scans.Sort();
+    Batches.Sort();
+    const auto Micros = [](uint64 Cycles) { return FPlatformTime::ToMilliseconds64(Cycles) * 1000.; };
+    const int32 Median = (Passes - 1) / 2;
+    const int32 P95 = FMath::CeilToInt(.95 * Passes) - 1;
+    const TCHAR *Scenario = Density == EKindDensity::Isolated ? TEXT("isolated")
+        : Density == EKindDensity::Habitat ? TEXT("habitat") : TEXT("crowded");
+    Test.AddInfo(FString::Printf(TEXT("Kind pressure scenario=%s sites=%d members=%d occupied_kinds=%d paired_passes=%d ")
+        TEXT("scan_us_p50=%.3f scan_us_p95=%.3f batch_us_p50=%.3f batch_us_p95=%.3f"),
+        Scenario, Sites, Members.Num(), Pressure.Num(), Passes, Micros(Scans[Median]), Micros(Scans[P95]),
+        Micros(Batches[Median]), Micros(Batches[P95])));
+    return true;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicKindRelationsTest, "Mythic.LivingWorld.Relations.KindPairs",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicCreatureEcologyAuthoringTest::RunTest(const FString &) {
+bool FMythicKindRelationsTest::RunTest(const FString &) {
     const auto *Developer = GetDefault<UMythicDeveloperSettings>();
     const auto *Settings = Developer->LivingWorldSettings.LoadSynchronous();
-    const UDataTable *SpeciesTable = Settings ? Settings->CreatureSpeciesTable.LoadSynchronous() : nullptr;
-    if (!TestNotNull(TEXT("The project config resolves its authored animal species"), SpeciesTable)
-        || !TestTrue(TEXT("The species table uses the creature species row"), SpeciesTable->GetRowStruct() == FMythicCreatureSpeciesRow::StaticStruct())) {
-        return false;
+    using namespace MythicPedFactory;
+    const auto Catalog = CompileSpawnCatalog(Settings ? Settings->CreatureSpeciesTable.LoadSynchronous() : nullptr,
+        Developer->CreaturePresentationTable.LoadSynchronous(), EAudit::References);
+    AddInfo(Catalog.Report());
+    for (const auto &Error : Catalog.Errors) AddError(Error);
+    if (!Catalog.Errors.IsEmpty()) return false;
+    const auto &Matrix = Catalog.KindRelations;
+    int32 Sites = 1;
+    int32 Passes = 0;
+    const bool bSites = FParse::Value(FCommandLine::Get(), TEXT("MythicKindPressureSites="), Sites);
+    const bool bPasses = FParse::Value(FCommandLine::Get(), TEXT("MythicKindPressurePasses="), Passes);
+    if (!TestTrue(TEXT("To profile, supply both a positive site count and a positive pass count"),
+        (!bSites && !bPasses) || (bSites && bPasses && Sites > 0 && Passes > 0))) return false;
+    for (auto Density : {EKindDensity::Isolated, EKindDensity::Habitat, EKindDensity::Crowded}) {
+        if (!ProfileKindPressure(*this, Catalog, Density, Sites, Passes)) return false;
     }
-    TArray<const FMythicCreatureSpeciesRow *> Species;
-    TMap<FGameplayTag, uint8> Ids;
-    SpeciesTable->ForeachRow<FMythicCreatureSpeciesRow>(TEXT("Creature ecology test"),
-        [&Species, &Ids](const FName &, const FMythicCreatureSpeciesRow &Row) {
-            Species.Add(&Row);
-            Ids.Add(Row.SpeciesTag, Row.SpeciesId);
-        });
-    const auto SpeciesId = [&Ids](const TCHAR *Tag) {
-        return Ids.FindRef(FGameplayTag::RequestGameplayTag(FName(Tag)));
-    };
-    const uint8 Wolf = SpeciesId(TEXT("Creature.Species.Wolf"));
-    const uint8 Bear = SpeciesId(TEXT("Creature.Species.Bear"));
-    const uint8 Deer = SpeciesId(TEXT("Creature.Species.Deer"));
-    const uint8 Cow = SpeciesId(TEXT("Creature.Species.Cow"));
-    const uint8 Fox = SpeciesId(TEXT("Creature.Species.Fox"));
-    const uint8 Chicken = SpeciesId(TEXT("Creature.Species.Chicken"));
-    const uint8 PlainsBoar = SpeciesId(TEXT("Creature.Species.Boar.Plains"));
-    const uint8 WetlandBoar = SpeciesId(TEXT("Creature.Species.Boar.Wetland"));
-    if (!TestTrue(TEXT("The tested species all have nonzero IDs"), Wolf && Bear && Deer && Cow && Fox && Chicken && PlainsBoar && WetlandBoar)) {
-        return false;
+    const auto &Rules = UMythicRelationsAndLawSettings::Get().KindRules;
+    const auto Role = UMythicIdentitySettings::Get().RoleKind;
+    const auto Human = Matrix.Find(Role);
+    if (!TestTrue(TEXT("The player and role kind is registered"), Human.IsValid())) return false;
+    TestEqual(TEXT("All directed pairs have a single winner"), Matrix.ResolvedPairs(), FMath::Square(Matrix.NumKinds()));
+    TestEqual(TEXT("Every authored row participates"), Matrix.UsedRules(), Rules.Num());
+    for (const auto &[Tag, Source] : Catalog.SpeciesIds) {
+        const auto Mapped = Matrix.FromSource(Source);
+        if (!TestTrue(*Tag.ToString(), Mapped.IsValid() && Mapped == Matrix.Find(Tag))) return false;
     }
 
-    FMythicCreatureAggressionMatrix Matrix;
-    Matrix.Build(Settings->CreatureAggressionMatrix.LoadSynchronous(), Species, Developer->CreatureInteractionRules);
-    constexpr uint8 Human = FMythicCreatureAggressionMatrix::HumanoidTarget;
-    TestTrue(TEXT("A wolf sees a deer as prey and the deer sees a threat"), Matrix.Get(Wolf, Deer).Predation > .8f
-        && Matrix.Get(Deer, Wolf).Threat > .8f && Matrix.Get(Deer, Wolf).Predation == 0.0f);
-    TestTrue(TEXT("Wolves and bears compete with unequal risk"), Matrix.Get(Wolf, Bear).Competition > 0.0f
-        && Matrix.Get(Bear, Wolf).Competition > 0.0f && Matrix.Get(Wolf, Bear).Threat > Matrix.Get(Bear, Wolf).Threat);
-    TestTrue(TEXT("Predation spans wild and livestock species"), Matrix.Get(Wolf, Cow).Predation > 0.0f
-        && Matrix.Get(Fox, Chicken).Predation > 0.0f && Matrix.Get(Chicken, Fox).Threat > .8f);
-    TestTrue(TEXT("Humans are risky to wild animals and neutral to cattle"), Matrix.Get(Deer, Human).Threat > 0.0f
-        && Matrix.Get(Cow, Human).Threat == 0.0f && Matrix.Get(Wolf, Human).Competition > 0.0f);
-    TestTrue(TEXT("Parent tags cover both boar habitat variants"), Matrix.Get(Wolf, PlainsBoar).Predation > 0.0f
-        && Matrix.Get(Wolf, PlainsBoar).Predation == Matrix.Get(Wolf, WetlandBoar).Predation);
-    TestTrue(TEXT("Hunter indexing uses authored predation"), Matrix.Hunts(Wolf) && Matrix.Hunts(Bear) && !Matrix.Hunts(Deer) && !Matrix.Hunts(Cow));
+    const auto Key = [&Matrix](const TCHAR *Name) {
+        return Matrix.Find(FGameplayTag::RequestGameplayTag(FName(Name), false));
+    };
+    const auto Wolf = Key(TEXT("Npc.Kind.Wolf"));
+    const auto Bear = Key(TEXT("Npc.Kind.Bear"));
+    const auto Deer = Key(TEXT("Npc.Kind.Deer"));
+    const auto Rabbit = Key(TEXT("Npc.Kind.Rabbit"));
+    const auto Cow = Key(TEXT("Npc.Kind.Cow"));
+    const auto Fox = Key(TEXT("Npc.Kind.Fox"));
+    const auto Chicken = Key(TEXT("Npc.Kind.Chicken"));
+    const auto Plains = Key(TEXT("Npc.Kind.Boar.Plains"));
+    const auto Wetland = Key(TEXT("Npc.Kind.Boar.Wetland"));
+    TestTrue(TEXT("Wolves hunt rabbits and deer flee wolves"), Matrix.Get(Wolf, Rabbit).Predation > 0.f
+        && Matrix.Get(Wolf, Deer).Predation > .8f && Matrix.Get(Deer, Wolf).Threat > .8f && !Matrix.Hunts(Deer));
+    TestTrue(TEXT("Wolves and bears compete with unequal risk"), Matrix.Get(Wolf, Bear).Competition > 0.f
+        && Matrix.Get(Bear, Wolf).Competition > 0.f && Matrix.Get(Wolf, Bear).Threat > Matrix.Get(Bear, Wolf).Threat);
+    TestTrue(TEXT("Predation includes livestock"), Matrix.Get(Wolf, Cow).Predation > 0.f && !Matrix.Hunts(Cow)
+        && Matrix.Get(Fox, Chicken).Predation > 0.f && Matrix.Get(Chicken, Fox).Threat > .8f);
+    TestTrue(TEXT("Exact player relations win over the general rule without reversing the pair"),
+        Matrix.Get(Deer, Human).Threat > 0.f && Cow.IsValid() && Matrix.Get(Cow, Human).Threat == 0.f
+        && Matrix.Get(Wolf, Human).Competition > 0.f && Matrix.Get(Human, Wolf).Competition == 0.f);
+    TestTrue(TEXT("Parent selectors cover both native boar habitats"), Matrix.Get(Wolf, Plains).Predation > 0.f
+        && Matrix.Get(Wolf, Plains).Predation == Matrix.Get(Wolf, Wetland).Predation);
+    TestTrue(TEXT("Pack bonds are distinct from rivalry with other packs"), Matrix.Get(Wolf, Wolf).Affinity > 0.f
+        && Matrix.Get(Wolf, Wolf).Competition > 0.f && Matrix.Get(Wolf, Bear).Affinity == 0.f);
+
+    FMythicNpcCellPressure Pressure;
+    const FMythicCellCoord Cell;
+    Pressure.Add(Cell, Wolf, Matrix);
+    Pressure.Add(Cell, Deer, Matrix);
+    Pressure.Add(Cell, Deer, Matrix);
+    Pressure.Add(Cell, Bear, Matrix);
+    TestEqual(TEXT("One entry per occupied kind"), Pressure.Num(), 3);
+    const auto *Herd = Pressure.Find(Cell, Deer);
+    const auto *Pack = Pressure.Find(Cell, Wolf);
+    if (!TestTrue(TEXT("Rival kinds are indexed"), Herd && Pack)) return false;
+    TestEqual(TEXT("Herd sees the greatest threat"), Herd->Threat, FMath::Max(Matrix.Get(Deer, Wolf).Threat, Matrix.Get(Deer, Bear).Threat));
+    TestEqual(TEXT("Pack sees competition from the bear"), Pack->Competition, Matrix.Get(Wolf, Bear).Competition);
+    Pressure.Reset();
+    Pressure.Add(Cell, Wolf, Matrix);
+    const auto *Alone = Pressure.Find(Cell, Wolf);
+    TestTrue(TEXT("A vacated cell cannot leak pressure into the next pass"),
+        !Pressure.Find(Cell, Deer) && Alone && Alone->Competition == 0.f);
+
+    FMythicKindRelations Check;
+    TArray<FString> Errors;
+    auto Changed = Rules;
+    Algo::Reverse(Changed);
+    Check.Compile(Catalog.SpeciesIds, Role, Changed, Errors);
+    if (!TestTrue(TEXT("Order does not resolve ties"), Errors.IsEmpty())) return false;
+    for (const auto A : Matrix.GetTags()) {
+        for (const auto B : Matrix.GetTags()) {
+            const auto Left = Matrix.Get(Matrix.Find(A), Matrix.Find(B));
+            const auto Right = Check.Get(Check.Find(A), Check.Find(B));
+            if (!TestTrue(TEXT("Every weight survives reversal"), Left.Threat == Right.Threat && Left.Affinity == Right.Affinity
+                && Left.Predation == Right.Predation && Left.Competition == Right.Competition)) return false;
+        }
+    }
+    Changed.Add(Rules[0]);
+    Check.Compile(Catalog.SpeciesIds, Role, Changed, Errors);
+    TestFalse(TEXT("An ambiguous pair blocks activation"), Errors.IsEmpty());
+    Changed = Rules;
+    Changed.RemoveAll([](const FMythicKindRule &Row) { return Row.Observer == TAG_NPC_KIND && Row.Target == TAG_NPC_KIND; });
+    Errors.Reset();
+    Check.Compile(Catalog.SpeciesIds, Role, Changed, Errors);
+    TestTrue(TEXT("A hole in the food chain blocks activation"), !Errors.IsEmpty() && Check.ResolvedPairs() < Check.NumPairs());
+    Changed = Rules;
+    Changed[0].Target = TAG_NPC_ROLE;
+    Errors.Reset();
+    Check.Compile(Catalog.SpeciesIds, Role, Changed, Errors);
+    TestFalse(TEXT("A role is never a kind selector"), Errors.IsEmpty());
+    TestTrue(TEXT("Invalid input cannot expose partial indexes"), !Check.Find(Role).IsValid()
+        && Check.NumKinds() == 0 && Check.Get(Human, Human).Affinity == 0.f);
     return true;
 }
 

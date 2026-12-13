@@ -31,6 +31,7 @@ struct MYTHIC_API FMythicIdentityFragment : public FMassFragment {
 
     FMythicCellCoord Cell;
 
+    FGameplayTag KindTag;
     FGameplayTag RoleTag;
 
     /** Deterministic input for generated name, appearance, schedule, and demographic rolls; never a person key. */

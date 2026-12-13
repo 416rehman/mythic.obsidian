@@ -3,7 +3,6 @@
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
 #include "UObject/SoftObjectPtr.h"
-#include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
 #include "World/Camping/MythicCampsiteCore.h"
 #include "World/Gathering/MythicYieldQuality.h"
 #include "World/Farming/MythicFarmingRules.h"
@@ -108,10 +107,6 @@ public:
     /** FMythicCreaturePresentationRow per species: movement speeds, run animation and visual variation. */
     UPROPERTY(config, EditAnywhere, Category = "Living World|Creature Ecology")
     TSoftObjectPtr<UDataTable> CreaturePresentationTable;
-
-    /** Predation, threat and competition between species. Replaces the legacy aggression table entry for each pair it matches. */
-    UPROPERTY(config, EditAnywhere, Category = "Living World|Creature Ecology")
-    TArray<FMythicCreatureInteractionRule> CreatureInteractionRules;
 
     /** Faction responses to confirmed events. Rules use exact faction and event tags. */
     UPROPERTY(config, EditAnywhere, Category = "Living World|Faction Recognition")

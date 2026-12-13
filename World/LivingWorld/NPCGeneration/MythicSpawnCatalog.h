@@ -2,12 +2,14 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
+#include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 
 #include "World/LivingWorld/Roles/MythicNpcRoleDefinition.h"
 
 class UMythicFactionDatabaseSettings;
+struct FMythicIdentityFragment;
 
 namespace MythicPedFactory {
 // Only validation loads optional visual assets. A server must not stream the client mesh
@@ -21,6 +23,7 @@ struct FRole {
 };
 
 struct FRoleCatalog {
+    FGameplayTag Kind;
     TArray<FRole> Rows;
     TMap<FGameplayTag, int32> ByTag;
     TArray<FSoftObjectPath> ItemAssets;
@@ -30,6 +33,7 @@ struct FRoleCatalog {
     int32 RoleKeys = 0;
     int32 Possessions = 0;
 
+    void Assign(FMythicIdentityFragment& Identity, FGameplayTag Role) const;
     const FRole* Find(FGameplayTag Key) const {
         const int32* Index = ByTag.Find(Key);
         return Index ? &Rows[*Index] : nullptr;
@@ -46,6 +50,8 @@ struct FSpawnCatalog {
     TMap<EMythicBiome, TArray<const FMythicCreatureSpeciesRow*>> Wild;
     TArray<const FMythicCreatureSpeciesRow*> Domestic;
     TArray<FString> Errors;
+    FMythicKindRelations KindRelations;
+    int32 RelationRules = 0;
     int32 SpeciesRows = 0;
     int32 PresentationRows = 0;
     int32 Embodied = 0;
@@ -55,5 +61,5 @@ struct FSpawnCatalog {
 };
 
 // Returned views borrow the supplied data tables. LivingWorld retains them for the session.
-FSpawnCatalog CompileSpawnCatalog(const UDataTable* SpeciesTable, const UDataTable* PresentationTable, EAudit Audit);
+MYTHIC_API FSpawnCatalog CompileSpawnCatalog(const UDataTable* SpeciesTable, const UDataTable* PresentationTable, EAudit Audit);
 }

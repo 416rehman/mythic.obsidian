@@ -254,12 +254,12 @@ const FMythicCreaturePresentationRow *AMythicCreatureCharacter::FindPresentation
     return LivingWorld ? LivingWorld->FindCreaturePresentation(Id) : nullptr;
 }
 
-FMythicCreatureEcologyState AMythicCreatureCharacter::GetCreatureEcologyState() const {
+FMythicNpcEcologyState AMythicCreatureCharacter::GetCreatureEcologyState() const {
     const UGameInstance *GameInstance = GetGameInstance();
     if (const auto *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr) {
         return LivingWorld->ReadCreatureEcology(*this);
     }
-    FMythicCreatureEcologyState State;
+    FMythicNpcEcologyState State;
     State.Aggression = CurrentAggression;
     return State;
 }

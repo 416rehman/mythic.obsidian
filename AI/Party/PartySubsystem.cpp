@@ -1098,7 +1098,7 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
     Identity.Faction = Member.OriginalFaction;
     Identity.TrueFaction = Member.PersistedTrueFaction;
     Identity.Cell = Member.PersistedSpawnCell;
-    Identity.RoleTag = Member.PersistedRoleTag;
+    LWS->GetRoleCatalog().Assign(Identity, Member.PersistedRoleTag);
     Identity.VisualArchetype = FMythicNPCGenerator::GenerateVisualArchetype(Member.PersistedNameSeed);
 
     FMythicScheduleFragment &Schedule = EntityManager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity);

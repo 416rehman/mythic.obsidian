@@ -30,6 +30,8 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     for (const auto& Error : Catalog.Errors) AddError(Error);
     if (!Catalog.Errors.IsEmpty() || !Kinds || !Presentations) return false;
     TestEqual(TEXT("All authored kinds have one runtime id"), Catalog.SpeciesIds.Num(), Catalog.SpeciesRows);
+    TestEqual(TEXT("Every directed kind pair resolves"), Catalog.KindRelations.ResolvedPairs(), FMath::Square(Catalog.KindRelations.NumKinds()));
+    TestEqual(TEXT("Every authored rule wins a match"), Catalog.KindRelations.UsedRules(), Catalog.RelationRules);
     TestEqual(TEXT("One presentation per embodied kind"), Catalog.PresentationRows, Catalog.Embodied);
     if (!TestTrue(TEXT("The shipped tables include both ecology and presentation"), !Catalog.Wild.IsEmpty()
         && !Catalog.Domestic.IsEmpty() && Catalog.PresentationRows > 0 && Catalog.Providers > 0)) return false;
@@ -145,6 +147,7 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
             const int32 Before = Registry->GetIdentityCount();
             FMythicCreaturePedData Ped;
             if (!TestTrue(TEXT("Ecology resolves every configured kind"), MythicPedFactory::Resolve(*Living, Request, Ped))) return;
+            TestTrue(TEXT("The resolver stores the selected kind in the Mass identity"), Ped.Identity.KindTag == Kind.SpeciesTag);
             TestEqual(TEXT("Resolution cannot issue identities"), Registry->GetIdentityCount(), Before);
             if (!TestTrue(TEXT("Authority commits the requested identity"), MythicPedFactory::PrepareSpawn(*Living, Request, Ped))) return;
             ByKind.Add(Kind.SpeciesId, Natural.Add(Ped));
@@ -180,6 +183,7 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
                 Record && Record->Provenance == EMythicEntityIdentityProvenance::CreatureEcology && Record->NameSeed == Expected.Identity.NameSeed);
             TestTrue(TEXT("Both paths agree on cell, profile, variation and habitat"),
                 Identity.Cell == Cell && Identity.VisualArchetype == Expected.Identity.VisualArchetype
+                && Identity.KindTag == Expected.Identity.KindTag
                 && Profile.DenCell == Cell && Profile.BaseAggression == Expected.Creature.BaseAggression
                 && Profile.TerritorialRadius == Expected.Creature.TerritorialRadius
                 && Profile.LivestockRadius == Expected.Creature.LivestockRadius);

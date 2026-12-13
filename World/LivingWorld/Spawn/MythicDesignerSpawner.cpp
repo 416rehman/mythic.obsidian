@@ -433,7 +433,7 @@ void AMythicDesignerSpawner::SpawnNPC(const FMythicDesignerLiveNPC* Saved) {
         UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(
             PublicIdentityDefinition);
     if (!Presentation
-        || !Presentation->AuthorityPrepareEmbodiment(EntityId, SafeIdentity)) {
+        || !Presentation->AuthorityPrepareEmbodiment(EntityId, SafeIdentity, LWS->GetRoleCatalog().Kind)) {
         UE_LOG(LogMythLivingWorld, Error,
                TEXT("DesignerSpawner '%s': failed to prepare entity presentation."),
                *DesignerId.ToString());
@@ -443,6 +443,7 @@ void AMythicDesignerSpawner::SpawnNPC(const FMythicDesignerLiveNPC* Saved) {
     }
     FMythicIdentityFragment Identity;
     Identity.EntityId = EntityId;
+    Identity.KindTag = Presentation->GetAuthorityKind();
     Identity.NameSeed = NameSeed;
     Identity.Faction.Index = FactionIndex;
     Identity.Cell = Cell;

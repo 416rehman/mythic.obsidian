@@ -182,7 +182,7 @@ void UMythicEntityPresentationComponent::SetPresentationAnchor(
 
 bool UMythicEntityPresentationComponent::AuthorityPrepareEmbodiment(
     const FMythicEntityId &EntityId,
-    const FMythicPublicIdentitySnapshot &SafeIdentity) {
+    const FMythicPublicIdentitySnapshot &SafeIdentity, FGameplayTag Kind) {
     AActor *Owner = GetOwner();
     UWorld *World = GetWorld();
     if (!Owner || !Owner->HasAuthority() || !World || !EntityId.IsValid()) {
@@ -210,6 +210,7 @@ bool UMythicEntityPresentationComponent::AuthorityPrepareEmbodiment(
     }
 
     AuthorityEntityId = EntityId;
+    AuthorityKind = Kind;
     PublicIdentity = MoveTemp(SanitizedIdentity);
     PublicIdentity.Instance = Instance;
     PublicIdentity.bActive = false;
@@ -287,6 +288,7 @@ void UMythicEntityPresentationComponent::AuthorityDeactivateEmbodiment() {
     }
 
     AuthorityEntityId.Reset();
+    AuthorityKind = {};
     PublishLocalRevision();
     FinishOwnerReplicationBatch();
 }

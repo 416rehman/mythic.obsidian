@@ -7,7 +7,8 @@
 #include "GAS/Effects/MythicConditionCheckpoint.h"
 #include "UObject/ObjectKey.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
-#include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
+#include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/Simulation/MythicWeatherState.h"
 #include "World/LivingWorld/Simulation/MythicWeatherCatalog.h"
@@ -170,9 +171,8 @@ public:
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(uint8 SpeciesId) const;
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(FGameplayTag SpeciesTag) const;
     const FMythicCreaturePresentationRow *FindCreaturePresentation(uint8 SpeciesId) const;
-    const FMythicCreatureAggressionMatrix &GetCreatureAggressionMatrix() const { return CreatureAggressionMatrix; }
-    FMythicCreatureInteraction GetCreatureInteraction(uint8 ObserverSpecies, uint8 TargetSpecies) const;
-    FMythicCreatureEcologyState ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const;
+    const FMythicKindRelations &GetKindRelations() const { return KindRelations; }
+    FMythicNpcEcologyState ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const;
     bool RecordCreaturePredation(AMythicCreatureCharacter &Predator, const FMythicEntityId &Expected);
     bool ReadNpcNeeds(FMassEntityHandle Entity, const FMythicEntityId &Expected, float &Hunger, float &Thirst) const;
     bool ReadNpcNeeds(const FMassEntityView &View, const FMythicEntityId &Expected, double Now, float &Hunger, float &Thirst) const;
@@ -314,7 +314,6 @@ private:
     void WarmEmbodimentPools();
     bool LoadSpawnCatalog();
     void LoadCreatureEmbodiments();
-    void LoadCreatureInteractions();
     bool RetireNpcPossessions(const FMythicEntityId &Id, UMythicInventoryComponent &Source);
     void PreloadResidentPossessions();
 
@@ -379,7 +378,7 @@ private:
     TMap<uint8, const FMythicCreatureSpeciesRow *> CreatureSpeciesRows;
     TMap<uint8, const FMythicCreaturePresentationRow *> CreaturePresentationRows;
 
-    FMythicCreatureAggressionMatrix CreatureAggressionMatrix;
+    FMythicKindRelations KindRelations;
     TMap<EMythicBiome, TArray<const FMythicCreatureSpeciesRow *>> WildCreatureSpecies;
     TArray<const FMythicCreatureSpeciesRow *> DomesticCreatureSpecies;
     TMap<FGameplayTag, uint8> CreatureSpeciesIds;

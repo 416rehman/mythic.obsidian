@@ -865,14 +865,6 @@ public:
     TSoftClassPtr<AMythicNPCCharacter> EmbodiedNPCClass;
 
 
-    /**
-     * Creature species × species aggression matrix (UDataTable).
-     * Rows = species A, columns = species B, value = aggression level [0.0, 1.0].
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Creature Ecology")
-    TSoftObjectPtr<UDataTable> CreatureAggressionMatrix;
-
-
     // ─── Embodiment | Limits ─────────────────────────────
     /**
      * Hard ceiling on simultaneously EMBODIED (Tier2) actors. Distinct from MaxCognitiveActors, which caps HYDRATED

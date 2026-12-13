@@ -205,6 +205,10 @@ public:
         return bPlayer ? PlayerSlots : NpcSlots;
     }
 
+    /** Fraction of local alarm reaching a fully bonded group, from zero to one. Raise for faster collective flight or lower for more independent members. */
+    UPROPERTY(Config, EditAnywhere, Category = "Decision", meta = (ClampMin = "0", ClampMax = "1"))
+    float GroupAlarmShare;
+
     /** Decision weights, time limits and memory thresholds for NPCs. Higher scores win once they clear the current intention's margin. */
     UPROPERTY(Config, EditAnywhere, Category = "Decision", meta = (ShowOnlyInnerProperties))
     FMythicDecisionUtility Utility;

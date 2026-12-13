@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 #include "MythicRelationsAndLawSettings.generated.h"
 
@@ -12,6 +13,10 @@ class MYTHIC_API UMythicRelationsAndLawSettings : public UDeveloperSettings {
 public:
     static const UMythicRelationsAndLawSettings &Get() { return *GetDefault<UMythicRelationsAndLawSettings>(); }
     virtual FName GetCategoryName() const override { return FName("Game"); }
+
+    /** Directed kind rules. Add an exact pair for a narrower response or use a parent to cover its descendants. The deepest combined match wins. Ties are invalid. */
+    UPROPERTY(Config, EditAnywhere, Category = "Kind Relations", meta = (TitleProperty = "{Observer} to {Target}"))
+    TArray<FMythicKindRule> KindRules;
 
     /** Ordered verdicts for each faction and action. The first matching row wins within each authority. Move specific permissions above general crimes to exempt those acts from charges. */
     UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (TitleProperty = "Action"))

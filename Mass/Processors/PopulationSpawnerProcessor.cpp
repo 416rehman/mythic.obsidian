@@ -223,7 +223,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                 Spawn.Identity.NameSeed = Record->NameSeed;
                 Spawn.Identity.Cell = Grid->IsValidCoord(Resident->LastCell) ? Resident->LastCell : Cell;
                 Spawn.Identity.Faction = Resident->Faction;
-                Spawn.Identity.RoleTag = Resident->RoleTag;
+                Roles.Assign(Spawn.Identity, Resident->RoleTag);
                 Spawn.Identity.VisualArchetype = Resident->VisualArchetype;
                 Spawn.Identity.DemographicFlags = Resident->DemographicFlags;
                 Spawn.Schedule.HomeCell = Resident->HomeCell;

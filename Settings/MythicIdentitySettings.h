@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "GameplayTagContainer.h"
 #include "MythicIdentitySettings.generated.h"
 
 USTRUCT()
@@ -27,6 +28,10 @@ class MYTHIC_API UMythicIdentitySettings : public UDeveloperSettings {
 
 public:
     static const UMythicIdentitySettings &Get() { return *GetDefault<UMythicIdentitySettings>(); }
+
+    /** Kind of players and NPCs created by role. Select one registered kind to change how all such arrivals are judged by other NPCs. */
+    UPROPERTY(Config, EditAnywhere, Category = "Registry", meta = (Categories = "Npc.Kind"))
+    FGameplayTag RoleKind;
 
     /** Attempts per new permanent id, at least one. Raise to retry more collisions or lower to reject a failed allocation sooner. Existing ids are never reused. */
     UPROPERTY(Config, EditAnywhere, Category = "Registry", meta = (ClampMin = "1"))

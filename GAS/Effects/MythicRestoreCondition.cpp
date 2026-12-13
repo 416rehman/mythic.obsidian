@@ -163,7 +163,7 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     const auto *Creature = Cast<AMythicCreatureCharacter>(ASC.GetAvatarActor());
     const auto *Living = Creature && Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
     const auto Initial = bPlayer ? FMythicMetabolism{} :
-        FMythicMetabolism::Initial(Subject, Living && Living->GetCreatureAggressionMatrix().Hunts(Creature->GetSpeciesId()));
+        FMythicMetabolism::Initial(Subject, Living && Living->GetKindRelations().HuntsSource(Creature->GetSpeciesId()));
     const auto &Metabolism = IsSet() || bPlayer ? Needs : Initial;
     // Players keep the rates granted by their own equipment and progression. Only a pooled NPC needs its initial bases.
     if (!bPlayer) {

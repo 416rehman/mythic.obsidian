@@ -8,13 +8,47 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
-#include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "Engine/World.h"
 
 namespace {
 uint32 MakeHerdKey(const FMythicCreatureFragment &Creature) {
     return (static_cast<uint32>(Creature.SpeciesId) << 16) | Creature.PackId;
 }
+}
+
+void FMythicNpcCellPressure::Reset() {
+    Heads.Reset();
+    Entries.Reset();
+}
+
+void FMythicNpcCellPressure::Add(const FMythicCellCoord &Cell, FMythicKindId Kind, const FMythicKindRelations &Relations) {
+    if (!Kind.IsValid()) return;
+    int32 &Head = Heads.FindOrAdd(Cell, INDEX_NONE);
+    for (int32 Index = Head; Index != INDEX_NONE; Index = Entries[Index].Next) {
+        if (Entries[Index].Kind == Kind) return;
+    }
+    // Every member of a kind in one cell faces the same rivals. Score each directed pair once.
+    FEntry Incoming{Kind, Head};
+    for (int32 Index = Head; Index != INDEX_NONE; Index = Entries[Index].Next) {
+        FEntry &Other = Entries[Index];
+        const auto Toward = Relations.Get(Kind, Other.Kind);
+        const auto From = Relations.Get(Other.Kind, Kind);
+        Incoming.Threat = FMath::Max(Incoming.Threat, Toward.Threat);
+        Incoming.Competition = FMath::Max(Incoming.Competition, Toward.Competition);
+        Other.Threat = FMath::Max(Other.Threat, From.Threat);
+        Other.Competition = FMath::Max(Other.Competition, From.Competition);
+    }
+    Head = Entries.Add(Incoming);
+}
+
+const FMythicNpcCellPressure::FEntry *FMythicNpcCellPressure::Find(const FMythicCellCoord &Cell, FMythicKindId Kind) const {
+    const int32 *Head = Heads.Find(Cell);
+    if (!Head) return nullptr;
+    for (int32 Index = *Head; Index != INDEX_NONE; Index = Entries[Index].Next) {
+        if (Entries[Index].Kind == Kind) return &Entries[Index];
+    }
+    return nullptr;
 }
 
 UMythicCreatureEcologyProcessor::UMythicCreatureEcologyProcessor() {
@@ -80,22 +114,19 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
     const float HerdThreatDecay = TimeSinceLastTick / FMath::Max(1.0f, Settings->HerdThreatRecoverySeconds);
     TimeSinceLastTick = 0.0f;
 
-    const FMythicCreatureAggressionMatrix &AggressionMatrix = LWS->GetCreatureAggressionMatrix();
+    const auto &Relations = LWS->GetKindRelations();
     const float PackRadiusSq = FMath::Square(Settings->PackPressureShareRadius);
     const float TerritorialBoost = Settings->TerritorialAggressionBoost;
     int32 ContagionBudget = Settings->MaxHerdContagionPerTick;
 
-    TMap<FMythicCellCoord, TArray<uint8, TInlineAllocator<8>>> CellSpecies;
-    if (!AggressionMatrix.IsEmpty()) {
-        CreatureQuery.ForEachEntityChunk(Context, [&CellSpecies](FMassExecutionContext &ChunkContext) {
-            const int32 NumEntities = ChunkContext.GetNumEntities();
-            const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-            const auto CreatureView = ChunkContext.GetFragmentView<FMythicCreatureFragment>();
-            for (int32 i = 0; i < NumEntities; ++i) {
-                CellSpecies.FindOrAdd(IdentityView[i].Cell).AddUnique(CreatureView[i].SpeciesId);
-            }
-        });
-    }
+    Pressure.Reset();
+    CreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
+        const auto Identities = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
+        const auto Profiles = ChunkContext.GetFragmentView<FMythicCreatureFragment>();
+        for (int32 Index = 0; Index < ChunkContext.GetNumEntities(); ++Index) {
+            Pressure.Add(Identities[Index].Cell, Relations.FromSource(Profiles[Index].SpeciesId), Relations);
+        }
+    });
 
     CreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         const int32 NumEntities = ChunkContext.GetNumEntities();
@@ -110,16 +141,11 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
             Creature.EcologicalPressure = 0.0f;
             Creature.HerdThreat = FMath::Max(0.0f, Creature.HerdThreat - HerdThreatDecay);
 
-            if (const auto *Here = CellSpecies.Find(Cell)) {
-                for (const uint8 OtherSpecies : *Here) {
-                    if (OtherSpecies == Creature.SpeciesId) {
-                        continue;
-                    }
-                    const FMythicCreatureInteraction Interaction = AggressionMatrix.Get(Creature.SpeciesId, OtherSpecies);
-                    Creature.EcologicalPressure = FMath::Max(Creature.EcologicalPressure, Interaction.Threat);
-                    if (!Creature.IsDomestic()) {
-                        Creature.CurrentAggression = FMath::Max(Creature.CurrentAggression, Interaction.Competition);
-                    }
+            const auto Kind = Relations.FromSource(Creature.SpeciesId);
+            if (const auto *Here = Pressure.Find(Cell, Kind)) {
+                Creature.EcologicalPressure = Here->Threat;
+                if (!Creature.IsDomestic()) {
+                    Creature.CurrentAggression = FMath::Max(Creature.CurrentAggression, Here->Competition);
                 }
             }
         }
@@ -129,11 +155,9 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
     if (ContagionBudget <= 0) {
         return;
     }
-    struct FThreatByCell {
-        FMythicCellCoord Cell;
-        float Threat = 0.0f;
-    };
-    TMap<uint32, TArray<FThreatByCell, TInlineAllocator<4>>> HerdThreats;
+    const float AlarmShare = GetDefault<UMythicDecisionSettings>()->GroupAlarmShare;
+    GroupHeads.Reset();
+    Threats.Reset();
 
     HydratedCreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         const int32 NumEntities = ChunkContext.GetNumEntities();
@@ -148,16 +172,18 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
             }
 
             const FMythicCellCoord Cell = IdentityView[i].Cell;
-            auto &Sources = HerdThreats.FindOrAdd(MakeHerdKey(Creature));
-            if (FThreatByCell *Source = Sources.FindByPredicate([Cell](const FThreatByCell &Entry) { return Entry.Cell == Cell; })) {
-                Source->Threat = FMath::Max(Source->Threat, Threat);
+            int32 &Head = GroupHeads.FindOrAdd(MakeHerdKey(Creature), INDEX_NONE);
+            int32 Source = Head;
+            while (Source != INDEX_NONE && Threats[Source].Cell != Cell) Source = Threats[Source].Next;
+            if (Source == INDEX_NONE) {
+                Head = Threats.Add({Cell, Threat, Head});
             } else {
-                Sources.Add({Cell, Threat});
+                Threats[Source].Threat = FMath::Max(Threats[Source].Threat, Threat);
             }
         }
     });
 
-    if (HerdThreats.IsEmpty()) {
+    if (Threats.IsEmpty()) {
         return;
     }
     HydratedCreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
@@ -171,22 +197,23 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
                 continue;
             }
 
-            const auto *Sources = HerdThreats.Find(MakeHerdKey(Creature));
+            const int32 *Sources = GroupHeads.Find(MakeHerdKey(Creature));
             if (!Sources) {
                 continue;
             }
 
             const FMythicCellCoord &Cell = IdentityView[i].Cell;
             float HighestLocalThreat = 0.0f;
-            for (const FThreatByCell &Source : *Sources) {
+            for (int32 Index = *Sources; Index != INDEX_NONE; Index = Threats[Index].Next) {
+                const FThreatByCell &Source = Threats[Index];
                 const int32 DistanceSq = FMath::Square(Cell.X - Source.Cell.X) + FMath::Square(Cell.Y - Source.Cell.Y);
                 if (static_cast<float>(DistanceSq) <= PackRadiusSq) {
                     HighestLocalThreat = FMath::Max(HighestLocalThreat, Source.Threat);
                 }
             }
 
-            constexpr float SharedFraction = 0.5f;
-            const float SharedThreat = HighestLocalThreat * SharedFraction;
+            const auto Kind = Relations.FromSource(Creature.SpeciesId);
+            const float SharedThreat = HighestLocalThreat * AlarmShare * Relations.Get(Kind, Kind).Affinity;
             if (SharedThreat > FMath::Max(Creature.EcologicalPressure, Creature.HerdThreat)) {
                 Creature.HerdThreat = SharedThreat;
                 --ContagionBudget;

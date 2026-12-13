@@ -101,6 +101,7 @@ bool MythicPedFactory::Resolve(const UMythicLivingWorldSubsystem& Living, const 
     Out.Identity.Cell = Request.Cell;
     Out.Identity.bHasSpawnOverride = bFixed;
     if (bFixed) Out.Identity.SpawnOverridePos = Request.Location;
+    Out.Identity.KindTag = Kind->SpeciesTag;
     Out.Creature.SpeciesId = Kind->SpeciesId;
     Out.Creature.PackId = Request.PackId;
     Out.Creature.DenCell = Request.Cell;
@@ -408,7 +409,7 @@ bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
     Out.Identity.Faction = Batch.Faction;
     if (!FMythicNPCGenerator::CreateGeneratedIdentity(*Registry, Provenance, Out.Identity,
             Batch.bCivilianPopulation, SeedForPed(Request.Seed, 0))) return false;
-    Out.Identity.RoleTag = Batch.Select(Out.Identity.NameSeed);
+    Batch.Owner->Assign(Out.Identity, Batch.Select(Out.Identity.NameSeed));
     Out.Schedule.HomeCell = Out.Schedule.WorkCell = Batch.Cell;
     return true;
 }

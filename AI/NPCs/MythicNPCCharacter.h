@@ -197,7 +197,7 @@ protected:
 
     virtual void ApplyAppearanceFromIdentity(const FMythicIdentityFragment &Id);
     virtual bool UsesAmbientAppearance() const { return bUseAmbientAppearance; }
-    virtual FGameplayTag GetCombatSpeciesTag() const { return {}; }
+    virtual FGameplayTag GetKindTag() const;
 
 protected:
     // Fired (via FireReaction, from the PC's ClientReceiveSocialReaction — which also runs locally on a listen-host)

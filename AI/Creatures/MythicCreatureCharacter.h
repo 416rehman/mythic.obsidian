@@ -4,7 +4,7 @@
 #include "CoreMinimal.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Mass/EntityHandle.h"
-#include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 #include "MythicCreatureCharacter.generated.h"
@@ -40,7 +40,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic Creature")
     float GetCurrentAggression() const { return CurrentAggression; }
 
-    /** Canonical Creature.Species.* presentation/codex identity; invalid means the species data is not authored. */
+    /** Kind read from Identity for presentation and the bestiary. */
     UFUNCTION(BlueprintPure, Category = "Mythic Creature")
     FGameplayTag GetSpeciesTag() const { return SpeciesTag; }
 
@@ -54,7 +54,7 @@ public:
     float GetAnimationRunSpeed() const { return FMath::Max(1.0f, AnimationRunSpeed * Individual.BodyScale); }
     float GetStrikeReach() const { return StrikeReach * Individual.BodyScale; }
     float GetTemperamentMultiplier() const { return Individual.Temperament; }
-    FMythicCreatureEcologyState GetCreatureEcologyState() const;
+    FMythicNpcEcologyState GetCreatureEcologyState() const;
     UFUNCTION(BlueprintPure, Category = "Creature|Variation")
     EMythicCreatureAge GetIndividualAge() const { return Individual.Age; }
     UFUNCTION(BlueprintPure, Category = "Creature|Variation")
@@ -78,7 +78,7 @@ public:
 
 protected:
     virtual bool UsesAmbientAppearance() const override { return false; }
-    virtual FGameplayTag GetCombatSpeciesTag() const override { return SpeciesTag; }
+    virtual FGameplayTag GetKindTag() const override { return SpeciesTag; }
     virtual void RestoreMovementFromPool() override;
 
     virtual void BuildMassPublicIdentity(const FMythicIdentityFragment &Identity,

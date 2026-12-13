@@ -12,8 +12,7 @@
 #include "Perception/AISense_Damage.h"
 #include "TimerManager.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
-#include "World/Entity/MythicEntityPresentationTags.h"
-#include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
+#include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace {
@@ -25,7 +24,8 @@ struct FCreatureCandidate {
     const AMythicCreatureAIController *Controller = nullptr;
     FMythicEntityId Id;
     FVector Position = FVector::ZeroVector;
-    FMythicCreatureInteraction Interaction;
+    FMythicKindId Kind;
+    FMythicKindStance Interaction;
     FMythicEncounterCondition Condition;
     float Distance = 0.0f;
     float Proximity = 0.0f;
@@ -301,6 +301,10 @@ void AMythicCreatureAIController::EvaluateBehavior() {
 
     const UGameInstance *GameInstance = GetWorld()->GetGameInstance();
     const auto *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    if (!LivingWorld) return;
+    const auto &Relations = LivingWorld->GetKindRelations();
+    const auto ObserverKind = Relations.FromSource(Creature->GetSpeciesId());
+    if (!ObserverKind.IsValid()) return;
     const auto Ecology = Creature->GetCreatureEcologyState();
     LastBehaviorHunger = Ecology.Hunger;
     const FVector Location = Creature->GetActorLocation();
@@ -322,12 +326,6 @@ void AMythicCreatureAIController::EvaluateBehavior() {
         if (CandidatePawn == Creature || !Presentation) {
             return;
         }
-        const auto *Animal = Cast<AMythicCreatureCharacter>(CandidatePawn);
-        const FGameplayTag Kind = Presentation->GetPublicIdentitySnapshot().PublicKindTag;
-        if (!Animal && CandidatePawn != Aggressor && CandidatePawn != Order
-            && Kind != MythicEntityPresentationTags::EntityKindHumanoid && Kind != MythicEntityPresentationTags::EntityKindPlayer) {
-            return;
-        }
         const FVector Position = KnownPosition ? *KnownPosition : CandidatePawn->GetActorLocation();
         const float DistanceSq = FVector::DistSquared(Location, Position);
         if (DistanceSq > FMath::Square(AwarenessRange * (CandidatePawn == Order ? Rules.OrderedAwarenessScale : 1.0f))) {
@@ -344,6 +342,9 @@ void AMythicCreatureAIController::EvaluateBehavior() {
             Existing->bHitAlly |= bAllyReport;
             return;
         }
+        const auto Kind = Relations.Find(Presentation->GetAuthorityKind());
+        if (!Kind.IsValid() && CandidatePawn != Aggressor && CandidatePawn != Order) return;
+        const auto *Animal = Cast<AMythicCreatureCharacter>(CandidatePawn);
         if (Animal && (Animal->GetSpeciesId() == 0 || Animal->IsConfined())) {
             return;
         }
@@ -351,6 +352,7 @@ void AMythicCreatureAIController::EvaluateBehavior() {
         Candidate.Pawn = CandidatePawn;
         Candidate.Animal = Animal;
         Candidate.Id = Presentation->GetAuthorityEntityId();
+        Candidate.Kind = Kind;
         Candidate.Position = Position;
         Candidate.Distance = FMath::Sqrt(DistanceSq);
         Candidate.bSeen = bSeen;
@@ -415,8 +417,7 @@ void AMythicCreatureAIController::EvaluateBehavior() {
     const FMythicEncounterCondition OwnCondition = MythicEncounter::ReadCondition(*Creature, LivingWorld, Rules.CapabilityExponent, Tuning);
     const float Temperament = Creature->GetTemperamentMultiplier();
     for (FCreatureCandidate &Candidate : Candidates) {
-        const uint8 TargetSpecies = Candidate.Animal ? Candidate.Animal->GetSpeciesId() : FMythicCreatureAggressionMatrix::HumanoidTarget;
-        Candidate.Interaction = LivingWorld ? LivingWorld->GetCreatureInteraction(Creature->GetSpeciesId(), TargetSpecies) : FMythicCreatureInteraction{};
+        Candidate.Interaction = Relations.Get(ObserverKind, Candidate.Kind);
         Candidate.Proximity = 1.0f - FMath::Clamp(Candidate.Distance / AwarenessRange, 0.0f, 1.0f);
         if (!Candidate.bSeen) {
             Candidate.Strength = MythicEncounter::UnseenThreatStrength(OwnCondition, Tuning);
@@ -454,7 +455,7 @@ void AMythicCreatureAIController::EvaluateBehavior() {
     for (const FCreatureCandidate &Candidate : Candidates) {
         if (Candidate.bPackMate && !Candidate.bHitUs && !Candidate.bOrdered) {
             if (Candidate.bSeen && Candidate.Distance > Rules.RegroupDistance && Candidate.Pawn->GetUniqueID() < Creature->GetUniqueID()) {
-                const float Interest = Rules.MinimumInterest + Rules.RegroupInterest * (1.0f - Candidate.Proximity);
+                const float Interest = Rules.MinimumInterest + Rules.RegroupInterest * Candidate.Interaction.Affinity * (1.0f - Candidate.Proximity);
                 if (Interest > Choice.Action.Utility) {
                     Choice = {&Candidate, {EMythicEncounterMode::Regroup, Interest, 0.0f}};
                 }
@@ -477,10 +478,11 @@ void AMythicCreatureAIController::EvaluateBehavior() {
                 const bool bSupporting = IsAttack(Other.Controller->Behavior) && Other.Controller->BehaviorTarget.Get() == Candidate.Pawn
                     && Other.Controller->BehaviorTargetId == Candidate.Id;
                 const float Weight = bSupporting ? Rules.EngagedSupportWeight : IsAttack(Other.Controller->Behavior) ? 0.0f : Rules.NearbySupportWeight;
-                FriendlyStrength += Other.Strength * Weight;
+                FriendlyStrength += Other.Strength * Weight * Other.Interaction.Affinity;
             } else if (Candidate.bSeen && Other.bReadyAlly && Candidate.Animal && IsPackMate(*Candidate.Animal, Other.Animal)
                 && FVector::DistSquared2D(Candidate.Position, Other.Position) <= FMath::Square(Rules.PackSupportRadius)) {
-                OpposingStrength += Other.Strength * (Other.bThreatening ? Rules.EngagedSupportWeight : Rules.NearbySupportWeight);
+                OpposingStrength += Other.Strength * Relations.Get(Candidate.Kind, Other.Kind).Affinity
+                    * (Other.bThreatening ? Rules.EngagedSupportWeight : Rules.NearbySupportWeight);
             } else if (!Other.bPackMate) {
                 const float Danger = FMath::Max(Other.Interaction.Threat, Other.bThreatening ? Rules.ThreatenedDanger : 0.0f) * Other.Proximity;
                 SurroundingDanger = FMath::Max(SurroundingDanger, Danger);

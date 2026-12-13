@@ -114,7 +114,7 @@ public:
      * tags/asset IDs; its instance/active fields are ignored. Returns false for client, invalid ID, or allocation error.
      */
     bool AuthorityPrepareEmbodiment(const FMythicEntityId &EntityId,
-                                    const FMythicPublicIdentitySnapshot &SafeIdentity);
+                                    const FMythicPublicIdentitySnapshot &SafeIdentity, FGameplayTag Kind = {});
 
     /**
      * Publishes a completely prepared authority embodiment into the world registry. Returns false until preparation
@@ -154,6 +154,7 @@ public:
 
     /** Authority-only private identity for persistence/domain systems; never expose or copy it into public replication. */
     const FMythicEntityId &GetAuthorityEntityId() const { return AuthorityEntityId; }
+    FGameplayTag GetAuthorityKind() const { return AuthorityKind; }
 
     /** True when the supplied public instance is exactly the component's complete active current embodiment. */
     bool RepresentsInstance(const FMythicEntityPresentationInstance &Instance) const {
@@ -253,6 +254,7 @@ private:
 
     // Private authority-only state: no reflection means it cannot accidentally replicate to clients or Blueprint.
     FMythicEntityId AuthorityEntityId;
+    FGameplayTag AuthorityKind;
     TWeakObjectPtr<UAbilitySystemComponent> BoundAbilitySystem;
     FGameplayTagContainer ProjectedStatusStateTags;
     TMap<FGameplayTag, FDelegateHandle> StatusTagDelegateHandles;

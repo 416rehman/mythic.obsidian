@@ -178,7 +178,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                         continue;
                     }
 
-                    Data.Identity.RoleTag = Settings->SoldierRoleTag.IsValid() ? Settings->SoldierRoleTag : TAG_NPC_ROLE_SOLDIER;
+                    LWS->GetRoleCatalog().Assign(Data.Identity, Settings->SoldierRoleTag.IsValid() ? Settings->SoldierRoleTag : TAG_NPC_ROLE_SOLDIER);
 
                     Data.Schedule.Phase = EMythicSchedulePhase::Idle;
                     Data.Schedule.HomeCell = CandidateCell;
@@ -203,7 +203,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                                 EMythicEntityIdentityProvenance::TerritoryTraveler, Data.Identity, FactionData.Population > 50)) {
                             continue;
                         }
-                        Data.Identity.RoleTag = Settings->TravelerRoleTag.IsValid() ? Settings->TravelerRoleTag : TAG_NPC_ROLE_TRAVELER;
+                        LWS->GetRoleCatalog().Assign(Data.Identity, Settings->TravelerRoleTag.IsValid() ? Settings->TravelerRoleTag : TAG_NPC_ROLE_TRAVELER);
 
                         Data.Schedule.Phase = EMythicSchedulePhase::Travel;
                         Data.Schedule.HomeCell = CandidateCell;
