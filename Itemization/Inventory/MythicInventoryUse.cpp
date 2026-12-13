@@ -13,8 +13,8 @@
 
 namespace {
 TSet<const AActor*> ActiveUseOwners;
-TSet<const AActor*> FrozenUseOwners;
-TSet<const UMythicItemInstance*> FrozenUseItems;
+TSet<const AActor*> FrozenMutationOwners;
+TSet<const UMythicItemInstance*> FrozenMutationItems;
 
 bool IsLiveUseRecipient(AActor* Owner, UAbilitySystemComponent* ASC, AActor* Avatar, UMythicLifeComponent* Life) {
     if (!IsValid(Owner) || !Owner->HasAuthority() || !IsValid(ASC) || !IsValid(Avatar) || !IsValid(Life)
@@ -30,9 +30,52 @@ bool IsLiveUseRecipient(AActor* Owner, UAbilitySystemComponent* ASC, AActor* Ava
 }
 }
 bool UMythicInventoryComponent::IsOwnerUseInProgress(const AActor* Owner) { return ActiveUseOwners.Contains(Owner); }
-bool UMythicInventoryComponent::IsOwnerMutationFrozen(const AActor* Owner) { return FrozenUseOwners.Contains(Owner); }
+bool UMythicInventoryComponent::IsOwnerMutationFrozen(const AActor* Owner) { return FrozenMutationOwners.Contains(Owner); }
 bool UMythicInventoryComponent::IsItemMutationFrozen(const UMythicItemInstance* Item) {
-    return Item && (FrozenUseItems.Contains(Item) || IsOwnerMutationFrozen(Item->GetInventoryOwner()));
+    return Item && (FrozenMutationItems.Contains(Item) || IsOwnerMutationFrozen(Item->GetInventoryOwner()));
+}
+
+bool UMythicInventoryComponent::CommitRetiringItems(TConstArrayView<FStagedSlotMutation> Mutations, bool bRemoveSlots) {
+    const AActor *Owner = GetOwner();
+    if (!Owner || !Owner->HasAuthority() || IsOwnerMutationFrozen(Owner)) return false;
+    if (Mutations.IsEmpty() && (!bRemoveSlots || Slots.Num() == 0)) return true;
+    for (const auto &Mutation : Mutations) {
+        if (Mutation.Inventory != this || IsItemMutationFrozen(Mutation.ExpectedItem)
+            || (Mutation.ProposedItem && (bRemoveSlots || Mutation.ProposedItem->GetInventoryComponent()))) return false;
+    }
+    if (!ValidateFinalSlotLayout(Mutations)) return false;
+
+    // An equipment or slot callback can move a detached item to another owner before destruction.
+    // Keep both sides reserved until the transaction has finished notifying every observer.
+    FrozenMutationOwners.Add(Owner);
+    for (const auto &Mutation : Mutations) {
+        if (Mutation.ExpectedItem) FrozenMutationItems.Add(Mutation.ExpectedItem);
+        if (Mutation.ProposedItem) FrozenMutationItems.Add(Mutation.ProposedItem);
+    }
+    ON_SCOPE_EXIT {
+        for (const auto &Mutation : Mutations) {
+            if (Mutation.ExpectedItem) FrozenMutationItems.Remove(Mutation.ExpectedItem);
+            if (Mutation.ProposedItem) FrozenMutationItems.Remove(Mutation.ProposedItem);
+        }
+        FrozenMutationOwners.Remove(Owner);
+    };
+
+    if (!Mutations.IsEmpty() && !CommitValidatedSlots(Mutations)) return false;
+    if (bRemoveSlots && Slots.Num()) {
+        TArray<int32> Removed;
+        Removed.Reserve(Slots.Num());
+        for (int32 Index = 0; Index < Slots.Num(); ++Index) Removed.Add(Index);
+        Slots.PreReplicatedRemove(Removed, 0);
+        Slots.Items.Reset();
+        Slots.MarkArrayDirty();
+    }
+    for (const auto &Mutation : Mutations) {
+        if (auto *Displaced = Mutation.ExpectedItem; IsValid(Displaced) && !Displaced->GetInventoryComponent()) {
+            FrozenMutationItems.Remove(Displaced);
+            Displaced->Destroy();
+        }
+    }
+    return true;
 }
 
 void UMythicInventoryComponent::SettleReservedConsumableUse(UMythicItemInstance* Item, int32 SlotIndex, int32 ExpectedQuantity) {
@@ -120,8 +163,8 @@ EMythicInventoryActionResult UMythicInventoryComponent::ExecuteConsumableUse(con
             || Item->CountFragmentsOfClass(UConsumableActionFragment::StaticClass())!=1
             || Action->GetOwningItemInstance()!=Item || !Action->CanBeStackedWith(Authored)) return EMythicInventoryActionResult::NotUsable;
     }
-    ActiveUseOwners.Add(Owner); FrozenUseOwners.Add(Owner); FrozenUseItems.Add(Item);
-    ON_SCOPE_EXIT { FrozenUseItems.Remove(Item); FrozenUseOwners.Remove(Owner); ActiveUseOwners.Remove(Owner); };
+    ActiveUseOwners.Add(Owner); FrozenMutationOwners.Add(Owner); FrozenMutationItems.Add(Item);
+    ON_SCOPE_EXIT { FrozenMutationItems.Remove(Item); FrozenMutationOwners.Remove(Owner); ActiveUseOwners.Remove(Owner); };
     bool bAccepted=false, bConsumeOne=Effect!=nullptr;
     if (Effect) {
         for (const auto& Spec:Specs) {

@@ -758,8 +758,12 @@ int32 UMythicItemInstance::CountFragmentsOfClass(
 void UMythicItemInstance::SetInventory(UMythicInventoryComponent *NewInventory, int32 NewSlotIndex) {
     if (UMythicInventoryComponent::IsItemMutationFrozen(this)
         || (NewInventory && UMythicInventoryComponent::IsOwnerMutationFrozen(NewInventory->GetOwner()))) return;
-    this->OwningInventory = NewInventory;
-    this->SlotIndex = NewSlotIndex;
+    CommitInventoryBinding(NewInventory, NewSlotIndex);
+}
+
+void UMythicItemInstance::CommitInventoryBinding(UMythicInventoryComponent *NewInventory, int32 NewSlotIndex) {
+    OwningInventory = NewInventory;
+    SlotIndex = NewSlotIndex;
     for (TObjectPtr ItemFragment : this->ItemFragments) {
         ItemFragment->OnInventorySlotChanged(NewInventory, NewSlotIndex);
     }

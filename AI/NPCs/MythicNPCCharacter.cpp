@@ -157,7 +157,7 @@ void AMythicNPCCharacter::SetFleeingPresentation(const bool bIsFleeing) {
 }
 
 bool AMythicNPCCharacter::OnSpawnedFromPool(const struct FMythicNPCData &InNPCData) {
-    if (!this->HasAuthority()) {
+    if (!HasAuthority() || ResidentInventory) {
         return false;
     }
     PresentationLifecycle = EPresentationLifecycle::Managed;
@@ -781,7 +781,7 @@ void AMythicNPCCharacter::OnReturnedToPool() {
     if (!HasAuthority()) {
         return;
     }
-    ReleaseResidentInventory(true);
+    if (!RetireResidentInventory()) return;
     PresentationLifecycle = EPresentationLifecycle::Pooled;
     bDirectAuthoredBodyActive = false;
 
@@ -894,7 +894,7 @@ void AMythicNPCCharacter::PrepareForEmbodiment() {
     if (!HasAuthority()) {
         return;
     }
-    ReleaseResidentInventory(true);
+    if (!RetireResidentInventory()) return;
     PresentationLifecycle = EPresentationLifecycle::Managed;
     SetActorHiddenInGame(true);
     SetActorEnableCollision(false);
@@ -1982,24 +1982,25 @@ bool AMythicNPCCharacter::ArchiveResidentInventory() const {
     return !Ar.IsError() && Registry->StoreResidentInventory(ResidentInventoryEntityId, MoveTemp(Bytes));
 }
 
-void AMythicNPCCharacter::ReleaseResidentInventory(bool bArchive) {
+bool AMythicNPCCharacter::ReleaseResidentInventory(bool bArchive) {
     if (!ResidentInventory) {
-        return;
+        return true;
     }
     if (bArchive && !ArchiveResidentInventory()) {
         UE_LOG(Myth, Error, TEXT("Could not archive resident inventory for %s"), *ResidentInventoryEntityId.ToDebugString());
         if (!IsActorBeingDestroyed()) {
-            return;
+            return false;
         }
     }
-    for (const FMythicInventorySlotEntry &Slot : ResidentInventory->GetAllSlots()) {
-        if (UMythicItemInstance *Item = Slot.SlottedItemInstance) {
-            Item->Destroy();
-        }
+    // A pooled body keeps its ASC. Retire its equipment before the next resident can borrow it.
+    if (!IsActorBeingDestroyed() && GetWorld() && !GetWorld()->bIsTearingDown && !ResidentInventory->TryResetSlots()) {
+        UE_LOG(Myth, Error, TEXT("Cannot release the active inventory of %s"), *ResidentInventoryEntityId.ToDebugString());
+        return false;
     }
     ResidentInventory->DestroyComponent();
     ResidentInventory = nullptr;
     ResidentInventoryEntityId = FMythicEntityId();
+    return true;
 }
 
 void AMythicNPCCharacter::PrepareAmbientAppearance(const FMythicIdentityFragment &Identity) {

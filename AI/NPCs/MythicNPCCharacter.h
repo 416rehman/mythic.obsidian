@@ -533,6 +533,7 @@ public:
     virtual UMythicInventoryComponent *GetEquipmentInventory() const override { return ResidentInventory.Get(); }
     virtual UAbilitySystemComponent *GetSchematicsASC() const override;
     bool ArchiveResidentInventory() const;
+    bool RetireResidentInventory() { return !ResidentInventory || (HasAuthority() && ReleaseResidentInventory(true)); }
     const UAttackFragment *GetResidentWeapon() const;
     void RefreshDirectAuthoredLivingWorldBody();
 
@@ -614,7 +615,7 @@ private:
     void PrepareAmbientAppearance(const FMythicIdentityFragment &Identity);
     void ClearAmbientAppearance();
     void PrepareResidentInventory(const FMythicResidentRecord &Resident);
-    void ReleaseResidentInventory(bool bArchive);
+    bool ReleaseResidentInventory(bool bArchive);
     void RefreshLocalBodyVisibility();
     void RefreshLocalBodyCollision(uint64 PresentationRevision);
     void ConfigureEntityPresentationAnchor();

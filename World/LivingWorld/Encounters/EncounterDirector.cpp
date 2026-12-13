@@ -647,8 +647,8 @@ void UMythicEncounterDirector::CleanupEncounter(int32 Index, bool bConcealExpire
 
                     if (Retirement
                         == EMythicEntityRetirementResult::RetainedByDurableReference) {
-                        if (Actor) {
-                            LivingWorld->ReleaseEmbodiedActor(Entity, Actor);
+                        if (Actor && !LivingWorld->ReleaseEmbodiedActor(Entity, Actor)) {
+                            Commands->AddTag<FMythicActorDespawnRequestTag>(Entity);
                         }
                         Commands->RemoveTag<FMythicEncounterEntityTag>(Entity);
                         ++RetainedCount;

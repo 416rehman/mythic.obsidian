@@ -19,6 +19,8 @@ class MYTHIC_API UMythicItemInstance : public UMythicReplicatedObject {
     friend class UMythicInventoryComponent;
     friend class UMythicAppearanceComponent;
 
+    void CommitInventoryBinding(UMythicInventoryComponent *NewInventory, int32 NewSlotIndex);
+
 protected:
     UPROPERTY(SaveGame, ReplicatedUsing=OnRep_AppearanceData)
     FMythicItemAppearanceData AppearanceData;

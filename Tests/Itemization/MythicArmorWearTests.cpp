@@ -224,6 +224,19 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
         Gear.Add(Piece);
     }
     Test.AddInfo(FString::Printf(TEXT("ArmorWear authored=%d attack control=%s"), Gear.Num(), *ToolDefinition->GetName()));
+    const int32 SlotCount = Inventory->GetNumSlots();
+    const int32 ToolSlot = Tool->GetSlot();
+    Inventory->UnregisterComponent();
+    Inventory->RegisterComponent();
+    if (!Test.TestTrue(TEXT("component registration preserves the live loadout"),
+            Inventory->GetNumSlots() == SlotCount && Inventory->GetItem(ToolSlot) == Tool)) return;
+
+    // A controller can lose its old PlayerState before a new provider is available.
+    Controller->PlayerState = nullptr;
+    const bool bReset = Inventory->TryResetSlots();
+    Controller->PlayerState = Player;
+    if (!Test.TestTrue(TEXT("failed retirement preserves the entire profile and equipped items"),
+            !bReset && Inventory->GetNumSlots() == SlotCount && Inventory->GetItem(ToolSlot) == Tool)) return;
     MeasureArmorWear(Test, *Player, Gear, Wear);
 
     auto *First = Gear[0]->GetOwningItemInstance();
@@ -294,6 +307,11 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
     for (auto *Piece : Gear) {
         Test.TestEqual(TEXT("released gear no longer wears"), Piece->GetCurrentDurability(), Piece->GetMaxDurability() - Wear);
     }
+    if (!Test.TestTrue(TEXT("a live retirement reconciles the last equipped tool"), Inventory->TryResetSlots())) return;
+    Test.TestEqual(TEXT("retirement removes the whole profile"), Inventory->GetNumSlots(), 0);
+    Inventory->InitializeSlots();
+    Test.TestEqual(TEXT("rebuilding the profile restores each slot once"), Inventory->GetNumSlots(), SlotCount);
+    Test.TestNotNull(TEXT("real equipment can remain equipped when the world shuts down"), Equip(ToolDefinition));
 }
 
 class FWaitForArmorWearData final : public IAutomationLatentCommand {

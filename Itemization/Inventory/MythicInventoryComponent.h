@@ -200,6 +200,9 @@ public:
     virtual void BeginPlay() override;
     void InitializeSlots();
 
+    /** Retire a live profile before replacement or return to the pool. Registration alone never changes ownership. */
+    bool TryResetSlots();
+
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override {
         Super::GetLifetimeReplicatedProps(OutLifetimeProps);
         DOREPLIFETIME(UMythicInventoryComponent, Slots);
@@ -452,15 +455,13 @@ protected:
         UMythicItemInstance *&OutOccupant,
         ELocatorResolveMode Mode = ELocatorResolveMode::Authority) const;
 
-    bool DestroySlot(int32 SlotIndex);
-
-    void DestroyAllSlots();
-
-    virtual void OnUnregister() override;
-
     void HandleSlotsAdded(const TArrayView<int32> &AddedIndices, int32 FinalSize);
     void HandleSlotsChanged(const TArrayView<int32> &ChangedIndices, int32 FinalSize);
     void HandleSlotsRemoved(const TArrayView<int32> &RemovedIndices, int32 FinalSize);
+
+private:
+    bool CommitRetiringItems(TConstArrayView<FStagedSlotMutation> Mutations, bool bRemoveSlots = false);
+    static bool CommitValidatedSlots(TConstArrayView<FStagedSlotMutation> Mutations);
 
     friend struct FMythicInventoryFastArray;
 };

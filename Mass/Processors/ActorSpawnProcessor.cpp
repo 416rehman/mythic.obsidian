@@ -170,6 +170,8 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
     };
 #endif
     const auto ReleaseBody = [&](FMassEntityHandle Entity, AMythicNPCCharacter* Actor) {
+        // Until archiving and unequipping both succeed the Mass entity keeps its body and admission.
+        if (Actor && !Actor->RetireResidentInventory()) return false;
         Context.Defer().RemoveTag<FMythicCognitiveTag>(Entity);
         if (FMythicSignificanceFragment* Significance =
                 EntityManager.GetFragmentDataPtr<FMythicSignificanceFragment>(Entity)) {
@@ -190,6 +192,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         }
         LivingWorld->ReleaseEmbodiedActor(Entity, Actor);
         RetryAfter.Remove(Entity);
+        return true;
     };
 
     TArray<FMassEntityHandle> Despawns;
@@ -254,9 +257,9 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             Context.Defer().RemoveTag<FMythicEncounterEntityTag>(Entity);
             Context.Defer().RemoveFragment<FMythicEncounterRetirementFragment>(Entity);
         }
+        if (!ReleaseBody(Entity, Actor)) continue;
         Context.Defer().RemoveTag<FMythicActorDespawnRequestTag>(Entity);
         if (Release) Context.Defer().RemoveFragment<FMythicBodyReleaseFragment>(Entity);
-        ReleaseBody(Entity, Actor);
     }
 
     TArray<FSpawnRequest> Requests;
@@ -343,8 +346,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
 
     for (auto It = PendingBodies.CreateIterator(); It; ++It) {
         if (!LiveRequests.Contains(It.Key())) {
-            LivingWorld->ReleaseEmbodiedActor(It.Key(), It.Value().Actor.Get());
-            It.RemoveCurrent();
+            if (LivingWorld->ReleaseEmbodiedActor(It.Key(), It.Value().Actor.Get())) It.RemoveCurrent();
         }
     }
     for (auto It = RetryAfter.CreateIterator(); It; ++It) {
@@ -471,7 +473,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 MythicPlacement::IsObserved(World, Body->GetActorLocation(), Capsule->GetScaledCapsuleRadius(),
                     Capsule->GetScaledCapsuleHalfHeight(), Body)) continue;
 
-            ReleaseBody(Candidate.Entity, Candidate.Body);
+            if (!ReleaseBody(Candidate.Entity, Candidate.Body)) continue;
             --ActiveHumanoids;
             ResidentCandidateCursor = 0;
             TRACE_COUNTER_INCREMENT(MythicResidentBodyExchanges);
@@ -498,7 +500,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                     Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight(), Actor)) {
                 continue;
             }
-            ReleaseBody(Candidate.Entity, Actor);
+            if (!ReleaseBody(Candidate.Entity, Actor)) continue;
 #if WITH_GAMEPLAY_DEBUGGER
             if (auto Watch = FindWatch(Candidate.Entity)) {
                 Watch->Record(TEXT("Body admission"), TEXT("Reclaimed a concealed creature body to admit livestock"));
@@ -531,7 +533,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         const FVector& LivestockAnchor = Identity.SpawnOverridePos;
         FPendingBody* Pending = PendingBodies.Find(Entity);
         const auto ReleasePending = [&]() {
-            LivingWorld->ReleaseEmbodiedActor(Entity, Pending ? Pending->Actor.Get() : nullptr);
+            if (!LivingWorld->ReleaseEmbodiedActor(Entity, Pending ? Pending->Actor.Get() : nullptr)) return;
             PendingBodies.Remove(Entity);
             if (bLivestock) {
                 PendingLivestockAnchors.Remove(LivestockAnchor);

@@ -170,7 +170,7 @@ public:
 
     AMythicNPCCharacter *AcquireEmbodiedActor(UClass *ActorClass, const FVector &Loc, const FRotator &Rot);
 
-    void ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
+    bool ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
 
     void WarmEmbodimentPool(UClass *ActorClass, int32 Count);
 

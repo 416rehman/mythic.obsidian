@@ -224,8 +224,7 @@ void UMythicInventoryComponent::BeginPlay() {
 
     Slots.Owner = this;
 
-    if (GetOwner()->HasAuthority()) {
-        UE_LOG(Myth, Verbose, TEXT("Inventory Component BeginPlay: Has Authority"));
+    if (GetOwner()->HasAuthority() && Slots.Num() == 0) {
         InitializeSlots();
     }
 
@@ -244,13 +243,15 @@ void UMythicInventoryComponent::InitializeSlots() {
 
     const int32 OldSlotsSize = Slots.Num();
 
-    DestroyAllSlots();
-
     if (!InventoryProfile) {
         UE_LOG(Myth, Warning, TEXT("[InitializeSlots] No profile assigned to inventory component on %s"), *lOwner->GetName());
         return;
     }
 
+    if (!TryResetSlots()) {
+        UE_LOG(Myth, Error, TEXT("Cannot replace the inventory on %s while equipment is still active."), *lOwner->GetName());
+        return;
+    }
     for (const auto &GroupPair : InventoryProfile->SlotGroups) {
         const FGameplayTag &GroupTag = GroupPair.Key;
         const FInventorySlotGroup &Group = GroupPair.Value;
@@ -280,7 +281,6 @@ void UMythicInventoryComponent::InitializeSlots() {
             ++EntryIndex;
         }
     }
-    // DestroyAllSlots emptied the array, so every current entry is new.
     Slots.NotifyServerBatchAdded(0);
 
     const int32 NewSlotsSize = Slots.Num();
@@ -503,8 +503,8 @@ bool UMythicInventoryComponent::ValidateFinalSlotLayout(
                 return false;
             }
         }
-        if (Mutation.ProposedItem
-            && !Mutation.Inventory->SlotWhitelistAccepts(Mutation.SlotIndex, Mutation.ProposedItem)) {
+        if (Mutation.ProposedItem && (IsItemMutationFrozen(Mutation.ProposedItem)
+            || !Mutation.Inventory->SlotWhitelistAccepts(Mutation.SlotIndex, Mutation.ProposedItem))) {
             return false;
         }
         AffectedInventories.Add(Mutation.Inventory);
@@ -599,6 +599,10 @@ bool UMythicInventoryComponent::CommitSlotMutationsTransactional(
         return false;
     }
 
+    return CommitValidatedSlots(Mutations);
+}
+
+bool UMythicInventoryComponent::CommitValidatedSlots(TConstArrayView<FStagedSlotMutation> Mutations) {
     TArray<FMythicAffixEquipmentSlotOverride> EquipmentOverrides;
     UMythicAffixApplicationComponent *Application = nullptr;
     for (const FStagedSlotMutation &Mutation : Mutations) {
@@ -650,7 +654,7 @@ bool UMythicInventoryComponent::CommitSlotMutationsTransactional(
                         return Fragment->GetOwningItemInstance() == Mutation.ExpectedItem;
                     });
             }
-            Mutation.ExpectedItem->SetInventory(nullptr, INDEX_NONE);
+            Mutation.ExpectedItem->CommitInventoryBinding(nullptr, INDEX_NONE);
             DetachedItems.Add(Mutation.ExpectedItem);
         }
     }
@@ -663,7 +667,7 @@ bool UMythicInventoryComponent::CommitSlotMutationsTransactional(
     for (const FStagedSlotMutation &Mutation : Mutations) {
         if (Mutation.ProposedItem) {
             Mutation.ProposedItem->SetOwner(Mutation.Inventory);
-            Mutation.ProposedItem->SetInventory(Mutation.Inventory, Mutation.SlotIndex);
+            Mutation.ProposedItem->CommitInventoryBinding(Mutation.Inventory, Mutation.SlotIndex);
         }
     }
 
@@ -1609,53 +1613,15 @@ void UMythicInventoryComponent::ServerRemoveItemByDefinition_Implementation(UIte
     UE_LOG(Myth, Verbose, TEXT("Removed %d items from inventory"), RemovedSoFar);
 }
 
-bool UMythicInventoryComponent::DestroySlot(int32 SlotIndex) {
-    if (IsOwnerMutationFrozen(GetOwner())) return false;
-    AActor *lOwner = GetOwner();
-    checkf(lOwner != nullptr, TEXT("Invalid Inventory Owner"));
-    checkf(lOwner->HasAuthority(), TEXT("Called without Authority!"));
-
-    if (!Slots.IsValidIndex(SlotIndex)) {
-        return false;
-    }
-
-    UMythicItemInstance *Item = Slots.Items[SlotIndex].SlottedItemInstance;
-    if (Item && !SetItemInSlotInternal(SlotIndex, nullptr)) {
-        return false;
-    }
-    if (Item) {
-        Item->Destroy();
-    }
-
-    Slots.RemoveSlotAt(SlotIndex);
-
-    return true;
-}
-
-void UMythicInventoryComponent::DestroyAllSlots() {
-    if (IsOwnerMutationFrozen(GetOwner())) return;
-    AActor *lOwner = GetOwner();
-    checkf(lOwner != nullptr, TEXT("DestroySlot:: Invalid Inventory Owner"));
-    checkf(lOwner->HasAuthority(), TEXT("DestroySlot:: Called without Authority!"));
-
-    for (int32 i = Slots.Num() - 1; i >= 0; --i) {
-        if (!DestroySlot(i)) {
-            UE_LOG(Myth, Error,
-                   TEXT("DestroyAllSlots stopped at slot %d because its transactional unequip failed."), i);
-            return;
+bool UMythicInventoryComponent::TryResetSlots() {
+    const int32 Count = Slots.Num();
+    TArray<FStagedSlotMutation> Plan;
+    for (int32 Index = 0; Index < Count; ++Index) {
+        if (auto *Item = Slots.Items[Index].SlottedItemInstance.Get()) {
+            Plan.Add({this, Index, Item, nullptr});
         }
     }
-
-    Slots.Items.Empty();
-}
-
-void UMythicInventoryComponent::OnUnregister() {
-    const AActor *lOwner = GetOwner();
-    if (lOwner && lOwner->HasAuthority()) {
-        DestroyAllSlots();
-    }
-
-    Super::OnUnregister();
+    return CommitRetiringItems(Plan, true);
 }
 
 bool UMythicInventoryComponent::GetSlotEntry(int32 Index, FMythicInventorySlotEntry &OutEntry) const {

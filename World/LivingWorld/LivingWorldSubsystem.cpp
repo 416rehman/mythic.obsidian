@@ -521,11 +521,12 @@ AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(UClass *A
     return Spawned;
 }
 
-void UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor) {
+bool UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor) {
     if (!IsValid(Actor)) {
         UnregisterEmbodiedActor(Entity);
-        return;
+        return true;
     }
+    if (!Actor->RetireResidentInventory()) return false;
     UE_VLOG_LOCATION(Actor, LogMythLivingWorld, Log, Actor->GetActorLocation(), 45.f,
                      FColor::Silver, TEXT("Released Mass entity %s"), *Entity.DebugGetDescription());
 
@@ -549,7 +550,7 @@ void UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(FMassEntityHandle Entity,
                 Actor->SleepToPool();
                 UnregisterEmbodiedActor(Entity);
                 Bucket.Add(Actor);
-                return;
+                return true;
             }
         }
     }
@@ -557,6 +558,7 @@ void UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(FMassEntityHandle Entity,
     Actor->OnReturnedToPool();
     UnregisterEmbodiedActor(Entity);
     Actor->Destroy();
+    return true;
 }
 
 void UMythicLivingWorldSubsystem::WarmEmbodimentPool(UClass *ActorClass, int32 Count) {
@@ -1292,7 +1294,10 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
     for (const TPair<FMassEntityHandle,
                      TWeakObjectPtr<AMythicNPCCharacter>> &Pair :
          EmbodiedSnapshot) {
-        ReleaseEmbodiedActor(Pair.Key, Pair.Value.Get());
+        // A restore discards the old timeline. A body whose inventory cannot retire must never enter the pool.
+        if (!ReleaseEmbodiedActor(Pair.Key, Pair.Value.Get()) && Pair.Value.IsValid()) {
+            Pair.Value->Destroy();
+        }
     }
     EmbodiedActors.Reset();
 
