@@ -265,7 +265,7 @@ void AMythicNPCCharacter::GrantAttackAbility() {
     if (!HasAuthority() || !AbilitySystemComponent || !RoleAttackAbility) {
         return;
     }
-    if (AttackAbilityHandle.IsValid()) {
+    if (AttackAbilityHandle.IsValid() && AbilitySystemComponent->FindAbilitySpecFromHandle(AttackAbilityHandle)) {
         return;
     }
     AttackAbilityHandle = AbilitySystemComponent->GiveAbility(
@@ -316,16 +316,41 @@ void AMythicNPCCharacter::RestorePristineAttributeBases() {
     }
 }
 
+void AMythicNPCCharacter::ResetAbilityGrants() {
+    auto &ASC = *AbilitySystemComponent;
+    const auto &Grants = ASC.GetActivatableAbilities();
+    FGameplayAbilitySpec *Attack = AttackAbilityHandle.IsValid() ? ASC.FindAbilitySpecFromHandle(AttackAbilityHandle) : nullptr;
+    const auto *Instance = Attack ? Cast<UMythicGameplayAbility>(Attack->GetPrimaryInstance()) : nullptr;
+    if (!Instance || Attack->Ability != GetAttackAbility().GetDefaultObject() || Attack->SourceObject.Get() != this
+        || Attack->IsActive() || Attack->PendingRemove || Attack->RemoveAfterActivation || Attack->bActivateOnce
+        || Attack->Level != 1 || Attack->InputID != INDEX_NONE || !Attack->GetDynamicSpecSourceTags().IsEmpty()
+        || !Attack->SetByCallerTagMagnitudes.IsEmpty() || !Instance->CanRemainGrantedWhilePooled()) {
+        AttackAbilityHandle = FGameplayAbilitySpecHandle();
+        if (!Grants.IsEmpty()) ASC.ClearAllAbilities();
+        return;
+    }
+
+    Attack->InputPressed = false;
+    if (Grants.Num() > 1) {
+        FScopedAbilityListLock Scope(ASC);
+        for (const auto &Grant : Grants) {
+            if (Grant.Handle != AttackAbilityHandle) ASC.ClearAbility(Grant.Handle);
+        }
+    }
+}
+
 void AMythicNPCCharacter::ResetCombatRuntimeStateToPristine() {
     if (!HasAuthority() || !AbilitySystemComponent) {
         return;
     }
 
+    bCombatInitialized = false;
+    CastChecked<UMythicAbilitySystemComponent>(AbilitySystemComponent)->ClearAbilityInput();
     AbilitySystemComponent->CancelAllAbilities();
     FMonsterAffixGranter::RemoveMonsterAffixes(AbilitySystemComponent,
                                                MonsterAffixHandles);
     AbilitySystemComponent->RemoveActiveEffects(FGameplayEffectQuery());
-    AbilitySystemComponent->ClearAllAbilities();
+    ResetAbilityGrants();
     AbilitySystemComponent->RemoveAllGameplayCues();
 
     FGameplayTagContainer OwnedTags;
@@ -337,9 +362,7 @@ void AMythicNPCCharacter::ResetCombatRuntimeStateToPristine() {
     DefaultEffectHandles.Reset();
     CombatScalingHandle.Invalidate();
     MonsterAffixHandles.Reset();
-    AttackAbilityHandle = FGameplayAbilitySpecHandle();
     RestorePristineAttributeBases();
-    bCombatInitialized = false;
 }
 
 bool AMythicNPCCharacter::HasCanonicalCombatAttributeSets() const {
@@ -525,9 +548,16 @@ void AMythicNPCCharacter::ApplyMonsterAffixes() {
         FMonsterAffixGranter::RemoveMonsterAffixes(AbilitySystemComponent, MonsterAffixHandles);
     }
 
+    const TArray<FGameplayTag> Selected = ResolveIndividualAffixes();
+    if (!Selected.IsEmpty()) {
+        MonsterAffixHandles = FMonsterAffixGranter::GrantMonsterAffixes(AbilitySystemComponent, Selected, MonsterAffixPool);
+    }
+}
+
+TArray<FGameplayTag> AMythicNPCCharacter::ResolveIndividualAffixes() const {
     const int32 EnemyTierInt = GetAITierInt(EnemyTier);
     if (EnemyTierInt <= 1) {
-        return;
+        return {};
     }
 
     uint8 Danger = static_cast<uint8>(EMythicDangerTier::Safe);
@@ -541,26 +571,17 @@ void AMythicNPCCharacter::ApplyMonsterAffixes() {
 
     const int32 Budget = FMonsterAffixSelector::ComputeAffixBudget(EnemyTierInt, Danger);
     if (Budget <= 0) {
-        return;
+        return {};
     }
 
     const TArray<FMonsterAffixDef> &Pool =
         (MonsterAffixPool && MonsterAffixPool->Defs.Num() > 0) ? MonsterAffixPool->Defs : UMonsterAffixPool::GetDefaultPool();
 
-    const FVector SnappedLoc = GetActorLocation().GridSnap(100.0f);
-    const int32 LocHash = static_cast<int32>(FMath::Fmod(FMath::Abs(SnappedLoc.X), 1.0e6))
-                        ^ (static_cast<int32>(FMath::Fmod(FMath::Abs(SnappedLoc.Y), 1.0e6)) << 8);
-    FRandomStream Rng(static_cast<int32>(GetTypeHash(GetFName())) ^ LocHash
-                      ^ (EnemyTierInt << 16) ^ (static_cast<int32>(Danger) << 24));
+    const FMythicEntityId EntityId = GetCombatEntityId();
+    if (!EntityId.IsValid()) return {};
+    FRandomStream Rng(static_cast<int32>(GetTypeHash(EntityId)));
 
-    const TArray<FGameplayTag> Selected = FMonsterAffixSelector::Select(EnemyTierInt, Danger, Budget, Pool, Rng);
-    if (Selected.Num() == 0) {
-        return;
-    }
-
-    MonsterAffixHandles = FMonsterAffixGranter::GrantMonsterAffixes(AbilitySystemComponent, Selected, MonsterAffixPool);
-    UE_LOG(Myth, Verbose, TEXT("AMythicNPCCharacter::ApplyMonsterAffixes: %s granted %d affix(es) (tier %d, danger %u, budget %d)"),
-           *GetNameSafe(this), Selected.Num(), EnemyTierInt, Danger, Budget);
+    return FMonsterAffixSelector::Select(EnemyTierInt, Danger, Budget, Pool, Rng);
 }
 
 void AMythicNPCCharacter::PublishIdentityTags() {
@@ -585,13 +606,14 @@ void AMythicNPCCharacter::PublishIdentityTags() {
     PublishOnce(CodexBestiaryKey);
 }
 
+FMythicEntityId AMythicNPCCharacter::GetCombatEntityId() const {
+    return NPCData.EntityId.IsValid() || !EntityPresentationComponent
+        ? NPCData.EntityId : EntityPresentationComponent->GetAuthorityEntityId();
+}
+
 float AMythicNPCCharacter::ResolveStableScalingPercentile(
     const uint32 Salt) const {
-    FMythicEntityId StableEntityId = NPCData.EntityId;
-    if (!StableEntityId.IsValid() && EntityPresentationComponent) {
-        StableEntityId =
-            EntityPresentationComponent->GetAuthorityEntityId();
-    }
+    const FMythicEntityId StableEntityId = GetCombatEntityId();
     if (!StableEntityId.IsValid()) {
         UE_LOG(Myth, Error,
                TEXT("%s has no typed logical entity identity for deterministic combat scaling; using the neutral percentile."),
@@ -744,7 +766,7 @@ void AMythicNPCCharacter::ApplyCombatScaling(
 }
 
 bool AMythicNPCCharacter::TryActivateAttack() {
-    if (!HasAuthority() || !AbilitySystemComponent || !AttackAbilityHandle.IsValid()) {
+    if (!HasAuthority() || !bCombatInitialized || !AbilitySystemComponent || !AttackAbilityHandle.IsValid()) {
         return false;
     }
     return AbilitySystemComponent->TryActivateAbility(AttackAbilityHandle);
@@ -1713,7 +1735,33 @@ void AMythicNPCCharacter::PostEditImport() {
 }
 #endif
 
-void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle) {
+FMythicEmbodimentRole::FMythicEmbodimentRole(UMythicLivingWorldSubsystem &Living, const FMassEntityView &Entity,
+                                           const FMythicIdentityFragment &Identity)
+    : LivingWorld(Living) {
+    const auto *Registry = Living.GetPersistentNPCRegistry();
+    const auto *Record = Registry ? Registry->FindIdentityRecord(Identity.EntityId) : nullptr;
+    const auto Provenance = Record ? Record->Provenance : EMythicEntityIdentityProvenance::Invalid;
+    bDebugHumanoid = Provenance == EMythicEntityIdentityProvenance::Runtime && Entity.HasTag<FMythicDebugPedTag>();
+    bAmbient = Provenance != EMythicEntityIdentityProvenance::Encounter
+        && Provenance != EMythicEntityIdentityProvenance::AuthoredNPC;
+    bGeneratedPerson = bDebugHumanoid || Provenance == EMythicEntityIdentityProvenance::SettlementPopulation
+        || Provenance == EMythicEntityIdentityProvenance::TerritoryPatrol
+        || Provenance == EMythicEntityIdentityProvenance::TerritoryTraveler
+        || Provenance == EMythicEntityIdentityProvenance::RouteTraveler
+        || Provenance == EMythicEntityIdentityProvenance::DynamicGroup
+        || Provenance == EMythicEntityIdentityProvenance::Encounter;
+
+    const auto *Resident = bGeneratedPerson && Registry ? Registry->FindNpcInventory(Identity.EntityId) : nullptr;
+    const FGameplayTag ResidentRole = Resident ? Resident->RoleTag : Identity.RoleTag;
+    const auto *Settings = Living.GetSettings();
+    bEquipResident = bGeneratedPerson && (ResidentRole.MatchesTag(TAG_NPC_ROLE_GUARD)
+        || ResidentRole.MatchesTag(TAG_NPC_ROLE_SOLDIER));
+    bUnarmedCivilian = bGeneratedPerson && ResidentRole.IsValid() && !bEquipResident
+        && !ResidentRole.MatchesTag(TAG_NPC_ROLE_BANDIT)
+        && !(Settings && Settings->BanditRoleTag.IsValid() && ResidentRole.MatchesTag(Settings->BanditRoleTag));
+}
+
+void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole) {
     if (!HasAuthority()) {
         return;
     }
@@ -1746,44 +1794,29 @@ void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEn
 
     if (IdentityFrag) {
         NPCData.EntityId = IdentityFrag->EntityId;
-        const UGameInstance *GameInstance = GetGameInstance();
-        UMythicLivingWorldSubsystem *LivingWorld = GameInstance
-            ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-        const UMythicPersistentNPCRegistry *Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
-        const FMythicPersistentEntityIdentityRecord *Record = Registry ? Registry->FindIdentityRecord(IdentityFrag->EntityId) : nullptr;
-        const EMythicEntityIdentityProvenance Provenance = Record ? Record->Provenance : EMythicEntityIdentityProvenance::Invalid;
-        const bool bDebugHumanoid = Provenance == EMythicEntityIdentityProvenance::Runtime
-            && FMassEntityView(EntityManager, InEntityHandle).HasTag<FMythicDebugPedTag>();
-        bAmbientMassController = bMassEmbodimentSpawn && !IsA<AMythicCreatureCharacter>()
-            && Provenance != EMythicEntityIdentityProvenance::Encounter
-            && Provenance != EMythicEntityIdentityProvenance::AuthoredNPC;
-        const bool bGeneratedPerson = bDebugHumanoid || Provenance == EMythicEntityIdentityProvenance::SettlementPopulation
-            || Provenance == EMythicEntityIdentityProvenance::TerritoryPatrol
-            || Provenance == EMythicEntityIdentityProvenance::TerritoryTraveler
-            || Provenance == EMythicEntityIdentityProvenance::RouteTraveler
-            || Provenance == EMythicEntityIdentityProvenance::DynamicGroup
-            || Provenance == EMythicEntityIdentityProvenance::Encounter;
-        const FMythicResidentRecord *Resident = bDebugHumanoid
-            ? LivingWorld->ResolveTemporaryPedInventory(IdentityFrag->EntityId, IdentityFrag->RoleTag)
-            : (Registry ? Registry->FindResident(IdentityFrag->EntityId) : nullptr);
-        const FGameplayTag ResidentRole = Resident ? Resident->RoleTag : IdentityFrag->RoleTag;
-        const UMythicLivingWorldSettings *Settings = LivingWorld ? LivingWorld->GetSettings() : nullptr;
-        const bool bCombatRole = ResidentRole.MatchesTag(TAG_NPC_ROLE_GUARD) || ResidentRole.MatchesTag(TAG_NPC_ROLE_SOLDIER)
-            || ResidentRole.MatchesTag(TAG_NPC_ROLE_BANDIT)
-            || (Settings && Settings->BanditRoleTag.IsValid() && ResidentRole.MatchesTag(Settings->BanditRoleTag));
-        bUnarmedCivilian = bGeneratedPerson && ResidentRole.IsValid() && !bCombatRole;
-        if (bGeneratedPerson && Resident && !Resident->bPossessionsClaimed
-            && (!Resident->Possessions.IsEmpty() || !Resident->InventorySnapshot.IsEmpty())
-            && (ResidentRole.MatchesTag(TAG_NPC_ROLE_GUARD) || ResidentRole.MatchesTag(TAG_NPC_ROLE_SOLDIER))
-            && CommitCombatInitializationForEmbodiment()) {
-            PrepareResidentInventory(*Resident);
+        bAmbientMassController = bMassEmbodimentSpawn && !IsA<AMythicCreatureCharacter>() && InRole.bAmbient;
+        bUnarmedCivilian = InRole.bUnarmedCivilian;
+        if (InRole.bDebugHumanoid) {
+            InRole.LivingWorld.ResolveTemporaryPedInventory(IdentityFrag->EntityId, IdentityFrag->RoleTag);
         }
-        if (bGeneratedPerson && UsesAmbientAppearance()) {
+        if (InRole.bEquipResident) {
+            const auto *Registry = InRole.LivingWorld.GetPersistentNPCRegistry();
+            const auto *Resident = Registry ? Registry->FindNpcInventory(NPCData.EntityId) : nullptr;
+            if (Resident && !Resident->bPossessionsClaimed
+                && (!Resident->Possessions.IsEmpty() || !Resident->InventorySnapshot.IsEmpty())
+                && CommitCombatInitializationForEmbodiment()) {
+                // GAS callbacks can reallocate the registry.
+                if (const auto *Current = Registry->FindNpcInventory(NPCData.EntityId); Current && !Current->bPossessionsClaimed) {
+                    PrepareResidentInventory(*Current);
+                }
+            }
+        }
+        if (InRole.bGeneratedPerson && UsesAmbientAppearance()) {
             PrepareAmbientAppearance(*IdentityFrag);
         } else {
             ApplyAppearanceFromIdentity(*IdentityFrag);
             USkeletalMeshComponent *BodyMesh = GetMesh();
-            bAmbientBodyRecipeInvalid = bGeneratedPerson
+            bAmbientBodyRecipeInvalid = InRole.bGeneratedPerson
                 && (!BodyMesh || !BodyMesh->GetSkeletalMeshAsset() || !BodyMesh->GetAnimClass()
                     || !BodyMesh->IsVisible() || BodyMesh->bHiddenInGame);
         }

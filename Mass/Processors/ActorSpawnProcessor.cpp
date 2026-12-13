@@ -686,7 +686,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             TRACE_CPUPROFILER_EVENT_SCOPE(MythicActorSpawn_PrepareBody);
             --BodyWorkRemaining;
             Significance.LastBodyPlacementStage = EMythicBodyAdmissionStage::Preparing;
-            Actor = LivingWorld->AcquireEmbodiedActor(Class, SpawnTransform.GetLocation(), SpawnTransform.Rotator());
+            Actor = LivingWorld->AcquireEmbodiedActor(Entity, Class, SpawnTransform.GetLocation(), SpawnTransform.Rotator());
             if (!Actor) {
                 Significance.BodyAdmissionStage = EMythicBodyAdmissionStage::InvalidBody;
 #if WITH_GAMEPLAY_DEBUGGER
@@ -696,7 +696,6 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 RetryAfter.Add(Entity, Now + PlacementPolicy.SpawnDeferCooldownSeconds);
                 continue;
             }
-            Actor->InitializeFromMassEntity(Entity);
             Pending = &PendingBodies.Add(Entity, {Actor, Identity.Cell, Now, Params.bRequireOutdoorSpace});
 #if WITH_GAMEPLAY_DEBUGGER
             if (Decision.History) Decision.History->Record(TEXT("Body preparation"),

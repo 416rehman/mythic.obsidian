@@ -148,9 +148,8 @@ struct FGuard {
             }
         });
         if (!Manager.IsEntityValid(Entity)) return nullptr;
-        Actor = Living.AcquireEmbodiedActor(Class, Location, FRotator::ZeroRotator);
+        Actor = Living.AcquireEmbodiedActor(Entity, Class, Location, FRotator::ZeroRotator);
         if (!Actor) return nullptr;
-        Actor->InitializeFromMassEntity(Entity);
         return Actor->GetEquipmentInventory();
     }
 

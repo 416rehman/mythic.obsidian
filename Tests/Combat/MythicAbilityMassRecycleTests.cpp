@@ -111,10 +111,9 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     };
     bool bCleaned=false; ON_SCOPE_EXIT { if (!bCleaned) CleanupEntities(); };
     const auto Embody=[&](FMassEntityHandle Entity) {
-        Recipient=LWS->AcquireEmbodiedActor(ActorClass,Position,FRotator::ZeroRotator); EmbodiedEntity=Entity;
+        Recipient=LWS->AcquireEmbodiedActor(Entity,ActorClass,Position,FRotator::ZeroRotator); EmbodiedEntity=Entity;
         if (!Recipient.IsValid()) return false;
         if (!TestNull(TEXT("the prepared Mass body has no premature controller"), Recipient->GetController())) return false;
-        Recipient->InitializeFromMassEntity(Entity);
         if (!Recipient->ActivatePreparedEmbodiment()) return false;
         if (!TestNotNull(TEXT("the committed Mass body has an authority controller"), Recipient->GetController())) return false;
         if (Recipient->AIControllerClass && Recipient->AIControllerClass->GetName() == TEXT("NPC_Dummy_C")

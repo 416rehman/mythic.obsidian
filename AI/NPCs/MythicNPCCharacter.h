@@ -37,6 +37,20 @@ class UMythicContextActionDefinition;
 class UMythicAppearanceRenderer;
 class UAttackFragment;
 struct FMassEntityHandle;
+struct FMassEntityView;
+class UMythicLivingWorldSubsystem;
+
+struct FMythicEmbodimentRole {
+    FMythicEmbodimentRole(UMythicLivingWorldSubsystem &Living, const FMassEntityView &Entity,
+                          const FMythicIdentityFragment &Identity);
+
+    UMythicLivingWorldSubsystem &LivingWorld;
+    bool bDebugHumanoid;
+    bool bAmbient;
+    bool bGeneratedPerson;
+    bool bUnarmedCivilian;
+    bool bEquipResident;
+};
 
 enum class EMythicNPCBodyStatus : uint8 {
     Pending,
@@ -272,6 +286,7 @@ public:
         return bUnarmedCivilian ? TSubclassOf<UMythicGameplayAbility>() : AttackAbility;
     }
     bool IsUnarmedCivilian() const { return bUnarmedCivilian; }
+    TArray<FGameplayTag> ResolveIndividualAffixes() const;
 
     // No-copy access for hot paths (perception attitude queries read the affiliation map every sense event).
     const FMythicNPCData &GetNPCDataRef() const { return NPCData; }
@@ -349,6 +364,7 @@ protected:
     bool bBaseXPRewardCaptured = false;
 
     void GrantAttackAbility();
+    void ResetAbilityGrants();
 
     bool bCombatInitialized = false;
 
@@ -367,6 +383,7 @@ protected:
     void ResetCombatRuntimeStateToPristine();
     bool HasCanonicalCombatAttributeSets() const;
     bool CommitCombatInitializationForEmbodiment();
+    FMythicEntityId GetCombatEntityId() const;
     float ResolveStableScalingPercentile(uint32 Salt) const;
 
     UFUNCTION()
@@ -514,6 +531,7 @@ public:
 
 
     virtual void SleepToPool();
+    bool IsParkedInPool() const { return PresentationLifecycle == EPresentationLifecycle::Pooled; }
 
     virtual void WakeFromPool();
 
@@ -549,7 +567,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic NPC | Combat")
     bool TryActivateAttack();
 
-    virtual void InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle);
+    virtual void InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole);
 
     AMythicNPCCharacter(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
 

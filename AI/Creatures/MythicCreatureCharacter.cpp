@@ -125,7 +125,7 @@ void AMythicCreatureCharacter::ResolveSpeciesPresentation(bool bUseBaseAggressio
     }
 }
 
-void AMythicCreatureCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle) {
+void AMythicCreatureCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole) {
     if (!HasAuthority()) {
         return;
     }
@@ -168,7 +168,7 @@ void AMythicCreatureCharacter::InitializeFromMassEntity(const FMassEntityHandle 
     }
 
     // Common identity, brain, appearance, status, and combat initialization must execute exactly once for creatures.
-    Super::InitializeFromMassEntity(InEntityHandle);
+    Super::InitializeFromMassEntity(InEntityHandle, InRole);
 
     OnCreatureInitialized(SpeciesId, PackId);
 }

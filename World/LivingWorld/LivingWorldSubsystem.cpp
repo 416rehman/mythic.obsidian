@@ -2,6 +2,8 @@
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "GAS/Abilities/MythicGameplayAbility.h"
+#include "MassEntityView.h"
 #include "AI/NPCs/MythicNPCManager.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
@@ -165,6 +167,7 @@ void UMythicLivingWorldSubsystem::OnWorldTearDown(UWorld *World) {
     SimulationWorld.Reset();
     EmbodiedActors.Reset();
     EmbodimentPool.Reset();
+    PooledCreatures = 0;
     Replicator = nullptr;
 }
 
@@ -482,43 +485,95 @@ AMythicNPCCharacter *UMythicLivingWorldSubsystem::FindEmbodiedActor(FMassEntityH
 }
 
 
-AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(UClass *ActorClass, const FVector &Loc, const FRotator &Rot) {
-    if (!ActorClass) {
-        return nullptr;
-    }
-    UWorld *World = GetWorld();
-    if (!World || World->GetNetMode() == NM_Client) {
-        return nullptr;
-    }
-
-    const bool bPoolingOn = Settings && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 0;
-
-    if (bPoolingOn) {
-        if (TArray<TWeakObjectPtr<AMythicNPCCharacter>> *Bucket = EmbodimentPool.Find(ActorClass)) {
-            while (Bucket->Num() > 0) {
-                TWeakObjectPtr<AMythicNPCCharacter> Weak = Bucket->Pop(EAllowShrinking::No);
-                AMythicNPCCharacter *Reused = Weak.Get();
-                if (!IsValid(Reused)) {
-                    continue;
-                }
-                Reused->SetActorLocationAndRotation(Loc, Rot,false, nullptr, ETeleportType::TeleportPhysics);
-                Reused->PrepareForEmbodiment();
-                return Reused;
-            }
-        }
-    }
-
+static AMythicNPCCharacter *SpawnMassBody(UWorld &World, UClass *ActorClass, const FVector &Loc, const FRotator &Rot) {
     FActorSpawnParameters SpawnInfo;
     SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     SpawnInfo.CustomPreSpawnInitialization = [](AActor *Actor) {
         CastChecked<AMythicNPCCharacter>(Actor)->ConfigureMassEmbodimentSpawn();
     };
-    AMythicNPCCharacter *Spawned =
-        World->SpawnActor<AMythicNPCCharacter>(ActorClass, Loc, Rot, SpawnInfo);
-    if (Spawned) {
-        Spawned->PrepareForEmbodiment();
+    return World.SpawnActor<AMythicNPCCharacter>(ActorClass, Loc, Rot, SpawnInfo);
+}
+
+AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(
+    FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot) {
+    UWorld *World = GetWorld();
+    if (!World || World->GetNetMode() == NM_Client || !ActorClass || !ActorClass->IsChildOf(AMythicNPCCharacter::StaticClass())) {
+        return nullptr;
     }
-    return Spawned;
+    const auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) return nullptr;
+    const FMassEntityView View(Mass->GetEntityManager(), Entity);
+    const auto *Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
+    if (!Identity || !Identity->EntityId.IsValid()) return nullptr;
+    const FMythicEmbodimentRole Role(*this, View, *Identity);
+
+    AMythicNPCCharacter *Body = nullptr;
+    if (Settings && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 0) {
+        if (FEmbodimentPool *Pool = EmbodimentPool.Find(ActorClass)) {
+            const auto *Defaults = ActorClass->GetDefaultObject<AMythicNPCCharacter>();
+            const FObjectKey Attack(Role.bUnarmedCivilian ? nullptr : Defaults->GetAttackAbility().Get());
+            if (auto *Bucket = Pool->ByAttack.Find(Attack)) {
+                const bool bCreature = ActorClass->IsChildOf(AMythicCreatureCharacter::StaticClass());
+                while (!Bucket->IsEmpty() && !Body) {
+                    --Pool->Count;
+                    if (bCreature) --PooledCreatures;
+                    Body = Bucket->Pop(EAllowShrinking::No).Get();
+                }
+            }
+        }
+    }
+
+    if (Body) {
+        Body->SetActorLocationAndRotation(Loc, Rot, false, nullptr, ETeleportType::TeleportPhysics);
+    } else {
+        Body = SpawnMassBody(*World, ActorClass, Loc, Rot);
+    }
+    if (IsValid(Body)) {
+        Body->PrepareForEmbodiment();
+        Body->InitializeFromMassEntity(Entity, Role);
+    }
+    return IsValid(Body) ? Body : nullptr;
+}
+
+int32 UMythicLivingWorldSubsystem::FEmbodimentPool::DropStale() {
+    const int32 Before = Count;
+    for (auto &Entry : ByAttack) {
+        Count -= Entry.Value.RemoveAllSwap([](const auto &Body) { return !Body.IsValid(); }, EAllowShrinking::No);
+    }
+    return Before - Count;
+}
+
+void UMythicLivingWorldSubsystem::ParkEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter &Actor) {
+    const FObjectKey Attack(Actor.GetAttackAbility().Get());
+    // A cancellation callback can release another body and move the buckets.
+    Actor.SleepToPool();
+    if (Entity.IsSet()) UnregisterEmbodiedActor(Entity);
+    if (!IsValid(&Actor)) return;
+
+    if (Settings && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 0) {
+        const bool bCreature = Actor.IsA<AMythicCreatureCharacter>();
+        if (bCreature && PooledCreatures >= Settings->MaxCreatureActors) {
+            for (auto &Entry : EmbodimentPool) {
+                if (Entry.Key && Entry.Key->IsChildOf(AMythicCreatureCharacter::StaticClass())) {
+                    PooledCreatures -= Entry.Value.DropStale();
+                    if (PooledCreatures < Settings->MaxCreatureActors) break;
+                }
+            }
+        }
+
+        FEmbodimentPool &Pool = EmbodimentPool.FindOrAdd(Actor.GetClass());
+        if (Pool.Count >= Settings->EmbodimentPoolMaxPerClass) {
+            const int32 Removed = Pool.DropStale();
+            if (bCreature) PooledCreatures -= Removed;
+        }
+        if (Pool.Count < Settings->EmbodimentPoolMaxPerClass && (!bCreature || PooledCreatures < Settings->MaxCreatureActors)) {
+            Pool.ByAttack.FindOrAdd(Attack).Add(&Actor);
+            ++Pool.Count;
+            if (bCreature) ++PooledCreatures;
+            return;
+        }
+    }
+    Actor.Destroy();
 }
 
 bool UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor) {
@@ -526,38 +581,12 @@ bool UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(FMassEntityHandle Entity,
         UnregisterEmbodiedActor(Entity);
         return true;
     }
+    if (!Actor->HasAuthority() || Actor->GetWorld() != GetWorld()) return false;
+    if (Actor->IsParkedInPool()) return true;
     if (!Actor->RetireResidentInventory()) return false;
     UE_VLOG_LOCATION(Actor, LogMythLivingWorld, Log, Actor->GetActorLocation(), 45.f,
                      FColor::Silver, TEXT("Released Mass entity %s"), *Entity.DebugGetDescription());
-
-    const bool bPoolingOn = Settings && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 0;
-    if (bPoolingOn) {
-        int32 PooledCreatures = 0;
-        const bool bCreature = Actor->IsA<AMythicCreatureCharacter>();
-        if (bCreature) {
-            for (auto &Entry : EmbodimentPool) {
-                if (Entry.Key && Entry.Key->IsChildOf(AMythicCreatureCharacter::StaticClass())) {
-                    Entry.Value.RemoveAllSwap([](const TWeakObjectPtr<AMythicNPCCharacter> &Existing) {
-                        return !Existing.IsValid();
-                    }, EAllowShrinking::No);
-                    PooledCreatures += Entry.Value.Num();
-                }
-            }
-        }
-        if (!bCreature || PooledCreatures < Settings->MaxCreatureActors) {
-            TArray<TWeakObjectPtr<AMythicNPCCharacter>> &Bucket = EmbodimentPool.FindOrAdd(Actor->GetClass());
-            if (Bucket.Num() < Settings->EmbodimentPoolMaxPerClass) {
-                Actor->SleepToPool();
-                UnregisterEmbodiedActor(Entity);
-                Bucket.Add(Actor);
-                return true;
-            }
-        }
-    }
-
-    Actor->OnReturnedToPool();
-    UnregisterEmbodiedActor(Entity);
-    Actor->Destroy();
+    ParkEmbodiedActor(Entity, *Actor);
     return true;
 }
 
@@ -573,22 +602,13 @@ void UMythicLivingWorldSubsystem::WarmEmbodimentPool(UClass *ActorClass, int32 C
         return;
     }
 
-    TArray<TWeakObjectPtr<AMythicNPCCharacter>> &Bucket = EmbodimentPool.FindOrAdd(ActorClass);
+    FEmbodimentPool &Pool = EmbodimentPool.FindOrAdd(ActorClass);
+    Pool.DropStale();
     const int32 Target = FMath::Min(Count, Settings->EmbodimentPoolMaxPerClass);
-
-    FActorSpawnParameters SpawnInfo;
-    SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    SpawnInfo.CustomPreSpawnInitialization = [](AActor *Actor) {
-        CastChecked<AMythicNPCCharacter>(Actor)->ConfigureMassEmbodimentSpawn();
-    };
-
-    for (int32 i = Bucket.Num(); i < Target; ++i) {
-        AMythicNPCCharacter *Warmed = World->SpawnActor<AMythicNPCCharacter>(ActorClass, FVector::ZeroVector, FRotator::ZeroRotator, SpawnInfo);
-        if (!Warmed) {
-            break;
-        }
-        Warmed->SleepToPool();
-        Bucket.Add(Warmed);
+    for (int32 Index = Pool.Count; Index < Target; ++Index) {
+        auto *Warmed = SpawnMassBody(*World, ActorClass, FVector::ZeroVector, FRotator::ZeroRotator);
+        if (!Warmed) break;
+        ParkEmbodiedActor(FMassEntityHandle(), *Warmed);
     }
 }
 

@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Mass/EntityHandle.h"
+#include "UObject/ObjectKey.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
@@ -170,7 +171,7 @@ public:
     uint16 AllocateCreaturePackId();
 
 
-    AMythicNPCCharacter *AcquireEmbodiedActor(UClass *ActorClass, const FVector &Loc, const FRotator &Rot);
+    AMythicNPCCharacter *AcquireEmbodiedActor(FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot);
 
     bool ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
 
@@ -299,7 +300,14 @@ private:
     TMap<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>> EmbodiedActors;
     TSharedPtr<FStreamableHandle> ResidentPossessionLoad;
 
-    TMap<TObjectPtr<UClass>, TArray<TWeakObjectPtr<AMythicNPCCharacter>>> EmbodimentPool;
+    struct FEmbodimentPool {
+        TMap<FObjectKey, TArray<TWeakObjectPtr<AMythicNPCCharacter>>> ByAttack;
+        int32 Count = 0;
+        int32 DropStale();
+    };
+    TMap<TObjectPtr<UClass>, FEmbodimentPool> EmbodimentPool;
+    int32 PooledCreatures = 0;
+    void ParkEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter &Actor);
 
     UPROPERTY(Transient)
     TMap<uint8, TObjectPtr<UClass>> CreatureEmbodimentClasses;

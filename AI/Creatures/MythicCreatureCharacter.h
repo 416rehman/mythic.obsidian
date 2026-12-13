@@ -23,7 +23,7 @@ public:
     virtual void BeginPlay() override;
     virtual EMythicNPCBodyStatus GetPreparedBodyStatus() const override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Out) const override;
-    virtual void InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle) override;
+    virtual void InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole) override;
 
     virtual void OnReturnedToPool() override;
 

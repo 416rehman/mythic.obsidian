@@ -41,6 +41,7 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
 
     friend class FMythicHarmScope;
     mutable FMythicHarmScope *ActiveHarmScope = nullptr;
+    mutable TOptional<bool> bHasGrantHooks;
     mutable uint64 HarmSequence = 0;
 
     void SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag);
@@ -54,6 +55,7 @@ public:
     float ResolveRolledValue(const FGameplayTag &Parameter, float Fallback) const;
 
     UMythicGameplayAbility(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
+    bool CanRemainGrantedWhilePooled() const;
     void TryActivateAbilityOnSpawn(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) const;
 
     virtual void OnAvatarSet(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) override;

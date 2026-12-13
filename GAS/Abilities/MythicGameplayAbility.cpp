@@ -67,6 +67,19 @@ UMythicGameplayAbility::UMythicGameplayAbility(const FObjectInitializer &ObjectI
     ActivationGroup = EMythicAbilityActivationGroup::Independent;
 }
 
+bool UMythicGameplayAbility::CanRemainGrantedWhilePooled() const {
+    // Triggers could react while parked. Charges and grant hooks belong to the current occupant.
+    if (IsActive() || bIsAbilityEnding || ActiveHarmScope || AreChargesEnabled()
+        || ActivationPolicy == EMythicAbilityActivationPolicy::OnSpawn || !AbilityTriggers.IsEmpty()) return false;
+    if (!bHasGrantHooks.IsSet()) {
+        const auto *Type = GetClass();
+        bHasGrantHooks = Type->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAbilityAdded))
+            || Type->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAbilityRemoved))
+            || Type->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAvatarSet));
+    }
+    return !bHasGrantHooks.GetValue();
+}
+
 void UMythicGameplayAbility::TryActivateAbilityOnSpawn(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) const {
     if (ActorInfo && !Spec.IsActive() && (ActivationPolicy == EMythicAbilityActivationPolicy::OnSpawn)) {
         UAbilitySystemComponent *ASC = ActorInfo->AbilitySystemComponent.Get();
