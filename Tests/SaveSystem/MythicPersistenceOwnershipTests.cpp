@@ -25,17 +25,19 @@ bool FMythicPersistenceOwnership::RunTest(const FString &) {
                   && Root->TryGetObjectField(TEXT("domains"), Domains) && !(*Domains)->Values.IsEmpty()
                   && Root->TryGetObjectField(TEXT("persistence"), Routes) && !(*Routes)->Values.IsEmpty())) return false;
 
-    TSet<FString> Required;
-    for (const auto &Entry : (*Classes)->Values) Required.Add(Entry.Key);
+    TMap<FString, bool> Coverage;
+    Coverage.Reserve((*Classes)->Values.Num() + (*Domains)->Values.Num());
+    for (const auto &Entry : (*Classes)->Values) {
+        Coverage.Add(FString(Entry.Key.Len(), *Entry.Key), false);
+    }
     for (const auto &Entry : (*Domains)->Values) {
         const TSharedPtr<FJsonObject> *Domain = nullptr;
         FString Owner;
         if (!TestTrue(*Entry.Key, Entry.Value->TryGetObject(Domain)
             && (*Domain)->TryGetStringField(TEXT("owner_class"), Owner) && !Owner.IsEmpty())) return false;
-        Required.Add(Owner);
+        Coverage.Add(MoveTemp(Owner), false);
     }
 
-    TSet<FString> Assigned;
     TMap<FString, TSet<FString>> Fields;
     for (const auto &Entry : (*Routes)->Values) {
         const TSharedPtr<FJsonObject> *Route = nullptr;
@@ -46,8 +48,11 @@ bool FMythicPersistenceOwnership::RunTest(const FString &) {
             && (*Route)->TryGetStringField(TEXT("policy"), Policy) && !Policy.IsEmpty()
             && (*Route)->TryGetStringArrayField(TEXT("owners"), Owners) && !Owners.IsEmpty())) return false;
         for (const FString &Owner : Owners) {
-            if (!Required.Contains(Owner)) AddError(FString::Printf(TEXT("Unknown persistence owner %s"), *Owner));
-            Assigned.Add(Owner);
+            if (bool *Covered = Coverage.Find(Owner)) {
+                *Covered = true;
+            } else {
+                AddError(FString::Printf(TEXT("Unknown persistence owner %s"), *Owner));
+            }
         }
         if (Policy != TEXT("saved")) continue;
         TArray<FString> Names;
@@ -58,8 +63,8 @@ bool FMythicPersistenceOwnership::RunTest(const FString &) {
             Declared.Add(Name);
         }
     }
-    for (const FString &Owner : Required) {
-        if (!Assigned.Contains(Owner)) AddError(FString::Printf(TEXT("Missing persistence policy for %s"), *Owner));
+    for (const auto &Owner : Coverage) {
+        if (!Owner.Value) AddError(FString::Printf(TEXT("Missing persistence policy for %s"), *Owner.Key));
     }
 
     // UE writes the reflected record. A field omitted from the native gather or restore must also fail the source check.
