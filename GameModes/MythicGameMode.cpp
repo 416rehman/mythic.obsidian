@@ -24,7 +24,9 @@
 #include "Kismet/GameplayStatics.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "Player/MythicPlayerState.h"
+#include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicSessionSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "UObject/Package.h"
@@ -41,24 +43,32 @@ namespace {
     }
 }
 
-void AMythicGameMode::RequestRespawn(AController *Controller, float Delay) {
-    if (!Controller || !HasAuthority()) {
+void AMythicGameMode::RequestRespawn(AController *Controller) {
+    if (!IsValid(Controller) || !HasAuthority() || Controller->GetWorld() != GetWorld()) {
         return;
     }
-
-    if (FTimerHandle *Existing = RespawnTimers.Find(Controller)) {
-        GetWorldTimerManager().ClearTimer(*Existing);
-        RespawnTimers.Remove(Controller);
-    }
-
-    if (Delay <= 0.0f) {
-        HandleRespawnTimer(Controller);
+    CancelRespawn(Controller);
+    const TWeakObjectPtr<AController> Player(Controller);
+    const TWeakObjectPtr<APawn> Corpse(Controller->GetPawn().Get());
+    const double Delay = GetDefault<UMythicCombatSettings>()->RespawnDelay;
+    if (Delay <= 0.) {
+        HandleRespawn(Player, Corpse);
         return;
     }
+    auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    if (ensure(Clock)) {
+        PendingRespawns.Add(Player, Clock->ScheduleAt(Clock->GetWorldTime() + Delay,
+            FSimpleDelegate::CreateUObject(this, &ThisClass::HandleRespawn, Player, Corpse)));
+    }
+}
 
-    FTimerHandle &Handle = RespawnTimers.Add(Controller);
-    FTimerDelegate Del = FTimerDelegate::CreateUObject(this, &AMythicGameMode::HandleRespawnTimer, Controller);
-    GetWorldTimerManager().SetTimer(Handle, Del, Delay, false);
+void AMythicGameMode::CancelRespawn(AController *Controller) {
+    uint64 Handle;
+    if (PendingRespawns.RemoveAndCopyValue(Controller, Handle)) {
+        if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+            Clock->Cancel(Handle);
+        }
+    }
 }
 
 float AMythicGameMode::GetAutosaveTimeRemaining() const {
@@ -66,14 +76,17 @@ float AMythicGameMode::GetAutosaveTimeRemaining() const {
     return Saves ? Saves->GetAutosaveTimeRemaining() : -1.0f;
 }
 
-void AMythicGameMode::HandleRespawnTimer(AController *Controller) {
-    RespawnTimers.Remove(Controller);
-
+void AMythicGameMode::HandleRespawn(TWeakObjectPtr<AController> Player, TWeakObjectPtr<APawn> Corpse) {
+    PendingRespawns.Remove(Player);
+    AController *Controller = Player.Get();
     if (!Controller || !HasAuthority()) {
         return;
     }
 
     APawn *OldPawn = Controller->GetPawn();
+    if (OldPawn && OldPawn != Corpse.Get()) {
+        return;
+    }
     if (OldPawn) {
         Controller->UnPossess();
     }
@@ -115,10 +128,7 @@ void AMythicGameMode::Logout(AController *Exiting) {
             }
         }
     }
-    if (FTimerHandle *Existing = RespawnTimers.Find(Exiting)) {
-        GetWorldTimerManager().ClearTimer(*Existing);
-        RespawnTimers.Remove(Exiting);
-    }
+    CancelRespawn(Exiting);
 
     if (HasAuthority() && Exiting && GetGameInstance()) {
         if (auto *Loot = GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>()) {
@@ -337,6 +347,12 @@ void AMythicGameMode::BeginPlay() {
 }
 
 void AMythicGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+        for (const auto &Pending : PendingRespawns) {
+            Clock->Cancel(Pending.Value);
+        }
+    }
+    PendingRespawns.Reset();
     if (UMythicSaveGameSubsystem *Saves = GetSaveSubsystem()) {
         Saves->EndAuthorityWorld(*GetWorld());
     }

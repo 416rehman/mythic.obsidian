@@ -376,8 +376,7 @@ protected:
 
     FTimerHandle CorpseTimerHandle;
 
-    // Designer-tunable corpse-fade delay before the embodied NPC actor is destroyed (RespawnDelay on the
-    // LifeComponent is documented NPC-ignored, so the corpse lifetime needs its own field).
+    /** Seconds before releasing a dead NPC body, zero or more. Raise to keep the body visible longer or lower to free its slot sooner. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Death")
     float CorpseLifetime = 5.0f;
 

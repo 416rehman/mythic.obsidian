@@ -48,7 +48,6 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
 protected:
-    virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gravestone")
@@ -66,10 +65,6 @@ protected:
     // Interaction prompt data (same shape as the grave / storage container).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
     FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Recover", "Recover")};
-
-    // Squared distance within which a player may recover the stake. <= 0 disables the range gate. Mirrors the grave.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gravestone")
-    float ServerUseRangeSq = 250000.0f; // 500cm
 
     // Fired on ALL clients (multicast) when the stake is recovered, right before the stone is destroyed, so a BP can
     // play a "stake reclaimed" VFX/SFX cue at the death site. Editor handoff, same shape as the grave's OnEpitaphRead.
@@ -99,7 +94,7 @@ protected:
     TObjectPtr<UItemDefinition> CurrencyDef;
 
     UPROPERTY(Replicated, SaveGame)
-    float DeathTime = 0.0f;
+    double DeathTime = 0.;
 
     UFUNCTION()
     void OnRep_Init();
@@ -116,10 +111,8 @@ private:
 
     void ServerGrantGoldTo(AMythicPlayerController *PC, int32 Amount);
 
-    float GetAgeSeconds() const;
     void StartOrResumeExpiry();
-    void CheckExpiry();
-    FTimerHandle ExpiryTimerHandle;
-    bool bExpiryStarted = false;
-    float LifetimeSeconds = 1200.0f;
+    void Expire();
+    uint64 ExpiryHandle = 0;
+    double ExpiresAt = 0.;
 };

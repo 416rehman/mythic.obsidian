@@ -14,10 +14,9 @@ class MYTHIC_API AMythicGameMode : public AGameModeBase {
     GENERATED_BODY()
 
 public:
-    // SERVER: respawn the controller's pawn after Delay seconds (0 = immediate). Safe to call on death.
-    // A second request for the same controller cancels the first.
-    UFUNCTION(BlueprintCallable, Category = "Mythic")
-    void RequestRespawn(AController *Controller, float Delay = 5.0f);
+    /** The latest request replaces the player's pending respawn on the authority Clock. */
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic")
+    void RequestRespawn(AController *Controller);
 
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -48,12 +47,13 @@ public:
 
     float GetAutosaveTimeRemaining() const;
 
-    int32 GetPendingRespawnCount() const { return RespawnTimers.Num(); }
+    int32 GetPendingRespawnCount() const { return PendingRespawns.Num(); }
 
 protected:
-    void HandleRespawnTimer(AController *Controller);
+    void CancelRespawn(AController *Controller);
+    void HandleRespawn(TWeakObjectPtr<AController> Player, TWeakObjectPtr<APawn> Corpse);
 
-    TMap<TWeakObjectPtr<AController>, FTimerHandle> RespawnTimers;
+    TMap<TWeakObjectPtr<AController>, uint64> PendingRespawns;
 
     UMythicSaveGameSubsystem *GetSaveSubsystem() const;
 

@@ -1,7 +1,7 @@
 
 #include "MythicPlayerGravestone.h"
 
-#include "MythicDeathStakeSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Components/SceneComponent.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -16,13 +16,14 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
-#include "TimerManager.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Net/UnrealNetwork.h"
 
 AMythicPlayerGravestone::AMythicPlayerGravestone() {
     PrimaryActorTick.bCanEverTick = false;
     bReplicates = true;
-    SetNetCullDistanceSquared(FMath::Square(8000.f));
+    const auto &Stake = GetDefault<UMythicLootSettings>()->DeathStake;
+    SetNetCullDistanceSquared(FMath::Square(Stake.ReplicationDistance));
 
     NetDormancy = DORM_Initial;
 
@@ -31,7 +32,7 @@ AMythicPlayerGravestone::AMythicPlayerGravestone() {
 
     InteractionBounds = CreateDefaultSubobject<USphereComponent>(TEXT("InteractionBounds"));
     InteractionBounds->SetupAttachment(SceneRoot);
-    InteractionBounds->InitSphereRadius(80.0f);
+    InteractionBounds->InitSphereRadius(Stake.InteractionRadius);
     InteractionBounds->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
     InteractionBounds->SetCollisionObjectType(ECC_WorldDynamic);
     InteractionBounds->SetCollisionResponseToAllChannels(ECR_Ignore);
@@ -51,13 +52,12 @@ void AMythicPlayerGravestone::GetLifetimeReplicatedProps(TArray<FLifetimePropert
     DOREPLIFETIME(AMythicPlayerGravestone, DeathTime);
 }
 
-void AMythicPlayerGravestone::BeginPlay() {
-    Super::BeginPlay();
-}
-
 void AMythicPlayerGravestone::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (UWorld *W = GetWorld()) {
-        W->GetTimerManager().ClearTimer(ExpiryTimerHandle);
+    if (ExpiryHandle) {
+        if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+            Clock->Cancel(ExpiryHandle);
+        }
+        ExpiryHandle = 0;
     }
     Super::EndPlay(EndPlayReason);
 }
@@ -77,12 +77,9 @@ void AMythicPlayerGravestone::ServerInitializeStake(AMythicPlayerState *OwnerPS,
         OwnerPlayerId = OwnerPS->GetPlayerId();
         OwnerDisplayName = FText::FromString(OwnerPS->GetPlayerName());
     }
-    if (const UWorld *W = GetWorld()) {
-        DeathTime = W->GetTimeSeconds();
-    }
-
-    OnGravestoneInitialized();
+    DeathTime = UMythicClockSubsystem::Now(*GetWorld());
     StartOrResumeExpiry();
+    OnGravestoneInitialized();
     FlushNetDormancy();
 }
 
@@ -90,43 +87,25 @@ void AMythicPlayerGravestone::OnRep_Init() {
     OnGravestoneInitialized();
 }
 
-
-float AMythicPlayerGravestone::GetAgeSeconds() const {
-    const UWorld *W = GetWorld();
-    const float Now = W ? W->GetTimeSeconds() : 0.0f;
-    return FMath::Max(0.0f, Now - DeathTime);
-}
-
 void AMythicPlayerGravestone::StartOrResumeExpiry() {
-    if (!HasAuthority() || bExpiryStarted) {
-        return;
-    }
-    const UMythicDeathStakeSettings *Settings = GetDefault<UMythicDeathStakeSettings>();
-    LifetimeSeconds = Settings ? Settings->Config.GravestoneLifetimeSeconds : 1200.0f;
-    if (LifetimeSeconds <= 0.0f) {
-        return;
-    }
-    bExpiryStarted = true;
-    CheckExpiry();
-}
-
-void AMythicPlayerGravestone::CheckExpiry() {
     if (!HasAuthority()) {
         return;
     }
-    UWorld *W = GetWorld();
-    if (!W) {
-        return;
+    const double Lifetime = GetDefault<UMythicLootSettings>()->DeathStake.GravestoneLifetimeSeconds;
+    ExpiresAt = Lifetime > 0. ? DeathTime + Lifetime : 0.;
+    auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    if (ensure(Clock)) {
+        if (ExpiryHandle) {
+            Clock->Cancel(ExpiryHandle);
+        }
+        ExpiryHandle = ExpiresAt > 0. ? Clock->ScheduleAt(ExpiresAt, FSimpleDelegate::CreateUObject(this, &ThisClass::Expire)) : 0;
     }
-    const float Age = GetAgeSeconds();
-    if (Age >= LifetimeSeconds) {
-        Destroy();
-        return;
-    }
-    const float Delay = FMath::Max(0.5f, LifetimeSeconds - Age);
-    W->GetTimerManager().SetTimer(ExpiryTimerHandle, this, &AMythicPlayerGravestone::CheckExpiry, Delay,false);
 }
 
+void AMythicPlayerGravestone::Expire() {
+    ExpiryHandle = 0;
+    Destroy();
+}
 
 void AMythicPlayerGravestone::ResolveRecoveryEligibility(AMythicPlayerController *PC, bool &bOutIsOwner, bool &bOutIsPartyMember) const {
     bOutIsOwner = false;
@@ -149,7 +128,7 @@ void AMythicPlayerGravestone::ResolveRecoveryEligibility(AMythicPlayerController
 }
 
 void AMythicPlayerGravestone::ServerTryRecover(AMythicPlayerController *PC) {
-    if (!HasAuthority() || !PC) {
+    if (!HasAuthority() || !PC || (ExpiresAt > 0. && UMythicClockSubsystem::Now(*GetWorld()) >= ExpiresAt)) {
         return;
     }
     bool bIsOwner = false;
@@ -244,26 +223,13 @@ void AMythicPlayerGravestone::OnUnfocused_Implementation(AActor *Interactor) {
 }
 
 bool AMythicPlayerGravestone::IsActorInRange(const AActor *Actor) const {
-    if (ServerUseRangeSq <= 0.0f) {
-        return true;
-    }
-    if (!Actor) {
-        return false;
-    }
-    return FVector::DistSquared(Actor->GetActorLocation(), GetActorLocation()) <= ServerUseRangeSq;
+    const float Range = GetDefault<UMythicLootSettings>()->DeathStake.RecoveryDistance;
+    return Actor && (Range <= 0.f || FVector::DistSquared(Actor->GetActorLocation(), GetActorLocation()) <= FMath::Square(Range));
 }
 
 
 void AMythicPlayerGravestone::DeserializeCustomData(const TArray<uint8> &InCustomData) {
-    if (HasAuthority() && !bExpiryStarted) {
-        if (const UWorld *W = GetWorld()) {
-            const float Now = W->GetTimeSeconds();
-            if (DeathTime <= 0.0f || DeathTime > Now) {
-                DeathTime = Now;
-            }
-        }
-        StartOrResumeExpiry();
-    }
+    StartOrResumeExpiry();
 }
 
 

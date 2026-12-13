@@ -41,7 +41,7 @@
 #include "Net/UnrealNetwork.h"
 #include "World/Death/MythicCorpse.h"
 #include "World/Death/MythicPlayerGravestone.h"
-#include "World/Death/MythicDeathStakeSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -667,7 +667,7 @@ void UMythicLifeComponent::FinishDeath(AActor *Owner, AActor *Killer, UAbilitySy
                 }
                 SpawnDeathStakeGravestone(Controller, Owner);
                 if (AMythicGameMode *GM = GetWorld() ? GetWorld()->GetAuthGameMode<AMythicGameMode>() : nullptr) {
-                    GM->RequestRespawn(Controller, RespawnDelay);
+                    GM->RequestRespawn(Controller);
                 }
             }
         }
@@ -692,8 +692,12 @@ void UMythicLifeComponent::SpawnDeathStakeGravestone(AController *PlayerControll
         return;
     }
 
-    const UMythicDeathStakeSettings *Settings = GetDefault<UMythicDeathStakeSettings>();
-    const FMythicDeathStakeConfig Config = Settings ? Settings->Config : FMythicDeathStakeConfig();
+    const auto *Items = GetDefault<UMythicLootSettings>();
+    UClass *SpawnClass = Items->GravestoneClass.Get();
+    if (!SpawnClass || SpawnClass->HasAnyClassFlags(CLASS_Abstract)) {
+        UE_LOG(Myth, Error, TEXT("Mythic Items requires a concrete player gravestone class."));
+        return;
+    }
 
     int32 CarriedGold = 0;
     UItemDefinition *CurrencyDef = nullptr;
@@ -727,14 +731,8 @@ void UMythicLifeComponent::SpawnDeathStakeGravestone(AController *PlayerControll
         }
     }
 
-    const int32 StakeAmount = FMythicDeathStakeRules::ComputeStakeAmount(CarriedGold, RegionDanger01, Config);
+    const int32 StakeAmount = FMythicDeathStakeRules::ComputeStakeAmount(CarriedGold, RegionDanger01, Items->DeathStake);
 
-    TSubclassOf<AMythicPlayerGravestone> SpawnClass = AMythicPlayerGravestone::StaticClass();
-    if (Settings && !Settings->GravestoneClass.IsNull()) {
-        if (UClass *Loaded = Settings->GravestoneClass.LoadSynchronous()) {
-            SpawnClass = Loaded;
-        }
-    }
     FActorSpawnParameters SpawnParams;
     SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     const FTransform DeathTransform(DeadActor ? DeadActor->GetActorRotation() : FRotator::ZeroRotator, DeathLocation);

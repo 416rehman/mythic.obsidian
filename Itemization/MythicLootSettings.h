@@ -2,7 +2,10 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "World/Death/MythicDeathStakeTypes.h"
 #include "MythicLootSettings.generated.h"
+
+class AMythicPlayerGravestone;
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Items"))
 class MYTHIC_API UMythicLootSettings : public UDeveloperSettings {
@@ -13,6 +16,16 @@ public:
      * window after disconnect or lower to make unclaimed goods available to everyone sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Drops", meta = (ClampMin = "1"))
     int32 PrivateDropSeconds;
+
+    /** Sets how much carried gold a player risks by region danger and how long the party can recover it.
+     * Raise the stake for more risk or lengthen the window to make recovery easier. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Death Stake")
+    FMythicDeathStakeConfig DeathStake;
+
+    /** Concrete gravestone class spawned at the death site. The server charges no gold if this class cannot spawn. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Death Stake")
+    TSubclassOf<AMythicPlayerGravestone> GravestoneClass;
+
     /**
      * Number of TALENTS rolled on an item, indexed by EItemRarity (Common=0, Rare=1, Epic=2, Legendary=3, Mythic=4).
      * Owner-corrected model: Talents are passive abilities innate to HIGH-RARITY weapons, so any Rare-or-better item

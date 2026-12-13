@@ -48,6 +48,11 @@ class MYTHIC_API UMythicCombatSettings : public UDeveloperSettings {
 public:
     UMythicCombatSettings();
 
+    /** World seconds before Game Mode restarts a dead player's pawn. Raise to extend the wait or lower for
+     * faster returns. Zero restarts immediately. NPC deaths never schedule player respawn. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death", meta = (ClampMin = "0", Units = "s"))
+    float RespawnDelay;
+
     /** One scaling row per NPC tier tag. More specific tags override their parent for GAS scaling, kill XP and loot. Removing a row restores the nearest parent or the base values. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "NPC tiers", meta = (Categories = "AI.Tier"))
     TMap<FGameplayTag, FMythicTierScaling> EnemyTierScaling;

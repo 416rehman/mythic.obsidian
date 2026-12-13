@@ -1,6 +1,15 @@
-
 #include "Misc/AutomationTest.h"
-#include "World/Death/MythicDeathStakeTypes.h"
+#include "Itemization/MythicLootSettings.h"
+#include "Settings/MythicCombatSettings.h"
+#include "World/Death/MythicPlayerGravestone.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "Misc/ScopeExit.h"
+#include "Player/MythicPlayerState.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "UObject/StrongObjectPtr.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicDeathStakeTest,
@@ -10,11 +19,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicDeathStakeTest::RunTest(const FString &Parameters) {
     using Rules = FMythicDeathStakeRules;
 
-    FMythicDeathStakeConfig Cfg;
-    Cfg.StakeFractionOfGold = 0.25f;
-    Cfg.DangerScaleMax = 2.0f;
-    Cfg.MinStake = 10;
-    Cfg.MaxStake = 1000;
+    const auto *Items = GetDefault<UMythicLootSettings>();
+    const auto &Cfg = Items->DeathStake;
+    TestTrue(TEXT("marker can be focused and replicated at recovery distance"),
+             Cfg.InteractionRadius > 0 && Cfg.RecoveryDistance > 0 && Cfg.ReplicationDistance >= Cfg.RecoveryDistance);
+    TestTrue(TEXT("Combat owns the respawn wait"), GetDefault<UMythicCombatSettings>()->RespawnDelay > 0);
 
     {
         TestEqual(TEXT("0 gold → 0 stake (safe)"), Rules::ComputeStakeAmount(0, 0.0f, Cfg), 0);
@@ -62,14 +71,15 @@ bool FMythicDeathStakeTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("tiny stake raised to MinStake floor"), Rules::ComputeStakeAmount(20, 0.0f, Cfg), Cfg.MinStake);
         TestEqual(TEXT("floor clamped to carried gold (5 < MinStake)"), Rules::ComputeStakeAmount(5, 0.0f, Cfg), 5);
 
-        TestEqual(TEXT("huge stake capped to MaxStake"), Rules::ComputeStakeAmount(100000, 1.0f, Cfg), Cfg.MaxStake);
+        TestEqual(TEXT("huge stake capped to MaxStake"), Rules::ComputeStakeAmount(MAX_int32, 1.0f, Cfg), Cfg.MaxStake);
 
         {
-            FMythicDeathStakeConfig Greedy;
+            FMythicDeathStakeConfig Greedy = Cfg;
             Greedy.StakeFractionOfGold = 1.0f;
             Greedy.DangerScaleMax = 5.0f;
             Greedy.MinStake = 0;
-            Greedy.MaxStake = 1000000;
+            TestEqual(TEXT("cap applies before a large purse can overflow int32"),
+                      Rules::ComputeStakeAmount(MAX_int32, 1.0f, Greedy), Greedy.MaxStake);
             TestEqual(TEXT("100% fraction × 5x danger still ≤ carried gold"),
                       Rules::ComputeStakeAmount(300, 1.0f, Greedy), 300);
         }
@@ -83,7 +93,7 @@ bool FMythicDeathStakeTest::RunTest(const FString &Parameters) {
 
     {
         TestTrue(TEXT("owner, in range → recover"),
-                 Rules::CanRecover( true, false, true));
+                 Rules::CanRecover(true, false, true));
         TestTrue(TEXT("party member, in range → recover"),
                  Rules::CanRecover(false, true, true));
         TestTrue(TEXT("owner+party, in range → recover"),
@@ -100,3 +110,56 @@ bool FMythicDeathStakeTest::RunTest(const FString &Parameters) {
 
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicGravestoneClockTest, "Mythic.Death.GravestoneClock",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicGravestoneClockTest::RunTest(const FString &Parameters) {
+    const auto *Items = GetDefault<UMythicLootSettings>();
+    const double Lifetime = Items->DeathStake.GravestoneLifetimeSeconds;
+    if (!TestTrue(TEXT("shipped stakes expire"), Lifetime > 0.)
+        || !TestNotNull(TEXT("Items has a gravestone class"), Items->GravestoneClass.Get())) {
+        return false;
+    }
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { if (Game.IsValid()) DestroyOwnedAbilityTestWorld(Game.Get()); };
+    UWorld *World = Game->GetWorld();
+    if (!TestTrue(TEXT("authority world"), World && World->SetGameMode(FURL()))) {
+        return false;
+    }
+    World->InitializeActorsForPlay(FURL());
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    if (!TestNotNull(TEXT("authority Clock"), Clock)) {
+        return false;
+    }
+    Clock->Restore(0., true);
+    auto *Owner = World->SpawnActor<AMythicPlayerState>();
+    auto *Stone = World->SpawnActor<AMythicPlayerGravestone>(Items->GravestoneClass.Get());
+    if (!TestNotNull(TEXT("real player state"), Owner) || !TestNotNull(TEXT("shipped marker"), Stone)) {
+        return false;
+    }
+    if (!Stone->HasActorBegunPlay()) {
+        Stone->DispatchBeginPlay();
+    }
+    Stone->ServerInitializeStake(Owner, 0, nullptr, FTransform::Identity);
+    Clock->Restore(Lifetime / 2., true);
+    Stone->DeserializeCustomData({});
+    World->Tick(LEVELTICK_All, 0.f);
+    if (!TestTrue(TEXT("restore keeps the unexpired marker"), IsValid(Stone))) {
+        return false;
+    }
+    Clock->Restore(Lifetime);
+    const double Deadline = FPlatformTime::Seconds() + 30.;
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Game = MoveTemp(Game), Marker = TWeakObjectPtr<AMythicPlayerGravestone>(Stone), Deadline] {
+        // The Clock must accept earlier simulation steps before it can release this deadline.
+        Game->GetWorld()->Tick(LEVELTICK_All, 0.f);
+        if (Marker.IsValid() && FPlatformTime::Seconds() < Deadline) return false;
+        TestFalse(TEXT("epoch-zero death expires on the original deadline after restore"), Marker.IsValid());
+        DestroyOwnedAbilityTestWorld(Game.Get());
+        return true;
+    }));
+    return true;
+}
+
+#endif

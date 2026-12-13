@@ -157,10 +157,6 @@ public:
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Health")
     void BP_OnDeath();
 
-    // Seconds before a player-controlled owner is respawned by the GameMode (0 = immediate). NPCs ignore this.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
-    float RespawnDelay = 5.0f;
-
     // combat proficiency XP granted to the killer when this owner dies (0 = none)
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
     float XPReward = 0.0f;
