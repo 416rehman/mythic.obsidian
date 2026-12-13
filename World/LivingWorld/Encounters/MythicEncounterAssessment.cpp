@@ -37,7 +37,7 @@ FMythicEncounterCondition MythicEncounter::ReadCondition(const AActor &Actor, co
     FMythicEncounterVitals Vitals;
     Vitals.HealthFraction = Life->GetHealthNormalized();
     Vitals.StaminaFraction = Utility && Utility->GetMaxStamina() > 0.0f ? Utility->GetCurrentStamina() / Utility->GetMaxStamina() : 1.0f;
-    Vitals.Strain = LivingWorld ? LivingWorld->ReadRecentEncounterStrain(Actor) : 0.0f;
+    Vitals.Strain = LivingWorld ? LivingWorld->ReadRecentEncounterStrain(Actor, ASC) : 0.0f;
     Vitals.EffectivePressure = FMythicCombatPresentationProjectionRules::ComputeEffectivePressure(
         FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(&Actor, &Actor, ASC));
     return MakeCondition(Vitals, CapabilityExponent, Tuning);

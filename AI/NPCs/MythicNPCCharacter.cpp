@@ -8,6 +8,7 @@
 #include "Mythic.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
@@ -538,8 +539,6 @@ bool AMythicNPCCharacter::CommitCombatInitializationForEmbodiment() {
     if (LifeAttributes) {
         LifeAttributes->ResetForRespawn();
     }
-    AbilitySystemComponent->SetNumericAttributeBase(HealthAttribute,
-                                                    MaximumHealth);
     if (LifeComponent) {
         LifeComponent->RestoreAfterDeath();
     }
@@ -992,8 +991,8 @@ void AMythicNPCCharacter::PrepareForEmbodiment() {
     SetActorTickEnabled(false);
 }
 
-bool AMythicNPCCharacter::ActivatePreparedEmbodiment() {
-    if (!HasAuthority() || !EntityPresentationComponent
+bool AMythicNPCCharacter::ActivatePreparedEmbodiment(const FMythicCondition *Condition) {
+    if (!HasAuthority() || !EntityPresentationComponent || bMassEmbodimentSpawn != (Condition != nullptr)
         || !EntityPresentationComponent->GetAuthorityEntityId().IsValid()
         || (ResidentInventory && ResidentInventoryEntityId != NPCData.EntityId)
         || GetPreparedBodyStatus() != EMythicNPCBodyStatus::Ready) {
@@ -1001,6 +1000,10 @@ bool AMythicNPCCharacter::ActivatePreparedEmbodiment() {
     }
     PresentationLifecycle = EPresentationLifecycle::Managed;
     if (!CommitCombatInitializationForEmbodiment()) {
+        return false;
+    }
+    if (Condition && Condition->IsSet()
+        && !Condition->Restore(*CastChecked<UMythicAbilitySystemComponent>(AbilitySystemComponent))) {
         return false;
     }
     if (bMassEmbodimentSpawn && !RestoreEmbodimentController()) {

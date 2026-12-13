@@ -14,6 +14,14 @@
 #include "World/Entity/MythicEntityPresentationTags.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/Effects/MythicRestoreCondition.h"
+#include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTags_GAS.h"
+#include "Settings/MythicDeveloperSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -266,53 +274,76 @@ bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
     return true;
 }
 #if WITH_DEV_AUTOMATION_TESTS
+namespace {
+struct FMythicPoolTestWorld {
+    TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
+    UWorld *World = nullptr;
+    UMythicLivingWorldSubsystem *Living = nullptr;
+    FMassEntityManager *Manager = nullptr;
+    const AMythicNPCCharacter *Tier = nullptr;
+    TArray<FMassEntityHandle> Entities;
+
+    bool Open(FAutomationTestBase &Test) {
+        Tier = LoadPawn(BossPawn);
+        if (!Test.TestTrue(TEXT("the shipped tier has a permanent attack"), Tier && Tier->GetAttackAbility())) return false;
+        Game->InitializeStandalone();
+        World = Game->GetWorld();
+        if (!World || !World->SetGameMode(FURL())) return false;
+        World->InitializeActorsForPlay(FURL());
+        Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+        const auto *Settings = Living ? Living->GetSettings() : nullptr;
+        if (!Test.TestTrue(TEXT("the authored class pool can retain both roles"), Mass && Living && Living->GetPersistentNPCRegistry()
+                && Settings && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 1)) return false;
+        Manager = &Mass->GetMutableEntityManager();
+        return true;
+    }
+
+    ~FMythicPoolTestWorld() {
+        for (const auto Entity : Entities) {
+            if (auto *Body = Living->FindEmbodiedActor(Entity)) Living->ReleaseEmbodiedActor(Entity, Body);
+            if (Manager->IsEntityValid(Entity)) Manager->DestroyEntity(Entity);
+        }
+        if (World) DestroyOwnedAbilityTestWorld(Game.Get());
+    }
+
+    FMassEntityHandle Create(FGameplayTag Tag, EMythicEntityIdentityProvenance Provenance = EMythicEntityIdentityProvenance::Runtime) {
+        const UScriptStruct *Composition[] = {
+            FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(), FMythicNPCTag::StaticStruct()
+        };
+        const auto Entity = Manager->CreateEntity(Manager->CreateArchetype(MakeArrayView(Composition)));
+        Entities.Add(Entity);
+        auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        Identity.RoleTag = Tag;
+        Identity.NameSeed = GetTypeHash(Tag);
+        Identity.EntityId = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(Identity.NameSeed, Provenance);
+        return Entity;
+    }
+
+    AMythicNPCCharacter *Acquire(FMassEntityHandle Entity) {
+        return Living->AcquireEmbodiedActor(Entity, Tier->GetClass(), FVector::ZeroVector, FRotator::ZeroRotator);
+    }
+
+    const FMythicCondition &Read(FMassEntityHandle Entity) const {
+        return Manager->GetFragmentDataChecked<FMythicConditionFragment>(Entity).Values;
+    }
+};
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPoolAbilityKeyTest, "Mythic.Population.Pool.KeyedByAbilities",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
-    const AMythicNPCCharacter *Tier = LoadPawn(BossPawn);
-    if (!TestTrue(TEXT("the shipped tier has a permanent attack"), Tier && Tier->GetAttackAbility())) return false;
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Living = Fixture.Living;
+    const auto *Tier = Fixture.Tier;
+    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Civilian = Fixture.Create(TAG_NPC_ROLE_CIVILIAN, EMythicEntityIdentityProvenance::Encounter);
+    const auto Other = Fixture.Create(TAG_NPC_ROLE_SOLDIER);
 
-    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
-    Game->InitializeStandalone();
-    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
-    UWorld *World = Game->GetWorld();
-    if (!World || !World->SetGameMode(FURL())) return false;
-    World->InitializeActorsForPlay(FURL());
-    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
-    auto *Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
-    const auto *Settings = Living ? Living->GetSettings() : nullptr;
-    if (!TestTrue(TEXT("the authored class pool can retain both roles"), Mass && Registry && Settings
-            && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 1)) return false;
-
-    auto &Manager = Mass->GetMutableEntityManager();
-    const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicNPCTag::StaticStruct()};
-    const auto Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
-    const auto Create = [&](FGameplayTag Tag, EMythicEntityIdentityProvenance Provenance) {
-        const auto Entity = Manager.CreateEntity(Archetype);
-        auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.RoleTag = Tag;
-        Identity.NameSeed = GetTypeHash(Tag);
-        Identity.EntityId = Registry->AllocateEntityIdentity(Identity.NameSeed, Provenance);
-        return Entity;
-    };
-    const auto Fighter = Create(TAG_NPC_ROLE_GUARD, EMythicEntityIdentityProvenance::Runtime);
-    const auto Civilian = Create(TAG_NPC_ROLE_CIVILIAN, EMythicEntityIdentityProvenance::Encounter);
-    const auto Other = Create(TAG_NPC_ROLE_SOLDIER, EMythicEntityIdentityProvenance::Runtime);
-    const auto Acquire = [&](FMassEntityHandle Entity) {
-        return Living->AcquireEmbodiedActor(Entity, Tier->GetClass(), FVector::ZeroVector, FRotator::ZeroRotator);
-    };
-    ON_SCOPE_EXIT {
-        for (const auto Entity : {Fighter, Civilian, Other}) {
-            if (auto *Body = Living->FindEmbodiedActor(Entity)) Living->ReleaseEmbodiedActor(Entity, Body);
-            Manager.DestroyEntity(Entity);
-        }
-    };
-
-    auto *Body = Acquire(Fighter);
-    if (!TestTrue(TEXT("the armed body commits through GAS"), Body && Body->ActivatePreparedEmbodiment())) return false;
-    Living->RegisterEmbodiedActor(Fighter, Body);
+    auto *Body = Fixture.Acquire(Fighter);
+    if (!TestTrue(TEXT("the armed body commits through GAS"), Body && Living->ActivateEmbodiedActor(Fighter, Body))) return false;
     auto *ASC = Body->GetAbilitySystemComponent();
     const auto *Attack = ASC->FindAbilitySpecFromClass(Tier->GetAttackAbility());
     if (!TestTrue(TEXT("the attack has a real body-owned instance"), Attack && Attack->SourceObject.Get() == Body
@@ -321,7 +352,7 @@ bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
     const TWeakObjectPtr<UGameplayAbility> Instance = Attack->GetPrimaryInstance();
     const auto Affixes = Body->ResolveIndividualAffixes();
     const auto Effects = ASC->GetActiveEffects(FGameplayEffectQuery());
-    const auto Temporary = ASC->GiveAbility(FGameplayAbilitySpec(Attack->Ability.Get(), Attack->Level, INDEX_NONE, Game.Get()));
+    const auto Temporary = ASC->GiveAbility(FGameplayAbilitySpec(Attack->Ability.Get(), Attack->Level, INDEX_NONE, Fixture.Game.Get()));
     if (!TestTrue(TEXT("the same ability can also have a transient grant"), Temporary.IsValid() && Temporary != Handle)) return false;
     if (!TestTrue(TEXT("release preserves the body"), Living->ReleaseEmbodiedActor(Fighter, Body) && IsValid(Body))) return false;
     TestFalse(TEXT("the parked grant cannot attack"), Body->TryActivateAttack());
@@ -329,16 +360,15 @@ bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
     TestTrue(TEXT("only the permanent spec survives"), ASC->GetActivatableAbilities().Num() == 1
         && ASC->FindAbilitySpecFromHandle(Handle) && !ASC->FindAbilitySpecFromHandle(Temporary));
 
-    auto *Unarmed = Acquire(Civilian);
+    auto *Unarmed = Fixture.Acquire(Civilian);
     if (!TestTrue(TEXT("a generated civilian of this class cannot acquire an armed body"),
             Unarmed && Unarmed != Body && Unarmed->IsUnarmedCivilian() && !Unarmed->GetAttackAbility()
             && !Unarmed->GetAbilitySystemComponent()->FindAbilitySpecFromClass(Tier->GetAttackAbility()))) return false;
     if (!Living->ReleaseEmbodiedActor(Civilian, Unarmed)) return false;
 
-    auto *Reused = Acquire(Other);
+    auto *Reused = Fixture.Acquire(Other);
     if (!TestTrue(TEXT("matching grants reuse the original body despite the more recent civilian"),
-            Reused == Body && Reused->ActivatePreparedEmbodiment())) return false;
-    Living->RegisterEmbodiedActor(Other, Reused);
+            Reused == Body && Living->ActivateEmbodiedActor(Other, Reused))) return false;
     const auto *Retained = ASC->FindAbilitySpecFromHandle(Handle);
     TestTrue(TEXT("the exact grant and object survive the next commit"), Instance.IsValid() && Retained
         && Retained->GetPrimaryInstance() == Instance.Get() && !Retained->IsActive() && !Retained->InputPressed);
@@ -346,12 +376,89 @@ bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
         TestNull(TEXT("no prior effect handle returns"), ASC->GetActiveGameplayEffect(Effect));
     }
 
-    auto *Replacement = Acquire(Fighter);
+    auto *Replacement = Fixture.Acquire(Fighter);
     if (!TestTrue(TEXT("the same logical fighter can embody on a fresh body"),
-            Replacement && Replacement != Body && Replacement->ActivatePreparedEmbodiment())) return false;
-    Living->RegisterEmbodiedActor(Fighter, Replacement);
+            Replacement && Replacement != Body && Living->ActivateEmbodiedActor(Fighter, Replacement))) return false;
     TestTrue(TEXT("the same fighter on a fresh body reproduces its affix selection"),
         !Affixes.IsEmpty() && Replacement->ResolveIndividualAffixes() == Affixes);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicConditionHandoffTest, "Mythic.Population.Handoff.KeepsGauges",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicConditionHandoffTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Living = Fixture.Living;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    if (!TestNotNull(TEXT("the authority owns a world clock"), Clock)) return false;
+    Clock->SetPaused(true);
+
+    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    auto *Target = Fixture.Acquire(Fighter);
+    auto *Source = Fixture.Acquire(Rival);
+    if (!TestTrue(TEXT("both combatants commit"), Living->ActivateEmbodiedActor(Fighter, Target)
+            && Living->ActivateEmbodiedActor(Rival, Source))) return false;
+    auto *ASC = Target->GetAbilitySystemComponent();
+    auto *Attacker = Source->GetAbilitySystemComponent();
+    const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>();
+    const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
+    const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
+    auto *Vitals = UMythicLifeComponent::FindHealthComponent(Target);
+    if (!Life || !Defense || !Utility || !Vitals || !Vitals->TrySpendStamina(Utility->GetCurrentStamina() / 2.f)) return false;
+    auto Context = Attacker->MakeEffectContext();
+    UMythicGameplayEffectContextLibrary::SetPoison(Context, true);
+    const auto Hit = Attacker->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Context);
+    if (!Hit.IsValid()) return false;
+    Attacker->ApplyGameplayEffectSpecToTarget(*Hit.Data, ASC);
+    const float Health = Life->GetHealth();
+    const float Stamina = Utility->GetCurrentStamina();
+    const float Poison = Defense->GetPoisonBuildup();
+    const float Strain = Living->ReadRecentEncounterStrain(*Target);
+    if (!TestTrue(TEXT("a real hit creates a wound and strain for both participants"),
+            Health > 0.f && Health < Life->GetMaxHealth() && Strain > 0.f && Living->ReadRecentEncounterStrain(*Source) > 0.f)) return false;
+    if (!TestTrue(TEXT("the real cost opens room for recovery"), Stamina < Utility->GetMaxStamina()
+            && Utility->GetStaminaRegenRate() > 0.f)) return false;
+    const double Delay = (Utility->GetMaxStamina() - Stamina) / (2. * Utility->GetStaminaRegenRate());
+    const float ExpectedStamina = Stamina + Utility->GetStaminaRegenRate() * static_cast<float>(Delay);
+    const float ExpectedHealth = FMath::Min(Life->GetMaxHealth(), Health + Defense->GetHealthRegenRate() * static_cast<float>(Delay));
+    const float ExpectedStrain = MythicEncounter::DecayStrain(Strain, Delay, MythicEncounter::GetTuning());
+    const float ExpectedPoison = Defense->ComputeBuildupAfterDecay(Poison,
+        GetDefault<UMythicDeveloperSettings>()->StatusBuildupDecayPerSecond, static_cast<float>(Delay));
+    if (!Living->ReleaseEmbodiedActor(Fighter, Target)) return false;
+    TestTrue(TEXT("Mass alone retains the numbers"), !Living->FindEmbodiedActor(Fighter)
+        && Fixture.Read(Fighter).Health.Value == Health && Fixture.Read(Fighter).Stamina.Value == Stamina
+        && Fixture.Read(Fighter).Strain == Strain);
+    auto *Pending = Fixture.Acquire(Fighter);
+    if (!TestTrue(TEXT("identity mismatch does not consume a snapshot"), Pending
+            && !Living->ActivateEmbodiedActor(Rival, Pending) && Living->ReleaseEmbodiedActor(Fighter, Pending)
+            && Fixture.Read(Fighter).Health.Value == Health)) return false;
+
+    Clock->Restore(Clock->GetWorldTime() + Delay, true);
+    auto *Restored = Fixture.Acquire(Fighter);
+    if (!Restored) return false;
+    ASC = Restored->GetAbilitySystemComponent();
+    int32 Commits = 0;
+    const auto Handle = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
+        [&Commits](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+            if (Spec.Def && Spec.Def->IsA<UMythicGE_RestoreCondition>()) ++Commits;
+        });
+    int32 Hits = 0;
+    const auto HitHandle = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
+        [&Hits](const FGameplayEventData *) { ++Hits; });
+    ON_SCOPE_EXIT {
+        ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Handle);
+        if (auto *Events = ASC->GenericGameplayEventCallbacks.Find(GAS_EVENT_DMG_RECEIVED)) Events->Remove(HitHandle);
+    };
+    if (!Living->ActivateEmbodiedActor(Fighter, Restored)) return false;
+    TestEqual(TEXT("one condition effect restores all gauges"), Commits, 1);
+    TestFalse(TEXT("the active actor now owns condition"), Fixture.Read(Fighter).IsSet());
+    TestEqual(TEXT("health advances by the GAS rate"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(), ExpectedHealth, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("stamina advances without an offscreen tick"), ASC->GetSet<UMythicAttributeSet_Utility>()->GetCurrentStamina(), ExpectedStamina, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("strain advances on Clock time"), Living->ReadRecentEncounterStrain(*Restored), ExpectedStrain, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("buildup decays without a second proc"), ASC->GetSet<UMythicAttributeSet_Defense>()->GetPoisonBuildup(), ExpectedPoison, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("restoring a wound does not deal another hit"), Hits, 0);
     return true;
 }
 #endif

@@ -336,7 +336,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
             TRACE_CPUPROFILER_EVENT_SCOPE(MythicGroupSpawner_DeferredCreate);
 
             const UScriptStruct *Composition[] = {
-                FMythicIdentityFragment::StaticStruct(),
+                FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
                 FMythicScheduleFragment::StaticStruct(),
                 FMythicSignificanceFragment::StaticStruct(),
                 FMythicGroupFragment::StaticStruct(),

@@ -18,6 +18,7 @@
 #include "MythicNPCCharacter.generated.h"
 
 struct FMythicIdentityFragment;
+struct FMythicCondition;
 struct FMythicPublicIdentitySnapshot;
 struct FMythicResidentRecord;
 
@@ -547,7 +548,7 @@ public:
     void PrepareForEmbodiment();
 
     /** Activates the fully initialized presentation and reveals/collision-enables the body last; authority only. */
-    bool ActivatePreparedEmbodiment();
+    bool ActivatePreparedEmbodiment(const FMythicCondition *Condition = nullptr);
     virtual EMythicNPCBodyStatus GetPreparedBodyStatus() const;
     bool IsBodyReadyForLocalPresentation() const;
     void GetBodyMeshes(TArray<USkeletalMeshComponent *> &Out) const;

@@ -3,10 +3,18 @@
 
 #include "CoreMinimal.h"
 #include "MassEntityTypes.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Entity/MythicEntityId.h"
 #include "MythicMassFragments.generated.h"
 
+
+USTRUCT()
+struct MYTHIC_API FMythicConditionFragment : public FMassFragment {
+    GENERATED_BODY()
+
+    FMythicCondition Values;
+};
 
 USTRUCT()
 struct MYTHIC_API FMythicIdentityFragment : public FMassFragment {

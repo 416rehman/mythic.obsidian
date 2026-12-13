@@ -85,7 +85,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     auto* WindowA=Cast<UMythicGA_AbilityWindow>(SpecA->GetPrimaryInstance()); auto* WindowB=Cast<UMythicGA_AbilityWindow>(SpecB->GetPrimaryInstance());
     if (!TestTrue(TEXT("both probes are production windows"),WindowA && WindowB)) return false;
     auto& Manager=Mass->GetMutableEntityManager();
-    const UScriptStruct* Composition[]={FMythicIdentityFragment::StaticStruct(),FMythicScheduleFragment::StaticStruct(),FMythicSignificanceFragment::StaticStruct(),FMythicPersonalityFragment::StaticStruct(),FMythicPsychodynamicFragment::StaticStruct(),FMythicSocialFragment::StaticStruct(),FMythicNPCTag::StaticStruct(),FMythicHydratedTag::StaticStruct()};
+    const UScriptStruct* Composition[]={FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),FMythicScheduleFragment::StaticStruct(),FMythicSignificanceFragment::StaticStruct(),FMythicPersonalityFragment::StaticStruct(),FMythicPsychodynamicFragment::StaticStruct(),FMythicSocialFragment::StaticStruct(),FMythicNPCTag::StaticStruct(),FMythicHydratedTag::StaticStruct()};
     const auto Archetype=Manager.CreateArchetype(MakeArrayView(Composition));
     const FVector Position=Avatar->GetActorLocation()+FVector(400,0,0);
     const auto CreateEntity=[&](uint32 Seed) {
@@ -114,11 +114,11 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         Recipient=LWS->AcquireEmbodiedActor(Entity,ActorClass,Position,FRotator::ZeroRotator); EmbodiedEntity=Entity;
         if (!Recipient.IsValid()) return false;
         if (!TestNull(TEXT("the prepared Mass body has no premature controller"), Recipient->GetController())) return false;
-        if (!Recipient->ActivatePreparedEmbodiment()) return false;
+        if (!LWS->ActivateEmbodiedActor(Entity, Recipient.Get())) return false;
         if (!TestNotNull(TEXT("the committed Mass body has an authority controller"), Recipient->GetController())) return false;
         if (Recipient->AIControllerClass && Recipient->AIControllerClass->GetName() == TEXT("NPC_Dummy_C")
             && !TestTrue(TEXT("the legacy dummy template uses the native ambient controller"), Recipient->GetController()->IsA<AMythicNPCAIController>())) return false;
-        LWS->RegisterEmbodiedActor(Entity,Recipient.Get()); Manager.AddTagToEntity(Entity,FMythicCognitiveTag::StaticStruct());
+        Manager.AddTagToEntity(Entity,FMythicCognitiveTag::StaticStruct());
         return true;
     };
     auto Evidence=MakeShared<FJsonObject>(); Evidence->SetNumberField(TEXT("schema_version"),1); Evidence->SetStringField(TEXT("native_test"),TEXT("Mythic.Combat.Abilities.MassRecipientRecycle"));

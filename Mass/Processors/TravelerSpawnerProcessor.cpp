@@ -249,7 +249,7 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
             TRACE_CPUPROFILER_EVENT_SCOPE(MythicTravelerSpawner_DeferredSpawn);
 
             const UScriptStruct *Composition[] = {
-                FMythicIdentityFragment::StaticStruct(),
+                FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
                 FMythicScheduleFragment::StaticStruct(),
                 FMythicSignificanceFragment::StaticStruct(),
                 FMythicTravelerFragment::StaticStruct(),

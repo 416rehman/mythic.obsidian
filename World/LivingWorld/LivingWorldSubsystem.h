@@ -24,8 +24,11 @@ enum class EMythicEntityRetirementResult : uint8 {
     Retired,
 };
 
+enum class EMythicBodyRelease : uint8 { Return, RememberPose, DiscardTimeline };
+
 struct FActorsInitializedParams;
 class AMythicNPCCharacter;
+class UAbilitySystemComponent;
 class AMythicCreatureCharacter;
 class UDataTable;
 class UMythicLivingWorldSettings;
@@ -162,8 +165,9 @@ public:
     FMythicCreatureInteraction GetCreatureInteraction(uint8 ObserverSpecies, uint8 TargetSpecies) const;
     FMythicCreatureEcologyState ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const;
     void RecordCreaturePredation(AMythicCreatureCharacter &Predator);
-    void RecordEncounterDamage(AActor &Source, AActor &Victim, float HealthLostFraction, bool bLethal);
-    float ReadRecentEncounterStrain(const AActor &Actor) const;
+    void RecordEncounterDamage(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Defender,
+                               float HealthLostFraction, bool bLethal);
+    float ReadRecentEncounterStrain(const AActor &Actor, const UAbilitySystemComponent *ASC = nullptr) const;
     TConstArrayView<const FMythicCreatureSpeciesRow *> FindWildCreatureSpecies(EMythicBiome Biome) const;
     TConstArrayView<const FMythicCreatureSpeciesRow *> GetDomesticCreatureSpecies() const { return DomesticCreatureSpecies; }
     UClass *FindCreatureEmbodimentClass(uint8 SpeciesId) const;
@@ -173,7 +177,9 @@ public:
 
     AMythicNPCCharacter *AcquireEmbodiedActor(FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot);
 
-    bool ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
+    bool ActivateEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
+    bool ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor,
+                              EMythicBodyRelease Mode = EMythicBodyRelease::Return);
 
     void WarmEmbodimentPool(UClass *ActorClass, int32 Count);
 
@@ -321,12 +327,6 @@ private:
     TMap<uint8, const FMythicCreatureSpeciesRow *> CreatureSpeciesRows;
     TMap<uint8, const FMythicCreaturePresentationRow *> CreaturePresentationRows;
 
-    struct FRecentEncounter {
-        float Strain = 0.0f;
-        double UpdatedAt = 0.0;
-    };
-    TMap<FMythicEntityId, FRecentEncounter> RecentEncounters;
-    TWeakObjectPtr<UWorld> RecentEncounterWorld;
     FMythicCreatureAggressionMatrix CreatureAggressionMatrix;
     TMap<EMythicBiome, TArray<const FMythicCreatureSpeciesRow *>> WildCreatureSpecies;
     TArray<const FMythicCreatureSpeciesRow *> DomesticCreatureSpecies;

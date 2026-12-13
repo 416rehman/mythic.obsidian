@@ -227,7 +227,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                 TRACE_CPUPROFILER_EVENT_SCOPE(MythicTerritoryPatrolSpawner_DeferredSoldiers);
 
                 const UScriptStruct *Composition[] = {
-                    FMythicIdentityFragment::StaticStruct(),
+                    FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
                     FMythicScheduleFragment::StaticStruct(),
                     FMythicSignificanceFragment::StaticStruct(),
                     FMythicNPCTag::StaticStruct(),
@@ -253,7 +253,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                 TRACE_CPUPROFILER_EVENT_SCOPE(MythicTerritoryPatrolSpawner_DeferredTravelers);
 
                 const UScriptStruct *Composition[] = {
-                    FMythicIdentityFragment::StaticStruct(),
+                    FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
                     FMythicScheduleFragment::StaticStruct(),
                     FMythicSignificanceFragment::StaticStruct(),
                     FMythicNPCTag::StaticStruct(),

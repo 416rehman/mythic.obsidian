@@ -1,5 +1,7 @@
 
 #include "MythicAttributeSet_Defense.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Effects/MythicRestoreCondition.h"
 
 #include "GameplayEffectExtension.h"
 #include "Net/UnrealNetwork.h"
@@ -64,6 +66,7 @@ UMythicAttributeSet_Defense::GetBuildupAttributes() {
         GetSlowBuildupAttribute(), GetFreezeBuildupAttribute(), GetStunBuildupAttribute(),
         GetWeakenBuildupAttribute(), GetTerrifyBuildupAttribute()
     };
+    static_assert(UE_ARRAY_COUNT(Attributes) == static_cast<uint8>(FMythicCondition::EBuildup::Count));
     return Attributes;
 }
 
@@ -107,6 +110,7 @@ bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCal
     if (!Super::PreGameplayEffectExecute(Data)) {
         return false;
     }
+    if (UMythicGE_RestoreCondition::IsRestore(Data)) return true;
     // Same veto as Life: a shield drain from a source the session rules refuse never lands.
     if (Data.EvaluatedData.Attribute == GetShieldAttribute()
         && UMythicAttributeSet_Life::ModifierLowersPool(Data.EvaluatedData, GetShield())) {
@@ -121,6 +125,7 @@ bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCal
 
 void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {
     Super::PostGameplayEffectExecute(Data);
+    if (UMythicGE_RestoreCondition::IsRestore(Data)) return;
 
     if (Data.EvaluatedData.Attribute == GetShieldAttribute()) {
         const float Absorbed = ShieldBeforeChange - GetShield();

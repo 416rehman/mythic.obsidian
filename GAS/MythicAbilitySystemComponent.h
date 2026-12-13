@@ -30,6 +30,7 @@ public:
     FGuid GrantOwnedShield(UObject* Source, FGuid ActivationId, FName LocalKey, float Amount, float Duration);
     bool RemoveOwnedShield(FGuid Handle);
     float GetOwnedShieldRemaining(FGuid Handle) const;
+    float GetTotalOwnedShield() const;
     void ReconcileOwnedShields(float ActualShield,float AttributeLoss = 0);
     void ConsumeOwnedShieldDamage(float Amount, const FGameplayEffectContextHandle& Context);
     void PublishOwnedShieldDamage(const FGameplayEffectContextHandle& Context);

@@ -159,6 +159,7 @@ public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, IncomingDamageMultiplier);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, FallDamageTaken);
 
+    static TConstArrayView<FGameplayAttribute> GetBuildupAttributes();
     static float ComputeBuildupAfterDecay(float Cur, float DecayPerSecond, float DeltaSeconds);
 
     static void DecayAllBuildups(UAbilitySystemComponent *ASC, float DecayPerSecond, float DeltaSeconds);
@@ -246,8 +247,6 @@ protected:
     virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override { return GetBuildupAttributes(); }
 
 private:
-    static TConstArrayView<FGameplayAttribute> GetBuildupAttributes();
-
     float ShieldBeforeChange = 0.0f;
 
     TMap<FGameplayTag, FMythicCcTrackState> CcHardTrackStates;

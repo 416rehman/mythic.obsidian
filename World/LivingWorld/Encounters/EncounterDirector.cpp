@@ -439,7 +439,7 @@ void UMythicEncounterDirector::SpawnEncounter(
         FMassEntityManager &EntityManager = MassSubsystem->GetMutableEntityManager();
 
         TArray<const UScriptStruct *, TInlineAllocator<5>> Composition = {
-            FMythicIdentityFragment::StaticStruct(),
+            FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
             FMythicSignificanceFragment::StaticStruct(),
             FMythicEncounterEntityTag::StaticStruct()
         };

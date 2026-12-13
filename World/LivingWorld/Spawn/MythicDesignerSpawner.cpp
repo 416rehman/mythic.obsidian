@@ -473,7 +473,7 @@ void AMythicDesignerSpawner::SpawnNPC(const FMythicDesignerLiveNPC* Saved) {
     LiveEntityIds.Add(WeakNPC, EntityId);
     if (auto* Mass = World->GetSubsystem<UMassEntitySubsystem>()) {
         auto& Manager = Mass->GetMutableEntityManager();
-        const UScriptStruct* Composition[] = {FMythicIdentityFragment::StaticStruct()};
+        const UScriptStruct* Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
         const auto Link = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
         auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Link);
         Identity.EntityId = EntityId;

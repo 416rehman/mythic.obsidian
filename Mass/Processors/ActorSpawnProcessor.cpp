@@ -102,11 +102,13 @@ UMythicActorSpawnProcessor::UMythicActorSpawnProcessor() {
 void UMythicActorSpawnProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) {
     SpawnRequests.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     SpawnRequests.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+    SpawnRequests.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadWrite);
     SpawnRequests.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     SpawnRequests.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     SpawnRequests.AddTagRequirement<FMythicActorSpawnRequestTag>(EMassFragmentPresence::All);
     DespawnRequests.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     DespawnRequests.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+    DespawnRequests.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     DespawnRequests.AddRequirement<FMythicBodyReleaseFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     DespawnRequests.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     DespawnRequests.AddTagRequirement<FMythicActorDespawnRequestTag>(EMassFragmentPresence::Any);
@@ -115,6 +117,7 @@ void UMythicActorSpawnProcessor::ConfigureQueries(const TSharedRef<FMassEntityMa
     ActiveBodies.AddTagRequirement<FMythicCognitiveTag>(EMassFragmentPresence::All);
     ActiveBodies.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     ActiveBodies.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    ActiveBodies.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 }
 
 void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) {
@@ -153,7 +156,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
 #endif
     const auto ReleaseBody = [&](FMassEntityHandle Entity, AMythicNPCCharacter* Actor) {
         // Until archiving and unequipping both succeed the Mass entity keeps its body and admission.
-        if (Actor && !Actor->RetireResidentInventory()) return false;
+        if (!LivingWorld->ReleaseEmbodiedActor(Entity, Actor, EMythicBodyRelease::RememberPose)) return false;
         Context.Defer().RemoveTag<FMythicCognitiveTag>(Entity);
         if (FMythicSignificanceFragment* Significance =
                 EntityManager.GetFragmentDataPtr<FMythicSignificanceFragment>(Entity)) {
@@ -167,12 +170,6 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             Significance->BodyAdmissionStage = EMythicBodyAdmissionStage::None;
             Significance->BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::None;
         }
-        if (auto* Creature = Cast<AMythicCreatureCharacter>(Actor)) {
-            World->GetSubsystem<UMythicMassWildlifeSubsystem>()->Remember(Entity, *Creature);
-        } else if (Actor) {
-            World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()->Remember(Entity, *Actor);
-        }
-        LivingWorld->ReleaseEmbodiedActor(Entity, Actor);
         RetryAfter.Remove(Entity);
         return true;
     };
@@ -753,7 +750,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             Significance.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::BodyBudget;
             continue;
         }
-        if (!Actor->ActivatePreparedEmbodiment()) {
+        if (!LivingWorld->ActivateEmbodiedActor(Entity, Actor)) {
 #if WITH_GAMEPLAY_DEBUGGER
             Decision.Reason = TEXT("Prepared body failed activation");
 #endif
@@ -764,7 +761,6 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             continue;
         }
 
-        LivingWorld->RegisterEmbodiedActor(Entity, Actor);
         if (Request.bCreature) {
             World->GetSubsystem<UMythicMassWildlifeSubsystem>()->Forget(Entity);
         }

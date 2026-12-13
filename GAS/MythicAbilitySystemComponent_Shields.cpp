@@ -147,6 +147,11 @@ float UMythicAbilitySystemComponent::GetOwnedShieldRemaining(FGuid Handle) const
     const auto* Entry=OwnedShields.FindByPredicate([Handle](const auto& S){ return S.Handle==Handle; });
     return Entry ? FMath::Max(0.0f,Entry->Remaining-Entry->RemovalClamp) : 0;
 }
+float UMythicAbilitySystemComponent::GetTotalOwnedShield() const {
+    float Total = 0.f;
+    for (const auto &Entry : OwnedShields) Total += FMath::Max(0.f, Entry.Remaining - Entry.RemovalClamp);
+    return Total;
+}
 void UMythicAbilitySystemComponent::ReconcileOwnedShields(float Actual,float AttributeLoss) {
     if (!IsOwnerActorAuthoritative() || bWritingOwnedShield || bProcessingShieldDamage) return;
     // UE removes maximum modifiers before its removal delegate. Attribute that cap loss to the
@@ -155,7 +160,7 @@ void UMythicAbilitySystemComponent::ReconcileOwnedShields(float Actual,float Att
     for (auto& Entry:OwnedShields) if (!GetActiveGameplayEffect(Entry.MaximumEffect)) {
         const float Removed=FMath::Min(ClampLoss,FMath::Max(0.0f,Entry.Remaining-Entry.RemovalClamp)); Entry.RemovalClamp+=Removed; ClampLoss-=Removed;
     }
-    float Total=0; for (const auto& Entry:OwnedShields) Total+=FMath::Max(0.0f,Entry.Remaining-Entry.RemovalClamp);
+    const float Total = GetTotalOwnedShield();
     float Excess=FMath::Max(0.0f,Total-FMath::Max(0.0f,Actual));
     OwnedShields.Sort([](const auto& A,const auto& B){ return A.Expiry==B.Expiry ? A.Sequence<B.Sequence : A.Expiry<B.Expiry; });
     for (auto& Entry:OwnedShields) { const float Removed=FMath::Min(Excess,FMath::Max(0.0f,Entry.Remaining-Entry.RemovalClamp)); Entry.Remaining-=Removed; Excess-=Removed; }

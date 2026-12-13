@@ -28,7 +28,7 @@ constexpr float DebugPedGap = 60.0f;
 FMassArchetypeHandle GetPedArchetype(FMassEntityManager &Manager, const UScriptStruct *PedFragment,
     const UScriptStruct *PedTag, bool bDebug) {
     const UScriptStruct *Composition[] = {
-        FMythicIdentityFragment::StaticStruct(), PedFragment,
+        FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(), PedFragment,
         FMythicSignificanceFragment::StaticStruct(), PedTag, FMythicDebugPedTag::StaticStruct()
     };
     return Manager.CreateArchetype(MakeArrayView(Composition, UE_ARRAY_COUNT(Composition) - (bDebug ? 0 : 1)));

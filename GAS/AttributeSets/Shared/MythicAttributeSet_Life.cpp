@@ -20,6 +20,9 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Engine/GameInstance.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "GAS/Effects/MythicRestoreCondition.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 
 TRACE_DECLARE_INT_COUNTER(MythicCombatSettled, TEXT("Mythic/Combat/Settled"));
@@ -94,8 +97,36 @@ UMythicAttributeSet_Life::GetBoundedAttributePairs() const {
 
 TConstArrayView<FGameplayAttribute>
 UMythicAttributeSet_Life::GetStateAttributes() const {
-    static const FGameplayAttribute Attributes[] = {GetDamageAttribute(), GetHealingAttribute()};
+    static const FGameplayAttribute Attributes[] = {GetDamageAttribute(), GetHealingAttribute(), GetEncounterStrainAttribute()};
     return Attributes;
+}
+
+UMythicGE_EncounterStrain::UMythicGE_EncounterStrain() {
+    DurationPolicy = EGameplayEffectDurationType::Instant;
+    auto &Modifier = Modifiers.AddDefaulted_GetRef();
+    Modifier.Attribute = UMythicAttributeSet_Life::GetEncounterStrainAttribute();
+    Modifier.ModifierOp = EGameplayModOp::Override;
+    FSetByCallerFloat Caller;
+    Caller.DataName = Modifier.Attribute.GetUProperty()->GetFName();
+    Modifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(Caller);
+}
+
+void UMythicGE_EncounterStrain::Apply(UAbilitySystemComponent &ASC, float Value) {
+    const auto *Effect = GetDefault<UMythicGE_EncounterStrain>();
+    FGameplayEffectSpec Spec(Effect, ASC.MakeEffectContext(), 1.f);
+    Spec.SetSetByCallerMagnitude(Effect->Modifiers[0].Attribute.GetUProperty()->GetFName(), Value);
+    ASC.ApplyGameplayEffectSpecToSelf(Spec);
+}
+
+float UMythicAttributeSet_Life::ReadEncounterStrain(double Now) const {
+    return MythicEncounter::DecayStrain(GetEncounterStrain(), Now - StrainWrittenAt, MythicEncounter::GetTuning());
+}
+
+void UMythicAttributeSet_Life::AddEncounterStrain(UAbilitySystemComponent &ASC, float Amount, double Now) {
+    const auto *Life = ASC.GetSet<UMythicAttributeSet_Life>();
+    if (!Life || !ASC.IsOwnerActorAuthoritative() || Amount <= 0.f) return;
+    const float Next = FMath::Min(1.f, Life->ReadEncounterStrain(Now) + Amount);
+    UMythicGE_EncounterStrain::Apply(ASC, Next);
 }
 
 void UMythicAttributeSet_Life::OnRep_MaxHealth(const FGameplayAttributeData &OldMaxHealth) {
@@ -118,6 +149,7 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
         return false;
     }
 
+    if (UMythicGE_RestoreCondition::IsRestore(Data)) return true;
     // Session rules are read at every tick, so an effect already running when PvP or friendly fire flips off
     // stops hurting without being removed. A missing or self instigator is a world or self source and always lands.
     const FGameplayModifierEvaluatedData &Mod = Data.EvaluatedData;
@@ -241,13 +273,18 @@ void UMythicAttributeSet_Life::SendEventToOwner(const FGameplayEffectModCallback
 
 void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {
     Super::PostGameplayEffectExecute(Data);
+    if (Data.EvaluatedData.Attribute == GetEncounterStrainAttribute()) {
+        if (const UWorld *World = Data.Target.GetWorld()) StrainWrittenAt = UMythicClockSubsystem::Now(*World);
+        return;
+    }
+    if (UMythicGE_RestoreCondition::IsRestore(Data)) return;
 
     const FGameplayEffectContextHandle &EffectContext = Data.EffectSpec.GetEffectContext();
     AActor *Instigator = EffectContext.GetOriginalInstigator();
     AActor *Causer = EffectContext.GetEffectCauser();
     auto InstigatorASC = EffectContext.GetOriginalInstigatorAbilitySystemComponent();
     auto ASC = this->GetOwningAbilitySystemComponent();
-    const auto RecordAcceptedDamage = [this, ASC, &Data](float PreviousHealth, float DamageMagnitude,
+    const auto RecordAcceptedDamage = [this, ASC, InstigatorASC, &Data](float PreviousHealth, float DamageMagnitude,
         float HealthLost, bool bLethal, bool bPeriodic, bool bDirectHealth, AActor *Source, AActor *Victim,
         const FMythicGameplayEffectContext *Context) {
         if (!ASC || !ASC->IsOwnerActorAuthoritative() || HealthLost <= 0.0f) {
@@ -263,10 +300,10 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                     Actions->GetCombatIncidents().Accept(Source, *Victim, Context && !bPeriodic ? Context->HitRolls : MythicCombat::FHitRollKey{},
                         HealthLost, bLethal);
                 }
-                if (Source && !bPeriodic) {
+                if (Source && InstigatorASC && !bPeriodic) {
                     UGameInstance *GameInstance = Victim->GetGameInstance();
                     if (auto *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr) {
-                        LivingWorld->RecordEncounterDamage(*Source, *Victim, HealthLost / FMath::Max(1.0f, GetMaxHealth()), bLethal);
+                        LivingWorld->RecordEncounterDamage(*InstigatorASC, *ASC, HealthLost / FMath::Max(1.0f, GetMaxHealth()), bLethal);
                     }
                 }
             }
@@ -466,6 +503,7 @@ void UMythicAttributeSet_Life::ResetForRespawn() {
     bOutOfHealth = false;
     if (UAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent()) {
         if (ASC->IsOwnerActorAuthoritative()) {
+            if (GetEncounterStrain() > 0.f) UMythicGE_EncounterStrain::Apply(*ASC, 0.f);
             UMythicLifeComponent::SetReplicatedStateTag(ASC, GAS_STATE_DYING, false);
             UMythicLifeComponent::SetReplicatedStateTag(ASC, GAS_STATE_DEAD, false);
 

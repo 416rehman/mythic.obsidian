@@ -1077,7 +1077,7 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
     FMassEntityManager &EntityManager = MassSubsystem->GetMutableEntityManager();
 
     const UScriptStruct *Composition[] = {
-        FMythicIdentityFragment::StaticStruct(),
+        FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
         FMythicScheduleFragment::StaticStruct(),
         FMythicSignificanceFragment::StaticStruct(),
         FMythicNPCTag::StaticStruct()
