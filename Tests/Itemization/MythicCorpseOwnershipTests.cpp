@@ -35,7 +35,7 @@ bool FMythicCorpseOwnershipTest::RunTest(const FString &Parameters) {
     UInventoryProfile *Profile = NewObject<UInventoryProfile>(PlayerInventory);
     FInventoryProfileEntry Entry;
     Entry.SlotDefinition = NewObject<UInventorySlotDefinition>(Profile);
-    Entry.Count = 1;
+    Entry.Count = 2;
     FInventorySlotGroup Group;
     Group.Slots.Add(Entry);
     Profile->SlotGroups.Add(FGameplayTag::RequestGameplayTag(TEXT("Inventory.Group.Inv.Equipment")), Group);
@@ -96,20 +96,59 @@ bool FMythicCorpseOwnershipTest::RunTest(const FString &Parameters) {
 
     FSerializedInventoryData Snapshot;
     const FMythicInventoryRestoreContext ResidentContext{FGuid::NewGuid(), TEXT("resident/test-ownership")};
-    if (TestTrue(TEXT("the saved resident inventory captures the real item"),
-                 FSerializedInventoryData::Serialize(PlayerInventory, Snapshot, ResidentContext))) {
-        Item->Destroy();
-        if (TestTrue(TEXT("the resident inventory snapshot restores"),
-                     FSerializedInventoryData::Deserialize(PlayerInventory, Snapshot, ResidentContext, Player))) {
-            UMythicItemInstance *Restored = PlayerInventory->GetItem(0);
-            if (TestNotNull(TEXT("restored Apple"), Restored)) {
-                TestEqual(TEXT("rehydrating restores the same physical identity"), Restored->GetItemInstanceGuid(), OriginalGuid);
-                TestNotNull(TEXT("rehydrating restores the real fragment"), Restored->GetFragment<UConsumableEffectFragment>());
-                TestTrue(TEXT("rehydrating registers the real item on the receiving component"),
-                         Player->IsActorComponentReplicatedSubObjectRegistered(PlayerInventory, Restored));
-            }
-        }
+    if (!TestTrue(TEXT("the saved inventory captures the looted item and its empty neighbor"),
+                  FSerializedInventoryData::Serialize(PlayerInventory, Snapshot, ResidentContext))
+        || !TestEqual(TEXT("both carried slots are represented"), Snapshot.Slots.Num(), Entry.Count)) {
+        return false;
     }
+
+    const auto Additional = Factory->CreateItemReady(Request);
+    auto *Displaced = Additional.Item.Get();
+    if (!TestTrue(TEXT("another physical item occupies the formerly empty slot"),
+                  Additional.IsSuccess() && PlayerInventory->SetItemInSlot(1, Displaced))) {
+        return false;
+    }
+    auto Duplicate = Snapshot;
+    Duplicate.Slots[1] = Duplicate.Slots[0];
+    AddExpectedError(TEXT("Inventory restore rejected the staged layout"), EAutomationExpectedErrorFlags::Contains, 1);
+    TestFalse(TEXT("two payloads cannot mint the same physical item"),
+              FSerializedInventoryData::Deserialize(PlayerInventory, Duplicate, ResidentContext, Player));
+    TestTrue(TEXT("failed staging keeps both live owners and fragment registration"),
+             PlayerInventory->GetItem(0) == Item && PlayerInventory->GetItem(1) == Displaced
+             && Player->IsActorComponentReplicatedSubObjectRegistered(PlayerInventory, Item)
+             && Player->IsActorComponentReplicatedSubObjectRegistered(PlayerInventory, Fragment)
+             && Player->IsActorComponentReplicatedSubObjectRegistered(PlayerInventory, Displaced));
+
+    auto Unmapped = Snapshot;
+    Unmapped.Slots[0].SlotDefinition = FSoftObjectPath(Apple);
+    AddExpectedError(TEXT("no destination for occupied slot"), EAutomationExpectedErrorFlags::Contains, 1);
+    TestFalse(TEXT("a changed profile cannot silently discard a saved item"),
+              FSerializedInventoryData::Deserialize(PlayerInventory, Unmapped, ResidentContext, Player));
+    TestTrue(TEXT("the original loadout survives a rejected remap"),
+             PlayerInventory->GetItem(0) == Item && PlayerInventory->GetItem(1) == Displaced);
+
+    if (!TestTrue(TEXT("restore replaces occupied slots and clears saved empties together"),
+                  FSerializedInventoryData::Deserialize(PlayerInventory, Snapshot, ResidentContext, Player))) {
+        return false;
+    }
+    TestNull(TEXT("restore clears the item added after the checkpoint"), PlayerInventory->GetItem(1));
+    TestFalse(TEXT("both displaced objects and the original fragment retire"),
+              IsValid(Item) || IsValid(Displaced) || IsValid(Fragment));
+    TestFalse(TEXT("no retired object remains on the component's replication list"),
+              Player->IsActorComponentReplicatedSubObjectRegistered(PlayerInventory, Item)
+              || Player->IsActorComponentReplicatedSubObjectRegistered(PlayerInventory, Fragment)
+              || Player->IsActorComponentReplicatedSubObjectRegistered(PlayerInventory, Displaced));
+
+    auto *Restored = PlayerInventory->GetItem(0);
+    if (!TestNotNull(TEXT("restored Apple"), Restored)) {
+        return false;
+    }
+    TestEqual(TEXT("restore preserves the physical identity"), Restored->GetItemInstanceGuid(), OriginalGuid);
+    const auto *RestoredFragment = Restored->GetFragment<UConsumableEffectFragment>();
+    TestTrue(TEXT("only the replacement and its fragment replicate from the live slot"),
+             RestoredFragment && Restored->GetInventoryComponent() == PlayerInventory && Restored->GetSlot() == 0
+             && Player->IsActorComponentReplicatedSubObjectRegistered(PlayerInventory, Restored)
+             && Player->IsActorComponentReplicatedSubObjectRegistered(PlayerInventory, RestoredFragment));
     return true;
 }
 

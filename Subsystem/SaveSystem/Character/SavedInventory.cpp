@@ -15,20 +15,6 @@ constexpr int32 MaxStableContainerIdCharacters = 1024;
 constexpr int32 MaxSerializedItemBytes = 16 * 1024 * 1024;
 constexpr int64 MaxSerializedInventoryBytes = 64 * 1024 * 1024;
 
-struct FStagedInventorySlotRestore {
-    int32 SaveIndex = INDEX_NONE;
-    int32 TargetIndex = INDEX_NONE;
-    bool bHasItem = false;
-    TStrongObjectPtr<UMythicItemInstance> Item;
-};
-
-struct FStagedInventoryRestore {
-    TWeakObjectPtr<UMythicInventoryComponent> Component;
-    TArray<FStagedInventorySlotRestore> Slots;
-    int32 MismatchCount = 0;
-    int32 RestoredItemCount = 0;
-};
-
 bool ValidateInventoryEnvelope(const FSerializedInventoryData &Data) {
     if (Data.SaveFormatVersion != CurrentInventorySaveFormatVersion
         || !Data.SaveGameGuid.IsValid() || Data.StableContainerId.IsEmpty()
@@ -91,110 +77,6 @@ bool StageItem(UObject *ItemOuter, const int32 SaveIndex,
     }
 
     OutItem = MoveTemp(StagedItem);
-    return true;
-}
-
-bool BuildStagedInventoryRestore(UMythicInventoryComponent *Component,
-                                 const FSerializedInventoryData &InData,
-                                 FStagedInventoryRestore &OutState, UObject *ItemOuter) {
-    if (!Component || !ValidateInventoryEnvelope(InData)) return false;
-
-    const TArray<FMythicInventorySlotEntry> &TargetSlots = Component->GetAllSlots();
-    TArray<FSoftObjectPath> SavedDefs;
-    SavedDefs.Reserve(InData.Slots.Num());
-    for (const FSerializedSlotData &Saved : InData.Slots) SavedDefs.Add(Saved.SlotDefinition);
-
-    TArray<FSoftObjectPath> TargetDefs;
-    TargetDefs.Reserve(TargetSlots.Num());
-    for (const FMythicInventorySlotEntry &Target : TargetSlots) {
-        TargetDefs.Add(FSoftObjectPath(Target.SlotDefinition));
-    }
-    const TArray<int32> Mapping = FSerializedInventoryData::ComputeSlotRestoreMapping(
-        SavedDefs, TargetDefs);
-
-    OutState.Component = Component;
-    OutState.Slots.Reserve(Mapping.Num());
-    for (int32 Index = 0; Index < Mapping.Num(); ++Index) {
-        if (Mapping[Index] == INDEX_NONE) {
-            ++OutState.MismatchCount;
-            UE_LOG(MythSaveLoad, Warning,
-                   TEXT("  Slot[%d]: no matching unprocessed slot found for definition %s"),
-                   Index, *InData.Slots[Index].SlotDefinition.ToString());
-            continue;
-        }
-
-        FStagedInventorySlotRestore Row;
-        Row.SaveIndex = Index;
-        Row.TargetIndex = Mapping[Index];
-        Row.bHasItem = InData.Slots[Index].bHasItem;
-        if (Row.bHasItem && !StageItem(ItemOuter ? ItemOuter : Component, Index, InData.Slots[Index], Row.Item)) {
-            UE_LOG(MythSaveLoad, Error,
-                   TEXT("Inventory Deserialize: staging failed at slot %d; entire restore quarantined"),
-                   Index);
-            return false;
-        }
-        OutState.RestoredItemCount += Row.bHasItem ? 1 : 0;
-        OutState.Slots.Add(MoveTemp(Row));
-    }
-    return true;
-}
-
-bool CommitStagedInventoryRestore(FStagedInventoryRestore &State) {
-    UMythicInventoryComponent *Component = State.Component.Get();
-    if (!Component) return false;
-
-    struct FPreviousSlotState {
-        int32 TargetIndex = INDEX_NONE;
-        TStrongObjectPtr<UMythicItemInstance> Item;
-    };
-    TArray<FPreviousSlotState> PreviousStates;
-    PreviousStates.Reserve(State.Slots.Num());
-    TArray<FMythicInventorySlotEntry> &TargetSlots = Component->GetAllSlotsMutable();
-
-    bool bCommitted = true;
-    for (FStagedInventorySlotRestore &Row : State.Slots) {
-        if (!TargetSlots.IsValidIndex(Row.TargetIndex)) {
-            bCommitted = false;
-            break;
-        }
-        FMythicInventorySlotEntry &Target = TargetSlots[Row.TargetIndex];
-        FPreviousSlotState Previous;
-        Previous.TargetIndex = Row.TargetIndex;
-        if (Target.SlottedItemInstance) {
-            Previous.Item = TStrongObjectPtr<UMythicItemInstance>(Target.SlottedItemInstance);
-        }
-        PreviousStates.Add(MoveTemp(Previous));
-
-        if (!Component->SetItemInSlotInternal(Row.TargetIndex, nullptr)) {
-            bCommitted = false;
-            break;
-        }
-        if (Row.bHasItem
-            && (!Row.Item.IsValid()
-                || !Component->SetItemInSlotInternal(Row.TargetIndex, Row.Item.Get()))) {
-            bCommitted = false;
-            break;
-        }
-    }
-
-    if (!bCommitted) {
-        bool bRollbackSucceeded = true;
-        for (int32 Index = PreviousStates.Num() - 1; Index >= 0; --Index) {
-            FPreviousSlotState &Previous = PreviousStates[Index];
-            bRollbackSucceeded &= Component->SetItemInSlotInternal(Previous.TargetIndex, nullptr);
-            if (Previous.Item.IsValid()) {
-                bRollbackSucceeded &= Component->SetItemInSlotInternal(
-                    Previous.TargetIndex, Previous.Item.Get());
-            }
-        }
-        UE_LOG(MythSaveLoad, Error, TEXT("Inventory Deserialize: commit failed; rollback %s"),
-               bRollbackSucceeded ? TEXT("succeeded") : TEXT("FAILED"));
-        return false;
-    }
-
-    UE_LOG(MythSaveLoad, Log,
-           TEXT("Inventory Deserialize: transactionally restored %d items, %d slot mismatches"),
-           State.RestoredItemCount, State.MismatchCount);
     return true;
 }
 }
@@ -285,23 +167,35 @@ TArray<int32> FSerializedInventoryData::ComputeSlotRestoreMapping(
     const TArray<FSoftObjectPath> &TargetSlotDefs) {
     TArray<int32> SaveToTarget;
     SaveToTarget.Init(INDEX_NONE, SavedSlotDefs.Num());
-    TArray<bool> TargetClaimed;
-    TargetClaimed.Init(false, TargetSlotDefs.Num());
-
+    int32 Matches = 0;
     for (int32 Index = 0; Index < SavedSlotDefs.Num(); ++Index) {
         if (TargetSlotDefs.IsValidIndex(Index) && TargetSlotDefs[Index] == SavedSlotDefs[Index]) {
             SaveToTarget[Index] = Index;
-            TargetClaimed[Index] = true;
+            ++Matches;
         }
     }
+    if (Matches == SavedSlotDefs.Num() || Matches == TargetSlotDefs.Num()) {
+        return SaveToTarget;
+    }
+
+    // Changed profiles keep exact matches first. Chain remaining duplicates in ascending slot order.
+    TMap<FSoftObjectPath, int32> Available;
+    Available.Reserve(TargetSlotDefs.Num() - Matches);
+    TArray<int32> Next;
+    Next.SetNumUninitialized(TargetSlotDefs.Num());
+    for (int32 Index = TargetSlotDefs.Num() - 1; Index >= 0; --Index) {
+        if (SaveToTarget.IsValidIndex(Index) && SaveToTarget[Index] == Index) {
+            continue;
+        }
+        int32 &Head = Available.FindOrAdd(TargetSlotDefs[Index], INDEX_NONE);
+        Next[Index] = Head;
+        Head = Index;
+    }
     for (int32 Index = 0; Index < SavedSlotDefs.Num(); ++Index) {
-        if (SaveToTarget[Index] != INDEX_NONE) continue;
-        for (int32 TargetIndex = 0; TargetIndex < TargetSlotDefs.Num(); ++TargetIndex) {
-            if (!TargetClaimed[TargetIndex]
-                && TargetSlotDefs[TargetIndex] == SavedSlotDefs[Index]) {
-                SaveToTarget[Index] = TargetIndex;
-                TargetClaimed[TargetIndex] = true;
-                break;
+        if (SaveToTarget[Index] == INDEX_NONE) {
+            if (int32 *Head = Available.Find(SavedSlotDefs[Index]); Head && *Head != INDEX_NONE) {
+                SaveToTarget[Index] = *Head;
+                *Head = Next[*Head];
             }
         }
     }
@@ -313,7 +207,10 @@ bool FSerializedInventoryData::Deserialize(
     const FSerializedInventoryData &InData,
     const FMythicInventoryRestoreContext &Context,
     UObject *ItemOuter) {
-    if (!Component || !ValidateInventoryEnvelope(InData)) {
+    if (!IsInGameThread() || !IsValid(Component) || !IsValid(Component->GetOwner()) || !Component->GetOwner()->HasAuthority()) {
+        return false;
+    }
+    if (!ValidateInventoryEnvelope(InData)) {
         UE_LOG(MythSaveLoad, Error,
                TEXT("Inventory Deserialize: invalid current-format envelope or excessive payload"));
         return false;
@@ -326,7 +223,40 @@ bool FSerializedInventoryData::Deserialize(
         return false;
     }
 
-    FStagedInventoryRestore State;
-    return BuildStagedInventoryRestore(Component, InData, State, ItemOuter)
-        && CommitStagedInventoryRestore(State);
+    const auto &TargetSlots = Component->GetAllSlots();
+    TArray<FSoftObjectPath> SavedDefs;
+    SavedDefs.Reserve(InData.Slots.Num());
+    for (const auto &Slot : InData.Slots) {
+        SavedDefs.Add(Slot.SlotDefinition);
+    }
+    TArray<FSoftObjectPath> TargetDefs;
+    TargetDefs.Reserve(TargetSlots.Num());
+    for (const auto &Slot : TargetSlots) {
+        TargetDefs.Add(FSoftObjectPath(Slot.SlotDefinition));
+    }
+    const auto Mapping = ComputeSlotRestoreMapping(SavedDefs, TargetDefs);
+    TArray<FMythicInventoryRestoreSlot> Staged;
+    Staged.Reserve(Mapping.Num());
+    for (int32 Index = 0; Index < Mapping.Num(); ++Index) {
+        const auto &Saved = InData.Slots[Index];
+        if (Mapping[Index] == INDEX_NONE) {
+            if (Saved.bHasItem) {
+                UE_LOG(MythSaveLoad, Error, TEXT("Inventory restore has no destination for occupied slot %d"), Index);
+                return false;
+            }
+            continue;
+        }
+
+        auto &Row = Staged.AddDefaulted_GetRef();
+        Row.TargetIndex = Mapping[Index];
+        if (Saved.bHasItem && !StageItem(ItemOuter ? ItemOuter : Component, Index, Saved, Row.Item)) {
+            return false;
+        }
+    }
+    // Until the single commit, no staged item or fragment belongs to a replicated subobject list.
+    if (!Component->TryRestoreSlots(Staged)) {
+        UE_LOG(MythSaveLoad, Error, TEXT("Inventory restore rejected the staged layout on %s"), *GetNameSafe(Component));
+        return false;
+    }
+    return true;
 }

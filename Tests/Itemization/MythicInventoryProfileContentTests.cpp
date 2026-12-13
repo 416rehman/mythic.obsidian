@@ -2,9 +2,81 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
+#include "Algo/Reverse.h"
 #include "Itemization/Inventory/InventoryProfile.h"
+#include "Misc/CommandLine.h"
+#include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "Misc/DataValidation.h"
 #include "UObject/UObjectGlobals.h"
+
+namespace {
+TArray<int32> MatchSlotsBySearch(const TArray<FSoftObjectPath> &Saved, const TArray<FSoftObjectPath> &Live) {
+    TArray<int32> Matches;
+    Matches.Init(INDEX_NONE, Saved.Num());
+    TBitArray<> Used(false, Live.Num());
+    for (int32 I = 0; I < Saved.Num(); ++I) {
+        if (Live.IsValidIndex(I) && Saved[I] == Live[I]) {
+            Matches[I] = I;
+            Used[I] = true;
+        }
+    }
+    for (int32 I = 0; I < Saved.Num(); ++I) {
+        if (Matches[I] != INDEX_NONE) continue;
+        for (int32 J = 0; J < Live.Num(); ++J) {
+            if (!Used[J] && Saved[I] == Live[J]) {
+                Matches[I] = J;
+                Used[J] = true;
+                break;
+            }
+        }
+    }
+    return Matches;
+}
+
+bool CheckProfileRestore(FAutomationTestBase &Test, const UInventoryProfile &Profile) {
+    TArray<FSoftObjectPath> Live;
+    for (const auto &Pair : Profile.SlotGroups) {
+        for (const auto &Entry : Pair.Value.Slots) {
+            if (!Test.TestNotNull(TEXT("the shipped profile binds every slot"), Entry.SlotDefinition.Get())) return false;
+            const FSoftObjectPath Path(Entry.SlotDefinition.Get());
+            for (int32 I = 0; I < Entry.Count; ++I) Live.Add(Path);
+        }
+    }
+    if (!Test.TestFalse(TEXT("there are slots to restore"), Live.IsEmpty())) return false;
+    int32 Passes = 0;
+    FParse::Value(FCommandLine::Get(), TEXT("MythicRestorePasses="), Passes);
+    TArray<FSoftObjectPath> Saved = Live;
+    for (const bool bReverse : {false, true}) {
+        if (bReverse) Algo::Reverse(Saved);
+        const auto Expected = MatchSlotsBySearch(Saved, Live);
+        const auto Resolve = [&] { return FSerializedInventoryData::ComputeSlotRestoreMapping(Saved, Live); };
+        if (!Test.TestTrue(TEXT("exact slots take precedence, then duplicate slots in order"), Resolve() == Expected)) return false;
+        if (Passes <= 0) continue;
+        TArray<double> Search;
+        TArray<double> Indexed;
+        Search.Reserve(Passes);
+        Indexed.Reserve(Passes);
+        for (int32 Pass = 0; Pass < Passes; ++Pass) {
+            const bool bSearchFirst = (Pass & 1) == 0;
+            for (const bool bIndexed : {!bSearchFirst, bSearchFirst}) {
+                const double Start = FPlatformTime::Seconds();
+                const auto Mapping = bIndexed ? Resolve() : MatchSlotsBySearch(Saved, Live);
+                const double Duration = FPlatformTime::Seconds() - Start;
+                (bIndexed ? Indexed : Search).Add(Duration * 1.e6);
+                if (Mapping != Expected) return false;
+            }
+        }
+        Search.Sort();
+        Indexed.Sort();
+        const int32 P50 = Passes / 2;
+        const int32 P95 = FMath::FloorToInt((Passes - 1) * .95);
+        Test.AddInfo(FString::Printf(TEXT("Profile restore slots=%d reversed=%d passes=%d search_us_p50=%.3f search_us_p95=%.3f ")
+                                     TEXT("indexed_us_p50=%.3f indexed_us_p95=%.3f"),
+                                     Live.Num(), bReverse, Passes, Search[P50], Search[P95], Indexed[P50], Indexed[P95]));
+    }
+    return true;
+}
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicPlayerLoadoutDomainContentTest,
@@ -19,6 +91,8 @@ bool FMythicPlayerLoadoutDomainContentTest::RunTest(const FString & /*Parameters
     if (!TestNotNull(TEXT("the shipped player inventory profile loads"), Profile)) {
         return false;
     }
+
+    if (!CheckProfileRestore(*this, *Profile)) return false;
 
     // Weapon and Tools sit here beside armor: a tool in its slot is passive gear that is never wielded, so the
     // whole loadout shares the one gear domain.

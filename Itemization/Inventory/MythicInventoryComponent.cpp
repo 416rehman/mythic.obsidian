@@ -431,6 +431,52 @@ bool UMythicInventoryComponent::SetItemInSlot(int32 SlotIndex, UMythicItemInstan
     return SetItemInSlotInternal(SlotIndex, NewItemInstance);
 }
 
+bool UMythicInventoryComponent::TryRestoreSlots(TConstArrayView<FMythicInventoryRestoreSlot> Restored) {
+    if (!IsInGameThread() || !IsValid(GetOwner()) || !GetOwner()->HasAuthority()
+        || Restored.Num() > Slots.Num()) {
+        return false;
+    }
+
+    TArray<FStagedSlotMutation> Plan;
+    Plan.Reserve(Restored.Num());
+    TBitArray<> Mapped(false, Slots.Num());
+    TSet<FGuid> Identities;
+    Identities.Reserve(Restored.Num());
+    for (const auto &Row : Restored) {
+        if (!Slots.IsValidIndex(Row.TargetIndex) || Mapped[Row.TargetIndex]) {
+            return false;
+        }
+        Mapped[Row.TargetIndex] = true;
+        auto *Item = Row.Item.Get();
+        if (Item) {
+            if (!IsValid(Item) || Item->GetInventoryComponent() || Item->GetOwningActor() || !Item->GetItemDefinition()
+                || !Item->GetItemInstanceGuid().IsValid()
+                || Item->GetStacks() != UMythicItemInstance::ClampInitialStackQuantity(Item->GetStacks(), Item->GetItemDefinition()->StackSizeMax)) {
+                return false;
+            }
+            bool bDuplicate = false;
+            Identities.Add(Item->GetItemInstanceGuid(), &bDuplicate);
+            if (bDuplicate) {
+                return false;
+            }
+        }
+        auto *Previous = Slots.Items[Row.TargetIndex].SlottedItemInstance.Get();
+        if (Previous || Item) {
+            Plan.Add({this, Row.TargetIndex, Previous, Item});
+        }
+    }
+    // A profile can gain slots after saving. Retained items cannot share a GUID with a restored copy.
+    if (Restored.Num() != Slots.Num()) {
+        for (int32 Index = 0; Index < Slots.Num(); ++Index) {
+            const auto *Retained = Slots.Items[Index].SlottedItemInstance.Get();
+            if (!Mapped[Index] && Retained && Identities.Contains(Retained->GetItemInstanceGuid())) {
+                return false;
+            }
+        }
+    }
+    return CommitRetiringItems(Plan);
+}
+
 bool UMythicInventoryComponent::TryInsertItemsIntoEmptyCarriedSlots(TConstArrayView<UMythicItemInstance *> Items, bool bMoveFromSourceSlots) {
     if (!GetOwner() || !GetOwner()->HasAuthority() || Items.IsEmpty() || Items.Num() > Slots.Num()) {
         return false;

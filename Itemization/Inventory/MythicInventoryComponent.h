@@ -8,6 +8,7 @@
 #include "InventoryProfile.h"
 #include "InventorySlotDefinition.h"
 #include "MythicInventoryActionTypes.h"
+#include "UObject/StrongObjectPtr.h"
 #include "MythicInventoryComponent.generated.h"
 
 UENUM(BlueprintType)
@@ -20,10 +21,17 @@ enum class ESortMode : uint8 {
 };
 
 class UInventoryVM;
+class UMythicItemInstance;
 class AMythicWorldItem;
 class UMythicAffixApplicationComponent;
 class UDurabilityFragment;
 struct FRolledAffix;
+
+/** Staged items stay alive through GAS callbacks without acquiring a replication owner before commit. */
+struct FMythicInventoryRestoreSlot {
+    int32 TargetIndex = INDEX_NONE;
+    TStrongObjectPtr<UMythicItemInstance> Item;
+};
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnActiveSlotChanged, int32, NewIndex, int32, OldIndex);
 
@@ -181,7 +189,9 @@ public:
     bool GetSlotEntry(int32 Index, FMythicInventorySlotEntry &OutEntry) const;
 
     const TArray<FMythicInventorySlotEntry> &GetAllSlots() const { return Slots.GetItems(); }
+#if WITH_DEV_AUTOMATION_TESTS
     TArray<FMythicInventorySlotEntry> &GetAllSlotsMutable() { return Slots.Items; }
+#endif
 
     float GetTotalCarriedWeight() const;
 
@@ -236,6 +246,9 @@ public:
     UMythicItemInstance *GetItem(int32 SlotIndex);
 
     bool TryTransferToSlot(UMythicItemInstance *ItemInstance, int32 TargetSlotIndex);
+
+    /** Replaces mapped slots together, including saved empties. Failure preserves the live inventory. */
+    bool TryRestoreSlots(TConstArrayView<FMythicInventoryRestoreSlot> Restored);
 
     bool TryInsertItemsIntoEmptyCarriedSlots(TConstArrayView<UMythicItemInstance *> Items, bool bMoveFromSourceSlots = false);
 
