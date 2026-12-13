@@ -721,9 +721,14 @@ bool FMythicClockTimeSkipCatchUp::RunTest(const FString &) {
         Server.Clock->SetPaused(true);
     }));
     Server.Clock->SetTimespan(Target);
+    TestTrue(TEXT("the epoch advances exactly eight hours"), FMath::IsNearlyEqual(Server.Clock->GetWorldTime(), Until));
+    const double BeforeFrame = Server.World->GetTimeSeconds();
     Server.AdvanceFrame();
     Server.Living->OnWeatherChanged.Remove(Handler);
-    TestTrue(TEXT("the epoch advances exactly eight hours"), FMath::IsNearlyEqual(Server.Clock->GetWorldTime(), Until));
+    // Unreal clamps even a zero delta to the world's minimum frame time before Clock dispatches the pause.
+    const double Frame = Server.World->GetTimeSeconds() - BeforeFrame;
+    const double PausedAt = Server.Time->ConvertSeconds(Server.Time->ConvertSeconds(Until, true) + Frame, false);
+    TestTrue(TEXT("the pause includes exactly one world frame"), FMath::IsNearlyEqual(Server.Clock->GetWorldTime(), PausedAt));
     TestTrue(TEXT("coalesced commits retain ordered weather changes"),
              Fronts.Num() == 2 && Fronts[0] == Environment_Weather_Clear && Fronts[1] == Environment_Weather_Rain);
     if (!TestTrue(TEXT("the pause follows the tied step"), Server.Clock->IsPaused() && Worker.GetTickCount() == Before + 2)) {
