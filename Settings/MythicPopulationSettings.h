@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/EngineBaseTypes.h"
 #include "Engine/DeveloperSettings.h"
 #include "MythicPopulationSettings.generated.h"
 
@@ -129,12 +130,63 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Preparation", meta = (ClampMin = "0", Units = "cm"))
     float MaxPreparationDistance;
 
+    /** Maximum preparation time in world seconds, above zero. Raise to allow slower streaming or lower to release stalled NPC requests sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0", Units = "s"))
+    double BodyPreparationTimeout;
+
+    /** World seconds between visibility checks on retiring NPCs, above zero. Raise to trace less often or lower to reclaim unseen bodies sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0", Units = "s"))
+    double BodyVisibilityCheckInterval;
+
+    /** World seconds between resident exchanges, above zero. Raise to reduce churn or lower to admit nearby residents sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0", Units = "s"))
+    double ResidentExchangeInterval;
+
+    /** Residents checked for visibility per exchange, at least one. Raise to find an unseen replacement faster or lower to limit traces. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
+    int32 MaxResidentVisibilityChecks;
+
+    /** Modular NPC bodies per player, at least one. Raise for fuller crowds or lower to reduce authority movement and combat work. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
+    int32 ModularBodiesPerPlayer;
+
+    /** Species NPC bodies per player, zero or more. Raise for denser herds or lower to reduce authority movement and combat work. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0"))
+    int32 SpeciesBodiesPerPlayer;
+
+    /** Reactive minds per player, at least one. Raise to score more offscreen NPCs or lower to reduce Decision work. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
+    int32 MindsPerPlayer;
+
+    /** Total bodies on a solo or listen host, at least one. Raise to support more separate groups or lower to reserve rendering time. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
+    int32 HostBodyLimit;
+
+    /** Total bodies on a dedicated server, at least one. Raise for more separate groups or lower to reserve simulation time. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
+    int32 ServerBodyLimit;
+
+    /** Pending bodies per player, at least one. Raise to overlap more streaming or lower to conserve memory during admission. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
+    int32 PendingPerPlayer;
+
+    /** Tier promotions and releases per player per frame, at least one. Raise to populate a new area faster or lower to reduce Mass composition work. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
+    int32 PromotionsPerPlayer;
+
+    /** Significance scores per player per census, at least one. Raise for more responsive distant activation or lower to reduce scoring work. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
+    int32 RescoresPerPlayer;
+
+    static int32 CrowdLimit();
+    bool HasValidAdmission() const;
+
     /** Placement queries per authority tick, from one to 200. Raise to admit more NPCs in crowded cells or lower to limit navigation and overlap work. */
     UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "1", ClampMax = "200"))
     int32 MaxPlacementValidationsPerTick;
 
-    /** Bodies prepared or made active per authority tick, from one to eight. Raise to admit more NPCs at once or lower for steadier frame times. */
-    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "1", ClampMax = "8"))
+    /** Bodies prepared or made active per player per authority frame, one or more. Raise to admit more NPCs at once or lower for steadier frame times. */
+    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "1"))
     int32 MaxBodyWorkPerTick;
 
     /** NPC facing during movement. Enable movement-driven turning to save transform writes and raise or lower the yaw rate to adjust response speed. */

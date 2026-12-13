@@ -18,15 +18,15 @@ struct FMythicCadence {
     UPROPERTY(EditAnywhere, Category = "Schedule", meta = (Units = "s", ClampMin = "0"))
     double IntervalSeconds = 0.0;
 
-    /** Runs per frame on a solo or listen server, at least one. Raise for shorter queues or lower to reserve time for rendering. */
+    /** Runs per frame (microseconds for admission) on a solo or listen server, at least one. Raise for shorter queues or lower to reserve time for rendering. */
     UPROPERTY(EditAnywhere, Category = "Schedule", meta = (ClampMin = "1"))
     int32 HostBudget = 1;
 
-    /** Runs per frame on a dedicated server, at least one. Raise to drain a busy queue sooner or lower to limit simulation spikes. */
+    /** Runs per frame (microseconds for admission) on a dedicated server, at least one. Raise to drain a busy queue sooner or lower to limit simulation spikes. */
     UPROPERTY(EditAnywhere, Category = "Schedule", meta = (ClampMin = "1"))
     int32 ServerBudget = 1;
 
-    /** Runs per frame on a remote client, at least one. Raise for quicker presentation or lower to smooth out frames. */
+    /** Runs per frame (microseconds for admission) on a remote client, at least one. Raise for quicker presentation or lower to smooth out frames. */
     UPROPERTY(EditAnywhere, Category = "Schedule", meta = (ClampMin = "1"))
     int32 ClientBudget = 1;
 
@@ -113,7 +113,11 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName GroundingCadenceId;
 
-    /** Named schedules for recurring work. Each entry sets its world interval and the maximum callbacks per frame for each network role. */
+    /** Schedules NPC scoring in world seconds. Lower intervals update ranks sooner. Higher authority budgets allow more microseconds of admission work per frame. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName AdmissionCadenceId;
+
+    /** Recurring work. Each row sets the interval in world seconds and per-frame allowances by network role. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (TitleProperty = "Id"))
     TArray<FMythicCadence> Cadences;
 
@@ -123,6 +127,11 @@ public:
 
     int32 FindCadence(FName Id) const {
         return Cadences.IndexOfByPredicate([Id](const FMythicCadence &Row) { return Row.Id == Id; });
+    }
+
+    const FMythicCadence *AdmissionCadence() const {
+        const int32 Index = FindCadence(AdmissionCadenceId);
+        return Cadences.IsValidIndex(Index) ? &Cadences[Index] : nullptr;
     }
 
     const FMythicCadence *SimulationCadence() const {

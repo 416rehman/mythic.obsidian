@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AIController.h"
 #include "Animation/AnimInstance.h"
@@ -219,10 +220,9 @@ bool MassPopulation(FJsonObject& Out, UWorld& World, UMythicLivingWorldSubsystem
     Out.SetNumberField(TEXT("mass_embodied"), Active);
     Out.SetNumberField(TEXT("dormant_residents"), DormantResidents);
     Out.SetNumberField(TEXT("dormant_cell_mismatch"), CellMismatches);
-    if (const auto* Settings = LivingWorld.GetSettings()) {
-        Out.SetNumberField(TEXT("body_budget"), Settings->MaxEmbodiedActors);
-        Out.SetNumberField(TEXT("cognitive_budget"), Settings->MaxCognitiveActors);
-    }
+    const auto &Policy = UMythicPopulationSettings::Get();
+    Out.SetNumberField(TEXT("body_budget"), Policy.ModularBodiesPerPlayer);
+    Out.SetNumberField(TEXT("cognitive_budget"), Policy.MindsPerPlayer);
     return Origins.FindRef(TEXT("TerritoryTraveler")) > 0;
 }
 

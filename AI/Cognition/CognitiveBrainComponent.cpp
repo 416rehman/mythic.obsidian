@@ -1,5 +1,8 @@
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
+#include "Replication/MythicMassViewers.h"
+#include "Mass/MythicPopulationAdmission.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "AI/NPCs/MythicAIController.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Perception/AIPerceptionComponent.h"
@@ -277,11 +280,12 @@ void UMythicCognitiveBrainSubsystem::Register(UMythicCognitiveBrainComponent &Br
     const auto &Settings = *Brain.Settings;
     if (!Batch) {
         Batch = MakePimpl<FMythicBrainBatch>();
-        Slots.Reserve(Settings.MaxCognitiveActors);
-        Batch->Rows.Reserve(Settings.MaxCognitiveActors);
-        Batch->Recipients.Reserve(Settings.MaxCognitiveActors);
-        Batch->CellSlots.Reserve(Settings.MaxCognitiveActors);
-        Batch->Reads.Reserve(Settings.MaxCognitiveActors);
+        const int32 Capacity = UMythicPopulationSettings::Get().MindsPerPlayer;
+        Slots.Reserve(Capacity);
+        Batch->Rows.Reserve(Capacity);
+        Batch->Recipients.Reserve(Capacity);
+        Batch->CellSlots.Reserve(Capacity);
+        Batch->Reads.Reserve(Capacity);
     }
 
     uint32 Seed = HashCombineFast(GetTypeHash(Brain.HomeCell), GetTypeHash(Brain.Faction));
@@ -354,7 +358,7 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     Earliest = MAX_dbl;
     const auto &Manager = Mass->GetEntityManager();
     const auto &Settings = *Living->GetSettings();
-    const int32 Budget = FMath::Max(1, Settings.MaxCognitiveActors);
+    const int32 Budget = FMythicAdmissionLimits::Resolve(World->GetNetMode(), FMythicMassViewers::Read(*World).NumPlayers()).Minds;
     const auto &Rules = GetDefault<UMythicDecisionSettings>()->Utility;
     const int32 Num = Slots.Num();
     int32 Resume = INDEX_NONE;

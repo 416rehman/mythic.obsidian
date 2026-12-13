@@ -86,14 +86,6 @@ public:
     TSoftObjectPtr<UMythicTerritoryGridSettings> TerritorySettings;
 
 
-    /** Max significance promotions per game frame */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Budgets", meta = (ClampMin = "1", ClampMax = "20"))
-    int32 MaxPromotionsPerFrame = 4;
-
-    /** Max significance rescores per game frame */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Budgets", meta = (ClampMin = "1", ClampMax = "100"))
-    int32 MaxRescoresPerFrame = 20;
-
     /** Max pressure evaluations per game frame */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Budgets", meta = (ClampMin = "1", ClampMax = "200"))
     int32 MaxPressureEvalsPerFrame = 50;
@@ -572,13 +564,6 @@ public:
     float WitnessIntervalSeconds = 0.0f;
 
     /**
-     * Interval between significance rescore/promotion ticks (seconds).
-     * Lower = faster tier transitions. Higher = less CPU.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Event Pipeline", meta = (ClampMin = "0.1", ClampMax = "5.0"))
-    float SignificanceIntervalSeconds = 0.5f;
-
-    /**
      * Prevents oscillation between significance tiers.
      * Entity must cross threshold±margin to change tier.
      * Ex: 0.1 with PromotionThreshold=0.7 → must reach 0.8 to promote, 0.2 to demote.
@@ -628,15 +613,6 @@ public:
     /** Max fabric events queried per think tick (budget cap). */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cognitive", meta = (ClampMin = "1", ClampMax = "20"))
     int32 MaxFabricQueriesPerThink = 8;
-
-    /**
-     * Hard cap on simultaneous Tier 2-3 cognitive NPC actors.
-     * SignificanceProcessor will not promote beyond this count.
-     * Must be kept reasonable (<50) to guarantee per-frame budget.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cognitive", meta = (ClampMin = "1", ClampMax = "100"))
-    int32 MaxCognitiveActors = 30;
-
 
     /** Interval between encounter template evaluations (seconds). */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Encounters", meta = (ClampMin = "1.0", ClampMax = "30.0"))
@@ -865,26 +841,6 @@ public:
     TSoftClassPtr<AMythicNPCCharacter> EmbodiedNPCClass;
 
 
-    // ─── Embodiment | Limits ─────────────────────────────
-    /**
-     * Hard ceiling on simultaneously EMBODIED (Tier2) actors. Distinct from MaxCognitiveActors, which caps HYDRATED
-     * (Tier1+) entities. Enforced at BOTH Tier2-promotion sites in SignificanceProcessor — a refused promotion stays
-     * Tier1 and emits no spawn-request tag (so the spawn queue never grows unbounded).
-     * Doc rule: keep <= MaxCognitiveActors, since the Tier2 set is a subset of Tier1+.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Limits", meta = (ClampMin = "1", ClampMax = "200"))
-    int32 MaxEmbodiedActors = 40;
-
-    /**
-     * Hard ceiling on simultaneously active (Tier1+) CREATURES (wildlife), SEPARATE from the humanoid
-     * MaxCognitiveActors / MaxEmbodiedActors budgets. Without a separate cap, creature-dense wilderness fills the
-     * shared cognitive cap and STARVES humanoid NPCs/travelers — a merchant crossing the wild could never promote
-     * because ~30 nearby (often invisible) creatures had already taken every cognitive slot. Creatures are gated
-     * against THIS count at both their Tier1 and Tier2 promotions in SignificanceProcessor.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Limits", meta = (ClampMin = "0", ClampMax = "200"))
-    int32 MaxCreatureActors = 12;
-
     // ─── Embodiment | Replication ────────────────────────
     /** Net updates per second for a body without an engaged target. Clients interpolate between updates. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Replication", meta = (ClampMin = "1.0"))
@@ -914,7 +870,7 @@ public:
     int32 EmbodimentPoolMaxPerClass = 32;
 
     /** Actors pre-spawned and parked per resolved class at subsystem init, so the first town has no cold-spawn hitch.
-     *  Keep <= MaxCognitiveActors. 0 => warm nothing (first embodiment of each class pays the spawn cost). */
+     *  Keep within the Population mind allowance. 0 => warm nothing (first embodiment of each class pays the spawn cost). */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Pool", meta = (ClampMin = "0", ClampMax = "64"))
     int32 EmbodimentPoolWarmCount = 4;
 

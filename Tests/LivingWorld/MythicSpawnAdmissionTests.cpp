@@ -1,5 +1,10 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "AI/Cognition/MythicEngagement.h"
+#include "MassEntitySubsystem.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicPopulationAdmission.h"
 #include "Settings/MythicReplicationSettings.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -51,7 +56,8 @@ bool FMythicResidentReturnAdmissionTest::RunTest(const FString&) {
 namespace {
 struct FViewerWorld {
     TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
-    APlayerController* Viewers[2]{};
+    TArray<APlayerController*> Viewers;
+    bool Start(FAutomationTestBase& Test, int32 Count, double Separation);
     const uint64 Created = GFrameCounter;
 
     ~FViewerWorld() { DestroyOwnedAbilityTestWorld(Game.Get()); }
@@ -76,7 +82,7 @@ bool FCheckMassViewers::Update() {
             LOD->IsValidViewer(Viewer->Handle) && Viewer->Pawn.Get() == Controller->GetPawn()
             && LOD->GetPlayerControllerFromViewerHandle(Viewer->Handle) == Controller);
     }
-    Test->TestTrue(TEXT("preparation follows each pawn"), Projection.NumPlayers() == UE_ARRAY_COUNT(Viewers)
+    Test->TestTrue(TEXT("preparation follows each pawn"), Projection.NumPlayers() == Viewers.Num()
         && Projection.NearestSquared(Viewers[0]->GetPawn()->GetActorLocation(), 0.) == 0.);
     const auto& Config = UMythicReplicationSettings::Get();
     Test->TestTrue(TEXT("the active projection has an authored cone"),
@@ -107,22 +113,113 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicViewerOneWalkTest, "Mythic.Replication.V
 
 bool FMythicViewerOneWalkTest::RunTest(const FString&) {
     TSharedPtr<FViewerWorld> Fixture = MakeShared<FViewerWorld>();
-    Fixture->Game->InitializeStandalone();
-    UWorld* World = Fixture->Game->GetWorld();
+    if (!Fixture->Start(*this, 2, 300.)) return false;
+    ADD_LATENT_AUTOMATION_COMMAND(FCheckMassViewers(Fixture, this));
+    return true;
+}
+
+bool FViewerWorld::Start(FAutomationTestBase& Test, int32 Count, double Separation) {
+    Game->InitializeStandalone();
+    UWorld* World = Game->GetWorld();
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
-    auto& Viewers = Fixture->Viewers;
-    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Viewers); ++Index) {
+    Viewers.SetNumZeroed(Count);
+    for (int32 Index = 0; Index < Viewers.Num(); ++Index) {
         auto* PC = World->SpawnActor<APlayerController>();
-        auto* Pawn = World->SpawnActor<ACharacter>(ACharacter::StaticClass(), FVector(0., Index * 300., 200.), FRotator::ZeroRotator);
+        auto* Pawn = World->SpawnActor<ACharacter>(ACharacter::StaticClass(), FVector(0., Index * Separation, 200.), FRotator::ZeroRotator);
         if (!PC || !Pawn) return false;
         PC->Possess(Pawn);
-        if (!TestTrue(TEXT("The observer possesses the actual pawn"), PC->GetPawn() == Pawn)) return false;
+        if (!Test.TestTrue(TEXT("The observer possesses the actual pawn"), PC->GetPawn() == Pawn)) return false;
         PC->SetViewTarget(Pawn);
         PC->SetControlRotation(FRotator::ZeroRotator);
         Viewers[Index] = PC;
     }
-    ADD_LATENT_AUTOMATION_COMMAND(FCheckMassViewers(Fixture, this));
+    return true;
+}
+
+DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(FCheckPlayerAdmission, TSharedPtr<FViewerWorld>, Fixture, FAutomationTestBase*, Test);
+
+bool FCheckPlayerAdmission::Update() {
+    if (Fixture->Created == GFrameCounter) return false;
+    UWorld* World = Fixture->Game->GetWorld();
+    const auto& Viewers = FMythicMassViewers::Read(*World);
+    const auto& Policy = UMythicPopulationSettings::Get();
+    auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (!Test->TestTrue(TEXT("Real player views and shipped authority limits"),
+        Policy.HasValidAdmission() && Mass && Viewers.NumPlayers() == Fixture->Viewers.Num())) return true;
+    auto& Manager = Mass->GetMutableEntityManager();
+    const UScriptStruct* Types[] = {FMythicIdentityFragment::StaticStruct()};
+    const auto Archetype = Manager.CreateArchetype(MakeArrayView(Types));
+    auto* Registry = NewObject<UMythicPersistentNPCRegistry>();
+    const auto Allocate = [Registry] {
+        return Registry->AllocateEntityIdentity(Registry->AllocateNameSeedSerial(),
+            EMythicEntityIdentityProvenance::SettlementPopulation);
+    };
+    const auto& Slots = GetDefault<UMythicDecisionSettings>()->PlayerSlots;
+    FMythicEngagementSlots Strikes;
+    TArray<FMythicAdmissionRank> Requests;
+    constexpr int32 Attackers = 60;
+    int32 Holders = 0;
+    for (auto* Controller : Fixture->Viewers) {
+        const auto Subject = Allocate();
+        const auto Center = Controller->GetPawn()->GetActorLocation();
+        for (int32 Index = 0; Index < Attackers; ++Index) {
+            const auto Entity = Manager.CreateEntity(Archetype);
+            auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+            Identity.EntityId = Allocate();
+            if (Strikes.Request(Identity.EntityId, Subject, EMythicStrikeRole::Melee, Slots) == EMythicEngagementAction::Strike) ++Holders;
+            int32 Viewer;
+            // Place the slot holders farthest away so a distance-only sort fails.
+            const double Distance = Viewers.NearestSquared(Center + FVector(Attackers - Index, 0., 0.), 0., &Viewer);
+            if (!Test->TestTrue(TEXT("Each Mass request belongs to the nearest player"),
+                Viewer != INDEX_NONE && Viewers.All()[Viewer].Controller.Get() == Controller)) return true;
+            Requests.Add({Distance, Viewer, Strikes.Holds(Identity.EntityId)});
+        }
+    }
+    Requests.Sort();
+    Test->TestEqual(TEXT("The four encounters reserve independently"), Holders, Slots.Melee * Viewers.NumPlayers());
+    Test->TestEqual(TEXT("No client authority"), FMythicAdmissionLimits::Resolve(NM_Client, Viewers.NumPlayers()).Modular, 0);
+    for (const auto Mode : {NM_ListenServer, NM_DedicatedServer}) {
+        const auto Limits = FMythicAdmissionLimits::Resolve(Mode, Viewers.NumPlayers());
+        Test->TestTrue(TEXT("Admission stays inside both server and navigation ceilings"),
+            Limits.Microseconds > 0 && Limits.Modular + Limits.Species <= Policy.CrowdLimit()
+            && Limits.Modular + Limits.Species <= (Mode == NM_ListenServer ? Policy.HostBodyLimit : Policy.ServerBodyLimit));
+        FMythicPopulationAdmission Frame;
+        Frame.Begin(Limits, Viewers.All().Num());
+        Frame.StartWork();
+        TArray<int32> Counts;
+        Counts.SetNumZeroed(Viewers.All().Num());
+        int32 Total = 0;
+        for (const auto& Rank : Requests) {
+            if (Frame.Full(Rank.Viewer, false, Total)) continue;
+            Test->TestTrue(TEXT("Every slot holder precedes nearer supporters"), Rank.bEngaged == (Total < Holders));
+            Frame.Occupy(Rank.Viewer, false);
+            ++Counts[Rank.Viewer];
+            ++Total;
+        }
+        Test->TestEqual(TEXT("Mode ceiling is filled without overshoot"), Total, Limits.Modular);
+        for (const auto& Request : Requests) {
+            const int32 Count = Counts[Request.Viewer];
+            if (Count < Slots.Melee || Count > Policy.ModularBodiesPerPlayer) {
+                Test->AddError(TEXT("A player's attack slots or body ceiling were violated"));
+                return true;
+            }
+        }
+        const int32 Viewer = Requests[0].Viewer;
+        for (int32 Index = 0; Index < Policy.PendingPerPlayer; ++Index) Frame.AddPending(Viewer);
+        Test->TestTrue(TEXT("A single player cannot fill the pending queue for another"),
+            Frame.PendingFull(Viewer) && Requests.ContainsByPredicate([&](const auto& Row) { return Row.Viewer != Viewer && !Frame.PendingFull(Row.Viewer); }));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPerPlayerAdmissionTest, "Mythic.Population.Admission.PerPlayer",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPerPlayerAdmissionTest::RunTest(const FString&) {
+    auto Fixture = MakeShared<FViewerWorld>();
+    if (!Fixture->Start(*this, 4, UMythicPopulationSettings::Get().MaxPreparationDistance)) return false;
+    ADD_LATENT_AUTOMATION_COMMAND(FCheckPlayerAdmission(Fixture, this));
     return true;
 }
 

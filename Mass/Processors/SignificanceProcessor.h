@@ -2,6 +2,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "World/Entity/MythicEntityId.h"
+#include "Mass/MythicPopulationAdmission.h"
 #include "MassProcessor.h"
 #include "MassEntityQuery.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -66,7 +68,27 @@ private:
     FMassEntityQuery AllSignificanceQuery;
     int32 NextRescoreIndex = 0;
 
-    float TimeSinceLastTick = 0.0f;
+    struct FPromotion {
+        FMassEntityHandle Entity;
+        FMythicEntityId Identity;
+        FMythicAdmissionRank Rank;
+        bool bHydrate;
+        bool bRequest;
+        bool bSpatial;
+        bool bSpecies;
+        bool bDebug;
+        bool bLivestock;
+        bool bLocalLivestock;
+    };
+    struct FPlayerDemand {
+        int32 Modular = 0;
+        int32 Species = 0;
+        int32 Promotions = 0;
+    };
+    TArray<FPromotion> Promotions;
+    TArray<FPlayerDemand> Demand;
+    double NextCensus = 0.;
+    double LastTime = 0.;
 
 
 };

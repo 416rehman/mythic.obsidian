@@ -1,4 +1,5 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -559,11 +560,11 @@ void UMythicLivingWorldSubsystem::ParkEmbodiedActor(FMassEntityHandle Entity, AM
 
     if (Settings && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 0) {
         const bool bCreature = Actor.IsA<AMythicCreatureCharacter>();
-        if (bCreature && PooledCreatures >= Settings->MaxCreatureActors) {
+        if (bCreature && PooledCreatures >= UMythicPopulationSettings::Get().SpeciesBodiesPerPlayer) {
             for (auto &Entry : EmbodimentPool) {
                 if (Entry.Key && Entry.Key->IsChildOf(AMythicCreatureCharacter::StaticClass())) {
                     PooledCreatures -= Entry.Value.DropStale();
-                    if (PooledCreatures < Settings->MaxCreatureActors) break;
+                    if (PooledCreatures < UMythicPopulationSettings::Get().SpeciesBodiesPerPlayer) break;
                 }
             }
         }
@@ -573,7 +574,7 @@ void UMythicLivingWorldSubsystem::ParkEmbodiedActor(FMassEntityHandle Entity, AM
             const int32 Removed = Pool.DropStale();
             if (bCreature) PooledCreatures -= Removed;
         }
-        if (Pool.Count < Settings->EmbodimentPoolMaxPerClass && (!bCreature || PooledCreatures < Settings->MaxCreatureActors)) {
+        if (Pool.Count < Settings->EmbodimentPoolMaxPerClass && (!bCreature || PooledCreatures < UMythicPopulationSettings::Get().SpeciesBodiesPerPlayer)) {
             Pool.ByAttack.FindOrAdd(Attack).Add(&Actor);
             ++Pool.Count;
             if (bCreature) ++PooledCreatures;

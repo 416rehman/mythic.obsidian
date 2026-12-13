@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Mass/MythicPopulationAdmission.h"
 #include "MassEntityQuery.h"
 #include "MassProcessor.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -77,6 +78,7 @@ private:
     FMassEntityQuery SpawnRequests;
     FMassEntityQuery DespawnRequests;
     FMassEntityQuery ActiveBodies;
+    FMythicPopulationAdmission Admission;
     TMap<FMassEntityHandle, FPendingBody> PendingBodies;
     TMap<FMassEntityHandle, double> RetryAfter;
     double NextResidentExchange = 0.;

@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -59,7 +60,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     auto *People = Living->GetPersistentNPCRegistry();
     UClass *BodyClass = Settings.EmbodiedNPCClass.LoadSynchronous();
     if (!TestTrue(TEXT("the shipped decision weights and human population are available"),
-        Rules.MinParallelDecisions > 0 && Rules.IntentionSeconds > 0 && Settings.MaxCognitiveActors > 0
+        Rules.MinParallelDecisions > 0 && Rules.IntentionSeconds > 0 && UMythicPopulationSettings::Get().MindsPerPlayer > 0
         && People && BodyClass && Factions->GetFaction(Faction, Data))) {
         return false;
     }
@@ -78,7 +79,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
         FMythicConditionFragment::StaticStruct(), FMythicPsychodynamicFragment::StaticStruct(), FMythicScheduleFragment::StaticStruct()};
     const auto Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
     TArray<UMythicCognitiveBrainComponent *> Brains;
-    const int32 Budget = Settings.MaxCognitiveActors;
+    const int32 Budget = UMythicPopulationSettings::Get().MindsPerPlayer;
     for (int32 Index = 0; Index <= Budget; ++Index) {
         const auto Entity = Manager.CreateEntity(Archetype);
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);

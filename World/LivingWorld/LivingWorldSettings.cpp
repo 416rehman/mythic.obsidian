@@ -1,9 +1,9 @@
 #include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 
 #if WITH_EDITOR
 #include "Settings/MythicIdentitySettings.h"
 #include "Misc/DataValidation.h"
-#include "Navigation/CrowdManager.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 
@@ -20,18 +20,8 @@ EDataValidationResult UMythicLivingWorldSettings::IsDataValid(FDataValidationCon
     Context.AddMessage(EMessageSeverity::Info, FText::FromString(Roles.Report()));
     for (const auto& Error : Roles.Errors) Context.AddError(FText::FromString(Error));
     if (!Roles.Errors.IsEmpty()) Result = EDataValidationResult::Invalid;
-    // Bodies past the crowd limit get no avoidance, and Detour logs a failure for each one.
-    const FIntProperty* MaxAgentsProperty = FindFProperty<FIntProperty>(UCrowdManager::StaticClass(), TEXT("MaxAgents"));
-    if (!MaxAgentsProperty) {
-        Context.AddError(LOCTEXT("CrowdLimitUnreadable", "UCrowdManager has no MaxAgents property, so the crowd limit cannot be checked."));
-        return EDataValidationResult::Invalid;
-    }
-    const int32 MaxCrowdAgents = MaxAgentsProperty->GetPropertyValue_InContainer(GetDefault<UCrowdManager>());
-    const int32 MaxBodies = MaxEmbodiedActors + MaxCreatureActors;
-    if (MaxBodies > MaxCrowdAgents) {
-        Context.AddError(FText::Format(
-            LOCTEXT("CrowdTooSmall", "MaxEmbodiedActors + MaxCreatureActors is {0}, above the {1} agents [/Script/AIModule.CrowdManager] MaxAgents allows in DefaultEngine.ini."),
-            MaxBodies, MaxCrowdAgents));
+    if (!UMythicPopulationSettings::Get().HasValidAdmission()) {
+        Context.AddError(LOCTEXT("AdmissionLimits", "Check Population per-player allowances, Clock admission cadence and body ceilings against CrowdManager MaxAgents."));
         Result = EDataValidationResult::Invalid;
     }
     const auto &Identity = UMythicIdentitySettings::Get();

@@ -1,7 +1,10 @@
 #include "Mass/Processors/ActorSpawnProcessor.h"
+#include "Misc/MemStack.h"
+#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicMassHumanoidView.h"
@@ -34,12 +37,13 @@ TRACE_DECLARE_INT_COUNTER(MythicCreatureBodyLivestockActive, TEXT("Mythic/Creatu
 TRACE_DECLARE_INT_COUNTER(MythicCreatureBodyWildActive, TEXT("Mythic/Creatures/BodyWildActive"));
 TRACE_DECLARE_INT_COUNTER(MythicResidentBodyExchanges, TEXT("Mythic/LivingWorld/ResidentBodyExchanges"));
 
+TRACE_DECLARE_INT_COUNTER(MythicAdmissionTime, TEXT("Mythic/Population/BodyWorkMicroseconds"));
+TRACE_DECLARE_INT_COUNTER(MythicAdmissionDemand, TEXT("Mythic/Population/BodyRequests"));
+TRACE_DECLARE_INT_COUNTER(MythicAdmissionExhausted, TEXT("Mythic/Population/BodyWorkOverruns"));
+
 namespace {
-constexpr int32 MaxPendingBodies = 8;
-constexpr double BodyPreparationTimeout = 5.0;
-constexpr double BodyVisibilityCheckInterval = 1.0;
-constexpr double ResidentExchangeInterval = .25;
-constexpr int32 MaxResidentVisibilityChecks = 2;
+using FAdmissionSetAllocator = TSetAllocator<TSparseArrayAllocator<TMemStackAllocator<>, TMemStackAllocator<>>, TMemStackAllocator<>>;
+using FAdmissionAnchors = TSet<FVector, DefaultKeyFuncs<FVector>, FAdmissionSetAllocator>;
 
 struct FSpawnRequest {
     FMassEntityHandle Entity;
@@ -49,7 +53,8 @@ struct FSpawnRequest {
     bool bDebugPed = false;
     bool bHasPendingBody = false;
     float LivestockRadius = 0.0f;
-    double ViewerDistanceSquared = TNumericLimits<double>::Max();
+    FMythicAdmissionRank Rank;
+    int32 UnfilledPlaces = 0;
 };
 
 struct FCreatureBodyCandidate {
@@ -58,6 +63,7 @@ struct FCreatureBodyCandidate {
     double ViewerDistanceSquared = 0.0;
     FVector LivestockAnchor = FVector::ZeroVector;
     bool bLivestock = false;
+    int32 Viewer;
 };
 
 struct FResidentBodyCandidate {
@@ -65,6 +71,7 @@ struct FResidentBodyCandidate {
     AMythicNPCCharacter* Body;
     FMythicEntityId EntityId;
     double ViewerDistanceSquared;
+    int32 Viewer;
 };
 
 EMythicBodyAdmissionStage AdmissionStage(EMythicSpawnPlacementResult Result) {
@@ -143,7 +150,8 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
     const UMythicPartySubsystem* Party = World->GetSubsystem<UMythicPartySubsystem>();
     const auto& Observers = FMythicMassViewers::Read(*World);
 
-    const double Now = World->GetTimeSeconds();
+    const auto& PopulationPolicy = UMythicPopulationSettings::Get();
+    const double Now = UMythicClockSubsystem::Now(*World);
     auto* HumanoidInterest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
 #if WITH_GAMEPLAY_DEBUGGER
     const bool bHasWatches = FMythicLivingWorldDecisionHistory::HasWatches(*World);
@@ -176,7 +184,8 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         FMassEntityHandle Entity;
         bool bDead;
     };
-    TArray<FReleaseRequest, TInlineAllocator<MaxPendingBodies>> Despawns;
+    FMemMark AdmissionScratch(FMemStack::Get());
+    TArray<FReleaseRequest, TMemStackAllocator<>> Despawns;
     DespawnRequests.ForEachEntityChunk(Context, [&Despawns](FMassExecutionContext& Chunk) {
         const bool bDead = Chunk.DoesArchetypeHaveTag<FMythicDeadTag>();
         for (int32 Index = 0; Index < Chunk.GetNumEntities(); ++Index) {
@@ -218,9 +227,9 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             if (Capsule && MythicPlacement::IsObserved(World, Actor->GetActorLocation(),
                     Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight(), Actor)) {
                 if (Retirement) {
-                    Retirement->NextObserverCheck = Now + BodyVisibilityCheckInterval;
+                    Retirement->NextObserverCheck = Now + PopulationPolicy.BodyVisibilityCheckInterval;
                 } else if (Release) {
-                    Release->NextObserverCheck = Now + BodyVisibilityCheckInterval;
+                    Release->NextObserverCheck = Now + PopulationPolicy.BodyVisibilityCheckInterval;
                 }
                 continue;
             }
@@ -263,10 +272,12 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         if (Release) Context.Defer().RemoveFragment<FMythicBodyReleaseFragment>(Entity);
     }
 
-    TArray<FSpawnRequest> Requests;
-    TSet<FMassEntityHandle> LiveRequests;
-    TSet<FVector> LocalLivestockAnchors;
-    TSet<FVector> PendingLivestockAnchors;
+    const auto* Decisions = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    TArray<FSpawnRequest, TMemStackAllocator<>> Requests;
+    const bool bCheckOutstanding = !PendingBodies.IsEmpty() || !RetryAfter.IsEmpty();
+    TSet<FMassEntityHandle, DefaultKeyFuncs<FMassEntityHandle>, FAdmissionSetAllocator> LiveRequests;
+    FAdmissionAnchors LocalLivestockAnchors;
+    FAdmissionAnchors PendingLivestockAnchors;
     int32 LivestockRequests = 0;
     bool bHasNearHumanoidRequest = false;
     SpawnRequests.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
@@ -321,14 +332,15 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 Grid->WorldToCell(Identity.SpawnOverridePos) == Identity.Cell);
             const FVector Home = bHasResting ? Resting.GetLocation() :
                 (bUseAnchor ? Identity.SpawnOverridePos : Grid->CellToWorld(Identity.Cell));
-            const double Nearest = Observers.NearestSquared(Home, Grid->GetCellSize());
+            int32 Viewer;
+            const double Nearest = Observers.NearestSquared(Home, Grid->GetCellSize(), &Viewer);
             if (Nearest == TNumericLimits<double>::Max() && !(Party && Party->IsCompanionEntity(Entity))) {
                 Sig.BodyAdmissionStage = EMythicBodyAdmissionStage::None;
                 Sig.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::NoViewerInRange;
                 Context.Defer().RemoveTag<FMythicActorSpawnRequestTag>(Entity);
                 continue;
             }
-            LiveRequests.Add(Entity);
+            if (bCheckOutstanding) LiveRequests.Add(Entity);
 #if WITH_GAMEPLAY_DEBUGGER
             Decision.Reason = nullptr; // The ranked admission pass publishes the result for this request.
 #endif
@@ -341,7 +353,8 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                     PendingLivestockAnchors.Add(Home);
                 }
             }
-            Requests.Add({Entity, Identity, Class, bCreature, bDebugPed, bHasPendingBody, LivestockRadius, Nearest});
+            const bool bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity.EntityId);
+            Requests.Add({Entity, Identity, Class, bCreature, bDebugPed, bHasPendingBody, LivestockRadius, {Nearest, Viewer, bEngaged}});
         }
     });
 
@@ -356,17 +369,22 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         }
     }
 
+    TRACE_COUNTER_SET(MythicAdmissionDemand, Requests.Num());
     if (Requests.IsEmpty()) {
+        TRACE_COUNTER_SET(MythicAdmissionTime, 0);
         return;
     }
+    const auto Limits = FMythicAdmissionLimits::Resolve(World->GetNetMode(), Observers.NumPlayers());
+    if (!Limits.Microseconds) return;
+    Admission.Begin(Limits, Observers.All().Num());
     int32 ActiveHumanoids = 0;
     int32 ActiveDebugPeds = 0;
     int32 NearbyLivestockBodies = 0;
     FMythicCreatureBodyBudget CreatureBudget;
     TArray<FResidentBodyCandidate, TInlineAllocator<32>> ResidentCandidates;
-    CreatureBudget.MaxBodies = Settings->MaxCreatureActors;
+    CreatureBudget.MaxBodies = Limits.Species;
     TArray<FCreatureBodyCandidate, TInlineAllocator<16>> CreatureCandidates;
-    TMap<FVector, int32> LivestockBodiesByAnchor;
+    TMap<FVector, int32, FAdmissionSetAllocator> LivestockBodiesByAnchor;
     ActiveBodies.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         const bool bCreature = Chunk.DoesArchetypeHaveTag<FMythicCreatureTag>();
         const bool bDebugPed = Chunk.DoesArchetypeHaveTag<FMythicDebugPedTag>();
@@ -383,16 +401,18 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 ++ActiveDebugPeds;
                 continue;
             }
+            int32 Viewer;
+            const double Distance = Observers.NearestSquared(Actor->GetActorLocation(), 2. * Grid->GetCellSize(), &Viewer);
+            Admission.Occupy(Viewer, bCreature);
             if (!bCreature) {
                 ++ActiveHumanoids;
                 if (bHasNearHumanoidRequest && Identities.IsValidIndex(Index) && !bReleasing) {
                     const auto& Id = Identities[Index].EntityId;
                     const auto* Record = Registry->FindIdentityRecord(Id);
-                    const double Distance = Observers.NearestSquared(Actor->GetActorLocation(), 2.f * Grid->GetCellSize());
                     if (Record && Record->Provenance == EMythicEntityIdentityProvenance::SettlementPopulation
                         && Record->Retention == EMythicEntityIdentityRetention::None
                         && FMythicResidentAdmission::CanExchange(0., Distance, Grid->GetCellSize())) {
-                        ResidentCandidates.Add({Entity, Actor, Id, Distance});
+                        ResidentCandidates.Add({Entity, Actor, Id, Distance, Viewer});
                     }
                 }
                 continue;
@@ -415,8 +435,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             }
             if (LivestockRequests > 0 && (!bLivestock || bHasHome) && !bReleasing
                 && !IsValid(Actor->GetEngagedTarget()) && !(Party && Party->IsCompanionEntity(Entity))) {
-                CreatureCandidates.Add({Entity, Actor, Observers.NearestSquared(Actor->GetActorLocation(), Grid->GetCellSize()),
-                                        Home, bLivestock});
+                CreatureCandidates.Add({Entity, Actor, Distance, Home, bLivestock, Viewer});
             }
         }
     });
@@ -431,40 +450,40 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
     }
     const bool bPrioritizeLivestock = CreatureBudget.LivestockBodies < CreatureBudget.ReservedLivestock
         || LocalLivestockAnchors.Num() > 1;
-    Requests.StableSort([&](const FSpawnRequest& A, const FSpawnRequest& B) {
+    TArray<const FSpawnRequest*, TMemStackAllocator<>> Ranked;
+    Ranked.Reserve(Requests.Num());
+    for (auto& Request : Requests) {
+        if (Request.bHasPendingBody) Admission.AddPending(Request.Rank.Viewer);
+        if (bPrioritizeLivestock && Request.LivestockRadius > 0.f) {
+            const int32 Occupied = LivestockBodiesByAnchor.FindRef(Request.Identity.SpawnOverridePos);
+            Request.UnfilledPlaces = FMath::Max(0, LivestockAnchorLimit - Occupied);
+        }
+        Ranked.Add(&Request);
+    }
+    Ranked.Sort([](const FSpawnRequest& A, const FSpawnRequest& B) {
+        if (A.Rank.bEngaged != B.Rank.bEngaged) return A.Rank.bEngaged;
         if (A.bHasPendingBody != B.bHasPendingBody) {
             return A.bHasPendingBody;
         }
         if (A.bDebugPed != B.bDebugPed) {
             return A.bDebugPed;
         }
-        const bool bFarmA = A.LivestockRadius > 0.0f && LivestockBodiesByAnchor.FindRef(A.Identity.SpawnOverridePos) < LivestockAnchorLimit;
-        const bool bFarmB = B.LivestockRadius > 0.0f && LivestockBodiesByAnchor.FindRef(B.Identity.SpawnOverridePos) < LivestockAnchorLimit;
-        if (bPrioritizeLivestock && bFarmA != bFarmB) {
-            return bFarmA;
-        }
-        if (bPrioritizeLivestock && bFarmA && bFarmB) {
-            const int32 CountA = LivestockBodiesByAnchor.FindRef(A.Identity.SpawnOverridePos);
-            const int32 CountB = LivestockBodiesByAnchor.FindRef(B.Identity.SpawnOverridePos);
-            if (CountA != CountB) {
-                return CountA < CountB;
-            }
-        }
-        if (A.ViewerDistanceSquared != B.ViewerDistanceSquared) return A.ViewerDistanceSquared < B.ViewerDistanceSquared;
+        if (A.UnfilledPlaces != B.UnfilledPlaces) return A.UnfilledPlaces > B.UnfilledPlaces;
+        if (A.Rank.DistanceSquared != B.Rank.DistanceSquared) return A.Rank < B.Rank;
         return A.Identity.EntityId.GetAuthorityGuid() < B.Identity.EntityId.GetAuthorityGuid();
     });
     CreatureCandidates.Sort([](const FCreatureBodyCandidate& A, const FCreatureBodyCandidate& B) {
         return A.ViewerDistanceSquared < B.ViewerDistanceSquared;
     });
-    const auto ReclaimResidentSlot = [&](double IncomingDistanceSquared) {
+    const auto ReclaimResidentSlot = [&](double IncomingDistanceSquared, int32 Viewer) {
         if (NextResidentExchange > Now || ResidentCandidates.IsEmpty() ||
             !FMythicResidentAdmission::IsNear(IncomingDistanceSquared, Grid->GetCellSize())) return false;
-        NextResidentExchange = Now + ResidentExchangeInterval;
+        NextResidentExchange = Now + PopulationPolicy.ResidentExchangeInterval;
         ResidentCandidates.Sort([](const FResidentBodyCandidate& A, const FResidentBodyCandidate& B) {
             if (A.ViewerDistanceSquared != B.ViewerDistanceSquared) return A.ViewerDistanceSquared > B.ViewerDistanceSquared;
             return A.EntityId.GetAuthorityGuid() < B.EntityId.GetAuthorityGuid();
         });
-        const int32 Count = FMath::Min(MaxResidentVisibilityChecks, ResidentCandidates.Num());
+        const int32 Count = FMath::Min(PopulationPolicy.MaxResidentVisibilityChecks, ResidentCandidates.Num());
         for (int32 Index = 0; Index < Count; ++Index) {
             const auto& Candidate = ResidentCandidates[ResidentCandidateCursor++ % ResidentCandidates.Num()];
             const auto* Body = Candidate.Body;
@@ -475,7 +494,9 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 MythicPlacement::IsObserved(World, Body->GetActorLocation(), Capsule->GetScaledCapsuleRadius(),
                     Capsule->GetScaledCapsuleHalfHeight(), Body)) continue;
 
+            if (Admission.LocalFull(Viewer, false) && Viewer != Candidate.Viewer) continue;
             if (!ReleaseBody(Candidate.Entity, Candidate.Body)) continue;
+            Admission.Release(Candidate.Viewer, false);
             --ActiveHumanoids;
             ResidentCandidateCursor = 0;
             TRACE_COUNTER_INCREMENT(MythicResidentBodyExchanges);
@@ -487,11 +508,12 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         return false;
     };
 
-    const auto ReclaimCreatureSlot = [&](bool bReclaimLivestock) {
+    const auto ReclaimCreatureSlot = [&](bool bReclaimLivestock, int32 Viewer) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicActorSpawn_ReclaimConcealedCreatureSlot);
         for (int32 Index = CreatureCandidates.Num() - 1; Index >= 0; --Index) {
             const FCreatureBodyCandidate Candidate = CreatureCandidates[Index];
-            if (Candidate.bLivestock != bReclaimLivestock
+            if ((Admission.LocalFull(Viewer, true) && Viewer != Candidate.Viewer)
+                || Candidate.bLivestock != bReclaimLivestock
                 || (bReclaimLivestock && LivestockBodiesByAnchor.FindRef(Candidate.LivestockAnchor) <= LivestockAnchorLimit)) {
                 continue;
             }
@@ -503,6 +525,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 continue;
             }
             if (!ReleaseBody(Candidate.Entity, Actor)) continue;
+            Admission.Release(Candidate.Viewer, true);
 #if WITH_GAMEPLAY_DEBUGGER
             if (auto Watch = FindWatch(Candidate.Entity)) {
                 Watch->Record(TEXT("Body admission"), TEXT("Reclaimed a concealed creature body to admit livestock"));
@@ -521,11 +544,13 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
     };
 
     const auto &PlacementPolicy = UMythicIdentitySettings::Get();
-    const auto &PopulationPolicy = UMythicPopulationSettings::Get();
-    int32 BodyWorkRemaining = FMath::Clamp(PopulationPolicy.MaxBodyWorkPerTick, 1, MaxPendingBodies);
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicPopulation_BodyAdmission);
+    Admission.StartWork();
     int32 ValidationsRemaining = FMath::Max(1, PopulationPolicy.MaxPlacementValidationsPerTick);
     const int32 NearReturning = HumanoidInterest ? HumanoidInterest->GetNearReturningCount() : 0;
-    for (const FSpawnRequest& Request : Requests) {
+    for (const FSpawnRequest* Entry : Ranked) {
+        const FSpawnRequest& Request = *Entry;
+        const int32 OwnerIndex = Request.Rank.Viewer;
         const FMassEntityHandle Entity = Request.Entity;
         const FMythicIdentityFragment& Identity = Request.Identity;
         FMythicSignificanceFragment& Significance = EntityManager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
@@ -539,6 +564,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         const auto ReleasePending = [&]() {
             if (!LivingWorld->ReleaseEmbodiedActor(Entity, Pending ? Pending->Actor.Get() : nullptr)) return;
             PendingBodies.Remove(Entity);
+            Admission.RemovePending(OwnerIndex);
             if (bLivestock) {
                 PendingLivestockAnchors.Remove(LivestockAnchor);
             }
@@ -550,7 +576,9 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             }
             continue;
         }
-        const bool bMayExchangeWild = bLivestock && CreatureBudget.CanExchangeWildForLivestock();
+        const bool bMayExchangeWild = bLivestock && (CreatureBudget.CanExchangeWildForLivestock()
+            || (Admission.LocalFull(OwnerIndex, true) && CreatureBudget.WildBodies > 0
+                && CreatureBudget.LivestockBodies < CreatureBudget.ReservedLivestock));
         const bool bMayExchangeLivestock = bLivestock && LocalLivestockAnchors.Num() > 1
             && CreatureBudget.WildBodies + CreatureBudget.LivestockBodies == CreatureBudget.MaxBodies
             && ExcessLivestockBodies > 0;
@@ -564,7 +592,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         FMythicPlacementParams Params = MakePlacementParams(PlacementPolicy, Class);
         Params.IdentitySeed = GetTypeHash(Identity.EntityId);
         AMythicNPCCharacter* Actor = Pending ? Pending->Actor.Get() : nullptr;
-        if (Pending && (!Actor || Pending->Cell != Identity.Cell || Now - Pending->PreparedAt >= BodyPreparationTimeout)) {
+        if (Pending && (!Actor || Pending->Cell != Identity.Cell || Now - Pending->PreparedAt >= PopulationPolicy.BodyPreparationTimeout)) {
 #if WITH_GAMEPLAY_DEBUGGER
             Decision.Reason = !Actor ? TEXT("Prepared actor expired") : Pending->Cell != Identity.Cell
                 ? TEXT("Entity left its prepared cell") : TEXT("Body preparation timed out");
@@ -575,12 +603,14 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             continue;
         }
 
-        const bool bNearResident = FMythicResidentAdmission::IsNear(Request.ViewerDistanceSquared, Grid->GetCellSize());
+        const bool bNearResident = FMythicResidentAdmission::IsNear(Request.Rank.DistanceSquared, Grid->GetCellSize());
         const bool bMayExchangeResident = !Request.bCreature && !Request.bDebugPed && !ResidentCandidates.IsEmpty()
-            && ActiveHumanoids == Settings->MaxEmbodiedActors && bNearResident;
+            && ActiveHumanoids <= Limits.Modular && (ActiveHumanoids == Limits.Modular || Admission.LocalFull(OwnerIndex, false)) && bNearResident;
+        const int32 Active = Request.bCreature ? CreatureBudget.WildBodies + CreatureBudget.LivestockBodies : ActiveHumanoids;
+        const bool bAtPlayerLimit = Admission.Full(OwnerIndex, Request.bCreature, Active);
         const bool bOrdinaryBudgetFull = Request.bCreature
-            ? !CreatureBudget.CanAdmit(bLivestock) && !bMayExchangeWild && !bMayExchangeLivestock
-            : !FMythicResidentAdmission::HasRefillSlot(ActiveHumanoids, Settings->MaxEmbodiedActors, NearReturning, bNearResident) && !bMayExchangeResident;
+            ? (bAtPlayerLimit || !CreatureBudget.CanAdmit(bLivestock)) && !bMayExchangeWild && !bMayExchangeLivestock
+            : (bAtPlayerLimit || !FMythicResidentAdmission::HasRefillSlot(ActiveHumanoids, Limits.Modular, NearReturning, bNearResident)) && !bMayExchangeResident;
         if (Request.bDebugPed ? ActiveDebugPeds >= MythicPedFactory::MaxEmbodiedDebugPeds : bOrdinaryBudgetFull) {
             Significance.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::BodyBudget;
             continue;
@@ -596,13 +626,13 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 && HumanoidInterest->IsRestingRepresentationConfirmed(Entity, Identity.EntityId, Identity.Cell, Center, Viewer, Actor);
         };
         if (bNeedsPreparation) {
-            if (ValidationsRemaining <= 0 || PendingBodies.Num() >= MaxPendingBodies
+            if (ValidationsRemaining <= 0 || PendingBodies.Num() >= Limits.Pending || Admission.PendingFull(OwnerIndex)
                 || (bLivestock && PendingLivestockAnchors.Contains(LivestockAnchor))) {
                 Significance.BodyAdmissionBlocker = ValidationsRemaining <= 0 ? EMythicBodyAdmissionBlocker::PlacementBudget
                                                                                : EMythicBodyAdmissionBlocker::PreparationBudget;
                 continue;
             }
-            if (BodyWorkRemaining <= 0) {
+            if (!Admission.CanWork(OwnerIndex)) {
                 Significance.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::BodyWorkBudget;
                 continue;
             }
@@ -679,7 +709,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             }
 
             TRACE_CPUPROFILER_EVENT_SCOPE(MythicActorSpawn_PrepareBody);
-            --BodyWorkRemaining;
+            Admission.Spend(OwnerIndex);
             Significance.LastBodyPlacementStage = EMythicBodyAdmissionStage::Preparing;
             Actor = LivingWorld->AcquireEmbodiedActor(Entity, Class, SpawnTransform.GetLocation(), SpawnTransform.Rotator());
             if (!Actor) {
@@ -692,6 +722,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 continue;
             }
             Pending = &PendingBodies.Add(Entity, {Actor, Identity.Cell, Now, Params.bRequireOutdoorSpace});
+            Admission.AddPending(OwnerIndex);
 #if WITH_GAMEPLAY_DEBUGGER
             if (Decision.History) Decision.History->Record(TEXT("Body preparation"),
                 FString::Printf(TEXT("Placed hidden actor %s for preparation"), *GetNameSafe(Actor)));
@@ -706,7 +737,8 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             Significance.BodyAdmissionStage = EMythicBodyAdmissionStage::Preparing;
             continue;
         }
-        if (!bNeedsPreparation && BodyStatus == EMythicNPCBodyStatus::Ready && BodyWorkRemaining <= 0) {
+        if (BodyStatus == EMythicNPCBodyStatus::Ready &&
+            (bNeedsPreparation ? Admission.OutOfTime() : !Admission.CanWork(OwnerIndex))) {
             Significance.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::BodyWorkBudget;
             continue;
         }
@@ -735,15 +767,15 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             continue;
         }
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicActorSpawn_ActivateBody);
-        if (bMayExchangeResident && !ReclaimResidentSlot(Observers.NearestSquared(Actor->GetActorLocation(), 0.f))) {
+        if (bMayExchangeResident && !ReclaimResidentSlot(Observers.NearestSquared(Actor->GetActorLocation(), 0.f), OwnerIndex)) {
             Significance.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::BodyBudget;
             continue;
         }
         if (!bNeedsPreparation) {
-            --BodyWorkRemaining;
+            Admission.Spend(OwnerIndex);
         }
         if ((bMayExchangeWild || bMayExchangeLivestock)
-            && !(bMayExchangeLivestock && ReclaimCreatureSlot(true)) && !(bMayExchangeWild && ReclaimCreatureSlot(false))) {
+            && !(bMayExchangeLivestock && ReclaimCreatureSlot(true, OwnerIndex)) && !(bMayExchangeWild && ReclaimCreatureSlot(false, OwnerIndex))) {
             RetryAfter.Add(Entity, Now + PlacementPolicy.SpawnDeferCooldownSeconds);
             Significance.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::BodyBudget;
             continue;
@@ -771,6 +803,8 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         Context.Defer().RemoveTag<FMythicActorSpawnRequestTag>(Entity);
         Context.Defer().AddTag<FMythicCognitiveTag>(Entity);
         PendingBodies.Remove(Entity);
+        Admission.RemovePending(OwnerIndex);
+        if (!Request.bDebugPed) Admission.Occupy(OwnerIndex, Request.bCreature);
         RetryAfter.Remove(Entity);
         if (Request.bDebugPed) {
             ++ActiveDebugPeds;
@@ -785,6 +819,8 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         }
     }
     TRACE_COUNTER_SET(MythicCreatureBodyLivestockDemand, LivestockDemand);
+    TRACE_COUNTER_SET(MythicAdmissionTime, Admission.ElapsedMicroseconds());
+    if (Admission.OutOfTime()) TRACE_COUNTER_INCREMENT(MythicAdmissionExhausted);
     TRACE_COUNTER_SET(MythicCreatureBodyLivestockReserve, CreatureBudget.ReservedLivestock);
     TRACE_COUNTER_SET(MythicCreatureBodyLivestockActive, CreatureBudget.LivestockBodies);
     TRACE_COUNTER_SET(MythicCreatureBodyWildActive, CreatureBudget.WildBodies);
