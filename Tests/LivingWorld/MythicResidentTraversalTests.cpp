@@ -32,13 +32,21 @@
 #include "AbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 
+namespace {
+struct FResidentViewWorld {
+    TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
+
+    ~FResidentViewWorld() { DestroyOwnedAbilityTestWorld(Game.Get()); }
+};
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicBodyReleaseReturnTest, "Mythic.LivingWorld.Significance.PendingBodyRelease.ReturningObserver",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicBodyReleaseReturnTest::RunTest(const FString&) {
-    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    auto Fixture = MakeShared<FResidentViewWorld>();
+    auto* Game = Fixture->Game.Get();
     Game->InitializeStandalone();
-    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
     UWorld* World = Game->GetWorld();
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
@@ -46,30 +54,38 @@ bool FMythicBodyReleaseReturnTest::RunTest(const FString&) {
     auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!Living || !Living->IsSystemActive() || !Mass) return false;
     auto& Manager = Mass->GetMutableEntityManager();
-    const UScriptStruct* Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicSignificanceFragment::StaticStruct(),
+    const UScriptStruct* Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
+        FMythicSignificanceFragment::StaticStruct(),
         FMythicBodyReleaseFragment::StaticStruct(), FMythicActorDespawnRequestTag::StaticStruct(), FMythicCognitiveTag::StaticStruct()};
     const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
-    const auto Id = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(47, EMythicEntityIdentityProvenance::SettlementPopulation);
+    const auto Id = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(47, EMythicEntityIdentityProvenance::Runtime);
     Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId = Id;
     Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity).Tier = EMythicSignificanceTier::Tier2_Cognitive;
     Manager.GetFragmentDataChecked<FMythicBodyReleaseFragment>(Entity).NextObserverCheck = World->GetTimeSeconds() + 60.;
-    auto* Body = World->SpawnActor<AMythicNPCCharacter>(Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous(), FVector(1000,0,1000), FRotator::ZeroRotator);
+    auto* Body = Living->AcquireEmbodiedActor(Entity, Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous(),
+                                             FVector(1000,0,1000), FRotator::ZeroRotator);
     auto* PC = World->SpawnActor<APlayerController>();
     auto* Player = World->SpawnActor<ACharacter>(FVector(2500,0,1000), FRotator::ZeroRotator);
     if (!Body || !PC || !Player) return false;
     PC->Possess(Player);
     if (!TestTrue(TEXT("The authority observer possesses the returning pawn"), PC->GetPawn()==Player && World->GetNumPlayerControllers()>0)) return false;
-    Living->RegisterEmbodiedActor(Entity, Body);
-    auto* Processor = NewObject<UMythicActorSpawnProcessor>(World);
-    Processor->CallInitialize(World, Manager.AsShared());
-    {
-        UE::Mass::FProcessingContext Context(Manager.AsShared(), .03f);
-        UE::Mass::Executor::Run(*Processor, Context);
-    }
-    Manager.FlushCommands();
-    TestFalse(TEXT("Returning viewer cancels the tagged release before the sight deadline"), FMassEntityView(Manager, Entity).HasTag<FMythicActorDespawnRequestTag>());
-    TestNull(TEXT("The old retry no longer belongs to this body"), Manager.GetFragmentDataPtr<FMythicBodyReleaseFragment>(Entity));
-    TestTrue(TEXT("Same live identity and actor survive"), Living->FindEmbodiedActor(Entity)==Body && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId==Id);
+    if (!TestTrue(TEXT("The returning NPC has a live body"), Living->ActivateEmbodiedActor(Entity, Body))) return false;
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Living, Mass, Entity, Id, Body, Frame = GFrameCounter] {
+        if (GFrameCounter == Frame) return false;
+        auto* TestWorld = Fixture->Game->GetWorld();
+        auto& Entities = Mass->GetMutableEntityManager();
+        auto* Processor = NewObject<UMythicActorSpawnProcessor>(TestWorld);
+        Processor->CallInitialize(TestWorld, Entities.AsShared());
+        {
+            UE::Mass::FProcessingContext Context(Entities.AsShared(), .03f);
+            UE::Mass::Executor::Run(*Processor, Context);
+        }
+        Entities.FlushCommands();
+        TestFalse(TEXT("Returning viewer cancels the tagged release before the sight deadline"), FMassEntityView(Entities, Entity).HasTag<FMythicActorDespawnRequestTag>());
+        TestNull(TEXT("The old retry no longer belongs to this body"), Entities.GetFragmentDataPtr<FMythicBodyReleaseFragment>(Entity));
+        TestTrue(TEXT("Same live identity and actor survive"), Living->FindEmbodiedActor(Entity)==Body && Entities.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId==Id);
+        return true;
+    }));
     return true;
 }
 
@@ -253,9 +269,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRetainedHumanoidTest, "Mythic.LivingWorl
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRetainedHumanoidTest::RunTest(const FString&) {
-    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    auto Fixture = MakeShared<FResidentViewWorld>();
+    auto* Game = Fixture->Game.Get();
     Game->InitializeStandalone();
-    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
     UWorld* World = Game->GetWorld();
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
@@ -269,7 +285,7 @@ bool FMythicRetainedHumanoidTest::RunTest(const FString&) {
     const auto Id = Registry->AllocateEntityIdentity(285, EMythicEntityIdentityProvenance::SettlementPopulation);
     const FMythicCellCoord Cell(1, 3);
     const FVector Center(18000, 8000, 740);
-    const UScriptStruct* Types[] = {FMythicIdentityFragment::StaticStruct()};
+    const UScriptStruct* Types[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
     const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Types)));
     auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
     Identity.EntityId = Id;
@@ -305,40 +321,53 @@ bool FMythicRetainedHumanoidTest::RunTest(const FString&) {
     auto* Returning = SpawnViewer(6000.f);
     auto* NearView = Entering->FindComponentByClass<UMythicMassHumanoidView>();
     auto* FarView = Returning->FindComponentByClass<UMythicMassHumanoidView>();
-    Interest->Refresh();
-    if (!TestTrue(TEXT("A new close observer gets a grounded row while awaiting a body"),
-        NearView->GetVisible().Num() == 1 && NearView->GetVisible()[0].bNeedsBody && FarView->GetVisible().Num() == 1)) return false;
-    auto Proven = [&](APlayerController* Viewer, const FVector& Position, const AMythicNPCCharacter* Body = nullptr) {
-        return Interest->IsRestingRepresentationConfirmed(Entity, Id, Cell, Position, *Viewer, Body);
-    };
     const auto Ack = FMythicMassHumanoidAck::FromSample(Sample);
-    FarView->ServerSubmitRendered_Implementation({Ack});
-    Returning->GetPawn()->SetActorLocation(Center + FVector(750,0,0));
-    Interest->Refresh();
-    TestTrue(TEXT("Returning eyes retain their existing close row and current proof"), Proven(Returning, Center) && FarView->GetVisible()[0].bNeedsBody);
-    TestEqual(TEXT("Two observers request one returning individual across views"), Interest->GetNearReturningCount(), 1);
-    TestFalse(TEXT("Another viewer's ACK cannot waive a new observer's placement check"), Proven(Entering, Center));
-    NearView->ServerSubmitRendered_Implementation({Ack});
-    TestTrue(TEXT("A complete new close draw can confirm the identical grounded location"), Proven(Entering, Center));
-    TestFalse(TEXT("The same outfit cannot authorize a different capsule placement"), Proven(Entering, Center + FVector(5,0,0)));
-    auto* Prepared = World->SpawnActor<AMythicNPCCharacter>(Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous(), Center, FRotator::ZeroRotator);
-    if (!Prepared) return false;
-    auto* Appearance = Prepared->FindComponentByClass<UMythicAppearanceRenderer>();
-    if (!Appearance) return false;
-    TestFalse(TEXT("A prepared body without the retained outfit cannot waive concealment"), Proven(Entering, Center, Prepared));
-    Identity.Cell = FMythicCellCoord(2, 3);
-    TestFalse(TEXT("Canonical movement invalidates a draw before the interest timer runs"), Proven(Entering, Center));
-    Identity.Cell = Cell;
-    Floor->SetMobility(EComponentMobility::Movable);
-    TestFalse(TEXT("A former static base cannot confirm current ground"), Proven(Entering, Center));
-    Floor->SetMobility(EComponentMobility::Static);
-    if (!TestTrue(TEXT("The authority records and publishes the retained person's death"),
-            Registry->RegisterDeath(Id, {}, {}, Cell, UMythicClockSubsystem::Now(*World)) && MythicMass::MarkDead(*World, Entity, Id))) return false;
-    TestFalse(TEXT("A permanent death invalidates a grounded ACK immediately"), Proven(Entering, Center));
-    TestTrue(TEXT("Died withdraws both rows before either view refreshes"), NearView->GetVisible().IsEmpty() && FarView->GetVisible().IsEmpty());
-    Interest->Refresh();
-    TestEqual(TEXT("No capacity stays reserved for a deceased resident"), Interest->GetNearReturningCount(), 0);
-    Manager.DestroyEntity(Entity);
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Interest, Living, Mass, Registry, Entity, Id, Cell,
+        Floor, Entering, Returning, NearView, FarView, Center, Ack, Frame = GFrameCounter, bReturning = false]() mutable {
+        if (GFrameCounter == Frame) return false;
+        Interest->Refresh();
+        if (!bReturning) {
+            if (!TestTrue(TEXT("A new close observer gets a grounded row while awaiting a body"),
+                NearView->GetVisible().Num() == 1 && NearView->GetVisible()[0].bNeedsBody && FarView->GetVisible().Num() == 1)) return true;
+            FarView->ServerSubmitRendered_Implementation({Ack});
+            Returning->GetPawn()->SetActorLocation(Center + FVector(750,0,0));
+            Frame = GFrameCounter;
+            bReturning = true;
+            return false;
+        }
+        auto* TestWorld = Fixture->Game->GetWorld();
+        auto& Entities = Mass->GetMutableEntityManager();
+        auto Proven = [&](APlayerController* Viewer, const FVector& Position, const AMythicNPCCharacter* Body = nullptr) {
+            return Interest->IsRestingRepresentationConfirmed(Entity, Id, Cell, Position, *Viewer, Body);
+        };
+        TestTrue(TEXT("Returning eyes retain their existing close row and current proof"), Proven(Returning, Center) && FarView->GetVisible().Num() == 1 && FarView->GetVisible()[0].bNeedsBody);
+        TestEqual(TEXT("Two observers request one returning individual across views"), Interest->GetNearReturningCount(), 1);
+        TestFalse(TEXT("Another viewer's ACK cannot waive a new observer's placement check"), Proven(Entering, Center));
+        NearView->ServerSubmitRendered_Implementation({Ack});
+        TestTrue(TEXT("A complete new close draw can confirm the identical grounded location"), Proven(Entering, Center));
+        TestFalse(TEXT("The same outfit cannot authorize a different capsule placement"), Proven(Entering, Center + FVector(5,0,0)));
+        auto* Prepared = Living->AcquireEmbodiedActor(Entity, Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous(), Center, FRotator::ZeroRotator);
+        if (!TestNotNull(TEXT("A prepared body exists"), Prepared)) return true;
+        auto* Appearance = Prepared->FindComponentByClass<UMythicAppearanceRenderer>();
+        if (!TestNotNull(TEXT("The body has its appearance renderer"), Appearance)) return true;
+        TestFalse(TEXT("A prepared body without the retained outfit cannot waive concealment"), Proven(Entering, Center, Prepared));
+        if (!TestTrue(TEXT("The prepared body can return to the pool"), Living->ReleaseEmbodiedActor(Entity, Prepared))) return true;
+        auto& CurrentIdentity = Entities.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        CurrentIdentity.Cell = FMythicCellCoord(2, 3);
+        TestFalse(TEXT("Canonical movement invalidates a draw before the interest timer runs"), Proven(Entering, Center));
+        CurrentIdentity.Cell = Cell;
+        Floor->SetMobility(EComponentMobility::Movable);
+        TestFalse(TEXT("A former static base cannot confirm current ground"), Proven(Entering, Center));
+        Floor->SetMobility(EComponentMobility::Static);
+        if (!TestTrue(TEXT("The authority records and publishes the retained person's death"),
+                Registry->RegisterDeath(Id, {}, {}, Cell, UMythicClockSubsystem::Now(*TestWorld)) && MythicMass::MarkDead(*TestWorld, Entity, Id))) return true;
+        TestFalse(TEXT("A permanent death invalidates a grounded ACK immediately"), Proven(Entering, Center));
+        TestTrue(TEXT("Died withdraws both rows before either view refreshes"), NearView->GetVisible().IsEmpty() && FarView->GetVisible().IsEmpty());
+        Interest->Refresh();
+        TestEqual(TEXT("No capacity stays reserved for a deceased resident"), Interest->GetNearReturningCount(), 0);
+        Entities.DestroyEntity(Entity);
+        return true;
+    }));
     return true;
 }
 
