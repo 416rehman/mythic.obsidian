@@ -10,6 +10,7 @@
 #include "Mythic.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
@@ -168,6 +169,26 @@ struct FDamageApplicationStatics {
 static FDamageApplicationStatics &MythicDamageApplicationStatics() {
     static FDamageApplicationStatics Statics;
     return Statics;
+}
+
+void UMythicStatusDamage::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
+                                                FGameplayEffectCustomExecutionOutput &Output) const {
+    UMythicDamageApplication::ExecuteStatusTick(Params.GetOwningSpec(), Output);
+}
+
+void UMythicDamageApplication::ExecuteStatusTick(const FGameplayEffectSpec &Spec, FGameplayEffectCustomExecutionOutput &Output) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicDamageApplication_StatusTick);
+    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+    const auto *Definition = Context ? Context->GetStatusDefinition() : nullptr;
+    if (!Definition || Context->DamageOrigin != EMythicDamageOrigin::Periodic || Spec.GetContext().GetSourceObject() != Definition
+        || !Spec.Def || Spec.Def->GetClass() != Definition->EffectToApply.Get()) return;
+
+    const float Damage = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
+    if (Damage > 0.f && FMath::IsFinite(Damage)) {
+        Output.AddOutputModifier(FGameplayModifierEvaluatedData(UMythicAttributeSet_Life::GetDamageAttribute(),
+                                                                 EGameplayModOp::Additive, Damage));
+        Output.MarkStackCountHandledManually();
+    }
 }
 
 UMythicDamageApplication::UMythicDamageApplication() {

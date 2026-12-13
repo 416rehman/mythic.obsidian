@@ -13,6 +13,7 @@ public:
     void CaptureActionAttributes(const UAbilitySystemComponent* ASC,struct FMythicAbilityActionSource& Out) const;
     bool IsSourceAttribute(const FGameplayAttribute& Attribute) const;
 
+    static void ExecuteStatusTick(const FGameplayEffectSpec &Spec, FGameplayEffectCustomExecutionOutput &Output);
     static float ApplySkillDamageBonus(float Damage, bool bIsSkillHit, float BonusSkillDamage);
 
     // Buildup one landed proc contributes. Never negative: a hit must never drain the meter it is filling.
@@ -41,4 +42,12 @@ protected:
 private:
     TArray<FGameplayEffectAttributeCaptureDefinition> IncreasedComposeCaptures;
     TArray<FGameplayEffectAttributeCaptureDefinition> MoreComposeCaptures;
+};
+
+/** The status already owns a rolled aggregate. It has no weapon captures or second mitigation roll. */
+UCLASS()
+class MYTHIC_API UMythicStatusDamage : public UGameplayEffectExecutionCalculation {
+    GENERATED_BODY()
+    virtual void Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
+                                        FGameplayEffectCustomExecutionOutput &Output) const override;
 };
