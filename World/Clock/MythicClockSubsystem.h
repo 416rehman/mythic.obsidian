@@ -72,6 +72,9 @@ public:
     FSeasonChanged OnSeasonChanged;
     FCalendarChanged OnCalendarChanged;
 
+    DECLARE_MULTICAST_DELEGATE_TwoParams(FGroundingDue, double, int32);
+    FGroundingDue OnGroundingDue;
+
     uint64 ScheduleAt(double WorldTime, FSimpleDelegate Callback);
     uint64 RegisterCadence(FName Id, TOptional<uint32> Seed, FSimpleDelegate Callback);
     /** Return the steps accepted by the authority worker. Unaccepted deadlines retain their original order. */
@@ -80,6 +83,7 @@ public:
     void Cancel(uint64 Handle);
 
 private:
+    double NextGroundingPass = 0.;
     using FCallback = TVariant<FSimpleDelegate, FCountedSteps>;
     struct FDeadline {
         double At;

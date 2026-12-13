@@ -1,4 +1,6 @@
 #include "MythicCharacter.h"
+#include "Player/MythicPlayerRegistrySubsystem.h"
+#include "Settings/MythicIdentitySettings.h"
 #include "Mythic/Mythic.h"
 #include "MythicPlayerState.h"
 #include "MythicPlayerController.h"
@@ -13,7 +15,6 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "LoadingProcessTask.h"
 #include "Net/UnrealNetwork.h"
-#include "TimerManager.h"
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
@@ -29,15 +30,13 @@
 namespace {
 const FName ModularBodyTag(TEXT("Mythic.Character.Body"));
 const FName OwnerHeadTag(TEXT("Mythic.Character.OwnerHead"));
-constexpr float SpawnGroundingInterval = 0.2f;
-constexpr float SpawnGroundingQueryRadius = 1000.0f;
-constexpr float SpawnGroundingSearchDepth = 500.0f;
-constexpr float SpawnGroundingSweepStartHeight = 25.0f;
-constexpr float SpawnGroundingFloorGap = 2.0f;
-constexpr float SpawnGroundingAnchorTolerance = 2.0f;
-constexpr double SpawnGroundingAlternateInterval = 1.0;
-constexpr uint8 MaxSpawnGroundingAlternateChecks = 4;
-constexpr double SlowSpawnGroundingWarningSeconds = 45.0;
+using EArrival = EMythicArrivalProbe;
+
+bool RejectedFloor(EArrival Result) {
+    return Result == EArrival::NoFloor || Result == EArrival::Penetrating || Result == EArrival::Unwalkable
+        || Result == EArrival::Blocked || Result == EArrival::FloorMismatch;
+}
+
 // A pawn with no Defense set takes plain fall damage; reading the absent attribute would answer 0 and make it immune.
 float ResolveFallDamageTaken(const UAbilitySystemComponent &ASC) {
     const FGameplayAttribute Attribute = UMythicAttributeSet_Defense::GetFallDamageTakenAttribute();
@@ -56,16 +55,22 @@ void AMythicCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Out
 }
 
 void AMythicCharacter::BeginSpawnGrounding() {
-    if (!HasAuthority() || bHasStartedSpawnGrounding) {
-        return;
-    }
-    bHasStartedSpawnGrounding = true;
+    if (!HasAuthority() || (SpawnGrounding.Revision && !SpawnGrounding.bPending && SpawnGrounding.bOffered)) return;
+    auto *PC = Cast<APlayerController>(GetController());
+    if (!PC || (Arrival && Arrival->Owner == PC)) return;
+    WaitForSpawnGrounding();
+    Arrival->Owner = PC;
+    Arrival->Origin = GetActorLocation();
+    PublishGroundingAnchor(false);
+}
+
+void AMythicCharacter::PublishGroundingAnchor(bool bOffered) {
     SpawnGrounding.Anchor = GetActorLocation();
     SpawnGrounding.bPending = true;
-    SpawnGroundingStartedAt = GetWorld()->GetTimeSeconds();
-    bClientSpawnGroundingConfirmed = false;
-    bLoggedSlowSpawnGrounding = false;
-    WaitForSpawnGrounding();
+    SpawnGrounding.bOffered = bOffered;
+    if (!++SpawnGrounding.Revision) ++SpawnGrounding.Revision;
+    Arrival->OwnerReport = EArrival::NoReport;
+
     ForceNetUpdate();
 }
 
@@ -92,9 +97,15 @@ void AMythicCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason) {
 
 void AMythicCharacter::OnRep_SpawnGrounding() {
     if (SpawnGrounding.bPending) {
-        bClientSpawnGroundingConfirmed = false;
         WaitForSpawnGrounding();
+        Arrival->OwnerReport = EArrival::NoReport;
+        Arrival->NextReply = 0.;
     } else {
+        // Disabled autonomous movement does not send moves that would normally trigger a correction.
+        if (Arrival && SpawnGrounding.bOffered && IsLocallyControlled()) {
+            SetActorLocation(SpawnGrounding.Anchor, false, nullptr, ETeleportType::TeleportPhysics);
+            GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+        }
         StopWaitingForSpawnGrounding();
     }
 }
@@ -102,12 +113,19 @@ void AMythicCharacter::OnRep_SpawnGrounding() {
 void AMythicCharacter::WaitForSpawnGrounding() {
     GetCharacterMovement()->StopMovementImmediately();
     GetCharacterMovement()->DisableMovement();
-    GetWorldTimerManager().SetTimer(SpawnGroundingTimer, this, &ThisClass::TickSpawnGrounding, SpawnGroundingInterval, true);
+    if (!Arrival) {
+        Arrival = MakeUnique<FMythicArrivalProgress>();
+        Arrival->NextWarning = GetWorld()->GetRealTimeSeconds() + UMythicIdentitySettings::Get().ArrivalWarningSeconds;
+        if (auto *Players = GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>()) Players->TrackGrounding(*this);
+    }
 }
 
 void AMythicCharacter::StopWaitingForSpawnGrounding() {
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(SpawnGroundingTimer);
+    if (Arrival) {
+        Arrival.Reset();
+        if (UWorld *World = GetWorld()) {
+            if (auto *Players = World->GetSubsystem<UMythicPlayerRegistrySubsystem>()) Players->StopGrounding(*this);
+        }
     }
     if (SpawnGroundingLoadingTask) {
         SpawnGroundingLoadingTask->Unregister();
@@ -121,78 +139,105 @@ bool AMythicCharacter::IsSpawnGroundStreamingReady(const FVector &Anchor) const 
         Partition && World->GetWorldPartition()) {
         FWorldPartitionStreamingQuerySource Source(Anchor);
         Source.bUseGridLoadingRange = false;
-        Source.Radius = SpawnGroundingQueryRadius;
+        Source.Radius = UMythicIdentitySettings::Get().ArrivalStreamingRadius;
         return Partition->IsStreamingCompleted(EWorldPartitionRuntimeCellState::Activated, {Source}, false);
     }
     return true;
 }
 
-bool AMythicCharacter::FindSafeSpawnGroundLocation(const FVector &Anchor, FVector &OutLocation) const {
-    const UWorld *World = GetWorld();
+EMythicArrivalProbe AMythicCharacter::ProbeGrounding(const FVector &Anchor, FVector &GroundLocation) const {
+    if (!IsSpawnGroundStreamingReady(Anchor)) return EArrival::Streaming;
+    const auto &Rules = UMythicIdentitySettings::Get();
     const UCapsuleComponent *Capsule = GetCapsuleComponent();
-    const UCharacterMovementComponent *Movement = GetCharacterMovement();
-    if (!World || !Capsule || !Movement) {
-        return false;
-    }
-    const FVector Start = Anchor + FVector::UpVector * SpawnGroundingSweepStartHeight;
-    const FVector End = Anchor - FVector::UpVector * SpawnGroundingSearchDepth;
+    const auto Channel = Capsule->GetCollisionObjectType();
     const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight());
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicPlayerSpawnGround), false, this);
+    FCollisionResponseParams Responses;
+    Capsule->InitSweepCollisionParams(Query, Responses);
+
+    // Object queries stop at static decoration that ignores players. Match movement's capsule and both collision responses.
+    const FVector Start = Anchor + FVector::UpVector * Rules.ArrivalSweepHeight;
+    const FVector End = Anchor - FVector::UpVector * Rules.ArrivalSearchDepth;
+    const FQuat Rotation = Capsule->GetComponentQuat();
     FHitResult Hit;
-    if (!World->SweepSingleByObjectType(Hit, Start, End, FQuat::Identity, FCollisionObjectQueryParams(ECC_WorldStatic), Shape,
-        FCollisionQueryParams(SCENE_QUERY_STAT(MythicPlayerSpawnGround), false, this))
-        || Hit.bStartPenetrating || !Movement->IsWalkable(Hit) || !Hit.Component.IsValid()
-        || Hit.Component->GetCollisionResponseToChannel(Capsule->GetCollisionObjectType()) != ECR_Block) {
-        return false;
-    }
-    OutLocation = Hit.Location + FVector::UpVector * SpawnGroundingFloorGap;
+    if (!GetWorld()->SweepSingleByChannel(Hit, Start, End, Rotation, Channel, Shape, Query, Responses)) return EArrival::NoFloor;
+    if (Hit.bStartPenetrating) return EArrival::Penetrating;
+    if (!Hit.Component.IsValid() || !GetCharacterMovement()->IsWalkable(Hit)) return EArrival::Unwalkable;
+    if (Cast<APawn>(Hit.GetActor())) return EArrival::Blocked;
+    GroundLocation = Hit.Location + FVector::UpVector * Rules.GroundClearance;
+    if (GetWorld()->OverlapBlockingTestByChannel(GroundLocation, Rotation, Channel, Shape, Query, Responses)) return EArrival::Blocked;
+    return EArrival::Ready;
+}
+
+bool AMythicCharacter::OfferGroundingLocation(const FVector &Location) {
+    const auto &Rules = UMythicIdentitySettings::Get();
+    const FVector Offset = Location - Arrival->Origin;
+    if (Offset.SizeSquared2D() > FMath::Square(double(Rules.LocalScatterRadius)) + UE_KINDA_SMALL_NUMBER
+        || Offset.Z < -Rules.ArrivalSearchDepth || Offset.Z > Rules.ArrivalSweepHeight + Rules.GroundClearance) return false;
+    const uint32 Before = SpawnGrounding.Revision;
+    SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);
+    if (!Arrival || Before != SpawnGrounding.Revision || !GetActorLocation().Equals(Location, Rules.ArrivalFloorTolerance)) return false;
+    PublishGroundingAnchor(true);
     return true;
 }
 
-bool AMythicCharacter::IsSpawnGroundLocationClear(const FVector &Location) const {
-    const UCapsuleComponent *Capsule = GetCapsuleComponent();
-    const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight());
-    const FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicPlayerSpawnClearance), false, this);
-    const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
-    return !GetWorld()->OverlapBlockingTestByChannel(Location, FQuat::Identity, Capsule->GetCollisionObjectType(), Shape, Query, Responses);
-}
+void AMythicCharacter::TryAlternateSpawnGrounding(double Now) {
+    if (!HasAuthority() || !Arrival || Now < Arrival->NextAlternative) return;
+    const auto &Rules = UMythicIdentitySettings::Get();
+    Arrival->NextAlternative = Now + Rules.ArrivalRetrySeconds;
 
-void AMythicCharacter::TryAlternateSpawnGrounding() {
-    const double Now = GetWorld()->GetTimeSeconds();
-    if (SpawnGroundingAlternateChecks >= MaxSpawnGroundingAlternateChecks || Now < NextSpawnGroundingAlternateCheckAt) {
-        return;
-    }
-    ++SpawnGroundingAlternateChecks;
-    NextSpawnGroundingAlternateCheckAt = Now + SpawnGroundingAlternateInterval;
-
-    const UCapsuleComponent *Capsule = GetCapsuleComponent();
-    const float Step = Capsule->GetScaledCapsuleRadius() * 3.0f;
-    const float Drop = Capsule->GetScaledCapsuleHalfHeight();
-    const FVector Offsets[] = {
-        FVector(0, 0, -Drop), FVector(Step, 0, -Drop), FVector(-Step, 0, -Drop),
-        FVector(0, Step, -Drop), FVector(0, -Step, -Drop), FVector(0, 0, Drop),
-        FVector(Step, 0, 0), FVector(-Step, 0, 0), FVector(0, Step, 0), FVector(0, -Step, 0)
-    };
-    for (const FVector &Offset : Offsets) {
-        FVector AlternateLocation;
-        if (FindSafeSpawnGroundLocation(SpawnGrounding.Anchor + Offset, AlternateLocation)
-            && !AlternateLocation.Equals(SpawnGrounding.Anchor, SpawnGroundingAnchorTolerance)
-            && IsSpawnGroundLocationClear(AlternateLocation)
-            && IsSpawnGroundStreamingReady(AlternateLocation)
-            && SetActorLocation(AlternateLocation, false, nullptr, ETeleportType::TeleportPhysics)) {
-            SpawnGrounding.Anchor = GetActorLocation();
-            bClientSpawnGroundingConfirmed = false;
-            ForceNetUpdate();
-            return;
+    // Advance a fixed search around the intended server spawn, even on a pass where every candidate fails.
+    const double Spacing = GetCapsuleComponent()->GetScaledCapsuleRadius() * 2. + Rules.GroundClearance;
+    const int32 Rings = FMath::FloorToInt(FMath::Clamp(Rules.LocalScatterRadius / Spacing, 1., double(Rules.ArrivalProbeBudget)));
+    const int32 Directions = FMath::CeilToInt(UE_DOUBLE_TWO_PI * Rings);
+    const int32 Count = 2 + Rings * Directions;
+    for (int32 Check = 0; Check < FMath::Min(Count, int32(Rules.ArrivalProbeBudget)) && Arrival; ++Check) {
+        const int32 Index = Arrival->Candidate;
+        Arrival->Candidate = (Index + 1) % Count;
+        FVector Candidate = Arrival->Origin;
+        if (Index == 0) {
+            Candidate.Z -= GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+        } else if (Index > 1) {
+            const int32 Ring = 1 + (Index - 2) / Directions;
+            const double Radius = double(Rules.LocalScatterRadius) * Ring / Rings;
+            const double Angle = UE_DOUBLE_TWO_PI * ((Index - 2) % Directions) / Directions;
+            double Sin, Cos;
+            FMath::SinCos(&Sin, &Cos, Angle);
+            Candidate += FVector(Cos * Radius, Sin * Radius, 0.);
         }
+        FVector Ground;
+        if (ProbeGrounding(Candidate, Ground) != EArrival::Ready || Ground.Equals(SpawnGrounding.Anchor, Rules.ArrivalFloorTolerance)) continue;
+        // Starting below an overhang can find floor that the owner's ordinary sweep cannot reproduce.
+        if (Index == 0) {
+            if (++Check >= Rules.ArrivalProbeBudget) continue;
+            FVector Verified;
+            if (ProbeGrounding(Ground, Verified) != EArrival::Ready || !Verified.Equals(Ground, Rules.ArrivalFloorTolerance)) continue;
+        }
+        if (OfferGroundingLocation(Ground)) return;
     }
 }
 
-void AMythicCharacter::TickSpawnGrounding() {
-    const APlayerController *PC = Cast<APlayerController>(GetController());
-    if (!SpawnGrounding.bPending || !PC) {
-        return;
+void AMythicCharacter::TickSpawnGrounding(double Now) {
+    if (!SpawnGrounding.bPending || !Arrival) return;
+    const EArrival Stage = CheckGrounding(Now);
+    if (!Arrival) return;
+    const bool bSlow = Now >= Arrival->NextWarning;
+    if (bSlow || Arrival->Stage != Stage) {
+        const auto *Stages = StaticEnum<EMythicArrivalProbe>();
+        UE_LOG(Myth, Log, TEXT("SpawnGrounding: %s %s %s revision=%u stage=%s owner=%s anchor=%s candidate=%d"),
+            *GetNameSafe(this), HasAuthority() ? TEXT("authority") : TEXT("client"),
+            bSlow ? TEXT("still waiting") : TEXT("progress"), SpawnGrounding.Revision,
+            *Stages->GetNameStringByValue(int64(Stage)), *Stages->GetNameStringByValue(int64(Arrival->OwnerReport)),
+            *SpawnGrounding.Anchor.ToCompactString(), Arrival->Candidate);
+        if (bSlow) Arrival->NextWarning = Now + UMythicIdentitySettings::Get().ArrivalWarningSeconds;
     }
-    UCharacterMovementComponent *Movement = GetCharacterMovement();
+    Arrival->Stage = Stage;
+}
+
+EMythicArrivalProbe AMythicCharacter::CheckGrounding(double Now) {
+    const auto *PC = Cast<APlayerController>(GetController());
+    if (!PC || PC->GetPawn() != this || (HasAuthority() && Arrival->Owner != PC)) return EArrival::WaitingForController;
+    auto *Movement = GetCharacterMovement();
     if (Movement->MovementMode != MOVE_None) {
         Movement->StopMovementImmediately();
         Movement->DisableMovement();
@@ -200,52 +245,59 @@ void AMythicCharacter::TickSpawnGrounding() {
     if (PC->IsLocalController() && !SpawnGroundingLoadingTask) {
         SpawnGroundingLoadingTask = ULoadingProcessTask::CreateLoadingScreenProcessTask(this, TEXT("Loading the player's spawn area"));
     }
-    if (HasAuthority() && !GetActorLocation().Equals(SpawnGrounding.Anchor, SpawnGroundingAnchorTolerance)) {
-        SpawnGrounding.Anchor = GetActorLocation();
-        bClientSpawnGroundingConfirmed = false;
-        NextSpawnGroundingAlternateCheckAt = 0.0;
-        SpawnGroundingAlternateChecks = 0;
-        ForceNetUpdate();
+    if (HasAuthority() && !GetActorLocation().Equals(SpawnGrounding.Anchor)) {
+        // Only an external authority move, such as restoring a character, can reset the search origin.
+        Arrival->Origin = GetActorLocation();
+        Arrival->Candidate = 0;
+        Arrival->NextAlternative = 0.;
+        PublishGroundingAnchor(false);
     }
-    if (HasAuthority() && !bLoggedSlowSpawnGrounding && GetWorld()->GetTimeSeconds() - SpawnGroundingStartedAt >= SlowSpawnGroundingWarningSeconds) {
-        UE_LOG(Myth, Warning, TEXT("SpawnGrounding: %s still waiting at %s (client ready=%d)"),
-            *GetNameSafe(this), *SpawnGrounding.Anchor.ToCompactString(), bClientSpawnGroundingConfirmed);
-        bLoggedSlowSpawnGrounding = true;
-    }
-    if ((!HasAuthority() && bClientSpawnGroundingConfirmed) || !IsSpawnGroundStreamingReady(SpawnGrounding.Anchor)) {
-        return;
-    }
-    FVector GroundLocation;
-    const bool bFoundGround = FindSafeSpawnGroundLocation(SpawnGrounding.Anchor, GroundLocation);
+
+    const auto &Rules = UMythicIdentitySettings::Get();
+    if (!HasAuthority() && (!PC->IsLocalController() || !SpawnGrounding.bOffered)) return EArrival::WaitingForServer;
+    FVector Ground;
+    EArrival Probe = ProbeGrounding(SpawnGrounding.Anchor, Ground);
     if (!HasAuthority()) {
-        if (bFoundGround) {
-            bClientSpawnGroundingConfirmed = true;
-            ServerConfirmSpawnGrounding(SpawnGrounding.Anchor);
+        if (Probe == EArrival::Ready && !Ground.Equals(SpawnGrounding.Anchor, Rules.ArrivalFloorTolerance)) Probe = EArrival::FloorMismatch;
+        if (Probe != Arrival->OwnerReport || Now >= Arrival->NextReply) {
+            Arrival->OwnerReport = Probe;
+            Arrival->NextReply = Now + Rules.ArrivalRetrySeconds;
+            ServerReportSpawnGrounding(SpawnGrounding.Revision, Probe);
         }
-        return;
+        return Probe;
     }
-    if (!bFoundGround || !IsSpawnGroundLocationClear(GroundLocation)) {
-        TryAlternateSpawnGrounding();
-        return;
+
+    if (Probe != EArrival::Ready) {
+        if (SpawnGrounding.bOffered) PublishGroundingAnchor(false);
+        if (RejectedFloor(Probe)) TryAlternateSpawnGrounding(Now);
+        return Probe;
     }
-    if (!PC->IsLocalController() && !bClientSpawnGroundingConfirmed) {
-        return;
+    if (!SpawnGrounding.bOffered || !Ground.Equals(SpawnGrounding.Anchor, Rules.ArrivalFloorTolerance)) {
+        if (OfferGroundingLocation(Ground)) return EArrival::WaitingForOwner;
+        if (Arrival) TryAlternateSpawnGrounding(Now);
+        return EArrival::FloorMismatch;
     }
-    SetActorLocation(GroundLocation, false, nullptr, ETeleportType::TeleportPhysics);
-    if (!GetActorLocation().Equals(GroundLocation, SpawnGroundingAnchorTolerance)) {
-        return;
+    if (RejectedFloor(Arrival->OwnerReport)) {
+        const EArrival Rejection = Arrival->OwnerReport;
+        TryAlternateSpawnGrounding(Now);
+        return Rejection;
     }
+    if (Arrival->OwnerReport == EArrival::Streaming) return EArrival::Streaming;
+    if (!PC->IsLocalController() && Arrival->OwnerReport != EArrival::Ready) return EArrival::WaitingForOwner;
     SpawnGrounding.bPending = false;
     StopWaitingForSpawnGrounding();
     Movement->SetMovementMode(MOVE_Walking);
     ForceNetUpdate();
-    UE_LOG(Myth, Log, TEXT("SpawnGrounding: %s ready at %s"), *GetNameSafe(this), *GroundLocation.ToCompactString());
+    UE_LOG(Myth, Log, TEXT("SpawnGrounding: %s ready at %s revision=%u"), *GetNameSafe(this),
+        *SpawnGrounding.Anchor.ToCompactString(), SpawnGrounding.Revision);
+    return EArrival::Ready;
 }
 
-void AMythicCharacter::ServerConfirmSpawnGrounding_Implementation(FVector_NetQuantize Anchor) {
-    if (SpawnGrounding.bPending && Anchor.Equals(SpawnGrounding.Anchor, SpawnGroundingAnchorTolerance)) {
-        bClientSpawnGroundingConfirmed = true;
-    }
+void AMythicCharacter::ServerReportSpawnGrounding_Implementation(uint32 Revision, EMythicArrivalProbe Result) {
+    auto *PC = Cast<APlayerController>(GetController());
+    if (!HasAuthority() || !Arrival || !PC || Arrival->Owner != PC || GetOwner() != PC || PC->GetPawn() != this
+        || !SpawnGrounding.bPending || !SpawnGrounding.bOffered || SpawnGrounding.Revision != Revision) return;
+    if (Result == EArrival::Ready || Result == EArrival::Streaming || RejectedFloor(Result)) Arrival->OwnerReport = Result;
 }
 
 void AMythicCharacter::ServerSetSneaking_Implementation(bool bNewSneaking) {
@@ -314,12 +366,23 @@ void AMythicCharacter::PossessedBy(AController *NewController) {
 }
 
 void AMythicCharacter::UnPossessed() {
+    if (Arrival) {
+        if (HasAuthority()) {
+            SpawnGrounding.bPending = false;
+            SpawnGrounding.bOffered = false;
+        }
+        StopWaitingForSpawnGrounding();
+    }
     Super::UnPossessed();
     RefreshModularBodyVisibility();
 }
 
 void AMythicCharacter::OnRep_Controller() {
     Super::OnRep_Controller();
+    if (SpawnGrounding.bPending) {
+        if (IsLocallyControlled()) WaitForSpawnGrounding();
+        else StopWaitingForSpawnGrounding();
+    }
 
     InitializeASC();
     RefreshModularBodyVisibility();

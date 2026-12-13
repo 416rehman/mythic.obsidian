@@ -47,5 +47,9 @@ bool UMythicIdentitySettings::HasValidPlacement() const {
         && FVector2D(FixedAnchorNavExtent, FixedAnchorNavExtent).Size() <= FixedAnchorHorizontalTolerance
         && Positive(PreparedNavExtent) && Positive(PreparedNavTolerance)
         && Nonnegative(MinimumPlayerClearance) && Nonnegative(ViewMarginDegrees)
-        && Nonnegative(GroundClearance) && Positive(OutdoorHeadroom) && !WaterCollisionProfile.IsNone();
+        && Positive(GroundClearance) && Positive(OutdoorHeadroom) && !WaterCollisionProfile.IsNone()
+        && Positive(ArrivalStreamingRadius) && Positive(ArrivalSearchDepth) && Positive(ArrivalSweepHeight)
+        && Positive(ArrivalFloorTolerance) && ArrivalFloorTolerance <= GroundClearance
+        && ArrivalProbeBudget > 0 && FMath::IsFinite(ArrivalRetrySeconds) && ArrivalRetrySeconds > 0.
+        && FMath::IsFinite(ArrivalWarningSeconds) && ArrivalWarningSeconds > 0.;
 }

@@ -1,4 +1,6 @@
 #include "MythicPlayerRegistrySubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "Player/MythicCharacter.h"
 #include "MythicPlayerState.h"
 #include "MythicPlayerController.h"
 #include "Components/CapsuleComponent.h"
@@ -37,6 +39,9 @@ void UMythicPlayerRegistrySubsystem::Initialize(FSubsystemCollectionBase &Collec
 }
 
 void UMythicPlayerRegistrySubsystem::PreDeinitialize() {
+    StopGroundingPass();
+    Arrivals.Reset();
+    GroundingPass.Reset();
     // The presentation registry can broadcast its last releases after Mass has destroyed the world manager.
     if (auto *Registry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>()) {
         Registry->OnPresentationRegistered.RemoveAll(this);
@@ -44,6 +49,43 @@ void UMythicPlayerRegistrySubsystem::PreDeinitialize() {
     }
     PlayerEntities.Reset();
     Super::PreDeinitialize();
+}
+
+void UMythicPlayerRegistrySubsystem::TrackGrounding(AMythicCharacter &Pawn) {
+    if (Arrivals.IsEmpty()) {
+        auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+        if (!Clock || GetWorld()->bIsTearingDown) return;
+        Clock->OnGroundingDue.AddUObject(this, &ThisClass::CheckArrivals);
+    }
+    Arrivals.AddUnique(&Pawn);
+}
+
+void UMythicPlayerRegistrySubsystem::StopGroundingPass() {
+    if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) Clock->OnGroundingDue.RemoveAll(this);
+    NextArrival = 0;
+}
+
+void UMythicPlayerRegistrySubsystem::StopGrounding(AMythicCharacter &Pawn) {
+    if (Arrivals.RemoveSingleSwap(&Pawn, EAllowShrinking::No) && Arrivals.IsEmpty()) StopGroundingPass();
+}
+
+void UMythicPlayerRegistrySubsystem::CheckArrivals(double Now, int32 Budget) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicIdentity_CheckArrivals);
+    Arrivals.RemoveAllSwap([](const auto &Weak) { return !Weak.IsValid(); }, EAllowShrinking::No);
+    if (Arrivals.IsEmpty()) {
+        StopGroundingPass();
+        return;
+    }
+    // Teleport and possession callbacks can change the roster during the pass.
+    GroundingPass.Reset();
+    const int32 Count = FMath::Min(Budget, Arrivals.Num());
+    for (int32 Index = 0; Index < Count; ++Index) {
+        if (!Arrivals.IsValidIndex(NextArrival)) NextArrival = 0;
+        GroundingPass.Add(Arrivals[NextArrival++]);
+    }
+    for (const auto &Weak : GroundingPass) {
+        if (auto *Pawn = Weak.Get()) Pawn->TickSpawnGrounding(Now);
+    }
 }
 
 FMassEntityHandle UMythicPlayerRegistrySubsystem::FindPlayerEntity(const FMythicEntityPresentationInstance &Instance) const {

@@ -14,7 +14,7 @@ struct FMythicCadence {
     UPROPERTY(EditAnywhere, Category = "Schedule")
     FName Id;
 
-    /** World seconds between runs, above zero. Raise it to run the job less often or lower it for faster responses. */
+    /** Seconds between runs, above zero. Grounding uses real seconds and gameplay uses world seconds. Raise it to run the job less often or lower it for faster responses. */
     UPROPERTY(EditAnywhere, Category = "Schedule", meta = (Units = "s", ClampMin = "0"))
     double IntervalSeconds = 0.0;
 
@@ -108,6 +108,10 @@ public:
      *  server budgets cap both catch-up steps per frame and outstanding worker steps. Clients only present results. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName SimulationCadenceId;
+
+    /** Streaming and floor checks for joining players. The interval uses real seconds and budgets count players per pass. Lower the interval or raise the budgets to shorten queues. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName GroundingCadenceId;
 
     /** Named schedules for recurring work. Each entry sets its world interval and the maximum callbacks per frame for each network role. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (TitleProperty = "Id"))

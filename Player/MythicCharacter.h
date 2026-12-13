@@ -8,7 +8,6 @@
 #include "GameplayEffectTypes.h"
 #include "GameFramework/Character.h"
 #include "Engine/NetSerialization.h"
-#include "Engine/TimerHandle.h"
 #include "MythicRegistryInterface.h"
 #include "Itemization/Inventory/InventorySlotDefinition.h"
 #include "GAS/Cues/MythicAbilityPoseRemnant.h"
@@ -26,15 +25,39 @@ DECLARE_DYNAMIC_MULTICAST_SPARSE_DELEGATE_TwoParams(FOnMovementModeChangeSignatu
 // tag, or no damage to apply). The immune case still reports the damage it refused.
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnMythicFallDamageResolved, float /*ImpactSpeed*/, float /*Damage*/, bool /*bPrevented*/);
 
+UENUM()
+enum class EMythicArrivalProbe : uint8 {
+    NoReport, WaitingForController, WaitingForServer, Streaming, NoFloor, Penetrating,
+    Unwalkable, Blocked, FloorMismatch, WaitingForOwner, Ready
+};
+
 USTRUCT()
 struct FMythicSpawnGrounding {
     GENERATED_BODY()
 
     UPROPERTY()
-    FVector_NetQuantize Anchor = FVector::ZeroVector;
+    FVector_NetQuantize100 Anchor = FVector::ZeroVector;
+
+    UPROPERTY()
+    uint32 Revision = 0;
 
     UPROPERTY()
     bool bPending = false;
+
+    UPROPERTY()
+    bool bOffered = false;
+};
+
+/** Only allocated while a player is waiting for streamed collision. */
+struct FMythicArrivalProgress {
+    TWeakObjectPtr<APlayerController> Owner;
+    FVector Origin = FVector::ZeroVector;
+    EMythicArrivalProbe OwnerReport = EMythicArrivalProbe::NoReport;
+    EMythicArrivalProbe Stage = EMythicArrivalProbe::NoReport;
+    double NextAlternative = 0.;
+    double NextReply = 0.;
+    double NextWarning = 0.;
+    int32 Candidate = 0;
 };
 
 UCLASS(Abstract)
@@ -200,26 +223,23 @@ private:
     void OnRep_SpawnGrounding();
 
     UFUNCTION(Server, Reliable)
-    void ServerConfirmSpawnGrounding(FVector_NetQuantize Anchor);
+    void ServerReportSpawnGrounding(uint32 Revision, EMythicArrivalProbe Result);
 
+    friend class UMythicPlayerRegistrySubsystem;
     void BeginSpawnGrounding();
     void WaitForSpawnGrounding();
-    void TickSpawnGrounding();
+    void TickSpawnGrounding(double Now);
     void StopWaitingForSpawnGrounding();
+    void PublishGroundingAnchor(bool bOffered);
+    bool OfferGroundingLocation(const FVector &Location);
+    void TryAlternateSpawnGrounding(double Now);
+    EMythicArrivalProbe ProbeGrounding(const FVector &Anchor, FVector &GroundLocation) const;
+    EMythicArrivalProbe CheckGrounding(double Now);
     bool IsSpawnGroundStreamingReady(const FVector &Anchor) const;
-    bool FindSafeSpawnGroundLocation(const FVector &Anchor, FVector &OutLocation) const;
-    bool IsSpawnGroundLocationClear(const FVector &Location) const;
-    void TryAlternateSpawnGrounding();
 
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicSpawnGroundingTest;
 #endif
 
-    FTimerHandle SpawnGroundingTimer;
-    double SpawnGroundingStartedAt = 0.0;
-    double NextSpawnGroundingAlternateCheckAt = 0.0;
-    uint8 SpawnGroundingAlternateChecks = 0;
-    bool bHasStartedSpawnGrounding = false;
-    bool bClientSpawnGroundingConfirmed = false;
-    bool bLoggedSlowSpawnGrounding = false;
+    TUniquePtr<FMythicArrivalProgress> Arrival;
 };

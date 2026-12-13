@@ -140,6 +140,34 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Placement")
     FName WaterCollisionProfile;
 
+    /** Radius in cm of the streamed region around a joining player, above zero. Raise to wait for a wider area before testing the floor. */
+    UPROPERTY(Config, EditAnywhere, Category = "Player Arrival", meta = (Units = "cm", ClampMin = "0"))
+    float ArrivalStreamingRadius;
+
+    /** Maximum floor search below the spawn in cm, above zero. Raise for elevated starts or lower to avoid deep drops. */
+    UPROPERTY(Config, EditAnywhere, Category = "Player Arrival", meta = (Units = "cm", ClampMin = "0"))
+    float ArrivalSearchDepth;
+
+    /** Height in cm above the arrival capsule where a floor sweep starts, above zero. Raise to handle steeper terrain or lower to avoid low ceilings. */
+    UPROPERTY(Config, EditAnywhere, Category = "Player Arrival", meta = (Units = "cm", ClampMin = "0"))
+    float ArrivalSweepHeight;
+
+    /** Maximum server and local floor disagreement in cm, above zero. Lower for stricter agreement or raise to allow collision quantization. */
+    UPROPERTY(Config, EditAnywhere, Category = "Player Arrival", meta = (Units = "cm", ClampMin = "0"))
+    float ArrivalFloorTolerance;
+
+    /** Ground probes per obstructed player per retry, from 1 to 255. Raise to cover the nearby search faster or lower to spread collision work. */
+    UPROPERTY(Config, EditAnywhere, Category = "Player Arrival", meta = (ClampMin = "1"))
+    uint8 ArrivalProbeBudget;
+
+    /** Real seconds between alternative searches and proof retries, above zero. Raise to reduce collision and connection work or lower to resolve obstructions sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Player Arrival", meta = (Units = "s", ClampMin = "0"))
+    double ArrivalRetrySeconds;
+
+    /** Real seconds before each slow arrival report, above zero. Raise to reduce logging or lower to surface stalled streaming or floor checks sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Player Arrival", meta = (Units = "s", ClampMin = "0"))
+    double ArrivalWarningSeconds;
+
     bool HasValidPlacement() const;
     bool HasValidGeneration() const;
 };

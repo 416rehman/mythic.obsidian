@@ -27,6 +27,7 @@ void UMythicClockSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
 
 void UMythicClockSubsystem::Deinitialize() {
     FWorldDelegates::OnWorldPreActorTick.RemoveAll(this);
+    OnGroundingDue.Clear();
     ClearSleep();
     Deadlines.Reset();
     Deferred.Reset();
@@ -113,6 +114,16 @@ void UMythicClockSubsystem::ReceiveAnchor(const FMythicClockAnchor &Replicated) 
 void UMythicClockSubsystem::Advance(UWorld *World, ELevelTick TickType, float DeltaSeconds) {
     if (World != GetWorld()) {
         return;
+    }
+    // A paused or restored calendar must neither block an arriving client nor replay missed collision probes.
+    if (OnGroundingDue.IsBound() && World->GetRealTimeSeconds() >= NextGroundingPass) {
+        const int32 Index = Settings->FindCadence(Settings->GroundingCadenceId);
+        if (Settings->Cadences.IsValidIndex(Index)) {
+            const auto &Row = Settings->Cadences[Index];
+            const double Now = World->GetRealTimeSeconds();
+            NextGroundingPass = Now + Row.IntervalSeconds;
+            OnGroundingDue.Broadcast(Now, Row.BudgetFor(World->GetNetMode()));
+        }
     }
     const double Time = GetWorldTime();
     const FTimespan Calendar = Settings->GetTimespan(Time);

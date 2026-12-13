@@ -11,6 +11,7 @@
 class AMythicPlayerState;
 class AMythicPlayerController;
 class APawn;
+class AMythicCharacter;
 class UMythicEntityPresentationComponent;
 
 UCLASS()
@@ -23,6 +24,9 @@ public:
     virtual void PreDeinitialize() override;
 
     FMassEntityHandle FindPlayerEntity(const FMythicEntityPresentationInstance &Instance) const;
+
+    void TrackGrounding(AMythicCharacter &Pawn);
+    void StopGrounding(AMythicCharacter &Pawn);
 
     void RegisterPlayer(const FString &CanonicalKey, AMythicPlayerState *PlayerState, AMythicPlayerController *PlayerController);
 
@@ -45,6 +49,12 @@ public:
     int32 GetRegisteredCount() const { return RegisteredPlayerStates.Num(); }
 
 private:
+    TArray<TWeakObjectPtr<AMythicCharacter>> Arrivals;
+    TArray<TWeakObjectPtr<AMythicCharacter>> GroundingPass;
+    int32 NextArrival = 0;
+    void CheckArrivals(double Now, int32 Budget);
+    void StopGroundingPass();
+
     void RegisterPlayerEntity(const FMythicEntityPresentationInstance &Instance, UMythicEntityPresentationComponent *Component);
     void UnregisterPlayerEntity(const FMythicEntityPresentationInstance &Instance, UMythicEntityPresentationComponent *Component);
 
