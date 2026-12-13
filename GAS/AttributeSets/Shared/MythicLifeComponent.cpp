@@ -40,14 +40,8 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Net/UnrealNetwork.h"
 #include "World/Death/MythicCorpse.h"
-#include "World/Death/MythicPlayerGravestone.h"
-#include "Itemization/MythicLootSettings.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "Itemization/Inventory/ItemDefinition.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
+#include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
-#include "Itemization/MythicTags_Inventory.h"
 #include "Engine/GameInstance.h"
 #include "GAS/MythicGameplayEffectContext.h"
 
@@ -683,80 +677,10 @@ void UMythicLifeComponent::FinishDeath(AActor *Owner, AActor *Killer, UAbilitySy
 }
 
 void UMythicLifeComponent::SpawnDeathStakeGravestone(AController *PlayerController, AActor *DeadActor) {
-    if (!GetOwner() || !GetOwner()->HasAuthority()) {
-        return;
-    }
-    AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(PlayerController);
-    UWorld *World = GetWorld();
-    if (!MythicPC || !World) {
-        return;
-    }
-
-    const auto *Items = GetDefault<UMythicLootSettings>();
-    UClass *SpawnClass = Items->GravestoneClass.Get();
-    if (!SpawnClass || SpawnClass->HasAnyClassFlags(CLASS_Abstract)) {
-        UE_LOG(Myth, Error, TEXT("Mythic Items requires a concrete player gravestone class."));
-        return;
-    }
-
-    int32 CarriedGold = 0;
-    UItemDefinition *CurrencyDef = nullptr;
-    for (UMythicInventoryComponent *Inv : MythicPC->GetInventoryView()) {
-        if (!Inv) {
-            continue;
-        }
-        CarriedGold += Inv->GetTotalCurrency();
-        if (!CurrencyDef) {
-            for (const FMythicInventorySlotEntry &Entry : Inv->GetAllSlots()) {
-                UMythicItemInstance *Inst = Entry.SlottedItemInstance;
-                if (Inst && Inst->GetItemDefinition() && Inst->GetItemDefinition()->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY)) {
-                    CurrencyDef = Inst->GetItemDefinition();
-                    break;
-                }
-            }
-        }
-    }
-
-    const FVector DeathLocation = DeadActor
-        ? DeadActor->GetActorLocation()
-        : (MythicPC->GetPawn() ? MythicPC->GetPawn()->GetActorLocation() : FVector::ZeroVector);
-    float RegionDanger01 = 0.0f;
-    if (UGameInstance *GI = World->GetGameInstance()) {
-        if (UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            if (const UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
-                const EMythicDangerTier Tier = Grid->GetCellDangerTier(Grid->WorldToCell(DeathLocation));
-                const float Denom = static_cast<float>(static_cast<uint8>(EMythicDangerTier::COUNT) - 1);
-                RegionDanger01 = (Denom > 0.0f) ? static_cast<float>(static_cast<uint8>(Tier)) / Denom : 0.0f;
-            }
-        }
-    }
-
-    const int32 StakeAmount = FMythicDeathStakeRules::ComputeStakeAmount(CarriedGold, RegionDanger01, Items->DeathStake);
-
-    FActorSpawnParameters SpawnParams;
-    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    const FTransform DeathTransform(DeadActor ? DeadActor->GetActorRotation() : FRotator::ZeroRotator, DeathLocation);
-    AMythicPlayerGravestone *Stone = World->SpawnActor<AMythicPlayerGravestone>(SpawnClass, DeathTransform, SpawnParams);
-    if (!Stone) {
-        return;
-    }
-
-    int32 Deducted = 0;
-    if (StakeAmount > 0) {
-        int32 Remaining = StakeAmount;
-        for (UMythicInventoryComponent *Inv : MythicPC->GetInventorySnapshot()) {
-            if (Remaining <= 0) {
-                break;
-            }
-            if (IsValid(Inv)) {
-                Remaining -= Inv->SpendCurrency(Remaining);
-            }
-        }
-        Deducted = StakeAmount - Remaining;
-    }
-
-    AMythicPlayerState *OwnerPS = MythicPC->GetPlayerState<AMythicPlayerState>();
-    Stone->ServerInitializeStake(OwnerPS, Deducted, CurrencyDef, DeathTransform);
+    if (!PlayerController || !PlayerController->HasAuthority() || !DeadActor) return;
+    auto *Player = PlayerController->GetPlayerState<AMythicPlayerState>();
+    auto *Escrow = Player ? Player->GetHarvestRewardEscrow() : nullptr;
+    if (Escrow) Escrow->ReserveDeathStake(DeadActor->GetActorTransform());
 }
 
 void UMythicLifeComponent::RestoreAfterDeath() {

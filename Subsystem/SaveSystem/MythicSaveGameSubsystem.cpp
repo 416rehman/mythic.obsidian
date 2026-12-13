@@ -915,7 +915,8 @@ bool UMythicSaveGameSubsystem::ValidateCharacterData(const FSerializedCharacterD
     const int32 MaximumEscrowRows = HarvestSettings
         ? HarvestSettings->RewardItemEscrowMaximumRows
         : FMythicHarvestItemEscrowSaveV1::AbsoluteMaximumRows;
-    if (!FMythicHarvestItemEscrowSaveV1::Validate(
+    if (!InData.HarvestItemEscrow.BelongsTo(InData.PlayerEntityId)
+        || !FMythicHarvestItemEscrowSaveV1::Validate(
             InData.HarvestItemEscrow, EscrowDiagnostic,
             MaximumEscrowRows)
         || !FMythicHarvestItemEscrowSaveV1::ValidateReceiptBinding(
@@ -1452,6 +1453,17 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
             OnSaveGameActionFinished.Broadcast(SlotName, false);
             return;
         }
+        TArray<TWeakObjectPtr<UMythicHarvestRewardEscrowComponent>> OnlineStakes;
+        if (const auto *State = World->GetGameState()) {
+            for (APlayerState *Entry : State->PlayerArray) {
+                auto *Player = Cast<AMythicPlayerState>(Entry);
+                auto *Escrow = Player ? Player->GetHarvestRewardEscrow() : nullptr;
+                if (Escrow && Escrow->HasPendingStakes()) {
+                    OnlineStakes.Add(Escrow);
+                    Escrow->SetStakesOnline(false);
+                }
+            }
+        }
         if (!HarvestOutbox->RestoreSaveSnapshot(
                 Data.HarvestRewardOutbox, HarvestDiagnostic)) {
             UE_LOG(MythSaveLoad, Fatal,
@@ -1506,6 +1518,12 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
             UE_LOG(MythSaveLoad, Fatal,
                    TEXT("AsyncWorldLoadFinished: a fully applied world could not release the harvest restore barrier (%s)"),
                    *HarvestDiagnostic.ToString());
+        }
+        for (auto &Stake : OnlineStakes) {
+            if (auto *Escrow = Stake.Get()) {
+                Escrow->SetStakesOnline(true);
+                HarvestOutbox->TrackEscrowOwner(*CastChecked<AMythicPlayerState>(Escrow->GetOwner()));
+            }
         }
     }
     else {

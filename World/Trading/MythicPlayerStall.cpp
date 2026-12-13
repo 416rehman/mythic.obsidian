@@ -18,6 +18,7 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicStatLedgerComponent.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
@@ -319,7 +320,7 @@ void AMythicPlayerStall::OnSecondaryInteract_Implementation(AActor *Interactor) 
     }
     UItemDefinition *CurrencyDef = CurrencyItemDefinition;
     if (!CurrencyDef) {
-        const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
+        const UMythicLootSettings *Dev = GetDefault<UMythicLootSettings>();
         CurrencyDef = Dev ? Dev->GetCurrencyItemDefinition() : nullptr;
     }
     AMythicPlayerController *PC = Cast<AMythicPlayerController>(Controller);

@@ -2,14 +2,21 @@
 
 #include "CoreMinimal.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/Entity/MythicEntityId.h"
 #include <atomic>
 
 class FMythicPlayerResourceDeltas {
     static_assert(std::atomic<double>::is_always_lock_free);
 
+    struct FSettlement {
+        uint64 Revision;
+        uint64 Snapshot;
+    };
+
 public:
     struct FCheckpoint {
-        static constexpr int32 SaveVersion = 1;
+        static constexpr int32 SaveVersion = 2;
+        static constexpr int64 OwnerBytes = sizeof(FGuid) + sizeof(uint64);
 
         struct FBalance {
             FMythicFactionId Faction;
@@ -17,7 +24,13 @@ public:
             double Pending = 0.;
         };
 
+        struct FSavedSettlement {
+            FMythicEntityId Recipient;
+            uint64 Revision = 0;
+        };
+
         TArray<FBalance> Balances;
+        TArray<FSavedSettlement> Settled;
 
         void Serialize(FArchive &Ar) {
             int32 Version = SaveVersion;
@@ -41,11 +54,35 @@ public:
                 }
                 Previous = Key;
             }
+
+            int32 Owners = Settled.Num();
+            Ar << Owners;
+            if (Ar.IsError() || Owners < 0 || (Ar.IsLoading() && Owners > (Ar.TotalSize() - Ar.Tell()) / OwnerBytes)) {
+                Ar.SetError();
+                return;
+            }
+            if (Ar.IsLoading()) Settled.SetNum(Owners);
+            FGuid Last;
+            for (auto &Row : Settled) {
+                FGuid Id = Row.Recipient.GetAuthorityGuid();
+                Ar << Id << Row.Revision;
+                if (Ar.IsError() || !(Last < Id) || !Row.Revision) {
+                    Ar.SetError();
+                    return;
+                }
+                Row.Recipient = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, Id);
+                Last = Id;
+            }
         }
     };
 
     // The worker is idle at both boundaries, so each saved balance matches the reserves in the faction frame.
     void Capture(FCheckpoint &Out) const {
+        Out.Settled.Reset(Settlements.Num());
+        for (const auto &Entry : Settlements) Out.Settled.Add({Entry.Key, Entry.Value.Revision});
+        Out.Settled.Sort([](const auto &Left, const auto &Right) {
+            return Left.Recipient.GetAuthorityGuid() < Right.Recipient.GetAuthorityGuid();
+        });
         Out.Balances.Reset();
         for (int32 Index = 0; Index < FMythicFactionId::InvalidIndex; ++Index) {
             FMythicFactionId Faction;
@@ -58,6 +95,8 @@ public:
     }
 
     void Install(const FCheckpoint &Snapshot) {
+        Settlements.Reset();
+        for (const auto &Row : Snapshot.Settled) Settlements.Add(Row.Recipient, FSettlement{Row.Revision, 0});
         for (auto &Faction : Totals) {
             for (auto &Axis : Faction) Axis.store(0., std::memory_order_relaxed);
         }
@@ -66,7 +105,21 @@ public:
         }
     }
 
-    void Enqueue(FMythicFactionId Faction, EMythicResourceType Axis, float Delta) {
+    // Escrow presents each character's expired receipts in revision order. A retry of an accepted receipt
+    // must wait for the world checkpoint that includes its balance, even if the cell changes hands.
+    bool Settle(const FMythicEntityId &Recipient, uint64 Revision, int32 Coins, FMythicFactionId Holder,
+                uint64 LastIssuedSnapshot, uint64 DurableSnapshot) {
+        if (!Recipient.IsValid() || Recipient.GetDomain() != EMythicEntityDomain::PlayerCharacter || !Revision || Coins <= 0) return false;
+        if (const auto *Last = Settlements.Find(Recipient); Last && Last->Revision >= Revision) {
+            return Last->Snapshot <= DurableSnapshot;
+        }
+        if (!Holder.IsValid() || LastIssuedSnapshot == MAX_uint64) return false;
+        Enqueue(Holder, EMythicResourceType::Wealth, static_cast<double>(Coins));
+        Settlements.Add(Recipient, FSettlement{Revision, LastIssuedSnapshot + 1});
+        return false;
+    }
+
+    void Enqueue(FMythicFactionId Faction, EMythicResourceType Axis, double Delta) {
         if (Faction.IsValid() && Axis < EMythicResourceType::COUNT && FMath::IsFinite(Delta) && Delta != 0.0f) {
             Totals[Faction.Index][static_cast<int32>(Axis)].fetch_add(Delta, std::memory_order_relaxed);
         }
@@ -93,6 +146,8 @@ public:
     }
 
 private:
+    TMap<FMythicEntityId, FSettlement> Settlements;
+
     // Relaxed ordering is enough because each total is the entire message.
     std::atomic<double> Totals[FMythicFactionId::InvalidIndex][ResourceTypeCount]{};
 };

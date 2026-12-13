@@ -10,6 +10,8 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "MythicItemInstance.h"
+#include "MythicItemFactorySubsystem.h"
+#include "Misc/ScopeExit.h"
 #include "Itemization/MythicDataAsset.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Interaction/MythicInteractionComponent.h"
@@ -718,10 +720,13 @@ bool UMythicInventoryComponent::CommitValidatedSlots(TConstArrayView<FStagedSlot
     // Install every pointer before invoking inventory-change callbacks, so swaps/transfers never expose a partial
     // final layout to fragments. Replication is marked dirty only after all lifecycle callbacks complete.
     for (const FStagedSlotMutation &Mutation : Mutations) {
+        if (Mutation.ProposedQuantity > 0) {
+            Mutation.ProposedItem->Quantity = Mutation.ProposedQuantity;
+        }
         Mutation.Inventory->Slots.Items[Mutation.SlotIndex].SlottedItemInstance = Mutation.ProposedItem;
     }
     for (const FStagedSlotMutation &Mutation : Mutations) {
-        if (Mutation.ProposedItem) {
+        if (Mutation.ProposedItem && Mutation.ExpectedItem != Mutation.ProposedItem) {
             Mutation.ProposedItem->SetOwner(Mutation.Inventory);
             Mutation.ProposedItem->CommitInventoryBinding(Mutation.Inventory, Mutation.SlotIndex);
         }
@@ -766,6 +771,9 @@ bool UMythicInventoryComponent::CommitValidatedSlots(TConstArrayView<FStagedSlot
     TMap<UMythicInventoryComponent *, TArray<int32>> ChangedSlotsByInventory;
     for (const FStagedSlotMutation &Mutation : Mutations) {
         if (Mutation.ExpectedItem == Mutation.ProposedItem) {
+            if (Mutation.ProposedQuantity > 0) {
+                Mutation.Inventory->NotifyItemInstanceUpdated(Mutation.SlotIndex, false);
+            }
             continue;
         }
         Mutation.Inventory->Slots.MarkItemDirty(Mutation.Inventory->Slots.Items[Mutation.SlotIndex]);
@@ -879,6 +887,88 @@ int32 GetStackMergeCapacity(const UMythicItemInstance &Incoming, const UMythicIt
     }
     return FMath::Max(0, Definition->StackSizeMax - Existing->GetStacks());
 }
+}
+
+int32 UMythicInventoryComponent::CountCarriedCurrency(const AMythicPlayerController &Player, const UItemDefinition &Definition) {
+    int64 Total = 0;
+    for (const UMythicInventoryComponent *Inventory : Player.GetInventoryView()) {
+        if (!IsValid(Inventory) || Inventory->GetOwner() != &Player) continue;
+        for (const auto &Slot : Inventory->GetAllSlots()) {
+            const auto *Item = Slot.SlottedItemInstance.Get();
+            if (Slot.SlotDomain == EMythicInventorySlotDomain::Carried && Slot.bCanPlayerTake
+                && Item && Item->GetItemDefinition() == &Definition) {
+                Total += FMath::Max(0, Item->GetStacks());
+            }
+        }
+    }
+    return static_cast<int32>(FMath::Min<int64>(Total, MAX_int32));
+}
+
+bool UMythicInventoryComponent::TryChangeCarriedCurrency(AMythicPlayerController &Player, UItemDefinition &Definition, int32 Delta) {
+    if (!Player.HasAuthority() || !Delta || Delta == MIN_int32 || !Definition.ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY)
+        || Definition.StackSizeMax <= 0 || IsOwnerMutationFrozen(&Player) || IsOwnerUseInProgress(&Player)) return false;
+    const bool bCredit = Delta > 0;
+    int32 Remaining = FMath::Abs(Delta);
+    TArray<FStagedSlotMutation, TInlineAllocator<2>> Plan;
+    TArray<UMythicItemInstance *, TInlineAllocator<1>> Coins;
+    ON_SCOPE_EXIT {
+        for (UMythicItemInstance *Coin : Coins) {
+            if (IsValid(Coin) && !Coin->GetInventoryComponent()) Coin->Destroy();
+        }
+    };
+    const auto CreateStack = [&]() -> UMythicItemInstance * {
+        auto *Game = Player.GetGameInstance();
+        auto *Factory = Game ? Game->GetSubsystem<UMythicItemFactorySubsystem>() : nullptr;
+        if (!Factory) return nullptr;
+        FMythicCreateItemRequest Request;
+        Request.ItemDefinition = &Definition;
+        Request.OwningActor = &Player;
+        Request.Quantity = FMath::Min(Remaining, Definition.StackSizeMax);
+        auto Result = Factory->CreateItemReady(Request);
+        if (!Result.IsSuccess()) return nullptr;
+        Coins.Add(Result.Item.Get());
+        return Result.Item.Get();
+    };
+
+    // Use the same stack compatibility check as pickup. Nothing enters the world on a full purse.
+    UMythicItemInstance *Incoming = bCredit ? CreateStack() : nullptr;
+    if (bCredit && !Incoming) return false;
+    const auto Inventories = Player.GetInventorySnapshot();
+    for (UMythicInventoryComponent *Inventory : Inventories) {
+        if (!IsValid(Inventory) || Inventory->GetOwner() != &Player) continue;
+        for (int32 Index = 0; Index < Inventory->Slots.Num() && Remaining; ++Index) {
+            const auto &Slot = Inventory->Slots.Items[Index];
+            auto *Item = Slot.SlottedItemInstance.Get();
+            if (Slot.SlotDomain != EMythicInventorySlotDomain::Carried || !Slot.bCanPlayerTake
+                || !Item || Item->GetItemDefinition() != &Definition || Item->GetStacks() <= 0) continue;
+            const int32 Available = bCredit ? GetStackMergeCapacity(*Incoming, Item) : Item->GetStacks();
+            if (Available <= 0) continue;
+            const int32 Amount = FMath::Min(Remaining, Available);
+            const int32 Next = Item->GetStacks() + (bCredit ? Amount : -Amount);
+            Plan.Add({Inventory, Index, Item, Next ? Item : nullptr, Next});
+            Remaining -= Amount;
+        }
+    }
+
+    if (bCredit && Remaining) {
+        for (UMythicInventoryComponent *Inventory : Inventories) {
+            if (!IsValid(Inventory) || Inventory->GetOwner() != &Player) continue;
+            for (int32 Index = 0; Index < Inventory->Slots.Num() && Remaining; ++Index) {
+                const auto &Slot = Inventory->Slots.Items[Index];
+                if (Slot.SlotDomain != EMythicInventorySlotDomain::Carried || !Slot.IsEmptyPickupSlot()) continue;
+                if (!Incoming) Incoming = CreateStack();
+                if (!Incoming) return false;
+                if (!Inventory->CanSlotAcceptItem(Index, Incoming)) continue;
+                const int32 Amount = FMath::Min(Remaining, Definition.StackSizeMax);
+                Incoming->SetStackSize(Amount);
+                if (Incoming->GetStacks() != Amount) return false;
+                Plan.Add({Inventory, Index, nullptr, Incoming});
+                Remaining -= Amount;
+                Incoming = nullptr;
+            }
+        }
+    }
+    return !Remaining && !Plan.IsEmpty() && Plan[0].Inventory->CommitRetiringItems(Plan, false);
 }
 
 bool UMythicInventoryComponent::HasRoomForPickup(UMythicItemInstance *Item) const {

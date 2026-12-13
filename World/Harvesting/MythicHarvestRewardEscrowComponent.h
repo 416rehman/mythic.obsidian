@@ -6,6 +6,10 @@
 
 #include "MythicHarvestRewardEscrowComponent.generated.h"
 
+class AMythicPlayerController;
+class AMythicPlayerGravestone;
+class AMythicPlayerState;
+
 enum class EMythicHarvestEscrowStageStatus : uint8 {
     Staged,
     AlreadyStaged,
@@ -45,6 +49,13 @@ class MYTHIC_API UMythicHarvestRewardEscrowComponent final
 public:
     UMythicHarvestRewardEscrowComponent();
 
+    bool ReserveDeathStake(const FTransform &Site);
+    bool TryRecoverStake(AMythicPlayerGravestone &Stone, AMythicPlayerController &Opener);
+    void SetStakesOnline(bool bOnline);
+    bool HasPendingStakes() const { return !Stakes.IsEmpty(); }
+    bool NeedsStakeRetry() const { return bStakesOnline && bRetryStakes; }
+    void RetryExpiredStakes();
+
     EMythicHarvestEscrowStageStatus TryStage(
         const FMythicSavedHarvestItemEscrowRowV1 &Row);
 
@@ -83,7 +94,7 @@ public:
     int32 GetPendingRowCount() const { return RowsByReceipt.Num(); }
     int32 GetAvailableRowCapacity() const;
     bool HasPendingDelivery() const { return !DeliveryOrder.IsEmpty(); }
-    bool HasOpenMutation() const { return ActiveDeliveryPlan.IsSet(); }
+    bool HasOpenMutation() const { return bChangingStake || ActiveDeliveryPlan.IsSet(); }
     bool HasUndurableMutation() const {
         return EscrowRevision > DurableEscrowRevision;
     }
@@ -94,6 +105,28 @@ public:
         const FMythicSavedHarvestItemEscrowRowV1 &Row);
 
 private:
+    struct FLiveStake {
+        FMythicReservedCurrency Reservation;
+        TWeakObjectPtr<AMythicPlayerGravestone> Stone;
+        double Deadline = 0.;
+
+        FMythicReservedCurrency Snapshot(double Now) const;
+    };
+
+    AMythicPlayerController *ReadyRecipient() const;
+    bool PresentStake(FLiveStake &Stake, AMythicPlayerState &Player);
+    void WriteStakes();
+    void ScheduleStakes();
+    void ServiceStakes();
+    void RestoreStakes(const FMythicHarvestItemEscrowSaveV1 &Snapshot);
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
+    TArray<FLiveStake> Stakes;
+    uint64 StakeDeadline = 0;
+    bool bChangingStake = false;
+    bool bStakesOnline = false;
+    bool bRetryStakes = false;
+
     int32 GetConfiguredMaximumRows() const;
     void NormalizeRetryCursor();
     static bool DeliveryPlansMatch(

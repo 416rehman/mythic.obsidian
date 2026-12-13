@@ -190,6 +190,7 @@ public:
 
     bool IsLeaderOrShopOwner(const FMythicEntityId &EntityId) const;
 
+    bool SettleExpiredStake(const FMythicEntityId &Recipient, uint64 Revision, const FVector &Site, int32 Coins);
     void EnqueuePlayerResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta);
 
     bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident);

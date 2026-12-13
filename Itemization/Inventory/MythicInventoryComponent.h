@@ -23,6 +23,7 @@ enum class ESortMode : uint8 {
 class UInventoryVM;
 class UMythicItemInstance;
 class AMythicWorldItem;
+class AMythicPlayerController;
 class UMythicAffixApplicationComponent;
 class UDurabilityFragment;
 struct FRolledAffix;
@@ -205,6 +206,9 @@ public:
     int32 GetTotalCurrency() const;
 
     int32 SpendCurrency(int32 Amount);
+
+    static int32 CountCarriedCurrency(const AMythicPlayerController &Player, const UItemDefinition &Definition);
+    static bool TryChangeCarriedCurrency(AMythicPlayerController &Player, UItemDefinition &Definition, int32 Delta);
 
     UMythicInventoryComponent(const FObjectInitializer &OI);
 
@@ -453,6 +457,7 @@ protected:
         int32 SlotIndex = INDEX_NONE;
         UMythicItemInstance *ExpectedItem = nullptr;
         UMythicItemInstance *ProposedItem = nullptr;
+        int32 ProposedQuantity = 0;
     };
 
     static bool CommitSlotMutationsTransactional(TConstArrayView<FStagedSlotMutation> Mutations);

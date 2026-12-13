@@ -246,6 +246,9 @@ struct MYTHIC_API FMythicSavedHarvestContributorLedgerFenceV1 {
 
     UPROPERTY(SaveGame)
     uint64 MinimumLedgerRevision = 0;
+
+    UPROPERTY(SaveGame)
+    uint64 MinimumEscrowRevision = 0;
 };
 
 /** Complete replace-on-restore snapshot for the typed deterministic reward outbox. */
@@ -697,6 +700,10 @@ public:
     static int32 AdvanceRetryRowCursor(
         int32 CurrentRow, int32 RemainingRowCount, bool bCurrentRowRemoved);
 
+    /** Queue the current character snapshot and keep failed or superseded escrow writes in the normal retry pass. */
+    void RequestEscrowSave(AMythicPlayerState &Player);
+    void TrackEscrowOwner(AMythicPlayerState &Player);
+
     FMythicHarvestRewardRetryResult RetryPendingDeliveries(
         int32 MaxGrantAttempts = 8);
 
@@ -798,6 +805,8 @@ public:
             + PendingDurabilityReceiptOrder.Num();
     }
     bool HasPendingWork() const;
+    uint64 GetLastDurableWorldSnapshotSequence() const { return LastDurableWorldSnapshotSequence; }
+
     uint64 GetLastIssuedWorldSnapshotSequence() const {
         return LastIssuedWorldSnapshotSequence;
     }

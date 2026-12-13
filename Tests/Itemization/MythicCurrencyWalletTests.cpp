@@ -15,7 +15,7 @@
 #include "Itemization/MythicTags_Inventory.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Tests/Itemization/MythicCurrencyWalletTestTypes.h"
 #include "UI/HUD/MythicHudNotice.h"
 #include "UObject/StrongObjectPtr.h"
@@ -225,7 +225,7 @@ bool FMythicCurrencyWalletGrantMintsStackTest::RunTest(const FString &Parameters
     }
 
     // The grant mints whatever the project settings name as currency; point them at the fixture coin for the test.
-    UMythicDeveloperSettings *Settings = GetMutableDefault<UMythicDeveloperSettings>();
+    UMythicLootSettings *Settings = GetMutableDefault<UMythicLootSettings>();
     const TSoftObjectPtr<UItemDefinition> AuthoredCurrency = Settings->CurrencyItemDefinition;
     Settings->CurrencyItemDefinition = TSoftObjectPtr<UItemDefinition>(FSoftObjectPath(Fixture.Coin));
     ON_SCOPE_EXIT {

@@ -1,5 +1,6 @@
 #include "MythicInventoryComponent.h"
 #include "MythicItemInstance.h"
+#include "ItemDefinition.h"
 #include "Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Fragments/Actionable/ConsumableActionFragment.h"
 #include "AbilitySystemGlobals.h"
@@ -40,8 +41,15 @@ bool UMythicInventoryComponent::CommitRetiringItems(TConstArrayView<FStagedSlotM
     if (!Owner || !Owner->HasAuthority() || IsOwnerMutationFrozen(Owner)) return false;
     if (Mutations.IsEmpty() && (!bRemoveSlots || Slots.Num() == 0)) return true;
     for (const auto &Mutation : Mutations) {
-        if (Mutation.Inventory != this || IsItemMutationFrozen(Mutation.ExpectedItem)
-            || (Mutation.ProposedItem && (bRemoveSlots || Mutation.ProposedItem->GetInventoryComponent()))) return false;
+        if (!Mutation.Inventory || Mutation.Inventory->GetOwner() != Owner || IsItemMutationFrozen(Mutation.ExpectedItem)
+            || (bRemoveSlots && (Mutation.Inventory != this || Mutation.ProposedItem))) return false;
+        if (Mutation.ProposedQuantity > 0) {
+            if (!Mutation.ExpectedItem || Mutation.ExpectedItem != Mutation.ProposedItem
+                || !Mutation.ExpectedItem->GetItemDefinition()
+                || Mutation.ProposedQuantity > Mutation.ExpectedItem->GetItemDefinition()->StackSizeMax) return false;
+        } else if (Mutation.ProposedItem && Mutation.ProposedItem->GetInventoryComponent()) {
+            return false;
+        }
     }
     if (!ValidateFinalSlotLayout(Mutations)) return false;
 

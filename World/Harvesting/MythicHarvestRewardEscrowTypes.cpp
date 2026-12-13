@@ -87,6 +87,13 @@ bool FMythicSavedHarvestItemEscrowRowV1::IsValid() const {
         && MutationRevision > 0 && bQualityValid;
 }
 
+bool FMythicHarvestItemEscrowSaveV1::BelongsTo(const FMythicEntityId &Player) const {
+    for (const auto &Stake : Stakes) {
+        if (Stake.Recipient != Player) return false;
+    }
+    return true;
+}
+
 void FMythicHarvestItemEscrowSaveV1::SortCanonical() {
     Rows.Sort([](const FMythicSavedHarvestItemEscrowRowV1 &Left,
                  const FMythicSavedHarvestItemEscrowRowV1 &Right) {
@@ -104,7 +111,7 @@ bool FMythicHarvestItemEscrowSaveV1::Validate(
         || !Snapshot.EscrowEpoch.IsValid()
         || ConfiguredMaximumRows < 1
         || ConfiguredMaximumRows > AbsoluteMaximumRows
-        || Snapshot.Rows.Num() > ConfiguredMaximumRows
+        || Snapshot.Rows.Num() > ConfiguredMaximumRows || Snapshot.Stakes.Num() > ConfiguredMaximumRows
         || Snapshot.EscrowRevision == 0
         || Snapshot.RetryRowCursor < 0
         || (Snapshot.Rows.IsEmpty()
@@ -112,6 +119,21 @@ bool FMythicHarvestItemEscrowSaveV1::Validate(
                 : Snapshot.RetryRowCursor >= Snapshot.Rows.Num())) {
         OutDiagnosticCode = TEXT("InvalidHarvestItemEscrowHeader");
         return false;
+    }
+
+    TSet<FMythicEntityId> Receipts;
+    Receipts.Reserve(Snapshot.Stakes.Num());
+    for (const auto &Stake : Snapshot.Stakes) {
+        if (!Stake.Receipt.IsValid() || Stake.Receipt.GetDomain() != EMythicEntityDomain::Runtime
+            || !Stake.Recipient.IsValid() || Stake.Recipient.GetDomain() != EMythicEntityDomain::PlayerCharacter
+            || Stake.ExpiryRevision > Snapshot.EscrowRevision || (Stake.ExpiryRevision && !Stake.IsExpired())
+            || !Stake.WorldEpoch.IsValid() || !Stake.Site.IsValid() || Stake.Amount < 0
+            || !FMath::IsFinite(Stake.Remaining) || Stake.Remaining < 0.
+            || (!Stake.bExpires && Stake.Remaining != 0.) || Receipts.Contains(Stake.Receipt)) {
+            OutDiagnosticCode = TEXT("InvalidCurrencyReservation");
+            return false;
+        }
+        Receipts.Add(Stake.Receipt);
     }
 
     TSet<FMythicHarvestReceiptKey> SeenKeys;

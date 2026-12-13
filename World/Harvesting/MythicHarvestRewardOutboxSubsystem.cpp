@@ -363,7 +363,7 @@ bool UMythicHarvestRewardOutboxSubsystem::HasPendingEscrowWork() const {
         const AMythicPlayerState *PlayerState = WeakPlayerState.Get();
         const UMythicHarvestRewardEscrowComponent *Escrow = PlayerState
             ? PlayerState->GetHarvestRewardEscrow() : nullptr;
-        if (Escrow && Escrow->HasPendingDelivery()) {
+        if (Escrow && (Escrow->HasPendingDelivery() || Escrow->HasUndurableMutation() || Escrow->NeedsStakeRetry())) {
             return true;
         }
     }
@@ -1643,8 +1643,7 @@ ValidateCharacterReceiptSnapshotAgainstWorld(
         OutDiagnosticCode = TEXT("HarvestCharacterLedgerLineageMismatch");
         return false;
     }
-    if (CharacterSnapshot.LedgerRevision
-        < Fence->MinimumLedgerRevision) {
+    if (CharacterSnapshot.LedgerRevision < Fence->MinimumLedgerRevision || EscrowSnapshot.EscrowRevision < Fence->MinimumEscrowRevision) {
         OutDiagnosticCode = TEXT("HarvestCharacterSnapshotOlderThanWorld");
         return false;
     }
@@ -1680,7 +1679,7 @@ ValidateCharacterReceiptSnapshot(
         OutDiagnosticCode = TEXT("HarvestCharacterLedgerLineageMismatch");
         return false;
     }
-    if (Snapshot.LedgerRevision < Fence->MinimumLedgerRevision) {
+    if (Snapshot.LedgerRevision < Fence->MinimumLedgerRevision || EscrowSnapshot.EscrowRevision < Fence->MinimumEscrowRevision) {
         OutDiagnosticCode = TEXT("HarvestCharacterSnapshotOlderThanWorld");
         return false;
     }
@@ -1714,11 +1713,13 @@ ObserveDurableCharacterReceiptSnapshot(
             NewFence.ContributorKey = ContributorKey;
             NewFence.LedgerEpoch = Snapshot.LedgerEpoch;
             NewFence.MinimumLedgerRevision = Snapshot.LedgerRevision;
+            NewFence.MinimumEscrowRevision = EscrowSnapshot.EscrowRevision;
             ContributorLedgerFenceByKey.Add(
                 ContributorKey, MoveTemp(NewFence));
             ReservedContributorLedgerFenceKeys.Remove(ContributorKey);
         }
         else {
+            Fence->MinimumEscrowRevision = FMath::Max(Fence->MinimumEscrowRevision, EscrowSnapshot.EscrowRevision);
             Fence->MinimumLedgerRevision = FMath::Max(
                 Fence->MinimumLedgerRevision,
                 Snapshot.LedgerRevision);
@@ -1920,7 +1921,7 @@ RequestContributorDurabilitySave(const FString &ContributorKey,
         ? GetWorld()->GetGameInstance() : nullptr;
     UMythicSaveGameSubsystem *SaveSubsystem = GameInstance
         ? GameInstance->GetSubsystem<UMythicSaveGameSubsystem>() : nullptr;
-    if (!SaveSubsystem) {
+    if (!SaveSubsystem || !SaveSubsystem->IsCharacterLoadedBy(ContributorKey, &PlayerState)) {
         return false;
     }
     TWeakObjectPtr<AMythicPlayerController> ControllerFastPath;
@@ -1967,6 +1968,16 @@ RequestContributorDurabilitySave(const FString &ContributorKey,
         }
     }
     return bQueued;
+}
+
+void UMythicHarvestRewardOutboxSubsystem::TrackEscrowOwner(AMythicPlayerState &Player) {
+    if (Player.HasAuthority() && Player.GetWorld() == GetWorld()) TrackedReceiptOwners.Add(&Player);
+}
+
+void UMythicHarvestRewardOutboxSubsystem::RequestEscrowSave(AMythicPlayerState &Player) {
+    if (!Player.HasAuthority() || Player.GetWorld() != GetWorld()) return;
+    TrackEscrowOwner(Player);
+    RequestContributorDurabilitySave(Player.GetPersistentCharacterId(), Player);
 }
 
 FMythicHarvestRewardRetryResult
@@ -2487,7 +2498,9 @@ UMythicHarvestRewardOutboxSubsystem::RetryPendingDeliveries(
             ResolveReceiptLedger(PlayerState);
         const FString &ContributorKey =
             PlayerState->GetPersistentCharacterId();
-        if (Ledger && Ledger->HasUndurableMutation()
+        auto *Escrow = PlayerState->GetHarvestRewardEscrow();
+        if (Escrow && Escrow->NeedsStakeRetry()) Escrow->RetryExpiredStakes();
+        if (((Ledger && Ledger->HasUndurableMutation()) || (Escrow && Escrow->HasUndurableMutation()))
             && !IsContributorAwaitingCurrentCharacterSave(ContributorKey)
             && RequestContributorDurabilitySave(
                 ContributorKey, *PlayerState)) {

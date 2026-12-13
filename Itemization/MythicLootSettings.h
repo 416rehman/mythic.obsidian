@@ -6,12 +6,20 @@
 #include "MythicLootSettings.generated.h"
 
 class AMythicPlayerGravestone;
+class UItemDefinition;
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Items"))
 class MYTHIC_API UMythicLootSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    /** Gold used by player wallets, stakes and vendors without an override. Select a stackable currency item.
+     * A missing definition prevents the server from issuing or collecting stakes. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Economy")
+    TSoftObjectPtr<UItemDefinition> CurrencyItemDefinition;
+
+    UItemDefinition *GetCurrencyItemDefinition() const;
+
     /** Whole world seconds, at least one, that a personal drop stays exclusive to its character. Raise for a longer recovery
      * window after disconnect or lower to make unclaimed goods available to everyone sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Drops", meta = (ClampMin = "1"))

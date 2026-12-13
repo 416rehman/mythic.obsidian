@@ -1,6 +1,8 @@
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 
 #include "GameFramework/Actor.h"
+#include "Player/MythicPlayerState.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Harvesting/MythicHarvestSettings.h"
 
 UMythicHarvestRewardEscrowComponent::
@@ -35,7 +37,7 @@ void UMythicHarvestRewardEscrowComponent::NormalizeRetryCursor() {
 EMythicHarvestEscrowStageStatus
 UMythicHarvestRewardEscrowComponent::TryStage(
     const FMythicSavedHarvestItemEscrowRowV1 &Row) {
-    if (!GetOwner() || !GetOwner()->HasAuthority() || !Row.IsValid()) {
+    if (!GetOwner() || !GetOwner()->HasAuthority() || !Row.IsValid() || bChangingStake) {
         return EMythicHarvestEscrowStageStatus::Invalid;
     }
     if (const FMythicSavedHarvestItemEscrowRowV1 *Existing =
@@ -66,7 +68,7 @@ bool UMythicHarvestRewardEscrowComponent::TryPlanNextDelivery(
     OutPlan = FMythicHarvestEscrowDeliveryPlan();
     OutRow = FMythicSavedHarvestItemEscrowRowV1();
     if (!GetOwner() || !GetOwner()->HasAuthority()
-        || MaximumQuantity <= 0 || ActiveDeliveryPlan.IsSet()
+        || MaximumQuantity <= 0 || HasOpenMutation()
         || DeliveryOrder.IsEmpty()) {
         return false;
     }
@@ -160,7 +162,7 @@ bool UMythicHarvestRewardEscrowComponent::BuildSaveSnapshot(
     FMythicHarvestItemEscrowSaveV1 &OutSnapshot,
     FName &OutDiagnosticCode) const {
     OutSnapshot = FMythicHarvestItemEscrowSaveV1();
-    if (ActiveDeliveryPlan.IsSet()) {
+    if (HasOpenMutation()) {
         OutDiagnosticCode = TEXT("HarvestItemEscrowMutationInProgress");
         return false;
     }
@@ -168,6 +170,11 @@ bool UMythicHarvestRewardEscrowComponent::BuildSaveSnapshot(
     OutSnapshot.EscrowRevision = EscrowRevision;
     OutSnapshot.RetryRowCursor = RetryRowCursor;
     RowsByReceipt.GenerateValueArray(OutSnapshot.Rows);
+    if (!Stakes.IsEmpty()) {
+        const double Now = UMythicClockSubsystem::Now(*GetWorld());
+        OutSnapshot.Stakes.Reserve(Stakes.Num());
+        for (const FLiveStake &Stake : Stakes) OutSnapshot.Stakes.Add(Stake.Snapshot(Now));
+    }
     OutSnapshot.SortCanonical();
     if (!FMythicHarvestItemEscrowSaveV1::Validate(
             OutSnapshot, OutDiagnosticCode, GetConfiguredMaximumRows())) {
@@ -181,7 +188,8 @@ bool UMythicHarvestRewardEscrowComponent::BuildSaveSnapshot(
 bool UMythicHarvestRewardEscrowComponent::RestoreSaveSnapshot(
     const FMythicHarvestItemEscrowSaveV1 &Snapshot,
     FName &OutDiagnosticCode) {
-    if (ActiveDeliveryPlan.IsSet()
+    const auto *Player = Cast<AMythicPlayerState>(GetOwner());
+    if (HasOpenMutation() || (!Snapshot.Stakes.IsEmpty() && (!Player || !Snapshot.BelongsTo(Player->GetPersistentEntityId())))
         || !FMythicHarvestItemEscrowSaveV1::Validate(
             Snapshot, OutDiagnosticCode, GetConfiguredMaximumRows())) {
         if (OutDiagnosticCode.IsNone()) {
@@ -204,6 +212,7 @@ bool UMythicHarvestRewardEscrowComponent::RestoreSaveSnapshot(
     EscrowRevision = Snapshot.EscrowRevision;
     DurableEscrowRevision = Snapshot.EscrowRevision;
     EscrowEpoch = Snapshot.EscrowEpoch;
+    RestoreStakes(Snapshot);
     NormalizeRetryCursor();
     OutDiagnosticCode = NAME_None;
     return true;
@@ -231,7 +240,7 @@ bool UMythicHarvestRewardEscrowComponent::MarkSnapshotDurable(
             return false;
         }
     }
-    DurableEscrowRevision = Snapshot.EscrowRevision;
+    DurableEscrowRevision = FMath::Max(DurableEscrowRevision, Snapshot.EscrowRevision);
     OutDiagnosticCode = NAME_None;
     return true;
 }

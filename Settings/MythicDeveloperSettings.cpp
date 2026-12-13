@@ -2,6 +2,7 @@
 
 #include "GAS/MythicAbilityTagRelationshipMapping.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/MythicLootSettings.h"
 
 UMythicDeveloperSettings::UMythicDeveloperSettings() {
     // A rank costs roughly twice the practice the one before it did, so the first rank arrives in a fight or two
@@ -13,13 +14,6 @@ UMythicDeveloperSettings::UMythicDeveloperSettings() {
     // The two families a player takes straight out of the world. Overridable in Project Settings.
     GatheredItemTypes.AddTag(FGameplayTag::RequestGameplayTag(FName("Itemization.Type.Farming"), false));
     GatheredItemTypes.AddTag(FGameplayTag::RequestGameplayTag(FName("Itemization.Type.Mining"), false));
-
-    CurrencyItemDefinition = TSoftObjectPtr<UItemDefinition>(
-        FSoftObjectPath(TEXT("/Game/Mythic/Itemization/ItemDefinitions/Currency/Gold.Gold")));
-}
-
-UItemDefinition *UMythicDeveloperSettings::GetCurrencyItemDefinition() const {
-    return CurrencyItemDefinition.IsNull() ? nullptr : CurrencyItemDefinition.LoadSynchronous();
 }
 
 UMythicAbilityTagRelationshipMapping *UMythicDeveloperSettings::GetAbilityTagRelationshipMapping() const {
@@ -58,6 +52,7 @@ void UMythicDeveloperSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Out
     if (!ActiveItemizationRuleset.IsNull()) {
         OutPaths.Add(ActiveItemizationRuleset.ToSoftObjectPath());
     }
+    const auto &CurrencyItemDefinition = GetDefault<UMythicLootSettings>()->CurrencyItemDefinition;
     if (!CurrencyItemDefinition.IsNull()) {
         OutPaths.Add(CurrencyItemDefinition.ToSoftObjectPath());
     }

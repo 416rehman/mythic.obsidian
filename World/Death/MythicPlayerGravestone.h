@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include "CoreMinimal.h"
@@ -10,26 +9,21 @@
 class USceneComponent;
 class USphereComponent;
 class UStaticMeshComponent;
-class UItemDefinition;
+class UMythicHarvestRewardEscrowComponent;
 class AMythicPlayerController;
-class AMythicPlayerState;
 
-UCLASS()
+UCLASS(Transient)
 class MYTHIC_API AMythicPlayerGravestone : public AActor, public IMythicInteractable, public IMythicSaveableActor {
     GENERATED_BODY()
 
 public:
     AMythicPlayerGravestone();
 
-    void ServerInitializeStake(AMythicPlayerState *OwnerPS, int32 Amount, UItemDefinition *InCurrencyDef, const FTransform &DeathTransform);
+    // World replacement retires the marker through Persistence. Only the character escrow saves the claim.
+    virtual bool ShouldCaptureWorldActor() const override { return false; }
 
-    UFUNCTION(BlueprintPure, Category = "Gravestone")
-    int32 GetStakedGold() const { return StakedGold; }
-
-    // The canonical cross-session key of the player who died here (empty for a transient/unsaved player — the session
-    // PlayerId fallback still gates ownership). Exposed for UI attribution ("Your grave" / "<Name>'s grave").
-    UFUNCTION(BlueprintPure, Category = "Gravestone")
-    FString GetOwnerPlayerKey() const { return OwnerPlayerKey; }
+    void ShowStake(UMythicHarvestRewardEscrowComponent &Escrow, const FText &DisplayName);
+    void FinishRecovery(AMythicPlayerController &Opener);
 
     UFUNCTION(BlueprintPure, Category = "Gravestone")
     FText GetOwnerDisplayName() const { return OwnerDisplayName; }
@@ -41,60 +35,35 @@ public:
     virtual void OnFocused_Implementation(AActor *Interactor) override;
     virtual void OnUnfocused_Implementation(AActor *Interactor) override;
 
-    virtual void DeserializeCustomData(const TArray<uint8> &InCustomData) override;
-
     bool IsActorInRange(const AActor *Actor) const;
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
 protected:
-    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
-
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gravestone")
     USceneComponent *SceneRoot;
 
-    // Query-only collision proxy so the interaction sweep (ECC_Visibility) detects the stone even before a BP assigns a
-    // visual mesh — keeps the raw C++ gravestone interactable unauthored. Mirrors the grave.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gravestone")
     USphereComponent *InteractionBounds;
 
-    // Placeholder headstone visual. A BP gravestone swaps this for authored art.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gravestone")
     UStaticMeshComponent *GravestoneMesh;
 
-    // Interaction prompt data (same shape as the grave / storage container).
+    /** Prompt shown when a player focuses a stake. Use a short phrase that explains recovery. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
     FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Recover", "Recover")};
 
-    // Fired on ALL clients (multicast) when the stake is recovered, right before the stone is destroyed, so a BP can
-    // play a "stake reclaimed" VFX/SFX cue at the death site. Editor handoff, same shape as the grave's OnEpitaphRead.
     UFUNCTION(BlueprintImplementableEvent, Category = "Gravestone")
     void OnStakeRecovered(APlayerController *Recoverer);
 
-    // Cosmetic hook: identity/stake was (re)stamped — a BP updates the headstone inscription/visual here (client+server).
     UFUNCTION(BlueprintImplementableEvent, Category = "Gravestone")
     void OnGravestoneInitialized();
 
-
-    // Gold cached in the stone. ReplicatedUsing so clients fire the cosmetic hook when it (re)stamps.
-    UPROPERTY(ReplicatedUsing = OnRep_Init, VisibleAnywhere, BlueprintReadOnly, SaveGame, Category = "Gravestone", meta = (AllowPrivateAccess = "true"))
-    int32 StakedGold = 0;
-
-    // Owner identity — canonical cross-session key (wins when set) + the session PlayerId fallback + display name.
-    UPROPERTY(Replicated, SaveGame, BlueprintReadOnly, Category = "Gravestone", meta = (AllowPrivateAccess = "true"))
-    FString OwnerPlayerKey;
-
-    UPROPERTY(Replicated, SaveGame)
-    int32 OwnerPlayerId = -1;
-
-    UPROPERTY(Replicated, SaveGame, BlueprintReadOnly, Category = "Gravestone", meta = (AllowPrivateAccess = "true"))
+private:
+    UPROPERTY(ReplicatedUsing = OnRep_Init)
     FText OwnerDisplayName;
 
-    UPROPERTY(SaveGame)
-    TObjectPtr<UItemDefinition> CurrencyDef;
-
-    UPROPERTY(Replicated, SaveGame)
-    double DeathTime = 0.;
+    TWeakObjectPtr<UMythicHarvestRewardEscrowComponent> ReservationOwner;
 
     UFUNCTION()
     void OnRep_Init();
@@ -102,17 +71,5 @@ protected:
     UFUNCTION(NetMulticast, Unreliable)
     void Multicast_OnRecovered(APlayerController *Recoverer);
 
-    static class AController *ResolveController(AActor *Interactor);
-
-private:
-    void ServerTryRecover(AMythicPlayerController *PC);
-
-    void ResolveRecoveryEligibility(AMythicPlayerController *PC, bool &bOutIsOwner, bool &bOutIsPartyMember) const;
-
-    void ServerGrantGoldTo(AMythicPlayerController *PC, int32 Amount);
-
-    void StartOrResumeExpiry();
-    void Expire();
-    uint64 ExpiryHandle = 0;
-    double ExpiresAt = 0.;
+    static AController *ResolveController(AActor *Interactor);
 };

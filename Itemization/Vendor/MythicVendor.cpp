@@ -26,6 +26,7 @@
 #include "Progression/MythicStatLedgerComponent.h"
 #include "World/Trading/MythicTags_Trading.h"
 #include "World/Trading/MythicTradeContractTypes.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
 
 namespace {
@@ -55,7 +56,7 @@ UItemDefinition *AMythicVendor::ResolveCurrencyItemDefinition() const {
     if (CurrencyItemDefinition) {
         return CurrencyItemDefinition;
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
     return Settings ? Settings->GetCurrencyItemDefinition() : nullptr;
 }
 

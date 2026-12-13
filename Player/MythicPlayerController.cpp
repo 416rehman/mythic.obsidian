@@ -61,6 +61,7 @@
 #include "Itemization/Inventory/MythicCurrency.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Player/MythicGift.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Player/FastTravel/MythicFastTravelRules.h"
 #include "Itemization/Inventory/MythicEncumbrance.h"
@@ -1879,7 +1880,7 @@ bool AMythicPlayerController::TryChargeCurrency(int32 Amount) {
 }
 
 int32 AMythicPlayerController::GrantCurrency(int32 Amount) {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
     return GrantCurrencyOfDefinition(Settings ? Settings->GetCurrencyItemDefinition() : nullptr, Amount);
 }
 

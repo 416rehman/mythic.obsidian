@@ -159,7 +159,7 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float SellRate = 0.4f;
 
-    // Optional override of the project wallet definition (UMythicDeveloperSettings::CurrencyItemDefinition) this
+    // Optional override of the project wallet definition (UMythicLootSettings::CurrencyItemDefinition) this
     // vendor mints to pay sale proceeds. With neither assigned the vendor only sells goods (player sells are rejected).
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor")
     TObjectPtr<UItemDefinition> CurrencyItemDefinition = nullptr;

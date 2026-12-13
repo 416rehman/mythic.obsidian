@@ -27,8 +27,8 @@ struct FMythicDeathStakeConfig {
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Death Stake", meta = (ClampMin = "0"))
     int32 MaxStake = 0;
 
-    /** World seconds before unrecovered gold is lost. Raise for a longer recovery window or lower to hurry
-     * the party. Zero keeps the marker until recovery. */
+    /** World seconds of owner play before the cell holder receives the gold. Raise to give the party more time
+     * or lower to shorten recovery. Zero keeps the marker until recovery. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Death Stake", meta = (ClampMin = "0", Units = "s"))
     float GravestoneLifetimeSeconds = 0;
 

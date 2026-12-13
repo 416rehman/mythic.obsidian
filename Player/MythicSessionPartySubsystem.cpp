@@ -8,6 +8,7 @@
 #include "Input/MythicCombatUtilityComponent.h"
 #include "TimerManager.h"
 #include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
+#include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 
 bool UMythicSessionPartySubsystem::ShouldCreateSubsystem(UObject* Outer) const {
     const UWorld* World=Cast<UWorld>(Outer);
@@ -40,6 +41,9 @@ void UMythicSessionPartySubsystem::RegisterController(AMythicPlayerController* C
 }
 void UMythicSessionPartySubsystem::UnregisterController(AMythicPlayerController* Controller) {
     if (!Controller) return;
+    if (auto *Player = Controller->GetPlayerState<AMythicPlayerState>()) {
+        if (auto *Escrow = Player->GetHarvestRewardEscrow()) Escrow->SetStakesOnline(false);
+    }
     Joined.RemoveAll([Controller](const FJoinedPlayer& Entry){ return !Entry.Controller.IsValid() || Entry.Controller.Get()==Controller; });
     if (auto* Utility=Controller->FindComponentByClass<UMythicCombatUtilityComponent>()) Utility->AuthorityEndUtilitySession();
     Reconcile();
@@ -84,6 +88,10 @@ void UMythicSessionPartySubsystem::Reconcile() {
     Joined.RemoveAll([](const FJoinedPlayer& Entry){ return !Entry.Controller.IsValid() || !Entry.Player.IsValid(); });
     auto* Membership=GetWorld()->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
     if (!Membership) return;
+    for (const auto &Entry : Joined) {
+        auto *Escrow = Entry.Player->GetHarvestRewardEscrow();
+        if (Escrow && Escrow->HasPendingStakes()) Escrow->SetStakesOnline(IsReadyController(Entry.Controller.Get()));
+    }
     TArray<FString> Next;
     if (ShouldFormCoopParty(AMythicGameState::ResolveSessionRuleBool(GetWorld(),SESSION_RULE_SHAREDPARTY),
                             AMythicGameState::ResolveSessionRuleBool(GetWorld(),SESSION_RULE_PVP))) {

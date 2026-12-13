@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "World/Gathering/MythicYieldQuality.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/Harvesting/MythicHarvestReceiptTypes.h"
 
 #include "MythicHarvestRewardEscrowTypes.generated.h"
@@ -57,7 +58,38 @@ struct MYTHIC_API FMythicSavedHarvestItemEscrowRowV1 {
         EMythicYieldQuality InResolvedQuality);
 };
 
-/** Complete replace-on-restore character-owned harvest item escrow. */
+/** The purse and all of its outstanding reservations are written as one character. */
+USTRUCT()
+struct MYTHIC_API FMythicReservedCurrency {
+    GENERATED_BODY()
+
+    UPROPERTY(SaveGame)
+    FMythicEntityId Receipt;
+
+    UPROPERTY(SaveGame)
+    FMythicEntityId Recipient;
+
+    UPROPERTY(SaveGame)
+    FGuid WorldEpoch;
+
+    UPROPERTY(SaveGame)
+    FTransform Site;
+
+    UPROPERTY(SaveGame)
+    int32 Amount = 0;
+
+    UPROPERTY(SaveGame)
+    double Remaining = 0.;
+
+    UPROPERTY(SaveGame)
+    bool bExpires = false;
+
+    UPROPERTY(SaveGame)
+    uint64 ExpiryRevision = 0;
+
+    bool IsExpired() const { return bExpires && Remaining <= 0.; }
+};
+
 USTRUCT()
 struct MYTHIC_API FMythicHarvestItemEscrowSaveV1 {
     GENERATED_BODY()
@@ -82,6 +114,10 @@ struct MYTHIC_API FMythicHarvestItemEscrowSaveV1 {
     UPROPERTY(SaveGame)
     TArray<FMythicSavedHarvestItemEscrowRowV1> Rows;
 
+    UPROPERTY(SaveGame)
+    TArray<FMythicReservedCurrency> Stakes;
+
+    bool BelongsTo(const FMythicEntityId &Player) const;
     void SortCanonical();
 
     static bool Validate(
