@@ -39,6 +39,22 @@ struct MYTHIC_API FMythicAgentFloorConfig {
     bool bAlwaysCheckFloor = false;
 };
 
+struct FMythicPopulationPreparation {
+    float Minimum;
+    float LookaheadSeconds;
+    float Maximum;
+
+    bool IsValid() const {
+        return FMath::IsFinite(Minimum) && Minimum >= 0.f && FMath::IsFinite(LookaheadSeconds)
+            && LookaheadSeconds >= 0.f && FMath::IsFinite(Maximum) && Maximum >= Minimum;
+    }
+
+    float ForSpeed(double Speed) const {
+        const double Lead = Speed > 0. && FMath::IsFinite(Speed) ? Speed * LookaheadSeconds : 0.;
+        return static_cast<float>(FMath::Min<double>(Minimum + Lead, Maximum));
+    }
+};
+
 struct FMythicPopulationView {
     float EnterSquared;
     float ExitSquared;
@@ -101,6 +117,26 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "0"))
     int32 MaxRetentionRows;
 
+    /** Stationary preparation radius in cm, from zero to the maximum distance. Raise for earlier server preparation or lower to prepare fewer NPCs. */
+    UPROPERTY(Config, EditAnywhere, Category = "Preparation", meta = (ClampMin = "0", Units = "cm"))
+    float MinPreparationDistance;
+
+    /** Horizontal travel time to anticipate in seconds, zero or more. Raise to prepare NPCs earlier for fast riders or lower to reduce work in transit. */
+    UPROPERTY(Config, EditAnywhere, Category = "Preparation", meta = (ClampMin = "0", Units = "s"))
+    float PreparationLookaheadSeconds;
+
+    /** Preparation ceiling in cm, at least the minimum distance. Raise to anticipate faster travel or lower to cap work during movement. */
+    UPROPERTY(Config, EditAnywhere, Category = "Preparation", meta = (ClampMin = "0", Units = "cm"))
+    float MaxPreparationDistance;
+
+    /** Placement queries per authority tick, from one to 200. Raise to admit more NPCs in crowded cells or lower to limit navigation and overlap work. */
+    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "1", ClampMax = "200"))
+    int32 MaxPlacementValidationsPerTick;
+
+    /** Bodies prepared or made active per authority tick, from one to eight. Raise to admit more NPCs at once or lower for steadier frame times. */
+    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "1", ClampMax = "8"))
+    int32 MaxBodyWorkPerTick;
+
     /** NPC facing during movement. Enable movement-driven turning to save transform writes and raise or lower the yaw rate to adjust response speed. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Movement")
     FMythicAgentRotationConfig NPCRotation;
@@ -108,6 +144,10 @@ public:
     /** NPC floor queries. Enable continuous checks for immediate stationary updates or disable to save idle sweeps. Player movement is independent. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Movement")
     FMythicAgentFloorConfig NPCFloor;
+
+    FMythicPopulationPreparation Preparation() const {
+        return { MinPreparationDistance, PreparationLookaheadSeconds, MaxPreparationDistance };
+    }
 
     FMythicPopulationView ModularView() const { return View(MaxModularInstancesPerView); }
     FMythicPopulationView SpeciesView() const { return View(MaxSpeciesInstancesPerView); }

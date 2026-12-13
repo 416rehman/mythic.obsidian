@@ -1,4 +1,6 @@
 #include "Mass/Processors/ActorSpawnProcessor.h"
+#include "Settings/MythicIdentitySettings.h"
+#include "Settings/MythicPopulationSettings.h"
 
 #include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicMassHumanoidView.h"
@@ -91,12 +93,10 @@ EMythicBodyAdmissionStage AdmissionStage(EMythicSpawnPlacementResult Result) {
     }
 }
 
-FMythicPlacementParams MakePlacementParams(const UMythicLivingWorldSettings& Settings, const UClass* Class) {
-    FMythicPlacementParams Params;
-    Params.ScatterRadius = Settings.SpawnScatterRadius;
-    Params.NavExtent = Settings.NavProjectionExtent;
-    Params.bRequireReachability = Settings.bRequireReachability;
-    Params.RetryBudget = Settings.SpawnRetryBudget;
+FMythicPlacementParams MakePlacementParams(const UMythicIdentitySettings& Policy, const UClass* Class) {
+    FMythicPlacementParams Params(Policy);
+    Params.ScatterRadius = Policy.SpawnScatterRadius;
+    Params.NavExtent = Policy.NavProjectionExtent;
     MythicPlacement::SetCapsuleDimensions(Class, Params);
     return Params;
 }
@@ -160,7 +160,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         const APlayerController* Controller = It->Get();
         const APawn* Pawn = Controller ? Controller->GetPawn() : nullptr;
         if (Pawn) {
-            Observers.Add({Pawn->GetActorLocation(), MythicPlacement::GetPreparationDistance(*Pawn, *Settings)});
+            Observers.Add({Pawn->GetActorLocation(), MythicPlacement::GetPreparationDistance(*Pawn)});
         }
     }
 
@@ -547,8 +547,10 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         return false;
     };
 
-    int32 BodyWorkRemaining = FMath::Clamp(Settings->MaxBodyWorkPerTick, 1, MaxPendingBodies);
-    int32 ValidationsRemaining = FMath::Max(1, Settings->MaxPlacementValidationsPerTick);
+    const auto &PlacementPolicy = UMythicIdentitySettings::Get();
+    const auto &PopulationPolicy = UMythicPopulationSettings::Get();
+    int32 BodyWorkRemaining = FMath::Clamp(PopulationPolicy.MaxBodyWorkPerTick, 1, MaxPendingBodies);
+    int32 ValidationsRemaining = FMath::Max(1, PopulationPolicy.MaxPlacementValidationsPerTick);
     const int32 NearReturning = HumanoidInterest ? HumanoidInterest->GetNearReturningCount() : 0;
     for (const FSpawnRequest& Request : Requests) {
         const FMassEntityHandle Entity = Request.Entity;
@@ -586,7 +588,8 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         }
 
         UClass* Class = Request.Class;
-        FMythicPlacementParams Params = MakePlacementParams(*Settings, Class);
+        FMythicPlacementParams Params = MakePlacementParams(PlacementPolicy, Class);
+        Params.IdentitySeed = GetTypeHash(Identity.EntityId);
         AMythicNPCCharacter* Actor = Pending ? Pending->Actor.Get() : nullptr;
         if (Pending && (!Actor || Pending->Cell != Identity.Cell || Now - Pending->PreparedAt >= BodyPreparationTimeout)) {
 #if WITH_GAMEPLAY_DEBUGGER
@@ -594,7 +597,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 ? TEXT("Entity left its prepared cell") : TEXT("Body preparation timed out");
 #endif
             ReleasePending();
-            RetryAfter.Add(Entity, Now + Settings->SpawnDeferCooldownSeconds);
+            RetryAfter.Add(Entity, Now + PlacementPolicy.SpawnDeferCooldownSeconds);
             Significance.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::RetryCooldown;
             continue;
         }
@@ -661,7 +664,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 Params.bRequireConcealment = false;
                 bPlaced = MythicPlacement::FindValidSpawn(World, Params, SpawnTransform, &Placement);
                 if (bPlaced && FVector::DistSquared2D(Identity.SpawnOverridePos, SpawnTransform.GetLocation())
-                        > FMath::Square(MythicPlacement::FixedAnchorHorizontalTolerance)) {
+                        > FMath::Square(PlacementPolicy.FixedAnchorHorizontalTolerance)) {
                     bPlaced = false;
                     Placement = EMythicSpawnPlacementResult::NavigationUnavailable;
                 }
@@ -669,12 +672,12 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 FMythicPlacementParams Site = Params;
                 Site.CellCenterXY = Identity.SpawnOverridePos;
                 Site.ScatterRadius = bLivestock ? Request.LivestockRadius : 0.0f;
-                Site.NavExtent.Z = 350.0f;
+                Site.NavExtent.Z = PlacementPolicy.GroundNavExtentZ;
                 Site.RetryBudget = bLivestock ? Params.RetryBudget : 1;
                 Site.bRequireOutdoorSpace = false;
                 if (bLivestock) {
-                    Site.NavExtent.X = 60.0f;
-                    Site.NavExtent.Y = 60.0f;
+                    Site.NavExtent.X = PlacementPolicy.LivestockNavExtent;
+                    Site.NavExtent.Y = PlacementPolicy.LivestockNavExtent;
                     Site.bAllowAlternateAnchor = false;
                     Site.bRequireReachability = true;
                 }
@@ -689,7 +692,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             if (!bPlaced && !bHasRestingPlacement && !bLivestock && !Request.bDebugPed) {
                 Params.CellCenterXY = Grid->CellToWorld(Identity.Cell);
                 Params.bFindOutdoorGround = true;
-                Params.ScatterRadius = FMath::Min(Settings->SpawnScatterRadius, 1.5f * Grid->GetCellSize());
+                Params.ScatterRadius = FMath::Min(PlacementPolicy.SpawnScatterRadius, PlacementPolicy.MaxScatterCells * Grid->GetCellSize());
                 bPlaced = MythicPlacement::FindValidSpawn(World, Params, SpawnTransform, &Placement);
             }
             if (!bPlaced) {
@@ -698,7 +701,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
 #endif
                 Significance.BodyAdmissionStage = AdmissionStage(Placement);
                 Significance.LastBodyPlacementStage = Significance.BodyAdmissionStage;
-                RetryAfter.Add(Entity, Now + Settings->SpawnDeferCooldownSeconds);
+                RetryAfter.Add(Entity, Now + PlacementPolicy.SpawnDeferCooldownSeconds);
                 continue;
             }
 
@@ -712,7 +715,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 Decision.Reason = TEXT("Body acquisition failed after placement");
 #endif
                 Significance.LastBodyPlacementStage = Significance.BodyAdmissionStage;
-                RetryAfter.Add(Entity, Now + Settings->SpawnDeferCooldownSeconds);
+                RetryAfter.Add(Entity, Now + PlacementPolicy.SpawnDeferCooldownSeconds);
                 continue;
             }
             Actor->InitializeFromMassEntity(Entity);
@@ -756,7 +759,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 EMythicBodyAdmissionStage::InvalidBody : AdmissionStage(Placement);
             Significance.LastBodyPlacementStage = Significance.BodyAdmissionStage;
             ReleasePending();
-            RetryAfter.Add(Entity, Now + Settings->SpawnDeferCooldownSeconds);
+            RetryAfter.Add(Entity, Now + PlacementPolicy.SpawnDeferCooldownSeconds);
             continue;
         }
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicActorSpawn_ActivateBody);
@@ -769,7 +772,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         }
         if ((bMayExchangeWild || bMayExchangeLivestock)
             && !(bMayExchangeLivestock && ReclaimCreatureSlot(true)) && !(bMayExchangeWild && ReclaimCreatureSlot(false))) {
-            RetryAfter.Add(Entity, Now + Settings->SpawnDeferCooldownSeconds);
+            RetryAfter.Add(Entity, Now + PlacementPolicy.SpawnDeferCooldownSeconds);
             Significance.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::BodyBudget;
             continue;
         }
@@ -780,7 +783,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             Significance.BodyAdmissionStage = EMythicBodyAdmissionStage::InvalidBody;
             Significance.LastBodyPlacementStage = Significance.BodyAdmissionStage;
             ReleasePending();
-            RetryAfter.Add(Entity, Now + Settings->SpawnDeferCooldownSeconds);
+            RetryAfter.Add(Entity, Now + PlacementPolicy.SpawnDeferCooldownSeconds);
             continue;
         }
 

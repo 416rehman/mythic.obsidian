@@ -1,4 +1,5 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "Settings/MythicIdentitySettings.h"
 
 #include "Settings/MythicPersistenceSettings.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -7,8 +8,10 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 namespace {
+// The archive omits struct padding. Reject short sections before reserving rows.
+constexpr int64 SerializedIdentityRowBytes = sizeof(uint8) + sizeof(FGuid) + sizeof(uint32) + sizeof(uint8)
+    + sizeof(uint64) + sizeof(uint8);
 constexpr int32 MaxSerializedIdentityRecords = 1'000'000;
-constexpr int32 MaxGuidAllocationAttempts = 32;
 
 void SerializeEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
     uint8 Domain = static_cast<uint8>(EntityId.GetDomain());
@@ -83,6 +86,7 @@ FMythicEntityId UMythicPersistentNPCRegistry::AllocateEntityIdentity(
         return FMythicEntityId();
     }
 
+    const int32 MaxGuidAllocationAttempts = UMythicIdentitySettings::Get().MaxGuidAllocationAttempts;
     for (int32 Attempt = 0; Attempt < MaxGuidAllocationAttempts; ++Attempt) {
         const FMythicEntityId Candidate = FMythicEntityId::FromAuthorityGuid(
             EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
@@ -465,6 +469,13 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
     }
 
     if (Ar.IsLoading()) {
+        const int64 Offset = Ar.Tell();
+        const int64 End = Ar.TotalSize();
+        if (Offset < 0 || End < Offset || IdentityCount > (End - Offset) / SerializedIdentityRowBytes) {
+            ResetSerializedState();
+            Ar.SetError();
+            return;
+        }
         IdentityRecords.SetNum(IdentityCount);
         TemporaryNpcInventories.Reset();
         PendingPossessions.Reset();

@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "Settings/MythicIdentitySettings.h"
 #include <limits>
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -91,28 +93,30 @@ bool FMythicPopulationPreparationTest::RunTest(const FString&) {
         return false;
     }
 
-    auto* Settings = NewObject<UMythicLivingWorldSettings>();
+    const auto Preparation = UMythicPopulationSettings::Get().Preparation();
+    if (!TestTrue(TEXT("the shipped preparation policy is valid"), Preparation.IsValid())) {
+        World->DestroyWorld(false);
+        return false;
+    }
     auto* Movement = Observer->GetCharacterMovement();
-    TestEqual(TEXT("Stationary preparation range"), MythicPlacement::GetPreparationDistance(*Observer, *Settings), 10000.f);
-    Movement->Velocity = FVector(360., 480., 900.);
-    TestEqual(TEXT("Only horizontal speed contributes to the four-second lead"), MythicPlacement::GetPreparationDistance(*Observer, *Settings), 12400.f);
-    TestEqual(TEXT("A world without a game instance retains the default policy"), MythicPlacement::GetPreparationDistance(*Observer), 12400.f);
-    Movement->Velocity = FVector(3000., 0., 0.);
-    TestEqual(TEXT("Default maximum range"), MythicPlacement::GetPreparationDistance(*Observer, *Settings), 20000.f);
-
-    Settings->MinPreparationDistance = 1500.f;
-    Settings->PreparationLookaheadSeconds = 1.5f;
-    Settings->MaxPreparationDistance = 4000.f;
-    TestEqual(TEXT("Authored maximum range"), MythicPlacement::GetPreparationDistance(*Observer, *Settings), 4000.f);
-    Movement->Velocity = FVector(600., 0., 0.);
-    TestEqual(TEXT("Authored minimum and lookahead"), MythicPlacement::GetPreparationDistance(*Observer, *Settings), 2400.f);
-    Settings->MaxPreparationDistance = 1000.f;
-    TestEqual(TEXT("An inverted range uses the default policy"), MythicPlacement::GetPreparationDistance(*Observer, *Settings), 12400.f);
-    Settings->MaxPreparationDistance = 4000.f;
-    Settings->PreparationLookaheadSeconds = std::numeric_limits<float>::quiet_NaN();
-    TestEqual(TEXT("Nonfinite lookahead uses the default policy"), MythicPlacement::GetPreparationDistance(*Observer, *Settings), 12400.f);
-    Settings->PreparationLookaheadSeconds = 0.f;
-    TestEqual(TEXT("Zero lookahead preserves a fixed authored radius"), MythicPlacement::GetPreparationDistance(*Observer, *Settings), 1500.f);
+    TestEqual(TEXT("stationary observers prepare the minimum"), MythicPlacement::GetPreparationDistance(*Observer), Preparation.Minimum);
+    if (Preparation.LookaheadSeconds > 0.f) {
+        const double ToCap = (Preparation.Maximum - Preparation.Minimum) / Preparation.LookaheadSeconds;
+        Movement->Velocity = FVector(ToCap * 0.5, 0., ToCap);
+        TestEqual(TEXT("only horizontal movement contributes to the lead"),
+            MythicPlacement::GetPreparationDistance(*Observer), FMath::Lerp(Preparation.Minimum, Preparation.Maximum, 0.5f));
+        Movement->Velocity = FVector(ToCap, ToCap, 0.);
+        TestEqual(TEXT("fast movement respects the authored ceiling"), MythicPlacement::GetPreparationDistance(*Observer), Preparation.Maximum);
+    }
+    auto Invalid = Preparation;
+    Invalid.Maximum = Invalid.Minimum - 1.f;
+    TestFalse(TEXT("inverted preparation bounds fail validation"), Invalid.IsValid());
+    Invalid = Preparation;
+    Invalid.LookaheadSeconds = std::numeric_limits<float>::quiet_NaN();
+    TestFalse(TEXT("nonfinite anticipation fails validation"), Invalid.IsValid());
+    auto Stationary = Preparation;
+    Stationary.LookaheadSeconds = 0.f;
+    TestEqual(TEXT("zero anticipation keeps the minimum"), Stationary.ForSpeed(Movement->Velocity.Size2D()), Preparation.Minimum);
     World->DestroyWorld(false);
     return true;
 }
@@ -129,7 +133,8 @@ bool FMythicFixedAnchorPlacementTest::RunTest(const FString&) {
     const FMythicPlacementParams Fixed = MythicPlacement::MakeFixedAnchorParams(Ambient, Anchor);
     TestEqual(TEXT("The nominated floor anchors nav projection"), Fixed.CellCenterXY, Anchor);
     TestTrue(TEXT("Projection stays in a tight footprint on the nominated floor"),
-        Fixed.NavExtent.Size2D() <= MythicPlacement::FixedAnchorHorizontalTolerance && Fixed.NavExtent.Z == 350.0);
+        Fixed.NavExtent.Size2D() <= UMythicIdentitySettings::Get().FixedAnchorHorizontalTolerance
+        && Fixed.NavExtent.Z == UMythicIdentitySettings::Get().GroundNavExtentZ);
     TestTrue(TEXT("Blocked or unwalkable anchors wait without scattering or changing floors"),
         Fixed.ScatterRadius == 0.0f && Fixed.RetryBudget == 1 && !Fixed.bAllowAlternateAnchor && !Fixed.bFindOutdoorGround);
     TestTrue(TEXT("Fixed debug bodies still require concealment and outdoor space"),

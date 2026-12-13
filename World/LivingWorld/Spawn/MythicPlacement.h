@@ -6,7 +6,7 @@ class AActor;
 class APawn;
 class APlayerController;
 class UClass;
-class UMythicLivingWorldSettings;
+class UMythicIdentitySettings;
 class UPlaceableFragment;
 class UWorld;
 enum class EPlaceablePlacementResult : uint8;
@@ -20,30 +20,32 @@ enum class EMythicSpawnPlacementResult : uint8 {
     Observed
 };
 
-struct FMythicPlacementParams {
+struct MYTHIC_API FMythicPlacementParams {
+    FMythicPlacementParams();
+    explicit FMythicPlacementParams(const UMythicIdentitySettings& Policy);
+
+    uint32 IdentitySeed = 0;
     FVector CellCenterXY = FVector::ZeroVector;
-    float ScatterRadius = 250.0f;
-    FVector NavExtent = FVector(250.0f, 250.0f, 350.0f);
-    float CapsuleRadius = 42.0f;
-    float CapsuleHalfHeight = 96.0f;
+    float ScatterRadius;
+    FVector NavExtent;
+    float CapsuleRadius;
+    float CapsuleHalfHeight;
     bool bWaterCapable = false;
-    bool bRequireReachability = true;
+    bool bRequireReachability;
     bool bRequireConcealment = true;
     bool bRequireOutdoorSpace = true;
     bool bFindOutdoorGround = false;
     bool bAllowAlternateAnchor = true;
-    int32 RetryBudget = 6;
+    int32 RetryBudget;
 };
 
 namespace MythicPlacement {
-    inline constexpr float FixedAnchorHorizontalTolerance = 100.0f;
     using FHasRenderedBody = TFunction<bool(const APlayerController&)>;
     enum class EObservation : uint8 { None, Clearance, Loading, Visible };
 
     MYTHIC_API void SetCapsuleDimensions(const UClass* Class, FMythicPlacementParams& Params);
     MYTHIC_API FMythicPlacementParams MakeFixedAnchorParams(FMythicPlacementParams Params, const FVector& Anchor);
     MYTHIC_API float GetPreparationDistance(const APawn& Pawn);
-    MYTHIC_API float GetPreparationDistance(const APawn& Pawn, const UMythicLivingWorldSettings& Settings);
     MYTHIC_API EPlaceablePlacementResult FindDeployablePlacement(const UPlaceableFragment& Placeable, const APawn& Placer,
         const FVector& AimOrigin, const FVector& AimDirection, FTransform& OutTransform, const AActor* PreviewActor = nullptr);
     MYTHIC_API void RegisterDeployedFootprint(AActor& Structure);

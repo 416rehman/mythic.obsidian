@@ -1,11 +1,12 @@
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "Settings/MythicIdentitySettings.h"
+#include "LandscapeHeightfieldCollisionComponent.h"
 
-#include "Algo/AllOf.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
-#include "Engine/GameInstance.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -16,18 +17,21 @@
 #include "Materials/MaterialInterface.h"
 #include "NavigationSystem.h"
 #include "World/Camping/MythicInfluenceSourceComponent.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Spawn/MythicSpawnProtectionComponent.h"
 
+FMythicPlacementParams::FMythicPlacementParams()
+    : FMythicPlacementParams(UMythicIdentitySettings::Get()) {}
+
+FMythicPlacementParams::FMythicPlacementParams(const UMythicIdentitySettings& Policy)
+    : ScatterRadius(Policy.LocalScatterRadius)
+    , NavExtent(Policy.NavProjectionExtent.X, Policy.NavProjectionExtent.Y, Policy.GroundNavExtentZ)
+    , CapsuleRadius(Policy.PlacementCapsuleRadius)
+    , CapsuleHalfHeight(Policy.PlacementCapsuleHalfHeight)
+    , bRequireReachability(Policy.bRequireReachability)
+    , RetryBudget(Policy.SpawnRetryBudget) {}
+
 namespace {
-constexpr float MinimumPlayerClearance = 400.0f;
-constexpr float ViewMarginDegrees = 12.0f;
-constexpr float GroundClearance = 2.0f;
-constexpr float OutdoorHeadroom = 800.0f;
-constexpr float GroundNavExtentZ = 350.0f;
-constexpr float GoldenAngleRadians = 2.3999632f;
-const FName WaterCollisionProfile(TEXT("WaterBodyCollision"));
+constexpr float GoldenAngleRadians = UE_TWO_PI / (UE_GOLDEN_RATIO * UE_GOLDEN_RATIO);
 
 bool IsSolidCover(const FHitResult& Hit) {
     const UPrimitiveComponent* Component = Hit.GetComponent();
@@ -36,9 +40,7 @@ bool IsSolidCover(const FHitResult& Hit) {
         return false;
     }
 
-    const UClass* LandscapeCollisionClass =
-        FindObject<UClass>(nullptr, TEXT("/Script/Landscape.LandscapeHeightfieldCollisionComponent"));
-    if (LandscapeCollisionClass && Component->IsA(LandscapeCollisionClass)) {
+    if (Component->IsA<ULandscapeHeightfieldCollisionComponent>()) {
         return true;
     }
 
@@ -47,10 +49,12 @@ bool IsSolidCover(const FHitResult& Hit) {
         return false;
     }
 
-    const TArray<UMaterialInterface*> Materials = Mesh->GetMaterials();
-    return !Materials.IsEmpty() && Algo::AllOf(Materials, [](const UMaterialInterface* Material) {
-        return Material && Material->GetBlendMode() == BLEND_Opaque;
-    });
+    const int32 Count = Mesh->GetNumMaterials();
+    for (int32 Slot = 0; Slot < Count; ++Slot) {
+        const auto* Material = Mesh->GetMaterial(Slot);
+        if (!Material || Material->GetBlendMode() != BLEND_Opaque) return false;
+    }
+    return Count > 0;
 }
 
 bool IsOccluded(const UWorld& World, const FVector& Camera, const FVector& Sample,
@@ -75,7 +79,7 @@ bool IntersectsView(const FVector& CenterOffset, const FRotator& Rotation, float
     const auto IntersectsPlane = [Depth = CameraSpace.X, BoundsRadius](float Axis, float Angle) {
         return FMath::Abs(Axis) * FMath::Cos(Angle) - Depth * FMath::Sin(Angle) <= BoundsRadius;
     };
-    const float Margin = FMath::DegreesToRadians(ViewMarginDegrees);
+    const float Margin = FMath::DegreesToRadians(UMythicIdentitySettings::Get().ViewMarginDegrees);
     return IntersectsPlane(CameraSpace.Y, Horizontal + Margin)
         && IntersectsPlane(CameraSpace.Z, Vertical + Margin);
 }
@@ -94,7 +98,7 @@ bool TryResolveOutdoorGround(UWorld& World, FVector& Probe, float ZRange) {
 bool HasStructuralRoof(const UWorld& World, const FVector& Head, const AActor* IgnoredActor) {
     FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicSpawnRoof), true, IgnoredActor);
     FHitResult Hit;
-    return World.LineTraceSingleByObjectType(Hit, Head, Head + FVector(0.0f, 0.0f, OutdoorHeadroom),
+    return World.LineTraceSingleByObjectType(Hit, Head, Head + FVector(0.0f, 0.0f, UMythicIdentitySettings::Get().OutdoorHeadroom),
         FCollisionObjectQueryParams(ECC_WorldStatic), Query) && IsSolidCover(Hit);
 }
 
@@ -105,7 +109,7 @@ bool TryProjectPlacementAnchor(UWorld& World, const UNavigationSystemV1& Nav, co
         if (!TryResolveOutdoorGround(World, Probe, Extent.Z)) {
             return false;
         }
-        Extent.Z = GroundNavExtentZ;
+        Extent.Z = UMythicIdentitySettings::Get().GroundNavExtentZ;
     }
     return Nav.ProjectPointToNavigation(Probe, OutAnchor, Extent);
 }
@@ -114,8 +118,8 @@ bool TryProjectPlacementAnchor(UWorld& World, const UNavigationSystemV1& Nav, co
 namespace MythicPlacement {
 FMythicPlacementParams MakeFixedAnchorParams(FMythicPlacementParams Params, const FVector& Anchor) {
     Params.CellCenterXY = Anchor;
-    constexpr float HorizontalExtent = FixedAnchorHorizontalTolerance * 0.70f;
-    Params.NavExtent = FVector(HorizontalExtent, HorizontalExtent, GroundNavExtentZ);
+    const auto& Policy = UMythicIdentitySettings::Get();
+    Params.NavExtent = FVector(Policy.FixedAnchorNavExtent, Policy.FixedAnchorNavExtent, Policy.GroundNavExtentZ);
     Params.ScatterRadius = 0.0f;
     Params.RetryBudget = 1;
     Params.bAllowAlternateAnchor = false;
@@ -135,19 +139,9 @@ void SetCapsuleDimensions(const UClass* Class, FMythicPlacementParams& Params) {
 }
 
 float GetPreparationDistance(const APawn& Pawn) {
-    const auto* LivingWorld = UGameInstance::GetSubsystem<UMythicLivingWorldSubsystem>(Pawn.GetGameInstance());
-    const auto* Settings = LivingWorld ? LivingWorld->GetSettings() : nullptr;
-    return GetPreparationDistance(Pawn, Settings ? *Settings : *GetDefault<UMythicLivingWorldSettings>());
-}
-
-float GetPreparationDistance(const APawn& Pawn, const UMythicLivingWorldSettings& Settings) {
-    const bool bValidRange = FMath::IsFinite(Settings.MinPreparationDistance) && Settings.MinPreparationDistance >= 0.f
-        && FMath::IsFinite(Settings.MaxPreparationDistance) && Settings.MaxPreparationDistance >= Settings.MinPreparationDistance
-        && FMath::IsFinite(Settings.PreparationLookaheadSeconds) && Settings.PreparationLookaheadSeconds >= 0.f;
-    const auto& Policy = bValidRange ? Settings : *GetDefault<UMythicLivingWorldSettings>();
-    const double Speed = Pawn.GetVelocity().Size2D();
-    const double Lead = FMath::IsFinite(Speed) ? Speed * Policy.PreparationLookaheadSeconds : 0.;
-    return static_cast<float>(FMath::Min<double>(Policy.MinPreparationDistance + Lead, Policy.MaxPreparationDistance));
+    const auto Preparation = UMythicPopulationSettings::Get().Preparation();
+    if (!ensureMsgf(Preparation.IsValid(), TEXT("Mythic Population requires finite preparation limits in ascending order."))) return 0.f;
+    return Preparation.ForSpeed(Pawn.GetVelocity().Size2D());
 }
 
 EPlaceablePlacementResult FindDeployablePlacement(const UPlaceableFragment& Placeable, const APawn& Placer,
@@ -166,7 +160,7 @@ EPlaceablePlacementResult FindDeployablePlacement(const UPlaceableFragment& Plac
     const bool bHit = World->LineTraceSingleByChannel(Hit, AimOrigin, TraceEnd, ECC_Visibility, Params);
     const FVector Point = bHit ? Hit.ImpactPoint : TraceEnd;
     const float Clearance = Placeable.RequiredClearanceRadius;
-    const FVector ClearanceCenter = bHit ? Point + Hit.ImpactNormal * (Clearance + GroundClearance) : Point;
+    const FVector ClearanceCenter = bHit ? Point + Hit.ImpactNormal * (Clearance + UMythicIdentitySettings::Get().GroundClearance) : Point;
     const bool bBlocked = Clearance > 0.0f && World->OverlapBlockingTestByChannel(ClearanceCenter,
         FQuat::Identity, ECC_Pawn, FCollisionShape::MakeSphere(Clearance), Params);
     OutTransform = FTransform(FRotator(0.0f, Placer.GetActorRotation().Yaw, 0.0f), Point);
@@ -209,7 +203,7 @@ EObservation GetObservation(APlayerController& Controller, const FVector& Capsul
     const APawn* Pawn = Controller.GetPawn();
     if (!Pawn && !Controller.PlayerCameraManager) return EObservation::None;
     if (Pawn && FVector::DistSquared(Pawn->GetActorLocation(), CapsuleCenter)
-            <= FMath::Square(MinimumPlayerClearance + CapsuleRadius)) {
+            <= FMath::Square(UMythicIdentitySettings::Get().MinimumPlayerClearance + CapsuleRadius)) {
         return EObservation::Clearance;
     }
 
@@ -289,6 +283,7 @@ EMythicSpawnPlacementResult CheckSpawn(const UWorld* World, const FMythicPlaceme
 
     TArray<FOverlapResult> Overlaps;
     World->OverlapMultiByChannel(Overlaps, CapsuleCenter, FQuat::Identity, ECC_Pawn, Capsule, Query);
+    const FName WaterCollisionProfile = UMythicIdentitySettings::Get().WaterCollisionProfile;
     for (const FOverlapResult& Overlap : Overlaps) {
         const UPrimitiveComponent* Component = Overlap.GetComponent();
         if (!Component) {
@@ -324,8 +319,10 @@ EMythicSpawnPlacementResult CheckPreparedSpawn(UWorld* World, const FMythicPlace
     }
     const FVector Foot = CapsuleCenter - FVector(0.0f, 0.0f, Params.CapsuleHalfHeight);
     FNavLocation Current;
-    if (!Nav->ProjectPointToNavigation(Foot, Current, FVector(30.0f, 30.0f, 40.0f))
-        || FVector::DistSquared(Foot, Current.Location) > FMath::Square(40.0f)) {
+    const auto& Policy = UMythicIdentitySettings::Get();
+    const FVector Extent(Policy.PreparedNavExtent, Policy.PreparedNavExtent, Policy.PreparedNavTolerance);
+    if (!Nav->ProjectPointToNavigation(Foot, Current, Extent)
+        || FVector::DistSquared(Foot, Current.Location) > FMath::Square(Policy.PreparedNavTolerance)) {
         return EMythicSpawnPlacementResult::NavigationUnavailable;
     }
     return CheckSpawn(World, Params, CapsuleCenter, IgnoredActor, HasRenderedBody);
@@ -350,7 +347,9 @@ bool FindValidSpawn(UWorld* World, const FMythicPlacementParams& Params, FTransf
     const int32 Attempts = FMath::Max(1, Params.RetryBudget);
     const float Scatter = FMath::Max(0.0f, Params.ScatterRadius);
     const float HalfHeight = FMath::Max(Params.CapsuleRadius, Params.CapsuleHalfHeight);
-    const float StartAngle = FMath::FRandRange(0.0f, 2.0f * UE_PI);
+    const float GroundClearance = UMythicIdentitySettings::Get().GroundClearance;
+    FRandomStream Stream(HashCombineFast(Params.IdentitySeed, GetTypeHash(Params.CellCenterXY)));
+    const float StartAngle = Stream.FRandRange(0.0f, UE_TWO_PI);
     for (int32 Index = 0; Index < Attempts; ++Index) {
         FNavLocation Site = Anchor;
         if (Index == 0) {
@@ -359,15 +358,6 @@ bool FindValidSpawn(UWorld* World, const FMythicPlacementParams& Params, FTransf
             }
         } else if (Scatter <= 0.0f) {
             break;
-        } else if (bHasAnchor && !Params.bFindOutdoorGround) {
-            FNavLocation Sample;
-            const bool bFound = Params.bRequireReachability
-                ? Nav->GetRandomReachablePointInRadius(Anchor.Location, Scatter, Sample)
-                : Nav->GetRandomPointInNavigableRadius(Anchor.Location, Scatter, Sample);
-            if (!bFound) {
-                continue;
-            }
-            Site = Sample;
         } else {
             const float Angle = StartAngle + GoldenAngleRadians * Index;
             const float Offset = Scatter * FMath::Sqrt(static_cast<float>(Index) / FMath::Max(1, Attempts - 1));
@@ -383,7 +373,20 @@ bool FindValidSpawn(UWorld* World, const FMythicPlacementParams& Params, FTransf
             *OutResult = Result;
         }
         if (Result == EMythicSpawnPlacementResult::Ready) {
-            OutTransform = FTransform(FRotator(0.0f, FMath::FRandRange(0.0f, 360.0f), 0.0f), Center);
+            if (bHasAnchor && Params.bRequireReachability && Site.NodeRef != Anchor.NodeRef) {
+                const ANavigationData* Data = Nav->GetDefaultNavDataInstance(FNavigationSystem::DontCreate);
+                if (!Data) {
+                    if (OutResult) *OutResult = EMythicSpawnPlacementResult::NavigationUnavailable;
+                    return false;
+                }
+                FPathFindingQuery Query(World, *Data, Anchor.Location, Site.Location);
+                Query.SetAllowPartialPaths(false);
+                if (!Nav->TestPathSync(Query)) {
+                    if (OutResult) *OutResult = EMythicSpawnPlacementResult::NavigationUnavailable;
+                    continue;
+                }
+            }
+            OutTransform = FTransform(FRotator(0.0f, Stream.FRandRange(0.0f, 360.0f), 0.0f), Center);
             return true;
         }
     }

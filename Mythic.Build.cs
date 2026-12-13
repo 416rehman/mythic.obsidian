@@ -88,6 +88,7 @@ public class Mythic : ModuleRules
 		{
 			"InputCore",
 			"GameplayStateTreeModule",
+			"Landscape",
 			"Slate",
 			"SlateCore",
 			"RenderCore",

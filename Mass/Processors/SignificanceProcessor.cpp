@@ -118,7 +118,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
         if (Pawn) {
             const FVector Location = Pawn->GetActorLocation();
             PlayerCells.Add(Grid->WorldToCell(Location));
-            Observers.Add({Location, MythicPlacement::GetPreparationDistance(*Pawn, *Settings)});
+            Observers.Add({Location, MythicPlacement::GetPreparationDistance(*Pawn)});
         }
     }
 

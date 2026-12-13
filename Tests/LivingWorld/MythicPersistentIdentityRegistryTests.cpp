@@ -210,6 +210,7 @@ bool FMythicPersistentIdentityInvalidAndCollisionTest::RunTest(
     const FMythicEntityId DuplicateId = FMythicEntityId::FromAuthorityGuid(
         EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
     TArray<uint8> MalformedBytes;
+    int64 RowsStart = INDEX_NONE;
     {
         FMemoryWriter Writer(MalformedBytes);
         int32 Version = UMythicPersistentNPCRegistry::SaveVersion;
@@ -220,6 +221,7 @@ bool FMythicPersistentIdentityInvalidAndCollisionTest::RunTest(
         Writer << NextNameSeedSerial;
         Writer << NextIdentitySequence;
         Writer << IdentityCount;
+        RowsStart = Writer.Tell();
         for (uint64 Sequence = 1; Sequence <= 2; ++Sequence) {
             MythicPersistentIdentityRegistryTests::WriteEntityId(
                 Writer, DuplicateId);
@@ -242,6 +244,12 @@ bool FMythicPersistentIdentityInvalidAndCollisionTest::RunTest(
     }
     TestEqual(TEXT("failed collision load leaves no partial records"),
               Registry->GetIdentityCount(), 0);
+
+    MalformedBytes.Pop();
+    FMemoryReader Truncated(MalformedBytes);
+    Registry->Serialize(Truncated);
+    TestTrue(TEXT("a short final record rejects the declared span before reading any identity"),
+             Truncated.IsError() && Truncated.Tell() == RowsStart && Registry->GetIdentityCount() == 0);
     return true;
 }
 

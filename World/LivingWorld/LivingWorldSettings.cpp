@@ -1,6 +1,7 @@
 #include "World/LivingWorld/LivingWorldSettings.h"
 
 #if WITH_EDITOR
+#include "Settings/MythicIdentitySettings.h"
 #include "Misc/DataValidation.h"
 #include "Navigation/CrowdManager.h"
 #include "Settings/MythicDeveloperSettings.h"
@@ -27,6 +28,15 @@ EDataValidationResult UMythicLivingWorldSettings::IsDataValid(FDataValidationCon
         Context.AddError(FText::Format(
             LOCTEXT("CrowdTooSmall", "MaxEmbodiedActors + MaxCreatureActors is {0}, above the {1} agents [/Script/AIModule.CrowdManager] MaxAgents allows in DefaultEngine.ini."),
             MaxBodies, MaxCrowdAgents));
+        Result = EDataValidationResult::Invalid;
+    }
+    const auto &Identity = UMythicIdentitySettings::Get();
+    if (!Identity.HasValidGeneration()) {
+        Context.AddError(LOCTEXT("IdentityGeneration", "Check Mythic Identity name syllables, age distributions, variant count and id attempts."));
+        Result = EDataValidationResult::Invalid;
+    }
+    if (!Identity.HasValidPlacement()) {
+        Context.AddError(LOCTEXT("IdentityPlacement", "Check Mythic Identity placement bounds, capsule dimensions, fixed anchor tolerance and water profile."));
         Result = EDataValidationResult::Invalid;
     }
     return Result == EDataValidationResult::Invalid ? Result : EDataValidationResult::Valid;

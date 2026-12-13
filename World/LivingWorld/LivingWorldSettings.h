@@ -877,18 +877,6 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Event Pipeline | Significance")
     bool bProximityForcesEmbodiment = true;
 
-    /** Distance around a stationary player in which the server prepares world population. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Preparation", meta = (ClampMin = "0", Units = "cm"))
-    float MinPreparationDistance = 10000.f;
-
-    /** Seconds of horizontal player travel added to the minimum distance. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Preparation", meta = (ClampMin = "0", Units = "s"))
-    float PreparationLookaheadSeconds = 4.f;
-
-    /** Upper limit on preparation distance for a moving player. Must be at least the minimum distance. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Preparation", meta = (ClampMin = "0", Units = "cm"))
-    float MaxPreparationDistance = 20000.f;
-
     /** The VISIBLE NPC actor class the ActorSpawnProcessor embodies promoted entities as. Point this at your
      *  mesh-bearing NPC Blueprint (it inherits AI possession from AMythicNPCCharacter's default controller, so no
      *  Blueprint wiring is needed for it to perceive + move). Null = the bare C++ AMythicNPCCharacter, which is
@@ -941,71 +929,6 @@ public:
     /** Replication priority of a body with an engaged target. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Replication", meta = (ClampMin = "0.1"))
     float EngagedNetPriority = 3.f;
-
-    // ─── Embodiment | Placement ──────────────────────────
-    /** Radius (cm) for the GetRandomReachablePointInRadius scatter inside the entity's cell, so a town's NPCs don't
-     *  stack on cell centers. 0 => no scatter (snap to the projected cell center). */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Placement", meta = (ClampMin = "0.0"))
-    float SpawnScatterRadius = 250.0f;
-
-    /** Candidate spawn positions attempted per embodiment before the entity is deferred. The placement service
-     *  re-rolls a reachable scatter point each try and falls back to the projected anchor on the last try so sparse
-     *  cells get a valid (un-scattered) spawn instead of defer-storming. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Placement", meta = (ClampMin = "1", ClampMax = "32"))
-    int32 SpawnRetryBudget = 6;
-
-    /** Seconds an entity waits, after exhausting SpawnRetryBudget, before the ActorSpawnProcessor retries its spawn.
-     *  This is the kill-switch for the infinite spawn-retry loop — a failing cell is retried at most once per window. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Placement", meta = (ClampMin = "0.1", ClampMax = "30.0"))
-    float SpawnDeferCooldownSeconds = 2.0f;
-
-    /** Per-Execute cap on navmesh/overlap validations across ALL spawn requests in one ActorSpawnProcessor tick.
-     *  Bounds the no-hitch budget: when spent, the remaining requests re-queue (via the spawn-request tag) for the
-     *  next tick. One FindValidSpawn call costs up to (1 projection + SpawnRetryBudget*(1 reachable-point + 1 overlap)). */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Placement", meta = (ClampMin = "1", ClampMax = "200"))
-    int32 MaxPlacementValidationsPerTick = 20;
-
-    /** Bodies prepared or activated per server world tick, counting both operations on the same body once. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Placement", meta = (ClampMin = "1", ClampMax = "8"))
-    int32 MaxBodyWorkPerTick = 1;
-
-    /** Extent (cm) for the ProjectPointToNavigation snap of the (Z=0) cell center onto the navmesh. The tall Z component
-     *  lets a flat cell-center probe find terrain at any height; X/Y bound the horizontal search to roughly one cell. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Placement")
-    FVector NavProjectionExtent = FVector(250.0f, 250.0f, 100000.0f);
-
-    /** Require the scatter point to be REACHABLE from the projected cell anchor (same connected navmesh island) via
-     *  GetRandomReachablePointInRadius — rejects isolated islands the player can't actually walk to. false uses the
-     *  cheaper GetRandomPointInNavigableRadius (on-navmesh but not necessarily connected). */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | Placement")
-    bool bRequireReachability = true;
-
-    // ─── Embodiment | View Gate (streaming) ────
-    /** Master toggle for the view-gate that governs INCREMENTAL spawning: never pop an actor in (or despawn one
-     *  out) inside a player's view within ViewGateMinSpawnDistance. false restores pure proximity behavior. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | ViewGate")
-    bool bViewGateEmbodiment = true;
-
-    /** Only gate spawns/despawns CLOSER than this (cm) to a player — beyond it, a pop is imperceptible and allowed.
-     *  Single source of truth used by BOTH the spawn-gate and the despawn (no-vanish-in-front) gate. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | ViewGate", meta = (ClampMin = "0.0", ClampMax = "20000.0", EditCondition = "bViewGateEmbodiment"))
-    float ViewGateMinSpawnDistance = 4000.0f;
-
-    /** Degrees added to the camera's horizontal half-FOV when testing the view cone, to conservatively cover the
-     *  vertical frustum plus an off-screen skirt (so an actor doesn't pop just outside the literal edge of view). */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | ViewGate", meta = (ClampMin = "0.0", ClampMax = "60.0", EditCondition = "bViewGateEmbodiment"))
-    float ViewConeMarginDeg = 20.0f;
-
-    // ─── Embodiment | Stream-In (pre-populate on arrival) ─
-    /** After a player first appears or region-jumps, BYPASS the view-gate for this long so a town bulk-embodies behind
-     *  the fade-in and is alive on arrival. The view-gate only governs incremental spawning during active play. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | StreamIn", meta = (ClampMin = "0.0", ClampMax = "15.0", EditCondition = "bViewGateEmbodiment"))
-    float StreamInGraceSeconds = 3.0f;
-
-    /** A single-tick player Manhattan cell jump >= this is treated as a teleport / region-enter, which re-arms the
-     *  stream-in grace window (so a fast-travel destination also bulk-embodies behind the fade). */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Living World | Embodiment | StreamIn", meta = (ClampMin = "1", ClampMax = "32", EditCondition = "bViewGateEmbodiment"))
-    int32 RegionEnterCellJump = 4;
 
     // ─── Embodiment | Pool (actor reuse, no spawn/destroy churn) ─
     /** Master pool kill-switch. false => AcquireEmbodiedActor always SpawnActor, ReleaseEmbodiedActor always Destroy

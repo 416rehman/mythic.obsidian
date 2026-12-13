@@ -282,7 +282,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
         const APlayerController *Controller = It->Get();
         if (const APawn *Pawn = Controller ? Controller->GetPawn() : nullptr) {
-            const float RemovalDistance = MythicPlacement::GetPreparationDistance(*Pawn, *Settings) + Grid->GetCellSize();
+            const float RemovalDistance = MythicPlacement::GetPreparationDistance(*Pawn) + Grid->GetCellSize();
             ObserverRanges.Emplace(Pawn->GetActorLocation(), FMath::Square(RemovalDistance));
         }
     }
