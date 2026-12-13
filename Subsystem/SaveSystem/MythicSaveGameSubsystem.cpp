@@ -1279,6 +1279,14 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicPersistence_GatherWorld);
     const uint64 GatherStart = FPlatformTime::Cycles64();
     ON_SCOPE_EXIT { ChargeGather(GatherStart); };
+    auto *LivingWorld = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!LivingWorld) {
+        UE_LOG(MythSaveLoad, Error, TEXT("SaveWorld: missing authoritative Living World"));
+        return;
+    }
+    // Due GAS work can publish an incident or create a drop. Freeze all owners after those consequences.
+    LivingWorld->SettleCheckpointConditions();
+    if (bShuttingDown || !IsValid(World) || World != GetWorld() || Sequence != RestoreSequence) return;
     FSerializedWorldData WorldData;
 
     UMythicHarvestWorldSubsystem *HarvestWorld =
@@ -1319,10 +1327,10 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
         return;
     }
 
-    auto *LivingWorld = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-    Living = LivingWorld ? LivingWorld->CaptureLivingWorld() : nullptr;
+    FString Failure;
+    Living = LivingWorld->CaptureLivingWorld(&Failure);
     if (!Living) {
-        UE_LOG(MythSaveLoad, Error, TEXT("SaveWorld: Living World capture failed"));
+        UE_LOG(MythSaveLoad, Error, TEXT("SaveWorld: Living World capture failed (%s)"), *Failure);
         return;
     }
 

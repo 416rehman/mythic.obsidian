@@ -218,7 +218,8 @@ public:
     bool CopySimDiagnostics(uint64 &OutTickCount, float &OutTickIntervalSeconds, bool &OutRunning);
 
 
-    TSharedPtr<FMythicLivingWorldCapture> CaptureLivingWorld();
+    void SettleCheckpointConditions();
+    TSharedPtr<FMythicLivingWorldCapture> CaptureLivingWorld(FString *OutFailure = nullptr);
     void SaveLivingWorld(FArchive &Ar);
 
     struct FSaveFrame;
@@ -296,7 +297,7 @@ private:
                                      bool bConditionOnly);
     bool CommitBodyCondition(FMassEntityHandle Entity, AMythicNPCCharacter *Actor, bool bConditionOnly);
     bool IsRestorableSubject(const FMythicEntityId &Subject) const;
-    bool GatherConditions(FMythicConditionCheckpoint &Out) const;
+    bool GatherConditions(FMythicConditionCheckpoint &Out, FString &Failure) const;
     void StoreBodyCondition(FMassEntityHandle Entity, FMythicConditionFragment &Row, FMythicCondition &&Saved);
     void AttachBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Id, FMythicConditionFragment &Row);
     void DetachBodyCondition(FMassEntityHandle Entity, const FMythicConditionFragment &Row);

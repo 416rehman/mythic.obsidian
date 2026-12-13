@@ -90,26 +90,31 @@ void UMythicVitalBoundary::Execute_Implementation(const FGameplayEffectCustomExe
     Emit(UMythicAttributeSet_Survival::GetHydrationAttribute());
 }
 
-bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC) {
-    if (ASC.IsConditionTransitionActive()) return false;
+bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFailure) {
+    if (OutFailure) *OutFailure = NAME_None;
+    const auto Reject = [OutFailure](const TCHAR *Reason) {
+        if (OutFailure) *OutFailure = FName(Reason);
+        return false;
+    };
+    if (ASC.IsConditionTransitionActive()) return Reject(TEXT("TransitionInProgress"));
     const auto *Life = ASC.GetSet<UMythicAttributeSet_Life>();
     const auto *Defense = ASC.GetSet<UMythicAttributeSet_Defense>();
     const auto *Utility = ASC.GetSet<UMythicAttributeSet_Utility>();
     const auto *World = ASC.GetWorld();
     const auto *Survival = ASC.GetSet<UMythicAttributeSet_Survival>();
-    if (!World || !ASC.IsOwnerActorAuthoritative() || !Life || !Defense || !Utility || !Survival) return false;
+    if (!World || !ASC.IsOwnerActorAuthoritative() || !Life || !Defense || !Utility || !Survival) return Reject(TEXT("MissingAuthoritativeValues"));
     const FMythicEntityId Id = ConditionSubject(ASC);
-    if (!Id.IsValid() || (Subject.IsValid() && Subject != Id)) return false;
+    if (!Id.IsValid() || (Subject.IsValid() && Subject != Id)) return Reject(TEXT("SubjectMismatch"));
     // Clock owns due changes. Keep the live body until the budgeted pass has settled them.
     WrittenAt = UMythicClockSubsystem::Now(*World);
-    if (ASC.NextNeedBoundary() <= WrittenAt) return false;
+    if (ASC.NextNeedBoundary() <= WrittenAt) return Reject(TEXT("NeedBoundaryPending"));
     Subject = Id;
     Needs = FMythicMetabolism::Capture(*Survival);
     Needs.StatusMask = ASC.ActiveSurvivalMask;
     StrikesTaken = 0;
     if (Life->GetHealth() <= 0.f) {
         // Death owns the respawn gauges. A disconnect must not refill food or water.
-        if (Subject.GetDomain() != EMythicEntityDomain::PlayerCharacter) return false;
+        if (Subject.GetDomain() != EMythicEntityDomain::PlayerCharacter) return Reject(TEXT("DeadNpcBody"));
         Health = {};
         Statuses.Reset();
         Recovery.Changes.Reset();
@@ -130,7 +135,7 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC) {
     for (int32 Index = 0; Index < Attributes.Num(); ++Index) {
         Buildups[Index] = Defense->ReadBuildupAt(Index, WrittenAt);
     }
-    if (!UMythicStatusRegistry::CaptureGroups(ASC, WrittenAt, Statuses)) return false;
+    if (!UMythicStatusRegistry::CaptureGroups(ASC, WrittenAt, Statuses)) return Reject(TEXT("StatusPhaseUnavailable"));
     Recovery.Changes.Reset();
     // A full gauge with no future damage stays full regardless of its regeneration rate.
     if (Health.Value >= MaxHealth && Stamina.Value >= Utility->GetMaxStamina() && Statuses.IsEmpty()) return true;
@@ -140,9 +145,9 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC) {
             return Gauge.PerSecond > 0.f ? (static_cast<double>(Cap) - Gauge.Value) / Gauge.PerSecond : MAX_dbl;
         };
         const double Full = FMath::Max(FullAt(Health, MaxHealth), FullAt(Stamina, Utility->GetMaxStamina()));
-        return ASC.PlanRecovery(Recovery, WrittenAt, WrittenAt + Full);
+        return ASC.PlanRecovery(Recovery, WrittenAt, WrittenAt + Full) || Reject(TEXT("InvalidRecovery"));
     }
-    return ASC.PlanRecovery(Recovery, WrittenAt, MAX_dbl);
+    return ASC.PlanRecovery(Recovery, WrittenAt, MAX_dbl) || Reject(TEXT("InvalidRecovery"));
 }
 
 bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {

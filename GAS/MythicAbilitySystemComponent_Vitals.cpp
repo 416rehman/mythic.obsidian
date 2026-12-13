@@ -203,10 +203,10 @@ void UMythicAbilitySystemComponent::ArmVitalDeadline() {
     }
 }
 
-void UMythicAbilitySystemComponent::SettleDepartingCondition() {
+void UMythicAbilitySystemComponent::SettleDueCondition() {
     auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
     if (!Clock || !IsOwnerActorAuthoritative() || IsConditionTransitionActive()) return;
-    // Logout is the last opportunity to drain a due boundary before its target leaves the authority.
+    // A save or departure can occur before Clock dispatches a boundary created by another callback.
     if (VitalDeadlineHandle && VitalDeadline <= Clock->GetWorldTime()) {
         Clock->Cancel(VitalDeadlineHandle);
         CommitVitalCrossings();

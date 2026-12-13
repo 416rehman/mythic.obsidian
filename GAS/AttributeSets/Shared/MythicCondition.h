@@ -101,6 +101,6 @@ struct MYTHIC_API FMythicCondition : FMythicConditionValues {
     FMythicRecovery Recovery;
     /** Clock instant of the first lethal pulse, or unset if the target survives all existing effects. */
     TOptional<double> LethalDeadline() const;
-    bool Capture(UMythicAbilitySystemComponent &ASC);
+    bool Capture(UMythicAbilitySystemComponent &ASC, FName *OutFailure = nullptr);
     bool Restore(UMythicAbilitySystemComponent &ASC) const;
 };

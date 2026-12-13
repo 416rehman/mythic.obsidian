@@ -606,7 +606,7 @@ bool UMythicLivingWorldSubsystem::DetachPlayerCondition(const AMythicPlayerState
     const auto Id = Player.GetPersistentEntityId();
     auto *ASC = Player.GetMythicAbilitySystemComponent();
     if (!Id.IsValid() || !ASC || ASC->GetOwnerActor() != &Player || DetachedConditions.BySubject.Contains(Id)) return false;
-    ASC->SettleDepartingCondition();
+    ASC->SettleDueCondition();
     FMythicCondition Saved;
     Saved.Subject = Id;
     if (!IsValid(ASC) || !Saved.Capture(*ASC) || DetachedConditions.BySubject.Contains(Id)) return false;
@@ -629,11 +629,50 @@ bool UMythicLivingWorldSubsystem::RestorePlayerCondition(AMythicPlayerState &Pla
     return false;
 }
 
-bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &Out) const {
+void UMythicLivingWorldSubsystem::SettleCheckpointConditions() {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicPersistence_SettleDueConditions);
+    auto *World = SimulationWorld.Get();
+    if (!World || World->GetNetMode() == NM_Client || bReplacingCheckpoint) return;
+    const double Now = UMythicClockSubsystem::Now(*World);
+    const auto *Saves = World->GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
+    // GAS can retire a body or trigger a drop. Finish the scan before dispatching any callbacks.
+    TArray<TWeakObjectPtr<UMythicAbilitySystemComponent>> Due;
+    const auto Collect = [&](UMythicAbilitySystemComponent *ASC) {
+        if (ASC && ASC->HasDueCondition(Now)) Due.Add(ASC);
+    };
+    for (auto It = World->GetPlayerControllerIterator(); It; ++It) {
+        auto *Controller = It->Get();
+        const auto *Player = Controller ? LoadedConditionPlayer(Saves, Controller->PlayerState) : nullptr;
+        if (Player && !DetachedConditions.BySubject.Contains(Player->GetPersistentEntityId())) {
+            Collect(Player->GetMythicAbilitySystemComponent());
+        }
+    }
+    for (const auto &Entry : EmbodiedActors) {
+        const auto *Actor = Entry.Value.Get();
+        if (Actor && !Actor->IsParkedInPool()) Collect(Cast<UMythicAbilitySystemComponent>(Actor->GetAbilitySystemComponent()));
+    }
+    for (const auto &Entry : Due) {
+        if (auto *ASC = Entry.Get()) ASC->SettleDueCondition();
+    }
+}
+
+bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &Out, FString &Failure) const {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicPersistence_GatherConditions);
     auto *World = SimulationWorld.Get();
     auto *Mass = World ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
-    if (!Mass || World->GetNetMode() == NM_Client) return false;
+    if (!Mass || World->GetNetMode() == NM_Client) {
+        Failure = TEXT("Conditions require authoritative Mass");
+        return false;
+    }
+    const auto Reject = [&Failure](const FMythicEntityId &Id, const TCHAR *Reason) {
+        Failure = FString::Printf(TEXT("Conditions %s %s"), *Id.ToDebugString(), Reason);
+        return false;
+    };
+    const auto Capture = [&](const FMythicEntityId &Id, FMythicCondition &Saved, UMythicAbilitySystemComponent *ASC) {
+        if (!ASC) return Reject(Id, TEXT("NoLiveBody"));
+        FName Reason;
+        return Saved.Capture(*ASC, &Reason) || Reject(Id, *Reason.ToString());
+    };
     // A streamed-out resident can outlive its previous Mass allocation.
     for (const auto &Row : DetachedConditions.Rows) {
         if (Row.Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter || IsRestorableSubject(Row.Subject)) {
@@ -649,7 +688,8 @@ bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &O
         if (DetachedConditions.BySubject.Contains(Id)) continue;
         auto *ASC = Player->GetMythicAbilitySystemComponent();
         if (!ASC || ASC->GetOwnerActor() != Player) continue;
-        if (Out.BySubject.Contains(Id) || !Out.Add(Id).Capture(*ASC)) return false;
+        if (Out.BySubject.Contains(Id)) return Reject(Id, TEXT("DuplicatePlayer"));
+        if (!Capture(Id, Out.Add(Id), ASC)) return false;
     }
     auto &Manager = Mass->GetMutableEntityManager();
     TSharedPtr<FMassEntityManager> ManagerView(&Manager, [](FMassEntityManager *) {});
@@ -667,24 +707,26 @@ bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &O
             if (!IsRestorableSubject(Id)) continue;
             const auto Entity = Chunk.GetEntity(Index);
             if (Out.BySubject.Contains(Id)) {
-                bComplete = false;
+                bComplete = Reject(Id, TEXT("DuplicateMassIdentity"));
                 return;
             }
             auto &Saved = Out.Add(Id);
             if (auto *Actor = FindEmbodiedActor(Entity)) {
-                auto *ASC = LivingBodyASC(*Actor, Id);
-                bComplete = ASC && Saved.Capture(*ASC);
+                bComplete = Capture(Id, Saved, LivingBodyASC(*Actor, Id));
             } else {
                 const auto &Row = Conditions[Index];
                 if (Row.Values.Subject.IsValid() && Row.Values.Subject != Id) {
-                    bComplete = false;
+                    bComplete = Reject(Id, TEXT("FragmentSubjectMismatch"));
                     return;
                 }
                 static_cast<FMythicConditionValues &>(Saved) = Row.Values;
                 Saved.Subject = Id;
                 if (Row.StatusSpill != INDEX_NONE) {
                     bComplete = BodyStatusSpills.IsValidIndex(Row.StatusSpill) && BodyStatusSpills[Row.StatusSpill].Entity == Entity;
-                    if (!bComplete) return;
+                    if (!bComplete) {
+                        Reject(Id, TEXT("StatusSpillOwnerMismatch"));
+                        return;
+                    }
                     Saved.Statuses = BodyStatusSpills[Row.StatusSpill].Groups;
                     Saved.Recovery = BodyStatusSpills[Row.StatusSpill].Recovery;
                 }
@@ -932,7 +974,7 @@ bool UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(
     auto *CurrentASC = Cast<UMythicAbilitySystemComponent>(Actor->GetAbilitySystemComponent());
     if (CurrentASC && CurrentASC->IsConditionTransitionActive()) return false;
     if (CurrentASC && Mode == EMythicBodyRelease::Detach) {
-        CurrentASC->SettleDepartingCondition();
+        CurrentASC->SettleDueCondition();
         if (!IsValid(Actor) || FindEmbodiedActor(Entity) != Actor) return false;
     }
     const auto *Presentation = Actor->GetEntityPresentationComponent_Implementation();
@@ -1847,19 +1889,29 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
         void Serialize(FArchive &Ar) { T::SerializeCheckpoint(Ar, Rows); }
     };
 
-    bool Write(FMythicLivingWorldCapture &Captured) {
-        if (!Living.GatherConditions(Conditions)) return false;
+    bool Write(FMythicLivingWorldCapture &Captured, FString &Failure) {
+        if (!Living.GatherConditions(Conditions, Failure)) return false;
         FMemoryWriter Frozen(Captured.Frozen);
         int32 Written = 0;
-        return VisitSections([&](EId Id, auto *Owner, auto &Pending) {
-            if (!Owner || static_cast<int32>(Id) != Written) return false;
+        const bool bWritten = VisitSections([&](EId Id, auto *Owner, auto &Pending) {
+            if (!Owner || static_cast<int32>(Id) != Written) {
+                Failure = FString::Printf(TEXT("Missing or out-of-order section %d"), Written);
+                return false;
+            }
             auto &Writer = Captured.Writers[Written++];
             using T = std::remove_pointer_t<decltype(Owner)>;
             if constexpr (std::is_same_v<T, FMythicWeatherSimulation::FCheckpoint>
                 || std::is_same_v<T, UMythicPartySubsystem> || std::is_same_v<T, UMythicFactionDatabase>) {
                 // Weather resolves asset paths, Party reads live beliefs and factions serialize localized text.
                 const int64 Begin = Frozen.Tell();
-                if (!FSections::Write(Frozen, Id, Owner)) return false;
+                if (!FSections::Write(Frozen, Id, Owner)) {
+                    if constexpr (std::is_same_v<T, FMythicWeatherSimulation::FCheckpoint>) {
+                        Failure = TEXT("Weather");
+                    } else {
+                        Failure = GetNameSafe(Owner);
+                    }
+                    return false;
+                }
                 Writer = [Begin, Size = Frozen.Tell() - Begin](FArchive &Ar, TArray<uint8> &Bytes) {
                     Ar.Serialize(Bytes.GetData() + Begin, Size);
                     return !Ar.IsError();
@@ -1871,7 +1923,10 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
                 };
             } else {
                 TCaptured<T> Section;
-                if (!Owner->CaptureCheckpoint(Section.Rows)) return false;
+                if (!Owner->CaptureCheckpoint(Section.Rows)) {
+                    Failure = GetNameSafe(Owner);
+                    return false;
+                }
                 if constexpr (std::is_same_v<T, UMythicTerritoryGrid>) {
                     Captured.EstimatedRowBytes += Section.Rows.Cells.GetAllocatedSize();
                 } else if constexpr (std::is_same_v<T, UMythicPersistentNPCRegistry>) {
@@ -1882,7 +1937,10 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
                 };
             }
             return true;
-        }) && Written == FSections::Count;
+        });
+        if (bWritten && Written == FSections::Count) return true;
+        if (Failure.IsEmpty()) Failure = FString::Printf(TEXT("Incomplete section list at %d"), Written);
+        return false;
     }
 
     bool Preflight(FMemoryReader &Ar, FName &OutDiagnostic) {
@@ -1955,12 +2013,16 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     FSections Sections;
 };
 
-TSharedPtr<FMythicLivingWorldCapture> UMythicLivingWorldSubsystem::CaptureLivingWorld() {
+TSharedPtr<FMythicLivingWorldCapture> UMythicLivingWorldSubsystem::CaptureLivingWorld(FString *OutFailure) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicPersistence_GatherLivingWorld);
     check(IsInGameThread());
     UWorld *World = SimulationWorld.Get();
     const auto *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    FString Ignored;
+    FString &Failure = OutFailure ? *OutFailure : Ignored;
+    Failure.Reset();
     if (bReplacingCheckpoint || !Clock || !WeatherSimulation || World->GetNetMode() == NM_Client) {
+        Failure = TEXT("Invalid authority, Clock or weather epoch");
         return nullptr;
     }
     for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
@@ -1968,6 +2030,7 @@ TSharedPtr<FMythicLivingWorldCapture> UMythicLivingWorldSubsystem::CaptureLiving
     }
     for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
         if (!It->ArchiveResidentInventory()) {
+            Failure = FString::Printf(TEXT("Resident inventory on %s"), *GetNameSafe(*It));
             return nullptr;
         }
     }
@@ -1984,7 +2047,7 @@ TSharedPtr<FMythicLivingWorldCapture> UMythicLivingWorldSubsystem::CaptureLiving
     WeatherSimulation->Capture(Frame.Weather);
     if (PlayerResourceDeltas) PlayerResourceDeltas->Capture(Frame.PlayerEconomy);
     auto Captured = MakeShared<FMythicLivingWorldCapture>();
-    if (!Frame.Write(*Captured)) return nullptr;
+    if (!Frame.Write(*Captured, Failure)) return nullptr;
     return Captured;
 }
 
@@ -1994,6 +2057,7 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
         Ar.SetError();
         return;
     }
+    SettleCheckpointConditions();
     const auto Captured = CaptureLivingWorld();
     if (!Captured || !Captured->Serialize(Ar)) Ar.SetError();
 }

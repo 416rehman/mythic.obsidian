@@ -788,6 +788,52 @@ bool FMythicStatusClockTest::RunTest(const FString &) {
     TestEqual(TEXT("removing the group cancels its pulse"), Received, 1);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusCheckpointBoundaryTest, "Mythic.Persistence.World.ConditionBoundary",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusCheckpointBoundaryTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Living = Fixture.Living;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    if (!Clock || !Poison || !Poison->EffectToApply) return false;
+    const double Period = Poison->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f);
+    if (!TestTrue(TEXT("shipped poison has a scheduled pulse"), Period > 0.)) return false;
+    Clock->SetPaused(true);
+    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD, EMythicEntityIdentityProvenance::AuthoredNPC);
+    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    auto *Target = Fixture.Acquire(Fighter);
+    auto *Source = Fixture.Acquire(Rival);
+    if (!Living->ActivateEmbodiedActor(Fighter, Target) || !Living->ActivateEmbodiedActor(Rival, Source)) return false;
+    auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Target->GetAbilitySystemComponent());
+    if (!Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
+    FMythicCondition Before;
+    if (!Before.Capture(*ASC) || !TestEqual(TEXT("one real poison group"), Before.Statuses.Num(), 1)) return false;
+    const double Due = Before.WrittenAt + Before.Statuses[0].FirstPulse;
+    Clock->Restore(Due, true);
+    FName Reason;
+    FMythicCondition Pending;
+    if (!TestFalse(TEXT("a due hit cannot be forgotten"), Pending.Capture(*ASC, &Reason))
+        || !TestEqual(TEXT("Values names the unsettled group"), Reason, FName(TEXT("StatusPhaseUnavailable")))) return false;
+
+    TArray<uint8> Bytes;
+    FMemoryWriter Writer(Bytes);
+    Living->SaveLivingWorld(Writer);
+    FMythicCondition Saved;
+    if (!TestTrue(TEXT("one coherent save at the boundary"), !Writer.IsError() && !Bytes.IsEmpty())
+        || !Saved.Capture(*ASC, &Reason) || !TestTrue(TEXT("the capture is settled"), Reason.IsNone())) return false;
+    TestTrue(TEXT("the authored poison hit reached GAS"), Saved.Health.Value < Before.Health.Value);
+    TestEqual(TEXT("settlement preserves the sampled instant"), Saved.WrittenAt, Due);
+    Clock->Restore(Due);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    FMythicCondition After;
+    if (!After.Capture(*ASC)) return false;
+    TestEqual(TEXT("Clock cannot dispatch the captured hit again"), After.Health.Value, Saved.Health.Value, UE_KINDA_SMALL_NUMBER);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusHandoffTest, "Mythic.Population.Handoff.KeepsCondition",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
