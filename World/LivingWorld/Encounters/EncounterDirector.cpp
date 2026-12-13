@@ -12,7 +12,7 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
-#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "MassEntitySubsystem.h"
 #include "MassCommandBuffer.h"
@@ -230,8 +230,9 @@ void UMythicEncounterDirector::EvaluationTick() {
             continue;
         }
 
-        SpawnEncounter(Template, SpawnCell, SpawnFaction);
-        TemplateCooldowns.FindOrAdd(Template.EncounterTag) = WorldTime;
+        if (SpawnEncounter(Template, SpawnCell, SpawnFaction)) {
+            TemplateCooldowns.FindOrAdd(Template.EncounterTag) = WorldTime;
+        }
     }
 }
 
@@ -388,16 +389,17 @@ FMythicPartyReputation UMythicEncounterDirector::ComputePartyReputation(const FM
     return Rep;
 }
 
-void UMythicEncounterDirector::SpawnEncounter(
+bool UMythicEncounterDirector::SpawnEncounter(
     const FMythicEncounterTemplate &Template,
     const FMythicCellCoord &Cell,
     FMythicFactionId Faction) {
+    if (!LivingWorld || !LivingWorld->IsSystemActive() || !FactionDB || !TerritoryGrid) return false;
+    auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    if (!Mass || Mass->GetMutableEntityManager().IsProcessing()) return false;
+
     const bool bWildlife = Template.EncounterTag.MatchesTag(TAG_LIVINGWORLD_ENCOUNTER_WILDLIFE);
     const FMythicCreatureSpeciesRow *Species = nullptr;
     if (bWildlife) {
-        if (!Settings || !TerritoryGrid || !LivingWorld) {
-            return;
-        }
         const EMythicBiome Biome = TerritoryGrid->GetBiomeAtCell(Cell);
         for (const FMythicCreatureSpeciesRow *Row : LivingWorld->FindWildCreatureSpecies(Biome)) {
             if (LivingWorld->FindCreatureEmbodimentClass(Row->SpeciesId)
@@ -406,12 +408,11 @@ void UMythicEncounterDirector::SpawnEncounter(
             }
         }
         if (!Species) {
-            return;
+            return false;
         }
     }
 
     FMythicActiveEncounter NewEncounter;
-    NewEncounter.EncounterId = NextEncounterId++;
     NewEncounter.TemplateTag = Template.EncounterTag;
     NewEncounter.State = EMythicEncounterState::Active;
     NewEncounter.Cell = Cell;
@@ -432,98 +433,62 @@ void UMythicEncounterDirector::SpawnEncounter(
         }
     }
 
-    UMassEntitySubsystem *MassSubsystem = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-    UMythicPersistentNPCRegistry *Registry =
-        LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
-    if (MassSubsystem && Registry) {
-        FMassEntityManager &EntityManager = MassSubsystem->GetMutableEntityManager();
-
-        TArray<const UScriptStruct *, TInlineAllocator<5>> Composition = {
-            FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
-            FMythicSignificanceFragment::StaticStruct(),
-            FMythicEncounterEntityTag::StaticStruct()
-        };
-        if (Species) {
-            Composition.Add(FMythicCreatureFragment::StaticStruct());
-            Composition.Add(FMythicCreatureTag::StaticStruct());
+    FMythicPedSpawnRequest Request;
+    Request.Cell = Cell;
+    auto& Manager = Mass->GetMutableEntityManager();
+    if (Species) {
+        Request.Purpose = EMythicPedPurpose::Ecology;
+        Request.Species = Species->SpeciesTag;
+        TArray<FMythicCreaturePedData> Peds;
+        Peds.Reserve(NewEncounter.EntityCount);
+        for (int32 Index = 0; Index < NewEncounter.EntityCount; ++Index) {
+            FMythicCreaturePedData Ped;
+            if (MythicPedFactory::PrepareSpawn(*LivingWorld, Request, Ped)) Peds.Add(MoveTemp(Ped));
+        }
+        NewEncounter.SpawnedEntities = MythicPedFactory::CreateCreatureEntities(Manager, Peds, EMythicPedProjection::Encounter);
+    } else {
+        // The encounter location belongs to the target territory. The ambush originates with the authored enemy host.
+        if (Template.EncounterTag.MatchesTag(TAG_LIVINGWORLD_ENCOUNTER_BANDIT_AMBUSH)) {
+            Request.Purpose = EMythicPedPurpose::Ambush;
         } else {
-            Composition.Add(FMythicScheduleFragment::StaticStruct());
-            Composition.Add(FMythicNPCTag::StaticStruct());
+            Request.Purpose = EMythicPedPurpose::Encounter;
+            const UMythicFactionDatabase::FReadScope Published(*FactionDB);
+            const auto* Source = Published.Find(Faction);
+            if (!Source) return false;
+            Request.Faction = Source->FactionTag;
         }
-        FMassArchetypeHandle Archetype = EntityManager.CreateArchetype(MakeArrayView(Composition));
-
-        TArray<FMassEntityHandle> SpawnedEntities;
-        EntityManager.BatchCreateEntities(Archetype, NewEncounter.EntityCount, SpawnedEntities);
-
-        TArray<FMassEntityHandle> ValidSpawnedEntities;
-        ValidSpawnedEntities.Reserve(SpawnedEntities.Num());
-
-        for (int32 i = 0; i < SpawnedEntities.Num(); ++i) {
-            FMassEntityHandle Entity = SpawnedEntities[i];
-
-            FMythicIdentityFragment &Identity = EntityManager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-            Identity.Faction = Species ? FMythicFactionId() : Faction;
-            Identity.Cell = Cell;
-            const EMythicEntityIdentityProvenance Provenance = Species
-                ? EMythicEntityIdentityProvenance::CreatureEcology : EMythicEntityIdentityProvenance::Encounter;
-            if (!FMythicNPCGenerator::CreateGeneratedIdentity(*Registry, Provenance, Identity, false)) {
-                EntityManager.DestroyEntity(Entity);
-                continue;
-            }
-
-            if (Species) {
-                FMythicCreatureFragment &Creature = EntityManager.GetFragmentDataChecked<FMythicCreatureFragment>(Entity);
-                Creature.SpeciesId = Species->SpeciesId;
-                Creature.BaseAggression = FMath::Clamp(Species->BaseAggression, 0.0f, 1.0f);
-                Creature.CurrentAggression = Creature.BaseAggression;
-                Creature.DenCell = Cell;
-                Creature.TerritorialRadius = Species->DefaultTerritorialRadius;
-            } else {
-                Identity.RoleTag = Template.EncounterTag.MatchesTag(TAG_LIVINGWORLD_ENCOUNTER_BANDIT_AMBUSH)
-                    ? TAG_NPC_ROLE_BANDIT : TAG_NPC_ROLE_SOLDIER;
-                FMythicScheduleFragment &Schedule = EntityManager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity);
-                Schedule.HomeCell = Cell;
-                Schedule.WorkCell = Cell;
-            }
-
-            FMythicSignificanceFragment &Sig = EntityManager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
-            Sig.Tier = EMythicSignificanceTier::Tier0_Ambient;
-            ValidSpawnedEntities.Add(Entity);
+        MythicPedFactory::FRoleBatch Draw;
+        if (!MythicPedFactory::Resolve(*LivingWorld, Request, Draw)) return false;
+        NewEncounter.OriginFaction = Draw.Faction;
+        TArray<FMythicHumanoidPedData> Peds;
+        Peds.Reserve(NewEncounter.EntityCount);
+        for (int32 Index = 0; Index < NewEncounter.EntityCount; ++Index) {
+            FMythicHumanoidPedData Ped;
+            if (MythicPedFactory::PrepareSpawn(*LivingWorld, Request, Draw, Ped)) Peds.Add(MoveTemp(Ped));
         }
-
-        NewEncounter.SpawnedEntities = MoveTemp(ValidSpawnedEntities);
-        NewEncounter.EntityCount = NewEncounter.SpawnedEntities.Num();
-
-        UE_LOG(LogMythEncounter, Log,
-               TEXT("Encounter %d: spawned %d MASS entities at (%d,%d)"),
-               NewEncounter.EncounterId, NewEncounter.EntityCount, Cell.X, Cell.Y);
+        NewEncounter.SpawnedEntities = MythicPedFactory::CreateHumanoidEntities(Manager, Peds, EMythicPedProjection::Encounter);
     }
-    else {
-        UE_LOG(LogMythEncounter, Warning,
-               TEXT("Encounter %d: MassEntitySubsystem not available — entities not spawned"),
-               NewEncounter.EncounterId);
-    }
+
+    if (NewEncounter.SpawnedEntities.IsEmpty()) return false;
+    NewEncounter.EncounterId = NextEncounterId++;
+    NewEncounter.EntityCount = NewEncounter.SpawnedEntities.Num();
 
     ActiveEncounters.Add(MoveTemp(NewEncounter));
-
-    if (LivingWorld) {
-        FMythicWorldEvent Event;
-        Event.EventTag = Template.EncounterTag;
-        Event.Cell = Cell;
-        Event.PrimaryFaction = Faction;
-        Event.Significance = 0.5f;
-        Event.CategoryFlags = EMythicEventCategory::Encounter;
-
-        LivingWorld->SubmitWorldEvent(Event);
-    }
+    FMythicWorldEvent Event;
+    Event.EventTag = Template.EncounterTag;
+    Event.Cell = Cell;
+    Event.PrimaryFaction = ActiveEncounters.Last().OriginFaction;
+    Event.CategoryFlags = EMythicEventCategory::Encounter;
+    LivingWorld->SubmitWorldEvent(Event);
 
     UE_LOG(LogMythEncounter, Log,
            TEXT("Encounter %d activated: %s at (%d,%d) (Faction %d, %d entities)"),
            ActiveEncounters.Last().EncounterId,
            *Template.EncounterTag.ToString(),
            Cell.X, Cell.Y,
-           Faction.Index,
-           NewEncounter.EntityCount);
+           ActiveEncounters.Last().OriginFaction.Index,
+           ActiveEncounters.Last().EntityCount);
+    return true;
 }
 
 void UMythicEncounterDirector::UpdateActiveEncounters() {

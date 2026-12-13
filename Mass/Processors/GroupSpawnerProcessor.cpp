@@ -8,6 +8,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
@@ -202,7 +203,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 }
 
                 const EMythicSettlementEconomy EffEconomy =
-                    UMythicPopulationSpawnerProcessor::ResolveEconomy(Settlement.Economy, FactionData.BaseProduction);
+                    MythicPedFactory::ResolveEconomy(Settlement.Economy, FactionData.BaseProduction);
 
                 const uint32 PickSeed = FMythicNPCGenerator::GenerateNameHash(
                     Settlement.GoverningFaction.Index, CandidateCell, static_cast<int32>(GroupPickSalt));

@@ -18,7 +18,7 @@
 #include "Misc/Parse.h"
 #include "Player/MythicPlayerController.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -187,8 +187,10 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
 
     UItemDefinition *ToolDefinition = nullptr;
     TArray<UItemDefinition *> Armor;
-    for (const auto &Row : GetDefault<UMythicDeveloperSettings>()->ResidentPossessions) {
-        auto *Definition = Row.Item.LoadSynchronous();
+    const auto* Living = Game.GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Test.TestNotNull(TEXT("shipped NPC role catalog"), Living)) return;
+    for (const auto& Path : Living->GetRoleCatalog().ItemAssets) {
+        auto* Definition = Cast<UItemDefinition>(Path.TryLoad());
         if (!Definition) continue;
         if (Definition->ItemType.MatchesTag(ITEMIZATION_TYPE_EQUIPMENT_TOOL)
             && UItemDefinition::GetFragment<UDurabilityFragment>(Definition)

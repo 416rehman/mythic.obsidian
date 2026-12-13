@@ -26,18 +26,6 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Shared Configuration")
     TSoftObjectPtr<class UMythicDialogueDatabase> DialogueDatabase;
 
-    /** Role definition database for spy, merchant, guard behaviors */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Shared Configuration")
-    TSoftObjectPtr<class UMythicRoleDatabase> RoleDatabase;
-
-    /**
-     * Sim-driven archetype catalog: the weighted rows the population spawner draws an ambient NPC's role from
-     * (faction wealth/military × settlement economy × biome × time-of-day). When unset, the spawner falls back to the
-     * built-in code-default archetype set, so role-from-context runs unauthored.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Shared Configuration")
-    TSoftObjectPtr<class UMythicArchetypeCatalog> ArchetypeCatalog;
-
     /**
      * Context-driven activity catalog: the weighted activity defs an embodied, non-combat NPC picks from when its
      * committed routine intention leaves it free (role × biome × time-of-day × schedule phase × surroundings). Consumed
@@ -551,14 +539,6 @@ public:
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1"))
     int32 DefaultSpawnPointsPerCell = 4;
-
-    /**
-     * Role stamped on NPCs filled into a HOSTILE settlement (camp) — bandits/raiders rather than peaceful townsfolk.
-     * Falls back to TAG_NPC_ROLE_BANDIT when left unset, so hostile camps work unauthored. (Categories="NPC.Role".)
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Population Spawner", meta = (Categories = "NPC.Role"))
-    FGameplayTag BanditRoleTag;
-
 
     /**
      * Exponential decay rate per second for pressure channels.

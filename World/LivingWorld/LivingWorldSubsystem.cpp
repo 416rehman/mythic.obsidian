@@ -81,17 +81,16 @@ FMythicEntityId GetEncounterEntityId(const AActor &Actor) {
     return Presentation ? Presentation->GetAuthorityEntityId() : FMythicEntityId();
 }
 
-void RollNpcPossessions(uint32 Seed, FMythicResidentRecord &Resident) {
+bool RollNpcPossessions(const MythicPedFactory::FRoleCatalog& Roles, uint32 Seed, FMythicResidentRecord& Resident) {
+    const auto* Role = Roles.Find(Resident.RoleTag);
+    if (!Role) return false;
     FRandomStream Random(HashCombine(Seed, 0xB34A2705u));
-    for (const FMythicResidentPossessionRule &Rule : GetDefault<UMythicDeveloperSettings>()->ResidentPossessions) {
-        if (Rule.Item.IsNull() || (Rule.Role.IsValid() && !Resident.RoleTag.MatchesTag(Rule.Role))
-            || Random.FRand() >= Rule.Chance) {
-            continue;
+    for (const auto& Rule : Role->Possessions) {
+        if (Random.FRand() < Rule.Chance) {
+            Resident.Possessions.Add({Rule.Item.ToSoftObjectPath(), Random.RandRange(Rule.MinQuantity, Rule.MaxQuantity)});
         }
-        const int32 Min = FMath::Clamp(Rule.MinQuantity, 1, 64);
-        const int32 Max = FMath::Clamp(Rule.MaxQuantity, Min, 64);
-        Resident.Possessions.Add({Rule.Item.ToSoftObjectPath(), Random.RandRange(Min, Max)});
     }
+    return true;
 }
 }
 
@@ -209,6 +208,14 @@ bool UMythicLivingWorldSubsystem::LoadSpawnCatalog() {
         for (const auto& Error : Catalog.Errors) UE_LOG(LogMythLivingWorld, Error, TEXT("%s"), *Error);
         return false;
     }
+    FactionConfig = Settings->FactionSettings.LoadSynchronous();
+    auto Compiled = MythicPedFactory::LoadRoles(FactionConfig, MythicPedFactory::EAudit::References);
+    UE_LOG(LogMythLivingWorld, Log, TEXT("%s"), *Compiled.Report());
+    if (!Compiled.Errors.IsEmpty()) {
+        for (const auto& Error : Compiled.Errors) UE_LOG(LogMythLivingWorld, Error, TEXT("%s"), *Error);
+        return false;
+    }
+    Roles = MoveTemp(Compiled);
     CreatureSpeciesRows = MoveTemp(Catalog.Species);
     CreatureSpeciesIds = MoveTemp(Catalog.SpeciesIds);
     CreaturePresentationRows = MoveTemp(Catalog.Presentation);
@@ -1186,12 +1193,7 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
 }
 
 void UMythicLivingWorldSubsystem::PreloadResidentPossessions() {
-    TArray<FSoftObjectPath> Assets;
-    for (const FMythicResidentPossessionRule &Rule : GetDefault<UMythicDeveloperSettings>()->ResidentPossessions) {
-        if (!Rule.Item.IsNull()) {
-            Assets.AddUnique(Rule.Item.ToSoftObjectPath());
-        }
-    }
+    TArray<FSoftObjectPath> Assets = Roles.ItemAssets;
     if (PersistentNPCRegistry) {
         PersistentNPCRegistry->AppendResidentItemAssets(Assets);
     }
@@ -1222,7 +1224,7 @@ bool UMythicLivingWorldSubsystem::RegisterResident(const FMythicEntityId &Entity
         return false;
     }
 
-    RollNpcPossessions(Identity->NameSeed, Resident);
+    if (PersistentNPCRegistry->FindResident(EntityId) || !RollNpcPossessions(Roles, Identity->NameSeed, Resident)) return false;
     return PersistentNPCRegistry->AddResident(EntityId, Resident);
 }
 
@@ -1238,7 +1240,7 @@ const FMythicResidentRecord *UMythicLivingWorldSubsystem::ResolveTemporaryPedInv
     }
     FMythicResidentRecord Inventory;
     Inventory.RoleTag = Role;
-    RollNpcPossessions(Identity->NameSeed, Inventory);
+    if (!RollNpcPossessions(Roles, Identity->NameSeed, Inventory)) return nullptr;
     return &PersistentNPCRegistry->TemporaryNpcInventories.Add(EntityId, MoveTemp(Inventory));
 }
 
@@ -1417,7 +1419,6 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     CausalFabric = NewObject<UMythicCausalFabric>(this);
     CausalFabric->Initialize(Settings->FabricCapacity);
 
-    FactionConfig = Settings->FactionSettings.LoadSynchronous();
     if (FactionConfig) {
         FactionDB = NewObject<UMythicFactionDatabase>(this);
         FactionDB->Initialize(FactionConfig);

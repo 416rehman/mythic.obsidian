@@ -15,7 +15,6 @@
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
-#include "World/LivingWorld/Roles/RoleTypes.h"
 
 namespace {
 constexpr double DefaultSpawnDistance = 600.0;
@@ -32,11 +31,8 @@ void PrintPedSpawnHelp() {
 }
 
 void PrintPedSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
-    const auto *Settings = LivingWorld.GetSettings();
-    if (const auto *Roles = Settings ? Settings->RoleDatabase.Get() : nullptr) {
-        for (const auto &Role : Roles->Roles) {
-            UE_LOG(Myth, Display, TEXT("  role=%s"), *Role.RoleTag.ToString());
-        }
+    for (const auto& Role : LivingWorld.GetRoleCatalog().Rows) {
+        UE_LOG(Myth, Display, TEXT("  role=%s (%s)"), *Role.Archetype.RoleTag.ToString(), *Role.Archetype.DisplayName.ToString());
     }
     if (const auto *Factions = LivingWorld.GetFactionDatabase()) {
         Factions->ForEachAliveFaction([](FMythicFactionId, const FMythicFactionData &Faction) {

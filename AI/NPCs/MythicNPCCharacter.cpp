@@ -1904,12 +1904,10 @@ FMythicEmbodimentRole::FMythicEmbodimentRole(UMythicLivingWorldSubsystem &Living
 
     const auto *Resident = bGeneratedPerson && Registry ? Registry->FindNpcInventory(Identity.EntityId) : nullptr;
     const FGameplayTag ResidentRole = Resident ? Resident->RoleTag : Identity.RoleTag;
-    const auto *Settings = Living.GetSettings();
-    bEquipResident = bGeneratedPerson && (ResidentRole.MatchesTag(TAG_NPC_ROLE_GUARD)
-        || ResidentRole.MatchesTag(TAG_NPC_ROLE_SOLDIER));
+    const auto *Definition = bGeneratedPerson ? Living.GetRoleCatalog().Find(ResidentRole) : nullptr;
+    bEquipResident = Definition && Definition->Anchor == EMythicSpawnPointPurpose::Guard;
     bUnarmedCivilian = bGeneratedPerson && ResidentRole.IsValid() && !bEquipResident
-        && !ResidentRole.MatchesTag(TAG_NPC_ROLE_BANDIT)
-        && !(Settings && Settings->BanditRoleTag.IsValid() && ResidentRole.MatchesTag(Settings->BanditRoleTag));
+        && !(Definition && Definition->Anchor == EMythicSpawnPointPurpose::Enemy);
 }
 
 void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole) {
@@ -1965,7 +1963,7 @@ void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEn
             }
         }
         if (!InRole.bConditionOnly && InRole.bGeneratedPerson && UsesAmbientAppearance()) {
-            PrepareAmbientAppearance(*IdentityFrag);
+            PrepareAmbientAppearance(*IdentityFrag, InRole.bEquipResident);
         } else if (!InRole.bConditionOnly) {
             ApplyAppearanceFromIdentity(*IdentityFrag);
             USkeletalMeshComponent *BodyMesh = GetMesh();
@@ -2115,7 +2113,7 @@ bool AMythicNPCCharacter::ReleaseResidentInventory(bool bArchive) {
     return true;
 }
 
-void AMythicNPCCharacter::PrepareAmbientAppearance(const FMythicIdentityFragment &Identity) {
+void AMythicNPCCharacter::PrepareAmbientAppearance(const FMythicIdentityFragment &Identity, bool bUniformed) {
     bUsesPreparedAmbientBody = true;
     const UMythicAppearanceCatalog *Catalog = UMythicAppearanceCatalog::Get();
     FMythicAppearancePublicState State;
@@ -2130,7 +2128,6 @@ void AMythicNPCCharacter::PrepareAmbientAppearance(const FMythicIdentityFragment
         }
     }
     const bool bFemale = (Identity.DemographicFlags & (1u << 4)) != 0;
-    const bool bUniformed = Identity.RoleTag == TAG_NPC_ROLE_GUARD || Identity.RoleTag == TAG_NPC_ROLE_SOLDIER;
     bAmbientBodyRecipeInvalid = !Catalog || !GetMesh() || !GetMesh()->GetSkeletalMeshAsset()
         || !Catalog->ResolveAmbientOutfit(Identity.NameSeed, bFemale, bUniformed && !ResidentInventory, State, Equipment);
     if (bAmbientBodyRecipeInvalid) {

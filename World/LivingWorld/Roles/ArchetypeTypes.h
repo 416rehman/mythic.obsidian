@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
-#include "Engine/DataAsset.h"
 #include "Engine/DataTable.h"
 #include "ArchetypeTypes.generated.h"
 
@@ -15,8 +14,7 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicArchetypeRow : public FTableRowBase {
     GENERATED_BODY()
 
-    /** The role this archetype stamps onto FMythicIdentityFragment.RoleTag. Leaf name should preserve the substrings
-     *  Guard/Soldier/Merchant where relevant so NPCGenerator::GeneratePersonality role modifiers still fire. */
+    /** Unique registered key shared by the spawn resolver, Mass identity and persistent record. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Archetype", meta = (Categories = "NPC.Role"))
     FGameplayTag RoleTag;
 
@@ -79,8 +77,7 @@ struct MYTHIC_API FMythicArchetypeRow : public FTableRowBase {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Archetype|Location")
     bool bRequiresSettlement = false;
 
-    /** Faction-tag requirement (HasAny). Empty = any faction. A pre-filter mirroring the role-DB gate so a faction that
-     *  can't field this archetype never even draws it. */
+    /** Optional list of exact eligible factions. Enemy roles need one host to supply camp and ambush members. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Archetype|Requirements")
     FGameplayTagContainer RequiredFactionTags;
 
@@ -107,28 +104,3 @@ struct FMythicArchetypeContext {
 
     FMythicArchetypeContext();
 };
-
-
-UCLASS(BlueprintType)
-class MYTHIC_API UMythicArchetypeCatalog : public UDataAsset {
-    GENERATED_BODY()
-
-public:
-    /** All archetype rows in this catalog. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Archetypes")
-    TArray<FMythicArchetypeRow> Archetypes;
-
-    const FMythicArchetypeRow *FindByRole(const FGameplayTag &RoleTag) const {
-        for (const FMythicArchetypeRow &Row : Archetypes) {
-            if (Row.RoleTag.MatchesTagExact(RoleTag)) {
-                return &Row;
-            }
-        }
-        return nullptr;
-    }
-};
-
-
-namespace MythicArchetypeDefaults {
-    MYTHIC_API TConstArrayView<FMythicArchetypeRow> GetCodeDefaultArchetypes();
-}

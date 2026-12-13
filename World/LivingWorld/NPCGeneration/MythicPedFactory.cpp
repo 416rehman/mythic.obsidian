@@ -12,11 +12,11 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "Algo/BinarySearch.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Roles/ArchetypeTypes.h"
-#include "World/LivingWorld/Roles/RoleTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -26,12 +26,13 @@ constexpr float MinimumDebugPedSpacing = 250.0f;
 constexpr float DebugPedGap = 60.0f;
 
 FMassArchetypeHandle GetPedArchetype(FMassEntityManager &Manager, const UScriptStruct *PedFragment,
-    const UScriptStruct *PedTag, bool bDebug) {
+    const UScriptStruct *PedTag, EMythicPedProjection Projection) {
     const UScriptStruct *Composition[] = {
         FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(), PedFragment,
-        FMythicSignificanceFragment::StaticStruct(), PedTag, FMythicDebugPedTag::StaticStruct()
+        FMythicSignificanceFragment::StaticStruct(), PedTag,
+        Projection == EMythicPedProjection::Encounter ? FMythicEncounterEntityTag::StaticStruct() : FMythicDebugPedTag::StaticStruct()
     };
-    return Manager.CreateArchetype(MakeArrayView(Composition, UE_ARRAY_COUNT(Composition) - (bDebug ? 0 : 1)));
+    return Manager.CreateArchetype(MakeArrayView(Composition, UE_ARRAY_COUNT(Composition) - (Projection == EMythicPedProjection::Population ? 1 : 0)));
 }
 
 bool ResolvePedCell(const UMythicTerritoryGrid &Grid, const FVector &Location, FMythicCellCoord &OutCell) {
@@ -44,10 +45,6 @@ bool ResolvePedCell(const UMythicTerritoryGrid &Grid, const FVector &Location, F
     return FMath::Abs(Offset.X) <= HalfCell && FMath::Abs(Offset.Y) <= HalfCell;
 }
 
-bool RoleAllowsFaction(const FMythicRoleDefinition *Role, const FGameplayTag &Faction) {
-    return !Role || Role->RequiredFactionTags.IsEmpty() || Role->RequiredFactionTags.HasAny(FGameplayTagContainer(Faction));
-}
-
 TOptional<uint32> SeedForPed(TOptional<int32> Seed, int32 Index) {
     if (!Seed.IsSet()) {
         return {};
@@ -57,38 +54,39 @@ TOptional<uint32> SeedForPed(TOptional<int32> Seed, int32 Index) {
 }
 }
 
-void MythicPedFactory::CreateHumanoidEntities(FMassEntityManager &Manager, TConstArrayView<FMythicHumanoidPedData> Peds, bool bDebug) {
-    if (Peds.IsEmpty()) {
-        return;
-    }
+TArray<FMassEntityHandle> MythicPedFactory::CreateHumanoidEntities(FMassEntityManager& Manager, TConstArrayView<FMythicHumanoidPedData> Peds,
+    EMythicPedProjection Projection) {
+    if (Peds.IsEmpty()) return {};
     const FMassArchetypeHandle Archetype = GetPedArchetype(Manager, FMythicScheduleFragment::StaticStruct(),
-        FMythicNPCTag::StaticStruct(), bDebug);
+        FMythicNPCTag::StaticStruct(), Projection);
     TArray<FMassEntityHandle> Entities;
     const auto Creation = Manager.BatchCreateEntities(Archetype, Peds.Num(), Entities);
     for (int32 Index = 0; Index < Entities.Num(); ++Index) {
         Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entities[Index]) = Peds[Index].Identity;
         Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entities[Index]) = Peds[Index].Schedule;
     }
+    return Entities;
 }
 
-void MythicPedFactory::CreateCreatureEntities(FMassEntityManager &Manager, TConstArrayView<FMythicCreaturePedData> Peds, bool bDebug) {
-    if (Peds.IsEmpty()) {
-        return;
-    }
+TArray<FMassEntityHandle> MythicPedFactory::CreateCreatureEntities(FMassEntityManager& Manager, TConstArrayView<FMythicCreaturePedData> Peds,
+    EMythicPedProjection Projection) {
+    if (Peds.IsEmpty()) return {};
     const FMassArchetypeHandle Archetype = GetPedArchetype(Manager, FMythicCreatureFragment::StaticStruct(),
-        FMythicCreatureTag::StaticStruct(), bDebug);
+        FMythicCreatureTag::StaticStruct(), Projection);
     TArray<FMassEntityHandle> Entities;
     const auto Creation = Manager.BatchCreateEntities(Archetype, Peds.Num(), Entities);
     for (int32 Index = 0; Index < Entities.Num(); ++Index) {
         Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entities[Index]) = Peds[Index].Identity;
         Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Entities[Index]) = Peds[Index].Creature;
     }
+    return Entities;
 }
 
 bool MythicPedFactory::Resolve(const UMythicLivingWorldSubsystem& Living, const FMythicPedSpawnRequest& Request,
     FMythicCreaturePedData& Out) {
     Out = {};
-    if (Request.Count != 1 || Request.Role.IsValid() || Request.Faction.IsValid() || !Request.Species.IsValid()) return false;
+    if (Request.Count != 1 || Request.Role.IsValid() || Request.Faction.IsValid() || !Request.Species.IsValid()
+        || (Request.Purpose != EMythicPedPurpose::Ambient && Request.Purpose != EMythicPedPurpose::Ecology)) return false;
     const auto* Grid = Living.GetTerritoryGrid();
     const auto* Kind = Living.FindCreatureSpecies(Request.Species);
     if (!Kind || !Grid || !Grid->IsValidCoord(Request.Cell)) return false;
@@ -122,13 +120,6 @@ bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
     if (!Registry || !Living.IsSystemActive() || !Resolve(Living, Request, Out)) return false;
     return FMythicNPCGenerator::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::CreatureEcology,
         Out.Identity, false, SeedForPed(Request.Seed, 0));
-}
-
-FGameplayTag MythicPedFactory::ResolveGeneratedRole(TConstArrayView<FMythicArchetypeRow> Catalog, const UMythicRoleDatabase *RoleDB,
-    const FMythicArchetypeContext &Context, uint32 NameHash) {
-    const FMythicArchetypeRow *Chosen = nullptr;
-    const FGameplayTag Role = DeriveArchetype(Catalog, Context, NameHash, Chosen);
-    return RoleAllowsFaction(RoleDB ? RoleDB->FindRole(Role) : nullptr, Context.FactionTag) ? Role : TAG_NPC_ROLE_CIVILIAN;
 }
 
 FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FMythicPedSpawnRequest &Request) {
@@ -180,51 +171,14 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
         return Reject(TEXT("The LivingWorld settings have no humanoid body class."));
     }
 
-    FMythicFactionId Faction;
-    FMythicFactionData FactionData;
-    FMythicSettlementData Settlement;
-    FMythicArchetypeContext ArchetypeContext;
-    const UMythicRoleDatabase *RoleDB = nullptr;
-    TConstArrayView<FMythicArchetypeRow> Catalog;
+    FRoleBatch Draw;
     if (!Species) {
-        const bool bInSettlement = LivingWorld->CopySettlementAtCell(RequestCell, Settlement);
-        if (Request.Faction.IsValid()) {
-            if (!FactionDB->FindFactionByTag(Request.Faction, FactionData, &Faction)) {
-                return Reject(FString::Printf(TEXT("No LivingWorld faction for %s."), *Request.Faction.ToString()));
-            }
-        } else {
-            Faction = bInSettlement ? Settlement.GoverningFaction : Grid->GetDominantFaction(RequestCell);
-            if (Faction.IsValid()) {
-                FactionDB->GetFaction(Faction, FactionData);
-            }
+        FMythicPedSpawnRequest Anchor = Request;
+        Anchor.Cell = RequestCell;
+        if (!Resolve(*LivingWorld, Anchor, Draw)) {
+            return Reject(TEXT("No eligible authored role and faction at this location."));
         }
-
-        RoleDB = Settings->RoleDatabase.LoadSynchronous();
-        Catalog = MythicArchetypeDefaults::GetCodeDefaultArchetypes();
-        if (const UMythicArchetypeCatalog *Asset = Settings->ArchetypeCatalog.LoadSynchronous()) {
-            Catalog = Asset->Archetypes;
-        }
-        if (Request.Role.IsValid()) {
-            const auto *Role = RoleDB ? RoleDB->FindRole(Request.Role) : nullptr;
-            if (!Role && !Catalog.ContainsByPredicate([&Request](const FMythicArchetypeRow &Row) { return Row.RoleTag == Request.Role; })) {
-                return Reject(FString::Printf(TEXT("No authored NPC role for %s."), *Request.Role.ToString()));
-            }
-            if (!RoleAllowsFaction(Role, FactionData.FactionTag)) {
-                return Reject(FString::Printf(TEXT("%s is unavailable for the resolved faction."), *Request.Role.ToString()));
-            }
-        }
-        ArchetypeContext.WealthNorm = FMath::Clamp(FactionData.Reserves.Wealth / FMath::Max(1.0f, Settings->MaxReserve), 0.0f, 1.0f);
-        ArchetypeContext.Military = FMath::Clamp(FactionData.MilitaryStrength, 0.0f, 1.0f);
-        ArchetypeContext.Economy = ResolveEconomy(Settlement.Economy, FactionData.BaseProduction);
-        const UMythicClockSubsystem *Clock = World.GetSubsystem<UMythicClockSubsystem>();
-        if (!Clock) {
-            return Reject(TEXT("The world clock is unavailable."));
-        }
-        ArchetypeContext.DayFactor = Clock->GetDayFactor();
-        ArchetypeContext.FactionTag = FactionData.FactionTag;
-        ArchetypeContext.bWildernessContext = !bInSettlement;
     }
-
     const auto *Body = BodyClass ? Cast<AMythicNPCCharacter>(BodyClass->GetDefaultObject(false)) : nullptr;
     const UCapsuleComponent *Capsule = Body ? Body->GetCapsuleComponent() : nullptr;
     const double Spacing = Capsule ? FMath::Max(MinimumDebugPedSpacing, 2.0f * Capsule->GetScaledCapsuleRadius() + DebugPedGap)
@@ -255,25 +209,18 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
             FMythicCreaturePedData Ped;
             if (PrepareSpawn(*LivingWorld, Single, Ped)) Creatures.Add(MoveTemp(Ped));
         } else {
+            FMythicPedSpawnRequest Single = Request;
+            Single.Location = Location;
+            Single.Cell = Cell;
+            Single.Count = 1;
+            if (Seed.IsSet()) Single.Seed = static_cast<int32>(Seed.GetValue());
+            if ((Draw.Cell != Cell || Draw.Candidates.IsEmpty()) && !Resolve(*LivingWorld, Single, Draw)) continue;
             FMythicHumanoidPedData Ped;
-            Ped.Identity.Faction = Faction;
-            Ped.Identity.Cell = Cell;
-            if (!FMythicNPCGenerator::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::Runtime,
-                    Ped.Identity, FactionData.Population > 50 || !Faction.IsValid(), Seed)) {
-                continue;
-            }
-            ArchetypeContext.Biome = Grid->GetBiomeAtCell(Cell);
-            Ped.Identity.RoleTag = Request.Role.IsValid() ? Request.Role
-                : ResolveGeneratedRole(Catalog, RoleDB, ArchetypeContext, Ped.Identity.NameSeed);
-            Ped.Schedule.HomeCell = Cell;
-            Ped.Schedule.WorkCell = Cell;
-            Ped.Identity.SpawnOverridePos = Location;
-            Ped.Identity.bHasSpawnOverride = true;
-            Humanoids.Add(MoveTemp(Ped));
+            if (PrepareSpawn(*LivingWorld, Single, Draw, Ped)) Humanoids.Add(MoveTemp(Ped));
         }
     }
-    CreateHumanoidEntities(Manager, MakeArrayView(Humanoids), true);
-    CreateCreatureEntities(Manager, MakeArrayView(Creatures), true);
+    CreateHumanoidEntities(Manager, MakeArrayView(Humanoids), EMythicPedProjection::Debug);
+    CreateCreatureEntities(Manager, MakeArrayView(Creatures), EMythicPedProjection::Debug);
     const int32 Queued = Humanoids.Num() + Creatures.Num();
     return {Request.Count, Queued, Queued == Request.Count ? FString{} : FString(TEXT("Some requested anchors or identities were unavailable."))};
 }
@@ -307,23 +254,16 @@ EMythicSettlementEconomy MythicPedFactory::ResolveEconomy(
     return EMythicSettlementEconomy::Trade;
 }
 
-FGameplayTag MythicPedFactory::DeriveArchetype(
-    TConstArrayView<FMythicArchetypeRow> Catalog,
-    const FMythicArchetypeContext &Ctx,
-    uint32 NameHash,
-    const FMythicArchetypeRow *&OutChosen) {
-    OutChosen = nullptr;
+bool MythicPedFactory::FRoleBatch::Build(const FRoleCatalog& Roles, const FMythicArchetypeContext& Ctx,
+    EMythicSpawnPointPurpose Anchor, FGameplayTag Requested) {
+    Owner = nullptr;
+    Candidates.Reset(Roles.Rows.Num());
 
     const int32 EcoIdx = static_cast<int32>(Ctx.Economy);
     const int32 BiomeIdx = static_cast<int32>(Ctx.Biome);
 
     auto EffectiveWeight = [&Ctx, EcoIdx, BiomeIdx](const FMythicArchetypeRow &Row) -> float {
-        if (!Row.RequiredFactionTags.IsEmpty()) {
-            const FGameplayTagContainer FactionTagContainer(Ctx.FactionTag);
-            if (!Row.RequiredFactionTags.HasAny(FactionTagContainer)) {
-                return 0.0f;
-            }
-        }
+        if (!Row.RequiredFactionTags.IsEmpty() && !Row.RequiredFactionTags.HasTagExact(Ctx.FactionTag)) return 0.f;
         if (Ctx.bWildernessContext && (Row.bRequiresSettlement || !Row.bAllowedAlone)) {
             return 0.0f;
         }
@@ -355,36 +295,120 @@ FGameplayTag MythicPedFactory::DeriveArchetype(
         return FMath::Max(0.0f, W);
     };
 
-    float Total = 0.0f;
-    for (const FMythicArchetypeRow &Row : Catalog) {
-        Total += EffectiveWeight(Row);
+    float Total = 0.f;
+    for (const auto& Role : Roles.Rows) {
+        const auto& Row = Role.Archetype;
+        if (Requested.IsValid() && Row.RoleTag != Requested) continue;
+        if (Anchor == EMythicSpawnPointPurpose::Any
+            ? Role.Anchor == EMythicSpawnPointPurpose::Enemy : Role.Anchor != Anchor) continue;
+        const float Weight = EffectiveWeight(Row);
+        if (Weight <= 0.f) continue;
+        Total += Weight;
+        if (!FMath::IsFinite(Total)) {
+            Candidates.Reset();
+            return false;
+        }
+        Candidates.Add({Total, Row.RoleTag});
     }
+    return !Candidates.IsEmpty();
+}
 
-    if (Total <= UE_KINDA_SMALL_NUMBER) {
-        return TAG_NPC_ROLE_CIVILIAN;
-    }
-
+FGameplayTag MythicPedFactory::FRoleBatch::Select(uint32 NameHash) const {
+    if (Candidates.IsEmpty()) return {};
+    if (Candidates.Num() == 1) return Candidates[0].Role;
     const uint32 Seed = HashCombine(NameHash, 0x41726368u);
-    const float Roll = (static_cast<float>(Seed & 0xFFFFFFu) / 16777216.0f) * Total;
+    const float Roll = (static_cast<float>(Seed & 0xFFFFFFu) / 16777216.0f) * Candidates.Last().End;
+    const int32 Index = Algo::UpperBoundBy(Candidates, Roll, &FCandidate::End);
+    return Candidates[FMath::Min(Index, Candidates.Num() - 1)].Role;
+}
 
-    float Cumulative = 0.0f;
-    const FMythicArchetypeRow *Last = nullptr;
-    for (const FMythicArchetypeRow &Row : Catalog) {
-        const float W = EffectiveWeight(Row);
-        if (W <= 0.0f) {
-            continue;
-        }
-        Last = &Row;
-        Cumulative += W;
-        if (Roll < Cumulative) {
-            OutChosen = &Row;
-            return Row.RoleTag.IsValid() ? Row.RoleTag : TAG_NPC_ROLE_CIVILIAN;
-        }
+bool MythicPedFactory::Resolve(UMythicLivingWorldSubsystem& Living, const FMythicPedSpawnRequest& Request,
+    FRoleBatch& Out) {
+    Out.Owner = nullptr;
+    Out.Candidates.Reset();
+    const auto* Grid = Living.GetTerritoryGrid();
+    const auto* Settings = Living.GetSettings();
+    const auto* Factions = Living.GetFactionDatabase();
+    UWorld* World = Living.GetWorld();
+    const auto* Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    if (!Living.IsSystemActive() || !Grid || !Factions || !Settings || !Clock || !Grid->IsValidCoord(Request.Cell)
+        || Request.Purpose == EMythicPedPurpose::Ecology || Request.Species.IsValid() || Request.Count <= 0) return false;
+
+    const auto& Roles = Living.GetRoleCatalog();
+    const auto* Explicit = Roles.Find(Request.Role);
+    if (Request.Role.IsValid() && !Explicit) return false;
+    const bool bAmbient = Request.Purpose == EMythicPedPurpose::Ambient;
+    FMythicSettlementData Settlement;
+    const bool bInTown = Request.SettlementEconomy.IsSet() || (bAmbient && Living.CopySettlementAtCell(Request.Cell, Settlement));
+    const bool bHostile = Request.Purpose == EMythicPedPurpose::HostileCamp || Request.Purpose == EMythicPedPurpose::Ambush
+        || (bAmbient && (Explicit ? Explicit->Anchor == EMythicSpawnPointPurpose::Enemy : Settlement.bIsHostileCamp));
+    const auto Anchor = bHostile ? EMythicSpawnPointPurpose::Enemy : Request.Purpose == EMythicPedPurpose::Encounter
+        ? EMythicSpawnPointPurpose::Guard : EMythicSpawnPointPurpose::Any;
+
+    const UMythicFactionDatabase::FReadScope Published(*Factions);
+    const auto Wanted = bHostile ? Roles.EnemyFaction : Request.Faction;
+    if (bHostile && Request.Faction.IsValid() && Request.Faction != Wanted) return false;
+    Out.Faction = Wanted.IsValid() ? Factions->FindFactionId(Wanted)
+        : bInTown ? Settlement.GoverningFaction : Grid->GetDominantFaction(Request.Cell);
+    const auto* Source = Published.Find(Out.Faction);
+    if ((Wanted.IsValid() && (!Source || Source->FactionTag != Wanted)) || (Source && !Source->bAlive)
+        || (!Source && !bAmbient)) return false;
+
+    Out.Purpose = Request.Purpose;
+    Out.Cell = Request.Cell;
+    Out.bCivilianPopulation = !bHostile && (!Source || Source->bHasCivilianPopulation);
+    FMythicArchetypeContext Context;
+    Context.Biome = Grid->GetBiomeAtCell(Request.Cell);
+    Context.DayFactor = Clock->GetDayFactor();
+    Context.bWildernessContext = !bInTown;
+    Context.Economy = Request.SettlementEconomy.Get(Settlement.Economy);
+    if (Source) {
+        Context.FactionTag = Source->FactionTag;
+        Context.WealthNorm = FMath::Clamp(Source->Reserves.Wealth / FMath::Max(1.f, Settings->MaxReserve), 0.f, 1.f);
+        Context.Military = FMath::Clamp(Source->MilitaryStrength, 0.f, 1.f);
+        Context.Economy = ResolveEconomy(Context.Economy, Source->BaseProduction);
+    }
+    if (!Out.Build(Roles, Context, Anchor, Request.Role)) return false;
+    Out.RequestedRole = Request.Role;
+    Out.RequestedFaction = Request.Faction;
+    Out.SettlementEconomy = Request.SettlementEconomy;
+    Out.Owner = &Roles;
+    return true;
+}
+
+bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const FMythicPedSpawnRequest& Request,
+    const FRoleBatch& Batch, FMythicHumanoidPedData& Out) {
+    Out = {};
+    auto* Registry = Living.GetPersistentNPCRegistry();
+    if (!Registry || !Living.IsSystemActive() || Batch.Owner != &Living.GetRoleCatalog() || Batch.Candidates.IsEmpty()
+        || Request.Purpose != Batch.Purpose || Request.Role != Batch.RequestedRole || Request.Faction != Batch.RequestedFaction
+        || Request.SettlementEconomy != Batch.SettlementEconomy || Request.Count != 1
+        || Request.Cell != Batch.Cell || Request.Species.IsValid() || Request.Location.ContainsNaN()) return false;
+
+    EMythicEntityIdentityProvenance Provenance;
+    switch (Batch.Purpose) {
+    case EMythicPedPurpose::Resident:
+    case EMythicPedPurpose::HostileCamp:
+        Provenance = EMythicEntityIdentityProvenance::SettlementPopulation;
+        break;
+    case EMythicPedPurpose::Ambient:
+        Provenance = EMythicEntityIdentityProvenance::Runtime;
+        Out.Identity.SpawnOverridePos = Request.Location;
+        Out.Identity.bHasSpawnOverride = true;
+        break;
+    case EMythicPedPurpose::Encounter:
+    case EMythicPedPurpose::Ambush:
+        Provenance = EMythicEntityIdentityProvenance::Encounter;
+        break;
+    default:
+        return false;
     }
 
-    if (Last) {
-        OutChosen = Last;
-        return Last->RoleTag.IsValid() ? Last->RoleTag : TAG_NPC_ROLE_CIVILIAN;
-    }
-    return TAG_NPC_ROLE_CIVILIAN;
+    Out.Identity.Cell = Batch.Cell;
+    Out.Identity.Faction = Batch.Faction;
+    if (!FMythicNPCGenerator::CreateGeneratedIdentity(*Registry, Provenance, Out.Identity,
+            Batch.bCivilianPopulation, SeedForPed(Request.Seed, 0))) return false;
+    Out.Identity.RoleTag = Batch.Select(Out.Identity.NameSeed);
+    Out.Schedule.HomeCell = Out.Schedule.WorkCell = Batch.Cell;
+    return true;
 }

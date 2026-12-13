@@ -34,7 +34,7 @@ bool ProfileDeathFilters(FAutomationTestBase& Test, UWorld& World, UMythicLiving
         if (!MythicPedFactory::PrepareSpawn(Living, Request, Hunters.AddDefaulted_GetRef())) return false;
     }
     // Keep this batch distinct from the world's other wildlife while measuring the same fragments.
-    MythicPedFactory::CreateCreatureEntities(Manager, Hunters, true);
+    MythicPedFactory::CreateCreatureEntities(Manager, Hunters, EMythicPedProjection::Debug);
     FMassEntityQuery All(Manager.AsShared()), Alive(Manager.AsShared());
     for (auto* Query : {&All, &Alive}) {
         Query->AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);

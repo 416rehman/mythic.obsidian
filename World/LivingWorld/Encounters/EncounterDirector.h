@@ -52,7 +52,7 @@ private:
 
     FMythicPartyReputation ComputePartyReputation(const FMythicCellCoord &Cell) const;
 
-    void SpawnEncounter(const FMythicEncounterTemplate &Template, const FMythicCellCoord &Cell, FMythicFactionId Faction);
+    bool SpawnEncounter(const FMythicEncounterTemplate &Template, const FMythicCellCoord &Cell, FMythicFactionId Faction);
 
     void UpdateActiveEncounters();
 

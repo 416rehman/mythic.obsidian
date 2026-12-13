@@ -34,6 +34,22 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("The shipped tables include both ecology and presentation"), !Catalog.Wild.IsEmpty()
         && !Catalog.Domestic.IsEmpty() && Catalog.PresentationRows > 0 && Catalog.Providers > 0)) return false;
 
+    const auto* Factions = Settings->FactionSettings.LoadSynchronous();
+    const auto Roles = LoadRoles(Factions, EAudit::LoadAssets);
+    AddInfo(Roles.Report());
+    for (const auto& Error : Roles.Errors) AddError(Error);
+    if (!Roles.Errors.IsEmpty() || !Factions) return false;
+    TestEqual(TEXT("Every registered key has an asset"), Roles.RoleKeys, Roles.Definitions);
+    TestEqual(TEXT("Every authored role reaches a live selector"), Roles.Definitions, Roles.Rows.Num());
+    TestTrue(TEXT("Actual possessions resolve through Itemization"), Roles.Possessions >= Roles.ItemAssets.Num()
+        && !Roles.ItemAssets.IsEmpty());
+    auto* BrokenFactions = DuplicateObject<UMythicFactionDatabaseSettings>(Factions, GetTransientPackage());
+    BrokenFactions->InitialFactions.RemoveAll([&](const auto& Faction) {
+        return Faction.FactionTag == Roles.EnemyFaction;
+    });
+    TestFalse(TEXT("An authored enemy with a missing host fails validation"),
+        LoadRoles(BrokenFactions, EAudit::References).Errors.IsEmpty());
+
     // Break links only on transient copies. Each fault must fail the same compiler used at startup.
     auto* Changed = DuplicateObject<UDataTable>(Presentations, GetTransientPackage());
     const auto Key = Changed->GetRowNames()[0];
@@ -78,6 +94,42 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
     if (!Registry || !Grid || !Kinds) return false;
     const FMythicCellCoord Cell = Grid->WorldToCell(FVector::ZeroVector);
     const FVector Location = Grid->CellToWorld(Cell);
+    const auto& Catalog = Living->GetRoleCatalog();
+    FMythicPedSpawnRequest RoleRequest;
+    RoleRequest.Purpose = EMythicPedPurpose::HostileCamp;
+    RoleRequest.Cell = Cell;
+    RoleRequest.Location = Location;
+    RoleRequest.Seed = static_cast<int32>(GetTypeHash(Catalog.EnemyFaction));
+    RoleRequest.SettlementEconomy = EMythicSettlementEconomy::Generic;
+    MythicPedFactory::FRoleBatch Batch;
+    FMythicHumanoidPedData Camp;
+    const int32 BeforeRequest = Registry->GetIdentityCount();
+    if (!TestTrue(TEXT("A camp resolves the authored host"), MythicPedFactory::Resolve(*Living, RoleRequest, Batch))) return false;
+    TestEqual(TEXT("Preparing a draw issues no record"), Registry->GetIdentityCount(), BeforeRequest);
+    if (!TestTrue(TEXT("Authority issues the camp identity"), MythicPedFactory::PrepareSpawn(*Living, RoleRequest, Batch, Camp))) return false;
+    const auto* CampRole = Catalog.Find(Camp.Identity.RoleTag);
+    TestTrue(TEXT("Camp identity has an enemy role with a living host"),
+        CampRole && CampRole->Anchor == EMythicSpawnPointPurpose::Enemy && Camp.Identity.Faction.IsValid());
+    RoleRequest.SettlementEconomy.Reset();
+    for (auto Purpose : {EMythicPedPurpose::Ambush, EMythicPedPurpose::Ambient}) {
+        RoleRequest.Purpose = Purpose;
+        if (Purpose == EMythicPedPurpose::Ambient) RoleRequest.Role = Camp.Identity.RoleTag;
+        FMythicHumanoidPedData Other;
+        if (!MythicPedFactory::Resolve(*Living, RoleRequest, Batch)
+            || !MythicPedFactory::PrepareSpawn(*Living, RoleRequest, Batch, Other)) return false;
+        TestTrue(TEXT("One authored hostile identity policy for camps, ambushes and explicit ambient requests"),
+            Camp.Identity.EntityId != Other.Identity.EntityId && Camp.Identity.RoleTag == Other.Identity.RoleTag
+            && Camp.Identity.Faction == Other.Identity.Faction && Camp.Identity.NameSeed == Other.Identity.NameSeed
+            && Camp.Identity.VisualArchetype == Other.Identity.VisualArchetype
+            && Camp.Identity.DemographicFlags == Other.Identity.DemographicFlags);
+    }
+    const int32 BeforeInvalid = Registry->GetIdentityCount();
+    RoleRequest.Role = Catalog.EnemyFaction;
+    TestFalse(TEXT("An unrelated registered tag cannot become a role"), MythicPedFactory::Resolve(*Living, RoleRequest, Batch));
+    TestFalse(TEXT("A rejected request cannot reuse the previous batch"),
+        MythicPedFactory::PrepareSpawn(*Living, RoleRequest, Batch, Camp));
+    TestEqual(TEXT("Invalid requests cannot leave orphan records"), Registry->GetIdentityCount(), BeforeInvalid);
+
     TArray<FMythicCreaturePedData> Natural;
     TMap<uint8, int32> ByKind;
     int32 ExpectedDebug = 0;

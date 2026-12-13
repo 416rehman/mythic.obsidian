@@ -655,7 +655,7 @@ private:
     UFUNCTION()
     void OnRep_UsesPreparedAmbientBody();
 
-    void PrepareAmbientAppearance(const FMythicIdentityFragment &Identity);
+    void PrepareAmbientAppearance(const FMythicIdentityFragment &Identity, bool bUniformed);
     void ClearAmbientAppearance();
     void PrepareResidentInventory(const FMythicResidentRecord &Resident);
     bool ReleaseResidentInventory(bool bArchive);

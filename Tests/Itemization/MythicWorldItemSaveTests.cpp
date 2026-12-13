@@ -12,10 +12,10 @@
 #include "Itemization/MythicLootSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Subsystem/SaveSystem/World/SavedWorldActor.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace {
 void CheckItemFrame(FAutomationTestBase &Test, AMythicWorldItem &Source, AMythicWorldItem &Other) {
@@ -128,9 +128,10 @@ class FWaitForWorldItemData final : public IAutomationLatentCommand {
         World->InitializeActorsForPlay(FURL());
         auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
         auto *Loot = Game->GetSubsystem<UMythicLootManagerSubsystem>();
-        const auto &Possessions = GetDefault<UMythicDeveloperSettings>()->ResidentPossessions;
-        if (!Test.TestTrue(TEXT("shipped items and owners are available"), Clock && Loot && !Possessions.IsEmpty())) return;
-        auto *Definition = Possessions[0].Item.LoadSynchronous();
+        const auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+        if (!Test.TestTrue(TEXT("shipped items and owners are available"),
+                Clock && Loot && Living && !Living->GetRoleCatalog().ItemAssets.IsEmpty())) return;
+        auto *Definition = Cast<UItemDefinition>(Living->GetRoleCatalog().ItemAssets[0].ResolveObject());
         if (!Test.TestNotNull(TEXT("a resident item is preloaded"), Definition)) return;
         auto *Controller = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
         auto *Player = World->SpawnActor<AMythicPlayerState>();

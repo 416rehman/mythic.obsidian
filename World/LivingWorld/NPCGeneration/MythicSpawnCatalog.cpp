@@ -4,7 +4,11 @@
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/AssetManager.h"
+#include "GameplayTagsManager.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Engine/DataTable.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
@@ -12,6 +16,106 @@
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 
 namespace MythicPedFactory {
+FString FRoleCatalog::Report() const {
+    return FString::Printf(TEXT("Role catalog: %d/%d registered roles, %d definitions, %d possessions, %d distinct items, %d errors."),
+        ByTag.Num(), RoleKeys, Definitions, Possessions, ItemAssets.Num(), Errors.Num());
+}
+
+FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, EAudit Audit) {
+    FRoleCatalog Catalog;
+    auto* Manager = UAssetManager::GetIfInitialized();
+    if (!Manager || !Factions || Factions->InitialFactions.IsEmpty()) {
+        Catalog.Errors.Add(TEXT("Role selection requires the Asset Manager and authored factions."));
+        return Catalog;
+    }
+    TSet<FGameplayTag> FactionTags;
+    for (const auto& Faction : Factions->InitialFactions) {
+        if (!Faction.FactionTag.IsValid() || FactionTags.Contains(Faction.FactionTag)) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Invalid or duplicate role faction %s."), *Faction.FactionTag.ToString()));
+        }
+        FactionTags.Add(Faction.FactionTag);
+    }
+
+    TArray<FPrimaryAssetId> Keys;
+    Manager->GetPrimaryAssetIdList(UMythicNpcRoleDefinition::PrimaryAssetType, Keys);
+    // Registry enumeration order differs between the editor and cooked builds. The draw must only depend on the seed.
+    Keys.Sort([](const FPrimaryAssetId& A, const FPrimaryAssetId& B) { return A.LexicalLess(B); });
+    Catalog.Definitions = Keys.Num();
+    Catalog.Rows.Reserve(Keys.Num());
+    Catalog.ByTag.Reserve(Keys.Num());
+    bool bCivilian = false;
+    bool bGuard = false;
+    for (const auto& Key : Keys) {
+        const FSoftObjectPath Path = Manager->GetPrimaryAssetPath(Key);
+        const auto* Asset = Cast<UMythicNpcRoleDefinition>(Path.TryLoad());
+        if (!Asset || Asset->GetPrimaryAssetId() != Key || FSoftObjectPath(Asset) != Path) {
+            Catalog.Errors.Add(FString::Printf(TEXT("%s has no matching definition at %s."), *Key.ToString(), *Path.ToString()));
+            continue;
+        }
+        const int32 Before = Catalog.Errors.Num();
+        Asset->Validate(Catalog.Errors, Audit == EAudit::LoadAssets);
+        const auto& Row = Asset->Archetype;
+        for (FGameplayTag Faction : Row.RequiredFactionTags) {
+            if (!FactionTags.Contains(Faction)) {
+                Catalog.Errors.Add(FString::Printf(TEXT("%s requires missing faction %s."), *Key.ToString(), *Faction.ToString()));
+            }
+        }
+        if (Catalog.Errors.Num() != Before) continue;
+        if (Row.BaseWeight == 0.f || (Row.DayWeight == 0.f && Row.NightWeight == 0.f)
+            || (Row.BiomeWeights.Num() == MythicBiomeCount && !Row.BiomeWeights.ContainsByPredicate([](float W) { return W > 0.f; }))
+            || (Row.EconomyWeights.Num() == static_cast<int32>(EMythicSettlementEconomy::COUNT)
+                && !Row.EconomyWeights.ContainsByPredicate([](float W) { return W > 0.f; }))) {
+            Catalog.Errors.Add(FString::Printf(TEXT("%s cannot be selected by any spawn request."), *Key.ToString()));
+            continue;
+        }
+        if (Asset->AnchorPurpose == EMythicSpawnPointPurpose::Enemy) {
+            const FGameplayTag Host = Row.RequiredFactionTags.First();
+            if (Catalog.EnemyFaction.IsValid() && Catalog.EnemyFaction != Host) {
+                Catalog.Errors.Add(FString::Printf(TEXT("Ambiguous hostile camp faction on %s."), *Key.ToString()));
+                continue;
+            }
+            Catalog.EnemyFaction = Host;
+        } else if (!Row.bRequiresSettlement && Row.bAllowedAlone && Row.RequiredFactionTags.IsEmpty()) {
+            bCivilian |= Asset->AnchorPurpose == EMythicSpawnPointPurpose::Civilian;
+            bGuard |= Asset->AnchorPurpose == EMythicSpawnPointPurpose::Guard;
+        }
+        Catalog.ByTag.Add(Row.RoleTag, Catalog.Rows.Num());
+        FRole& Role = Catalog.Rows.AddDefaulted_GetRef();
+        Role.Archetype = Row;
+        Role.Anchor = Asset->AnchorPurpose;
+        Role.Possessions = Asset->Possessions;
+        Catalog.Possessions += Role.Possessions.Num();
+        for (const auto& Rule : Role.Possessions) Catalog.ItemAssets.AddUnique(Rule.Item.ToSoftObjectPath());
+    }
+
+    if (!bCivilian || !bGuard || !Catalog.EnemyFaction.IsValid()) {
+        Catalog.Errors.Add(TEXT("Missing ambient, guard or hostile camp role."));
+    }
+    const auto Registered = UGameplayTagsManager::Get().RequestGameplayTagChildrenInDictionary(TAG_NPC_ROLE);
+    Catalog.RoleKeys = Registered.Num();
+    for (FGameplayTag Role : Registered) {
+        if (!Catalog.ByTag.Contains(Role)) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Role key %s has no usable definition."), *Role.ToString()));
+        }
+    }
+    if (Audit == EAudit::LoadAssets) {
+        // Asset Manager exposes one path per key. Search by class too so duplicate and out-of-scan assets cannot hide.
+        TArray<FAssetData> Authored;
+        auto& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+        Registry.GetAssetsByClass(UMythicNpcRoleDefinition::StaticClass()->GetClassPathName(), Authored, true);
+        for (const FAssetData& Data : Authored) {
+            const auto Path = Data.GetSoftObjectPath();
+            const auto Key = Manager->GetPrimaryAssetIdForPath(Path);
+            if (Key.PrimaryAssetType != UMythicNpcRoleDefinition::PrimaryAssetType || Manager->GetPrimaryAssetPath(Key) != Path) {
+                Catalog.Errors.Add(FString::Printf(TEXT("Unreachable or duplicate role asset %s."), *Path.ToString()));
+            }
+        }
+        if (Authored.Num() != Keys.Num()) Catalog.Errors.Add(TEXT("Registered and authored role counts differ."));
+        Catalog.Definitions = Authored.Num();
+    }
+    return Catalog;
+}
+
 FString FSpawnCatalog::Report() const {
     int32 Reachable = Domestic.Num();
     for (const auto& Pair : Wild) Reachable += Pair.Value.Num();

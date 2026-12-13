@@ -37,26 +37,6 @@ class UMythicSkillDefinition;
 class UMythicAbilityCameraDefinition;
 
 USTRUCT(BlueprintType)
-struct FMythicResidentPossessionRule {
-    GENERATED_BODY()
-
-    UPROPERTY(EditAnywhere, Category = "Possessions", meta = (Categories = "NPC.Role"))
-    FGameplayTag Role;
-
-    UPROPERTY(EditAnywhere, Category = "Possessions")
-    TSoftObjectPtr<UItemDefinition> Item;
-
-    UPROPERTY(EditAnywhere, Category = "Possessions", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float Chance = 1.0f;
-
-    UPROPERTY(EditAnywhere, Category = "Possessions", meta = (ClampMin = "1", ClampMax = "64"))
-    int32 MinQuantity = 1;
-
-    UPROPERTY(EditAnywhere, Category = "Possessions", meta = (ClampMin = "1", ClampMax = "64"))
-    int32 MaxQuantity = 1;
-};
-
-USTRUCT(BlueprintType)
 struct FMythicFactionRecognitionRule {
     GENERATED_BODY()
 
@@ -132,10 +112,6 @@ public:
     /** Predation, threat and competition between species. Replaces the legacy aggression table entry for each pair it matches. */
     UPROPERTY(config, EditAnywhere, Category = "Living World|Creature Ecology")
     TArray<FMythicCreatureInteractionRule> CreatureInteractionRules;
-
-    /** Starting possessions assigned once when LivingWorld establishes a resident. */
-    UPROPERTY(config, EditAnywhere, Category = "Living World|Residents")
-    TArray<FMythicResidentPossessionRule> ResidentPossessions;
 
     /** Faction responses to confirmed events. Rules use exact faction and event tags. */
     UPROPERTY(config, EditAnywhere, Category = "Living World|Faction Recognition")

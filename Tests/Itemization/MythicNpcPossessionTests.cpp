@@ -25,10 +25,8 @@
 #include "Itemization/Loot/MythicWorldItem.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Mass/MythicMassSignals.h"
-#include "Mass/Tags/MythicMassTags.h"
-#include "MassEntityQuery.h"
+#include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
-#include "MassExecutionContext.h"
 #include "Player/MythicPlayerController.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -38,7 +36,6 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
-#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -129,25 +126,19 @@ struct FGuard {
         auto *Mass = Living.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
         auto *Class = Living.GetSettings()->EmbodiedNPCClass.LoadSynchronous();
         if (!Mass || !Class) return nullptr;
-        auto &Identity = Ped.Identity;
-        Identity.Cell = Living.GetTerritoryGrid()->WorldToCell(Location);
-        if (!FMythicNPCGenerator::CreateGeneratedIdentity(*Living.GetPersistentNPCRegistry(),
-                EMythicEntityIdentityProvenance::Runtime, Identity, false)) return nullptr;
-        Identity.RoleTag = TAG_NPC_ROLE_GUARD;
-        Ped.Schedule.HomeCell = Ped.Schedule.WorkCell = Identity.Cell;
+        FMythicPedSpawnRequest Request;
+        Request.Location = Location;
+        Request.Cell = Living.GetTerritoryGrid()->WorldToCell(Location);
+        Request.Role = TAG_NPC_ROLE_GUARD;
+        MythicPedFactory::FRoleBatch Batch;
+        if (!MythicPedFactory::Resolve(Living, Request, Batch)
+            || !MythicPedFactory::PrepareSpawn(Living, Request, Batch, Ped)) return nullptr;
+
         auto &Manager = Mass->GetMutableEntityManager();
-        MythicPedFactory::CreateHumanoidEntities(Manager, MakeArrayView(&Ped, 1), true);
-        FMassEntityQuery Query(Manager.AsShared());
-        Query.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-        Query.AddTagRequirement<FMythicDebugPedTag>(EMassFragmentPresence::All);
-        FMassExecutionContext Context(Manager);
-        Query.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
-            const auto Rows = Chunk.GetFragmentView<FMythicIdentityFragment>();
-            for (int32 Index = 0; Index < Rows.Num(); ++Index) {
-                if (Rows[Index].EntityId == Identity.EntityId) Entity = Chunk.GetEntity(Index);
-            }
-        });
-        if (!Manager.IsEntityValid(Entity)) return nullptr;
+        const auto Created = MythicPedFactory::CreateHumanoidEntities(
+            Manager, MakeArrayView(&Ped, 1), EMythicPedProjection::Debug);
+        if (Created.Num() != 1 || !Manager.IsEntityValid(Created[0])) return nullptr;
+        Entity = Created[0];
         Actor = Living.AcquireEmbodiedActor(Entity, Class, Location, FRotator::ZeroRotator);
         if (!Actor) return nullptr;
         return Actor->GetEquipmentInventory();

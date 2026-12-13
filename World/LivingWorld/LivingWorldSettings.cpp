@@ -16,6 +16,10 @@ EDataValidationResult UMythicLivingWorldSettings::IsDataValid(FDataValidationCon
     Context.AddMessage(EMessageSeverity::Info, FText::FromString(Catalog.Report()));
     for (const auto& Error : Catalog.Errors) Context.AddError(FText::FromString(Error));
     if (!Catalog.Errors.IsEmpty()) Result = EDataValidationResult::Invalid;
+    const auto Roles = MythicPedFactory::LoadRoles(FactionSettings.LoadSynchronous(), MythicPedFactory::EAudit::LoadAssets);
+    Context.AddMessage(EMessageSeverity::Info, FText::FromString(Roles.Report()));
+    for (const auto& Error : Roles.Errors) Context.AddError(FText::FromString(Error));
+    if (!Roles.Errors.IsEmpty()) Result = EDataValidationResult::Invalid;
     // Bodies past the crowd limit get no avoidance, and Detour logs a failure for each one.
     const FIntProperty* MaxAgentsProperty = FindFProperty<FIntProperty>(UCrowdManager::StaticClass(), TEXT("MaxAgents"));
     if (!MaxAgentsProperty) {

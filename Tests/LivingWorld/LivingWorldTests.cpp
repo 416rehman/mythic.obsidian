@@ -35,6 +35,8 @@
 #include "Mass/Processors/CreatureEcologyProcessor.h"
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
 #include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Roles/ArchetypeTypes.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
@@ -1860,37 +1862,39 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
-    using P = UMythicPopulationSpawnerProcessor;
+    using namespace MythicPedFactory;
 
     {
         FMythicResourceStock Prod; Prod.Food = 5.0f;
         TestEqual(TEXT("authored Trade overrides derived"),
-                  (int32)P::ResolveEconomy(EMythicSettlementEconomy::Trade, Prod), (int32)EMythicSettlementEconomy::Trade);
+                  (int32)ResolveEconomy(EMythicSettlementEconomy::Trade, Prod), (int32)EMythicSettlementEconomy::Trade);
 
         FMythicResourceStock Farm; Farm.Food = 1.0f; Farm.Materials = 0.3f;
         TestEqual(TEXT("Food-dominant → Farming"),
-                  (int32)P::ResolveEconomy(EMythicSettlementEconomy::Generic, Farm), (int32)EMythicSettlementEconomy::Farming);
+                  (int32)ResolveEconomy(EMythicSettlementEconomy::Generic, Farm), (int32)EMythicSettlementEconomy::Farming);
 
         FMythicResourceStock Mine; Mine.Materials = 1.0f; Mine.Food = 0.2f;
         TestEqual(TEXT("Materials-dominant → Mining"),
-                  (int32)P::ResolveEconomy(EMythicSettlementEconomy::Generic, Mine), (int32)EMythicSettlementEconomy::Mining);
+                  (int32)ResolveEconomy(EMythicSettlementEconomy::Generic, Mine), (int32)EMythicSettlementEconomy::Mining);
 
         FMythicResourceStock Arms; Arms.Arms = 1.0f; Arms.Food = 0.5f;
         TestEqual(TEXT("Arms-dominant → Military"),
-                  (int32)P::ResolveEconomy(EMythicSettlementEconomy::Generic, Arms), (int32)EMythicSettlementEconomy::Military);
+                  (int32)ResolveEconomy(EMythicSettlementEconomy::Generic, Arms), (int32)EMythicSettlementEconomy::Military);
 
         FMythicResourceStock Coin; Coin.Wealth = 1.0f;
         TestEqual(TEXT("Wealth-dominant → Trade"),
-                  (int32)P::ResolveEconomy(EMythicSettlementEconomy::Generic, Coin), (int32)EMythicSettlementEconomy::Trade);
+                  (int32)ResolveEconomy(EMythicSettlementEconomy::Generic, Coin), (int32)EMythicSettlementEconomy::Trade);
 
         FMythicResourceStock Empty;
         TestEqual(TEXT("all-zero production → Generic"),
-                  (int32)P::ResolveEconomy(EMythicSettlementEconomy::Generic, Empty), (int32)EMythicSettlementEconomy::Generic);
+                  (int32)ResolveEconomy(EMythicSettlementEconomy::Generic, Empty), (int32)EMythicSettlementEconomy::Generic);
     }
 
     {
-        const TConstArrayView<FMythicArchetypeRow> Catalog = MythicArchetypeDefaults::GetCodeDefaultArchetypes();
-        TestTrue(TEXT("code-default catalog is non-empty"), Catalog.Num() > 0);
+        auto* Settings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
+        const auto Catalog = LoadRoles(Settings ? Settings->FactionSettings.LoadSynchronous() : nullptr, EAudit::References);
+        if (!TestTrue(TEXT("Shipped role keys resolve"), Catalog.Errors.IsEmpty() && !Catalog.Rows.IsEmpty())) return false;
+        FRoleBatch Draw;
 
         auto MakeCtx = [](EMythicSettlementEconomy Eco, float Wealth, float Military) {
             FMythicArchetypeContext Ctx;
@@ -1905,28 +1909,25 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
 
         {
             FMythicArchetypeContext Ctx = MakeCtx(EMythicSettlementEconomy::Farming, 0.5f, 0.0f);
-            const FMythicArchetypeRow *RA = nullptr; const FMythicArchetypeRow *RB = nullptr;
-            const FGameplayTag A = P::DeriveArchetype(Catalog, Ctx, 12345u, RA);
-            const FGameplayTag B = P::DeriveArchetype(Catalog, Ctx, 12345u, RB);
+            if (!Draw.Build(Catalog, Ctx, EMythicSpawnPointPurpose::Any)) return false;
+            const FGameplayTag A = Draw.Select(12345u);
+            const FGameplayTag B = Draw.Select(12345u);
             TestEqual(TEXT("DeriveArchetype is deterministic"), A, B);
             TestTrue(TEXT("DeriveArchetype returns a valid role"), A.IsValid());
         }
 
         {
             FMythicArchetypeContext Ctx = MakeCtx(EMythicSettlementEconomy::Generic, 0.5f, 0.0f);
-            FMythicArchetypeRow Sentinel;
-            const FMythicArchetypeRow *Chosen = &Sentinel;
-            const FGameplayTag R = P::DeriveArchetype(TConstArrayView<FMythicArchetypeRow>(), Ctx, 777u, Chosen);
-            TestTrue(TEXT("empty catalog → Civilian fallback"), R == TAG_NPC_ROLE_CIVILIAN);
-            TestNull(TEXT("empty catalog → null OutChosen"), Chosen);
+            TestFalse(TEXT("An empty catalog cannot produce any role"), Draw.Build({}, Ctx, EMythicSpawnPointPurpose::Any));
+            TestFalse(TEXT("A failed rebuild clears previous choices"), Draw.Select(777u).IsValid());
         }
 
         {
             FMythicArchetypeContext Ctx = MakeCtx(EMythicSettlementEconomy::Farming, 0.4f, 0.0f);
+            if (!Draw.Build(Catalog, Ctx, EMythicSpawnPointPurpose::Any)) return false;
             int32 Farmers = 0; int32 Soldiers = 0; const int32 Samples = 2000;
             for (int32 i = 0; i < Samples; ++i) {
-                const FMythicArchetypeRow *Chosen = nullptr;
-                const FGameplayTag R = P::DeriveArchetype(Catalog, Ctx, (uint32)(i + 1) * 2654435761u, Chosen);
+                const FGameplayTag R = Draw.Select((uint32)(i + 1) * 2654435761u);
                 if (R == TAG_NPC_ROLE_FARMER) { ++Farmers; }
                 if (R == TAG_NPC_ROLE_SOLDIER || R == TAG_NPC_ROLE_GUARD) { ++Soldiers; }
             }
@@ -1936,10 +1937,10 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
 
         {
             FMythicArchetypeContext Ctx = MakeCtx(EMythicSettlementEconomy::Military, 0.5f, 1.0f);
+            if (!Draw.Build(Catalog, Ctx, EMythicSpawnPointPurpose::Any)) return false;
             int32 Armed = 0; const int32 Samples = 2000;
             for (int32 i = 0; i < Samples; ++i) {
-                const FMythicArchetypeRow *Chosen = nullptr;
-                const FGameplayTag R = P::DeriveArchetype(Catalog, Ctx, (uint32)(i + 1) * 2246822519u, Chosen);
+                const FGameplayTag R = Draw.Select((uint32)(i + 1) * 2246822519u);
                 if (R == TAG_NPC_ROLE_SOLDIER || R == TAG_NPC_ROLE_GUARD) { ++Armed; }
             }
             TestTrue(TEXT("strong military fortress → armed majority"), Armed > Samples / 2);
@@ -1948,11 +1949,14 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
         {
             FMythicArchetypeContext Poor = MakeCtx(EMythicSettlementEconomy::Generic, 0.0f, 0.0f);
             FMythicArchetypeContext Rich = MakeCtx(EMythicSettlementEconomy::Generic, 1.0f, 0.0f);
+            FRoleBatch RichDraw;
+            if (!Draw.Build(Catalog, Poor, EMythicSpawnPointPurpose::Any)
+                || !RichDraw.Build(Catalog, Rich, EMythicSpawnPointPurpose::Any)) return false;
             int32 PoorBeggars = 0; int32 RichBeggars = 0; const int32 Samples = 2000;
             for (int32 i = 0; i < Samples; ++i) {
-                const FMythicArchetypeRow *C1 = nullptr; const FMythicArchetypeRow *C2 = nullptr;
-                if (P::DeriveArchetype(Catalog, Poor, (uint32)(i + 1) * 0x9E3779B9u, C1) == TAG_NPC_ROLE_BEGGAR) { ++PoorBeggars; }
-                if (P::DeriveArchetype(Catalog, Rich, (uint32)(i + 1) * 0x9E3779B9u, C2) == TAG_NPC_ROLE_BEGGAR) { ++RichBeggars; }
+                const uint32 Seed = static_cast<uint32>(i + 1) * 0x9E3779B9u;
+                if (Draw.Select(Seed) == TAG_NPC_ROLE_BEGGAR) ++PoorBeggars;
+                if (RichDraw.Select(Seed) == TAG_NPC_ROLE_BEGGAR) ++RichBeggars;
             }
             TestTrue(TEXT("poor town surfaces more beggars than a rich town"), PoorBeggars > RichBeggars);
         }
@@ -1960,10 +1964,10 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
         {
             FMythicArchetypeContext Wild = MakeCtx(EMythicSettlementEconomy::Generic, 1.0f, 0.0f);
             Wild.bWildernessContext = true;
+            if (!Draw.Build(Catalog, Wild, EMythicSpawnPointPurpose::Any)) return false;
             bool bNoSettlementOnly = true;
             for (int32 i = 0; i < 2000; ++i) {
-                const FMythicArchetypeRow *Chosen = nullptr;
-                const FGameplayTag R = P::DeriveArchetype(Catalog, Wild, (uint32)(i + 1) * 2654435761u, Chosen);
+                const FGameplayTag R = Draw.Select((uint32)(i + 1) * 2654435761u);
                 if (R == TAG_NPC_ROLE_BEGGAR || R == TAG_NPC_ROLE_SOCIALITE || R == TAG_NPC_ROLE_NOBLE) {
                     bNoSettlementOnly = false; break;
                 }
@@ -1972,33 +1976,12 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
         }
 
         {
-            FMythicArchetypeRow Civ;
-            Civ.RoleTag = TAG_NPC_ROLE_CIVILIAN; Civ.BaseWeight = 1.0f;
-            FMythicArchetypeRow Sol;
-            Sol.RoleTag = TAG_NPC_ROLE_SOLDIER; Sol.BaseWeight = 100.0f;
-            Sol.RequiredFactionTags.AddTag(TAG_NPC_ROLE_GUARD);
-            TArray<FMythicArchetypeRow> Mini = { Civ, Sol };
-
-            FMythicArchetypeContext Ctx = MakeCtx(EMythicSettlementEconomy::Generic, 0.5f, 1.0f);
-            Ctx.FactionTag = TAG_NPC_ROLE_FARMER;
-            bool bNeverSoldier = true;
-            for (int32 i = 0; i < 500; ++i) {
-                const FMythicArchetypeRow *Chosen = nullptr;
-                if (P::DeriveArchetype(Mini, Ctx, (uint32)(i + 1) * 40503u, Chosen) == TAG_NPC_ROLE_SOLDIER) {
-                    bNeverSoldier = false; break;
-                }
-            }
-            TestTrue(TEXT("unmet RequiredFactionTags removes the row from the draw"), bNeverSoldier);
-
-            Ctx.FactionTag = TAG_NPC_ROLE_GUARD;
-            int32 SoldierHits = 0;
-            for (int32 i = 0; i < 500; ++i) {
-                const FMythicArchetypeRow *Chosen = nullptr;
-                if (P::DeriveArchetype(Mini, Ctx, (uint32)(i + 1) * 40503u, Chosen) == TAG_NPC_ROLE_SOLDIER) {
-                    ++SoldierHits;
-                }
-            }
-            TestTrue(TEXT("met RequiredFactionTags → heavy row dominates"), SoldierHits > 400);
+            FMythicArchetypeContext Ctx;
+            TestFalse(TEXT("A hostile role requires a faction"), Draw.Build(Catalog, Ctx, EMythicSpawnPointPurpose::Enemy));
+            Ctx.FactionTag = Catalog.EnemyFaction;
+            TestTrue(TEXT("The authored host enables the camp draw"), Draw.Build(Catalog, Ctx, EMythicSpawnPointPurpose::Enemy));
+            TestTrue(TEXT("An enemy anchor always selects a matching role"),
+                Catalog.Find(Draw.Select(0)) && Catalog.Find(Draw.Select(0))->Anchor == EMythicSpawnPointPurpose::Enemy);
         }
     }
 

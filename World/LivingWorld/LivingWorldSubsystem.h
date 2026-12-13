@@ -13,6 +13,7 @@
 #include "World/LivingWorld/Simulation/MythicWeatherCatalog.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/MythicPlayerEconomyDelta.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "LivingWorldSubsystem.generated.h"
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnLivingWorldProxiesChanged);
@@ -165,6 +166,7 @@ public:
     void UnregisterEmbodiedActor(FMassEntityHandle Entity);
     AMythicNPCCharacter *FindEmbodiedActor(FMassEntityHandle Entity) const;
     const TMap<uint8, const FMythicCreatureSpeciesRow *> &GetCreatureSpeciesRows() const { return CreatureSpeciesRows; }
+    const MythicPedFactory::FRoleCatalog& GetRoleCatalog() const { return Roles; }
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(uint8 SpeciesId) const;
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(FGameplayTag SpeciesTag) const;
     const FMythicCreaturePresentationRow *FindCreaturePresentation(uint8 SpeciesId) const;
@@ -373,6 +375,7 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UDataTable> LoadedCreaturePresentationTable;
 
+    MythicPedFactory::FRoleCatalog Roles;
     TMap<uint8, const FMythicCreatureSpeciesRow *> CreatureSpeciesRows;
     TMap<uint8, const FMythicCreaturePresentationRow *> CreaturePresentationRows;
 

@@ -49,9 +49,7 @@
 #include "Itemization/MythicLootSettings.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/Roles/RoleTypes.h"
 
 #define LOCTEXT_NAMESPACE "MythicNameplateDirector"
 
@@ -157,7 +155,7 @@ void UMythicNameplateDirector::Initialize(FSubsystemCollectionBase &Collection) 
     PresentationMode = EMythicNameplatePresentationMode::Contextual;
     ActiveEntries.Reserve(16);
     ArchetypeLabels.Reserve(64);
-    HandleSemanticDatabasesLoaded();
+    EnsureSemanticDatabasesRequested();
     EnsureRuntimeBindings();
 }
 
@@ -176,10 +174,6 @@ void UMythicNameplateDirector::Deinitialize() {
     UnbindPlayerState();
     UnbindAttention();
 
-    if (SemanticDatabaseLoad.IsValid()) {
-        SemanticDatabaseLoad->CancelHandle();
-        SemanticDatabaseLoad.Reset();
-    }
     for (TPair<FPrimaryAssetId, TSharedPtr<FStreamableHandle>> &Pair :
          PendingPrimaryAssetLoads) {
         if (Pair.Value.IsValid()) {
@@ -199,7 +193,6 @@ void UMythicNameplateDirector::Deinitialize() {
     IdentityDefinitions.Reset();
     ActionDefinitions.Reset();
     KnowledgeFactDefinitions.Reset();
-    RoleDatabase = nullptr;
     ArchetypeLabels.Reset();
     ActiveEntries.Reset();
     PendingAmbientWhisperChallenger.Reset();
@@ -2677,54 +2670,16 @@ void UMythicNameplateDirector::EnsureSemanticDatabasesRequested() {
     UMythicLivingWorldSubsystem *LivingWorld = GameInstance
         ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>()
         : nullptr;
-    const UMythicLivingWorldSettings *Settings = LivingWorld
-        ? LivingWorld->GetSettings()
-        : nullptr;
-    if (!Settings) {
-        return;
-    }
+    if (!LivingWorld || LivingWorld->GetRoleCatalog().Rows.IsEmpty()) return;
 
     bSemanticDatabasesRequested = true;
-    TArray<FSoftObjectPath> Paths;
-    if (!Settings->RoleDatabase.IsNull()) {
-        Paths.Add(Settings->RoleDatabase.ToSoftObjectPath());
+    for (const auto& Row : LivingWorld->GetRoleCatalog().Rows) {
+        ArchetypeLabels.Add(Row.Archetype.RoleTag, FText::FromName(Row.Archetype.DisplayName));
     }
-    if (Paths.IsEmpty()) {
-        HandleSemanticDatabasesLoaded();
-        return;
+    for (const auto& Pair : LivingWorld->GetCreatureSpeciesRows()) {
+        const auto& Kind = *Pair.Value;
+        if (!Kind.DisplayName.IsEmpty()) ArchetypeLabels.Add(Kind.SpeciesTag, Kind.DisplayName);
     }
-    SemanticDatabaseLoad =
-        UAssetManager::GetStreamableManager().RequestAsyncLoad(
-            Paths, FStreamableDelegate::CreateUObject(
-                       this, &ThisClass::HandleSemanticDatabasesLoaded));
-}
-
-void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
-    ArchetypeLabels.Reset();
-
-    UWorld *World = GetTickableGameObjectWorld();
-    UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LivingWorld = GameInstance
-        ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>()
-        : nullptr;
-    const UMythicLivingWorldSettings *Settings = LivingWorld
-        ? LivingWorld->GetSettings()
-        : nullptr;
-    RoleDatabase = Settings ? Settings->RoleDatabase.Get() : nullptr;
-    if (RoleDatabase) {
-        for (const FMythicRoleDefinition &Role : RoleDatabase->Roles) {
-            if (Role.RoleTag.IsValid() && !Role.DisplayName.IsEmpty()) {
-                ArchetypeLabels.Add(Role.RoleTag, Role.DisplayName);
-            }
-        }
-    }
-    if (LivingWorld) {
-        for (const auto& Pair : LivingWorld->GetCreatureSpeciesRows()) {
-            const auto& Kind = *Pair.Value;
-            if (!Kind.DisplayName.IsEmpty()) ArchetypeLabels.Add(Kind.SpeciesTag, Kind.DisplayName);
-        }
-    }
-    SemanticDatabaseLoad.Reset();
     RequestProjectionRefresh();
 }
 

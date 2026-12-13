@@ -15,12 +15,8 @@
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
-#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
-#include "World/LivingWorld/Roles/RoleTypes.h"
-#include "World/LivingWorld/Roles/ArchetypeTypes.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
-#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
@@ -28,16 +24,6 @@
 #include "Engine/World.h"
 
 namespace {
-    EMythicSpawnPointPurpose PurposeForRole(const FGameplayTag &RoleTag) {
-        if (RoleTag == TAG_NPC_ROLE_GUARD || RoleTag == TAG_NPC_ROLE_SOLDIER) {
-            return EMythicSpawnPointPurpose::Guard;
-        }
-        if (RoleTag == TAG_NPC_ROLE_BANDIT) {
-            return EMythicSpawnPointPurpose::Enemy;
-        }
-        return EMythicSpawnPointPurpose::Civilian;
-    }
-
     const FMythicSpawnPoint *PickPointForCell(const FMythicSettlementData &Settlement, const FMythicCellCoord &Cell,
                                               EMythicSpawnPointPurpose Desired, uint32 NameHash) {
         if (Settlement.SpawnPoints.Num() == 0) {
@@ -137,27 +123,8 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
         return;
     }
 
-    const UMythicRoleDatabase *RoleDB = Settings->RoleDatabase.LoadSynchronous();
-
-    TConstArrayView<FMythicArchetypeRow> ArchetypeCatalog;
-    if (const UMythicArchetypeCatalog *Catalog = Settings->ArchetypeCatalog.LoadSynchronous()) {
-        ArchetypeCatalog = Catalog->Archetypes;
-    } else {
-        ArchetypeCatalog = MythicArchetypeDefaults::GetCodeDefaultArchetypes();
-    }
-
-    const UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>();
-    if (!Clock) {
-        return;
-    }
-    const float DayFactor = Clock->GetDayFactor();
-
-    const float MaxReserve = FMath::Max(1.0f, Settings->MaxReserve);
-
-    const FGameplayTag HostileRoleTag =
-        Settings->BanditRoleTag.IsValid() ? Settings->BanditRoleTag : TAG_NPC_ROLE_BANDIT;
-
-
+    const auto& Roles = LWS->GetRoleCatalog();
+    MythicPedFactory::FRoleBatch Draw;
     TSet<FMythicEntityId> ActiveIdentities;
     ExistingNPCQuery.ForEachEntityChunk(Context, [&ActiveIdentities](FMassExecutionContext &Chunk) {
         for (const FMythicIdentityFragment &Identity : Chunk.GetFragmentView<FMythicIdentityFragment>()) {
@@ -169,6 +136,15 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     const auto SettlementIds = Registry->GetActiveIds();
     const UMythicFactionDatabase::FReadScope Factions(*FactionDB);
 
+    // A non-territorial host has no controlled cells. Count its active camp footprint once per publication.
+    const auto Host = FactionDB->FindFactionId(Roles.EnemyFaction);
+    int32 CampCells = 0;
+    if (Host.IsValid()) {
+        for (const int32 Id : SettlementIds) {
+            const auto* Camp = Registry->GetSettlementData(Id);
+            if (Camp && Camp->bIsHostileCamp) CampCells += Camp->RasterizedCells.Num();
+        }
+    }
     int32 RosterBudget = FMath::Max(1, Settings->MaxSpawnsPerTick);
     int32 ProjectionBudget = RosterBudget;
     TArray<FMythicHumanoidPedData> Projections;
@@ -179,13 +155,13 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     for (int32 Offset = 0; Offset < SettlementCount && (RosterBudget > 0 || ProjectionBudget > 0); ++Offset) {
         const int32 SettlementIndex = (StartOffset + Offset) % SettlementCount;
         const auto &Settlement = *Registry->GetSettlementData(SettlementIds[SettlementIndex]);
-        const auto *Governor = Factions.Find(Settlement.GoverningFaction);
-        if (!Governor || Settlement.RasterizedCells.IsEmpty()) {
+        const auto* Governor = Factions.Find(Settlement.bIsHostileCamp ? Host : Settlement.GoverningFaction);
+        if (!Governor || !Governor->bAlive || Settlement.RasterizedCells.IsEmpty()) {
             continue;
         }
         const auto &Faction = *Governor;
         const int32 Cells = Settlement.RasterizedCells.Num();
-        const int32 Capacity = Faction.ControlledCellCount * Settings->PopulationPerCell;
+        const int32 Capacity = (Settlement.bIsHostileCamp ? CampCells : Faction.ControlledCellCount) * Settings->PopulationPerCell;
         const int32 TargetDensity = ComputeTargetDensity(
             Settlement.MaxPopulationDensity, Settings->MaxEntitiesPerCell, Faction.Population, Capacity);
         const int32 TargetPopulation = FMath::Min(TargetDensity * Cells, Settings->MaxSettlementResidents);
@@ -199,28 +175,21 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
             const int32 Target = ((CellIndex + 1) * TargetPopulation / Cells) - (CellIndex * TargetPopulation / Cells);
             const int32 Missing = Target - PersistentRegistry->FindResidentsAtHome(Cell).Num();
             const int32 ToCreate = FMath::Clamp(Missing, 0, RosterBudget);
-            for (int32 Index = 0; Index < ToCreate; ++Index) {
+            FMythicPedSpawnRequest Request;
+            Request.Purpose = Settlement.bIsHostileCamp ? EMythicPedPurpose::HostileCamp : EMythicPedPurpose::Resident;
+            Request.Faction = Faction.FactionTag;
+            Request.Cell = Cell;
+            Request.SettlementEconomy = Settlement.Economy;
+            const bool bCanFill = ToCreate && MythicPedFactory::Resolve(*LWS, Request, Draw);
+            for (int32 Index = 0; bCanFill && Index < ToCreate; ++Index) {
                 --RosterBudget;
-                FMythicIdentityFragment Identity;
-                Identity.Cell = Cell;
-                Identity.Faction = Settlement.GoverningFaction;
-                if (!FMythicNPCGenerator::CreateGeneratedIdentity(*PersistentRegistry,
-                        EMythicEntityIdentityProvenance::SettlementPopulation, Identity, Faction.Population > 50)) {
-                    continue;
-                }
+                FMythicHumanoidPedData Ped;
+                if (!MythicPedFactory::PrepareSpawn(*LWS, Request, Draw, Ped)) continue;
+                const auto& Identity = Ped.Identity;
                 const uint32 Seed = Identity.NameSeed;
-                FMythicArchetypeContext Archetype;
-                Archetype.WealthNorm = FMath::Clamp(Faction.Reserves.Wealth / MaxReserve, 0.0f, 1.0f);
-                Archetype.Military = FMath::Clamp(Faction.MilitaryStrength, 0.0f, 1.0f);
-                Archetype.Economy = ResolveEconomy(Settlement.Economy, Faction.BaseProduction);
-                Archetype.Biome = Grid->GetBiomeAtCell(Cell);
-                Archetype.DayFactor = DayFactor;
-                Archetype.FactionTag = Faction.FactionTag;
-
                 FMythicResidentRecord Resident;
-                Resident.Faction = Settlement.GoverningFaction;
-                Resident.RoleTag = Settlement.bIsHostileCamp
-                    ? HostileRoleTag : MythicPedFactory::ResolveGeneratedRole(ArchetypeCatalog, RoleDB, Archetype, Seed);
+                Resident.Faction = Identity.Faction;
+                Resident.RoleTag = Identity.RoleTag;
                 Resident.HomeCell = Cell;
                 Resident.LastCell = Cell;
                 const FMythicCellCoord NearbyWork(
@@ -244,7 +213,8 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                 }
                 const FMythicResidentRecord *Resident = PersistentRegistry->FindResident(Id);
                 const FMythicPersistentEntityIdentityRecord *Record = PersistentRegistry->FindIdentityRecord(Id);
-                if (!Resident || !Record) {
+                const auto* Role = Resident ? Roles.Find(Resident->RoleTag) : nullptr;
+                if (!Role || !Record) {
                     continue;
                 }
 
@@ -259,7 +229,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                 Spawn.Schedule.HomeCell = Resident->HomeCell;
                 Spawn.Schedule.WorkCell = Resident->WorkCell;
                 if (const FMythicSpawnPoint *Point = PickPointForCell(
-                        Settlement, Spawn.Identity.Cell, PurposeForRole(Resident->RoleTag), Record->NameSeed)) {
+                        Settlement, Spawn.Identity.Cell, Role->Anchor, Record->NameSeed)) {
                     Spawn.Identity.SpawnOverridePos = Point->WorldLocation;
                     Spawn.Identity.bHasSpawnOverride = true;
                 }
@@ -322,18 +292,4 @@ int32 UMythicPopulationSpawnerProcessor::ComputeTargetDensity(
 
     const float FillRatio = FMath::Clamp(static_cast<float>(FactionPopulation) / static_cast<float>(FactionCapacity), 0.0f, 1.0f);
     return FMath::CeilToInt(EffectiveMax * FillRatio);
-}
-
-EMythicSettlementEconomy UMythicPopulationSpawnerProcessor::ResolveEconomy(
-    EMythicSettlementEconomy Authored,
-    const FMythicResourceStock &FactionBaseProduction) {
-    return MythicPedFactory::ResolveEconomy(Authored, FactionBaseProduction);
-}
-
-FGameplayTag UMythicPopulationSpawnerProcessor::DeriveArchetype(
-    TConstArrayView<FMythicArchetypeRow> Catalog,
-    const FMythicArchetypeContext &Ctx,
-    uint32 NameHash,
-    const FMythicArchetypeRow *&OutChosen) {
-    return MythicPedFactory::DeriveArchetype(Catalog, Ctx, NameHash, OutChosen);
 }

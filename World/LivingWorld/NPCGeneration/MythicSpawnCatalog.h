@@ -5,10 +5,39 @@
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 
+#include "World/LivingWorld/Roles/MythicNpcRoleDefinition.h"
+
+class UMythicFactionDatabaseSettings;
+
 namespace MythicPedFactory {
 // Only validation loads optional visual assets. A server must not stream the client mesh
 // providers to index the same gameplay rows.
 enum class EAudit : uint8 { References, LoadAssets };
+
+struct FRole {
+    FMythicArchetypeRow Archetype;
+    EMythicSpawnPointPurpose Anchor = EMythicSpawnPointPurpose::Any;
+    TArray<FMythicResidentPossessionRule> Possessions;
+};
+
+struct FRoleCatalog {
+    TArray<FRole> Rows;
+    TMap<FGameplayTag, int32> ByTag;
+    TArray<FSoftObjectPath> ItemAssets;
+    FGameplayTag EnemyFaction;
+    TArray<FString> Errors;
+    int32 Definitions = 0;
+    int32 RoleKeys = 0;
+    int32 Possessions = 0;
+
+    const FRole* Find(FGameplayTag Key) const {
+        const int32* Index = ByTag.Find(Key);
+        return Index ? &Rows[*Index] : nullptr;
+    }
+    FString Report() const;
+};
+
+FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, EAudit Audit);
 
 struct FSpawnCatalog {
     TMap<uint8, const FMythicCreatureSpeciesRow*> Species;
