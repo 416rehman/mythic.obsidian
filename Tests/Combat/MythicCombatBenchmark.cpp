@@ -24,6 +24,7 @@
 #include "Player/MythicPlayerState.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Tests/Itemization/MythicNpcPossessionProbe.h"
+#include "Tests/Trading/MythicReserveInjectionProbe.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace MythicCombatQA {
@@ -44,6 +45,8 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     double FinishAt = 0;
     bool bComplete = false;
     bool bPossessions = false;
+    bool bReserves = false;
+    bool IsCombat() const { return !bPossessions && !bReserves; }
     bool bReady = false;
     TSet<FString> Observed;
     TMap<int32, FReceipts> Receipts;
@@ -127,6 +130,14 @@ struct FWorkload : TSharedFromThis<FWorkload> {
             FinishAt = FPlatformTime::Seconds() + Duration;
             return;
         }
+        if (bReserves) {
+            const double Start = FPlatformTime::Seconds();
+            const bool bPassed = FMythicReserveInjectionProbe::Run(World);
+            UE_LOG(Myth, Display, TEXT("MythicReserveQA authority dedicated=%d players=%d passed=%d elapsed_ms=%.3f"),
+                   World.IsNetMode(NM_DedicatedServer), Players.Num(), bPassed, (FPlatformTime::Seconds() - Start) * 1000.);
+            FinishAt = FPlatformTime::Seconds() + Duration;
+            return;
+        }
         Observer->EnableCheats();
         auto *Cheats = Cast<UMythicCheatManager>(Observer->CheatManager);
         if (!Cheats) {
@@ -185,6 +196,7 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
     }
     auto Workload = MakeShared<FWorkload>();
     Workload->bPossessions = FParse::Param(Args, TEXT("MythicNpcPossessionsQA"));
+    Workload->bReserves = FParse::Param(Args, TEXT("MythicReserveCarryQA"));
     float PollSeconds = 0;
     FParse::Value(Args, TEXT("MythicCombatQAStop="), Workload->StopFile);
     FParse::Value(Args, TEXT("MythicCombatQAPoll="), PollSeconds);
@@ -193,10 +205,10 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
     FParse::Value(Args, TEXT("MythicCombatQAPlayers="), Workload->ExpectedPlayers);
     FParse::Value(Args, TEXT("MythicCombatQAWarmup="), Workload->Warmup);
     FParse::Value(Args, TEXT("MythicCombatQADuration="), Workload->Duration);
-    if (Workload->StopFile.IsEmpty() || !(PollSeconds > 0)
+    if ((Workload->bPossessions && Workload->bReserves) || Workload->StopFile.IsEmpty() || !(PollSeconds > 0)
         || (Workload->ExpectedPlayers != 0 && (Workload->ExpectedPlayers < 0 || !(Workload->Duration > 0)
-            || Workload->Warmup < 0 || (!Workload->bPossessions && Workload->Spawn.IsEmpty())))
-        || (!Workload->Spawn.IsEmpty() && (Workload->bPossessions || Workload->ExpectedPlayers == 0))) {
+            || Workload->Warmup < 0 || (Workload->IsCombat() && Workload->Spawn.IsEmpty())))
+        || (!Workload->Spawn.IsEmpty() && (!Workload->IsCombat() || Workload->ExpectedPlayers == 0))) {
         UE_LOG(Myth, Error, TEXT("Invalid MythicCombatQA launch options"));
         return;
     }

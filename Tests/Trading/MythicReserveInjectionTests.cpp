@@ -5,10 +5,12 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Misc/ScopeExit.h"
+#include "Mythic.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "Tests/Trading/MythicReserveInjectionProbe.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -68,6 +70,23 @@ bool FMythicTradingReserveInjectionClampTest::RunTest(const FString &Parameters)
     Pending.Apply(Other, OtherStock, Limit, MaxReserve);
     TestEqual(TEXT("a partial negative carry lands intact"), OtherStock.Food, -Limit - FMath::Min(Sale, Limit));
 
+    FMythicResourceStock Full;
+    Full.Food = MaxReserve - Limit;
+    Full.Wealth = -MaxReserve + Limit;
+    Pending.Enqueue(First, EMythicResourceType::Food, Limit + Limit);
+    Pending.Enqueue(First, EMythicResourceType::Wealth, -Limit - Limit);
+    Pending.Apply(First, Full, Limit + Limit, MaxReserve);
+    Pending.Apply(First, Full, Limit + Limit, MaxReserve);
+    TestEqual(TEXT("a delivery stops at the reserve ceiling"), Full.Food, MaxReserve);
+    TestEqual(TEXT("a debt stops at the reserve floor"), Full.Wealth, -MaxReserve);
+    FMythicPlayerResourceDeltas::FCheckpoint Carry;
+    Pending.Capture(Carry);
+    Pending.Install(Carry);
+    FMythicResourceStock Space;
+    Pending.Apply(First, Space, Limit, MaxReserve);
+    TestEqual(TEXT("the excess delivery remains after a reload"), Space.Food, Limit);
+    TestEqual(TEXT("the excess debt remains after a reload"), Space.Wealth, -Limit);
+
     const int32 Deliveries = Settings->FabricCapacity;
     const auto Drain = [&] {
         double Applied = 0;
@@ -101,24 +120,35 @@ bool FMythicTradingReserveInjectionHandoffTest::RunTest(const FString &Parameter
         return false;
     }
     World->InitializeActorsForPlay(FURL());
-    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
-    if (!TestTrue(TEXT("the server started LivingWorld"),
-                  Living && Living->SimThread && Living->PlayerResourceDeltas && Living->GetFactionDatabase())) {
+    return FMythicReserveInjectionProbe::Run(*World, this);
+}
+
+bool FMythicReserveInjectionProbe::Run(UWorld &World, FAutomationTestBase *Test) {
+    const auto Check = [Test](const TCHAR *Why, bool Passed) {
+        if (Test) return Test->TestTrue(Why, Passed);
+        if (!Passed) UE_LOG(Myth, Error, TEXT("MythicReserveQA failed at %s"), Why);
+        return Passed;
+    };
+    auto *Clock = World.GetSubsystem<UMythicClockSubsystem>();
+    auto *Living = World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Check(TEXT("the server started LivingWorld"),
+                  Clock && Living && Living->IsSystemActive() && Living->PlayerResourceDeltas)) {
         return false;
     }
-    World->GetSubsystem<UMythicClockSubsystem>()->SetPaused(true);
+    const bool bWasPaused = Clock->IsPaused();
+    Clock->SetPaused(true);
+    ON_SCOPE_EXIT { Clock->SetPaused(bWasPaused); };
+    Living->SimThread->FinishDispatchedWork();
     auto *Factions = Living->GetFactionDatabase();
     FMythicFactionId Faction;
+    const float Limit = GetDefault<UMythicDeveloperSettings>()->Trading.MaxReserveInjectionPerAxisPerTick;
+    const float Headroom = Living->GetSettings()->MaxReserve - Limit - Limit;
     Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Data) {
-        if (!Faction.IsValid() && Data.bHasEconomy) {
+        if (!Faction.IsValid() && Data.bHasEconomy && Data.Reserves.Food <= Headroom && Data.Reserves.Wealth >= -Headroom) {
             Faction = Id;
         }
     });
-    if (!TestTrue(TEXT("the shipped world has an active economy"), Faction.IsValid())) {
-        return false;
-    }
-    const float Limit = GetDefault<UMythicDeveloperSettings>()->Trading.MaxReserveInjectionPerAxisPerTick;
-    const float MaxReserve = Living->GetSettings()->MaxReserve;
+    if (!Check(TEXT("a live economy has room for both deliveries"), Faction.IsValid())) return false;
     Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Food, Limit + Limit);
     Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Wealth, -Limit - Limit);
     const auto Reload = [&]() {
@@ -129,21 +159,30 @@ bool FMythicTradingReserveInjectionHandoffTest::RunTest(const FString &Parameter
         Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Arms, Limit);
         FMemoryReader Reader(Bytes, true);
         Living->LoadLivingWorld(Reader);
-        return !Reader.IsError() && Living->PlayerResourceDeltas.IsValid();
+        return !Reader.IsError() && Living->IsSystemActive() && Living->PlayerResourceDeltas.IsValid();
     };
-    if (!TestTrue(TEXT("deliveries before the first tick survive a checkpoint"), Reload() && Living->SimThread)) return false;
-    Living->SimThread->StopThread();
-    Living->SimThread->TickEconomy();
-    if (!TestTrue(TEXT("both partial balances save with the reserves"), Reload())) return false;
-    FMythicResourceStock Remaining;
-    Living->PlayerResourceDeltas->Apply(Faction, Remaining, MaxReserve, MaxReserve);
-    TestEqual(TEXT("the production economy consumed one share of the server delivery"), Remaining.Food, Limit);
-    TestEqual(TEXT("the second half of the debt is still due"), Remaining.Wealth, -Limit);
-    TestEqual(TEXT("replacement cleared all later deliveries"), Remaining.Arms, 0.f);
-    if (!TestTrue(TEXT("a fully drained checkpoint reloads"), Reload())) return false;
-    Living->PlayerResourceDeltas->Apply(Faction, Remaining, MaxReserve, MaxReserve);
-    TestEqual(TEXT("a paid delivery stays paid"), Remaining.Food, Limit);
-    TestEqual(TEXT("a paid debt stays paid"), Remaining.Wealth, -Limit);
-    return true;
+    const auto HasCarry = [&](double Food, double Wealth) {
+        FMythicPlayerResourceDeltas::FCheckpoint Snapshot;
+        Living->PlayerResourceDeltas->Capture(Snapshot);
+        for (const auto &Row : Snapshot.Balances) {
+            if (Row.Faction != Faction) continue;
+            if (Row.Axis == EMythicResourceType::Food) Food -= Row.Pending;
+            if (Row.Axis == EMythicResourceType::Wealth) Wealth -= Row.Pending;
+            if (Row.Axis == EMythicResourceType::Arms) return false;
+        }
+        return Food == 0. && Wealth == 0.;
+    };
+    const auto Verify = [&](float Amount) {
+        return HasCarry(Amount, -Amount) && Reload() && HasCarry(Amount, -Amount);
+    };
+    if (!Check(TEXT("both deliveries survive before the first tick"), Verify(Limit + Limit))) return false;
+    const auto StepAndReload = [&](float Expected) {
+        // Reload starts a new worker. Wait for it before stepping the paused economy.
+        Living->SimThread->FinishDispatchedWork();
+        Living->SimThread->TickEconomy();
+        return Verify(Expected);
+    };
+    return Check(TEXT("both partial balances reload with the reserves"), StepAndReload(Limit))
+        && Check(TEXT("neither delivery repeats after the next load"), StepAndReload(0.f));
 }
 #endif

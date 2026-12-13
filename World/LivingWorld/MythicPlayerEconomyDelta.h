@@ -127,18 +127,23 @@ public:
 
     /** The simulation takes one capped share per axis before production and trade. */
     void Apply(FMythicFactionId Faction, FMythicResourceStock &Reserves, double Limit, float MaxReserve) {
-        if (!Faction.IsValid() || Limit <= 0.0 || !FMath::IsFinite(Limit)) {
+        if (!Faction.IsValid() || Limit <= 0. || !FMath::IsFinite(Limit) || MaxReserve <= 0.f || !FMath::IsFinite(MaxReserve)) {
             return;
         }
         for (int32 Index = 0; Index < ResourceTypeCount; ++Index) {
             auto &Total = Totals[Faction.Index][Index];
             double Pending = Total.load(std::memory_order_relaxed);
             while (Pending != 0.0) {
-                const double Applied = FMath::Clamp(Pending, -Limit, Limit);
-                // A concurrent delivery can reverse the sign of the pending amount.
+                float &Reserve = Reserves.GetResourceMutable(static_cast<EMythicResourceType>(Index));
+                // A full reserve cannot acknowledge a delivery. A concurrent trade may reverse its direction.
+                const double Room = double(MaxReserve) + (Pending < 0. ? Reserve : -Reserve);
+                if (Room <= 0.) break;
+                const double Share = FMath::Min(Room, Limit);
+                const double Applied = FMath::Clamp(Pending, -Share, Share);
+                const float Next = static_cast<float>(Reserve + Applied);
+                if (Next == Reserve || Pending - Applied == Pending) break;
                 if (Total.compare_exchange_weak(Pending, Pending - Applied, std::memory_order_relaxed)) {
-                    float &Reserve = Reserves.GetResourceMutable(static_cast<EMythicResourceType>(Index));
-                    Reserve = FMath::Clamp(Reserve + static_cast<float>(Applied), -MaxReserve, MaxReserve);
+                    Reserve = Next;
                     break;
                 }
             }

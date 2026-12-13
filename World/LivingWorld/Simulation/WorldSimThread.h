@@ -20,11 +20,11 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnWorldSimCommitted, bool);
 class MYTHIC_API FMythicWorldSimThread : public FRunnable {
 #if WITH_AUTOMATION_WORKER
     friend class FLivingWorldSimEconomyTest;
-    friend class FMythicTradingReserveInjectionHandoffTest;
     friend class FLivingWorldSimPopulationTest;
     friend class FLivingWorldSimDiplomacyTest;
     friend class FMythicFactionEvolutionEvidenceTest;
 #endif
+    friend struct FMythicReserveInjectionProbe;
 
 public:
     FMythicWorldSimThread();

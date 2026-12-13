@@ -254,7 +254,7 @@ private:
     friend struct FMythicWeatherFixture;
     friend struct FMythicDeathFixture;
 #endif
-    friend class FMythicTradingReserveInjectionHandoffTest;
+    friend struct FMythicReserveInjectionProbe;
 
     struct FSaveFrame;
     struct FSimulationEpoch {
