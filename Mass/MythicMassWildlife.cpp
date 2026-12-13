@@ -1,4 +1,5 @@
 #include "Mass/MythicMassWildlife.h"
+#include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
@@ -372,12 +373,11 @@ void UMythicMassWildlifeSubsystem::RefreshAuthority() {
     TRACE_COUNTER_SET(MythicMassResting, Resting.Num());
     int32 RowCount = 0;
     const auto Policy = UMythicPopulationSettings::Get().SpeciesView();
-    for (const auto& [Controller, RegisteredView] : Views) {
-        const auto* PC = Controller.Get();
-        auto* View = RegisteredView.Get();
-        if (!PC || !View || (Resting.IsEmpty() && View->GetVisible().IsEmpty())) continue;
-        if (const APawn* Pawn = PC->GetPawn()) {
-            const FVector Location = Pawn->GetActorLocation();
+    for (const auto& Viewer : FMythicMassViewers::Read(World).All()) {
+        auto* View = Views.FindRef(Viewer.Controller.Get()).Get();
+        if (!View || (Resting.IsEmpty() && View->GetVisible().IsEmpty())) continue;
+        if (Viewer.bTracksBody) {
+            const FVector Location = Viewer.Location;
             for (const auto& Entry : Resting) {
                 const double DistSq = FVector::DistSquared(Location, Entry.Value.Sample.Location);
                 if (DistSq >= Policy.ExitSquared && DistSq <= Policy.MaxSquared) {
@@ -549,17 +549,11 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
     if (!Mass || !Registry || Mass->GetEntityManager().RequiresDeferredCommands()) {
         return;
     }
-    TArray<FVector, TInlineAllocator<2>> Cameras;
-    for (const auto& [Controller, RegisteredView] : Views) {
-        const auto* PC = Controller.Get();
-        if (!PC || !PC->IsLocalController() || !PC->GetPawn()) {
-            continue;
-        }
-        FVector Location;
-        FRotator Rotation;
-        PC->GetPlayerViewPoint(Location, Rotation);
-        Cameras.Add(Location);
-        if (auto* View = RegisteredView.Get()) {
+    const auto& Viewers = FMythicMassViewers::Read(World);
+    const auto Cameras = Viewers.LocalEyes();
+    for (const auto& Viewer : Viewers.All()) {
+        if (!Viewer.bLocal || !Viewer.bTracksBody) continue;
+        if (auto* View = Views.FindRef(Viewer.Controller.Get()).Get()) {
             for (const auto& Sample : View->GetVisible()) {
                 if (!Registry->ResolvePresentationComponent(Sample.Instance)) {
                     Candidates.FindOrAdd(Sample.Instance).Sample = Sample;

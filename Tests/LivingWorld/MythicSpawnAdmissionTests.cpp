@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Settings/MythicReplicationSettings.h"
+#include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicIdentitySettings.h"
 #include <limits>
@@ -43,14 +45,74 @@ bool FMythicResidentReturnAdmissionTest::RunTest(const FString&) {
     TestFalse(TEXT("A near return cannot overrun the hard cap"),
         FMythicResidentAdmission::HasRefillSlot(40, 40, 1, true));
 
-    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
-    Game->InitializeStandalone();
-    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
-    UWorld* World = Game->GetWorld();
+    return true;
+}
+
+namespace {
+struct FViewerWorld {
+    TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
+    APlayerController* Viewers[2]{};
+    const uint64 Created = GFrameCounter;
+
+    ~FViewerWorld() { DestroyOwnedAbilityTestWorld(Game.Get()); }
+};
+}
+
+DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(FCheckMassViewers, TSharedPtr<FViewerWorld>, Fixture, FAutomationTestBase*, Test);
+
+bool FCheckMassViewers::Update() {
+    // Mass gathers player controllers at most once per frame and initializes before these players log in.
+    if (Fixture->Created == GFrameCounter) return false;
+    UWorld* World = Fixture->Game->GetWorld();
+    const auto& Viewers = Fixture->Viewers;
+    const auto& Projection = FMythicMassViewers::Read(*World);
+    const uint64 Captures = Projection.CaptureCount();
+    const auto* LOD = World->GetSubsystem<UMassLODSubsystem>();
+    if (!Test->TestNotNull(TEXT("stock viewer subsystem"), LOD)) return true;
+    for (auto* Controller : Viewers) {
+        const auto* Viewer = Projection.Find(*Controller);
+        if (!Test->TestNotNull(TEXT("the player is in the viewer set"), Viewer)) return true;
+        Test->TestTrue(TEXT("each controller has its own live stock handle"),
+            LOD->IsValidViewer(Viewer->Handle) && Viewer->Pawn.Get() == Controller->GetPawn()
+            && LOD->GetPlayerControllerFromViewerHandle(Viewer->Handle) == Controller);
+    }
+    Test->TestTrue(TEXT("preparation follows each pawn"), Projection.NumPlayers() == UE_ARRAY_COUNT(Viewers)
+        && Projection.NearestSquared(Viewers[0]->GetPawn()->GetActorLocation(), 0.) == 0.);
+    const auto& Config = UMythicReplicationSettings::Get();
+    Test->TestTrue(TEXT("the active projection has an authored cone"),
+        Config.MinimumViewHalfAngle > 0.f && Config.MaximumViewHalfAngle >= Config.MinimumViewHalfAngle
+        && Config.MaximumViewHalfAngle < FMath::RadiansToDegrees(UE_DOUBLE_HALF_PI)
+        && Config.MinimumViewAspect > 0.f && Config.MaximumViewAspect >= Config.MinimumViewAspect
+        && FMath::IsFinite(Config.MaximumViewAspect));
+    const FVector Site(1500., 150., 240.);
+    constexpr float CapsuleRadius = 40.f;
+    constexpr float CapsuleHalfHeight = 96.f;
+    Test->TestTrue(TEXT("the candidate is in front of the two cameras"),
+        MythicPlacement::IsObserved(World, Site, CapsuleRadius, CapsuleHalfHeight));
+    Test->TestTrue(TEXT("the previous draw protects its location until every observer has it"),
+        MythicPlacement::IsObserved(World, Site, CapsuleRadius, CapsuleHalfHeight, nullptr,
+            [&](const APlayerController& PC) { return &PC == Viewers[0]; }));
+    Test->TestFalse(TEXT("both confirmed draws permit an exact appearance-preserving swap"),
+        MythicPlacement::IsObserved(World, Site, CapsuleRadius, CapsuleHalfHeight, nullptr, [](const APlayerController&) { return true; }));
+    Test->TestTrue(TEXT("an acknowledged draw still respects physical clearance"),
+        MythicPlacement::IsObserved(World, Viewers[0]->GetPawn()->GetActorLocation(), CapsuleRadius, CapsuleHalfHeight, nullptr,
+            [](const APlayerController&) { return true; }));
+    Test->TestTrue(TEXT("all consumers borrow the same frame of stock viewers"), Captures > 0
+        && FMythicMassViewers::Read(*World).CaptureCount() == Captures);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicViewerOneWalkTest, "Mythic.Replication.ViewerSet.OneWalk",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicViewerOneWalkTest::RunTest(const FString&) {
+    TSharedPtr<FViewerWorld> Fixture = MakeShared<FViewerWorld>();
+    Fixture->Game->InitializeStandalone();
+    UWorld* World = Fixture->Game->GetWorld();
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
-    APlayerController* Viewers[2]{};
-    for (int32 Index = 0; Index < 2; ++Index) {
+    auto& Viewers = Fixture->Viewers;
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Viewers); ++Index) {
         auto* PC = World->SpawnActor<APlayerController>();
         auto* Pawn = World->SpawnActor<ACharacter>(ACharacter::StaticClass(), FVector(0., Index * 300., 200.), FRotator::ZeroRotator);
         if (!PC || !Pawn) return false;
@@ -60,24 +122,7 @@ bool FMythicResidentReturnAdmissionTest::RunTest(const FString&) {
         PC->SetControlRotation(FRotator::ZeroRotator);
         Viewers[Index] = PC;
     }
-    const FVector Site(1500., 150., 240.);
-    constexpr float CapsuleRadius = 40.f;
-    constexpr float CapsuleHalfHeight = 96.f;
-    int32 Observers = 0;
-    for (auto It = World->GetPlayerControllerIterator(); It; ++It) {
-        if (It->Get() == Viewers[0] || It->Get() == Viewers[1]) ++Observers;
-    }
-    if (!TestEqual(TEXT("The world registered both observer controllers"), Observers, 2)) return false;
-    TestTrue(TEXT("The shared candidate is in front of the two cameras"),
-        MythicPlacement::IsObserved(World, Site, CapsuleRadius, CapsuleHalfHeight));
-    TestTrue(TEXT("The previous draw protects its location until every observer has it"),
-        MythicPlacement::IsObserved(World, Site, CapsuleRadius, CapsuleHalfHeight, nullptr,
-            [&](const APlayerController& PC) { return &PC == Viewers[0]; }));
-    TestFalse(TEXT("Both confirmed draws permit an exact appearance-preserving swap"),
-        MythicPlacement::IsObserved(World, Site, CapsuleRadius, CapsuleHalfHeight, nullptr, [](const APlayerController&) { return true; }));
-    TestTrue(TEXT("An acknowledged draw still respects physical clearance"),
-        MythicPlacement::IsObserved(World, Viewers[0]->GetPawn()->GetActorLocation(), CapsuleRadius, CapsuleHalfHeight, nullptr,
-            [](const APlayerController&) { return true; }));
+    ADD_LATENT_AUTOMATION_COMMAND(FCheckMassViewers(Fixture, this));
     return true;
 }
 

@@ -105,10 +105,13 @@ void UMythicPlayerRegistrySubsystem::CheckArrivals(double Now, int32 Budget) {
     // Movement may ignore other players. Reserve each offer before checking the next arrival.
     const bool bAuthority = GetWorld()->GetNetMode() != NM_Client;
     if (bAuthority) {
-        for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It) {
-            const auto *PC = It->Get();
-            const auto *Pawn = PC ? Cast<AMythicCharacter>(PC->GetPawn()) : nullptr;
-            if (IsValid(Pawn)) ReserveArrival(*Pawn);
+        for (const auto &Viewer : FMythicMassViewers::Read(*GetWorld()).All()) {
+            const auto *Pawn = Cast<AMythicCharacter>(Viewer.Pawn.Get());
+            if (Pawn && !Pawn->SpawnGrounding.bPending) ReserveArrival(*Pawn);
+        }
+        // A new offer can precede its first Mass frame.
+        for (const auto &Weak : Arrivals) {
+            if (const auto *Pawn = Weak.Get()) ReserveArrival(*Pawn);
         }
     }
     for (const auto &Weak : GroundingPass) {

@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/CreatureSpawnerProcessor.h"
+#include "Replication/MythicMassViewers.h"
 #include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -14,7 +15,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
-#include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 #include "ProfilingDebugging/CountersTrace.h"
@@ -152,14 +152,7 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         return;
     }
 
-    TArray<FMythicCellCoord, TInlineAllocator<4>> PlayerCells;
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        if (const APlayerController *PC = It->Get()) {
-            if (const APawn *Pawn = PC->GetPawn()) {
-                PlayerCells.AddUnique(Grid->WorldToCell(Pawn->GetActorLocation()));
-            }
-        }
-    }
+    const auto PlayerCells = FMythicMassViewers::Read(*World).Cells(*Grid, true);
     const auto DomesticSpecies = LWS->GetDomesticCreatureSpecies();
     if (PlayerCells.IsEmpty() && DomesticSpecies.IsEmpty()) {
         return;

@@ -1,4 +1,5 @@
 #include "Mass/MythicMassHumanoids.h"
+#include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
@@ -291,11 +292,11 @@ void UMythicMassHumanoidSubsystem::OnBodyAppearanceReady(AMythicNPCCharacter& Bo
     if (!Entity.IsSet()) {
         const auto* Interest = GetWorld()->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
         if (!Interest) return;
-        for (const auto& [Controller, RegisteredView] : Interest->Views) {
+        for (const auto& Viewer : FMythicMassViewers::Read(*GetWorld()).All()) {
             if (Entity.IsSet()) break;
-            const auto* PC = Controller.Get();
-            const auto* View = RegisteredView.Get();
-            if (!PC || !PC->IsLocalController() || !View) continue;
+            if (!Viewer.bLocal) continue;
+            const auto* View = Interest->Views.FindRef(Viewer.Controller.Get()).Get();
+            if (!View) continue;
             for (const auto& Row : View->GetVisible()) {
                 if (Row.ReplacementInstance == Instance) {
                     Entity = FindVisual(Row.Instance);
@@ -487,15 +488,11 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
     const auto& Settings = UMythicPopulationSettings::Get();
     const auto Policy = Settings.ModularView();
     const int32 Limit = Policy.Limit;
-    TArray<FVector,TInlineAllocator<2>> Cameras;
-    for (const auto& [Controller, RegisteredView] : Interest->Views) {
-        const auto* PC = Controller.Get();
-        if (!PC || !PC->IsLocalController() || !PC->GetPawn()) continue;
-        FVector Location;
-        FRotator Rotation;
-        PC->GetPlayerViewPoint(Location, Rotation);
-        Cameras.Add(Location);
-        if (const auto* View = RegisteredView.Get()) {
+    const auto& Viewers = FMythicMassViewers::Read(World);
+    const auto Cameras = Viewers.LocalEyes();
+    for (const auto& Viewer : Viewers.All()) {
+        if (!Viewer.bLocal || !Viewer.bTracksBody) continue;
+        if (const auto* View = Interest->Views.FindRef(Viewer.Controller.Get()).Get()) {
             for (const auto& Row : View->GetVisible()) {
                 if (Row.ReplacementInstance.IsValid()) {
                     Replacements.Add(Row.ReplacementInstance, &Row);
@@ -696,10 +693,10 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
     auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
     FMemMark Mark(FMemStack::Get());
     TArray<FMythicMassHumanoidAck,TMemStackAllocator<>> Rendered;
-    for (const auto& [Controller, RegisteredView] : Interest->Views) {
-        const auto* PC = Controller.Get();
-        auto* View = RegisteredView.Get();
-        if (!PC || !PC->IsLocalController() || !View) continue;
+    for (const auto& Viewer : Viewers.All()) {
+        if (!Viewer.bLocal) continue;
+        auto* View = Interest->Views.FindRef(Viewer.Controller.Get()).Get();
+        if (!View) continue;
         Rendered.Reset(View->GetVisible().Num());
         for (const auto& Row : View->GetVisible()) {
             if (const auto* Entity = Visible.Find(Row.Instance)) {

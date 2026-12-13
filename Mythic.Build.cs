@@ -63,6 +63,7 @@ public class Mythic : ModuleRules
 			"MassSimulation",
 			"MassSignals",
 			"MassCommon",
+			"MassLOD",
 			"MassRepresentation"
 		});
 		PrivateDependencyModuleNames.AddRange(new[] { "MassActors", "MassCharacterTrajectory", "MassMovement", "MassNavigation" });

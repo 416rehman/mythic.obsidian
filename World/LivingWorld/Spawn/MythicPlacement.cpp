@@ -1,9 +1,9 @@
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "LandscapeHeightfieldCollisionComponent.h"
 
-#include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -65,23 +65,6 @@ bool IsOccluded(const UWorld& World, const FVector& Camera, const FVector& Sampl
     }
     FHitResult Hit;
     return World.LineTraceSingleByChannel(Hit, Camera, Sample, ECC_Visibility, Query) && IsSolidCover(Hit);
-}
-
-bool IntersectsView(const FVector& CenterOffset, const FRotator& Rotation, float BoundsRadius,
-                    float Fov, float AspectRatio) {
-    const FVector CameraSpace = Rotation.UnrotateVector(CenterOffset);
-    if (CameraSpace.X < -BoundsRadius) {
-        return false;
-    }
-
-    const float Horizontal = FMath::DegreesToRadians(FMath::Clamp(Fov * 0.5f, 20.0f, 78.0f));
-    const float Vertical = FMath::Atan(FMath::Tan(Horizontal) / FMath::Clamp(AspectRatio, 1.0f, 3.0f));
-    const auto IntersectsPlane = [Depth = CameraSpace.X, BoundsRadius](float Axis, float Angle) {
-        return FMath::Abs(Axis) * FMath::Cos(Angle) - Depth * FMath::Sin(Angle) <= BoundsRadius;
-    };
-    const float Margin = FMath::DegreesToRadians(UMythicIdentitySettings::Get().ViewMarginDegrees);
-    return IntersectsPlane(CameraSpace.Y, Horizontal + Margin)
-        && IntersectsPlane(CameraSpace.Z, Vertical + Margin);
 }
 
 bool TryResolveOutdoorGround(UWorld& World, FVector& Probe, float ZRange) {
@@ -197,70 +180,43 @@ void RegisterDeployedFootprint(AActor& Structure) {
     Protection->RegisterComponent();
 }
 
-EObservation GetObservation(APlayerController& Controller, const FVector& CapsuleCenter, float CapsuleRadius,
+static EObservation Observe(const FMythicMassViewer& Viewer, const FVector& CapsuleCenter, float CapsuleRadius,
                             float CapsuleHalfHeight, const AActor* IgnoredActor, const FHasRenderedBody& HasRenderedBody) {
-    const float BoundsRadius = FMath::Max(CapsuleRadius, CapsuleHalfHeight);
-    const APawn* Pawn = Controller.GetPawn();
-    if (!Pawn && !Controller.PlayerCameraManager) return EObservation::None;
-    if (Pawn && FVector::DistSquared(Pawn->GetActorLocation(), CapsuleCenter)
+    const auto* Controller = Viewer.Controller.Get();
+    if (!Controller) return EObservation::None;
+    if (Viewer.bTracksBody && FVector::DistSquared(Viewer.Location, CapsuleCenter)
             <= FMath::Square(UMythicIdentitySettings::Get().MinimumPlayerClearance + CapsuleRadius)) {
         return EObservation::Clearance;
     }
+    if (Viewer.bLoading && FVector::DistSquaredXY(Viewer.Location, CapsuleCenter)
+            <= FMath::Square(Viewer.PreparationDistance)) return EObservation::Loading;
+    if (HasRenderedBody && HasRenderedBody(*Controller)) return EObservation::None;
+    if (!Viewer.bPerspective) return EObservation::Visible;
+    if (!Viewer.Intersects(CapsuleCenter, FMath::Max(CapsuleRadius, CapsuleHalfHeight))) return EObservation::None;
 
-    FVector CameraLocation;
-    FRotator CameraRotation;
-    Controller.GetPlayerViewPoint(CameraLocation, CameraRotation);
-    const APlayerCameraManager* Camera = Controller.PlayerCameraManager;
-    const bool bCameraReady = Camera && Camera->GetCameraCacheTime() > 0.0f && !CameraLocation.ContainsNaN()
-        && !CameraRotation.ContainsNaN();
-    if (!Controller.IsLocalController() && !Controller.HasClientLoadedCurrentWorld() && Pawn
-        && FVector::DistSquared2D(Pawn->GetActorLocation(), CapsuleCenter)
-            <= FMath::Square(GetPreparationDistance(*Pawn))) {
-        return EObservation::Loading;
-    }
-    if (HasRenderedBody && HasRenderedBody(Controller)) {
-        return EObservation::None;
-    }
-    if (!bCameraReady && Pawn) {
-        CameraLocation = Pawn->GetPawnViewLocation();
-        CameraRotation = Controller.GetControlRotation();
-    }
-    const FMinimalViewInfo* View = bCameraReady ? &Camera->GetCameraCacheView() : nullptr;
-    const float Fov = View ? View->FOV : 90.0f;
-    float Aspect = View && View->AspectRatio > 0.0f ? View->AspectRatio : 1.33f;
-    int32 Width = 0;
-    int32 Height = 0;
-    Controller.GetViewportSize(Width, Height);
-    if (Width > 0 && Height > 0 && (!View || !View->bConstrainAspectRatio)) {
-        Aspect = static_cast<float>(Width) / static_cast<float>(Height);
-    } else if (!Controller.IsLocalController() && (!View || !View->bConstrainAspectRatio)) {
-        Aspect = 1.0f;
-    }
-    if (View && View->ProjectionMode != ECameraProjectionMode::Perspective) {
-        return EObservation::Visible;
-    }
-    if (!IntersectsView(CapsuleCenter - CameraLocation, CameraRotation, BoundsRadius, Fov, Aspect)) {
-        return EObservation::None;
-    }
-
-    const FVector Right = FRotationMatrix(CameraRotation).GetUnitAxis(EAxis::Y) * CapsuleRadius;
+    const FVector Right = Viewer.Orientation.GetRightVector() * CapsuleRadius;
     const FVector Up(0.0f, 0.0f, CapsuleHalfHeight);
     const FVector Samples[] = {CapsuleCenter, CapsuleCenter + Up, CapsuleCenter - Up,
                                CapsuleCenter + Right, CapsuleCenter - Right};
     for (const FVector& Sample : Samples) {
-        if (!IsOccluded(*Controller.GetWorld(), CameraLocation, Sample, Controller.GetViewTarget(), IgnoredActor)) {
+        if (!IsOccluded(*Controller->GetWorld(), Viewer.Eye, Sample, Viewer.ViewTarget.Get(), IgnoredActor)) {
             return EObservation::Visible;
         }
     }
     return EObservation::None;
 }
 
+EObservation GetObservation(APlayerController& Controller, const FVector& CapsuleCenter, float CapsuleRadius,
+                            float CapsuleHalfHeight, const AActor* IgnoredActor, const FHasRenderedBody& HasRenderedBody) {
+    const auto* Viewer = FMythicMassViewers::Read(*Controller.GetWorld()).Find(Controller);
+    return Viewer ? Observe(*Viewer, CapsuleCenter, CapsuleRadius, CapsuleHalfHeight, IgnoredActor, HasRenderedBody) : EObservation::None;
+}
+
 bool IsObserved(const UWorld* World, const FVector& CapsuleCenter, float CapsuleRadius,
                 float CapsuleHalfHeight, const AActor* IgnoredActor, const FHasRenderedBody& HasRenderedBody) {
     if (!World) return false;
-    for (auto It = World->GetPlayerControllerIterator(); It; ++It) {
-        auto* Controller = It->Get();
-        if (Controller && GetObservation(*Controller, CapsuleCenter, CapsuleRadius, CapsuleHalfHeight, IgnoredActor, HasRenderedBody) != EObservation::None) {
+    for (const auto& Viewer : FMythicMassViewers::Read(*World).All()) {
+        if (Observe(Viewer, CapsuleCenter, CapsuleRadius, CapsuleHalfHeight, IgnoredActor, HasRenderedBody) != EObservation::None) {
             return true;
         }
     }

@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/TravelerSpawnerProcessor.h"
+#include "Replication/MythicMassViewers.h"
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -17,7 +18,6 @@
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 
@@ -99,14 +99,7 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         return;
     }
 
-    TArray<FMythicCellCoord> PlayerCells;
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        if (const APlayerController *PC = It->Get()) {
-            if (const APawn *Pawn = PC->GetPawn()) {
-                PlayerCells.Add(Grid->WorldToCell(Pawn->GetActorLocation()));
-            }
-        }
-    }
+    const auto PlayerCells = FMythicMassViewers::Read(*World).Cells(*Grid);
     if (PlayerCells.IsEmpty()) {
         return;
     }

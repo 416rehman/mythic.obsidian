@@ -1,4 +1,5 @@
 #include "Mass/MythicMassHumanoidView.h"
+#include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
 
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -544,13 +545,13 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
     TArray<FMassEntityHandle,TInlineAllocator<FMythicResidentAdmission::MaxReturningSlots>> NearReturning;
     PendingReplacements.Reset();
     OwnerOnlyRows = 0;
-    for (const auto& [Controller, RegisteredView] : Views) {
-        const auto* PC = Controller.Get();
-        auto* View = RegisteredView.Get();
+    for (const auto& Viewer : FMythicMassViewers::Read(World).All()) {
+        const auto* PC = Viewer.Controller.Get();
+        auto* View = Views.FindRef(PC).Get();
         if (!PC || !View) continue;
         NeedsBody.Reset();
-        if (const APawn* Pawn = PC->GetPawn()) {
-            const FVector Observer = Pawn->GetActorLocation();
+        if (Viewer.bTracksBody) {
+            const FVector Observer = Viewer.Location;
             for (const auto& Pair : Retained) {
                 const auto& Sample = Pair.Value.Sample;
                 if (Grid && !Sample.ReplacementInstance.IsValid() && NearReturning.Num() < FMythicResidentAdmission::MaxReturningSlots
@@ -568,7 +569,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                     Ranked.Add({&Sample, DistSq, DistSq < Policy.ExitSquared});
                 }
             }
-            const AActor* ViewTarget = PC->GetViewTarget();
+            const AActor* ViewTarget = Viewer.ViewTarget.Get();
             for (const auto& Pair : Active) {
                 const auto& Entry = Pair.Value;
                 if (!Entry.bSampled) continue;

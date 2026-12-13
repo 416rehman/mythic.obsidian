@@ -1,9 +1,9 @@
 
 #include "Mass/Processors/SignificanceProcessor.h"
+#include "Replication/MythicMassViewers.h"
 #include "Mass/Processors/PressureProcessor.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "Mass/Processors/ActorSpawnProcessor.h"
-#include "Algo/AnyOf.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -22,20 +22,10 @@
 #include "GameFramework/Pawn.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
-#include "GameFramework/PlayerController.h"
-#include "World/LivingWorld/Spawn/MythicPlacement.h"
 
 namespace {
-struct FPopulationObserver {
-    FVector Location;
-    float PreparationDistance;
-};
-
-bool IsInPreparationRange(const FVector& Location, TConstArrayView<FPopulationObserver> Observers, float ExtraDistance) {
-    return Algo::AnyOf(Observers, [&](const FPopulationObserver& Observer) {
-        return FVector::DistSquared2D(Location, Observer.Location)
-            <= FMath::Square(Observer.PreparationDistance + ExtraDistance);
-    });
+bool IsInPreparationRange(const FVector& Location, const FMythicMassViewers& Observers, float ExtraDistance) {
+    return Observers.NearestSquared(Location, ExtraDistance) < TNumericLimits<double>::Max();
 }
 }
 
@@ -105,22 +95,13 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
     int32 PromotionBudget = Settings->MaxPromotionsPerFrame;
     int32 DemotionBudget = Settings->MaxPromotionsPerFrame;
 
-    TArray<FMythicCellCoord, TInlineAllocator<4>> PlayerCells;
-    TArray<FPopulationObserver, TInlineAllocator<4>> Observers;
     const UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid();
     if (!Grid) {
         return;
     }
 
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        const APlayerController *Controller = It->Get();
-        const APawn *Pawn = Controller ? Controller->GetPawn() : nullptr;
-        if (Pawn) {
-            const FVector Location = Pawn->GetActorLocation();
-            PlayerCells.Add(Grid->WorldToCell(Location));
-            Observers.Add({Location, MythicPlacement::GetPreparationDistance(*Pawn)});
-        }
-    }
+    const auto &Observers = FMythicMassViewers::Read(*World);
+    const auto PlayerCells = Observers.Cells(*Grid);
 
     FMythicSignificanceRescorePass Rescores(NextRescoreIndex, Settings->MaxRescoresPerFrame);
     AllSignificanceQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {

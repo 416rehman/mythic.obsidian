@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Replication/MythicMassViewers.h"
 #include "Mass/EntityHandle.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "UObject/ObjectKey.h"
@@ -50,6 +51,9 @@ public:
     int32 GetRegisteredCount() const { return RegisteredPlayerStates.Num(); }
 
 private:
+    friend class FMythicMassViewers;
+    FMythicMassViewers MassViewers;
+
     struct FArrivalCapsule {
         FObjectKey Pawn;
         FVector Center;

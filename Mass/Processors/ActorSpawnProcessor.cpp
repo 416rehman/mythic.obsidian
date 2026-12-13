@@ -1,4 +1,5 @@
 #include "Mass/Processors/ActorSpawnProcessor.h"
+#include "Replication/MythicMassViewers.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicPopulationSettings.h"
 
@@ -51,11 +52,6 @@ struct FSpawnRequest {
     double ViewerDistanceSquared = TNumericLimits<double>::Max();
 };
 
-struct FSpawnObserver {
-    FVector Location;
-    float PreparationDistance;
-};
-
 struct FCreatureBodyCandidate {
     FMassEntityHandle Entity;
     TWeakObjectPtr<AMythicNPCCharacter> Actor;
@@ -70,17 +66,6 @@ struct FResidentBodyCandidate {
     FMythicEntityId EntityId;
     double ViewerDistanceSquared;
 };
-
-double GetNearestViewerDistanceSquared(const FVector& Location, TConstArrayView<FSpawnObserver> Observers, float ExtraRange) {
-    double Nearest = TNumericLimits<double>::Max();
-    for (const FSpawnObserver& Observer : Observers) {
-        const double Distance = FVector::DistSquared2D(Observer.Location, Location);
-        if (Distance <= FMath::Square(Observer.PreparationDistance + ExtraRange)) {
-            Nearest = FMath::Min(Nearest, Distance);
-        }
-    }
-    return Nearest;
-}
 
 EMythicBodyAdmissionStage AdmissionStage(EMythicSpawnPlacementResult Result) {
     switch (Result) {
@@ -155,14 +140,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
     }
 
     const UMythicPartySubsystem* Party = World->GetSubsystem<UMythicPartySubsystem>();
-    TArray<FSpawnObserver, TInlineAllocator<4>> Observers;
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        const APlayerController* Controller = It->Get();
-        const APawn* Pawn = Controller ? Controller->GetPawn() : nullptr;
-        if (Pawn) {
-            Observers.Add({Pawn->GetActorLocation(), MythicPlacement::GetPreparationDistance(*Pawn)});
-        }
-    }
+    const auto& Observers = FMythicMassViewers::Read(*World);
 
     const double Now = World->GetTimeSeconds();
     auto* HumanoidInterest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
@@ -222,7 +200,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             if (!bDead && Release && !Retirement) {
                 const auto& Sig = EntityManager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
                 const bool bNear = Settings->bProximityForcesEmbodiment &&
-                    GetNearestViewerDistanceSquared(Actor->GetActorLocation(), Observers, 2.0f * Grid->GetCellSize()) < TNumericLimits<double>::Max();
+                    Observers.NearestSquared(Actor->GetActorLocation(), 2.0f * Grid->GetCellSize()) < TNumericLimits<double>::Max();
                 const bool bDemand = bNear || !UMythicSignificanceProcessor::QualifiesForDemotion(
                     Sig.Score, Settings->DemotionThreshold, Settings->SignificanceHysteresisMargin)
                     || UMythicSignificanceProcessor::HasActiveBodyUse(Actor)
@@ -348,7 +326,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 Grid->WorldToCell(Identity.SpawnOverridePos) == Identity.Cell);
             const FVector Home = bHasResting ? Resting.GetLocation() :
                 (bUseAnchor ? Identity.SpawnOverridePos : Grid->CellToWorld(Identity.Cell));
-            const double Nearest = GetNearestViewerDistanceSquared(Home, Observers, Grid->GetCellSize());
+            const double Nearest = Observers.NearestSquared(Home, Grid->GetCellSize());
             if (Nearest == TNumericLimits<double>::Max() && !(Party && Party->IsCompanionEntity(Entity))) {
                 Sig.BodyAdmissionStage = EMythicBodyAdmissionStage::None;
                 Sig.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::NoViewerInRange;
@@ -415,7 +393,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 if (bHasNearHumanoidRequest && Identities.IsValidIndex(Index) && !bReleasing) {
                     const auto& Id = Identities[Index].EntityId;
                     const auto* Record = Registry->FindIdentityRecord(Id);
-                    const double Distance = GetNearestViewerDistanceSquared(Actor->GetActorLocation(), Observers, 2.f * Grid->GetCellSize());
+                    const double Distance = Observers.NearestSquared(Actor->GetActorLocation(), 2.f * Grid->GetCellSize());
                     if (Record && Record->Provenance == EMythicEntityIdentityProvenance::SettlementPopulation
                         && Record->Retention == EMythicEntityIdentityRetention::None
                         && FMythicResidentAdmission::CanExchange(0., Distance, Grid->GetCellSize())) {
@@ -433,7 +411,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 if (bHasHome) {
                     ++LivestockBodiesByAnchor.FindOrAdd(Home);
                 }
-                if (bHasHome && GetNearestViewerDistanceSquared(Home, Observers, Grid->GetCellSize()) < TNumericLimits<double>::Max()) {
+                if (bHasHome && Observers.NearestSquared(Home, Grid->GetCellSize()) < TNumericLimits<double>::Max()) {
                     ++NearbyLivestockBodies;
                     LocalLivestockAnchors.Add(Home);
                 }
@@ -442,7 +420,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             }
             if (LivestockRequests > 0 && (!bLivestock || bHasHome) && !bReleasing
                 && !IsValid(Actor->GetEngagedTarget()) && !(Party && Party->IsCompanionEntity(Entity))) {
-                CreatureCandidates.Add({Entity, Actor, GetNearestViewerDistanceSquared(Actor->GetActorLocation(), Observers, Grid->GetCellSize()),
+                CreatureCandidates.Add({Entity, Actor, Observers.NearestSquared(Actor->GetActorLocation(), Grid->GetCellSize()),
                                         Home, bLivestock});
             }
         }
@@ -763,7 +741,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             continue;
         }
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicActorSpawn_ActivateBody);
-        if (bMayExchangeResident && !ReclaimResidentSlot(GetNearestViewerDistanceSquared(Actor->GetActorLocation(), Observers, 0.f))) {
+        if (bMayExchangeResident && !ReclaimResidentSlot(Observers.NearestSquared(Actor->GetActorLocation(), 0.f))) {
             Significance.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::BodyBudget;
             continue;
         }

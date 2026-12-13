@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
+#include "Replication/MythicMassViewers.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -22,9 +23,7 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
-#include "GameFramework/PlayerController.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
-#include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 
@@ -278,14 +277,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
             });
     }
 
-    TArray<TPair<FVector, float>, TInlineAllocator<4>> ObserverRanges;
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        const APlayerController *Controller = It->Get();
-        if (const APawn *Pawn = Controller ? Controller->GetPawn() : nullptr) {
-            const float RemovalDistance = MythicPlacement::GetPreparationDistance(*Pawn) + Grid->GetCellSize();
-            ObserverRanges.Emplace(Pawn->GetActorLocation(), FMath::Square(RemovalDistance));
-        }
-    }
+    const auto &Observers = FMythicMassViewers::Read(*World);
     int32 RemovalBudget = Settings->MaxDespawnsPerTick;
     ExistingNPCQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
@@ -297,9 +289,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                 continue;
             }
             const FVector Position = Grid->CellToWorld(Identity.Cell);
-            if (ObserverRanges.ContainsByPredicate([&Position](const auto &Range) {
-                    return FVector::DistSquaredXY(Position, Range.Key) <= Range.Value;
-                })) {
+            if (Observers.NearestSquared(Position, Grid->GetCellSize()) < TNumericLimits<double>::Max()) {
                 continue;
             }
             const FMassEntityHandle Entity = Chunk.GetEntity(Index);
