@@ -46,7 +46,7 @@
 #include "World/Entity/MythicEntityViewerKnowledgeComponent.h"
 #include "World/Entity/MythicEntityViewerKnowledgeTypes.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
@@ -1896,7 +1896,7 @@ void UMythicNameplateDirector::ScanInteractableMarkers(APlayerController &Contro
     World.OverlapMultiByObjectType(MarkerOverlapScratch, Origin, FQuat::Identity, ObjectTypes,
                                   FCollisionShape::MakeSphere(MarkerRange), OverlapParams);
 
-    const UMythicHarvestSettings *HarvestSettings = GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *HarvestSettings = GetDefault<UMythicLootSettings>();
     const bool bShowHarvest = !UserSettings.IsValid() || UserSettings->GetShowHarvestPrompts();
     TSet<TWeakObjectPtr<AActor>> SeenActors;
     TSet<TWeakObjectPtr<UMythicResourceISM>> SeenComponentOverlaps;
@@ -2076,7 +2076,7 @@ void UMythicNameplateDirector::UpdateInteractableMarkers(UMythicNameplateLayer &
     const AActor *LegacyTarget = Interaction ? Interaction->GetDisplayedLegacyInteractable() : nullptr;
     const UMythicHarvestFocusComponent *Harvest = Controller.FindComponentByClass<UMythicHarvestFocusComponent>();
     const FGuid HarvestTarget = Harvest ? Harvest->GetDisplayedHarvestNode().GetGuid() : FGuid();
-    const UMythicHarvestSettings &HarvestSettings = *GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings &HarvestSettings = *GetDefault<UMythicLootSettings>();
     const FMythicEntityPresentationInstance ContextTarget = Layer.GetDisplayedActionRailSubject();
     const FBox2D ScreenBounds(FVector2D::ZeroVector, GetMarkerViewportSize(Controller, *LocalPlayer));
     const FVector PawnLocation = Pawn->GetActorLocation();

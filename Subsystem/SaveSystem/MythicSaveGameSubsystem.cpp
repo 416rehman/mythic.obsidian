@@ -25,7 +25,7 @@
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
 #include "World/Harvesting/MythicHarvestReceiptLedgerComponent.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
@@ -903,8 +903,8 @@ bool UMythicSaveGameSubsystem::ValidateCharacterData(const FSerializedCharacterD
     }
 
     FName ReceiptDiagnostic;
-    const UMythicHarvestSettings *HarvestSettings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *HarvestSettings =
+        GetDefault<UMythicLootSettings>();
     const int32 MaximumReceiptRows = HarvestSettings
         ? HarvestSettings->RewardReceiptMaximumRows
         : FMythicHarvestReceiptLedgerSaveV1::AbsoluteMaximumRows;

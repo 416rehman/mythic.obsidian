@@ -10,7 +10,7 @@
 #include "Objectives/ObjectiveTracker.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "System/MythicAssetManager.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/Harvesting/MythicHarvestParticipantSnapshot.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
 #include "World/Harvesting/MythicHarvestTypes.h"
@@ -366,9 +366,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHarvestSettingsValidationTest, "Mythic.H
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicHarvestSettingsValidationTest::RunTest(const FString &Parameters) {
-    UMythicHarvestSettings *Settings = NewObject<UMythicHarvestSettings>(GetTransientPackage());
+    const auto *Items = GetDefault<UMythicLootSettings>();
+    UMythicLootSettings *Settings = DuplicateObject(Items, GetTransientPackage());
     TArray<FText> Errors;
-    TestTrue(TEXT("default cross-cutting settings are valid"), Settings->AppendValidationErrors(Errors));
+    TestTrue(TEXT("shipped Items settings pass the harvest checks"), Settings->ValidateHarvest(Errors));
     double ClampedWorkMultiplier = 0.0;
     TestTrue(TEXT("settings own the canonical work multiplier clamp"),
              Settings->TryClampHarvestWorkMultiplier(
@@ -386,33 +387,33 @@ bool FMythicHarvestSettingsValidationTest::RunTest(const FString &Parameters) {
 
     Settings->FocusRangeCentimeters = Settings->AuthoritativeRangeCentimeters + 1.0f;
     Errors.Reset();
-    TestFalse(TEXT("predictive focus cannot exceed authority range"), Settings->AppendValidationErrors(Errors));
+    TestFalse(TEXT("predictive focus cannot exceed authority range"), Settings->ValidateHarvest(Errors));
 
-    Settings->FocusRangeCentimeters = Settings->AuthoritativeRangeCentimeters;
+    Settings->FocusRangeCentimeters = Items->FocusRangeCentimeters;
     Settings->RewardOutboxRetryIntervalSeconds = 0.0f;
     Errors.Reset();
-    TestFalse(TEXT("reward retry cadence must be positive"), Settings->AppendValidationErrors(Errors));
+    TestFalse(TEXT("reward retry cadence must be positive"), Settings->ValidateHarvest(Errors));
 
-    Settings->RewardOutboxRetryIntervalSeconds = 2.0f;
-    Settings->RewardOutboxGrantBudget = 257;
+    Settings->RewardOutboxRetryIntervalSeconds = Items->RewardOutboxRetryIntervalSeconds;
+    Settings->RewardOutboxGrantBudget = MAX_int32;
     Errors.Reset();
-    TestFalse(TEXT("reward retry work remains bounded"), Settings->AppendValidationErrors(Errors));
+    TestFalse(TEXT("reward retry work remains bounded"), Settings->ValidateHarvest(Errors));
 
-    Settings->RewardOutboxGrantBudget = 8;
+    Settings->RewardOutboxGrantBudget = Items->RewardOutboxGrantBudget;
     const float ValidReplicationCull =
         Settings->ReplicationCullDistanceCentimeters;
     Settings->ReplicationCullDistanceCentimeters =
         Settings->ReplicationGridSizeCentimeters * 0.5f;
     Errors.Reset();
     TestFalse(TEXT("spatial replication cull covers every cell corner plus its margin"),
-              Settings->AppendValidationErrors(Errors));
+              Settings->ValidateHarvest(Errors));
     Settings->ReplicationCullDistanceCentimeters = ValidReplicationCull;
 
     Settings->RestoreMaximumReplicationCells = 0;
     Errors.Reset();
     TestFalse(TEXT("deployment restore proxy budget must be positive"),
-              Settings->AppendValidationErrors(Errors));
-    Settings->RestoreMaximumReplicationCells = 4096;
+              Settings->ValidateHarvest(Errors));
+    Settings->RestoreMaximumReplicationCells = Items->RestoreMaximumReplicationCells;
 
     const float ValidMaximumWorkMultiplier =
         Settings->MaximumWorkMultiplier;
@@ -428,7 +429,7 @@ bool FMythicHarvestSettingsValidationTest::RunTest(const FString &Parameters) {
     Settings->MinimumWorkMultiplier = 0.0f;
     Errors.Reset();
     TestFalse(TEXT("zero minimum work multiplier cannot author no-op hits"),
-              Settings->AppendValidationErrors(Errors));
+              Settings->ValidateHarvest(Errors));
     TestFalse(TEXT("canonical work clamp fails closed for a zero minimum"),
               Settings->TryClampHarvestWorkMultiplier(
                   1.0, ClampedWorkMultiplier));

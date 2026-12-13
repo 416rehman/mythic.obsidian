@@ -8,7 +8,7 @@
 #include "GameFramework/Pawn.h"
 #include "World/Harvesting/MythicHarvestAuthoredIdentity.h"
 #include "World/Harvesting/MythicHarvestPCGIdentity.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
 
@@ -729,8 +729,8 @@ UMythicResourceISM::GetHarvestCollisionModeForValidation() const {
 // never pass again, leaving a recovered tree permanently inert. Object channel and channel responses survive that
 // invalidation, and IsDataValid still holds authored assets to the Destructible profile.
 bool UMythicResourceISM::HasValidHarvestCollisionContract() const {
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     return CollisionEnabledHasQuery(GetHarvestCollisionModeForValidation())
         && GetCollisionObjectType() == ECC_Destructible && Settings
         && GetCollisionResponseToChannel(
@@ -1065,7 +1065,7 @@ bool UMythicResourceISM::ResolveHarvestContact(
     OutHit = FHitResult();
     const UWorld *World = GetWorld();
     const UStaticMesh *Mesh = GetStaticMesh();
-    const UMythicHarvestSettings *Settings = GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
     const double Reach = Settings->AuthoritativeRangeCentimeters;
     FPrimitiveInstanceId PrimitiveId;
     if (!World || Pawn.GetWorld() != World || !Mesh || HiddenNodes.Contains(NodeId)
@@ -1344,8 +1344,8 @@ EDataValidationResult UMythicResourceISM::IsDataValid(
             "Resource ISM requires the Destructible collision profile, enabled query collision, and the Destructible object channel."));
         return EDataValidationResult::Invalid;
     }
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     if (!Settings
         || GetCollisionResponseToChannel(
                Settings->LineOfSightTraceChannel.GetValue()) != ECR_Block) {

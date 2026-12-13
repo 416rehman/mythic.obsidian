@@ -2,7 +2,6 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
-#include "Engine/DeveloperSettings.h"
 #include "GameplayTagContainer.h"
 #include "Rewards/RewardBase.h"
 #include "MythicDigSite.generated.h"
@@ -57,16 +56,4 @@ public:
     bool FindSiteAtLocation(const FVector &DigLoc, FMythicDigSiteEntry &OutEntry) const;
 
     void GetAllSiteIds(TSet<int32> &OutIds) const;
-};
-
-UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Digging"))
-class MYTHIC_API UMythicDiggingSettings : public UDeveloperSettings {
-    GENERATED_BODY()
-
-public:
-    virtual FName GetCategoryName() const override { return FName(TEXT("Game")); }
-
-    /** The authored dig-site registry the digging subsystem loads at runtime. */
-    UPROPERTY(EditAnywhere, Config, Category = "Digging")
-    TSoftObjectPtr<UMythicDigSiteRegistry> DigSiteRegistry;
 };

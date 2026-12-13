@@ -26,7 +26,7 @@
 #include "System/MythicAssetManager.h"
 #include "World/Harvesting/MythicHarvestReceiptLedgerComponent.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
 
 namespace MythicHarvestRewardOutboxPrivate {
@@ -3592,8 +3592,8 @@ TryCompactReceiptLedgerForPlayer(AMythicPlayerState &PlayerState,
         || IsContributorAwaitingCurrentCharacterSave(ContributorKey)) {
         return true;
     }
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     const int32 Threshold = Settings
         ? Settings->RewardReceiptCompactionThreshold : 2048;
     if (Ledger->GetReceiptRowCount() < FMath::Max(1, Threshold)) {

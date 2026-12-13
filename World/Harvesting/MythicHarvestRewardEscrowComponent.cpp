@@ -3,7 +3,7 @@
 #include "GameFramework/Actor.h"
 #include "Player/MythicPlayerState.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 
 UMythicHarvestRewardEscrowComponent::
 UMythicHarvestRewardEscrowComponent() {
@@ -16,8 +16,8 @@ UMythicHarvestRewardEscrowComponent() {
 
 int32 UMythicHarvestRewardEscrowComponent::
 GetConfiguredMaximumRows() const {
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     return FMath::Clamp(
         Settings ? Settings->RewardItemEscrowMaximumRows
                  : FMythicHarvestItemEscrowSaveV1::AbsoluteMaximumRows,

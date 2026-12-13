@@ -15,19 +15,12 @@ public:
 
     bool IsConsumed(int32 SiteId) const { return ConsumedSiteIds.Contains(SiteId); }
 
-    const UMythicDigSiteRegistry *GetRegistry();
+    const UMythicDigSiteRegistry *GetRegistry() const;
 
     void GetConsumedSiteIds(TArray<int32> &Out) const { Out = ConsumedSiteIds.Array(); }
 
     void LoadConsumedSiteIds(const TArray<int32> &In) { ConsumedSiteIds.Append(In); }
 
 private:
-    void EnsureRegistryLoaded();
-
-    UPROPERTY()
-    TObjectPtr<UMythicDigSiteRegistry> Registry;
-
-    bool bRegistryResolved = false;
-
     TSet<int32> ConsumedSiteIds;
 };

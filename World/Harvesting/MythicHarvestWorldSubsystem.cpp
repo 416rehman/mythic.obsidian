@@ -24,7 +24,7 @@
 #include "Serialization/BufferArchive.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "World/Harvesting/MythicHarvestRewardPlanner.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
@@ -67,8 +67,8 @@ bool IsValidReplicatedHarvestNodeItem(
 bool ValidateHarvestWorldSnapshotForDeployment(
     const FMythicHarvestWorldSaveV1 &Snapshot,
     FName &OutDiagnosticCode) {
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     if (!Settings) {
         OutDiagnosticCode = TEXT("HarvestSettingsUnavailable");
         return false;
@@ -1309,8 +1309,8 @@ bool UMythicHarvestWorldSubsystem::RestoreSaveSnapshot(
             Staged.ReplicationCellCoordinate =
                 Saved.ReplicationCellCoordinate;
             Staged.bHasReplicationCellCoordinate = true;
-            const UMythicHarvestSettings *Settings =
-                GetDefault<UMythicHarvestSettings>();
+            const UMythicLootSettings *Settings =
+                GetDefault<UMythicLootSettings>();
             const double GridSize = Settings
                 ? FMath::Max(
                     100.0,
@@ -1496,8 +1496,8 @@ bool UMythicHarvestWorldSubsystem::BeginAttackCycle(
         AttackFragment.GetOwningAbilitySystemComponent();
     const FGameplayAbilitySpec *Spec =
         ASC ? ASC->FindAbilitySpecFromHandle(AbilitySpecHandle) : nullptr;
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     const double PlayRate = static_cast<double>(
         Ability.GetClampedAttackSpeedPlayRate());
     const double CadenceTolerance = Settings
@@ -1675,8 +1675,8 @@ bool UMythicHarvestWorldSubsystem::ResolveEquippedHarvestTool(
 bool UMythicHarvestWorldSubsystem::ValidateRangeAndLineOfSight(
     const FMythicHarvestRequest &Request, const FRuntimeNode &Node,
     EMythicHarvestRejectReason &OutReason) const {
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     const APawn *Avatar = Request.AuthorityAvatar;
     const UMythicResourceISM *Resource = Request.TargetResource;
     if (!Settings || !Avatar || !Resource
@@ -1889,8 +1889,8 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
     }
 
     UAbilitySystemComponent *ASC = Controller->GetAbilitySystemComponent();
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     if (!ASC || !Settings) {
         return Reject(EMythicHarvestRejectReason::WorldNotReady, Controller);
     }
@@ -2231,8 +2231,8 @@ uint16 UMythicHarvestWorldSubsystem::QuantizeRemainingWork(
 
 FIntPoint UMythicHarvestWorldSubsystem::MakeCellCoordinate(
     const FVector &Location) const {
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     const double GridSize = Settings
         ? FMath::Max(100.0, static_cast<double>(
             Settings->ReplicationGridSizeCentimeters))
@@ -2255,8 +2255,8 @@ UMythicHarvestWorldSubsystem::FindOrCreateCell(
     if (!IsAuthorityWorld(World) || !AuthorityPresentationStream.IsValid()) {
         return nullptr;
     }
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     const double GridSize = Settings
         ? FMath::Max(100.0, static_cast<double>(
             Settings->ReplicationGridSizeCentimeters))
@@ -2371,8 +2371,8 @@ bool UMythicHarvestWorldSubsystem::RestoreAvailableNode(
     uint32 NextGeneration = 0;
     if (!RewardOutbox || !RewardOutbox->TryResolveNextGeneration(
             WorldEpoch, Node.NodeId, NextGeneration)) {
-        const UMythicHarvestSettings *Settings =
-            GetDefault<UMythicHarvestSettings>();
+        const UMythicLootSettings *Settings =
+            GetDefault<UMythicLootSettings>();
         const double Recheck = Settings
             ? FMath::Max(0.01, static_cast<double>(
                 Settings->RespawnVisibilityRecheckSeconds))
@@ -2401,8 +2401,8 @@ bool UMythicHarvestWorldSubsystem::RestoreAvailableNode(
     Node.RemainingWork = Node.MaximumWork;
     Node.RespawnServerDeadline = 0.0;
     if (!PublishNodeDelta(Node)) {
-        const UMythicHarvestSettings *Settings =
-            GetDefault<UMythicHarvestSettings>();
+        const UMythicLootSettings *Settings =
+            GetDefault<UMythicLootSettings>();
         const double Recheck = Settings
             ? FMath::Max(0.01, static_cast<double>(
                 Settings->RespawnVisibilityRecheckSeconds))
@@ -2448,8 +2448,8 @@ bool UMythicHarvestWorldSubsystem::RestoreAvailableNode(
 bool UMythicHarvestWorldSubsystem::IsRespawnVisibleToLivingPlayer(
     const FVector &NodeLocation) const {
     const UWorld *World = GetWorld();
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     if (!World || !Settings
         || Settings->RespawnVisibilityRadiusCentimeters <= 0.0f) {
         return false;
@@ -2474,8 +2474,8 @@ bool UMythicHarvestWorldSubsystem::IsRespawnVisibleToLivingPlayer(
 
 void UMythicHarvestWorldSubsystem::TickRespawns(
     const double ServerNowSeconds) {
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     const double Recheck = Settings
         ? FMath::Max(0.01, static_cast<double>(
             Settings->RespawnVisibilityRecheckSeconds))
@@ -2586,8 +2586,8 @@ void UMythicHarvestWorldSubsystem::TickRewardOutbox(
         || ServerNowSeconds < NextRewardOutboxRetryServerTime) {
         return;
     }
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     const double RetryInterval = Settings
         ? FMath::Max(0.05, static_cast<double>(
             Settings->RewardOutboxRetryIntervalSeconds))
@@ -2613,8 +2613,8 @@ void UMythicHarvestWorldSubsystem::SendFeedback(
     if (!IsValid(Controller) || Controller->IsActorBeingDestroyed()) {
         return;
     }
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
     const double MinimumInterval = Settings
         ? FMath::Max(0.0, static_cast<double>(

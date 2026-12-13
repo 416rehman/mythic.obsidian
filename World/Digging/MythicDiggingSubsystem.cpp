@@ -1,28 +1,12 @@
-
 #include "World/Digging/MythicDiggingSubsystem.h"
 
-#include "World/Digging/MythicDigSiteRules.h"
 #include "Engine/World.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Mythic.h"
+#include "World/Digging/MythicDigSiteRules.h"
 
-void UMythicDiggingSubsystem::EnsureRegistryLoaded() {
-    if (bRegistryResolved) {
-        return;
-    }
-    bRegistryResolved = true;
-    if (const UMythicDiggingSettings *Settings = GetDefault<UMythicDiggingSettings>()) {
-        if (!Settings->DigSiteRegistry.IsNull()) {
-            Registry = Settings->DigSiteRegistry.LoadSynchronous();
-        }
-    }
-    if (!Registry) {
-        UE_LOG(Myth, Log, TEXT("Digging: no dig-site registry configured (UMythicDiggingSettings::DigSiteRegistry) — digs yield nothing until content is wired."));
-    }
-}
-
-const UMythicDigSiteRegistry *UMythicDiggingSubsystem::GetRegistry() {
-    EnsureRegistryLoaded();
-    return Registry;
+const UMythicDigSiteRegistry *UMythicDiggingSubsystem::GetRegistry() const {
+    return GetDefault<UMythicLootSettings>()->DigSiteRegistry.Get();
 }
 
 bool UMythicDiggingSubsystem::ServerResolveAndConsumeAt(const FVector &DigLoc, FMythicDigSiteEntry &OutEntry) {

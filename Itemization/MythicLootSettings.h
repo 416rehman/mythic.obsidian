@@ -2,11 +2,14 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "Engine/EngineTypes.h"
 #include "World/Death/MythicDeathStakeTypes.h"
 #include "MythicLootSettings.generated.h"
 
 class AMythicPlayerGravestone;
 class UItemDefinition;
+class UMythicDigSiteRegistry;
+class UMythicHarvestPromptWidget;
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Items"))
 class MYTHIC_API UMythicLootSettings : public UDeveloperSettings {
@@ -17,8 +20,6 @@ public:
      * A missing definition prevents the server from issuing or collecting stakes. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Economy")
     TSoftObjectPtr<UItemDefinition> CurrencyItemDefinition;
-
-    UItemDefinition *GetCurrencyItemDefinition() const;
 
     /** Whole world seconds, at least one, that a personal drop stays exclusive to its character. Raise for a longer recovery
      * window after disconnect or lower to make unclaimed goods available to everyone sooner. */
@@ -44,5 +45,208 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Talents")
     TArray<int32> TalentCountByRarity = {0, 1, 1, 1, 2};
 
+    /** Authored cache locations for treasure maps. Select a dig-site registry to allow server lookups.
+     * Clearing the reference disables authored caches without changing existing consumption records. */
+    UPROPERTY(Config, EditAnywhere, Category = "Digging")
+    TSoftObjectPtr<UMythicDigSiteRegistry> DigSiteRegistry;
+
+    /** Widget shown above a focused resource. Choose a harvest prompt class. Clearing it hides the prompt without
+     * disabling interaction. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Presentation")
+    TSoftClassPtr<UMythicHarvestPromptWidget> PromptWidgetClass;
+
+    /** Maximum reach from the avatar to the hit, in cm, at least 1. Raising it permits more distant harvests. The
+     * focus range cannot exceed it. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Authority", meta = (ClampMin = "1.0", Units = "cm"))
+    float AuthoritativeRangeCentimeters;
+
+    /** Collision channel for the server's visibility check. Choose a trace channel blocked by cover. Changing it also
+     * changes which nodes the player can focus through cover. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Authority")
+    TEnumAsByte<ECollisionChannel> LineOfSightTraceChannel;
+
+    /** Enable triangle traces for precise gaps in cover. Disable for cheaper simple collision. The server and the
+     * local focus check use the same setting. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Authority")
+    bool bTraceComplexLineOfSight;
+
+    /** Seconds of leeway on the server between tool strikes, at least 0. Raising it admits earlier hits under jitter.
+     * Lowering it enforces the authored cadence more strictly. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Authority", meta = (ClampMin = "0.0", Units = "s"))
+    float CadenceToleranceSeconds;
+
+    /** Seconds a party keeps its claim after work, at least 0.001. Raise to allow longer breaks between strikes or
+     * lower to let others join sooner. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Claims", meta = (ClampMin = "0.001", Units = "s"))
+    float SoftClaimDurationSeconds;
+
+    /** Share of total work needed for credit, from 0 to 1. Raise to exclude small contributions or lower to reward
+     * more helpers. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Claims", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float MinimumContributionFraction;
+
+    /** Smallest positive GAS work multiplier, at least 0.0001 and at most the maximum. Raising it helps slow tools
+     * and limits penalties. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Work", meta = (ClampMin = "0.0001"))
+    float MinimumWorkMultiplier;
+
+    /** Largest GAS work multiplier, at least the minimum. Raise to allow faster harvesting from tools and perks or
+     * lower to cap their combined benefit. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Work", meta = (ClampMin = "0.0001"))
+    float MaximumWorkMultiplier;
+
+    /** Seconds between local focus scans, at least 0.01. Longer intervals save traces. Shorter ones make the prompt
+     * follow aim sooner. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Focus", meta = (ClampMin = "0.01", Units = "s"))
+    float FocusScanIntervalSeconds;
+
+    /** Extra radius around the aim trace in cm, at least 0. Raise to find narrow nodes or lower to require more
+     * precise aim. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Focus", meta = (ClampMin = "0.0", Units = "cm"))
+    float FocusRadiusCentimeters;
+
+    /** Local search reach in cm, at least 1 and no farther than authority reach. Raise to see prompts sooner or lower
+     * to consider fewer nodes. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Focus", meta = (ClampMin = "1.0", Units = "cm"))
+    float FocusRangeCentimeters;
+
+    /** Largest angle from the view direction in degrees, 1 to 179. Wider angles include more peripheral nodes.
+     * Narrower angles favor the crosshair. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Focus", meta = (ClampMin = "1.0", ClampMax = "179.0", Units = "deg"))
+    float FocusMaxViewAngleDegrees;
+
+    /** Nonnegative weight for alignment when choosing a node. Raise to favor aim over proximity. Keep at least one
+     * ranking weight positive. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Focus", meta = (ClampMin = "0.0"))
+    float FocusAngleWeight;
+
+    /** Nonnegative weight for proximity when choosing a node. Raise to favor nearby nodes over alignment. Keep at
+     * least one ranking weight positive. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Focus", meta = (ClampMin = "0.0"))
+    float FocusDistanceWeight;
+
+    /** Nonnegative score bonus for the currently focused node. Raise to reduce flicker or lower to switch targets
+     * more readily. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Focus", meta = (ClampMin = "0.0"))
+    float FocusStickinessBonus;
+
+    /** Enable the local visibility test to hide prompts behind cover. Disabling saves a trace and leaves the server's
+     * hit check in force. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Focus")
+    bool bRequireFocusLineOfSight;
+
+    /** Extra reach allowed on the local visibility check in cm, at least 0. Raise to tolerate small differences at
+     * the surface or lower to reject occluded prompts sooner. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Focus", meta = (ClampMin = "0.0", Units = "cm"))
+    float FocusLineOfSightSlackCentimeters;
+
+    /** Width and height of the harvest widget in pixels, both positive. Raise to give text and icons more room or
+     * lower to reduce their footprint. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Focus")
+    FVector2D PromptDrawSize;
+
+    /** Height above the focused point in cm, at least 0. Raise to clear tall foliage or lower to bring the prompt
+     * closer to the tool strike. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Focus", meta = (ClampMin = "0.0", Units = "cm"))
+    float PromptAnchorLiftCentimeters;
+
+    /** Side length of a harvest replication cell in cm, at least 100. Larger cells reduce the number of channels.
+     * Smaller cells reduce how many distant nodes each client receives. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Replication", meta = (ClampMin = "100.0", Units = "cm"))
+    float ReplicationGridSizeCentimeters;
+
+    /** Distance to a harvest cell in cm, at least 100 and enough to cover half its diagonal plus the relevancy
+     * margin. Raise for earlier updates or lower to reduce network traffic. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Replication", meta = (ClampMin = "100.0", Units = "cm"))
+    float ReplicationCullDistanceCentimeters;
+
+    /** Extra visibility radius outside a replication cell in cm, at least 0. Larger margins keep updates ahead of
+     * moving players and require a larger cull distance. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Replication", meta = (ClampMin = "0.0", Units = "cm"))
+    float ReplicationRelevancyMarginCentimeters;
+
+    /** Saved nodes per world, 1 to 262144. Raise to restore larger harvest histories or lower to bound memory. The
+     * server rejects saves above the limit. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Replication|Restore", meta = (ClampMin = "1", ClampMax = "262144"))
+    int32 RestoreMaximumTouchedNodes;
+
+    /** Contributors per saved node, 1 to 128. Raise for larger parties or lower to bound each claim. The server
+     * rejects larger contributor lists. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Replication|Restore", meta = (ClampMin = "1", ClampMax = "128"))
+    int32 RestoreMaximumContributorsPerNode;
+
+    /** Contributions across saved nodes, 1 to 1048576. Raise for busier worlds or lower to limit restore work. Larger
+     * saves are refused. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Replication|Restore", meta = (ClampMin = "1", ClampMax = "1048576"))
+    int32 RestoreMaximumTotalContributors;
+
+    /** Distinct harvest cells in a save, 1 to 65536. Raise for wider exploration or lower to limit memory. Larger
+     * saves are refused. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Replication|Restore", meta = (ClampMin = "1", ClampMax = "65536"))
+    int32 RestoreMaximumReplicationCells;
+
+    /** Absolute cell index on either axis, 1 to 1000000. Raise for more distant harvests or lower to reject
+     * coordinates outside a smaller world. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Replication|Restore", meta = (ClampMin = "1", ClampMax = "1000000"))
+    int32 RestoreMaximumCellCoordinateMagnitude;
+
+    /** Seconds between feedback messages, at least 0. Raise to limit repeat notifications or lower to explain failed
+     * harvests sooner. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Feedback", meta = (ClampMin = "0.0", Units = "s"))
+    float FeedbackRateLimitSeconds;
+
+    /** Seconds between pending reward retries, at least 0.05. Raise to reduce server work or lower to deliver sooner
+     * once inventory space returns. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Rewards", meta = (ClampMin = "0.05", Units = "s"))
+    float RewardOutboxRetryIntervalSeconds;
+
+    /** Reward grants per retry, 1 to 256. Raise to clear a backlog sooner or lower to limit inventory work on the
+     * server. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Rewards", meta = (ClampMin = "1", ClampMax = "256"))
+    int32 RewardOutboxGrantBudget;
+
+    /** Open item rewards or death stakes per character, 1 to 4096. Raise to hold more pending grants or lower to
+     * reduce memory and save size. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Rewards|Persistence", meta = (ClampMin = "1", ClampMax = "4096"))
+    int32 RewardItemEscrowMaximumRows;
+
+    /** Receipts before compaction, 1 to 65536 and no higher than the receipt limit. Raise for fewer compactions or
+     * lower to reclaim space sooner. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Rewards|Persistence", meta = (ClampMin = "1", ClampMax = "65536"))
+    int32 RewardReceiptCompactionThreshold;
+
+    /** Receipts per character, from the compaction threshold to 65536. Raise for longer histories or lower to bound
+     * save size. Full ledgers delay new grants. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Rewards|Persistence", meta = (ClampMin = "1", ClampMax = "65536"))
+    int32 RewardReceiptMaximumRows;
+
+    /** Seconds to combine receipt changes before a character save, 0 to 2. Raise to combine more writes or lower to
+     * confirm rewards sooner. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Rewards|Persistence", meta = (ClampMin = "0.0", ClampMax = "2.0", Units = "s"))
+    float RewardReceiptSaveDebounceSeconds;
+
+    /** Distance from a player in cm that defers visible regrowth, at least 0. Raise to hide more respawns or lower to
+     * return resources sooner. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Respawn", meta = (ClampMin = "0.0", Units = "cm"))
+    float RespawnVisibilityRadiusCentimeters;
+
+    /** Seconds between checks for deferred regrowth, at least 0.01. Raise to reduce visibility queries or lower to
+     * regrow sooner after players leave. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Respawn", meta = (ClampMin = "0.01", Units = "s"))
+    float RespawnVisibilityRecheckSeconds;
+
+    /** Regrowth deadlines examined per server frame, 1 to 256, including cancelled entries. Raise to clear backlogs
+     * sooner or lower to limit frame cost. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Respawn", meta = (ClampMin = "1", ClampMax = "256"))
+    int32 RespawnEntriesPerFrame;
+
     virtual FName GetCategoryName() const override { return FName(TEXT("Game")); }
+    void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
+    UItemDefinition *GetCurrencyItemDefinition() const;
+    bool TryClampHarvestWorkMultiplier(double RawMultiplier, double &OutMultiplier) const;
+    bool ValidateHarvest(TArray<FText> &OutErrors) const;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 };

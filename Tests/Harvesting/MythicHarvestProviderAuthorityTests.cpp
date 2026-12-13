@@ -11,7 +11,7 @@
 #include "World/Harvesting/MythicHarvestPCGIdentity.h"
 #include "World/Harvesting/MythicHarvestReplicationCell.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
 
@@ -458,7 +458,7 @@ bool FMythicHarvestExplicitAvailableReplicationTest::RunTest(
     TestTrue(TEXT("node B deadline update publishes"),
              Subsystem->PublishNodeDelta(*RuntimeB));
     Subsystem->ScheduleRespawn(*RuntimeB);
-    const int32 Budget = FMath::Clamp(GetDefault<UMythicHarvestSettings>()->RespawnEntriesPerFrame, 1, 256);
+    const int32 Budget = FMath::Clamp(GetDefault<UMythicLootSettings>()->RespawnEntriesPerFrame, 1, 256);
     UMythicHarvestWorldSubsystem::FRespawnQueueEntry Obsolete;
     Obsolete.NodeId = NodeB;
     Obsolete.RespawnServerDeadline = World->GetTimeSeconds() - 1.;

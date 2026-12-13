@@ -29,7 +29,7 @@
 #include "UI/Nameplate/MythicNameplateDirector.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Resources/MythicResourceISM.h"
 #include "TimerManager.h"
 #include "UObject/StructOnScope.h"
@@ -302,7 +302,7 @@ void UMythicControlsComponent::DispatchPrimaryAttack(UMythicAbilitySystemCompone
         if (bHasAim) {
             FHitResult AimHit;
             const double TraceLength = FVector::Dist(Origin, Pawn->GetActorLocation())
-                + FMath::Max(PrimaryCombatAimRange, GetDefault<UMythicHarvestSettings>()->AuthoritativeRangeCentimeters);
+                + FMath::Max(PrimaryCombatAimRange, GetDefault<UMythicLootSettings>()->AuthoritativeRangeCentimeters);
             const FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicPrimaryAttackAim), false, Pawn);
             GetWorld()->LineTraceSingleByChannel(AimHit, Origin, Origin + Direction * TraceLength, ECC_Visibility, Query);
             bCombatTarget = IsPrimaryCombatTarget(*Pawn, AimHit.GetActor());

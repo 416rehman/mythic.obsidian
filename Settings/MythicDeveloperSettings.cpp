@@ -1,7 +1,6 @@
 #include "MythicDeveloperSettings.h"
 
 #include "GAS/MythicAbilityTagRelationshipMapping.h"
-#include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/MythicLootSettings.h"
 
 UMythicDeveloperSettings::UMythicDeveloperSettings() {
@@ -52,8 +51,5 @@ void UMythicDeveloperSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Out
     if (!ActiveItemizationRuleset.IsNull()) {
         OutPaths.Add(ActiveItemizationRuleset.ToSoftObjectPath());
     }
-    const auto &CurrencyItemDefinition = GetDefault<UMythicLootSettings>()->CurrencyItemDefinition;
-    if (!CurrencyItemDefinition.IsNull()) {
-        OutPaths.Add(CurrencyItemDefinition.ToSoftObjectPath());
-    }
+    GetDefault<UMythicLootSettings>()->GetStartupAssetPaths(OutPaths);
 }

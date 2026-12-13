@@ -1,7 +1,7 @@
 #include "World/Harvesting/MythicHarvestReceiptLedgerComponent.h"
 
 #include "GameFramework/Actor.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 
 UMythicHarvestReceiptLedgerComponent::
 UMythicHarvestReceiptLedgerComponent() {
@@ -11,8 +11,8 @@ UMythicHarvestReceiptLedgerComponent() {
 }
 
 int32 UMythicHarvestReceiptLedgerComponent::GetConfiguredMaximumRows() const {
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     return FMath::Clamp(
         Settings ? Settings->RewardReceiptMaximumRows
                  : FMythicHarvestReceiptLedgerSaveV1::AbsoluteMaximumRows,

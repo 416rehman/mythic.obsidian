@@ -4,14 +4,14 @@
 
 #include "Settings/MythicCombatSettings.h"
 #include "Net/UnrealNetwork.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 
 namespace {
 
 void ClampHarvestWorkAttribute(float &InOutValue) {
     double ClampedValue = 0.0;
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     InOutValue = Settings
         && Settings->TryClampHarvestWorkMultiplier(
             static_cast<double>(InOutValue), ClampedValue)

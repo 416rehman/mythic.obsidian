@@ -22,7 +22,7 @@
 #include "Resources/MythicResourceISM.h"
 #include "TimerManager.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 
@@ -43,7 +43,7 @@ void GetHarvestAim(const AMythicPlayerController &Controller, FVector &Origin, F
 }
 
 bool HasFocusLineOfSight(const UWorld &World,
-                                const UMythicHarvestSettings &Settings,
+                                const UMythicLootSettings &Settings,
                                 const FVector &ViewOrigin,
                                 const FVector &ToAnchor, double ViewDistance,
                                 const UMythicResourceISM &Resource,
@@ -64,7 +64,7 @@ bool HasFocusLineOfSight(const UWorld &World,
     return SightHit.GetComponent() == &Resource && SightHit.Item == InstanceIndex;
 }
 
-double GetMinimumFocusViewDot(const UMythicHarvestSettings &Settings) {
+double GetMinimumFocusViewDot(const UMythicLootSettings &Settings) {
     return FMath::Cos(FMath::DegreesToRadians(
         static_cast<double>(FMath::Clamp(Settings.FocusMaxViewAngleDegrees, 1.0f, 179.0f))));
 }
@@ -275,8 +275,8 @@ void UMythicHarvestFocusComponent::BeginPlay() {
         return;
     }
 
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     if (!Settings || !FMath::IsFinite(Settings->FocusScanIntervalSeconds)
         || Settings->FocusScanIntervalSeconds <= 0.0f) {
         return;
@@ -308,8 +308,8 @@ void UMythicHarvestFocusComponent::EndPlay(
 void UMythicHarvestFocusComponent::RefreshLocalFocus() {
     AMythicPlayerController *Controller = OwnerController.Get();
     UWorld *World = GetWorld();
-    const UMythicHarvestSettings *Settings =
-        GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings =
+        GetDefault<UMythicLootSettings>();
     if (!Controller || !Controller->IsLocalPlayerController() || !World
         || !Controller->GetPawn() || !Settings
         || !FMath::IsFinite(Settings->FocusRangeCentimeters)
@@ -490,7 +490,7 @@ bool UMythicHarvestFocusComponent::IsFocusedTargetReachable() const {
     FVector ViewOrigin;
     FVector AimDirection;
     GetHarvestAim(*Controller, ViewOrigin, AimDirection);
-    const UMythicHarvestSettings *Settings = GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
     const FVector ToAnchor = FocusedAnchorLocation - ViewOrigin;
     const double ViewDistance = ToAnchor.Size();
     if (!FMath::IsFinite(ViewDistance) || ViewDistance <= KINDA_SMALL_NUMBER
@@ -659,7 +659,10 @@ void UMythicHarvestFocusComponent::RefreshFocusedPresentation(const bool bNodeCh
     if (bPresentationChanged) {
         CurrentFocus = MoveTemp(NewPresentation);
     }
-    if (bPresentationChanged || bNodeChanged || bPromptPreferenceChanged || bPromptOwnerChanged) {
+    // Startup streaming can finish while the player keeps aiming at the same node.
+    const bool bPromptReady = !PromptWidgetComponent && bPromptsAllowed && !bHarvestInteractionPromptSuppressed
+        && CurrentFocus.bHasFocus && GetDefault<UMythicLootSettings>()->PromptWidgetClass.IsValid();
+    if (bPresentationChanged || bNodeChanged || bPromptPreferenceChanged || bPromptOwnerChanged || bPromptReady) {
         UpdatePromptPresentation();
     }
     if (bPresentationChanged) {
@@ -807,8 +810,8 @@ bool UMythicHarvestFocusComponent::GetHarvestInteractionPromptCandidate(FVector 
         || !FocusedNodeId.IsValid()) {
         return false;
     }
-    const UMythicHarvestSettings *Settings = GetDefault<UMythicHarvestSettings>();
-    if (Settings->PromptWidgetClass.IsNull()) {
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
+    if (!Settings->PromptWidgetClass.IsValid()) {
         return false;
     }
     OutWorldAnchor = CurrentFocus.AnchorLocation + FVector(0.0, 0.0, Settings->PromptAnchorLiftCentimeters);
@@ -855,19 +858,10 @@ void UMythicHarvestFocusComponent::UpdatePromptPresentation() {
         DisplayedPromptNodeId = {};
     }
 
-    const UMythicHarvestSettings *Settings = GetDefault<UMythicHarvestSettings>();
-    if (!Settings) {
-        return;
-    }
-
+    const auto *Settings = GetDefault<UMythicLootSettings>();
     if (!PromptWidgetComponent) {
-        UClass *WidgetClass = Settings->PromptWidgetClass.LoadSynchronous();
-        if (!WidgetClass) {
-            UE_LOG(Myth, Warning,
-                   TEXT("Harvest focus on %s resolved '%s' but no PromptWidgetClass is authored, so the player is told nothing."),
-                   *GetPathName(), *CurrentFocus.PromptText.ToString());
-            return;
-        }
+        UClass *WidgetClass = Settings->PromptWidgetClass.Get();
+        if (!WidgetClass) return;
         PromptWidget = CreateWidget<UMythicHarvestPromptWidget>(Controller, WidgetClass);
         if (!PromptWidget) {
             return;

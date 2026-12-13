@@ -12,7 +12,7 @@
 #include "Resources/MythicResourceISM.h"
 #include "UObject/Package.h"
 #include "World/Harvesting/MythicHarvestPCGIdentity.h"
-#include "World/Harvesting/MythicHarvestSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
 
 #if WITH_EDITOR
@@ -185,7 +185,7 @@ bool FMythicHarvestDestructibleObjectQueryRegressionTest::RunTest(
     TestFalse(TEXT("removing ECC_Destructible reproduces the regression"),
               QueryContainsBoth(WithoutDestructible));
 
-    const UMythicHarvestSettings *Settings = GetDefault<UMythicHarvestSettings>();
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
     const double Range = Settings->AuthoritativeRangeCentimeters;
     const FVector Start(0.0, 1000.0, 0.0);
     const FVector ResourceCenter = Start + FVector(Range + 25.0, 0.0, 0.0);
