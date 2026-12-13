@@ -17,6 +17,7 @@ class UAISenseConfig_Damage;
 class UAISenseConfig_Sight;
 struct FActorPerceptionInfo;
 class UMythicActivityCatalog;
+class UMythicClockSubsystem;
 
 enum class EMythicArmedResponse : uint8 {
     None,
@@ -88,6 +89,9 @@ public:
     void SetCompanionFollow(bool bActive, const FString &LeaderKey);
 
     static FMythicCellCoord GetPatrolCell(FMythicCellCoord Anchor, int32 LegIndex);
+
+    static FMythicActivityContext MakeActivityContext(const UMythicClockSubsystem &Clock, FGameplayTag Role,
+                                                       EMythicBiome Biome, EMythicSchedulePhase Phase);
 
 protected:
     // Sight reports enemies and friendly support through GetTeamAttitudeTowards.

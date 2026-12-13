@@ -14,6 +14,7 @@
 #include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/NetDriver.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -310,6 +311,11 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
     FTransform ObserverStart;
     FRotator ObserverView;
     double NextCensus = 0;
+    struct FClockReading {
+        double Captured;
+        double Seconds;
+    };
+    TArray<FClockReading> ClockReadings;
 
     virtual bool GetStreamingSource(FWorldPartitionStreamingSource& Source) const override {
         if (!Streaming.IsValid()) return false;
@@ -504,10 +510,13 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
     }
 
     void Advance(UWorld& World, UMythicPersistentNPCRegistry& Registry, FJsonObject& Out,
-                 TArray<APlayerController*>& Players) {
-        if (Players.Num() != 2) {
+                 TArrayView<APlayerController*> Players) {
+        // The near/far route moves two observers. A listen host with two remote clients still records all three cameras.
+        constexpr int32 Observers = 2;
+        if (Players.Num() < Observers) {
             return;
         }
+        Players = Players.Left(Observers);
         const double Now = World.GetTimeSeconds();
         if (BothJoined < 0) {
             BothJoined = Now;
@@ -631,6 +640,12 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicPopulationQA_Sample);
         const ENetMode Mode = World->GetNetMode();
         const bool bServer = Mode == NM_DedicatedServer || Mode == NM_ListenServer;
+        const auto* Clock = World->GetSubsystem<UMythicClockSubsystem>();
+        if (Clock) {
+            // The local network harness runs every process on one host. Process start times differ, but
+            // the monotonic counter is shared, so the verifier can compare real frames without an RPC.
+            ClockReadings.Add({WallTime, Clock->GetWorldTime()});
+        }
         if (bServer) {
             ExerciseMovement(*World);
         } else {
@@ -640,7 +655,18 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         const double Now = World->GetGameState()->GetServerWorldTimeSeconds();
         FObject Out = MakeShared<FJsonObject>();
         Out->SetNumberField(TEXT("server_time"), Now);
-        if (const auto* Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+        if (Clock) {
+            if (const auto* Driver = World->GetNetDriver(); bServer && Driver) {
+                Out->SetNumberField(TEXT("net_hz"), Driver->GetNetServerMaxTickRate());
+            }
+            FArray Frames;
+            Frames.Reserve(ClockReadings.Num() * 2);
+            for (const auto& Reading : ClockReadings) {
+                Frames.Add(MakeShared<FJsonValueNumber>(Reading.Captured));
+                Frames.Add(MakeShared<FJsonValueNumber>(Reading.Seconds));
+            }
+            Out->SetArrayField(TEXT("clock_frames"), MoveTemp(Frames));
+            ClockReadings.Reset();
             Out->SetNumberField(TEXT("clock_seconds"), Clock->GetWorldTime());
             Out->SetNumberField(TEXT("game_hour"), Clock->GetGameHour());
             Out->SetNumberField(TEXT("season"), static_cast<int32>(Clock->GetSeason()));

@@ -3,6 +3,12 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/NPCs/MythicAIController.h"
+#include "Mass/Processors/ScheduleTransitionProcessor.h"
+#include "Mass/Processors/WitnessPerceptionProcessor.h"
+#include "MassExecutor.h"
+#include "MassProcessingContext.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "Async/Async.h"
 #include "GameFramework/WorldSettings.h"
 #include "MassEntitySubsystem.h"
@@ -121,7 +127,10 @@ struct FMythicWorldClockFixture {
             return {};
         }
         auto &Manager = Mass->GetMutableEntityManager();
-        const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicPersonalityFragment::StaticStruct()};
+        const UScriptStruct *Composition[] = {
+            FMythicIdentityFragment::StaticStruct(), FMythicPersonalityFragment::StaticStruct(),
+            FMythicScheduleFragment::StaticStruct(), FMythicSignificanceFragment::StaticStruct()
+        };
         const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         Identity.Faction = Identity.TrueFaction = Faction;
@@ -136,6 +145,59 @@ struct FMythicWorldClockFixture {
         return Entity;
     }
 };
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicOneDayBand, "Mythic.Environment.Clock.OneDayBand",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicOneDayBand::RunTest(const FString &) {
+    FMythicWorldClockFixture Server;
+    if (!Server.Open(*this)) return false;
+    const auto Resident = Server.SpawnResident(TAG_NPC_ROLE_GUARD, Server.Target);
+    auto *Mass = Server.World->GetSubsystem<UMassEntitySubsystem>();
+    auto *Actions = Server.World->GetSubsystem<UMythicActionEventSubsystem>();
+    const auto *Grid = Server.Living->GetTerritoryGrid();
+    if (!TestTrue(TEXT("a Mass guard has a schedule and a hearing path"), Resident.IsSet() && Mass && Actions && Grid)) return false;
+    auto &Manager = Mass->GetMutableEntityManager();
+    auto *Witness = NewObject<UMythicWitnessPerceptionProcessor>(Server.World);
+    auto *Schedule = NewObject<UMythicScheduleTransitionProcessor>(Server.World);
+    Witness->CallInitialize(Server.World, Manager.AsShared());
+    Schedule->CallInitialize(Server.World, Manager.AsShared());
+    const auto Midnight = FTimespan::FromDays(Server.Clock->GetTimespan().GetDays() + 1);
+    const float Weather = Server.Living->Weather.bImpairsPerception ? Server.Settings->WeatherPerceptionMultiplier : 1.f;
+
+    const auto Observe = [&](float Hour, EDayTime Expected) {
+        Server.Clock->SetTimespan(Midnight + FTimespan::FromHours(Hour));
+        const auto &Guard = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Resident);
+        FMythicActionEvent Action;
+        Action.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+        Action.OverrideCell = Guard.Cell;
+        Action.PerpFactionOverride = Server.Origin;
+        Action.VictimFactionOverride = Server.Target;
+        Action.CategoryFlags = EMythicEventCategory::Combat;
+        Actions->SubmitAction(Action);
+        if (!TestTrue(TEXT("the real action reaches the witness queue"), !Actions->GetPendingEvents().IsEmpty())) return false;
+        const auto Run = [&](UMassProcessor &Processor) {
+            UE::Mass::FProcessingContext Context(Manager, static_cast<float>(Server.Time->SimulationInterval()));
+            UE::Mass::Executor::Run(Processor, Context);
+        };
+        Run(*Witness);
+        Run(*Schedule);
+        const auto Phase = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Resident).Phase;
+        const float Staggered = UMythicScheduleTransitionProcessor::ComputeStaggeredHour(
+            Hour, Guard.NameSeed, Server.Settings->ScheduleStaggerHours);
+        const auto Activity = AMythicAIController::MakeActivityContext(*Server.Clock, Guard.RoleTag,
+                                                                       Grid->GetBiomeAtCell(Guard.Cell), Phase);
+        const bool bDay = Expected != EDayTime::Night;
+        TestEqual(TEXT("Clock resolves the requested day band"), Server.Clock->GetDayPhase(), Expected);
+        TestEqual(TEXT("the controller uses the shared band for activity selection"), Activity.bIsDay, bDay);
+        TestEqual(TEXT("the guard keeps the authored personal schedule offset"), Activity.Phase,
+                  UMythicScheduleTransitionProcessor::GetPhaseForHour(Staggered, Server.Settings));
+        TestTrue(TEXT("witness perception applies the night penalty only at night"), FMath::IsNearlyEqual(
+            Actions->GetPerceptionMultiplier(), Weather * (bDay ? 1.f : Server.Settings->NightPerceptionMultiplier)));
+        return true;
+    };
+    return Observe(0.f, Night) && Observe(6.5f, Morning) && Observe(Server.Time->NightHour, Night);
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicClockDeedReachesIdeologyTest,

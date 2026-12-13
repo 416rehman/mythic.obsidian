@@ -699,6 +699,16 @@ AActor *AMythicAIController::ScanNearbyMerchant(float Radius, bool &bOutFound) c
     return BestMerchant;
 }
 
+FMythicActivityContext AMythicAIController::MakeActivityContext(const UMythicClockSubsystem &Clock, FGameplayTag Role,
+                                                               EMythicBiome Biome, EMythicSchedulePhase Phase) {
+    FMythicActivityContext Context;
+    Context.Role = Role;
+    Context.Biome = Biome;
+    Context.bIsDay = Clock.GetDayPhase() != EDayTime::Night;
+    Context.Phase = Phase;
+    return Context;
+}
+
 bool AMythicAIController::TickActivityBehavior(UMythicCognitiveBrainComponent *Brain, UMythicLivingWorldSubsystem *LW,
                                               const UMythicTerritoryGrid *Grid, FMythicCellCoord LiveCell) {
     APawn *MyPawn = GetPawn();
@@ -737,13 +747,7 @@ bool AMythicAIController::TickActivityBehavior(UMythicCognitiveBrainComponent *B
     if (!Clock) {
         return false;
     }
-    FMythicActivityContext Ctx;
-    Ctx.Role = Brain->GetRole();
-    Ctx.Biome = Grid->GetBiomeAtCell(LiveCell);
-    Ctx.bIsDay = Clock->GetDayPhase() != EDayTime::Night;
-    Ctx.Phase = Brain->GetCachedSchedulePhase();
-
-    Ctx.NameHash = 0;
+    auto Ctx = MakeActivityContext(*Clock, Brain->GetRole(), Grid->GetBiomeAtCell(LiveCell), Brain->GetCachedSchedulePhase());
     const FMassEntityHandle SourceEntity = Brain->GetSourceEntity();
     if (UMassEntitySubsystem *EntitySubsystem = GetWorld() ? GetWorld()->GetSubsystem<UMassEntitySubsystem>() : nullptr) {
         FMassEntityManager &EntityManager = EntitySubsystem->GetMutableEntityManager();

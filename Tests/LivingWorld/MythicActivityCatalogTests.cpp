@@ -236,7 +236,7 @@ bool FMythicActivityPickTest::RunTest(const FString &Parameters) {
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicDayPhaseBoundariesTest,
-    "Mythic.Environment.Clock.OneDayBand",
+    "Mythic.Environment.Clock.DayPhaseBoundaries",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDayPhaseBoundariesTest::RunTest(const FString &Parameters) {
