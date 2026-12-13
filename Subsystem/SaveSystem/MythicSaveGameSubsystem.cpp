@@ -1,4 +1,5 @@
 #include "MythicSaveGameSubsystem.h"
+#include "Engine/LocalPlayer.h"
 #include "Mythic/Subsystem/SaveSystem/MythicSaveGame.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/Paths.h"
@@ -831,8 +832,8 @@ FString UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(const FString &Acc
     return SanitizeSlotName(FString::Printf(TEXT("Character_%s"), *AccountId));
 }
 
-FString UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(const int32 GuestOrdinal) {
-    return FString::Printf(TEXT("GuestCharacter_%d"), GuestOrdinal);
+FString UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(const FGuid &VerifiedProfile) {
+    return VerifiedProfile.IsValid() ? FString::Printf(TEXT("GuestCharacter_%s"), *VerifiedProfile.ToString()) : FString();
 }
 
 FString UMythicSaveGameSubsystem::ResolveCharacterSlot(const APlayerState *PlayerState,
@@ -854,11 +855,10 @@ FString UMythicSaveGameSubsystem::ResolveCharacterSlot(const APlayerState *Playe
     if (NetId.IsValid()) {
         return ResolveAccountCharacterSlot(NetId.ToString());
     }
-    int32 GuestOrdinal = 0;
-    while (Claims.IsHeldByAnother(ResolveGuestCharacterSlot(GuestOrdinal), PlayerState)) {
-        ++GuestOrdinal;
-    }
-    return ResolveGuestCharacterSlot(GuestOrdinal);
+    const APlayerController *Player = PlayerState->GetPlayerController();
+    const ULocalPlayer *Local = Player ? Player->GetLocalPlayer() : nullptr;
+    const int32 Index = Local ? Local->GetLocalPlayerIndex() : INDEX_NONE;
+    return Index >= 0 ? FString::Printf(TEXT("GuestCharacter_%d"), Index) : FString();
 }
 
 FString UMythicSaveGameSubsystem::ResolveCharacterSlotForPlayer(const APlayerState *PlayerState) const {

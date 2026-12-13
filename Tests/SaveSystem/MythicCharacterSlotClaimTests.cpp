@@ -1,4 +1,9 @@
 #include "Misc/AutomationTest.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
+#include "Player/MythicGuestProof.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -282,15 +287,28 @@ bool FMythicCharacterSlotGuestResolutionTest::RunTest(const FString &Parameters)
     TestEqual(TEXT("resolving no player resolves no slot"),
               UMythicSaveGameSubsystem::ResolveCharacterSlot(nullptr, Claims), FString());
 
-    const FString FirstSlot = UMythicSaveGameSubsystem::ResolveCharacterSlot(First, Claims);
-    TestEqual(TEXT("the first guest takes the lowest guest slot"), FirstSlot,
-              UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(0));
-    TestTrue(TEXT("the first guest claims it"), Claims.BeginLoad(FirstSlot, First) == EClaim::Claimed);
+    const FString A = FPaths::CreateTempFilename(*FPaths::ProjectSavedDir());
+    const FString B = FPaths::CreateTempFilename(*FPaths::ProjectSavedDir());
+    ON_SCOPE_EXIT {
+        IFileManager::Get().Delete(*A);
+        IFileManager::Get().Delete(*B);
+    };
+    const FGuid FirstChallenge = FMythicGuestProof::Challenge();
+    const FGuid SecondChallenge = FMythicGuestProof::Challenge();
+    FMythicGuestProof Proof = FMythicGuestProof::Sign(FirstChallenge, A);
+    const FGuid FirstId = Proof.Verify(FirstChallenge);
+    TestTrue(TEXT("the signed challenge proves the local profile"), FirstId.IsValid());
+    TestFalse(TEXT("another connection cannot replay the reply"), Proof.Verify(SecondChallenge).IsValid());
+    Proof.Signature[0] ^= 1;
+    TestFalse(TEXT("a changed signature is refused"), Proof.Verify(FirstChallenge).IsValid());
+    TestFalse(TEXT("an empty reply cannot open a character"), FMythicGuestProof{}.Verify(FirstChallenge).IsValid());
 
-    const FString SecondSlot = UMythicSaveGameSubsystem::ResolveCharacterSlot(Second, Claims);
+    const FString FirstSlot = UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(FirstId);
+    TestTrue(TEXT("the first guest claims it"), Claims.BeginLoad(FirstSlot, First) == EClaim::Claimed);
+    const FGuid SecondId = FMythicGuestProof::Sign(SecondChallenge, B).Verify(SecondChallenge);
+    const FString SecondSlot = UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(SecondId);
+    TestTrue(TEXT("a separate profile proves its own key"), SecondId.IsValid());
     TestNotEqual(TEXT("two connections without a net id never share a slot"), SecondSlot, FirstSlot);
-    TestEqual(TEXT("the second guest takes the next guest slot"), SecondSlot,
-              UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(1));
     TestTrue(TEXT("the second guest claims it"), Claims.BeginLoad(SecondSlot, Second) == EClaim::Claimed);
     TestEqual(TEXT("a guest keeps resolving to the slot it is loading"),
               UMythicSaveGameSubsystem::ResolveCharacterSlot(First, Claims), FirstSlot);
@@ -302,8 +320,13 @@ bool FMythicCharacterSlotGuestResolutionTest::RunTest(const FString &Parameters)
     if (!TestNotNull(TEXT("returning guest"), Returning)) {
         return false;
     }
-    TestEqual(TEXT("a freed guest slot is reused, so guests do not add a save file per visit"),
-              UMythicSaveGameSubsystem::ResolveCharacterSlot(Returning, Claims), FirstSlot);
+    TestTrue(TEXT("a new connection cannot take an idle guest slot"),
+             UMythicSaveGameSubsystem::ResolveCharacterSlot(Returning, Claims).IsEmpty());
+    const FGuid Rejoin = FMythicGuestProof::Challenge();
+    const FGuid Restored = FMythicGuestProof::Sign(Rejoin, A).Verify(Rejoin);
+    TestEqual(TEXT("the returning guest opens its own slot"), Restored, FirstId);
+    TestTrue(TEXT("a broken guest profile can be written"), FFileHelper::SaveStringToFile(TEXT("broken"), *A));
+    TestFalse(TEXT("corrupt profiles are never replaced silently"), FMythicGuestProof::Sign(Rejoin, A).Verify(Rejoin).IsValid());
 
     AMythicPlayerState *Loaded = World->SpawnActor<AMythicPlayerState>();
     if (!TestNotNull(TEXT("loaded player"), Loaded)) {

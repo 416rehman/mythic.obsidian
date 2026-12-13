@@ -17,6 +17,7 @@
 #include "World/Harvesting/MythicHarvestTypes.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "World/Death/MythicCorpseTypes.h"
+#include "Player/MythicGuestProof.h"
 #include "MythicPlayerController.generated.h"
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicHudNoticeRaised, const FMythicHudNotice &, Notice);
@@ -242,6 +243,12 @@ public:
                                  bool bIsSeamlessTravel) override;
     virtual void GetStreamingSourceLocationAndRotation(FVector &OutLocation, FRotator &OutRotation) const override;
     virtual void ReceivedPlayer() override;
+    UFUNCTION(Client, Reliable)
+    void ClientProveGuest(FGuid Nonce);
+
+    UFUNCTION(Server, Reliable)
+    void ServerProveGuest(const FMythicGuestProof &Proof);
+
     virtual void ClientWasKicked_Implementation(const FText &KickReason) override;
     virtual void ClientReturnToMainMenuWithTextReason_Implementation(const FText &ReturnReason) override;
 

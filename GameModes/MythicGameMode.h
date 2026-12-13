@@ -9,6 +9,9 @@
 
 class UMythicAbilitySystemComponent;
 class UMythicSaveGameSubsystem;
+class AMythicPlayerController;
+struct FMythicGuestProof;
+
 UCLASS(Config=Game)
 class MYTHIC_API AMythicGameMode : public AGameModeBase {
     GENERATED_BODY()
@@ -22,13 +25,11 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void Logout(AController *Exiting) override;
     virtual void OnPostLogin(AController *NewPlayer) override;
+    void FinishGuestLogin(AMythicPlayerController *Player, const FMythicGuestProof &Proof);
     virtual void RestartPlayer(AController *NewPlayer) override;
     virtual void HandleSeamlessTravelPlayer(AController*& Controller) override;
 
-    /**
-     * Shipping dedicated servers refuse a connection without an account, which would otherwise play a guest character
-     * shared by strangers. An account already in play is let in: OnPostLogin hands it the character.
-     */
+    /** A local guest profile never counts as an account on a Shipping dedicated server. */
     virtual void PreLogin(const FString &Options, const FString &Address, const FUniqueNetIdRepl &UniqueId,
                           FString &ErrorMessage) override;
 
@@ -48,6 +49,17 @@ public:
     float GetAutosaveTimeRemaining() const;
 
     int32 GetPendingRespawnCount() const { return PendingRespawns.Num(); }
+
+private:
+    struct FGuestChallenge {
+        FGuid Nonce;
+        uint64 Deadline;
+    };
+    TMap<TWeakObjectPtr<AController>, FGuestChallenge> GuestChallenges;
+
+    void ExpireGuestLogin(TWeakObjectPtr<AController> Player);
+    FGuid ConsumeGuestChallenge(AController *Player);
+    void LoadLoginCharacter(AController *NewPlayer, const FString &Slot);
 
 protected:
     void CancelRespawn(AController *Controller);

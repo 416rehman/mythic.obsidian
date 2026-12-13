@@ -128,6 +128,7 @@ void AMythicGameMode::Logout(AController *Exiting) {
             }
         }
     }
+    ConsumeGuestChallenge(Exiting);
     CancelRespawn(Exiting);
 
     if (HasAuthority() && Exiting && GetGameInstance()) {
@@ -191,12 +192,66 @@ void AMythicGameMode::OnPostLogin(AController *NewPlayer) {
         Super::OnPostLogin(NewPlayer);
         return;
     }
+    UMythicSaveGameSubsystem *SaveSys = GetSaveSubsystem();
+    const FString Slot = SaveSys ? SaveSys->ResolveCharacterSlotForPlayer(NewPlayer->PlayerState) : FString();
+    if (!Slot.IsEmpty()) {
+        LoadLoginCharacter(NewPlayer, Slot);
+        return;
+    }
+
+    AMythicPlayerController *Player = Cast<AMythicPlayerController>(NewPlayer);
+    UNetConnection *Connection = Player ? Player->GetNetConnection() : nullptr;
+    auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    const FGuid Nonce = FMythicGuestProof::Challenge();
+    if (!SaveSys || !Connection || !Clock || !Nonce.IsValid() || NewPlayer->PlayerState->GetUniqueId().IsValid()) {
+        FailCharacterLogin(Player, CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
+        return;
+    }
+    if (!GuestChallenges.Contains(Player)) {
+        const TWeakObjectPtr<AController> Pending(Player);
+        const uint64 Deadline = Clock->ScheduleAt(Clock->GetWorldTime() + Connection->GetTimeoutValue(),
+            FSimpleDelegate::CreateUObject(this, &ThisClass::ExpireGuestLogin, Pending));
+        GuestChallenges.Add(Pending, FGuestChallenge{Nonce, Deadline});
+        Player->ClientProveGuest(Nonce);
+    }
+}
+
+void AMythicGameMode::ExpireGuestLogin(TWeakObjectPtr<AController> Player) {
+    if (GuestChallenges.Remove(Player)) {
+        FailCharacterLogin(Cast<APlayerController>(Player.Get()), CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
+    }
+}
+
+FGuid AMythicGameMode::ConsumeGuestChallenge(AController *Player) {
+    FGuestChallenge Pending;
+    if (!GuestChallenges.RemoveAndCopyValue(Player, Pending)) {
+        return {};
+    }
+    if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+        Clock->Cancel(Pending.Deadline);
+    }
+    return Pending.Nonce;
+}
+
+void AMythicGameMode::FinishGuestLogin(AMythicPlayerController *Player, const FMythicGuestProof &Proof) {
+    const FGuid Nonce = ConsumeGuestChallenge(Player);
+    if (!Nonce.IsValid()) {
+        return;
+    }
+    const FString Slot = UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(Proof.Verify(Nonce));
+    if (Slot.IsEmpty() || !Player->PlayerState || Player->PlayerState->GetUniqueId().IsValid()) {
+        FailCharacterLogin(Player, CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
+        return;
+    }
+    LoadLoginCharacter(Player, Slot);
+}
+
+void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &Slot) {
     StampSessionAdmin(NewPlayer);
-    // Register before starting the asynchronous load; persistent-key readiness reconciles at successful load completion.
-    if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())
+    if (auto *Parties = GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>()) {
         Parties->RegisterController(Cast<AMythicPlayerController>(NewPlayer));
+    }
     if (UMythicSaveGameSubsystem *SaveSys = GetSaveSubsystem()) {
-        const FString Slot = SaveSys->ResolveCharacterSlotForPlayer(NewPlayer->PlayerState);
         // Newest login wins, so a connection that dropped without the server noticing cannot lock its account out
         // until it times out. The earlier connection keeps the character until its Logout writes it, and the load
         // below waits for that write. It is removed now rather than next tick, so it plays on as briefly as possible.
@@ -263,8 +318,6 @@ void AMythicGameMode::PreLogin(const FString &Options, const FString &Address, c
                                FString &ErrorMessage) {
     Super::PreLogin(Options, Address, UniqueId, ErrorMessage);
 #if UE_BUILD_SHIPPING
-    // Guest characters are shared by every connection without an account, so a public server would hand one
-    // stranger's character to the next.
     if (ErrorMessage.IsEmpty() && !UniqueId.IsValid() && GetNetMode() == NM_DedicatedServer) {
         ErrorMessage = NSLOCTEXT("MythicGameMode", "AccountRequired", "This server requires a signed-in account.").ToString();
     }
@@ -351,7 +404,11 @@ void AMythicGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason) {
         for (const auto &Pending : PendingRespawns) {
             Clock->Cancel(Pending.Value);
         }
+        for (const auto &Pending : GuestChallenges) {
+            Clock->Cancel(Pending.Value.Deadline);
+        }
     }
+    GuestChallenges.Reset();
     PendingRespawns.Reset();
     if (UMythicSaveGameSubsystem *Saves = GetSaveSubsystem()) {
         Saves->EndAuthorityWorld(*GetWorld());

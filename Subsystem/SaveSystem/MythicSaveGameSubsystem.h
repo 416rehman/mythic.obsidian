@@ -155,12 +155,9 @@ public:
 
     static FString ResolveAccountCharacterSlot(const FString &AccountId);
 
-    static FString ResolveGuestCharacterSlot(int32 GuestOrdinal);
+    static FString ResolveGuestCharacterSlot(const FGuid &VerifiedProfile);
 
-    /**
-     * The slot a player plays: its loaded character, the one it is loading, its account's slot, or for a connection
-     * with no net id the lowest guest slot no other player holds, so guests reuse a few slots instead of one per visit.
-     */
+    /** A remote guest has no slot until the server verifies its profile and claims the character. */
     static FString ResolveCharacterSlot(const APlayerState *PlayerState, const FMythicCharacterSlotClaims &Claims);
 
     FString ResolveCharacterSlotForPlayer(const APlayerState *PlayerState) const;

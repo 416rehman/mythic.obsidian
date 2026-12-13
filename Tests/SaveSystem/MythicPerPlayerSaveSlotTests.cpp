@@ -22,9 +22,10 @@ bool FMythicPerPlayerSaveSlotTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("an EOS-style id resolves to a slot that is a valid file name"),
               UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(TEXT("0002a1b2|0003c4d5")).Contains(TEXT("|")));
 
-    const FString FirstGuest = UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(0);
-    TestNotEqual(TEXT("two guest ordinals are two slots"), FirstGuest,
-                 UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(1));
+    const FString FirstGuest = UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(FGuid::NewGuid());
+    TestNotEqual(TEXT("two guest profiles have different slots"), FirstGuest,
+                 UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(FGuid::NewGuid()));
+    TestTrue(TEXT("no profile cannot open a slot"), UMythicSaveGameSubsystem::ResolveGuestCharacterSlot({}).IsEmpty());
     TestNotEqual(TEXT("a guest never lands on an account's slot"), FirstGuest, SlotA);
 
     return true;
