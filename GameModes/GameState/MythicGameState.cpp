@@ -90,6 +90,9 @@ void AMythicGameState::AdvanceWorldTier() {
 void AMythicGameState::AddPlayerState(APlayerState *PlayerState) {
     Super::AddPlayerState(PlayerState);
     if (HasAuthority()) {
+        if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+            Clock->SleepRosterChanged();
+        }
         if (UGameInstance *GI = GetGameInstance()) {
             if (UMythicNPCManager *Mgr = GI->GetSubsystem<UMythicNPCManager>()) {
                 Mgr->RefreshCombatScalingOnActive();
@@ -101,6 +104,9 @@ void AMythicGameState::AddPlayerState(APlayerState *PlayerState) {
 void AMythicGameState::RemovePlayerState(APlayerState *PlayerState) {
     Super::RemovePlayerState(PlayerState);
     if (HasAuthority()) {
+        if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+            Clock->SleepRosterChanged();
+        }
         if (UGameInstance *GI = GetGameInstance()) {
             if (UMythicNPCManager *Mgr = GI->GetSubsystem<UMythicNPCManager>()) {
                 Mgr->RefreshCombatScalingOnActive();

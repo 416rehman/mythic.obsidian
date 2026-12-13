@@ -214,6 +214,11 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
         if (!TestTrue(TEXT("both guards are pursuing the player"),
             Guard.AI->GetCurrentHostileTarget() == S.Avatar && Guard.Body->GetEngagedTarget() == S.Avatar)) return false;
     }
+    UMythicCognitiveBrainSubsystem::FPlayerThreat Party[] = {{nullptr}, {S.Avatar}};
+    UMythicCognitiveBrainSubsystem::CheckPlayerThreats(*World, MakeArrayView(Party));
+    TestTrue(TEXT("Decision finds the targeted sleeper even after another pawn leaves"),
+             !Party[0].bKnownToHostiles && Party[1].bKnownToHostiles);
+
     auto *Source = S.Guards[0].Body->GetAbilitySystemComponent();
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetPowerAttribute(), 1.f);
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Full);

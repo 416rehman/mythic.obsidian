@@ -27,6 +27,7 @@ void UMythicClockSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
 
 void UMythicClockSubsystem::Deinitialize() {
     FWorldDelegates::OnWorldPreActorTick.RemoveAll(this);
+    ClearSleep();
     Deadlines.Reset();
     Deferred.Reset();
     Super::Deinitialize();
@@ -64,19 +65,26 @@ ESeason UMythicClockSubsystem::GetSeason() const {
 
 void UMythicClockSubsystem::SetPaused(bool bPaused) {
     if (bPaused != IsPaused()) {
-        Restore(GetWorldTime(), bPaused);
+        SetAnchor(GetWorldTime(), bPaused);
     }
 }
 
 void UMythicClockSubsystem::SetTimespan(FTimespan Calendar) {
     if (Calendar >= GetTimespan()) {
         const FTimespan Previous = LastCalendar;
-        Restore((Calendar - Settings->CalendarStart).GetTotalDays() * Settings->DayLengthSeconds, IsPaused());
+        SetAnchor((Calendar - Settings->CalendarStart).GetTotalDays() * Settings->DayLengthSeconds, IsPaused());
         LastCalendar = Previous;
     }
 }
 
 void UMythicClockSubsystem::Restore(double WorldTime, bool bPaused) {
+    if (GetWorld()->GetNetMode() != NM_Client && FMath::IsFinite(WorldTime) && WorldTime >= 0.) {
+        ClearSleep();
+        SetAnchor(WorldTime, bPaused);
+    }
+}
+
+void UMythicClockSubsystem::SetAnchor(double WorldTime, bool bPaused) {
     UWorld *World = GetWorld();
     if (World->GetNetMode() == NM_Client || !FMath::IsFinite(WorldTime) || WorldTime < 0.0) {
         return;

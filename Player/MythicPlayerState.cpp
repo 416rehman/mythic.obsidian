@@ -1,4 +1,5 @@
 #include "MythicPlayerState.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Character/Appearance/MythicAppearanceComponent.h"
 #include "Player/MythicSessionPartySubsystem.h"
 
@@ -104,6 +105,18 @@ AMythicPlayerState::AMythicPlayerState() {
     EntityViewerKnowledge =
         CreateDefaultSubobject<UMythicEntityViewerKnowledgeComponent>(
             TEXT("EntityViewerKnowledge"));
+}
+
+void AMythicPlayerState::ServerSleepUntil_Implementation(int32 WakeHour) {
+    if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+        Clock->SleepUntil(*this, WakeHour);
+    }
+}
+
+void AMythicPlayerState::ServerWakeUp_Implementation() {
+    if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+        Clock->Wake(*this);
+    }
 }
 
 UAbilitySystemComponent *AMythicPlayerState::GetAbilitySystemComponent() const {

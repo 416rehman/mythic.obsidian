@@ -5,6 +5,7 @@
 #include "Engine/TimerHandle.h"
 #include "UObject/ObjectKey.h"
 #include "World/Camping/MythicCampsiteCore.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "MythicCampsiteSubsystem.generated.h"
 
 class UMythicCampComponent;
@@ -47,6 +48,10 @@ public:
     int32 GetResolvedCampCount();
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicClockSleepAmbush;
+#endif
+
     struct FPendingCampEvent {
         TWeakObjectPtr<UMythicCampComponent> Anchor;
         double DueTime = 0.0;
@@ -64,6 +69,7 @@ private:
     void UpdateEventTimer();
     void HandleEventCheck();
     void EvaluateCampForEvents(const FMythicResolvedCamp &Camp, double Now);
+    void LimitSleepToAmbush(UMythicClockSubsystem::FSleepWindow &Window);
     void ProcessDueEvents(double Now);
     void TelegraphEvent(const FMythicResolvedCamp &Camp, int32 DangerTier, bool bHostile, double Now);
     int32 DispatchAmbush(const FMythicResolvedCamp &Camp, int32 DangerTier);

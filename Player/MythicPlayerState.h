@@ -252,6 +252,13 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Appearance")
     TObjectPtr<class UMythicAppearanceComponent> AppearanceComponent;
 
+    /** Only the owning player can request a wake hour. The server chooses if and when the world moves. */
+    UFUNCTION(Server, Reliable)
+    void ServerSleepUntil(int32 WakeHour);
+
+    UFUNCTION(Server, Reliable)
+    void ServerWakeUp();
+
     virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override;
     UMythicAbilitySystemComponent *GetMythicAbilitySystemComponent() const;
 

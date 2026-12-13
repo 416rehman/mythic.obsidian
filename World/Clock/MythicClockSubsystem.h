@@ -6,7 +6,11 @@
 #include "World/EnvironmentController/EnvironmentTypes.h"
 #include "MythicClockSubsystem.generated.h"
 
+class AMythicPlayerState;
+class APawn;
+class APlayerState;
 class UMythicClockSettings;
+struct FGameplayTag;
 
 USTRUCT()
 struct FMythicClockAnchor {
@@ -46,6 +50,23 @@ public:
     void Restore(double WorldTime, bool bPaused = false);
     void ReceiveAnchor(const FMythicClockAnchor &Replicated);
 
+    int32 NextLightHour() const;
+    bool SleepUntil(AMythicPlayerState &Player, int32 WakeHour);
+    void Wake(AMythicPlayerState &Player);
+    void SleepRosterChanged();
+
+    struct FSleepWindow {
+        explicit FSleepWindow(double FirstWake) : Until(FirstWake) {}
+
+        double Until;
+        AMythicPlayerState *Interrupted = nullptr;
+        FSimpleDelegate OnArrival;
+
+        void InterruptAt(double Time, AMythicPlayerState &Player, FSimpleDelegate Arrive);
+    };
+    DECLARE_MULTICAST_DELEGATE_OneParam(FBeforeSleepSkip, FSleepWindow &);
+    FBeforeSleepSkip OnBeforeSleepSkip;
+
     FHourChanged OnHourChanged;
     FPhaseChanged OnDayPhaseChanged;
     FSeasonChanged OnSeasonChanged;
@@ -70,6 +91,22 @@ private:
             return At < Other.At || (At == Other.At && Handle < Other.Handle);
         }
     };
+
+    struct FSleeper {
+        TWeakObjectPtr<AMythicPlayerState> Player;
+        double Until;
+    };
+
+    UFUNCTION()
+    void OnSleeperPawnChanged(APlayerState *Player, APawn *NewPawn, APawn *OldPawn);
+
+    void OnSleepBlocked(FGameplayTag Tag, int32 Count, TWeakObjectPtr<AMythicPlayerState> Player);
+    void ClearSleep();
+    void RemoveSleeper(int32 Index);
+    void EvaluateSleep(bool bSettled);
+    void SetAnchor(double WorldTime, bool bPaused);
+    TArray<FSleeper> Sleepers;
+    uint64 SleepDeadline = 0;
 
     void Advance(UWorld *World, ELevelTick TickType, float DeltaSeconds);
     void RunDue(double NowSeconds);

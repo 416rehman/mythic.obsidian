@@ -2,6 +2,7 @@
 
 #include "NativeGameplayTags.h"
 
+UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Status_Sleeping);
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Status_Rested);
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Data_Camping_RestedXpMult);
 

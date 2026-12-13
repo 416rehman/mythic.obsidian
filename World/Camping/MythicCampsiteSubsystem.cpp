@@ -48,11 +48,17 @@ void UMythicCampsiteSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
         Config = Settings->Camping;
         bEventsEnabled = Settings->bEnableCampEvents;
     }
+    if (auto *Clock = InWorld.GetSubsystem<UMythicClockSubsystem>(); Clock && bEventsEnabled) {
+        Clock->OnBeforeSleepSkip.AddUObject(this, &ThisClass::LimitSleepToAmbush);
+    }
 }
 
 void UMythicCampsiteSubsystem::Deinitialize() {
     if (const UWorld *World = GetWorld()) {
         World->GetTimerManager().ClearTimer(EventTimerHandle);
+        if (auto *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+            Clock->OnBeforeSleepSkip.RemoveAll(this);
+        }
     }
     Pieces.Reset();
     ResolvedCamps.Reset();
@@ -394,6 +400,23 @@ void UMythicCampsiteSubsystem::TelegraphEvent(const FMythicResolvedCamp &Camp, i
            Config.Events.TelegraphDelaySeconds);
 }
 
+void UMythicCampsiteSubsystem::LimitSleepToAmbush(UMythicClockSubsystem::FSleepWindow &Window) {
+    if (PendingEvents.IsEmpty() || IsPacingRestPhase()) return;
+    // Read the actual telegraphs. A dissolved camp, departing party or merchant must never stop the night.
+    for (const FPendingCampEvent &Pending : PendingEvents) {
+        if (!Pending.bHostile || Pending.DueTime > Window.Until) continue;
+        const auto *Anchor = Pending.Anchor.Get();
+        FMythicResolvedCamp Camp;
+        if (!Anchor || !Anchor->GetOwner() || !GetCampAt(Anchor->GetOwner()->GetActorLocation(), Camp)) continue;
+        const auto *Pawn = NearestPlayerPawn(Camp.Center, Config.Events.PlayerNearRadius);
+        auto *Player = Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
+        if (Player) {
+            const double Due = FMath::Max(Now(), Pending.DueTime);
+            Window.InterruptAt(Due, *Player, FSimpleDelegate::CreateUObject(this, &ThisClass::ProcessDueEvents, Due));
+        }
+    }
+}
+
 void UMythicCampsiteSubsystem::ProcessDueEvents(double CurrentTime) {
     if (PendingEvents.Num() == 0) {
         return;
@@ -441,6 +464,12 @@ int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, 
     APawn *TargetPawn = NearestPlayerPawn(Camp.Center, Config.Events.PlayerNearRadius);
     if (!TargetPawn) {
         return 0;
+    }
+
+    if (auto *Player = TargetPawn->GetPlayerState<AMythicPlayerState>()) {
+        if (auto *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+            Clock->Wake(*Player);
+        }
     }
 
     const int32 PackCount = MythicEncounterDefaults::DangerScaledEntityCount(

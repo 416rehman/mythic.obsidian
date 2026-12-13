@@ -96,6 +96,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Memory", meta = (Units = "s", ClampMin = "0"))
     double BeliefWindowSeconds;
 
+    /** World seconds everyone must remain asleep before a skip, zero or more. Raise for more time to get up or lower for faster shared nights. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (Units = "s", ClampMin = "0"))
+    double SleepSettleSeconds;
+
     /** Name of the cadence used for weather transitions. Select a faster schedule for finer updates or a slower schedule to reduce simulation work. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName WeatherCadenceId;

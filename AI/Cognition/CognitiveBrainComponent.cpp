@@ -1,6 +1,7 @@
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicAIController.h"
+#include "Perception/AIPerceptionComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Misc/MemStack.h"
@@ -196,6 +197,32 @@ void UMythicCognitiveBrainSubsystem::OnWorldEndPlay(UWorld &World) {
     }
     Slots.Reset();
     Super::OnWorldEndPlay(World);
+}
+
+void UMythicCognitiveBrainSubsystem::CheckPlayerThreats(UWorld &World, TArrayView<FPlayerThreat> Players) {
+    check(IsInGameThread());
+    if (World.GetNetMode() == NM_Client || Players.IsEmpty()) return;
+
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicDecision_CheckPlayerThreats);
+    int32 Remaining = Players.Num();
+    for (auto &Player : Players) Player.bKnownToHostiles = false;
+    // Controllers can still hold a target after they give up their cognitive slot.
+    for (auto It = World.GetControllerIterator(); It; ++It) {
+        const auto *AI = Cast<AMythicAIController>(It->Get());
+        if (!IsValid(AI) || !IsValid(AI->GetPawn())) continue;
+        const auto *Target = AI->GetCurrentHostileTarget();
+        const auto *Perception = AI->GetAIPerceptionComponent();
+        for (auto &Player : Players) {
+            if (Player.bKnownToHostiles || !Player.Pawn) continue;
+            if (Target != Player.Pawn) {
+                const auto *Info = Perception ? Perception->GetActorInfo(*Player.Pawn) : nullptr;
+                if (!Info || !AMythicAIController::IsSightedOrStruck(*Info)
+                    || AI->GetTeamAttitudeTowards(*Player.Pawn) != ETeamAttitude::Hostile) continue;
+            }
+            Player.bKnownToHostiles = true;
+            if (--Remaining == 0) return;
+        }
+    }
 }
 
 void UMythicCognitiveBrainSubsystem::ClosePlayerEngagements(AActor &DeadPlayer) {

@@ -30,6 +30,13 @@ public:
     /** Combat calls this once after terminal player death, before releasing the pawn. */
     static void ClosePlayerEngagements(AActor &DeadPlayer);
 
+    struct FPlayerThreat {
+        const APawn *Pawn = nullptr;
+        bool bKnownToHostiles = false;
+    };
+
+    static void CheckPlayerThreats(UWorld &World, TArrayView<FPlayerThreat> Players);
+
 private:
     friend class UMythicCognitiveBrainComponent;
 #if WITH_DEV_AUTOMATION_TESTS

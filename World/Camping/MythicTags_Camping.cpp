@@ -1,6 +1,8 @@
 
 #include "World/Camping/MythicTags_Camping.h"
 
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Status_Sleeping, "Status.Sleeping",
+    "The authority accepted this player's request to sleep. Cleared on waking or leaving the world.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Status_Rested, "Status.Rested",
                                "Rested after camping/sleeping: XP gain multiplied (read from the GE's SetByCaller magnitude by the XPReward hook).");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Data_Camping_RestedXpMult, "Data.Camping.RestedXpMult",

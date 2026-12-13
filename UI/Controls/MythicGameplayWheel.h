@@ -75,6 +75,8 @@ private:
     void ChangePage(int32 Delta);
     void DeviceChanged(ECommonInputType Type);
     int32 ItemIndex(int32 Sector) const;
+    int32 HealingPages() const;
+    int32 SleepHour(int32 Sector) const;
     int32 PageCount() const;
     bool OwnsUser(int32 UserIndex) const;
     FReply RouteKey(FKey Key,EInputEvent Event,bool bRepeat=false);
@@ -107,6 +109,8 @@ private:
     FVector2D Stick = FVector2D::ZeroVector;
     FVector2D PageDirection = FVector2D::ZeroVector;
     FVector2D LastSelectionDirection = FVector2D::ZeroVector;
+    int32 FirstWakeHour = INDEX_NONE;
+    bool bGetUp = false;
     int32 Page = 0;
     int32 Selected = INDEX_NONE;
     uint32 IconRevision = 0;

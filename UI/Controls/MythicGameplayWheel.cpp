@@ -1,6 +1,9 @@
 #include "MythicGameplayWheel.h"
 #include "UI/Controls/MythicModalInputProcessor.h"
 #include "Input/MythicControlsComponent.h"
+#include "Player/MythicPlayerState.h"
+#include "World/Camping/MythicTags_Camping.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Blueprint/WidgetTree.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "Engine/World.h"
@@ -35,6 +38,8 @@
 #include "Components/ScrollBox.h"
 
 namespace {
+constexpr int32 SleepHoursPerDay = ETimespan::TicksPerDay / ETimespan::TicksPerHour;
+
 FString WheelKey(const FMythicQuickUseKey& Key) { return Key.Definition.ToString()+TEXT("|")+Key.Variant.ToString(); }
 const FText PingNames[] = {
     NSLOCTEXT("Mythic","PingGo","Go here"),NSLOCTEXT("Mythic","PingDanger","Danger"),
@@ -185,6 +190,18 @@ void UMythicGameplayWheel::OpenFor(UMythicControlsComponent* Owner,const FMythic
     QuickUse=GetOwningPlayer() ? GetOwningPlayer()->FindComponentByClass<UMythicQuickUseComponent>() : nullptr;
     Entries=QuickUse.IsValid() && Opener!=EMythicControl::Ping ? QuickUse->GetEntries(Opener==EMythicControl::Heal) : TArray<FMythicQuickUseEntry>();
     Page=0; Selected=INDEX_NONE;
+    FirstWakeHour=INDEX_NONE;
+    bGetUp=false;
+    if (Opener==EMythicControl::Heal && GetOwningPlayer()) {
+        const auto* Player=GetOwningPlayer()->GetPlayerState<AMythicPlayerState>();
+        const auto* Clock=GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+        if (Clock && Player && Player->GetMythicAbilitySystemComponent()) {
+            FirstWakeHour=Clock->NextLightHour();
+            // Keep the sector's action stable until release, even if we cross dawn or wake in the meantime.
+            bGetUp=Player->GetMythicAbilitySystemComponent()->HasMatchingGameplayTag(TAG_Status_Sleeping);
+            if (bGetUp) Page=HealingPages();
+        }
+    }
     Stick=GetOwningPlayer() ? FVector2D(GetOwningPlayer()->GetInputAnalogKeyState(EKeys::Gamepad_RightX),-GetOwningPlayer()->GetInputAnalogKeyState(EKeys::Gamepad_RightY)):FVector2D::ZeroVector;
     const auto* Settings=UMythicUserSettings::Get(); const double Deadzone=Settings ? FMath::Clamp(Settings->GetGamepadDeadzoneRight(),0.0f,0.9f):0.15;
     const double Size=Stick.Size(); PageDirection=Size>Deadzone ? Stick/Size*FMath::Min(1.0,(Size-Deadzone)/(1-Deadzone)):FVector2D::ZeroVector;
@@ -264,11 +281,27 @@ void UMythicGameplayWheel::NativeDestruct() { ReleaseObservers(); Super::NativeD
 UWidget* UMythicGameplayWheel::NativeGetDesiredFocusTarget() const { return const_cast<UMythicGameplayWheel*>(this); }
 bool UMythicGameplayWheel::NativeOnHandleBackAction() { if (Controls.IsValid()) Controls->CloseWheel(false); else CloseWithoutCommit(); return true; }
 
-int32 UMythicGameplayWheel::PageCount() const { return Opener==EMythicControl::Ping ? 1:FMath::Max(1,FMath::DivideAndRoundUp(Entries.Num(),8)); }
-int32 UMythicGameplayWheel::ItemIndex(int32 Sector) const {
-    if (Sector<0 || Sector>=8 || Opener!=EMythicControl::Heal) return INDEX_NONE;
-    return Page*8+Sector;
+int32 UMythicGameplayWheel::HealingPages() const {
+    return Cells.IsEmpty() ? 0 : FMath::Max(1,FMath::DivideAndRoundUp(Entries.Num(),Cells.Num()));
 }
+
+int32 UMythicGameplayWheel::PageCount() const {
+    if (Opener==EMythicControl::Ping || Cells.IsEmpty()) return 1;
+    if (FirstWakeHour==INDEX_NONE) return HealingPages();
+    return HealingPages() + (bGetUp ? 1 : FMath::DivideAndRoundUp(SleepHoursPerDay,Cells.Num()));
+}
+
+int32 UMythicGameplayWheel::ItemIndex(int32 Sector) const {
+    if (!Cells.IsValidIndex(Sector) || Opener!=EMythicControl::Heal || Page>=HealingPages()) return INDEX_NONE;
+    return Page*Cells.Num()+Sector;
+}
+
+int32 UMythicGameplayWheel::SleepHour(int32 Sector) const {
+    if (!Cells.IsValidIndex(Sector) || FirstWakeHour==INDEX_NONE || bGetUp) return INDEX_NONE;
+    const int32 Offset=(Page-HealingPages())*Cells.Num()+Sector;
+    return Offset>=0 && Offset<SleepHoursPerDay ? (FirstWakeHour+Offset)%SleepHoursPerDay : INDEX_NONE;
+}
+
 void UMythicGameplayWheel::RefreshCounts() {
     if (!bOpen || !QuickUse.IsValid() || Opener==EMythicControl::Ping) return;
     TMap<FString,int32> Counts;
@@ -282,13 +315,19 @@ void UMythicGameplayWheel::RefreshCounts() {
 }
 void UMythicGameplayWheel::RefreshPage() {
     ++IconRevision; for (auto& Load:IconLoads) if (Load) Load->CancelHandle(); IconLoads.Reset();
-    Title->SetText(Opener==EMythicControl::Heal ? NSLOCTEXT("Mythic","WheelHealing","Healing") : NSLOCTEXT("Mythic","WheelPing","Communicate"));
+    const bool bRest=FirstWakeHour!=INDEX_NONE && Page>=HealingPages();
+    if (bRest) Title->SetText(bGetUp ? NSLOCTEXT("Mythic","WheelSleeping","Sleeping") : NSLOCTEXT("Mythic","WheelSleepHere","Sleep here"));
+    else Title->SetText(Opener==EMythicControl::Heal ? NSLOCTEXT("Mythic","WheelHealing","Healing") : NSLOCTEXT("Mythic","WheelPing","Communicate"));
     PageLabel->SetText(FText::Format(NSLOCTEXT("Mythic","WheelPage","{0} / {1}"),FText::AsNumber(Page+1),FText::AsNumber(PageCount())));
     if (OpenerGlyph) OpenerGlyph->SetControl(Opener);
     for (int32 Index=0;Index<8;++Index) {
         auto& Cell=Cells[Index]; Cell.Icon->SetVisibility(ESlateVisibility::Hidden); Cell.Icon->SetBrushFromTexture(nullptr); Cell.Count->SetText(FText::GetEmpty()); Cell.Label->SetText(FText::GetEmpty());
         const int32 Item=ItemIndex(Index);
         if (Opener==EMythicControl::Ping) Cell.Label->SetText(PingNames[Index]);
+        else if (bRest && bGetUp && Index==0) Cell.Label->SetText(NSLOCTEXT("Mythic","WheelGetUp","Get up"));
+        else if (const int32 Hour=SleepHour(Index); Hour!=INDEX_NONE) {
+            Cell.Label->SetText(FText::AsTime(FDateTime(FTimespan(Hour,0,0).GetTicks()),EDateTimeStyle::Short,FText::GetInvariantTimeZone()));
+        }
         else if (Entries.IsValidIndex(Item)) {
             Cell.Count->SetText(FText::AsNumber(Entries[Item].Quantity)); Cell.Icon->SetRenderOpacity(Entries[Item].Quantity>0 ? 1:0.35f);
             const auto Icon=Entries[Item].Icon;
@@ -309,7 +348,7 @@ void UMythicGameplayWheel::RefreshPage() {
                 }));
             }
         }
-        Cell.Plate->SetRenderOpacity(Entries.IsValidIndex(Item) || Opener==EMythicControl::Ping ? 1:0.3f);
+        Cell.Plate->SetRenderOpacity(Entries.IsValidIndex(Item) || !Cell.Label->GetText().IsEmpty() ? 1:0.3f);
     }
     Highlight(INDEX_NONE);
 }
@@ -318,6 +357,11 @@ void UMythicGameplayWheel::Highlight(int32 Index) {
     for (int32 I=0;I<Cells.Num();++I) Cells[I].Plate->SetColorAndOpacity(I==Index ? FMythicUIStyle::Get().AccentBright:FLinearColor::White);
     FText Text;
     if (Index!=INDEX_NONE && Opener==EMythicControl::Ping) Text=PingNames[Index];
+    else if (FirstWakeHour!=INDEX_NONE && Page>=HealingPages()) {
+        if (bGetUp && Index==0) Text=Cells[Index].Label->GetText();
+        else if (SleepHour(Index)!=INDEX_NONE) Text=FText::Format(NSLOCTEXT("Mythic","WheelSleepUntil","Wake at {0}"),Cells[Index].Label->GetText());
+        else Text=bGetUp ? NSLOCTEXT("Mythic","WheelKeepSleeping","Keep sleeping") : NSLOCTEXT("Mythic","WheelSleepTogether","Time passes when everyone sleeps");
+    }
     else if (const int32 Item=ItemIndex(Index); Entries.IsValidIndex(Item)) Text=FText::Format(NSLOCTEXT("Mythic","WheelItem","{0}\n{1}"),Entries[Item].Name,FText::AsNumber(Entries[Item].Quantity));
     else Text=Entries.IsEmpty() && Opener==EMythicControl::Heal ? NSLOCTEXT("Mythic","NoHealingItems","No healing items") : NSLOCTEXT("Mythic","WheelNeutral","Keep current selection");
     Detail->SetText(Text);
@@ -397,6 +441,15 @@ void UMythicGameplayWheel::CommitHighlighted() {
     bCommitted=true;
     const int32 Sector=Selected;
     if (Opener==EMythicControl::Ping) { CloseWithoutCommit(); Controls->ExecuteWheelCommand(EMythicControl::Ping,Sector); }
+    else if (FirstWakeHour!=INDEX_NONE && Page>=HealingPages()) {
+        const int32 Hour=SleepHour(Sector);
+        const bool bWake=bGetUp && Sector==0;
+        TWeakObjectPtr<AMythicPlayerState> Player=GetOwningPlayer() ? GetOwningPlayer()->GetPlayerState<AMythicPlayerState>() : nullptr;
+        CloseWithoutCommit();
+        if (!Player.IsValid()) return;
+        if (bWake) Player->ServerWakeUp();
+        else if (Hour!=INDEX_NONE) Player->ServerSleepUntil(Hour);
+    }
     else if (const int32 Item=ItemIndex(Sector); Entries.IsValidIndex(Item) && Entries[Item].Quantity>0 && QuickUse.IsValid()) {
         QuickUse->Select(Opener==EMythicControl::Heal,Entries[Item].Key);
         CloseWithoutCommit();
