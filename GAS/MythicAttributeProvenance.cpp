@@ -261,9 +261,9 @@ FAutoConsoleCommandWithWorldAndArgs GMythicStatsBreakdownCmd(
 } // namespace
 
 float MythicAttributeProvenance::ReadTimeRemaining(const FActiveGameplayEffect &Effect, const float WorldTime) {
-    return Effect.GetDuration() == FGameplayEffectConstants::INFINITE_DURATION
-        ? -1.0f
-        : FMath::Max(0.0f, Effect.GetTimeRemaining(WorldTime));
+    if (Effect.GetDuration() == FGameplayEffectConstants::INFINITE_DURATION) return -1.f;
+    const auto *ASC = Cast<UMythicAbilitySystemComponent>(Effect.Handle.GetOwningAbilitySystemComponent());
+    return FMath::Max(0.f, ASC ? ASC->ReadStatusRemaining(Effect, WorldTime) : Effect.GetTimeRemaining(WorldTime));
 }
 
 bool UMythicAbilitySystemComponent::ReadAttribute(const FGameplayAttribute &Attribute,

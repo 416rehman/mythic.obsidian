@@ -10,14 +10,16 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_GROUP_REMOVAL_PROTECTED,"Status.Policy
     "An active effect with this asset tag cannot be consumed by whole-source-group removal.");
 
 namespace {
-bool Eligible(const FActiveGameplayEffect* Effect,const UMythicStatusEffectDefinition* Definition,float Now) {
+bool Eligible(const FActiveGameplayEffect* Effect, const UMythicStatusEffectDefinition* Definition,
+              const UMythicAbilitySystemComponent &ASC, float Now, float &Remaining) {
     if (!Effect || !Definition || !Definition->bAllowSourceGroupRemoval || !Definition->EffectToApply || !Effect->Spec.Def
         || Effect->IsPendingRemove || Effect->bIsInhibited
         || Effect->Spec.Def != Definition->EffectToApply.GetDefaultObject()
         || Effect->Spec.GetContext().GetSourceObject()!=Definition
         || Effect->Spec.Def->GetStackingType()!=EGameplayEffectStackingType::AggregateBySource
-        || Effect->Spec.GetStackCount()<1 || !FMath::IsFinite(Effect->GetDuration()) || Effect->GetDuration()<=0
-        || !FMath::IsFinite(Effect->GetTimeRemaining(Now)) || Effect->GetTimeRemaining(Now)<=0) return false;
+        || Effect->Spec.GetStackCount()<1 || !FMath::IsFinite(Effect->GetDuration()) || Effect->GetDuration()<=0) return false;
+    Remaining = ASC.ReadStatusRemaining(*Effect, Now);
+    if (!FMath::IsFinite(Remaining) || Remaining <= 0.f) return false;
     FGameplayTagContainer Tags;
     Effect->Spec.GetAllAssetTags(Tags);
     return !Tags.HasTag(GAS_STATUS_GROUP_REMOVAL_PROTECTED);
@@ -45,8 +47,8 @@ TSharedPtr<FMythicStatusGroupReservation> FMythicStatusGroupReservation::Reserve
         if (!Candidate || !Candidate->bAllowSourceGroupRemoval) continue;
         for (const auto CandidateHandle:Handles) {
             const auto* Effect=InRecipient->GetActiveGameplayEffect(CandidateHandle);
-            if (!Eligible(Effect,Candidate,Now)) continue;
-            const float Remaining=Effect->GetTimeRemaining(Now);
+            float Remaining;
+            if (!Eligible(Effect, Candidate, *InRecipient, Now, Remaining)) continue;
             if (!Selected.IsValid() || Remaining>Longest
                 || (Remaining==Longest && GetTypeHash(CandidateHandle)<GetTypeHash(Selected))) {
                 Selected=CandidateHandle; SelectedDefinition=Candidate; Longest=Remaining;
@@ -85,7 +87,8 @@ bool FMythicStatusGroupReservation::IsCurrent() const {
         || !Avatar.IsValid() || ASC->GetAvatarActor()!=Avatar.Get() || !ASC->GetWorld()
         || (bHadPresentation && (!Presentation.IsValid() || !Presentation->RepresentsInstance(Instance)))) return false;
     const auto* Effect=ASC->GetActiveGameplayEffect(Handle);
-    if (!Eligible(Effect, Definition.Get(), ASC->GetWorld()->GetTimeSeconds())) return false;
+    float Remaining;
+    if (!Eligible(Effect, Definition.Get(), *ASC, ASC->GetWorld()->GetTimeSeconds(), Remaining)) return false;
     UMythicStatusRegistry::RefreshSource(Effect->Spec, *ASC->GetWorld());
     return Effect->Spec.GetContext().GetOriginalInstigatorAbilitySystemComponent() == Source.Get()
         && Effect->Spec.GetContext().Get()==Context.Get() && Effect->StartWorldTime==StartTime
@@ -100,7 +103,7 @@ FMythicStatusGroupRemoval FMythicStatusGroupReservation::Consume() {
     auto* ASC=Recipient.Get();
     Result.Definition=const_cast<UMythicStatusEffectDefinition*>(Definition.Get());
     Result.StackCount=Stacks; Result.DamagePerTick=Damage; Result.ControlMagnitude=Control;
-    Result.RemainingSeconds=ASC->GetActiveGameplayEffect(Handle)->GetTimeRemaining(ASC->GetWorld()->GetTimeSeconds());
+    Result.RemainingSeconds = ASC->ReadStatusRemaining(*ASC->GetActiveGameplayEffect(Handle), ASC->GetWorld()->GetTimeSeconds());
     Result.RemovedContext=Context;
     Release(); // Claim before GAS removal callbacks. Reentry and a second consumer cannot replay this lease.
     if (!ASC->RemoveActiveGameplayEffect(Handle)) return {};

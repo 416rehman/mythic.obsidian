@@ -73,7 +73,7 @@ bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &A
         const auto *Definition = Context->GetStatusDefinition();
         FMythicStatusSpill Group;
         Group.Remaining = Effect.GetTimeRemaining(ServerSeconds);
-        if (Spec.Def->Period.GetValueAtLevel(Spec.GetLevel()) > 0.f && !ASC.CaptureStatusPhase(Effect.Handle, Now, Group)) return false;
+        if (!ASC.CaptureStatusPhase(Effect.Handle, Now, Group)) return false;
         if (!(Group.Remaining > 0.)) continue;
         Group.Source = Context->StatusSource;
         if (!Group.Source.IsValid()) {
@@ -147,6 +147,6 @@ bool UMythicStatusRegistry::ResumeGroup(UMythicAbilitySystemComponent &ASC, cons
     if (!Applied.IsValid()) return false;
     if (Group.bInhibited) Applied = ASC.SetActiveGameplayEffectInhibit(MoveTemp(Applied), true, false);
     if (!ASC.GetActiveGameplayEffect(Applied)) return false;
-    if (Period > 0.f) ASC.TrackStatusPulse(Applied, Period, Delay, bExpiresNow);
+    ASC.TrackStatusPulse(Applied, Period, Delay, bExpiresNow);
     return true;
 }

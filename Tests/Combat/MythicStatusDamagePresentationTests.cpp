@@ -17,6 +17,7 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Tests/Combat/MythicStatusDamagePresentationTestTypes.h"
 #include "Misc/ScopeExit.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "UI/MythicDamageNumberSubsystem.h"
@@ -335,8 +336,9 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
         return false;
     }
 
-    TestTrue(TEXT("GAS owns duration and has no periodic engine timer"),
-             ActiveBurn->GetPeriod() == UGameplayEffect::NO_PERIOD && !ActiveBurn->PeriodHandle.IsValid());
+    TestTrue(TEXT("one Clock wake covers a finite GAS duration and its periodic execution"),
+             ActiveBurn->GetDuration() > 0.f && ActiveBurn->GetPeriod() == UGameplayEffect::NO_PERIOD
+             && !ActiveBurn->PeriodHandle.IsValid() && !ActiveBurn->DurationHandle.IsValid());
     const FGameplayEffectContextHandle &Context = ActiveBurn->Spec.GetEffectContext();
     TestTrue(TEXT("the applied spec retains the exact Burn definition as SourceObject"),
              Context.GetSourceObject() == Burn);
@@ -399,6 +401,8 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
     TestEqual(TEXT("a capped reapplication preserves every prior stack roll"),
               RefreshedBurn->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f),
               CappedAggregate);
+    TestFalse(TEXT("refresh leaves no engine duration timer"), RefreshedBurn->DurationHandle.IsValid());
+    if (!TargetASC->RemoveActiveGameplayEffect(ActiveHandles[0])) return false;
 
     UMythicStatusEffectDefinition *Slow = Registry->FindStatus(
         FGameplayTag::RequestGameplayTag(FName(TEXT("Status.Type.Slow")), false));
@@ -434,6 +438,19 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
         TargetASC, Terrify->GrantedStateTag, 0.0f);
     TestTrue(TEXT("two independently rolled Terrify stacks are stronger than one"),
              SecondTerrifyFactor > FirstTerrifyFactor);
+    const auto Handles = TargetASC->GetActiveEffects(
+        FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Terrify->GrantedStateTag.GetSingleTagContainer()));
+    if (!TestEqual(TEXT("one timed control group"), Handles.Num(), 1)) return false;
+    const auto *Control = TargetASC->GetActiveGameplayEffect(Handles[0]);
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    if (!Clock || !Control || !TestFalse(TEXT("control expiry shares the Clock wake"), Control->DurationHandle.IsValid())) return false;
+    const float Remaining = TargetASC->ReadStatusRemaining(*Control, World->GetTimeSeconds());
+    Clock->Restore(Clock->GetWorldTime() + Remaining + Control->GetDuration(), true);
+    TestEqual(TEXT("the paused projection reached the boundary"),
+              TargetASC->ReadStatusRemaining(*Control, World->GetTimeSeconds()), 0.f, UE_KINDA_SMALL_NUMBER);
+    Clock->SetPaused(false);
+    TestTrue(TEXT("the authority drains the overdue group"), TargetASC->ExecuteDueStatusPulses());
+    TestNull(TEXT("a Clock wake retires the expired control group"), TargetASC->GetActiveGameplayEffect(Handles[0]));
     return true;
 }
 

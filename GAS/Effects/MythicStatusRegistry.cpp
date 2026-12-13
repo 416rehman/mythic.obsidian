@@ -485,6 +485,7 @@ bool UMythicStatusRegistry::PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbil
 
     // With no GAS period, a Damage modifier would change the target continuously.
     if (!bPulse || !Effect->Modifiers.IsEmpty() || Effect->DurationPolicy != EGameplayEffectDurationType::HasDuration
+        || Effect->GetStackExpirationPolicy() != EGameplayEffectStackingExpirationPolicy::ClearEntireStack
         || Effect->bExecutePeriodicEffectOnApplication || Effect->StackPeriodResetPolicy != EGameplayEffectStackingPeriodPolicy::NeverReset
         || Effect->PeriodicInhibitionPolicy != EGameplayEffectPeriodInhibitionRemovedPolicy::NeverReset
         || !Target.IsA<UMythicAbilitySystemComponent>() || !UWorld::GetSubsystem<UMythicClockSubsystem>(Target.GetWorld())) {
@@ -670,7 +671,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         }
         return false;
     }
-    if (Period > 0.f && StatusTarget) StatusTarget->TrackStatusPulse(AppliedHandle, Period, Period);
+    if (StatusTarget) StatusTarget->TrackStatusPulse(AppliedHandle, Period, Period);
     RunReaction();
     FGameplayEventData ApplyEvent; ApplyEvent.EventTag=TAG_Event_ApplyStatus; ApplyEvent.Instigator=Instigator;
     ApplyEvent.Target=TargetASC->GetAvatarActor(); ApplyEvent.EventMagnitude=1; ApplyEvent.OptionalObject=Definition; ApplyEvent.ContextHandle=Context;

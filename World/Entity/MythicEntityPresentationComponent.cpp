@@ -1,6 +1,7 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 
 #include "AbilitySystemComponent.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -882,6 +883,7 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicStatuses() {
     bool bChanged = false;
     const double ServerNow = GetAuthoritativeServerTimeSeconds(GetWorld());
     const float EffectWorldTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+    const auto *Clocked = Cast<UMythicAbilitySystemComponent>(AbilitySystem);
 
     for (const UMythicStatusEffectDefinition *Definition : Selected) {
         SelectedTags.Add(Definition->StatusType);
@@ -898,7 +900,8 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicStatuses() {
             if (!Active || Active->bIsInhibited || Active->IsPendingRemove) {
                 continue;
             }
-            const float Remaining = Active->GetTimeRemaining(EffectWorldTime);
+            const float Remaining = Clocked ? Clocked->ReadStatusRemaining(*Active, EffectWorldTime)
+                                            : Active->GetTimeRemaining(EffectWorldTime);
             if (FMath::IsFinite(Remaining) && Remaining > 0.0f) {
                 ServerEndTime = FMath::Max(ServerEndTime,
                                            ServerNow + Remaining);
