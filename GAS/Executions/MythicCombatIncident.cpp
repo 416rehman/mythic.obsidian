@@ -1,0 +1,321 @@
+#include "GAS/Executions/MythicCombatIncident.h"
+
+#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "GAS/MythicTags_GAS.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AbilitySystemComponent.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "MassEntitySubsystem.h"
+#include "Player/MythicPlayerState.h"
+#include "Player/MythicPlayerRegistrySubsystem.h"
+#include "Settings/MythicCombatSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
+#include "World/LivingWorld/Events/ActionEventSubsystem.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
+
+namespace MythicCombat {
+namespace {
+const AMythicPlayerState *CombatPlayer(const AActor *Actor) {
+    if (const APawn *Pawn = Cast<APawn>(Actor)) return Pawn->GetPlayerState<AMythicPlayerState>();
+    return Cast<AMythicPlayerState>(Actor);
+}
+}
+
+bool IsOutlawTarget(const FMythicFactionId &FactionId, FGameplayTag Role, const UMythicLivingWorldSubsystem *LivingWorld) {
+    if (Role.MatchesTag(TAG_NPC_ROLE_BANDIT)) {
+        return true;
+    }
+    const UMythicFactionDatabase *FactionDb = LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr;
+    if (!FactionDb) return false;
+    const UMythicFactionDatabase::FReadScope Rows(*FactionDb);
+    const auto *Faction = Rows.Find(FactionId);
+    return Faction && !Faction->bCanNegotiate;
+}
+
+EMythicViolenceDisposition ClassifyNpcViolence(bool bExempt, bool bNpcInitiated) {
+    if (bExempt) {
+        return EMythicViolenceDisposition::ExemptTarget;
+    }
+    return bNpcInitiated ? EMythicViolenceDisposition::SelfDefense : EMythicViolenceDisposition::Unlawful;
+}
+
+bool IsTerritorialViolenceCrime(const FMythicActionEvent &Action) {
+    if (Action.bFactionLawEvaluated && Action.FactionLawDecision.Territory.Verdict != EMythicFactionLawVerdict::NotApplicable) {
+        return Action.FactionLawDecision.Territory.Verdict == EMythicFactionLawVerdict::Crime;
+    }
+    return Action.CrimeKind != EMythicCrimeKind::None;
+}
+
+FHitRollKey ReserveHit(AActor *Source, AActor *Target) {
+    AActor *Participant = Target ? Target : Source;
+    if (Participant && !Participant->HasAuthority()) return {};
+    if (Target && Target->GetWorld()) {
+        if (auto *Actions = Target->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>()) {
+            return Actions->GetCombatIncidents().Reserve(Source, *Target);
+        }
+    }
+    // A source-only cast has no victim group yet. Its native context holds the activation key.
+    return {FGuid::NewGuid(), 0};
+}
+
+FIncidents::FParticipant FIncidents::Participant(AActor *Actor) {
+    FParticipant Result;
+    if (!Actor) return Result;
+    if (const auto *Player = CombatPlayer(Actor)) {
+        Result.Id = Player->GetPersistentEntityId();
+        if (!Result.Id.IsValid()) Result.Local = FObjectKey(Player);
+        return Result;
+    }
+    if (const auto *Presentation = Actor->FindComponentByClass<UMythicEntityPresentationComponent>()) {
+        Result.Id = Presentation->GetAuthorityEntityId();
+    }
+    if (!Result.Id.IsValid()) {
+        if (const auto *Npc = Cast<AMythicNPCCharacter>(Actor)) Result.Id = Npc->GetNPCDataRef().EntityId;
+        if (!Result.Id.IsValid()) Result.Local = FObjectKey(Actor);
+    }
+    return Result;
+}
+
+FIncidents::FKey FIncidents::KeyFor(AActor *Source, AActor &Target) const {
+    FKey Key;
+    Key.Source = Participant(Source);
+    if (const auto *World = LivingWorld.Get()) {
+        if (const auto *Grid = World->GetTerritoryGrid()) Key.Cell = Grid->WorldToCell(Target.GetActorLocation());
+    }
+    if (const auto *Brain = Target.FindComponentByClass<UMythicCognitiveBrainComponent>()) {
+        const auto Entity = Brain->GetSourceEntity();
+        const auto *Mass = Entity.IsSet() ? Target.GetWorld()->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+        if (Mass && Mass->GetEntityManager().IsEntityValid(Entity)) {
+            const auto &Manager = Mass->GetEntityManager();
+            if (const auto *Group = Manager.GetFragmentDataPtr<FMythicGroupFragment>(Entity)) Key.Victim.Group = Group->GroupId;
+        }
+    }
+    if (!Key.Victim.Group) Key.Victim = Participant(&Target);
+    return Key;
+}
+
+void FIncidents::Bind(UWorld &World) {
+    if (Clock.IsValid()) return;
+    Clock = World.GetSubsystem<UMythicClockSubsystem>();
+    if (auto *Game = World.GetGameInstance()) LivingWorld = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    Window = GetDefault<UMythicCombatSettings>()->DisengageSeconds;
+}
+
+FGuid FIncidents::Touch(const FKey &Key, double Now) {
+    if (const auto *Existing = ByPair.Find(Key)) {
+        auto &Row = Active.FindChecked(*Existing);
+        if (Now >= Row.LastContact && Now - Row.LastContact < Window) {
+            Refresh(*Existing, Row, Now);
+            return *Existing;
+        }
+        Settle(*Existing);
+    }
+    const auto Id = FGuid::NewGuid();
+    ByPair.Add(Key, Id);
+    auto &Row = Active.Add(Id);
+    Row.Key = Key;
+    ByParticipant.Add(Key.Source, Id);
+    if (Key.Source != Key.Victim) ByParticipant.Add(Key.Victim, Id);
+    Refresh(Id, Row, Now);
+    if (!Deadline) Schedule(Now + Window);
+    return Id;
+}
+
+FHitRollKey FIncidents::Reserve(AActor *Source, AActor &Target) {
+    Bind(*Target.GetWorld());
+    if (!Clock.IsValid() || Window <= 0.) return {FGuid::NewGuid(), 0};
+    const auto Id = Touch(KeyFor(Source, Target), Clock->GetWorldTime());
+    return {Id, Active.FindChecked(Id).Attempts++};
+}
+
+void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal) {
+    if (Source == &Victim || !Victim.HasAuthority() || !(HealthLost > 0.f)) return;
+    UWorld &World = *Victim.GetWorld();
+    FGuid Id = Roll.IncidentId;
+    auto *Row = Id.IsValid() ? Active.Find(Id) : nullptr;
+    if (!Row) {
+        Id = Reserve(Source, Victim).IncidentId;
+        Row = Active.Find(Id);
+        if (!Row) return;
+    }
+
+    const auto *SourceBrain = Source ? Source->FindComponentByClass<UMythicCognitiveBrainComponent>() : nullptr;
+    const auto *VictimBrain = Victim.FindComponentByClass<UMythicCognitiveBrainComponent>();
+    Row->Subject = Row->Key.Victim.Group ? Participant(&Victim).Id : Row->Key.Victim.Id;
+    Row->SourceFaction = SourceBrain ? SourceBrain->GetFaction() : FMythicFactionId{};
+    Row->TargetFaction = VictimBrain ? VictimBrain->GetFaction() : FMythicFactionId{};
+    ++Row->Hits;
+    Row->Damage += HealthLost;
+    Refresh(Id, *Row, Clock->GetWorldTime());
+
+    auto *Npc = Cast<AMythicNPCCharacter>(&Victim);
+    auto *Threats = World.GetSubsystem<UMythicPublicThreatSubsystem>();
+    const auto *Player = CombatPlayer(Source);
+    if (!Player) {
+        if (auto *Attacker = Cast<AMythicNPCCharacter>(Source)) {
+            if (Npc && Threats) Threats->RecordHarm(*Attacker, *Npc);
+            if (CombatPlayer(&Victim)) {
+                // Retaliation cannot turn the player who opened a fight into a defender.
+                const auto Reverse = Touch(KeyFor(&Victim, *Attacker), Row->LastContact);
+                if (!Active.FindChecked(Reverse).Hits) Reviews.FindOrAdd(Reverse).bNpcInitiated = true;
+            }
+        }
+        return;
+    }
+    if (!Npc) return;
+
+    const auto *Registry = World.GetSubsystem<UMythicPlayerRegistrySubsystem>();
+    const auto *Key = Registry ? Registry->FindKeyForObject(Player) : nullptr;
+    FString Unregistered;
+    if (!Key) {
+        Unregistered = Player->GetCanonicalPlayerKey();
+        Key = &Unregistered;
+    }
+    if (Key->IsEmpty()) return;
+    auto &Review = Reviews.FindOrAdd(Id);
+    const FGameplayTag Role = VictimBrain ? VictimBrain->GetRole() : FGameplayTag{};
+    const auto *Asc = Npc->GetAbilitySystemComponent();
+    const auto *Living = LivingWorld.Get();
+    const bool bExempt = (Asc && Asc->HasMatchingGameplayTag(AI_KIND_CREATURE))
+        || IsOutlawTarget(Row->TargetFaction, Role, Living);
+    const auto Grade = ClassifyNpcViolence(bExempt, Review.bNpcInitiated);
+    if (Review.Disposition == EMythicViolenceDisposition::None || Review.bPublicThreatPrecededAttack) {
+        Review.bPublicThreatPrecededAttack = Threats && Threats->CanDefendAgainstThreat(*Npc, *Key);
+    }
+    Review.Disposition = Review.bPublicThreatPrecededAttack ? EMythicViolenceDisposition::DefenseOfOthers : Grade;
+    const auto *Grid = Living ? Living->GetTerritoryGrid() : nullptr;
+    Review.Jurisdiction = Grid ? Grid->GetDominantFaction(Row->Key.Cell) : FMythicFactionId{};
+    if (!Review.Jurisdiction.IsValid()) Review.Jurisdiction = Row->TargetFaction;
+    if (bLethal) return;
+
+    const auto Crime = Grade == EMythicViolenceDisposition::Unlawful ? EMythicCrimeKind::Assault : EMythicCrimeKind::None;
+    const FMythicAssaultLawInput Input{Row->Subject, Row->TargetFaction, Role, Review.Jurisdiction, Row->Key.Cell,
+        Review.Disposition, Crime};
+    auto *Law = World.GetSubsystem<UMythicFactionLawSubsystem>();
+    FMythicFactionLawDecision Decision;
+    if (Law && !Law->EvaluateAssaultIfChanged(*Player, Input, Review.Law, Decision)) return;
+
+    FMythicActionEvent Attack;
+    Attack.Perpetrator = Source;
+    Attack.Victim = Npc;
+    Attack.PerpPlayerKey = *Key;
+    Attack.VictimFactionOverride = Input.TargetFaction;
+    Attack.CrimeJurisdictionOverride = Input.TerritorialFaction;
+    Attack.SubjectEntityId = Input.SubjectEntityId;
+    Attack.IncidentId = Id;
+    Attack.OverrideCell = Input.Cell;
+    Attack.ViolenceDisposition = Input.Disposition;
+    Attack.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+    Attack.CategoryFlags = EMythicEventCategory::Combat;
+    Attack.CrimeKind = Crime;
+    Attack.bFactionLawEvaluated = Law != nullptr;
+    Attack.FactionLawDecision = MoveTemp(Decision);
+    auto *Actions = World.GetSubsystem<UMythicActionEventSubsystem>();
+    if (IsTerritorialViolenceCrime(Attack) || Attack.FactionLawDecision.Command.Verdict == EMythicFactionLawVerdict::Crime) {
+        Actions->ObserveViolence(Attack);
+    } else {
+        Actions->RecordViolenceDecision(Attack);
+    }
+}
+
+void FIncidents::Settle(FGuid Id) {
+    FEngagement Row;
+    if (!Active.RemoveAndCopyValue(Id, Row)) return;
+    Unlink(Row);
+    ByPair.Remove(Row.Key);
+    ByParticipant.RemoveSingle(Row.Key.Source, Id);
+    ByParticipant.RemoveSingle(Row.Key.Victim, Id);
+    Reviews.Remove(Id);
+    auto *Living = LivingWorld.Get();
+    if (!Row.Hits || !Living || !Living->IsSystemActive()) return;
+
+    FMythicWorldEvent Event;
+    Event.IncidentId = Id;
+    Event.PerpEntityId = Row.Key.Source.Id;
+    Event.VictimEntityId = Row.Subject;
+    Event.Cell = Row.Key.Cell;
+    Event.PrimaryFaction = Row.SourceFaction;
+    Event.SecondaryFaction = Row.TargetFaction;
+    Event.CategoryFlags = EMythicEventCategory::Combat;
+    Event.EventTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+    Event.Strikes = Row.Hits;
+    Event.HealthLost = Row.Damage;
+    Living->SubmitWorldEvent(Event);
+}
+
+void FIncidents::Unlink(const FEngagement &Row) {
+    if (Row.Older.IsValid()) Active.FindChecked(Row.Older).Newer = Row.Newer;
+    else Oldest = Row.Newer;
+    if (Row.Newer.IsValid()) Active.FindChecked(Row.Newer).Older = Row.Older;
+    else Newest = Row.Older;
+}
+
+void FIncidents::Refresh(FGuid Id, FEngagement &Row, double Now) {
+    Row.LastContact = Now;
+    if (Id == Newest) return;
+    if (Row.Newer.IsValid()) Unlink(Row);
+    Row.Older = Newest;
+    Row.Newer.Invalidate();
+    if (Newest.IsValid()) Active.FindChecked(Newest).Newer = Id;
+    else Oldest = Id;
+    Newest = Id;
+}
+
+void FIncidents::Schedule(double Time) {
+    auto *Owner = Clock->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>();
+    Deadline = Clock->ScheduleAt(Time, FSimpleDelegate::CreateWeakLambda(Owner, [this] { Expire(); }));
+}
+
+void FIncidents::Expire() {
+    Deadline = 0;
+    if (!Clock.IsValid()) return;
+    const double Now = Clock->GetWorldTime();
+    while (Oldest.IsValid()) {
+        const double End = Active.FindChecked(Oldest).LastContact + Window;
+        if (End > Now) {
+            Schedule(End);
+            break;
+        }
+        Settle(Oldest);
+    }
+}
+
+void FIncidents::CloseFor(const FParticipant &Subject) {
+    while (const auto *Id = ByParticipant.Find(Subject)) Settle(*Id);
+}
+
+void FIncidents::Flush() {
+    if (Clock.IsValid() && Deadline) Clock->Cancel(Deadline);
+    Deadline = 0;
+    while (Oldest.IsValid()) Settle(Oldest);
+}
+
+FIncidentOutcome FIncidents::CloseDeath(AActor *Killer, AActor &Victim) {
+    Bind(*Victim.GetWorld());
+    FIncidentOutcome Outcome;
+    const auto Key = KeyFor(Killer, Victim);
+    Outcome.KillerId = Key.Source.Id;
+    if (const FGuid *Id = ByPair.Find(Key)) {
+        Outcome.IncidentId = *Id;
+        if (const auto *Review = Reviews.Find(*Id)) {
+            Outcome.Jurisdiction = Review->Jurisdiction;
+            Outcome.Disposition = Review->Disposition;
+            Outcome.bNpcInitiated = Review->bNpcInitiated;
+            Outcome.bPublicThreatPrecededAttack = Review->bPublicThreatPrecededAttack;
+        }
+    }
+    if (!Outcome.IncidentId.IsValid()) Outcome.IncidentId = FGuid::NewGuid();
+    const FParticipant Dead = Participant(&Victim);
+    CloseFor(Dead);
+    if (Key.Victim.Group) CloseFor(Key.Victim);
+    return Outcome;
+}
+}

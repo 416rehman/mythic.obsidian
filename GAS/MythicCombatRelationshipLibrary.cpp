@@ -13,6 +13,7 @@
 #include "GameModes/MythicTags_Session.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "GameplayEffect.h"
 #include "GAS/Mounts/MythicMount.h"
 #include "Player/MythicPlayerState.h"
@@ -161,16 +162,50 @@ bool FMythicHarmScope::Allows(const FGameplayEffectSpec &Spec, const AActor *Sou
     return Allows(Spec.GetContext(), Source, Target);
 }
 
-bool FMythicHarmScope::Allows(const FGameplayEffectContextHandle &Handle, const AActor *Source, const AActor *Target) {
+FMythicHarmScope *FMythicHarmScope::Find(const FGameplayEffectContextHandle &Handle) {
     const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
     if (Context && Context->HarmSequence) {
         const auto *Ability = Cast<UMythicGameplayAbility>(Handle.GetAbilityInstance_NotReplicated());
         auto *Scope = Ability ? Find(*Ability) : nullptr;
         if (Scope && Scope->Sequence == Context->HarmSequence) {
-            return Scope->Check(Source, Target);
+            return Scope;
         }
     }
-    return UMythicCombatRelationshipLibrary::CanHarm(Source, Target);
+    return nullptr;
+}
+
+bool FMythicHarmScope::Allows(const FGameplayEffectContextHandle &Handle, const AActor *Source, const AActor *Target) {
+    auto *Scope = Find(Handle);
+    return Scope ? Scope->Check(Source, Target) : UMythicCombatRelationshipLibrary::CanHarm(Source, Target);
+}
+
+MythicCombat::FHitRollKey FMythicHarmScope::ClaimHit(const FGameplayEffectContextHandle &Handle, AActor *Source, AActor *Target) {
+    auto *Scope = Find(Handle);
+    if (!Scope) {
+        return MythicCombat::ReserveHit(Source, Target);
+    }
+    // GAS expands actor arrays inside one target-data entry. Only the first occurrence owns the swing's reservation.
+    MythicCombat::FHitRollKey Key;
+    if (Target && Scope->PendingTarget == Target) {
+        Scope->PendingTarget.Reset();
+        Key = FMythicGameplayEffectContext::ExtractEffectContext(Handle)->SourceRolls;
+    }
+    if (!Key.IsValid()) {
+        Key = MythicCombat::ReserveHit(Source, Target);
+    }
+    if (auto *Verdict = Scope->Verdicts.Find(Target)) {
+        Verdict->LastHit = Key;
+    }
+    return Key;
+}
+
+MythicCombat::FHitRollKey FMythicHarmScope::StatusHit(const UMythicGameplayAbility &Ability, AActor *Source, AActor *Target) {
+    if (const auto *Scope = Find(Ability)) {
+        if (const auto *Verdict = Scope->Verdicts.Find(Target); Verdict && Verdict->LastHit.IsValid()) {
+            return Verdict->LastHit;
+        }
+    }
+    return MythicCombat::ReserveHit(Source, Target);
 }
 
 bool FMythicHarmScope::FParticipant::Read(const AActor *Actor) {
@@ -212,6 +247,7 @@ bool FMythicHarmScope::Check(const AActor *Source, const AActor *Target) {
         RosterRevision = CurrentRoster;
         BindingRevision = CurrentBindings;
         Verdicts.Reset();
+        PendingTarget.Reset();
     }
     if (const auto *Existing = Verdicts.Find(Target); Existing && Existing->Target == CurrentTarget) {
 #if WITH_DEV_AUTOMATION_TESTS
@@ -220,7 +256,10 @@ bool FMythicHarmScope::Check(const AActor *Source, const AActor *Target) {
         return AllowsLiveHarm(Source, Existing->Relation);
     }
     const auto Relation = ResolveOwners(Attacker, Target, Instigator.Player, [&] { return CurrentTarget.Player; });
-    Verdicts.Add(Target, FVerdict{CurrentTarget, Relation});
+    if (PendingTarget == Target) {
+        PendingTarget.Reset();
+    }
+    Verdicts.Add(Target, FVerdict{CurrentTarget, Relation, {}});
 #if WITH_DEV_AUTOMATION_TESTS
     ++ResolutionCount;
 #endif

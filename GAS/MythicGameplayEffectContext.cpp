@@ -319,6 +319,9 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         ShieldAbsorbed = 0.0f;
         BonusDamageMultiplier = 1.0f;
         HitTags.Reset();
+        SourceRolls = {};
+        HitRolls = {};
+        RollBranch = 0;
     }
 
     if (RepBits & (1 << REP_Instigator)) {

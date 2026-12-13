@@ -27,10 +27,14 @@ public:
     virtual void OnWorldBeginPlay(UWorld &World) override;
     virtual void OnWorldEndPlay(UWorld &World) override;
 
+    /** Combat calls this once after terminal player death, before releasing the pawn. */
+    static void ClosePlayerEngagements(AActor &DeadPlayer);
+
 private:
     friend class UMythicCognitiveBrainComponent;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicCognitiveBatchTest;
+    friend class FMythicPlayerDeathClosesTest;
 #endif
     struct FSlot {
         TWeakObjectPtr<UMythicCognitiveBrainComponent> Brain;
@@ -107,6 +111,7 @@ public:
 
     FMythicCellCoord GetCachedWorkCell() const { return CachedWorkCell; }
 
+    void BindSourceEntity(FMassEntityHandle Entity) { SourceEntity = Entity; }
     FMassEntityHandle GetSourceEntity() const { return SourceEntity; }
 
     FMythicFactionId GetFaction() const { return Faction; }
@@ -127,6 +132,7 @@ public:
     void ResetForReuse();
 
 private:
+    friend class AMythicAIController;
     friend class UMythicCognitiveBrainSubsystem;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicClockSimEventReachesBeliefTest;
@@ -143,6 +149,9 @@ private:
 
     FSocialDecision CaptureSocialDecision(double WorldTime) const;
     void CommitIntention(double WorldTime, const FMythicDecisionUtility &Rules);
+    void CommitDesire(const FMythicDesire &Desire, double WorldTime, const FMythicDecisionUtility &Rules);
+    void CacheSchedule(const FMythicScheduleFragment *Schedule);
+    void ResumeSchedule();
 
     void ValidateIntention(double WorldTime);
 

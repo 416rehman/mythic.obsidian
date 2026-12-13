@@ -80,6 +80,7 @@ public:
     float GetLastBehaviorOpposingStrength() const { return LastBehaviorOpposingStrength; }
 
 private:
+    virtual void ReleasePlayerTarget(APawn &Player) override;
     virtual void HandlePerceivedActor(AActor &Actor, const FAIStimulus &Stimulus) override;
 
     void ScheduleBehavior(float Delay);

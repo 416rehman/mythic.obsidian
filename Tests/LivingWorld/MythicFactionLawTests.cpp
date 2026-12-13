@@ -111,7 +111,7 @@ bool FMythicFactionLawRulingsTest::RunTest(const FString &Parameters) {
     Rules.Add(MissionRule);
     FGameplayTagContainer ActorFacts;
     ActorFacts.AddTag(Night);
-    TArray<UMythicFactionLawSubsystem::FScopedMissionFact> Missions{{Azrian, FSoftObjectPath(Quest), FString()}};
+    TArray<UMythicFactionLawSubsystem::FScopedMissionFact> Missions{{Azrian, Quest, {}}};
     Decision = UMythicFactionLawSubsystem::EvaluateRules(Context, Rules, Factions, nullptr, ActorFacts, Missions);
     TestEqual(TEXT("Another faction's mission grant gives no local exemption"), Decision.Territory.Verdict,
         EMythicFactionLawVerdict::Crime);
@@ -143,7 +143,7 @@ bool FMythicFactionLawRulingsTest::RunTest(const FString &Parameters) {
     Decision = UMythicFactionLawSubsystem::EvaluateRules(Context, Rules, Factions, &Order, ActorFacts, Missions);
     TestEqual(TEXT("The same issuer's exact quest can authorize a target outside its military order"),
         Decision.Command.Verdict, EMythicFactionLawVerdict::Allow);
-    Missions.Add({Freehands, FSoftObjectPath(Quest), FString()});
+    Missions.Add({Freehands, Quest, {}});
     Decision = UMythicFactionLawSubsystem::EvaluateRules(Context, Rules, Factions, nullptr, ActorFacts, Missions);
     TestFalse(TEXT("Ambiguous foreign issuers produce no command ruling"), Decision.Command.Faction.IsValid());
     TestEqual(TEXT("Ambiguous issuers preserve the territorial charge"), Decision.Territory.CrimeKind, EMythicCrimeKind::Murder);
@@ -151,11 +151,11 @@ bool FMythicFactionLawRulingsTest::RunTest(const FString &Parameters) {
     Missions.Pop();
     Rules.Last().RequiredMission.Reset();
     Rules.Last().RequiredMissionId = TEXT("azrian.blackrose.patrol");
-    Missions[0].NarrativeId = TEXT("azrian.unrelated");
+    Missions[0].NarrativeId = FStringView(TEXT("azrian.unrelated"));
     Decision = UMythicFactionLawSubsystem::EvaluateRules(Context, Rules, Factions, nullptr, ActorFacts, Missions);
     TestEqual(TEXT("Another imported quest with the same issuer cannot satisfy the mission rule"), Decision.Command.Verdict,
         EMythicFactionLawVerdict::NotApplicable);
-    Missions[0].NarrativeId = TEXT("azrian.blackrose.patrol");
+    Missions[0].NarrativeId = FStringView(TEXT("azrian.blackrose.patrol"));
     Decision = UMythicFactionLawSubsystem::EvaluateRules(Context, Rules, Factions, nullptr, ActorFacts, Missions);
     TestEqual(TEXT("A runtime-imported quest can satisfy a law rule by stable authored ID"), Decision.Command.Verdict,
         EMythicFactionLawVerdict::Allow);

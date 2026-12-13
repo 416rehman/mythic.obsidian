@@ -7,6 +7,7 @@
 #include "Mythic.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "Settings/MythicCombatSettings.h"
 
@@ -119,19 +120,26 @@ void UMythicDamageCalculation::Execute_Implementation(const FGameplayEffectCusto
      * something without ever removing the roll.
      */
     const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
-    const auto ProcRoll = [SoftCap](float Chance) {
-        return MythicCombat::RollSucceeds(MythicCombat::DiminishProbability(Chance, SoftCap), FMath::FRand());
+    using MythicCombat::ERollLane;
+    // A calculation GE can run on its own before the recipient is known.
+    if (!MythicContext->SourceRolls.IsValid()) {
+        auto *Source = ExecutionParams.GetSourceAbilitySystemComponent();
+        MythicContext->SourceRolls = MythicCombat::ReserveHit(Source ? Source->GetAvatarActor() : nullptr, nullptr);
+    }
+    const MythicCombat::FHitRolls Rolls(MythicContext->SourceRolls);
+    const auto ProcRoll = [&](float Chance, ERollLane Lane) {
+        return Chance > 0.0f && MythicCombat::RollSucceeds(MythicCombat::DiminishProbability(Chance, SoftCap), Rolls.Roll(Lane));
     };
 
-    MythicContext->SetCalculatedCriticalHit(ProcRoll(CriticalHitChance));
-    MythicContext->SetCalculatedBleed(MythicContext->IsBleed() || ProcRoll(ApplyBleedOnHitChance));
-    MythicContext->SetCalculatedBurn(MythicContext->IsBurn() || ProcRoll(ApplyBurnOnHitChance));
-    MythicContext->SetCalculatedPoison(MythicContext->IsPoison() || ProcRoll(ApplyPoisonOnHitChance));
-    MythicContext->SetCalculatedSlow(MythicContext->IsSlow() || ProcRoll(ApplySlowOnHitChance));
-    MythicContext->SetCalculatedFreeze(MythicContext->IsFreeze() || ProcRoll(ApplyFreezeOnHitChance));
-    MythicContext->SetCalculatedStun(MythicContext->IsStun() || ProcRoll(ApplyStunOnHitChance));
-    MythicContext->SetCalculatedWeaken(MythicContext->IsWeaken() || ProcRoll(ApplyWeakenOnHitChance));
-    MythicContext->SetCalculatedTerrify(MythicContext->IsTerrify() || ProcRoll(ApplyTerrifyOnHitChance));
+    MythicContext->SetCalculatedCriticalHit(ProcRoll(CriticalHitChance, ERollLane::CriticalHit));
+    MythicContext->SetCalculatedBurn(MythicContext->IsBurn() || ProcRoll(ApplyBurnOnHitChance, ERollLane::Burn));
+    MythicContext->SetCalculatedBleed(MythicContext->IsBleed() || ProcRoll(ApplyBleedOnHitChance, ERollLane::Bleed));
+    MythicContext->SetCalculatedPoison(MythicContext->IsPoison() || ProcRoll(ApplyPoisonOnHitChance, ERollLane::Poison));
+    MythicContext->SetCalculatedSlow(MythicContext->IsSlow() || ProcRoll(ApplySlowOnHitChance, ERollLane::Slow));
+    MythicContext->SetCalculatedFreeze(MythicContext->IsFreeze() || ProcRoll(ApplyFreezeOnHitChance, ERollLane::Freeze));
+    MythicContext->SetCalculatedStun(MythicContext->IsStun() || ProcRoll(ApplyStunOnHitChance, ERollLane::Stun));
+    MythicContext->SetCalculatedWeaken(MythicContext->IsWeaken() || ProcRoll(ApplyWeakenOnHitChance, ERollLane::Weaken));
+    MythicContext->SetCalculatedTerrify(MythicContext->IsTerrify() || ProcRoll(ApplyTerrifyOnHitChance, ERollLane::Terrify));
 }
 
 

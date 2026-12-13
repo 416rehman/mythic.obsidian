@@ -65,7 +65,7 @@ bool FMythicPersistentIdentitySerializationRoundTripTest::RunTest(
     Faction.Index = 3;
     TestTrue(TEXT("death tombstone accepted for registered identity"),
              Source->RegisterDeath(EntityId, Faction, FGameplayTag(),
-                                   FMythicCellCoord(9, 4), 42.5, nullptr));
+                                   FMythicCellCoord(9, 4), 42.5));
     TestTrue(TEXT("durable learned knowledge marks offline-safe retention"),
              Source->MarkRetainedByLearnedDossier(EntityId));
     Source->AllocateNameSeedSerial();
@@ -145,7 +145,7 @@ bool FMythicPersistentResidentRoundTripTest::RunTest(const FString &Parameters) 
     TestEqual(TEXT("The living resident is indexed by home"), Registry->FindResidentsAtHome(Resident.HomeCell).Num(), 1);
 
     TestTrue(TEXT("Death commits once"), Registry->RegisterDeath(
-        ResidentId, Resident.Faction, Resident.RoleTag, Resident.LastCell, 60.0, nullptr));
+        ResidentId, Resident.Faction, Resident.RoleTag, Resident.LastCell, 60.0));
     TestEqual(TEXT("Death vacates the home without deleting the person"), Registry->FindResidentsAtHome(Resident.HomeCell).Num(), 0);
     TestTrue(TEXT("Possessions can be claimed at the corpse"), Registry->MarkResidentPossessionsClaimed(ResidentId));
 
@@ -199,14 +199,14 @@ bool FMythicPersistentIdentityInvalidAndCollisionTest::RunTest(
                   FMythicEntityId::FromAuthorityGuid(
                       EMythicEntityDomain::LivingWorld, FGuid::NewGuid()),
                   FMythicFactionId(), FGameplayTag(), FMythicCellCoord(),
-                  0.0, nullptr));
+                  0.0));
     TestFalse(TEXT("foreign-domain IDs cannot enter the LivingWorld registry"),
               Registry->RegisterDeath(
                   FMythicEntityId::FromAuthorityGuid(
                       EMythicEntityDomain::PlayerCharacter,
                       FGuid::NewGuid()),
                   FMythicFactionId(), FGameplayTag(), FMythicCellCoord(),
-                  0.0, nullptr));
+                  0.0));
 
     const FMythicEntityId DuplicateId = FMythicEntityId::FromAuthorityGuid(
         EMythicEntityDomain::LivingWorld, FGuid::NewGuid());

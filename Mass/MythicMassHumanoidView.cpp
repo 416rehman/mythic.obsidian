@@ -20,7 +20,11 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicMassHumanoids.h"
 #include "Mass/Processors/ActorSpawnProcessor.h"
+#include "Mass/MythicMassSignals.h"
+#include "Mass/Tags/MythicMassTags.h"
 #include "MassEntitySubsystem.h"
+#include "MassSignalSubsystem.h"
+#include "Subsystems/SubsystemCollection.h"
 #include "Net/UnrealNetwork.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "TimerManager.h"
@@ -340,6 +344,24 @@ bool UMythicMassHumanoidInterestSubsystem::DoesSupportWorldType(EWorldType::Type
     return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
 }
 
+void UMythicMassHumanoidInterestSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
+    Super::Initialize(Collection);
+    if (auto* Signals = Collection.InitializeDependency<UMassSignalSubsystem>()) {
+        Signals->GetSignalDelegateByName(MythicMass::Died()).AddWeakLambda(this, [this](FName, TConstArrayView<FMassEntityHandle> Entities) {
+            for (const auto Entity : Entities) {
+                Forget(Entity);
+                if (const auto* Entry = Active.Find(Entity)) {
+                    const auto Instance = Entry->Sample.Instance;
+                    Active.Remove(Entity);
+                    for (const auto& Pair : Views) {
+                        if (auto* View = Pair.Value.Get()) View->RemoveVisible(Instance);
+                    }
+                }
+            }
+        });
+    }
+}
+
 void UMythicMassHumanoidInterestSubsystem::OnWorldBeginPlay(UWorld& World) {
     Super::OnWorldBeginPlay(World);
     if (World.GetNetMode() != NM_Client) {
@@ -348,6 +370,9 @@ void UMythicMassHumanoidInterestSubsystem::OnWorldBeginPlay(UWorld& World) {
 }
 
 void UMythicMassHumanoidInterestSubsystem::OnWorldEndPlay(UWorld& World) {
+    if (auto* Signals = World.GetSubsystem<UMassSignalSubsystem>()) {
+        Signals->GetSignalDelegateByName(MythicMass::Died()).RemoveAll(this);
+    }
     World.GetTimerManager().ClearTimer(RefreshTimer);
     Views.Reset();
     Retained.Reset();
@@ -364,7 +389,6 @@ void UMythicMassHumanoidInterestSubsystem::Remember(FMassEntityHandle Entity, AM
         return;
     }
     const auto* Living = World.GetGameInstance() ? World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-    const auto* Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     const auto* Grid = Living ? Living->GetTerritoryGrid() : nullptr;
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     const auto* Identity = Mass && Mass->GetEntityManager().IsEntityValid(Entity)
@@ -373,8 +397,8 @@ void UMythicMassHumanoidInterestSubsystem::Remember(FMassEntityHandle Entity, AM
     const auto* Appearance = Body.GetAmbientAppearanceRenderer();
     const auto* Movement = Body.GetCharacterMovement();
     auto* Floor = Cast<UPrimitiveComponent>(Body.GetMovementBaseObject());
-    if (!Identity || !Registry || !Grid || !Presentation || !Presentation->GetPublicIdentitySnapshot().IsActive()
-        || Presentation->GetAuthorityEntityId() != Identity->EntityId || Registry->IsPermaDead(Identity->EntityId)
+    if (!Identity || !Grid || !Presentation || !Presentation->GetPublicIdentitySnapshot().IsActive()
+        || Presentation->GetAuthorityEntityId() != Identity->EntityId || Mass->GetEntityManager().DoesEntityHaveElement<FMythicDeadTag>(Entity)
         || !Appearance || !Appearance->GetPublicState().Incarnation.IsValid() || Appearance->GetPublicState().Frame.IsNone()
         || !Floor || Floor->Mobility != EComponentMobility::Static || !Movement || !Movement->IsMovingOnGround()
         || !Body.GetMesh() || Body.GetMesh()->IsSimulatingPhysics() || Grid->WorldToCell(Body.GetActorLocation()) != Identity->Cell) {
@@ -432,7 +456,7 @@ bool UMythicMassHumanoidInterestSubsystem::IsRestingRepresentationConfirmed(FMas
     const auto* Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     const auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
     const auto* Identity = Mass && Mass->GetEntityManager().IsEntityValid(Entity) ? Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity) : nullptr;
-    if (!Identity || Identity->EntityId != Id || Identity->Cell != Cell || !Registry || !Registry->ContainsEntityIdentity(Id) || Registry->IsPermaDead(Id)) return false;
+    if (!Identity || Identity->EntityId != Id || Identity->Cell != Cell || !Registry || !Registry->ContainsEntityIdentity(Id)) return false;
     if (!PreparedBody) return true;
     const auto* Renderer = PreparedBody->GetAmbientAppearanceRenderer();
     return Renderer && Renderer->GetPublicState().Incarnation.IsValid() && Sample.Outfit.SameLook(Renderer->GetPublicState());
@@ -456,10 +480,9 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassHumanoid_Interest);
     UWorld& World = *GetWorld();
     const auto* Living = World.GetGameInstance() ? World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-    const auto* Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     const double Now = World.GetTimeSeconds();
-    if (!Registry || !Mass) {
+    if (!Living || !Mass) {
         Retained.Reset();
         Active.Reset();
     } else {
@@ -471,7 +494,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
             const auto* Identity = Manager.IsEntityValid(It.Key()) ? Manager.GetFragmentDataPtr<FMythicIdentityFragment>(It.Key()) : nullptr;
             const auto* Presentation = Body ? Body->GetEntityPresentationComponent_Implementation() : nullptr;
             if (!Identity || !Presentation || Living->FindEmbodiedActor(It.Key()) != Body || Presentation->GetAuthorityEntityId() != Identity->EntityId
-                || Presentation->GetPublicIdentitySnapshot().Instance != Entry.Sample.Instance || Registry->IsPermaDead(Identity->EntityId)) {
+                || Presentation->GetPublicIdentitySnapshot().Instance != Entry.Sample.Instance) {
                 It.RemoveCurrent();
                 continue;
             }
@@ -511,7 +534,6 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
             const auto* Identity = Manager.IsEntityValid(It.Key()) ? Manager.GetFragmentDataPtr<FMythicIdentityFragment>(It.Key()) : nullptr;
             FTransform Placement;
             if (!Identity || !GetRestingPlacement(It.Key(), Identity->EntityId, Identity->Cell, Placement)
-                || Registry->IsPermaDead(Identity->EntityId)
                 || (Living->FindEmbodiedActor(It.Key()) && !It.Value().Sample.ReplacementInstance.IsValid())) {
                 It.RemoveCurrent();
             }

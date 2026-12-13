@@ -383,11 +383,11 @@ bool FLivingWorldPersistentNPCRegistryTest::RunTest(const FString &Parameters) {
                      EAutomationExpectedErrorFlags::Contains, 1);
     TestFalse(TEXT("invalid identity death is rejected"),
               Registry->RegisterDeath(FMythicEntityId(), F0, NoRole,
-                                      FMythicCellCoord(0, 0), 1.0, nullptr));
+                                      FMythicCellCoord(0, 0), 1.0));
 
     TestTrue(TEXT("first canonical death is committed"),
              Registry->RegisterDeath(EntityA, F0, NoRole,
-                                     FMythicCellCoord(3, 4), 100.0, nullptr));
+                                     FMythicCellCoord(3, 4), 100.0));
     TestTrue(TEXT("EntityA is perma-dead"), Registry->IsPermaDead(EntityA));
     TestFalse(TEXT("same-seed EntityB remains alive"), Registry->IsPermaDead(EntityB));
     TestFalse(TEXT("invalid identity is not perma-dead"), Registry->IsPermaDead(FMythicEntityId()));
@@ -395,7 +395,7 @@ bool FLivingWorldPersistentNPCRegistryTest::RunTest(const FString &Parameters) {
 
     TestFalse(TEXT("duplicate death is idempotent"),
               Registry->RegisterDeath(EntityA, F0, NoRole,
-                                      FMythicCellCoord(3, 4), 150.0, nullptr));
+                                      FMythicCellCoord(3, 4), 150.0));
     TestEqual(TEXT("duplicate register remains one tombstone"), Registry->GetDeathCount(), 1);
 
     const int32 Serial0 = Registry->AllocateNameSeedSerial();

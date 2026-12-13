@@ -18,7 +18,11 @@
 #include "Mass/MythicMassHumanoidPlayback.h"
 #include "Mass/MythicMassVisualHandoff.h"
 #include "Mass/MythicMassGroundPose.h"
+#include "Mass/MythicMassSignals.h"
+#include "Mass/Tags/MythicMassTags.h"
 #include "MassEntitySubsystem.h"
+#include "MassSignalSubsystem.h"
+#include "Subsystems/SubsystemCollection.h"
 #include "MassCommandBuffer.h"
 #include "MassCommonTypes.h"
 #include "MassExecutionContext.h"
@@ -38,7 +42,6 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
 #if WITH_DEV_AUTOMATION_TESTS
@@ -172,6 +175,15 @@ bool UMythicMassWildlifeSubsystem::DoesSupportWorldType(EWorldType::Type WorldTy
     return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
 }
 
+void UMythicMassWildlifeSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
+    Super::Initialize(Collection);
+    if (auto* Signals = Collection.InitializeDependency<UMassSignalSubsystem>()) {
+        Signals->GetSignalDelegateByName(MythicMass::Died()).AddWeakLambda(this, [this](FName, TConstArrayView<FMassEntityHandle> Entities) {
+            for (const auto Entity : Entities) Forget(Entity);
+        });
+    }
+}
+
 void UMythicMassWildlifeSubsystem::OnWorldBeginPlay(UWorld& InWorld) {
     Super::OnWorldBeginPlay(InWorld);
     if (InWorld.GetNetMode() != NM_DedicatedServer) {
@@ -194,6 +206,9 @@ void UMythicMassWildlifeSubsystem::OnWorldBeginPlay(UWorld& InWorld) {
 }
 
 void UMythicMassWildlifeSubsystem::OnWorldEndPlay(UWorld& InWorld) {
+    if (auto* Signals = InWorld.GetSubsystem<UMassSignalSubsystem>()) {
+        Signals->GetSignalDelegateByName(MythicMass::Died()).RemoveAll(this);
+    }
     InWorld.GetTimerManager().ClearTimer(RefreshTimer);
     FWorldDelegates::OnWorldPostActorTick.RemoveAll(this);
     if (auto* Simulation = InWorld.GetSubsystem<UMassSimulationSubsystem>()) {
@@ -267,17 +282,15 @@ void UMythicMassWildlifeSubsystem::Remember(FMassEntityHandle Entity, AMythicCre
     const UCharacterMovementComponent* Movement = Body.GetCharacterMovement();
     auto* Floor = Cast<UPrimitiveComponent>(Body.GetMovementBaseObject());
     UWorld& World = *GetWorld();
-    const auto* Living = GetLivingWorld(World);
-    const auto* Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
-    if (!Registry || !Mass || !Mass->GetEntityManager().IsEntityValid(Entity) || !Presentation || !Body.LifeComponent || Body.LifeComponent->IsDead()
+    if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity) || !Presentation || !Body.LifeComponent || Body.LifeComponent->IsDead()
         || !Presentation->GetPublicIdentitySnapshot().IsActive() || !Floor || !Movement->IsMovingOnGround()
         || Floor->Mobility != EComponentMobility::Static || !Settings->SpeciesProviders.Contains(Body.GetSpeciesId())
         || Settings->MaxRetainedAnimals <= 0 || World.bIsTearingDown) {
         return;
     }
     const auto* Identity = Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
-    if (!Identity || Registry->IsPermaDead(Identity->EntityId)) {
+    if (!Identity || Mass->GetEntityManager().DoesEntityHaveElement<FMythicDeadTag>(Entity)) {
         return;
     }
     if (!Resting.Contains(Entity) && Resting.Num() >= FMath::Min(1024, Settings->MaxRetainedAnimals)) {
@@ -342,16 +355,15 @@ void UMythicMassWildlifeSubsystem::RefreshAuthority() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassWildlife_Interest);
     UWorld& World = *GetWorld();
     const auto* Living = GetLivingWorld(World);
-    const auto* Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
-    if (!Mass || !Registry) {
+    if (!Mass || !Living) {
         return;
     }
     const FMassEntityManager& Manager = Mass->GetEntityManager();
     for (auto It = Resting.CreateIterator(); It; ++It) {
         const auto* Identity = Manager.IsEntityValid(It.Key()) ? Manager.GetFragmentDataPtr<FMythicIdentityFragment>(It.Key()) : nullptr;
         if (!Identity || !It.Value().Floor.IsValid() || Identity->Cell != It.Value().Cell
-            || Registry->IsPermaDead(Identity->EntityId) || Living->FindEmbodiedActor(It.Key())) {
+            || Living->FindEmbodiedActor(It.Key())) {
             It.RemoveCurrent();
         }
     }

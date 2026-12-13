@@ -532,21 +532,18 @@ void UMythicEncounterDirector::UpdateActiveEncounters() {
     const double WorldTime = UMythicClockSubsystem::Now(*GetWorld());
 
     UMassEntitySubsystem *MassSubsystem = GetWorld() ? GetWorld()->GetSubsystem<UMassEntitySubsystem>() : nullptr;
-    const UMythicPersistentNPCRegistry *Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
-
     for (int32 i = ActiveEncounters.Num() - 1; i >= 0; --i) {
         FMythicActiveEncounter &Encounter = ActiveEncounters[i];
         bool bDefeated = false;
 
-        if (Encounter.State == EMythicEncounterState::Active && MassSubsystem && Registry && Encounter.SpawnedEntities.Num() > 0) {
+        if (Encounter.State == EMythicEncounterState::Active && MassSubsystem && !Encounter.SpawnedEntities.IsEmpty()) {
             const FMassEntityManager &EntityManager = MassSubsystem->GetEntityManager();
             bool bAllDown = true;
             for (const FMassEntityHandle &Entity : Encounter.SpawnedEntities) {
                 if (!EntityManager.IsEntityValid(Entity)) {
                     continue;
                 }
-                const FMythicIdentityFragment *Id = EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
-                if (!Id || !Registry->IsPermaDead(Id->EntityId)) {
+                if (!EntityManager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) {
                     bAllDown = false;
                     break;
                 }

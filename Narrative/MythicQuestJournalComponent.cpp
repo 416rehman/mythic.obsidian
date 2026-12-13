@@ -18,10 +18,9 @@
 #include "Objectives/ObjectiveTracker.h"
 #include "Player/MythicPlayerState.h"
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
-#include "Player/MythicPlayerState.h"
 #include "Progression/MythicStatLedgerComponent.h"
 #include "Progression/MythicTags_MetaProgression.h"
-#include "TimerManager.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 
 UMythicQuestJournalComponent::UMythicQuestJournalComponent() {
@@ -52,12 +51,11 @@ void UMythicQuestJournalComponent::BeginPlay() {
 }
 
 void UMythicQuestJournalComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (UWorld *World = GetWorld()) {
-        for (auto &Timer : AuthorizationTimers) {
-            World->GetTimerManager().ClearTimer(Timer.Value);
+    for (const auto &Entry : Quests) {
+        if (Entry.Quest && AuthorizationDeadlines.Contains(Entry.Quest.Get())) {
+            EndAuthorization(*Entry.Quest);
         }
     }
-    AuthorizationTimers.Reset();
     if (bBoundToTracker) {
         if (UObjectiveTracker *Tracker = ResolveTracker()) {
             Tracker->OnObjectivesChanged.RemoveDynamic(this, &UMythicQuestJournalComponent::HandleObjectivesChanged);
@@ -152,13 +150,17 @@ bool UMythicQuestJournalComponent::StartQuestInternal(UMythicQuestDefinition *Qu
     if (Quest->FactionAuthorization.IsConfigured()) {
         UWorld *World = GetWorld();
         UMythicFactionLawSubsystem *Law = World ? World->GetSubsystem<UMythicFactionLawSubsystem>() : nullptr;
-        if (!Law || !Issuer || Owned.HasAny(Quest->ExclusiveLockTags)
-            || !Law->IssueQuestAuthorization(Issuer, Cast<AMythicPlayerState>(GetOwner()), *Quest)) {
+        if (!Law || !Issuer || Owned.HasAny(Quest->ExclusiveLockTags)) {
             return false;
         }
-        World->GetTimerManager().SetTimer(AuthorizationTimers.Add(Quest),
-            FTimerDelegate::CreateUObject(this, &ThisClass::ExpireQuestAuthorization, Quest),
-            Quest->FactionAuthorization.DurationSeconds, false);
+        const auto Deadline = Law->IssueQuestAuthorization(Issuer, Cast<AMythicPlayerState>(GetOwner()), *Quest);
+        if (!Deadline) {
+            return false;
+        }
+        if (!TrackAuthorization(*Quest, *Deadline)) {
+            EndAuthorization(*Quest);
+            return false;
+        }
     }
     FMythicQuestJournalEntry Entry;
     Entry.Quest = Quest;
@@ -199,18 +201,39 @@ void UMythicQuestJournalComponent::HandleTaskAbandoned(const UObjectiveDefinitio
     }
 }
 
-void UMythicQuestJournalComponent::ExpireQuestAuthorization(UMythicQuestDefinition *Quest) {
-    if (FTimerHandle *Timer = AuthorizationTimers.Find(Quest)) {
-        GetWorld()->GetTimerManager().ClearTimer(*Timer);
-        AuthorizationTimers.Remove(Quest);
+bool UMythicQuestJournalComponent::TrackAuthorization(UMythicQuestDefinition &Quest, double ExpiresAt) {
+    auto *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    if (!Clock) {
+        return false;
     }
+    const uint64 Handle = Clock->ScheduleAt(ExpiresAt,
+        FSimpleDelegate::CreateUObject(this, &ThisClass::ExpireQuestAuthorization, &Quest));
+    if (!Handle) {
+        return false;
+    }
+    AuthorizationDeadlines.Add(&Quest, Handle);
+    return true;
+}
+
+void UMythicQuestJournalComponent::EndAuthorization(const UMythicQuestDefinition &Quest) {
+    UWorld *World = GetWorld();
+    uint64 Handle;
+    if (AuthorizationDeadlines.RemoveAndCopyValue(&Quest, Handle) && World) {
+        if (auto *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+            Clock->Cancel(Handle);
+        }
+    }
+    if (auto *Law = World ? World->GetSubsystem<UMythicFactionLawSubsystem>() : nullptr) {
+        Law->EndQuestAuthorization(Cast<AMythicPlayerState>(GetOwner()), Quest);
+    }
+}
+
+void UMythicQuestJournalComponent::ExpireQuestAuthorization(UMythicQuestDefinition *Quest) {
     if (FMythicQuestJournalEntry *Entry = Quests.FindByPredicate([Quest](const FMythicQuestJournalEntry &Row) {
         return Row.Quest == Quest;
     }); Entry && (Entry->State == EMythicQuestState::Active || Entry->State == EMythicQuestState::NotStarted)) {
         Entry->State = EMythicQuestState::Failed;
-        if (UMythicFactionLawSubsystem *Law = GetWorld()->GetSubsystem<UMythicFactionLawSubsystem>()) {
-            Law->EndQuestAuthorization(Cast<AMythicPlayerState>(GetOwner()), *Quest);
-        }
+        EndAuthorization(*Quest);
         OnQuestsChanged.Broadcast();
     }
 }
@@ -245,15 +268,7 @@ void UMythicQuestJournalComponent::RecomputeQuests() {
             }
             if (Entry.Quest->FactionAuthorization.IsConfigured()
                 && (NewState == EMythicQuestState::Completed || NewState == EMythicQuestState::Failed)) {
-                if (UWorld *World = GetWorld()) {
-                    if (FTimerHandle *Timer = AuthorizationTimers.Find(Entry.Quest.Get())) {
-                        World->GetTimerManager().ClearTimer(*Timer);
-                        AuthorizationTimers.Remove(Entry.Quest.Get());
-                    }
-                    if (UMythicFactionLawSubsystem *Law = World->GetSubsystem<UMythicFactionLawSubsystem>()) {
-                        Law->EndQuestAuthorization(Cast<AMythicPlayerState>(GetOwner()), *Entry.Quest);
-                    }
-                }
+                EndAuthorization(*Entry.Quest);
             }
             if (NewState == EMythicQuestState::Completed) {
                 NewlyCompleted.Add(Entry.Quest);
@@ -440,6 +455,15 @@ void UMythicQuestJournalComponent::RestoreQuests(const TArray<FSerializedQuestJo
 
     UGameInstance *GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     UMythicNarrativeImportSubsystem *Import = GameInstance ? GameInstance->GetSubsystem<UMythicNarrativeImportSubsystem>() : nullptr;
+    // Restoring a journal must not leave callbacks for discarded entries or restart a grant from zero.
+    auto *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    const auto Previous = MoveTemp(AuthorizationDeadlines);
+    if (Clock) {
+        for (const auto &Deadline : Previous) {
+            Clock->Cancel(Deadline.Value);
+        }
+    }
+    auto *Law = GetWorld() ? GetWorld()->GetSubsystem<UMythicFactionLawSubsystem>() : nullptr;
     Quests.Reset();
     for (const FSerializedQuestJournalEntry &Data : InQuests) {
         UMythicQuestDefinition *Def = !Data.NarrativeId.IsEmpty() && Import
@@ -459,9 +483,18 @@ void UMythicQuestJournalComponent::RestoreQuests(const TArray<FSerializedQuestJo
     for (FMythicQuestJournalEntry &Entry : Quests) {
         if (Entry.Quest->FactionAuthorization.IsConfigured()
             && (Entry.State == EMythicQuestState::Active || Entry.State == EMythicQuestState::NotStarted)) {
-            const UMythicFactionLawSubsystem *Law = GetWorld() ? GetWorld()->GetSubsystem<UMythicFactionLawSubsystem>() : nullptr;
-            if (!Law || !Law->HasQuestAuthorization(Cast<AMythicPlayerState>(GetOwner()), *Entry.Quest)) {
+            const auto Deadline = Law ? Law->GetQuestAuthorizationDeadline(Cast<AMythicPlayerState>(GetOwner()), *Entry.Quest)
+                                      : TOptional<double>();
+            if (!Deadline || !TrackAuthorization(*Entry.Quest, *Deadline)) {
+                EndAuthorization(*Entry.Quest);
                 Entry.State = EMythicQuestState::Failed;
+            }
+        }
+    }
+    if (Law) {
+        for (const auto &Deadline : Previous) {
+            if (const auto *Quest = Deadline.Key.Get(); Quest && !AuthorizationDeadlines.Contains(Deadline.Key)) {
+                Law->EndQuestAuthorization(Cast<AMythicPlayerState>(GetOwner()), *Quest);
             }
         }
     }

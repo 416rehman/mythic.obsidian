@@ -11,7 +11,6 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
@@ -62,6 +61,7 @@ UMythicCreatureSpawnerProcessor::UMythicCreatureSpawnerProcessor() {
 }
 
 void UMythicCreatureSpawnerProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
+    ExistingCreatureQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     ExistingCreatureQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     ExistingCreatureQuery.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly);
     ExistingCreatureQuery.AddRequirement<FMythicBodyReleaseFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
@@ -148,8 +148,7 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
     TimeSinceLastTick = 0.0f;
 
     UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid();
-    UMythicPersistentNPCRegistry *PersistentRegistry = LWS->GetPersistentNPCRegistry();
-    if (!Grid || !PersistentRegistry) {
+    if (!Grid || !LWS->GetPersistentNPCRegistry()) {
         return;
     }
 
@@ -176,9 +175,6 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
         const auto Creatures = ChunkContext.GetFragmentView<FMythicCreatureFragment>();
         for (int32 i = 0; i < NumEntities; ++i) {
-            if (PersistentRegistry->IsPermaDead(IdentityView[i].EntityId)) {
-                continue;
-            }
             const FMythicCreatureFragment &Creature = Creatures[i];
             if (Creature.IsDomestic()) {
                 FMythicLivestockCount &Stock = LivestockCounts.FindOrAdd(IdentityView[i].SpawnOverridePos).FindOrAdd(Creature.SpeciesId);
@@ -389,9 +385,8 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
 
         for (int32 i = 0; i < NumEntities && DespawnBudget > 0; ++i) {
             const bool bDomestic = !bDebugPeds && Creatures[i].IsDomestic();
-            const bool bDead = PersistentRegistry->IsPermaDead(IdentityView[i].EntityId);
             const bool bStillAtFarm = bDomestic && ActiveLivestockAnchors.Contains(IdentityView[i].SpawnOverridePos);
-            if (!bDead && (bStillAtFarm || (!bDomestic && PlayerCells.IsEmpty()))) {
+            if (bStillAtFarm || (!bDomestic && PlayerCells.IsEmpty())) {
                 continue;
             }
             const FMythicCellCoord &EntityCell = IdentityView[i].Cell;
@@ -406,7 +401,7 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
                 }
             }
 
-            if (bDead || bDomestic || !bNearPlayer) {
+            if (bDomestic || !bNearPlayer) {
                 const FMassEntityHandle DespawnEntity = ChunkContext.GetEntity(i);
                 if (LWS->FindEmbodiedActor(DespawnEntity)) {
                     auto Releases = ChunkContext.GetMutableFragmentView<FMythicBodyReleaseFragment>();

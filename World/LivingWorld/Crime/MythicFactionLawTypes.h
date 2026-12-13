@@ -6,6 +6,7 @@
 #include "World/LivingWorld/Crime/CrimeTypes.h"
 #include "MythicFactionLawTypes.generated.h"
 
+class AMythicPlayerState;
 class UMythicQuestDefinition;
 
 UENUM(BlueprintType)
@@ -145,6 +146,53 @@ struct FMythicFactionLawContext {
     FGameplayTag TargetRole;
     EMythicCrimeKind DefaultCrimeKind = EMythicCrimeKind::None;
     FString PerpPlayerKey;
+};
+
+struct FMythicAssaultLawInput {
+    FMythicEntityId SubjectEntityId;
+    FMythicFactionId TargetFaction;
+    FGameplayTag TargetRole;
+    FMythicFactionId TerritorialFaction;
+    FMythicCellCoord Cell;
+    EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::None;
+    EMythicCrimeKind DefaultCrimeKind = EMythicCrimeKind::None;
+};
+
+/** Exact inputs last judged for one incident. A different member of the same group can be in the same legal scope. */
+struct FMythicAssaultLawState {
+private:
+    friend class UMythicFactionLawSubsystem;
+
+    struct FFacts {
+        TWeakObjectPtr<const AMythicPlayerState> Player;
+        uint32 CharacterRevision = 0;
+        int32 Session = INDEX_NONE;
+        uint64 Service = 0;
+        FMythicCellCoord Cell;
+        FMythicFactionId Target;
+        FMythicFactionId Territory;
+        FMythicFactionId Command;
+        FGameplayTag TargetRole;
+        FGameplayTag TargetTag;
+        FGameplayTag TerritoryTag;
+        FGameplayTag CommandTag;
+        EMythicFactionLawRelation TerritoryRelation = EMythicFactionLawRelation::Any;
+        EMythicFactionLawRelation CommandRelation = EMythicFactionLawRelation::Any;
+        EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::None;
+        EMythicCrimeKind Grade = EMythicCrimeKind::None;
+        bool bRegistered = false;
+        bool bSubjectKnown = false;
+        bool bTargetKnown = false;
+        bool bDesignated = false;
+
+        bool operator==(const FFacts &) const = default;
+    };
+
+    FFacts Facts;
+    TArray<uint64> Missions;
+    uint64 NarrativeRevision = 0;
+    int32 StoryFactCount = 0;
+    FGameplayTagContainer ActorFacts;
 };
 
 struct FMythicFactionLawRuling {

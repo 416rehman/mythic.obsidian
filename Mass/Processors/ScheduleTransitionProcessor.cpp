@@ -36,6 +36,7 @@ UMythicScheduleTransitionProcessor::UMythicScheduleTransitionProcessor() {
 }
 
 void UMythicScheduleTransitionProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
+    ScheduleQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     ScheduleQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadWrite);
     ScheduleQuery.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadWrite);
     ScheduleQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
@@ -148,7 +149,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
             }
             const auto* Resident = Registry->FindResident(Identity.EntityId);
             const auto Entity = ChunkContext.GetEntity(i);
-            if (!Resident || Registry->IsPermaDead(Identity.EntityId) || LWS->FindEmbodiedActor(Entity)
+            if (!Resident || LWS->FindEmbodiedActor(Entity)
                 || (Party && Party->IsCompanionEntity(Entity))) {
                 Schedule.TravelArrivalTime = 0.;
                 continue;

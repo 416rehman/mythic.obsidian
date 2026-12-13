@@ -51,6 +51,7 @@ UMythicSignificanceProcessor::UMythicSignificanceProcessor() {
 }
 
 void UMythicSignificanceProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
+    AllSignificanceQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     AllSignificanceQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     AllSignificanceQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     AllSignificanceQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
@@ -190,7 +191,6 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
             const bool bLivestock = bCreatureChunk && Creatures.IsValidIndex(i) && Creatures[i].IsDomestic();
             const bool bLocalLivestock = bLivestock && Identities[i].bHasSpawnOverride && CreatureRegistry
                 && CreatureRegistry->ContainsEntityIdentity(Identities[i].EntityId)
-                && !CreatureRegistry->IsPermaDead(Identities[i].EntityId)
                 && LWS->FindCreatureEmbodimentClass(Creatures[i].SpeciesId)
                 && IsInPreparationRange(Identities[i].SpawnOverridePos, Observers, 0.0f);
             if (SignificanceView[i].Tier >= EMythicSignificanceTier::Tier1_Reactive) {
@@ -283,36 +283,6 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                     Sig.BodyPromotionBlocker = EMythicBodyAdmissionBlocker::WaitingForScore;
                 }
             }
-            if (Sig.Tier >= EMythicSignificanceTier::Tier1_Reactive) {
-                UMythicPersistentNPCRegistry *DeadReg = LWS->GetPersistentNPCRegistry();
-                if (DeadReg && DeadReg->IsPermaDead(Identity.EntityId)) {
-                    if (Sig.Tier == EMythicSignificanceTier::Tier2_Cognitive) {
-                        Context.Defer().AddTag<FMythicActorDespawnRequestTag>(Entity);
-                    }
-                    Context.Defer().RemoveTag<FMythicHydratedTag>(Entity);
-#if WITH_GAMEPLAY_DEBUGGER
-                    Decision.Reason = TEXT("Persistent registry marks this individual dead");
-                    if (Decision.History) Decision.History->VerifyHydration(Context.Defer(), Entity, false);
-#endif
-                    if (!bChunkIsCreature) {
-                        Context.Defer().RemoveFragment<FMythicPsychodynamicFragment>(Entity);
-                        Context.Defer().RemoveFragment<FMythicPersonalityFragment>(Entity);
-                        Context.Defer().RemoveFragment<FMythicSocialFragment>(Entity);
-                    }
-                    Sig.Tier = EMythicSignificanceTier::Tier0_Ambient;
-                    Sig.Score = 0.0f;
-                    Sig.ClearEvents();
-                    Sig.BodyPromotionBlocker = EMythicBodyAdmissionBlocker::None;
-                    if (!bDebugPed) {
-                        --(bChunkIsCreature ? CreatureActiveCount : CognitiveActorCount);
-                    }
-                    if (bLivestock) {
-                        --LivestockActiveCount;
-                    }
-                    continue;
-                }
-            }
-
             if (PromotionBudget > 0 && bMayHydrate) {
                 const int32 HumanoidLimit = MaxCognitiveActors + (bBodyDemand ? MaxEmbodiedActors : 0);
                 const bool bCreatureSlotsUsed = CreatureActiveCount >= MaxCreatureActors;
@@ -326,12 +296,6 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                     if (!bDebugPed && Sig.BodyPromotionBlocker != EMythicBodyAdmissionBlocker::NoBodyClass) {
                         Sig.BodyPromotionBlocker = EMythicBodyAdmissionBlocker::HydratedBudget;
                     }
-                    continue;
-                }
-
-                UMythicPersistentNPCRegistry *Registry = LWS->GetPersistentNPCRegistry();
-                if (Registry && Registry->IsPermaDead(Identity.EntityId)) {
-                    Sig.Score = 0.0f;
                     continue;
                 }
 

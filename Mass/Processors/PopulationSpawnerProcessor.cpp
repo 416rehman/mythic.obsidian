@@ -83,6 +83,7 @@ UMythicPopulationSpawnerProcessor::UMythicPopulationSpawnerProcessor() {
 }
 
 void UMythicPopulationSpawnerProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
+    ExistingNPCQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     ExistingNPCQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     ExistingNPCQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
     ExistingNPCQuery.AddTagRequirement<FMythicNPCTag>(EMassFragmentPresence::All);
@@ -292,16 +293,14 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
         for (int32 Index = 0; Index < Identities.Num() && RemovalBudget > 0; ++Index) {
             const FMythicIdentityFragment &Identity = Identities[Index];
             const FMythicEntityId &Id = Identity.EntityId;
-            if (!PersistentRegistry->IsPermaDead(Id)) {
-                if (PersistentRegistry->FindResident(Id) || Significance[Index].Tier != EMythicSignificanceTier::Tier0_Ambient) {
-                    continue;
-                }
-                const FVector Position = Grid->CellToWorld(Identity.Cell);
-                if (ObserverRanges.ContainsByPredicate([&Position](const auto &Range) {
-                        return FVector::DistSquaredXY(Position, Range.Key) <= Range.Value;
-                    })) {
-                    continue;
-                }
+            if (PersistentRegistry->FindResident(Id) || Significance[Index].Tier != EMythicSignificanceTier::Tier0_Ambient) {
+                continue;
+            }
+            const FVector Position = Grid->CellToWorld(Identity.Cell);
+            if (ObserverRanges.ContainsByPredicate([&Position](const auto &Range) {
+                    return FVector::DistSquaredXY(Position, Range.Key) <= Range.Value;
+                })) {
+                continue;
             }
             const FMassEntityHandle Entity = Chunk.GetEntity(Index);
             if (LWS->FindEmbodiedActor(Entity) || (PartySubsystem && PartySubsystem->IsCompanionEntity(Entity))) {

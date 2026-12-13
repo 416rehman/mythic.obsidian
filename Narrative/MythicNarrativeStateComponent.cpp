@@ -23,6 +23,7 @@ void UMythicNarrativeStateComponent::ServerSetStoryTag(FGameplayTag Tag) {
         return;
     }
     StoryTags.AddTag(Tag);
+    ++TagRevision;
     UE_LOG(Myth, Log, TEXT("NarrativeState: %s earned story tag %s"), *GetNameSafe(Owner), *Tag.ToString());
     OnStoryTagEarned.Broadcast(Tag);
 }
@@ -33,6 +34,7 @@ void UMythicNarrativeStateComponent::ServerClearStoryTag(FGameplayTag Tag) {
         return;
     }
     if (StoryTags.RemoveTag(Tag)) {
+        ++TagRevision;
         UE_LOG(Myth, Log, TEXT("NarrativeState: %s cleared story tag %s"), *GetNameSafe(Owner), *Tag.ToString());
     }
 }

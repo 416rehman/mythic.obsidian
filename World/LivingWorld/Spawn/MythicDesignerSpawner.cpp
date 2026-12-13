@@ -2,6 +2,7 @@
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
 #include "Settings/MythicCombatSettings.h"
 
+#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -480,6 +481,9 @@ void AMythicDesignerSpawner::SpawnNPC(const FMythicDesignerLiveNPC* Saved) {
         Identity.Faction.Index = FactionIndex;
         Identity.Cell = Cell;
         MassLinks.Add(EntityId, Link);
+        if (auto *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
+            Brain->BindSourceEntity(Link);
+        }
         LWS->RegisterEmbodiedActor(Link, NPC);
     }
 
@@ -528,34 +532,6 @@ void AMythicDesignerSpawner::OnDesignerNPCDeath(AActor *DeadActor) {
     }
     if (bPerma) {
         bCachedPermaDead = true;
-    }
-
-    bool bCommittedPersonDeath = false;
-    UMythicPersistentNPCRegistry *PersistentRegistry =
-        LWS ? LWS->GetPersistentNPCRegistry() : nullptr;
-    if (LWS && LWS->IsSystemActive() && PersistentRegistry
-        && DeadEntityId.IsValid()) {
-        FMythicFactionId Faction;
-        FMythicCellCoord Cell;
-        if (UMythicFactionDatabase *DB = LWS->GetFactionDatabase()) {
-            if (Conditions.GatingFactionTag.IsValid()) {
-                Faction = DB->FindFactionId(Conditions.GatingFactionTag);
-            }
-        }
-        if (UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
-            const FVector DeathLoc = DeadActor ? DeadActor->GetActorLocation() : GetActorLocation();
-            Cell = Grid->WorldToCell(DeathLoc);
-        }
-        bCommittedPersonDeath = PersistentRegistry->RegisterDeath(
-            DeadEntityId, Faction, FGameplayTag(), Cell, Now, LWS);
-    }
-
-    // Spawner terminal state governs whether another distinct person may spawn; the person that just died is always
-    // terminal and keeps a canonical tombstone. If the death transaction could not commit, release only when no
-    // durable owner exists rather than leaving an untracked identity record.
-    if (PersistentRegistry && DeadEntityId.IsValid()
-        && !bCommittedPersonDeath) {
-        LWS->TryRetireEntityIdentity(DeadEntityId);
     }
 
     if ((bCachedPermaDead || CachedSpawnsEver >= MaxSpawnsEver) && LiveEntityIds.IsEmpty()) StopEvaluation();

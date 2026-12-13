@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "UObject/SoftObjectPtr.h"
+#include "World/LivingWorld/Pressure/MythicTags_Pressure.h"
 #include "MythicApexHuntRules.generated.h"
 
 class UItemDefinition;
@@ -82,6 +83,10 @@ struct MYTHIC_API FMythicApexHuntConfig {
 };
 
 struct FMythicApexHuntRules {
+    static FGameplayTag PressureChannel(const FMythicApexHuntSpecies *Row) {
+        return Row && Row->HuntPressureChannel.IsValid() ? Row->HuntPressureChannel : TAG_Pressure_Hunt.GetTag();
+    }
+
     static bool ShouldOfferApexHunt(bool bMasterEnabled, bool bKnowledgeFull, float HuntPressure, float PopulationThreshold,
                                     bool bOfferActiveForSpecies, double SecondsSinceLastOffer, float CooldownSeconds) {
         if (!bMasterEnabled || !bKnowledgeFull || bOfferActiveForSpecies) {

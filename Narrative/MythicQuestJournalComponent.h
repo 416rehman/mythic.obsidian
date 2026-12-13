@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "Engine/TimerHandle.h"
 #include "GameplayTagContainer.h"
 #include "Subsystem/SaveSystem/Character/SavedQuestJournal.h"
 #include "MythicQuestJournalComponent.generated.h"
@@ -150,9 +149,11 @@ private:
     void EnsureBoundToTracker();
 
     bool StartQuestInternal(UMythicQuestDefinition *Quest, AMythicNPCCharacter *Issuer = nullptr);
+    bool TrackAuthorization(UMythicQuestDefinition &Quest, double ExpiresAt);
+    void EndAuthorization(const UMythicQuestDefinition &Quest);
     void ExpireQuestAuthorization(UMythicQuestDefinition *Quest);
 
-    TMap<const UMythicQuestDefinition *, FTimerHandle> AuthorizationTimers;
+    TMap<TWeakObjectPtr<const UMythicQuestDefinition>, uint64> AuthorizationDeadlines;
 
     bool bRecomputing = false;
     bool bBoundToTracker = false;

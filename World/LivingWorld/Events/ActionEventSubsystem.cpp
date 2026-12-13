@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
+#include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -80,6 +81,14 @@ void UMythicActionEventSubsystem::Initialize(FSubsystemCollectionBase &Collectio
 }
 
 void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action) {
+    DispatchAction(Action, EDelivery::Record);
+}
+
+void UMythicActionEventSubsystem::ObserveViolence(const FMythicActionEvent &Action) {
+    DispatchAction(Action, EDelivery::WitnessesOnly);
+}
+
+void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Action, EDelivery Delivery) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicActionEvent_Submit);
 
     const UWorld *World = GetWorld();
@@ -221,7 +230,12 @@ void UMythicActionEventSubsystem::SubmitAction(const FMythicActionEvent &Action)
         || (bLawReviewed && Reports.IsEmpty())) {
         WorldEvent.CategoryFlags &= ~EMythicEventCategory::Crime;
     }
-    if (!LW->SubmitWorldEvent(WorldEvent, &PendingEvent.WitnessRadius)) {
+    if (Delivery == EDelivery::WitnessesOnly) {
+        // Witnesses can react immediately. Combat publishes the totals only when the incident closes.
+        auto *Record = LW->GetCausalFabric();
+        if (!Record || !Grid || !Grid->IsValidCoord(EventCell)) return;
+        Record->PrepareEvent(WorldEvent, &PendingEvent.WitnessRadius);
+    } else if (!LW->SubmitWorldEvent(WorldEvent, &PendingEvent.WitnessRadius)) {
         return;
     }
     if (Action.ActionTag != TAG_LIVINGWORLD_ACTION_PUBLIC_DEFENSE) {

@@ -35,11 +35,19 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Living World|Faction Law")
     int32 RevokeMissionExemptions(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player, const UMythicQuestDefinition *Quest);
 
-    bool IssueQuestAuthorization(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player, const UMythicQuestDefinition &Quest);
+    TOptional<double> IssueQuestAuthorization(AMythicNPCCharacter *Issuer, AMythicPlayerState *Player,
+                                              const UMythicQuestDefinition &Quest);
     void EndQuestAuthorization(AMythicPlayerState *Player, const UMythicQuestDefinition &Quest);
-    bool HasQuestAuthorization(const AMythicPlayerState *Player, const UMythicQuestDefinition &Quest) const;
+    TOptional<double> GetQuestAuthorizationDeadline(const AMythicPlayerState *Player, const UMythicQuestDefinition &Quest) const;
+    bool HasQuestAuthorization(const AMythicPlayerState *Player, const UMythicQuestDefinition &Quest) const {
+        return GetQuestAuthorizationDeadline(Player, Quest).IsSet();
+    }
 
     FMythicFactionLawDecision Evaluate(const FMythicFactionLawContext &Context) const;
+
+    /** Returns false and leaves OutDecision untouched for an unchanged assault. Kills always use Evaluate. */
+    bool EvaluateAssaultIfChanged(const AMythicPlayerState &Player, const FMythicAssaultLawInput &Input,
+                                  FMythicAssaultLawState &State, FMythicFactionLawDecision &OutDecision) const;
 
 private:
 #if WITH_AUTOMATION_WORKER
@@ -47,6 +55,7 @@ private:
 #endif
 
     struct FServiceOrder {
+        uint64 Id = 0;
         FMythicFactionId Faction;
         FMythicFactionId OpposingFaction;
         FMythicEntityId IssuerId;
@@ -58,7 +67,7 @@ private:
     };
 
     struct FMissionExemption {
-        FString PlayerKey;
+        uint64 Id = 0;
         TWeakObjectPtr<const UMythicQuestDefinition> Quest;
         FMythicFactionId Faction;
         FGameplayTag Action;
@@ -68,16 +77,38 @@ private:
         FGameplayTag TargetRole;
     };
 
+    struct FPlayerGrants {
+        TOptional<FServiceOrder> Order;
+        TArray<FMissionExemption> Missions;
+        bool IsEmpty() const { return !Order && Missions.IsEmpty(); }
+    };
+
+    struct FGrantCounts {
+        int32 Orders = 0;
+        int32 Missions = 0;
+    };
+
     struct FScopedMissionFact {
         FMythicFactionId Faction;
-        FSoftObjectPath Quest;
-        FString NarrativeId;
+        const UMythicQuestDefinition *Quest;
+        FStringView NarrativeId;
+        uint64 Id = 0;
     };
+
+    struct FScope {
+        const FServiceOrder *Order = nullptr;
+        TArray<FScopedMissionFact, TInlineAllocator<4>> Missions;
+    };
+
+    FGrantCounts PruneGrants(double Now);
+    FScope ResolveScope(const AMythicPlayerState *Player, const FString *Key, const FMythicFactionLawContext &Context) const;
+    static FMythicFactionId ResolveCommand(const UMythicFactionDatabase &Factions, FMythicFactionId Territory,
+        const FServiceOrder *&Order, TConstArrayView<FScopedMissionFact> Missions);
 
     static FMythicFactionLawDecision EvaluateRules(const FMythicFactionLawContext &Context,
         TConstArrayView<FMythicFactionLawRule> Rules, const UMythicFactionDatabase *Factions, const FServiceOrder *Order,
         const FGameplayTagContainer &ActorFacts = {}, TConstArrayView<FScopedMissionFact> Missions = {});
 
-    TMap<FString, FServiceOrder> ServiceOrders;
-    TArray<FMissionExemption> MissionExemptions;
+    TMap<FString, FPlayerGrants> Grants;
+    uint64 LastGrantId = 0;
 };

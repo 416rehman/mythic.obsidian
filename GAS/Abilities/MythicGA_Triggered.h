@@ -247,7 +247,7 @@ protected:
     void GatherClauseTargets(const FMythicTriggerSpec &Spec, AActor *Origin, AActor *Owner, TArray<AActor *> &Out) const;
 
     // Applies the clause's effect to the resolved target, with its rolled magnitude set by caller.
-    bool ApplyClauseEffect(const FMythicTriggerSpec &Spec, AActor *Target, AActor *Owner) const;
+    bool ApplyClauseEffect(const FMythicTriggerSpec &Spec, AActor *Target, const FGameplayEffectContextHandle &Context) const;
 
     // Payload-bound args follow the delegate's own, so EventTag comes second.
     void HandleTriggerEvent(const FGameplayEventData *Payload, FGameplayTag EventTag);
@@ -261,6 +261,5 @@ private:
     // Qualifying events seen per clause, for EveryNthEvent.
     TMap<int32, int32> EventCounts;
     TSet<int32> ExecutingClauses;
-    uint8 IncomingGeneration = 0;
-    FGuid IncomingActivation;
+    uint32 TriggerBranch = 0;
 };

@@ -239,6 +239,7 @@ UMythicWitnessPerceptionProcessor::UMythicWitnessPerceptionProcessor() {
 }
 
 void UMythicWitnessPerceptionProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
+    AllEntitiesQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     AllEntitiesQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     AllEntitiesQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
 }

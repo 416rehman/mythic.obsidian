@@ -10,6 +10,7 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Executions/MythicCombatRoll.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "Progression/Skills/MythicSkillDefinition.h"
@@ -114,10 +115,13 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
     if (Profile->Work==EMythicAbilityActionWork::Utility) {
         ActionGroups.Add(GroupId,Group); return GroupId;
     }
-    Group->bStatusIntent=MythicCombat::RollSucceeds(Profile->StatusChance,FMath::FRand());
-    Snapshot->RolledDamage=FMath::FRandRange(Profile->MinimumDamage,Profile->MaximumDamage);
-    Snapshot->bScaleWithPrimaryStats=Profile->bScaleWithPrimaryStats;
-    for (float& Roll:Snapshot->IntentRolls) Roll=FMath::FRand();
+    // A cast can open a group before any contact. All its targets share the server's group roll.
+    Context->SourceRolls = {GroupId};
+    const MythicCombat::FHitRolls Rolls(Context->SourceRolls);
+    Group->bStatusIntent = MythicCombat::RollSucceeds(Profile->StatusChance, Rolls.Roll(MythicCombat::ERollLane::SkillStatus));
+    Snapshot->RolledDamage = Rolls.Damage(Profile->MinimumDamage, Profile->MaximumDamage);
+    Snapshot->bScaleWithPrimaryStats = Profile->bScaleWithPrimaryStats;
+    Rolls.FillIntents(Snapshot->IntentRolls);
     if (!FMath::IsFinite(Snapshot->RolledDamage) || Snapshot->RolledDamage<0) return {};
     FGameplayTagContainer WorkTags=Snapshot->Facets; WorkTags.AddTag(GAS_ABILITY_TYPE_SKILL);
     auto MakeWork=[&](TSubclassOf<UGameplayEffect> Effect) {
@@ -161,6 +165,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyAbilityAction(AActor* T
     FGameplayEffectContextHandle Occurrence=Group->Context.Duplicate();
     FMythicHarmScope::Bind(*this, Occurrence);
     auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Occurrence);
+    Context->HitRolls = MythicCombat::ReserveHit(WindowAvatar.Get(), Target);
     Context->ActionOccurrenceId=FGuid::NewGuid(); Context->ActionShare=Group->Profile.Shares[ShareIndex];
     Context->ResolvedDamage={}; Context->ResolvedHealing={}; Context->OwnedShieldAbsorption.Reset();
     Context->SetShieldAbsorbed(0); Context->SetDodged(false);
@@ -188,7 +193,8 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyAbilityAction(AActor* T
     const float Resistance=Status->ResistanceAttribute.IsValid() && TargetASC->HasAttributeSetForAttribute(Status->ResistanceAttribute)
         ? TargetASC->GetNumericAttribute(Status->ResistanceAttribute) : 0;
     const float Survive=1-MythicCombat::ClampProbability(Resistance,GetDefault<UMythicCombatSettings>()->MaxStatusResistance);
-    if (!MythicCombat::RollSucceeds(Survive,FMath::FRand())) return Result;
+    const MythicCombat::FHitRolls Rolls(Context->HitRolls);
+    if (!MythicCombat::RollSucceeds(Survive, Rolls.Roll(MythicCombat::ERollLane::ResistSkillStatus))) return Result;
     if (Group->Profile.StatusApplication==EMythicAbilityStatusApplication::Direct) {
         UMythicStatusRegistry::ApplyStatusEffect(TargetASC,Status,WindowAvatar.Get(),WindowAvatar.Get(),Group->Profile.StatusDuration,Occurrence);
     } else {

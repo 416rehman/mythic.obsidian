@@ -43,7 +43,7 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
     mutable FMythicHarmScope *ActiveHarmScope = nullptr;
     mutable uint64 HarmSequence = 0;
 
-    void SendEvent(const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag);
+    void SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag);
 
 public:
     /**

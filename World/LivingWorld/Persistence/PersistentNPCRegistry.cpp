@@ -281,12 +281,10 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
     const FMythicFactionId &Faction,
     const FGameplayTag &RoleTag,
     const FMythicCellCoord &Cell,
-    const double WorldTime,
-    UMythicLivingWorldSubsystem *OwningLWS, bool bAffectsFaction) {
+    const double DeathTime) {
     check(IsInGameThread());
 
-    if (OwningLWS ? OwningLWS->GetPersistentNPCRegistry() != this || !OwningLWS->IsSystemActive()
-                  : !FMath::IsFinite(WorldTime)) {
+    if (!FMath::IsFinite(DeathTime) || DeathTime < 0.) {
         return false;
     }
     const int32 *Index = IdentityRecordIndex.Find(EntityId);
@@ -298,23 +296,6 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
     auto &Identity = IdentityRecords[*Index];
     if (Identity.IsPermaDead()) {
         return false;
-    }
-
-    double DeathTime = WorldTime;
-    if (OwningLWS) {
-        FMythicWorldEvent DeathEvent;
-        DeathEvent.Cell = Cell;
-        DeathEvent.PrimaryFaction = Faction;
-        DeathEvent.EventTag = TAG_WORLD_EVENT_DEATH_PERMANENT;
-        DeathEvent.VictimEntityId = EntityId;
-        DeathEvent.VictimNameSeed = Identity.NameSeed;
-        DeathEvent.CategoryFlags = EMythicEventCategory::Death;
-
-        const FMythicDeathImpact Death{RoleTag, bAffectsFaction};
-        if (!OwningLWS->SubmitWorldEvent(DeathEvent, nullptr, &Death)) {
-            return false;
-        }
-        DeathTime = DeathEvent.WorldTime;
     }
 
     Identity.Retention |= EMythicEntityIdentityRetention::PermanentDeath;

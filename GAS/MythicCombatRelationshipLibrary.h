@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "GAS/MythicCombatRelationship.h"
+#include "GAS/Executions/MythicCombatRoll.h"
 #include "Experimental/ConcurrentLinearAllocator.h"
 #include "World/Entity/MythicEntityId.h"
 #include "MythicCombatRelationshipLibrary.generated.h"
@@ -28,6 +29,8 @@ public:
     static bool Admit(const UMythicGameplayAbility &Ability, const AActor *Source, const AActor *Target);
     static bool Allows(const FGameplayEffectSpec &Spec, const AActor *Source, const AActor *Target);
     static bool Allows(const FGameplayEffectContextHandle &Context, const AActor *Source, const AActor *Target);
+    static MythicCombat::FHitRollKey ClaimHit(const FGameplayEffectContextHandle &Handle, AActor *Source, AActor *Target);
+    static MythicCombat::FHitRollKey StatusHit(const UMythicGameplayAbility &Ability, AActor *Source, AActor *Target);
 
 #if WITH_DEV_AUTOMATION_TESTS
     int32 ResolutionCount = 0;
@@ -48,9 +51,12 @@ private:
     struct FVerdict {
         FParticipant Target;
         EMythicCombatRelation Relation;
+        MythicCombat::FHitRollKey LastHit;
     };
 
+    static FMythicHarmScope *Find(const FGameplayEffectContextHandle &Handle);
     bool Check(const AActor *Source, const AActor *Target);
+    TWeakObjectPtr<const AActor> PendingTarget;
     const AActor *Attacker;
     const UWorld *World;
     const UMythicHarvestClaimMembershipSubsystem *Roster;

@@ -27,6 +27,8 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationship.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "Settings/MythicCombatSettings.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/MythicGameMode.h"
 #include "GameModes/MythicTags_Session.h"
@@ -391,6 +393,101 @@ bool FMythicSessionRulesContractTest::RunTest(const FString &Parameters) {
 
     AddInfo(FString::Printf(TEXT("%d authored rules checked against %d expected; 2 retired flags absent with 1 control found"),
                             RulesChecked, static_cast<int32>(UE_ARRAY_COUNT(Expected))));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicCombatRollReplayTest,
+    "Mythic.Combat.Rolls.Reproducible",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCombatRollReplayTest::RunTest(const FString &) {
+    using namespace MythicCombat;
+    FSessionRulesWorld Fixture;
+    if (!Fixture.Build(*this)) {
+        return false;
+    }
+    const auto Source = SpawnProductionPlayer(Fixture.World);
+    const auto First = SpawnProductionPlayer(Fixture.World);
+    const auto Second = SpawnProductionPlayer(Fixture.World);
+    if (!TestTrue(TEXT("three players enter an authority PvP session"), Source.IsReady() && First.IsReady() && Second.IsReady()
+        && AMythicSessionRulesTestGameState::SetRule(Fixture.World, SESSION_RULE_PVP, 1.0f))) {
+        return false;
+    }
+    const auto Handle = Source.ASC->GiveAbility(FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE, Source.State));
+    const auto *Granted = Source.ASC->FindAbilitySpecFromHandle(Handle);
+    auto *Ability = Granted ? Cast<UMythicGameplayAbility>(Granted->GetPrimaryInstance()) : nullptr;
+    if (!TestNotNull(TEXT("weapon ability granted"), Ability)) {
+        return false;
+    }
+
+    const auto *Settings = GetDefault<UMythicCombatSettings>();
+    const float Chance = Settings->ProbabilitySoftCap;
+    if (!TestTrue(TEXT("the authored chance band admits either result"), Chance > 0.0f && Chance < 1.0f)) {
+        return false;
+    }
+    Source.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute(), Chance);
+    const auto Weapon = MythicWeaponDamage::MakeDamageContainer();
+    auto Swing = Ability->MakeDamageContainerSpec(Weapon);
+    Ability->AddTargetsToDamageContainerSpec(Swing, {}, {First.Avatar, Second.Avatar, First.Avatar});
+    TArray<FHitRollKey> Receipts;
+    auto &Callbacks = Source.ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED);
+    const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
+        const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+        if (Hit) {
+            TestTrue(TEXT("the entire sweep shares one source roll"), Receipts.IsEmpty() || Receipts[0] == Hit->SourceRolls);
+            TestTrue(TEXT("only one occurrence consumes a target reservation"), Hit->HitRolls.IsValid() && !Receipts.Contains(Hit->HitRolls));
+            Receipts.Add(Hit->HitRolls);
+        }
+    });
+    Ability->ApplyDamageContainerSpec(Swing);
+    Source.ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).Remove(Listener);
+    const auto *Owner = FMythicGameplayEffectContext::ExtractEffectContext(Swing.EffectContextHandle);
+    if (!TestEqual(TEXT("GAS applies all three actor occurrences"), Receipts.Num(), 3)
+        || !TestTrue(TEXT("owner calculation used the first admitted target"), Owner && Owner->SourceRolls == Receipts[0]
+            && Owner->SourceRolls.IsValid() && !Owner->HitRolls.IsValid())) {
+        return false;
+    }
+    const FHitRolls SourceRolls(Owner->SourceRolls);
+    const bool bCritical = RollSucceeds(Chance, SourceRolls.Roll(ERollLane::CriticalHit));
+    TestEqual(TEXT("the owner GE uses the recorded critical lane"), Owner->IsCriticalHit(), bCritical);
+
+    Source.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetApplyBurnOnHitChanceAttribute(), Chance);
+    Source.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetApplyBleedOnHitChanceAttribute(), Chance);
+    const auto Replay = [&](bool bForceBurn) {
+        RefillHealth(Second.ASC);
+        auto Context = Source.ASC->MakeEffectContext();
+        auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+        if (!Hit) {
+            AddError(TEXT("the authority ASC requires a Mythic context"));
+            return 0.0f;
+        }
+        Hit->SourceRolls = Owner->SourceRolls;
+        Hit->HitRolls = Receipts[1];
+        if (bForceBurn) {
+            Hit->SetBurn(true);
+        }
+        const auto Calculation = Source.ASC->MakeOutgoingSpec(Weapon.DamageCalculationEffect, 1.0f, Context);
+        const auto Application = Source.ASC->MakeOutgoingSpec(Weapon.DamageApplicationEffect, 1.0f, Context);
+        if (!Calculation.IsValid() || !Application.IsValid()) {
+            AddError(TEXT("both native weapon effects are required"));
+            return 0.0f;
+        }
+        Source.ASC->ApplyGameplayEffectSpecToSelf(*Calculation.Data);
+        TestEqual(TEXT("replay restores the source critical"), Hit->IsCriticalHit(), bCritical);
+        TestEqual(TEXT("burn follows its lane or a guaranteed proc"), Hit->IsBurn(),
+                  bForceBurn || RollSucceeds(Chance, SourceRolls.Roll(ERollLane::Burn)));
+        TestEqual(TEXT("forcing burn leaves bleed unchanged"), Hit->IsBleed(),
+                  RollSucceeds(Chance, SourceRolls.Roll(ERollLane::Bleed)));
+        // Isolate damage replay from persistent buildup on the same target.
+        Hit->SetBurn(false);
+        Hit->SetBleed(false);
+        Source.ASC->ApplyGameplayEffectSpecToTarget(*Application.Data, Second.ASC);
+        return FullHealth - HealthOf(Second.ASC);
+    };
+    const float Damage = Replay(false);
+    TestTrue(TEXT("replay reaches the target's real Health"), Damage > 0.0f);
+    TestEqual(TEXT("an unrelated forced proc cannot move the damage roll"), Replay(true), Damage);
     return true;
 }
 

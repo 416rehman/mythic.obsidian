@@ -1,3 +1,4 @@
+#include "GAS/Executions/MythicDeathRecord.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -70,7 +71,7 @@ struct FMythicDeathFixture {
     }
 
     bool Kill(const FMythicEntityId &Id, FGameplayTag Role, bool bAffectsFaction = true) const {
-        return Registry->RegisterDeath(Id, Faction, Role, {}, Clock->GetWorldTime(), Living, bAffectsFaction);
+        return FMythicDeathRecord(Id, Faction, Role, {}, bAffectsFaction).Publish(*Living);
     }
 
     bool WhileWriterBusy(TFunctionRef<void()> Submit) const {
@@ -169,8 +170,8 @@ bool FMythicPermanentDeathHandoff::RunTest(const FString &Parameters) {
             && Before.Reserves.Arms >= Settings->KillMilitaryArmsLoss);
         Existing = Server.Fabric->GetTotalEventCount();
         Server.Living->ReportLeaderCandidate(Server.Faction, Leader, 1.f);
-        TestFalse(TEXT("invalid territory rejects the whole death"), Server.Registry->RegisterDeath(
-            Leader, Server.Faction, Armed, {INDEX_NONE, INDEX_NONE}, Server.Clock->GetWorldTime(), Server.Living));
+        TestFalse(TEXT("invalid territory rejects the whole death"), FMythicDeathRecord(
+            Leader, Server.Faction, Armed, {INDEX_NONE, INDEX_NONE}).Publish(*Server.Living));
         TestFalse(TEXT("rejection did not tombstone the leader"), Server.Registry->IsPermaDead(Leader));
         TestTrue(TEXT("the first death is accepted"), Server.Kill(Leader, Armed));
         TestTrue(TEXT("the tombstone is immediate"), Server.Registry->IsPermaDead(Leader));

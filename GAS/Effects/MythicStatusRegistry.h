@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GAS/Executions/MythicCombatRoll.h"
 #include "AttributeSet.h"
 #include "GameplayEffectTypes.h"
 #include "GameplayTagContainer.h"
@@ -57,7 +58,8 @@ public:
 
     /** Native reactive producers retain activation/depth without changing the existing Blueprint call surface. */
     static bool ApplyStatusToActorWithContext(AActor *Target, FGameplayTag StatusType, AActor *Instigator, float DurationOverride,
-                                              const FGameplayEffectContextHandle &SourceContext, const UMythicGameplayAbility *Ability = nullptr);
+                                              const FGameplayEffectContextHandle &SourceContext, const UMythicGameplayAbility *Ability = nullptr,
+                                              const MythicCombat::FHitRollKey &RollKey = {});
 
     /**
      * Resolves the ASC that owns an applied status stack. Player/NPC sources retain their gameplay ASC; an ASC-less
@@ -69,7 +71,8 @@ public:
     /** Applies an already-resolved status to an ASC. Returns false when the status has no effect authored. */
     static bool ApplyStatusEffect(UAbilitySystemComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
                                   AActor *Causer, float DurationOverride = 0, const FGameplayEffectContextHandle &SourceContext = {},
-                                  const UMythicGameplayAbility *Ability = nullptr);
+                                  const UMythicGameplayAbility *Ability = nullptr,
+                                  const MythicCombat::FHitRollKey &RollKey = {});
 
     // Plays a cue on the target through the Mythic ASC multicast path. No-op for an unset tag.
     static void PlayStatusCue(UAbilitySystemComponent *TargetASC, const FGameplayTag &CueTag);

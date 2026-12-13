@@ -25,6 +25,8 @@ struct MYTHIC_API FMythicWorldEvent {
     uint32 ParentEventId = 0;
 
     FGuid IncidentId;
+    uint32 Strikes = 0;
+    double HealthLost = 0.;
 
     double WorldTime = 0.0;
 
@@ -116,7 +118,7 @@ struct FMythicDeathImpact {
     const bool bAffectsFaction;
 
 private:
-    friend class UMythicPersistentNPCRegistry;
+    friend struct FMythicDeathRecord;
     FMythicDeathImpact(FGameplayTag InRole, bool bAffects) : Role(InRole), bAffectsFaction(bAffects) {}
 };
 
@@ -139,6 +141,7 @@ class MYTHIC_API UMythicCausalFabric : public UObject {
 public:
     void Initialize(int32 InCapacity);
 
+    void PrepareEvent(FMythicWorldEvent &Event, float *OutWitnessRadius, float SignificanceScale = 1.f) const;
     uint32 Submit(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr,
                   float SignificanceScale = 1.f);
 

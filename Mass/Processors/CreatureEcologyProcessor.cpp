@@ -30,10 +30,12 @@ UMythicCreatureEcologyProcessor::UMythicCreatureEcologyProcessor() {
 }
 
 void UMythicCreatureEcologyProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
+    CreatureQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     CreatureQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     CreatureQuery.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadWrite);
     CreatureQuery.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
 
+    HydratedCreatureQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     HydratedCreatureQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     HydratedCreatureQuery.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadWrite);
     HydratedCreatureQuery.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);

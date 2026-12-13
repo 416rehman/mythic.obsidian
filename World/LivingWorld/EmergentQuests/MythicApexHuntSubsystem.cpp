@@ -129,7 +129,7 @@ bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
     const double *LastEnd = LastOfferEndTimeBySpecies.Find(SpeciesIndex);
     const double SecondsSinceLast = LastEnd ? (CurrentTime - *LastEnd) : -1.0;
     const int32 FullThreshold = Config.KillThresholdFullOverride > 0 ? Config.KillThresholdFullOverride : 10;
-    const FGameplayTag PressureChannel = Species.HuntPressureChannel.IsValid() ? Species.HuntPressureChannel : TAG_Pressure_Hunt;
+    const FGameplayTag PressureChannel = FMythicApexHuntRules::PressureChannel(&Species);
     UMythicRegionalPressureSubsystem *Pressure = World->GetSubsystem<UMythicRegionalPressureSubsystem>();
 
     TArray<AMythicPlayerController *> Recipients;

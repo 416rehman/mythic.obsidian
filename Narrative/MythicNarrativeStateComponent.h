@@ -37,6 +37,7 @@ public:
     bool HasAny(const FGameplayTagContainer &Tags) const { return StoryTags.HasAny(Tags); }
 
     const FGameplayTagContainer &GetOwnedTags() const { return StoryTags; }
+    uint64 GetTagRevision() const { return TagRevision; }
 
     // Broadcast (server-side) the first time each story tag is earned. See delegate doc above.
     UPROPERTY(BlueprintAssignable, Category = "Narrative")
@@ -49,4 +50,7 @@ protected:
     // FactionStanding::Standings). In-place mutation replicates on the next net update.
     UPROPERTY(Replicated, BlueprintReadOnly, Category = "Narrative")
     FGameplayTagContainer StoryTags;
+
+private:
+    uint64 TagRevision = 0;
 };

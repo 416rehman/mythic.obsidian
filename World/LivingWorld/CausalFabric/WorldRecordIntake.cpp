@@ -78,7 +78,7 @@ void UMythicCausalFabric::BindWorld(UWorld *World) {
     }
 }
 
-uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death, float SignificanceScale) {
+void UMythicCausalFabric::PrepareEvent(FMythicWorldEvent &Event, float *OutWitnessRadius, float SignificanceScale) const {
     const bool bFrame = IsInGameThread() && Intake->World;
     Event.WorldTime = bFrame ? UMythicClockSubsystem::Now(*Intake->World) : Intake->SimulationTime;
     const auto *Rule = Intake->Rules->Find(Event.EventTag);
@@ -92,6 +92,11 @@ uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRa
         Event.Significance = FMath::Clamp(Rule->Significance * SignificanceScale, 0.f, 1.f);
         Event.Retention = Rule->Retention;
     }
+}
+
+uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death, float SignificanceScale) {
+    const bool bFrame = IsInGameThread() && Intake->World;
+    PrepareEvent(Event, OutWitnessRadius, SignificanceScale);
     if (Death && bFrame) {
         Intake->Frame.Commands.Add({Event.VictimEntityId, Event.WorldTime,
             Death->bAffectsFaction ? Event.PrimaryFaction : FMythicFactionId(), FMythicPopulationCommand::EKind::Death, Death->Role});

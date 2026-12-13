@@ -8,7 +8,9 @@
 #include "Mass/Processors/TravelerRouteProcessor.h"
 #include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/MythicMassHumanoidView.h"
+#include "Mass/MythicMassSignals.h"
 #include "Mass/Tags/MythicMassTags.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutor.h"
 #include "MassProcessingContext.h"
@@ -328,10 +330,11 @@ bool FMythicRetainedHumanoidTest::RunTest(const FString&) {
     Floor->SetMobility(EComponentMobility::Movable);
     TestFalse(TEXT("A former static base cannot confirm current ground"), Proven(Entering, Center));
     Floor->SetMobility(EComponentMobility::Static);
-    Registry->RegisterDeath(Id, {}, {}, Cell, World->GetTimeSeconds(), nullptr);
+    if (!TestTrue(TEXT("The authority records and publishes the retained person's death"),
+            Registry->RegisterDeath(Id, {}, {}, Cell, UMythicClockSubsystem::Now(*World)) && MythicMass::MarkDead(*World, Entity, Id))) return false;
     TestFalse(TEXT("A permanent death invalidates a grounded ACK immediately"), Proven(Entering, Center));
+    TestTrue(TEXT("Died withdraws both rows before either view refreshes"), NearView->GetVisible().IsEmpty() && FarView->GetVisible().IsEmpty());
     Interest->Refresh();
-    TestTrue(TEXT("Death withdraws the retained row from both owners"), NearView->GetVisible().IsEmpty() && FarView->GetVisible().IsEmpty());
     TestEqual(TEXT("No capacity stays reserved for a deceased resident"), Interest->GetNearReturningCount(), 0);
     Manager.DestroyEntity(Entity);
     return true;

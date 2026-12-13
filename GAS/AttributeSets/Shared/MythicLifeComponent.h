@@ -11,8 +11,7 @@
 #include "Rewards/LootReward.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Death/MythicCorpseTypes.h"
-#include "World/LivingWorld/Crime/CrimeTypes.h"
-#include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
+#include "GAS/Abilities/MythicAbilityWindowTypes.h"
 #include "Player/MythicRegistryInterface.h"
 #include "MythicLifeComponent.generated.h"
 
@@ -20,6 +19,7 @@ class UMythicAbilitySystemComponent;
 class APawn;
 class ACharacter;
 class AMythicCorpse;
+struct FMythicDeathRecord;
 
 UCLASS(Blueprintable, BlueprintType)
 class UDamageResult : public UObject {
@@ -37,6 +37,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FMythicHealthChanged, float, New, 
                                               Attribute, const FGameplayEffectContextHandle&, ContextHandle);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicOnDeath, AActor*, DeadActor);
+DECLARE_MULTICAST_DELEGATE_OneParam(FMythicResolvedDeathEvent, const FMythicDeathRecord &);
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicNativeLifeEvent, AActor *);
 DECLARE_MULTICAST_DELEGATE(FOnMythicStillBegan);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicFallDepthSampled, float /*Metres*/);
@@ -146,6 +147,7 @@ public:
 
     // Native lifecycle channels keep authoritative C++ teardown independent
     // from Blueprint delegate serialization and component reinstancing.
+    FMythicResolvedDeathEvent OnDeathResolved;
     FMythicNativeLifeEvent OnDeathNative;
     FMythicNativeLifeEvent OnDownedNative;
     FMythicNativeLifeEvent OnRevivedNative;
@@ -414,7 +416,13 @@ protected:
     void HandleKill(const struct FGameplayEventData *Payload);
 
     void HandleDeathEvent(const struct FGameplayEventData *Payload);
+    friend struct FMythicDeathRecord;
     void StartDeath(AActor *Killer);
+    void CommitDeathState(AActor *Owner);
+    void FinishDeath(AActor *Owner, AActor *Killer, UAbilitySystemComponent *ASC);
+    EMythicDamageOrigin LethalOrigin = EMythicDamageOrigin::Other;
+    FGameplayTag LethalStatus;
+    FGameplayTagContainer LethalHitTags;
 
     void SpawnDeathStakeGravestone(class AController *PlayerController, AActor *DeadActor);
 
@@ -476,32 +484,6 @@ protected:
     friend class FMythicViolenceDamageTest;
 #endif
     void ResetKillContextCapture();
-    void RecordViolenceDamage(AActor *Instigator, bool bLethal);
-
-    struct FViolenceRuling {
-        FMythicFactionId Faction;
-        EMythicFactionLawVerdict Verdict = EMythicFactionLawVerdict::NotApplicable;
-        EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
-
-        bool operator==(const FViolenceRuling &Other) const {
-            return Faction == Other.Faction && Verdict == Other.Verdict && CrimeKind == Other.CrimeKind;
-        }
-    };
-
-    struct FViolenceEncounter {
-        FGuid IncidentId;
-        FMythicFactionId Jurisdiction;
-        FViolenceRuling LastTerritorialRuling;
-        FViolenceRuling LastCommandRuling;
-        double LastHitTime = 0.0;
-        EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::None;
-        bool bReviewedAttack = false;
-        bool bNpcInitiated = false;
-        bool bPublicThreatPrecededAttack = false;
-    };
-
-    FViolenceEncounter &RecordNpcCombatContact(const FString &PlayerKey, bool bNpcDealtDamage, double Now);
-    TMap<FString, FViolenceEncounter> NpcViolenceEncounters;
     void CaptureLethalKillContext(const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue, bool bCanTransferImpact);
     FMythicLethalBodyImpact LethalBodyImpact;
     int32 DamageEventsTaken = 0;

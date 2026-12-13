@@ -25,6 +25,7 @@ UMythicPressureProcessor::UMythicPressureProcessor() {
 }
 
 void UMythicPressureProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
+    HydratedEntityQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     HydratedEntityQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     HydratedEntityQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadWrite);
     HydratedEntityQuery.AddRequirement<FMythicPersonalityFragment>(EMassFragmentAccess::ReadOnly);

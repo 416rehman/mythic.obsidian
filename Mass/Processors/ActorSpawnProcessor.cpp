@@ -21,6 +21,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -114,6 +115,7 @@ UMythicActorSpawnProcessor::UMythicActorSpawnProcessor() {
 }
 
 void UMythicActorSpawnProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) {
+    SpawnRequests.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     SpawnRequests.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     SpawnRequests.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     SpawnRequests.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
@@ -122,7 +124,9 @@ void UMythicActorSpawnProcessor::ConfigureQueries(const TSharedRef<FMassEntityMa
     DespawnRequests.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     DespawnRequests.AddRequirement<FMythicBodyReleaseFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     DespawnRequests.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
-    DespawnRequests.AddTagRequirement<FMythicActorDespawnRequestTag>(EMassFragmentPresence::All);
+    DespawnRequests.AddTagRequirement<FMythicActorDespawnRequestTag>(EMassFragmentPresence::Any);
+    DespawnRequests.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::Any);
+    // A visible body still consumes a slot until its owner finishes releasing it.
     ActiveBodies.AddTagRequirement<FMythicCognitiveTag>(EMassFragmentPresence::All);
     ActiveBodies.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     ActiveBodies.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
@@ -195,20 +199,27 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         return true;
     };
 
-    TArray<FMassEntityHandle> Despawns;
+    struct FReleaseRequest {
+        FMassEntityHandle Entity;
+        bool bDead;
+    };
+    TArray<FReleaseRequest, TInlineAllocator<MaxPendingBodies>> Despawns;
     DespawnRequests.ForEachEntityChunk(Context, [&Despawns](FMassExecutionContext& Chunk) {
+        const bool bDead = Chunk.DoesArchetypeHaveTag<FMythicDeadTag>();
         for (int32 Index = 0; Index < Chunk.GetNumEntities(); ++Index) {
-            Despawns.Add(Chunk.GetEntity(Index));
+            Despawns.Add({Chunk.GetEntity(Index), bDead});
         }
     });
-    for (const FMassEntityHandle Entity : Despawns) {
+    int32 RemainingPeople = Settings->MaxDespawnsPerTick;
+    int32 RemainingCreatures = Settings->MaxCreatureSpawnsPerTick;
+    for (const auto [Entity, bDead] : Despawns) {
         AMythicNPCCharacter* Actor = LivingWorld->FindEmbodiedActor(Entity);
         auto* Retirement = EntityManager.GetFragmentDataPtr<FMythicEncounterRetirementFragment>(Entity);
         auto* Release = EntityManager.GetFragmentDataPtr<FMythicBodyReleaseFragment>(Entity);
         const auto* Identity = EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
-        const bool bDead = Identity && Registry->IsPermaDead(Identity->EntityId);
         if (Actor && !World->bIsTearingDown && !(Retirement && bDead)) {
-            if (Release && !Retirement) {
+            if (bDead && Release && Release->NextObserverCheck > Now) continue;
+            if (!bDead && Release && !Retirement) {
                 const auto& Sig = EntityManager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
                 const bool bNear = Settings->bProximityForcesEmbodiment &&
                     GetNearestViewerDistanceSquared(Actor->GetActorLocation(), Observers, 2.0f * Grid->GetCellSize()) < TNumericLimits<double>::Max();
@@ -216,7 +227,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                     Sig.Score, Settings->DemotionThreshold, Settings->SignificanceHysteresisMargin)
                     || UMythicSignificanceProcessor::HasActiveBodyUse(Actor)
                     || (Party && Party->IsCompanionEntity(Entity));
-                const auto Action = Release->Evaluate(Now, !bDead && bDemand);
+                const auto Action = Release->Evaluate(Now, bDemand);
                 if (Action == EMythicBodyReleaseCheck::Cancel) {
                     Context.Defer().RemoveFragment<FMythicBodyReleaseFragment>(Entity);
                     Context.Defer().RemoveTag<FMythicActorDespawnRequestTag>(Entity);
@@ -240,6 +251,23 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 }
                 continue;
             }
+        }
+
+        if (bDead) {
+            int32& Remaining = EntityManager.DoesEntityHaveElement<FMythicCreatureTag>(Entity) ? RemainingCreatures : RemainingPeople;
+            if (Remaining <= 0 || PendingBodies.Contains(Entity) || (Party && Party->IsCompanionEntity(Entity))
+                || LivingWorld->TryRetireEntityIdentity(Identity->EntityId) != EMythicEntityRetirementResult::Tombstoned
+                || !LivingWorld->ReleaseEmbodiedActor(Entity, Actor)) {
+                continue;
+            }
+            if (auto* SocialGraph = LivingWorld->GetSocialGraph()) {
+                TArray<FMassEntityHandle> Connections;
+                SocialGraph->RemoveAllEdges(Entity, Connections);
+            }
+            RetryAfter.Remove(Entity);
+            Context.Defer().DestroyEntity(Entity);
+            --Remaining;
+            continue;
         }
 
         if (Retirement) {
@@ -274,6 +302,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         auto Significance = Chunk.GetMutableFragmentView<FMythicSignificanceFragment>();
         const bool bCreature = Chunk.DoesArchetypeHaveTag<FMythicCreatureTag>();
         const bool bDebugPed = Chunk.DoesArchetypeHaveTag<FMythicDebugPedTag>();
+        const bool bReleasing = Chunk.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
         for (int32 Index = 0; Index < Chunk.GetNumEntities(); ++Index) {
             const FMassEntityHandle Entity = Chunk.GetEntity(Index);
             const FMythicIdentityFragment& Identity = Identities[Index];
@@ -283,13 +312,12 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 FMythicWatchedDecision::ESystem::Admission, Sig, TEXT("Checked pending spawn request"));
 #endif
             Sig.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::None;
-            if (!Registry->ContainsEntityIdentity(Identity.EntityId) || Registry->IsPermaDead(Identity.EntityId)
-                || LivingWorld->FindEmbodiedActor(Entity) || Despawns.Contains(Entity)) {
+            const bool bKnown = Registry->ContainsEntityIdentity(Identity.EntityId);
+            if (!bKnown || LivingWorld->FindEmbodiedActor(Entity) || bReleasing) {
 #if WITH_GAMEPLAY_DEBUGGER
                 if (Decision.History) {
-                    Decision.History->Record(TEXT("Body admission"), !Registry->ContainsEntityIdentity(Identity.EntityId)
-                        ? TEXT("Cancelled spawn: identity absent from registry") : Registry->IsPermaDead(Identity.EntityId)
-                        ? TEXT("Cancelled spawn: identity is dead") : LivingWorld->FindEmbodiedActor(Entity)
+                    Decision.History->Record(TEXT("Body admission"), !bKnown
+                        ? TEXT("Cancelled spawn: identity absent from registry") : LivingWorld->FindEmbodiedActor(Entity)
                         ? TEXT("Cancelled spawn: body already registered") : TEXT("Cancelled spawn: release pending"));
                 }
                 Decision.Reason = nullptr;
@@ -369,6 +397,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
     ActiveBodies.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         const bool bCreature = Chunk.DoesArchetypeHaveTag<FMythicCreatureTag>();
         const bool bDebugPed = Chunk.DoesArchetypeHaveTag<FMythicDebugPedTag>();
+        const bool bReleasing = Chunk.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>() || Chunk.DoesArchetypeHaveTag<FMythicDeadTag>();
         const auto Creatures = Chunk.GetFragmentView<FMythicCreatureFragment>();
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
         for (int32 Index = 0; Index < Chunk.GetNumEntities(); ++Index) {
@@ -383,7 +412,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             }
             if (!bCreature) {
                 ++ActiveHumanoids;
-                if (bHasNearHumanoidRequest && Identities.IsValidIndex(Index) && !Despawns.Contains(Entity)) {
+                if (bHasNearHumanoidRequest && Identities.IsValidIndex(Index) && !bReleasing) {
                     const auto& Id = Identities[Index].EntityId;
                     const auto* Record = Registry->FindIdentityRecord(Id);
                     const double Distance = GetNearestViewerDistanceSquared(Actor->GetActorLocation(), Observers, 2.f * Grid->GetCellSize());
@@ -411,7 +440,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             } else {
                 ++CreatureBudget.WildBodies;
             }
-            if (LivestockRequests > 0 && (!bLivestock || bHasHome) && !Despawns.Contains(Entity)
+            if (LivestockRequests > 0 && (!bLivestock || bHasHome) && !bReleasing
                 && !IsValid(Actor->GetEngagedTarget()) && !(Party && Party->IsCompanionEntity(Entity))) {
                 CreatureCandidates.Add({Entity, Actor, GetNearestViewerDistanceSquared(Actor->GetActorLocation(), Observers, Grid->GetCellSize()),
                                         Home, bLivestock});

@@ -19,6 +19,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Physics/PhysicalMaterialWithTags.h"
 #include "Player/MythicPlayerController.h"
@@ -169,7 +170,37 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     return ReturnSpec;
 }
 
-void UMythicGameplayAbility::SendEvent(const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag) {
+namespace {
+AActor *FirstDamageTarget(const FGameplayAbilityTargetDataHandle &TargetData) {
+    const auto FirstActor = [](const auto &Actors) -> AActor * {
+        for (const auto &Weak : Actors) {
+            if (AActor *Actor = Weak.Get()) {
+                return Actor;
+            }
+        }
+        return nullptr;
+    };
+    for (const auto &Entry : TargetData.Data) {
+        if (!Entry.IsValid()) {
+            continue;
+        }
+        AActor *Target = nullptr;
+        if (const auto *Hit = Entry->GetHitResult()) {
+            Target = Hit->GetActor();
+        } else if (Entry->GetScriptStruct() == FGameplayAbilityTargetData_ActorArray::StaticStruct()) {
+            Target = FirstActor(static_cast<const FGameplayAbilityTargetData_ActorArray &>(*Entry).TargetActorArray);
+        } else {
+            Target = FirstActor(Entry->GetActors());
+        }
+        if (Target) {
+            return Target;
+        }
+    }
+    return nullptr;
+}
+}
+
+void UMythicGameplayAbility::SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag) {
     if (!EventTag.IsValid()) {
         UE_LOG(Myth, Warning, TEXT("UMythicGameplayAbility::SendEvent: EventTag is not valid"));
         return;
@@ -182,25 +213,7 @@ void UMythicGameplayAbility::SendEvent(const FGameplayAbilityTargetDataHandle &T
     EventData.ContextHandle = EffectContextHandle;
     EventData.InstigatorTags.AppendTags(BuildAbilityContextTags());
 
-    for (int32 i = 0; i < TargetData.Num(); ++i) {
-        const auto *Entry = TargetData.Get(i);
-        if (!Entry) {
-            continue;
-        }
-        if (const auto *Hit = Entry->GetHitResult()) {
-            EventData.Target = Hit->GetActor();
-        } else {
-            for (const auto &Weak : Entry->GetActors()) {
-                if (AActor *Actor = Weak.Get()) {
-                    EventData.Target = Actor;
-                    break;
-                }
-            }
-        }
-        if (EventData.Target) {
-            break;
-        }
-    }
+    EventData.Target = PrimaryTarget;
     auto activations = SourceASC->HandleGameplayEvent(EventTag, &EventData);
     UE_LOG(Myth, Verbose, TEXT("%s event sent to source %d abilities"), *EventTag.ToString(), activations);
 }
@@ -217,8 +230,15 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     if (!ContainerSpec.DamageCalculationEffectSpec.IsValid()) {
         UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::ApplyDamageContainerSpec: ContainerSpec.DamageCalculationEffectSpec is null"));
     }
-    auto CalculationEffectHandle = K2_ApplyGameplayEffectSpecToOwner(ContainerSpec.DamageCalculationEffectSpec);
-    AllEffects.Push(CalculationEffectHandle);
+    bool bCalculated = false;
+    const auto Calculate = [&](AActor *Primary) {
+        if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle)) {
+            Context->SourceRolls = MythicCombat::ReserveHit(GetAvatarActorFromActorInfo(), Primary);
+            Context->HitRolls = {};
+        }
+        AllEffects.Push(K2_ApplyGameplayEffectSpecToOwner(ContainerSpec.DamageCalculationEffectSpec));
+        bCalculated = true;
+    };
 
     if (ContainerSpec.TargetsHandle.Num() > 0) {
         TOptional<FMythicHarmScope> LocalHarm;
@@ -260,8 +280,10 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
         if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle)) {
             Context->bDamagePreDispatched = true;
         }
-        if (Targets->Num() > 0) {
-            SendEvent(*Targets, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE);
+        if (AActor *Primary = FirstDamageTarget(*Targets)) {
+            ActiveHarmScope->PendingTarget = Primary;
+            Calculate(Primary);
+            SendEvent(Primary, *Targets, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE);
         }
 
         if (!ContainerSpec.DamageApplicationEffectSpec.IsValid()) {
@@ -283,8 +305,11 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
         }
     }
 
-    if (ContainerSpec.DestructibleTargetsHandle.Num() > 0) {
-        SendEvent(ContainerSpec.DestructibleTargetsHandle, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_DESTRUCTIBLE);
+    if (AActor *Primary = FirstDamageTarget(ContainerSpec.DestructibleTargetsHandle)) {
+        if (!bCalculated) {
+            Calculate(Primary);
+        }
+        SendEvent(Primary, ContainerSpec.DestructibleTargetsHandle, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_DESTRUCTIBLE);
     }
 
     return AllEffects;

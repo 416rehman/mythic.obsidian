@@ -218,6 +218,27 @@ void AMythicCreatureAIController::ScheduleBehavior(float Delay) {
     }
 }
 
+void AMythicCreatureAIController::ReleasePlayerTarget(APawn &Player) {
+    if (OrderedTarget.Get() == &Player) {
+        OrderedTarget.Reset();
+        OrderedTargetId = {};
+        OrderUntil = 0.;
+    }
+    if (RecentAggressor.Get() == &Player) {
+        RecentAggressor.Reset();
+        RecentAggressorId = {};
+        AggressorUntil = 0.;
+    }
+    if (BehaviorTarget.Get() == &Player) {
+        if (auto *Creature = Cast<AMythicCreatureCharacter>(GetPawn())) {
+            const auto Mode = Creature->IsConfined() ? EMythicEncounterMode::Confined : EMythicEncounterMode::Idle;
+            CommitBehavior(*Creature, Mode, nullptr, 0.f);
+            OrientForMovement(*Creature);
+        }
+    }
+    Super::ReleasePlayerTarget(Player);
+}
+
 void AMythicCreatureAIController::HandlePerceivedActor(AActor &Actor, const FAIStimulus &Stimulus) {
     APawn *Perceived = GetTargetPawn(&Actor);
     if (Perceived && Stimulus.WasSuccessfullySensed() && Stimulus.Type == UAISense::GetSenseID<UAISense_Damage>()) {

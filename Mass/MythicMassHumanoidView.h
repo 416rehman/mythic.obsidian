@@ -104,6 +104,7 @@ class MYTHIC_API UMythicMassHumanoidInterestSubsystem : public UWorldSubsystem {
     GENERATED_BODY()
 public:
     virtual bool DoesSupportWorldType(EWorldType::Type WorldType) const override;
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void OnWorldBeginPlay(UWorld& World) override;
     virtual void OnWorldEndPlay(UWorld& World) override;
     void Remember(FMassEntityHandle Entity, AMythicNPCCharacter& Body);

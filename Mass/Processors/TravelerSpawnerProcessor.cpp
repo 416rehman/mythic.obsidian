@@ -35,6 +35,7 @@ UMythicTravelerSpawnerProcessor::UMythicTravelerSpawnerProcessor() {
 }
 
 void UMythicTravelerSpawnerProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
+    ActiveTravelerQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     ActiveTravelerQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     ActiveTravelerQuery.AddRequirement<FMythicTravelerFragment>(EMassFragmentAccess::ReadOnly);
     ActiveTravelerQuery.AddTagRequirement<FMythicTravelerTag>(EMassFragmentPresence::All);

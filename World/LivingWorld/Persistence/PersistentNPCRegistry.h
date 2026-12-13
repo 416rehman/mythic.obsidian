@@ -139,8 +139,7 @@ public:
         const FMythicFactionId &Faction,
         const FGameplayTag &RoleTag,
         const FMythicCellCoord &Cell,
-        double WorldTime,
-        UMythicLivingWorldSubsystem *OwningLWS, bool bAffectsFaction = true);
+        double DeathTime);
 
     /** Returns true when the exact canonical entity has a permanent-death tombstone. */
     bool IsPermaDead(const FMythicEntityId &EntityId) const {

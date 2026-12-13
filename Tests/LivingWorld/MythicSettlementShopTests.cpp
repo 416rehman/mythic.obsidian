@@ -157,7 +157,7 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
     Deaths.Add(Second, Later);
     for (const auto &Death : Deaths) {
         if (!TestTrue(TEXT("the authority declares each identity terminal"),
-                      People->RegisterDeath(Death.Key, Town.GoverningFaction, Role, Town.CenterCell, Death.Value, nullptr))) {
+                      People->RegisterDeath(Death.Key, Town.GoverningFaction, Role, Town.CenterCell, Death.Value))) {
             return false;
         }
     }

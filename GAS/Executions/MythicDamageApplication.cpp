@@ -262,6 +262,11 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         return;
     }
 
+    using MythicCombat::ERollLane;
+    if (!MythicContext->HitRolls.IsValid()) {
+        MythicContext->HitRolls = FMythicHarmScope::ClaimHit(Spec->GetContext(), SourceASC->GetAvatarActor(), TargetASC->GetAvatarActor());
+    }
+    const MythicCombat::FHitRolls Rolls(MythicContext->HitRolls);
     FGameplayTagContainer ActionEvaluationTags;
     const auto *ActionSource = MythicContext->ActionSnapshot ? MythicContext->ActionSnapshot->Source.Get() : nullptr;
     const FGameplayTagContainer *SourceStateTags = ActionSource ? &ActionSource->StateTags : Spec->CapturedSourceTags.GetAggregatedTags();
@@ -380,7 +385,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
                TEXT("DamageApplication:: invalid DamagePerHit, primary-stat contribution, or weapon damage range configuration"));
         return;
     }
-    FinalDamage = FMath::FRandRange(
+    FinalDamage = Rolls.Damage(
         WeaponDamage.EffectiveMinimumDamage,
         WeaponDamage.EffectiveMaximumDamage);
     UE_LOG(Myth, Verbose,
@@ -551,7 +556,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     float DodgeChance = 0.0f;
     CaptureMagnitude(Statics.DodgeChance, EvaluateParameters, DodgeChance);
     DodgeChance = MythicCombat::ClampProbability(DodgeChance, Settings->MaxDodgeChance);
-    if (MythicCombat::RollSucceeds(DodgeChance, FMath::FRand())) {
+    if (MythicCombat::RollSucceeds(DodgeChance, Rolls.Roll(ERollLane::Dodge))) {
         MythicContext->SetDodged(true);
         MythicContext->ResolvedDamage.bDodged=true;
         TRACE_COUNTER_INCREMENT(MythicCombatDodged);
@@ -584,7 +589,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     }
 
     bool bAnyStatusResisted = false;
-    auto GateStatus = [&](const FGameplayEffectAttributeCaptureDefinition &ResistDef, bool bSourceIntent) -> bool {
+    auto GateStatus = [&](const FGameplayEffectAttributeCaptureDefinition &ResistDef, bool bSourceIntent, ERollLane Lane) -> bool {
         if (!bSourceIntent) {
             return false;
         }
@@ -594,20 +599,20 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         // so the authored ceiling keeps a stacked resist build very strong rather than absolutely immune.
         Resist = MythicCombat::ClampProbability(Resist, Settings->MaxStatusResistance);
         const float SurviveChance = FMath::Clamp(1.0f - Resist, 0.0f, 1.0f);
-        const bool bSurvived = MythicCombat::RollSucceeds(SurviveChance, FMath::FRand());
+        const bool bSurvived = MythicCombat::RollSucceeds(SurviveChance, Rolls.Roll(Lane));
         if (!bSurvived) {
             bAnyStatusResisted = true;
         }
         return bSurvived;
     };
-    MythicContext->SetBleed(GateStatus(Statics.BleedResistance, MythicContext->IsBleed()));
-    MythicContext->SetBurn(GateStatus(Statics.BurnResistance, MythicContext->IsBurn()));
-    MythicContext->SetPoison(GateStatus(Statics.PoisonResistance, MythicContext->IsPoison()));
-    MythicContext->SetSlow(GateStatus(Statics.SlowResistance, MythicContext->IsSlow()));
-    MythicContext->SetFreeze(GateStatus(Statics.FreezeResistance, MythicContext->IsFreeze()));
-    MythicContext->SetStun(GateStatus(Statics.StunResistance, MythicContext->IsStun()));
-    MythicContext->SetWeaken(GateStatus(Statics.WeakenResistance, MythicContext->IsWeaken()));
-    MythicContext->SetTerrify(GateStatus(Statics.TerrifyResistance, MythicContext->IsTerrify()));
+    MythicContext->SetBleed(GateStatus(Statics.BleedResistance, MythicContext->IsBleed(), ERollLane::ResistBleed));
+    MythicContext->SetBurn(GateStatus(Statics.BurnResistance, MythicContext->IsBurn(), ERollLane::ResistBurn));
+    MythicContext->SetPoison(GateStatus(Statics.PoisonResistance, MythicContext->IsPoison(), ERollLane::ResistPoison));
+    MythicContext->SetSlow(GateStatus(Statics.SlowResistance, MythicContext->IsSlow(), ERollLane::ResistSlow));
+    MythicContext->SetFreeze(GateStatus(Statics.FreezeResistance, MythicContext->IsFreeze(), ERollLane::ResistFreeze));
+    MythicContext->SetStun(GateStatus(Statics.StunResistance, MythicContext->IsStun(), ERollLane::ResistStun));
+    MythicContext->SetWeaken(GateStatus(Statics.WeakenResistance, MythicContext->IsWeaken(), ERollLane::ResistWeaken));
+    MythicContext->SetTerrify(GateStatus(Statics.TerrifyResistance, MythicContext->IsTerrify(), ERollLane::ResistTerrify));
 
     if (bAnyStatusResisted) {
         if (UMythicAbilitySystemComponent *TargetMythicASC = Cast<UMythicAbilitySystemComponent>(TargetASC)) {

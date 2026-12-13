@@ -682,7 +682,7 @@ void UMythicCausalFabric::QueryEventsByFaction(
 
 namespace {
 void SerializeWorldRecordEvent(FArchive &Ar, FMythicWorldEvent &Event) {
-    Ar << Event.ParentEventId << Event.IncidentId << Event.WorldTime;
+    Ar << Event.ParentEventId << Event.IncidentId << Event.WorldTime << Event.Strikes << Event.HealthLost;
     Ar << Event.Cell.X << Event.Cell.Y;
     Ar << Event.PrimaryFaction.Index << Event.SecondaryFaction.Index;
     Ar << Event.EventTag;
@@ -756,7 +756,7 @@ void UMythicCausalFabric::Serialize(FArchive &Ar) {
     if (!Ar.IsSaving() && !Ar.IsLoading()) {
         return;
     }
-    constexpr int32 CurrentVersion = 4;
+    constexpr int32 CurrentVersion = 5;
     int32 Version = CurrentVersion;
     Ar << Version;
     if (Ar.IsError() || Version != CurrentVersion) {
@@ -808,6 +808,7 @@ void UMythicCausalFabric::Serialize(FArchive &Ar) {
         SerializeWorldRecordEvent(Ar, Event);
         const bool bRetained = Event.Retention == EMythicRecordRetention::Summary || Event.Retention == EMythicRecordRetention::Hot;
         if (Ar.IsError() || !bRetained || Event.ParentEventId > Restored.Newest || !FMath::IsFinite(Event.WorldTime) || Event.WorldTime < 0.0
+            || !FMath::IsFinite(Event.HealthLost) || Event.HealthLost < 0.
             || Event.ActionCategory >= EMythicActionCategory::COUNT || !FMath::IsFinite(Event.Significance)) {
             Ar.SetError();
             return;

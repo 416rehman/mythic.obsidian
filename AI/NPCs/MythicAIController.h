@@ -197,6 +197,7 @@ protected:
     UFUNCTION()
     void OnTargetPerceptionUpdated(AActor *Actor, FAIStimulus Stimulus);
 
+    virtual void ReleasePlayerTarget(APawn &Player);
     virtual void HandlePerceivedActor(AActor &Actor, const FAIStimulus &Stimulus);
 
     bool IsStruckBy(const AActor &Actor) const;
@@ -215,6 +216,7 @@ protected:
     void OnHostileTargetLost(AActor *PreviousTarget);
 
 private:
+    friend class UMythicCognitiveBrainSubsystem;
     static constexpr int32 MaxEncounterSightPawns = 12;
 
     void BeginHostileResponse(AActor *Target, bool bOrdered);

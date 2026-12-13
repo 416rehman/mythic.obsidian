@@ -39,9 +39,13 @@
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "TimerManager.h"
-#include "GAS/MythicTags_GAS.h"
 
 namespace {
+bool IsDeadCombatant(const AActor *Actor) {
+    const auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor);
+    return ASC && ASC->HasMatchingGameplayTag(GAS_STATE_DEAD);
+}
+
 void StopEncounterPath(AAIController &Controller) {
     if (UPathFollowingComponent *Path = Controller.GetPathFollowingComponent(); Path && Path->GetStatus() != EPathFollowingStatus::Idle) {
         Path->AbortMove(Controller, FPathFollowingResultFlags::MovementStop, FAIRequestID::CurrentRequest,
@@ -164,7 +168,8 @@ float AMythicAIController::ComputeThreatDelta(float Damage, float ThreatPerDamag
 }
 
 void AMythicAIController::OnTargetPerceptionUpdated(AActor *Actor, FAIStimulus Stimulus) {
-    if (!HasAuthority() || !Actor || bEncounterCombatEnded) {
+    if (!HasAuthority() || !IsValid(Actor) || bEncounterCombatEnded
+        || (Stimulus.WasSuccessfullySensed() && IsDeadCombatant(Actor))) {
         return;
     }
     HandlePerceivedActor(*Actor, Stimulus);
@@ -204,7 +209,7 @@ void AMythicAIController::HandlePerceivedActor(AActor &Actor, const FAIStimulus 
                 TArray<float, TInlineAllocator<8>> DistancesSq;
                 const FVector MyLoc = MyPawn->GetActorLocation();
                 for (AActor *H : Perceived) {
-                    if (IsValid(H) && GetTeamAttitudeTowards(*H) == ETeamAttitude::Hostile) {
+                    if (IsValid(H) && !IsDeadCombatant(H) && GetTeamAttitudeTowards(*H) == ETeamAttitude::Hostile) {
                         Candidates.Add(H);
                         DistancesSq.Add(FVector::DistSquared(MyLoc, H->GetActorLocation()));
                     }
@@ -238,7 +243,9 @@ void AMythicAIController::HandlePerceivedActor(AActor &Actor, const FAIStimulus 
 }
 
 void AMythicAIController::ForceEngageTarget(AActor *Target) {
-    BeginHostileResponse(Target, true);
+    if (IsValid(Target) && !IsDeadCombatant(Target)) {
+        BeginHostileResponse(Target, true);
+    }
 }
 
 void AMythicAIController::BeginHostileResponse(AActor *Target, bool bOrdered) {
@@ -408,6 +415,24 @@ void AMythicAIController::EndEncounterCombat() {
     ThreatTable.Reset();
 }
 
+void AMythicAIController::ReleasePlayerTarget(APawn &Player) {
+    ThreatTable.Remove(&Player);
+    TrackEncounterSight(Player, false);
+    auto *NPC = Cast<AMythicNPCCharacter>(GetPawn());
+    const bool bBodyEngaged = NPC && NPC->GetEngagedTarget() == &Player;
+    if (CurrentHostileTarget == &Player || (!CurrentHostileTarget && bBodyEngaged)) {
+        if (NPC && NPC->CognitiveBrain) {
+            NPC->CognitiveBrain->ResumeSchedule();
+        }
+        ReleaseHostileTarget();
+    } else if (bBodyEngaged) {
+        NPC->SetEngagedTarget(nullptr);
+    }
+    if (IsValid(AIPerception) && AIPerception->GetActorInfo(Player)) {
+        AIPerception->ForgetActor(&Player);
+    }
+}
+
 void AMythicAIController::ReleaseHostileTarget() {
     AActor *Previous = CurrentHostileTarget;
     CurrentHostileTarget = nullptr;
@@ -449,11 +474,9 @@ void AMythicAIController::TryAttackCurrentTarget() {
         }
     }
 
-    if (UAbilitySystemComponent *TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(CurrentHostileTarget)) {
-        if (TargetASC->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
-            ReleaseHostileTarget();
-            return;
-        }
+    if (IsDeadCombatant(CurrentHostileTarget)) {
+        ReleaseHostileTarget();
+        return;
     }
 
     if (ShouldReleaseLeash(FVector::DistSquared(MyPawn->GetActorLocation(), EngageAnchorLocation), FMath::Square(LeashRange))) {
@@ -968,7 +991,7 @@ void AMythicAIController::HandleThreatFromHit(const FGameplayEventData *Payload)
     APlayerState *AttackerState = nullptr;
     UMythicGameplayEffectContextLibrary::ResolveInstigator(DamageSource, AttackerPawn, AttackerController, AttackerState);
     AActor *Attacker = AttackerPawn ? AttackerPawn : DamageSource;
-    if (!IsValid(Attacker) || Attacker == GetPawn()) {
+    if (!IsValid(Attacker) || Attacker == GetPawn() || IsDeadCombatant(Attacker)) {
         return;
     }
 

@@ -26,6 +26,7 @@ UMythicBeliefPropagationProcessor::UMythicBeliefPropagationProcessor() {
 }
 
 void UMythicBeliefPropagationProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
+    HydratedSocialQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     HydratedSocialQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     HydratedSocialQuery.AddRequirement<FMythicSocialFragment>(EMassFragmentAccess::ReadWrite);
     HydratedSocialQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly);

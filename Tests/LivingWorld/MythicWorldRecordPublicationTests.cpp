@@ -1,3 +1,4 @@
+#include "GAS/Executions/MythicDeathRecord.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -317,7 +318,7 @@ bool FMythicWorldRecordTerminalRetentionTest::RunTest(const FString &Parameters)
     const auto Known = Registry->AllocateEntityIdentity(GetTypeHash(Definition), ESource::Encounter);
     Registry->MarkRetainedByLearnedDossier(Known);
     auto Die = [&](const FMythicEntityId &Id) {
-        return Registry->RegisterDeath(Id, {}, TAG_NPC_ROLE_GUARD, {}, 0., nullptr);
+        return Registry->RegisterDeath(Id, {}, TAG_NPC_ROLE_GUARD, {}, 0.);
     };
     if (!TestTrue(TEXT("authored and learned identities commit once"), Die(Authored) && Die(Known))) {
         return false;
@@ -357,7 +358,7 @@ bool FMythicWorldRecordTerminalRetentionTest::RunTest(const FString &Parameters)
     TestTrue(TEXT("the learned dossier survives death"),
              Restored->IsRetainedByLearnedDossier(Known) && Restored->IsPermaDead(Known));
     for (const auto &Id : Ambient) {
-        if (!Restored->IsPermaDead(Id) || Restored->RegisterDeath(Id, {}, TAG_NPC_ROLE_GUARD, {}, 0., nullptr)
+        if (!Restored->IsPermaDead(Id) || Restored->RegisterDeath(Id, {}, TAG_NPC_ROLE_GUARD, {}, 0.)
             || Restored->GetOrCreateAuthoredIdentity(Id.GetAuthorityGuid()).IsValid()) {
             AddError(TEXT("a compacted identity was lost, counted twice or reused"));
             return false;
@@ -420,7 +421,7 @@ bool FMythicWorldRecordOneIntakeTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("an invalid site cannot enter the record"), Living->SubmitWorldEvent(Invalid));
     TestEqual(TEXT("the world producer receives the same clock time"), Outcome.WorldTime, Stamp);
     auto RegisterDeath = [&] {
-        return Registry->RegisterDeath(Action.SubjectEntityId, {}, TAG_NPC_ROLE_GUARD, Outcome.Cell, Stamp, Living);
+        return FMythicDeathRecord(Action.SubjectEntityId, {}, TAG_NPC_ROLE_GUARD, Outcome.Cell).Publish(*Living);
     };
     TestTrue(TEXT("a terminal outcome enters the record once"), RegisterDeath() && !RegisterDeath());
 

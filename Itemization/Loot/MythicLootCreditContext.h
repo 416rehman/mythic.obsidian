@@ -2,7 +2,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
 
-class UMythicLifeComponent;
+struct FMythicDeathRecord;
 enum class EMythicLootCreditSource : uint8 { Other, EnemyKill, Harvest, Quest, Chest };
 
 struct MYTHIC_API FMythicLootCreditContext {
@@ -13,7 +13,7 @@ struct MYTHIC_API FMythicLootCreditContext {
     EMythicLootCreditSource Source = EMythicLootCreditSource::Other;
     bool IsGenuineEnemyDeath() const { return bGenuineDeath && Source==EMythicLootCreditSource::EnemyKill && Receipt.IsValid(); }
 private:
-    friend class UMythicLifeComponent;
+    friend struct FMythicDeathRecord;
     bool bGenuineDeath = false;
     static FMythicLootCreditContext FromEnemyDeath(AActor* Victim,APlayerController* Player,int32 Tier) {
         FMythicLootCreditContext Result;

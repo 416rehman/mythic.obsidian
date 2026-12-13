@@ -138,6 +138,11 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Equipment Wear", meta = (ClampMin = "0"))
     int32 ArmorWearPerHit;
 
+    /** Positive world seconds without contact before an incident closes. Raising this joins more blows under one law
+     * review. Lowering it settles damage in the World Record sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Incidents", meta = (ClampMin = "0", UIMin = "0", Units = "s"))
+    double DisengageSeconds;
+
     /** Shortest scaled override for a GAS status, in seconds above zero up to MaxStatusDurationSeconds. Raise it to keep brief effects active longer or lower it for shorter effects. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Status Baseline", meta = (ClampMin = "0", Units = "s"))
     float MinStatusDurationSeconds;

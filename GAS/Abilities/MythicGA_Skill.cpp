@@ -403,19 +403,21 @@ void UMythicGA_Skill::ApplySelfEffect() {
 void UMythicGA_Skill::ApplyStatus(const TArray<FHitResult> &Hits, AActor *Instigator, const FGameplayTag &Status, float Chance, float DurationOverride) const {
     for (const FHitResult &Hit : Hits) {
         AActor *Target = Hit.GetActor();
-        if (!Target) {
+        if (!Target || !FMythicHarmScope::Admit(*this, Instigator, Target)) {
             continue;
         }
-        if (!MythicCombat::RollSucceeds(Chance, FMath::FRand())) {
+        const auto Key = FMythicHarmScope::StatusHit(*this, Instigator, Target);
+        const MythicCombat::FHitRolls Rolls(Key);
+        if (!MythicCombat::RollSucceeds(Chance, Rolls.Roll(MythicCombat::ERollLane::SkillStatus))) {
             continue;
         }
         // The resistance gate a weapon proc passes through, so a skill cannot ignore what a proc respects.
         const float Survives = UMythicGA_Triggered::SurviveChanceFromResistance(
             UMythicGA_Triggered::GetStatusResistance(Target, Status));
-        if (!MythicCombat::RollSucceeds(Survives, FMath::FRand())) {
+        if (!MythicCombat::RollSucceeds(Survives, Rolls.Roll(MythicCombat::ERollLane::ResistSkillStatus))) {
             continue;
         }
-        UMythicStatusRegistry::ApplyStatusToActorWithContext(Target, Status, Instigator, DurationOverride, {}, this);
+        UMythicStatusRegistry::ApplyStatusToActorWithContext(Target, Status, Instigator, DurationOverride, {}, this, Key);
     }
 }
 

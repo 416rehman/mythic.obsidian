@@ -3,6 +3,7 @@
 #pragma once
 
 #include "GameplayEffectTypes.h"
+#include "GAS/Executions/MythicCombatRoll.h"
 #include "MythicAbilitySourceInterface.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "Abilities/MythicAbilityWindowTypes.h"
@@ -106,6 +107,11 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
     UPROPERTY() FGameplayTagContainer ActionFacets;
     /** Authoritative work budget and snapshot never travel to clients. */
     TSharedPtr<const FMythicAbilityActionSnapshot> ActionSnapshot;
+    // GAS duplicates the source intent for a sweep. Only the target execution settles HitRolls.
+    MythicCombat::FHitRollKey SourceRolls;
+    MythicCombat::FHitRollKey HitRolls;
+    uint32 RollBranch = 0;
+    const MythicCombat::FHitRollKey &EventRolls() const { return HitRolls.IsValid() ? HitRolls : SourceRolls; }
     float ActionShare = 1;
     FMythicAbilityDamageResult ResolvedDamage;
     uint16 IntentOverrideMask=0;

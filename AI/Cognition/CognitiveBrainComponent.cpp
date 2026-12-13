@@ -1,5 +1,9 @@
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/NPCs/MythicAIController.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "Misc/MemStack.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -45,6 +49,10 @@ namespace MythicBrain {
         Grief = 1 << 2,
         Joy = 1 << 3
     };
+
+    float ScheduleUtility(EMythicSchedulePhase Phase, const FMythicDecisionUtility &Rules) {
+        return Phase == EMythicSchedulePhase::Work ? Rules.WorkScheduled : Rules.WorkIdle;
+    }
 }
 
 struct FMythicBrainBatch {
@@ -105,7 +113,7 @@ struct FMythicBrainBatch {
                 (Exploit * Rules.ExploitWeight + Desire * Rules.DesireWeight) * (1.f + Opportunity), Rules.RoutineCeiling);
             Score(EMythicDesireType::Rally) = Rules.ScoreRoutineDesire(Rally, Injustice, Rules.RallyScale);
             Score(EMythicDesireType::Report) = Rules.ScoreRoutineDesire(Vent(EMythicVentChannel::Report), Injustice, Rules.ReportScale);
-            Score(EMythicDesireType::FollowSchedule) = Phase == EMythicSchedulePhase::Work ? Rules.WorkScheduled : Rules.WorkIdle;
+            Score(EMythicDesireType::FollowSchedule) = MythicBrain::ScheduleUtility(Phase, Rules);
             for (float Value : Pressure) {
                 TotalPressure += Value;
             }
@@ -188,6 +196,37 @@ void UMythicCognitiveBrainSubsystem::OnWorldEndPlay(UWorld &World) {
     }
     Slots.Reset();
     Super::OnWorldEndPlay(World);
+}
+
+void UMythicCognitiveBrainSubsystem::ClosePlayerEngagements(AActor &DeadPlayer) {
+    check(IsInGameThread());
+    auto *Player = Cast<APawn>(&DeadPlayer);
+    UWorld *World = DeadPlayer.GetWorld();
+    if (!World || World->GetNetMode() == NM_Client || !Player || !Player->HasAuthority()
+        || !UMythicCombatRelationshipLibrary::IsPlayerPawn(Player)) {
+        return;
+    }
+    const auto *Life = UMythicLifeComponent::FindHealthComponent(Player);
+    if (!Life || !Life->IsDead()) {
+        return;
+    }
+
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicDecision_ClosePlayerEngagements);
+    // Losing a target can run Blueprint callbacks that change the controller list. Include controllers
+    // with pending orders and no current pursuit, without walking the unembodied population.
+    FMemMark Mark(FMemStack::Get());
+    TArray<TWeakObjectPtr<AMythicAIController>, TMemStackAllocator<>> Controllers;
+    Controllers.Reserve(World->GetNumControllers());
+    for (auto It = World->GetControllerIterator(); It; ++It) {
+        if (auto *AI = Cast<AMythicAIController>(It->Get())) {
+            Controllers.Add(AI);
+        }
+    }
+    for (const auto &Controller : Controllers) {
+        if (auto *AI = Controller.Get()) {
+            AI->ReleasePlayerTarget(*Player);
+        }
+    }
 }
 
 void UMythicCognitiveBrainSubsystem::Register(UMythicCognitiveBrainComponent &Brain) {
@@ -315,13 +354,7 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
             } else {
                 FMemory::Memzero(Brain->PressureChannels);
             }
-            if (const auto *Schedule = Manager.GetFragmentDataPtr<FMythicScheduleFragment>(Entity)) {
-                Brain->CachedSchedulePhase = Schedule->Phase;
-                Brain->CachedWorkCell = Schedule->WorkCell;
-            } else {
-                Brain->CachedSchedulePhase = EMythicSchedulePhase::Idle;
-                Brain->CachedWorkCell = {};
-            }
+            Brain->CacheSchedule(Manager.GetFragmentDataPtr<FMythicScheduleFragment>(Entity));
         }
         const auto Social = Brain->CaptureSocialDecision(Now);
         const int32 ReadIndex = Work.Request({Brain->HomeCell, Brain->RecordEpoch, Brain->LastObservedRecord},
@@ -828,7 +861,12 @@ void UMythicCognitiveBrainComponent::CommitIntention(double WorldTime, const FMy
         }
     }
 
-    CurrentIntention.Desire = LastDesires[BestIndex];
+    CommitDesire(LastDesires[BestIndex], WorldTime, Rules);
+}
+
+void UMythicCognitiveBrainComponent::CommitDesire(const FMythicDesire &Desire, double WorldTime,
+                                                  const FMythicDecisionUtility &Rules) {
+    CurrentIntention.Desire = Desire;
     CurrentIntention.CommitTime = WorldTime;
     CurrentIntention.TimeoutSeconds = Rules.IntentionSeconds;
     CurrentIntention.bStarted = false;
@@ -840,6 +878,36 @@ void UMythicCognitiveBrainComponent::CommitIntention(double WorldTime, const FMy
            CurrentIntention.Desire.Utility);
 }
 
+void UMythicCognitiveBrainComponent::CacheSchedule(const FMythicScheduleFragment *Schedule) {
+    CachedSchedulePhase = Schedule ? Schedule->Phase : EMythicSchedulePhase::Idle;
+    CachedWorkCell = Schedule ? Schedule->WorkCell : FMythicCellCoord();
+}
+
+void UMythicCognitiveBrainComponent::ResumeSchedule() {
+    if (!bInitialized) {
+        return;
+    }
+    const auto *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    const auto *Schedule = Mass && SourceEntity.IsSet() && Mass->GetEntityManager().IsEntityValid(SourceEntity)
+        ? Mass->GetEntityManager().GetFragmentDataPtr<FMythicScheduleFragment>(SourceEntity) : nullptr;
+    CacheSchedule(Schedule);
+
+    // End the pursuit without erasing the beliefs, social ties or pressure that informed it.
+    const auto &Rules = GetDefault<UMythicDecisionSettings>()->Utility;
+    FMythicDesire Routine;
+    Routine.Type = EMythicDesireType::FollowSchedule;
+    Routine.Utility = MythicBrain::ScheduleUtility(CachedSchedulePhase, Rules);
+    Routine.TargetCell = Schedule ? Schedule->HomeCell : HomeCell;
+    if (CachedSchedulePhase == EMythicSchedulePhase::Work) {
+        Routine.TargetCell = CachedWorkCell;
+    } else if (CachedSchedulePhase == EMythicSchedulePhase::Travel && Schedule) {
+        Routine.TargetCell = Schedule->TravelDestination;
+    } else if (CachedSchedulePhase == EMythicSchedulePhase::Rest) {
+        Routine.Type = EMythicDesireType::Rest;
+        Routine.Utility = Rules.RestScheduled;
+    }
+    CommitDesire(Routine, UMythicClockSubsystem::Now(*GetWorld()), Rules);
+}
 
 UMythicCognitiveBrainComponent::FSocialDecision UMythicCognitiveBrainComponent::CaptureSocialDecision(double WorldTime) const {
     const auto &Rules = *GetDefault<UMythicDecisionSettings>();

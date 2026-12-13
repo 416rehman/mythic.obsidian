@@ -182,11 +182,12 @@ APawn *UMythicPlayerRegistrySubsystem::GetPawnForKey(const FString &CanonicalKey
     return nullptr;
 }
 
+const FString *UMythicPlayerRegistrySubsystem::FindKeyForObject(const UObject *PlayerObject) const {
+    return PlayerObject ? ObjectToKeyMap.Find(FObjectKey(PlayerObject)) : nullptr;
+}
+
 bool UMythicPlayerRegistrySubsystem::GetKeyForObject(UObject *PlayerObject, FString &OutCanonicalKey) const {
-    if (!PlayerObject) {
-        return false;
-    }
-    if (const FString *FoundKey = ObjectToKeyMap.Find(FObjectKey(PlayerObject))) {
+    if (const FString *FoundKey = FindKeyForObject(PlayerObject)) {
         OutCanonicalKey = *FoundKey;
         return true;
     }
@@ -205,4 +206,3 @@ AMythicPlayerState* UMythicPlayerRegistrySubsystem::ResolveRegisteredKey(const T
 
     return Found->Get();
 }
-

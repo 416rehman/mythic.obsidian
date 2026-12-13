@@ -1442,65 +1442,6 @@ void AMythicNPCCharacter::HandleNPCDeath(AActor *DeadActor) {
         Party->RemoveCompanionFromAnyParty(this, false);
     }
 
-    // Resolve the canonical person from its Mass fragment or, for manager-owned authored/runtime actors, the private
-    // NPC data stamped by the authority allocator. Every actual person death receives a tombstone before its body is
-    // recycled; otherwise a learned dossier could retain a live-looking identity whose only embodiment was erased.
-    const FMassEntityHandle Entity = CognitiveBrain ? CognitiveBrain->GetSourceEntity() : FMassEntityHandle();
-    UMassEntitySubsystem *EntitySubsystem = UWorld::GetSubsystem<UMassEntitySubsystem>(GetWorld());
-    FMythicEntityId DeadEntityId;
-    FMythicFactionId DeadFaction;
-    FGameplayTag DeadRole;
-    FMythicCellCoord DeadCell;
-    bool bDebugPed = false;
-    if (EntitySubsystem && Entity.IsSet() && EntitySubsystem->GetEntityManager().IsEntityValid(Entity)) {
-        bDebugPed = FMassEntityView(EntitySubsystem->GetEntityManager(), Entity).HasTag<FMythicDebugPedTag>();
-        if (const FMythicIdentityFragment *Id =
-            EntitySubsystem->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity)) {
-            DeadEntityId = Id->EntityId;
-            DeadFaction = Id->Faction;
-            DeadRole = Id->RoleTag;
-            DeadCell = Id->Cell;
-        }
-    }
-    if (!DeadEntityId.IsValid() && NPCData.EntityId.IsValid()) {
-        DeadEntityId = NPCData.EntityId;
-        if (CognitiveBrain) {
-            DeadFaction = CognitiveBrain->GetFaction();
-            DeadRole = CognitiveBrain->GetRole();
-            DeadCell = CognitiveBrain->GetHomeCell();
-        }
-    }
-    if (!DeadEntityId.IsValid() && EntityPresentationComponent
-        && EntityPresentationComponent->GetAuthorityEntityId().GetDomain()
-               == EMythicEntityDomain::LivingWorld) {
-        DeadEntityId = EntityPresentationComponent->GetAuthorityEntityId();
-    }
-    if (DeadEntityId.IsValid() && CognitiveBrain) {
-        if (!DeadFaction.IsValid()) {
-            DeadFaction = CognitiveBrain->GetFaction();
-        }
-        if (!DeadRole.IsValid()) {
-            DeadRole = CognitiveBrain->GetRole();
-        }
-        DeadCell = CognitiveBrain->GetHomeCell();
-    }
-
-    if (DeadEntityId.IsValid()) {
-        if (UGameInstance *GI = GetWorld()->GetGameInstance()) {
-            if (UMythicLivingWorldSubsystem *LWS =
-                    GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-                LWS && LWS->IsSystemActive()) {
-                if (UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
-                    DeadCell = Grid->WorldToCell(GetActorLocation());
-                }
-                if (UMythicPersistentNPCRegistry *Reg = LWS->GetPersistentNPCRegistry()) {
-                    Reg->RegisterDeath(DeadEntityId, DeadFaction, DeadRole, DeadCell,
-                                       UMythicClockSubsystem::Now(*GetWorld()), LWS, !bDebugPed);
-                }
-            }
-        }
-    }
-
     // A corpse is not the live combatant's nameplate with a skull appended. Retire the live presentation now; any
     // loot, revive, harvest, or inspect affordance must project from its own actionable corpse context.
     if (EntityPresentationComponent) {

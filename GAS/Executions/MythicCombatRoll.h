@@ -2,8 +2,55 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/StaticArray.h"
+#include "Math/RandomStream.h"
 
 namespace MythicCombat {
+// Source intents share the snapshot order. A forced proc or skipped resistance never consumes another roll.
+enum class ERollLane : uint8 {
+    CriticalHit, Burn, Bleed, Poison, Slow, Freeze, Stun, Weaken, Terrify,
+    Damage, Dodge,
+    ResistBurn, ResistBleed, ResistPoison, ResistSlow, ResistFreeze, ResistStun, ResistWeaken, ResistTerrify,
+    SkillStatus, ResistSkillStatus, Trigger, ResistTrigger, TickDamage, Duration, Control
+};
+
+struct FHitRollKey {
+    FGuid IncidentId;
+    uint32 HitIndex = 0;
+
+    bool IsValid() const { return IncidentId.IsValid(); }
+    bool operator==(const FHitRollKey &) const = default;
+};
+
+/** Random access keeps replays independent of evaluation order and nested GAS events. */
+class FHitRolls {
+public:
+    explicit FHitRolls(const FHitRollKey &Key) : Seed(HashCombine(GetTypeHash(Key.IncidentId), Key.HitIndex)) {
+        check(Key.IsValid());
+    }
+
+    FHitRolls Branch(uint32 Id) const { return FHitRolls(HashCombine(Seed, Id)); }
+
+    float Roll(ERollLane Lane) const {
+        return FRandomStream(static_cast<int32>(HashCombine(Seed, static_cast<uint32>(Lane)))).FRand();
+    }
+
+    float Damage(float Min, float Max) const {
+        return Min + (Max - Min) * Roll(ERollLane::Damage);
+    }
+
+    void FillIntents(TStaticArray<float, static_cast<uint32>(ERollLane::Damage)> &Out) const {
+        uint32 Index = 0;
+        for (float &Value : Out) {
+            Value = Roll(static_cast<ERollLane>(Index++));
+        }
+    }
+
+private:
+    explicit FHitRolls(uint32 InSeed) : Seed(InSeed) {}
+    uint32 Seed;
+};
+
 /** Highest chance a diminished roll can reach. Below 1 so that no amount of stacking makes an outcome certain. */
 static constexpr float MaxEffectiveProbability = 1.0f - KINDA_SMALL_NUMBER;
 

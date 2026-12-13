@@ -33,6 +33,7 @@ UMythicTravelerRouteProcessor::UMythicTravelerRouteProcessor() {
 }
 
 void UMythicTravelerRouteProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
+    TravelerQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     TravelerQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadWrite);
     TravelerQuery.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadWrite);
     TravelerQuery.AddRequirement<FMythicTravelerFragment>(EMassFragmentAccess::ReadWrite);

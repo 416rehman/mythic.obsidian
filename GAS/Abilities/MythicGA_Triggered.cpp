@@ -17,7 +17,10 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicCombatRoll.h"
+#include "Itemization/Inventory/Fragments/ItemFragment.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Mythic.h"
 
@@ -195,6 +198,15 @@ void UMythicGA_Triggered::ActivateAbility(const FGameplayAbilitySpecHandle Handl
         return;
     }
 
+    // Two items granting the same trigger have independent chances on the same blow.
+    TriggerBranch = GetTypeHash(GetClass()->GetPathName());
+    const UObject *Source = GetSourceObject(Handle, ActorInfo);
+    const auto *Fragment = Cast<UItemFragment>(Source);
+    const auto *Item = Fragment ? Fragment->GetOwningItemInstance() : Cast<UMythicItemInstance>(Source);
+    if (Item) {
+        TriggerBranch = HashCombine(TriggerBranch, GetTypeHash(Item->GetItemInstanceGuid()));
+    }
+
     // One binding per distinct event, however many clauses share it.
     for (const FMythicTriggerSpec &Spec : Triggers) {
         if (!Spec.TriggerEvent.IsValid() || BoundEvents.Contains(Spec.TriggerEvent)) {
@@ -234,18 +246,12 @@ void UMythicGA_Triggered::EndAbility(const FGameplayAbilitySpecHandle Handle, co
     Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
 }
 
-bool UMythicGA_Triggered::ApplyClauseEffect(const FMythicTriggerSpec &Spec, AActor *Target, AActor *Owner) const {
+bool UMythicGA_Triggered::ApplyClauseEffect(const FMythicTriggerSpec &Spec, AActor *Target, const FGameplayEffectContextHandle &Context) const {
     UAbilitySystemComponent *OwnerASC = GetAbilitySystemComponentFromActorInfo();
     UAbilitySystemComponent *TargetASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Target);
     if (!OwnerASC || !TargetASC || !Spec.EffectToApply) {
         return false;
     }
-
-    FGameplayEffectContextHandle Context = OwnerASC->MakeEffectContext();
-    Context.SetAbility(this);
-    FMythicHarmScope::Bind(*this, Context);
-    if (auto* Mythic=FMythicGameplayEffectContext::ExtractEffectContext(Context)) { Mythic->DamageOrigin=EMythicDamageOrigin::Talent; Mythic->ReactionGeneration=IncomingGeneration+1; Mythic->SourceActivationId=IncomingActivation; }
-    Context.AddInstigator(Owner, Owner);
 
     const FGameplayEffectSpecHandle EffectSpec = OwnerASC->MakeOutgoingSpec(Spec.EffectToApply, 1.0f, Context);
     if (!EffectSpec.IsValid()) {
@@ -266,8 +272,11 @@ bool UMythicGA_Triggered::ApplyClauseEffect(const FMythicTriggerSpec &Spec, AAct
 void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, FGameplayTag EventTag) {
     const auto* Incoming=Payload ? FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle):nullptr;
     if (Incoming && Incoming->ReactionGeneration>=4) return;
-    TGuardValue<uint8> Generation(IncomingGeneration,Incoming ? Incoming->ReactionGeneration:0);
-    TGuardValue<FGuid> Activation(IncomingActivation,Incoming ? Incoming->SourceActivationId:FGuid());
+    const FGuid Activation = Incoming ? Incoming->SourceActivationId : FGuid();
+    const uint8 Depth = Incoming ? Incoming->ReactionGeneration + 1 : 1;
+    const bool bPeriodic = Incoming && Incoming->DamageOrigin == EMythicDamageOrigin::Periodic;
+    auto EventKey = Incoming ? Incoming->EventRolls() : MythicCombat::FHitRollKey{};
+    const uint32 Branch = HashCombine(TriggerBranch, Incoming ? Incoming->RollBranch : 0);
     AActor *Owner = GetAvatarActorFromActorInfo();
     if (!Owner || !Owner->HasAuthority()) {
         return;
@@ -330,37 +339,57 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
             continue;
         }
 
+        if (!EventKey.IsValid()) {
+            EventKey = MythicCombat::ReserveHit(nullptr, Owner);
+        }
+        uint32 Clause = HashCombine(Branch, static_cast<uint32>(Index));
+        // A periodic GE reuses one context for successive ticks.
+        if (bPeriodic) {
+            Clause = HashCombine(Clause, static_cast<uint32>(Count));
+        }
+        const auto Rolls = MythicCombat::FHitRolls(EventKey).Branch(Clause);
         const double *LastFire = LastFireTimes.Find(Index);
         if (!ShouldProc(ResolveRolledValue(Spec.ChanceParameter, Spec.Chance), Spec.InternalCooldown, Now,
-                        LastFire ? *LastFire : 0.0, FMath::FRand())) {
+                        LastFire ? *LastFire : 0.0, Rolls.Roll(MythicCombat::ERollLane::Trigger))) {
             continue;
         }
 
+        const TOptional<double> PreviousFire = LastFire ? TOptional<double>(*LastFire) : TOptional<double>();
         FMythicHarmScope Harm(*this, Owner);
         TArray<AActor *> Recipients;
         GatherClauseTargets(Spec, Target, Owner, Recipients);
 
         bool bLanded = false;
         ExecutingClauses.Add(Index);
-        const TOptional<double> PreviousFire=LastFire ? TOptional<double>(*LastFire):TOptional<double>();
         LastFireTimes.Add(Index,Now);
-        for (AActor *Recipient : Recipients) {
-            if (Spec.StatusToApply.IsValid()) {
-                const float Survives = SurviveChanceFromResistance(GetStatusResistance(Recipient, Spec.StatusToApply));
-                if (MythicCombat::RollSucceeds(Survives, FMath::FRand())) {
-                    const float Duration=ResolveRolledValue(Spec.DurationParameter,Spec.Duration);
-                    // This descendant owns its payload; retain lineage without copying the parent's direct damage snapshot.
-                    auto Context=GetAbilitySystemComponentFromActorInfo()->MakeEffectContext();
-                    if (auto* Mythic=FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
-                        Mythic->DamageOrigin=EMythicDamageOrigin::Talent;
-                        Mythic->ReactionGeneration=IncomingGeneration+1; Mythic->SourceActivationId=IncomingActivation;
-                    }
-                    bLanded |= UMythicStatusRegistry::ApplyStatusToActorWithContext(Recipient,Spec.StatusToApply,Owner,
-                        FMath::IsFinite(Duration) && Duration>0 ? Duration:0,Context,this);
-                }
+        for (int32 RecipientIndex = 0; RecipientIndex < Recipients.Num(); ++RecipientIndex) {
+            AActor *Recipient = Recipients[RecipientIndex];
+            const bool bApplyStatus = Spec.StatusToApply.IsValid() && MythicCombat::RollSucceeds(
+                SurviveChanceFromResistance(GetStatusResistance(Recipient, Spec.StatusToApply)),
+                Rolls.Branch(RecipientIndex).Roll(MythicCombat::ERollLane::ResistTrigger));
+            auto *OwnerASC = GetAbilitySystemComponentFromActorInfo();
+            if (!OwnerASC || (!bApplyStatus && !Spec.EffectToApply)) {
+                continue;
+            }
+            // The child owns its payload and keeps the event's provenance without copying a direct damage snapshot.
+            auto Context = OwnerASC->MakeEffectContext();
+            Context.SetAbility(this);
+            FMythicHarmScope::Bind(*this, Context);
+            Context.AddInstigator(Owner, Owner);
+            if (auto *Child = FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
+                Child->DamageOrigin = EMythicDamageOrigin::Talent;
+                Child->ReactionGeneration = Depth;
+                Child->SourceActivationId = Activation;
+                Child->SourceRolls = EventKey;
+                Child->RollBranch = HashCombine(Clause, static_cast<uint32>(RecipientIndex));
+            }
+            if (bApplyStatus) {
+                const float Duration = ResolveRolledValue(Spec.DurationParameter, Spec.Duration);
+                bLanded |= UMythicStatusRegistry::ApplyStatusToActorWithContext(Recipient, Spec.StatusToApply, Owner,
+                    FMath::IsFinite(Duration) && Duration > 0 ? Duration : 0, Context, this);
             }
             if (Spec.EffectToApply) {
-                bLanded |= ApplyClauseEffect(Spec, Recipient, Owner);
+                bLanded |= ApplyClauseEffect(Spec, Recipient, Context);
             }
         }
         ExecutingClauses.Remove(Index);

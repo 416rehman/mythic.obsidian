@@ -36,6 +36,8 @@ public:
 
     APawn *GetPawnForKey(const FString &CanonicalKey) const;
 
+    /** Borrowed until the next registration change on the game thread. */
+    const FString *FindKeyForObject(const UObject *PlayerObject) const;
     bool GetKeyForObject(UObject *PlayerObject, FString &OutCanonicalKey) const;
 
     static AMythicPlayerState* ResolveRegisteredKey(const TMap<FString, TWeakObjectPtr<AMythicPlayerState>>& Map, const FString& Key);
@@ -56,4 +58,3 @@ private:
 
     TMap<FObjectKey, FString> ObjectToKeyMap;
 };
-

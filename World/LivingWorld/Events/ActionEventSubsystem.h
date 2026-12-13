@@ -5,6 +5,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/Crime/CrimeTypes.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "ActionEventSubsystem.generated.h"
 
 class UMythicLivingWorldSubsystem;
@@ -18,7 +19,9 @@ public:
     virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
 
+    MythicCombat::FIncidents &GetCombatIncidents() { return Incidents; }
     void SubmitAction(const FMythicActionEvent &Action);
+    void ObserveViolence(const FMythicActionEvent &Action);
     void RecordViolenceDecision(const FMythicActionEvent &Action);
     TConstArrayView<FMythicViolenceDecision> GetRecentViolenceDecisions() const { return RecentViolenceDecisions; }
     TConstArrayView<FMythicFactionLawReview> GetRecentFactionLawDecisions() const { return RecentFactionLawDecisions; }
@@ -46,6 +49,9 @@ public:
     void SetPerceptionMultiplier(float NewMultiplier) { PerceptionMultiplier = FMath::Clamp(NewMultiplier, 0.01f, 2.0f); }
 
 private:
+    MythicCombat::FIncidents Incidents;
+    enum class EDelivery : uint8 { Record, WitnessesOnly };
+    void DispatchAction(const FMythicActionEvent &Action, EDelivery Delivery);
     struct FCrimeKey {
         FGuid IncidentId;
         uint8 FactionIndex;

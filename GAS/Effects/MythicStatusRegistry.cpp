@@ -21,6 +21,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -430,7 +431,7 @@ UAbilitySystemComponent *UMythicStatusRegistry::ResolveStatusEffectSourceASC(AAc
 
 bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
                                                AActor *Causer, float DurationOverride, const FGameplayEffectContextHandle &SourceContext,
-                                               const UMythicGameplayAbility *Ability) {
+                                               const UMythicGameplayAbility *Ability, const MythicCombat::FHitRollKey &RollKey) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_StatusApplication);
     if (!TargetASC || !TargetASC->IsOwnerActorAuthoritative() || !Definition) {
         return false;
@@ -460,14 +461,25 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     AActor *ContextCauser = Causer ? Causer : Instigator;
 
     FGameplayEffectContextHandle Context = SourceASC->MakeEffectContext();
-    if (auto* Mythic=FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
-        Mythic->DamageOrigin=EMythicDamageOrigin::Periodic;
-        if (const auto* Parent=FMythicGameplayEffectContext::ExtractEffectContext(SourceContext)) {
-            Mythic->SourceActivationId=Parent->SourceActivationId;
-            Mythic->ReactionGeneration=Parent->ReactionGeneration;
-        }
-        // Periodic magnitude belongs to this status's SBC snapshot, never the parent action's direct roll.
+    auto *Mythic = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+    if (!Mythic) {
+        return false;
     }
+    Mythic->DamageOrigin = EMythicDamageOrigin::Periodic;
+    Mythic->SourceRolls = RollKey;
+    if (const auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(SourceContext)) {
+        Mythic->SourceActivationId = Parent->SourceActivationId;
+        Mythic->ReactionGeneration = Parent->ReactionGeneration;
+        Mythic->SourceRolls = Parent->EventRolls();
+        Mythic->RollBranch = Parent->RollBranch;
+    }
+    if (!Mythic->SourceRolls.IsValid()) {
+        Mythic->SourceRolls = MythicCombat::ReserveHit(StatusSourceActor, TargetASC->GetAvatarActor());
+    }
+    // Hash spelling, never the process-local FName index. Multiple statuses can descend from one blow.
+    const FNameBuilder StatusName(Definition->StatusType.GetTagName());
+    Mythic->RollBranch = HashCombine(Mythic->RollBranch, GetTypeHash(StatusName.ToView()));
+    const auto Rolls = MythicCombat::FHitRolls(Mythic->SourceRolls).Branch(Mythic->RollBranch);
     Context.AddInstigator(ContextInstigator, ContextCauser);
     if (Context.GetOriginalInstigatorAbilitySystemComponent() != SourceASC) {
         if (FMythicGameplayEffectContext *MythicContext =
@@ -513,7 +525,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         * Applier.PowerMultiplier() * Applier.Bonus(Definition->BonusDamageAttribute);
     const float NewDamageRoll = bAtStackLimit
                                     ? 0.0f
-                                    : RollMagnitudeOrBase(Definition->DamagePerTick, BaseDamage, DamageScale, FMath::FRand());
+                                    : RollMagnitudeOrBase(Definition->DamagePerTick, BaseDamage, DamageScale, Rolls.Roll(MythicCombat::ERollLane::TickDamage));
     const float ExistingDamage = ExistingStack
                                      ? ExistingStack->Spec.GetSetByCallerMagnitude(
                                            GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f)
@@ -526,7 +538,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     const float DurationScale = CombatSettings->StatusDurationScale * Applier.Multiplier(Definition->DurationMultiplierAttribute);
     const float Duration = FMath::IsFinite(DurationOverride) && DurationOverride>0
         ? FMath::Clamp(DurationOverride * DurationScale, CombatSettings->MinStatusDurationSeconds, CombatSettings->MaxStatusDurationSeconds)
-        : RollMagnitudeOrBase(Definition->DurationSeconds, BaseDuration, DurationScale, FMath::FRand());
+        : RollMagnitudeOrBase(Definition->DurationSeconds, BaseDuration, DurationScale, Rolls.Roll(MythicCombat::ERollLane::Duration));
     if (Duration > 0.0f) {
         Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DURATION, Duration);
     }
@@ -540,7 +552,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         const float NewControlRoll = bAtStackLimit
                                          ? 0.0f
                                          : RollMagnitudeOrBase(
-                                             Definition->ControlMagnitude, 0.0f, ControlScale, FMath::FRand());
+                                             Definition->ControlMagnitude, 0.0f, ControlScale, Rolls.Roll(MythicCombat::ERollLane::Control));
         const float ExistingControl = ExistingStack
                                           ? ExistingStack->Spec.GetSetByCallerMagnitude(
                                               GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.0f)
@@ -603,7 +615,7 @@ bool UMythicStatusRegistry::ApplyStatusToActor(AActor *Target, FGameplayTag Stat
 }
 
 bool UMythicStatusRegistry::ApplyStatusToActorWithContext(AActor *Target, FGameplayTag StatusType, AActor *Instigator, float DurationOverride,
-                                                         const FGameplayEffectContextHandle &SourceContext, const UMythicGameplayAbility *Ability) {
+                                                         const FGameplayEffectContextHandle &SourceContext, const UMythicGameplayAbility *Ability, const MythicCombat::FHitRollKey &RollKey) {
     if (!Target || !Target->HasAuthority()) {
         return false;
     }
@@ -619,5 +631,5 @@ bool UMythicStatusRegistry::ApplyStatusToActorWithContext(AActor *Target, FGamep
         return false;
     }
     const UMythicStatusEffectDefinition *Definition = Registry->FindStatus(StatusType);
-    return ApplyStatusEffect(TargetASC, Definition, Instigator, Instigator, DurationOverride, SourceContext, Ability);
+    return ApplyStatusEffect(TargetASC, Definition, Instigator, Instigator, DurationOverride, SourceContext, Ability, RollKey);
 }

@@ -1,5 +1,6 @@
 
 #include "Misc/AutomationTest.h"
+#include "Settings/MythicDeveloperSettings.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
 #include "World/Hunting/MythicSpoorRules.h"
 
@@ -10,6 +11,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicApexHuntTest::RunTest(const FString &Parameters) {
     using Rules = FMythicApexHuntRules;
+
+    const auto &Hunts = GetDefault<UMythicDeveloperSettings>()->ApexHunts;
+    TestTrue(TEXT("an unknown species feeds shared hunting pressure"), Rules::PressureChannel(nullptr) == TAG_Pressure_Hunt);
+    TSet<FGameplayTag> Pages;
+    for (const auto &Species : Hunts.Species) {
+        TestTrue(TEXT("each hunt resolves one distinct bestiary page"),
+            Species.BestiaryKey.IsValid() && !Pages.Contains(Species.BestiaryKey));
+        Pages.Add(Species.BestiaryKey);
+        TestTrue(TEXT("kill and offer resolve a hunting pressure channel"),
+            Rules::PressureChannel(&Species).MatchesTag(TAG_Pressure_Hunt));
+    }
 
     {
         TestFalse(TEXT("master OFF → never offers"), Rules::ShouldOfferApexHunt(false, true, 0.0f, 5.0f, false, -1.0, 0.0f));

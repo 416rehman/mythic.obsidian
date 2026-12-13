@@ -1,4 +1,5 @@
 
+#include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -1166,6 +1167,11 @@ TArray<FMythicWorldSimThread::FSanitation> UMythicLivingWorldSubsystem::SampleSe
 
 double UMythicLivingWorldSubsystem::StopSimulation() {
     ++SimulationRun;
+    if (auto *World = SimulationWorld.Get()) {
+        if (auto *Actions = World->GetSubsystem<UMythicActionEventSubsystem>()) {
+            Actions->GetCombatIncidents().Flush();
+        }
+    }
     if (SimulationDeadline) {
         if (UWorld *World = SimulationWorld.Get()) {
             if (auto *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
