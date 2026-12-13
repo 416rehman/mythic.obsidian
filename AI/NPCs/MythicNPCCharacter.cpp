@@ -806,13 +806,15 @@ bool AMythicNPCCharacter::TryActivateAttack() {
     const auto *Attack = AbilitySystemComponent->FindAbilitySpecFromHandle(AttackAbilityHandle);
     if (!Decisions || !Attack || !Attack->Ability || Attack->IsActive()) return false;
 
-    const FVector Delta = GetActorLocation() - EngagedTarget->GetActorLocation();
-    const bool bBehind = FVector::DotProduct(Delta, EngagedTarget->GetActorForwardVector()) < 0.;
-    const bool bRanged = Attack->Ability->GetAssetTags().HasTag(GetDefault<UMythicDecisionSettings>()->RangedReach);
-    const auto Role = bRanged ? EMythicStrikeRole::Ranged : bBehind ? EMythicStrikeRole::Flank : EMythicStrikeRole::Melee;
+    EMythicStrikeRole StrikeRole = EMythicStrikeRole::Ranged;
+    if (!Attack->Ability->GetAssetTags().HasTag(GetDefault<UMythicDecisionSettings>()->RangedReach)) {
+        const FVector Delta = GetActorLocation() - EngagedTarget->GetActorLocation();
+        StrikeRole = FVector::DotProduct(Delta, EngagedTarget->GetActorForwardVector()) < 0.
+            ? EMythicStrikeRole::Flank : EMythicStrikeRole::Melee;
+    }
     const auto &Subject = *EngagementTarget.Component.Get();
     const auto Action = Decisions->RequestStrike(EntityPresentationComponent->GetAuthorityEntityId(),
-        Subject.GetAuthorityEntityId(), Role, Subject.GetPublicIdentitySnapshot().PublicIdentityDefinitionId);
+        Subject.GetAuthorityEntityId(), StrikeRole, Subject.GetPublicIdentitySnapshot().PublicIdentityDefinitionId);
     if (Action != EMythicEngagementAction::Strike) {
         if (auto *AI = Cast<AMythicAIController>(GetController())) {
             if (Action == EMythicEngagementAction::Wait) {
