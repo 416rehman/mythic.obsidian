@@ -73,7 +73,11 @@ private:
     void RegisterPlayerEntity(const FMythicEntityPresentationInstance &Instance, UMythicEntityPresentationComponent *Component);
     void UnregisterPlayerEntity(const FMythicEntityPresentationInstance &Instance, UMythicEntityPresentationComponent *Component);
 
-    TMap<FMythicEntityPresentationInstance, FMassEntityHandle> PlayerEntities;
+    struct FPlayerEntity {
+        FMassEntityHandle Entity;
+        TWeakObjectPtr<AMythicCharacter> Pawn;
+    };
+    TMap<FMythicEntityPresentationInstance, FPlayerEntity> PlayerEntities;
 
     TMap<FString, TWeakObjectPtr<AMythicPlayerState>> RegisteredPlayerStates;
 

@@ -105,8 +105,9 @@ void UMythicPlayerRegistrySubsystem::CheckArrivals(double Now, int32 Budget) {
     // Movement may ignore other players. Reserve each offer before checking the next arrival.
     const bool bAuthority = GetWorld()->GetNetMode() != NM_Client;
     if (bAuthority) {
-        for (const auto &Viewer : FMythicMassViewers::Read(*GetWorld()).All()) {
-            const auto *Pawn = Cast<AMythicCharacter>(Viewer.Pawn.Get());
+        // Possession can change after Mass LOD has frozen this frame's cameras.
+        for (const auto &Entry : PlayerEntities) {
+            const auto *Pawn = Entry.Value.Pawn.Get();
             if (Pawn && !Pawn->SpawnGrounding.bPending) ReserveArrival(*Pawn);
         }
         // A new offer can precede its first Mass frame.
@@ -125,7 +126,8 @@ void UMythicPlayerRegistrySubsystem::CheckArrivals(double Now, int32 Budget) {
 }
 
 FMassEntityHandle UMythicPlayerRegistrySubsystem::FindPlayerEntity(const FMythicEntityPresentationInstance &Instance) const {
-    return PlayerEntities.FindRef(Instance);
+    const auto *Player = PlayerEntities.Find(Instance);
+    return Player ? Player->Entity : FMassEntityHandle();
 }
 
 void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPresentationInstance &Instance,
@@ -150,16 +152,15 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPre
     Builder.Add<FMassCharacterMovementCopyToMassTag>();
     Builder.Add<FMassCharacterOrientationCopyToMassTag>();
     Builder.Add<FMassNavigationObstacleGridCellLocationFragment>();
-    PlayerEntities.Add(Instance, Builder.Commit());
+    PlayerEntities.Add(Instance, FPlayerEntity{Builder.Commit(), Cast<AMythicCharacter>(Player)});
 }
 
 void UMythicPlayerRegistrySubsystem::UnregisterPlayerEntity(const FMythicEntityPresentationInstance &Instance,
                                                           UMythicEntityPresentationComponent *Component) {
     // A delayed release of the previous pawn must leave the new generation in the grid.
-    FMassEntityHandle Entity;
-    if (!PlayerEntities.RemoveAndCopyValue(Instance, Entity)) {
-        return;
-    }
+    FPlayerEntity Player;
+    if (!PlayerEntities.RemoveAndCopyValue(Instance, Player)) return;
+    const FMassEntityHandle Entity = Player.Entity;
     if (UMassEntitySubsystem *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>()) {
         FMassEntityManager &Manager = Mass->GetMutableEntityManager();
         if (Manager.RequiresDeferredCommands()) {
