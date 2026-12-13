@@ -3,7 +3,10 @@
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
 #include "World/EnvironmentController/EnvironmentTypes.h"
+#include "World/Death/MythicCorpseHazard.h"
 #include "MythicWorldSimulationSettings.generated.h"
+
+class UGameplayEffect;
 
 USTRUCT()
 struct FMythicSeasonalWeather {
@@ -76,6 +79,21 @@ public:
     /** Season news significance from zero to one. Raise it for more prominent Chronicle entries, lower it for quieter entries or set it to zero to disable them. */
     UPROPERTY(Config, EditAnywhere, Category = "Weather", meta = (ClampMin = "0", ClampMax = "1"))
     float SeasonNewsSignificance;
+
+    /** Sets the cost and strength of corpse disease, settlement sanitation and carrion attraction.
+     * Raise budgets to cover more bodies or lower them to reduce server work. */
+    UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards")
+    FMythicCorpseHazardConfig CorpseHazards;
+
+    /** Required authority Clock cadence ID. Shorter intervals refresh disease sooner at higher server cost.
+     * Longer intervals reduce overlap work and lengthen the resulting disease effects. */
+    UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards")
+    FName CorpseHazardCadenceId;
+
+    /** Required duration Gameplay Effect for exposed pawns. Use a concrete class with the configured
+     * SetByCaller keys and refresh one stack per target to avoid multiplying penalties. */
+    UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards")
+    TSubclassOf<UGameplayEffect> DiseaseEffectClass;
 
     virtual FName GetCategoryName() const override { return FName("Game"); }
 

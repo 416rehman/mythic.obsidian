@@ -1,8 +1,8 @@
-
 #include "MythicCorpseHazardSubsystem.h"
 
 #include "MythicCorpse.h"
-#include "MythicCorpseHazardConfig.h"
+#include "Settings/MythicClockSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemBlueprintLibrary.h"
@@ -12,26 +12,22 @@
 
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
-#include "Engine/OverlapResult.h"
 #include "GameFramework/Actor.h"
 #include "CollisionQueryParams.h"
-#include "TimerManager.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMythCorpseHazard, Log, All);
 
-static const FName GCorpseDiseasePowerMalusName(TEXT("CorpseDisease.PowerMalus"));
-static const FName GCorpseDiseaseRegenMalusName(TEXT("CorpseDisease.RegenMalus"));
-static const FName GCorpseDiseaseDurationName(TEXT("CorpseDisease.Duration"));
-
-
 UMythicGE_CorpseDisease::UMythicGE_CorpseDisease() {
+    const auto &Keys = GetDefault<UMythicWorldSimulationSettings>()->CorpseHazards;
     DurationPolicy = EGameplayEffectDurationType::HasDuration;
     {
         FSetByCallerFloat DurSBC;
-        DurSBC.DataName = GCorpseDiseaseDurationName;
+        DurSBC.DataName = Keys.DurationMagnitude;
         DurationMagnitude = FGameplayEffectModifierMagnitude(DurSBC);
     }
 
@@ -46,7 +42,7 @@ UMythicGE_CorpseDisease::UMythicGE_CorpseDisease() {
         Mod.Attribute = UMythicAttributeSet_Offense::GetPowerAttribute();
         Mod.ModifierOp = EGameplayModOp::Additive;
         FSetByCallerFloat SBC;
-        SBC.DataName = GCorpseDiseasePowerMalusName;
+        SBC.DataName = Keys.PowerMagnitude;
         Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(SBC);
         Modifiers.Add(Mod);
     }
@@ -55,12 +51,11 @@ UMythicGE_CorpseDisease::UMythicGE_CorpseDisease() {
         Mod.Attribute = UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
         Mod.ModifierOp = EGameplayModOp::Additive;
         FSetByCallerFloat SBC;
-        SBC.DataName = GCorpseDiseaseRegenMalusName;
+        SBC.DataName = Keys.RegenMagnitude;
         Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(SBC);
         Modifiers.Add(Mod);
     }
 }
-
 
 bool UMythicCorpseHazardSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     const UWorld *World = Cast<UWorld>(Outer);
@@ -70,87 +65,84 @@ bool UMythicCorpseHazardSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     return World->GetNetMode() != NM_Client;
 }
 
-void UMythicCorpseHazardSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
-    Super::OnWorldBeginPlay(InWorld);
-
-    if (InWorld.GetNetMode() == NM_Client) {
+void UMythicCorpseHazardSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
+    Super::Initialize(Collection);
+    Collection.InitializeDependency<UMythicClockSubsystem>();
+    const auto *Settings = GetDefault<UMythicWorldSimulationSettings>();
+    Config = Settings->CorpseHazards;
+    CadenceId = Settings->CorpseHazardCadenceId;
+    const auto *Time = GetDefault<UMythicClockSettings>();
+    const int32 Index = Time->FindCadence(CadenceId);
+    if (!Time->Cadences.IsValidIndex(Index) || Time->Cadences[Index].IntervalSeconds <= 0.
+        || Config.DiseaseDurationIntervals <= 0.f || Config.MaxDiseaseCorpsesPerTick <= 0
+        || Config.MaxDiseaseTargetsPerCorpse <= 0 || !Settings->DiseaseEffectClass
+        || Settings->DiseaseEffectClass->HasAnyClassFlags(CLASS_Abstract)
+        || Config.PowerMagnitude.IsNone() || Config.RegenMagnitude.IsNone() || Config.DurationMagnitude.IsNone()
+        || Config.PowerMagnitude == Config.RegenMagnitude || Config.DurationMagnitude == Config.PowerMagnitude
+        || Config.DurationMagnitude == Config.RegenMagnitude) {
+        UE_LOG(LogMythCorpseHazard, Error, TEXT("World Simulation requires a valid corpse cadence, effect, magnitude names and budgets."));
         return;
     }
+    DiseaseDurationSeconds = static_cast<float>(Time->Cadences[Index].IntervalSeconds * Config.DiseaseDurationIntervals);
+    ResolvedDiseaseClass = Settings->DiseaseEffectClass;
+}
 
-    if (const UMythicCorpseHazardConfig *Cfg = GetDefault<UMythicCorpseHazardConfig>()) {
-        Config = Cfg->BuildRuntimeConfig();
-        DiseasePowerMalusPerSeverity = Cfg->DiseasePowerMalusPerSeverity;
-        DiseaseHealthRegenMalusPerSeverity = Cfg->DiseaseHealthRegenMalusPerSeverity;
-        DiseaseDurationSeconds = (Cfg->DiseaseDurationSeconds > 0.0f) ? Cfg->DiseaseDurationSeconds : Config.TickSeconds * 2.5f;
-        MaxDiseaseCorpsesPerTick = FMath::Max(1, Cfg->MaxDiseaseCorpsesPerTick);
-        MaxDiseaseTargetsPerCorpse = FMath::Max(1, Cfg->MaxDiseaseTargetsPerCorpse);
-        MaxActiveCorpses = FMath::Max(0, Cfg->MaxActiveCorpses);
-        ResolvedDiseaseClass = Cfg->DiseaseEffectClass.IsNull()
-            ? UMythicGE_CorpseDisease::StaticClass()
-            : Cfg->DiseaseEffectClass.LoadSynchronous();
+void UMythicCorpseHazardSubsystem::RefreshCadence() {
+    const bool bActive = !Corpses.IsEmpty() && ResolvedDiseaseClass && Config.DiseaseRadius > 0.f
+        && Config.DiseaseSeverityPerStage > 0.f;
+    if (bActive == (HazardCadence != 0)) {
+        return;
     }
-    if (!ResolvedDiseaseClass) {
-        ResolvedDiseaseClass = UMythicGE_CorpseDisease::StaticClass();
+    if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+        if (bActive) {
+            HazardCadence = Clock->RegisterCadence(CadenceId, TOptional<uint32>{},
+                FSimpleDelegate::CreateUObject(this, &ThisClass::TickHazards));
+        } else {
+            Clock->Cancel(HazardCadence);
+            HazardCadence = 0;
+            DiseaseCursor = 0;
+        }
     }
-
-    if (const UGameInstance *GI = InWorld.GetGameInstance()) {
-        LivingWorldSubsystem = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-    }
-
-    const float Interval = FMath::Max(0.5f, Config.TickSeconds);
-    InWorld.GetTimerManager().SetTimer(HazardTimerHandle, this, &UMythicCorpseHazardSubsystem::TickHazards,
-                                       Interval,true,Interval);
-
-    UE_LOG(LogMythCorpseHazard, Log,
-           TEXT("CorpseHazard: armed (tick=%.1fs, diseaseStart=%d, diseaseR=%.0f, sanitR=%.0f, budget=%d corpses×%d pawns)"),
-           Interval, FMath::FloorToInt(Config.DiseaseStartStageInt), Config.DiseaseRadius, Config.SanitationRadius,
-           MaxDiseaseCorpsesPerTick, MaxDiseaseTargetsPerCorpse);
 }
 
 void UMythicCorpseHazardSubsystem::Deinitialize() {
-    if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(HazardTimerHandle);
-    }
     Corpses.Reset();
+    RefreshCadence();
     Super::Deinitialize();
 }
 
-
 void UMythicCorpseHazardSubsystem::RegisterCorpse(AMythicCorpse *Corpse) {
-    if (!Corpse) {
+    if (!IsValid(Corpse) || Corpse->GetWorld() != GetWorld() || !Corpse->HasAuthority() || GetWorld()->GetNetMode() == NM_Client) {
         return;
     }
-    const UWorld *World = GetWorld();
-    if (!World || World->GetNetMode() == NM_Client) {
-        return;
+    const int32 Count = Corpses.Num();
+    if (Corpses.AddUnique(Corpse) == Count) {
+        EnforceCorpseCap();
+        RefreshCadence();
     }
-    Corpses.AddUnique(Corpse);
-    EnforceCorpseCap();
 }
 
 void UMythicCorpseHazardSubsystem::EnforceCorpseCap() {
-    Corpses.RemoveAllSwap([](const TWeakObjectPtr<AMythicCorpse> &P) { return !P.IsValid(); });
-
+    const int32 Limit = Config.MaxActiveCorpses;
+    if (!FMythicCorpseHazardRules::ShouldEvictForCap(Corpses.Num(), Limit)) {
+        return;
+    }
+    Corpses.RemoveAllSwap([](const auto &Body) { return !Body.IsValid(); }, EAllowShrinking::No);
     int32 Guard = Corpses.Num();
-    while (FMythicCorpseHazardRules::ShouldEvictForCap(Corpses.Num(), MaxActiveCorpses) && Guard-- > 0) {
-        TArray<float> Ages;
-        TArray<bool> Locked;
-        Ages.Reserve(Corpses.Num());
-        Locked.Reserve(Corpses.Num());
-        for (const TWeakObjectPtr<AMythicCorpse> &P : Corpses) {
-            const AMythicCorpse *C = P.Get();
-            Ages.Add(C ? C->GetGameTimeSinceCreation() : -1.0f);
-            Locked.Add(C ? (C->Server_HasOpeners() || C->Server_IsChannelLocked()) : true);
-        }
-        const int32 EvictIdx = FMythicCorpseHazardRules::PickEvictIndex(Ages, Locked);
+    while (Corpses.Num() > Limit && Guard-- > 0) {
+        const int32 EvictIdx = FMythicCorpseHazardRules::PickEvictIndex(Corpses.Num(), [this](int32 Index) {
+            const AMythicCorpse *Body = Corpses[Index].Get();
+            return Body && !Body->Server_HasOpeners() && !Body->Server_IsChannelLocked()
+                ? Body->GetGameTimeSinceCreation() : -1.f;
+        });
         if (EvictIdx == INDEX_NONE) {
             break;
         }
         AMythicCorpse *Evict = Corpses[EvictIdx].Get();
-        Corpses.RemoveAtSwap(EvictIdx);
+        Corpses.RemoveAtSwap(EvictIdx, 1, EAllowShrinking::No);
         if (Evict) {
             UE_LOG(LogMythCorpseHazard, Log, TEXT("CorpseHazard: cap %d exceeded — evicting oldest corpse %s (age %.0fs)"),
-                   MaxActiveCorpses, *GetNameSafe(Evict), Evict->GetGameTimeSinceCreation());
+                   Limit, *GetNameSafe(Evict), Evict->GetGameTimeSinceCreation());
             Evict->Destroy();
         }
     }
@@ -160,7 +152,8 @@ void UMythicCorpseHazardSubsystem::UnregisterCorpse(AMythicCorpse *Corpse) {
     if (!Corpse) {
         return;
     }
-    Corpses.RemoveAllSwap([Corpse](const TWeakObjectPtr<AMythicCorpse> &P) { return P.Get() == Corpse; });
+    Corpses.RemoveSingleSwap(TWeakObjectPtr<AMythicCorpse>(Corpse), EAllowShrinking::No);
+    RefreshCadence();
 }
 
 int32 UMythicCorpseHazardSubsystem::GetRegisteredCorpseCount() const {
@@ -173,69 +166,65 @@ int32 UMythicCorpseHazardSubsystem::GetRegisteredCorpseCount() const {
     return N;
 }
 
-
 void UMythicCorpseHazardSubsystem::TickHazards() {
     UWorld *World = GetWorld();
     if (!World || World->GetNetMode() == NM_Client) {
         return;
     }
 
-    Corpses.RemoveAllSwap([](const TWeakObjectPtr<AMythicCorpse> &P) { return !P.IsValid(); });
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCorpseHazards);
+    Corpses.RemoveAllSwap([](const auto &Body) { return !Body.IsValid(); }, EAllowShrinking::No);
     const int32 Num = Corpses.Num();
-    if (Num == 0) {
-        DiseaseCursor = 0;
+    if (!Num) {
+        RefreshCadence();
         return;
     }
     if (DiseaseCursor >= Num) {
         DiseaseCursor = 0;
     }
 
-    int32 Applied = 0;
-    int32 Scanned = 0;
-    for (; Scanned < Num && Applied < MaxDiseaseCorpsesPerTick; ++Scanned) {
-        const int32 Idx = (DiseaseCursor + Scanned) % Num;
-        AMythicCorpse *Corpse = Corpses[Idx].Get();
-        if (!Corpse || Corpse->AreHazardSignalsMuted()) {
+    // A GAS callback can remove a corpse or register a new one. Finish the scan before applying effects.
+    Emitters.Reset(FMath::Min(Num, Config.MaxDiseaseCorpsesPerTick));
+    for (int32 Scanned = 0; Scanned < Num && Emitters.Num() < Config.MaxDiseaseCorpsesPerTick; ++Scanned) {
+        const auto &Entry = Corpses[DiseaseCursor];
+        if (++DiseaseCursor == Num) {
+            DiseaseCursor = 0;
+        }
+        const auto *Body = Entry.Get();
+        if (!Body || Body->AreHazardSignalsMuted()) {
             continue;
         }
-        const int32 StageInt = static_cast<int32>(Corpse->GetDecompStage());
-        if (!FMythicCorpseHazardRules::ShouldEmitDisease(StageInt, Config)) {
-            continue;
+        const float Severity = FMythicCorpseHazardRules::DiseaseSeverity(static_cast<int32>(Body->GetDecompStage()), Config);
+        if (Severity > 0.f) {
+            Emitters.Add(FEmitter{Entry, Severity});
         }
-        ApplyDiseaseFromCorpse(Corpse);
-        ++Applied;
     }
-    DiseaseCursor = (DiseaseCursor + Scanned) % Num;
+    for (const auto &Emitter : Emitters) {
+        if (AMythicCorpse *Body = Emitter.Corpse.Get(); Body && !Body->AreHazardSignalsMuted()) {
+            ApplyDiseaseFromCorpse(Body, Emitter.Severity);
+        }
+    }
 }
 
-void UMythicCorpseHazardSubsystem::ApplyDiseaseFromCorpse(AMythicCorpse *Corpse) {
+void UMythicCorpseHazardSubsystem::ApplyDiseaseFromCorpse(AMythicCorpse *Corpse, float Severity) {
     UWorld *World = GetWorld();
-    if (!World || !Corpse || !ResolvedDiseaseClass) {
-        return;
-    }
-    const int32 StageInt = static_cast<int32>(Corpse->GetDecompStage());
-    const float Severity = FMythicCorpseHazardRules::DiseaseSeverity(StageInt, Config);
-    if (Severity <= 0.0f) {
-        return;
-    }
-
     const FVector Origin = Corpse->GetActorLocation();
-    TArray<FOverlapResult> Overlaps;
-    FCollisionQueryParams Params(FName(TEXT("CorpseDiseaseAura")), false, Corpse);
+    Overlaps.Reset();
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(CorpseDiseaseAura), false, Corpse);
     World->OverlapMultiByObjectType(Overlaps, Origin, FQuat::Identity,
                                     FCollisionObjectQueryParams(ECC_Pawn),
-                                    FCollisionShape::MakeSphere(FMath::Max(1.0f, Config.DiseaseRadius)), Params);
+                                    FCollisionShape::MakeSphere(Config.DiseaseRadius), Params);
     if (Overlaps.Num() == 0) {
         return;
     }
 
-    const float PowerMalus = Severity * DiseasePowerMalusPerSeverity;
-    const float RegenMalus = Severity * DiseaseHealthRegenMalusPerSeverity;
+    const float PowerMalus = Severity * Config.DiseasePowerMalusPerSeverity;
+    const float RegenMalus = Severity * Config.DiseaseHealthRegenMalusPerSeverity;
 
-    TSet<UAbilitySystemComponent *> Seen;
+    Seen.Reset();
     int32 Applied = 0;
     for (const FOverlapResult &O : Overlaps) {
-        if (Applied >= MaxDiseaseTargetsPerCorpse) {
+        if (Applied >= Config.MaxDiseaseTargetsPerCorpse || !IsValid(Corpse) || Corpse->AreHazardSignalsMuted()) {
             break;
         }
         AActor *Actor = O.GetActor();
@@ -258,33 +247,37 @@ void UMythicCorpseHazardSubsystem::ApplyDiseaseFromCorpse(AMythicCorpse *Corpse)
         if (!Spec.IsValid()) {
             continue;
         }
-        Spec.Data->SetSetByCallerMagnitude(GCorpseDiseasePowerMalusName, -PowerMalus);
-        Spec.Data->SetSetByCallerMagnitude(GCorpseDiseaseRegenMalusName, -RegenMalus);
-        Spec.Data->SetSetByCallerMagnitude(GCorpseDiseaseDurationName, DiseaseDurationSeconds);
+        Spec.Data->SetSetByCallerMagnitude(Config.PowerMagnitude, -PowerMalus);
+        Spec.Data->SetSetByCallerMagnitude(Config.RegenMagnitude, -RegenMalus);
+        Spec.Data->SetSetByCallerMagnitude(Config.DurationMagnitude, DiseaseDurationSeconds);
         ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
         ++Applied;
     }
 }
 
-
 UMythicLivingWorldSubsystem *UMythicCorpseHazardSubsystem::ResolveLivingWorld() const {
-    if (LivingWorldSubsystem) {
-        return LivingWorldSubsystem;
-    }
     const UWorld *World = GetWorld();
     const UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
     return GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
 }
 
 float UMythicCorpseHazardSubsystem::GetSanitationPenaltyForLocation(const FVector &SettlementLocation) const {
+    if (Config.SanitationRadius <= 0.f || Config.SanitationPerFreshCorpse <= 0.f) {
+        return 0.f;
+    }
+    const double RadiusSq = FMath::Square(static_cast<double>(Config.SanitationRadius));
     float Total = 0.0f;
     for (const TWeakObjectPtr<AMythicCorpse> &P : Corpses) {
         const AMythicCorpse *Corpse = P.Get();
         if (!Corpse || Corpse->AreHazardSignalsMuted()) {
             continue;
         }
+        const double DistSq = FVector::DistSquared(Corpse->GetActorLocation(), SettlementLocation);
+        if (DistSq >= RadiusSq) {
+            continue;
+        }
         const int32 StageInt = static_cast<int32>(Corpse->GetDecompStage());
-        const float Dist = FVector::Dist(Corpse->GetActorLocation(), SettlementLocation);
+        const float Dist = static_cast<float>(FMath::Sqrt(DistSq));
         Total += FMythicCorpseHazardRules::SanitationPenalty(StageInt, Dist, Config);
     }
     return Total;

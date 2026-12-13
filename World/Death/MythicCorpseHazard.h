@@ -1,26 +1,80 @@
-
 #pragma once
 
 #include "CoreMinimal.h"
+#include "World/Death/MythicCorpseTypes.h"
+#include "MythicCorpseHazard.generated.h"
 
+USTRUCT()
 struct FMythicCorpseHazardConfig {
-    float DiseaseStartStageInt = 2.0f;
+    GENERATED_BODY()
 
-    float DiseaseRadius = 600.0f;
+    /** First contagious stage from Fresh through Skeletal. Choose an earlier stage for earlier exposure or a later one to give the party more time to bury bodies. */
+    UPROPERTY(EditAnywhere, Category = "Disease")
+    EMythicDecompStage DiseaseStartStage = EMythicDecompStage::Fresh;
 
-    float DiseaseSeverityPerStage = 0.5f;
+    /** Disease reach in centimetres. Raise to expose more pawns or lower to narrow the aura. Zero disables exposure. */
+    UPROPERTY(EditAnywhere, Category = "Disease", meta = (ClampMin = "0", Units = "cm"))
+    float DiseaseRadius = 0;
 
-    float SanitationRadius = 2000.0f;
+    /** Disease severity units gained per contagious stage. Raise for stronger GAS penalties or lower to weaken them. Zero disables disease. */
+    UPROPERTY(EditAnywhere, Category = "Disease", meta = (ClampMin = "0"))
+    float DiseaseSeverityPerStage = 0;
 
-    float SanitationPerFreshCorpse = 1.0f;
+    /** Power points removed per severity unit. Raise to weaken attacks more or lower to preserve damage. Zero leaves power unchanged. */
+    UPROPERTY(EditAnywhere, Category = "Disease", meta = (ClampMin = "0"))
+    float DiseasePowerMalusPerSeverity = 0;
 
-    float CarrionAttractPerStage = 1.0f;
+    /** Health per second removed per severity unit. Raise to slow healing further or lower to ease recovery. Zero leaves regeneration unchanged. */
+    UPROPERTY(EditAnywhere, Category = "Disease", meta = (ClampMin = "0"))
+    float DiseaseHealthRegenMalusPerSeverity = 0;
 
-    float TickSeconds = 5.0f;
+    /** Duration in Clock sampling intervals, above zero. Raise to stay sick longer after leaving the aura or lower for faster recovery. */
+    UPROPERTY(EditAnywhere, Category = "Disease", meta = (ClampMin = "0"))
+    float DiseaseDurationIntervals = 0;
+
+    /** Required unique SetByCaller name for the negative power change. It must match the disease Gameplay Effect. */
+    UPROPERTY(EditAnywhere, Category = "Disease")
+    FName PowerMagnitude;
+
+    /** Required unique SetByCaller name for the negative health regeneration change. It must match the disease Gameplay Effect. */
+    UPROPERTY(EditAnywhere, Category = "Disease")
+    FName RegenMagnitude;
+
+    /** Required unique SetByCaller name for disease duration in seconds. It must match the disease Gameplay Effect. */
+    UPROPERTY(EditAnywhere, Category = "Disease")
+    FName DurationMagnitude;
+
+    /** Settlement penalty radius in centimetres. Raise to include more unburied bodies or lower to restrict the affected area. Zero disables the penalty. */
+    UPROPERTY(EditAnywhere, Category = "Sanitation", meta = (ClampMin = "0", Units = "cm"))
+    float SanitationRadius = 0;
+
+    /** Morale points lost per fresh body at the settlement centre. Raise to make burial more important or lower to reduce the penalty. Zero removes it. */
+    UPROPERTY(EditAnywhere, Category = "Sanitation", meta = (ClampMin = "0"))
+    float SanitationPerFreshCorpse = 0;
+
+    /** Scavenger attraction multiplier across all decay stages. Raise to draw more scavengers or lower for fewer. Zero disables the lure. */
+    UPROPERTY(EditAnywhere, Category = "Carrion", meta = (ClampMin = "0"))
+    float CarrionAttractPerStage = 0;
+
+    /** Scavenger lure weights, at least zero, in Fresh, Bloated, Decayed and Skeletal order. Raise a weight to favour that stage or lower it to draw fewer scavengers. */
+    UPROPERTY(EditAnywhere, Category = "Carrion", meta = (ClampMin = "0"))
+    FVector4f CarrionProfile = FVector4f(0, 0, 0, 0);
+
+    /** Maximum contagious bodies sampled per Clock interval, at least one. Raise to refresh more auras or lower to reduce authority overlap work. */
+    UPROPERTY(EditAnywhere, Category = "Budget", meta = (ClampMin = "1"))
+    int32 MaxDiseaseCorpsesPerTick = 0;
+
+    /** Maximum distinct GAS recipients per body per interval, at least one. Raise to affect larger crowds or lower to cap effect work. */
+    UPROPERTY(EditAnywhere, Category = "Budget", meta = (ClampMin = "1"))
+    int32 MaxDiseaseTargetsPerCorpse = 0;
+
+    /** Live body limit on the server. Raise for more persistent corpses or lower to evict the oldest unlocked bodies sooner. Zero removes the limit. */
+    UPROPERTY(EditAnywhere, Category = "Budget", meta = (ClampMin = "0"))
+    int32 MaxActiveCorpses = 0;
 };
 
 struct FMythicCorpseHazardRules {
-    static constexpr int32 MaxStageInt = 3;
+    static constexpr int32 MaxStageInt = static_cast<int32>(EMythicDecompStage::Skeletal);
 
     static float SanitationPenalty(int32 DecompStageInt, float DistanceToSettlement, const FMythicCorpseHazardConfig &Cfg) {
         if (Cfg.SanitationRadius <= 0.0f) {
@@ -38,7 +92,7 @@ struct FMythicCorpseHazardRules {
 
     static float DiseaseSeverity(int32 DecompStageInt, const FMythicCorpseHazardConfig &Cfg) {
         const int32 Stage = FMath::Clamp(DecompStageInt, 0, MaxStageInt);
-        const int32 StartStage = FMath::Clamp(FMath::FloorToInt(Cfg.DiseaseStartStageInt), 0, MaxStageInt);
+        const int32 StartStage = FMath::Clamp(static_cast<int32>(Cfg.DiseaseStartStage), 0, MaxStageInt);
         if (Stage < StartStage) {
             return 0.0f;
         }
@@ -52,33 +106,24 @@ struct FMythicCorpseHazardRules {
 
     static float CarrionAttractiveness(int32 DecompStageInt, const FMythicCorpseHazardConfig &Cfg) {
         const int32 Stage = FMath::Clamp(DecompStageInt, 0, MaxStageInt);
-        float Profile;
-        switch (Stage) {
-        case 0:  Profile = 0.25f; break;
-        case 1:  Profile = 1.00f; break;
-        case 2:  Profile = 0.75f; break;
-        default: Profile = 0.00f; break;
-        }
-        return FMath::Max(0.0f, Cfg.CarrionAttractPerStage) * Profile;
+        return FMath::Max(0.f, Cfg.CarrionAttractPerStage) * FMath::Max(0.f, Cfg.CarrionProfile[Stage]);
     }
-
 
     static bool ShouldEvictForCap(int32 LiveCount, int32 MaxActive) {
         return MaxActive > 0 && LiveCount > MaxActive;
     }
 
-    static int32 PickEvictIndex(const TArray<float> &AgesSeconds, const TArray<bool> &bLocked) {
-        int32 BestIdx = INDEX_NONE;
-        float BestAge = -1.0f;
-        for (int32 i = 0; i < AgesSeconds.Num(); ++i) {
-            if (bLocked.IsValidIndex(i) && bLocked[i]) {
-                continue;
-            }
-            if (AgesSeconds[i] > BestAge) {
-                BestAge = AgesSeconds[i];
-                BestIdx = i;
+    template <typename FReadAge>
+    static int32 PickEvictIndex(int32 Count, FReadAge &&EligibleAge) {
+        int32 Best = INDEX_NONE;
+        float Oldest = -1.f;
+        for (int32 Index = 0; Index < Count; ++Index) {
+            const float Age = EligibleAge(Index);
+            if (Age > Oldest) {
+                Oldest = Age;
+                Best = Index;
             }
         }
-        return BestIdx;
+        return Best;
     }
 };

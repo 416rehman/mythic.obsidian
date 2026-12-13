@@ -1,6 +1,9 @@
-
 #include "Misc/AutomationTest.h"
-#include "World/Death/MythicCorpseHazard.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Settings/MythicClockSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
+#include "World/Death/MythicCorpseHazardSubsystem.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicCorpseHazardTest,
@@ -10,11 +13,36 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicCorpseHazardTest::RunTest(const FString &Parameters) {
     using Rules = FMythicCorpseHazardRules;
 
-    constexpr int32 Fresh = 0, Bloated = 1, Decayed = 2, Skeletal = 3;
+    constexpr int32 Fresh = static_cast<int32>(EMythicDecompStage::Fresh);
+    constexpr int32 Bloated = static_cast<int32>(EMythicDecompStage::Bloated);
+    constexpr int32 Decayed = static_cast<int32>(EMythicDecompStage::Decayed);
+    constexpr int32 Skeletal = static_cast<int32>(EMythicDecompStage::Skeletal);
+
+    const auto *Simulation = GetDefault<UMythicWorldSimulationSettings>();
+    const auto &Cfg = Simulation->CorpseHazards;
+    const auto *Time = GetDefault<UMythicClockSettings>();
+    const int32 Cadence = Time->FindCadence(Simulation->CorpseHazardCadenceId);
+    if (!TestTrue(TEXT("Clock owns the disease cadence"), Time->Cadences.IsValidIndex(Cadence))
+        || !TestNotNull(TEXT("World Simulation resolves a disease class"), Simulation->DiseaseEffectClass.Get())) {
+        return false;
+    }
+    const auto &Row = Time->Cadences[Cadence];
+    TestTrue(TEXT("cadence runs on both authority modes"), Row.IntervalSeconds > 0.
+             && Row.BudgetFor(NM_DedicatedServer) > 0 && Row.BudgetFor(NM_ListenServer) > 0);
+    TestTrue(TEXT("sickness lasts through the next sample"), Cfg.DiseaseDurationIntervals > 1.f);
+    TestTrue(TEXT("bounded sampling and registry"), Cfg.MaxActiveCorpses > 0
+             && Cfg.MaxDiseaseTargetsPerCorpse > 0 && Cfg.MaxDiseaseCorpsesPerTick > 0);
+
+    const auto *Effect = Simulation->DiseaseEffectClass.GetDefaultObject();
+    if (!TestTrue(TEXT("shipped disease has a duration and two modifiers"),
+                  Effect->DurationPolicy == EGameplayEffectDurationType::HasDuration && Effect->Modifiers.Num() == 2)) {
+        return false;
+    }
+    TestEqual(TEXT("duration binding"), Effect->DurationMagnitude.GetSetByCallerFloat().DataName, Cfg.DurationMagnitude);
+    TestEqual(TEXT("power binding"), Effect->Modifiers[0].ModifierMagnitude.GetSetByCallerFloat().DataName, Cfg.PowerMagnitude);
+    TestEqual(TEXT("regen binding"), Effect->Modifiers[1].ModifierMagnitude.GetSetByCallerFloat().DataName, Cfg.RegenMagnitude);
 
     {
-        FMythicCorpseHazardConfig Cfg;
-
         const float FreshNear = Rules::SanitationPenalty(Fresh, 0.0f, Cfg);
         TestTrue(TEXT("fresh + near → high penalty"), FreshNear > 0.0f);
         TestEqual(TEXT("fresh + zero distance → full SanitationPerFreshCorpse"), FreshNear, Cfg.SanitationPerFreshCorpse);
@@ -40,13 +68,12 @@ bool FMythicCorpseHazardTest::RunTest(const FString &Parameters) {
             PrevStagePenalty = Cur;
         }
 
-        FMythicCorpseHazardConfig NoRadius; NoRadius.SanitationRadius = 0.0f;
+        auto NoRadius = Cfg;
+        NoRadius.SanitationRadius = 0.0f;
         TestEqual(TEXT("zero radius → 0 penalty"), Rules::SanitationPenalty(Fresh, 0.0f, NoRadius), 0.0f);
     }
 
     {
-        FMythicCorpseHazardConfig Cfg;
-
         TestEqual(TEXT("Fresh → 0 severity"), Rules::DiseaseSeverity(Fresh, Cfg), 0.0f);
         TestEqual(TEXT("Bloated → 0 severity"), Rules::DiseaseSeverity(Bloated, Cfg), 0.0f);
         TestFalse(TEXT("Fresh → no disease emit"), Rules::ShouldEmitDisease(Fresh, Cfg));
@@ -67,14 +94,13 @@ bool FMythicCorpseHazardTest::RunTest(const FString &Parameters) {
             PrevSev = Cur;
         }
 
-        FMythicCorpseHazardConfig EarlyStart; EarlyStart.DiseaseStartStageInt = 1.0f;
+        auto EarlyStart = Cfg;
+        EarlyStart.DiseaseStartStage = EMythicDecompStage::Bloated;
         TestTrue(TEXT("start=Bloated → Bloated emits"), Rules::ShouldEmitDisease(Bloated, EarlyStart));
         TestFalse(TEXT("start=Bloated → Fresh still doesn't emit"), Rules::ShouldEmitDisease(Fresh, EarlyStart));
     }
 
     {
-        FMythicCorpseHazardConfig Cfg;
-
         const float A_Fresh = Rules::CarrionAttractiveness(Fresh, Cfg);
         const float A_Bloated = Rules::CarrionAttractiveness(Bloated, Cfg);
         const float A_Decayed = Rules::CarrionAttractiveness(Decayed, Cfg);
@@ -87,52 +113,59 @@ bool FMythicCorpseHazardTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("skeletal → 0 attractiveness"), A_Skeletal, 0.0f);
         TestTrue(TEXT("bloated is the single peak"), A_Bloated >= A_Decayed && A_Bloated > A_Fresh);
 
-        FMythicCorpseHazardConfig Scaled; Scaled.CarrionAttractPerStage = 2.0f;
+        auto Scaled = Cfg;
+        Scaled.CarrionAttractPerStage *= 2.0f;
         TestEqual(TEXT("attractiveness scales with CarrionAttractPerStage"),
                   Rules::CarrionAttractiveness(Bloated, Scaled), 2.0f * A_Bloated);
     }
 
     {
-        TestFalse(TEXT("under cap → no evict"), Rules::ShouldEvictForCap(63, 64));
-        TestFalse(TEXT("at cap → no evict"), Rules::ShouldEvictForCap(64, 64));
-        TestTrue(TEXT("over cap → evict"), Rules::ShouldEvictForCap(65, 64));
+        const auto PickEviction = [](const TArray<float> &Ages, const TArray<bool> &Locked) {
+            return Rules::PickEvictIndex(Ages.Num(), [&](int32 Index) {
+                return Locked.IsValidIndex(Index) && Locked[Index] ? -1.f : Ages[Index];
+            });
+        };
+        const int32 Cap = Cfg.MaxActiveCorpses;
+        TestFalse(TEXT("under cap ? no evict"), Rules::ShouldEvictForCap(Cap - 1, Cap));
+        TestFalse(TEXT("at cap ? no evict"), Rules::ShouldEvictForCap(Cap, Cap));
+        TestTrue(TEXT("over cap ? evict"), Rules::ShouldEvictForCap(Cap + 1, Cap));
         TestFalse(TEXT("cap 0 disables"), Rules::ShouldEvictForCap(1000, 0));
         TestFalse(TEXT("negative cap disables"), Rules::ShouldEvictForCap(1000, -5));
 
         {
             const TArray<float> Ages = {10.0f, 300.0f, 45.0f};
             const TArray<bool> NoneLocked = {false, false, false};
-            TestEqual(TEXT("picks the oldest (largest age)"), Rules::PickEvictIndex(Ages, NoneLocked), 1);
+            TestEqual(TEXT("picks the oldest (largest age)"), PickEviction(Ages, NoneLocked), 1);
         }
 
         {
             const TArray<float> Ages = {10.0f, 300.0f, 45.0f};
             const TArray<bool> OldestLocked = {false, true, false};
-            TestEqual(TEXT("skips a locked oldest → next-oldest unlocked"), Rules::PickEvictIndex(Ages, OldestLocked), 2);
+            TestEqual(TEXT("skips a locked oldest ? next-oldest unlocked"), PickEviction(Ages, OldestLocked), 2);
         }
 
         {
             const TArray<float> Ages = {10.0f, 300.0f};
             const TArray<bool> AllLocked = {true, true};
-            TestEqual(TEXT("all locked → INDEX_NONE"), Rules::PickEvictIndex(Ages, AllLocked), static_cast<int32>(INDEX_NONE));
+            TestEqual(TEXT("all locked ? INDEX_NONE"), PickEviction(Ages, AllLocked), static_cast<int32>(INDEX_NONE));
         }
 
         {
             const TArray<float> Empty;
             const TArray<bool> EmptyLocks;
-            TestEqual(TEXT("empty → INDEX_NONE"), Rules::PickEvictIndex(Empty, EmptyLocks), static_cast<int32>(INDEX_NONE));
+            TestEqual(TEXT("empty ? INDEX_NONE"), PickEviction(Empty, EmptyLocks), static_cast<int32>(INDEX_NONE));
         }
 
         {
             const TArray<float> Ties = {50.0f, 50.0f, 50.0f};
             const TArray<bool> NoneLocked = {false, false, false};
-            TestEqual(TEXT("age ties → lowest index"), Rules::PickEvictIndex(Ties, NoneLocked), 0);
+            TestEqual(TEXT("age ties ? lowest index"), PickEviction(Ties, NoneLocked), 0);
         }
 
         {
             const TArray<float> Ages = {5.0f, 900.0f};
             const TArray<bool> ShortLocks;
-            TestEqual(TEXT("missing lock entries → unlocked"), Rules::PickEvictIndex(Ages, ShortLocks), 1);
+            TestEqual(TEXT("missing lock entries ? unlocked"), PickEviction(Ages, ShortLocks), 1);
         }
 
         {
@@ -140,15 +173,17 @@ bool FMythicCorpseHazardTest::RunTest(const FString &Parameters) {
             const TArray<float> Ages = {10.0f, 900.0f, 300.0f};
             const TArray<bool> Locked = {false, bOpen1 || bChannelLocked1, false};
             TestEqual(TEXT("channel-locked (skinning) oldest is protected → next-oldest unlocked evicts"),
-                      Rules::PickEvictIndex(Ages, Locked), 2);
+                      PickEviction(Ages, Locked), 2);
         }
         {
             const TArray<float> Ages = {120.0f, 900.0f};
             const TArray<bool> Locked = {true, false || true};
             TestEqual(TEXT("all bodies open-or-channel-locked → INDEX_NONE (cap yields)"),
-                      Rules::PickEvictIndex(Ages, Locked), static_cast<int32>(INDEX_NONE));
+                      PickEviction(Ages, Locked), static_cast<int32>(INDEX_NONE));
         }
     }
 
     return true;
 }
+
+#endif

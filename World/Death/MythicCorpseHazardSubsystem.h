@@ -1,9 +1,9 @@
-
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "GameplayEffect.h"
+#include "Engine/OverlapResult.h"
 #include "Templates/SubclassOf.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicCorpseHazard.h"
@@ -33,14 +33,12 @@ class MYTHIC_API UMythicCorpseHazardSubsystem : public UWorldSubsystem {
 
 public:
     virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
-    virtual void OnWorldBeginPlay(UWorld &InWorld) override;
+    virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     virtual void Deinitialize() override;
-
 
     void RegisterCorpse(AMythicCorpse *Corpse);
 
     void UnregisterCorpse(AMythicCorpse *Corpse);
-
 
     float GetSanitationPenaltyForLocation(const FVector &SettlementLocation) const;
 
@@ -58,9 +56,10 @@ public:
     TConstArrayView<TWeakObjectPtr<AMythicCorpse>> GetRegisteredCorpses() const { return Corpses; }
 
 private:
+    void RefreshCadence();
     void TickHazards();
 
-    void ApplyDiseaseFromCorpse(AMythicCorpse *Corpse);
+    void ApplyDiseaseFromCorpse(AMythicCorpse *Corpse, float Severity);
 
     void EnforceCorpseCap();
 
@@ -72,19 +71,19 @@ private:
     int32 DiseaseCursor = 0;
 
     UPROPERTY()
-    TObjectPtr<UMythicLivingWorldSubsystem> LivingWorldSubsystem;
-
-    UPROPERTY()
     TSubclassOf<UGameplayEffect> ResolvedDiseaseClass;
 
     FMythicCorpseHazardConfig Config;
-    float DiseasePowerMalusPerSeverity = 4.0f;
-    float DiseaseHealthRegenMalusPerSeverity = 1.0f;
-    float DiseaseDurationSeconds = 12.5f;
-    int32 MaxDiseaseCorpsesPerTick = 12;
-    int32 MaxDiseaseTargetsPerCorpse = 16;
+    FName CadenceId;
+    uint64 HazardCadence = 0;
+    float DiseaseDurationSeconds = 0.f;
 
-    int32 MaxActiveCorpses = 64;
+    struct FEmitter {
+        TWeakObjectPtr<AMythicCorpse> Corpse;
+        float Severity;
+    };
 
-    FTimerHandle HazardTimerHandle;
+    TArray<FEmitter> Emitters;
+    TArray<FOverlapResult> Overlaps;
+    TSet<UAbilitySystemComponent *> Seen;
 };
