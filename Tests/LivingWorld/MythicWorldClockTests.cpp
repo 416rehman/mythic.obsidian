@@ -497,6 +497,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicClockSaveRoundTripTest::RunTest(const FString &Parameters) {
     TArray<uint8> Bytes;
+    FMythicEntityId GuardId;
+    TArray<FMythicResidentPossession> Kit;
     double SavedTime = 0.;
     uint32 EventId = 0;
     {
@@ -511,6 +513,16 @@ bool FMythicClockSaveRoundTripTest::RunTest(const FString &Parameters) {
         Event.PrimaryFaction = Server.Origin;
         Server.Living->SubmitWorldEvent(Event);
         Server.StopAutomaticTicks();
+        const auto Guard = Server.SpawnResident(TAG_NPC_ROLE_GUARD, Server.Origin);
+        if (!TestTrue(TEXT("the guard enters Mass"), Guard.IsSet())) return false;
+        const auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+        GuardId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Guard).EntityId;
+        FMythicResidentRecord Resident;
+        Resident.Faction = Server.Origin;
+        Resident.RoleTag = TAG_NPC_ROLE_GUARD;
+        if (!TestTrue(TEXT("the guard joins the resident roster"), Server.Living->RegisterResident(GuardId, Resident))) return false;
+        Kit = Server.Living->GetPersistentNPCRegistry()->FindResident(GuardId)->Possessions;
+        if (!TestFalse(TEXT("the shipped guard has an authored kit"), Kit.IsEmpty())) return false;
         SavedTime = Server.Clock->GetWorldTime();
         FMemoryWriter Writer(Bytes);
         Server.Living->SaveLivingWorld(Writer);
@@ -523,10 +535,19 @@ bool FMythicClockSaveRoundTripTest::RunTest(const FString &Parameters) {
     if (!Restored.Open(*this)) {
         return false;
     }
+    FName Diagnostic;
+    if (!TestTrue(TEXT("the autosave passes preflight"), Restored.Living->PreflightLoadLivingWorld(Bytes, Diagnostic))) return false;
     FMemoryReader Reader(Bytes);
     Restored.Living->LoadLivingWorld(Reader);
     if (!TestFalse(TEXT("a fresh authority world restores"), Reader.IsError())) {
         return false;
+    }
+    const auto *Guard = Restored.Living->GetPersistentNPCRegistry()->FindResident(GuardId);
+    if (!TestTrue(TEXT("the same guard and kit return"), Guard && Guard->Possessions.Num() == Kit.Num())) return false;
+    for (int32 Index = 0; Index < Kit.Num(); ++Index) {
+        const auto &Item = Guard->Possessions[Index];
+        TestTrue(TEXT("the world archive preserves the definition and quantity"),
+                 Item.Definition == Kit[Index].Definition && Item.Quantity == Kit[Index].Quantity);
     }
     TestEqual(TEXT("the fresh world resumes from the saved epoch"), Restored.Clock->GetWorldTime(), SavedTime);
     TArray<FMythicWorldEvent> Events;

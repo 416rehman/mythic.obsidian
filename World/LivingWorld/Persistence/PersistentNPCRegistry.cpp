@@ -47,7 +47,7 @@ void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident) {
         Resident.Possessions.SetNum(PossessionCount);
     }
     for (FMythicResidentPossession &Possession : Resident.Possessions) {
-        Ar << Possession.Definition;
+        Possession.Definition.SerializePath(Ar);
         Ar << Possession.Quantity;
     }
     int32 NumBytes = Resident.InventorySnapshot.Num();
