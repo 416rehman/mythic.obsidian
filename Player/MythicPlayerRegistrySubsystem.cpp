@@ -69,6 +69,25 @@ void UMythicPlayerRegistrySubsystem::StopGrounding(AMythicCharacter &Pawn) {
     if (Arrivals.RemoveSingleSwap(&Pawn, EAllowShrinking::No) && Arrivals.IsEmpty()) StopGroundingPass();
 }
 
+void UMythicPlayerRegistrySubsystem::ReserveArrival(const AMythicCharacter &Pawn) {
+    if (Pawn.SpawnGrounding.bPending && !Pawn.SpawnGrounding.bOffered) return;
+    const auto *Capsule = Pawn.GetCapsuleComponent();
+    float Radius, HalfHeight;
+    Capsule->GetScaledCapsuleSize(Radius, HalfHeight);
+    Occupied.Add({FObjectKey(&Pawn), Capsule->GetComponentLocation(), Radius, HalfHeight - Radius});
+}
+
+bool UMythicPlayerRegistrySubsystem::IsArrivalOccupied(const AMythicCharacter &Pawn, const FVector &Site,
+                                                       float Radius, float HalfHeight) const {
+    const FObjectKey Subject(&Pawn);
+    for (const auto &Other : Occupied) {
+        if (Other.Pawn == Subject) continue;
+        const double Gap = FMath::Max(0., FMath::Abs(Other.Center.Z - Site.Z) - Other.AxisHalfLength - (HalfHeight - Radius));
+        if (FVector::DistSquaredXY(Other.Center, Site) + Gap * Gap < FMath::Square(double(Radius + Other.Radius))) return true;
+    }
+    return false;
+}
+
 void UMythicPlayerRegistrySubsystem::CheckArrivals(double Now, int32 Budget) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicIdentity_CheckArrivals);
     Arrivals.RemoveAllSwap([](const auto &Weak) { return !Weak.IsValid(); }, EAllowShrinking::No);
@@ -83,9 +102,23 @@ void UMythicPlayerRegistrySubsystem::CheckArrivals(double Now, int32 Budget) {
         if (!Arrivals.IsValidIndex(NextArrival)) NextArrival = 0;
         GroundingPass.Add(Arrivals[NextArrival++]);
     }
-    for (const auto &Weak : GroundingPass) {
-        if (auto *Pawn = Weak.Get()) Pawn->TickSpawnGrounding(Now);
+    // Movement may ignore other players. Reserve each offer before checking the next arrival.
+    const bool bAuthority = GetWorld()->GetNetMode() != NM_Client;
+    if (bAuthority) {
+        for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It) {
+            const auto *PC = It->Get();
+            const auto *Pawn = PC ? Cast<AMythicCharacter>(PC->GetPawn()) : nullptr;
+            if (IsValid(Pawn)) ReserveArrival(*Pawn);
+        }
     }
+    for (const auto &Weak : GroundingPass) {
+        auto *Pawn = Weak.Get();
+        if (!Pawn) continue;
+        const uint32 Before = Pawn->SpawnGrounding.Revision;
+        Pawn->TickSpawnGrounding(Now);
+        if (bAuthority && Weak.IsValid() && Before != Pawn->SpawnGrounding.Revision) ReserveArrival(*Pawn);
+    }
+    Occupied.Reset();
 }
 
 FMassEntityHandle UMythicPlayerRegistrySubsystem::FindPlayerEntity(const FMythicEntityPresentationInstance &Instance) const {

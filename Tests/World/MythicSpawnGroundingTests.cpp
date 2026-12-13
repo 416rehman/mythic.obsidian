@@ -169,6 +169,51 @@ bool FMythicSpawnGroundingTest::RunTest(const FString &) {
     TestTrue(TEXT("The authoritative floor releases the hold and unregisters all work"), !Pawn->GetPendingSpawnGroundingAnchor(Anchor)
         && !Pawn->Arrival && !Pawn->SpawnGroundingLoadingTask && !Clock->OnGroundingDue.IsBound()
         && Pawn->GetCharacterMovement()->MovementMode == MOVE_Walking && Pawn->GetActorLocation().Equals(Rejected, Rules.ArrivalFloorTolerance));
+
+    const auto JoinAt = [&](const FVector &Site) -> AMythicCharacter_Player * {
+        auto *Guest = World->SpawnActor<AMythicPlayerState>();
+        if (!Guest) return nullptr;
+        InitializeAbilityTestPlayer(Guest, false);
+        auto *Avatar = InitializeAbilityTestAvatar(Guest);
+        if (!Avatar) return nullptr;
+        Avatar->GetCapsuleComponent()->SetCollisionResponseToChannel(Channel, ECR_Ignore);
+        Avatar->SetActorLocation(Site);
+        Avatar->BeginSpawnGrounding();
+        return Avatar;
+    };
+    Pawn->GetCapsuleComponent()->SetCollisionResponseToChannel(Channel, ECR_Ignore);
+    const FVector SharedFloor(Destination.X, Destination.Y, Pawn->GetActorLocation().Z);
+    const FVector ClearSite = SharedFloor - FVector::ForwardVector * Rules.LocalScatterRadius;
+    Pawn->SetActorLocation(ClearSite);
+    auto *First = JoinAt(SharedFloor);
+    auto *Second = JoinAt(SharedFloor);
+    if (!TestTrue(TEXT("Both arrivals start at the same coordinates"), First && Second
+        && First->GetActorLocation().Equals(Second->GetActorLocation()))) return false;
+
+    const auto Separated = [](const AMythicCharacter &A, const AMythicCharacter &B) {
+        return FVector::DistXY(A.GetActorLocation(), B.GetActorLocation()) >=
+            A.GetCapsuleComponent()->GetScaledCapsuleRadius() + B.GetCapsuleComponent()->GetScaledCapsuleRadius();
+    };
+    const auto &Pass = Tuning.Cadences[Cadence];
+    Clock->OnGroundingDue.Broadcast(Now, Pass.HostBudget);
+    if (!TestTrue(TEXT("The same batch reserves distinct offers even when player movement ignores other pawns"),
+        First->SpawnGrounding.bOffered && Second->SpawnGrounding.bOffered && Separated(*First, *Second)
+        && Separated(*Pawn, *First) && Separated(*Pawn, *Second))) return false;
+
+    const uint32 Accepted = First->SpawnGrounding.Revision;
+    Pawn->SetActorLocation(First->GetActorLocation());
+    Now += Pass.IntervalSeconds;
+    Clock->OnGroundingDue.Broadcast(Now, Pass.HostBudget);
+    if (!TestTrue(TEXT("A walking player entering the offer forces a fresh server check"),
+        First->Arrival && First->SpawnGrounding.Revision != Accepted && First->GetCharacterMovement()->MovementMode == MOVE_None)) return false;
+
+    Pawn->SetActorLocation(ClearSite);
+    Now += Rules.ArrivalRetrySeconds;
+    Clock->OnGroundingDue.Broadcast(Now, Pass.HostBudget);
+    Clock->OnGroundingDue.Broadcast(Now + Pass.IntervalSeconds, Pass.HostBudget);
+    TestTrue(TEXT("Both guests can walk after independent floor checks"),
+        !Clock->OnGroundingDue.IsBound() && First->GetCharacterMovement()->MovementMode == MOVE_Walking
+        && Second->GetCharacterMovement()->MovementMode == MOVE_Walking && Separated(*First, *Second));
     return true;
 }
 

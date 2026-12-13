@@ -166,6 +166,12 @@ EMythicArrivalProbe AMythicCharacter::ProbeGrounding(const FVector &Anchor, FVec
     if (Cast<APawn>(Hit.GetActor())) return EArrival::Blocked;
     GroundLocation = Hit.Location + FVector::UpVector * Rules.GroundClearance;
     if (GetWorld()->OverlapBlockingTestByChannel(GroundLocation, Rotation, Channel, Shape, Query, Responses)) return EArrival::Blocked;
+    if (HasAuthority()) {
+        const auto *Players = GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>();
+        if (!Players || Players->IsArrivalOccupied(*this, GroundLocation, Shape.GetCapsuleRadius(), Shape.GetCapsuleHalfHeight())) {
+            return EArrival::Blocked;
+        }
+    }
     return EArrival::Ready;
 }
 
@@ -290,8 +296,12 @@ EMythicArrivalProbe AMythicCharacter::CheckGrounding(double Now) {
     StopWaitingForSpawnGrounding();
     Movement->SetMovementMode(MOVE_Walking);
     ForceNetUpdate();
-    UE_LOG(Myth, Log, TEXT("SpawnGrounding: %s ready at %s revision=%u"), *GetNameSafe(this),
-        *SpawnGrounding.Anchor.ToCompactString(), SpawnGrounding.Revision);
+    const auto *Capsule = GetCapsuleComponent();
+    const auto *State = PC->GetPlayerState<APlayerState>();
+    UE_LOG(Myth, Log, TEXT("SpawnGrounding: %s ready at %.6f,%.6f,%.6f revision=%u radius=%.6f half_height=%.6f player=%d"),
+        *GetNameSafe(this), SpawnGrounding.Anchor.X, SpawnGrounding.Anchor.Y, SpawnGrounding.Anchor.Z,
+        SpawnGrounding.Revision, Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight(),
+        State ? State->GetPlayerId() : INDEX_NONE);
     return EArrival::Ready;
 }
 

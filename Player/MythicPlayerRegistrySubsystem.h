@@ -27,6 +27,7 @@ public:
 
     void TrackGrounding(AMythicCharacter &Pawn);
     void StopGrounding(AMythicCharacter &Pawn);
+    bool IsArrivalOccupied(const AMythicCharacter &Pawn, const FVector &Site, float Radius, float HalfHeight) const;
 
     void RegisterPlayer(const FString &CanonicalKey, AMythicPlayerState *PlayerState, AMythicPlayerController *PlayerController);
 
@@ -49,6 +50,16 @@ public:
     int32 GetRegisteredCount() const { return RegisteredPlayerStates.Num(); }
 
 private:
+    struct FArrivalCapsule {
+        FObjectKey Pawn;
+        FVector Center;
+        float Radius;
+        float AxisHalfLength;
+    };
+
+    TArray<FArrivalCapsule> Occupied;
+    void ReserveArrival(const AMythicCharacter &Pawn);
+
     TArray<TWeakObjectPtr<AMythicCharacter>> Arrivals;
     TArray<TWeakObjectPtr<AMythicCharacter>> GroundingPass;
     int32 NextArrival = 0;
