@@ -7,6 +7,7 @@
 #include "Mythic.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "Settings/MythicCombatSettings.h"
@@ -69,10 +70,41 @@ void UMythicDamageCalculation::CaptureActionAttributes(const UAbilitySystemCompo
     Out.CaptureSourceAttributes(ASC, RelevantAttributesToCapture);
 }
 
+bool UMythicDamageCalculation::CanResolveSourceDirectly(const UAbilitySystemComponent &Source,
+                                                         const UGameplayEffect *Calculation) {
+    // Authored effects, immunity queries and effect listeners need the ASC application lifecycle.
+    const auto *WeaponCalculation = GetDefault<UMythicGE_WeaponDamageCalculation>();
+    return Calculation == WeaponCalculation && WeaponCalculation->IsIntentOnly() && Source.IsOwnerActorAuthoritative()
+        && Source.GameplayEffectApplicationQueries.IsEmpty() && !Source.OnGameplayEffectAppliedDelegateToSelf.IsBound()
+        && !Source.OnGameplayEffectAppliedDelegateToTarget.IsBound();
+}
+
+bool UMythicDamageCalculation::TryResolveSource(UAbilitySystemComponent &Source,
+                                                 const FGameplayEffectSpecHandle &Calculation) {
+    if (!Calculation.IsValid() || !CanResolveSourceDirectly(Source, Calculation.Data->Def)) {
+        return false;
+    }
+    FGameplayEffectSpec &Spec = *Calculation.Data;
+    if (Spec.GetContext().GetInstigatorAbilitySystemComponent() != &Source || !Spec.DynamicGrantedTags.IsEmpty()
+        || !Spec.CapturedTargetTags.GetSpecTags().IsEmpty()) {
+        return false;
+    }
+    const auto &Execution = Spec.Def->Executions[0];
+    FGameplayEffectCustomExecutionParameters Params(Spec, Execution.CalculationModifiers, &Source,
+                                                     Execution.PassedInTags, Source.GetPredictionKeyForNewAction());
+    ResolveIntents(Params, &Source.GetOwnedGameplayTags());
+    return true;
+}
+
 void UMythicDamageCalculation::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &ExecutionParams,
                                                       FGameplayEffectCustomExecutionOutput &OutExecutionOutput) const {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DamageCalculation);
     Super::Execute_Implementation(ExecutionParams, OutExecutionOutput);
+    ResolveIntents(ExecutionParams, ExecutionParams.GetOwningSpec().CapturedTargetTags.GetAggregatedTags());
+}
+
+void UMythicDamageCalculation::ResolveIntents(const FGameplayEffectCustomExecutionParameters &ExecutionParams,
+                                               const FGameplayTagContainer *TargetTags) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DamageCalculation);
     UE_LOG(Myth, Verbose, TEXT("Calculating damage"));
 
     auto Spec = ExecutionParams.GetOwningSpecForPreExecuteMod();
@@ -86,7 +118,6 @@ void UMythicDamageCalculation::Execute_Implementation(const FGameplayEffectCusto
         ResolveActionIntents(*MythicContext,nullptr); return;
     }
     const FGameplayTagContainer *SourceTags = Spec->CapturedSourceTags.GetAggregatedTags();
-    const FGameplayTagContainer *TargetTags = Spec->CapturedTargetTags.GetAggregatedTags();
 
     FAggregatorEvaluateParameters EvaluateParameters;
     EvaluateParameters.SourceTags = SourceTags;

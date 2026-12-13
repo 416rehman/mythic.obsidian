@@ -17,6 +17,7 @@ class MYTHIC_API UMythicGE_WeaponDamageCalculation final : public UGameplayEffec
 
 public:
     UMythicGE_WeaponDamageCalculation();
+    bool IsIntentOnly() const;
 };
 
 /**

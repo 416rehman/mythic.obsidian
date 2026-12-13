@@ -20,6 +20,7 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Executions/MythicCombatIncident.h"
+#include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Physics/PhysicalMaterialWithTags.h"
 #include "Player/MythicPlayerController.h"
@@ -261,6 +262,7 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     AllEffects.Reserve(1 + ContainerSpec.TargetsHandle.Num());
     if (!ContainerSpec.DamageCalculationEffectSpec.IsValid()) {
         UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::ApplyDamageContainerSpec: ContainerSpec.DamageCalculationEffectSpec is null"));
+        return AllEffects;
     }
     bool bCalculated = false;
     const auto Calculate = [&](AActor *Primary) {
@@ -268,8 +270,12 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
             Context->SourceRolls = MythicCombat::ReserveHit(GetAvatarActorFromActorInfo(), Primary);
             Context->HitRolls = {};
         }
-        AllEffects.Push(K2_ApplyGameplayEffectSpecToOwner(ContainerSpec.DamageCalculationEffectSpec));
-        bCalculated = true;
+        auto *Source = GetAbilitySystemComponentFromActorInfo();
+        const auto &Calculation = ContainerSpec.DamageCalculationEffectSpec;
+        AllEffects.Push(Source && UMythicDamageCalculation::TryResolveSource(*Source, Calculation)
+                            ? FActiveGameplayEffectHandle::GetInstantExecutedHandle()
+                            : K2_ApplyGameplayEffectSpecToOwner(Calculation));
+        return AllEffects.Last().WasSuccessfullyApplied();
     };
 
     if (ContainerSpec.TargetsHandle.Num() > 0) {
@@ -309,12 +315,15 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
         }
         TGuardValue<bool> Applying(ActiveHarmScope->bApplying, true);
         FMythicHarmScope::Bind(*this, ContainerSpec.EffectContextHandle);
-        if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle)) {
-            Context->bDamagePreDispatched = true;
-        }
         if (AActor *Primary = FirstDamageTarget(*Targets)) {
             ActiveHarmScope->PendingTarget = Primary;
-            Calculate(Primary);
+            if (!Calculate(Primary)) {
+                return AllEffects;
+            }
+            bCalculated = true;
+            if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle)) {
+                Context->bDamagePreDispatched = true;
+            }
             SendEvent(Primary, *Targets, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE);
         }
 
@@ -332,14 +341,15 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
                 ContainerSpec.DamageApplicationEffectSpec.Data->RecaptureSourceActorTags();
                 SingleTarget.Data.Reset();
                 SingleTarget.Data.Add(Target);
-                AllEffects.Append(K2_ApplyGameplayEffectSpecToTarget(ContainerSpec.DamageApplicationEffectSpec, SingleTarget));
+                AllEffects.Append(ApplyGameplayEffectSpecToTarget(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo,
+                                                                  ContainerSpec.DamageApplicationEffectSpec, SingleTarget));
             }
         }
     }
 
     if (AActor *Primary = FirstDamageTarget(ContainerSpec.DestructibleTargetsHandle)) {
-        if (!bCalculated) {
-            Calculate(Primary);
+        if (!bCalculated && !Calculate(Primary)) {
+            return AllEffects;
         }
         SendEvent(Primary, ContainerSpec.DestructibleTargetsHandle, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_DESTRUCTIBLE);
     }

@@ -130,10 +130,16 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
         return Spec;
     };
     Group->Application=MakeWork(Profile->Damage.DamageApplicationEffect);
-    const auto Calculation=MakeWork(Profile->Damage.DamageCalculationEffect);
-    if (!Group->Application.IsValid() || !Calculation.IsValid()) return {};
-    // Roll crit and equipment status intent once for the group, then copy their result into each occurrence.
-    ASC->ApplyGameplayEffectSpecToSelf(*Calculation.Data.Get());
+    if (!Group->Application.IsValid()) return {};
+    const auto CalculationEffect = Profile->Damage.DamageCalculationEffect;
+    if (UMythicDamageCalculation::CanResolveSourceDirectly(*ASC, CalculationEffect.GetDefaultObject())) {
+        UMythicDamageCalculation::ResolveActionIntents(*Context, nullptr);
+    } else {
+        const auto Calculation = MakeWork(CalculationEffect);
+        if (!Calculation.IsValid() || !ASC->ApplyGameplayEffectSpecToSelf(*Calculation.Data).WasSuccessfullyApplied()) {
+            return {};
+        }
+    }
     if (Serial!=ActivationId || !IsWindowAuthority()) return {};
     ActionGroups.Add(GroupId,Group);
     return GroupId;

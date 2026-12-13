@@ -13,6 +13,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "Serialization/BitWriter.h"
 #include "Serialization/BitReader.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
@@ -353,6 +354,69 @@ bool FMythicStatusReadTest::RunTest(const FString &) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLiveIntentTest, "Mythic.Combat.WeaponDamage.LiveSourceIntents",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicLiveIntentTest::RunTest(const FString &) {
+    FAbilityCombatFixture Fixture;
+    auto *Source = Fixture.Combatant();
+    const auto Class = MythicWeaponDamage::GetCalculationEffectClass();
+    auto Direct = Source->MakeOutgoingSpec(Class, 1, Source->MakeEffectContext());
+    auto Applied = Source->MakeOutgoingSpec(Class, 1, Source->MakeEffectContext());
+    if (!TestTrue(TEXT("both native calculation specs exist"), Direct.IsValid() && Applied.IsValid())) {
+        return false;
+    }
+    auto *Result = FMythicGameplayEffectContext::ExtractEffectContext(Direct.Data->GetContext());
+    auto *Reference = FMythicGameplayEffectContext::ExtractEffectContext(Applied.Data->GetContext());
+    if (!TestNotNull(TEXT("direct context"), Result) || !TestNotNull(TEXT("applied context"), Reference)) {
+        return false;
+    }
+    const float Chance = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
+    if (!TestTrue(TEXT("the shipped soft cap permits procs"), Chance > 0.f)) {
+        return false;
+    }
+    auto Key = MythicCombat::ReserveHit(Source->GetAvatarActor(), nullptr);
+    const auto Qualifies = [&]() {
+        return MythicCombat::RollSucceeds(MythicCombat::DiminishProbability(Chance, Chance),
+                                          MythicCombat::FHitRolls(Key).Roll(MythicCombat::ERollLane::Burn));
+    };
+    while (!Qualifies() && Key.HitIndex < MAX_uint8) {
+        ++Key.HitIndex;
+    }
+    if (!TestTrue(TEXT("one reserved source roll qualifies"), Qualifies())) {
+        return false;
+    }
+
+    const auto &Attribute = UMythicAttributeSet_Offense::GetApplyBurnOnHitChanceAttribute();
+    auto *Talent = AttributeEffect(Attribute, Chance, EGameplayEffectDurationType::Infinite);
+    Talent->Modifiers[0].SourceTags.RequireTags.AddTag(GAS_ABILITY_TYPE_SKILL);
+    Talent->Modifiers[0].TargetTags.RequireTags.AddTag(GAS_STATE_HEALTH_CRITICAL);
+    const auto Handle = Source->ApplyGameplayEffectToSelf(Talent, 1, Source->MakeEffectContext());
+    const auto Compare = [&](const TCHAR *Label, bool bExpected) {
+        Result->SourceRolls = Reference->SourceRolls = Key;
+        Result->SetCalculatedBurn(false);
+        Reference->SetCalculatedBurn(false);
+        TestTrue(TEXT("pure source pass uses the existing captures"), UMythicDamageCalculation::TryResolveSource(*Source, Direct));
+        TestTrue(TEXT("instant reference calculation executes"), Source->ApplyGameplayEffectSpecToSelf(*Applied.Data).WasSuccessfullyApplied());
+        TestEqual(Label, Result->IsBurn(), bExpected);
+        TestEqual(TEXT("source roll agrees with full GAS application"), Result->IsBurn(), Reference->IsBurn());
+        TestTrue(TEXT("neither path redraws the reserved roll"), Result->SourceRolls == Key && Reference->SourceRolls == Key);
+    };
+    Source->AddLooseGameplayTag(GAS_STATE_HEALTH_CRITICAL);
+    Compare(TEXT("a missing spec facet suppresses the proc"), false);
+    Direct.Data->CapturedSourceTags.GetSpecTags().AddTag(GAS_ABILITY_TYPE_SKILL);
+    Applied.Data->CapturedSourceTags.GetSpecTags().AddTag(GAS_ABILITY_TYPE_SKILL);
+    Compare(TEXT("an equipped talent added after capture applies"), true);
+    Source->RemoveLooseGameplayTag(GAS_STATE_HEALTH_CRITICAL);
+    Compare(TEXT("the current self tags qualify the target half of a modifier"), false);
+    Source->RemoveActiveGameplayEffect(Handle);
+    Direct.Data->DynamicGrantedTags.AddTag(GAS_STATE_HEALTH_CRITICAL);
+    TestFalse(TEXT("a spec with granted tags stays with the ASC"), UMythicDamageCalculation::TryResolveSource(*Source, Direct));
+    TestFalse(TEXT("a target application never runs as an intent calculation"),
+              UMythicDamageCalculation::CanResolveSourceDirectly(*Source, MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject()));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicTargetContextTest, "Mythic.Combat.WeaponDamage.TargetContexts",
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 bool FMythicTargetContextTest::RunTest(const FString &) {
@@ -383,11 +447,36 @@ bool FMythicTargetContextTest::RunTest(const FString &) {
         });
     }
     Ability->AddTargetsToDamageContainerSpec(Spec, Hits, {});
-    Ability->ApplyDamageContainerSpec(Spec);
+    const auto Effects = Ability->ApplyDamageContainerSpec(Spec);
+    TestTrue(TEXT("the calculation still returns a completed instant handle"),
+             Effects.Num() == Hits.Num() + 1 && Effects[0].WasSuccessfullyApplied() && !Effects[0].IsValid());
     TestNull(TEXT("the shared context remains free of target data"), Spec.EffectContextHandle.GetHitResult());
     if (TestEqual(TEXT("one damage event per target"), Received.Num(), Hits.Num())) {
         TestTrue(TEXT("settlement contexts are independent"), Received[0].Get() != Received[1].Get());
     }
+    int32 Applied = 0;
+    const auto Listener = Source->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
+        [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Effect, FActiveGameplayEffectHandle) {
+            Applied += Effect.Def == GetDefault<UMythicGE_WeaponDamageCalculation>();
+        });
+    Ability->ApplyDamageContainerSpec(Spec);
+    TestEqual(TEXT("observed calculations still notify the ASC"), Applied, 1);
+    Source->OnGameplayEffectAppliedDelegateToSelf.Remove(Listener);
+    Source->GameplayEffectApplicationQueries.Add(FGameplayEffectApplicationQuery::CreateLambda(
+        [](const FActiveGameplayEffectsContainer &, const FGameplayEffectSpec &Effect) {
+            return Effect.Def != GetDefault<UMythicGE_WeaponDamageCalculation>();
+        }));
+    int32 Emitted = 0;
+    auto &Pre = Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE);
+    const auto BeforeHit = Pre.AddLambda([&](const FGameplayEventData *) { ++Emitted; });
+    const int32 PriorHits = Received.Num();
+    const auto Blocked = Ability->ApplyDamageContainerSpec(Spec);
+    Source->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_PRE).Remove(BeforeHit);
+    TestEqual(TEXT("a blocked calculation emits no pre-hit event"), Emitted, 0);
+    TestEqual(TEXT("a blocked calculation stops every target"), Received.Num(), PriorHits);
+    TestTrue(TEXT("an immunity query can still deny the source calculation"),
+             Blocked.Num() == 1 && !Blocked[0].WasSuccessfullyApplied());
+    Source->GameplayEffectApplicationQueries.Pop();
     Source->ClearAbility(AbilityHandle);
     return true;
 }

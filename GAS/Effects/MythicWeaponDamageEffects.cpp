@@ -24,6 +24,14 @@ UMythicGE_WeaponDamageCalculation::UMythicGE_WeaponDamageCalculation() {
     GameplayCues.Reset();
 }
 
+bool UMythicGE_WeaponDamageCalculation::IsIntentOnly() const {
+    return DurationPolicy == EGameplayEffectDurationType::Instant && Modifiers.IsEmpty() && GameplayCues.IsEmpty()
+        && GEComponents.IsEmpty() && GetGrantedTags().IsEmpty() && GetBlockedAbilityTags().IsEmpty()
+        && Executions.Num() == 1 && Executions[0].CalculationClass == UMythicDamageCalculation::StaticClass()
+        && Executions[0].ConditionalGameplayEffects.IsEmpty() && Executions[0].CalculationModifiers.IsEmpty()
+        && Executions[0].PassedInTags.IsEmpty();
+}
+
 UMythicGE_WeaponDamageApplication::UMythicGE_WeaponDamageApplication() {
     ConfigureExactInstantExecution<UMythicDamageApplication>(*this);
     GameplayCues.Reset();
