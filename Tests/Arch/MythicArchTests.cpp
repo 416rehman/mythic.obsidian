@@ -23,7 +23,6 @@
 #include "GameplayTagContainer.h"
 #include "GameplayTagsManager.h"
 #include "Interfaces/IPluginManager.h"
-#include "Internationalization/Regex.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
@@ -31,6 +30,7 @@
 #include "Modules/ModuleManager.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "Settings/MythicValuesSettings.h"
+#include "Settings/MythicWorldRecordSettings.h"
 #include "Subsystems/EngineSubsystem.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Subsystems/LocalPlayerSubsystem.h"
@@ -102,6 +102,8 @@ struct FDomainEntry {
     FString OwnerModule;
     FString OwnerClass;
     FString SettingsSection;
+    TMap<FString, FString> SupportingSections;
+    bool bCore = false;
 };
 
 /** arch/ownership.json: the domain that owns each registry-gated class. */
@@ -116,26 +118,13 @@ struct FOwnership {
             Test.AddError(Error);
             return false;
         }
-        const TSharedPtr<FJsonObject> *DomainObjects = nullptr;
         const TSharedPtr<FJsonObject> *ClassObjects = nullptr;
-        if (!Root->TryGetObjectField(TEXT("domains"), DomainObjects)
-            || !Root->TryGetObjectField(TEXT("classes"), ClassObjects)) {
-            Test.AddError(TEXT("arch/ownership.json needs top-level \"domains\" and \"classes\" objects."));
+        if (!LoadDomains(Test, Root, TEXT("domains"), true) || !LoadDomains(Test, Root, TEXT("features"), false)) {
             return false;
         }
-        for (const auto &Pair : (*DomainObjects)->Values) {
-            const FString Name = *Pair.Key;
-            const TSharedPtr<FJsonObject> *Fields = nullptr;
-            if (!Pair.Value.IsValid() || !Pair.Value->TryGetObject(Fields)) {
-                Test.AddError(FString::Printf(TEXT("arch/ownership.json domain %s is not an object."), *Name));
-                return false;
-            }
-            FDomainEntry Domain;
-            Domain.Name = Name;
-            (*Fields)->TryGetStringField(TEXT("owner_module"), Domain.OwnerModule);
-            (*Fields)->TryGetStringField(TEXT("owner_class"), Domain.OwnerClass);
-            (*Fields)->TryGetStringField(TEXT("settings_section"), Domain.SettingsSection);
-            Domains.Add(Name, MoveTemp(Domain));
+        if (!Root->TryGetObjectField(TEXT("classes"), ClassObjects)) {
+            Test.AddError(TEXT("arch/ownership.json needs a classes object."));
+            return false;
         }
         for (const auto &Pair : (*ClassObjects)->Values) {
             const FString Name = *Pair.Key;
@@ -151,6 +140,39 @@ struct FOwnership {
             (*Fields)->TryGetStringField(TEXT("module"), Entry.Module);
             (*Fields)->TryGetBoolField(TEXT("required_in_game_world"), Entry.bRequiredInGameWorld);
             Classes.Add(Name, MoveTemp(Entry));
+        }
+        return true;
+    }
+
+private:
+    bool LoadDomains(FAutomationTestBase &Test, const TSharedPtr<FJsonObject> &Root, const TCHAR *Group, bool bCore) {
+        const TSharedPtr<FJsonObject> *Entries = nullptr;
+        if (!Root->TryGetObjectField(Group, Entries) || (bCore && (*Entries)->Values.IsEmpty())) {
+            Test.AddError(FString::Printf(TEXT("arch/ownership.json needs a %s object."), Group));
+            return false;
+        }
+        for (const auto &Pair : (*Entries)->Values) {
+            FDomainEntry Domain;
+            Domain.Name = *Pair.Key;
+            Domain.bCore = bCore;
+            const TSharedPtr<FJsonObject> *Fields = nullptr;
+            if (Domains.Contains(Domain.Name) || !Pair.Value.IsValid() || !Pair.Value->TryGetObject(Fields)) {
+                Test.AddError(FString::Printf(TEXT("Invalid or repeated ownership entry for %s."), *Domain.Name));
+                return false;
+            }
+            (*Fields)->TryGetStringField(TEXT("owner_module"), Domain.OwnerModule);
+            (*Fields)->TryGetStringField(TEXT("owner_class"), Domain.OwnerClass);
+            if (bCore) {
+                (*Fields)->TryGetStringField(TEXT("settings_section"), Domain.SettingsSection);
+            } else {
+                const TSharedPtr<FJsonObject> *Sections = nullptr;
+                if ((*Fields)->TryGetObjectField(TEXT("sections"), Sections)) {
+                    for (const auto &Section : (*Sections)->Values) {
+                        Domain.SupportingSections.Add(*Section.Key, Section.Value->AsString());
+                    }
+                }
+            }
+            Domains.Add(*Pair.Key, MoveTemp(Domain));
         }
         return true;
     }
@@ -834,6 +856,122 @@ bool FMythicSettingsLawOwnerTest::RunTest(const FString &) {
     return true;
 }
 
+namespace MythicArchTests {
+
+static bool CheckSettings(FAutomationTestBase &Test) {
+    FOwnership Ownership;
+    FReport Report(Test, TEXT("ARCH-TEST-SETTINGS"),
+        TEXT("Every core owner has one Game section in DefaultGame.ini and each property has one owner"));
+    if (!Ownership.Load(Test) || !Report.LoadBaseline() || !Test.TestNotNull(TEXT("Game config loaded"), GConfig)) {
+        return false;
+    }
+
+    TMap<FString, int32> CoreCounts;
+    TSet<FString> Seen;
+    TMap<FName, FString> SectionIds;
+    TMap<FName, FString> PropertyOwners;
+#if WITH_EDITOR
+    TMap<FName, FString> Titles;
+#endif
+    const FName MythicPackage = MythicScriptPackage();
+    TArray<UClass *> Classes;
+    GetDerivedClasses(UDeveloperSettings::StaticClass(), Classes, true);
+    for (UClass *Class : Classes) {
+        if (!IsLiveMythicNativeClass(Class, MythicPackage) || Class->HasAnyClassFlags(CLASS_Abstract)) {
+            continue;
+        }
+        const FString Name = FString(Class->GetPrefixCPP()) + Class->GetName();
+        Seen.Add(Name);
+        const FClassEntry *Entry = Ownership.Classes.Find(Name);
+        const FDomainEntry *Domain = Entry ? Ownership.Domains.Find(Entry->Domain) : nullptr;
+        if (!Entry || !Domain || Entry->Kind != TEXT("DeveloperSettings") || Entry->Module != TEXT("Mythic")) {
+            Report.Fail(Name, TEXT("has no matching registration"),
+                        TEXT("Register this DeveloperSettings class under its owner in arch/ownership.json."));
+            continue;
+        }
+
+        const FString *Expected = &Domain->SettingsSection;
+        if (Domain->bCore) {
+            ++CoreCounts.FindOrAdd(Domain->Name);
+        } else {
+            Expected = Domain->SupportingSections.Find(Name);
+        }
+        if (!Expected || Expected->IsEmpty()) {
+            Report.Fail(Name, TEXT("has no registered section title"),
+                        TEXT("Move its values into the owner section or register a supporting section."));
+        }
+
+        const auto Claim = [&](TMap<FName, FString> &Owners, FName Key, const TCHAR *Kind) {
+            FString &Owner = Owners.FindOrAdd(Key);
+            if (Owner.IsEmpty()) {
+                Owner = Name;
+            } else if (Owner != Name) {
+                Report.Fail(Name, FString::Printf(TEXT("shares %s %s with %s"), Kind, *Key.ToString(), *Owner),
+                            TEXT("Keep the section or property with a single owner."));
+            }
+        };
+        const UDeveloperSettings *Settings = Class->GetDefaultObject<UDeveloperSettings>();
+        if (Class->ClassConfigName != NAME_Game || !Class->HasAnyClassFlags(CLASS_DefaultConfig)
+            || Settings->GetContainerName() != FName(TEXT("Project")) || Settings->GetCategoryName() != NAME_Game
+            || Settings->GetSectionName().IsNone()) {
+            Report.Fail(Name, TEXT("is outside Project Settings > Game"),
+                        TEXT("Use Config=Game, DefaultConfig and a unique section name."));
+        }
+        Claim(SectionIds, Settings->GetSectionName(), TEXT("section ID"));
+#if WITH_EDITOR
+        const FString Title = Settings->GetSectionText().ToString();
+        if (!Settings->SupportsAutoRegistration() || (Expected && !Title.Equals(*Expected, ESearchCase::CaseSensitive))) {
+            Report.Fail(Name, FString::Printf(TEXT("cannot register as '%s'"), *Title),
+                        TEXT("Enable auto registration and match the display name in arch/ownership.json."));
+        }
+        Claim(Titles, FName(*Title), TEXT("section title"));
+#endif
+        for (TFieldIterator<FProperty> Property(Class); Property; ++Property) {
+            if (Property->HasAnyPropertyFlags(CPF_Config)) {
+                Claim(PropertyOwners, Property->GetFName(), TEXT("config property"));
+            }
+        }
+        // A moved property can still have a row in its old section even after its declaration is gone.
+        TArray<FString> Rows;
+        if (!GConfig->GetSection(*Class->GetPathName(), Rows, GGameIni)) {
+            Report.Fail(Name, TEXT("has no loaded Game section"), TEXT("Add its defaults to Config/DefaultGame.ini."));
+        }
+        for (const FString &Row : Rows) {
+            int32 Separator;
+            if (Row.FindChar(TEXT('='), Separator)) {
+                Claim(PropertyOwners, FName(*Row.Left(Separator)), TEXT("config key"));
+            }
+        }
+    }
+    for (const auto &[Name, Domain] : Ownership.Domains) {
+        if (Domain.bCore) {
+            if (CoreCounts.FindRef(Name) != 1 || !Domain.SettingsSection.Equals(TEXT("Mythic ") + Name, ESearchCase::CaseSensitive)) {
+                Report.Fail(Name, TEXT("has no unique owner section"),
+                            TEXT("Register exactly one native settings class titled Mythic <Owner>."));
+            }
+        } else {
+            for (const auto &Section : Domain.SupportingSections) {
+                const FClassEntry *Entry = Ownership.Classes.Find(Section.Key);
+                if (!Seen.Contains(Section.Key) || !Entry || Entry->Domain != Name) {
+                    Report.Fail(Section.Key, TEXT("has no matching supporting settings class"),
+                                TEXT("Match the live class and feature in arch/ownership.json."));
+                }
+            }
+        }
+    }
+    for (const auto &[Name, Entry] : Ownership.Classes) {
+        if (Entry.Kind == TEXT("DeveloperSettings") && Entry.Module == TEXT("Mythic") && !Seen.Contains(Name)) {
+            Report.Fail(Name, TEXT("has no live settings class"), TEXT("Remove the stale registration or restore the class."));
+        }
+    }
+    Test.AddInfo(FString::Printf(TEXT("%d core owners, %d sections and %d config keys checked."),
+                                CoreCounts.Num(), Seen.Num(), PropertyOwners.Num()));
+    Report.FailStaleEntries();
+    return true;
+}
+
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSettingsValuesOwnerTest, "Mythic.Settings.OneSectionPerOwner.Values",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -886,74 +1024,19 @@ bool FMythicSettingsValuesOwnerTest::RunTest(const FString &) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchSettingsRegisteredTest, "Mythic.Arch.Settings.Registered",
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicArchSettingsRegisteredTest::RunTest(const FString &Parameters) {
-    MythicArchTests::FOwnership Ownership;
-    MythicArchTests::FReport Report(*this, TEXT("ARCH-TEST-SETTINGS"),
-        TEXT("Each core system owns one Project Settings section titled Mythic <System> in the Game category, stored in ")
-        TEXT("DefaultGame.ini and registered in arch/ownership.json, so no value has two owners"));
-    if (!Ownership.Load(*this) || !Report.LoadBaseline()) {
+bool FMythicArchSettingsRegisteredTest::RunTest(const FString &) {
+    return MythicArchTests::CheckSettings(*this);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSettingsOneSectionPerOwnerTest, "Mythic.Settings.OneSectionPerOwner.All",
+                                 EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSettingsOneSectionPerOwnerTest::RunTest(const FString &) {
+    if (!MythicArchTests::CheckSettings(*this)) {
         return false;
     }
-
-    const FName MythicPackage = MythicArchTests::MythicScriptPackage();
-    TArray<UClass *> Classes;
-    GetDerivedClasses(UDeveloperSettings::StaticClass(), Classes, true);
-    Classes.Sort([](const UClass &A, const UClass &B) { return A.GetName() < B.GetName(); });
-#if WITH_EDITOR
-    const FRegexPattern SectionPattern(TEXT("^Mythic [A-Z][A-Za-z ]+$"));
-    TMap<FString, FString> SectionOwners;
-#endif
-    int32 Checked = 0;
-    for (UClass *Class : Classes) {
-        if (!MythicArchTests::IsLiveMythicNativeClass(Class, MythicPackage) || Class->HasAnyClassFlags(CLASS_Abstract)) {
-            continue;
-        }
-        ++Checked;
-        const FString Name = FString(Class->GetPrefixCPP()) + Class->GetName();
-        const UDeveloperSettings *Settings = Class->GetDefaultObject<UDeveloperSettings>();
-        const MythicArchTests::FClassEntry *Entry = Ownership.Classes.Find(Name);
-        if (!Entry || Entry->Kind != TEXT("DeveloperSettings")) {
-            Report.Fail(Name, Entry ? FString::Printf(TEXT("is registered as %s"), *Entry->Kind) : FString(TEXT("is not registered")),
-                        FString::Printf(TEXT("Register %s in arch/ownership.json with kind DeveloperSettings under the ")
-                                        TEXT("domain whose values it holds, or move its properties into that domain's ")
-                                        TEXT("settings class."), *Name));
-        }
-        if (Class->ClassConfigName != NAME_Game) {
-            Report.Fail(Name, FString::Printf(TEXT("stores its values in %s config"), *Class->ClassConfigName.ToString()),
-                        TEXT("Declare UCLASS(Config = Game, DefaultConfig) so its values live in DefaultGame.ini."));
-        }
-        if (Settings->GetCategoryName() != NAME_Game) {
-            Report.Fail(Name, FString::Printf(TEXT("appears in the %s category"), *Settings->GetCategoryName().ToString()),
-                        TEXT("Keep it in the Game category: Config = Game selects it, so do not override GetCategoryName."));
-        }
-#if WITH_EDITOR
-        const FString Section = Settings->GetSectionText().ToString();
-        FRegexMatcher Matcher(SectionPattern, Section);
-        if (!Matcher.FindNext()) {
-            Report.Fail(Name, FString::Printf(TEXT("is titled '%s'"), *Section),
-                        TEXT("Title it meta = (DisplayName = \"Mythic <System>\"), naming the core system it configures."));
-        }
-        const MythicArchTests::FDomainEntry *Domain = Entry ? Ownership.Domains.Find(Entry->Domain) : nullptr;
-        if (Domain && !Domain->SettingsSection.IsEmpty() && Section != Domain->SettingsSection) {
-            Report.Fail(Name, FString::Printf(TEXT("is titled '%s' but domain %s's section is '%s'"), *Section,
-                                              *Domain->Name, *Domain->SettingsSection),
-                        FString::Printf(TEXT("Move these properties into the '%s' settings class, the one section of ")
-                                        TEXT("domain %s."), *Domain->SettingsSection, *Domain->Name));
-        }
-        if (const FString *Owner = SectionOwners.Find(Section)) {
-            Report.Fail(Name, FString::Printf(TEXT("shares section '%s' with %s"), *Section, **Owner),
-                        FString::Printf(TEXT("Merge its properties into %s; one section has one settings class."), **Owner));
-        } else {
-            SectionOwners.Add(Section, Name);
-        }
-#endif
-    }
-
-    if (!TestTrue(TEXT("the Mythic module declares settings classes"), Checked > 0)) {
-        return false;
-    }
-    AddInfo(FString::Printf(TEXT("%d Mythic settings classes checked."), Checked));
-    Report.FailStaleEntries();
-    return true;
+    const auto *Record = GetDefault<UMythicWorldRecordSettings>();
+    return TestTrue(TEXT("World Record loads its event rules independently of session rules"),
+        !Record->RecordRules.IsEmpty() && Record->GetRules()->Num() == Record->RecordRules.Num());
 }
 #endif

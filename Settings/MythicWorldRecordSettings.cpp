@@ -6,8 +6,8 @@ const TSharedPtr<const UMythicWorldRecordSettings::FRuleTable> &UMythicWorldReco
     check(IsInGameThread());
     if (!CompiledRules) {
         auto Table = MakeShared<FRuleTable>();
-        Table->Reserve(Rules.Num());
-        for (const auto &Rule : Rules) {
+        Table->Reserve(RecordRules.Num());
+        for (const auto &Rule : RecordRules) {
             if (!ensure(Rule.Tag.IsValid() && !Table->Contains(Rule.Tag)
                 && FMath::IsFinite(Rule.Significance) && Rule.Significance >= 0.f && Rule.Significance <= 1.f
                 && FMath::IsFinite(Rule.WitnessRadius) && Rule.WitnessRadius >= 0.f)) {

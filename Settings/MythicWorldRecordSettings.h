@@ -55,7 +55,7 @@ public:
 
     /** One row per tag. Add a row to tune the response, visibility range and retention for a specific kind of event. */
     UPROPERTY(Config, EditAnywhere, Category = "Record", meta = (TitleProperty = "Tag"))
-    TArray<FMythicRecordRule> Rules;
+    TArray<FMythicRecordRule> RecordRules;
 
     /** Minimum news significance, from zero to one. Raise it to restrict public news or lower it to include smaller outcomes. */
     UPROPERTY(Config, EditAnywhere, Category = "Chronicle", meta = (ClampMin = "0", ClampMax = "1"))
