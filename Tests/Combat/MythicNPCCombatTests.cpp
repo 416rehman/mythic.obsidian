@@ -891,6 +891,57 @@ bool FMythicStatusHandoffTest::RunTest(const FString &) {
     TestEqual(TEXT("the original phase resumes once"), Life->GetHealth(), Recovery.Read(Row->FirstPulse, Saved.MaxHealth) - Damage, UE_KINDA_SMALL_NUMBER);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusLinkTest, "Mythic.Population.Handoff.CachedCaster",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusLinkTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    auto *Living = Fixture.Living;
+    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Other = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    auto *Caster = Fixture.Acquire(Rival);
+    if (!Poison || !Living->ActivateEmbodiedActor(Rival, Caster)) return false;
+    const auto SourceId = Caster->GetNPCDataRef().EntityId;
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto *Body = Fixture.World->SpawnActor<AMythicNPCCharacter>(Fixture.Tier->GetClass(), FTransform::Identity, Params);
+    if (!Body) return false;
+    FMythicNPCData Data;
+    Data.NPCType = TAG_NPC_ROLE_GUARD;
+    Data.EntityId = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(GetTypeHash(Data.NPCType),
+        EMythicEntityIdentityProvenance::AuthoredNPC);
+    if (!Body->OnSpawnedFromPool(Data)) return false;
+    const auto First = Body->GetBodyLink();
+    auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Body->GetAbilitySystemComponent());
+    if (!TestTrue(TEXT("a managed body owns exactly one Mass link"), First.IsSet() && Living->FindEmbodiedActor(First) == Body)
+        || !Registry->ApplyStatusEffect(ASC, Poison, Caster, Caster)) return false;
+    FMythicCondition Applied;
+    if (!Applied.Capture(*ASC) || Applied.Statuses.Num() != 1) return false;
+    Body->OnReturnedToPool();
+    TestFalse(TEXT("the released Mass link is gone"), Fixture.Manager->IsEntityValid(First));
+    TestEqual(TEXT("detaching returned the old spill slot"), Living->GetBodyStatusSpillCount(), 0);
+    if (!Living->ReleaseEmbodiedActor(Rival, Caster)) return false;
+    auto *Borrower = Fixture.Acquire(Other);
+    if (!Living->ActivateEmbodiedActor(Other, Borrower) || !Body->OnSpawnedFromPool(Data)) return false;
+    const auto Second = Body->GetBodyLink();
+    if (!TestTrue(TEXT("the record attached to a new Mass generation"), Second != First && Living->FindEmbodiedActor(Second) == Body)) return false;
+    FMythicCondition Rebound;
+    if (!Rebound.Capture(*ASC) || !TestEqual(TEXT("one status survives link teardown"), Rebound.Statuses.Num(), 1)) return false;
+    TestTrue(TEXT("the original typed caster, incident and phase survived without its ASC"),
+             Rebound.Statuses[0].Source == SourceId && Rebound.Statuses[0].Rolls.IncidentId == Applied.Statuses[0].Rolls.IncidentId
+             && Rebound.Statuses[0].FirstPulse == Applied.Statuses[0].FirstPulse);
+    auto *Returned = Fixture.Acquire(Rival);
+    if (!Living->ActivateEmbodiedActor(Rival, Returned) || !Registry->ApplyStatusEffect(ASC, Poison, Returned, Returned)) return false;
+    if (!Rebound.Capture(*ASC) || !TestEqual(TEXT("the same caster refreshed its existing group"), Rebound.Statuses.Num(), 1)) return false;
+    TestEqual(TEXT("the same source owns both stacks"), Rebound.Statuses[0].Stacks, 2);
+    Body->OnReturnedToPool();
+    Body->Destroy();
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusSourcePoolTest, "Mythic.Values.Status.SourceFollowsEntity",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 

@@ -146,6 +146,9 @@ public:
             if (Registry) {
                 Test->TestTrue(TEXT("runtime and placed NPCs use canonical LivingWorld IDs in an active simulation"),
                     Registry->ContainsEntityIdentity(DirectId) && Registry->ContainsEntityIdentity(AuthoredId));
+                Test->TestTrue(TEXT("both startup paths bind a Mass condition"),
+                    Direct->GetBodyLink().IsSet() && Authored->GetBodyLink().IsSet()
+                    && Direct->GetBodyLink() != Authored->GetBodyLink());
             } else {
                 Test->TestEqual(TEXT("an isolated runtime body uses its runtime domain"), DirectId.GetDomain(), EMythicEntityDomain::Runtime);
                 Test->TestEqual(TEXT("an isolated placed body uses its authored domain"), AuthoredId.GetDomain(), EMythicEntityDomain::AuthoredWorld);

@@ -956,8 +956,12 @@ bool UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(
     if (Actor->IsParkedInPool()) return true;
     auto *Active = FindEmbodiedActor(Entity);
     if (Active && Active != Actor) return false;
-    const auto *CurrentASC = Cast<UMythicAbilitySystemComponent>(Actor->GetAbilitySystemComponent());
+    auto *CurrentASC = Cast<UMythicAbilitySystemComponent>(Actor->GetAbilitySystemComponent());
     if (CurrentASC && CurrentASC->IsConditionTransitionActive()) return false;
+    if (CurrentASC && Mode == EMythicBodyRelease::Detach) {
+        CurrentASC->SettleDepartingCondition();
+        if (!IsValid(Actor) || FindEmbodiedActor(Entity) != Actor) return false;
+    }
     const auto *Presentation = Actor->GetEntityPresentationComponent_Implementation();
     if (!Active && Presentation && Presentation->GetPublicIdentitySnapshot().IsActive()) return false;
     const FMythicEntityId Expected = Actor->GetNPCDataRef().EntityId;
@@ -977,6 +981,10 @@ bool UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(
         auto *Row = FindBodyCondition(*GetWorld(), Entity, Expected);
         if (!Row || Row->StatusSpill != INDEX_NONE || FindEmbodiedActor(Entity) != Actor || !LivingBodyASC(*Actor, Expected)) return false;
         StoreBodyCondition(Entity, *Row, MoveTemp(Saved));
+    }
+    if (Mode == EMythicBodyRelease::Detach) {
+        UnregisterEmbodiedActor(Entity);
+        return true;
     }
     if (Mode == EMythicBodyRelease::RememberPose) {
         if (auto *Creature = Cast<AMythicCreatureCharacter>(Actor)) {
@@ -1131,7 +1139,15 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
         return EMythicEntityRetirementResult::RejectedInvalid;
     }
 
+    const auto DropDetached = [&] {
+        if (DetachedConditions.BySubject.Contains(EntityId)) {
+            FMythicCondition Retired;
+            DetachedConditions.Take(EntityId, Retired);
+            CancelConditionDeadline(EntityId);
+        }
+    };
     if (PersistentNPCRegistry->IsPermaDead(EntityId)) {
+        DropDetached();
         return EMythicEntityRetirementResult::Tombstoned;
     }
 
@@ -1166,9 +1182,9 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
         }
     }
 
-    return PersistentNPCRegistry->ReleaseUnreferencedEntityIdentity(EntityId)
-               ? EMythicEntityRetirementResult::Retired
-               : EMythicEntityRetirementResult::RejectedInvalid;
+    if (!PersistentNPCRegistry->ReleaseUnreferencedEntityIdentity(EntityId)) return EMythicEntityRetirementResult::RejectedInvalid;
+    DropDetached();
+    return EMythicEntityRetirementResult::Retired;
 }
 
 void UMythicLivingWorldSubsystem::PreloadResidentPossessions() {
@@ -1676,6 +1692,12 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
     for (const TPair<FMassEntityHandle,
                      TWeakObjectPtr<AMythicNPCCharacter>> &Pair :
          EmbodiedSnapshot) {
+        // Placed actors own their link and survive the barrier. A transient direct spawn has no new-world placement.
+        if (auto *Linked = Pair.Value.Get(); Linked && Linked->GetBodyLink() == Pair.Key) {
+            Linked->ReleaseLinkedBody(true);
+            if (!Linked->bDirectAuthoredBodyActive) Linked->Destroy();
+            continue;
+        }
         // A restore discards the old timeline. A body whose inventory cannot retire must never enter the pool.
         if (!ReleaseEmbodiedActor(Pair.Key, Pair.Value.Get(), EMythicBodyRelease::DiscardTimeline) && Pair.Value.IsValid()) {
             Pair.Value->Destroy();

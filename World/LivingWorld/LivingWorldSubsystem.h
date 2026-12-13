@@ -25,7 +25,7 @@ enum class EMythicEntityRetirementResult : uint8 {
     Retired,
 };
 
-enum class EMythicBodyRelease : uint8 { Return, RememberPose, DiscardTimeline };
+enum class EMythicBodyRelease : uint8 { Return, RememberPose, DiscardTimeline, Detach };
 
 class AMythicPlayerState;
 struct FMassEntityView;
@@ -155,6 +155,8 @@ public:
     /** Is the living world system initialized and running? */
     UFUNCTION(BlueprintCallable, Category = "Living World")
     bool IsSystemActive() const;
+    /** The replacement registry is available during restore before the simulation thread restarts. */
+    bool CanBindIdentity(const UWorld *World) const { return World && SimulationWorld.Get() == World && PersistentNPCRegistry != nullptr; }
 
     DECLARE_MULTICAST_DELEGATE(FMythicOnWorldSimCommitted);
     FMythicOnWorldSimCommitted OnWorldSimCommitted;

@@ -29,6 +29,7 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "Net/UnrealNetwork.h"
 #include "MassEntitySubsystem.h"
+#include "MassCommandBuffer.h"
 #include "MassEntityView.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -860,7 +861,7 @@ void AMythicNPCCharacter::SeedAttributesFromData() {
 }
 
 void AMythicNPCCharacter::OnReturnedToPool() {
-    if (!HasAuthority()) {
+    if (!HasAuthority() || !ReleaseLinkedBody(false)) {
         return;
     }
     if (!RetireResidentInventory()) return;
@@ -996,6 +997,69 @@ void AMythicNPCCharacter::PrepareForEmbodiment() {
     SetActorHiddenInGame(true);
     SetActorEnableCollision(false);
     SetActorTickEnabled(false);
+}
+
+bool AMythicNPCCharacter::ActivatePreparedEmbodiment() {
+    if (!HasAuthority() || bMassEmbodimentSpawn || BodyLink.IsSet() || !EntityPresentationComponent) return false;
+    const auto Prepared = EntityPresentationComponent->GetAuthorityEntityId();
+    if (!Prepared.IsValid() || (NPCData.EntityId.IsValid() && Prepared != NPCData.EntityId)) return false;
+    NPCData.EntityId = Prepared;
+    auto *Game = GetGameInstance();
+    auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    if (!Living || !Living->CanBindIdentity(GetWorld())) return ActivatePreparedEmbodiment(nullptr);
+    const auto *Registry = Living->GetPersistentNPCRegistry();
+    const auto *Record = Registry ? Registry->FindIdentityRecord(NPCData.EntityId) : nullptr;
+    const auto *Grid = Living->GetTerritoryGrid();
+    if (!Record || Record->IsPermaDead() || !Grid) return false;
+    FMythicIdentityFragment Identity;
+    Identity.EntityId = NPCData.EntityId;
+    Identity.NameSeed = Record->NameSeed;
+    Identity.Cell = Grid->WorldToCell(GetActorLocation());
+    if (CognitiveBrain) Identity.Faction = CognitiveBrain->GetFaction();
+    return ActivateLinkedBody(Identity);
+}
+
+bool AMythicNPCCharacter::ActivateLinkedBody(const FMythicIdentityFragment &Identity) {
+    if (!HasAuthority() || BodyLink.IsSet() || !Identity.EntityId.IsValid() || Identity.EntityId != NPCData.EntityId) return false;
+    auto *World = GetWorld();
+    auto *Mass = UWorld::GetSubsystem<UMassEntitySubsystem>(World);
+    auto *Game = GetGameInstance();
+    auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    if (!Mass || !Living || Living->GetWorld() != World) return false;
+    auto &Manager = Mass->GetMutableEntityManager();
+    if (Manager.RequiresDeferredCommands()) return false;
+    const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
+    BodyLink = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
+    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(BodyLink) = Identity;
+    if (CognitiveBrain) CognitiveBrain->BindSourceEntity(BodyLink);
+    if (Living->ActivateEmbodiedActor(BodyLink, this)) return true;
+    ReleaseLinkedBody(true);
+    return false;
+}
+
+bool AMythicNPCCharacter::ReleaseLinkedBody(bool bDiscard) {
+    if (!BodyLink.IsSet()) return true;
+    auto *World = GetWorld();
+    auto *Game = GetGameInstance();
+    auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto Link = BodyLink;
+    if (Living && Living->GetWorld() == World && Living->FindEmbodiedActor(Link) == this) {
+        if (bDiscard || !World || World->bIsTearingDown) Living->UnregisterEmbodiedActor(Link);
+        else if (!Living->ReleaseEmbodiedActor(Link, this, EMythicBodyRelease::Detach)) return false;
+    }
+    // GAS can end the actor while settling a queued hit.
+    if (BodyLink != Link) return true;
+    BodyLink.Reset();
+    if (CognitiveBrain && CognitiveBrain->GetSourceEntity() == Link) CognitiveBrain->BindSourceEntity({});
+    auto *Mass = UWorld::GetSubsystem<UMassEntitySubsystem>(World);
+    if (Mass && !World->bIsTearingDown) {
+        auto &Manager = Mass->GetMutableEntityManager();
+        if (Manager.IsEntityValid(Link)) {
+            if (Manager.RequiresDeferredCommands()) Manager.Defer().DestroyEntity(Link);
+            else Manager.DestroyEntity(Link);
+        }
+    }
+    return true;
 }
 
 bool AMythicNPCCharacter::RestorePreparedCondition(const FMythicCondition &Condition) {
@@ -1569,6 +1633,8 @@ void AMythicNPCCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason) {
         AttackEnded.Reset();
     }
     if (HasAuthority()) {
+        // A streamed level can remove the actor before its spawner receives EndPlay.
+        if (!ReleaseLinkedBody(false)) ReleaseLinkedBody(true);
         if (bMassEmbodimentSpawn && EndPlayReason == EEndPlayReason::Destroyed) {
             if (AController *Retained = PooledController.Get()) {
                 PooledController.Reset();
@@ -1696,7 +1762,7 @@ void AMythicNPCCharacter::TryActivateDirectEntityPresentation() {
     const UGameInstance *GameInstance = GetGameInstance();
     const UMythicLivingWorldSubsystem *LivingWorld = GameInstance
         ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-    const bool bLivingWorldActive = LivingWorld && LivingWorld->IsSystemActive();
+    const bool bLivingWorldActive = LivingWorld && LivingWorld->CanBindIdentity(GetWorld());
     UMythicPersistentNPCRegistry *Registry = bLivingWorldActive
         ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
     if (bLivingWorldActive && !Registry) {
@@ -1779,6 +1845,11 @@ void AMythicNPCCharacter::RefreshDirectAuthoredLivingWorldBody() {
     if (CognitiveBrain) {
         CognitiveBrain->StopThinking();
     }
+    // The placed actor survives a world swap. Its effects and pending Clock handles belong to the previous world.
+    if (LifeComponent) LifeComponent->UninitializeFromAbilitySystem();
+    if (DefenseAttributes) DefenseAttributes->ClearBuildupDeadlines();
+    ResetCombatRuntimeStateToPristine();
+    InitializeASC();
     PresentationLifecycle = EPresentationLifecycle::AwaitingDirectFallback;
     TryActivateDirectEntityPresentation();
 }

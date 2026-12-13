@@ -2,7 +2,6 @@
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
 #include "Settings/MythicCombatSettings.h"
 
-#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -24,7 +23,6 @@
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "MassEntitySubsystem.h"
-#include "MassCommandBuffer.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
@@ -78,7 +76,7 @@ void AMythicDesignerSpawner::BeginPlay() {
 
 void AMythicDesignerSpawner::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     SnapshotLivingPlacements();
-    for (const auto& Pair : LiveEntityIds) ReleaseMassLink(Pair.Value);
+    WithdrawBodies(false);
     if (GetWorld()) {
         GetWorldTimerManager().ClearTimer(EvalTimerHandle);
     }
@@ -90,23 +88,28 @@ void AMythicDesignerSpawner::BeginLivingWorldRestore() {
         return;
     }
     StopEvaluation();
-    for (const auto& Pair : LiveEntityIds) ReleaseMassLink(Pair.Value);
-    for (const TWeakObjectPtr<AMythicNPCCharacter> &WeakNPC : LiveNPCs) {
+    WithdrawBodies(true);
+    RestoreCursor = 0;
+    CachedSpawnsEver = 0;
+    bCachedPermaDead = false;
+    CachedLastDeathTime = 0.0;
+}
+
+void AMythicDesignerSpawner::WithdrawBodies(bool bDiscard) {
+    // Settling an overdue status can enter death callbacks while the level is leaving.
+    TArray<TWeakObjectPtr<AMythicNPCCharacter>> Bodies = MoveTemp(LiveNPCs);
+    LiveEntityIds.Reset();
+    for (const auto &WeakNPC : Bodies) {
         if (AMythicNPCCharacter *NPC = WeakNPC.Get()) {
             NPC->OnEndPlay.RemoveDynamic(this, &ThisClass::OnDesignerNPCEndPlay);
             if (NPC->LifeComponent) {
                 NPC->LifeComponent->OnDeath.RemoveDynamic(
                     this, &AMythicDesignerSpawner::OnDesignerNPCDeath);
             }
-            NPC->Destroy();
+            NPC->ReleaseLinkedBody(bDiscard);
+            if (IsValid(NPC)) NPC->Destroy();
         }
     }
-    LiveNPCs.Reset();
-    LiveEntityIds.Reset();
-    RestoreCursor = 0;
-    CachedSpawnsEver = 0;
-    bCachedPermaDead = false;
-    CachedLastDeathTime = 0.0;
 }
 
 void AMythicDesignerSpawner::CompleteLivingWorldRestore() {
@@ -141,9 +144,9 @@ void AMythicDesignerSpawner::SnapshotLivingPlacements() const {
     for (const auto& Pair : LiveEntityIds) {
         if (const auto* NPC = Pair.Key.Get()) {
             Registry->RecordPlacement(DesignerId, Pair.Value, NPC->GetActorTransform());
-            const auto* Link = MassLinks.Find(Pair.Value);
-            if (Mass && Grid && Link && Mass->GetEntityManager().IsEntityValid(*Link)) {
-                auto& Identity = Mass->GetMutableEntityManager().GetFragmentDataChecked<FMythicIdentityFragment>(*Link);
+            const auto Link = NPC->GetBodyLink();
+            if (Mass && Grid && Link.IsSet() && Mass->GetEntityManager().IsEntityValid(Link)) {
+                auto& Identity = Mass->GetMutableEntityManager().GetFragmentDataChecked<FMythicIdentityFragment>(Link);
                 Identity.Cell = Grid->WorldToCell(NPC->GetActorLocation());
             }
         }
@@ -154,7 +157,6 @@ void AMythicDesignerSpawner::OnDesignerNPCEndPlay(AActor* Actor, EEndPlayReason:
     const auto Key = TWeakObjectPtr<AMythicNPCCharacter>(Cast<AMythicNPCCharacter>(Actor));
     FMythicEntityId Id;
     if (!LiveEntityIds.RemoveAndCopyValue(Key, Id)) return;
-    ReleaseMassLink(Id);
     LiveNPCs.RemoveSwap(Key);
     auto* LWS = GetLWS();
     auto* Registry = LWS ? LWS->GetDesignerSpawnerRegistry() : nullptr;
@@ -165,20 +167,6 @@ void AMythicDesignerSpawner::OnDesignerNPCEndPlay(AActor* Actor, EEndPlayReason:
         LWS->TryRetireEntityIdentity(Id);
     }
     if (HasActorBegunPlay() && !IsActorBeingDestroyed() && !GetWorld()->bIsTearingDown) CompleteLivingWorldRestore();
-}
-
-void AMythicDesignerSpawner::ReleaseMassLink(const FMythicEntityId& Id) {
-    FMassEntityHandle Link;
-    if (!MassLinks.RemoveAndCopyValue(Id, Link)) return;
-    if (auto* LWS = GetLWS()) LWS->UnregisterEmbodiedActor(Link);
-    if (GetWorld()->bIsTearingDown) return;
-    if (auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>()) {
-        auto& Manager = Mass->GetMutableEntityManager();
-        if (Manager.IsEntityValid(Link)) {
-            if (Manager.RequiresDeferredCommands()) Manager.Defer().DestroyEntity(Link);
-            else Manager.DestroyEntity(Link);
-        }
-    }
 }
 
 void AMythicDesignerSpawner::StopEvaluation() {
@@ -205,7 +193,6 @@ void AMythicDesignerSpawner::ReapLiveNPCs() {
         if (!LiveNPCs[i].IsValid()) {
             if (LWS && IdentityRegistry) {
                 if (const FMythicEntityId *EntityId = LiveEntityIds.Find(LiveNPCs[i])) {
-                    ReleaseMassLink(*EntityId);
                     LWS->TryRetireEntityIdentity(*EntityId);
                 }
             }
@@ -232,7 +219,7 @@ void AMythicDesignerSpawner::TickEvaluate() {
         for (int32 i = 0; i < FMath::Min(MaxSavedNPCChecksPerTick, State->Alive.Num()); ++i) {
             RestoreCursor %= State->Alive.Num();
             const auto Saved = State->Alive[RestoreCursor++];
-            if (!MassLinks.Contains(Saved.EntityId) && !LiveEntityIds.FindKey(Saved.EntityId)) {
+            if (!LiveEntityIds.FindKey(Saved.EntityId)) {
                 SpawnNPC(&Saved);
                 return;
             }
@@ -454,28 +441,16 @@ void AMythicDesignerSpawner::SpawnNPC(const FMythicDesignerLiveNPC* Saved) {
         if (!Saved) LWS->TryRetireEntityIdentity(EntityId);
         return;
     }
-    auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
-    if (!Mass) {
-        NPC->Destroy();
-        if (!Saved) LWS->TryRetireEntityIdentity(EntityId);
-        return;
-    }
-    auto &Manager = Mass->GetMutableEntityManager();
-    const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
-    const auto Link = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
-    auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Link);
+    FMythicIdentityFragment Identity;
     Identity.EntityId = EntityId;
     Identity.NameSeed = NameSeed;
     Identity.Faction.Index = FactionIndex;
     Identity.Cell = Cell;
-    if (auto *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>()) Brain->BindSourceEntity(Link);
-    if (!LWS->ActivateEmbodiedActor(Link, NPC)) {
-        if (Manager.IsEntityValid(Link)) Manager.DestroyEntity(Link);
+    if (!NPC->ActivateLinkedBody(Identity)) {
         if (IsValid(NPC)) NPC->Destroy();
         if (!Saved) LWS->TryRetireEntityIdentity(EntityId);
         return;
     }
-    MassLinks.Add(EntityId, Link);
 
     if (NPC->LifeComponent) {
         NPC->LifeComponent->OnDeath.AddDynamic(this, &AMythicDesignerSpawner::OnDesignerNPCDeath);
@@ -513,7 +488,7 @@ void AMythicDesignerSpawner::OnDesignerNPCDeath(AActor *DeadActor) {
         return Ptr == WeakDead || !Ptr.IsValid();
     });
     LiveEntityIds.Remove(WeakDead);
-    ReleaseMassLink(DeadEntityId);
+    if (DeadNPC) DeadNPC->ReleaseLinkedBody(true);
 
     const double Now = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
     CachedLastDeathTime = Now;

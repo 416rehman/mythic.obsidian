@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
-#include "Mass/EntityHandle.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerTypes.h"
 #include "MythicDesignerSpawner.generated.h"
@@ -108,7 +107,7 @@ private:
     bool AnyPlayerSatisfiesPlayerGate() const;
 
     void SpawnNPC(const FMythicDesignerLiveNPC* Saved = nullptr);
-    void ReleaseMassLink(const FMythicEntityId& Id);
+    void WithdrawBodies(bool bDiscard);
 
     UFUNCTION()
     void OnDesignerNPCDeath(AActor *DeadActor);
@@ -121,7 +120,6 @@ private:
     TArray<TWeakObjectPtr<AMythicNPCCharacter>> LiveNPCs;
 
     TMap<TWeakObjectPtr<AMythicNPCCharacter>, FMythicEntityId> LiveEntityIds;
-    TMap<FMythicEntityId, FMassEntityHandle> MassLinks;
 
     FTimerHandle EvalTimerHandle;
     int32 RestoreCursor = 0;

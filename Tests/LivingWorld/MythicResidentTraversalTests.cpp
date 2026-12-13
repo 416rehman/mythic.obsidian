@@ -31,6 +31,8 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
 
 namespace {
 struct FResidentViewWorld {
@@ -461,7 +463,13 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     if (!TestEqual(TEXT("The authored spawner created one person"), Spawner->GetLiveCount(), 1)) return false;
     TestTrue(TEXT("The authored body starts at the spawner's actual non-origin location"), Spawner->LiveNPCs[0]->GetActorLocation().Equals(Spawn.GetLocation(), 1.));
     const auto Id = Registry->Find(Key)->Alive[0].EntityId;
-    const auto FirstLink = Spawner->MassLinks.FindRef(Id);
+    const auto FirstLink = Spawner->LiveNPCs[0]->GetBodyLink();
+    auto *FirstASC = CastChecked<UMythicAbilitySystemComponent>(Spawner->LiveNPCs[0]->GetAbilitySystemComponent());
+    FMythicCondition Wound;
+    if (!Wound.Capture(*FirstASC)) return false;
+    Wound.Health.Value /= 2.f;
+    Wound.Needs.Hydration.Value /= 2.f;
+    if (!Wound.Restore(*FirstASC)) return false;
     TestTrue(TEXT("Designer body and Mass source refer to the same canonical identity"),
         Manager.IsEntityValid(FirstLink) && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(FirstLink).EntityId == Id
         && Living->FindEmbodiedActor(FirstLink) == Spawner->LiveNPCs[0].Get());
@@ -477,12 +485,15 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     Spawner->TickEvaluate();
     Spawner->TickEvaluate();
     if (!TestEqual(TEXT("The max-once spawner restored exactly one body"), Spawner->GetLiveCount(), 1)) return false;
-    const auto SecondLink = Spawner->MassLinks.FindRef(Id);
+    const auto SecondLink = Spawner->LiveNPCs[0]->GetBodyLink();
     const auto* State = Registry->Find(Key);
     if (!TestTrue(TEXT("The same person retained their actual placement and spawn count"),
         State && State->SpawnsEver == 1 && State->Alive.Num() == 1 && State->Alive[0].EntityId == Id && Manager.IsEntityValid(SecondLink)
         && Spawner->LiveNPCs[0]->GetActorLocation().Equals(Moved, 1.) && Spawner->LiveNPCs[0]->GetNPCDataRef().EntityId == Id)) return false;
     auto* StreamedNPC = Spawner->LiveNPCs[0].Get();
+    FMythicCondition Reloaded;
+    if (!Reloaded.Capture(*CastChecked<UMythicAbilitySystemComponent>(StreamedNPC->GetAbilitySystemComponent()))) return false;
+    TestEqual(TEXT("the world restore kept the authored wound"), Reloaded.Health.Value, Wound.Health.Value, UE_KINDA_SMALL_NUMBER);
     if (!StreamedNPC->HasActorBegunPlay()) StreamedNPC->DispatchBeginPlay();
     StreamedNPC->RouteEndPlay(EEndPlayReason::RemovedFromWorld);
     StreamedNPC->Destroy();
@@ -494,6 +505,10 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     auto* NPC = Spawner->LiveNPCs[0].Get();
     NPC->InitializeASC();
     auto* AbilitySystem = NPC->GetAbilitySystemComponent();
+    FMythicCondition Rebound;
+    if (!Rebound.Capture(*CastChecked<UMythicAbilitySystemComponent>(AbilitySystem))) return false;
+    TestEqual(TEXT("streaming preserved the same wound"), Rebound.Health.Value, Reloaded.Health.Value, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("streaming preserved hydration"), Rebound.Needs.Hydration.Value, Reloaded.Needs.Hydration.Value, UE_KINDA_SMALL_NUMBER);
     if (!TestNotNull(TEXT("The restored NPC owns its ability system"), AbilitySystem)) return false;
     FGameplayEventData Death;
     Death.EventTag = GAS_EVENT_DEATH;

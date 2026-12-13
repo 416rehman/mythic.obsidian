@@ -7,6 +7,7 @@
 #include "GameplayTagContainer.h"
 #include "Abilities/GameplayAbilityTypes.h"
 #include "MythicNPCData.h"
+#include "Mass/EntityHandle.h"
 #include "Player/MythicCharacter.h"
 #include "Interaction/IMythicInteractable.h"
 #include "Interaction/ContextActions/MythicContextActionProvider.h"
@@ -39,7 +40,6 @@ class UMythicEntityPresentationComponent;
 class UMythicContextActionDefinition;
 class UMythicAppearanceRenderer;
 class UAttackFragment;
-struct FMassEntityHandle;
 struct FMassEntityView;
 class UMythicLivingWorldSubsystem;
 
@@ -552,9 +552,9 @@ public:
     /** Keeps a reused Mass body hidden/unregistered while restoring runtime components for its next logical entity. */
     void PrepareForEmbodiment();
 
-    /** Activates the fully initialized presentation and reveals/collision-enables the body last; authority only. */
-    bool RestorePreparedCondition(const FMythicCondition &Condition);
-    bool ActivatePreparedEmbodiment(const FMythicCondition *Condition = nullptr);
+    /** A placed or manager-owned body binds a Mass identity before publishing its presentation. */
+    bool ActivatePreparedEmbodiment();
+    FMassEntityHandle GetBodyLink() const { return BodyLink; }
     virtual EMythicNPCBodyStatus GetPreparedBodyStatus() const;
     bool IsBodyReadyForLocalPresentation() const;
     void GetBodyMeshes(TArray<USkeletalMeshComponent *> &Out) const;
@@ -612,6 +612,8 @@ public:
     virtual bool IsNetRelevantFor(const AActor* RealViewer, const AActor* ViewTarget, const FVector& SrcLocation) const override;
 
     friend class UMythicNPCManager;
+    friend class AMythicDesignerSpawner;
+    friend class UMythicLivingWorldSubsystem;
     friend struct FMythicDirectEntityPresentationTestAccess;
 
 private:
@@ -639,6 +641,11 @@ private:
 
     bool bAmbientBodyRecipeInvalid = false;
     bool bDirectAuthoredBodyActive = false;
+    FMassEntityHandle BodyLink;
+    bool ActivateLinkedBody(const FMythicIdentityFragment &Identity);
+    bool ReleaseLinkedBody(bool bDiscard);
+    bool RestorePreparedCondition(const FMythicCondition &Condition);
+    bool ActivatePreparedEmbodiment(const FMythicCondition *Condition);
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicInventoryComponent> ResidentInventory;

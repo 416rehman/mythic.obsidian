@@ -111,6 +111,7 @@ void UMythicNPCManager::ResetForLivingWorldRestore() {
     check(IsInGameThread());
     for (const TPair<FGuid, AMythicNPCCharacter *> &Pair : ActiveNPCs) {
         if (AMythicNPCCharacter *NPC = Pair.Value; IsValid(NPC)) {
+            NPC->ReleaseLinkedBody(true);
             NPC->OnReturnedToPool();
             NPCCharacterPool.FindOrAdd(NPC->GetClass()).NPCs.Add(NPC);
         }
@@ -127,6 +128,7 @@ void UMythicNPCManager::ReturnToPool(AMythicNPCCharacter *NPC, bool bShouldCache
         return;
     }
 
+    if (!NPC->ReleaseLinkedBody(false)) return;
     const FGuid NPCId = NPC->GetNPCId();
     const FMythicEntityId EntityId = NPC->GetNPCDataRef().EntityId;
 

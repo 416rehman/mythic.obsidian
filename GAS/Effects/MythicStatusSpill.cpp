@@ -35,9 +35,11 @@ void UMythicStatusRegistry::RefreshSource(const FGameplayEffectSpec &Spec, const
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
     if (!Context || !Context->StatusSource.IsValid()) return;
     auto *Current = Context->GetOriginalInstigator();
-    if (IsValid(Current)) {
+    if (IsValid(Current) && Current->GetWorld() == &World && !Current->IsActorBeingDestroyed()) {
         if (const auto *NPC = Cast<AMythicNPCCharacter>(Current)) {
-            if (!NPC->IsParkedInPool() && NPC->GetNPCDataRef().EntityId == Context->StatusSource) return;
+            const auto *Presentation = NPC->GetEntityPresentationComponent_Implementation();
+            if (Presentation && !NPC->IsParkedInPool() && NPC->GetNPCDataRef().EntityId == Context->StatusSource
+                && Presentation->GetAuthorityEntityId() == Context->StatusSource) return;
         } else if (MythicCombat::FIncidents::Identify(*Current) == Context->StatusSource) {
             return;
         }
@@ -112,7 +114,10 @@ bool UMythicStatusRegistry::ResumeGroup(UMythicAbilitySystemComponent &ASC, cons
         || (Effect->StackLimitCount > 0 && Group.Stacks > Effect->StackLimitCount)
         || !FMath::IsFinite(Remaining) || Remaining <= 0. || !FMath::IsFinite(Delay) || Delay < 0.) return false;
 
-    AActor *Source = Group.Source.IsValid() ? FindStatusSource(*World, Group.Source)
+    // The target can be its own source before its prepared body publishes a new presentation.
+    AActor *Target = ASC.GetAvatarActor();
+    const bool bSelf = Group.Source.IsValid() && Target && MythicCombat::FIncidents::Identify(*Target) == Group.Source;
+    AActor *Source = bSelf ? Target : Group.Source.IsValid() ? FindStatusSource(*World, Group.Source)
         : Group.bWorldSource ? World->GetGameState() : Cast<AActor>(Group.LocalSource.ResolveObjectPtr());
     if (Source && Source->GetWorld() != World) Source = nullptr;
     auto *SourceASC = Source ? ResolveStatusEffectSourceASC(Source, &ASC) : nullptr;
