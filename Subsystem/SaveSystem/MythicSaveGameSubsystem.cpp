@@ -1456,7 +1456,8 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
             return;
         }
         UMythicLivingWorldSubsystem *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
-        if (!LivingWorld || !LivingWorld->PreflightLoadLivingWorld(Data.LivingWorldBlob, HarvestDiagnostic)) {
+        auto LivingFrame = LivingWorld ? LivingWorld->PrepareLivingWorld(Data.LivingWorldBlob, HarvestDiagnostic) : nullptr;
+        if (!LivingFrame) {
             UE_LOG(MythSaveLoad, Error,
                    TEXT("AsyncWorldLoadFinished: living world preflight failed (%s)"),
                    *HarvestDiagnostic.ToString());
@@ -1493,9 +1494,7 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
                    TEXT("AsyncWorldLoadFinished: a preflighted saved world actor domain failed installation"));
         }
 
-        FMemoryReader LWReader(Data.LivingWorldBlob, true);
-        LivingWorld->LoadLivingWorld(LWReader);
-        if (LWReader.IsError()) {
+        if (!LivingWorld->InstallLivingWorld(*LivingFrame)) {
             UE_LOG(MythSaveLoad, Fatal,
                    TEXT("AsyncWorldLoadFinished: a preflighted living world failed installation"));
         }

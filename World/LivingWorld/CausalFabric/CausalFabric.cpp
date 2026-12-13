@@ -752,7 +752,19 @@ void SerializeHistory(FArchive &Ar, MythicWorldRecord::FHistory &History, uint32
 }
 }
 
+struct FMythicWorldRecordRestore {
+    uint32 Capacity = 0;
+    MythicWorldRecord::FHistory History;
+    TArray<FMythicWorldEvent> Events;
+};
+
 void UMythicCausalFabric::Serialize(FArchive &Ar) {
+    FCheckpoint Pending;
+    SerializeCheckpoint(Ar, Pending);
+    if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+void UMythicCausalFabric::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
     if (!Ar.IsSaving() && !Ar.IsLoading()) {
         return;
     }
@@ -797,23 +809,28 @@ void UMythicCausalFabric::Serialize(FArchive &Ar) {
     if (Ar.IsError()) {
         return;
     }
-    if (!Publication) {
-        Initialize(static_cast<int32>(Capacity));
-    }
-    auto &Restored = Publication->BeginRestore(Capacity);
-    Restored.Newest = History.Through;
-    while (Restored.Newest < Newest) {
-        FMythicWorldEvent Event;
+    Pending = MakeShared<FMythicWorldRecordRestore>();
+    Pending->Capacity = Capacity;
+    Pending->Events.Reserve(Newest - History.Through);
+    for (uint32 Row = History.Through; Row < Newest; ++Row) {
+        auto &Event = Pending->Events.AddDefaulted_GetRef();
         SerializeWorldRecordEvent(Ar, Event);
         const bool bRetained = Event.Retention == EMythicRecordRetention::Summary || Event.Retention == EMythicRecordRetention::Hot;
-        if (Ar.IsError() || !bRetained || Event.ParentEventId > Restored.Newest || !FMath::IsFinite(Event.WorldTime) || Event.WorldTime < 0.0
+        if (Ar.IsError() || !bRetained || Event.ParentEventId > Row || !FMath::IsFinite(Event.WorldTime) || Event.WorldTime < 0.0
             || !FMath::IsFinite(Event.HealthLost) || Event.HealthLost < 0.
             || Event.ActionCategory >= EMythicActionCategory::COUNT || !FMath::IsFinite(Event.Significance)) {
             Ar.SetError();
             return;
         }
-        Publication->Append(Restored, Event);
     }
-    Publication->Restore(Restored, MoveTemp(History));
+    Pending->History = MoveTemp(History);
+}
+
+void UMythicCausalFabric::InstallCheckpoint(FCheckpoint &&Pending) {
+    if (!Publication) Initialize(static_cast<int32>(Pending->Capacity));
+    auto &Restored = Publication->BeginRestore(Pending->Capacity);
+    Restored.Newest = Pending->History.Through;
+    for (const auto &Event : Pending->Events) Publication->Append(Restored, Event);
+    Publication->Restore(Restored, MoveTemp(Pending->History));
     ResetIntake();
 }

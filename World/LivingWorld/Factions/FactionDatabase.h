@@ -514,6 +514,10 @@ public:
 
     virtual void Serialize(FArchive &Ar) override;
 
+    using FCheckpoint = FMythicFactionSnapshot;
+    void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
+    void InstallCheckpoint(FCheckpoint &&Pending);
+
 private:
     const FMythicFactionSnapshot &AdoptPublished() const;
     const FMythicFactionData *FindPublished(FMythicFactionId Id) const;

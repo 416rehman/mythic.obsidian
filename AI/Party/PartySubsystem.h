@@ -20,6 +20,8 @@ class AActor;
 struct FMythicMoralAction;
 struct FMythicBelief;
 
+class UMythicPersistentNPCRegistry;
+
 UCLASS()
 class MYTHIC_API UMythicPartySubsystem : public UWorldSubsystem {
     GENERATED_BODY()
@@ -86,6 +88,10 @@ public:
     static constexpr int32 SaveVersion = 5;
     virtual void Serialize(FArchive &Ar) override;
 
+    using FCheckpoint = TMap<FString, TArray<FMythicPartyMember>>;
+    void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending, const UMythicPersistentNPCRegistry *IdentityRegistry);
+    void InstallCheckpoint(FCheckpoint &&Pending);
+
 private:
     void OnDaytimeChanged(EDayTime PrevDayTime, EDayTime NewDayTime);
     TWeakObjectPtr<UMythicClockSubsystem> BoundClock;
@@ -124,7 +130,7 @@ private:
     int32 CompanionRebuildAttempts = 0;
 
 
-    TMap<FString, TArray<FMythicPartyMember>> PlayerParties;
+    FCheckpoint PlayerParties;
 
     // Reindex after structural edits to PlayerParties. This index owns neither actors nor copies of keys.
     struct FCompanionBinding {

@@ -90,6 +90,16 @@ bool FMythicLivingWorldOwnerDeclarations::RunTest(const FString &Parameters) {
             Edit.Seek(Epoch);
             Edit << SavedTime;
         }
+        // Valid outer framing and a supported version must never conceal an unread byte inside any section.
+        auto Extra = Checkpoint.Bytes;
+        Extra.Insert(uint8(0), static_cast<int32>(Payload + Header.Bytes));
+        FMemoryWriter Extend(Extra, true);
+        Extend.Seek(Start);
+        auto Larger = Header;
+        ++Larger.Bytes;
+        Larger.Serialize(Extend);
+        TestFalse(TEXT("every owner consumes its exact payload"), Checkpoint.Living->PreflightLoadLivingWorld(Extra, Diagnostic));
+        TestTrue(TEXT("rejected data leaves the worker active"), Checkpoint.Living->IsSystemActive());
         Reader.Seek(Payload + Header.Bytes);
     }
     TestTrue(TEXT("the final frame accounts for the entire world"), Reader.AtEnd() && !Reader.IsError() && !Edit.IsError());
@@ -130,6 +140,14 @@ bool FMythicLivingWorldSectionRoundTrip::RunTest(const FString &Parameters) {
     TestEqual(TEXT("preflight and live owners together consume the whole checkpoint"), Complete.Tell(), int64(Checkpoint.Bytes.Num()));
     TestEqual(TEXT("the complete checkpoint restores the saved epoch"), Checkpoint.Clock->GetWorldTime(), SavedTime);
     TestTrue(TEXT("the complete checkpoint restores pause"), Checkpoint.Clock->IsPaused());
+
+    auto Prepared = Checkpoint.Living->PrepareLivingWorld(Checkpoint.Bytes, Diagnostic);
+    if (!TestTrue(TEXT("the complete world stages before publication"), Prepared.IsValid())) return false;
+    Checkpoint.Bytes.Reset();
+    Checkpoint.Clock->Restore(LiveTime, false);
+    TestTrue(TEXT("publication needs no original bytes"), Checkpoint.Living->InstallLivingWorld(*Prepared));
+    TestEqual(TEXT("the staged Clock installs exactly once"), Checkpoint.Clock->GetWorldTime(), SavedTime);
+    TestFalse(TEXT("a consumed plan cannot reapply its receipts"), Checkpoint.Living->InstallLivingWorld(*Prepared));
     return true;
 }
 #endif

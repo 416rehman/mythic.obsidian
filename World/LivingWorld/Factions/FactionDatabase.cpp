@@ -359,6 +359,12 @@ int32 UMythicFactionDatabase::ClearUnrestorableLeaderReferences(
 }
 
 void UMythicFactionDatabase::Serialize(FArchive &Ar) {
+    FCheckpoint Pending;
+    SerializeCheckpoint(Ar, Pending);
+    if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+void UMythicFactionDatabase::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
     int32 Version = SaveVersion;
     Ar << Version;
     if (Ar.IsLoading() && Version != SaveVersion) {
@@ -366,8 +372,7 @@ void UMythicFactionDatabase::Serialize(FArchive &Ar) {
         return;
     }
 
-    FMythicFactionSnapshot Restored;
-    FMythicFactionSnapshot &State = Ar.IsLoading() ? Restored : Simulation;
+    FMythicFactionSnapshot &State = Ar.IsLoading() ? Pending : Simulation;
     int32 Count = State.Factions.Num();
     Ar << State.Capacity << Count;
 
@@ -390,6 +395,10 @@ void UMythicFactionDatabase::Serialize(FArchive &Ar) {
         uint8 StatusVal = static_cast<uint8>(F.Status);
         Ar << StatusVal;
         if (Ar.IsLoading()) {
+            if (StatusVal > static_cast<uint8>(EMythicFactionStatus::Dormant)) {
+                Ar.SetError();
+                return;
+            }
             F.Status = static_cast<EMythicFactionStatus>(StatusVal);
         }
 
@@ -433,18 +442,33 @@ void UMythicFactionDatabase::Serialize(FArchive &Ar) {
         Ar << F.DisapproveThreshold << F.CondemnThreshold << F.HostileThreshold;
         Ar << F.bOverrideFactionColor;
         Ar << F.FactionColor;
+        if (Ar.IsLoading()) {
+            for (int32 Index = 0; Index < ResourceTypeCount; ++Index) {
+                const auto Axis = static_cast<EMythicResourceType>(Index);
+                if (!FMath::IsFinite(F.Reserves.GetResource(Axis)) || !FMath::IsFinite(F.Supply.GetResource(Axis))
+                    || !FMath::IsFinite(F.Demand.GetResource(Axis)) || !FMath::IsFinite(F.Prices.GetResource(Axis))
+                    || !FMath::IsFinite(F.BaseProduction.GetResource(Axis))) {
+                    Ar.SetError();
+                    return;
+                }
+            }
+        }
     }
 
     for (EMythicFactionRelation &Relation : State.Relationships) {
         uint8 RelVal = static_cast<uint8>(Relation);
         Ar << RelVal;
         if (Ar.IsLoading()) {
+            if (RelVal > static_cast<uint8>(EMythicFactionRelation::Hostile)) {
+                Ar.SetError();
+                return;
+            }
             Relation = static_cast<EMythicFactionRelation>(RelVal);
         }
     }
+}
 
-    if (Ar.IsLoading() && !Ar.IsError()) {
-        Simulation = MoveTemp(Restored);
-        CommitWrites();
-    }
+void UMythicFactionDatabase::InstallCheckpoint(FCheckpoint &&Pending) {
+    Simulation = MoveTemp(Pending);
+    CommitWrites();
 }

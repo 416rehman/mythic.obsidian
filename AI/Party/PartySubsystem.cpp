@@ -818,6 +818,12 @@ void UMythicPartySubsystem::HandleCompanionBetrayal(const FString &PlayerKey, in
 }
 
 void UMythicPartySubsystem::Serialize(FArchive &Ar) {
+    FCheckpoint Pending;
+    SerializeCheckpoint(Ar, Pending, LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr);
+    if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+void UMythicPartySubsystem::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending, const UMythicPersistentNPCRegistry *IdentityRegistry) {
     int32 Version = SaveVersion;
     Ar << Version;
     if (Ar.IsLoading() && Version != SaveVersion) {
@@ -834,7 +840,7 @@ void UMythicPartySubsystem::Serialize(FArchive &Ar) {
     }
 
     if (Ar.IsLoading()) {
-        ResetParties(PartyCount);
+        Pending.Reserve(PartyCount);
     }
 
     if (Ar.IsSaving()) {
@@ -874,21 +880,15 @@ void UMythicPartySubsystem::Serialize(FArchive &Ar) {
         }
     }
     else {
-        const UMythicPersistentNPCRegistry *IdentityRegistry = LivingWorld
-            ? LivingWorld->GetPersistentNPCRegistry()
-            : nullptr;
-        TSet<FString> RestoredPlayerKeys;
         TSet<FMythicEntityId> RestoredEntityIds;
         for (int32 p = 0; p < PartyCount; ++p) {
             FString PlayerKey;
             Ar << PlayerKey;
 
-            if (PlayerKey.IsEmpty() || RestoredPlayerKeys.Contains(PlayerKey)) {
-                ResetParties();
+            if (PlayerKey.IsEmpty() || Pending.Contains(PlayerKey)) {
                 Ar.SetError();
                 return;
             }
-            RestoredPlayerKeys.Add(PlayerKey);
 
             int32 MemberCount = 0;
             Ar << MemberCount;
@@ -897,7 +897,7 @@ void UMythicPartySubsystem::Serialize(FArchive &Ar) {
                 return;
             }
 
-            TArray<FMythicPartyMember> &Party = PlayerParties.Add(PlayerKey);
+            TArray<FMythicPartyMember> &Party = Pending.Add(PlayerKey);
             Party.SetNum(MemberCount);
 
             for (int32 m = 0; m < MemberCount; ++m) {
@@ -910,12 +910,12 @@ void UMythicPartySubsystem::Serialize(FArchive &Ar) {
                 Ar << Member.CachedDisplayName;
 
                 SerializePartyEntityId(Ar, Member.PersistedEntityId);
-                if (!IdentityRegistry
-                    || !IdentityRegistry->ContainsEntityIdentity(
+                if (Ar.IsError() || !FMath::IsFinite(Member.LoyaltyScore)
+                    || !FMath::IsFinite(Member.BetrayalPressure) || !FMath::IsFinite(Member.JoinTime)
+                    || !IdentityRegistry || !IdentityRegistry->ContainsEntityIdentity(
                         Member.PersistedEntityId)
                     || IdentityRegistry->IsPermaDead(Member.PersistedEntityId)
                     || RestoredEntityIds.Contains(Member.PersistedEntityId)) {
-                    ResetParties();
                     Ar.SetError();
                     return;
                 }
@@ -942,10 +942,12 @@ void UMythicPartySubsystem::Serialize(FArchive &Ar) {
             }
         }
     }
+}
 
-    if (Ar.IsLoading()) {
-        RebindCompanionsAfterLoad();
-    }
+void UMythicPartySubsystem::InstallCheckpoint(FCheckpoint &&Pending) {
+    ResetParties();
+    PlayerParties = MoveTemp(Pending);
+    RebindCompanionsAfterLoad();
 }
 
 

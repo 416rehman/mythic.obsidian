@@ -61,6 +61,8 @@
 #include "Serialization/MemoryReader.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "Subsystem/SaveSystem/World/MythicWorldSections.h"
+#include "UObject/StrongObjectPtr.h"
+#include <type_traits>
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
 #include "VisualLogger/VisualLogger.h"
 #include "EngineUtils.h"
@@ -1283,20 +1285,6 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
         return;
     }
 
-    // Recognition is embodiment-scoped and must be revoked before any canonical mapping changes underneath it.
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator();
-         It; ++It) {
-        APlayerController *Controller = It->Get();
-        AMythicPlayerState *PlayerState = Controller
-            ? Controller->GetPlayerState<AMythicPlayerState>()
-            : nullptr;
-        if (UMythicEntityViewerKnowledgeComponent *Knowledge = PlayerState
-                ? PlayerState->GetEntityViewerKnowledgeComponent()
-                : nullptr) {
-            Knowledge->AuthorityClearRecognitionBindings();
-        }
-    }
-
     for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
         It->BeginLivingWorldRestore();
     }
@@ -1397,34 +1385,6 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
         }
     }
 
-    // Character persistence may have restored dossiers before the LivingWorld blob. Reassert sticky ownership now
-    // that the replacement identity registry is installed.
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator();
-         It; ++It) {
-        APlayerController *Controller = It->Get();
-        AMythicPlayerState *PlayerState = Controller
-            ? Controller->GetPlayerState<AMythicPlayerState>()
-            : nullptr;
-        const UMythicEntityViewerKnowledgeComponent *Knowledge = PlayerState
-            ? PlayerState->GetEntityViewerKnowledgeComponent()
-            : nullptr;
-        if (!Knowledge) {
-            continue;
-        }
-        for (const FMythicEntityLearnedDossier &Dossier :
-             Knowledge->GetLearnedDossiersForSave()) {
-            if (Dossier.EntityId.GetDomain()
-                    == EMythicEntityDomain::LivingWorld
-                && (!PersistentNPCRegistry
-                    || !PersistentNPCRegistry->MarkRetainedByLearnedDossier(
-                        Dossier.EntityId))) {
-                UE_LOG(LogMythLivingWorld, Error,
-                       TEXT("LivingWorld restore rejected a learned dossier whose canonical entity is absent from the matching world snapshot."));
-                return false;
-            }
-        }
-    }
-
     // Keep offices and shops attached to people with a saved reconstruction source.
     TSet<FMythicEntityId> RestorableLogicalIdentities;
     const UMythicPartySubsystem *Party =
@@ -1505,24 +1465,66 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     bool VisitSections(Visitor &&Visit) {
         auto *World = Living.SimulationWorld.Get();
         return World && World->GetNetMode() != NM_Client && Living.WeatherSimulation
-            && Visit(EId::Clock, &Epoch)
-            && Visit(EId::Weather, &Weather)
-            && Visit(EId::WorldRecord, Living.CausalFabric.Get())
-            && Visit(EId::Factions, Living.FactionDB.Get())
-            && Visit(EId::Territory, Living.TerritoryGrid.Get())
-            && Visit(EId::Schemes, Living.SchemeEngine.Get())
-            && Visit(EId::Identity, Living.PersistentNPCRegistry.Get())
-            && Visit(EId::Settlements, Living.SettlementRegistry.Get())
-            && Visit(EId::Party, World->GetSubsystem<UMythicPartySubsystem>())
-            && Visit(EId::Placements, Living.DesignerSpawnerRegistry.Get())
-            && Visit(EId::PlayerEconomy, &PlayerEconomy);
+            && Visit(EId::Clock, &Epoch, Epoch)
+            && Visit(EId::Weather, &Weather, Weather)
+            && Visit(EId::WorldRecord, Living.CausalFabric.Get(), Record)
+            && Visit(EId::Factions, Living.FactionDB.Get(), Factions)
+            && Visit(EId::Territory, Living.TerritoryGrid.Get(), Territory)
+            && Visit(EId::Schemes, Living.SchemeEngine.Get(), Schemes)
+            && Visit(EId::Identity, Living.PersistentNPCRegistry.Get(), Identity)
+            && Visit(EId::Settlements, Living.SettlementRegistry.Get(), Settlements)
+            && Visit(EId::Party, World->GetSubsystem<UMythicPartySubsystem>(), Party)
+            && Visit(EId::Placements, Living.DesignerSpawnerRegistry.Get(), Placements)
+            && Visit(EId::PlayerEconomy, &PlayerEconomy, PlayerEconomy);
+    }
+
+    template <typename T, typename Storage>
+    bool Stage(FMemoryReader &Ar, EId Id, T *Owner, Storage &Pending) {
+        if constexpr (std::is_same_v<T, Storage>) {
+            return Sections.Install(Ar, Id, &Pending);
+        } else if constexpr (std::is_same_v<T, UMythicPersistentNPCRegistry>) {
+            // Reuse Identity's complete validation and indexes while leaving live names and inventory bindings intact.
+            if (!Owner->CanReplaceCheckpoint()) return false;
+            Pending.Reset(NewObject<UMythicPersistentNPCRegistry>());
+            return Sections.Install(Ar, Id, Pending.Get());
+        } else {
+            return Sections.Decode(Ar, Id, [&] {
+                if constexpr (std::is_same_v<T, UMythicPartySubsystem>) {
+                    Owner->SerializeCheckpoint(Ar, Pending, Identity.Get());
+                } else {
+                    Owner->SerializeCheckpoint(Ar, Pending);
+                }
+            });
+        }
+    }
+
+    bool ValidateReferences() {
+        if (!Identity.IsValid()) return false;
+        for (const auto &Entry : Placements.ByEntity) {
+            const auto *Row = Identity->FindIdentityRecord(Entry.Key);
+            if (!Row || Row->Provenance != EMythicEntityIdentityProvenance::DesignerSpawner) return false;
+        }
+        // A joining controller may have received its character record before registering a pawn.
+        PreparedWorld = Living.SimulationWorld;
+        for (auto It = PreparedWorld->GetPlayerControllerIterator(); It; ++It) {
+            const auto *Controller = It->Get();
+            const auto *Player = Controller ? Controller->GetPlayerState<AMythicPlayerState>() : nullptr;
+            auto *Knowledge = Player ? Player->GetEntityViewerKnowledgeComponent() : nullptr;
+            if (!Knowledge) continue;
+            Viewers.Add(Knowledge);
+            for (const auto &Dossier : Knowledge->GetLearnedDossiersForSave()) {
+                if (Dossier.EntityId.GetDomain() == EMythicEntityDomain::LivingWorld
+                    && !Identity->MarkRetainedByLearnedDossier(Dossier.EntityId)) return false;
+            }
+        }
+        return true;
     }
 
     bool Write(FArchive &Ar) {
         int32 Version = FSections::LivingWorldSaveVersion;
         Ar << Version;
         int32 Written = 0;
-        return VisitSections([&Ar, &Written](EId Id, auto *Owner) {
+        return VisitSections([&Ar, &Written](EId Id, auto *Owner, auto &) {
             return static_cast<int32>(Id) == Written++ && FSections::Write(Ar, Id, Owner);
         }) && Written == FSections::Count;
     }
@@ -1533,20 +1535,22 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
         Ar << Version;
         if (Ar.IsError() || Version != FSections::LivingWorldSaveVersion) {
             OutDiagnostic = TEXT("UnsupportedLivingWorldVersion");
-        } else if (!VisitSections([this, &Ar](EId Id, const auto *Owner) {
+        } else if (!VisitSections([this, &Ar](EId Id, const auto *Owner, auto &) {
             return Sections.Inspect(Ar, Id, Owner);
         }) || !Sections.Complete(Ar)) {
             OutDiagnostic = TEXT("InvalidLivingWorldSection");
-        } else if (!Sections.Install(Ar, EId::Clock, &Epoch)
-            || !FMath::IsFinite(Epoch.WorldTime) || Epoch.WorldTime < 0.0
+        } else if (!VisitSections([this, &Ar](EId Id, auto *Owner, auto &Pending) {
+            return Stage(Ar, Id, Owner, Pending);
+        })) {
+            OutDiagnostic = TEXT("InvalidLivingWorldPayload");
+        } else if (!FMath::IsFinite(Epoch.WorldTime) || Epoch.WorldTime < 0.0
             || GetDefault<UMythicClockSettings>()->GetTimespan(Epoch.WorldTime) == FTimespan::MaxValue()
             || !FMath::IsFinite(Epoch.NextTick) || Epoch.NextTick < 0.0) {
             OutDiagnostic = TEXT("InvalidWorldTime");
-        } else if (!Sections.Install(Ar, EId::Weather, &Weather)) {
-            OutDiagnostic = TEXT("InvalidSavedWeather");
-        } else if (!Sections.Install(Ar, EId::PlayerEconomy, &PlayerEconomy)) {
-            OutDiagnostic = TEXT("InvalidSavedPlayerEconomy");
+        } else if (!ValidateReferences()) {
+            OutDiagnostic = TEXT("InvalidLivingWorldReferences");
         } else {
+            bReady = true;
             OutDiagnostic = NAME_None;
             return true;
         }
@@ -1554,16 +1558,33 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
         return false;
     }
 
-    bool Install(FMemoryReader &Ar) {
-        return VisitSections([this, &Ar](EId Id, auto *Owner) {
-            if (Id == EId::Clock || Id == EId::Weather || Id == EId::PlayerEconomy) return true;
-            if (!Sections.Install(Ar, Id, Owner)) return false;
-            // Settlement restore changed governors after the grid published its danger anchors.
+    bool Install() {
+        return VisitSections([this](EId Id, auto *Owner, auto &Pending) {
+            using T = std::remove_pointer_t<decltype(Owner)>;
+            using Storage = std::remove_reference_t<decltype(Pending)>;
+            if constexpr (std::is_same_v<T, UMythicPersistentNPCRegistry>) {
+                Owner->InstallCheckpoint(*Pending.Get());
+            } else if constexpr (!std::is_same_v<T, Storage>) {
+                Owner->InstallCheckpoint(MoveTemp(Pending));
+            }
+            // Settlement restore changes governors after the grid publishes its danger anchors.
             if (Id == EId::Settlements) Living.TerritoryGrid->CommitWrites();
             return true;
         });
     }
 
+    TWeakObjectPtr<UWorld> PreparedWorld;
+    TArray<TWeakObjectPtr<UMythicEntityViewerKnowledgeComponent>> Viewers;
+    const uint64 PreparedAt = GFrameCounter;
+    bool bReady = false;
+    UMythicCausalFabric::FCheckpoint Record;
+    UMythicFactionDatabase::FCheckpoint Factions;
+    UMythicTerritoryGrid::FCheckpoint Territory;
+    UMythicSchemeEngine::FCheckpoint Schemes;
+    TStrongObjectPtr<UMythicPersistentNPCRegistry> Identity;
+    UMythicSettlementRegistry::FCheckpoint Settlements;
+    UMythicPartySubsystem::FCheckpoint Party;
+    UMythicDesignerSpawnerRegistry::FCheckpoint Placements;
     const UMythicLivingWorldSubsystem &Living;
     FSimulationEpoch Epoch;
     FMythicWeatherSimulation::FCheckpoint Weather;
@@ -1605,53 +1626,57 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
 }
 
 void UMythicLivingWorldSubsystem::LoadLivingWorld(FMemoryReader &Ar) {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_Load);
-
     FName Diagnostic;
     FSaveFrame Frame(*this);
     if (!Frame.Preflight(Ar, Diagnostic)) {
         UE_LOG(LogMythLivingWorld, Error, TEXT("Living World load refused: %s"), *Diagnostic.ToString());
         return;
     }
+    if (!InstallLivingWorld(Frame)) Ar.SetError();
+}
 
+TSharedPtr<UMythicLivingWorldSubsystem::FSaveFrame> UMythicLivingWorldSubsystem::PrepareLivingWorld(
+    const TArray<uint8> &Blob, FName &OutDiagnostic) const {
+    FMemoryReader Reader(Blob, true);
+    auto Frame = MakeShared<FSaveFrame>(*this);
+    if (!Frame->Preflight(Reader, OutDiagnostic)) return nullptr;
+    return Frame;
+}
+
+bool UMythicLivingWorldSubsystem::InstallLivingWorld(FSaveFrame &Frame) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_Load);
     auto *Clock = SimulationWorld.IsValid() ? SimulationWorld->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-    if (!Clock || !WeatherSimulation) {
-        Ar.SetError();
-        return;
-    }
+    if (!Clock || !WeatherSimulation || !Frame.bReady || &Frame.Living != this
+        || Frame.PreparedWorld != SimulationWorld || Frame.PreparedAt != GFrameCounter
+        || !PersistentNPCRegistry->CanReplaceCheckpoint()) return false;
+    Frame.bReady = false;
     const bool bRestartSimulation = SimThread.IsValid() && SimThread->IsRunning();
     StopSimulation();
+    // Revoke recognition before any canonical mapping changes under a viewer.
+    for (const auto &Viewer : Frame.Viewers) {
+        if (auto *Knowledge = Viewer.Get()) Knowledge->AuthorityClearRecognitionBindings();
+    }
     BeginEntityIdentityRestoreBarrier();
     Clock->Restore(Frame.Epoch.WorldTime, Frame.Epoch.bPaused);
     WeatherSimulation->Restore(Frame.Weather);
     if (!PlayerResourceDeltas) PlayerResourceDeltas = MakeUnique<FMythicPlayerResourceDeltas>();
     PlayerResourceDeltas->Install(Frame.PlayerEconomy);
-    if (Frame.Install(Ar) && CompleteEntityIdentityRestoreBarrier()) {
-        UE_LOG(LogMythLivingWorld, Log,
-               TEXT("Living World state loaded successfully."));
+    if (!Frame.Install() || !CompleteEntityIdentityRestoreBarrier()) {
+        UE_LOG(LogMythLivingWorld, Error, TEXT("Living World identity publication failed."));
+        return false;
     }
-    else {
-        Ar.SetError();
-        UE_LOG(LogMythLivingWorld, Error,
-               TEXT("Living World restore failed after entering the identity barrier; stale public mappings remain revoked."));
+    CausalFabric->BindWorld(GetWorld());
+    AdoptWeather();
+    if (auto *Chronicle = GetGameInstance()->GetSubsystem<UMythicWorldChronicleSubsystem>()) {
+        Chronicle->OnRecordRestored();
     }
-
-    if (!Ar.IsError()) {
-        CausalFabric->BindWorld(GetWorld());
-        AdoptWeather();
-        if (auto *Chronicle = GetGameInstance()->GetSubsystem<UMythicWorldChronicleSubsystem>()) {
-            Chronicle->OnRecordRestored();
-        }
-        if (bRestartSimulation) {
-            StartSimulation(Frame.Epoch.NextTick);
-        }
-    }
+    if (bRestartSimulation) StartSimulation(Frame.Epoch.NextTick);
+    UE_LOG(LogMythLivingWorld, Log, TEXT("Living World state loaded successfully."));
+    return true;
 }
 
 bool UMythicLivingWorldSubsystem::PreflightLoadLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const {
-    FMemoryReader Reader(Blob, true);
-    FSaveFrame Frame(*this);
-    return Frame.Preflight(Reader, OutDiagnostic);
+    return PrepareLivingWorld(Blob, OutDiagnostic).IsValid();
 }
 
 bool UMythicLivingWorldSubsystem::IsAnyFactionInFamine() const {

@@ -31,6 +31,12 @@ void UMythicDesignerSpawnerRegistry::RemoveLive(FName DesignerId, const FMythicE
 }
 
 void UMythicDesignerSpawnerRegistry::Serialize(FArchive& Ar) {
+    FCheckpoint Pending;
+    SerializeCheckpoint(Ar, Pending);
+    if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+void UMythicDesignerSpawnerRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
     int32 Version = SaveVersion;
     Ar << Version;
     int32 Count = States.Num();
@@ -63,8 +69,8 @@ void UMythicDesignerSpawnerRegistry::Serialize(FArchive& Ar) {
             if (Ar.IsError()) return;
         }
     } else if (Ar.IsLoading()) {
-        TMap<FName, FMythicDesignerSpawnerState> Loaded;
-        decltype(Owners) LoadedOwners;
+        auto &Loaded = Pending.BySpawner;
+        auto &LoadedOwners = Pending.ByEntity;
         for (int32 i = 0; i < Count; ++i) {
             FString Name;
             Ar << Name;
@@ -79,7 +85,10 @@ void UMythicDesignerSpawnerRegistry::Serialize(FArchive& Ar) {
                 LoadedOwners.Emplace(Row.EntityId, TPair<FName, int32>(Id, j));
             }
         }
-        States = MoveTemp(Loaded);
-        Owners = MoveTemp(LoadedOwners);
     }
+}
+
+void UMythicDesignerSpawnerRegistry::InstallCheckpoint(FCheckpoint &&Pending) {
+    States = MoveTemp(Pending.BySpawner);
+    Owners = MoveTemp(Pending.ByEntity);
 }

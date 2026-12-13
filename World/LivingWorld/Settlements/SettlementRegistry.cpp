@@ -425,6 +425,12 @@ void UMythicSettlementRegistry::SeedTerritoryFromSettlements(UMythicTerritoryGri
 }
 
 void UMythicSettlementRegistry::Serialize(FArchive &Ar) {
+    FCheckpoint Pending;
+    SerializeCheckpoint(Ar, Pending);
+    if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+void UMythicSettlementRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
     if (!Ar.IsSaving() && !Ar.IsLoading()) {
         Super::Serialize(Ar);
         return;
@@ -483,7 +489,7 @@ void UMythicSettlementRegistry::Serialize(FArchive &Ar) {
         return;
     }
 
-    TMap<FSettlementKey, FDetachedSettlement> Restored;
+    auto &Restored = Pending.ByCell;
     Restored.Reserve(Count);
     for (int32 Index = 0; Index < Count; ++Index) {
         FSettlementKey Key;
@@ -495,8 +501,11 @@ void UMythicSettlementRegistry::Serialize(FArchive &Ar) {
         }
         Restored.Add(Key, MoveTemp(Row));
     }
+}
 
+void UMythicSettlementRegistry::InstallCheckpoint(FCheckpoint &&Pending) {
     // Actors may register on either side of restore. Publish only after validating the entire section.
+    auto &Restored = Pending.ByCell;
     for (auto &Pair : Settlements) {
         auto &Data = Pair.Value;
         FDetachedSettlement Saved;

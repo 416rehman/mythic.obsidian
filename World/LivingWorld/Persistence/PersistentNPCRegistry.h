@@ -188,6 +188,8 @@ public:
     int32 GetDeathCount() const { return PermanentDeathCount; }
 
     virtual void Serialize(FArchive &Ar) override;
+    bool CanReplaceCheckpoint() const { return DeliveringPossessions.IsEmpty(); }
+    void InstallCheckpoint(UMythicPersistentNPCRegistry &Pending);
 
 private:
     static bool IsValidProvenance(EMythicEntityIdentityProvenance Provenance);

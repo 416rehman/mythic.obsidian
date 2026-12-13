@@ -101,6 +101,10 @@ public:
     static constexpr int32 SaveVersion = 3;
     virtual void Serialize(FArchive &Ar) override;
 
+    struct FCheckpoint;
+    void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
+    void InstallCheckpoint(FCheckpoint &&Pending);
+
 private:
     TMap<int32, FMythicSettlementData> Settlements;
 
@@ -138,6 +142,12 @@ private:
         int32 RuntimeId = INDEX_NONE;
     };
 
+public:
+    struct FCheckpoint {
+        TMap<FSettlementKey, FDetachedSettlement> ByCell;
+    };
+
+private:
     TMap<FSettlementKey, FDetachedSettlement> Detached;
     struct FShopState {
         FMythicEntityId Owner;

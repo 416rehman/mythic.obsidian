@@ -464,6 +464,12 @@ int32 UMythicSchemeEngine::GetActiveSchemeCount() const {
 }
 
 void UMythicSchemeEngine::Serialize(FArchive &Ar) {
+    FCheckpoint Pending;
+    SerializeCheckpoint(Ar, Pending);
+    if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+void UMythicSchemeEngine::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
     int32 Version = SaveVersion;
     Ar << Version;
     if (Ar.IsLoading() && Version != SaveVersion) {
@@ -477,7 +483,7 @@ void UMythicSchemeEngine::Serialize(FArchive &Ar) {
     int32 SchemeCount = ActiveSchemes.Num();
     Ar << SchemeCount;
 
-    TArray<FMythicScheme> Loaded;
+    auto &Loaded = Pending.Schemes;
     if (Ar.IsLoading()) {
         if (Ar.IsError() || SchemeCount < 0 || SchemeCount > MaxTotalSchemes) {
             Ar.SetError();
@@ -509,10 +515,19 @@ void UMythicSchemeEngine::Serialize(FArchive &Ar) {
         Ar << S.StartGameTime;
         Ar << S.TargetCell.X;
         Ar << S.TargetCell.Y;
+        if (Ar.IsLoading() && (TypeVal >= static_cast<uint8>(EMythicSchemeType::COUNT)
+            || StateVal > static_cast<uint8>(EMythicSchemeState::Discovered)
+            || !FMath::IsFinite(S.Progress) || !FMath::IsFinite(S.ProgressRate)
+            || !FMath::IsFinite(S.DetectionRisk) || !FMath::IsFinite(S.StartGameTime))) {
+            Ar.SetError();
+            return;
+        }
     }
-    if (Ar.IsLoading() && !Ar.IsError()) {
-        NextSchemeId = NextId;
-        ActiveSchemes = MoveTemp(Loaded);
-        PublishSchemes();
-    }
+    if (Ar.IsLoading()) Pending.Next = NextId;
+}
+
+void UMythicSchemeEngine::InstallCheckpoint(FCheckpoint &&Pending) {
+    NextSchemeId = Pending.Next;
+    ActiveSchemes = MoveTemp(Pending.Schemes);
+    PublishSchemes();
 }

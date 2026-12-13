@@ -214,6 +214,18 @@ public:
     static constexpr int32 SaveVersion = 2;
     virtual void Serialize(FArchive &Ar) override;
 
+    struct FCheckpoint {
+        int32 Width = 0;
+        int32 Height = 0;
+        float CellSize = 0.f;
+        FVector2D Origin = FVector2D::ZeroVector;
+        float Bleed = 0.f;
+        float Threshold = 0.f;
+        TArray<FMythicTerritoryCell> Cells;
+    };
+    void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
+    void InstallCheckpoint(FCheckpoint &&Pending);
+
 private:
     int32 Width = 0;
     int32 Height = 0;

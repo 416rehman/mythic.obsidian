@@ -101,6 +101,7 @@ struct FMythicWorldEventSummary {
 };
 
 struct FMythicWorldRecordPublication;
+struct FMythicWorldRecordRestore;
 struct FMythicWorldRecordIntake;
 
 /** Epoch changes on restore even if the replacement timeline has the same last event ID. */
@@ -202,6 +203,10 @@ public:
 
     static constexpr int32 SaveVersion = 5;
     virtual void Serialize(FArchive &Ar) override;
+
+    using FCheckpoint = TSharedPtr<FMythicWorldRecordRestore>;
+    void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
+    void InstallCheckpoint(FCheckpoint &&Pending);
 
 private:
     friend class FMythicWorldSimThread;

@@ -38,6 +38,13 @@ public:
     static constexpr int32 SaveVersion = 1;
     virtual void Serialize(FArchive &Ar) override;
 
+    struct FCheckpoint {
+        uint32 Next = 0;
+        TArray<FMythicScheme> Schemes;
+    };
+    void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
+    void InstallCheckpoint(FCheckpoint &&Pending);
+
 private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicClockSimEventReachesBeliefTest;

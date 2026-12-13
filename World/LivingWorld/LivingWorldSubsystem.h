@@ -249,9 +249,12 @@ public:
 
     void SaveLivingWorld(FArchive &Ar);
 
+    struct FSaveFrame;
+    TSharedPtr<FSaveFrame> PrepareLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const;
+    bool InstallLivingWorld(FSaveFrame &Frame);
     void LoadLivingWorld(class FMemoryReader &Ar);
 
-    /** Validate every registered frame and stage Clock and weather before any live domain changes. */
+    /** Validate every owner and cross-reference without changing live state. */
     bool PreflightLoadLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const;
 
 private:
@@ -263,7 +266,6 @@ private:
 #endif
     friend struct FMythicReserveInjectionProbe;
 
-    struct FSaveFrame;
     struct FSimulationEpoch {
         static constexpr int32 SaveVersion = 1;
         void Serialize(FArchive &Ar);

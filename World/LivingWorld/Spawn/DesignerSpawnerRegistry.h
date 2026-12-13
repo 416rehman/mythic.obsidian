@@ -38,6 +38,13 @@ public:
 
     virtual void Serialize(FArchive& Ar) override;
 
+    struct FCheckpoint {
+        TMap<FMythicEntityId, TPair<FName, int32>> ByEntity;
+        TMap<FName, FMythicDesignerSpawnerState> BySpawner;
+    };
+    void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
+    void InstallCheckpoint(FCheckpoint &&Pending);
+
 private:
     TMap<FMythicEntityId, TPair<FName, int32>> Owners;
     UPROPERTY()

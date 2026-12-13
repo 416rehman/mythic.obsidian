@@ -616,6 +616,12 @@ void UMythicTerritoryGrid::GetSimulatedFactionCells(FMythicFactionId Faction, in
 }
 
 void UMythicTerritoryGrid::Serialize(FArchive &Ar) {
+    FCheckpoint Pending;
+    SerializeCheckpoint(Ar, Pending);
+    if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+void UMythicTerritoryGrid::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
     int32 Version = SaveVersion;
     Ar << Version;
     if (Ar.IsLoading() && Version != SaveVersion) {
@@ -631,7 +637,7 @@ void UMythicTerritoryGrid::Serialize(FArchive &Ar) {
     float SavedThreshold = MinControlThreshold;
     Ar << SavedWidth << SavedHeight << SavedCellSize << SavedOrigin.X << SavedOrigin.Y << SavedBleed << SavedThreshold;
 
-    TArray<FMythicTerritoryCell> Restored;
+    auto &Restored = Pending.Cells;
     if (Ar.IsLoading()) {
         const int64 Total = static_cast<int64>(SavedWidth) * SavedHeight;
         const int64 Size = Ar.TotalSize();
@@ -662,13 +668,22 @@ void UMythicTerritoryGrid::Serialize(FArchive &Ar) {
     }
 
     if (Ar.IsLoading()) {
-        Width = SavedWidth;
-        Height = SavedHeight;
-        CellWorldSize = SavedCellSize;
-        WorldOrigin = SavedOrigin;
-        InfluenceBleedRate = SavedBleed;
-        MinControlThreshold = SavedThreshold;
-        WriteBuffer = MoveTemp(Restored);
-        RebuildGrid();
+        Pending.Width = SavedWidth;
+        Pending.Height = SavedHeight;
+        Pending.CellSize = SavedCellSize;
+        Pending.Origin = SavedOrigin;
+        Pending.Bleed = SavedBleed;
+        Pending.Threshold = SavedThreshold;
     }
+}
+
+void UMythicTerritoryGrid::InstallCheckpoint(FCheckpoint &&Pending) {
+    Width = Pending.Width;
+    Height = Pending.Height;
+    CellWorldSize = Pending.CellSize;
+    WorldOrigin = Pending.Origin;
+    InfluenceBleedRate = Pending.Bleed;
+    MinControlThreshold = Pending.Threshold;
+    WriteBuffer = MoveTemp(Pending.Cells);
+    RebuildGrid();
 }

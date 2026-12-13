@@ -438,6 +438,23 @@ bool UMythicPersistentNPCRegistry::SerializePossessions(FArchive &Ar) {
     return true;
 }
 
+void UMythicPersistentNPCRegistry::InstallCheckpoint(UMythicPersistentNPCRegistry &Pending) {
+    check(CanReplaceCheckpoint());
+    TemporaryNpcInventories.Reset();
+    IdentityRecords = MoveTemp(Pending.IdentityRecords);
+    IdentityRecordIndex = MoveTemp(Pending.IdentityRecordIndex);
+    PermanentDeathCount = Pending.PermanentDeathCount;
+    PersistentDeaths = MoveTemp(Pending.PersistentDeaths);
+    Residents = MoveTemp(Pending.Residents);
+    ResidentsByHome = MoveTemp(Pending.ResidentsByHome);
+    DeceasedResidentCount = Pending.DeceasedResidentCount;
+    PendingPossessions = MoveTemp(Pending.PendingPossessions);
+    PossessionOrder = MoveTemp(Pending.PossessionOrder);
+    NextPossession = Pending.NextPossession;
+    NextNameSeedSerial = Pending.NextNameSeedSerial;
+    NextIdentityAllocationSequence = Pending.NextIdentityAllocationSequence;
+}
+
 void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
     if (!Ar.IsSaving() && !Ar.IsLoading()) {
         Super::Serialize(Ar);
