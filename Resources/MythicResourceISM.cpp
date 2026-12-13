@@ -20,7 +20,6 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicResourceISM)
 
 namespace {
-const FName HarvestCollisionProfileName(TEXT("Destructible"));
 constexpr int32 MaxIdentityRefreshRetryAttempts = 8;
 constexpr float InitialIdentityRefreshRetrySeconds = 0.1F;
 constexpr float MaxIdentityRefreshRetrySeconds = 5.0F;
@@ -28,7 +27,7 @@ constexpr float RecoveryIdentityRefreshRetrySeconds = 30.0F;
 }
 
 UMythicResourceISM::UMythicResourceISM() {
-    SetCollisionProfileName(HarvestCollisionProfileName);
+    SetCollisionProfileName(GetDefault<UMythicLootSettings>()->HarvestCollisionProfile);
 }
 
 void UMythicResourceISM::BakeMissingAuthoredIdentities() {
@@ -1409,19 +1408,16 @@ EDataValidationResult UMythicResourceISM::IsDataValid(
             FirstIndexByNodeId.Add(NodeId, InstanceIndex);
         }
     }
-    if (GetCollisionProfileName() != HarvestCollisionProfileName
+    const auto *Settings = GetDefault<UMythicLootSettings>();
+    if (GetCollisionProfileName() != Settings->HarvestCollisionProfile
         || !CollisionEnabledHasQuery(GetHarvestCollisionModeForValidation())
         || GetCollisionObjectType() != ECC_Destructible) {
         Context.AddError(NSLOCTEXT(
             "MythicHarvest", "InvalidISMCollisionProfile",
-            "Resource ISM requires the Destructible collision profile, enabled query collision, and the Destructible object channel."));
+            "Use the harvest collision profile from Mythic Items with query collision and the Destructible object channel."));
         return EDataValidationResult::Invalid;
     }
-    const UMythicLootSettings *Settings =
-        GetDefault<UMythicLootSettings>();
-    if (!Settings
-        || GetCollisionResponseToChannel(
-               Settings->LineOfSightTraceChannel.GetValue()) != ECR_Block) {
+    if (GetCollisionResponseToChannel(Settings->LineOfSightTraceChannel.GetValue()) != ECR_Block) {
         Context.AddError(NSLOCTEXT(
             "MythicHarvest", "InvalidISMLineOfSightCollision",
             "Resource ISM must block the configured harvesting line-of-sight trace channel."));

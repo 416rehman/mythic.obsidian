@@ -35,6 +35,23 @@ bool UMythicLootSettings::TryClampHarvestWorkMultiplier(
 
 bool UMythicLootSettings::ValidateHarvest(TArray<FText> &OutErrors) const {
     const int32 InitialErrorCount = OutErrors.Num();
+    if (HarvestCollisionProfile.IsNone()) {
+        OutErrors.Add(LOCTEXT("MissingHarvestCollisionProfile", "Choose a collision profile for harvest providers."));
+    }
+#if WITH_EDITORONLY_DATA
+    TSet<FName> GraphNames;
+    for (const FSoftObjectPath &Path : PersistedHarvestGraphs) {
+        const FName Name = Path.GetAssetFName();
+        if (!Path.IsAsset() || Name.IsNone() || GraphNames.Contains(Name)) {
+            OutErrors.Add(LOCTEXT("InvalidHarvestGraph", "Choose harvest graph assets with distinct names for the PCG builder."));
+            break;
+        }
+        GraphNames.Add(Name);
+    }
+    if (PersistedHarvestGraphs.IsEmpty()) {
+        OutErrors.Add(LOCTEXT("MissingHarvestGraphs", "Choose at least one PCG graph to build harvest providers."));
+    }
+#endif
     auto RequireFinitePositive = [&OutErrors](const float Value, const FText &Message) {
         if (!FMath::IsFinite(Value) || Value <= 0.0f) {
             OutErrors.Add(Message);

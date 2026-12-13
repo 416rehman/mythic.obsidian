@@ -50,6 +50,18 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Digging")
     TSoftObjectPtr<UMythicDigSiteRegistry> DigSiteRegistry;
 
+#if WITH_EDITORONLY_DATA
+    /** One or more partitioned PCG graphs with unique names. Adding a graph includes its saved harvest nodes in
+     * identity, collision and navigation checks. Removing one excludes it from the rebuild and rejects leftover nodes. */
+    UPROPERTY(Config, EditAnywhere, Category = "Harvest|World Partition", meta = (AllowedClasses = "/Script/PCG.PCGGraph"))
+    TArray<FSoftObjectPath> PersistedHarvestGraphs;
+#endif
+
+    /** One collision profile for harvest providers. Choose a query-enabled Destructible profile that blocks the harvest
+     * trace. Changing it affects focus and navigation. Rebuild the PCG cells after changing the profile. */
+    UPROPERTY(Config, EditAnywhere, Category = "Harvest|World Partition")
+    FName HarvestCollisionProfile;
+
     /** Widget shown above a focused resource. Choose a harvest prompt class. Clearing it hides the prompt without
      * disabling interaction. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Presentation")
