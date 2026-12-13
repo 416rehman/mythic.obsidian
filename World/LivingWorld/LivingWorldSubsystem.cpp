@@ -1452,7 +1452,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::Identity, Living.PersistentNPCRegistry.Get())
             && Visit(EId::Settlements, Living.SettlementRegistry.Get())
             && Visit(EId::Party, World->GetSubsystem<UMythicPartySubsystem>())
-            && Visit(EId::Placements, Living.DesignerSpawnerRegistry.Get());
+            && Visit(EId::Placements, Living.DesignerSpawnerRegistry.Get())
+            && Visit(EId::PlayerEconomy, &PlayerEconomy);
     }
 
     bool Write(FArchive &Ar) {
@@ -1481,6 +1482,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             OutDiagnostic = TEXT("InvalidWorldTime");
         } else if (!Sections.Install(Ar, EId::Weather, &Weather)) {
             OutDiagnostic = TEXT("InvalidSavedWeather");
+        } else if (!Sections.Install(Ar, EId::PlayerEconomy, &PlayerEconomy)) {
+            OutDiagnostic = TEXT("InvalidSavedPlayerEconomy");
         } else {
             OutDiagnostic = NAME_None;
             return true;
@@ -1491,7 +1494,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
 
     bool Install(FMemoryReader &Ar) {
         return VisitSections([this, &Ar](EId Id, auto *Owner) {
-            if (Id == EId::Clock || Id == EId::Weather) return true;
+            if (Id == EId::Clock || Id == EId::Weather || Id == EId::PlayerEconomy) return true;
             if (!Sections.Install(Ar, Id, Owner)) return false;
             // Settlement restore changed governors after the grid published its danger anchors.
             if (Id == EId::Settlements) Living.TerritoryGrid->CommitWrites();
@@ -1502,6 +1505,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     const UMythicLivingWorldSubsystem &Living;
     FSimulationEpoch Epoch;
     FMythicWeatherSimulation::FCheckpoint Weather;
+    FMythicPlayerResourceDeltas::FCheckpoint PlayerEconomy;
     FSections Sections;
 };
 
@@ -1534,6 +1538,7 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
                                      : Frame.Epoch.WorldTime + GetDefault<UMythicClockSettings>()->SimulationInterval();
     Frame.Epoch.bPaused = Clock->IsPaused();
     WeatherSimulation->Capture(Frame.Weather);
+    if (PlayerResourceDeltas) PlayerResourceDeltas->Capture(Frame.PlayerEconomy);
     if (!Frame.Write(Ar)) Ar.SetError();
 }
 
@@ -1557,6 +1562,8 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FMemoryReader &Ar) {
     BeginEntityIdentityRestoreBarrier();
     Clock->Restore(Frame.Epoch.WorldTime, Frame.Epoch.bPaused);
     WeatherSimulation->Restore(Frame.Weather);
+    if (!PlayerResourceDeltas) PlayerResourceDeltas = MakeUnique<FMythicPlayerResourceDeltas>();
+    PlayerResourceDeltas->Install(Frame.PlayerEconomy);
     if (Frame.Install(Ar) && CompleteEntityIdentityRestoreBarrier()) {
         UE_LOG(LogMythLivingWorld, Log,
                TEXT("Living World state loaded successfully."));

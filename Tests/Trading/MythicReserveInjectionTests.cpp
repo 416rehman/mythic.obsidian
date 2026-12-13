@@ -5,9 +5,12 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Misc/ScopeExit.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -103,7 +106,7 @@ bool FMythicTradingReserveInjectionHandoffTest::RunTest(const FString &Parameter
                   Living && Living->SimThread && Living->PlayerResourceDeltas && Living->GetFactionDatabase())) {
         return false;
     }
-    Living->SimThread->StopThread();
+    World->GetSubsystem<UMythicClockSubsystem>()->SetPaused(true);
     auto *Factions = Living->GetFactionDatabase();
     FMythicFactionId Faction;
     Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Data) {
@@ -117,10 +120,30 @@ bool FMythicTradingReserveInjectionHandoffTest::RunTest(const FString &Parameter
     const float Limit = GetDefault<UMythicDeveloperSettings>()->Trading.MaxReserveInjectionPerAxisPerTick;
     const float MaxReserve = Living->GetSettings()->MaxReserve;
     Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Food, Limit + Limit);
+    Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Wealth, -Limit - Limit);
+    const auto Reload = [&]() {
+        TArray<uint8> Bytes;
+        FMemoryWriter Writer(Bytes, true);
+        Living->SaveLivingWorld(Writer);
+        if (Writer.IsError()) return false;
+        Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Arms, Limit);
+        FMemoryReader Reader(Bytes, true);
+        Living->LoadLivingWorld(Reader);
+        return !Reader.IsError() && Living->PlayerResourceDeltas.IsValid();
+    };
+    if (!TestTrue(TEXT("deliveries before the first tick survive a checkpoint"), Reload() && Living->SimThread)) return false;
+    Living->SimThread->StopThread();
     Living->SimThread->TickEconomy();
+    if (!TestTrue(TEXT("both partial balances save with the reserves"), Reload())) return false;
     FMythicResourceStock Remaining;
     Living->PlayerResourceDeltas->Apply(Faction, Remaining, MaxReserve, MaxReserve);
     TestEqual(TEXT("the production economy consumed one share of the server delivery"), Remaining.Food, Limit);
+    TestEqual(TEXT("the second half of the debt is still due"), Remaining.Wealth, -Limit);
+    TestEqual(TEXT("replacement cleared all later deliveries"), Remaining.Arms, 0.f);
+    if (!TestTrue(TEXT("a fully drained checkpoint reloads"), Reload())) return false;
+    Living->PlayerResourceDeltas->Apply(Faction, Remaining, MaxReserve, MaxReserve);
+    TestEqual(TEXT("a paid delivery stays paid"), Remaining.Food, Limit);
+    TestEqual(TEXT("a paid debt stays paid"), Remaining.Wealth, -Limit);
     return true;
 }
 #endif

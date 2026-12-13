@@ -8,6 +8,64 @@ class FMythicPlayerResourceDeltas {
     static_assert(std::atomic<double>::is_always_lock_free);
 
 public:
+    struct FCheckpoint {
+        static constexpr int32 SaveVersion = 1;
+
+        struct FBalance {
+            FMythicFactionId Faction;
+            EMythicResourceType Axis = EMythicResourceType::COUNT;
+            double Pending = 0.;
+        };
+
+        TArray<FBalance> Balances;
+
+        void Serialize(FArchive &Ar) {
+            int32 Version = SaveVersion;
+            int32 Count = Balances.Num();
+            Ar << Version << Count;
+            if (Ar.IsError() || Version != SaveVersion || Count < 0 || Count > FMythicFactionId::InvalidIndex * ResourceTypeCount) {
+                Ar.SetError();
+                return;
+            }
+            if (Ar.IsLoading()) Balances.SetNum(Count);
+            int32 Previous = INDEX_NONE;
+            for (auto &Row : Balances) {
+                uint8 Axis = static_cast<uint8>(Row.Axis);
+                Ar << Row.Faction.Index << Axis << Row.Pending;
+                Row.Axis = static_cast<EMythicResourceType>(Axis);
+                const int32 Key = Row.Faction.Index * ResourceTypeCount + Axis;
+                if (Ar.IsError() || !Row.Faction.IsValid() || Axis >= ResourceTypeCount || Key <= Previous
+                    || !FMath::IsFinite(Row.Pending) || Row.Pending == 0.) {
+                    Ar.SetError();
+                    return;
+                }
+                Previous = Key;
+            }
+        }
+    };
+
+    // The worker is idle at both boundaries, so each saved balance matches the reserves in the faction frame.
+    void Capture(FCheckpoint &Out) const {
+        Out.Balances.Reset();
+        for (int32 Index = 0; Index < FMythicFactionId::InvalidIndex; ++Index) {
+            FMythicFactionId Faction;
+            Faction.Index = static_cast<uint8>(Index);
+            for (int32 Axis = 0; Axis < ResourceTypeCount; ++Axis) {
+                const double Pending = Totals[Index][Axis].load(std::memory_order_relaxed);
+                if (Pending != 0.) Out.Balances.Add({Faction, static_cast<EMythicResourceType>(Axis), Pending});
+            }
+        }
+    }
+
+    void Install(const FCheckpoint &Snapshot) {
+        for (auto &Faction : Totals) {
+            for (auto &Axis : Faction) Axis.store(0., std::memory_order_relaxed);
+        }
+        for (const auto &Row : Snapshot.Balances) {
+            Totals[Row.Faction.Index][static_cast<int32>(Row.Axis)].store(Row.Pending, std::memory_order_relaxed);
+        }
+    }
+
     void Enqueue(FMythicFactionId Faction, EMythicResourceType Axis, float Delta) {
         if (Faction.IsValid() && Axis < EMythicResourceType::COUNT && FMath::IsFinite(Delta) && Delta != 0.0f) {
             Totals[Faction.Index][static_cast<int32>(Axis)].fetch_add(Delta, std::memory_order_relaxed);
