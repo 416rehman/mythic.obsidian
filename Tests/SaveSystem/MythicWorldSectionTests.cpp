@@ -123,8 +123,11 @@ bool FMythicLivingWorldSectionRoundTrip::RunTest(const FString &Parameters) {
 
     Checkpoint.Bytes.Add(Last);
     FMemoryReader Complete(Checkpoint.Bytes, true);
+    const int64 Limit = Complete.GetMaxSerializeSize();
     Checkpoint.Living->LoadLivingWorld(Complete);
-    TestTrue(TEXT("all frames install exactly once"), !Complete.IsError() && Complete.AtEnd());
+    TestFalse(TEXT("a valid section set installs"), Complete.IsError());
+    TestEqual(TEXT("section reads restore the enclosing size limit"), Complete.GetMaxSerializeSize(), Limit);
+    TestEqual(TEXT("preflight and live owners together consume the whole checkpoint"), Complete.Tell(), int64(Checkpoint.Bytes.Num()));
     TestEqual(TEXT("the complete checkpoint restores the saved epoch"), Checkpoint.Clock->GetWorldTime(), SavedTime);
     TestTrue(TEXT("the complete checkpoint restores pause"), Checkpoint.Clock->IsPaused());
     return true;

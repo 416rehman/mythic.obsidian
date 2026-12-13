@@ -62,6 +62,8 @@ struct FMythicWorldSections {
     bool Install(FMemoryReader &Ar, EId Id, T *Owner) const {
         if (Seen != Count || !Owner || Id >= EId::Count) return false;
         const FRange Range = Ranges[static_cast<int32>(Id)];
+        // Preflight can read the last section before earlier owners restore their state.
+        const int64 Resume = Ar.Tell();
         const int64 Total = Ar.TotalSize();
         const int64 Limit = Ar.GetMaxSerializeSize();
         Ar.Seek(Range.Begin);
@@ -71,7 +73,9 @@ struct FMythicWorldSections {
         Owner->Serialize(Ar);
         Ar.ArMaxSerializeSize = Limit;
         Ar.SetLimitSize(Total);
-        return !Ar.IsError() && Ar.Tell() == Range.End;
+        if (Ar.IsError() || Ar.Tell() != Range.End) return false;
+        Ar.Seek(Resume);
+        return !Ar.IsError();
     }
 
 private:

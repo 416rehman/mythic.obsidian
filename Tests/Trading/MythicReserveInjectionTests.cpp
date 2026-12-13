@@ -159,7 +159,7 @@ bool FMythicReserveInjectionProbe::Run(UWorld &World, FAutomationTestBase *Test)
         Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Arms, Limit);
         FMemoryReader Reader(Bytes, true);
         Living->LoadLivingWorld(Reader);
-        return !Reader.IsError() && Living->IsSystemActive() && Living->PlayerResourceDeltas.IsValid();
+        return !Reader.IsError() && Reader.AtEnd() && Living->IsSystemActive() && Living->PlayerResourceDeltas.IsValid();
     };
     const auto HasCarry = [&](double Food, double Wealth) {
         FMythicPlayerResourceDeltas::FCheckpoint Snapshot;
