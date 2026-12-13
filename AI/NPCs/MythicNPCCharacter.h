@@ -27,6 +27,7 @@ class UMythicAttributeSet_Life;
 class UMythicAttributeSet_Defense;
 class UMythicAttributeSet_Offense;
 class UMythicAttributeSet_Utility;
+class UMythicAttributeSet_Survival;
 class UMythicCognitiveBrainComponent;
 class UMythicLifeComponent;
 class UMythicGameplayAbility;
@@ -251,6 +252,9 @@ protected:
      */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Stats")
     UMythicAttributeSet_Utility *UtilityAttributes;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Stats")
+    TObjectPtr<UMythicAttributeSet_Survival> SurvivalAttributes;
 
     // Designer-assigned attack ability granted to this NPC on spawn (reuse the player's GA_MeleeBase or an NPC
     // variant). Null = this NPC cannot attack. The AIController activates it when in melee range of its target.

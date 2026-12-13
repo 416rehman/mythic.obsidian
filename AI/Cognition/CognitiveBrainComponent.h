@@ -157,7 +157,7 @@ private:
     friend class FMythicCognitiveBatchTest;
 #endif
 
-    void UpdateBeliefs(double WorldTime, const FMythicCellRecordRead &Read);
+    void UpdateBeliefs(double WorldTime, const FMythicCellRecordRead &Read, float Hunger);
     void ResetTimeline();
 
     struct FSocialDecision {

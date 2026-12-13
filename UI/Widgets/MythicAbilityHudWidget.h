@@ -63,6 +63,9 @@ private:
     UFUNCTION() void HandlePawnChanged(APawn* OldPawn,APawn* NewPawn);
     void Refresh();
     void AdvanceCooldowns();
+    void HandleVitalCostChange();
+    uint64 CostDeadlineHandle = 0;
+    double CostDeadline = 0.;
     void RefreshIcon(int32 Index,const FSoftObjectPath& Path);
     void HandleAbilityChanged(UGameplayAbility* Ability);
     void HandleEffectAdded(UAbilitySystemComponent*,const FGameplayEffectSpec&,FActiveGameplayEffectHandle);

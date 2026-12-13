@@ -146,7 +146,7 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
 
     auto &Manager = Mass->GetMutableEntityManager();
     const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicPersonalityFragment::StaticStruct(),
-        FMythicScheduleFragment::StaticStruct()};
+        FMythicConditionFragment::StaticStruct(), FMythicScheduleFragment::StaticStruct()};
     const auto Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
     const auto Health = UMythicAttributeSet_Life::GetHealthAttribute();
     const auto MaxHealth = UMythicAttributeSet_Life::GetMaxHealthAttribute();

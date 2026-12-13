@@ -162,9 +162,6 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
 
     BindEncumbranceInventoryDelegates();
 
-    if (GetOwner()->HasAuthority() && RegenInterval > 0.0f && GetWorld()) {
-        GetWorld()->GetTimerManager().SetTimer(RegenTimerHandle, this, &ThisClass::ApplyRegen, RegenInterval, true);
-    }
     StartMovementSampling();
 
     auto HealthAttr = UMythicAttributeSet_Life::GetHealthAttribute();
@@ -180,7 +177,8 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(HealthAttr).AddUObject(this, &ThisClass::TriggerHealthChange);
     AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(MaxHealthAttr).AddUObject(this, &ThisClass::TriggerMaxHealthChange);
 
-    auto Health = AbilitySystemComponent->GetNumericAttribute(HealthAttr);
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StartVitalRates(*this);
+    const float Health = LifeSet->GetHealth();
     auto MaxHealth = AbilitySystemComponent->GetNumericAttribute(MaxHealthAttr);
 
     const FGameplayEffectContextHandle EmptyContextHandle = FGameplayEffectContextHandle();
@@ -193,12 +191,12 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
 }
 
 void UMythicLifeComponent::UninitializeFromAbilitySystem() {
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
     ClearGameplayTags();
 
     UnbindEncumbranceInventoryDelegates();
 
     if (GetWorld()) {
-        GetWorld()->GetTimerManager().ClearTimer(RegenTimerHandle);
         GetWorld()->GetTimerManager().ClearTimer(BleedOutTimerHandle);
         GetWorld()->GetTimerManager().ClearTimer(MovementSampleTimerHandle);
     }
@@ -628,6 +626,7 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
 void UMythicLifeComponent::CommitDeathState(AActor *Owner) {
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DYING, true);
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, true);
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
     AbilitySystemComponent->CancelAllAbilities();
 
     ClearStagger();
@@ -684,6 +683,7 @@ void UMythicLifeComponent::SpawnDeathStakeGravestone(AController *PlayerControll
 }
 
 void UMythicLifeComponent::RestoreAfterDeath() {
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StartVitalRates(*this);
     if (ACharacter *Char = Cast<ACharacter>(GetOwner())) {
         if (UCharacterMovementComponent *Move = Char->GetCharacterMovement()) {
             Move->SetMovementMode(MOVE_Walking);
@@ -780,6 +780,12 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
 }
 
 void UMythicLifeComponent::HandleCrowdControlTagChanged(const FGameplayTag Tag, int32 NewCount) {
+    if (Tag == GAS_STATE_SPRINTING && AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
+        if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
+            const float Threshold = GetDefault<UMythicCombatSettings>()->MovingSpeedThresholdCmPerSec;
+            ASC->SetSprintMovement(NewCount > 0 && GetOwner()->GetVelocity().SizeSquared2D() > FMath::Square(Threshold));
+        }
+    }
     ReevaluateCrowdControl();
 }
 
@@ -938,75 +944,11 @@ void UMythicLifeComponent::HandleKill(const struct FGameplayEventData *Payload) 
     }
 }
 
-void UMythicLifeComponent::ApplyRegen() {
-    if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
-        return;
-    }
-    if (AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
-        return;
-    }
-
-    const UMythicAttributeSet_Defense *Def = AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>();
-
-    if (LifeSet && Def) {
-        const float Cur = LifeSet->GetHealth();
-        const float NewV = ComputeRegenTarget(Cur, LifeSet->GetMaxHealth(), Def->GetHealthRegenRate(), RegenInterval);
-        if (Cur > 0.0f && NewV > Cur) {
-            AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), NewV);
-        }
-    }
-
-    if (Def) {
-        const float Cur = Def->GetShield();
-        const float NewV = ComputeRegenTarget(Cur, Def->GetMaxShield(), Def->GetShieldRegenRate(), RegenInterval);
-        if (NewV > Cur) {
-            AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), NewV);
-        }
-    }
-
-    if (const UMythicAttributeSet_Utility *Util = AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>()) {
-        const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-        const bool bSprintGate = Settings && Settings->bStaminaGatedSprint;
-        const bool bExhausted = AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_EXHAUSTED);
-
-        bool bActivelySprinting = false;
-        if (bSprintGate && !bExhausted && Util->GetStaminaRegenRate() > 0.0f
-            && AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_SPRINTING)) {
-            const AActor *OwnerActor = GetOwner();
-            bActivelySprinting = OwnerActor && OwnerActor->GetVelocity().SizeSquared2D() > 100.0f;
-        }
-
-        const float Cur = Util->GetCurrentStamina();
-        if (bActivelySprinting) {
-            const float NewV = ComputeStaminaAfterSprintTick(Cur, Settings->SprintStaminaDrainPerSecond, RegenInterval);
-            if (NewV != Cur) {
-                AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), NewV);
-            }
-            if (NewV <= 0.0f) {
-                SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_EXHAUSTED, true);
-                ReevaluateCrowdControl();
-                if (const APawn *OwnerPawn = Cast<APawn>(GetOwner())) {
-                    if (AMythicPlayerController *PC = Cast<AMythicPlayerController>(OwnerPawn->GetController())) {
-                        PC->ClientNotifyExhausted(true);
-                    }
-                }
-            }
-        }
-        else {
-            const float NewV = ComputeRegenTarget(Cur, Util->GetMaxStamina(), Util->GetStaminaRegenRate(), RegenInterval);
-            if (NewV > Cur) {
-                AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), NewV);
-            }
-            if (bSprintGate && bExhausted && ShouldRecoverFromExhaustion(NewV, Util->GetMaxStamina(), Settings->SprintRecoverStaminaFraction)) {
-                SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_EXHAUSTED, false);
-                ReevaluateCrowdControl();
-                if (const APawn *OwnerPawn = Cast<APawn>(GetOwner())) {
-                    if (AMythicPlayerController *PC = Cast<AMythicPlayerController>(OwnerPawn->GetController())) {
-                        PC->ClientNotifyExhausted(false);
-                    }
-                }
-            }
-        }
+void UMythicLifeComponent::SetSprintExhausted(bool bExhausted) {
+    SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_EXHAUSTED, bExhausted);
+    ReevaluateCrowdControl();
+    if (const auto *Pawn = Cast<APawn>(GetOwner())) {
+        if (auto *PC = Cast<AMythicPlayerController>(Pawn->GetController())) PC->ClientNotifyExhausted(bExhausted);
     }
 }
 
@@ -1050,6 +992,13 @@ bool UMythicLifeComponent::CanSpendStamina(float Cost) const {
         return false;
     }
     return Util->GetCurrentStamina() >= EffectiveStaminaCost(Cost, GrantedStaminaCostReduction(Util->GetStaminaCostReduction()));
+}
+
+double UMythicLifeComponent::SecondsUntilStaminaCostChanges(float Cost) const {
+    const auto *Utility = AbilitySystemComponent ? AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>() : nullptr;
+    if (!Utility) return 0.;
+    const float Required = EffectiveStaminaCost(Cost, GrantedStaminaCostReduction(Utility->GetStaminaCostReduction()));
+    return Utility->GetVitalRate().SecondsUntilAffordabilityChanges(Utility->GetCurrentStamina(), Utility->GetMaxStamina(), Required);
 }
 
 float UMythicLifeComponent::EffectiveStaminaCost(float RawCost, float StaminaCostReduction) {
@@ -1199,6 +1148,9 @@ void UMythicLifeComponent::SampleMovement() {
 
     const float Threshold = FMath::Max(0.0f, Settings->MovingSpeedThresholdCmPerSec);
     const bool bTravelling = Owner->GetVelocity().SizeSquared2D() > FMath::Square(Threshold);
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
+        ASC->SetSprintMovement(bTravelling && ASC->HasMatchingGameplayTag(GAS_STATE_SPRINTING));
+    }
     if (bTravelling) {
         const float Step = static_cast<float>(Delta.Size());
         SecondsStill = 0.0f;

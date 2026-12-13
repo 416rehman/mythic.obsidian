@@ -2,6 +2,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Settings/MythicValuesSettings.h"
+#include <cmath>
 
 enum ESurvivalStatusBit : uint8 {
     ESSB_None = 0,
@@ -13,45 +15,66 @@ enum ESurvivalStatusBit : uint8 {
 };
 
 struct FSurvivalThresholds {
-    float StarvingEnter = 0.15f;
-    float StarvingExit = 0.20f;
-    float WellFedEnter = 0.85f;
-    float WellFedExit = 0.80f;
-    float DehydratedEnter = 0.15f;
-    float DehydratedExit = 0.20f;
-    float ColdEnter = 0.20f;
-    float ColdExit = 0.25f;
-    float OverheatedEnter = 0.90f;
-    float OverheatedExit = 0.85f;
+    float StarvingEnter, StarvingExit, WellFedEnter, WellFedExit;
+    float DehydratedEnter, DehydratedExit, ColdEnter, ColdExit, WetColdAggravation;
+    float OverheatedEnter, OverheatedExit;
 
-    float WetColdAggravation = 0.10f;
+    explicit FSurvivalThresholds(const UMythicValuesSettings &Values = UMythicValuesSettings::Get()) {
+        const float Band = FMath::Max(0.f, Values.SurvivalHysteresisBand);
+        StarvingEnter = Values.StarvingThreshold;
+        StarvingExit = StarvingEnter + Band;
+        WellFedEnter = Values.WellFedThreshold;
+        WellFedExit = FMath::Max(0.f, WellFedEnter - Band);
+        DehydratedEnter = Values.DehydratedThreshold;
+        DehydratedExit = DehydratedEnter + Band;
+        ColdEnter = Values.ColdThreshold;
+        ColdExit = ColdEnter + Band;
+        WetColdAggravation = Values.WetColdAggravation;
+        OverheatedEnter = Values.OverheatedThreshold;
+        OverheatedExit = FMath::Max(0.f, OverheatedEnter - Band);
+    }
+
+    float WellFedEnd(float Maximum) const {
+        const float Exit = WellFedExit * Maximum;
+        return Exit / Maximum > WellFedExit ? std::nextafter(Exit, 0.f) : Exit;
+    }
+
+    static float LowEntry(float Enter, float Maximum) {
+        // A low band uses a strict comparison, including after rounding into resource points.
+        const float Edge = std::nextafter(Enter * Maximum, 0.f);
+        return Edge / Maximum >= Enter ? std::nextafter(Edge, 0.f) : Edge;
+    }
+
+    float NextDrainBoundary(bool bFood, float Value, float Maximum) const {
+        if (Maximum <= 0.f) return 0.f;
+        if (bFood && Value / Maximum > WellFedExit) return WellFedEnd(Maximum);
+        const float Enter = bFood ? StarvingEnter : DehydratedEnter;
+        return Value / Maximum < Enter || Enter <= 0.f ? 0.f : LowEntry(Enter, Maximum);
+    }
 };
 
 struct FWarmthWetnessRates {
-    float WarmSourceWarmthPerSecond = 8.0f;
-    float ColdWeatherWarmthPerSecond = 3.0f;
-    float WetChillWarmthPerSecond = 2.0f;
-    float PassiveWarmthRegenPerSecond = 2.0f;
-    float WettingPerSecond = 6.0f;
-    float DryingPerSecond = 4.0f;
-    float MaxWarmth = 100.0f;
-    float MaxWetness = 100.0f;
-    float NeutralWarmth = 50.0f;
+    float WarmSourceWarmthPerSecond, ColdWeatherWarmthPerSecond, WetChillWarmthPerSecond;
+    float PassiveWarmthRegenPerSecond, WettingPerSecond, DryingPerSecond;
+    float MaxWarmth, MaxWetness, NeutralWarmth;
+
+    explicit FWarmthWetnessRates(const UMythicValuesSettings &Values = UMythicValuesSettings::Get())
+        : FWarmthWetnessRates(Values, Values.WarmthCapacity, Values.WetnessCapacity) {}
+
+    FWarmthWetnessRates(const UMythicValuesSettings &Values, float Warmth, float Wetness)
+        : WarmSourceWarmthPerSecond(Values.WarmSourceWarmthPerSecond), ColdWeatherWarmthPerSecond(Values.ColdWeatherWarmthPerSecond),
+          WetChillWarmthPerSecond(Values.WetChillWarmthPerSecond), PassiveWarmthRegenPerSecond(Values.PassiveWarmthRegenPerSecond),
+          WettingPerSecond(Values.WettingPerSecond), DryingPerSecond(Values.DryingPerSecond),
+          MaxWarmth(Warmth), MaxWetness(Wetness), NeutralWarmth(FMath::Clamp(Values.NeutralWarmthFraction, 0.f, 1.f) * Warmth) {}
 };
 
-struct FSurvivalWarmthWetnessResult {
-    float NetWarmthDelta = 0.0f;
-    float NetWetnessDelta = 0.0f;
+struct FMythicExposureFlow {
+    float Warmth = 0.f;
+    float Wetness = 0.f;
+    float Goal = 0.f;
 };
 
 struct FMythicSurvivalCore {
-    static float ComputeDecayStep(float Current, float DecayPerSecond, float DeltaSeconds, float MaxValue) {
-        if (DecayPerSecond <= 0.0f || DeltaSeconds <= 0.0f) {
-            return FMath::Clamp(Current, 0.0f, FMath::Max(0.0f, MaxValue));
-        }
-        return FMath::Clamp(Current - (DecayPerSecond * DeltaSeconds), 0.0f, FMath::Max(0.0f, MaxValue));
-    }
-
     static bool ResolveLowBand(bool bWasActive, float Value, float Enter, float Exit) {
         return bWasActive ? (Value < Exit) : (Value < Enter);
     }
@@ -85,39 +108,27 @@ struct FMythicSurvivalCore {
         return Mask;
     }
 
-    static FSurvivalWarmthWetnessResult ComputeWarmthWetnessNet(bool bHasWarmSource, bool bSheltered, bool bColdWeather,
-                                                                bool bWetWeather, float CurrentWarmth, float CurrentWetness,
-                                                                const FWarmthWetnessRates &R, float DeltaSeconds) {
-        FSurvivalWarmthWetnessResult Out;
-        const float Dt = FMath::Max(0.0f, DeltaSeconds);
-        const float MaxWarmth = FMath::Max(0.0f, R.MaxWarmth);
-        const float MaxWetness = FMath::Max(0.0f, R.MaxWetness);
-
-        float WarmthDelta;
-        if (bHasWarmSource) {
-            WarmthDelta = R.WarmSourceWarmthPerSecond * Dt;
+    static FMythicExposureFlow Exposure(bool bWarm, bool bSheltered, bool bCold, bool bWet, float Warmth, float Wetness,
+                                        const FWarmthWetnessRates &Rates) {
+        FMythicExposureFlow Flow;
+        const bool bExposed = !bWarm && !bSheltered;
+        if (bWarm) {
+            Flow.Goal = Rates.MaxWarmth;
+            Flow.Warmth = Rates.WarmSourceWarmthPerSecond;
+        } else if (bCold && bExposed) {
+            const float WetFraction = Rates.MaxWetness > 0.f ? FMath::Clamp(Wetness / Rates.MaxWetness, 0.f, 1.f) : 0.f;
+            Flow.Warmth = -(Rates.ColdWeatherWarmthPerSecond + Rates.WetChillWarmthPerSecond * WetFraction);
+        } else {
+            Flow.Goal = Rates.NeutralWarmth;
+            Flow.Warmth = FMath::Sign(Flow.Goal - Warmth) * Rates.PassiveWarmthRegenPerSecond;
         }
-        else if (bColdWeather && !bSheltered) {
-            const float WetFrac = MaxWetness > 0.0f ? FMath::Clamp(CurrentWetness / MaxWetness, 0.0f, 1.0f) : 0.0f;
-            WarmthDelta = -(R.ColdWeatherWarmthPerSecond + (R.WetChillWarmthPerSecond * WetFrac)) * Dt;
+        if (Flow.Goal == Warmth) Flow.Warmth = 0.f;
+        if (bWet && bExposed) {
+            if (Wetness < Rates.MaxWetness) Flow.Wetness = Rates.WettingPerSecond;
+        } else if (Wetness > 0.f) {
+            Flow.Wetness = -Rates.DryingPerSecond;
         }
-        else {
-            const float Toward = R.NeutralWarmth - CurrentWarmth;
-            const float Step = R.PassiveWarmthRegenPerSecond * Dt;
-            WarmthDelta = FMath::Clamp(Toward, -Step, Step);
-        }
-        Out.NetWarmthDelta = FMath::Clamp(CurrentWarmth + WarmthDelta, 0.0f, MaxWarmth) - CurrentWarmth;
-
-        float WetnessDelta;
-        if (bWetWeather && !bSheltered && !bHasWarmSource) {
-            WetnessDelta = R.WettingPerSecond * Dt;
-        }
-        else {
-            WetnessDelta = -R.DryingPerSecond * Dt;
-        }
-        Out.NetWetnessDelta = FMath::Clamp(CurrentWetness + WetnessDelta, 0.0f, MaxWetness) - CurrentWetness;
-
-        return Out;
+        return Flow;
     }
 
     static bool IsSurvivalActive(bool bMasterEnabled, bool bHasSurvivalSet, bool bIsDead) {

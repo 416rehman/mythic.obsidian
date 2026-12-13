@@ -17,7 +17,10 @@ MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_DAMAGE);
 MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_DURATION);
 MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE);
 
+class UGameplayEffect;
 class UAbilitySystemComponent;
+class UMythicAbilitySystemComponent;
+struct FMythicStatusSpill;
 class UMythicGameplayAbility;
 class UMythicStatusEffectDefinition;
 struct FStreamableHandle;
@@ -33,6 +36,21 @@ public:
     TArray<TObjectPtr<UMythicStatusEffectDefinition>> Statuses;
 };
 
+/** Loaded once for players and NPCs. The two rate contributions come from the same effect that GAS applies. */
+USTRUCT()
+struct FMythicMappedSurvivalStatus {
+    GENERATED_BODY()
+
+    UPROPERTY()
+    TSubclassOf<UGameplayEffect> Effect;
+
+    FText Name;
+    FGameplayTag TermTag;
+    float HealthRegen = 0.f;
+    float StaminaRegen = 0.f;
+    uint8 Bit = 0;
+};
+
 UCLASS()
 class MYTHIC_API UMythicStatusRegistry : public UGameInstanceSubsystem {
     GENERATED_BODY()
@@ -40,6 +58,7 @@ class MYTHIC_API UMythicStatusRegistry : public UGameInstanceSubsystem {
 public:
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     virtual void Deinitialize() override;
+    TConstArrayView<FMythicMappedSurvivalStatus> GetSurvivalEffects() const { return SurvivalEffects; }
 
     /** Returns the canonical definition for a Status.Type.* tag, or null when the tag is not authored. */
     UFUNCTION(BlueprintPure, Category = "Status")
@@ -73,6 +92,10 @@ public:
                                   AActor *Causer, float DurationOverride = 0, const FGameplayEffectContextHandle &SourceContext = {},
                                   const UMythicGameplayAbility *Ability = nullptr,
                                   const MythicCombat::FHitRollKey &RollKey = {});
+
+    static bool CaptureGroups(const UMythicAbilitySystemComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups);
+    bool ResumeGroup(UMythicAbilitySystemComponent &ASC, const FMythicStatusSpill &Group, double Remaining, double Delay) const;
+    static void RefreshSource(const FGameplayEffectSpec &Spec, const UWorld &World);
 
     // Plays a cue on the target through the Mythic ASC multicast path. No-op for an unset tag.
     static void PlayStatusCue(UAbilitySystemComponent *TargetASC, const FGameplayTag &CueTag);
@@ -142,6 +165,11 @@ public:
 private:
     void EnsureIndexed() const { if (!bIndexed) { const_cast<UMythicStatusRegistry *>(this)->BuildIndex(); } }
     void BuildIndex();
+    void IndexSurvivalEffects();
+
+    UPROPERTY(Transient)
+    TArray<FMythicMappedSurvivalStatus> SurvivalEffects;
+
     static bool PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target, float &Period);
 
     bool bIndexed = false;

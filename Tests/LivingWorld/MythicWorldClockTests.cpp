@@ -28,6 +28,8 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Settings/MythicWorldRecordSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
+#include "Components/SplineComponent.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -110,6 +112,28 @@ struct FMythicWorldClockFixture {
         Living->AdoptWeather();
     }
 
+    AMythicSettlement *SpawnTown(FMythicFactionId &Governor) const {
+        FGameplayTag FactionTag;
+        Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Faction) {
+            if (!Governor.IsValid() && Faction.bHasEconomy && Faction.FactionTag.IsValid()) {
+                Governor = Id;
+                FactionTag = Faction.FactionTag;
+            }
+        });
+        auto *Grid = Living->GetTerritoryGrid();
+        auto *Town = World->SpawnActor<AMythicSettlement>();
+        if (!Governor.IsValid() || !Grid || !Town) return nullptr;
+        const FVector Center = Grid->CellToWorld({Grid->GetWidth() / 2, Grid->GetHeight() / 2});
+        const double Half = Grid->GetCellSize() / 2.;
+        Town->GetBoundarySpline()->SetSplinePoints({Center + FVector(-Half, -Half, 0.), Center + FVector(Half, -Half, 0.),
+            Center + FVector(Half, Half, 0.), Center + FVector(-Half, Half, 0.)}, ESplineCoordinateSpace::World);
+        Town->SettlementTag = FGameplayTag::RequestGameplayTag(TEXT("Settlement.IronHill"));
+        Town->InitialFactionTag = FactionTag;
+        Town->DispatchBeginPlay();
+        const auto &Data = Town->GetSettlementData();
+        return Data.GoverningFaction == Governor && Data.RasterizedCells.Contains(Data.CenterCell) ? Town : nullptr;
+    }
+
     void StopAutomaticTicks() const {
         Living->SimThread->StopThread();
     }
@@ -139,7 +163,7 @@ struct FMythicWorldClockFixture {
         }
         auto &Manager = Mass->GetMutableEntityManager();
         const UScriptStruct *Composition[] = {
-            FMythicIdentityFragment::StaticStruct(), FMythicPersonalityFragment::StaticStruct(),
+            FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(), FMythicPersonalityFragment::StaticStruct(),
             FMythicScheduleFragment::StaticStruct(), FMythicSignificanceFragment::StaticStruct()
         };
         const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
@@ -432,7 +456,9 @@ bool FMythicClockSimEventReachesBeliefTest::RunTest(const FString &Parameters) {
     const double Now = Server.Clock->GetWorldTime();
     Server.Fabric->ReadCellsSince(MakeArrayView(&Read, 1), Now - Server.Time->BeliefWindowSeconds,
         Now, Server.Settings->MaxFabricQueriesPerThink);
-    Brain->UpdateBeliefs(Now, Read);
+    float Hunger, Thirst;
+    if (!Server.Living->ReadNpcNeeds(Resident, Identity.EntityId, Hunger, Thirst)) return false;
+    Brain->UpdateBeliefs(Now, Read, Hunger);
     TestTrue(TEXT("the guard remembers the scheme by its record id"),
              Brain->GetBeliefs().ContainsByPredicate([SchemeId](const FMythicBelief &Belief) {
                  return Belief.SourceEventId == SchemeId && Belief.EventTag == TAG_LIVINGWORLD_EVENT_SCHEME_COMPLETED;
@@ -880,6 +906,50 @@ bool FMythicClockCadenceBudget::RunTest(const FString &) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockFamine, "Mythic.Clock.SettlementFamine",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicClockFamine::RunTest(const FString &) {
+    TGuardValue<bool> NoTrading(GetMutableDefault<UMythicDeveloperSettings>()->bEnableTrading, false);
+    FMythicWorldClockFixture Server;
+    if (!Server.Open(*this)) return false;
+
+    FMythicFactionId Governor;
+    const auto *Town = Server.SpawnTown(Governor);
+    if (!TestNotNull(TEXT("a shipped economy governs a rasterized town"), Town)) return false;
+    const auto Cell = Town->GetSettlementData().CenterCell;
+    const auto &Policies = GetDefault<UMythicWorldRecordSettings>()->GetRules();
+    const auto *Policy = Policies->Find(TAG_LIVINGWORLD_EVENT_FACTION_FAMINE);
+    const float Threshold = GetDefault<UMythicWorldSimulationSettings>()->FamineFoodThreshold;
+    const float Maximum = Server.Settings->MaxReserve;
+    if (!TestTrue(TEXT("the configured shortage can occur and inform witnesses"),
+        Cell != FMythicCellCoord() && Threshold > -Maximum && Threshold <= 0.f && Policy && Policy->Significance > 0.f)) return false;
+    auto &Worker = Server.Worker();
+    const double First = Worker.GetNextTickTime();
+    const auto Step = [&](float Supply, int32 Expected) {
+        Worker.FinishDispatchedWork();
+        Server.Factions->ForEachAliveFactionMutable([&](FMythicFactionId, FMythicFactionData &Faction) {
+            if (Faction.bHasEconomy) Faction.Reserves.Food = Supply;
+        });
+        Server.Factions->CommitWrites();
+        const double Last = Worker.GetNextTickTime();
+        Server.Clock->Restore(Last);
+        Server.AdvanceFrame();
+        FMythicFactionData Final;
+        if (!TestTrue(TEXT("the economy publishes the expected side of the famine threshold"),
+            Server.Factions->GetFaction(Governor, Final) && (Final.Reserves.Food < Threshold) == (Supply < Threshold))) return false;
+        TArray<FMythicWorldEvent> Events;
+        Server.Fabric->QueryEventsByTag(TAG_LIVINGWORLD_EVENT_FACTION_FAMINE, First, Last, MAX_int32, Events);
+        return TestEqual(TEXT("the shortage fires once and rearms after recovery"), Events.Num(), Expected)
+            && TestFalse(TEXT("the local event belongs to the final governor and uses the authored policy"),
+                Events.ContainsByPredicate([&](const auto &Event) {
+                    return Event.PrimaryFaction != Governor || Event.Cell != Cell || Event.Significance != Policy->Significance
+                        || Event.CategoryFlags != EMythicEventCategory::Diplomacy;
+                }));
+    };
+    return Step(-Maximum, 1) && Step(-Maximum, 1) && Step(Maximum, 1) && Step(-Maximum, 2);
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockTradeDeficits, "Mythic.Clock.TradeDeficits",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -892,20 +962,9 @@ bool FMythicClockTradeDeficits::RunTest(const FString &) {
     if (!TestNotNull(TEXT("the authority ledger exists"), Server.World->GetSubsystem<UMythicTradeLedgerSubsystem>())) return false;
 
     FMythicFactionId Governor;
-    FGameplayTag FactionTag;
-    Server.Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Faction) {
-        if (!Governor.IsValid() && Faction.bHasEconomy && Faction.FactionTag.IsValid()) {
-            Governor = Id;
-            FactionTag = Faction.FactionTag;
-        }
-    });
-    auto *Town = Server.World->SpawnActor<AMythicSettlement>();
-    if (!TestTrue(TEXT("an economy can govern the settlement"), Governor.IsValid() && Town)) return false;
-    Town->SettlementTag = FGameplayTag::RequestGameplayTag(TEXT("Settlement.IronHill"));
-    Town->InitialFactionTag = FactionTag;
-    Town->DispatchBeginPlay();
+    auto *Town = Server.SpawnTown(Governor);
+    if (!TestNotNull(TEXT("a shipped economy governs a rasterized town"), Town)) return false;
     const auto &Location = Town->GetSettlementData();
-    if (!TestTrue(TEXT("the governor resolves by shipped tag"), Location.GoverningFaction == Governor)) return false;
 
     auto &Worker = Server.Worker();
     const auto *Row = Server.Time->SimulationCadence();

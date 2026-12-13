@@ -124,7 +124,7 @@ private:
 
     void ApplySanitation();
     void TickEconomy();
-    void RecordTradeDeficits();
+    void RecordSettlementShortages();
     void TickPopulation();
     void TickDiplomacy();
     void TickTerritoryPropagation();
@@ -132,7 +132,7 @@ private:
     void TickFactionEvolution();
     void TickSchemeEngine();
     void TickCrystallization();
-    void TickHistoryAppend();
+    bool TickHistoryAppend();
 
 
     FRunnableThread *Thread = nullptr;
@@ -172,6 +172,7 @@ private:
         bool bArms = false;
     };
     TArray<FTradeLatch> TradeLatches;
+    float FamineFoodThreshold = 0.f;
     float DeficitThreshold = 0.f;
     float RearmThreshold = 0.f;
 

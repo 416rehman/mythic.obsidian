@@ -369,7 +369,7 @@ void UMythicCombatUtilityComponent::AdvanceLockYawAssist(float DeltaSeconds) {
     auto* Presentation=ResolvePublic(LocalLock);
     if (!Presentation) return;
     const auto& Vitality=Presentation->GetPublicVitalitySnapshot();
-    if (!Vitality.IsCurrentFor(LocalLock) || Vitality.HealthFractionQuantized==0) return;
+    if (!Vitality.IsCurrentFor(LocalLock) || Presentation->GetPublicHealthFraction()<=0.f) return;
     const FVector Target=Presentation->GetOwner()->GetTargetLocation(PC->GetPawn());
     if (Target.ContainsNaN()) return;
 

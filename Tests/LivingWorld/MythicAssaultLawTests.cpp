@@ -56,7 +56,8 @@ struct FAssaultLawFixture {
             return {};
         }
         auto &Manager = Mass->GetMutableEntityManager();
-        const UScriptStruct *Fragments[] = {FMythicIdentityFragment::StaticStruct(), FMythicPersonalityFragment::StaticStruct()};
+        const UScriptStruct *Fragments[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
+            FMythicPersonalityFragment::StaticStruct()};
         const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Fragments)));
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         Identity.Faction = Identity.TrueFaction = Faction;

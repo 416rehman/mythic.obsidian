@@ -200,6 +200,7 @@ EMythicDamageOrigin MythicEffectOrigin::Classify(const UGameplayAbility *Ability
 bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, bool &bOutSuccess) {
     if (Ar.IsLoading()) {
         HarmSequence = 0;
+        StatusSource.Reset();
     }
     enum RepFlag {
         REP_Instigator,

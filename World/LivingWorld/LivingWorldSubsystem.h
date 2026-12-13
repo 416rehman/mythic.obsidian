@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Mass/EntityHandle.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "UObject/ObjectKey.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
@@ -26,6 +27,7 @@ enum class EMythicEntityRetirementResult : uint8 {
 
 enum class EMythicBodyRelease : uint8 { Return, RememberPose, DiscardTimeline };
 
+struct FMassEntityView;
 struct FActorsInitializedParams;
 struct FMythicLivingWorldCapture;
 class AMythicNPCCharacter;
@@ -165,7 +167,9 @@ public:
     const FMythicCreatureAggressionMatrix &GetCreatureAggressionMatrix() const { return CreatureAggressionMatrix; }
     FMythicCreatureInteraction GetCreatureInteraction(uint8 ObserverSpecies, uint8 TargetSpecies) const;
     FMythicCreatureEcologyState ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const;
-    void RecordCreaturePredation(AMythicCreatureCharacter &Predator);
+    bool RecordCreaturePredation(AMythicCreatureCharacter &Predator, const FMythicEntityId &Expected);
+    bool ReadNpcNeeds(FMassEntityHandle Entity, const FMythicEntityId &Expected, float &Hunger, float &Thirst) const;
+    bool ReadNpcNeeds(const FMassEntityView &View, const FMythicEntityId &Expected, double Now, float &Hunger, float &Thirst) const;
     void RecordEncounterDamage(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Defender,
                                float HealthLostFraction, bool bLethal);
     float ReadRecentEncounterStrain(const AActor &Actor, const UAbilitySystemComponent *ASC = nullptr) const;
@@ -178,6 +182,8 @@ public:
 
     AMythicNPCCharacter *AcquireEmbodiedActor(FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot);
 
+    int32 GetBodyStatusSpillCount() const { return BodyStatusSpills.Num(); }
+    bool ReadBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Expected, FMythicCondition &Out) const;
     bool ActivateEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
     bool ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor,
                               EMythicBodyRelease Mode = EMythicBodyRelease::Return);
@@ -308,6 +314,14 @@ private:
     TArray<FMythicWorldSimThread::FSanitation> SampleSettlementSanitation() const;
 
     TMap<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>> EmbodiedActors;
+    struct FBodyStatusSpill {
+        FMassEntityHandle Entity;
+        TArray<FMythicStatusSpill> Groups;
+        FMythicRecovery Recovery;
+    };
+    TSparseArray<FBodyStatusSpill> BodyStatusSpills;
+    friend class UMythicConditionObserver;
+    bool FreeBodyStatusSpill(FMassEntityHandle Entity, int32 Slot);
     TSharedPtr<FStreamableHandle> ResidentPossessionLoad;
 
     struct FEmbodimentPool {

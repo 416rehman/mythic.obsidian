@@ -4,6 +4,7 @@
 #include "UObject/UObjectIterator.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Stats/MythicStatRegistry.h"
@@ -100,11 +101,18 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
     }
 
     TestEqual(TEXT("each GAS attribute has one canonical stat"), Stats.Num(), Attributes.Num());
-    const auto* Strain = Registry.FindStat(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
-    if (TestNotNull(TEXT("encounter strain has a stat definition"), Strain)) {
-        TestTrue(TEXT("encounter strain stays off the character sheet"),
-                 Strain->SheetVisibility == EMythicStatSheetVisibility::Hidden);
-        TestFalse(TEXT("equipment cannot roll encounter strain"), Strain->bCanBeAffixTarget);
+    const auto CheckInternalStat = [&](const FGameplayAttribute& Attribute) {
+        const auto* Stat = Registry.FindStat(Attribute);
+        if (TestNotNull(*Attribute.GetName(), Stat)) {
+            TestTrue(*FString::Printf(TEXT("%s stays off the sheet"), *Attribute.GetName()),
+                     Stat->SheetVisibility == EMythicStatSheetVisibility::Hidden);
+            TestFalse(*FString::Printf(TEXT("equipment cannot roll %s"), *Attribute.GetName()),
+                      Stat->bCanBeAffixTarget);
+        }
+    };
+    CheckInternalStat(UMythicAttributeSet_Life::GetEncounterStrainAttribute());
+    for (const auto& Attribute : GetDefault<UMythicAttributeSet_Survival>()->GetStateAttributes()) {
+        CheckInternalStat(Attribute);
     }
 
     TArray<FString> Missing;

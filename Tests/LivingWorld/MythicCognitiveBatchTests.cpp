@@ -14,6 +14,8 @@
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDecisionSettings.h"
+#include "Settings/MythicValuesSettings.h"
+#include "Settings/MythicWorldRecordSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -72,7 +74,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     auto *ASC = Body->GetAbilitySystemComponent();
     auto &Manager = Mass->GetMutableEntityManager();
     const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicPersonalityFragment::StaticStruct(),
-        FMythicPsychodynamicFragment::StaticStruct(), FMythicScheduleFragment::StaticStruct()};
+        FMythicConditionFragment::StaticStruct(), FMythicPsychodynamicFragment::StaticStruct(), FMythicScheduleFragment::StaticStruct()};
     const auto Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
     TArray<UMythicCognitiveBrainComponent *> Brains;
     const int32 Budget = Settings.MaxCognitiveActors;
@@ -241,6 +243,44 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
         AddInfo(FString::Printf(TEXT("Decision: %d warm batches of %d NPCs, median %.2f us, p95 %.2f us"),
             Repeats, Budget, Samples[Repeats / 2], Samples[FMath::FloorToInt((Repeats - 1) * .95)]));
     }
+    const auto &Values = UMythicValuesSettings::Get();
+    if (Values.NourishmentDecayPerSecond <= 0.f || !Values.bSurvivalNeedsEnabled || Rules.TradeScale <= 0.f) return false;
+    const auto Entity = Brains[0]->GetSourceEntity();
+    const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+    const auto &Birth = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Entity).Values;
+    Clock->Restore(Birth.WrittenAt + Values.NourishmentCapacity / Values.NourishmentDecayPerSecond + Settings.CognitiveThinkIntervalMin);
+    float Hunger, Thirst;
+    if (!TestTrue(TEXT("a bodiless guard has consumed its initial food"),
+        Living->ReadNpcNeeds(Entity, Identity.EntityId, Hunger, Thirst) && Hunger == 1.f)) return false;
+    auto &Guard = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(Entity);
+    Guard.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = 0.f;
+    FMythicWorldEvent Famine;
+    Famine.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_FAMINE;
+    Famine.CategoryFlags = EMythicEventCategory::Diplomacy;
+    const auto &Policies = GetDefault<UMythicWorldRecordSettings>()->GetRules();
+    const auto *Policy = Policies->Find(Famine.EventTag);
+    if (!TestNotNull(TEXT("World Record defines the famine policy"), Policy)) return false;
+    Famine.PrimaryFaction = Faction;
+    Famine.Cell = Identity.Cell;
+    if (!Living->SubmitWorldEvent(Famine)) return false;
+    TArray<uint8> Snapshot;
+    FMemoryWriter Save(Snapshot);
+    Living->SaveLivingWorld(Save);
+    if (Save.IsError()) return false;
+    const auto Evidence = Living->GetCausalFabric()->GetTotalEventCount();
+    for (int32 Pass = 0; Pass < 2 && Brains[0]->LastObservedRecord != Evidence; ++Pass) {
+        for (auto *Brain : Brains) Brain->OnSignificantEvent(Famine.EventTag, Famine.Cell);
+        Batch->RunDue(0.f);
+    }
+    const auto &Desires = Brains[0]->GetLastDesires();
+    if (!TestEqual(TEXT("the same Mass decision batch runs"), Desires.Num(), DesireTypeCount)) return false;
+    TestEqual(TEXT("an empty food reserve reaches the safe-trade utility"),
+        Desires[static_cast<int32>(EMythicDesireType::Trade)].Utility, Rules.TradeScale, UE_KINDA_SMALL_NUMBER);
+    TestTrue(TEXT("only a committed famine becomes evidence"), Brains[0]->GetBeliefs().ContainsByPredicate(
+        [&](const auto &Belief) {
+            return Belief.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_FAMINE && Belief.SourceEventId == Evidence
+                && FMath::IsNearlyEqual(Belief.Confidence, FMath::Clamp(Policy->Significance, Rules.MinConfidence, 1.f));
+        }));
     return true;
 }
 

@@ -184,6 +184,7 @@ void UMythicPlayerStatusWidget::NativeDestruct() {
     if (ViewModel) {
         ViewModel->RemoveAllFieldValueChangedDelegates(this);
         ViewModel->OnHealthDamaged.RemoveAll(this);
+        ViewModel->OnVitalProjectionStarted.RemoveAll(this);
     }
     if (UMythicHUDLayout *Layout = HUDLayout.Get()) {
         Layout->UnregisterHUDElement(this);
@@ -248,7 +249,7 @@ void UMythicPlayerStatusWidget::SetBarPercent(FMythicVitalBar &Bar, float Percen
         Bar.Material->SetScalarParameterValue(Vitals_HealGlow, Bar.HealGlow);
         SetChipTicking(true);
     }
-    SetChipTicking(true);
+    if (!bUpdatingProjection) SetChipTicking(true);
     if (Bar.Chip < Bar.Target) {
         Bar.Chip = Bar.Target;
         Bar.Material->SetScalarParameterValue(Vitals_ChipPercent, Bar.Chip);
@@ -292,6 +293,7 @@ bool UMythicPlayerStatusWidget::BindToLocalPlayer() {
     else {
         ViewModel->RemoveAllFieldValueChangedDelegates(this);
         ViewModel->OnHealthDamaged.RemoveAll(this);
+        ViewModel->OnVitalProjectionStarted.RemoveAll(this);
     }
 
     ViewModel->InitializeForASC(ASC);
@@ -308,6 +310,7 @@ bool UMythicPlayerStatusWidget::BindToLocalPlayer() {
     ViewModel->AddFieldValueChangedDelegate(FDesc::StatusBadges, Delegate);
     ViewModel->AddFieldValueChangedDelegate(FDesc::RuneBadges, Delegate);
 
+    ViewModel->OnVitalProjectionStarted.AddUObject(this, &ThisClass::SetChipTicking, true);
     ViewModel->OnHealthDamaged.AddDynamic(this, &UMythicPlayerStatusWidget::HandleHealthDamaged);
 
     Health.Chip = ViewModel->GetHealthPercent();
@@ -317,6 +320,13 @@ bool UMythicPlayerStatusWidget::BindToLocalPlayer() {
 }
 
 void UMythicPlayerStatusWidget::HandleFieldChanged(UObject *Object, UE::FieldNotification::FFieldId FieldId) {
+    if (bUpdatingProjection) return;
+    using FDesc = UMythicPlayerStatusViewModel::FFieldNotificationClassDescriptor;
+    if (FieldId == FDesc::HealthPercent || FieldId == FDesc::ShieldPercent || FieldId == FDesc::StaminaPercent) {
+        RefreshBars();
+        RefreshSalience();
+        return;
+    }
     if (FieldId == UMythicPlayerStatusViewModel::FFieldNotificationClassDescriptor::RuneBadges) {
         RefreshRuneBadges();
         RefreshSalience();
@@ -410,7 +420,20 @@ void UMythicPlayerStatusWidget::SetChipTicking(bool bEnabled) {
 }
 
 void UMythicPlayerStatusWidget::TickChip(float DeltaSeconds) {
-    bool bStatesAlive = DecayStates(Health, DeltaSeconds);
+    bool bStatesAlive = false;
+    if (ViewModel) {
+        TGuardValue<bool> Guard(bUpdatingProjection, true);
+        bStatesAlive |= ViewModel->ProjectBuildups();
+        bStatesAlive |= ViewModel->ProjectVitals();
+        if (Health.Target != ViewModel->GetHealthPercent() || Stamina.Target != ViewModel->GetStaminaPercent()
+            || Shield.Target != ViewModel->GetShieldPercent()) {
+            const float Previous = FMath::Min(Health.Target, Stamina.Target);
+            RefreshBars();
+            const float Current = FMath::Min(Health.Target, Stamina.Target);
+            if ((Previous < UrgentVitalFraction) != (Current < UrgentVitalFraction)) RefreshSalience();
+        }
+    }
+    bStatesAlive |= DecayStates(Health, DeltaSeconds);
     bStatesAlive |= DecayStates(Stamina, DeltaSeconds);
     bStatesAlive |= DecayStates(Shield, DeltaSeconds);
 
@@ -458,11 +481,21 @@ void UMythicPlayerStatusWidget::RefreshAll() {
         return;
     }
 
+    RefreshBars();
+    ApplyFlag(Icon_Exhausted, ViewModel->GetExhausted());
+    RefreshStatusBadges();
+    RefreshSalience();
+}
+
+void UMythicPlayerStatusWidget::RefreshBars() {
     const float HealthPct = ViewModel->GetHealthPercent();
+    const bool bRefreshPulse = !bUpdatingProjection
+        || (Health.Target >= LowHealthFraction && HealthPct < LowHealthFraction)
+        || (Health.Target < LowHealthClearFraction && HealthPct >= LowHealthClearFraction);
     SetBarPercent(Health, HealthPct);
     SetBarPercent(Stamina, ViewModel->GetStaminaPercent());
 
-    if (UMaterialInstanceDynamic *Gem = FindImageMID(this, TEXT("Terminal_Health"))) {
+    if (UMaterialInstanceDynamic *Gem = bRefreshPulse ? FindImageMID(this, TEXT("Terminal_Health")) : nullptr) {
         float Pulsing = 0.0f;
         Gem->GetScalarParameterValue(FMaterialParameterInfo(Vitals_Pulse), Pulsing);
         if (Pulsing < 0.5f && HealthPct < LowHealthFraction) {
@@ -490,24 +523,22 @@ void UMythicPlayerStatusWidget::RefreshAll() {
         Shield.Image->SetVisibility(ShieldVis);
     }
 
-    const auto Readout = [](UCommonTextBlock *Text, float Current, float Max) {
-        if (!Text) {
-            return;
-        }
-        Text->SetText(FText::AsNumber(FMath::RoundToInt(Current)));
+    const auto Readout = [this](UCommonTextBlock *Text, FMythicVitalBar &Bar, float Current) {
+        const int32 Value = FMath::RoundToInt(Current);
+        if (!Text || (bUpdatingProjection && Bar.PresentedValue == Value)) return;
+        Bar.PresentedValue = Value;
+        Text->SetText(FText::AsNumber(Value));
     };
-    if (Txt_Health) {
+    const int32 Current = FMath::RoundToInt(ViewModel->GetCurrentHealth());
+    const int32 Maximum = FMath::RoundToInt(ViewModel->GetMaxHealth());
+    if (Txt_Health && (!bUpdatingProjection || Current != Health.PresentedValue || Maximum != PresentedMaxHealth)) {
+        Health.PresentedValue = Current;
+        PresentedMaxHealth = Maximum;
         Txt_Health->SetText(FText::Format(NSLOCTEXT("Mythic", "HealthReadout", "{0} / {1}"),
-                                          FText::AsNumber(FMath::RoundToInt(ViewModel->GetCurrentHealth())),
-                                          FText::AsNumber(FMath::RoundToInt(ViewModel->GetMaxHealth()))));
+                                          FText::AsNumber(Current), FText::AsNumber(Maximum)));
     }
-    Readout(Txt_Stamina, ViewModel->GetCurrentStamina(), ViewModel->GetMaxStamina());
-    Readout(Txt_Shield, ViewModel->GetCurrentShield(), ViewModel->GetMaxShield());
-
-    ApplyFlag(Icon_Exhausted, ViewModel->GetExhausted());
-    RefreshStatusBadges();
-
-    RefreshSalience();
+    Readout(Txt_Stamina, Stamina, ViewModel->GetCurrentStamina());
+    Readout(Txt_Shield, Shield, ViewModel->GetCurrentShield());
 }
 
 void UMythicPlayerStatusWidget::RefreshStatusBadges() {

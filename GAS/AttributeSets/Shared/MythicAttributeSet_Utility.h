@@ -21,6 +21,10 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category="Utility", ReplicatedUsing=OnRep_CurrentStamina)
     FGameplayAttributeData CurrentStamina;
 
+    friend class UMythicAbilitySystemComponent;
+    UPROPERTY(ReplicatedUsing=OnRep_VitalRate)
+    FMythicVitalRate VitalRate;
+
     /** Stamina restored per second while regeneration is permitted. */
     UPROPERTY(BlueprintReadOnly, Category="Utility", ReplicatedUsing=OnRep_StaminaRegenRate)
     FGameplayAttributeData StaminaRegenRate;
@@ -73,7 +77,11 @@ public:
 
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Utility, Resolve)
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Utility, MaxStamina)
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Utility, CurrentStamina)
+    MYTHIC_ATTRIBUTE_MUTATORS(UMythicAttributeSet_Utility, CurrentStamina)
+    float GetCurrentStamina() const { return VitalRate.Read(*this, CurrentStamina.GetCurrentValue(), GetMaxStamina()); }
+    const FMythicVitalRate &GetVitalRate() const { return VitalRate; }
+    virtual void PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) override;
+    virtual bool PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) override;
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Utility, StaminaRegenRate)
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Utility, StaminaCostReduction)
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Utility, CooldownReduction)

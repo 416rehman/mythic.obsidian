@@ -627,6 +627,16 @@ bool UMythicGameplayAbility::CheckCost(const FGameplayAbilitySpecHandle Handle, 
     return true;
 }
 
+double UMythicGameplayAbility::SecondsUntilCostChanges(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo) const {
+    double Delay = 0.;
+    for (const auto &Cost : AdditionalCosts) {
+        if (!Cost) continue;
+        const double Next = Cost->SecondsUntilCostChanges(this, Handle, ActorInfo);
+        if (Next > 0. && (!Delay || Next < Delay)) Delay = Next;
+    }
+    return Delay;
+}
+
 void UMythicGameplayAbility::ApplyCost(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                                        const FGameplayAbilityActivationInfo ActivationInfo) const {
     Super::ApplyCost(Handle, ActorInfo, ActivationInfo);

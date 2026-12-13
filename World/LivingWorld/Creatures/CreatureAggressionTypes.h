@@ -57,7 +57,7 @@ struct FMythicCreatureInteractionRule {
 };
 
 struct FMythicCreatureEcologyState {
-    float Hunger = .55f;
+    float Hunger = 0.f;
     float Pressure = 0.0f;
     float Aggression = 0.0f;
     bool bNearHome = false;

@@ -57,6 +57,7 @@ TSharedPtr<FMythicStatusGroupReservation> FMythicStatusGroupReservation::Reserve
     const auto* Effect=InRecipient->GetActiveGameplayEffect(Selected);
     auto* Events=InRecipient->GetActiveEffectEventSet(Selected);
     if (!Effect || !Events) return {};
+    UMythicStatusRegistry::RefreshSource(Effect->Spec, *InRecipient->GetWorld());
     TSharedPtr<FMythicStatusGroupReservation> Result=MakeShared<FMythicStatusGroupReservation>();
     Result->Recipient=InRecipient; Result->Avatar=InAvatar; Result->Presentation=InPresentation;
     Result->bHadPresentation=InPresentation!=nullptr; Result->Instance=InInstance;
@@ -84,7 +85,9 @@ bool FMythicStatusGroupReservation::IsCurrent() const {
         || !Avatar.IsValid() || ASC->GetAvatarActor()!=Avatar.Get() || !ASC->GetWorld()
         || (bHadPresentation && (!Presentation.IsValid() || !Presentation->RepresentsInstance(Instance)))) return false;
     const auto* Effect=ASC->GetActiveGameplayEffect(Handle);
-    return Eligible(Effect,Definition.Get(),ASC->GetWorld()->GetTimeSeconds())
+    if (!Eligible(Effect, Definition.Get(), ASC->GetWorld()->GetTimeSeconds())) return false;
+    UMythicStatusRegistry::RefreshSource(Effect->Spec, *ASC->GetWorld());
+    return Effect->Spec.GetContext().GetOriginalInstigatorAbilitySystemComponent() == Source.Get()
         && Effect->Spec.GetContext().Get()==Context.Get() && Effect->StartWorldTime==StartTime
         && Effect->GetDuration()==Duration && Effect->Spec.GetStackCount()==Stacks
         && Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE,false,0)==Damage

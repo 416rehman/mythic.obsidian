@@ -1,0 +1,168 @@
+#include "GAS/MythicAbilitySystemComponent.h"
+
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/MythicTags_GAS.h"
+#include "World/Survival/MythicSurvivalComponent.h"
+#include "Settings/MythicValuesSettings.h"
+#include "World/Survival/SurvivalCore.h"
+
+namespace {
+bool HasSurvivalEffect(const UAbilitySystemComponent &ASC, const UGameplayEffect *Definition) {
+    for (const FActiveGameplayEffect &Active : &ASC.GetActiveGameplayEffects()) {
+        if (Active.Spec.Def == Definition && !Active.IsPendingRemove) return true;
+    }
+    return false;
+}
+}
+
+void UMythicAbilitySystemComponent::ClearSurvivalStates() {
+    if (!bSurvivalBound) return;
+    bSurvivalBound = false;
+    ActiveSurvivalMask = 0;
+    for (auto &Handle : SurvivalHandles) {
+        if (!Handle.IsValid()) continue;
+        const auto Retiring = Handle;
+        Handle = {};
+        RemoveActiveGameplayEffect(Retiring);
+    }
+}
+
+bool UMythicAbilitySystemComponent::RefreshSurvivalStates(TOptional<uint8> Previous) {
+    auto *Owner = VitalOwner.Get();
+    const auto *Set = GetSet<UMythicAttributeSet_Survival>();
+    if (!Owner || !Set || !IsOwnerActorAuthoritative() || bChangingSurvival) return false;
+    const auto &Values = UMythicValuesSettings::Get();
+    if (!FMythicSurvivalCore::IsSurvivalActive(Values.bSurvivalNeedsEnabled, true, HasMatchingGameplayTag(GAS_STATE_DEAD))) {
+        ClearSurvivalStates();
+        return true;
+    }
+    const auto Fraction = [](float Value, float Maximum) { return Maximum > 0.f ? FMath::Clamp(Value / Maximum, 0.f, 1.f) : 0.f; };
+    const uint8 Mask = FMythicSurvivalCore::ResolveStatus(
+        Fraction(Set->GetNourishment(), Set->GetMaxNourishment()), Fraction(Set->GetHydration(), Set->GetMaxHydration()),
+        Fraction(Set->GetWarmth(), Set->GetMaxWarmth()), Fraction(Set->GetWetness(), Set->GetMaxWetness()),
+        FSurvivalThresholds(Values), Previous.Get(ActiveSurvivalMask));
+    const uint8 Changes = Mask ^ ActiveSurvivalMask;
+    bSurvivalBound = true;
+    if (!Changes) return true;
+
+    const auto *Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+    const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
+    if (!Registry) return false;
+    TGuardValue<bool> Guard(bChangingSurvival, true);
+    for (const auto &Row : Registry->GetSurvivalEffects()) {
+        if (!(Changes & Row.Bit)) continue;
+        const bool bActive = (Mask & Row.Bit) != 0;
+        auto &Handle = SurvivalHandles[FMath::CountTrailingZeros(static_cast<uint32>(Row.Bit))];
+        if (bActive) {
+            // An independently granted effect belongs to its original source, including when the gauge recovers.
+            const auto *Definition = Row.Effect.GetDefaultObject();
+            if (!HasSurvivalEffect(*this, Definition)) {
+                auto Context = MakeEffectContext();
+                Context.AddSourceObject(GetOwnerActor());
+                const auto Applied = ApplyGameplayEffectToSelf(Definition, 1.f, Context);
+                if (!bSurvivalBound || VitalOwner.Get() != Owner) {
+                    if (Applied.IsValid()) RemoveActiveGameplayEffect(Applied);
+                    return false;
+                }
+                if (!Applied.IsValid()) return false;
+                Handle = Applied;
+            }
+        } else if (Handle.IsValid()) {
+            const auto Retiring = Handle;
+            Handle = {};
+            RemoveActiveGameplayEffect(Retiring);
+            if (!bSurvivalBound || VitalOwner.Get() != Owner) return false;
+        }
+        ActiveSurvivalMask ^= Row.Bit;
+        if (auto *Player = PlayerSurvival.Get()) Player->NotifyStatus(Row, bActive);
+        if (!bSurvivalBound || VitalOwner.Get() != Owner) return false;
+    }
+    ActiveSurvivalMask = Mask;
+    return true;
+}
+
+double UMythicAbilitySystemComponent::NextNeedBoundary() const {
+    const auto At = [this](EMythicVital Vital) {
+        const double Due = VitalCrossing[static_cast<int32>(Vital)].At;
+        return Due > 0. ? Due : MAX_dbl;
+    };
+    return FMath::Min(At(EMythicVital::Nourishment), At(EMythicVital::Hydration));
+}
+
+bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double From, double Until) {
+    Out.Changes.Reset();
+    if (!bSurvivalBound || (!bCommittingVitals && NextNeedBoundary() >= Until)) return true;
+    const auto *Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+    const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
+    if (!Registry) return false;
+    const auto Food = ReadVital(EMythicVital::Nourishment);
+    const auto Water = ReadVital(EMythicVital::Hydration);
+    const FSurvivalThresholds Thresholds;
+    for (const auto &Row : Registry->GetSurvivalEffects()) {
+        if (Row.HealthRegen == 0.f && Row.StaminaRegen == 0.f) continue;
+        const bool bLeaving = Row.Bit == ESSB_WellFed;
+        if (((ActiveSurvivalMask & Row.Bit) != 0) != bLeaving) continue;
+        const auto &Gauge = Row.Bit == ESSB_Dehydrated ? Water : Food;
+        if (!Gauge.Stamp || Gauge.Maximum <= 0.f || Gauge.Stamp->PerSecond >= 0.f) continue;
+        const float Enter = Row.Bit == ESSB_Dehydrated ? Thresholds.DehydratedEnter : Thresholds.StarvingEnter;
+        if (!bLeaving && (Enter <= 0.f || (Row.Bit != ESSB_Dehydrated && Row.Bit != ESSB_Starving))) continue;
+        const float Boundary = bLeaving ? Thresholds.WellFedEnd(Gauge.Maximum) : Thresholds.LowEntry(Enter, Gauge.Maximum);
+        const double At = Gauge.Stamp->WrittenAt + (static_cast<double>(Boundary) - Gauge.Sample) / Gauge.Stamp->PerSecond;
+        if (bCommittingVitals && At >= Until) continue;
+        if (bLeaving) {
+            const auto &Handle = SurvivalHandles[FMath::CountTrailingZeros(static_cast<uint32>(Row.Bit))];
+            if (!Handle.IsValid() || !GetActiveGameplayEffect(Handle)) continue;
+        } else if (HasSurvivalEffect(*this, Row.Effect.GetDefaultObject())) {
+            continue;
+        }
+        const float Sign = bLeaving ? -1.f : 1.f;
+        Out.Changes.Add({FMath::Max(0., At - From), Sign * Row.HealthRegen, Sign * Row.StaminaRegen});
+    }
+    if (Out.Changes.IsEmpty()) return true;
+    Out.Changes.Sort([](const auto &A, const auto &B) { return A.At < B.At; });
+
+    // Evaluate each prospective AddBase change through the current GAS aggregate. Multipliers, overrides and
+    // modifiers from items or perks stay in the same channels, and changing a rate never applies an effect twice.
+    const auto Evaluate = [&](const FGameplayAttribute &Attribute, float FMythicRecovery::FChange::*Member) {
+        FGameplayEffectAttributeCaptureSpec Capture(FGameplayEffectAttributeCaptureDefinition(
+            Attribute, EGameplayEffectAttributeCaptureSource::Target, false));
+        CaptureAttributeForGameplayEffect(Capture);
+        float Base = GetNumericAttributeBase(Attribute);
+        for (auto &Change : Out.Changes) {
+            Base += Change.*Member;
+            float Evaluated;
+            if (!Capture.AttemptCalculateAttributeMagnitudeWithBase(FAggregatorEvaluateParameters{}, Base, Evaluated)
+                || !FMath::IsFinite(Evaluated)) return false;
+            Change.*Member = FMath::Max(0.f, Evaluated);
+        }
+        return true;
+    };
+    return Evaluate(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute(), &FMythicRecovery::FChange::Health)
+        && Evaluate(UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute(), &FMythicRecovery::FChange::Stamina);
+}
+
+void UMythicAbilitySystemComponent::AdjustRecovery(FGameplayEffectSpec &Spec, double From, double Until) {
+    // A delayed deadline can include several nutritional changes. Settle the old and new segments in this GE.
+    const auto Health = ReadVital(EMythicVital::Health);
+    const auto Stamina = ReadVital(EMythicVital::Stamina);
+    const auto Recovering = [](const FVitalGauge &Gauge) { return Gauge.Stamp && Gauge.Stamp->PerSecond > 0.f; };
+    if (!Recovering(Health) && !Recovering(Stamina)) return;
+    FMythicRecovery Plan;
+    if (!ensure(PlanRecovery(Plan, From, Until)) || Plan.Changes.IsEmpty()) return;
+    const auto Adjust = [&](const FVitalGauge &Gauge, float FMythicRecovery::FChange::*Rate) {
+        if (!Recovering(Gauge) || Gauge.Stamp->WrittenAt > From) return;
+        FMythicRateAttribute Sample{Gauge.Sample, Gauge.Stamp->PerSecond};
+        Sample.Value = Sample.Read(From - Gauge.Stamp->WrittenAt, Gauge.Maximum);
+        const float Value = Plan.Read(Sample, Until - From, Gauge.Maximum, Rate);
+        Spec.SetSetByCallerMagnitude(Gauge.Attribute->GetUProperty()->GetFName(), Value);
+    };
+    Adjust(Health, &FMythicRecovery::FChange::Health);
+    Adjust(Stamina, &FMythicRecovery::FChange::Stamina);
+}

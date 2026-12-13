@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Containers/ArrayView.h"
 #include "GameplayTagContainer.h"
+#include <cmath>
 #include "MythicHealthBands.generated.h"
 
 /**
@@ -46,6 +47,26 @@ struct FMythicHealthBandRules {
         const float Low = FMath::Min(Band.MinFraction, Band.MaxFraction);
         const float High = FMath::Max(Band.MinFraction, Band.MaxFraction);
         return Fraction >= Low && Fraction <= High;
+    }
+
+    static float NextRecoveryBoundary(TConstArrayView<FMythicHealthBand> Bands, float Health, float Maximum) {
+        const float Fraction = FractionOf(Health, Maximum);
+        float Target = Maximum;
+        for (const auto &Band : Bands) {
+            if (!Band.Tag.IsValid()) continue;
+            const float Low = FMath::Min(Band.MinFraction, Band.MaxFraction);
+            const float High = FMath::Max(Band.MinFraction, Band.MaxFraction);
+            if (Fraction > High || (Fraction >= Low && High >= 1.f)) continue;
+            // Both ends are inclusive. Round toward the first health value that actually changes membership.
+            const bool bInside = Fraction >= Low;
+            const float Edge = bInside ? High : Low;
+            float Next = Edge * Maximum;
+            while (Next < Maximum && (bInside ? Next / Maximum <= Edge : Next / Maximum < Edge)) {
+                Next = std::nextafter(Next, Maximum);
+            }
+            if (Next > Health) Target = FMath::Min(Target, Next);
+        }
+        return Target;
     }
 
     static void ResolveBands(TConstArrayView<FMythicHealthBand> Bands, float Fraction, FGameplayTagContainer &OutActive) {

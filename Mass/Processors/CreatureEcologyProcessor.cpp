@@ -50,11 +50,6 @@ bool UMythicCreatureEcologyProcessor::IsNearDen(const FMythicCreatureFragment &C
     return FMath::Abs(Cell.X - Creature.DenCell.X) + FMath::Abs(Cell.Y - Creature.DenCell.Y) <= Creature.TerritorialRadius;
 }
 
-float UMythicCreatureEcologyProcessor::InitialHunger(const FMythicEntityId &Entity) {
-    const float Fraction = static_cast<float>(GetTypeHash(Entity) & 1023u) / 1023.0f;
-    return FMath::Lerp(.43f, .73f, Fraction);
-}
-
 void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager, FMassExecutionContext &Context) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCreatureEcology_Execute);
 
@@ -82,7 +77,6 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
     if (TimeSinceLastTick < Settings->CreatureEcologyIntervalSeconds) {
         return;
     }
-    const float HungerGain = TimeSinceLastTick * HungerPerSecond;
     const float HerdThreatDecay = TimeSinceLastTick / FMath::Max(1.0f, Settings->HerdThreatRecoverySeconds);
     TimeSinceLastTick = 0.0f;
 
@@ -103,7 +97,6 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
         });
     }
 
-
     CreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         const int32 NumEntities = ChunkContext.GetNumEntities();
         const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
@@ -111,12 +104,6 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
 
         for (int32 i = 0; i < NumEntities; ++i) {
             FMythicCreatureFragment &Creature = CreatureView[i];
-            if (AggressionMatrix.Hunts(Creature.SpeciesId)) {
-                if (Creature.Hunger < 0.0f) {
-                    Creature.Hunger = InitialHunger(IdentityView[i].EntityId);
-                }
-                Creature.Hunger = FMath::Min(1.0f, Creature.Hunger + HungerGain);
-            }
             const FMythicCellCoord &Cell = IdentityView[i].Cell;
             Creature.CurrentAggression = Creature.IsDomestic() ? 0.0f
                 : ComputeTerritorialAggression(Creature.BaseAggression, IsNearDen(Creature, Cell), TerritorialBoost);

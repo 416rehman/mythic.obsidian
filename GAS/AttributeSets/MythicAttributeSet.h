@@ -5,15 +5,31 @@
 #include "MythicAttributeSet.generated.h"
 
 // Constructing a GAS descriptor copies the field name into a string, even for an equality check.
-#define ATTRIBUTE_ACCESSORS(ClassName, PropertyName) \
+#define MYTHIC_ATTRIBUTE_MUTATORS(ClassName, PropertyName) \
 static const FGameplayAttribute &Get##PropertyName##Attribute() { \
     static const FGameplayAttribute Descriptor(FindFieldChecked<FProperty>( \
         ClassName::StaticClass(), GET_MEMBER_NAME_CHECKED(ClassName, PropertyName))); \
     return Descriptor; \
 } \
-GAMEPLAYATTRIBUTE_VALUE_GETTER(PropertyName) \
 GAMEPLAYATTRIBUTE_VALUE_SETTER(PropertyName) \
 GAMEPLAYATTRIBUTE_VALUE_INITTER(PropertyName)
+
+#define ATTRIBUTE_ACCESSORS(ClassName, PropertyName) \
+MYTHIC_ATTRIBUTE_MUTATORS(ClassName, PropertyName) \
+GAMEPLAYATTRIBUTE_VALUE_GETTER(PropertyName)
+
+enum class EMythicVital : uint8 { Health, Shield, Stamina, Nourishment, Hydration, Count };
+
+USTRUCT()
+struct MYTHIC_API FMythicVitalRate {
+    GENERATED_BODY()
+
+    UPROPERTY() double WrittenAt = 0.;
+    UPROPERTY() float PerSecond = 0.f;
+
+    float Read(const UObject &Owner, float Current, float Maximum) const;
+    double SecondsUntilAffordabilityChanges(float Current, float Maximum, float Required) const;
+};
 
 struct FGameplayEffectSpec;
 class UDataTable;
@@ -83,6 +99,13 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
 protected:
+    UFUNCTION()
+    void OnRep_VitalRate();
+
+    void VitalChanged(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum = {});
+    friend class UMythicAbilitySystemComponent;
+    TWeakObjectPtr<class UMythicAbilitySystemComponent> VitalOwner;
+
     /** Returns this concrete set's bounded pairs. Derived sets must use generated typed attribute accessors. */
     virtual TConstArrayView<FMythicBoundedAttributePair> GetBoundedAttributePairs() const;
 

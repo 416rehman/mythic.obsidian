@@ -2991,9 +2991,7 @@ void UMythicNameplateDirector::ResolveHealth(
     if (!Vitality.IsCurrentFor(Instance)) {
         return;
     }
-    const float Fraction =
-        UMythicEntityPresentationComponent::DequantizePublicHealthFraction(
-            Vitality.HealthFractionQuantized);
+    const float Fraction = Component.GetPublicHealthFraction();
 
     FMythicNameplateHealthContext Health;
     Health.bHealthPresentationPermitted = true;

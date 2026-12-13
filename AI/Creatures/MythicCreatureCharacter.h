@@ -168,8 +168,6 @@ private:
 
     FMythicCreatureIndividual Individual;
     FMassEntityHandle CreatureMassHandle;
-    double DirectHungerUpdatedAt = -1.0;
-    float DirectHunger = 0.0f;
     TOptional<FVector> CreatureHome;
     FVector LivestockAnchor = FVector::ZeroVector;
     float LivestockRadius = 0.0f;

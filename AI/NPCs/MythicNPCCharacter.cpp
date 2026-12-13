@@ -12,6 +12,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
@@ -390,7 +391,8 @@ bool AMythicNPCCharacter::HasCanonicalCombatAttributeSets() const {
         && AbilitySystemComponent->GetSet<UMythicAttributeSet_Life>()
         && AbilitySystemComponent->GetSet<UMythicAttributeSet_Offense>()
         && AbilitySystemComponent->GetSet<UMythicAttributeSet_Defense>()
-        && AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>();
+        && AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>()
+        && AbilitySystemComponent->GetSet<UMythicAttributeSet_Survival>();
 }
 
 bool AMythicNPCCharacter::CommitCombatInitializationForEmbodiment() {
@@ -404,7 +406,7 @@ bool AMythicNPCCharacter::CommitCombatInitializationForEmbodiment() {
     InitializeASC();
     if (!bPristineAttributeBasesCaptured || !HasCanonicalCombatAttributeSets()) {
         UE_LOG(Myth, Error,
-               TEXT("Combat commit rejected %s: every combat entity requires canonical Life, Offense, Defense, and Utility AttributeSets."),
+               TEXT("Combat commit rejected %s: every combat entity requires canonical Life, Offense, Defense, Utility and Survival AttributeSets."),
                *GetNameSafe(this));
         return false;
     }
@@ -1006,10 +1008,13 @@ bool AMythicNPCCharacter::ActivatePreparedEmbodiment(const FMythicCondition *Con
     if (!CommitCombatInitializationForEmbodiment()) {
         return false;
     }
-    if (Condition && Condition->IsSet()
-        && !Condition->Restore(*CastChecked<UMythicAbilitySystemComponent>(AbilitySystemComponent))) {
-        return false;
+    FMythicCondition Fresh;
+    if (!Condition) {
+        Fresh.Subject = NPCData.EntityId;
+        Fresh.WrittenAt = UMythicClockSubsystem::Now(*GetWorld());
+        Condition = &Fresh;
     }
+    if (Condition->Subject != NPCData.EntityId || !Condition->Restore(*CastChecked<UMythicAbilitySystemComponent>(AbilitySystemComponent))) return false;
     if (bMassEmbodimentSpawn && !RestoreEmbodimentController()) {
         return false;
     }
@@ -1076,6 +1081,7 @@ AMythicNPCCharacter::AMythicNPCCharacter(const FObjectInitializer &ObjectInitial
     DefenseAttributes = CreateDefaultSubobject<UMythicAttributeSet_Defense>("DefenseAttributes");
     OffenseAttributes = CreateDefaultSubobject<UMythicAttributeSet_Offense>("OffenseAttributes");
     UtilityAttributes = CreateDefaultSubobject<UMythicAttributeSet_Utility>("UtilityAttributes");
+    SurvivalAttributes = CreateDefaultSubobject<UMythicAttributeSet_Survival>(TEXT("SurvivalAttributes"));
 
     EnemyTier = AI_TIER_NORMAL;
 

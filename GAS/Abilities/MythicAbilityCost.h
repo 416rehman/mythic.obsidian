@@ -21,6 +21,10 @@ public:
         return true;
     }
 
+    /** Positive when a projected gauge can change this decision without an attribute event. Used by the owner's HUD. */
+    virtual double SecondsUntilCostChanges(const UMythicGameplayAbility *Ability, FGameplayAbilitySpecHandle Handle,
+                                           const FGameplayAbilityActorInfo *ActorInfo) const { return 0.; }
+
     virtual void ApplyCost(const UMythicGameplayAbility *Ability, const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                            const FGameplayAbilityActivationInfo ActivationInfo) {}
 

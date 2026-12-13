@@ -20,6 +20,8 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Effects/MythicBuildupExpiry.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "UI/ViewModels/MythicPlayerStatusViewModel.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Misc/ScopeExit.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -267,9 +269,20 @@ bool FMythicLazyRateTest::RunTest(const FString &) {
     Clock->SetPaused(true);
     const double Start = Clock->GetWorldTime();
     const double Window = static_cast<double>(Amount) / Rate;
+    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Utility>(ASC->GetOwnerActor()));
+    TStrongObjectPtr<UMythicPlayerStatusViewModel> HUD(NewObject<UMythicPlayerStatusViewModel>());
+    HUD->InitializeForASC(ASC);
     Apply(Poison, Amount);
     Clock->Restore(Start + Window / 2., true);
     TestEqual(TEXT("the curve projects halfway"), Defense->ReadBuildup(Poison), Amount / 2.f, UE_KINDA_SMALL_NUMBER);
+    TestTrue(TEXT("the local HUD projects the active rate"), HUD->ProjectBuildups());
+    const auto *Definition = Registry->FindStatusByBuildupAttribute(Poison);
+    const auto *Badge = HUD->GetStatusBadges().FindByPredicate([Definition](const FMythicStatusBadgeEntry &Entry) {
+        return Entry.StatusType == Definition->StatusType;
+    });
+    if (!Badge) return false;
+    TestEqual(TEXT("the HUD shows the same half-decayed fraction"), Badge->BuildupFraction,
+        Defense->ReadBuildup(Poison) / Defense->ComputeBuildupThreshold(0.f), UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("reads do not materialize intermediate values"), ASC->GetNumericAttribute(Poison), Amount);
     Apply(Poison, Amount / 2.f);
     Apply(Burn, Amount);
@@ -285,6 +298,7 @@ bool FMythicLazyRateTest::RunTest(const FString &) {
     TestEqual(TEXT("one GE commits both crossed thresholds"), Commits, 1);
     TestEqual(TEXT("poison reaches zero"), ASC->GetNumericAttribute(Poison), 0.f);
     TestEqual(TEXT("burn reaches zero"), ASC->GetNumericAttribute(Burn), 0.f);
+    TestFalse(TEXT("the HUD stops projecting settled channels"), HUD->ProjectBuildups());
     Advance(Clock->GetWorldTime() + Window);
     TestEqual(TEXT("a settled gauge registers no recurring work"), Commits, 1);
     return true;

@@ -49,6 +49,8 @@ struct MYTHIC_API FMythicStatusBadgeEntry {
     // Progress toward the status landing, 0..1, so a badge can fill before the status hits.
     UPROPERTY(BlueprintReadOnly, Category = "Status")
     float BuildupFraction = 0.0f;
+
+    int32 BuildupIndex = INDEX_NONE;
 };
 
 /** One worn rune with something to show: its icon and the state the server published for it. */
@@ -138,6 +140,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|HUD")
     void BindToRunes(UMythicRuneComponent *InRunes);
 
+    bool ProjectBuildups();
+    bool ProjectVitals();
+    FSimpleMulticastDelegate OnVitalProjectionStarted;
     void SetHealthPercent(float V);
     float GetHealthPercent() const { return HealthPercent; }
     void SetStaminaPercent(float V);
@@ -175,7 +180,9 @@ private:
     void BuildStatusBadges(UAbilitySystemComponent *InASC);
     void HandleBadgeTagChanged(const FGameplayTag Tag, int32 NewCount);
     void HandleBadgeAttributeChanged(const FOnAttributeChangeData &Data);
-    static float ComputeBuildupFraction(const UAbilitySystemComponent *InASC, const UMythicStatusEffectDefinition *Definition);
+    void HandleVitalRateChanged();
+    bool bProjectingVitals = false;
+    bool bProjectingBuildup = false;
 
     TArray<FGameplayTag> BadgeBoundTags;
     TArray<FGameplayAttribute> BadgeBoundAttributes;

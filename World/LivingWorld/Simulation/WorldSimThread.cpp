@@ -57,6 +57,7 @@ void FMythicWorldSimThread::Setup(
     MaxFactions = FactionDB ? FactionDB->GetMaxFactions() : 0;
     const auto *Simulation = GetDefault<UMythicWorldSimulationSettings>();
     MaxPopulationCommandsPerTick = FMath::Max(1, Simulation->MaxPopulationCommandsPerTick);
+    FamineFoodThreshold = Simulation->FamineFoodThreshold;
     ArmedRoles = Simulation->ArmedRoles;
     KillPopulationLoss = Settings ? FMath::Max(0, Settings->KillPopulationLoss) : 0;
     KillMilitaryArmsLoss = Settings ? FMath::Max(0.f, Settings->KillMilitaryArmsLoss) : 0.f;
@@ -214,14 +215,14 @@ void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
     TickFactionEvolution();
     TickSchemeEngine();
     TickCrystallization();
-    TickHistoryAppend();
+    const bool bPendingFamine = TickHistoryAppend();
 
     if (SettlementRegistry) {
         const double CurrentSimTime = Fabric ? Fabric->GetSimulationTime() : 0.0;
         SettlementRegistry->TickShopSuccession(CurrentSimTime, Settings->ShopSuccessionDelaySeconds);
 
         SettlementRegistry->TickConquest(TerritoryGrid, FactionDB, Fabric, Settings->SettlementConquestThreshold);
-        if (Fabric && !TradeLatches.IsEmpty()) RecordTradeDeficits();
+        if (Fabric && (bPendingFamine || !TradeLatches.IsEmpty())) RecordSettlementShortages();
     }
 
     CommitAllSnapshots();
@@ -351,8 +352,8 @@ void FMythicWorldSimThread::ApplySanitation() {
     if (Step + 1 == Batch->End) PendingPressure.Dequeue();
 }
 
-void FMythicWorldSimThread::RecordTradeDeficits() {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_TradeDeficits);
+void FMythicWorldSimThread::RecordSettlementShortages() {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_SettlementShortages);
     // A shortage can clear before the ledger sees the next snapshot. Sample the final governor and
     // reserves of this step, using the first settlement for a faction as the event location.
     bool Visited[FMythicFactionId::InvalidIndex] = {};
@@ -360,11 +361,23 @@ void FMythicWorldSimThread::RecordTradeDeficits() {
         const auto *Town = SettlementRegistry->GetSimulatedSettlement(Id);
         if (!Town) continue;
         const auto Governor = Town->GoverningFaction;
-        if (!TradeLatches.IsValidIndex(Governor.Index) || Visited[Governor.Index]) continue;
-        Visited[Governor.Index] = true;
-        const auto *Faction = FactionDB->GetFactionMutable(Governor);
+        if (!Governor.IsValid() || Visited[Governor.Index]) continue;
+        auto *Faction = FactionDB->GetFactionMutable(Governor);
         if (!Faction || !Faction->bAlive || !Faction->bHasEconomy) continue;
 
+        const bool bPending = !Faction->bFamineActive && Faction->Reserves.Food < FamineFoodThreshold;
+        // An unrasterized boundary has no local witnesses. Leave the shortage pending for the next real town.
+        Visited[Governor.Index] = !bPending || !Town->RasterizedCells.IsEmpty();
+        if (bPending && Visited[Governor.Index]) {
+            FMythicWorldEvent Famine;
+            Famine.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_FAMINE;
+            Famine.PrimaryFaction = Governor;
+            Famine.Cell = Town->CenterCell;
+            Famine.CategoryFlags = EMythicEventCategory::Diplomacy;
+            Fabric->Submit(Famine);
+            Faction->bFamineActive = true;
+        }
+        if (!TradeLatches.IsValidIndex(Governor.Index)) continue;
         auto &Latch = TradeLatches[Governor.Index];
         const auto Report = [&](float Reserve, bool &bLatched, FGameplayTag Tag) {
             if (MythicTradeContracts::ShouldFireDeficitBeat(Reserve, DeficitThreshold, RearmThreshold, bLatched, bLatched)) {
@@ -1229,14 +1242,11 @@ void FMythicWorldSimThread::TickCrystallization() {
     }
 }
 
-void FMythicWorldSimThread::TickHistoryAppend() {
+bool FMythicWorldSimThread::TickHistoryAppend() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_HistoryAppend);
+    if (!Fabric || !FactionDB || !Settings) return false;
 
-
-    if (!Fabric || !FactionDB || !Settings) {
-        return;
-    }
-
+    bool bPendingFamine = false;
     const int32 FactionCount = FactionDB->GetRegisteredCount();
 
     for (int32 i = 0; i < FactionCount; ++i) {
@@ -1248,17 +1258,9 @@ void FMythicWorldSimThread::TickHistoryAppend() {
         FMythicFactionId FId;
         FId.Index = static_cast<uint8>(i);
 
-        const bool bFamineNow = F->Reserves.GetResource(EMythicResourceType::Food) < -50.0f;
-        if (bFamineNow && !F->bFamineActive) {
-            F->bFamineActive = true;
-            FMythicWorldEvent FamineEvent;
-            FamineEvent.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_FAMINE;
-            FamineEvent.PrimaryFaction = FId;
-            FamineEvent.Significance = 0.4f;
-            FamineEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
-            Fabric->Submit(FamineEvent);
-        }
-        else if (!bFamineNow) {
+        if (F->bHasEconomy && F->Reserves.Food < FamineFoodThreshold) {
+            bPendingFamine |= !F->bFamineActive;
+        } else {
             F->bFamineActive = false;
         }
 
@@ -1276,4 +1278,5 @@ void FMythicWorldSimThread::TickHistoryAppend() {
             F->bWeaknessActive = false;
         }
     }
+    return bPendingFamine;
 }

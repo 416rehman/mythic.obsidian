@@ -10,8 +10,11 @@
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicOwnedShieldAbsorbed, FGuid, float, const FGameplayEffectContextHandle&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicOwnedShieldRemoved, FGuid);
 class UMythicGA_Skill;
+class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
 struct FMythicAttributeBreakdown;
+struct FMythicStatusSpill;
+struct FMythicRecovery;
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicAbilityMovement, UMythicGA_Skill*, const FVector&);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicStatusGroupWillApply, const UMythicStatusEffectDefinition*, const UAbilitySystemComponent*);
 
@@ -25,6 +28,12 @@ public:
     virtual void AbilitySpecInputPressed(FGameplayAbilitySpec& Spec) override;
     virtual void AbilitySpecInputReleased(FGameplayAbilitySpec& Spec) override;
     void CancelAbilityWindows();
+    void StartVitalRates(UMythicLifeComponent &Owner);
+    void StopVitalRates(const UMythicLifeComponent &Owner);
+    void SetSprintMovement(bool bMoving);
+    bool HasActiveVitalRates() const;
+    bool IsConditionTransitionActive() const { return bApplyingCondition || bChangingSurvival || bCommittingVitals; }
+    FSimpleMulticastDelegate OnVitalRateChanged;
     int32 AddAbilityGameplayCue(FGameplayTag Tag,const FGameplayCueParameters& Parameters);
     bool RemoveAbilityGameplayCue(int32 ReplicationId);
     FGuid GrantOwnedShield(UObject* Source, FGuid ActivationId, FName LocalKey, float Amount, float Duration);
@@ -41,8 +50,8 @@ public:
     FMythicAbilityMovement OnAbilityMovementEnded;
     /** Invalidates exact status reservations before canonical applications can invoke GAS callbacks. */
     FMythicStatusGroupWillApply OnStatusGroupWillApply;
-    void TrackStatusPulse(FActiveGameplayEffectHandle Handle, double Period, double FirstDelay);
-    bool GetStatusPhase(FActiveGameplayEffectHandle Handle, double Now, double &SecondsUntilPulse) const;
+    void TrackStatusPulse(FActiveGameplayEffectHandle Handle, double Period, double FirstDelay, bool bExpiresNow = false);
+    bool CaptureStatusPhase(FActiveGameplayEffectHandle Handle, double Now, FMythicStatusSpill &Group) const;
     /** Local projection invalidation after avatar, grant/removal or input suppression changes. No replicated loadout. */
     FSimpleMulticastDelegate OnAbilityProjectionChanged;
     bool CanAcceptAbilityInput() const;
@@ -129,11 +138,53 @@ public:
     void Client_ExecuteGameplayCue(FGameplayTag CueTag, FGameplayCueParameters Parameters);
 
 private:
+    friend class UMythicAttributeSet;
+    struct FVitalGauge {
+        FMythicVitalRate *Stamp = nullptr;
+        const FGameplayAttribute *Attribute = nullptr;
+        float Sample = 0.f;
+        float Maximum = 0.f;
+        float Rate = 0.f;
+    };
+    TWeakObjectPtr<UMythicLifeComponent> VitalOwner;
+    TWeakObjectPtr<class UMythicSurvivalComponent> PlayerSurvival;
+    friend class UMythicSurvivalComponent;
+    friend class UMythicAttributeSet_Survival;
+    friend struct FMythicCondition;
+    friend class UMythicStatusRegistry;
+    bool bApplyingCondition = false;
+
+    // Each status occupies one bit, even when its authored effect is absent.
+    FActiveGameplayEffectHandle SurvivalHandles[sizeof(uint8) * CHAR_BIT];
+    uint8 ActiveSurvivalMask = 0;
+    bool bSurvivalBound = false;
+    bool bChangingSurvival = false;
+    bool RefreshSurvivalStates(TOptional<uint8> Previous = {});
+    void ClearSurvivalStates();
+    double NextNeedBoundary() const;
+    bool PlanRecovery(FMythicRecovery &Out, double From, double Until);
+    void AdjustRecovery(FGameplayEffectSpec &Spec, double From, double Until);
+
+    bool bMovingForSprint = false;
+    struct FVitalCrossing {
+        double At = 0.;
+        float Target = 0.f;
+    };
+    FVitalCrossing VitalCrossing[static_cast<int32>(EMythicVital::Count)];
+    uint64 VitalDeadlineHandle = 0;
+    double VitalDeadline = 0.;
+    FVitalGauge ReadVital(EMythicVital Vital) const;
+    void RefreshVital(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum = {});
+    bool bCommittingVitals = false;
+    void ArmVitalDeadline();
+    void CommitVitalCrossings();
+
     struct FStatusPulse {
         FActiveGameplayEffectHandle Handle;
         double Period;
         double Next;
         double Ends;
+        bool bExpiresNow;
     };
     TArray<FStatusPulse> StatusPulses;
     uint64 StatusDeadlineHandle = 0;

@@ -11,6 +11,26 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "Mythic.h"
 
+UMythicGE_Drink::UMythicGE_Drink() {
+    DurationPolicy = EGameplayEffectDurationType::Instant;
+    for (const auto &Gauge : {UMythicAttributeSet_Survival::GetHydrationAttribute(), UMythicAttributeSet_Survival::GetWetnessAttribute()}) {
+        FSetByCallerFloat Caller;
+        Caller.DataName = Gauge.GetUProperty()->GetFName();
+        auto &Modifier = Modifiers.AddDefaulted_GetRef();
+        Modifier.Attribute = Gauge;
+        Modifier.ModifierOp = EGameplayModOp::Additive;
+        Modifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(Caller);
+    }
+}
+
+bool UMythicGE_Drink::Apply(UAbilitySystemComponent &ASC, float Hydration, float Wetness) {
+    if (!ASC.IsOwnerActorAuthoritative() || !ASC.GetSet<UMythicAttributeSet_Survival>()) return false;
+    FGameplayEffectSpec Spec(GetDefault<UMythicGE_Drink>(), ASC.MakeEffectContext(), 1.f);
+    Spec.SetSetByCallerMagnitude(UMythicAttributeSet_Survival::GetHydrationAttribute().GetUProperty()->GetFName(), FMath::Max(0.f, Hydration));
+    Spec.SetSetByCallerMagnitude(UMythicAttributeSet_Survival::GetWetnessAttribute().GetUProperty()->GetFName(), FMath::Max(0.f, Wetness));
+    return ASC.ApplyGameplayEffectSpecToSelf(Spec).WasSuccessfullyApplied();
+}
+
 UMythicGA_Drink::UMythicGA_Drink() {
     NetExecutionPolicy = EGameplayAbilityNetExecutionPolicy::ServerOnly;
     InstancingPolicy = EGameplayAbilityInstancingPolicy::InstancedPerActor;
@@ -48,14 +68,13 @@ void UMythicGA_Drink::ActivateAbility(const FGameplayAbilitySpecHandle Handle, c
         return;
     }
 
-    if (HydrationRestored > 0.0f) {
-        ASC->ApplyModToAttribute(UMythicAttributeSet_Survival::GetHydrationAttribute(), EGameplayModOp::Additive, HydrationRestored);
-    }
-
+    const auto *Survival = ASC->GetSet<UMythicAttributeSet_Survival>();
     const bool bFeetInWater = bHitWater && Hit.Distance <= FeetInWaterDistance;
-    const float CurrentWetness = ASC->GetNumericAttribute(UMythicAttributeSet_Survival::GetWetnessAttribute());
-    if (ImmersionWetness > 0.0f && MythicWaterQuery::WetnessShouldApply(bFeetInWater, CurrentWetness > 0.0f)) {
-        ASC->ApplyModToAttribute(UMythicAttributeSet_Survival::GetWetnessAttribute(), EGameplayModOp::Additive, ImmersionWetness);
+    const float Wetness = Survival && MythicWaterQuery::WetnessShouldApply(bFeetInWater, Survival->GetWetness() > 0.f)
+        ? ImmersionWetness : 0.f;
+    if (!Survival || !UMythicGE_Drink::Apply(*ASC, HydrationRestored, Wetness)) {
+        EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
+        return;
     }
 
     UE_LOG(Myth, Log, TEXT("Drink: %s drank at water (+%.0f hydration%s)"), *GetNameSafe(Avatar), HydrationRestored,

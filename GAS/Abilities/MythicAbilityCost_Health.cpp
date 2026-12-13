@@ -3,6 +3,7 @@
 #include "AbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/MythicTags_GAS.h"
+#include <cmath>
 float UMythicAbilityCost_Health::ResolveFraction(const UMythicGameplayAbility* Ability) const {
     const auto* Window=Cast<UMythicGA_AbilityWindow>(Ability);
     const float Fraction=Window && FractionParameter.IsValid() ? Window->GetAbilityNumber(FractionParameter,MaxHealthFraction) : MaxHealthFraction;
@@ -16,6 +17,18 @@ bool UMythicAbilityCost_Health::CheckCost(const UMythicGameplayAbility* Ability,
     if (!Valid && Tags) Tags->AddTag(NOTIFY_ABILITY_ACTIVATION_FAILED_COST);
     return Valid;
 }
+double UMythicAbilityCost_Health::SecondsUntilCostChanges(const UMythicGameplayAbility *Ability, FGameplayAbilitySpecHandle,
+                                                          const FGameplayAbilityActorInfo *ActorInfo) const {
+    const auto *ASC = ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr;
+    const auto *Life = ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
+    if (!Life) return 0.;
+    const float Maximum = Life->GetMaxHealth();
+    const float Cost = Maximum * ResolveFraction(Ability);
+    if (Cost >= Maximum) return 0.;
+    // A health cost must leave the user alive.
+    return Life->GetVitalRate().SecondsUntilAffordabilityChanges(Life->GetHealth(), Maximum, std::nextafter(Cost, Maximum));
+}
+
 void UMythicAbilityCost_Health::ApplyCost(const UMythicGameplayAbility* Ability,FGameplayAbilitySpecHandle,const FGameplayAbilityActorInfo* Info,FGameplayAbilityActivationInfo) {
     auto* ASC=Info && Info->IsNetAuthority() ? Info->AbilitySystemComponent.Get() : nullptr;
     const auto* Life=ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;

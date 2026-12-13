@@ -272,11 +272,6 @@ public:
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
-    // SERVER: seconds between regen ticks. Each tick regenerates Health / Shield / Stamina toward their max at
-    // the corresponding *RegenRate attribute. 0 disables regen.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
-    float RegenInterval = 0.5f;
-
     // Fraction of the owner's base walk speed while GAS.Debuff.Slowed is active (designer-tunable, 0..1).
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|CrowdControl", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float SlowMultiplier = 0.5f;
@@ -328,6 +323,7 @@ public:
     // The stamina ability cost's CheckCost calls this so check + apply agree (single source of the stamina spend rule).
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     bool CanSpendStamina(float Cost) const;
+    double SecondsUntilStaminaCostChanges(float Cost) const;
 
     static float EffectiveStaminaCost(float RawCost, float StaminaCostReduction);
 
@@ -427,8 +423,8 @@ protected:
 
     bool IsOwnerRevivablePlayer() const;
 
-    void ApplyRegen();
-    FTimerHandle RegenTimerHandle;
+    friend class UMythicAbilitySystemComponent;
+    void SetSprintExhausted(bool bExhausted);
 
     // SERVER, players only: one timer publishes GAS.State.Moving and GAS.Event.Moved so movement runes never tick.
     void StartMovementSampling();

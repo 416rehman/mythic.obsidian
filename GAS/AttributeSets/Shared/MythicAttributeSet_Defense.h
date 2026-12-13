@@ -108,6 +108,10 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_Shield)
     FGameplayAttributeData Shield;
 
+    friend class UMythicAbilitySystemComponent;
+    UPROPERTY(ReplicatedUsing=OnRep_VitalRate)
+    FMythicVitalRate VitalRate;
+
     // Shield Regen Rate is the rate at which shield regenerates per second.
     UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_ShieldRegenRate)
     FGameplayAttributeData ShieldRegenRate;
@@ -153,7 +157,9 @@ public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, DecreasedDamageFromEnemiesUnderStatusEffects);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, HealthRegenRate);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, MaxShield);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, Shield);
+    MYTHIC_ATTRIBUTE_MUTATORS(UMythicAttributeSet_Defense, Shield)
+    float GetShield() const { return VitalRate.Read(*this, Shield.GetCurrentValue(), GetMaxShield()); }
+    const FMythicVitalRate &GetVitalRate() const { return VitalRate; }
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, ShieldRegenRate);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, LifePerHit);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, LifePerKill);

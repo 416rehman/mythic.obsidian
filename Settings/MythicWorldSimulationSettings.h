@@ -44,6 +44,10 @@ class MYTHIC_API UMythicWorldSimulationSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    /** Food reserves in supply units below which a faction enters famine, zero or less. Raise to warn sooner or lower to tolerate a deeper shortage before World Record informs local NPCs. */
+    UPROPERTY(Config, EditAnywhere, Category = "Economy", meta = (ClampMax = "0"))
+    float FamineFoodThreshold;
+
     /** Maximum nominations, settlement transfers and permanent deaths applied per simulation step, at least one. Raise it for faster succession or lower it to spread large battles across more steps. */
     UPROPERTY(Config, EditAnywhere, Category = "Population", meta = (ClampMin = "1"))
     int32 MaxPopulationCommandsPerTick;

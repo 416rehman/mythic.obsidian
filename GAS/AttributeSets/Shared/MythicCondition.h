@@ -1,6 +1,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GameplayTagContainer.h"
+#include "GAS/Executions/MythicCombatRoll.h"
+#include "UObject/ObjectKey.h"
+#include "World/Entity/MythicEntityId.h"
 
 class UMythicAbilitySystemComponent;
 
@@ -13,17 +17,85 @@ struct FMythicRateAttribute {
     }
 };
 
+/** A GAS snapshot, or the starting profile until first embodiment. Time advances on read. */
+struct MYTHIC_API FMythicMetabolism {
+    FMythicRateAttribute Nourishment;
+    FMythicRateAttribute Hydration;
+    float MaxNourishment = 0.f;
+    float MaxHydration = 0.f;
+    float Warmth = 0.f;
+    float Wetness = 0.f;
+    uint8 StatusMask = 0;
+
+    static FMythicMetabolism Initial(const FMythicEntityId &Id, bool bHunter);
+    static FMythicMetabolism Capture(const class UMythicAttributeSet_Survival &Set);
+    float Hunger(double Elapsed) const;
+    float Thirst(double Elapsed) const;
+};
+
+/** Falling food can remove Well Fed and grant Starving. Falling water can grant Dehydrated. */
+struct FMythicRecovery {
+    struct FChange {
+        double At;
+        float Health;
+        float Stamina;
+    };
+    TArray<FChange, TInlineAllocator<3>> Changes;
+
+    float Read(FMythicRateAttribute Gauge, double Elapsed, float Maximum, float FChange::*Rate) const {
+        double From = 0.;
+        for (const auto &Change : Changes) {
+            if (Change.At >= Elapsed) break;
+            Gauge = {Gauge.Read(Change.At - From, Maximum), Change.*Rate};
+            From = Change.At;
+        }
+        return Gauge.Read(Elapsed - From, Maximum);
+    }
+};
+
+/** A single GAS source group. Runtime-only hazards retain a weak object key until travel. */
+struct FMythicStatusSpill {
+    FGameplayTag Status;
+    FMythicEntityId Source;
+    FObjectKey LocalSource;
+    FGameplayTagContainer SourceTags;
+    MythicCombat::FHitRollKey Rolls;
+    FGuid Activation;
+    uint32 Branch = 0;
+    uint8 Generation = 0;
+    int32 Stacks = 0;
+    int32 PulseOrder = INDEX_NONE;
+    float Damage = 0.f;
+    TOptional<float> Control;
+    double Remaining = 0.;
+    double Period = 0.;
+    double FirstPulse = 0.;
+    bool bWorldSource = false;
+    bool bInhibited = false;
+};
+
 /** Values on the authority at a single Clock instant. Only the bodiless Mass row owns this state. */
-struct MYTHIC_API FMythicCondition {
+struct MYTHIC_API FMythicConditionValues {
     enum class EBuildup : uint8 { Burn, Bleed, Poison, Slow, Freeze, Stun, Weaken, Terrify, Count };
     double WrittenAt = 0.;
+    FMythicEntityId Subject;
     FMythicRateAttribute Health;
+    float MaxHealth = 0.f;
     FMythicRateAttribute Shield;
     FMythicRateAttribute Stamina;
+    FMythicMetabolism Needs;
     float Strain = 0.f;
     float Buildups[static_cast<uint8>(EBuildup::Count)] = {};
 
     bool IsSet() const { return Health.Value > 0.f; }
-    bool Capture(const UMythicAbilitySystemComponent &ASC);
+};
+
+/** Transient GAS input or output. The Mass row holds only fixed-width values and its spill slot. */
+struct MYTHIC_API FMythicCondition : FMythicConditionValues {
+    TArray<FMythicStatusSpill> Statuses;
+    FMythicRecovery Recovery;
+    /** Clock instant of the first lethal pulse, or unset if the target survives all existing effects. */
+    TOptional<double> LethalDeadline() const;
+    bool Capture(UMythicAbilitySystemComponent &ASC);
     bool Restore(UMythicAbilitySystemComponent &ASC) const;
 };

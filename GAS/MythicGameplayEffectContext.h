@@ -9,6 +9,7 @@
 #include "Abilities/MythicAbilityWindowTypes.h"
 #include "Abilities/MythicAbilityActionTypes.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
+#include "World/Entity/MythicEntityId.h"
 
 #include "MythicGameplayEffectContext.generated.h"
 
@@ -107,6 +108,8 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
     UPROPERTY() FGameplayTagContainer ActionFacets;
     /** Authoritative work budget and snapshot never travel to clients. */
     TSharedPtr<const FMythicAbilityActionSnapshot> ActionSnapshot;
+    // Authority only. A pooled causer's address can represent a different NPC on the next pulse.
+    FMythicEntityId StatusSource;
     // GAS duplicates the source intent for a sweep. Only the target execution settles HitRolls.
     MythicCombat::FHitRollKey SourceRolls;
     MythicCombat::FHitRollKey HitRolls;

@@ -888,7 +888,9 @@ void UMythicCheatManager::MythBuildup(const FString &StatusName, float Amount) {
 
     Cheat_AddBuildup(ASC, Definition->BuildupAttribute, Amount);
 
-    const float Now = ASC->GetNumericAttribute(Definition->BuildupAttribute);
+    const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
+    if (!Defense) return;
+    const float Now = Defense->ReadBuildup(Definition->BuildupAttribute);
     UE_LOG(Myth, Warning, TEXT(">>> %s buildup +%.1f -> %.1f of %.1f"), *Cheat_StatusShortName(Definition), Amount, Now,
            UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f));
 }
@@ -922,13 +924,14 @@ void UMythicCheatManager::MythStatusList() {
         UE_LOG(Myth, Error, TEXT(">>> No ASC or status registry"));
         return;
     }
+    const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
     UE_LOG(Myth, Warning, TEXT(">>> %-10s %-24s %8s %10s %7s %s"), TEXT("STATUS"), TEXT("GRANTED TAG"), TEXT("BUILDUP"),
            TEXT("THRESHOLD"), TEXT("RESIST"), TEXT("ACTIVE"));
     for (const UMythicStatusEffectDefinition *Definition : Registry->GetAllStatuses()) {
         if (!Definition) {
             continue;
         }
-        const float Buildup = Definition->BuildupAttribute.IsValid() ? ASC->GetNumericAttribute(Definition->BuildupAttribute) : -1.0f;
+        const float Buildup = Defense && Definition->BuildupAttribute.IsValid() ? Defense->ReadBuildup(Definition->BuildupAttribute) : -1.0f;
         const float Resist = ASC->HasAttributeSetForAttribute(Definition->ResistanceAttribute)
                                  ? ASC->GetNumericAttribute(Definition->ResistanceAttribute)
                                  : 0.0f;

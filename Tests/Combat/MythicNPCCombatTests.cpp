@@ -14,8 +14,18 @@
 #include "World/Entity/MythicEntityPresentationTags.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GAS/Abilities/MythicGameplayAbility.h"
+#include "AI/Creatures/MythicCreatureCharacter.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "MassEntityQuery.h"
+#include "MassExecutionContext.h"
+#include "Settings/MythicValuesSettings.h"
+#include "World/Survival/SurvivalCore.h"
+#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "GAS/Effects/MythicRestoreCondition.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -23,7 +33,9 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "UI/ViewModels/MythicPlayerStatusViewModel.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
@@ -327,8 +339,11 @@ struct FMythicPoolTestWorld {
         return Living->AcquireEmbodiedActor(Entity, Tier->GetClass(), FVector::ZeroVector, FRotator::ZeroRotator);
     }
 
-    const FMythicCondition &Read(FMassEntityHandle Entity) const {
-        return Manager->GetFragmentDataChecked<FMythicConditionFragment>(Entity).Values;
+    FMythicCondition Read(FMassEntityHandle Entity) const {
+        FMythicCondition Result;
+        const auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        Living->ReadBodyCondition(Entity, Identity.EntityId, Result);
+        return Result;
     }
 };
 }
@@ -465,6 +480,239 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
     TestEqual(TEXT("restoring a wound does not deal another hit"), Hits, 0);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicActiveVitalTest, "Mythic.Values.RateAttribute.ActiveGauges",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicActiveVitalTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    if (!Clock) return false;
+    Clock->SetPaused(true);
+    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    auto *Target = Fixture.Acquire(Fighter);
+    if (!Fixture.Living->ActivateEmbodiedActor(Fighter, Target)) return false;
+    auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Target->GetAbilitySystemComponent());
+    auto *Vitals = UMythicLifeComponent::FindHealthComponent(Target);
+    const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
+    if (!Vitals || !Utility || !Vitals->TrySpendStamina(Utility->GetCurrentStamina() / 2.f)) return false;
+
+    TStrongObjectPtr<UMythicPlayerStatusViewModel> HUD(NewObject<UMythicPlayerStatusViewModel>());
+    HUD->InitializeForASC(ASC);
+    const float Sample = Utility->GetCurrentStamina();
+    const float Maximum = Utility->GetMaxStamina();
+    const float Rate = Utility->GetStaminaRegenRate();
+    if (!TestTrue(TEXT("a real cost starts recovery"), Rate > 0.f && Maximum > Sample && Sample > 0.f
+            && Utility->GetVitalRate().PerSecond == Rate && ASC->HasActiveVitalRates())) return false;
+    const double Start = Clock->GetWorldTime();
+    const double Delay = (static_cast<double>(Maximum) - Sample) / Rate;
+    int32 Commits = 0;
+    const auto Handle = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
+        [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+            if (Spec.Def && Spec.Def->IsA<UMythicGE_VitalBoundary>()
+                && Spec.SetByCallerNameMagnitudes.Contains(Utility->GetCurrentStaminaAttribute().GetUProperty()->GetFName())) ++Commits;
+        });
+    ON_SCOPE_EXIT { ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Handle); };
+    const auto Advance = [&](double Time) {
+        Clock->Restore(Time);
+        Fixture.World->Tick(LEVELTICK_All, 0.f);
+    };
+    const float Halfway = (Maximum + Sample) / 2.f;
+    const float Reduction = FMath::Min(Utility->GetStaminaCostReduction(), GetDefault<UMythicCombatSettings>()->MaxStaminaCostReduction);
+    const float UnitCost = Vitals->EffectiveStaminaCost(1.f, Reduction);
+    if (UnitCost <= 0.f) return false;
+    const float PendingCost = Halfway / UnitCost;
+    const double CostDelay = Vitals->SecondsUntilStaminaCostChanges(PendingCost);
+    if (!TestTrue(TEXT("an unaffordable cost has a wake before the cap"),
+            !Vitals->CanSpendStamina(PendingCost) && CostDelay > 0. && CostDelay < Delay)) return false;
+    Advance(Start + CostDelay);
+    TestTrue(TEXT("the projected affordability edge matches the GAS check"), Vitals->CanSpendStamina(PendingCost));
+    TestEqual(TEXT("no more wakes for an affordable cost during recovery"), Vitals->SecondsUntilStaminaCostChanges(PendingCost), 0.);
+    TestEqual(TEXT("typed reads include elapsed recovery"), Utility->GetCurrentStamina(), Halfway, UE_KINDA_SMALL_NUMBER);
+    const auto &Gauge = Utility->GetCurrentStaminaAttribute();
+    TestTrue(TEXT("the HUD follows a moving resource"), HUD->ProjectVitals());
+    TestEqual(TEXT("the HUD and gameplay agree"), HUD->GetCurrentStamina(), Utility->GetCurrentStamina());
+    TestEqual(TEXT("reads cause no GAS write"), ASC->GetNumericAttribute(Gauge), Sample);
+    TestEqual(TEXT("no halfway commit"), Commits, 0);
+    const float Cost = Sample / 2.f;
+    if (!Vitals->TrySpendStamina(Cost)) return false;
+    const float After = ASC->GetNumericAttribute(Gauge);
+    TestEqual(TEXT("a second spend settles the projection once"), After,
+        Halfway - Vitals->EffectiveStaminaCost(Cost, Reduction), UE_KINDA_SMALL_NUMBER);
+    const double FullAt = Clock->GetWorldTime() + (static_cast<double>(Maximum) - After) / Rate;
+    Advance(Start + Delay);
+    TestEqual(TEXT("the abandoned deadline never writes"), Commits, 0);
+    Advance(FullAt);
+    TestEqual(TEXT("the cap materializes through GAS"), ASC->GetNumericAttribute(Gauge), Maximum);
+    HUD->ProjectVitals();
+    TestEqual(TEXT("the presentation stops at the same cap"), HUD->GetCurrentStamina(), Maximum);
+    TestEqual(TEXT("the rate stops at the cap"), Utility->GetVitalRate().PerSecond, 0.f);
+    Advance(FullAt + Delay);
+    TestEqual(TEXT("the threshold committed exactly once"), Commits, 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSurvivalCombatTest, "Mythic.Population.Handoff.SurvivalCombat",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSurvivalCombatTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    const auto &Values = UMythicValuesSettings::Get();
+    const FSurvivalThresholds Thresholds(Values);
+    if (!Clock || !Values.bSurvivalNeedsEnabled) return false;
+    Clock->SetPaused(true);
+    const auto Entity = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    auto *Body = Fixture.Acquire(Entity);
+    auto *Living = Fixture.Living;
+    if (!Living->ActivateEmbodiedActor(Entity, Body)) return false;
+    auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Body->GetAbilitySystemComponent());
+    const auto Count = [&](const TSoftClassPtr<UGameplayEffect> &Effect) {
+        FGameplayEffectQuery Query;
+        Query.EffectDefinition = Effect.Get();
+        return Effect.IsValid() ? ASC->GetActiveEffects(Query).Num() : INDEX_NONE;
+    };
+    const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
+    const auto *Offense = ASC->GetSet<UMythicAttributeSet_Offense>();
+    auto *Vitals = UMythicLifeComponent::FindHealthComponent(Body);
+    if (!TestTrue(TEXT("the prepared NPC has the shipped Well Fed modifier once"),
+            Utility && Offense && Vitals && Count(Values.SurvivalWellFedEffect) == 1
+            && Vitals->TrySpendStamina(Utility->GetCurrentStamina() / 2.f))) return false;
+
+    const float Speed = Offense->GetAttackSpeed();
+    FMythicCondition Meal;
+    if (!Meal.Capture(*ASC) || Meal.Stamina.PerSecond <= 0.f) return false;
+    // Keep both changes observable before the normal recovery reaches the cap.
+    const float RecoveryTime = (Utility->GetMaxStamina() - Meal.Stamina.Value) / Meal.Stamina.PerSecond;
+    const double Elapsed = RecoveryTime / 2.;
+    const float Step = static_cast<float>(Elapsed / 3.);
+    auto &Needs = Meal.Needs;
+    Needs.Nourishment.Value = Thresholds.WellFedEnd(Needs.MaxNourishment) - Needs.Nourishment.PerSecond * Step;
+    Needs.Hydration.Value = Thresholds.LowEntry(Thresholds.DehydratedEnter, Needs.MaxHydration) - Needs.Hydration.PerSecond * Step * 2.f;
+    Meal.Health.Value = Meal.MaxHealth / 2.f;
+    if (!TestTrue(TEXT("the authored recovery spans both need changes"),
+        Step > 0.f && Meal.Stamina.Read(Elapsed, Utility->GetMaxStamina()) < Utility->GetMaxStamina()
+        && Meal.Restore(*ASC) && Count(Values.SurvivalWellFedEffect) == 1)) return false;
+
+    if (!Living->ReleaseEmbodiedActor(Entity, Body)) return false;
+    const auto Saved = Fixture.Read(Entity);
+    if (!TestTrue(TEXT("the Mass spill retains the two upcoming changes to recovery"),
+        Saved.Recovery.Changes.Num() >= 2 && Saved.Recovery.Changes[0].At > 0. && Saved.Recovery.Changes[1].At < Elapsed)) return false;
+    Body = Fixture.Acquire(Entity);
+    if (!Living->ActivateEmbodiedActor(Entity, Body)) return false;
+    ASC = CastChecked<UMythicAbilitySystemComponent>(Body->GetAbilitySystemComponent());
+    if (!TestEqual(TEXT("Well Fed survives a reborrow inside the hysteresis band"), Count(Values.SurvivalWellFedEffect), 1)) return false;
+
+    Clock->Restore(Saved.WrittenAt + Elapsed);
+    if (!TestFalse(TEXT("release waits for the queued nutritional changes"), Living->ReleaseEmbodiedActor(Entity, Body))) return false;
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    Clock->SetPaused(true);
+    const auto *ActiveUtility = ASC->GetSet<UMythicAttributeSet_Utility>();
+    const auto *ActiveOffense = ASC->GetSet<UMythicAttributeSet_Offense>();
+    const float ActiveHealth = ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+    const float ActiveStamina = ActiveUtility->GetCurrentStamina();
+    const float Slower = ActiveOffense->GetAttackSpeed();
+    if (!TestTrue(TEXT("water and food cross on Clock and the real penalties reach the NPC"),
+        Count(Values.SurvivalWellFedEffect) == 0 && Count(Values.SurvivalDehydratedEffect) == 1 && Slower < Speed
+        && ActiveStamina < Saved.Stamina.Read(Elapsed, ActiveUtility->GetMaxStamina()))) return false;
+
+    // Reuse the original snapshot on the same individual to compare a late Clock dispatch with no body at all.
+    if (!Saved.Restore(*ASC)) return false;
+    TestEqual(TEXT("health recovery matches the bodiless integral"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(),
+        ActiveHealth, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("stamina recovery matches the bodiless integral"), ActiveUtility->GetCurrentStamina(), ActiveStamina, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("restoring cannot double the attack-speed penalty"), ActiveOffense->GetAttackSpeed(), Slower);
+    TestEqual(TEXT("only one effect owns the penalty"), Count(Values.SurvivalDehydratedEffect), 1);
+
+    const auto *Starving = Values.SurvivalStarvingEffect.Get();
+    if (!Starving) return false;
+    const auto Independent = ASC->ApplyGameplayEffectToSelf(Starving->GetDefaultObject<UGameplayEffect>(), 1.f, ASC->MakeEffectContext());
+    const float Weaker = ActiveOffense->GetOutgoingDamageMultiplier();
+    const auto Feed = [&](float Food) {
+        FGameplayEffectSpec Spec(GetDefault<UMythicGE_RestoreCondition>(), ASC->MakeEffectContext(), 1.f);
+        Spec.SetSetByCallerMagnitude(UMythicAttributeSet_Survival::GetNourishmentAttribute().GetUProperty()->GetFName(), Food);
+        return ASC->ApplyGameplayEffectSpecToSelf(Spec).WasSuccessfullyApplied();
+    };
+    if (!Independent.IsValid() || !Feed(0.f)) return false;
+    TestEqual(TEXT("a matching independent effect is not applied twice"), Count(Values.SurvivalStarvingEffect), 1);
+    TestEqual(TEXT("independent damage contribution is unchanged"), ActiveOffense->GetOutgoingDamageMultiplier(), Weaker);
+    if (!Feed(Needs.MaxNourishment)) return false;
+    TestNotNull(TEXT("a meal never removes another source's effect"), ASC->GetActiveGameplayEffect(Independent));
+    if (!ASC->RemoveActiveGameplayEffect(Independent)) return false;
+    TestTrue(TEXT("the authored penalty modifies the actual combat multiplier"), ActiveOffense->GetOutgoingDamageMultiplier() > Weaker);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHunterHandoffTest, "Mythic.Population.Handoff.HunterNeeds",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicHunterHandoffTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Living = Fixture.Living;
+    const auto &Values = UMythicValuesSettings::Get();
+    if (!Clock || !Living->GetTerritoryGrid() || !Values.bSurvivalNeedsEnabled || Values.HunterHungerPerSecond <= 0.f) return false;
+    const double Interval = Living->GetSettings()->CreatureEcologyIntervalSeconds;
+    Clock->Restore(Clock->GetWorldTime() + Interval, true);
+    FMythicPedSpawnRequest Request;
+    Request.Purpose = EMythicPedPurpose::Ecology;
+    Request.Cell = Living->GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
+    for (const auto &[Id, Kind] : Living->GetCreatureSpeciesRows()) {
+        if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetCreatureAggressionMatrix().Hunts(Id)
+            && Living->FindCreatureEmbodimentClass(Id)) {
+            Request.Species = Kind->SpeciesTag;
+            break;
+        }
+    }
+    FMythicCreaturePedData Hunter;
+    if (!TestTrue(TEXT("a shipped hunting species is eligible for embodiment"),
+                  MythicPedFactory::PrepareSpawn(*Living, Request, Hunter))) return false;
+    const auto Id = Hunter.Identity.EntityId;
+    MythicPedFactory::CreateCreatureEntities(*Fixture.Manager, MakeArrayView(&Hunter, 1));
+    FMassEntityHandle Entity;
+    {
+        FMassEntityQuery Query(Fixture.Manager->AsShared());
+        Query.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
+        Query.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+        FMassExecutionContext Context(*Fixture.Manager);
+        Query.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
+            const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
+            for (int32 Index = 0; Index < Identities.Num(); ++Index) {
+                if (Identities[Index].EntityId == Id) Entity = Chunk.GetEntity(Index);
+            }
+        });
+    }
+    if (!Entity.IsSet()) return false;
+    Fixture.Entities.Add(Entity);
+    const auto Initial = FMythicMetabolism::Initial(Id, true);
+    float Hunger, Thirst;
+    if (!Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
+    TestEqual(TEXT("Clock before birth costs no food"), Hunger, Initial.Hunger(0.), UE_KINDA_SMALL_NUMBER);
+    Clock->Restore(Clock->GetWorldTime() + Interval, true);
+    auto *Class = Living->FindCreatureEmbodimentClass(Hunter.Creature.SpeciesId);
+    auto *Body = Cast<AMythicCreatureCharacter>(Living->AcquireEmbodiedActor(Entity, Class, FVector::ZeroVector, FRotator::ZeroRotator));
+    if (!Living->ActivateEmbodiedActor(Entity, Body) || !Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
+    TestEqual(TEXT("appetite accrues before the first borrow"), Hunger, Initial.Hunger(Interval), UE_KINDA_SMALL_NUMBER);
+    const auto Other = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto WrongId = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Other).EntityId;
+    TestFalse(TEXT("a different killer gets no meal"), Living->RecordCreaturePredation(*Body, WrongId));
+    TestEqual(TEXT("hunt decisions read the same appetite"), Living->ReadCreatureEcology(*Body).Hunger, Hunger, UE_KINDA_SMALL_NUMBER);
+    Clock->Restore(Clock->GetWorldTime() + Interval, true);
+    const float Before = Living->ReadCreatureEcology(*Body).Hunger;
+    TestEqual(TEXT("only Clock advances the active body"), Before, Initial.Hunger(Interval + Interval), UE_KINDA_SMALL_NUMBER);
+    if (!Living->RecordCreaturePredation(*Body, Id)) return false;
+    const float Fed = FMath::Max(0.f, Before - Values.PredationMealFraction);
+    TestEqual(TEXT("the meal applies the authored fraction of capacity once"), Living->ReadCreatureEcology(*Body).Hunger, Fed, UE_KINDA_SMALL_NUMBER);
+    if (!Living->ReleaseEmbodiedActor(Entity, Body)) return false;
+    Clock->Restore(Clock->GetWorldTime() + Interval, true);
+    if (!Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
+    TestEqual(TEXT("a meal survives release and subsequent travel time"), Hunger,
+              FMath::Min(1.f, Fed + static_cast<float>(Interval) * Values.HunterHungerPerSecond), UE_KINDA_SMALL_NUMBER);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusClockTest, "Mythic.Values.Status.ClockExecutesGAS",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -499,7 +747,11 @@ bool FMythicStatusClockTest::RunTest(const FString &) {
     int32 Sent = 0;
     const auto OnTarget = ASC->OnPeriodicGameplayEffectExecuteDelegateOnSelf.AddLambda(
         [&](UAbilitySystemComponent *Other, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle Handle) {
-            if (Other == Attacker && Handle == Group && Spec.GetContext().GetSourceObject() == Poison) ++Received;
+            if (Other == Attacker && Handle == Group && Spec.GetContext().GetSourceObject() == Poison) {
+                ++Received;
+                FMythicCondition DuringPulse;
+                TestFalse(TEXT("GAS callbacks cannot capture a partially settled hit"), DuringPulse.Capture(*ASC));
+            }
         });
     const auto OnSource = Attacker->OnPeriodicGameplayEffectExecuteDelegateOnTarget.AddLambda(
         [&](UAbilitySystemComponent *Other, const FGameplayEffectSpec &, FActiveGameplayEffectHandle Handle) {
@@ -521,13 +773,220 @@ bool FMythicStatusClockTest::RunTest(const FString &) {
     const float Damage = Active->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
     if (!TestTrue(TEXT("both contributions fit in the living target"), Damage > 0.f && Damage < Before)) return false;
     TestEqual(TEXT("neither application damages immediately"), Life->GetHealth(), Before);
+    Clock->Restore(Start + Period, true);
+    if (!TestTrue(TEXT("a due pulse retains the original Mass body until Clock dispatches"),
+        !Fixture.Living->ReleaseEmbodiedActor(Fighter, Target) && Fixture.Living->FindEmbodiedActor(Fighter) == Target)) return false;
     Advance(Period);
     TestEqual(TEXT("the original phase applies the exact aggregate once"), Life->GetHealth(), Before - Damage, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("target GAS callback"), Received, 1);
     TestEqual(TEXT("source GAS callback"), Sent, 1);
+    FMythicCondition AfterPulse;
+    TestTrue(TEXT("immediately after dispatch the settled state is available"), AfterPulse.Capture(*ASC));
     if (!ASC->RemoveActiveGameplayEffect(Group)) return false;
     Advance(Period * 2.);
     TestEqual(TEXT("removing the group cancels its pulse"), Received, 1);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusHandoffTest, "Mythic.Population.Handoff.KeepsCondition",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusHandoffTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    if (!Clock || !Poison || !Poison->EffectToApply) return false;
+    Clock->SetPaused(true);
+    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Other = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    auto *Target = Fixture.Acquire(Fighter);
+    auto *Source = Fixture.Acquire(Rival);
+    auto *Living = Fixture.Living;
+    if (!Living->ActivateEmbodiedActor(Fighter, Target) || !Living->ActivateEmbodiedActor(Rival, Source)) return false;
+    auto *ASC = Target->GetAbilitySystemComponent();
+    auto *Attacker = Source->GetAbilitySystemComponent();
+    const auto Hit = Attacker->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Attacker->MakeEffectContext());
+    if (!Hit.IsValid()) return false;
+    Attacker->ApplyGameplayEffectSpecToTarget(*Hit.Data, ASC);
+    if (!Registry->ApplyStatusEffect(ASC, Poison, Source, Source) || !Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
+    const double Period = Poison->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f);
+    const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
+    const auto Before = ASC->GetActiveEffects(Query);
+    if (!TestEqual(TEXT("the attacker owns one poison group"), Before.Num(), 1)) return false;
+    const auto *Original = ASC->GetActiveGameplayEffect(Before[0]);
+    const int32 Stacks = Original->Spec.GetStackCount();
+    const float Damage = Original->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
+    const double Start = Clock->GetWorldTime();
+    Clock->Restore(Start + Period / 2., true);
+    if (!Living->ReleaseEmbodiedActor(Fighter, Target)) return false;
+    const auto Saved = Fixture.Read(Fighter);
+    const auto *Row = Saved.Statuses.FindByPredicate([&](const FMythicStatusSpill &Group) { return Group.Status == Poison->StatusType; });
+    if (!TestTrue(TEXT("the wound and status snapshot belong to Mass"), Saved.Health.Value > 0.f
+            && Saved.Health.Value < Saved.MaxHealth && Row && Row->Stacks == Stacks && Row->Damage == Damage
+            && Row->Source == Source->GetNPCDataRef().EntityId && Row->Rolls.IsValid())) return false;
+    if (!TestTrue(TEXT("release carries the individual's appetite"), Saved.Needs.Hunger(0.) > 0.f
+            && Saved.Needs.Thirst(0.) > 0.f && Saved.Subject == Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Fighter).EntityId)) return false;
+    TestEqual(TEXT("half a period remains"), Row->FirstPulse, Period / 2., UE_DOUBLE_KINDA_SMALL_NUMBER);
+    auto *Borrower = Fixture.Acquire(Other);
+    if (!Living->ActivateEmbodiedActor(Other, Borrower)) return false;
+    TestTrue(TEXT("the same pooled body carries no old poison"), Borrower == Target
+        && Borrower->GetAbilitySystemComponent()->GetActiveEffects(Query).IsEmpty());
+    auto *BorrowedASC = CastChecked<UMythicAbilitySystemComponent>(Borrower->GetAbilitySystemComponent());
+    TestFalse(TEXT("a stale restore cannot target the new occupant"), Saved.Restore(*BorrowedASC));
+    auto Stale = Saved;
+    TestFalse(TEXT("a stale capture cannot claim the new occupant"), Stale.Capture(*BorrowedASC));
+    TestFalse(TEXT("a different handle cannot retire a live body"), Living->ReleaseEmbodiedActor(Fighter, Borrower));
+    if (!Living->ReleaseEmbodiedActor(Other, Borrower)) return false;
+
+    const double Elapsed = Period;
+    Clock->Restore(Saved.WrittenAt + Elapsed, true);
+    auto *Restored = Fixture.Acquire(Fighter);
+    if (!Restored) return false;
+    ASC = Restored->GetAbilitySystemComponent();
+    int32 Onsets = 0;
+    const auto OnApply = ASC->GenericGameplayEventCallbacks.FindOrAdd(TAG_Event_ApplyStatus).AddLambda(
+        [&Onsets](const FGameplayEventData *) { ++Onsets; });
+    ON_SCOPE_EXIT {
+        if (auto *Events = ASC->GenericGameplayEventCallbacks.Find(TAG_Event_ApplyStatus)) Events->Remove(OnApply);
+    };
+    if (!Living->ActivateEmbodiedActor(Fighter, Restored)) return false;
+    const auto *Survival = ASC->GetSet<UMythicAttributeSet_Survival>();
+    if (!Survival) return false;
+    TestEqual(TEXT("time outside the body also consumes food"), Survival->GetHunger(), Saved.Needs.Hunger(Elapsed), UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("time outside the body also consumes water"), Survival->GetThirst(), Saved.Needs.Thirst(Elapsed), UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("resume never reapplies onset events"), Onsets, 0);
+    const auto After = ASC->GetActiveEffects(Query);
+    if (!TestEqual(TEXT("one source group survives"), After.Num(), 1)) return false;
+    const auto *Active = ASC->GetActiveGameplayEffect(After[0]);
+    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Active->Spec.GetContext());
+    if (!TestTrue(TEXT("the new handle keeps its source, roll, stack total and branch"), After[0] != Before[0]
+            && Active->Spec.GetStackCount() == Stacks && Active->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f) == Damage
+            && Context && Context->SourceRolls == Row->Rolls && Context->RollBranch == Row->Branch
+            && Context->GetOriginalInstigatorAbilitySystemComponent() == Attacker)) return false;
+    TestEqual(TEXT("only the unspent duration resumes"), Active->GetDuration(), static_cast<float>(Row->Remaining - Elapsed), UE_KINDA_SMALL_NUMBER);
+    const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>();
+    const float AtFirstPulse = Saved.Health.Read(Row->FirstPulse, Saved.MaxHealth);
+    const float Expected = FMath::Min(Saved.MaxHealth, AtFirstPulse - Damage + Saved.Health.PerSecond * static_cast<float>(Elapsed - Row->FirstPulse));
+    TestEqual(TEXT("one bodiless pulse changes projected health"), Life->GetHealth(), Expected, UE_KINDA_SMALL_NUMBER);
+    Clock->Restore(Saved.WrittenAt + Elapsed + Row->FirstPulse / 2.);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    const auto *Presentation = Restored->GetEntityPresentationComponent_Implementation();
+    if (!TestNotNull(TEXT("the active body has a public projection"), Presentation)) return false;
+    const float PublicStep = UMythicEntityPresentationComponent::DequantizePublicHealthFraction(1);
+    TestEqual(TEXT("remote health agrees to the public transport precision"), Presentation->GetPublicHealthFraction(),
+        Life->GetHealth() / Life->GetMaxHealth(), PublicStep);
+    const FMythicRateAttribute Recovery{Expected, Saved.Health.PerSecond};
+    TestEqual(TEXT("resume never pulses early"), Life->GetHealth(), Recovery.Read(Row->FirstPulse / 2., Saved.MaxHealth), UE_KINDA_SMALL_NUMBER);
+    Clock->Restore(Saved.WrittenAt + Elapsed + Row->FirstPulse);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    TestEqual(TEXT("the original phase resumes once"), Life->GetHealth(), Recovery.Read(Row->FirstPulse, Saved.MaxHealth) - Damage, UE_KINDA_SMALL_NUMBER);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusSourcePoolTest, "Mythic.Values.Status.SourceFollowsEntity",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusSourcePoolTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    if (!Poison || !Poison->EffectToApply || Poison->EffectToApply.GetDefaultObject()->StackLimitCount < 2) return false;
+    const auto Guard = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Other = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    auto *Target = Fixture.Acquire(Guard);
+    auto *Source = Fixture.Acquire(Rival);
+    auto *Living = Fixture.Living;
+    if (!Living->ActivateEmbodiedActor(Guard, Target) || !Living->ActivateEmbodiedActor(Rival, Source)) return false;
+    auto *ASC = Target->GetAbilitySystemComponent();
+    const auto Apply = [&](AMythicNPCCharacter *Attacker) { return Registry->ApplyStatusEffect(ASC, Poison, Attacker, Attacker); };
+    if (!Apply(Source)) return false;
+    const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
+    const auto Before = ASC->GetActiveEffects(Query);
+    if (!TestEqual(TEXT("the first NPC owns one group"), Before.Num(), 1)) return false;
+    if (!Living->ReleaseEmbodiedActor(Rival, Source)) return false;
+    auto *Borrower = Fixture.Acquire(Other);
+    if (!TestTrue(TEXT("a different NPC uses the same ASC"), Borrower == Source && Living->ActivateEmbodiedActor(Other, Borrower))) return false;
+    if (!Apply(Borrower)) return false;
+    TestEqual(TEXT("the new occupant owns a separate group"), ASC->GetActiveEffects(Query).Num(), 2);
+    const auto *Original = ASC->GetActiveGameplayEffect(Before[0]);
+    TestTrue(TEXT("the first group no longer points to the recycled body"), Original
+        && !Original->Spec.GetContext().GetOriginalInstigatorAbilitySystemComponent());
+    auto *Returned = Fixture.Acquire(Rival);
+    if (!Living->ActivateEmbodiedActor(Rival, Returned) || !Apply(Returned)) return false;
+    Original = ASC->GetActiveGameplayEffect(Before[0]);
+    TestTrue(TEXT("the first NPC refreshes the original stack on a different body"), Original && Returned != Source
+        && Original->Spec.GetContext().GetOriginalInstigatorAbilitySystemComponent() == Returned->GetAbilitySystemComponent()
+        && Original->Spec.GetStackCount() == 2 && ASC->GetActiveEffects(Query).Num() == 2);
+
+    const int32 Baseline = Living->GetBodyStatusSpillCount();
+    if (!Living->ReleaseEmbodiedActor(Guard, Target)) return false;
+    TestEqual(TEXT("the inactive NPC owns one compact spill"), Living->GetBodyStatusSpillCount(), Baseline + 1);
+    Fixture.Manager->DestroyEntity(Guard);
+    TestEqual(TEXT("permanent removal reclaims its slot without another activation"), Living->GetBodyStatusSpillCount(), Baseline);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusTerminalTest, "Mythic.Population.Handoff.LethalResume",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusTerminalTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    if (!Clock || !Poison || !Poison->EffectToApply) return false;
+    Clock->SetPaused(true);
+    const auto Guard = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    auto *Target = Fixture.Acquire(Guard);
+    auto *Source = Fixture.Acquire(Rival);
+    auto *Living = Fixture.Living;
+    if (!Living->ActivateEmbodiedActor(Guard, Target) || !Living->ActivateEmbodiedActor(Rival, Source)) return false;
+    auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Target->GetAbilitySystemComponent());
+    FMythicCondition Wound;
+    if (!Wound.Capture(*ASC) || !Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
+    const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
+    const auto Groups = ASC->GetActiveEffects(Query);
+    if (!TestEqual(TEXT("one active poison group"), Groups.Num(), 1)) return false;
+    const auto *Original = ASC->GetActiveGameplayEffect(Groups[0]);
+    const float Damage = Original->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
+    const double Period = Original->Spec.Def->Period.GetValueAtLevel(Original->Spec.GetLevel());
+    if (!TestTrue(TEXT("the real effect can cross the death threshold"), Damage > 0.f && Damage < Wound.MaxHealth && Period > 0.)) return false;
+    const double Tail = Wound.Health.PerSecond > 0.f ? FMath::Min(Period / 2., Damage / (4. * Wound.Health.PerSecond)) : Period / 2.;
+    Clock->Restore(Wound.WrittenAt + Period - Tail, true);
+    Wound.WrittenAt = Clock->GetWorldTime();
+    Wound.Health.Value = Damage / 2.f;
+    if (!Wound.Restore(*ASC) || !Living->ReleaseEmbodiedActor(Guard, Target)) return false;
+    const auto Saved = Fixture.Read(Guard);
+    const auto Deadline = Saved.LethalDeadline();
+    if (!TestTrue(TEXT("the pending pulse has one exact lethal deadline"), Deadline.IsSet()
+            && FMath::IsNearlyEqual(Deadline.GetValue(), Saved.WrittenAt + Tail, UE_DOUBLE_KINDA_SMALL_NUMBER))) return false;
+    const FMythicStatusProjection Projected(Saved, Period);
+    if (!TestTrue(TEXT("the solver stops before the credited source's pulse"),
+            Saved.Statuses.IsValidIndex(Projected.LethalGroup) && Projected.Health > 0.f && Projected.Health <= Damage
+            && Saved.Statuses[Projected.LethalGroup].Source == Source->GetNPCDataRef().EntityId)) return false;
+
+    Clock->Restore(Deadline.GetValue() + Period, true);
+    auto *Restored = Fixture.Acquire(Guard);
+    if (!Living->ActivateEmbodiedActor(Guard, Restored)) return false;
+    ASC = CastChecked<UMythicAbilitySystemComponent>(Restored->GetAbilitySystemComponent());
+    const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>();
+    TestEqual(TEXT("applying the restore GE does not kill"), Life->GetHealth(), Projected.Health, UE_KINDA_SMALL_NUMBER);
+    auto *Attacker = Source->GetAbilitySystemComponent();
+    int32 Count = 0;
+    const auto Event = Attacker->OnPeriodicGameplayEffectExecuteDelegateOnTarget.AddLambda(
+        [&](UAbilitySystemComponent *OtherASC, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+            if (OtherASC == ASC && Spec.GetContext().GetSourceObject() == Poison) ++Count;
+        });
+    ON_SCOPE_EXIT { Attacker->OnPeriodicGameplayEffectExecuteDelegateOnTarget.Remove(Event); };
+    Clock->SetPaused(false);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    TestEqual(TEXT("GAS receives exactly one final pulse"), Count, 1);
+    TestTrue(TEXT("the damage execution settles death"), !IsValid(Restored) || Restored->IsParkedInPool() || Life->GetHealth() <= 0.f);
     return true;
 }
 #endif

@@ -85,6 +85,7 @@ public:
 
     /** Expands the public eight-bit transport value into a normalized presentation fraction. */
     static float DequantizePublicHealthFraction(uint8 QuantizedFraction);
+    float GetPublicHealthFraction() const;
 
     /**
      * Builds the only replication-safe identity shape from a domain candidate. It accepts only native visible kinds
@@ -262,6 +263,7 @@ private:
     FDelegateHandle ActiveGameplayEffectRemovedDelegateHandle;
     FDelegateHandle HealthAttributeDelegateHandle;
     FDelegateHandle MaximumHealthAttributeDelegateHandle;
+    FDelegateHandle HealthRateDelegateHandle;
     uint32 FactRevisionCounter = 0;
     uint32 StatusRevisionCounter = 0;
     uint32 VitalityRevisionCounter = 0;

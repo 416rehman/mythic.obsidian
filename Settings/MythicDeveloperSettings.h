@@ -314,25 +314,6 @@ public:
     float EncumbranceOverloadedSpeedMultiplier = 0.3f;
 
     /**
-     * Stamina-gated sprint. When FALSE (default), sprinting (GAS.State.Sprinting) is free — today's behaviour. When TRUE,
-     * sprinting drains CurrentStamina while the entity is actually moving; at 0 stamina the sprint speed bonus is
-     * suppressed (GAS.State.Exhausted) until stamina recovers to SprintRecoverStaminaFraction of max. Server-authoritative,
-     * folded into the existing stamina-regen tick + the move-speed recompute. Gameplay-affecting → off by default.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Stamina")
-    bool bStaminaGatedSprint = false;
-
-    /** Stamina drained per second while actively sprinting (only applied when bStaminaGatedSprint is true). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Stamina", meta = (ClampMin = "0.0"))
-    float SprintStaminaDrainPerSecond = 15.0f;
-
-    /** Fraction of max stamina an exhausted entity must recover before it can sprint again — hysteresis so the sprint
-     *  speed bonus doesn't stutter on/off at 0 stamina. A small positive ClampMin enforces a non-zero recovery band
-     *  (a 0 fraction would re-allow sprinting the instant stamina leaves 0, flickering the bonus every regen tick). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Stamina", meta = (ClampMin = "0.05", ClampMax = "1.0"))
-    float SprintRecoverStaminaFraction = 0.2f;
-
-    /**
      * Active typed release/season control plane for affix generation. It owns the exact concrete profile closure;
      * unset means affix generation remains unavailable and fails closed.
      */
@@ -349,104 +330,13 @@ public:
     FGameplayTagContainer GatheredItemTypes;
 
 
-    // ─────────────────────────────────── Survival Needs ───────────────────────────────────
-    /**
-     * Survival-needs MASTER switch. When FALSE (default), the whole per-player survival tick never starts — Nourishment/
-     * Hydration/Warmth/Wetness sit at their full/neutral defaults and nothing decays = today's behaviour. When TRUE, each
-     * PlayerState runs ONE ~SurvivalTickInterval timer (server-authoritative, no Tick) that decays food/water, nets
-     * warmth/wetness off the EXISTING weather + campfire/shelter tags, and applies the threshold GEs below. Survival-LITE:
-     * the default rates are deliberately gentle (not punishing).
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival")
-    bool bSurvivalNeedsEnabled = false;
-
-    /** Seconds between survival ticks (the single repeating timer cadence). Decay/warmth latency, not a frame budget. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.05"))
-    float SurvivalTickInterval = 2.0f;
-
-    /** Nourishment lost per second (full→empty at 0.05 ≈ 33 min from 100). Low = survival-lite. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0"))
-    float NourishmentDecayPerSecond = 0.05f;
-
-    /** Hydration lost per second (slightly faster than food — thirst outpaces hunger). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0"))
-    float HydrationDecayPerSecond = 0.07f;
-
-    /** Warmth gained per second near a warm source (campfire aura grants Status.Warm). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0"))
-    float WarmSourceWarmthPerSecond = 8.0f;
-
-    /** Warmth lost per second in cold weather (Snow) when neither warm nor sheltered. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0"))
-    float ColdWeatherWarmthPerSecond = 3.0f;
-
-    /** EXTRA warmth lost per second in cold weather, scaled by current wetness fraction (being wet makes cold worse). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0"))
-    float WetChillWarmthPerSecond = 2.0f;
-
-    /** Warmth drift-per-second back toward neutral when neither warmed nor chilled. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0"))
-    float PassiveWarmthRegenPerSecond = 2.0f;
-
-    /** The neutral-warmth target as a fraction of MaxWarmth (passive drift goal). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float NeutralWarmthFraction = 0.5f;
-
-    /** Wetness gained per second standing in rain/snow (unless sheltered or beside a warm source). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0"))
-    float WettingPerSecond = 6.0f;
-
-    /** Wetness lost per second otherwise (sheltered / warm / clear weather). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0"))
-    float DryingPerSecond = 4.0f;
-
-    /** Nourishment fraction below which the player is Starving (GE applied). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float StarvingThreshold = 0.15f;
-
-    /** Nourishment fraction above which the player is Well Fed (buff GE applied). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float WellFedThreshold = 0.85f;
-
-    /** Hydration fraction below which the player is Dehydrated (GE applied). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float DehydratedThreshold = 0.15f;
-
-    /** Warmth fraction below which the player is Cold (GE applied). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float ColdThreshold = 0.20f;
-
-    /** Hysteresis band width (fraction) added to each threshold's EXIT edge so a status doesn't flicker at the boundary. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0", ClampMax = "0.5"))
-    float SurvivalHysteresisBand = 0.05f;
-
-    /** How much a fully-soaked player raises the effective Cold threshold (gets Cold sooner). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float WetColdAggravation = 0.10f;
-
-    /** Designer-authored GE applied while Starving. Unset = feedback-only (onset/relief callout, no numeric effect). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival|Effects")
-    TSoftClassPtr<UGameplayEffect> SurvivalStarvingEffect;
-
-    /** Designer-authored buff GE applied while Well Fed. Unset = feedback-only. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival|Effects")
-    TSoftClassPtr<UGameplayEffect> SurvivalWellFedEffect;
-
-    /** Designer-authored GE applied while Dehydrated. Unset = feedback-only. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival|Effects")
-    TSoftClassPtr<UGameplayEffect> SurvivalDehydratedEffect;
-
-    /** Designer-authored GE applied while Cold. Unset = feedback-only. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Survival|Effects")
-    TSoftClassPtr<UGameplayEffect> SurvivalColdEffect;
-
     // ─────────────────────────────────── Region / Danger Tracker ───────────────────────────────────
     /**
      * Per-player REGION/DANGER TRACKER master switch. When TRUE (default), each PlayerState runs ONE 1s server-only
      * timer (no Tick) that samples the pawn's cell → living-world danger tier + region name and replicates them
      * COND_OwnerOnly for a durable HUD readout (plus an INERT "entering danger" cue on a tier INCREASE). This is pure
      * feedback state — no gameplay effect, no cost until a HUD binds. When FALSE, the timer never arms = zero runtime
-     * cost (byte-identical to before). Mirrors bSurvivalNeedsEnabled, but defaults ON (feedback-only, harmless).
+     * cost (byte-identical to before).
      */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Region Tracker")
     bool bRegionDangerTrackerEnabled = true;

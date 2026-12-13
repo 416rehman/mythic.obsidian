@@ -31,6 +31,7 @@
 #include "UI/Controls/MythicControlGlyph.h"
 #include "UI/Controls/MythicQuickUseHudCell.h"
 #include "TimerManager.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 UMythicAbilityHudWidget::UMythicAbilityHudWidget(const FObjectInitializer& Initializer):Super(Initializer) { SetIsFocusable(false); }
 
@@ -120,6 +121,7 @@ bool UMythicAbilityHudWidget::BindToLocalPlayer() {
         Added=NewASC->OnActiveGameplayEffectAddedDelegateToSelf.AddUObject(this,&ThisClass::HandleEffectAdded);
         Removed=NewASC->OnAnyGameplayEffectRemovedDelegate().AddUObject(this,&ThisClass::HandleEffectRemoved);
         TagsChanged=NewASC->RegisterGenericGameplayTagEvent().AddUObject(this,&ThisClass::HandleTagChanged);
+        NewASC->OnVitalRateChanged.AddUObject(this, &ThisClass::QueueRefresh);
         ProjectionChanged=NewASC->OnAbilityProjectionChanged.AddUObject(this,&ThisClass::QueueRefresh);
         for (const auto Attribute:{UMythicAttributeSet_Life::GetHealthAttribute(),UMythicAttributeSet_Life::GetMaxHealthAttribute(),UMythicAttributeSet_Defense::GetShieldAttribute(),
             UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(),UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute()})
@@ -129,12 +131,17 @@ bool UMythicAbilityHudWidget::BindToLocalPlayer() {
 }
 
 void UMythicAbilityHudWidget::Unbind() {
+    if (CostDeadlineHandle) {
+        if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) Clock->Cancel(CostDeadlineHandle);
+        CostDeadlineHandle = 0;
+    }
     if (auto* Controls=BoundControls.Get()) Controls->OnCameraAdjustmentChanged.Remove(CameraAdjustmentChanged);
     CameraAdjustmentChanged.Reset(); BoundControls.Reset(); HandleCameraAdjustmentChanged(false);
     if (auto* PC=Cast<AMythicPlayerController>(BoundController.Get())) PC->OnLocalGameplayOwnerChanged.Remove(OwnerChanged);
     if (auto* PC=BoundController.Get()) PC->OnPossessedPawnChanged.RemoveDynamic(this,&ThisClass::HandlePawnChanged);
     if (auto* Component=Skills.Get()) Component->OnSkillsChanged.RemoveDynamic(this,&ThisClass::QueueRefresh);
     if (auto* Component=ASC.Get()) {
+        Component->OnVitalRateChanged.RemoveAll(this);
         Component->AbilityActivatedCallbacks.Remove(Activated); Component->AbilityEndedCallbacks.Remove(Ended);
         Component->OnActiveGameplayEffectAddedDelegateToSelf.Remove(Added); Component->OnAnyGameplayEffectRemovedDelegate().Remove(Removed);
         Component->RegisterGenericGameplayTagEvent().Remove(TagsChanged); Component->OnAbilityProjectionChanged.Remove(ProjectionChanged);
@@ -222,6 +229,8 @@ void UMythicAbilityHudWidget::Refresh() {
     CooldownTimeListeners.Reset();
     const double Now=GetWorld()->GetTimeSeconds();
     bool Timed=false;
+    double CostDelay = 0.;
+    const bool bMovingVitals = Component->HasActiveVitalRates();
     const auto* Character=GetOwningPlayerPawn<AMythicCharacter>();
     for (int32 Index=0;Index<Cells.Num();++Index) {
         auto& Cell=Cells[Index]; Cell.Definition=OwnerSkills->GetSkillInSlot(Index); Cell.SpecHandle={};
@@ -240,6 +249,12 @@ void UMythicAbilityHudWidget::Refresh() {
         FText State;
         const bool Active=Spec && Spec->IsActive();
         const auto* Ability=Spec ? (Spec->GetPrimaryInstance() ? Spec->GetPrimaryInstance() : Spec->Ability.Get()) : nullptr;
+        if (bMovingVitals && !Active && Remaining <= 0.f && Component->AbilityActorInfo.IsValid()) {
+            if (const auto *TypedAbility = Cast<UMythicGameplayAbility>(Ability)) {
+                const double Delay = TypedAbility->SecondsUntilCostChanges(Spec->Handle, Component->AbilityActorInfo.Get());
+                if (Delay > 0. && (CostDelay == 0. || Delay < CostDelay)) CostDelay = Delay;
+            }
+        }
         const bool Ready=Ability && Component->AbilityActorInfo.IsValid() && OwnerSkills->IsReady()
             && Character && Component->GetAvatarActor()==Character
             && Component->CanAcceptAbilityInput() && Ability->CanActivateAbility(Spec->Handle,Component->AbilityActorInfo.Get());
@@ -252,9 +267,24 @@ void UMythicAbilityHudWidget::Refresh() {
         Cell.Icon->SetColorAndOpacity(Active || Ready ? FLinearColor::White : FLinearColor(0.38f,0.38f,0.38f,1));
         Cell.Sweep->SetVisibility(Remaining>0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed); Cell.Sweep->ForceVolatile(Remaining>0);
     }
+    if (CostDelay > 0.) {
+        if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+            const double Due = Clock->GetWorldTime() + CostDelay;
+            if (!CostDeadlineHandle || Due < CostDeadline) {
+                if (CostDeadlineHandle) Clock->Cancel(CostDeadlineHandle);
+                CostDeadline = Due;
+                CostDeadlineHandle = Clock->ScheduleAt(Due, FSimpleDelegate::CreateUObject(this, &ThisClass::HandleVitalCostChange));
+            }
+        }
+    }
     AdvanceCooldowns();
     if (Timed && !GetWorld()->GetTimerManager().IsTimerActive(CooldownTimer)) GetWorld()->GetTimerManager().SetTimer(CooldownTimer,this,&ThisClass::AdvanceCooldowns,0.1f,true);
     else if (!Timed) GetWorld()->GetTimerManager().ClearTimer(CooldownTimer);
+}
+
+void UMythicAbilityHudWidget::HandleVitalCostChange() {
+    CostDeadlineHandle = 0;
+    QueueRefresh();
 }
 
 void UMythicAbilityHudWidget::AdvanceCooldowns() {

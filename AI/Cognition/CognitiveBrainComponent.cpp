@@ -16,6 +16,7 @@
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntitySubsystem.h"
+#include "MassEntityView.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "Player/MythicPlayerState.h"
@@ -66,7 +67,11 @@ struct FMythicBrainBatch {
         float Scores[DesireTypeCount] = {};
         FMythicCellCoord DefenseTarget;
         FMythicCellCoord GrievanceTarget;
+        float Hunger;
+        float Thirst;
         float TotalPressure = 0.f;
+
+        FDecision(float HungerAtRead, float ThirstAtRead) : Hunger(HungerAtRead), Thirst(ThirstAtRead) {}
 
         float &Score(EMythicDesireType Type) { return Scores[static_cast<int32>(Type)]; }
 
@@ -86,6 +91,7 @@ struct FMythicBrainBatch {
             float Strongest = 0.f;
             float Defense = 0.f;
             float Opportunity = 0.f;
+            float Famine = 0.f;
             for (const auto &Belief : Beliefs) {
                 if (FMath::Abs(Belief.Cell.X - Home.X) <= Rules.DefenseRadius
                     && FMath::Abs(Belief.Cell.Y - Home.Y) <= Rules.DefenseRadius) {
@@ -99,6 +105,9 @@ struct FMythicBrainBatch {
                     Strongest = Belief.Confidence;
                     GrievanceTarget = Belief.Cell;
                 }
+                if (Belief.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_FAMINE) {
+                    Famine = FMath::Max(Famine, Belief.Confidence);
+                }
                 if (Belief.Confidence > Rules.OpportunityThreshold) {
                     Opportunity += Rules.OpportunityScale;
                 }
@@ -107,11 +116,13 @@ struct FMythicBrainBatch {
             Score(EMythicDesireType::Defend) = Defense * (Fight + Rally * Rules.DefenseLoyalty) * Rules.DefenseScale;
             Score(EMythicDesireType::Avenge) = (Wrath * Rules.WrathWeight + Grief * Rules.GriefWeight) * Fight * Rules.RevengeScale;
             Score(EMythicDesireType::Patrol) = Vent(EMythicVentChannel::Enforce) * Rules.PatrolScale;
-            Score(EMythicDesireType::Trade) = Exploit * FMath::Max(0.f, 1.f - Threat) * Rules.TradeScale;
+            const float Demand = FMath::Max(Hunger, Thirst);
+            Score(EMythicDesireType::Trade) = FMath::Max(Exploit, Demand) * FMath::Max(0.f, 1.f - Threat) * Rules.TradeScale;
             Score(EMythicDesireType::Socialize) = (Vent(EMythicVentChannel::Tend) + Rally) * Rules.SocialScale;
             Score(EMythicDesireType::Rest) = Phase == EMythicSchedulePhase::Rest ? Rules.RestScheduled : Rules.RestIdle;
+            const float PressureToExploit = FMath::Max(Desire, Hunger * Famine * Exploit);
             Score(EMythicDesireType::Exploit) = FMath::Min(
-                (Exploit * Rules.ExploitWeight + Desire * Rules.DesireWeight) * (1.f + Opportunity), Rules.RoutineCeiling);
+                (Exploit * Rules.ExploitWeight + PressureToExploit * Rules.DesireWeight) * (1.f + Opportunity), Rules.RoutineCeiling);
             Score(EMythicDesireType::Rally) = Rules.ScoreRoutineDesire(Rally, Injustice, Rules.RallyScale);
             Score(EMythicDesireType::Report) = Rules.ScoreRoutineDesire(Vent(EMythicVentChannel::Report), Injustice, Rules.ReportScale);
             Score(EMythicDesireType::FollowSchedule) = MythicBrain::ScheduleUtility(Phase, Rules);
@@ -372,22 +383,26 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
         Entry.Next = Now + Entry.Interval;
         Earliest = FMath::Min(Earliest, Entry.Next);
         const auto Entity = Brain->SourceEntity;
+        float Hunger = 0.f, Thirst = 0.f;
         if (Entity.IsSet()) {
             if (!Manager.IsEntityValid(Entity)) {
                 continue;
             }
-            if (const auto *Psyche = Manager.GetFragmentDataPtr<FMythicPsychodynamicFragment>(Entity)) {
+            const FMassEntityView View(Manager, Entity);
+            const auto *Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
+            if (!Identity || !Living->ReadNpcNeeds(View, Identity->EntityId, Now, Hunger, Thirst)) continue;
+            if (const auto *Psyche = View.GetFragmentDataPtr<FMythicPsychodynamicFragment>()) {
                 FMemory::Memcpy(Brain->PressureChannels, Psyche->Pressure, sizeof(Brain->PressureChannels));
             } else {
                 FMemory::Memzero(Brain->PressureChannels);
             }
-            Brain->CacheSchedule(Manager.GetFragmentDataPtr<FMythicScheduleFragment>(Entity));
+            Brain->CacheSchedule(View.GetFragmentDataPtr<FMythicScheduleFragment>());
         }
         const auto Social = Brain->CaptureSocialDecision(Now);
         const int32 ReadIndex = Work.Request({Brain->HomeCell, Brain->RecordEpoch, Brain->LastObservedRecord},
             Settings.MaxFabricQueriesPerThink);
         Work.Recipients.Add({Brain, Brain->Activation, ReadIndex});
-        auto &Row = Work.Rows.AddDefaulted_GetRef();
+        auto &Row = Work.Rows.Emplace_GetRef(Hunger, Thirst);
         Row.Personality = Brain->Personality;
         FMemory::Memcpy(Row.Pressure, Brain->PressureChannels, sizeof(Row.Pressure));
         Row.Home = Brain->HomeCell;
@@ -413,7 +428,7 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
         const auto &Recipient = Work.Recipients[Index];
         auto &Brain = *Recipient.Brain.Get();
         const auto &Read = Reads[Recipient.ReadIndex];
-        Brain.UpdateBeliefs(Now, Read);
+        Brain.UpdateBeliefs(Now, Read, Work.Rows[Index].Hunger);
         Work.Rows[Index].Beliefs = Brain.Beliefs;
         TRACE_COUNTER_ADD_IF_NOT_ZERO(MythicDecisionExpired, Read.LostToRetention);
     }
@@ -779,7 +794,7 @@ void UMythicCognitiveBrainComponent::SetEmotions(uint8 Desired) {
     Apply(MythicBrain::Joy, TAG_LIVINGWORLD_EMOTION_JOY);
 }
 
-void UMythicCognitiveBrainComponent::UpdateBeliefs(double WorldTime, const FMythicCellRecordRead &Read) {
+void UMythicCognitiveBrainComponent::UpdateBeliefs(double WorldTime, const FMythicCellRecordRead &Read, float Hunger) {
     check(IsInGameThread());
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCognitiveBrain_UpdateBeliefs);
 
@@ -806,6 +821,9 @@ void UMythicCognitiveBrainComponent::UpdateBeliefs(double WorldTime, const FMyth
             if (Event.CategoryFlags & EMythicEventCategory::Social) {
                 Relevance += Vent(EMythicVentChannel::Rally) * Rules.RallyRelevance;
                 Relevance += Vent(EMythicVentChannel::Tend) * Rules.TendRelevance;
+            }
+            if (Event.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_FAMINE) {
+                Relevance = FMath::Max(Relevance, Hunger);
             }
             if (Relevance < Rules.MinRelevance) {
                 continue;

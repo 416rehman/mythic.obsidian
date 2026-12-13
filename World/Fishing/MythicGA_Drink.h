@@ -2,7 +2,17 @@
 
 #include "CoreMinimal.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GameplayEffect.h"
 #include "MythicGA_Drink.generated.h"
+
+UCLASS(NotBlueprintable)
+class MYTHIC_API UMythicGE_Drink final : public UGameplayEffect {
+    GENERATED_BODY()
+
+public:
+    UMythicGE_Drink();
+    static bool Apply(UAbilitySystemComponent &ASC, float Hydration, float Wetness);
+};
 
 UCLASS()
 class MYTHIC_API UMythicGA_Drink : public UMythicGameplayAbility {

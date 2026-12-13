@@ -195,8 +195,17 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
         UE::Mass::Executor::Run(Processor, Context);
     };
     Run(*NewObject<UMythicCreatureEcologyProcessor>(World));
-    TestEqual(TEXT("The dead archetype no longer feeds ecology"), Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Dead).Hunger, Victim.Creature.Hunger);
-    TestTrue(TEXT("The live archetype still feeds ecology"), Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Live).Hunger > Survivor.Creature.Hunger);
+    TestEqual(TEXT("The dead archetype no longer feeds ecology"),
+        Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Dead).CurrentAggression, Victim.Creature.CurrentAggression);
+    const auto& Hunter = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Live);
+    TestEqual(TEXT("The live archetype still feeds ecology"), Hunter.CurrentAggression,
+        UMythicCreatureEcologyProcessor::ComputeTerritorialAggression(Hunter.BaseAggression,
+            UMythicCreatureEcologyProcessor::IsNearDen(Hunter, Survivor.Identity.Cell), Living->GetSettings()->TerritorialAggressionBoost));
+    float Hunger, Thirst;
+    TestFalse(TEXT("A dead identity cannot supply a need"), Living->ReadNpcNeeds(Dead, VictimId, Hunger, Thirst));
+    TestFalse(TEXT("A stale identity cannot read a live handle"), Living->ReadNpcNeeds(Live, VictimId, Hunger, Thirst));
+    TestTrue(TEXT("The survivor can still make a hunting decision"),
+        Living->ReadNpcNeeds(Live, Survivor.Identity.EntityId, Hunger, Thirst) && Hunger > 0.f);
     Run(*NewObject<UMythicActorSpawnProcessor>(World));
     Manager.FlushCommands();
     TestTrue(TEXT("A pending admission cannot bring back the victim"), !Manager.IsEntityValid(Dead) && Registry->IsPermaDead(VictimId));

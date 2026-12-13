@@ -103,7 +103,11 @@ float UMythicAttributeSet_Defense::ClampCurrentValue(const FGameplayAttribute &A
 }
 
 void UMythicAttributeSet_Defense::PostAttributeChange(const FGameplayAttribute& Attribute,float OldValue,float NewValue) {
-    Super::PostAttributeChange(Attribute,OldValue,NewValue);
+    if (Attribute == GetShieldAttribute()) VitalChanged(EMythicVital::Shield, true);
+    else if (Attribute == GetMaxShieldAttribute()) VitalChanged(EMythicVital::Shield, false, OldValue);
+    else if (Attribute == GetShieldRegenRateAttribute()) VitalChanged(EMythicVital::Shield, false);
+    else if (Attribute == GetHealthRegenRateAttribute()) VitalChanged(EMythicVital::Health, false);
+    Super::PostAttributeChange(Attribute, OldValue, NewValue);
     if (Attribute == GetShieldAttribute()) if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent())) ASC->ReconcileOwnedShields(NewValue,FMath::Max(0.0f,OldValue-NewValue));
 }
 
@@ -120,7 +124,7 @@ bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCal
             Modifier.Magnitude += ReadBuildupAt(Index, Now) - Modifier.Attribute.GetNumericValue(this);
         }
     }
-    if (UMythicGE_RestoreCondition::IsRestore(Data)) return true;
+    if (UMythicGE_RestoreCondition::IsNeutralWrite(Data)) return true;
     // Same veto as Life: a shield drain from a source the session rules refuse never lands.
     if (Data.EvaluatedData.Attribute == GetShieldAttribute()
         && UMythicAttributeSet_Life::ModifierLowersPool(Data.EvaluatedData, GetShield())) {
@@ -130,12 +134,15 @@ bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCal
             return false;
         }
     }
+    if (Modifier.Attribute == GetShieldAttribute() && Modifier.ModifierOp == EGameplayModOp::Additive) {
+        Modifier.Magnitude += GetShield() - Shield.GetCurrentValue();
+    }
     return true;
 }
 
 void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffectModCallbackData &Data) {
     Super::PostGameplayEffectExecute(Data);
-    const bool bRestoring = UMythicGE_RestoreCondition::IsRestore(Data);
+    const bool bRestoring = UMythicGE_RestoreCondition::IsNeutralWrite(Data);
     if (Data.EvaluatedData.Attribute == GetShieldAttribute()) {
         if (bRestoring) return;
         const float Absorbed = ShieldBeforeChange - GetShield();
@@ -386,6 +393,7 @@ void UMythicAttributeSet_Defense::GetLifetimeReplicatedProps(TArray<FLifetimePro
                                    REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, HealthRegenRate, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, MaxShield, COND_OwnerOnly, REPNOTIFY_Always);
+    DOREPLIFETIME_CONDITION(UMythicAttributeSet_Defense, VitalRate, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, Shield, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, ShieldRegenRate, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, LifePerHit, COND_OwnerOnly, REPNOTIFY_Always);

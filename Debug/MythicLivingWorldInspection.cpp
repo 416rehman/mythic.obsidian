@@ -147,12 +147,17 @@ void AppendAttributeBreakdowns(FString& Text, UAbilitySystemComponent& ASC) {
 
 void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handle, const FMassEntityManager& Mass,
     const UMythicLivingWorldSubsystem& LW) {
+    float Hunger, Thirst;
+    const auto* Identity = Fragment<FMythicIdentityFragment>(Mass, Handle);
+    if (Identity && LW.ReadNpcNeeds(Handle, Identity->EntityId, Hunger, Thirst)) {
+        AddLine(Text, FString::Printf(TEXT("Needs | hunger %.2f | thirst %.2f"), Hunger, Thirst));
+    }
     if (const auto* Creature = Fragment<FMythicCreatureFragment>(Mass, Handle)) {
         AddLine(Text, FString::Printf(TEXT("Ecology | pack %u | den (%d,%d) | territorial radius %u cells"),
             Creature->PackId, Creature->DenCell.X, Creature->DenCell.Y, Creature->TerritorialRadius));
-        AddLine(Text, FString::Printf(TEXT("Aggression base %.2f current %.2f | ecology %.2f | herd threat %.2f | hunger %.2f | livestock %s"),
+        AddLine(Text, FString::Printf(TEXT("Aggression base %.2f current %.2f | ecology %.2f | herd threat %.2f | livestock %s"),
             Creature->BaseAggression, Creature->CurrentAggression, Creature->EcologicalPressure, Creature->HerdThreat,
-            Creature->Hunger, YesNo(Creature->IsDomestic())));
+            YesNo(Creature->IsDomestic())));
     }
     if (const auto* Schedule = Fragment<FMythicScheduleFragment>(Mass, Handle)) {
         AddLine(Text, FString::Printf(TEXT("%s | home (%d,%d) | work (%d,%d)"), *EnumLabel(Schedule->Phase),

@@ -29,6 +29,10 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "Knowledge/MythicTags_Knowledge.h"
+#include "World/Survival/SurvivalCore.h"
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_SETBYCALLER_STATUS_DAMAGE, "SetByCaller.Status.Damage",
                                "Per-tick damage handed to an authored status effect");
@@ -51,6 +55,7 @@ const FActiveGameplayEffect *FindActiveStatusStack(const UAbilitySystemComponent
         if (Effect.Spec.Def != &EffectCDO || Effect.Spec.GetEffectContext().GetSourceObject() != Definition) {
             continue;
         }
+        if (const auto *World = TargetASC.GetWorld()) UMythicStatusRegistry::RefreshSource(Effect.Spec, *World);
         if (StackingType != EGameplayEffectStackingType::AggregateBySource
             || Effect.Spec.GetEffectContext().GetOriginalInstigatorAbilitySystemComponent() == SourceASC) {
             return &Effect;
@@ -71,6 +76,7 @@ void UMythicStatusRegistry::Deinitialize() {
         StatusIconResidency->CancelHandle();
         StatusIconResidency.Reset();
     }
+    SurvivalEffects.Reset();
     StatusByType.Reset();
     StatusByBuildup.Reset();
     Library = nullptr;
@@ -78,11 +84,44 @@ void UMythicStatusRegistry::Deinitialize() {
     Super::Deinitialize();
 }
 
+void UMythicStatusRegistry::IndexSurvivalEffects() {
+    const auto &Values = UMythicValuesSettings::Get();
+    if (!Values.bSurvivalNeedsEnabled) return;
+    const auto Add = [this](uint8 Bit, const TSoftClassPtr<UGameplayEffect> &Soft, const FText &Name, FGameplayTag Term) {
+        FMythicMappedSurvivalStatus Row;
+        Row.Bit = Bit;
+        Row.Effect = Soft.LoadSynchronous();
+        Row.Name = Name;
+        Row.TermTag = Term;
+        const auto *Effect = Row.Effect.GetDefaultObject();
+        if (!ensureMsgf(Effect && Effect->DurationPolicy == EGameplayEffectDurationType::Infinite
+            && Effect->Period.GetValueAtLevel(1.f) == 0.f && Effect->Executions.IsEmpty() && Effect->GetGrantedTags().IsEmpty(),
+            TEXT("A survival state needs a persistent modifier-only effect: %s"), *Soft.ToString())) return;
+
+        for (const auto &Modifier : Effect->Modifiers) {
+            float Value = 0.f;
+            if (!ensureMsgf(Modifier.ModifierOp == EGameplayModOp::Additive
+                && Modifier.EvaluationChannelSettings.GetEvaluationChannel() == EGameplayModEvaluationChannel::Channel0
+                && Modifier.SourceTags.IsEmpty() && Modifier.TargetTags.IsEmpty()
+                && Modifier.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Value) && FMath::IsFinite(Value),
+                TEXT("A survival state needs unconditional AddBase modifiers: %s"), *Soft.ToString())) return;
+            if (Modifier.Attribute == UMythicAttributeSet_Defense::GetHealthRegenRateAttribute()) Row.HealthRegen += Value;
+            if (Modifier.Attribute == UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute()) Row.StaminaRegen += Value;
+        }
+        SurvivalEffects.Add(MoveTemp(Row));
+    };
+    Add(ESSB_Starving, Values.SurvivalStarvingEffect, NSLOCTEXT("MythicSurvival", "Starving", "Starving"), CODEX_TERM_STATUS_STARVING);
+    Add(ESSB_WellFed, Values.SurvivalWellFedEffect, NSLOCTEXT("MythicSurvival", "WellFed", "Well Fed"), CODEX_TERM_STATUS_WELLFED);
+    Add(ESSB_Dehydrated, Values.SurvivalDehydratedEffect, NSLOCTEXT("MythicSurvival", "Dehydrated", "Dehydrated"), CODEX_TERM_STATUS_DEHYDRATED);
+    Add(ESSB_Cold, Values.SurvivalColdEffect, NSLOCTEXT("MythicSurvival", "Cold", "Cold"), CODEX_TERM_STATUS_COLD);
+}
+
 void UMythicStatusRegistry::BuildIndex() {
     if (bIndexed) {
         return;
     }
     bIndexed = true;
+    IndexSurvivalEffects();
 
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
     if (Settings->StatusEffectLibrary.IsNull()) {
@@ -494,6 +533,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     }
     Mythic->DamageOrigin = EMythicDamageOrigin::Periodic;
     Mythic->SetStatusDefinition(Definition);
+    if (StatusSourceActor) Mythic->StatusSource = MythicCombat::FIncidents::Identify(*StatusSourceActor);
     Mythic->SourceRolls = RollKey;
     if (const auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(SourceContext)) {
         Mythic->SourceActivationId = Parent->SourceActivationId;
@@ -592,6 +632,9 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     // Validate the complete payload before consuming another status or reserving a control trigger.
     Spec.Data->CaptureAttributeDataFromTarget(TargetASC);
     if (!EffectCDO->CanApply(TargetASC->GetActiveGameplayEffects(),*Spec.Data.Get())) return false;
+    auto *StatusTarget = Cast<UMythicAbilitySystemComponent>(TargetASC);
+    TOptional<TGuardValue<bool>> Applying;
+    if (StatusTarget) Applying.Emplace(StatusTarget->bApplyingCondition, true);
     UMythicAttributeSet_Defense *Defense = nullptr;
     TOptional<FMythicCcTrackState> PreviousControl;
     if (Definition->bHardCrowdControl) {
@@ -616,8 +659,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         PlayStatusCue(TargetASC,Reaction.ReactionCueTag);
     };
     if (SelectedReaction && SelectedReaction->bSuppressStatusApplication) { RunReaction(); return true; }
-    if (auto* MythicASC=Cast<UMythicAbilitySystemComponent>(TargetASC))
-        MythicASC->OnStatusGroupWillApply.Broadcast(Definition,SourceASC);
+    if (StatusTarget) StatusTarget->OnStatusGroupWillApply.Broadcast(Definition, SourceASC);
     const FActiveGameplayEffectHandle AppliedHandle = SourceASC == TargetASC
                                                           ? TargetASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get())
                                                           : SourceASC->ApplyGameplayEffectSpecToTarget(*Spec.Data.Get(), TargetASC);
@@ -628,7 +670,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         }
         return false;
     }
-    if (Period > 0.f) CastChecked<UMythicAbilitySystemComponent>(TargetASC)->TrackStatusPulse(AppliedHandle, Period, Period);
+    if (Period > 0.f && StatusTarget) StatusTarget->TrackStatusPulse(AppliedHandle, Period, Period);
     RunReaction();
     FGameplayEventData ApplyEvent; ApplyEvent.EventTag=TAG_Event_ApplyStatus; ApplyEvent.Instigator=Instigator;
     ApplyEvent.Target=TargetASC->GetAvatarActor(); ApplyEvent.EventMagnitude=1; ApplyEvent.OptionalObject=Definition; ApplyEvent.ContextHandle=Context;

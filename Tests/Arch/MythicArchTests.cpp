@@ -30,6 +30,7 @@
 #include "Misc/ScopeExit.h"
 #include "Modules/ModuleManager.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "Subsystems/EngineSubsystem.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Subsystems/LocalPlayerSubsystem.h"
@@ -830,6 +831,55 @@ bool FMythicSettingsLawOwnerTest::RunTest(const FString &) {
     TestTrue(TEXT("a complete mission can fill the grant budget"), Policy.CanGrantMissionActions(0, Missions));
     TestFalse(TEXT("a whole mission is rejected if even one action will not fit"), Policy.CanGrantMissionActions(1, Missions));
     TestFalse(TEXT("a large request cannot overflow the remaining count"), Policy.CanGrantMissionActions(1, MAX_int32));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSettingsValuesOwnerTest, "Mythic.Settings.OneSectionPerOwner.Values",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSettingsValuesOwnerTest::RunTest(const FString &) {
+    MythicArchTests::FOwnership Registry;
+    if (!Registry.Load(*this)) return false;
+    const auto &Values = UMythicValuesSettings::Get();
+    UClass *Owner = Values.GetClass();
+    const auto *Registration = Registry.Classes.Find(FString(Owner->GetPrefixCPP()) + Owner->GetName());
+    const auto *Domain = Registration ? Registry.Domains.Find(Registration->Domain) : nullptr;
+    if (!TestTrue(TEXT("Values has a registered Game section"), Domain && Registration->Kind == TEXT("DeveloperSettings")
+        && Domain->SettingsSection == TEXT("Mythic Values") && Values.GetCategoryName() == NAME_Game
+        && Owner->ClassConfigName == NAME_Game && Owner->HasAnyClassFlags(CLASS_DefaultConfig))) return false;
+#if WITH_EDITOR
+    TestEqual(TEXT("designers see the registered section name"), Values.GetSectionText().ToString(), Domain->SettingsSection);
+#endif
+    int32 Owners = 0;
+    for (const auto &Pair : Registry.Classes) {
+        Owners += Pair.Value.Kind == Registration->Kind && Pair.Value.Domain == Registration->Domain;
+    }
+    TestEqual(TEXT("Values has exactly one section"), Owners, 1);
+    TArray<UClass *> Classes;
+    GetDerivedClasses(UDeveloperSettings::StaticClass(), Classes, true);
+    const FName Package = MythicArchTests::MythicScriptPackage();
+    for (TFieldIterator<FProperty> It(Owner); It; ++It) {
+        if (It->GetOwnerStruct() != Owner) continue;
+        const FString Key = It->GetName();
+        FString Value;
+        TestTrue(*FString::Printf(TEXT("%s is authored in Game config"), *Key),
+            It->HasAllPropertyFlags(CPF_Config | CPF_Edit) && GConfig->GetString(*Owner->GetPathName(), *Key, Value, GGameIni));
+#if WITH_EDITOR
+        TestTrue(*FString::Printf(TEXT("%s explains its effect"), *Key), It->GetMetaData(TEXT("ToolTip")).Contains(TEXT(" ")));
+#endif
+        for (UClass *Class : Classes) {
+            if (Class == Owner || !MythicArchTests::IsLiveMythicNativeClass(Class, Package)) continue;
+            TestFalse(*FString::Printf(TEXT("%s must not also own %s"), *Class->GetName(), *Key),
+                Class->FindPropertyByName(It->GetFName()) || GConfig->GetString(*Class->GetPathName(), *Key, Value, GGameIni));
+        }
+    }
+    TestTrue(TEXT("all survival capacities are usable"), Values.NourishmentCapacity > 0.f && Values.HydrationCapacity > 0.f
+        && Values.WarmthCapacity > 0.f && Values.WetnessCapacity > 0.f);
+    TestTrue(TEXT("hunger has a usable seeded range"), Values.HunterAppetiteSteps > 1 && Values.InitialHunterHungerMin >= 0.f
+        && Values.InitialHunterHungerMin <= Values.InitialHunterHungerMax && Values.InitialHunterHungerMax <= 1.f);
+    TestTrue(TEXT("exhaustion has a recovery edge"), !Values.bStaminaGatedSprint
+        || (Values.SprintStaminaDrainPerSecond > 0.f && Values.SprintRecoverStaminaFraction > 0.f
+            && Values.SprintRecoverStaminaFraction <= 1.f));
     return true;
 }
 

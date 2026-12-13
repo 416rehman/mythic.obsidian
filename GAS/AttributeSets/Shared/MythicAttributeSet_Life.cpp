@@ -141,6 +141,7 @@ void UMythicAttributeSet_Life::GetLifetimeReplicatedProps(TArray<FLifetimeProper
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Life, MaxHealth, COND_None, REPNOTIFY_Always);
+    DOREPLIFETIME_CONDITION(UMythicAttributeSet_Life, VitalRate, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Life, Health, COND_None, REPNOTIFY_Always);
 }
 
@@ -149,7 +150,7 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
         return false;
     }
 
-    if (UMythicGE_RestoreCondition::IsRestore(Data)) return true;
+    if (UMythicGE_RestoreCondition::IsNeutralWrite(Data)) return true;
     // Session rules are read at every tick, so an effect already running when PvP or friendly fire flips off
     // stops hurting without being removed. A missing or self instigator is a world or self source and always lands.
     const FGameplayModifierEvaluatedData &Mod = Data.EvaluatedData;
@@ -162,11 +163,14 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
             const FGameplayEffectContextHandle ContextHandle = Data.EffectSpec.GetContext();
             AActor *Instigator = ContextHandle.GetOriginalInstigator();
             AActor *Victim = ASC->GetAvatarActor();
+            FMythicGameplayEffectContext *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContextHandle);
+            // A disconnected player cannot turn an existing PvP status into unowned world damage.
+            if (!Instigator && Context && Context->StatusSource.GetDomain() == EMythicEntityDomain::PlayerCharacter
+                && UMythicCombatRelationshipLibrary::IsPlayerPawn(Victim)) return false;
             if (!FMythicHarmScope::Allows(Data.EffectSpec, Instigator, Victim)) {
                 return false;
             }
             UAbilitySystemComponent *SourceASC = ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
-            FMythicGameplayEffectContext *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContextHandle);
             if (Mod.Attribute == GetHealthAttribute() && GetHealth() > 0.f && Instigator && SourceASC && Victim
                 && SourceASC != ASC && SourceASC->GetAvatarActor() && SourceASC->GetAvatarActor() != Victim
                 && Data.EffectSpec.GetPeriod() <= 0.f && !bInHealthLossPreHook
@@ -190,7 +194,11 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
     }
 
     if (Mod.Attribute == GetHealthAttribute()) {
-        HealthEffectWrites.Add({GetHealth(), {}});
+        const float Before = GetHealth();
+        HealthEffectWrites.Add({Before, {}});
+        if (Mod.ModifierOp == EGameplayModOp::Additive) {
+            Data.EvaluatedData.Magnitude += Before - Health.GetCurrentValue();
+        }
     }
     return true;
 }
@@ -201,6 +209,12 @@ void UMythicAttributeSet_Life::PreAttributeChange(const FGameplayAttribute &Attr
         // Save the clamped value before attribute listeners can apply another effect.
         HealthEffectWrites.Last().AppliedHealth = NewValue;
     }
+}
+
+void UMythicAttributeSet_Life::PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) {
+    if (Attribute == GetHealthAttribute()) VitalChanged(EMythicVital::Health, true);
+    else if (Attribute == GetMaxHealthAttribute()) VitalChanged(EMythicVital::Health, false, OldValue);
+    Super::PostAttributeChange(Attribute, OldValue, NewValue);
 }
 
 void UMythicAttributeSet_Life::AppendHitTags(const FGameplayEffectContextHandle &Context, FGameplayTagContainer &OutTags) {
@@ -277,7 +291,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         if (const UWorld *World = Data.Target.GetWorld()) StrainWrittenAt = UMythicClockSubsystem::Now(*World);
         return;
     }
-    if (UMythicGE_RestoreCondition::IsRestore(Data)) return;
+    if (UMythicGE_RestoreCondition::IsNeutralWrite(Data)) return;
 
     const FGameplayEffectContextHandle &EffectContext = Data.EffectSpec.GetEffectContext();
     AActor *Instigator = EffectContext.GetOriginalInstigator();

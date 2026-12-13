@@ -11,8 +11,7 @@ class UMythicEntityPresentationComponent;
 /**
  * Quantized public vitality for one exact visible embodiment.
  *
- * Authority derives this from canonical health attributes. It intentionally carries only a normalized fraction, so
- * clients cannot recover exact health, maximum health, scaling coefficients, or any private combat-state inputs.
+ * The normalized fraction can recover over Clock time. Neither raw health nor absolute recovery per second is public.
  */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicPublicVitalitySnapshot {
@@ -26,10 +25,16 @@ struct MYTHIC_API FMythicPublicVitalitySnapshot {
     UPROPERTY(BlueprintReadOnly, Category = "Entity Presentation|Vitality")
     bool bValid = false;
 
-    /** Normalized health quantized to 256 transport values; use GetHealthFraction for presentation math. */
+    /** Normalized health quantized to 256 transport values; use GetPublicHealthFraction for presentation math. */
     UPROPERTY(BlueprintReadOnly, Category = "Entity Presentation|Vitality",
               meta = (ClampMin = "0", ClampMax = "255"))
     uint8 HealthFractionQuantized = 0;
+
+    UPROPERTY()
+    double RecoveryStartedAt = 0.;
+
+    UPROPERTY()
+    float RecoverySeconds = 0.f;
 
     /** Nonzero authority revision used to reject delayed work within the current embodiment. */
     UPROPERTY()
@@ -45,6 +50,8 @@ struct MYTHIC_API FMythicPublicVitalitySnapshot {
         Instance.Reset();
         bValid = false;
         HealthFractionQuantized = 0;
+        RecoveryStartedAt = 0.;
+        RecoverySeconds = 0.f;
         Revision = 0;
     }
 };

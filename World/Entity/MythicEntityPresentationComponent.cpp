@@ -5,6 +5,8 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GameFramework/Actor.h"
@@ -125,6 +127,14 @@ uint8 UMythicEntityPresentationComponent::QuantizePublicHealthFraction(
 float UMythicEntityPresentationComponent::DequantizePublicHealthFraction(
     const uint8 QuantizedFraction) {
     return static_cast<float>(QuantizedFraction) / 255.0f;
+}
+
+float UMythicEntityPresentationComponent::GetPublicHealthFraction() const {
+    if (!PublicVitality.IsCurrentFor(GetPresentationInstance())) return 0.f;
+    const float Sample = DequantizePublicHealthFraction(PublicVitality.HealthFractionQuantized);
+    if (PublicVitality.RecoverySeconds <= 0.f || !GetWorld()) return Sample;
+    const double Elapsed = UMythicClockSubsystem::Now(*GetWorld()) - PublicVitality.RecoveryStartedAt;
+    return FMath::Lerp(Sample, 1.f, static_cast<float>(FMath::Clamp(Elapsed / PublicVitality.RecoverySeconds, 0., 1.)));
 }
 
 bool UMythicEntityPresentationComponent::BuildSanitizedPublicIdentity(
@@ -372,6 +382,9 @@ void UMythicEntityPresentationComponent::AuthorityBindAbilitySystem(
         ->GetGameplayAttributeValueChangeDelegate(
             UMythicAttributeSet_Life::GetHealthAttribute())
         .AddUObject(this, &ThisClass::HandleVitalityAttributeChanged);
+    HealthRateDelegateHandle = InAbilitySystem
+        ->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute())
+        .AddUObject(this, &ThisClass::HandleVitalityAttributeChanged);
     MaximumHealthAttributeDelegateHandle = InAbilitySystem
         ->GetGameplayAttributeValueChangeDelegate(
             UMythicAttributeSet_Life::GetMaxHealthAttribute())
@@ -567,6 +580,10 @@ void UMythicEntityPresentationComponent::UnbindAbilitySystem() {
                 UMythicAttributeSet_Life::GetHealthAttribute())
                 .Remove(HealthAttributeDelegateHandle);
         }
+        if (HealthRateDelegateHandle.IsValid()) {
+            AbilitySystem->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute())
+                .Remove(HealthRateDelegateHandle);
+        }
         if (MaximumHealthAttributeDelegateHandle.IsValid()) {
             AbilitySystem->GetGameplayAttributeValueChangeDelegate(
                 UMythicAttributeSet_Life::GetMaxHealthAttribute())
@@ -611,6 +628,7 @@ void UMythicEntityPresentationComponent::UnbindAbilitySystem() {
     }
     HealthAttributeDelegateHandle.Reset();
     MaximumHealthAttributeDelegateHandle.Reset();
+    HealthRateDelegateHandle.Reset();
     ActiveGameplayEffectAddedDelegateHandle.Reset();
     ActiveGameplayEffectRemovedDelegateHandle.Reset();
     ProjectedStatusStateTags.Reset();
@@ -766,10 +784,9 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicVitality() {
     if (Owner && Owner->HasAuthority() && PublicIdentity.Instance.IsValid()) {
         if (const UAbilitySystemComponent *AbilitySystem =
                 BoundAbilitySystem.Get()) {
-            const float MaximumHealth = AbilitySystem->GetNumericAttribute(
-                UMythicAttributeSet_Life::GetMaxHealthAttribute());
-            const float CurrentHealth = AbilitySystem->GetNumericAttribute(
-                UMythicAttributeSet_Life::GetHealthAttribute());
+            const auto *Life = AbilitySystem->GetSet<UMythicAttributeSet_Life>();
+            const float MaximumHealth = Life ? Life->GetMaxHealth() : 0.f;
+            const float CurrentHealth = Life ? Life->GetHealth() : 0.f;
             if (FMath::IsFinite(MaximumHealth)
                 && MaximumHealth > UE_SMALL_NUMBER
                 && FMath::IsFinite(CurrentHealth)) {
@@ -777,12 +794,20 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicVitality() {
                 Next.bValid = true;
                 Next.HealthFractionQuantized = QuantizePublicHealthFraction(
                     CurrentHealth / MaximumHealth);
+                const float Rate = Life->GetVitalRate().PerSecond;
+                if (Rate > 0.f && CurrentHealth < MaximumHealth) {
+                    Next.RecoveryStartedAt = UMythicClockSubsystem::Now(*GetWorld());
+                    const float Fraction = DequantizePublicHealthFraction(Next.HealthFractionQuantized);
+                    Next.RecoverySeconds = (1.f - Fraction) * MaximumHealth / Rate;
+                }
             }
         }
     }
 
     const bool bChanged = PublicVitality.Instance != Next.Instance
         || PublicVitality.bValid != Next.bValid
+        || PublicVitality.RecoveryStartedAt != Next.RecoveryStartedAt
+        || PublicVitality.RecoverySeconds != Next.RecoverySeconds
         || PublicVitality.HealthFractionQuantized
                != Next.HealthFractionQuantized;
     if (!bChanged) {

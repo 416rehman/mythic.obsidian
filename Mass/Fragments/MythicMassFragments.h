@@ -13,8 +13,10 @@ USTRUCT()
 struct MYTHIC_API FMythicConditionFragment : public FMassFragment {
     GENERATED_BODY()
 
-    FMythicCondition Values;
+    FMythicConditionValues Values;
+    int32 StatusSpill = INDEX_NONE;
 };
+static_assert(std::is_trivially_copyable_v<FMythicConditionFragment>);
 
 USTRUCT()
 struct MYTHIC_API FMythicIdentityFragment : public FMassFragment {
@@ -205,7 +207,6 @@ struct MYTHIC_API FMythicCreatureFragment : public FMassFragment {
 
     float CurrentAggression = 0.0f;
 
-    float Hunger = -1.0f;
     float EcologicalPressure = 0.0f;
     float HerdThreat = 0.0f;
 

@@ -3,35 +3,14 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "GameplayEffectTypes.h"
 #include "GameplayTagContainer.h"
 #include "MythicSurvivalComponent.generated.h"
 
-class UGameplayEffect;
-class UAbilitySystemComponent;
+struct FMythicMappedSurvivalStatus;
 class UMythicAttributeSet_Survival;
-
-/**
- * One survival status bit and the effect that carries it. Reflected so the GC can see the effect class: an
- * unreflected TSubclassOf survives in the editor only because the asset registry holds the class, and dangles in
- * -game after the first collection.
- */
-USTRUCT()
-struct FMythicMappedSurvivalStatus {
-    GENERATED_BODY()
-
-    UPROPERTY()
-    uint8 Bit = 0;
-
-    UPROPERTY()
-    TSubclassOf<UGameplayEffect> Effect = nullptr;
-
-    UPROPERTY()
-    FText Name;
-
-    UPROPERTY()
-    FGameplayTag TermTag;
-};
+class UMythicAbilitySystemComponent;
+struct FGameplayEffectSpec;
+struct FOnAttributeChangeData;
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
 class MYTHIC_API UMythicSurvivalComponent : public UActorComponent {
@@ -43,30 +22,22 @@ public:
     static void ClassifyWeather(const FGameplayTag &WeatherTag, bool &bOutCold, bool &bOutWet);
 
 protected:
-    virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
-    void ServerSurvivalTick();
+    friend class UMythicAbilitySystemComponent;
+    void StartRates(UMythicAbilitySystemComponent &ASC, const UMythicAttributeSet_Survival &Set);
+    void StopRates();
+    void OnExposureTag(FGameplayTag Tag, int32 Count);
+    void OnGaugeChanged(const FOnAttributeChangeData &Change);
+    void RefreshExposure();
+    void AppendExposure(FGameplayEffectSpec &Spec);
+    void ScheduleExposure();
+    void NotifyStatus(const FMythicMappedSurvivalStatus &Status, bool bOnset) const;
 
-    UAbilitySystemComponent *ResolvePlayerASC() const;
+    double ExposureAt = 0.;
+    bool bApplyingExposure = false;
+    TWeakObjectPtr<const UMythicAttributeSet_Survival> SurvivalSet;
 
-    void ApplyStatusDiff(UAbilitySystemComponent *ASC, uint8 NewMask);
-
-    void ClearActiveStatusEffects(UAbilitySystemComponent *ASC);
-
-    void NotifyStatus(const FText &StatusName, bool bOnset) const;
-
-    UPROPERTY(Transient)
-    TArray<FMythicMappedSurvivalStatus> MappedStatuses;
-
-    FTimerHandle SurvivalTimerHandle;
-
-    uint8 ActiveStatusMask = 0;
-
-    TMap<uint8, FActiveGameplayEffectHandle> ActiveStatusHandles;
-
-    TSet<uint8> NotifiedStatuses;
-
-    TWeakObjectPtr<UAbilitySystemComponent> HandlesOwnerASC;
+    TWeakObjectPtr<UMythicAbilitySystemComponent> HandlesOwnerASC;
 };

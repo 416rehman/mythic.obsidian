@@ -33,6 +33,11 @@ void InvokeAbilityInput(UMythicAbilitySystemComponent& ASC, const FGameplayAbili
     PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
+float ReadProjectedShield(const UMythicAbilitySystemComponent &ASC) {
+    const auto *Defense = ASC.GetSet<UMythicAttributeSet_Defense>();
+    return Defense ? Defense->GetShield() : 0.f;
+}
+
 // The ledger records the shield the player can actually lose. Convert that evaluated value
 // through GAS before writing its base so a multiplicative modifier cannot erase another grant.
 bool WriteEvaluatedShield(UMythicAbilitySystemComponent* ASC,float Desired) {
@@ -110,9 +115,9 @@ FGuid UMythicAbilitySystemComponent::GrantOwnedShield(UObject* Source,FGuid Acti
     const auto Maximum = ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
     if (!Maximum.IsValid()) return {};
     TGuardValue<bool> Writing(bWritingOwnedShield,true);
-    const float Before = GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute());
+    const float Before = ReadProjectedShield(*this);
     if (!WriteEvaluatedShield(this,Before+Amount)) { RemoveActiveGameplayEffect(Maximum); return {}; }
-    const float Added = FMath::Max(0.0f,GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute())-Before);
+    const float Added = FMath::Max(0.0f,ReadProjectedShield(*this)-Before);
     if (Added <= 0) { RemoveActiveGameplayEffect(Maximum); return {}; }
     FOwnedShield Entry;
     Entry.Handle=FGuid::NewGuid(); Entry.Source=Source; Entry.ActivationId=ActivationId; Entry.LocalKey=Key;
@@ -134,7 +139,7 @@ bool UMythicAbilitySystemComponent::RemoveOwnedShieldInternal(FGuid Handle,bool 
     OwnedShields.RemoveAt(Index);
     {
         TGuardValue<bool> Writing(bWritingOwnedShield,true);
-        const float Current=GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute());
+        const float Current=ReadProjectedShield(*this);
         const float Residual=FMath::Min(Current,FMath::Max(0.0f,Removed.Remaining-Removed.RemovalClamp));
         WriteEvaluatedShield(this,FMath::Max(0.0f,Current-Residual));
         if (!bMaximumAlreadyRemoved) RemoveActiveGameplayEffect(Removed.MaximumEffect);
@@ -168,7 +173,7 @@ void UMythicAbilitySystemComponent::ReconcileOwnedShields(float Actual,float Att
 void UMythicAbilitySystemComponent::ConsumeOwnedShieldDamage(float Amount,const FGameplayEffectContextHandle& Context) {
     const bool IsDamage=bProcessingShieldDamage;
     bProcessingShieldDamage=false;
-    if (!IsOwnerActorAuthoritative() || !IsDamage || Amount<=0) { ReconcileOwnedShields(GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute())); return; }
+    if (!IsOwnerActorAuthoritative() || !IsDamage || Amount<=0) { ReconcileOwnedShields(ReadProjectedShield(*this)); return; }
     auto* Mythic=FMythicGameplayEffectContext::ExtractEffectContext(Context);
     OwnedShields.Sort([](const auto& A,const auto& B){ return A.Expiry==B.Expiry ? A.Sequence<B.Sequence : A.Expiry<B.Expiry; });
     for (auto& Entry:OwnedShields) {

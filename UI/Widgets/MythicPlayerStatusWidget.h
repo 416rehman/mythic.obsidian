@@ -24,6 +24,7 @@ struct FMythicVitalBar {
 
     float Target = 1.0f;
     float Chip = 1.0f;
+    int32 PresentedValue = INDEX_NONE;
 
     float HitFlash = 0.0f;
     float HealGlow = 0.0f;
@@ -148,6 +149,8 @@ protected:
 private:
     void HandleFieldChanged(UObject *Object, UE::FieldNotification::FFieldId FieldId);
     void RefreshAll();
+    void RefreshBars();
+    int32 PresentedMaxHealth = INDEX_NONE;
     void RetryBind();
 
     UFUNCTION()
@@ -156,6 +159,7 @@ private:
     void InitBar(FMythicVitalBar &Bar, UImage *Image, const FLinearColor &Start, const FLinearColor &End, float Depth);
     void SetBarPercent(FMythicVitalBar &Bar, float Percent);
 
+    bool bUpdatingProjection = false;
     void TickChip(float DeltaSeconds);
     void SetChipTicking(bool bEnabled);
 

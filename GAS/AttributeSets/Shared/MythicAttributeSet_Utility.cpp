@@ -2,6 +2,7 @@
 
 #include "MythicAttributeSet_Utility.h"
 
+#include "GameplayEffectExtension.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Net/UnrealNetwork.h"
 #include "Itemization/MythicLootSettings.h"
@@ -79,6 +80,22 @@ void UMythicAttributeSet_Utility::PreAttributeBaseChange(const FGameplayAttribut
     }
 }
 
+bool UMythicAttributeSet_Utility::PreGameplayEffectExecute(FGameplayEffectModCallbackData &Data) {
+    if (!Super::PreGameplayEffectExecute(Data)) return false;
+    auto &Modifier = Data.EvaluatedData;
+    if (Modifier.Attribute == GetCurrentStaminaAttribute() && Modifier.ModifierOp == EGameplayModOp::Additive) {
+        Modifier.Magnitude += GetCurrentStamina() - CurrentStamina.GetCurrentValue();
+    }
+    return true;
+}
+
+void UMythicAttributeSet_Utility::PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) {
+    if (Attribute == GetCurrentStaminaAttribute()) VitalChanged(EMythicVital::Stamina, true);
+    else if (Attribute == GetMaxStaminaAttribute()) VitalChanged(EMythicVital::Stamina, false, OldValue);
+    else if (Attribute == GetStaminaRegenRateAttribute()) VitalChanged(EMythicVital::Stamina, false);
+    Super::PostAttributeChange(Attribute, OldValue, NewValue);
+}
+
 void UMythicAttributeSet_Utility::OnRep_Resolve(const FGameplayAttributeData &OldValue) {
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Utility, Resolve, OldValue);
 }
@@ -132,6 +149,7 @@ void UMythicAttributeSet_Utility::GetLifetimeReplicatedProps(TArray<FLifetimePro
 
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Utility, Resolve, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Utility, MaxStamina, COND_OwnerOnly, REPNOTIFY_Always);
+    DOREPLIFETIME_CONDITION(UMythicAttributeSet_Utility, VitalRate, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Utility, CurrentStamina, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Utility, StaminaRegenRate, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Utility, StaminaCostReduction, COND_OwnerOnly, REPNOTIFY_Always);

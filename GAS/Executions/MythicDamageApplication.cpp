@@ -655,6 +655,9 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
 
     float Shield = 0.0f;
     CaptureMagnitude(Statics.Shield, EvaluateParameters, Shield);
+    if (const auto *Defense = TargetASC->GetSet<UMythicAttributeSet_Defense>()) {
+        Shield = Defense->GetVitalRate().Read(*Defense, Shield, Defense->GetMaxShield());
+    }
     Shield = FMath::Max(0.0f, Shield);
     float ToShield = FMath::Min(Shield, FinalDamage);
     float ToHealth = FinalDamage - ToShield;
@@ -666,7 +669,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         if (Cheats && Cheats->IsOneShotEnabled()) {
             const auto *Victim = Cast<AMythicNPCCharacter>(TargetASC->GetAvatarActor());
             if (Victim && Victim->HasAuthority() && !Victim->IsPlayerControlled()) {
-                const float Health = TargetASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+                const auto *Life = TargetASC->GetSet<UMythicAttributeSet_Life>();
+                const float Health = Life ? Life->GetHealth() : 0.f;
                 if (Health > 0.0f && FMath::IsFinite(Health) && FMath::IsFinite(Shield + Health)) {
                     ToShield = Shield;
                     ToHealth = FMath::Max(ToHealth, Health);

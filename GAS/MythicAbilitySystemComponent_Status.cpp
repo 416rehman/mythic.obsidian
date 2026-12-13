@@ -1,18 +1,22 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 
+#include "Engine/World.h"
 #include "GameplayEffect.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
-void UMythicAbilitySystemComponent::TrackStatusPulse(FActiveGameplayEffectHandle Handle, double Period, double FirstDelay) {
+void UMythicAbilitySystemComponent::TrackStatusPulse(FActiveGameplayEffectHandle Handle, double Period, double FirstDelay, bool bExpiresNow) {
     const auto *Effect = GetActiveGameplayEffect(Handle);
     if (!Effect || !IsOwnerActorAuthoritative() || !(Period > 0.) || !GetWorld()) return;
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
-    const double Ends = Now + Effect->GetDuration();
+    const double Ends = bExpiresNow ? Now : Now + Effect->GetDuration();
     for (auto &Pulse : StatusPulses) {
         if (Pulse.Handle == Handle) {
             // The shipped statuses refresh duration without postponing the next tick.
             Pulse.Ends = Ends;
+            Pulse.bExpiresNow = bExpiresNow;
             if (Pulse.Next <= Ends) ArmStatusDeadline(Pulse.Next);
             return;
         }
@@ -21,15 +25,20 @@ void UMythicAbilitySystemComponent::TrackStatusPulse(FActiveGameplayEffectHandle
     if (auto *Events = GetActiveEffectEventSet(Handle)) {
         Events->OnEffectRemoved.AddUObject(this, &ThisClass::OnPulseRemoved, Handle);
         const double Next = Now + FirstDelay;
-        StatusPulses.Add(FStatusPulse{Handle, Period, Next, Ends});
+        StatusPulses.Add(FStatusPulse{Handle, Period, Next, Ends, bExpiresNow});
         if (Next <= Ends) ArmStatusDeadline(Next);
     }
 }
 
-bool UMythicAbilitySystemComponent::GetStatusPhase(FActiveGameplayEffectHandle Handle, double Now, double &SecondsUntilPulse) const {
-    for (const auto &Pulse : StatusPulses) {
+bool UMythicAbilitySystemComponent::CaptureStatusPhase(FActiveGameplayEffectHandle Handle, double Now, FMythicStatusSpill &Group) const {
+    for (int32 Index = 0; Index < StatusPulses.Num(); ++Index) {
+        const auto &Pulse = StatusPulses[Index];
         if (Pulse.Handle == Handle) {
-            SecondsUntilPulse = FMath::Max(0., Pulse.Next - Now);
+            if (Pulse.bExpiresNow || (Pulse.Next <= Pulse.Ends && Pulse.Next <= Now)) return false;
+            Group.PulseOrder = Index;
+            Group.Period = Pulse.Period;
+            Group.FirstPulse = FMath::Max(0., Pulse.Next - Now);
+            Group.Remaining = FMath::Max(0., Pulse.Ends - Now);
             return true;
         }
     }
@@ -37,7 +46,7 @@ bool UMythicAbilitySystemComponent::GetStatusPhase(FActiveGameplayEffectHandle H
 }
 
 void UMythicAbilitySystemComponent::OnPulseRemoved(const FGameplayEffectRemovalInfo &, FActiveGameplayEffectHandle Handle) {
-    StatusPulses.RemoveAllSwap([Handle](const FStatusPulse &Pulse) { return Pulse.Handle == Handle; }, EAllowShrinking::No);
+    StatusPulses.RemoveAll([Handle](const FStatusPulse &Pulse) { return Pulse.Handle == Handle; });
     if (StatusPulses.IsEmpty() && StatusDeadlineHandle) {
         if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) Clock->Cancel(StatusDeadlineHandle);
         StatusDeadlineHandle = 0;
@@ -58,6 +67,7 @@ void UMythicAbilitySystemComponent::ProcessStatusPulses() {
     StatusDeadlineHandle = 0;
     if (!IsOwnerActorAuthoritative() || !GetWorld()) return;
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    TGuardValue<bool> Applying(bApplyingCondition, true);
     for (;;) {
         FStatusPulse *First = nullptr;
         for (auto &Pulse : StatusPulses) {
@@ -70,9 +80,17 @@ void UMythicAbilitySystemComponent::ProcessStatusPulses() {
         }
         // Advance first because a GAS callback can remove or refresh this group.
         const auto Handle = First->Handle;
+        const bool bExpiresNow = First->bExpiresNow;
         const double Next = First->Next + First->Period;
         if (Next <= First->Next) return;
         First->Next = Next;
-        ExecutePeriodicEffect(Handle);
+        if (const auto *Effect = GetActiveGameplayEffect(Handle)) {
+            UMythicStatusRegistry::RefreshSource(Effect->Spec, *GetWorld());
+            ExecutePeriodicEffect(Handle);
+            if (!IsValid(this) || !GetWorld()) return;
+            if (bExpiresNow && StatusPulses.ContainsByPredicate([Handle](const FStatusPulse &Pulse) {
+                    return Pulse.Handle == Handle && Pulse.bExpiresNow;
+                })) RemoveActiveGameplayEffect(Handle);
+        }
     }
 }

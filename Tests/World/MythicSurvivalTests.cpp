@@ -1,6 +1,106 @@
 
 #include "Misc/AutomationTest.h"
+#include "Settings/MythicValuesSettings.h"
 #include "World/Survival/SurvivalCore.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/Effects/MythicRestoreCondition.h"
+#include "GAS/MythicAbilitySystemComponent.h"
+#include "Misc/ScopeExit.h"
+#include "Tests/Progression/MythicAbilityTestFixture.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/Fishing/MythicGA_Drink.h"
+#include "World/Survival/SurvivalTags.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSurvivalRatesTest, "Mythic.GAS.Survival.RatesAreAttributes",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSurvivalRatesTest::RunTest(const FString &) {
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    UWorld *World = Game->GetWorld();
+    if (!World || !World->SetGameMode(FURL())) return false;
+    World->InitializeActorsForPlay(FURL());
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Player = World->SpawnActor<AMythicPlayerState>();
+    if (!Player || !Clock) return false;
+    Clock->SetPaused(true);
+    InitializeAbilityTestPlayer(Player, false);
+    if (!InitializeAbilityTestAvatar(Player)) return false;
+    auto *ASC = Player->GetMythicAbilitySystemComponent();
+    const auto *Set = ASC->GetSet<UMythicAttributeSet_Survival>();
+    const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
+    const auto &Values = UMythicValuesSettings::Get();
+    const FSurvivalThresholds Thresholds(Values);
+    if (!TestTrue(TEXT("the real player owns authored drain rates"), Set && Utility && Values.bSurvivalNeedsEnabled
+        && Values.NourishmentDecayPerSecond > 0.f && Values.HydrationDecayPerSecond > 0.f
+        && Set->GetNourishmentDecayRate() == Values.NourishmentDecayPerSecond && Set->GetHydrationDecayRate() == Values.HydrationDecayPerSecond)) return false;
+
+    const auto Active = [&](const TSoftClassPtr<UGameplayEffect> &Effect) {
+        FGameplayEffectQuery Query;
+        Query.EffectDefinition = Effect.Get();
+        return Effect.IsValid() && ASC->GetActiveEffects(Query).Num() == 1;
+    };
+    if (!TestTrue(TEXT("full nourishment applies the shipped Well Fed effect"), Active(Values.SurvivalWellFedEffect))) return false;
+    const float FedRegen = Utility->GetStaminaRegenRate();
+    const float Start = Set->GetNourishment();
+    const float Rate = Set->GetNourishmentDecayRate();
+    const float Step = Values.SurvivalTickInterval;
+    const auto Elapse = [Clock](double Delta) { Clock->Restore(Clock->GetWorldTime() + Delta, true); };
+    Elapse(Step);
+    TestEqual(TEXT("a read integrates food without writing GAS"), Set->GetNourishment(), Start - Rate * Step, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("the GAS sample is still the initial value"), ASC->GetNumericAttribute(Set->GetNourishmentAttribute()), Start);
+    const auto Supply = [](FGameplayEffectSpec &Spec, const FGameplayAttribute &Gauge, float Value) {
+        Spec.SetSetByCallerMagnitude(Gauge.GetUProperty()->GetFName(), Value);
+    };
+    FGameplayEffectSpec Half(GetDefault<UMythicGE_RestoreCondition>(), ASC->MakeEffectContext(), 1.f);
+    Supply(Half, Set->GetNourishmentDecayRateAttribute(), Rate / 2.f);
+    if (!ASC->ApplyGameplayEffectSpecToSelf(Half).WasSuccessfullyApplied()) return false;
+    const float Mid = Set->GetNourishment();
+    Elapse(Step);
+    TestEqual(TEXT("changing the rate settles only the old segment"), Mid, Start - Rate * Step, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("a GE halving the drain halves subsequent hunger"), Set->GetNourishment(), Mid - Rate * Step / 2.f, UE_KINDA_SMALL_NUMBER);
+
+    FGameplayEffectSpec Meal(GetDefault<UMythicGE_RestoreCondition>(), ASC->MakeEffectContext(), 1.f);
+    Supply(Meal, Set->GetNourishmentAttribute(), Thresholds.WellFedExit * Set->GetMaxNourishment() + Set->GetNourishmentDecayRate() * Step);
+    Supply(Meal, Set->GetHydrationAttribute(), Thresholds.DehydratedEnter * Set->GetMaxHydration() + Set->GetHydrationDecayRate() * Step);
+    if (!ASC->ApplyGameplayEffectSpecToSelf(Meal).WasSuccessfullyApplied()) return false;
+    if (!TestTrue(TEXT("the effect survives inside its hysteresis band"), Active(Values.SurvivalWellFedEffect))) return false;
+
+    int32 Settlements = 0;
+    const auto Handle = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
+        [&](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+            if (Spec.Def && Spec.Def->IsA<UMythicGE_VitalBoundary>()
+                && Spec.SetByCallerNameMagnitudes.Contains(Set->GetNourishmentAttribute().GetUProperty()->GetFName())
+                && Spec.SetByCallerNameMagnitudes.Contains(Set->GetHydrationAttribute().GetUProperty()->GetFName())) ++Settlements;
+        });
+    ON_SCOPE_EXIT { ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Handle); };
+    Clock->Restore(Clock->GetWorldTime() + Step + Step);
+    World->Tick(LEVELTICK_All, 0.f);
+    Clock->SetPaused(true);
+    TestEqual(TEXT("coincident threshold crossings use a single GE"), Settlements, 1);
+    TestTrue(TEXT("the authored thresholds change the active combat modifiers"),
+        !Active(Values.SurvivalWellFedEffect) && Active(Values.SurvivalDehydratedEffect) && Utility->GetStaminaRegenRate() < FedRegen);
+    Elapse(Step);
+    const float BeforeDrink = Set->GetHydration();
+    const float Drink = Set->GetMaxHydration() * Thresholds.DehydratedExit;
+    if (!UMythicGE_Drink::Apply(*ASC, Drink, 0.f)) return false;
+    TestEqual(TEXT("a drink adds to the projected water value"), Set->GetHydration(), BeforeDrink + Drink, UE_KINDA_SMALL_NUMBER);
+    TestFalse(TEXT("rehydration clears the actual Dehydrated effect"), Active(Values.SurvivalDehydratedEffect));
+    ASC->AddLooseGameplayTag(TAG_Status_Warm);
+    const float Warmth = Set->GetWarmth();
+    Elapse(Step);
+    const float Heated = FMath::Min(Warmth + Step * Values.WarmSourceWarmthPerSecond, Set->GetMaxWarmth());
+    TestEqual(TEXT("the real heat tag changes the exposure segment"), Set->GetWarmth(), Heated, UE_KINDA_SMALL_NUMBER);
+    ASC->RemoveLooseGameplayTag(TAG_Status_Warm);
+    TestEqual(TEXT("leaving a warm source keeps accrued heat"), Set->GetWarmth(), Heated, UE_KINDA_SMALL_NUMBER);
+    return true;
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicSurvivalTest,
@@ -11,28 +111,17 @@ bool FMythicSurvivalTest::RunTest(const FString &Parameters) {
     using Core = FMythicSurvivalCore;
 
     {
-        TestEqual(TEXT("decay: normal decrement"), Core::ComputeDecayStep(100.0f, 0.05f, 2.0f, 100.0f), 99.9f);
-
-        TestEqual(TEXT("decay: floors at 0"), Core::ComputeDecayStep(1.0f, 10.0f, 5.0f, 100.0f), 0.0f);
-        TestTrue(TEXT("decay: result never < 0"), Core::ComputeDecayStep(0.0f, 5.0f, 100.0f, 100.0f) >= 0.0f);
-
-        TestEqual(TEXT("decay: clamps to Max when over"), Core::ComputeDecayStep(150.0f, 0.0f, 1.0f, 100.0f), 100.0f);
-
-        TestEqual(TEXT("decay: zero rate no-op"), Core::ComputeDecayStep(80.0f, 0.0f, 2.0f, 100.0f), 80.0f);
-        TestEqual(TEXT("decay: zero delta no-op"), Core::ComputeDecayStep(80.0f, 5.0f, 0.0f, 100.0f), 80.0f);
-        TestEqual(TEXT("decay: negative delta no-op"), Core::ComputeDecayStep(80.0f, 5.0f, -1.0f, 100.0f), 80.0f);
-
-        float Prev = 100.0f;
-        for (int32 i = 0; i < 50; ++i) {
-            const float Cur = Core::ComputeDecayStep(Prev, 1.0f, 2.0f, 100.0f);
-            TestTrue(TEXT("decay: monotonic non-increasing"), Cur <= Prev + KINDA_SMALL_NUMBER);
-            Prev = Cur;
-        }
-        TestEqual(TEXT("decay: run bottoms out at 0"), Prev, 0.0f);
-    }
-
-    {
-        FSurvivalThresholds T;
+        const FSurvivalThresholds T;
+        const auto &Values = UMythicValuesSettings::Get();
+        const float FedExit = T.NextDrainBoundary(true, Values.NourishmentCapacity, Values.NourishmentCapacity);
+        const float Starving = T.NextDrainBoundary(true, FedExit, Values.NourishmentCapacity);
+        const float Parched = T.NextDrainBoundary(false, Values.HydrationCapacity, Values.HydrationCapacity);
+        TestFalse(TEXT("the first food edge clears Well Fed"), Core::ResolveHighBand(true, FedExit / Values.NourishmentCapacity,
+            T.WellFedEnter, T.WellFedExit));
+        TestTrue(TEXT("the next food edge enters Starving"), Core::ResolveLowBand(false, Starving / Values.NourishmentCapacity,
+            T.StarvingEnter, T.StarvingExit));
+        TestTrue(TEXT("the water edge enters Dehydrated"), Core::ResolveLowBand(false, Parched / Values.HydrationCapacity,
+            T.DehydratedEnter, T.DehydratedExit));
         const float SafeHyd = 0.5f, SafeWarm = 0.5f, Dry = 0.0f;
 
         uint8 M = Core::ResolveStatus(0.17f, SafeHyd, SafeWarm, Dry, T, ESSB_None);
@@ -81,61 +170,28 @@ bool FMythicSurvivalTest::RunTest(const FString &Parameters) {
 
         M = Core::ResolveStatus(0.5f, 0.5f, 0.10f, 0.0f, T, ESSB_None);
         TestTrue(TEXT("cold: 0.10 warmth → cold"), (M & ESSB_Cold) != 0);
+        M = Core::ResolveStatus(1.f, 1.f, 1.f, 0.f, T, ESSB_None);
+        TestTrue(TEXT("full warmth exceeds the authored heat threshold"), (M & ESSB_Overheated) != 0);
     }
 
     {
-        FWarmthWetnessRates R;
-
-        {
-            const FSurvivalWarmthWetnessResult N =
-                Core::ComputeWarmthWetnessNet( true, false, true, true, 50.0f, 40.0f, R, 2.0f);
-            TestEqual(TEXT("net: warm source warms +16"), N.NetWarmthDelta, 16.0f);
-            TestEqual(TEXT("net: warm source dries -8"), N.NetWetnessDelta, -8.0f);
-        }
-
-        {
-            const FSurvivalWarmthWetnessResult Dry =
-                Core::ComputeWarmthWetnessNet(false, false, true, false, 60.0f, 0.0f, R, 2.0f);
-            TestEqual(TEXT("net: cold dry warmth -6"), Dry.NetWarmthDelta, -6.0f);
-
-            const FSurvivalWarmthWetnessResult Wet =
-                Core::ComputeWarmthWetnessNet(false, false, true, false, 60.0f, 100.0f, R, 2.0f);
-            TestTrue(TEXT("net: cold WHEN WET loses more warmth than dry"), Wet.NetWarmthDelta < Dry.NetWarmthDelta);
-            TestEqual(TEXT("net: cold soaked warmth -10"), Wet.NetWarmthDelta, -10.0f);
-        }
-
-        {
-            const FSurvivalWarmthWetnessResult N =
-                Core::ComputeWarmthWetnessNet(false, false, false, true, 50.0f, 0.0f, R, 2.0f);
-            TestEqual(TEXT("net: rain wets +12"), N.NetWetnessDelta, 12.0f);
-        }
-
-        {
-            const FSurvivalWarmthWetnessResult N =
-                Core::ComputeWarmthWetnessNet(false, true, false, true, 50.0f, 30.0f, R, 2.0f);
-            TestTrue(TEXT("net: sheltered in rain dries (delta <= 0)"), N.NetWetnessDelta <= 0.0f);
-        }
-
-        {
-            const FSurvivalWarmthWetnessResult N =
-                Core::ComputeWarmthWetnessNet(false, false, false, false, 30.0f, 0.0f, R, 2.0f);
-            TestTrue(TEXT("net: passive drift up toward neutral"), N.NetWarmthDelta > 0.0f);
-            TestTrue(TEXT("net: passive drift doesn't overshoot neutral"), 30.0f + N.NetWarmthDelta <= 50.0f + KINDA_SMALL_NUMBER);
-        }
-
-        {
-            const FSurvivalWarmthWetnessResult N =
-                Core::ComputeWarmthWetnessNet( true, false, false, false, 98.0f, 50.0f, R, 100.0f);
-            TestTrue(TEXT("net: warmth never exceeds max"), 98.0f + N.NetWarmthDelta <= 100.0f + KINDA_SMALL_NUMBER);
-            TestEqual(TEXT("net: warmth tops out exactly at max"), 98.0f + N.NetWarmthDelta, 100.0f);
-        }
-
-        {
-            const FSurvivalWarmthWetnessResult N =
-                Core::ComputeWarmthWetnessNet(false, false, true, false, 2.0f, 0.0f, R, 100.0f);
-            TestTrue(TEXT("net: warmth never goes below 0"), 2.0f + N.NetWarmthDelta >= -KINDA_SMALL_NUMBER);
-            TestEqual(TEXT("net: warmth bottoms out exactly at 0"), 2.0f + N.NetWarmthDelta, 0.0f);
-        }
+        const FWarmthWetnessRates Rates;
+        const float Wetness = Rates.MaxWetness;
+        const float Warmth = Rates.NeutralWarmth;
+        const auto Fire = Core::Exposure(true, false, true, true, Warmth, Wetness, Rates);
+        TestEqual(TEXT("a heat source overrides snow"), Fire.Warmth, Rates.WarmSourceWarmthPerSecond);
+        TestEqual(TEXT("a heat source dries wet clothing"), Fire.Wetness, -Rates.DryingPerSecond);
+        const auto Dry = Core::Exposure(false, false, true, false, Warmth, 0.f, Rates);
+        const auto Wet = Core::Exposure(false, false, true, false, Warmth, Wetness, Rates);
+        TestEqual(TEXT("wet chill adds to the cold drain"), Wet.Warmth, Dry.Warmth - Rates.WetChillWarmthPerSecond);
+        const auto Rain = Core::Exposure(false, false, false, true, Warmth, 0.f, Rates);
+        TestEqual(TEXT("rain wets at the authored rate"), Rain.Wetness, Rates.WettingPerSecond);
+        const auto Shelter = Core::Exposure(false, true, true, true, 0.f, Wetness, Rates);
+        TestTrue(TEXT("shelter dries and recovers toward neutral"),
+            Shelter.Wetness == -Rates.DryingPerSecond && Shelter.Warmth == Rates.PassiveWarmthRegenPerSecond
+            && Shelter.Goal == Rates.NeutralWarmth);
+        const auto Saturated = Core::Exposure(false, false, true, true, 0.f, Wetness, Rates);
+        TestTrue(TEXT("a saturated player at the warmth floor needs no wake"), Saturated.Warmth == 0.f && Saturated.Wetness == 0.f);
     }
 
     {

@@ -6,12 +6,14 @@
 #include "Engine/World.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/Actor.h"
+#include "Settings/MythicCombatSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
 
 void UMythicPlayerStatusViewModel::InitializeForASC(UAbilitySystemComponent *InASC) {
@@ -21,15 +23,11 @@ void UMythicPlayerStatusViewModel::InitializeForASC(UAbilitySystemComponent *InA
     Unbind();
     ASC = InASC;
 
-    CurHealth = InASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
-    MaxHealthV = InASC->GetNumericAttribute(UMythicAttributeSet_Life::GetMaxHealthAttribute());
-    CurStamina = InASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
-    MaxStaminaV = InASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetMaxStaminaAttribute());
-    CurShield = InASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetShieldAttribute());
-    MaxShieldV = InASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetMaxShieldAttribute());
-    SetHealthPercent(MaxHealthV > 0.0f ? FMath::Clamp(CurHealth / MaxHealthV, 0.0f, 1.0f) : 0.0f);
-    SetStaminaPercent(MaxStaminaV > 0.0f ? FMath::Clamp(CurStamina / MaxStaminaV, 0.0f, 1.0f) : 0.0f);
-    SetShieldPercent(MaxShieldV > 0.0f ? FMath::Clamp(CurShield / MaxShieldV, 0.0f, 1.0f) : 0.0f);
+    if (auto *MythicASC = Cast<UMythicAbilitySystemComponent>(InASC)) {
+        MythicASC->OnVitalRateChanged.AddUObject(this, &ThisClass::HandleVitalRateChanged);
+    }
+    bProjectingVitals = true;
+    ProjectVitals();
 
     SetInCombat(InASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
     SetExhausted(InASC->HasMatchingGameplayTag(GAS_STATE_EXHAUSTED));
@@ -106,6 +104,7 @@ void UMythicPlayerStatusViewModel::RebuildRuneBadges() {
 
 void UMythicPlayerStatusViewModel::BuildStatusBadges(UAbilitySystemComponent *InASC) {
     StatusBadges.Reset();
+    bProjectingBuildup = false;
     BadgeBoundTags.Reset();
     BadgeBoundAttributes.Reset();
 
@@ -122,6 +121,9 @@ void UMythicPlayerStatusViewModel::BuildStatusBadges(UAbilitySystemComponent *In
         return A.StatusType.ToString() < B.StatusType.ToString();
     });
 
+    const auto *Defense = InASC->GetSet<UMythicAttributeSet_Defense>();
+    const double Now = UMythicClockSubsystem::Now(*World);
+    const float Threshold = UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.f);
     for (const UMythicStatusEffectDefinition *Definition : Definitions) {
         if (!Definition || !Definition->StatusType.IsValid()) {
             continue;
@@ -134,7 +136,11 @@ void UMythicPlayerStatusViewModel::BuildStatusBadges(UAbilitySystemComponent *In
         Entry.Icon = Definition->Icon;
         Entry.DisplayColor = Definition->DisplayColor;
         Entry.bActive = Definition->GrantedStateTag.IsValid() && InASC->HasMatchingGameplayTag(Definition->GrantedStateTag);
-        Entry.BuildupFraction = ComputeBuildupFraction(InASC, Definition);
+        if (Defense && Definition->BuildupAttribute.IsValid()) {
+            Entry.BuildupIndex = Defense->GetBuildupAttributes().IndexOfByKey(Definition->BuildupAttribute);
+            if (Threshold > 0.f) Entry.BuildupFraction = FMath::Min(1.f, Defense->ReadBuildupAt(Entry.BuildupIndex, Now) / Threshold);
+            bProjectingBuildup |= Entry.BuildupFraction > 0.f;
+        }
         StatusBadges.Add(Entry);
 
         if (Definition->GrantedStateTag.IsValid()) {
@@ -152,17 +158,54 @@ void UMythicPlayerStatusViewModel::BuildStatusBadges(UAbilitySystemComponent *In
     UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(StatusBadges);
 }
 
-float UMythicPlayerStatusViewModel::ComputeBuildupFraction(const UAbilitySystemComponent *InASC, const UMythicStatusEffectDefinition *Definition) {
-    if (!InASC || !Definition || !Definition->BuildupAttribute.IsValid()) {
-        return 0.0f;
+void UMythicPlayerStatusViewModel::HandleVitalRateChanged() {
+    if (bProjectingVitals) return;
+    bProjectingVitals = true;
+    OnVitalProjectionStarted.Broadcast();
+}
+
+bool UMythicPlayerStatusViewModel::ProjectVitals() {
+    if (!bProjectingVitals) return false;
+    const auto *Component = ASC.Get();
+    if (!Component) return false;
+    const auto *Life = Component->GetSet<UMythicAttributeSet_Life>();
+    const auto *Utility = Component->GetSet<UMythicAttributeSet_Utility>();
+    const auto *Defense = Component->GetSet<UMythicAttributeSet_Defense>();
+    bProjectingVitals = (Life && Life->GetVitalRate().PerSecond != 0.f)
+        || (Utility && Utility->GetVitalRate().PerSecond != 0.f)
+        || (Defense && Defense->GetVitalRate().PerSecond != 0.f);
+    CurHealth = Life ? Life->GetHealth() : 0.f;
+    MaxHealthV = Life ? Life->GetMaxHealth() : 0.f;
+    CurStamina = Utility ? Utility->GetCurrentStamina() : 0.f;
+    MaxStaminaV = Utility ? Utility->GetMaxStamina() : 0.f;
+    CurShield = Defense ? Defense->GetShield() : 0.f;
+    MaxShieldV = Defense ? Defense->GetMaxShield() : 0.f;
+    SetHealthPercent(MaxHealthV > 0.f ? FMath::Clamp(CurHealth / MaxHealthV, 0.f, 1.f) : 0.f);
+    SetStaminaPercent(MaxStaminaV > 0.f ? FMath::Clamp(CurStamina / MaxStaminaV, 0.f, 1.f) : 0.f);
+    SetShieldPercent(MaxShieldV > 0.f ? FMath::Clamp(CurShield / MaxShieldV, 0.f, 1.f) : 0.f);
+    return bProjectingVitals;
+}
+
+bool UMythicPlayerStatusViewModel::ProjectBuildups() {
+    if (!bProjectingBuildup || GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond <= 0.f) return false;
+    const auto *Component = ASC.Get();
+    const auto *Defense = Component ? Component->GetSet<UMythicAttributeSet_Defense>() : nullptr;
+    const float Threshold = UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.f);
+    if (!Defense || !Component->GetWorld() || Threshold <= 0.f) return false;
+    const double Now = UMythicClockSubsystem::Now(*Component->GetWorld());
+    bProjectingBuildup = false;
+    bool bChanged = false;
+    for (auto &Entry : StatusBadges) {
+        if (Entry.BuildupIndex == INDEX_NONE || Entry.BuildupFraction <= 0.f) continue;
+        const float Fraction = FMath::Min(1.f, Defense->ReadBuildupAt(Entry.BuildupIndex, Now) / Threshold);
+        bChanged |= Fraction != Entry.BuildupFraction;
+        bProjectingBuildup |= Fraction > 0.f;
+        Entry.BuildupFraction = Fraction;
     }
-    // No attacker in a self-readout, so nothing reduces the threshold. Resistance does not belong here: it gates
-    // whether a proc lands at all, one layer down, and never moved this number.
-    const float Threshold = UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f);
-    if (Threshold <= 0.0f) {
-        return 0.0f;
+    if (bChanged) {
+        UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(StatusBadges);
     }
-    return FMath::Clamp(InASC->GetNumericAttribute(Definition->BuildupAttribute) / Threshold, 0.0f, 1.0f);
+    return bProjectingBuildup;
 }
 
 void UMythicPlayerStatusViewModel::HandleBadgeTagChanged(const FGameplayTag Tag, int32 NewCount) {
@@ -179,27 +222,19 @@ void UMythicPlayerStatusViewModel::HandleBadgeTagChanged(const FGameplayTag Tag,
 }
 
 void UMythicPlayerStatusViewModel::HandleBadgeAttributeChanged(const FOnAttributeChangeData &Data) {
-    const UAbilitySystemComponent *A = ASC.Get();
-    const UWorld *World = A ? A->GetWorld() : nullptr;
-    const UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
-    const UMythicStatusRegistry *Registry = GameInstance ? GameInstance->GetSubsystem<UMythicStatusRegistry>() : nullptr;
-    if (!Registry) {
-        return;
-    }
-    const UMythicStatusEffectDefinition *Definition = Registry->FindStatusByBuildupAttribute(Data.Attribute);
-    if (!Definition) {
-        return;
-    }
-    const float NewFraction = ComputeBuildupFraction(A, Definition);
-    bool bChanged = false;
-    for (FMythicStatusBadgeEntry &Entry : StatusBadges) {
-        if (Entry.StatusType == Definition->StatusType && !FMath::IsNearlyEqual(Entry.BuildupFraction, NewFraction)) {
-            Entry.BuildupFraction = NewFraction;
-            bChanged = true;
+    const int32 Index = UMythicAttributeSet_Defense::GetBuildupAttributes().IndexOfByKey(Data.Attribute);
+    const float Threshold = UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.f);
+    if (Index == INDEX_NONE || Threshold <= 0.f) return;
+
+    // GAS can publish the new raw sample before PostGameplayEffectExecute stamps its new deadline.
+    const float Fraction = FMath::Clamp(Data.NewValue / Threshold, 0.f, 1.f);
+    for (auto &Entry : StatusBadges) {
+        if (Entry.BuildupIndex == Index) {
+            bProjectingBuildup |= Fraction > 0.f;
+            Entry.BuildupFraction = Fraction;
+            UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(StatusBadges);
+            return;
         }
-    }
-    if (bChanged) {
-        UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(StatusBadges);
     }
 }
 
@@ -251,6 +286,7 @@ void UMythicPlayerStatusViewModel::Unbind() {
     if (!A) {
         return;
     }
+    if (auto *MythicASC = Cast<UMythicAbilitySystemComponent>(A)) MythicASC->OnVitalRateChanged.RemoveAll(this);
     A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).RemoveAll(this);
     A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).RemoveAll(this);
     A->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()).RemoveAll(this);

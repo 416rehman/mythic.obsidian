@@ -3,7 +3,17 @@
 
 #include "CoreMinimal.h"
 #include "GameplayEffectExecutionCalculation.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "MythicDamageApplication.generated.h"
+
+/** Offscreen pulses stop before the first lethal hit so the authority can settle it through GAS. */
+struct MYTHIC_API FMythicStatusProjection {
+    FMythicStatusProjection(const FMythicCondition &Saved, double Until);
+    TArray<double, TInlineAllocator<static_cast<int32>(FMythicCondition::EBuildup::Count)>> Next;
+    double Elapsed = 0.;
+    float Health = 0.f;
+    int32 LethalGroup = INDEX_NONE;
+};
 
 UCLASS()
 class MYTHIC_API UMythicDamageApplication : public UGameplayEffectExecutionCalculation {

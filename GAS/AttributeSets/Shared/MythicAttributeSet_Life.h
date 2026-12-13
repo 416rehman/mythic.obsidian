@@ -39,6 +39,10 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_Health)
     FGameplayAttributeData Health;
 
+    friend class UMythicAbilitySystemComponent;
+    UPROPERTY(ReplicatedUsing=OnRep_VitalRate)
+    FMythicVitalRate VitalRate;
+
     /** Non-replicated damage meta attribute converted into a negative Health delta after combat resolution. */
     UPROPERTY(BlueprintReadOnly, Category = "Attributes")
     FGameplayAttributeData Damage;
@@ -71,7 +75,10 @@ public:
     UMythicAttributeSet_Life();
 
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, MaxHealth);
-    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, Health);
+    MYTHIC_ATTRIBUTE_MUTATORS(UMythicAttributeSet_Life, Health)
+    float GetHealth() const { return VitalRate.Read(*this, Health.GetCurrentValue(), GetMaxHealth()); }
+    const FMythicVitalRate &GetVitalRate() const { return VitalRate; }
+    virtual void PostAttributeChange(const FGameplayAttribute &Attribute, float OldValue, float NewValue) override;
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, Damage);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, Healing);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Life, EncounterStrain);

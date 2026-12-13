@@ -395,7 +395,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
         auto *Predator = Cast<AMythicCreatureCharacter>(KillerPawn);
         const auto *AI = Predator ? Cast<AMythicCreatureAIController>(Predator->GetController()) : nullptr;
         if (AI && AI->GetBehaviorMode() == EMythicEncounterMode::Hunt && AI->GetBehaviorTarget() == Owner) {
-            LivingWorld->RecordCreaturePredation(*Predator);
+            LivingWorld->RecordCreaturePredation(*Predator, KillerId);
         }
     }
 

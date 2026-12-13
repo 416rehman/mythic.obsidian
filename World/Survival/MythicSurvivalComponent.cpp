@@ -3,23 +3,45 @@
 #include "SurvivalCore.h"
 #include "SurvivalTags.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "Settings/MythicDeveloperSettings.h"
-#include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
+#include "Settings/MythicValuesSettings.h"
+#include "GAS/Effects/MythicRestoreCondition.h"
+#include "GAS/MythicAbilitySystemComponent.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "GAS/MythicTags_GAS.h"
 #include "AbilitySystemComponent.h"
-#include "AbilitySystemInterface.h"
 #include "GameplayEffect.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "TimerManager.h"
 #include "GameFramework/PlayerState.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Knowledge/MythicCodexComponent.h"
-#include "Knowledge/MythicTags_Knowledge.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
 
-#define LOCTEXT_NAMESPACE "MythicSurvival"
+namespace {
+using FSurvivalSet = UMythicAttributeSet_Survival;
+
+TConstArrayView<FGameplayTag> ExposureTags() {
+    static const FGameplayTag Tags[] = {TAG_Status_Warm, TAG_Status_Sheltered, GAS_STATE_DEAD};
+    return Tags;
+}
+
+TConstArrayView<FGameplayAttribute> SurvivalGauges() {
+    static const FGameplayAttribute Gauges[] = {
+        FSurvivalSet::GetNourishmentAttribute(), FSurvivalSet::GetHydrationAttribute(),
+        FSurvivalSet::GetWarmthAttribute(), FSurvivalSet::GetWetnessAttribute(),
+        FSurvivalSet::GetMaxNourishmentAttribute(), FSurvivalSet::GetMaxHydrationAttribute(),
+        FSurvivalSet::GetMaxWarmthAttribute(), FSurvivalSet::GetMaxWetnessAttribute()
+    };
+    return Gauges;
+}
+
+void SetSurvivalGauge(FGameplayEffectSpec &Spec, const FGameplayAttribute &Attribute, float Value) {
+    Spec.SetSetByCallerMagnitude(Attribute.GetUProperty()->GetFName(), Value);
+}
+}
 
 UMythicSurvivalComponent::UMythicSurvivalComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -30,203 +52,152 @@ void UMythicSurvivalComponent::ClassifyWeather(const FGameplayTag &WeatherTag, b
     bOutWet = bOutCold || FMythicWeatherState::MatchesWeather(WeatherTag, Environment_Weather_Rain);
 }
 
-void UMythicSurvivalComponent::BeginPlay() {
-    Super::BeginPlay();
-
-    if (!GetOwner() || !GetOwner()->HasAuthority()) {
-        return;
+void UMythicSurvivalComponent::StartRates(UMythicAbilitySystemComponent &ASC, const UMythicAttributeSet_Survival &Set) {
+    if (!GetOwner() || !GetOwner()->HasAuthority() || ASC.GetOwnerActor() != GetOwner() || HandlesOwnerASC.IsValid()) return;
+    HandlesOwnerASC = &ASC;
+    SurvivalSet = &Set;
+    const auto &Settings = UMythicValuesSettings::Get();
+    for (const auto &Gauge : SurvivalGauges()) {
+        ASC.GetGameplayAttributeValueChangeDelegate(Gauge).AddUObject(this, &ThisClass::OnGaugeChanged);
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    if (!Settings || !Settings->bSurvivalNeedsEnabled) {
-        return;
+    for (const auto &Tag : ExposureTags()) {
+        ASC.RegisterGameplayTagEvent(Tag).AddUObject(this, &ThisClass::OnExposureTag);
     }
+    if (auto *Game = GetWorld()->GetGameInstance()) {
+        if (auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+            Living->OnWeatherChanged.AddUObject(this, &ThisClass::RefreshExposure);
+        }
+    }
+    FGameplayEffectSpec Initial(GetDefault<UMythicGE_RestoreCondition>(), ASC.MakeEffectContext(), 1.f);
+    SetSurvivalGauge(Initial, Set.GetNourishmentDecayRateAttribute(), Settings.NourishmentDecayPerSecond);
+    SetSurvivalGauge(Initial, Set.GetHydrationDecayRateAttribute(), Settings.HydrationDecayPerSecond);
+    AppendExposure(Initial);
+    ASC.ApplyGameplayEffectSpecToSelf(Initial);
+    ScheduleExposure();
+}
 
-    MappedStatuses.Reset();
-    auto AddMapped = [this](uint8 Bit, const TSoftClassPtr<UGameplayEffect> &Soft, const FText &Name, const FGameplayTag &Term) {
-        FMythicMappedSurvivalStatus M;
-        M.Bit = Bit;
-        M.Effect = Soft.IsNull() ? nullptr : Soft.LoadSynchronous();
-        M.Name = Name;
-        M.TermTag = Term;
-        MappedStatuses.Add(M);
-    };
-    AddMapped(ESSB_Starving, Settings->SurvivalStarvingEffect, LOCTEXT("Starving", "Starving"), CODEX_TERM_STATUS_STARVING);
-    AddMapped(ESSB_WellFed, Settings->SurvivalWellFedEffect, LOCTEXT("WellFed", "Well Fed"), CODEX_TERM_STATUS_WELLFED);
-    AddMapped(ESSB_Dehydrated, Settings->SurvivalDehydratedEffect, LOCTEXT("Dehydrated", "Dehydrated"), CODEX_TERM_STATUS_DEHYDRATED);
-    AddMapped(ESSB_Cold, Settings->SurvivalColdEffect, LOCTEXT("Cold", "Cold"), CODEX_TERM_STATUS_COLD);
-
-    const float Interval = FMath::Max(0.05f, Settings->SurvivalTickInterval);
-    GetWorld()->GetTimerManager().SetTimer(SurvivalTimerHandle, this, &UMythicSurvivalComponent::ServerSurvivalTick, Interval,true);
+void UMythicSurvivalComponent::StopRates() {
+    auto *ASC = HandlesOwnerASC.Get();
+    const auto *Set = SurvivalSet.Get();
+    if (!ASC) return;
+    ExposureAt = 0.;
+    if (auto *Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
+        if (auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->OnWeatherChanged.RemoveAll(this);
+    }
+    for (const auto &Gauge : SurvivalGauges()) ASC->GetGameplayAttributeValueChangeDelegate(Gauge).RemoveAll(this);
+    for (const auto &Tag : ExposureTags()) ASC->RegisterGameplayTagEvent(Tag).RemoveAll(this);
+    // A PlayerState outlives its pawn. A stopped segment must not roll back to the last meal on respawn.
+    if (Set && GetWorld() && !GetWorld()->bIsTearingDown) {
+        FGameplayEffectSpec Last(GetDefault<UMythicGE_VitalBoundary>(), ASC->MakeEffectContext(), 1.f);
+        SetSurvivalGauge(Last, Set->GetNourishmentAttribute(), Set->GetNourishment());
+        SetSurvivalGauge(Last, Set->GetHydrationAttribute(), Set->GetHydration());
+        SetSurvivalGauge(Last, Set->GetWarmthAttribute(), Set->GetWarmth());
+        SetSurvivalGauge(Last, Set->GetWetnessAttribute(), Set->GetWetness());
+        SetSurvivalGauge(Last, Set->GetWarmthPerSecondAttribute(), 0.f);
+        SetSurvivalGauge(Last, Set->GetWetnessPerSecondAttribute(), 0.f);
+        ASC->ApplyGameplayEffectSpecToSelf(Last);
+    }
+    ASC->ClearSurvivalStates();
+    HandlesOwnerASC.Reset();
+    SurvivalSet.Reset();
+    bApplyingExposure = false;
 }
 
 void UMythicSurvivalComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(SurvivalTimerHandle);
-    }
-    if (UAbilitySystemComponent *ASC = ResolvePlayerASC()) {
-        if (ASC == HandlesOwnerASC.Get()) {
-            for (const TPair<uint8, FActiveGameplayEffectHandle> &Pair : ActiveStatusHandles) {
-                ASC->RemoveActiveGameplayEffect(Pair.Value);
-            }
-        }
-    }
-    ActiveStatusHandles.Empty();
-    HandlesOwnerASC.Reset();
-    NotifiedStatuses.Empty();
-    ActiveStatusMask = 0;
-
+    StopRates();
     Super::EndPlay(EndPlayReason);
 }
 
-void UMythicSurvivalComponent::ServerSurvivalTick() {
-    if (!GetOwner() || !GetOwner()->HasAuthority()) {
-        return;
-    }
-    UAbilitySystemComponent *ASC = ResolvePlayerASC();
-    const UMythicAttributeSet_Survival *Set = ASC ? ASC->GetSet<UMythicAttributeSet_Survival>() : nullptr;
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-
-    const bool bDead = ASC && ASC->HasMatchingGameplayTag(GAS_STATE_DEAD);
-    const bool bMaster = Settings && Settings->bSurvivalNeedsEnabled;
-    if (!FMythicSurvivalCore::IsSurvivalActive(bMaster, Set != nullptr, bDead)) {
-        ClearActiveStatusEffects(ASC);
-        return;
-    }
-
-    const float Dt = FMath::Max(0.05f, Settings->SurvivalTickInterval);
-
-    const float NewNourishment = FMythicSurvivalCore::ComputeDecayStep(
-        Set->GetNourishment(), Settings->NourishmentDecayPerSecond, Dt, Set->GetMaxNourishment());
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetNourishmentAttribute(), NewNourishment);
-
-    const float NewHydration = FMythicSurvivalCore::ComputeDecayStep(
-        Set->GetHydration(), Settings->HydrationDecayPerSecond, Dt, Set->GetMaxHydration());
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetHydrationAttribute(), NewHydration);
-
-    bool bColdWeather = false, bWetWeather = false;
-    if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-        if (const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-            ClassifyWeather(Env->GetWeather(), bColdWeather, bWetWeather);
-        }
-    }
-    const bool bWarmSource = ASC->HasMatchingGameplayTag(TAG_Status_Warm);
-    const bool bSheltered = ASC->HasMatchingGameplayTag(TAG_Status_Sheltered);
-
-    FWarmthWetnessRates Rates;
-    Rates.WarmSourceWarmthPerSecond = Settings->WarmSourceWarmthPerSecond;
-    Rates.ColdWeatherWarmthPerSecond = Settings->ColdWeatherWarmthPerSecond;
-    Rates.WetChillWarmthPerSecond = Settings->WetChillWarmthPerSecond;
-    Rates.PassiveWarmthRegenPerSecond = Settings->PassiveWarmthRegenPerSecond;
-    Rates.WettingPerSecond = Settings->WettingPerSecond;
-    Rates.DryingPerSecond = Settings->DryingPerSecond;
-    Rates.MaxWarmth = Set->GetMaxWarmth();
-    Rates.MaxWetness = Set->GetMaxWetness();
-    Rates.NeutralWarmth = FMath::Clamp(Settings->NeutralWarmthFraction, 0.0f, 1.0f) * Set->GetMaxWarmth();
-
-    const FSurvivalWarmthWetnessResult Net = FMythicSurvivalCore::ComputeWarmthWetnessNet(
-        bWarmSource, bSheltered, bColdWeather, bWetWeather, Set->GetWarmth(), Set->GetWetness(), Rates, Dt);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetWarmthAttribute(), Set->GetWarmth() + Net.NetWarmthDelta);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetWetnessAttribute(), Set->GetWetness() + Net.NetWetnessDelta);
-
-    FSurvivalThresholds T;
-    const float Band = FMath::Max(0.0f, Settings->SurvivalHysteresisBand);
-    T.StarvingEnter = Settings->StarvingThreshold;
-    T.StarvingExit = Settings->StarvingThreshold + Band;
-    T.WellFedEnter = Settings->WellFedThreshold;
-    T.WellFedExit = FMath::Max(0.0f, Settings->WellFedThreshold - Band);
-    T.DehydratedEnter = Settings->DehydratedThreshold;
-    T.DehydratedExit = Settings->DehydratedThreshold + Band;
-    T.ColdEnter = Settings->ColdThreshold;
-    T.ColdExit = Settings->ColdThreshold + Band;
-    T.WetColdAggravation = Settings->WetColdAggravation;
-
-    auto SafeFrac = [](float Cur, float Max) { return Max > 0.0f ? FMath::Clamp(Cur / Max, 0.0f, 1.0f) : 0.0f; };
-    const uint8 NewMask = FMythicSurvivalCore::ResolveStatus(
-        SafeFrac(Set->GetNourishment(), Set->GetMaxNourishment()),
-        SafeFrac(Set->GetHydration(), Set->GetMaxHydration()),
-        SafeFrac(Set->GetWarmth(), Set->GetMaxWarmth()),
-        SafeFrac(Set->GetWetness(), Set->GetMaxWetness()),
-        T, ActiveStatusMask);
-    ActiveStatusMask = NewMask;
-
-    ApplyStatusDiff(ASC, NewMask);
+void UMythicSurvivalComponent::OnExposureTag(FGameplayTag, int32) {
+    RefreshExposure();
 }
 
-void UMythicSurvivalComponent::ApplyStatusDiff(UAbilitySystemComponent *ASC, uint8 NewMask) {
-    if (!ASC) {
-        return;
-    }
-    if (HandlesOwnerASC.Get() != ASC) {
-        ActiveStatusHandles.Empty();
-        HandlesOwnerASC = ASC;
-    }
-
-    for (const FMythicMappedSurvivalStatus &Mapped : MappedStatuses) {
-        const bool bNowActive = (NewMask & Mapped.Bit) != 0;
-        const bool bWasActive = ActiveStatusHandles.Contains(Mapped.Bit);
-
-        if (bNowActive && !bWasActive) {
-            if (Mapped.Effect) {
-                FGameplayEffectContextHandle Ctx = ASC->MakeEffectContext();
-                Ctx.AddSourceObject(GetOwner());
-                const FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(Mapped.Effect, 1.0f, Ctx);
-                if (Spec.IsValid()) {
-                    const FActiveGameplayEffectHandle Handle = ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
-                    ActiveStatusHandles.Add(Mapped.Bit, Handle);
-                }
-            }
-        }
-        else if (!bNowActive && bWasActive) {
-            ASC->RemoveActiveGameplayEffect(ActiveStatusHandles[Mapped.Bit]);
-            ActiveStatusHandles.Remove(Mapped.Bit);
-        }
-
-        const bool bNotified = NotifiedStatuses.Contains(Mapped.Bit);
-        if (bNowActive && !bNotified) {
-            NotifiedStatuses.Add(Mapped.Bit);
-            NotifyStatus(Mapped.Name,true);
-            if (Mapped.TermTag.IsValid()) {
-                if (const AMythicPlayerState *MythPS = Cast<AMythicPlayerState>(GetOwner())) {
-                    if (UMythicCodexComponent *CodexComp = MythPS->GetCodexComponent()) {
-                        CodexComp->ServerDiscoverTerm(Mapped.TermTag);
-                    }
-                }
-            }
-        }
-        else if (!bNowActive && bNotified) {
-            NotifiedStatuses.Remove(Mapped.Bit);
-            NotifyStatus(Mapped.Name,false);
-        }
+void UMythicSurvivalComponent::OnGaugeChanged(const FOnAttributeChangeData &Change) {
+    if (bApplyingExposure) return;
+    if (Change.Attribute == FSurvivalSet::GetWarmthAttribute() || Change.Attribute == FSurvivalSet::GetWetnessAttribute()
+        || Change.Attribute == FSurvivalSet::GetMaxWarmthAttribute() || Change.Attribute == FSurvivalSet::GetMaxWetnessAttribute()) {
+        RefreshExposure();
+    } else {
+        if (auto *ASC = HandlesOwnerASC.Get()) ASC->RefreshSurvivalStates();
     }
 }
 
-void UMythicSurvivalComponent::ClearActiveStatusEffects(UAbilitySystemComponent *ASC) {
-    if (ASC && ASC == HandlesOwnerASC.Get()) {
-        for (const TPair<uint8, FActiveGameplayEffectHandle> &Pair : ActiveStatusHandles) {
-            ASC->RemoveActiveGameplayEffect(Pair.Value);
+void UMythicSurvivalComponent::RefreshExposure() {
+    auto *ASC = HandlesOwnerASC.Get();
+    if (!ASC || !SurvivalSet.IsValid() || bApplyingExposure || ASC->HasMatchingGameplayTag(GAS_STATE_DEAD)) return;
+    FGameplayEffectSpec Spec(GetDefault<UMythicGE_VitalBoundary>(), ASC->MakeEffectContext(), 1.f);
+    AppendExposure(Spec);
+    ASC->ApplyGameplayEffectSpecToSelf(Spec);
+    ScheduleExposure();
+}
+
+void UMythicSurvivalComponent::AppendExposure(FGameplayEffectSpec &Spec) {
+    auto *ASC = HandlesOwnerASC.Get();
+    const auto *Set = SurvivalSet.Get();
+    if (!ASC || !Set) return;
+    bApplyingExposure = true;
+    bool bCold = false, bWet = false;
+    if (auto *Game = GetWorld()->GetGameInstance()) {
+        if (const auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>()) ClassifyWeather(Living->Weather.Tag, bCold, bWet);
+    }
+    const float Warmth = Set->GetWarmth(), Wetness = Set->GetWetness();
+    const FWarmthWetnessRates Rates(UMythicValuesSettings::Get(), Set->GetMaxWarmth(), Set->GetMaxWetness());
+    const auto Flow = FMythicSurvivalCore::Exposure(ASC->HasMatchingGameplayTag(TAG_Status_Warm),
+        ASC->HasMatchingGameplayTag(TAG_Status_Sheltered), bCold, bWet, Warmth, Wetness, Rates);
+    SetSurvivalGauge(Spec, Set->GetWarmthAttribute(), Warmth);
+    SetSurvivalGauge(Spec, Set->GetWetnessAttribute(), Wetness);
+    SetSurvivalGauge(Spec, Set->GetWarmthPerSecondAttribute(), Flow.Warmth);
+    SetSurvivalGauge(Spec, Set->GetWetnessPerSecondAttribute(), Flow.Wetness);
+    SetSurvivalGauge(Spec, Set->GetWarmthGoalAttribute(), Flow.Goal);
+}
+
+void UMythicSurvivalComponent::ScheduleExposure() {
+    bApplyingExposure = false;
+    ExposureAt = 0.;
+    auto *ASC = HandlesOwnerASC.Get();
+    if (ASC) ASC->RefreshSurvivalStates();
+    const auto *Set = SurvivalSet.Get();
+    if (!ASC || !Set) return;
+    const float Heat = Set->GetWarmthPerSecond(), Moisture = Set->GetWetnessPerSecond();
+    if (Heat == 0.f && Moisture == 0.f) return;
+    const auto &Settings = UMythicValuesSettings::Get();
+    const float Warmth = Set->GetWarmth(), Wetness = Set->GetWetness(), MaxWarmth = Set->GetMaxWarmth(), MaxWetness = Set->GetMaxWetness();
+    double Delay = 0.;
+    const auto Consider = [&](double Seconds) {
+        if (Seconds > 0. && FMath::IsFinite(Seconds) && (!Delay || Seconds < Delay)) Delay = Seconds;
+    };
+    if (Heat != 0.f) Consider((static_cast<double>(Set->GetWarmthGoal()) - Warmth) / Heat);
+    if (Moisture != 0.f) Consider(((Moisture > 0.f ? static_cast<double>(MaxWetness) : 0.) - Wetness) / Moisture);
+    // The wet chill term is sampled at the authored interval only while snow is still changing it.
+    if (Moisture > 0.f && Heat < 0.f && Set->GetWarmthGoal() == 0.f && Settings.WetChillWarmthPerSecond > 0.f) {
+        Consider(Settings.SurvivalTickInterval);
+    }
+    if (MaxWarmth > 0.f && MaxWetness > 0.f) {
+        const uint8 ActiveStatusMask = ASC->ActiveSurvivalMask;
+        const auto Thresholds = FSurvivalThresholds(Settings);
+        if ((ActiveStatusMask & ESSB_Overheated) && Heat < 0.f) Consider((Thresholds.OverheatedExit * MaxWarmth - Warmth) / Heat);
+        if (!(ActiveStatusMask & ESSB_Overheated) && Heat > 0.f) {
+            Consider((std::nextafter(Thresholds.OverheatedEnter, 1.f) * MaxWarmth - Warmth) / Heat);
         }
+        const bool bCold = (ActiveStatusMask & ESSB_Cold) != 0;
+        const float Offset = Warmth / MaxWarmth - Wetness / MaxWetness * Thresholds.WetColdAggravation;
+        const float Speed = Heat / MaxWarmth - Moisture / MaxWetness * Thresholds.WetColdAggravation;
+        if (bCold && Speed > 0.f) Consider((Thresholds.ColdExit - Offset) / Speed);
+        if (!bCold && Speed < 0.f) Consider((std::nextafter(Thresholds.ColdEnter, 0.f) - Offset) / Speed);
     }
-    ActiveStatusHandles.Empty();
-    NotifiedStatuses.Empty();
-    ActiveStatusMask = 0;
-}
-
-void UMythicSurvivalComponent::NotifyStatus(const FText &StatusName, bool bOnset) const {
-    if (StatusName.IsEmpty()) {
-        return;
-    }
-    if (const APlayerState *PS = Cast<APlayerState>(GetOwner())) {
-        if (AMythicPlayerController *PC = Cast<AMythicPlayerController>(PS->GetPlayerController())) {
-            PC->ClientNotifyEnvironmentHazard(StatusName, bOnset);
-        }
+    if (Delay > 0.) {
+        ExposureAt = UMythicClockSubsystem::Now(*GetWorld()) + Delay;
+        ASC->ArmVitalDeadline();
     }
 }
 
-UAbilitySystemComponent *UMythicSurvivalComponent::ResolvePlayerASC() const {
-    if (IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(GetOwner())) {
-        return ASI->GetAbilitySystemComponent();
+void UMythicSurvivalComponent::NotifyStatus(const FMythicMappedSurvivalStatus &Status, bool bOnset) const {
+    const auto *Player = Cast<AMythicPlayerState>(GetOwner());
+    if (!Player) return;
+    if (auto *PC = Cast<AMythicPlayerController>(Player->GetPlayerController())) {
+        PC->ClientNotifyEnvironmentHazard(Status.Name, bOnset);
     }
-    return nullptr;
+    if (bOnset && Status.TermTag.IsValid()) {
+        if (auto *Codex = Player->GetCodexComponent()) Codex->ServerDiscoverTerm(Status.TermTag);
+    }
 }
-
-#undef LOCTEXT_NAMESPACE

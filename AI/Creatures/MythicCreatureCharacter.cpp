@@ -1,6 +1,5 @@
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
-#include "World/Clock/MythicClockSubsystem.h"
 #include "AI/Creatures/MythicCreatureAnimInstance.h"
 #include "AI/Creatures/MythicCreatureMovementComponent.h"
 #include "Animation/AnimSequenceBase.h"
@@ -14,7 +13,6 @@
 #include "MassEntityManager.h"
 #include "MassEntityView.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "Mass/Processors/CreatureEcologyProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
@@ -186,7 +184,6 @@ void AMythicCreatureCharacter::OnReturnedToPool() {
     Super::OnReturnedToPool();
     CreatureMassHandle.Reset();
     CreatureHome.Reset();
-    DirectHungerUpdatedAt = -1.0;
     IndividualSeed = 0;
     ApplyIndividualVariation(false);
 }
@@ -202,12 +199,8 @@ void AMythicCreatureCharacter::InitializeIndividual(const FMythicEntityId &Entit
     const uint32 StableSeed = Seed == 0 ? 1u : Seed;
     if (IndividualSeed != StableSeed) {
         IndividualSeed = StableSeed;
-        if (!CreatureMassHandle.IsSet()) {
-            DirectHunger = UMythicCreatureEcologyProcessor::InitialHunger(EntityId);
-            DirectHungerUpdatedAt = UMythicClockSubsystem::Now(*GetWorld());
-            if (TerritorialDefenseDistance > 0.0f) {
-                CreatureHome = GetActorLocation();
-            }
+        if (!CreatureMassHandle.IsSet() && TerritorialDefenseDistance > 0.0f) {
+            CreatureHome = GetActorLocation();
         }
         ApplyIndividualVariation(true);
     }

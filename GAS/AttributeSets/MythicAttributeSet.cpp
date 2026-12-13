@@ -1,7 +1,11 @@
 #include "MythicAttributeSet.h"
 #include "AbilitySystemComponent.h"
+#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Net/UnrealNetwork.h"
 #include "UObject/UnrealType.h"
+#include <cmath>
 
 namespace {
 
@@ -17,6 +21,30 @@ FGameplayAttributeData *ResolveAttributeData(
 }
 
 } // namespace
+
+float FMythicVitalRate::Read(const UObject &Owner, float Current, float Maximum) const {
+    if (PerSecond == 0.f) return Current;
+    const auto *World = Owner.GetWorld();
+    return World ? FMythicRateAttribute{Current, PerSecond}.Read(UMythicClockSubsystem::Now(*World) - WrittenAt, Maximum) : Current;
+}
+
+double FMythicVitalRate::SecondsUntilAffordabilityChanges(float Current, float Maximum, float Required) const {
+    if (Required <= 0.f || Required > Maximum || !FMath::IsFinite(Required)) return 0.;
+    if (PerSecond > 0.f && Current < Required) return (static_cast<double>(Required) - Current) / PerSecond;
+    if (PerSecond < 0.f && Current >= Required) {
+        // At equality the cost is still payable. The first lower value is the edge on a drain.
+        return (static_cast<double>(std::nextafter(Required, 0.f)) - Current) / PerSecond;
+    }
+    return 0.;
+}
+
+void UMythicAttributeSet::OnRep_VitalRate() {
+    if (auto *ASC = Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent())) ASC->OnVitalRateChanged.Broadcast();
+}
+
+void UMythicAttributeSet::VitalChanged(EMythicVital Vital, bool bSample, TOptional<float> PreviousMaximum) {
+    if (auto *ASC = VitalOwner.Get()) ASC->RefreshVital(Vital, bSample, PreviousMaximum);
+}
 
 void UMythicAttributeSet::GetAttributes(TArray<FGameplayAttribute> &OutAttributes) const {
     this->GetAttributesFromSetClass(this->GetClass(), OutAttributes);
