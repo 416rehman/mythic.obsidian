@@ -234,6 +234,44 @@ bool FMythicSpawnGroundingTest::RunTest(const FString &) {
         !Late->Arrival && Late->GetCharacterMovement()->MovementMode == MOVE_Walking
         && Separated(*Late, *Pawn) && Separated(*Late, *First) && Separated(*Late, *Second)
         && FMath::IsNearlyEqual(Late->GetActorLocation().Z, SharedFloor.Z, double(Rules.ArrivalFloorTolerance)));
+
+    // A deep obstruction hides three sides of a fresh site. The far side is open at the intended height.
+    const double Radius = Rules.LocalScatterRadius;
+    const FVector Site = SharedFloor + FVector::ForwardVector * (Radius + HalfHeight) * 2.;
+    Floor->SetActorLocation(FVector(Site.X, Site.Y, Floor->GetActorLocation().Z));
+    OverhangCollision->SetBoxExtent(FVector(Radius + HalfHeight, Radius + Radius / 2., Rules.ArrivalSearchDepth + HalfHeight));
+    Overhang->SetActorLocation(Site + FVector::RightVector * Radius);
+    auto *Trapped = JoinAt(Site);
+    if (!TestTrue(TEXT("a new arrival starts inside the obstruction"),
+        Trapped && Trapped->ProbeGrounding(Site, Candidate) == EProbe::Penetrating)) return false;
+    const int32 Budget = Rules.ArrivalProbeBudget;
+    const int32 FirstSectorPasses = FMath::DivideAndRoundUp(1 + Budget, Budget);
+    for (int32 Round = 0; Round < FirstSectorPasses && Trapped->Arrival && !Trapped->SpawnGrounding.bOffered; ++Round) {
+        const uint64 Before = Trapped->Arrival->AlternateProbes;
+        Now += Rules.ArrivalRetrySeconds;
+        Clock->OnGroundingDue.Broadcast(Now, Pass.HostBudget);
+        if (!TestTrue(TEXT("the alternate probe budget includes every lower sweep and recheck"),
+            Trapped->Arrival && Trapped->Arrival->AlternateProbes - Before <= Rules.ArrivalProbeBudget)) return false;
+    }
+    if (!TestTrue(TEXT("the first sector batch finds the clear edge without descending blocked columns"),
+        Trapped->SpawnGrounding.bOffered && Trapped->GetActorLocation().Y < Site.Y
+        && Trapped->GetCharacterMovement()->MovementMode == MOVE_None)) return false;
+    Clock->OnGroundingDue.Broadcast(Now + Pass.IntervalSeconds, Pass.HostBudget);
+    TestTrue(TEXT("the edge still requires the ordinary independent grounding check"),
+        !Trapped->Arrival && Trapped->GetCharacterMovement()->MovementMode == MOVE_Walking);
+
+    // Include uneven sector counts and a final partial batch without dropping or repeating a column.
+    const int32 Directions = FMath::CeilToInt(UE_DOUBLE_TWO_PI * Budget);
+    for (const bool bWide : {false, true}) {
+        TSet<FIntPoint> Visited;
+        for (int32 Column = 0; Column < Budget * Directions; ++Column) {
+            const auto Index = FMythicArrivalProgress::SearchColumn(Column, Budget, Directions, Budget, bWide);
+            if (!TestTrue(TEXT("each offered column belongs to the authored grid"),
+                Index.X > 0 && Index.X <= Budget && Index.Y >= 0 && Index.Y < Directions)) return false;
+            Visited.Add(Index);
+        }
+        TestEqual(TEXT("one visit per lateral column before wrap"), Visited.Num(), Budget * Directions);
+    }
     return true;
 }
 

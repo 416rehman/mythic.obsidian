@@ -187,7 +187,27 @@ bool AMythicCharacter::OfferGroundingLocation(const FVector &Location) {
     return true;
 }
 
-void AMythicCharacter::TryAlternateSpawnGrounding(double Now) {
+FIntPoint FMythicArrivalProgress::SearchColumn(int32 Column, int32 Rings, int32 Directions, int32 Budget, bool bStartOutside) {
+    // Sample each angular sector once before narrowing the gap. Visit every radius before repeating a sector.
+    const int32 Sectors = FMath::Min(Budget, Directions);
+    const int32 Block = Column / (Rings * Sectors) * Sectors;
+    const int32 Width = FMath::Min(Sectors, Directions - Block);
+    const int32 InBlock = Column - Block * Rings;
+    const int32 Step = InBlock / Width;
+    const int32 Ring = bStartOutside ? Rings - Step : Step + 1;
+    const int32 Ordinal = Block + InBlock % Width;
+
+    // Uneven sectors have one extra direction immediately before their far edge.
+    const int32 Remainder = Directions % Sectors;
+    const int32 Whole = Directions - Remainder;
+    if (Ordinal < Whole) {
+        return FIntPoint(Ring, (Ordinal % Sectors) * Directions / Sectors + Ordinal / Sectors);
+    }
+    const int32 Edge = FMath::DivideAndRoundUp((Ordinal - Whole + 1) * Sectors, Remainder);
+    return FIntPoint(Ring, Edge * Directions / Sectors - 1);
+}
+
+void AMythicCharacter::TryAlternateSpawnGrounding(double Now, bool bPenetrating) {
     if (!HasAuthority() || !Arrival || Now < Arrival->NextAlternative) return;
     const auto &Rules = UMythicIdentitySettings::Get();
     Arrival->NextAlternative = Now + Rules.ArrivalRetrySeconds;
@@ -196,9 +216,11 @@ void AMythicCharacter::TryAlternateSpawnGrounding(double Now) {
     const double Spacing = GetCapsuleComponent()->GetScaledCapsuleRadius() * 2. + Rules.GroundClearance;
     const int32 Rings = FMath::FloorToInt(FMath::Clamp(Rules.LocalScatterRadius / Spacing, 1., double(Rules.ArrivalProbeBudget)));
     const int32 Directions = FMath::CeilToInt(UE_DOUBLE_TWO_PI * Rings);
-    const int32 Count = 2 + Rings * Directions;
+    // The primary sweep already checked the origin. Keep its lower probe, then visit the surrounding columns.
+    const int32 Count = 1 + Rings * Directions;
     const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
     for (int32 Check = 0; Check < Rules.ArrivalProbeBudget && Arrival; ++Check) {
+        ++Arrival->AlternateProbes;
         FVector Ground;
         if (Arrival->PendingFloor.IsSet()) {
             // A low sweep can find a floor the ordinary owner sweep cannot reproduce.
@@ -208,12 +230,17 @@ void AMythicCharacter::TryAlternateSpawnGrounding(double Now) {
                 && OfferGroundingLocation(Ground)) return;
             continue;
         }
-        const int32 Index = Arrival->Candidate;
+        const bool bDescending = Arrival->ProbeDepth > 0.;
+        const int32 Index = bDescending ? Arrival->LowerColumns.Last() : Arrival->Candidate;
         FVector Candidate = Arrival->Origin;
-        if (Index > 1) {
-            const int32 Ring = 1 + (Index - 2) / Directions;
-            const double Radius = double(Rules.LocalScatterRadius) * Ring / Rings;
-            const double Angle = UE_DOUBLE_TWO_PI * ((Index - 2) % Directions) / Directions;
+        if (!Index) {
+            // Preserve this ordering across offers and client rejections until the entire search wraps.
+            Arrival->bOuterFirst = bPenetrating;
+        } else {
+            const FIntPoint Column = FMythicArrivalProgress::SearchColumn(Index - 1, Rings, Directions,
+                Rules.ArrivalProbeBudget, Arrival->bOuterFirst);
+            const double Radius = double(Rules.LocalScatterRadius) * Column.X / Rings;
+            const double Angle = UE_DOUBLE_TWO_PI * Column.Y / Directions;
             double Sin, Cos;
             FMath::SinCos(&Sin, &Cos, Angle);
             Candidate += FVector(Cos * Radius, Sin * Radius, 0.);
@@ -221,13 +248,23 @@ void AMythicCharacter::TryAlternateSpawnGrounding(double Now) {
         const double Depth = Index == 0 ? HalfHeight : Arrival->ProbeDepth;
         Candidate.Z -= Depth;
         const EArrival Result = ProbeGrounding(Candidate, Ground);
-        // The only clear space below a wide ceiling may be beside a player already standing under it.
-        if (Index > 1 && Result == EArrival::Penetrating && HalfHeight > 0. && Depth + HalfHeight <= Rules.ArrivalSearchDepth) {
-            Arrival->ProbeDepth += HalfHeight;
-            continue;
+        // Try the whole batch at the intended height before spending more sweeps under an obstruction.
+        const bool bLower = Index && Result == EArrival::Penetrating && HalfHeight > 0.
+            && Depth + HalfHeight <= Rules.ArrivalSearchDepth;
+        if (bDescending) {
+            if (bLower) {
+                Arrival->ProbeDepth += HalfHeight;
+            } else {
+                Arrival->LowerColumns.Pop(EAllowShrinking::No);
+                Arrival->ProbeDepth = Arrival->LowerColumns.IsEmpty() ? 0. : HalfHeight;
+            }
+        } else {
+            if (bLower) Arrival->LowerColumns.Add(Index);
+            Arrival->Candidate = (Index + 1) % Count;
+            if (!Arrival->LowerColumns.IsEmpty() && (!Arrival->Candidate || Index % Rules.ArrivalProbeBudget == 0)) {
+                Arrival->ProbeDepth = HalfHeight;
+            }
         }
-        Arrival->Candidate = (Index + 1) % Count;
-        Arrival->ProbeDepth = 0.;
         if (Result != EArrival::Ready || Ground.Equals(SpawnGrounding.Anchor, Rules.ArrivalFloorTolerance)) continue;
         if (Depth > 0.) {
             Arrival->PendingFloor = Ground;
@@ -289,7 +326,7 @@ EMythicArrivalProbe AMythicCharacter::CheckGrounding(double Now) {
         if (SpawnGrounding.bOffered) PublishGroundingAnchor(false);
         // Probes spent before collision arrived tell us nothing about clearance below a new obstruction.
         if (Probe == EArrival::Penetrating && Arrival->Stage == EArrival::NoFloor) Arrival->RestartSearch();
-        if (RejectedFloor(Probe)) TryAlternateSpawnGrounding(Now);
+        if (RejectedFloor(Probe)) TryAlternateSpawnGrounding(Now, Probe == EArrival::Penetrating);
         return Probe;
     }
     if (!SpawnGrounding.bOffered || !Ground.Equals(SpawnGrounding.Anchor, Rules.ArrivalFloorTolerance)) {
@@ -305,15 +342,16 @@ EMythicArrivalProbe AMythicCharacter::CheckGrounding(double Now) {
     if (Arrival->OwnerReport == EArrival::Streaming) return EArrival::Streaming;
     if (!PC->IsLocalController() && Arrival->OwnerReport != EArrival::Ready) return EArrival::WaitingForOwner;
     SpawnGrounding.bPending = false;
+    const uint64 AlternateProbes = Arrival->AlternateProbes;
     StopWaitingForSpawnGrounding();
     Movement->SetMovementMode(MOVE_Walking);
     ForceNetUpdate();
     const auto *Capsule = GetCapsuleComponent();
     const auto *State = PC->GetPlayerState<APlayerState>();
-    UE_LOG(Myth, Log, TEXT("SpawnGrounding: %s ready at %.6f,%.6f,%.6f revision=%u radius=%.6f half_height=%.6f player=%d"),
+    UE_LOG(Myth, Log, TEXT("SpawnGrounding: %s ready at %.6f,%.6f,%.6f revision=%u radius=%.6f half_height=%.6f player=%d alternate_probes=%llu"),
         *GetNameSafe(this), SpawnGrounding.Anchor.X, SpawnGrounding.Anchor.Y, SpawnGrounding.Anchor.Z,
         SpawnGrounding.Revision, Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight(),
-        State ? State->GetPlayerId() : INDEX_NONE);
+        State ? State->GetPlayerId() : INDEX_NONE, static_cast<unsigned long long>(AlternateProbes));
     return EArrival::Ready;
 }
 

@@ -59,11 +59,16 @@ struct FMythicArrivalProgress {
     double NextWarning = 0.;
     int32 Candidate = 0;
     double ProbeDepth = 0.;
+    bool bOuterFirst = false;
+    TArray<int32> LowerColumns;
+    uint64 AlternateProbes = 0;
+    static FIntPoint SearchColumn(int32 Column, int32 Rings, int32 Directions, int32 Budget, bool bStartOutside);
     TOptional<FVector> PendingFloor;
 
     void RestartSearch() {
         Candidate = 0;
         ProbeDepth = 0.;
+        LowerColumns.Reset();
         PendingFloor.Reset();
     }
 };
@@ -240,7 +245,7 @@ private:
     void StopWaitingForSpawnGrounding();
     void PublishGroundingAnchor(bool bOffered);
     bool OfferGroundingLocation(const FVector &Location);
-    void TryAlternateSpawnGrounding(double Now);
+    void TryAlternateSpawnGrounding(double Now, bool bPenetrating = false);
     EMythicArrivalProbe ProbeGrounding(const FVector &Anchor, FVector &GroundLocation) const;
     EMythicArrivalProbe CheckGrounding(double Now);
     bool IsSpawnGroundStreamingReady(const FVector &Anchor) const;
