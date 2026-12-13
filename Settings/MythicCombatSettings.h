@@ -42,6 +42,44 @@ struct MYTHIC_API FMythicResolveStaminaConfig {
 };
 
 USTRUCT(BlueprintType)
+struct FMythicDamageOriginRules {
+    GENERATED_BODY()
+
+    /** On lets invincibility cancel the entire hit and its buildup. Off allows unavoidable sources such as costs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
+    bool bInvincibility = false;
+
+    /** On scales the hit by GAS incoming damage and the recipient's Terrify and Fortify. Off retains the source amount. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
+    bool bTargetModifiers = false;
+
+    /** On lets the recipient's armour absorb part of this source. Off ignores armour when settling this damage. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
+    bool bArmor = false;
+
+    /** On spends the current GAS shield before health. Off applies the hit to health even behind a shield. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
+    bool bShield = false;
+
+    /** On raises positive damage after armour to Combat's chip minimum. Off preserves smaller hits such as ticks. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
+    bool bChip = false;
+
+    /** On makes each paid impact spend the target's armour wear step, including a fully shielded hit.
+     * Off leaves equipped durability untouched. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
+    bool bWearArmor = false;
+
+    /** On counts a hit that removes health against clean-kill quality. Off preserves the existing strike count. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
+    bool bCountStrike = false;
+
+    /** On admits this source to the heavy hit reaction. Off still delivers damage and threat. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
+    bool bCanStagger = false;
+};
+
+USTRUCT(BlueprintType)
 struct FMythicAbilityQueryBounds {
     GENERATED_BODY()
 
@@ -77,6 +115,11 @@ class MYTHIC_API UMythicCombatSettings : public UDeveloperSettings {
 
 public:
     UMythicCombatSettings();
+
+    /** One exact GAS.Hit tag per source. Adding a row defines how Combat feeds Items and hit reactions.
+     * Removing it rejects that source in the damage execution. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (Categories = "GAS.Hit"))
+    TMap<FGameplayTag, FMythicDamageOriginRules> DamageOrigins;
 
     /** Limits for aiming, damage, healing and chained effects. Positive distances in cm and recipient
      * counts set how far and how many targets each cast can reach. Smaller limits reduce server queries. */

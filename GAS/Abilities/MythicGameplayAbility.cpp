@@ -138,7 +138,7 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ReturnSpec.EffectContextHandle);
     if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetCurrentSourceObject());
         NPC && NPC == ActorInfo->AvatarActor.Get() && NPC->GetAttackAbility() == GetClass()
-        && (!Context || Context->DamageOrigin != EMythicDamageOrigin::NaturalAttack)) {
+        && (!Context || Context->DamageOrigin != GAS_HIT_NATURALATTACK)) {
         if (const UAttackFragment *Weapon = NPC->GetResidentWeapon()) {
             ReturnSpec.EffectContextHandle.AddSourceObject(Weapon);
         }

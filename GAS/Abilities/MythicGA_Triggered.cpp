@@ -1,5 +1,6 @@
 
 #include "MythicGA_Triggered.h"
+#include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicGameplayEffectContext.h"
 
 #include "AbilitySystemComponent.h"
@@ -274,7 +275,7 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
     if (Incoming && Incoming->ReactionGeneration>=4) return;
     const FGuid Activation = Incoming ? Incoming->SourceActivationId : FGuid();
     const uint8 Depth = Incoming ? Incoming->ReactionGeneration + 1 : 1;
-    const bool bPeriodic = Incoming && Incoming->DamageOrigin == EMythicDamageOrigin::Periodic;
+    const bool bPeriodic = Incoming && Incoming->DamageOrigin == GAS_HIT_PERIODIC;
     auto EventKey = Incoming ? Incoming->EventRolls() : MythicCombat::FHitRollKey{};
     const uint32 Branch = HashCombine(TriggerBranch, Incoming ? Incoming->RollBranch : 0);
     AActor *Owner = GetAvatarActorFromActorInfo();
@@ -375,7 +376,7 @@ void UMythicGA_Triggered::HandleTriggerEvent(const FGameplayEventData *Payload, 
             FMythicHarmScope::Bind(*this, Context);
             Context.AddInstigator(Owner, Owner);
             if (auto *Child = FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
-                Child->DamageOrigin = EMythicDamageOrigin::Talent;
+                Child->DamageOrigin = GAS_HIT_TALENT;
                 Child->ReactionGeneration = Depth;
                 Child->SourceActivationId = Activation;
                 Child->SourceRolls = EventKey;

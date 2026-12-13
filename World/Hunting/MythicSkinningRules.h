@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GameplayTagContainer.h"
 #include "World/Death/MythicCorpseTypes.h"
 #include "World/Gathering/MythicYieldQuality.h"
 #include "MythicSkinningRules.generated.h"
@@ -13,25 +14,16 @@ struct FMythicKillContext {
     UPROPERTY(BlueprintReadWrite, SaveGame, Category = "Hunting")
     bool bCriticalKill = false;
 
-    /** The lethal context carried BURN (a scorched carcass — botch input). */
-    UPROPERTY(BlueprintReadWrite, SaveGame, Category = "Hunting")
-    bool bBurnKill = false;
-
-    /** The lethal context carried BLEED (a torn-up hide — mild botch input). */
-    UPROPERTY(BlueprintReadWrite, SaveGame, Category = "Hunting")
-    bool bBleedKill = false;
-
-    /** The lethal context carried POISON (tainted meat — botch input). */
-    UPROPERTY(BlueprintReadWrite, SaveGame, Category = "Hunting")
-    bool bPoisonKill = false;
+    /** A fatal status supplies its type and granted state. A direct hit supplies its origin, action and hit tags. */
+    UPROPERTY(BlueprintReadOnly, SaveGame, Category = "Hunting")
+    FGameplayTagContainer CauseTags;
 
     /** Excess lethal damage as a fraction of the victim's max health ((KillingBlow - RemainingHealth) / MaxHealth).
      *  0 = an exact kill; >= the config botch fraction = the carcass was obliterated. */
     UPROPERTY(BlueprintReadWrite, SaveGame, Category = "Hunting")
     float OverkillFraction = 0.0f;
 
-    /** Damage EVENTS the victim survived before dying (the health-damage-event counter — a cheap proxy for
-     *  "bullet-riddled"). 0 = unknown/one-shot. */
+    /** Number of strikes that removed health during the victim's current life, including a lethal strike. */
     UPROPERTY(BlueprintReadWrite, SaveGame, Category = "Hunting")
     int32 HitsTaken = 0;
 };
@@ -40,21 +32,29 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicPeltQualityConfig {
     GENERATED_BODY()
 
-    /** Hits-taken at/above which the carcass counts as "riddled" (one botch point). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pelt Quality", meta = (ClampMin = "1"))
-    int32 MessyHitsThreshold = 8;
+    /** Each matching cause adds one damage mark to a carcass. Adding a tag makes that cause more likely to ruin a hide. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pelt Quality")
+    FGameplayTagContainer DamagingCauses;
 
-    /** Overkill fraction at/above which the kill counts as "obliterated" (one botch point). */
+    /** Any matching cause rules out the clean-kill bonus. Adding a tag prevents those kills from starting at Fine. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pelt Quality")
+    FGameplayTagContainer TornCauses;
+
+    /** Strikes before a hide earns a damage mark, at least one. Raise to forgive more strikes or lower for stricter grading. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pelt Quality", meta = (ClampMin = "1"))
+    int32 MessyHitsThreshold = 0;
+
+    /** Excess damage as a nonnegative fraction of maximum health. Raise to tolerate stronger killing blows before a mark. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pelt Quality", meta = (ClampMin = "0.0"))
-    float OverkillBotchFraction = 0.5f;
+    float OverkillBotchFraction = 0.f;
 
-    /** Botch points at/above which the kill is BOTCHED → the pelt is Ragged flat (the hunting-only floor). */
+    /** Damage marks needed to force Ragged quality, at least one. A higher limit keeps more hides eligible for upgrades. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pelt Quality", meta = (ClampMin = "1"))
-    int32 BotchScoreForRagged = 2;
+    int32 BotchScoreForRagged = 0;
 
-    /** A CLEAN kill (base tier Fine) requires a critical killing blow AND at most this many hits taken. */
+    /** Highest strike count eligible for a clean kill, zero or more. Lower to reserve Fine hides for fewer strikes. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pelt Quality", meta = (ClampMin = "0"))
-    int32 CleanKillMaxHits = 3;
+    int32 CleanKillMaxHits = 0;
 };
 
 struct FMythicSkinningRules {
@@ -102,8 +102,9 @@ struct FMythicSkinningRules {
 
     static int32 BotchScore(const FMythicKillContext &Ctx, const FMythicPeltQualityConfig &Config) {
         int32 Score = 0;
-        Score += Ctx.bBurnKill ? 1 : 0;
-        Score += Ctx.bPoisonKill ? 1 : 0;
+        for (const auto Cause : Config.DamagingCauses) {
+            if (Ctx.CauseTags.HasTag(Cause)) ++Score;
+        }
         Score += (Ctx.OverkillFraction >= FMath::Max(0.0f, Config.OverkillBotchFraction)) ? 1 : 0;
         Score += (Ctx.HitsTaken >= FMath::Max(1, Config.MessyHitsThreshold)) ? 1 : 0;
         return Score;
@@ -114,7 +115,7 @@ struct FMythicSkinningRules {
         if (Score >= FMath::Max(1, Config.BotchScoreForRagged)) {
             return EMythicYieldQuality::Ragged;
         }
-        if (Score == 0 && !Ctx.bBleedKill && Ctx.bCriticalKill && Ctx.HitsTaken <= FMath::Max(0, Config.CleanKillMaxHits)) {
+        if (Score == 0 && !Ctx.CauseTags.HasAny(Config.TornCauses) && Ctx.bCriticalKill && Ctx.HitsTaken <= FMath::Max(0, Config.CleanKillMaxHits)) {
             return EMythicYieldQuality::Fine;
         }
         return EMythicYieldQuality::Common;

@@ -4,6 +4,7 @@
 #include "Engine/DeveloperSettings.h"
 #include "Engine/EngineTypes.h"
 #include "World/Death/MythicDeathStakeTypes.h"
+#include "World/Hunting/MythicSkinningRules.h"
 #include "MythicLootSettings.generated.h"
 
 class AMythicPlayerGravestone;
@@ -16,6 +17,10 @@ class MYTHIC_API UMythicLootSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    /** How the server grades a hide before skill and decay. More damaging causes or lower thresholds reduce the yield tier. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")
+    FMythicPeltQualityConfig PeltQuality;
+
     /** Gold used by player wallets, stakes and vendors without an override. Select a stackable currency item.
      * A missing definition prevents the server from issuing or collecting stakes. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Economy")

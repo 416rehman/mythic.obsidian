@@ -60,6 +60,9 @@ bool FMythicViolenceDamageTest::RunTest(const FString &Parameters) {
         Modifier.ModifierOp = EGameplayModOp::Additive;
         Modifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(Amount));
         FGameplayEffectContextHandle Context = Source->MakeEffectContext();
+        if (Attribute == UMythicAttributeSet_Life::GetDamageAttribute()) {
+            FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+        }
         if (bCritical) {
             UMythicGameplayEffectContextLibrary::SetCriticalHit(Context, true);
         }
@@ -94,7 +97,7 @@ bool FMythicViolenceDamageTest::RunTest(const FString &Parameters) {
     Apply(PlayerASC, Civilian, Damage, 200.0f, true);
     const UMythicLifeComponent *CivilianLife = UMythicLifeComponent::FindHealthComponent(Civilian->GetAvatarActor());
     if (TestNotNull(TEXT("civilian life records accepted damage"), CivilianLife)) {
-        TestEqual(TEXT("all three health-damaging strikes contribute to corpse quality"), CivilianLife->DamageEventsTaken, 3);
+        TestEqual(TEXT("all three health-damaging strikes contribute to corpse quality"), CivilianLife->GetStrikeCount(), 3);
         TestTrue(TEXT("the actual lethal effect records critical strike quality"), CivilianLife->bLethalCritical);
         TestEqual(TEXT("the lethal attack preserves pre-hit health and intended overkill"), CivilianLife->LethalOverkillFraction, 1.2f, KINDA_SMALL_NUMBER);
     }

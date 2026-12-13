@@ -16,7 +16,7 @@ bool ConditionCountFits(FArchive &Ar, int32 Count, int64 MinimumBytes) {
 }
 
 bool SerializeStatusGroup(FArchive &Ar, FMythicStatusSpill &Group) {
-    Ar << Group.Status;
+    Ar << Group.Status << Group.GrantedState << Group.Incoming << Group.ArmorMitigation;
     if (!SerializeConditionId(Ar, Group.Source)) return false;
     Ar << Group.Rolls.IncidentId << Group.Rolls.HitIndex << Group.Activation << Group.Branch << Group.Generation
        << Group.Stacks << Group.PulseOrder << Group.Damage << Group.Control << Group.Remaining << Group.Period
@@ -41,7 +41,7 @@ bool SerializeStatusGroup(FArchive &Ar, FMythicStatusSpill &Group) {
 bool SerializeCondition(FArchive &Ar, FMythicCondition &Row) {
     if (!SerializeConditionId(Ar, Row.Subject) || !Row.Subject.IsValid()) return false;
     auto Gauge = [&Ar](FMythicRateAttribute &Rate) { Ar << Rate.Value << Rate.PerSecond; };
-    Ar << Row.WrittenAt << Row.MaxHealth << Row.Strain;
+    Ar << Row.WrittenAt << Row.MaxHealth << Row.MaxShield << Row.Strain << Row.StrikesTaken;
     Gauge(Row.Health);
     Gauge(Row.Shield);
     Gauge(Row.Stamina);
@@ -119,10 +119,11 @@ bool FMythicConditionCheckpoint::Valid(const FMythicCondition &Row, const UMythi
     const auto ValidRate = [](const FMythicRateAttribute &Rate) {
         return FMath::IsFinite(Rate.Value) && Rate.Value >= 0.f && FMath::IsFinite(Rate.PerSecond);
     };
-    if (!Row.Subject.IsValid() || !FMath::IsWithinInclusive(Row.WrittenAt, 0., Epoch)
+    if (!Row.Subject.IsValid() || Row.StrikesTaken < 0 || !FMath::IsWithinInclusive(Row.WrittenAt, 0., Epoch)
         || !ValidRate(Row.Health) || !ValidRate(Row.Shield) || !ValidRate(Row.Stamina)
         || !ValidRate(Row.Needs.Nourishment) || !ValidRate(Row.Needs.Hydration)
         || !FMath::IsFinite(Row.MaxHealth) || Row.MaxHealth < Row.Health.Value
+        || !FMath::IsFinite(Row.MaxShield) || Row.MaxShield < Row.Shield.Value || Row.Shield.PerSecond < 0.f
         || !FMath::IsFinite(Row.Needs.MaxNourishment) || Row.Needs.MaxNourishment < Row.Needs.Nourishment.Value
         || !FMath::IsFinite(Row.Needs.MaxHydration) || Row.Needs.MaxHydration < Row.Needs.Hydration.Value
         || !FMath::IsFinite(Row.Needs.Warmth) || !FMath::IsFinite(Row.Needs.Wetness) || !FMath::IsFinite(Row.Strain)
@@ -141,6 +142,8 @@ bool FMythicConditionCheckpoint::Valid(const FMythicCondition &Row, const UMythi
             || (Effect->StackLimitCount > 0 && Group.Stacks > Effect->StackLimitCount)
             || (Group.bWorldSource && Group.Source.IsValid())
             || !FMath::IsFinite(Group.Damage) || Group.Damage < 0.f
+            || Group.GrantedState != Definition->GrantedStateTag || !FMath::IsFinite(Group.Incoming) || Group.Incoming < 0.f
+            || !FMath::IsWithinInclusive(Group.ArmorMitigation, 0.f, 1.f)
             || (Group.Control.IsSet() && !FMath::IsFinite(Group.Control.GetValue()))
             || !FMath::IsFinite(Group.Remaining) || Group.Remaining <= 0.
             || !FMath::IsFinite(Group.Period) || Group.Period != Effect->Period.GetValueAtLevel(1.f)

@@ -1,9 +1,17 @@
 #include "Misc/AutomationTest.h"
+#include "Tests/Itemization/MythicTestItemCatalog.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GameFramework/GameModeBase.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTags_GAS.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
-#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
@@ -144,15 +152,58 @@ void CheckBrokenSockets(FAutomationTestBase &Test, UGameInstance &Game,
     Test.AddError(TEXT("shipped armour must admit a compatible gem"));
 }
 
-void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
+void CheckPeriodicWear(FAutomationTestBase &Test, AMythicPlayerState &Player, TConstArrayView<UDurabilityFragment *> Gear) {
+    auto *World = Player.GetWorld();
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    auto *ASC = Player.GetMythicAbilitySystemComponent();
+    auto *Life = UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor());
+    auto *Registry = World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    if (!Test.TestTrue(TEXT("resident poison, Clock and the equipped player are ready"),
+            Poison && Poison->EffectToApply && Clock && Life && !Gear.IsEmpty())) return;
+    TArray<int32> Before;
+    for (const auto *Piece : Gear) Before.Add(Piece->GetCurrentDurability());
+    const int32 Strikes = Life->GetStrikeCount();
+    const auto *Vitals = ASC->GetSet<UMythicAttributeSet_Life>();
+    ASC->SetNumericAttributeBase(Vitals->GetHealthAttribute(), Vitals->GetMaxHealth());
+    Clock->SetPaused(true);
+    if (!Test.TestTrue(TEXT("a world status applies"), Registry->ApplyStatusEffect(ASC, Poison, nullptr, nullptr))) return;
+
+    FMythicAbilityDamageResult Hit;
+    auto &Received = ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED);
+    const auto Listener = Received.AddLambda([&Hit](const FGameplayEventData *Payload) {
+        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
+        if (Context) Hit = Context->ResolvedDamage;
+    });
+    const double Period = Poison->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f);
+    Clock->Restore(Clock->GetWorldTime() + Period);
+    World->Tick(LEVELTICK_All, 0.f);
+    ASC->GenericGameplayEventCallbacks.FindChecked(GAS_EVENT_DMG_RECEIVED).Remove(Listener);
+    Test.TestTrue(TEXT("the settled tick keeps its status and cannot stagger"),
+        Hit.Origin == GAS_HIT_PERIODIC && Hit.Status == Poison->StatusType && Hit.bPeriodic && !Hit.bCanStagger
+        && Hit.HealthLost + Hit.ShieldAbsorbed > 0.f);
+    Test.TestEqual(TEXT("the tick did not count as a strike"), Life->GetStrikeCount(), Strikes);
+    for (int32 Index = 0; Index < Gear.Num(); ++Index) {
+        Test.TestEqual(TEXT("the tick did not wear equipped armour"), Gear[Index]->GetCurrentDurability(), Before[Index]);
+    }
+}
+
+void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game, bool bPeriodic) {
     UWorld *World = Game.GetWorld();
     if (!Test.TestTrue(TEXT("shipped authority game mode loads"), World && World->SetGameMode(FURL()))) return;
+    if (bPeriodic && !World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
     auto *Controller = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
     auto *Player = World->SpawnActor<AMythicPlayerState>();
     if (!Test.TestTrue(TEXT("authority player and controller spawn"), Player && Controller)) return;
     Controller->PlayerState = Player;
     Player->SetOwner(Controller);
     InitializeAbilityTestPlayer(Player, false);
+    if (bPeriodic) {
+        Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
+        auto *Avatar = World->SpawnActor<AMythicCharacter_Player>();
+        if (!Test.TestNotNull(TEXT("equipped player avatar"), Avatar)) return;
+        Controller->Possess(Avatar);
+    }
     auto *Application = Player->GetAffixApplicationComponent();
     if (!Test.TestNotNull(TEXT("player has GAS equipment application"), Application)) return;
     if (!Application->UActorComponent::IsRegistered()) Application->RegisterComponent();
@@ -226,6 +277,10 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
         Gear.Add(Piece);
     }
     Test.AddInfo(FString::Printf(TEXT("ArmorWear authored=%d attack control=%s"), Gear.Num(), *ToolDefinition->GetName()));
+    if (bPeriodic) {
+        CheckPeriodicWear(Test, *Player, Gear);
+        return;
+    }
     const int32 SlotCount = Inventory->GetNumSlots();
     const int32 ToolSlot = Tool->GetSlot();
     Inventory->UnregisterComponent();
@@ -319,21 +374,15 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
 class FWaitForArmorWearData final : public IAutomationLatentCommand {
     FAutomationTestBase &Test;
     TStrongObjectPtr<UGameInstance> Game;
-    double Deadline = FPlatformTime::Seconds() + 20;
+    const bool bPeriodic;
+    FMythicTestItemCatalog Catalog;
 public:
-    explicit FWaitForArmorWearData(FAutomationTestBase &InTest) : Test(InTest), Game(NewObject<UGameInstance>(GEngine)) {
+    explicit FWaitForArmorWearData(FAutomationTestBase &InTest, bool bInPeriodic = false)
+        : Test(InTest), Game(NewObject<UGameInstance>(GEngine)), bPeriodic(bInPeriodic) {
         Game->InitializeStandalone();
     }
     virtual bool Update() override {
-        auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
-        auto *Catalog = Game->GetSubsystem<UItemizationSubsystem>();
-        if (Registry && Registry->IsActiveRulesetReady() && Catalog && Catalog->AreItemCreationClosuresPrewarmed()) {
-            ExerciseArmorWear(Test, *Game);
-        } else if (FPlatformTime::Seconds() < Deadline) {
-            return false;
-        } else {
-            Test.AddError(TEXT("shipped itemization ruleset did not become ready"));
-        }
+        if (!Catalog.RunWhenReady(Test, *Game, [&] { ExerciseArmorWear(Test, *Game, bPeriodic); })) return false;
         DestroyOwnedAbilityTestWorld(Game.Get());
         return true;
     }
@@ -344,6 +393,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArmorWearTest, "Mythic.Itemization.Inven
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 bool FMythicArmorWearTest::RunTest(const FString &) {
     ADD_LATENT_AUTOMATION_COMMAND(FWaitForArmorWearData(*this));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPeriodicWearTest, "Mythic.Combat.Origins.PeriodicDoesNotWear",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FMythicPeriodicWearTest::RunTest(const FString &) {
+    ADD_LATENT_AUTOMATION_COMMAND(FWaitForArmorWearData(*this, true));
     return true;
 }
 #endif

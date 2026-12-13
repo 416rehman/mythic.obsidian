@@ -51,6 +51,27 @@ float UMythicDamageApplication::ApplyChipFloor(float Damage, float MinChipDamage
     return FMath::Max(MinChipDamage, Damage);
 }
 
+bool FMythicTargetDamageRules::Blocks(bool bInvincible) const {
+    return Origin.bInvincibility && bInvincible;
+}
+
+float FMythicTargetDamageRules::Scale(float Base, float Incoming, float Control) const {
+    if (Base <= 0.f) return 0.f;
+    if (!Origin.bTargetModifiers) return Base;
+    if (!FMath::IsFinite(Incoming) || !FMath::IsFinite(Control) || Incoming <= 0.f || Control <= 0.f) return 0.f;
+    return Base * Incoming * Control;
+}
+
+float FMythicTargetDamageRules::Mitigate(float Amount, float ArmorMitigation, float Chip) const {
+    if (!FMath::IsFinite(Amount) || Amount <= 0.f) return 0.f;
+    const float AfterArmor = Origin.bArmor ? Amount * (1.f - FMath::Clamp(ArmorMitigation, 0.f, 1.f)) : Amount;
+    return Origin.bChip ? UMythicDamageApplication::ApplyChipFloor(AfterArmor, Chip) : AfterArmor;
+}
+
+float FMythicTargetDamageRules::Absorb(float Amount, float Shield) const {
+    return Origin.bShield && FMath::IsFinite(Shield) ? FMath::Min(Amount, FMath::Max(0.f, Shield)) : 0.f;
+}
+
 float UMythicDamageApplication::ComputeBuildupPerProc(float BasePerProc, float SourceMultiplier) {
     return FMath::Max(0.0f, BasePerProc) * FMath::Max(0.0f, SourceMultiplier);
 }
@@ -171,24 +192,126 @@ static FDamageApplicationStatics &MythicDamageApplicationStatics() {
     return Statics;
 }
 
-void UMythicStatusDamage::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
-                                                FGameplayEffectCustomExecutionOutput &Output) const {
-    UMythicDamageApplication::ExecuteStatusTick(Params.GetOwningSpec(), Output);
+namespace {
+float TargetControl(const UAbilitySystemComponent &Target, const FGameplayTagContainer *Tags, const UMythicCombatSettings &Settings, float Factor = 1.f) {
+    if (Tags && Tags->HasTag(GAS_DEBUFF_TERRIFIED)) {
+        Factor *= UMythicStatusRegistry::GetControlBonusMultiplier(&Target, GAS_DEBUFF_TERRIFIED, Settings.TerrifiedDamageBonus);
+    }
+    if (Tags && Tags->HasTag(GAS_BUFF_FORTIFY)) Factor *= FMath::Max(0.f, 1.f - Settings.FortifyDamageReduction);
+    return Factor;
 }
 
-void UMythicDamageApplication::ExecuteStatusTick(const FGameplayEffectSpec &Spec, FGameplayEffectCustomExecutionOutput &Output) {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicDamageApplication_StatusTick);
-    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
-    const auto *Definition = Context ? Context->GetStatusDefinition() : nullptr;
-    if (!Definition || Context->DamageOrigin != EMythicDamageOrigin::Periodic || Spec.GetContext().GetSourceObject() != Definition
-        || !Spec.Def || Spec.Def->GetClass() != Definition->EffectToApply.Get()) return;
+float TargetArmorMitigation(const UAbilitySystemComponent &Target, float Armor) {
+    const auto *World = Target.GetWorld();
+    const auto *State = World ? World->GetGameState<AMythicGameState>() : nullptr;
+    return State ? State->GetArmorMitigation(FMath::Max(0.f, Armor)) : 0.f;
+}
 
-    const float Damage = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
-    if (Damage > 0.f && FMath::IsFinite(Damage)) {
-        Output.AddOutputModifier(FGameplayModifierEvaluatedData(UMythicAttributeSet_Life::GetDamageAttribute(),
-                                                                 EGameplayModOp::Additive, Damage));
-        Output.MarkStackCountHandledManually();
+float TargetShield(const UAbilitySystemComponent &Target, float Captured) {
+    if (const auto *Defense = Target.GetSet<UMythicAttributeSet_Defense>()) {
+        return Defense->GetVitalRate().Read(*Defense, Captured, Defense->GetMaxShield());
     }
+    return Captured;
+}
+
+void EmitPaidDamage(UAbilitySystemComponent &Target, FMythicGameplayEffectContext &Context,
+                    float ToShield, float ToHealth, FGameplayEffectCustomExecutionOutput &Output) {
+    Context.OwnedShieldAbsorption.Reset();
+    Context.SetShieldAbsorbed(ToShield);
+    if (ToShield > 0.f) {
+        if (auto *ASC = Cast<UMythicAbilitySystemComponent>(&Target)) ASC->BeginOwnedShieldDamage();
+        Output.AddOutputModifier(FGameplayModifierEvaluatedData(
+            UMythicAttributeSet_Defense::GetShieldAttribute(), EGameplayModOp::Additive, -ToShield));
+    }
+    // A shield-only impact still reaches Life for the same threat, feedback and source attribution.
+    if (ToShield > 0.f || ToHealth > 0.f) {
+        Output.AddOutputModifier(FGameplayModifierEvaluatedData(
+            UMythicAttributeSet_Life::GetDamageAttribute(), EGameplayModOp::Additive, ToHealth));
+    }
+}
+}
+
+UMythicStatusDamage::UMythicStatusDamage() {
+    const auto &Stats = MythicDamageApplicationStatics();
+    RelevantAttributesToCapture.Add(Stats.IncomingDamageMultiplier);
+    RelevantAttributesToCapture.Add(Stats.Armor);
+    RelevantAttributesToCapture.Add(Stats.Shield);
+}
+
+void UMythicStatusDamage::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
+                                                FGameplayEffectCustomExecutionOutput &Output) const {
+    UMythicDamageApplication::ExecuteStatusTick(Params, Output);
+}
+
+namespace {
+struct FStatusDefense {
+    float Incoming = 1.f;
+    float ArmorMitigation = 0.f;
+    float Shield = 0.f;
+};
+
+FStatusDefense EvaluateStatusDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,
+                                     const FMythicDamageOriginRules &Origin, bool bIncludeShield) {
+    const auto &Stats = MythicDamageApplicationStatics();
+    FAggregatorEvaluateParameters Tags;
+    Tags.SourceTags = Spec.CapturedSourceTags.GetAggregatedTags();
+    Tags.TargetTags = &Target.GetOwnedGameplayTags();
+    const auto Read = [&](const FGameplayEffectAttributeCaptureDefinition &Attribute, float Fallback) {
+        const auto *Capture = Spec.CapturedRelevantAttributes.FindCaptureSpecByDefinition(Attribute, true);
+        float Value = Fallback;
+        return Capture && Capture->AttemptCalculateAttributeMagnitude(Tags, Value) ? Value : Fallback;
+    };
+    FStatusDefense Out;
+    if (Origin.bTargetModifiers) Out.Incoming = FMath::Max(0.f, Read(Stats.IncomingDamageMultiplier, 1.f));
+    if (Origin.bArmor) Out.ArmorMitigation = TargetArmorMitigation(Target, Read(Stats.Armor, 0.f));
+    if (bIncludeShield && Origin.bShield) Out.Shield = TargetShield(Target, Read(Stats.Shield, 0.f));
+    return Out;
+}
+}
+
+bool UMythicDamageApplication::CaptureStatusDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,
+                                                    FMythicStatusSpill &Group) {
+    const auto *Origin = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(GAS_HIT_PERIODIC);
+    if (!Origin) return false;
+    const auto Defense = EvaluateStatusDefense(Spec, Target, *Origin, false);
+    Group.Incoming = Defense.Incoming;
+    Group.ArmorMitigation = Defense.ArmorMitigation;
+    return FMath::IsFinite(Group.Incoming) && FMath::IsWithinInclusive(Group.ArmorMitigation, 0.f, 1.f);
+}
+
+void UMythicDamageApplication::ExecuteStatusTick(const FGameplayEffectCustomExecutionParameters &Params,
+                                                 FGameplayEffectCustomExecutionOutput &Output) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicDamageApplication_StatusTick);
+    const auto &Spec = Params.GetOwningSpec();
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+    const auto *Definition = Context ? Context->GetStatusDefinition() : nullptr;
+    auto *Target = Params.GetTargetAbilitySystemComponent();
+    if (!Target || !Target->IsOwnerActorAuthoritative() || !Definition || Context->DamageOrigin != GAS_HIT_PERIODIC
+        || Spec.GetContext().GetSourceObject() != Definition || !Spec.Def || Spec.Def->GetClass() != Definition->EffectToApply.Get()) return;
+
+    // The persistent spec owns many pulses. A rejected pulse cannot retain a previous payment.
+    Context->ResolvedDamage = {};
+    Context->SetShieldAbsorbed(0.f);
+    Context->OwnedShieldAbsorption.Reset();
+    if (!FMythicHarmScope::Allows(Spec, Context->GetOriginalInstigator(), Target->GetAvatarActor())) return;
+
+    const auto &Settings = *GetDefault<UMythicCombatSettings>();
+    const auto *Origin = Settings.DamageOrigins.Find(Context->DamageOrigin);
+    if (!Origin) return;
+    const FMythicTargetDamageRules Recipient{*Origin};
+    const auto &Tags = Target->GetOwnedGameplayTags();
+    if (Recipient.Blocks(Tags.HasTag(GAS_BUFF_INVINCIBLE))) return;
+    const auto Defense = EvaluateStatusDefense(Spec, *Target, *Origin, true);
+    const float Aggregate = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
+    const float Control = Origin->bTargetModifiers ? TargetControl(*Target, &Tags, Settings) : 1.f;
+    const float Attempted = Recipient.Scale(Aggregate, Defense.Incoming, Control);
+    const float Damage = Recipient.Mitigate(Attempted, Defense.ArmorMitigation, Settings.MinChipDamage);
+    if (Damage <= 0.f) return;
+    const float Paid = Recipient.Absorb(Damage, Defense.Shield);
+    Context->ResolvedDamage.bAccepted = true;
+    Context->ResolvedDamage.Attempted = Attempted;
+    Output.MarkStackCountHandledManually();
+    EmitPaidDamage(*Target, *Context, Paid, Damage - Paid, Output);
 }
 
 UMythicDamageApplication::UMythicDamageApplication() {
@@ -308,17 +431,22 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     };
 
     const UWorld *World = TargetASC->GetWorld();
-    const AMythicGameState *GS = World ? World->GetGameState<AMythicGameState>() : nullptr;
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
 
+    if (!MythicContext->DamageOrigin.IsValid()) MythicContext->DamageOrigin = GAS_HIT_ENVIRONMENT;
+    const auto *Origin = Settings->DamageOrigins.Find(MythicContext->DamageOrigin);
+    if (!Origin) {
+        MarkDamageExecutionAborted(OutExecutionOutput);
+        return;
+    }
+    const FMythicTargetDamageRules Recipient{*Origin};
     const auto &Statics = MythicDamageApplicationStatics();
     float OutgoingDamageMultiplier = 1.0f;
     CaptureMagnitude(Statics.OutgoingDamageMultiplier, EvaluateParameters, OutgoingDamageMultiplier);
     OutgoingDamageMultiplier = FMath::Max(0.0f, OutgoingDamageMultiplier);
 
     float IncomingDamageMultiplier = 1.0f;
-    CaptureMagnitude(Statics.IncomingDamageMultiplier, EvaluateParameters, IncomingDamageMultiplier);
-    IncomingDamageMultiplier = FMath::Max(0.0f, IncomingDamageMultiplier);
+    if (Origin->bTargetModifiers) CaptureMagnitude(Statics.IncomingDamageMultiplier, EvaluateParameters, IncomingDamageMultiplier);
 
     /**
      * Primary stats contribute an additive, diminished FRACTION of the weapon roll - not a bare multiplier.
@@ -440,7 +568,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         UE_LOG(Myth, Verbose, TEXT("DamageApplication:: bonus hit multiplier x%.3f -> %f"), BonusDamageMultiplier, FinalDamage);
     }
 
-    FinalDamage = FMath::Max(0.0f, FinalDamage * OutgoingDamageMultiplier * IncomingDamageMultiplier);
+    FinalDamage *= OutgoingDamageMultiplier;
 
     {
         float StatusMult = 1.0f;
@@ -448,11 +576,12 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
             if (SourceStateTags->HasTag(GAS_BUFF_RAGE)) { StatusMult *= (1.0f + Settings->RageDamageBonus); }
             if (SourceStateTags->HasTag(GAS_DEBUFF_WEAKENED)) { StatusMult *= MythicContext->ActionSnapshot ? MythicContext->ActionSnapshot->Source->ControlDamageMultiplier : UMythicStatusRegistry::GetControlReductionMultiplier(SourceASC, GAS_DEBUFF_WEAKENED, Settings->WeakenedDamagePenalty); }
         }
-        if (TargetTags) {
-            if (TargetTags->HasTag(GAS_DEBUFF_TERRIFIED)) { StatusMult *= UMythicStatusRegistry::GetControlBonusMultiplier(TargetASC, GAS_DEBUFF_TERRIFIED, Settings->TerrifiedDamageBonus); }
-            if (TargetTags->HasTag(GAS_BUFF_FORTIFY)) { StatusMult *= FMath::Max(0.0f, 1.0f - Settings->FortifyDamageReduction); }
+        if (Origin->bTargetModifiers) {
+            StatusMult = TargetControl(*TargetASC, TargetTags, *Settings, StatusMult);
+            FinalDamage = Recipient.Scale(FinalDamage, IncomingDamageMultiplier, StatusMult);
+        } else {
+            FinalDamage *= StatusMult;
         }
-        FinalDamage = FMath::Max(0.0f, FinalDamage * StatusMult);
     }
 
     static const FGameplayTag DebuffParent = GAS_DEBUFF;
@@ -545,7 +674,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         return;
     }
 
-    if (TargetTags && TargetTags->HasTag(GAS_BUFF_INVINCIBLE)) {
+    if (Recipient.Blocks(TargetTags && TargetTags->HasTag(GAS_BUFF_INVINCIBLE))) {
         TRACE_COUNTER_INCREMENT(MythicCombatRefused);
         MarkDamageExecutionAborted(OutExecutionOutput);
         UE_LOG(Myth, Verbose, TEXT("DamageApplication:: Target INVINCIBLE - hit negated"));
@@ -627,20 +756,18 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     }
 
 
-    float Armor = 0.0f;
-    CaptureMagnitude(Statics.Armor, EvaluateParameters, Armor);
-    Armor = FMath::Max(0.0f, Armor);
-    const float MitigationFraction = GS ? GS->GetArmorMitigation(Armor) : 0.0f;
-    FinalDamage *= 1.0f - MitigationFraction;
-    FinalDamage = ApplyChipFloor(FinalDamage, Settings->MinChipDamage * (MythicContext->ActionSnapshot ? MythicContext->ActionShare : 1.0f));
+    float Armor = 0.f;
+    if (Origin->bArmor) CaptureMagnitude(Statics.Armor, EvaluateParameters, Armor);
+    const float MitigationFraction = Origin->bArmor ? TargetArmorMitigation(*TargetASC, Armor) : 0.f;
+    const float Share = MythicContext->ActionSnapshot ? MythicContext->ActionShare : 1.f;
+    FinalDamage = Recipient.Mitigate(FinalDamage, MitigationFraction, Settings->MinChipDamage * Share);
 
-    float Shield = 0.0f;
-    CaptureMagnitude(Statics.Shield, EvaluateParameters, Shield);
-    if (const auto *Defense = TargetASC->GetSet<UMythicAttributeSet_Defense>()) {
-        Shield = Defense->GetVitalRate().Read(*Defense, Shield, Defense->GetMaxShield());
+    float Shield = 0.f;
+    if (Origin->bShield) {
+        CaptureMagnitude(Statics.Shield, EvaluateParameters, Shield);
+        Shield = TargetShield(*TargetASC, Shield);
     }
-    Shield = FMath::Max(0.0f, Shield);
-    float ToShield = FMath::Min(Shield, FinalDamage);
+    float ToShield = Recipient.Absorb(FinalDamage, Shield);
     float ToHealth = FinalDamage - ToShield;
 #if UE_WITH_CHEAT_MANAGER
     if (FinalDamage > 0.0f && SourceASC->IsOwnerActorAuthoritative()) {
@@ -665,19 +792,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     UE_LOG(Myth, Verbose, TEXT("DamageApplication:: ArmorMit=%.2f Armor=%.1f -> ToShield=%.1f ToHealth=%.1f"),
            MitigationFraction, Armor, ToShield, ToHealth);
 
-    if (ToShield > 0.0f) {
-        MythicContext->OwnedShieldAbsorption.Reset();
-        if (auto* ShieldASC=Cast<UMythicAbilitySystemComponent>(ExecutionParams.GetTargetAbilitySystemComponent())) ShieldASC->BeginOwnedShieldDamage();
-        OutExecutionOutput.AddOutputModifier(FGameplayModifierEvaluatedData(
-            UMythicAttributeSet_Defense::GetShieldAttribute(), EGameplayModOp::Additive, -ToShield));
-    }
-    // Emitted even when the shield ate all of it. The life set's Damage branch owns the whole on-hit chain,
-    // so skipping the modifier means a shielded target never aggros and no on-hit effect fires.
-    if (FinalDamage > 0.0f) {
-        MythicContext->SetShieldAbsorbed(ToShield);
-        OutExecutionOutput.AddOutputModifier(FGameplayModifierEvaluatedData(
-            UMythicAttributeSet_Life::GetDamageAttribute(), EGameplayModOp::Additive, ToHealth));
-    }
+    EmitPaidDamage(*TargetASC, *MythicContext, ToShield, ToHealth, OutExecutionOutput);
 
     float BuildupMultiplier = 1.0f;
     CaptureMagnitude(Statics.StatusBuildupMultiplier, EvaluateParameters, BuildupMultiplier);

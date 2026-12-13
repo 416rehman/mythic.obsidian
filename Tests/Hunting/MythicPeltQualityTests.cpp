@@ -1,6 +1,8 @@
 
 #include "Misc/AutomationTest.h"
 #include "World/Hunting/MythicSkinningRules.h"
+#include "GAS/MythicTags_GAS.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/Gathering/MythicYieldQuality.h"
 #include "World/Death/MythicCorpseTypes.h"
 
@@ -12,7 +14,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicPeltQualityTest::RunTest(const FString &Parameters) {
     using Rules = FMythicSkinningRules;
 
-    const FMythicPeltQualityConfig Config;
+    const auto &Config = GetDefault<UMythicLootSettings>()->PeltQuality;
     const FMythicYieldQualityRules YieldRules;
 
     constexpr float NoUpgradeRoll = 0.99f;
@@ -25,16 +27,16 @@ bool FMythicPeltQualityTest::RunTest(const FString &Parameters) {
     FMythicKillContext Ordinary;
 
     FMythicKillContext Botched;
-    Botched.bBurnKill = true;
-    Botched.bPoisonKill = true;
+    Botched.CauseTags.AddTag(GAS_DEBUFF_BURNING);
+    Botched.CauseTags.AddTag(GAS_DEBUFF_POISONED);
 
     {
         TestEqual(TEXT("no info → 0 points"), Rules::BotchScore(Ordinary, Config), 0);
 
         FMythicKillContext C;
-        C.bBurnKill = true;
+        C.CauseTags.AddTag(GAS_DEBUFF_BURNING);
         TestEqual(TEXT("burn → 1 point"), Rules::BotchScore(C, Config), 1);
-        C.bPoisonKill = true;
+        C.CauseTags.AddTag(GAS_DEBUFF_POISONED);
         TestEqual(TEXT("burn+poison → 2"), Rules::BotchScore(C, Config), 2);
         C.OverkillFraction = 0.5f;
         TestEqual(TEXT("+obliterating overkill → 3"), Rules::BotchScore(C, Config), 3);
@@ -47,7 +49,7 @@ bool FMythicPeltQualityTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("sub-threshold overkill/hits add nothing"), Rules::BotchScore(UnderThresholds, Config), 0);
 
         FMythicKillContext Bleedy;
-        Bleedy.bBleedKill = true;
+        Bleedy.CauseTags.AddTag(GAS_DEBUFF_BLEEDING);
         TestEqual(TEXT("bleed alone adds no botch point"), Rules::BotchScore(Bleedy, Config), 0);
     }
 
@@ -65,11 +67,11 @@ bool FMythicPeltQualityTest::RunTest(const FString &Parameters) {
         TestTrue(TEXT("too many hits → Common base"), Rules::BaseTierForKill(TooManyHits, Config) == EMythicYieldQuality::Common);
 
         FMythicKillContext BleedClean = Clean;
-        BleedClean.bBleedKill = true;
+        BleedClean.CauseTags.AddTag(GAS_DEBUFF_BLEEDING);
         TestTrue(TEXT("a torn hide voids the clean bonus"), Rules::BaseTierForKill(BleedClean, Config) == EMythicYieldQuality::Common);
 
         FMythicKillContext OneBotch = Clean;
-        OneBotch.bBurnKill = true;
+        OneBotch.CauseTags.AddTag(GAS_DEBUFF_BURNING);
         TestTrue(TEXT("one botch point → Common base"), Rules::BaseTierForKill(OneBotch, Config) == EMythicYieldQuality::Common);
     }
 

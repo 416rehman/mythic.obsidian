@@ -363,6 +363,7 @@ void AMythicCharacter::Landed(const FHitResult &Hit) {
     FGameplayEffectContextHandle Ctx = ASC->MakeEffectContext();
     Ctx.AddInstigator(this, this);
     if (FMythicGameplayEffectContext *MythicCtx = FMythicGameplayEffectContext::ExtractEffectContext(Ctx)) {
+        MythicCtx->DamageOrigin = GAS_HIT_FALL;
         MythicCtx->AddHitTag(GAS_HIT_FALL);
     }
     const FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(FallDamageEffect, 1.0f, Ctx);

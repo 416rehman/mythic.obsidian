@@ -30,6 +30,8 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "GAS/Effects/MythicRestoreCondition.h"
 #include "GAS/Executions/MythicDamageApplication.h"
+#include "GAS/Executions/MythicDeathRecord.h"
+#include "Itemization/MythicLootSettings.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -806,7 +808,9 @@ bool FMythicStatusHandoffTest::RunTest(const FString &) {
     if (!Living->ActivateEmbodiedActor(Fighter, Target) || !Living->ActivateEmbodiedActor(Rival, Source)) return false;
     auto *ASC = Target->GetAbilitySystemComponent();
     auto *Attacker = Source->GetAbilitySystemComponent();
-    const auto Hit = Attacker->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Attacker->MakeEffectContext());
+    const auto Strike = Attacker->MakeEffectContext();
+    FMythicGameplayEffectContext::ExtractEffectContext(Strike)->DamageOrigin = GAS_HIT_NATURALATTACK;
+    const auto Hit = Attacker->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Strike);
     if (!Hit.IsValid()) return false;
     Attacker->ApplyGameplayEffectSpecToTarget(*Hit.Data, ASC);
     if (!Registry->ApplyStatusEffect(ASC, Poison, Source, Source) || !Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
@@ -882,13 +886,99 @@ bool FMythicStatusHandoffTest::RunTest(const FString &) {
     const double SecondsBeforePulse = Clock->GetWorldTime() - ResumedAt;
     TestTrue(TEXT("the sample precedes the next pulse"), SecondsBeforePulse < Row->FirstPulse);
     TestEqual(TEXT("resume never pulses early"), Life->GetHealth(), Recovery.Read(SecondsBeforePulse, Saved.MaxHealth), UE_KINDA_SMALL_NUMBER);
+    const auto *BodyLife = UMythicLifeComponent::FindHealthComponent(Restored);
+    if (!TestNotNull(TEXT("a resumed body has life"), BodyLife)) return false;
+    const int32 BeforePulse = BodyLife->GetStrikeCount();
+    TestEqual(TEXT("the earlier strike belongs to the original NPC after swapping bodies"), BeforePulse, 1);
+    TestEqual(TEXT("the hit tally passed through Mass"), Saved.StrikesTaken, BeforePulse);
     Clock->Restore(ResumedAt + Row->FirstPulse);
     Fixture.World->Tick(LEVELTICK_All, 0.f);
+    TestEqual(TEXT("resuming a status cannot count as another strike"), BodyLife->GetStrikeCount(), BeforePulse);
     const double SecondsAfterPulse = Clock->GetWorldTime() - ResumedAt;
     TestTrue(TEXT("the sample spans one pulse"), SecondsAfterPulse >= Row->FirstPulse && SecondsAfterPulse < Row->FirstPulse + Period);
     TestEqual(TEXT("the original phase resumes once"), Life->GetHealth(), Recovery.Read(SecondsAfterPulse, Saved.MaxHealth) - Damage, UE_KINDA_SMALL_NUMBER);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusShieldTest, "Mythic.Combat.Origins.TickShieldParity",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusShieldTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    if (!Clock || !Poison || !Poison->EffectToApply) return false;
+    Clock->SetPaused(true);
+    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    auto *Target = Fixture.Acquire(Fighter);
+    auto *Source = Fixture.Acquire(Rival);
+    if (!Fixture.Living->ActivateEmbodiedActor(Fighter, Target) || !Fixture.Living->ActivateEmbodiedActor(Rival, Source)) return false;
+    auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Target->GetAbilitySystemComponent());
+    if (!Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
+    const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
+    const auto Groups = ASC->GetActiveEffects(Query);
+    if (!TestEqual(TEXT("one live poison group"), Groups.Num(), 1)) return false;
+    const auto *Effect = ASC->GetActiveGameplayEffect(Groups[0]);
+    const float Aggregate = Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
+    if (!TestTrue(TEXT("a rolled poison tick damages the guard"), Aggregate > 0.f)) return false;
+
+    using Defense = UMythicAttributeSet_Defense;
+    ASC->SetNumericAttributeBase(Defense::GetIncomingDamageMultiplierAttribute(), 0.5f);
+    ASC->SetNumericAttributeBase(Defense::GetMaxShieldAttribute(), Aggregate);
+    ASC->SetNumericAttributeBase(Defense::GetShieldRegenRateAttribute(), 0.f);
+    ASC->SetNumericAttributeBase(Defense::GetShieldAttribute(), Aggregate / 4.f);
+    FMythicCondition Saved;
+    if (!Saved.Capture(*ASC) || !TestEqual(TEXT("one saved source"), Saved.Statuses.Num(), 1)) return false;
+    const auto &Group = Saved.Statuses[0];
+    if (!TestTrue(TEXT("the live target capture reflects the change after application"),
+            Group.Incoming == 0.5f && Group.Damage == Aggregate && Group.FirstPulse > 0.)) return false;
+    const FMythicStatusProjection Projected(Saved, Group.FirstPulse);
+    TestEqual(TEXT("the tick consumes the shield first"), Projected.Shield, 0.f, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("only the remainder reaches health"), Projected.Health,
+        Saved.Health.Read(Group.FirstPulse, Saved.MaxHealth) - Aggregate / 4.f, UE_KINDA_SMALL_NUMBER);
+
+    Clock->Restore(Saved.WrittenAt + Group.FirstPulse);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    TestEqual(TEXT("GAS and projection agree on shield"), ASC->GetSet<Defense>()->GetShield(), Projected.Shield, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("GAS and projection agree on health"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(),
+              Projected.Health, UE_KINDA_SMALL_NUMBER);
+
+    // Replay the shipped cadence with a full, partial and replenishing shield. Compare the independent
+    // pulse-by-pulse result to the batched transfer up to the first lethal event.
+    for (const float Regenerated : {0.f, Aggregate / 4.f, Aggregate}) {
+        Saved.Shield.Value = Aggregate;
+        Saved.Shield.PerSecond = static_cast<float>(Regenerated / Group.Period);
+        const FMythicStatusProjection Batched(Saved, Group.Remaining);
+        float ExpectedHealth = Saved.Health.Value;
+        float ExpectedShield = Saved.Shield.Value;
+        double At = 0.;
+        int32 Fatal = INDEX_NONE;
+        for (double Pulse = Group.FirstPulse; Pulse <= Group.Remaining; Pulse += Group.Period) {
+            ExpectedHealth = FMythicRateAttribute{ExpectedHealth, Saved.Health.PerSecond}.Read(Pulse - At, Saved.MaxHealth);
+            ExpectedShield = FMythicRateAttribute{ExpectedShield, Saved.Shield.PerSecond}.Read(Pulse - At, Saved.MaxShield);
+            At = Pulse;
+            const float Cost = Aggregate / 2.f;
+            const float Absorbed = FMath::Min(ExpectedShield, Cost);
+            if (ExpectedHealth <= Cost - Absorbed) {
+                Fatal = 0;
+                break;
+            }
+            ExpectedHealth -= Cost - Absorbed;
+            ExpectedShield -= Absorbed;
+        }
+        if (Fatal == INDEX_NONE) {
+            ExpectedHealth = FMythicRateAttribute{ExpectedHealth, Saved.Health.PerSecond}.Read(Group.Remaining - At, Saved.MaxHealth);
+            ExpectedShield = FMythicRateAttribute{ExpectedShield, Saved.Shield.PerSecond}.Read(Group.Remaining - At, Saved.MaxShield);
+        }
+        TestEqual(TEXT("same fatal source"), Batched.LethalGroup, Fatal);
+        TestEqual(TEXT("same health at the boundary"), Batched.Health, ExpectedHealth, UE_KINDA_SMALL_NUMBER);
+        TestEqual(TEXT("same shield at the boundary"), Batched.Shield, ExpectedShield, UE_KINDA_SMALL_NUMBER);
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusLinkTest, "Mythic.Population.Handoff.CachedCaster",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -986,13 +1076,15 @@ bool FMythicStatusSourcePoolTest::RunTest(const FString &) {
 }
 
 namespace {
-bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReload) {
+bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReload, bool bBleed = false) {
     FMythicPoolTestWorld Fixture;
     if (!Fixture.Open(Test)) return false;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
-    if (!Clock || !Poison || !Poison->EffectToApply) return false;
+    const auto &Meter = bBleed ? UMythicAttributeSet_Defense::GetBleedBuildupAttribute()
+                               : UMythicAttributeSet_Defense::GetPoisonBuildupAttribute();
+    const auto *Status = Registry ? Registry->FindStatusByBuildupAttribute(Meter) : nullptr;
+    if (!Clock || !Status || !Status->EffectToApply) return false;
     Clock->SetPaused(true);
     const auto Provenance = EMythicEntityIdentityProvenance::AuthoredNPC;
     auto Guard = Fixture.Create(TAG_NPC_ROLE_GUARD, Provenance);
@@ -1003,10 +1095,10 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
     if (!Living->ActivateEmbodiedActor(Guard, Target) || !Living->ActivateEmbodiedActor(Rival, Source)) return false;
     auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Target->GetAbilitySystemComponent());
     FMythicCondition Wound;
-    if (!Wound.Capture(*ASC) || !Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
-    const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
+    if (!Wound.Capture(*ASC) || !Registry->ApplyStatusEffect(ASC, Status, Source, Source)) return false;
+    const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Status->GrantedStateTag.GetSingleTagContainer());
     const auto Groups = ASC->GetActiveEffects(Query);
-    if (!Test.TestEqual(TEXT("one active poison group"), Groups.Num(), 1)) return false;
+    if (!Test.TestEqual(TEXT("one active status group"), Groups.Num(), 1)) return false;
     const auto *Original = ASC->GetActiveGameplayEffect(Groups[0]);
     const float Damage = Original->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
     const double Period = Original->Spec.Def->Period.GetValueAtLevel(Original->Spec.GetLevel());
@@ -1059,11 +1151,32 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
                        Projected.Health, UE_KINDA_SMALL_NUMBER);
         Test.TestEqual(TEXT("the live ASC replaced the Mass deadline"), Living->GetConditionDeadlineCount(), 0);
     }
+    TWeakObjectPtr<UMythicLifeComponent> VictimLife = UMythicLifeComponent::FindHealthComponent(Restored);
+    FDelegateHandle DeathListener;
+    int32 DeathCount = 0;
+    if (bBleed) {
+        if (!Test.TestTrue(TEXT("the resumed NPC has a life owner"), VictimLife.IsValid())) return false;
+        DeathListener = VictimLife->OnDeathResolved.AddLambda([&](const FMythicDeathRecord &Death) {
+            ++DeathCount;
+            const auto &Kill = Death.KillContext;
+            Test.TestTrue(TEXT("the settled bleed group supplies the cause"),
+                Death.Origin == GAS_HIT_PERIODIC && Death.Status == Status->StatusType
+                && Kill.CauseTags.HasTagExact(Status->StatusType) && Kill.CauseTags.HasTagExact(Status->GrantedStateTag));
+            const auto &Config = GetDefault<UMythicLootSettings>()->PeltQuality;
+            Test.TestTrue(TEXT("the bleed state reaches the shipped torn-hide rule"),
+                Kill.CauseTags.HasAny(Config.TornCauses)
+                && FMythicSkinningRules::BaseTierForKill(Kill, Config) != EMythicYieldQuality::Fine);
+            Test.TestEqual(TEXT("the lethal pulse did not count as a strike"), Kill.HitsTaken, 0);
+        });
+    }
+    ON_SCOPE_EXIT {
+        if (VictimLife.IsValid() && DeathListener.IsValid()) VictimLife->OnDeathResolved.Remove(DeathListener);
+    };
     auto *Attacker = Source->GetAbilitySystemComponent();
     int32 Count = 0;
     const auto Event = Attacker->OnPeriodicGameplayEffectExecuteDelegateOnTarget.AddLambda(
         [&](UAbilitySystemComponent *OtherASC, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
-            if (!OtherASC || Spec.GetContext().GetSourceObject() != Poison) return;
+            if (!OtherASC || Spec.GetContext().GetSourceObject() != Status) return;
             ++Count;
             const auto *Victim = Cast<AMythicNPCCharacter>(OtherASC->GetAvatarActor());
             if (bOffscreen) {
@@ -1078,6 +1191,7 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
     Fixture.World->Tick(LEVELTICK_All, 0.f);
     Fixture.World->Tick(LEVELTICK_All, 0.f);
     Test.TestEqual(TEXT("GAS receives exactly one final pulse"), Count, 1);
+    if (bBleed) Test.TestEqual(TEXT("the bleed-out creates one death record"), DeathCount, 1);
     Test.TestEqual(TEXT("no stale deadline can replay it"), Living->GetConditionDeadlineCount(), 0);
     if (bOffscreen) {
         Test.TestNull(TEXT("the temporary server body returns immediately"), Living->FindEmbodiedActor(Guard));
@@ -1088,6 +1202,13 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
     }
     return true;
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicBleedOutTest, "Mythic.Combat.KillCause.BleedOut",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicBleedOutTest::RunTest(const FString &) {
+    return CheckStatusDeadline(*this, false, false, true);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusTerminalTest, "Mythic.Population.Handoff.LethalResume",

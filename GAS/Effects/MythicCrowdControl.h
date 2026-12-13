@@ -12,6 +12,34 @@ UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_IMMUNE_HARDCC);
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_IMMUNE_FALLDAMAGE);
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_CCIMMUNE_DURATION);
 
+/** Active effects and the released Mass row combine control in the same order. */
+struct FMythicControlMagnitudes {
+    bool bBonus;
+    float MaxReduction;
+    float Minimum;
+    float Combined = 1.f;
+    bool bMatched = false;
+    bool bAuthored = false;
+
+    float Factor(float Magnitude) const {
+        const float Value = FMath::Max(0.f, Magnitude);
+        return bBonus ? 1.f + Value : 1.f - FMath::Min(Value, MaxReduction);
+    }
+
+    void Add(float Magnitude) {
+        bMatched = true;
+        if (Magnitude >= 0.f) {
+            bAuthored = true;
+            Combined *= Factor(Magnitude);
+        }
+    }
+
+    float Resolve(float Fallback) const {
+        if (!bAuthored) return bMatched ? Factor(Fallback) : 1.f;
+        return bBonus ? Combined : FMath::Max(Minimum, Combined);
+    }
+};
+
 // How hard one enemy tier resists repeat crowd control. CC feel is among the most-retuned numbers in an ARPG, so
 // these are authored data (a per-tier row in Mythic Combat settings), never a constant in C++.
 USTRUCT(BlueprintType)

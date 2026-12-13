@@ -59,11 +59,12 @@ inline void RegisterAbilityTestDefinition(UMythicSkillComponent* Skills,UMythicS
 }
 
 /** Real avatar/life/presentation setup for tests that commit gameplay, beyond the ownership-only fixture. */
+template <typename ControllerType = APlayerController>
 inline AMythicCharacter_Player* InitializeAbilityTestAvatar(AMythicPlayerState* Player) {
     auto* World=Player->GetWorld();
     // Route the production component/cache lifecycle in the fixture's own world.
     if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
-    auto* Controller=World->SpawnActor<APlayerController>();
+    auto* Controller=World->SpawnActor<ControllerType>();
     if (!Controller) return nullptr;
     // Standalone GAS still requires a real local player for LocalPredicted abilities.
     Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));

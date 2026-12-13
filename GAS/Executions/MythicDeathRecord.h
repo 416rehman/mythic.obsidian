@@ -28,9 +28,8 @@ struct MYTHIC_API FMythicDeathRecord {
     FMythicMoralAction MoralVector;
     FTransform Pose;
     FVector Velocity = FVector::ZeroVector;
-    EMythicDamageOrigin Origin = EMythicDamageOrigin::Other;
+    FGameplayTag Origin;
     FGameplayTag Status;
-    FGameplayTagContainer HitTags;
     FMassEntityHandle Entity;
     TWeakObjectPtr<AMythicCorpse> Corpse;
     TArray<TWeakObjectPtr<AMythicPlayerController>, TInlineAllocator<4>> Credited;

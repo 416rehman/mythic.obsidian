@@ -10,6 +10,7 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -105,6 +106,7 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC) {
     Subject = Id;
     Needs = FMythicMetabolism::Capture(*Survival);
     Needs.StatusMask = ASC.ActiveSurvivalMask;
+    StrikesTaken = 0;
     if (Life->GetHealth() <= 0.f) {
         // Death owns the respawn gauges. A disconnect must not refill food or water.
         if (Subject.GetDomain() != EMythicEntityDomain::PlayerCharacter) return false;
@@ -114,9 +116,13 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC) {
         return true;
     }
 
+    if (const auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor())) {
+        StrikesTaken = Body->GetStrikeCount();
+    }
     MaxHealth = Life->GetMaxHealth();
     Health = {Life->GetHealth(), FMath::Max(0.f, Defense->GetHealthRegenRate())};
     // Temporary shield grants leave with their effects. They cannot become permanent points on another body.
+    MaxShield = FMath::Max(0.f, Defense->GetMaxShield());
     Shield = {FMath::Max(0.f, Defense->GetShield() - ASC.GetTotalOwnedShield()), FMath::Max(0.f, Defense->GetShieldRegenRate())};
     Stamina = {Utility->GetCurrentStamina(), FMath::Max(0.f, Utility->GetStaminaRegenRate())};
     Strain = Life->ReadEncounterStrain(WrittenAt);
@@ -178,7 +184,7 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     }
     if (IsSet()) {
         SetGauge(Life->GetHealthAttribute(), FMath::Min(Projection.Health, Life->GetMaxHealth()));
-        SetGauge(Defense->GetShieldAttribute(), Shield.Read(Elapsed, Defense->GetMaxShield()));
+        SetGauge(Defense->GetShieldAttribute(), FMath::Min(Projection.Shield, Defense->GetMaxShield()));
         SetGauge(Utility->GetCurrentStaminaAttribute(), Recovery.Read(Stamina, Elapsed, Utility->GetMaxStamina(),
             &FMythicRecovery::FChange::Stamina));
         SetGauge(Life->GetEncounterStrainAttribute(), MythicEncounter::DecayStrain(Strain, Elapsed, MythicEncounter::GetTuning()));
@@ -193,6 +199,9 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
         : (Initial.MaxNourishment > 0.f && Initial.Nourishment.Value / Initial.MaxNourishment > FSurvivalThresholds().WellFedEnter
             ? ESSB_WellFed : ESSB_None);
     if (!ASC.RefreshSurvivalStates(PreviousMask) || ConditionSubject(ASC) != Subject) return false;
+    if (auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor())) {
+        Body->StrikesTaken = IsSet() ? StrikesTaken : 0;
+    }
     if (Statuses.IsEmpty()) return true;
     const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
     if (!Registry) return false;

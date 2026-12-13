@@ -111,7 +111,7 @@ bool FAbilityLifecycleTest::RunTest(const FString&) {
     auto Begin=ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData* Event) {
         ++Begins;
         const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
-        TestTrue(TEXT("skill lifecycle carries its source and activation identity"),Context && Context->DamageOrigin==EMythicDamageOrigin::Skill && Context->SourceActivationId.IsValid());
+        TestTrue(TEXT("skill lifecycle carries its source and activation identity"),Context && Context->DamageOrigin==GAS_HIT_SKILL && Context->SourceActivationId.IsValid());
         if (Context) BegunActivation=Context->SourceActivationId;
         TestNull(TEXT("a solo cast cannot target its caster for Other talents"),Event->Target.Get());
     });

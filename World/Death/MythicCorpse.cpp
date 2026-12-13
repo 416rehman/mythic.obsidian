@@ -43,6 +43,7 @@
 #include "PhysicsEngine/PhysicsSettings.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Settings/MythicDeveloperSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
@@ -1370,7 +1371,7 @@ bool AMythicCorpse::ServerHarvest(AMythicPlayerController &Player) {
 
     FRandomStream Stream(static_cast<int32>(GetTypeHash(DeathIncidentId)));
     const EMythicYieldQuality Quality = FMythicSkinningRules::ResolveQuality(KillContext, GetDecompStage(), HuntingLevel,
-        Settings->YieldQuality, Settings->PeltQuality, Stream.FRand());
+        Settings->YieldQuality, GetDefault<UMythicLootSettings>()->PeltQuality, Stream.FRand());
     TArray<UMythicItemInstance *> Staged;
     bool bFailed = false;
     for (const FMythicCreatureHarvestYield &Yield : HarvestYields) {

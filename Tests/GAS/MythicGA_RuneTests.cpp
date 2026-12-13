@@ -541,7 +541,7 @@ bool FMythicRuneGuardTest::RunTest(const FString &Parameters) {
     Attacker->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Reversed));
     Attacker->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 200.0f);
     FGameplayEffectContextHandle HitContext = Attacker->MakeEffectContext();
-    FMythicGameplayEffectContext::ExtractEffectContext(HitContext)->DamageOrigin = EMythicDamageOrigin::DirectWeapon;
+    FMythicGameplayEffectContext::ExtractEffectContext(HitContext)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
     const FGameplayEffectSpecHandle Attack = Attacker->MakeOutgoingSpec(UMythicGE_WeaponDamageApplication::StaticClass(), 1.0f, HitContext);
     if (!TestTrue(TEXT("the attacking pawn can create a weapon damage effect"), Attack.IsValid())) {
         return false;

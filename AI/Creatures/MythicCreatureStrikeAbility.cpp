@@ -1,4 +1,5 @@
 #include "AI/Creatures/MythicCreatureStrikeAbility.h"
+#include "GAS/MythicTags_GAS.h"
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicAIController.h"
@@ -111,7 +112,7 @@ FGameplayEffectContextHandle UMythicCreatureStrikeAbility::MakeEffectContext(FGa
                                                                               const FGameplayAbilityActorInfo *ActorInfo) const {
     auto Context = Super::MakeEffectContext(Handle, ActorInfo);
     if (auto *Mythic = FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
-        Mythic->DamageOrigin = EMythicDamageOrigin::NaturalAttack;
+        Mythic->DamageOrigin = GAS_HIT_NATURALATTACK;
     }
     return Context;
 }

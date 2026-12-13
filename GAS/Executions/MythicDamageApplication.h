@@ -6,12 +6,25 @@
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "MythicDamageApplication.generated.h"
 
+struct FMythicDamageOriginRules;
+
+/** Inputs to recipient mitigation have already been evaluated by GAS. */
+struct MYTHIC_API FMythicTargetDamageRules {
+    const FMythicDamageOriginRules &Origin;
+
+    bool Blocks(bool bInvincible) const;
+    float Scale(float Base, float Incoming, float Control) const;
+    float Mitigate(float Amount, float ArmorMitigation, float Chip) const;
+    float Absorb(float Amount, float Shield) const;
+};
+
 /** Offscreen pulses stop before the first lethal hit so the authority can settle it through GAS. */
 struct MYTHIC_API FMythicStatusProjection {
     FMythicStatusProjection(const FMythicCondition &Saved, double Until);
     TArray<double, TInlineAllocator<static_cast<int32>(FMythicCondition::EBuildup::Count)>> Next;
     double Elapsed = 0.;
     float Health = 0.f;
+    float Shield = 0.f;
     int32 LethalGroup = INDEX_NONE;
 };
 
@@ -23,7 +36,10 @@ public:
     void CaptureActionAttributes(const UAbilitySystemComponent* ASC,struct FMythicAbilityActionSource& Out) const;
     bool IsSourceAttribute(const FGameplayAttribute& Attribute) const;
 
-    static void ExecuteStatusTick(const FGameplayEffectSpec &Spec, FGameplayEffectCustomExecutionOutput &Output);
+    static bool CaptureStatusDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,
+                                     FMythicStatusSpill &Group);
+    static void ExecuteStatusTick(const FGameplayEffectCustomExecutionParameters &Params,
+                                  FGameplayEffectCustomExecutionOutput &Output);
     static float ApplySkillDamageBonus(float Damage, bool bIsSkillHit, float BonusSkillDamage);
 
     // Buildup one landed proc contributes. Never negative: a hit must never drain the meter it is filling.
@@ -58,6 +74,10 @@ private:
 UCLASS()
 class MYTHIC_API UMythicStatusDamage : public UGameplayEffectExecutionCalculation {
     GENERATED_BODY()
+public:
+    UMythicStatusDamage();
+
+protected:
     virtual void Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
                                         FGameplayEffectCustomExecutionOutput &Output) const override;
 };

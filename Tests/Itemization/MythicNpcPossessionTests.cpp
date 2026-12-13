@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -435,21 +436,13 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
 class FWaitForCatalog final : public IAutomationLatentCommand {
     FAutomationTestBase &Test;
     TStrongObjectPtr<UGameInstance> Game;
-    double Deadline = FPlatformTime::Seconds() + 20;
+    FMythicTestItemCatalog Catalog;
 public:
     explicit FWaitForCatalog(FAutomationTestBase &InTest) : Test(InTest), Game(NewObject<UGameInstance>(GEngine)) {
         Game->InitializeStandalone();
     }
     virtual bool Update() override {
-        auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
-        auto *Catalog = Game->GetSubsystem<UItemizationSubsystem>();
-        if (Registry && Registry->IsActiveRulesetReady() && Catalog && Catalog->AreItemCreationClosuresPrewarmed()) {
-            Exercise(Test, *Game);
-        } else if (FPlatformTime::Seconds() < Deadline) {
-            return false;
-        } else {
-            Test.AddError(TEXT("shipped item catalog did not become ready"));
-        }
+        if (!Catalog.RunWhenReady(Test, *Game, [&] { Exercise(Test, *Game); })) return false;
         DestroyOwnedAbilityTestWorld(Game.Get());
         return true;
     }

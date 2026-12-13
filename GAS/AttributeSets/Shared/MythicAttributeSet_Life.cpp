@@ -6,6 +6,7 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
+#include "Settings/MythicCombatSettings.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
@@ -28,12 +29,12 @@
 TRACE_DECLARE_INT_COUNTER(MythicCombatSettled, TEXT("Mythic/Combat/Settled"));
 
 namespace {
-EMythicDamageOrigin ResolveHealthLossOrigin(EMythicDamageOrigin Origin, float Period) {
+FGameplayTag ResolveHealthLossOrigin(FGameplayTag Origin, float Period) {
     if (Period > 0.f) {
-        return EMythicDamageOrigin::Periodic;
+        return GAS_HIT_PERIODIC;
     }
-    return Origin == EMythicDamageOrigin::DirectWeapon || Origin == EMythicDamageOrigin::NaturalAttack
-        ? EMythicDamageOrigin::Other : Origin;
+    return Origin == GAS_HIT_DIRECTWEAPON || Origin == GAS_HIT_NATURALATTACK
+        ? FGameplayTag{} : Origin;
 }
 
 AMythicPlayerController *ResolveCombatTextPlayerFromActor(AActor *Actor) {
@@ -164,9 +165,6 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
             AActor *Instigator = ContextHandle.GetOriginalInstigator();
             AActor *Victim = ASC->GetAvatarActor();
             FMythicGameplayEffectContext *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContextHandle);
-            // A disconnected player cannot turn an existing PvP status into unowned world damage.
-            if (!Instigator && Context && Context->StatusSource.GetDomain() == EMythicEntityDomain::PlayerCharacter
-                && UMythicCombatRelationshipLibrary::IsPlayerPawn(Victim)) return false;
             if (!FMythicHarmScope::Allows(Data.EffectSpec, Instigator, Victim)) {
                 return false;
             }
@@ -174,12 +172,12 @@ bool UMythicAttributeSet_Life::PreGameplayEffectExecute(FGameplayEffectModCallba
             if (Mod.Attribute == GetHealthAttribute() && GetHealth() > 0.f && Instigator && SourceASC && Victim
                 && SourceASC != ASC && SourceASC->GetAvatarActor() && SourceASC->GetAvatarActor() != Victim
                 && Data.EffectSpec.GetPeriod() <= 0.f && !bInHealthLossPreHook
-                && (!Context || (!Context->bDamagePreDispatched && Context->DamageOrigin != EMythicDamageOrigin::Periodic))) {
+                && (!Context || (!Context->bDamagePreDispatched && Context->DamageOrigin != GAS_HIT_PERIODIC))) {
                 const auto *Presentation = Victim->FindComponentByClass<UMythicEntityPresentationComponent>();
                 const auto Instance = Presentation ? Presentation->GetPresentationInstance() : FMythicEntityPresentationInstance();
                 TGuardValue<bool> Scope(bInHealthLossPreHook, true);
                 if (Context) {
-                    TGuardValue<EMythicDamageOrigin> Origin(Context->DamageOrigin, ResolveHealthLossOrigin(Context->DamageOrigin, 0.f));
+                    TGuardValue<FGameplayTag> Origin(Context->DamageOrigin, ResolveHealthLossOrigin(Context->DamageOrigin, 0.f));
                     SendEventToInstigator(Data, Instigator, SourceASC, ASC, GAS_EVENT_DMG_PRE, 0.f);
                 } else {
                     SendEventToInstigator(Data, Instigator, SourceASC, ASC, GAS_EVENT_DMG_PRE, 0.f);
@@ -222,6 +220,7 @@ void UMythicAttributeSet_Life::AppendHitTags(const FGameplayEffectContextHandle 
         if (MythicCtx->IsCriticalHit()) {
             OutTags.AddTag(GAS_HIT_CRITICAL);
         }
+        if (MythicCtx->DamageOrigin.IsValid()) OutTags.AddTag(MythicCtx->DamageOrigin);
         OutTags.AppendTags(MythicCtx->GetHitTags());
     }
 }
@@ -300,12 +299,12 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
     auto ASC = this->GetOwningAbilitySystemComponent();
     const auto RecordAcceptedDamage = [this, ASC, InstigatorASC, &Data](float PreviousHealth, float DamageMagnitude,
         float HealthLost, bool bLethal, bool bPeriodic, bool bDirectHealth, AActor *Source, AActor *Victim,
-        const FMythicGameplayEffectContext *Context) {
+        const FMythicGameplayEffectContext *Context, UMythicLifeComponent *VictimLife, bool bCountStrike) {
         if (!ASC || !ASC->IsOwnerActorAuthoritative() || HealthLost <= 0.0f) {
             return;
         }
-        if (UMythicLifeComponent *VictimLife = UMythicLifeComponent::FindHealthComponent(Victim)) {
-            ++VictimLife->DamageEventsTaken;
+        if (VictimLife) {
+            if (bCountStrike && VictimLife->StrikesTaken < MAX_int32) ++VictimLife->StrikesTaken;
             if (bLethal) {
                 VictimLife->CaptureLethalKillContext(&Data.EffectSpec, DamageMagnitude, PreviousHealth, !bDirectHealth);
             }
@@ -327,7 +326,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DamageSettlement);
         const bool bAuthoritative = ASC && ASC->IsOwnerActorAuthoritative();
         FMythicGameplayEffectContext *MythicCtx = FMythicGameplayEffectContext::ExtractEffectContext(EffectContext);
-        TOptional<TGuardValue<EMythicDamageOrigin>> DirectOrigin;
+        TOptional<TGuardValue<FGameplayTag>> DirectOrigin;
         if (bDirectHealth && MythicCtx) {
             DirectOrigin.Emplace(MythicCtx->DamageOrigin, ResolveHealthLossOrigin(MythicCtx->DamageOrigin, Data.EffectSpec.GetPeriod()));
         }
@@ -348,11 +347,16 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         AActor *Victim = ASC ? ASC->GetAvatarActor() : nullptr;
         AActor *Source = InstigatorASC && InstigatorASC->GetAvatarActor() ? InstigatorASC->GetAvatarActor() : Instigator;
         const bool bExternal = Instigator && ASC && Source && Source != Victim && Instigator != ASC->GetOwnerActor() && InstigatorASC != ASC;
-        const bool bPeriodic = Data.EffectSpec.GetPeriod() > 0.f || (MythicCtx && MythicCtx->DamageOrigin == EMythicDamageOrigin::Periodic);
+        const bool bPeriodic = Data.EffectSpec.GetPeriod() > 0.f || (MythicCtx && MythicCtx->DamageOrigin == GAS_HIT_PERIODIC);
         const bool bDirectExternalHit = bExternal && !bPeriodic;
+        const FGameplayTag Origin = bPeriodic ? FGameplayTag(GAS_HIT_PERIODIC) : MythicCtx ? MythicCtx->DamageOrigin : FGameplayTag{};
+        const auto *Rules = bDirectHealth ? nullptr : GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(Origin);
+        const bool bWearArmor = Rules && Rules->bWearArmor;
+        const bool bCountStrike = Rules && Rules->bCountStrike;
+        const auto *Status = bPeriodic ? ResolvePeriodicStatusDefinition(Data.EffectSpec.GetPeriod(), EffectContext) : nullptr;
         const FMythicTerminalKill TerminalKill = bAuthoritative && bKilledThisApplication
             ? FMythicTerminalKill::Capture(Source, Victim) : FMythicTerminalKill();
-        const auto *Life = UMythicLifeComponent::FindHealthComponent(Victim);
+        auto *Life = UMythicLifeComponent::FindHealthComponent(Victim);
         const bool bVictimHasLife = Life && Life->IsInitialized();
         const float ShieldAbsorbed = !bDirectHealth && MythicCtx ? ResolveAppliedShieldDamage(MythicCtx->GetShieldAbsorbed()) : 0.f;
 
@@ -363,11 +367,16 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                 MythicCtx->ResolvedDamage.bAccepted = AppliedHealthDamage > 0.f;
                 MythicCtx->ResolvedDamage.Attempted = DamageDone;
             }
+            MythicCtx->ResolvedDamage.Origin = Origin;
+            MythicCtx->ResolvedDamage.Status = Status ? Status->StatusType : FGameplayTag{};
+            MythicCtx->ResolvedDamage.bPeriodic = bPeriodic;
+            MythicCtx->ResolvedDamage.bCanStagger = Rules && Rules->bCanStagger;
             MythicCtx->ResolvedDamage.HealthLost = AppliedHealthDamage;
             MythicCtx->ResolvedDamage.ShieldAbsorbed = ShieldAbsorbed;
             MythicCtx->ResolvedDamage.bKilled = bKilledThisApplication;
         }
-        RecordAcceptedDamage(HealthBeforeDamage, DamageDone, AppliedHealthDamage, bKilledThisApplication, bPeriodic, bDirectHealth, Source, Victim, MythicCtx);
+        RecordAcceptedDamage(HealthBeforeDamage, DamageDone, AppliedHealthDamage, bKilledThisApplication, bPeriodic,
+            bDirectHealth, Source, Victim, MythicCtx, Life, bCountStrike);
         if (!bDirectHealth) {
             if (auto* MythicASC = Cast<UMythicAbilitySystemComponent>(ASC)) MythicASC->PublishOwnedShieldDamage(EffectContext);
         }
@@ -375,8 +384,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         const FGameplayTag PresentationTag = ResolveRunePresentationTag(MythicCtx);
 
         if (TotalDealt > 0.0f) {
-            const UMythicStatusEffectDefinition *StatusDefinition =
-                ResolvePeriodicStatusDefinition(Data.EffectSpec.GetPeriod(), EffectContext);
+            const auto *StatusDefinition = Status;
             AActor *CombatTextSource = Instigator;
             if (ASC && StatusDefinition && ASC->GetWorld()
                 && Instigator == ASC->GetWorld()->GetGameState()) {
@@ -422,9 +430,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
             SendEventToOwner(Data, ASC, Instigator, GAS_EVENT_DMG_RECEIVED, TotalDealt);
 
             if (bAuthoritative && (!bDirectHealth || bExternal)) {
-                if (UMythicLifeComponent *VictimLife = UMythicLifeComponent::FindHealthComponent(Victim)) {
-                    VictimLife->MarkInCombat();
-                }
+                if (IsValid(Life) && ASC->GetAvatarActor() == Victim) Life->MarkInCombat();
                 if (bDirectExternalHit) {
                     if (UMythicLifeComponent *AttackerLife = UMythicLifeComponent::FindHealthComponent(Source)) {
                         AttackerLife->MarkInCombat();
@@ -434,6 +440,8 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
 
             if (!bDirectHealth && bAuthoritative) {
                 TRACE_COUNTER_INCREMENT(MythicCombatSettled);
+            }
+            if (bWearArmor && bAuthoritative && ASC->GetAvatarActor() == Victim) {
                 TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ArmorWear);
                 if (const auto *Provider = Cast<IInventoryProviderInterface>(ASC->GetOwnerActor())) {
                     if (UMythicInventoryComponent *Inventory = Provider->GetEquipmentInventory()) {
@@ -590,7 +598,7 @@ const UMythicStatusEffectDefinition *UMythicAttributeSet_Life::ResolvePeriodicSt
     const auto *Definition = Cast<UMythicStatusEffectDefinition>(Context.GetSourceObject());
     if (Period > 0.f) return Definition;
     const auto *Mythic = FMythicGameplayEffectContext::ExtractEffectContext(Context);
-    return Mythic && Mythic->DamageOrigin == EMythicDamageOrigin::Periodic && Mythic->GetStatusDefinition() == Definition
+    return Mythic && Mythic->DamageOrigin == GAS_HIT_PERIODIC && Mythic->GetStatusDefinition() == Definition
         ? Definition : nullptr;
 }
 

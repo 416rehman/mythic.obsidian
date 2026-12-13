@@ -56,6 +56,7 @@ struct FMythicRecovery {
 /** A single GAS source group. Runtime-only hazards retain a weak object key until travel. */
 struct FMythicStatusSpill {
     FGameplayTag Status;
+    FGameplayTag GrantedState;
     FMythicEntityId Source;
     FObjectKey LocalSource;
     FGameplayTagContainer SourceTags;
@@ -66,6 +67,8 @@ struct FMythicStatusSpill {
     int32 Stacks = 0;
     int32 PulseOrder = INDEX_NONE;
     float Damage = 0.f;
+    float Incoming = 1.f;
+    float ArmorMitigation = 0.f;
     TOptional<float> Control;
     double Remaining = 0.;
     double Period = 0.;
@@ -81,7 +84,9 @@ struct MYTHIC_API FMythicConditionValues {
     FMythicEntityId Subject;
     FMythicRateAttribute Health;
     float MaxHealth = 0.f;
+    int32 StrikesTaken = 0;
     FMythicRateAttribute Shield;
+    float MaxShield = 0.f;
     FMythicRateAttribute Stamina;
     FMythicMetabolism Needs;
     float Strain = 0.f;

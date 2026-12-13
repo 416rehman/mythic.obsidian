@@ -1,4 +1,5 @@
 #include "MythicGameplayEffectContext.h"
+#include "GAS/MythicTags_GAS.h"
 
 #include "Abilities/GameplayAbility.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -68,19 +69,7 @@ namespace {
 constexpr int32 BonusDamageMultiplierNetMax = 1024;
 constexpr uint32 BonusDamageMultiplierNetBits = 24;
 
-constexpr uint32 DamageOriginNetBits = 3;
 constexpr uint32 ReactionGenerationNetBits = 3;
-static_assert(static_cast<uint32>(EMythicDamageOrigin::NaturalAttack) < (1u << DamageOriginNetBits),
-              "EMythicDamageOrigin no longer fits its wire bits");
-
-void SerializeOrigin(FArchive &Ar, EMythicDamageOrigin &Origin) {
-    uint8 Value = static_cast<uint8>(Origin);
-    Ar.SerializeBits(&Value, DamageOriginNetBits);
-    if (Ar.IsLoading()) {
-        Origin = Value <= static_cast<uint8>(EMythicDamageOrigin::NaturalAttack)
-            ? static_cast<EMythicDamageOrigin>(Value) : EMythicDamageOrigin::Other;
-    }
-}
 
 // Writes bSet when saving and returns the bit read when loading, so one call gates both directions.
 bool SerializeFlag(FArchive &Ar, const bool bSet) {
@@ -138,7 +127,7 @@ bool FMythicGameplayEffectContext::IsSameSource(const FGameplayEffectContext &A,
 void FMythicGameplayEffectContext::SetCause(const FGameplayEffectContext &Cause, const uint8 InTriggerClause) {
     bHasCause = true;
     CauseOrigin = Cause.GetScriptStruct()->IsChildOf(StaticStruct())
-        ? static_cast<const FMythicGameplayEffectContext &>(Cause).DamageOrigin : EMythicDamageOrigin::Other;
+        ? static_cast<const FMythicGameplayEffectContext &>(Cause).DamageOrigin : FGameplayTag{};
     TriggerClause = InTriggerClause;
     if (!ensureMsgf(InTriggerClause <= MaxTriggerClause, TEXT("Trigger clause %d exceeds the context's limit of %d"),
                     static_cast<int32>(InTriggerClause), static_cast<int32>(MaxTriggerClause))) {
@@ -177,24 +166,24 @@ void FMythicGameplayEffectContext::SetStatusDefinition(const UMythicStatusEffect
     StatusDefinition = InStatusDefinition;
 }
 
-EMythicDamageOrigin MythicEffectOrigin::Classify(const UGameplayAbility *Ability, const UObject *Source) {
+FGameplayTag MythicEffectOrigin::Classify(const UGameplayAbility *Ability, const UObject *Source) {
     if (Ability && Ability->IsA<UMythicGA_Skill>()) {
-        return EMythicDamageOrigin::Skill;
+        return GAS_HIT_SKILL;
     }
     if (Ability && Ability->IsA<UMythicGA_Rune>()) {
-        return EMythicDamageOrigin::Rune;
+        return GAS_HIT_RUNE;
     }
     if (const UAttackFragment *Attack = Cast<UAttackFragment>(Source); Attack && Attack->GetOwningItemInstance()) {
-        return EMythicDamageOrigin::DirectWeapon;
+        return GAS_HIT_DIRECTWEAPON;
     }
     if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Source);
         NPC && Ability && NPC->GetAttackAbility() == Ability->GetClass()) {
-        return EMythicDamageOrigin::DirectWeapon;
+        return GAS_HIT_DIRECTWEAPON;
     }
     if (Source && Source->IsA<UTalentFragment>()) {
-        return EMythicDamageOrigin::Talent;
+        return GAS_HIT_TALENT;
     }
-    return EMythicDamageOrigin::Other;
+    return FGameplayTag{};
 }
 
 bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, bool &bOutSuccess) {
@@ -234,7 +223,7 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
     uint32 RepBits = 0;
     if (Ar.IsSaving()) {
         if (ActionGroupId.IsValid()) RepBits |= 1 << REP_Action;
-        if (DamageOrigin != EMythicDamageOrigin::Other || SourceActivationId.IsValid() || ReactionGeneration>0
+        if (DamageOrigin.IsValid() || SourceActivationId.IsValid() || ReactionGeneration>0
             || CanReplicate(StatusDefinition.Get())) RepBits |= 1 << REP_Origin;
         if (bHasCause) RepBits |= 1 << REP_Cause;
         if (bReplicateInstigator && Instigator.IsValid()) {
@@ -403,7 +392,9 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
     }
 
     if (RepBits & (1 << REP_Origin)) {
-        SerializeOrigin(Ar, DamageOrigin);
+        bool bOriginSuccess = true;
+        DamageOrigin.NetSerialize(Ar, Map, bOriginSuccess);
+        bSuccess &= bOriginSuccess;
         Ar.SerializeBits(&ReactionGeneration, ReactionGenerationNetBits);
         if (Ar.IsLoading()) {
             ReactionGeneration = FMath::Min<uint8>(ReactionGeneration, 4);
@@ -422,7 +413,7 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         }
     }
     else if (Ar.IsLoading()) {
-        DamageOrigin = EMythicDamageOrigin::Other;
+        DamageOrigin = FGameplayTag{};
         SourceActivationId.Invalidate();
         ReactionGeneration = 0;
         StatusDefinition.Reset();
@@ -436,7 +427,14 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
     }
     if (RepBits & (1 << REP_Cause)) {
         bHasCause = true;
-        SerializeOrigin(Ar, CauseOrigin);
+        // The same item can cause a periodic reaction. Source identity and origin equality are independent.
+        if (SerializeFlag(Ar, CauseOrigin == DamageOrigin)) {
+            if (Ar.IsLoading()) CauseOrigin = DamageOrigin;
+        } else {
+            bool bOriginSuccess = true;
+            CauseOrigin.NetSerialize(Ar, Map, bOriginSuccess);
+            bSuccess &= bOriginSuccess;
+        }
         Ar.SerializeBits(&TriggerClause, TriggerClauseNetBits);
         bCauseSameSource = SerializeFlag(Ar, bCauseSameSource);
         if (!bCauseSameSource && SerializeFlag(Ar, CanReplicate(CauseAbility.Get()))) {
@@ -454,7 +452,7 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
     }
     else if (Ar.IsLoading()) {
         bHasCause = false;
-        CauseOrigin = EMythicDamageOrigin::Other;
+        CauseOrigin = FGameplayTag{};
         TriggerClause = 0;
         bCauseSameSource = false;
         CauseAbility.Reset();

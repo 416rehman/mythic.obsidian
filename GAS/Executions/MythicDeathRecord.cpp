@@ -294,7 +294,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     WorldTime = UMythicClockSubsystem::Now(*World);
     Origin = Life.LethalOrigin;
     Status = Life.LethalStatus;
-    HitTags = MoveTemp(Life.LethalHitTags);
+    KillContext.CauseTags = MoveTemp(Life.LethalCauseTags);
     FindVictim(*Owner, LivingWorld);
 
     APawn *KillerPawn = nullptr;
@@ -368,11 +368,8 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     CorpseIdentity.SourceNameHash = GetTypeHash(Owner->GetFName());
     CorpseIdentity.RoleTag = VictimRole;
     KillContext.bCriticalKill = Life.bLethalCritical;
-    KillContext.bBurnKill = Life.bLethalBurn;
-    KillContext.bBleedKill = Life.bLethalBleed;
-    KillContext.bPoisonKill = Life.bLethalPoison;
     KillContext.OverkillFraction = Life.LethalOverkillFraction;
-    KillContext.HitsTaken = Life.DamageEventsTaken;
+    KillContext.HitsTaken = Life.GetStrikeCount();
     CorpseIdentity.KillContext = KillContext;
     for (const FGameplayTag &Tag : Tags) {
         if (Tag.MatchesTag(TierParent) && GetAITierInt(Tag) > CorpseIdentity.SourceTier) {

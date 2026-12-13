@@ -56,6 +56,13 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Event_ApplyStatus, "Event.ApplyStatus", "A st
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_DMG_PRE, "GAS.Event.Dmg.Pre", "Event called before owner deals damage to another entity");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_DMG_DELIVERED, "GAS.Event.Dmg.Delivered", "Event called when owner deals damage to another entity");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_DIRECTWEAPON, "GAS.Hit.DirectWeapon", "Hit made by the weapon that granted the attack.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_NATURALATTACK, "GAS.Hit.NaturalAttack", "Hit from an NPC using its own body.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_SKILL, "GAS.Hit.Skill", "Damage from a committed skill action.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_TALENT, "GAS.Hit.Talent", "Damage from a talent granted by equipment.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_PERIODIC, "GAS.Hit.Periodic", "Tick from a status owned by the target ASC.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_ENVIRONMENT, "GAS.Hit.Environment", "Damage from a world source.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_SELF, "GAS.Hit.Self", "Damage the actor spends on its own action.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_CRITICAL, "GAS.Hit.Critical",
                                "Rides on a damage event when the hit was critical, so a talent can gate on one");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_RUNE, "GAS.Hit.Rune", "Parent of the hit tags a rune stamps on an outgoing hit");

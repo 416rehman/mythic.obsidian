@@ -58,7 +58,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     void OnDamage(const FGameplayEventData *Event, int32 PlayerId) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QAReceipt);
         const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
-        if (bComplete || !Context || Context->DamageOrigin != EMythicDamageOrigin::NaturalAttack
+        if (bComplete || !Context || Context->DamageOrigin != GAS_HIT_NATURALATTACK
             || !Context->ResolvedDamage.bAccepted || Context->ResolvedDamage.bDodged) {
             return;
         }

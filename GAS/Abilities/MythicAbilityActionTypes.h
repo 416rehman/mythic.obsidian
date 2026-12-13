@@ -56,6 +56,10 @@ struct FMythicAbilityActionProfile {
 USTRUCT(BlueprintType)
 struct FMythicAbilityDamageResult {
     GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly) FGameplayTag Origin;
+    UPROPERTY(BlueprintReadOnly) FGameplayTag Status;
+    UPROPERTY(BlueprintReadOnly) bool bPeriodic = false;
+    UPROPERTY(BlueprintReadOnly) bool bCanStagger = false;
     UPROPERTY(BlueprintReadOnly) bool bAccepted=false;
     UPROPERTY(BlueprintReadOnly) bool bDodged=false;
     UPROPERTY(BlueprintReadOnly) bool bKilled=false;

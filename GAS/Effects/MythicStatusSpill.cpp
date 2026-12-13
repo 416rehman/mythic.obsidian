@@ -1,4 +1,5 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/MythicTags_GAS.h"
 
 #include "AbilitySystemGlobals.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -7,6 +8,7 @@
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Executions/MythicCombatIncident.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -18,7 +20,7 @@ bool IsCapturedStatus(const FActiveGameplayEffect &Effect) {
     const auto &Spec = Effect.Spec;
     const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
     const auto *Definition = Context ? Context->GetStatusDefinition() : nullptr;
-    return Definition && Context->DamageOrigin == EMythicDamageOrigin::Periodic && Context->GetSourceObject() == Definition
+    return Definition && Context->DamageOrigin == GAS_HIT_PERIODIC && Context->GetSourceObject() == Definition
         && Spec.Def && Definition->EffectToApply.GetDefaultObject() == Spec.Def;
 }
 
@@ -84,6 +86,7 @@ bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &A
             if (Actor && !Group.bWorldSource) Group.LocalSource = FObjectKey(Actor);
         }
         Group.Status = Definition->StatusType;
+        Group.GrantedState = Definition->GrantedStateTag;
         Group.SourceTags = *Spec.CapturedSourceTags.GetAggregatedTags();
         Group.Rolls = Context->SourceRolls;
         Group.Branch = Context->RollBranch;
@@ -93,6 +96,8 @@ bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &A
         Group.Damage = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
         if (const auto *Control = Spec.SetByCallerTagMagnitudes.Find(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE)) Group.Control = *Control;
         Group.bInhibited = Effect.bIsInhibited;
+        if (Group.Damage > 0.f && Group.Period > 0.
+            && !UMythicDamageApplication::CaptureStatusDefense(Spec, ASC, Group)) return false;
         Groups.Add(MoveTemp(Group));
     }
     // GAS can swap entries on removal. A simultaneous lethal pulse must still credit the original source.
@@ -129,7 +134,7 @@ bool UMythicStatusRegistry::ResumeGroup(UMythicAbilitySystemComponent &ASC, cons
     Context->SetInstigatorAbilitySystemComponentForStacking(SourceASC);
     Handle.AddSourceObject(Definition);
     Context->SetStatusDefinition(Definition);
-    Context->DamageOrigin = EMythicDamageOrigin::Periodic;
+    Context->DamageOrigin = GAS_HIT_PERIODIC;
     Context->StatusSource = Group.Source;
     Context->SourceRolls = Group.Rolls;
     Context->RollBranch = Group.Branch;

@@ -346,13 +346,7 @@ float CombineControlMagnitudes(const UAbilitySystemComponent *ASC, const FGamepl
         return 1.0f;
     }
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    const auto Factor = [Settings, bBonus](float Magnitude) {
-        const float Value = FMath::Max(0.0f, Magnitude);
-        return bBonus ? 1.0f + Value : 1.0f - FMath::Min(Value, Settings->MaxControlReduction);
-    };
-    float Combined = 1.0f;
-    bool bMatched = false;
-    bool bAnyAuthored = false;
+    FMythicControlMagnitudes Magnitudes{bBonus, Settings->MaxControlReduction, Settings->MinControlMultiplier};
     for (const FActiveGameplayEffect &Effect : &ASC->GetActiveGameplayEffects()) {
         const FGameplayEffectSpec &Spec = Effect.Spec;
         // GAS owning-tag queries include both asset and granted tags, including runtime additions.
@@ -360,17 +354,11 @@ float CombineControlMagnitudes(const UAbilitySystemComponent *ASC, const FGamepl
             || Spec.Def->GetAssetTags().HasTag(StateTag) || Spec.GetDynamicAssetTags().HasTag(StateTag))) {
             continue;
         }
-        bMatched = true;
-        const float Magnitude = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.0f);
-        if (Magnitude >= 0.0f) {
-            bAnyAuthored = true;
-            Combined *= Factor(Magnitude);
+        if (!Effect.IsPendingRemove && !Effect.bIsInhibited) {
+            Magnitudes.Add(Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.f));
         }
     }
-    if (!bAnyAuthored) {
-        return bMatched ? Factor(FallbackMagnitude) : 1.0f;
-    }
-    return bBonus ? Combined : FMath::Max(Settings->MinControlMultiplier, Combined);
+    return Magnitudes.Resolve(FallbackMagnitude);
 }
 }
 
@@ -543,7 +531,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     if (!Mythic) {
         return false;
     }
-    Mythic->DamageOrigin = EMythicDamageOrigin::Periodic;
+    Mythic->DamageOrigin = GAS_HIT_PERIODIC;
     Mythic->SetStatusDefinition(Definition);
     if (StatusSourceActor) Mythic->StatusSource = MythicCombat::FIncidents::Identify(*StatusSourceActor);
     Mythic->SourceRolls = RollKey;

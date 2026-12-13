@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "GAS/MythicTags_GAS.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GAS/MythicGameplayEffectContext.h"
@@ -10,7 +11,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNaturalStrikeOriginTest, "Mythic.Combat.
 
 bool FMythicNaturalStrikeOriginTest::RunTest(const FString &) {
     FMythicGameplayEffectContext Source;
-    Source.DamageOrigin = EMythicDamageOrigin::NaturalAttack;
+    Source.DamageOrigin = GAS_HIT_NATURALATTACK;
 
     FBitWriter Writer(1024, true);
     bool bSaved = false;
@@ -18,12 +19,12 @@ bool FMythicNaturalStrikeOriginTest::RunTest(const FString &) {
     TestTrue(TEXT("Natural strike context serializes"), bSaved && !Writer.IsError());
 
     FMythicGameplayEffectContext Loaded;
-    Loaded.DamageOrigin = EMythicDamageOrigin::DirectWeapon;
+    Loaded.DamageOrigin = GAS_HIT_DIRECTWEAPON;
     FBitReader Reader(Writer.GetData(), Writer.GetNumBits());
     bool bLoaded = false;
     Loaded.NetSerialize(Reader, nullptr, bLoaded);
     TestTrue(TEXT("Natural strike context deserializes"), bLoaded && !Reader.IsError());
-    TestTrue(TEXT("Natural strike has its own damage origin"), Loaded.DamageOrigin == EMythicDamageOrigin::NaturalAttack);
+    TestTrue(TEXT("Natural strike has its own damage origin"), Loaded.DamageOrigin == GAS_HIT_NATURALATTACK);
     return true;
 }
 #endif

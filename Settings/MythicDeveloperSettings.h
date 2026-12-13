@@ -11,7 +11,6 @@
 #include "World/Gathering/MythicHarvestPressureRules.h"
 #include "World/Fishing/MythicFishingMinigameRules.h"
 #include "World/Fishing/MythicFishStockRules.h"
-#include "World/Hunting/MythicSkinningRules.h"
 #include "World/Hunting/MythicSpoorRules.h"
 #include "World/Trading/MythicTradingConfig.h"
 #include "MythicDeveloperSettings.generated.h"
@@ -437,11 +436,6 @@ public:
     FMythicFishStockConfig FishStocks;
 
     // ─────────────────────────────────── Hunting (Wave P) ───────────────────────────────────
-    /** PELT/MEAT QUALITY tuning (P4i): what makes a kill BOTCHED (Ragged) vs CLEAN (Fine base). Always-on math with an
-     *  inert manifestation — the tier only changes what is minted once a skin-yield entry authors per-tier item defs. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")
-    FMythicPeltQualityConfig PeltQuality;
-
     /** SPOOR TRAIL tuning (P5i): node lifetime (rain washes faster), staleness, stride, per-region anti-litter cap.
      *  Nodes only spawn through the (master-gated, default-OFF) apex-hunt subsystem. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")

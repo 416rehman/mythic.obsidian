@@ -99,7 +99,7 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
 
     MYTHIC_CONTEXT_BOOL_PROPERTY(Dodged)
 
-    UPROPERTY() EMythicDamageOrigin DamageOrigin = EMythicDamageOrigin::Other;
+    UPROPERTY() FGameplayTag DamageOrigin;
     UPROPERTY() FGuid SourceActivationId;
     UPROPERTY() uint8 ReactionGeneration = 0;
     UPROPERTY() FName ActionId;
@@ -171,7 +171,7 @@ public:
      */
     void SetCause(const FGameplayEffectContext &Cause, uint8 InTriggerClause);
     bool HasCause() const { return bHasCause; }
-    EMythicDamageOrigin GetCauseOrigin() const { return CauseOrigin; }
+    FGameplayTag GetCauseOrigin() const { return CauseOrigin; }
     uint8 GetTriggerClause() const { return TriggerClause; }
     bool IsCauseSameSource() const { return bCauseSameSource; }
     const UGameplayAbility *GetCauseAbility() const;
@@ -184,7 +184,7 @@ public:
 
 protected:
     UPROPERTY()
-    EMythicDamageOrigin CauseOrigin = EMythicDamageOrigin::Other;
+    FGameplayTag CauseOrigin;
 
     UPROPERTY()
     uint8 TriggerClause = 0;
@@ -246,7 +246,7 @@ namespace MythicEffectOrigin {
  * The one rule for which kind of source an effect comes from. Ability may be an instance or its CDO: only its class
  * is read, so both give the same answer.
  */
-MYTHIC_API EMythicDamageOrigin Classify(const UGameplayAbility *Ability, const UObject *Source);
+MYTHIC_API FGameplayTag Classify(const UGameplayAbility *Ability, const UObject *Source);
 }
 
 UCLASS()

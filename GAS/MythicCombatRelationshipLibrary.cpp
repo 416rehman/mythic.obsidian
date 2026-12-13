@@ -156,6 +156,12 @@ bool FMythicHarmScope::Admit(const UMythicGameplayAbility &Ability, const AActor
 }
 
 bool FMythicHarmScope::Allows(const FGameplayEffectSpec &Spec, const AActor *Source, const AActor *Target) {
+    // A disconnected player cannot turn a PvP effect into world damage against health or a shield.
+    if (!Source) {
+        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+        if (Context && Context->StatusSource.GetDomain() == EMythicEntityDomain::PlayerCharacter
+            && UMythicCombatRelationshipLibrary::IsPlayerPawn(Target)) return false;
+    }
     if (!Spec.Def || Spec.Def->DurationPolicy != EGameplayEffectDurationType::Instant || Spec.GetPeriod() > 0.f) {
         return UMythicCombatRelationshipLibrary::CanHarm(Source, Target);
     }

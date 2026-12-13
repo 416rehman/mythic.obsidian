@@ -4,8 +4,6 @@
 #include "MythicAbilityWindowTypes.generated.h"
 
 UENUM(BlueprintType)
-enum class EMythicDamageOrigin : uint8 { Other, DirectWeapon, Skill, Rune, Talent, Periodic, NaturalAttack };
-UENUM(BlueprintType)
 enum class EMythicAbilityIntent : uint8 { Self, Ground, Hostile, Party };
 UENUM(BlueprintType)
 enum class EMythicAbilityWindowEnd : uint8 { NaturalExpiry, Released, Completed, Cancelled, AvatarLost, Invalidated };
@@ -48,7 +46,7 @@ struct FMythicAbilitySignal {
     UPROPERTY(BlueprintReadOnly) float Magnitude = 0;
     UPROPERTY(BlueprintReadOnly) bool bCritical = false;
     UPROPERTY(BlueprintReadOnly) bool bDirectWeapon = false;
-    UPROPERTY(BlueprintReadOnly) EMythicDamageOrigin Origin = EMythicDamageOrigin::Other;
+    UPROPERTY(BlueprintReadOnly) FGameplayTag Origin;
     UPROPERTY(BlueprintReadOnly) int32 Generation = 0;
     UPROPERTY(BlueprintReadOnly) FGuid ActivationId;
     UPROPERTY(BlueprintReadOnly) FGuid ShieldHandle;

@@ -110,7 +110,7 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
     auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Group->Context);
     if (!Context) return {};
     Context->ActionSnapshot=Snapshot; Context->ActionId=ActionId; Context->ActionGroupId=GroupId;
-    Context->ActionFacets=Snapshot->Facets; Context->DamageOrigin=EMythicDamageOrigin::Skill;
+    Context->ActionFacets=Snapshot->Facets; Context->DamageOrigin=GAS_HIT_SKILL;
     Context->SourceActivationId=Serial; Context->ReactionGeneration=bInsideReaction ? CurrentGeneration+1 : 0;
     if (Profile->Work==EMythicAbilityActionWork::Utility) {
         ActionGroups.Add(GroupId,Group); return GroupId;

@@ -562,7 +562,7 @@ void UMythicGA_AbilityWindow::HandleActorEvent(const FGameplayEventData* Event,T
     } else if ((Signal.Source && !CheckTargetIncarnation(Signal.Source)) || (Signal.Target && !CheckTargetIncarnation(Signal.Target))) return;
     if (Event->EventTag==GAS_EVENT_DMG_RECEIVED || Event->EventTag==GAS_EVENT_DEATH) Signal.Target=Actor.Get();
     if (Context) { Signal.Origin=Context->DamageOrigin; Signal.ActivationId=Context->SourceActivationId; Signal.Generation=Context->ReactionGeneration; Signal.bCritical=Context->IsCriticalHit(); }
-    Signal.bDirectWeapon=Signal.Origin==EMythicDamageOrigin::DirectWeapon && Signal.Generation==0 && Signal.Source==Actor.Get()
+    Signal.bDirectWeapon=Signal.Origin==GAS_HIT_DIRECTWEAPON && Signal.Generation==0 && Signal.Source==Actor.Get()
         && (Kill || UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Signal.Source, Signal.Target));
     Signal.Location=Kill ? Kill->Location : (Signal.Target ? Signal.Target->GetActorLocation() : Actor->GetActorLocation());
     TGuardValue<FGameplayEffectContextHandle> Scoped(CurrentOutgoingContext,Event->EventTag==GAS_EVENT_DMG_PRE ? Event->ContextHandle : FGameplayEffectContextHandle());
@@ -574,14 +574,14 @@ void UMythicGA_AbilityWindow::HandleShieldAbsorption(FGuid Handle,float Amount,c
     const auto* Mythic=FMythicGameplayEffectContext::ExtractEffectContext(Context);
     AActor* Target=Owned && Owned->ASC.IsValid() ? Owned->ASC->GetAvatarActor() : nullptr;
     AActor* Source=SourceASC ? SourceASC->GetAvatarActor() : nullptr;
-    if (!Owned || !Mythic || Mythic->DamageOrigin==EMythicDamageOrigin::Periodic || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Source, Target)) return;
+    if (!Owned || !Mythic || Mythic->DamageOrigin==GAS_HIT_PERIODIC || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Source, Target)) return;
     FMythicAbilitySignal Signal; Signal.bReaction=true; Signal.Actor=Target; Signal.Source=Source; Signal.Target=Target; Signal.ShieldHandle=Handle; Signal.Magnitude=Amount;
-    Signal.Origin=Mythic->DamageOrigin; Signal.Generation=Mythic->ReactionGeneration; Signal.bDirectWeapon=Mythic->DamageOrigin==EMythicDamageOrigin::DirectWeapon && Mythic->ReactionGeneration==0;
+    Signal.Origin=Mythic->DamageOrigin; Signal.Generation=Mythic->ReactionGeneration; Signal.bDirectWeapon=Mythic->DamageOrigin==GAS_HIT_DIRECTWEAPON && Mythic->ReactionGeneration==0;
     DispatchSignal(TEXT("Shield.Absorbed"),Signal);
 }
 bool UMythicGA_AbilityWindow::ModifyAbilityOutgoingHit(float Multiplier) {
     auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(CurrentOutgoingContext);
-    if (!IsWindowAuthority() || !Context || Context->DamageOrigin!=EMythicDamageOrigin::DirectWeapon || Context->ReactionGeneration>0 || !FMath::IsFinite(Multiplier)) return false;
+    if (!IsWindowAuthority() || !Context || Context->DamageOrigin!=GAS_HIT_DIRECTWEAPON || Context->ReactionGeneration>0 || !FMath::IsFinite(Multiplier)) return false;
     Context->SetBonusDamageMultiplier(Context->GetBonusDamageMultiplier()*FMath::Clamp(Multiplier,0.0f,2.0f)); return true;
 }
 void UMythicGA_AbilityWindow::HandleLootCredit(const FMythicLootCreditContext& Credit,FLootTierBonus& Bonus) {

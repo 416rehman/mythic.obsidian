@@ -101,7 +101,7 @@ bool FAbilityShieldHitReceiptTest::RunTest(const FString&) {
     auto* GE=NewObject<UGameplayEffect>(); GE->DurationPolicy=EGameplayEffectDurationType::Instant;
     GE->Executions.AddDefaulted_GetRef().CalculationClass=UMythicDamageApplication::StaticClass();
     auto Context=Source->MakeEffectContext();
-    FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin=EMythicDamageOrigin::DirectWeapon;
+    FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin=GAS_HIT_DIRECTWEAPON;
     Source->ApplyGameplayEffectToTarget(GE,Target,1,Context);
     TestTrue(TEXT("a canonical hit produces an actual absorption receipt"),Absorbed>0);
     TestEqual(TEXT("one hit publishes one source receipt"),Receipts,1);
@@ -589,7 +589,7 @@ bool FAbilityTalentDurationTest::RunTest(const FString&) {
         ++AppliedStatuses;
         const auto* Child=FMythicGameplayEffectContext::ExtractEffectContext(Applied->ContextHandle);
         TestTrue(TEXT("status-only talent preserves source activation and advances reaction depth"),Child && Child->SourceActivationId==Parent->SourceActivationId && Child->ReactionGeneration==3);
-        TestTrue(TEXT("periodic status owns its payload without inheriting parent action damage or facets"),Child && Child->DamageOrigin==EMythicDamageOrigin::Periodic && !Child->ActionSnapshot && Child->ActionId.IsNone() && Child->ActionFacets.IsEmpty());
+        TestTrue(TEXT("periodic status owns its payload without inheriting parent action damage or facets"),Child && Child->DamageOrigin==GAS_HIT_PERIODIC && !Child->ActionSnapshot && Child->ActionId.IsNone() && Child->ActionFacets.IsEmpty());
     });
     ON_SCOPE_EXIT { ASC->GenericGameplayEventCallbacks.FindOrAdd(StatusEvent).Remove(Listener); };
     ASC->HandleGameplayEvent(GAS_EVENT_KILL,&Event);
@@ -623,7 +623,7 @@ bool FAbilityActionSnapshotTest::RunTest(const FString&) {
     auto MakeContext=[&]() {
         auto Handle=Source->MakeEffectContext(); auto* C=FMythicGameplayEffectContext::ExtractEffectContext(Handle);
         C->ActionSnapshot=Action; C->ActionId=Action->ActionId; C->ActionGroupId=FGuid::NewGuid(); C->ActionOccurrenceId=FGuid::NewGuid();
-        C->DamageOrigin=EMythicDamageOrigin::Skill;
+        C->DamageOrigin=GAS_HIT_SKILL;
         return Handle;
     };
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(),9000);
@@ -671,7 +671,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityActionContextTest,"Mythic.Combat.Abilit
 bool FAbilityActionContextTest::RunTest(const FString&) {
     FMythicGameplayEffectContext Source,Loaded;
     Source.ActionId=TEXT("TestAction"); Source.ActionGroupId=FGuid::NewGuid(); Source.ActionOccurrenceId=FGuid::NewGuid();
-    Source.ActionFacets.AddTag(GAS_ABILITY_TYPE_SKILL); Source.SourceActivationId=FGuid::NewGuid(); Source.DamageOrigin=EMythicDamageOrigin::Skill;
+    Source.ActionFacets.AddTag(GAS_ABILITY_TYPE_SKILL); Source.SourceActivationId=FGuid::NewGuid(); Source.DamageOrigin=GAS_HIT_SKILL;
     Source.ActionSnapshot=MakeShared<FMythicAbilityActionSnapshot>();
     Source.ResolvedDamage.HealthLost=42; Source.ActionShare=.5f;
     const auto RoundTrip=[&](FMythicGameplayEffectContext& Value) {
@@ -761,9 +761,9 @@ bool FAbilityDirectHealthSettlementTest::RunTest(const FString&) {
         AddError(TEXT("the project GAS context factory is required"));
         return false;
     }
-    HitContext->DamageOrigin = EMythicDamageOrigin::DirectWeapon;
+    HitContext->DamageOrigin = GAS_HIT_DIRECTWEAPON;
     ParentContext->bDamagePreDispatched = true;
-    PeriodicContext->DamageOrigin = EMythicDamageOrigin::Periodic;
+    PeriodicContext->DamageOrigin = GAS_HIT_PERIODIC;
     const auto Apply = [&](const FGameplayEffectContextHandle &Context, float Amount) {
         UGameplayEffect *Effect = AttributeEffect(UMythicAttributeSet_Life::GetHealthAttribute(), -Amount);
         Source->ApplyGameplayEffectToTarget(Effect, Target, 1.f, Context);
@@ -775,7 +775,7 @@ bool FAbilityDirectHealthSettlementTest::RunTest(const FString&) {
     Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData *Event) {
         ++Pre;
         if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle)) {
-            TestTrue(TEXT("raw health writes never advertise a weapon pre-hit"), Context->DamageOrigin != EMythicDamageOrigin::DirectWeapon);
+            TestTrue(TEXT("raw health writes never advertise a weapon pre-hit"), Context->DamageOrigin != GAS_HIT_DIRECTWEAPON);
         }
     });
     Source->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddLambda([&](const FGameplayEventData *) { ++Delivered; });
@@ -875,7 +875,7 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),10000);
     const auto Strike=[&]() {
         auto Context=Source->MakeEffectContext(); auto* C=FMythicGameplayEffectContext::ExtractEffectContext(Context);
-        C->ActionSnapshot=Snapshot; C->ActionFacets=Snapshot->Facets; C->DamageOrigin=EMythicDamageOrigin::Skill;
+        C->ActionSnapshot=Snapshot; C->ActionFacets=Snapshot->Facets; C->DamageOrigin=GAS_HIT_SKILL;
         C->SetCriticalHit(false); C->SetBurn(false); // Isolate the target-qualified outgoing modifier below.
         Source->ApplyGameplayEffectToTarget(Hit,Target,1,Context);
         return C->ResolvedDamage.HealthLost;

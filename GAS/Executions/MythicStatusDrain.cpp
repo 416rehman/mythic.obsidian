@@ -1,7 +1,42 @@
 #include "GAS/Executions/MythicDamageApplication.h"
+#include "GAS/MythicTags_GAS.h"
+#include "Settings/MythicCombatSettings.h"
+
+namespace {
+float ProjectedDamage(const FMythicCondition &Saved, const FMythicStatusSpill &Group, const UMythicCombatSettings &Settings,
+                      const FMythicTargetDamageRules &Recipient, double Start, double &Limit) {
+    if (Group.bInhibited) return 0.f;
+    bool bFortified = false;
+    bool bInvincible = false;
+    FMythicControlMagnitudes Fear{true, Settings.MaxControlReduction, Settings.MinControlMultiplier};
+    // Temporary grants leave with the old body. Only a status retained in the handoff can affect later damage.
+    for (const auto &Active : Saved.Statuses) {
+        if (Active.bInhibited || Active.Remaining < Start
+            || (Active.Remaining == Start && Active.PulseOrder < Group.PulseOrder)) continue;
+        if (Active.GrantedState.MatchesTag(GAS_DEBUFF_TERRIFIED)) Fear.Add(Active.Control.Get(-1.f));
+        else if (Active.GrantedState.MatchesTag(GAS_BUFF_FORTIFY)) bFortified = true;
+        else if (Active.GrantedState.MatchesTag(GAS_BUFF_INVINCIBLE)) bInvincible = true;
+        else continue;
+        Limit = FMath::Min(Limit, Active.Remaining);
+    }
+    if (Recipient.Blocks(bInvincible)) return 0.f;
+    float Factor = Fear.Resolve(Settings.TerrifiedDamageBonus);
+    if (bFortified) Factor *= FMath::Max(0.f, 1.f - Settings.FortifyDamageReduction);
+    const float Amount = Recipient.Scale(Group.Damage, Group.Incoming, Factor);
+    return Recipient.Mitigate(Amount, Group.ArmorMitigation, Settings.MinChipDamage);
+}
+}
 
 FMythicStatusProjection::FMythicStatusProjection(const FMythicCondition &Saved, double Until)
-    : Health(Saved.Health.Value) {
+    : Health(Saved.Health.Value), Shield(Saved.Shield.Value) {
+    if (Saved.Statuses.IsEmpty()) {
+        Health = Saved.Recovery.Read(Saved.Health, Until, Saved.MaxHealth, &FMythicRecovery::FChange::Health);
+        Shield = Saved.Shield.Read(Until, Saved.MaxShield);
+        Elapsed = Until;
+        return;
+    }
+    const auto &Settings = *GetDefault<UMythicCombatSettings>();
+    const auto *Origin = Settings.DamageOrigins.Find(GAS_HIT_PERIODIC);
     Next.Reserve(Saved.Statuses.Num());
     for (const auto &Group : Saved.Statuses) Next.Add(Group.FirstPulse);
 
@@ -10,6 +45,7 @@ FMythicStatusProjection::FMythicStatusProjection(const FMythicCondition &Saved, 
     const auto &Changes = Saved.Recovery.Changes;
     const auto Recover = [&](double To) {
         Health = static_cast<float>(FMath::Min<double>(Saved.MaxHealth, Health + Regen * (To - Elapsed)));
+        Shield = static_cast<float>(FMath::Min<double>(Saved.MaxShield, Shield + Saved.Shield.PerSecond * (To - Elapsed)));
         Elapsed = To;
     };
     for (;;) {
@@ -40,9 +76,25 @@ FMythicStatusProjection::FMythicStatusProjection(const FMythicCondition &Saved, 
         const auto &Group = Saved.Statuses[First];
         const double Start = Next[First];
         Limit = FMath::Min(Limit, Group.Remaining);
-        const double Last = FMath::Max(0., FMath::CeilToDouble((Limit - Start) / Group.Period) - 1.);
         Recover(Start);
-        const double Damage = Group.bInhibited ? 0. : Group.Damage;
+        const float Paid = Origin ? ProjectedDamage(Saved, Group, Settings, {*Origin}, Start, Limit) : 0.f;
+        double Last = FMath::Max(0., FMath::CeilToDouble((Limit - Start) / Group.Period) - 1.);
+        const float Absorbed = Origin ? FMythicTargetDamageRules{*Origin}.Absorb(Paid, Shield) : 0.f;
+        const double ShieldGain = Saved.Shield.PerSecond * Group.Period;
+        if (Origin && Origin->bShield && Paid > 0.f && Last > 0.) {
+            // Split only when the shield will stop paying in full or the first partial payment differs
+            // from the amount that regenerates between later pulses.
+            if (Absorbed == Paid && ShieldGain < Paid) {
+                Last = FMath::Min(Last, FMath::FloorToDouble((Shield - Paid) / (Paid - ShieldGain)));
+            } else if (Absorbed < Paid && Absorbed != static_cast<float>(FMath::Min<double>(Saved.MaxShield, ShieldGain))) {
+                Last = 0.;
+            }
+        }
+        const auto ShieldBefore = [&](double Offset) {
+            if (Offset > 0. && Absorbed < Paid && Origin && Origin->bShield) return Absorbed;
+            return static_cast<float>(FMath::Clamp(Shield + Offset * (ShieldGain - Absorbed), 0., static_cast<double>(Saved.MaxShield)));
+        };
+        const double Damage = Paid - Absorbed;
         const double Loss = Damage - Regen * Group.Period;
         const double Before = Health;
         const double Fatal = Before <= Damage ? 0. : Loss > 0. ? FMath::CeilToDouble((Before - Damage) / Loss) : Last + 1.;
@@ -51,10 +103,12 @@ FMythicStatusProjection::FMythicStatusProjection(const FMythicCondition &Saved, 
             Elapsed = Start + Fatal * Group.Period;
             Next[First] = Elapsed;
             Health = static_cast<float>(Before - Fatal * Loss);
+            Shield = ShieldBefore(Fatal);
             return;
         }
         Elapsed = Start + Last * Group.Period;
         Health = static_cast<float>(FMath::Min<double>(Saved.MaxHealth, Before - Last * Loss) - Damage);
+        Shield = FMath::Max(0.f, ShieldBefore(Last) - Absorbed);
         Next[First] = Elapsed + Group.Period;
         if (Next[First] <= Elapsed) Next[First] = TNumericLimits<double>::Max();
     }

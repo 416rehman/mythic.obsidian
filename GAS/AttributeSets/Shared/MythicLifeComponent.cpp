@@ -260,6 +260,8 @@ void UMythicLifeComponent::HandleReceivedHit(const FGameplayEventData *Payload) 
     if (!Payload || !AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
         return;
     }
+    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
+    if (!Context || !Context->ResolvedDamage.bCanStagger) return;
     if (bStaggered || AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
         return;
     }
@@ -698,14 +700,15 @@ void UMythicLifeComponent::RestoreAfterDeath() {
 }
 
 void UMythicLifeComponent::ResetKillContextCapture() {
+    StrikesTaken = 0;
+    ResetLethalCause();
+}
+
+void UMythicLifeComponent::ResetLethalCause() {
     LethalStatus = {};
-    LethalOrigin = EMythicDamageOrigin::Other;
-    LethalHitTags.Reset();
-    DamageEventsTaken = 0;
+    LethalOrigin = {};
+    LethalCauseTags.Reset();
     bLethalCritical = false;
-    bLethalBurn = false;
-    bLethalBleed = false;
-    bLethalPoison = false;
     LethalOverkillFraction = 0.0f;
     LethalBodyImpact = {};
 }
@@ -716,28 +719,34 @@ constexpr float LethalHitContactToleranceCm = 25.f;
 
 void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue,
     bool bCanTransferImpact) {
-    LethalBodyImpact = {};
-    if (!DamageEffectSpec) {
-        return;
-    }
+    ResetLethalCause();
+    if (!DamageEffectSpec) return;
     const FGameplayEffectContextHandle ContextHandle = DamageEffectSpec->GetContext();
-    const FMythicGameplayEffectContext *MythicCtx = FMythicGameplayEffectContext::ExtractEffectContext(ContextHandle);
+    const auto *MythicCtx = FMythicGameplayEffectContext::ExtractEffectContext(ContextHandle);
     if (MythicCtx) {
-        LethalOrigin = MythicCtx->DamageOrigin;
-        LethalHitTags = MythicCtx->ActionFacets;
-        const auto *Status = MythicCtx->GetStatusDefinition();
-        LethalStatus = Status ? Status->StatusType : FGameplayTag{};
-        bLethalCritical = MythicCtx->IsCriticalHit();
-        bLethalBurn = MythicCtx->IsBurn();
-        bLethalBleed = MythicCtx->IsBleed();
-        bLethalPoison = MythicCtx->IsPoison();
+        const auto &Paid = MythicCtx->ResolvedDamage;
+        LethalOrigin = Paid.Origin;
+        LethalStatus = Paid.Status;
+        bLethalCritical = !Paid.bPeriodic && MythicCtx->IsCriticalHit();
+        if (LethalStatus.IsValid()) {
+            LethalCauseTags.AddTag(LethalStatus);
+            const auto *Status = MythicCtx->GetStatusDefinition();
+            if (Status && Status->StatusType == LethalStatus && Status->GrantedStateTag.IsValid()) {
+                LethalCauseTags.AddTag(Status->GrantedStateTag);
+            }
+        } else {
+            // The source's proc rolls describe possible later effects. Only the settled hit caused this death.
+            if (LethalOrigin.IsValid()) LethalCauseTags.AddTag(LethalOrigin);
+            LethalCauseTags.AppendTags(MythicCtx->ActionFacets);
+            LethalCauseTags.AppendTags(MythicCtx->GetHitTags());
+        }
     }
     const float MaxHealth = FMath::Max(1.0f, GetMaxHealth());
     LethalOverkillFraction = FMath::Max(0.0f, (DamageMagnitude - FMath::Max(0.0f, OldValue)) / MaxHealth);
 
     const AMythicNPCCharacter *Victim = Cast<AMythicNPCCharacter>(GetOwner());
     if (!bCanTransferImpact || !Victim || Victim->IsA<AMythicCreatureCharacter>() || DamageEffectSpec->GetPeriod() > 0.f
-        || (MythicCtx && MythicCtx->DamageOrigin == EMythicDamageOrigin::Periodic)) {
+        || (MythicCtx && MythicCtx->DamageOrigin == GAS_HIT_PERIODIC)) {
         return;
     }
     const UAbilitySystemComponent *SourceASC = ContextHandle.GetOriginalInstigatorAbilitySystemComponent();

@@ -77,6 +77,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     float GetHealth() const;
 
+    /** Accepted strikes against this life, used when grading its remains. */
+    int32 GetStrikeCount() const { return StrikesTaken; }
+
     // Returns the current maximum health value.
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     float GetMaxHealth() const;
@@ -409,12 +412,13 @@ protected:
 
     void HandleDeathEvent(const struct FGameplayEventData *Payload);
     friend struct FMythicDeathRecord;
+    friend struct FMythicCondition;
     void StartDeath(AActor *Killer);
     void CommitDeathState(AActor *Owner);
     void FinishDeath(AActor *Owner, AActor *Killer, UAbilitySystemComponent *ASC);
-    EMythicDamageOrigin LethalOrigin = EMythicDamageOrigin::Other;
+    FGameplayTag LethalOrigin;
     FGameplayTag LethalStatus;
-    FGameplayTagContainer LethalHitTags;
+    FGameplayTagContainer LethalCauseTags;
 
     void SpawnDeathStakeGravestone(class AController *PlayerController, AActor *DeadActor);
 
@@ -478,11 +482,9 @@ protected:
     void ResetKillContextCapture();
     void CaptureLethalKillContext(const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue, bool bCanTransferImpact);
     FMythicLethalBodyImpact LethalBodyImpact;
-    int32 DamageEventsTaken = 0;
+    int32 StrikesTaken = 0;
     bool bLethalCritical = false;
-    bool bLethalBurn = false;
-    bool bLethalBleed = false;
-    bool bLethalPoison = false;
+    void ResetLethalCause();
     float LethalOverkillFraction = 0.0f;
 
     UPROPERTY(Replicated)

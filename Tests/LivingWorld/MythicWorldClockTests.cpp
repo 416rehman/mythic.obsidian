@@ -1,6 +1,7 @@
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
+#include "Tests/Itemization/MythicTestItemCatalog.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -11,6 +12,14 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicTags_GAS.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
+#include "Player/MythicPlayerController.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
+#include "Itemization/MythicTags_Inventory.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
@@ -183,16 +192,35 @@ struct FMythicWorldClockFixture {
 };
 
 namespace {
-bool ExerciseCombatIncident(FAutomationTestBase &Test, int32 Hits) {
-    FMythicWorldClockFixture Server;
-    if (!Server.Open(Test)) return false;
+UAttackFragment *IncidentWeapon(FMythicWorldClockFixture &Server, AMythicPlayerController &Owner, int32 Hits) {
+    auto *Factory = Server.Game->GetSubsystem<UMythicItemFactorySubsystem>();
+    if (!Factory) return nullptr;
+    FMythicCreateItemRequest Request;
+    Request.OwningActor = &Owner;
+    for (const auto &Path : Server.Living->GetRoleCatalog().ItemAssets) {
+        auto *Definition = Cast<UItemDefinition>(Path.TryLoad());
+        if (!Definition || !Definition->ItemType.MatchesTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON)
+            || !UAttackFragment::FindPrimaryOnDefinition(Definition)) continue;
+        Request.ItemDefinition = Definition;
+        const auto Created = Factory->CreateItemReady(Request);
+        if (!Created.IsSuccess()) continue;
+        auto *Item = Created.Item.Get();
+        const auto *Wear = Item->GetFragment<UDurabilityFragment>();
+        if (Wear && Wear->GetCurrentDurability() < Hits) continue;
+        const auto *Attack = UAttackFragment::FindPrimaryOnItem(Item);
+        if (Attack && Attack->GetOwningItemInstance() == Item) return const_cast<UAttackFragment *>(Attack);
+    }
+    return nullptr;
+}
+
+bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture &Server, int32 Hits) {
     const double Window = GetDefault<UMythicCombatSettings>()->DisengageSeconds;
     if (!Test.TestTrue(TEXT("Combat has an authored inactivity window"), FMath::IsFinite(Window) && Window > 0.)) return false;
     Server.Clock->SetPaused(true);
     auto *Player = Server.World->SpawnActor<AMythicPlayerState>();
     if (!Test.TestNotNull(TEXT("the authority has a player"), Player)) return false;
     InitializeAbilityTestPlayer(Player);
-    auto *Avatar = InitializeAbilityTestAvatar(Player);
+    auto *Avatar = InitializeAbilityTestAvatar<AMythicPlayerController>(Player);
     auto *Source = Player->GetMythicAbilitySystemComponent();
     const auto Resident = Server.SpawnResident(TAG_NPC_ROLE_GUARD, Server.Target);
     auto *Mass = Server.World->GetSubsystem<UMassEntitySubsystem>();
@@ -222,7 +250,11 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, int32 Hits) {
     Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.f);
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(), 1.f);
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetPowerAttribute(), 1.f);
-    const auto Handle = Source->GiveAbility(FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE, Player));
+    auto *Controller = Cast<AMythicPlayerController>(Avatar->GetController());
+    if (!Test.TestNotNull(TEXT("the equipment owner is present"), Controller)) return false;
+    auto *Attack = IncidentWeapon(Server, *Controller, Hits);
+    if (!Test.TestNotNull(TEXT("a shipped weapon can deliver the full engagement"), Attack)) return false;
+    const auto Handle = Source->GiveAbility(FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE, Attack));
     const auto *Spec = Source->FindAbilitySpecFromHandle(Handle);
     auto *Ability = Spec ? Cast<UMythicGameplayAbility>(Spec->GetPrimaryInstance()) : nullptr;
     if (!Test.TestNotNull(TEXT("a real damage ability is granted"), Ability)) return false;
@@ -247,7 +279,8 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, int32 Hits) {
         const float Before = Target->GetNumericAttribute(Health);
         Ability->ApplyDamageContainer(Weapon, {Hit}, {});
         const float After = Target->GetNumericAttribute(Health);
-        if (!Test.TestTrue(TEXT("each opening strike removes health without killing"), After < Before && After > 0.f)) return false;
+        if (!Test.TestTrue(TEXT("each opening strike removes health without killing"), After < Before && After > 0.f)
+            || !Test.TestEqual(TEXT("Life counts each accepted weapon strike once"), Life->GetStrikeCount(), Index)) return false;
     }
     ReadCombat();
     Test.TestTrue(TEXT("nonlethal hits and immediate witness reactions leave the ring untouched"), Rows.IsEmpty());
@@ -261,6 +294,8 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, int32 Hits) {
             Death.VictimId == Identity.EntityId && Death.Entity == Resident && Death.KillerId == Player->GetPersistentEntityId());
         Test.TestTrue(TEXT("the snapshot uses the final location"), Death.Pose.GetLocation().Equals(Location));
         Test.TestEqual(TEXT("the event uses Clock time"), Death.WorldTime, Now);
+        Test.TestTrue(TEXT("the item source reaches the terminal record"), Death.Origin == GAS_HIT_DIRECTWEAPON
+            && Death.KillContext.CauseTags.HasTagExact(GAS_HIT_DIRECTWEAPON));
         Test.TestEqual(TEXT("corpse grading receives the same strikes"), Death.KillContext.HitsTaken, Hits);
     });
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Full * 10.f);
@@ -282,20 +317,40 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, int32 Hits) {
     Test.TestTrue(TEXT("the resident is terminal"), Server.Living->GetPersistentNPCRegistry()->IsPermaDead(Identity.EntityId));
     return true;
 }
+
+class FRunCombatIncident final : public IAutomationLatentCommand {
+    FAutomationTestBase &Test;
+    FMythicWorldClockFixture Server;
+    FMythicTestItemCatalog Catalog;
+    int32 Hits;
+    bool bReady;
+
+public:
+    FRunCombatIncident(FAutomationTestBase &InTest, int32 InHits)
+        : Test(InTest), Hits(InHits), bReady(Server.Open(InTest)) {}
+
+    bool Update() override {
+        return !bReady || Catalog.RunWhenReady(Test, *Server.Game, [&] {
+            ExerciseCombatIncident(Test, Server, Hits);
+        });
+    }
+};
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicOneIncidentTest, "Mythic.Combat.Incident.OnePerEngagement",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicOneIncidentTest::RunTest(const FString &) {
-    return ExerciseCombatIncident(*this, 20);
+    ADD_LATENT_AUTOMATION_COMMAND(FRunCombatIncident(*this, 20));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDeathFieldsTest, "Mythic.Combat.DeathRecord.Fields",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDeathFieldsTest::RunTest(const FString &) {
-    return ExerciseCombatIncident(*this, 1);
+    ADD_LATENT_AUTOMATION_COMMAND(FRunCombatIncident(*this, 1));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicOneDayBand, "Mythic.Environment.Clock.OneDayBand",
