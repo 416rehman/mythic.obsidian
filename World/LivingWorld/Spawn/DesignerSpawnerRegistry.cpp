@@ -32,14 +32,23 @@ void UMythicDesignerSpawnerRegistry::RemoveLive(FName DesignerId, const FMythicE
 
 void UMythicDesignerSpawnerRegistry::Serialize(FArchive& Ar) {
     FCheckpoint Pending;
+    if (Ar.IsSaving() && !CaptureCheckpoint(Pending)) {
+        Ar.SetError();
+        return;
+    }
     SerializeCheckpoint(Ar, Pending);
     if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+bool UMythicDesignerSpawnerRegistry::CaptureCheckpoint(FCheckpoint &Pending) {
+    Pending.BySpawner = States;
+    return true;
 }
 
 void UMythicDesignerSpawnerRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
     int32 Version = SaveVersion;
     Ar << Version;
-    int32 Count = States.Num();
+    int32 Count = Pending.BySpawner.Num();
     Ar << Count;
     if (Version != SaveVersion || Count < 0 || Count > MaxSerializedSpawnerStates) {
         Ar.SetError();
@@ -62,7 +71,7 @@ void UMythicDesignerSpawnerRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoi
         }
     };
     if (Ar.IsSaving()) {
-        for (auto& Pair : States) {
+        for (auto& Pair : Pending.BySpawner) {
             FString Name = Pair.Key.ToString();
             Ar << Name;
             SerializeState(Pair.Value);

@@ -465,8 +465,19 @@ int32 UMythicSchemeEngine::GetActiveSchemeCount() const {
 
 void UMythicSchemeEngine::Serialize(FArchive &Ar) {
     FCheckpoint Pending;
+    if (Ar.IsLoading()) Pending.Limit = MaxTotalSchemes;
+    if (Ar.IsSaving() && !CaptureCheckpoint(Pending)) {
+        Ar.SetError();
+        return;
+    }
     SerializeCheckpoint(Ar, Pending);
     if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+bool UMythicSchemeEngine::CaptureCheckpoint(FCheckpoint &Pending) {
+    Pending.Next = NextSchemeId;
+    Pending.Schemes = ActiveSchemes;
+    return true;
 }
 
 void UMythicSchemeEngine::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
@@ -477,22 +488,21 @@ void UMythicSchemeEngine::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
         return;
     }
 
-    uint32 NextId = NextSchemeId;
-    Ar << NextId;
+    Ar << Pending.Next;
 
-    int32 SchemeCount = ActiveSchemes.Num();
+    int32 SchemeCount = Pending.Schemes.Num();
     Ar << SchemeCount;
 
     auto &Loaded = Pending.Schemes;
     if (Ar.IsLoading()) {
-        if (Ar.IsError() || SchemeCount < 0 || SchemeCount > MaxTotalSchemes) {
+        if (Ar.IsError() || SchemeCount < 0 || SchemeCount > Pending.Limit) {
             Ar.SetError();
             return;
         }
         Loaded.SetNum(SchemeCount);
     }
 
-    for (FMythicScheme &S : Ar.IsLoading() ? Loaded : ActiveSchemes) {
+    for (FMythicScheme &S : Loaded) {
         Ar << S.SchemeId;
         Ar << S.OriginFaction.Index;
         Ar << S.TargetFaction.Index;
@@ -523,7 +533,6 @@ void UMythicSchemeEngine::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
             return;
         }
     }
-    if (Ar.IsLoading()) Pending.Next = NextId;
 }
 
 void UMythicSchemeEngine::InstallCheckpoint(FCheckpoint &&Pending) {

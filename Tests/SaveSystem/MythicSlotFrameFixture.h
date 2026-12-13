@@ -13,6 +13,15 @@ struct FMythicSlotFrameFixture {
     static bool Write(UMythicSaveGame &Save, const FString &Slot) {
         return UMythicSaveGameSubsystem::WriteSlot(Save, Slot);
     }
+    static bool RejectPreviousSeal(UMythicSaveGameSubsystem &Saves, const FString &Slot, const TSharedPtr<TArray<uint8>> &Old) {
+        Saves.DrainCaptures(true);
+        const auto *Pending = Saves.PendingSeals.Find(Slot);
+        if (!Pending) return false;
+        const auto Active = Pending->Bytes;
+        Saves.SubmitSealedSlot(Slot, Old);
+        Pending = Saves.PendingSeals.Find(Slot);
+        return Pending && Pending->Bytes == Active;
+    }
     static UMythicSaveGame *Read(const FString &Slot) {
         return UMythicSaveGameSubsystem::ReadSlot(Slot);
     }

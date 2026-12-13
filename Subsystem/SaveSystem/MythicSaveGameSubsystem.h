@@ -7,6 +7,8 @@
 #include "Mythic/Subsystem/SaveSystem/MythicSaveGameManifest.h"
 #include "Mythic/World/Harvesting/MythicHarvestReceiptTypes.h"
 #include "Tasks/Task.h"
+#include "Containers/RingBuffer.h"
+#include "UObject/StrongObjectPtr.h"
 #include "MythicSaveGameSubsystem.generated.h"
 
 enum ENetMode : int;
@@ -14,6 +16,7 @@ class AActor;
 class AMythicPlayerState;
 class APlayerState;
 class UMythicSaveGame;
+struct FMythicLivingWorldCapture;
 class USaveGame;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnSaveGameActionStarted, const FString&, SlotName);
@@ -106,6 +109,29 @@ private:
     void DropHolder(const FString &SafeSlotName, FClaim &Claim);
 
     TMap<FString, FClaim> Claims;
+};
+
+// Admission is per instance because PIE can run multiple authority worlds in one engine frame.
+struct FMythicCaptureBudget {
+    void Charge(uint64 Frame, double Milliseconds) {
+        if (GatherFrame != Frame) {
+            GatherFrame = Frame;
+            GatherMs = 0.;
+        }
+        GatherMs += Milliseconds;
+    }
+
+    bool CanStart(uint64 Frame, uint64 Requested, double LimitMs) const {
+        return (LimitMs > 0. && (GatherFrame != Frame || GatherMs < LimitMs))
+            || (Requested != Frame && LastStart != Frame);
+    }
+
+    void Started(uint64 Frame) { LastStart = Frame; }
+
+private:
+    uint64 GatherFrame = 0;
+    uint64 LastStart = MAX_uint64;
+    double GatherMs = 0.;
 };
 
 UCLASS()
@@ -418,8 +444,23 @@ private:
     };
 
     TMap<FString, FSlotSeal> PendingSeals;
-    void StartSlotWrite(UMythicSaveGame &Save, const FString &Slot);
-    void SubmitSealedSlot(const FString &Slot);
+    struct FSlotCapture {
+        TStrongObjectPtr<UMythicSaveGame> Save;
+        TSharedPtr<FMythicLivingWorldCapture> Living;
+        FString Slot;
+        uint64 Frame;
+    };
+    TRingBuffer<FSlotCapture> PendingCaptures;
+    FDelegateHandle CaptureHandle;
+    FMythicCaptureBudget CaptureBudget;
+    bool bCapturing = false;
+    bool bShuttingDown = false;
+
+    void ChargeGather(uint64 Start);
+    void StartSlotWrite(UMythicSaveGame &Save, const FString &Slot, TSharedPtr<FMythicLivingWorldCapture> Living = {});
+    void CaptureSlot(FSlotCapture &&Request);
+    void DrainCaptures(bool bFlush);
+    void SubmitSealedSlot(const FString &Slot, const TSharedPtr<TArray<uint8>> &Expected);
     void FindSaveGames(TArray<FString> &OutSaveFiles) const;
     void UpdateManifestInternal(const FMythicCharacterMetadata &Metadata, bool bRemove = false);
 };

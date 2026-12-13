@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Serialization/MemoryReader.h"
+#include "Templates/Function.h"
 
 // A new durable section changes the container version. Each owner keeps its existing native schema inside its frame.
 struct FMythicWorldSections {
@@ -90,4 +91,22 @@ private:
     };
     FRange Ranges[Count]{};
     int32 Seen = 0;
+};
+
+// One ordered handoff per checkpoint. Native sections own their rows and object-dependent sections own byte ranges.
+struct FMythicLivingWorldCapture {
+    using FWrite = TUniqueFunction<bool(FArchive &, TArray<uint8> &)>;
+    FWrite Writers[FMythicWorldSections::Count];
+    TArray<uint8> Frozen;
+    int64 EstimatedRowBytes = 0;
+
+    bool Serialize(FArchive &Ar) {
+        if (!Ar.IsSaving() || Ar.IsError()) return false;
+        int32 Version = FMythicWorldSections::LivingWorldSaveVersion;
+        Ar << Version;
+        for (auto &Write : Writers) {
+            if (!Write || !Write(Ar, Frozen)) return false;
+        }
+        return !Ar.IsError();
+    }
 };

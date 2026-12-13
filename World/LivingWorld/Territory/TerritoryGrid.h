@@ -223,7 +223,8 @@ public:
         float Threshold = 0.f;
         TArray<FMythicTerritoryCell> Cells;
     };
-    void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
+    bool CaptureCheckpoint(FCheckpoint &Pending);
+    static void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
     void InstallCheckpoint(FCheckpoint &&Pending);
 
 private:

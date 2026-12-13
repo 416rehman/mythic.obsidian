@@ -760,8 +760,28 @@ struct FMythicWorldRecordRestore {
 
 void UMythicCausalFabric::Serialize(FArchive &Ar) {
     FCheckpoint Pending;
+    if (Ar.IsSaving() && !CaptureCheckpoint(Pending)) {
+        Ar.SetError();
+        return;
+    }
     SerializeCheckpoint(Ar, Pending);
     if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+bool UMythicCausalFabric::CaptureCheckpoint(FCheckpoint &Pending) {
+    check(IsInGameThread());
+    if (!Publication) return false;
+    FlushIntake();
+    CommitWrites();
+    const MythicWorldRecord::FReadView View(Publication->Published);
+    Publication->Compact(*View);
+    Pending = MakeShared<FMythicWorldRecordRestore>();
+    Pending->Capacity = View->Capacity;
+    Pending->History = Publication->History;
+    // The publication cursor belongs to the live page chain. Only the folded rows cross threads.
+    Pending->History.NextPage = nullptr;
+    View->CopyRange(View->Newest - View->Count(), View->Count(), Pending->Events);
+    return true;
 }
 
 void UMythicCausalFabric::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
@@ -776,21 +796,11 @@ void UMythicCausalFabric::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
     }
 
     if (Ar.IsSaving()) {
-        if (!Publication) {
-            Ar.SetError();
-            return;
-        }
-        check(IsInGameThread());
-        FlushIntake();
-        CommitWrites();
-        const MythicWorldRecord::FReadView View(Publication->Published);
-        Publication->Compact(*View);
-        uint32 Capacity = View->Capacity;
-        uint32 Newest = View->Newest;
-        Ar << Capacity << Newest;
-        SerializeHistory(Ar, Publication->History, Newest);
-        for (uint32 Row = Newest - View->Count(); Row < Newest && !Ar.IsError(); ++Row) {
-            FMythicWorldEvent Event = View->EventAt(Row + 1);
+        uint32 Newest = Pending->History.Through + static_cast<uint32>(Pending->Events.Num());
+        Ar << Pending->Capacity << Newest;
+        SerializeHistory(Ar, Pending->History, Newest);
+        for (auto &Event : Pending->Events) {
+            if (Ar.IsError()) break;
             SerializeWorldRecordEvent(Ar, Event);
         }
         return;

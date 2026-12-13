@@ -1,4 +1,5 @@
 #include "MythicSaveGame.h"
+#include "World/MythicWorldSections.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Hash/Blake3.h"
 #include "Kismet/GameplayStatics.h"
@@ -23,22 +24,43 @@ bool UMythicSaveGame::CaptureArchive(TArray<uint8> &Bytes) {
     return bCaptured && !Bytes.IsEmpty();
 }
 
-bool UMythicSaveGame::SealFrame(TArray<uint8> &Bytes, TConstArrayView<uint8> LivingWorld) {
+namespace {
+bool SealPayload(TArray<uint8> &Bytes, int32 ArchiveSize) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicPersistence_SealFrame);
-    int32 ArchiveSize = Bytes.Num();
-    int32 BlobSize = LivingWorld.Num();
-    const int64 Total = static_cast<int64>(ArchiveSize) + BlobSize + SlotFooterBytes + SlotHashBytes;
-    if (!ArchiveSize || Total >= MAX_int32) return false;
-
-    // Leave UE's versioned tagged archive intact. Only payload bytes and fixed-width lengths enter the raw writer.
+    int32 BlobSize = Bytes.Num() - ArchiveSize;
+    const int64 Total = static_cast<int64>(Bytes.Num()) + SlotFooterBytes + SlotHashBytes;
+    if (ArchiveSize <= 0 || BlobSize < 0 || Total >= MAX_int32) return false;
     Bytes.Reserve(static_cast<int32>(Total));
-    if (BlobSize > 0) Bytes.Append(LivingWorld.GetData(), BlobSize);
     FMemoryWriter Footer(Bytes, true, true);
     int32 Version = SlotFrameVersion;
     Footer << Version << ArchiveSize << BlobSize;
     const FBlake3Hash Digest = FBlake3::HashBuffer(Bytes.GetData(), Bytes.Num());
     Bytes.Append(Digest.GetBytes(), SlotHashBytes);
     return !Footer.IsError() && Bytes.Num() == Total;
+}
+}
+
+bool UMythicSaveGame::SealFrame(TArray<uint8> &Bytes, TConstArrayView<uint8> LivingWorld) {
+    const int32 ArchiveSize = Bytes.Num();
+    const int64 Total = static_cast<int64>(ArchiveSize) + LivingWorld.Num() + SlotFooterBytes + SlotHashBytes;
+    if (!ArchiveSize || Total >= MAX_int32) return false;
+    Bytes.Reserve(static_cast<int32>(Total));
+    if (!LivingWorld.IsEmpty()) Bytes.Append(LivingWorld.GetData(), LivingWorld.Num());
+    return SealPayload(Bytes, ArchiveSize);
+}
+
+bool UMythicSaveGame::SerializeFrame(TArray<uint8> &Bytes, FMythicLivingWorldCapture *LivingWorld) {
+    const int32 ArchiveSize = Bytes.Num();
+    if (!ArchiveSize) return false;
+    if (LivingWorld) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicPersistence_SerializeLivingWorld);
+        // Emit directly after the tagged archive so even large grids never need a second assembled blob.
+        const int64 Estimate = LivingWorld->EstimatedRowBytes + LivingWorld->Frozen.Num() + ArchiveSize;
+        if (Estimate < MAX_int32) Bytes.Reserve(static_cast<int32>(Estimate));
+        FMemoryWriter Payload(Bytes, false, true);
+        if (!LivingWorld->Serialize(Payload)) return false;
+    }
+    return SealPayload(Bytes, ArchiveSize);
 }
 
 UMythicSaveGame *UMythicSaveGame::ReadFrame(const TArray<uint8> &Bytes) {

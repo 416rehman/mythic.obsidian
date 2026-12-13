@@ -6,6 +6,8 @@
 #include "Misc/ScopeExit.h"
 #include "Serialization/MemoryWriter.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
+#include "Subsystem/SaveSystem/World/MythicWorldSections.h"
+#include "Tasks/Task.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -25,16 +27,19 @@ bool FMythicPersistenceSlotEnvelopeTest::RunTest(const FString &) {
     auto *Save = NewObject<UMythicSaveGame>();
     auto &Data = Save->WorldData;
     const double GatherStart = FPlatformTime::Seconds();
-    {
-        FMemoryWriter Writer(Data.LivingWorldBlob);
-        Living->SaveLivingWorld(Writer);
-        if (!TestTrue(TEXT("the simulation archive is populated"),
-                      !Writer.IsError() && !Data.LivingWorldBlob.IsEmpty())) return false;
-    }
+    auto Captured = Living->CaptureLivingWorld();
+    if (!TestTrue(TEXT("the authority detached all sections"), Captured.IsValid())) return false;
     if (!TestTrue(TEXT("the actor owner captured"), FSerializedWorldActorHelper::SerializeAll(World, {}, Data.SavedActors))) {
         return false;
     }
     const double GatherSeconds = FPlatformTime::Seconds() - GatherStart;
+    const double EncodeStart = FPlatformTime::Seconds();
+    {
+        FMemoryWriter Writer(Data.LivingWorldBlob);
+        if (!TestTrue(TEXT("the simulation archive is populated"),
+                      Captured->Serialize(Writer) && !Data.LivingWorldBlob.IsEmpty())) return false;
+    }
+    const double EncodeSeconds = FPlatformTime::Seconds() - EncodeStart;
 
     // Measure one full UE pass as a conservative comparison. The former checksum path also made a second pass.
     TArray<uint8> Plain;
@@ -51,17 +56,28 @@ bool FMythicPersistenceSlotEnvelopeTest::RunTest(const FString &) {
     const int32 BlobBytes = Data.LivingWorldBlob.Num();
     TestTrue(TEXT("the game thread avoids copying the complete simulation payload"),
              TaggedBytes > 0 && Plain.Num() - TaggedBytes >= BlobBytes);
+    TArray<uint8> WorkerFrame = Frame;
+    double WorkerSeconds = 0.;
+    auto Worker = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Captured, &WorkerFrame, &WorkerSeconds]() {
+        const double Start = FPlatformTime::Seconds();
+        if (!UMythicSaveGame::SerializeFrame(WorkerFrame, Captured.Get())) WorkerFrame.Reset();
+        WorkerSeconds = FPlatformTime::Seconds() - Start;
+    });
     const double SealStart = FPlatformTime::Seconds();
-    if (!TestTrue(TEXT("seal the slot"), UMythicSaveGame::SealFrame(Frame, Data.LivingWorldBlob))) return false;
+    const bool bSealed = UMythicSaveGame::SealFrame(Frame, Data.LivingWorldBlob);
     const double SealSeconds = FPlatformTime::Seconds() - SealStart;
+    Worker.Wait();
+    if (!TestTrue(TEXT("the worker emits the same sealed bytes"), bSealed && WorkerFrame == Frame)) return false;
     const double ReadStart = FPlatformTime::Seconds();
     auto *Restored = UMythicSaveGame::ReadFrame(Frame);
     const double ReadSeconds = FPlatformTime::Seconds() - ReadStart;
     if (!TestNotNull(TEXT("the frame decodes"), Restored)) return false;
     AddInfo(FString::Printf(TEXT("SlotEnvelope actors=%d blob_bytes=%d full_bytes=%d capture_bytes=%d "
-                                 "frame_bytes=%d gather_s=%.6f full_ue_s=%.6f capture_s=%.6f seal_s=%.6f read_s=%.6f"),
+                                 "frame_bytes=%d gather_s=%.6f full_ue_s=%.6f capture_s=%.6f seal_s=%.6f read_s=%.6f "
+                                 "native_encode_s=%.6f worker_s=%.6f frozen_bytes=%d"),
                             Data.SavedActors.Num(), BlobBytes, Plain.Num(), TaggedBytes, Frame.Num(),
-                            GatherSeconds, FullSeconds, CaptureSeconds, SealSeconds, ReadSeconds));
+                            GatherSeconds, FullSeconds, CaptureSeconds, SealSeconds, ReadSeconds,
+                            EncodeSeconds, WorkerSeconds, Captured->Frozen.Num()));
     TestTrue(TEXT("the entire LivingWorld snapshot survived"),
              Restored->WorldData.LivingWorldBlob == Data.LivingWorldBlob);
     FName Diagnostic;

@@ -1,5 +1,6 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "Settings/MythicIdentitySettings.h"
+#include "Serialization/MemoryWriter.h"
 
 #include "Settings/MythicPersistenceSettings.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -455,19 +456,13 @@ void UMythicPersistentNPCRegistry::InstallCheckpoint(UMythicPersistentNPCRegistr
     NextIdentityAllocationSequence = Pending.NextIdentityAllocationSequence;
 }
 
-void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
-    if (!Ar.IsSaving() && !Ar.IsLoading()) {
-        Super::Serialize(Ar);
-        return;
-    }
-    if (!DeliveringPossessions.IsEmpty()) {
-        Ar.SetError();
-        return;
-    }
-    int32 Version = SaveVersion;
+namespace {
+void SerializeIdentityTable(FArchive &Ar, uint32 &NextNameSeedSerial, uint64 &NextIdentityAllocationSequence,
+                            TArray<FMythicPersistentEntityIdentityRecord> &IdentityRecords) {
+    constexpr int32 Schema = UMythicPersistentNPCRegistry::SaveVersion;
+    int32 Version = Schema;
     Ar << Version;
-    if (Ar.IsLoading() && Version != SaveVersion) {
-        ResetSerializedState();
+    if (Ar.IsError() || Version != Schema) {
         Ar.SetError();
         return;
     }
@@ -478,9 +473,6 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
     int32 IdentityCount = IdentityRecords.Num();
     Ar << IdentityCount;
     if (Ar.IsError() || IdentityCount < 0 || IdentityCount > MaxSerializedIdentityRecords) {
-        if (Ar.IsLoading()) {
-            ResetSerializedState();
-        }
         Ar.SetError();
         return;
     }
@@ -489,18 +481,10 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         const int64 Offset = Ar.Tell();
         const int64 End = Ar.TotalSize();
         if (Offset < 0 || End < Offset || IdentityCount > (End - Offset) / SerializedIdentityRowBytes) {
-            ResetSerializedState();
             Ar.SetError();
             return;
         }
         IdentityRecords.SetNum(IdentityCount);
-        TemporaryNpcInventories.Reset();
-        PendingPossessions.Reset();
-        PossessionOrder.Reset();
-        NextPossession = 0;
-        Residents.Reset();
-        ResidentsByHome.Reset();
-        DeceasedResidentCount = 0;
     }
     for (FMythicPersistentEntityIdentityRecord &Record : IdentityRecords) {
         SerializeEntityId(Ar, Record.EntityId);
@@ -521,7 +505,6 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
             constexpr uint8 AllowedRetention = static_cast<uint8>(
                 EMythicEntityIdentityRetention::LearnedDossier | EMythicEntityIdentityRetention::PermanentDeath);
             if ((Retention & ~AllowedRetention) != 0) {
-                ResetSerializedState();
                 Ar.SetError();
                 return;
             }
@@ -529,13 +512,60 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
                 static_cast<EMythicEntityIdentityRetention>(Retention);
         }
     }
+}
+}
 
+bool UMythicPersistentNPCRegistry::CaptureCheckpoint(FCheckpoint &Pending) {
+    if (!CanReplaceCheckpoint() || IdentityRecords.Num() > MaxSerializedIdentityRecords) return false;
+    Pending.NextName = NextNameSeedSerial;
+    Pending.NextIdentity = NextIdentityAllocationSequence;
+    Pending.Identities = IdentityRecords;
+    // Asset paths and active possessions still resolve against the game-thread inventory owner.
+    FMemoryWriter Writer(Pending.Details);
+    SerializeDetails(Writer);
+    return !Writer.IsError();
+}
+
+void UMythicPersistentNPCRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
+    check(Ar.IsSaving());
+    SerializeIdentityTable(Ar, Pending.NextName, Pending.NextIdentity, Pending.Identities);
+    if (!Ar.IsError()) Ar.Serialize(Pending.Details.GetData(), Pending.Details.Num());
+}
+
+void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
+    if (!Ar.IsSaving() && !Ar.IsLoading()) {
+        Super::Serialize(Ar);
+        return;
+    }
+    if (!DeliveringPossessions.IsEmpty()) {
+        Ar.SetError();
+        return;
+    }
+    SerializeIdentityTable(Ar, NextNameSeedSerial, NextIdentityAllocationSequence, IdentityRecords);
+    if (Ar.IsError()) {
+        if (Ar.IsLoading()) ResetSerializedState();
+        return;
+    }
+    if (Ar.IsLoading()) {
+        TemporaryNpcInventories.Reset();
+        PendingPossessions.Reset();
+        PossessionOrder.Reset();
+        NextPossession = 0;
+        Residents.Reset();
+        ResidentsByHome.Reset();
+        DeceasedResidentCount = 0;
+    }
     if (Ar.IsLoading() && !RebuildIdentityIndex()) {
         ResetSerializedState();
         Ar.SetError();
         return;
     }
 
+    SerializeDetails(Ar);
+}
+
+void UMythicPersistentNPCRegistry::SerializeDetails(FArchive &Ar) {
+    const int32 IdentityCount = IdentityRecords.Num();
     int32 DetailCount = PersistentDeaths.Num();
     Ar << DetailCount;
     if (Ar.IsError() || DetailCount < 0 || DetailCount > PermanentDeathCount) {

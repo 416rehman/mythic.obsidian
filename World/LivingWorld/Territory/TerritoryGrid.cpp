@@ -1,12 +1,21 @@
 
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "Algo/Reverse.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 
 namespace {
-constexpr int64 SerializedTerritoryCellBytes = sizeof(FMythicFactionId::Index) + sizeof(float)
-    + sizeof(uint8) + sizeof(FMythicTerritoryCell::OwningPlayerIndex);
+// The wire preserves individual fields, including the archive's float byte order. Runtime cell padding stays private.
+struct FTerritoryCellWire {
+    uint8 Faction;
+    uint8 Influence[sizeof(float)];
+    uint8 PlayerOwned;
+    uint8 Player;
+};
+constexpr int64 SerializedTerritoryCellBytes = sizeof(FTerritoryCellWire);
+static_assert(SerializedTerritoryCellBytes == sizeof(FMythicFactionId::Index) + sizeof(float)
+    + sizeof(uint8) + sizeof(FMythicTerritoryCell::OwningPlayerIndex));
 
 /** Asked of the faction database on each query, so the grid never keeps its own copy of who is at war. Only Hostile counts. */
 auto HostilityOf(const UMythicTerritoryGrid &Grid) {
@@ -617,8 +626,23 @@ void UMythicTerritoryGrid::GetSimulatedFactionCells(FMythicFactionId Faction, in
 
 void UMythicTerritoryGrid::Serialize(FArchive &Ar) {
     FCheckpoint Pending;
+    if (Ar.IsSaving() && !CaptureCheckpoint(Pending)) {
+        Ar.SetError();
+        return;
+    }
     SerializeCheckpoint(Ar, Pending);
     if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+bool UMythicTerritoryGrid::CaptureCheckpoint(FCheckpoint &Pending) {
+    Pending.Width = Width;
+    Pending.Height = Height;
+    Pending.CellSize = CellWorldSize;
+    Pending.Origin = WorldOrigin;
+    Pending.Bleed = InfluenceBleedRate;
+    Pending.Threshold = MinControlThreshold;
+    Pending.Cells = WriteBuffer;
+    return true;
 }
 
 void UMythicTerritoryGrid::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
@@ -629,51 +653,57 @@ void UMythicTerritoryGrid::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pendin
         return;
     }
 
-    int32 SavedWidth = Width;
-    int32 SavedHeight = Height;
-    float SavedCellSize = CellWorldSize;
-    FVector2D SavedOrigin = WorldOrigin;
-    float SavedBleed = InfluenceBleedRate;
-    float SavedThreshold = MinControlThreshold;
-    Ar << SavedWidth << SavedHeight << SavedCellSize << SavedOrigin.X << SavedOrigin.Y << SavedBleed << SavedThreshold;
-
-    auto &Restored = Pending.Cells;
+    Ar << Pending.Width << Pending.Height << Pending.CellSize << Pending.Origin.X << Pending.Origin.Y
+       << Pending.Bleed << Pending.Threshold;
     if (Ar.IsLoading()) {
-        const int64 Total = static_cast<int64>(SavedWidth) * SavedHeight;
+        const int64 Total = static_cast<int64>(Pending.Width) * Pending.Height;
         const int64 Size = Ar.TotalSize();
-        if (Ar.IsError() || SavedWidth <= 0 || SavedHeight <= 0 || Total > 100000000
+        if (Ar.IsError() || Pending.Width <= 0 || Pending.Height <= 0 || Total > 100000000
             || (Size >= 0 && Total * SerializedTerritoryCellBytes > Size - Ar.Tell())
-            || !FMath::IsFinite(SavedCellSize) || SavedCellSize <= 0.f || SavedOrigin.ContainsNaN()
-            || !FMath::IsWithinInclusive(SavedBleed, 0.f, 1.f) || !FMath::IsWithinInclusive(SavedThreshold, 0.f, 1.f)) {
+            || !FMath::IsFinite(Pending.CellSize) || Pending.CellSize <= 0.f || Pending.Origin.ContainsNaN()
+            || !FMath::IsWithinInclusive(Pending.Bleed, 0.f, 1.f) || !FMath::IsWithinInclusive(Pending.Threshold, 0.f, 1.f)) {
             Ar.SetError();
             return;
         }
-        Restored.SetNum(static_cast<int32>(Total));
+        Pending.Cells.SetNum(static_cast<int32>(Total));
     }
 
-    for (FMythicTerritoryCell &Cell : Ar.IsLoading() ? Restored : WriteBuffer) {
-        Ar << Cell.DominantFaction.Index;
-        Ar << Cell.Influence;
-
-        uint8 PlayerOwnedByte = Cell.bPlayerOwned ? 1 : 0;
-        Ar << PlayerOwnedByte;
-        Ar << Cell.OwningPlayerIndex;
-        if (Ar.IsLoading()) {
-            if (Ar.IsError() || PlayerOwnedByte > 1 || !FMath::IsWithinInclusive(Cell.Influence, 0.f, 1.f)) {
-                Ar.SetError();
-                return;
+    constexpr int32 BatchSize = PLATFORM_CACHE_LINE_SIZE / SerializedTerritoryCellBytes;
+    static_assert(BatchSize > 0);
+    FTerritoryCellWire Batch[BatchSize];
+    const bool bSwap = Ar.IsByteSwapping();
+    for (int32 First = 0; First < Pending.Cells.Num(); First += BatchSize) {
+        const int32 Count = FMath::Min(BatchSize, Pending.Cells.Num() - First);
+        const int64 Bytes = Count * SerializedTerritoryCellBytes;
+        if (Ar.IsSaving()) {
+            for (int32 Index = 0; Index < Count; ++Index) {
+                const auto &Cell = Pending.Cells[First + Index];
+                auto &Wire = Batch[Index];
+                Wire.Faction = Cell.DominantFaction.Index;
+                FMemory::Memcpy(Wire.Influence, &Cell.Influence, sizeof(Cell.Influence));
+                if (bSwap) Algo::Reverse(Wire.Influence);
+                Wire.PlayerOwned = Cell.bPlayerOwned;
+                Wire.Player = Cell.OwningPlayerIndex;
             }
-            Cell.bPlayerOwned = PlayerOwnedByte != 0;
+            Ar.Serialize(Batch, Bytes);
+            if (Ar.IsError()) return;
+        } else if (Ar.IsLoading()) {
+            Ar.Serialize(Batch, Bytes);
+            if (Ar.IsError()) return;
+            for (int32 Index = 0; Index < Count; ++Index) {
+                auto &Cell = Pending.Cells[First + Index];
+                auto &Wire = Batch[Index];
+                Cell.DominantFaction.Index = Wire.Faction;
+                if (bSwap) Algo::Reverse(Wire.Influence);
+                FMemory::Memcpy(&Cell.Influence, Wire.Influence, sizeof(Cell.Influence));
+                if (Wire.PlayerOwned > 1 || !FMath::IsWithinInclusive(Cell.Influence, 0.f, 1.f)) {
+                    Ar.SetError();
+                    return;
+                }
+                Cell.bPlayerOwned = Wire.PlayerOwned != 0;
+                Cell.OwningPlayerIndex = Wire.Player;
+            }
         }
-    }
-
-    if (Ar.IsLoading()) {
-        Pending.Width = SavedWidth;
-        Pending.Height = SavedHeight;
-        Pending.CellSize = SavedCellSize;
-        Pending.Origin = SavedOrigin;
-        Pending.Bleed = SavedBleed;
-        Pending.Threshold = SavedThreshold;
     }
 }
 

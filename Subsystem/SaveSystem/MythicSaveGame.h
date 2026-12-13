@@ -6,6 +6,8 @@
 #include "World/WorldData.h"
 #include "MythicSaveGame.generated.h"
 
+struct FMythicLivingWorldCapture;
+
 UCLASS()
 class MYTHIC_API UMythicSaveGame : public USaveGame {
     GENERATED_BODY()
@@ -39,6 +41,7 @@ public:
     bool CaptureArchive(TArray<uint8> &Bytes);
     /** Append only immutable plain data. The slot's worker owns Bytes until the frame is complete. */
     static bool SealFrame(TArray<uint8> &Bytes, TConstArrayView<uint8> LivingWorld);
+    static bool SerializeFrame(TArray<uint8> &Bytes, FMythicLivingWorldCapture *LivingWorld);
     static UMythicSaveGame *ReadFrame(const TArray<uint8> &Bytes);
 
     void FixupData();

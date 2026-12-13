@@ -188,6 +188,14 @@ public:
     int32 GetDeathCount() const { return PermanentDeathCount; }
 
     virtual void Serialize(FArchive &Ar) override;
+    struct FCheckpoint {
+        uint32 NextName = 0;
+        uint64 NextIdentity = 0;
+        TArray<FMythicPersistentEntityIdentityRecord> Identities;
+        TArray<uint8> Details;
+    };
+    bool CaptureCheckpoint(FCheckpoint &Pending);
+    static void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
     bool CanReplaceCheckpoint() const { return DeliveringPossessions.IsEmpty(); }
     void InstallCheckpoint(UMythicPersistentNPCRegistry &Pending);
 
@@ -220,6 +228,7 @@ private:
     FMythicPendingPossessions &AddPossessions(const FMythicEntityId &Id);
     void CompletePossessions(const FMythicEntityId &Id);
     bool SerializePossessions(FArchive &Ar);
+    void SerializeDetails(FArchive &Ar);
     TMap<FMythicCellCoord, TArray<FMythicEntityId>> ResidentsByHome;
     int32 DeceasedResidentCount = 0;
 

@@ -14,6 +14,69 @@
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
+namespace {
+class FTerritoryMeasuredArchive final : public FMemoryWriter {
+public:
+    explicit FTerritoryMeasuredArchive(TArray<uint8> &OutBytes) : FMemoryWriter(OutBytes) {}
+
+    void Serialize(void *Data, int64 Size) override {
+        ++Calls;
+        FMemoryWriter::Serialize(Data, Size);
+    }
+
+    int32 Calls = 0;
+};
+
+bool VerifyTerritoryWire(FAutomationTestBase &Test, UMythicTerritoryGrid &Grid, int32 ByteCount) {
+    UMythicTerritoryGrid::FCheckpoint Snapshot;
+    if (!Grid.CaptureCheckpoint(Snapshot)) return false;
+    for (const bool bSwap : {false, true}) {
+        TArray<uint8> Scalar, Batched;
+        Scalar.Reserve(ByteCount);
+        Batched.Reserve(ByteCount);
+        FTerritoryMeasuredArchive Reference(Scalar);
+        FTerritoryMeasuredArchive Packed(Batched);
+        Reference.SetByteSwapping(bSwap);
+        Packed.SetByteSwapping(bSwap);
+
+        const uint64 Start = FPlatformTime::Cycles64();
+        int32 Version = UMythicTerritoryGrid::SaveVersion;
+        Reference << Version << Snapshot.Width << Snapshot.Height << Snapshot.CellSize << Snapshot.Origin.X
+                  << Snapshot.Origin.Y << Snapshot.Bleed << Snapshot.Threshold;
+        for (auto &Cell : Snapshot.Cells) {
+            uint8 Owned = Cell.bPlayerOwned;
+            Reference << Cell.DominantFaction.Index << Cell.Influence << Owned << Cell.OwningPlayerIndex;
+        }
+        const uint64 Encoded = FPlatformTime::Cycles64();
+        UMythicTerritoryGrid::SerializeCheckpoint(Packed, Snapshot);
+        const uint64 Finished = FPlatformTime::Cycles64();
+        if (!Test.TestTrue(TEXT("territory batches retain the exact field layout"),
+                           !Reference.IsError() && !Packed.IsError() && Batched == Scalar)
+            || !Test.TestTrue(TEXT("one archive call covers multiple cells"), Packed.Calls < Reference.Calls)) return false;
+
+        FMemoryReader Reader(Batched);
+        Reader.SetByteSwapping(bSwap);
+        UMythicTerritoryGrid::FCheckpoint Restored;
+        UMythicTerritoryGrid::SerializeCheckpoint(Reader, Restored);
+        if (!Test.TestTrue(TEXT("the grid consumes every row in either byte order"),
+                           !Reader.IsError() && Reader.AtEnd() && Restored.Cells.Num() == Snapshot.Cells.Num())) return false;
+        for (int32 Index = 0; Index < Snapshot.Cells.Num(); ++Index) {
+            const auto &Before = Snapshot.Cells[Index];
+            const auto &After = Restored.Cells[Index];
+            if (Before.Influence != After.Influence || Before.DominantFaction != After.DominantFaction
+                || Before.bPlayerOwned != After.bPlayerOwned || Before.OwningPlayerIndex != After.OwningPlayerIndex) {
+                Test.AddError(TEXT("A restored territory cell differs from its owner."));
+                return false;
+            }
+        }
+        Test.AddInfo(FString::Printf(TEXT("TerritoryWire cells=%d swap=%d scalar_writes=%d batch_writes=%d scalar_ms=%.4f batch_ms=%.4f"),
+            Snapshot.Cells.Num(), bSwap ? 1 : 0, Reference.Calls, Packed.Calls,
+            FPlatformTime::ToMilliseconds64(Encoded - Start), FPlatformTime::ToMilliseconds64(Finished - Encoded)));
+    }
+    return true;
+}
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicTerritoryPublicationTest,
     "Mythic.LivingWorld.Territory.SparsePublication",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -159,7 +222,7 @@ bool FMythicTerritoryPublicationTest::RunTest(const FString &Parameters) {
     TArray<uint8> Saved;
     FMemoryWriter Writer(Saved);
     Grid->Serialize(Writer);
-    if (!TestFalse(TEXT("grid saved"), Writer.IsError())) {
+    if (!TestFalse(TEXT("grid saved"), Writer.IsError()) || !VerifyTerritoryWire(*this, *Grid.Get(), Saved.Num())) {
         return false;
     }
     const auto InitialBiome = Grid->GetBiomeAtCell(Middle);

@@ -47,7 +47,12 @@ public:
                 if (Number == Writes) {
                     // Manual save and immediate restore must not race a seal or generation publication.
                     SavedTime = Clock->GetWorldTime();
+                    auto Previous = MakeShared<TArray<uint8>>();
+                    if (!Test->TestTrue(TEXT("the earlier generation is durable"), UGameplayStatics::LoadDataFromSlot(
+                        *Previous, FMythicSlotFrameFixture::Generation(Route, Number - 1), 0))) return Close();
                     Saves->SaveWorld(Route);
+                    Test->TestTrue(TEXT("a delayed seal cannot consume this write"),
+                                   FMythicSlotFrameFixture::RejectPreviousSeal(*Saves, Route, Previous));
                     Saves->LoadWorld(Route);
                     Test->TestTrue(TEXT("restore suspends the deadline"), Saves->GetAutosaveTimeRemaining() < 0.f);
                 } else {
@@ -153,6 +158,27 @@ private:
         return true;
     }
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCaptureBudgetTest, "Mythic.Persistence.GatherBudget",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicCaptureBudgetTest::RunTest(const FString &) {
+    FMythicCaptureBudget Budget;
+    const double Limit = UMythicPersistenceSettings::Get().GatherBudgetMs;
+    if (!TestTrue(TEXT("the shipped budget is positive"), Limit > 0.)) return false;
+    const uint64 Frame = GFrameCounter;
+    TestTrue(TEXT("a fresh frame can capture"), Budget.CanStart(Frame, Frame, Limit));
+    Budget.Charge(Frame, Limit);
+    TestFalse(TEXT("a full frame retains new requests"), Budget.CanStart(Frame, Frame, Limit));
+    Budget.Charge(Frame + 1, Limit);
+    TestTrue(TEXT("the oldest request cannot starve"), Budget.CanStart(Frame + 1, Frame, Limit));
+    Budget.Started(Frame + 1);
+    TestFalse(TEXT("another drain cannot replay the allowance"), Budget.CanStart(Frame + 1, Frame, Limit));
+    TestTrue(TEXT("the next frame restores the allowance"), Budget.CanStart(Frame + 2, Frame + 2, Limit));
+    TestFalse(TEXT("zero budget defers the current frame"), Budget.CanStart(Frame + 2, Frame + 2, 0.));
+    TestTrue(TEXT("zero budget still advances older requests"), Budget.CanStart(Frame + 2, Frame + 1, 0.));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWorldSlotRouting, "Mythic.Persistence.AuthorityWorldRouting",

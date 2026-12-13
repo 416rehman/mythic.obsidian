@@ -49,6 +49,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Autosave", meta = (ClampMin = "0", Units = "s"))
     double AutosaveIntervalSeconds;
 
+    /** Game-thread milliseconds per frame for checkpoint gathering and archive capture, zero or more. Zero queues archives for the next frame. Raise for faster writes or lower to spread queued archives over more frames. One world and its characters are always sampled together. */
+    UPROPERTY(Config, EditAnywhere, Category = "Autosave", meta = (ClampMin = "0", UIMin = "0", Units = "ms"))
+    double GatherBudgetMs;
+
     /** Earlier checkpoints to retain beside the latest, at least one per world. Raise to retain older world and character states or lower to save disk space. */
     UPROPERTY(Config, EditAnywhere, Category = "Autosave", meta = (ClampMin = "1"))
     int32 AutosaveHistoryCount;

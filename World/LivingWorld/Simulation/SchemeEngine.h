@@ -40,9 +40,15 @@ public:
 
     struct FCheckpoint {
         uint32 Next = 0;
+        int32 Limit = 0;
         TArray<FMythicScheme> Schemes;
     };
-    void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
+    bool CaptureCheckpoint(FCheckpoint &Pending);
+    void ReadCheckpoint(FArchive &Ar, FCheckpoint &Pending) const {
+        Pending.Limit = MaxTotalSchemes;
+        SerializeCheckpoint(Ar, Pending);
+    }
+    static void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
     void InstallCheckpoint(FCheckpoint &&Pending);
 
 private:

@@ -59,6 +59,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "Subsystem/SaveSystem/World/MythicWorldSections.h"
 #include "UObject/StrongObjectPtr.h"
@@ -1491,6 +1492,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             return Sections.Decode(Ar, Id, [&] {
                 if constexpr (std::is_same_v<T, UMythicPartySubsystem>) {
                     Owner->SerializeCheckpoint(Ar, Pending, Identity.Get());
+                } else if constexpr (std::is_same_v<T, UMythicSchemeEngine>) {
+                    Owner->ReadCheckpoint(Ar, Pending);
                 } else {
                     Owner->SerializeCheckpoint(Ar, Pending);
                 }
@@ -1520,12 +1523,47 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
         return true;
     }
 
-    bool Write(FArchive &Ar) {
-        int32 Version = FSections::LivingWorldSaveVersion;
-        Ar << Version;
+    template <typename T>
+    struct TCaptured {
+        static constexpr int32 SaveVersion = T::SaveVersion;
+        typename T::FCheckpoint Rows;
+
+        void Serialize(FArchive &Ar) { T::SerializeCheckpoint(Ar, Rows); }
+    };
+
+    bool Write(FMythicLivingWorldCapture &Captured) {
+        FMemoryWriter Frozen(Captured.Frozen);
         int32 Written = 0;
-        return VisitSections([&Ar, &Written](EId Id, auto *Owner, auto &) {
-            return static_cast<int32>(Id) == Written++ && FSections::Write(Ar, Id, Owner);
+        return VisitSections([&](EId Id, auto *Owner, auto &Pending) {
+            if (!Owner || static_cast<int32>(Id) != Written) return false;
+            auto &Writer = Captured.Writers[Written++];
+            using T = std::remove_pointer_t<decltype(Owner)>;
+            if constexpr (std::is_same_v<T, FMythicWeatherSimulation::FCheckpoint>
+                || std::is_same_v<T, UMythicPartySubsystem> || std::is_same_v<T, UMythicFactionDatabase>) {
+                // Weather resolves asset paths, Party reads live beliefs and factions serialize localized text.
+                const int64 Begin = Frozen.Tell();
+                if (!FSections::Write(Frozen, Id, Owner)) return false;
+                Writer = [Begin, Size = Frozen.Tell() - Begin](FArchive &Ar, TArray<uint8> &Bytes) {
+                    Ar.Serialize(Bytes.GetData() + Begin, Size);
+                    return !Ar.IsError();
+                };
+            } else if constexpr (std::is_same_v<T, FSimulationEpoch> || std::is_same_v<T, FMythicPlayerResourceDeltas::FCheckpoint>) {
+                Writer = [Id, Rows = MoveTemp(Pending)](FArchive &Ar, TArray<uint8> &) mutable {
+                    return FSections::Write(Ar, Id, &Rows);
+                };
+            } else {
+                TCaptured<T> Section;
+                if (!Owner->CaptureCheckpoint(Section.Rows)) return false;
+                if constexpr (std::is_same_v<T, UMythicTerritoryGrid>) {
+                    Captured.EstimatedRowBytes += Section.Rows.Cells.GetAllocatedSize();
+                } else if constexpr (std::is_same_v<T, UMythicPersistentNPCRegistry>) {
+                    Captured.EstimatedRowBytes += Section.Rows.Identities.GetAllocatedSize() + Section.Rows.Details.Num();
+                }
+                Writer = [Id, Rows = MoveTemp(Section)](FArchive &Ar, TArray<uint8> &) mutable {
+                    return FSections::Write(Ar, Id, &Rows);
+                };
+            }
+            return true;
         }) && Written == FSections::Count;
     }
 
@@ -1592,22 +1630,20 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     FSections Sections;
 };
 
-void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_Save);
-
+TSharedPtr<FMythicLivingWorldCapture> UMythicLivingWorldSubsystem::CaptureLivingWorld() {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicPersistence_GatherLivingWorld);
+    check(IsInGameThread());
     UWorld *World = SimulationWorld.Get();
     const auto *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-    if (!Clock || !WeatherSimulation || World->GetNetMode() == NM_Client || !Ar.IsSaving() || Ar.IsError()) {
-        Ar.SetError();
-        return;
+    if (!Clock || !WeatherSimulation || World->GetNetMode() == NM_Client) {
+        return nullptr;
     }
     for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
         It->SnapshotLivingPlacements();
     }
     for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
         if (!It->ArchiveResidentInventory()) {
-            Ar.SetError();
-            return;
+            return nullptr;
         }
     }
 
@@ -1622,7 +1658,19 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
     Frame.Epoch.bPaused = Clock->IsPaused();
     WeatherSimulation->Capture(Frame.Weather);
     if (PlayerResourceDeltas) PlayerResourceDeltas->Capture(Frame.PlayerEconomy);
-    if (!Frame.Write(Ar)) Ar.SetError();
+    auto Captured = MakeShared<FMythicLivingWorldCapture>();
+    if (!Frame.Write(*Captured)) return nullptr;
+    return Captured;
+}
+
+void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_Save);
+    if (!Ar.IsSaving() || Ar.IsError()) {
+        Ar.SetError();
+        return;
+    }
+    const auto Captured = CaptureLivingWorld();
+    if (!Captured || !Captured->Serialize(Ar)) Ar.SetError();
 }
 
 void UMythicLivingWorldSubsystem::LoadLivingWorld(FMemoryReader &Ar) {

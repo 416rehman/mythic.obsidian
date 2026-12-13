@@ -27,6 +27,7 @@ enum class EMythicEntityRetirementResult : uint8 {
 enum class EMythicBodyRelease : uint8 { Return, RememberPose, DiscardTimeline };
 
 struct FActorsInitializedParams;
+struct FMythicLivingWorldCapture;
 class AMythicNPCCharacter;
 class UAbilitySystemComponent;
 class AMythicCreatureCharacter;
@@ -247,6 +248,7 @@ public:
     bool CopySimDiagnostics(uint64 &OutTickCount, float &OutTickIntervalSeconds, bool &OutRunning);
 
 
+    TSharedPtr<FMythicLivingWorldCapture> CaptureLivingWorld();
     void SaveLivingWorld(FArchive &Ar);
 
     struct FSaveFrame;

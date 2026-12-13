@@ -102,7 +102,8 @@ public:
     virtual void Serialize(FArchive &Ar) override;
 
     struct FCheckpoint;
-    void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
+    bool CaptureCheckpoint(FCheckpoint &Pending);
+    static void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
     void InstallCheckpoint(FCheckpoint &&Pending);
 
 private:

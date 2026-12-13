@@ -42,7 +42,8 @@ public:
         TMap<FMythicEntityId, TPair<FName, int32>> ByEntity;
         TMap<FName, FMythicDesignerSpawnerState> BySpawner;
     };
-    void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
+    bool CaptureCheckpoint(FCheckpoint &Pending);
+    static void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
     void InstallCheckpoint(FCheckpoint &&Pending);
 
 private:

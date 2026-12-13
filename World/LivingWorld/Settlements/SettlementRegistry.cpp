@@ -426,11 +426,6 @@ void UMythicSettlementRegistry::SeedTerritoryFromSettlements(UMythicTerritoryGri
 
 void UMythicSettlementRegistry::Serialize(FArchive &Ar) {
     FCheckpoint Pending;
-    SerializeCheckpoint(Ar, Pending);
-    if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
-}
-
-void UMythicSettlementRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
     if (!Ar.IsSaving() && !Ar.IsLoading()) {
         Super::Serialize(Ar);
         return;
@@ -441,8 +436,30 @@ void UMythicSettlementRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoint &P
         return;
     }
 
+    if (Ar.IsSaving() && !CaptureCheckpoint(Pending)) {
+        Ar.SetError();
+        return;
+    }
+    SerializeCheckpoint(Ar, Pending);
+    if (Ar.IsLoading() && !Ar.IsError()) InstallCheckpoint(MoveTemp(Pending));
+}
+
+bool UMythicSettlementRegistry::CaptureCheckpoint(FCheckpoint &Pending) {
+    check(IsInGameThread());
+    if (const UWorld *World = GetWorld(); !World || World->GetNetMode() == NM_Client) return false;
+    Pending.ByCell.Reserve(Settlements.Num() + Detached.Num());
+    for (const auto &Pair : Settlements) {
+        auto &Row = Pending.ByCell.Add(KeyFor(Pair.Value));
+        Row.GoverningFaction = Pair.Value.GoverningFaction;
+        Row.Shops = Pair.Value.Shops;
+    }
+    for (const auto &Pair : Detached) Pending.ByCell.Add(Pair.Key, Pair.Value);
+    return Pending.ByCell.Num() == Settlements.Num() + Detached.Num();
+}
+
+void UMythicSettlementRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
     int32 Version = SaveVersion;
-    int32 Count = Settlements.Num() + Detached.Num();
+    int32 Count = Pending.ByCell.Num();
     Ar << Version << Count;
     const auto InvalidCount = [&Ar](int32 Entries, int64 MinimumBytes) {
         return Ar.IsError() || Entries < 0 || (Ar.IsLoading() && Entries > (Ar.TotalSize() - Ar.Tell()) / MinimumBytes);
@@ -478,11 +495,7 @@ void UMythicSettlementRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoint &P
     };
 
     if (Ar.IsSaving()) {
-        for (auto &Pair : Settlements) {
-            auto Key = KeyFor(Pair.Value);
-            SerializeRow(Key, Pair.Value.GoverningFaction, Pair.Value.Shops);
-        }
-        for (auto &Pair : Detached) {
+        for (auto &Pair : Pending.ByCell) {
             auto Key = Pair.Key;
             SerializeRow(Key, Pair.Value.GoverningFaction, Pair.Value.Shops);
         }
