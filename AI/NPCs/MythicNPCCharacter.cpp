@@ -806,10 +806,11 @@ bool AMythicNPCCharacter::TryActivateAttack() {
     const auto *Attack = AbilitySystemComponent->FindAbilitySpecFromHandle(AttackAbilityHandle);
     if (!Decisions || !Attack || !Attack->Ability || Attack->IsActive()) return false;
 
+    const FVector TargetLocation = EngagedTarget->GetActorLocation();
+    const FVector OffsetFromTarget = GetActorLocation() - TargetLocation;
     EMythicStrikeRole StrikeRole = EMythicStrikeRole::Ranged;
     if (!Attack->Ability->GetAssetTags().HasTag(GetDefault<UMythicDecisionSettings>()->RangedReach)) {
-        const FVector Delta = GetActorLocation() - EngagedTarget->GetActorLocation();
-        StrikeRole = FVector::DotProduct(Delta, EngagedTarget->GetActorForwardVector()) < 0.
+        StrikeRole = FVector::DotProduct(OffsetFromTarget, EngagedTarget->GetActorForwardVector()) < 0.
             ? EMythicStrikeRole::Flank : EMythicStrikeRole::Melee;
     }
     const auto &Subject = *EngagementTarget.Component.Get();
@@ -822,8 +823,8 @@ bool AMythicNPCCharacter::TryActivateAttack() {
             } else {
                 AI->SetFocus(EngagedTarget);
                 if (Action == EMythicEngagementAction::Circle && AI->GetMoveStatus() != EPathFollowingStatus::Moving) {
-                    const FVector Tangent = FVector::CrossProduct(Delta, FVector::UpVector);
-                    AI->MoveToLocation(EngagedTarget->GetActorLocation() + Tangent);
+                    const FVector Tangent = FVector::CrossProduct(OffsetFromTarget, FVector::UpVector);
+                    AI->MoveToLocation(TargetLocation + Tangent);
                 }
             }
         }
