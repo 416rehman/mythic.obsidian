@@ -140,9 +140,25 @@ bool FMythicSpawnGroundingTest::RunTest(const FString &) {
         Pawn->Arrival && Pawn->SpawnGrounding.bPending && !Pawn->SpawnGrounding.bOffered
         && Pawn->SpawnGrounding.Revision != Replacement && Pawn->GetCharacterMovement()->MovementMode == MOVE_None)) return false;
     const int32 Cursor = Pawn->Arrival->Candidate;
+    const int32 LowerBefore = Pawn->Arrival->LowerColumns.Num();
+    const double DepthBefore = Pawn->Arrival->ProbeDepth;
+    const uint64 ProbesBefore = Pawn->Arrival->AlternateProbes;
     Now += Rules.ArrivalRetrySeconds;
     Pawn->TickSpawnGrounding(Now);
-    if (!TestTrue(TEXT("A blocked pass resumes at different candidates without walking the origin"),
+    const bool bSinglePassAdvanced = Pawn->Arrival
+        && Pawn->Arrival->AlternateProbes - ProbesBefore == Rules.ArrivalProbeBudget
+        && (Pawn->Arrival->Candidate != Cursor || Pawn->Arrival->LowerColumns.Num() != LowerBefore
+            || !FMath::IsNearlyEqual(Pawn->Arrival->ProbeDepth, DepthBefore))
+        && Pawn->Arrival->Origin.Equals(Destination)
+        && Pawn->GetActorLocation().Equals(Rejected);
+    if (!TestTrue(TEXT("A blocked pass advances the queued search without walking the origin"), bSinglePassAdvanced)) return false;
+
+    const int32 MaxDrainPasses = FMath::Max(1, FMath::CeilToInt(Rules.ArrivalSearchDepth / HalfHeight) * Rules.ArrivalProbeBudget);
+    for (int32 Drain = 0; Drain < MaxDrainPasses && Pawn->Arrival && Pawn->Arrival->Candidate == Cursor; ++Drain) {
+        Now += Rules.ArrivalRetrySeconds;
+        Pawn->TickSpawnGrounding(Now);
+    }
+    if (!TestTrue(TEXT("Draining lower columns resumes at different lateral candidates without walking the origin"),
         Pawn->Arrival && Pawn->Arrival->Candidate != Cursor && Pawn->Arrival->Origin.Equals(Destination)
         && Pawn->GetActorLocation().Equals(Rejected))) return false;
 

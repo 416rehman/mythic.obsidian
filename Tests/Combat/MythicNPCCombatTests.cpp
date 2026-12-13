@@ -809,6 +809,18 @@ bool FMythicStatusCheckpointBoundaryTest::RunTest(const FString &) {
     if (!Living->ActivateEmbodiedActor(Fighter, Target) || !Living->ActivateEmbodiedActor(Rival, Source)) return false;
     auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Target->GetAbilitySystemComponent());
     if (!Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
+    const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
+    const auto Groups = ASC->GetActiveEffects(Query);
+    if (!TestEqual(TEXT("one active poison group"), Groups.Num(), 1)) return false;
+    const auto Group = Groups[0];
+    int32 Dispatches = 0;
+    const auto OnPulse = ASC->OnPeriodicGameplayEffectExecuteDelegateOnSelf.AddLambda(
+        [&](UAbilitySystemComponent *Other, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle Handle) {
+            if (Other == Source->GetAbilitySystemComponent() && Handle == Group && Spec.GetContext().GetSourceObject() == Poison) {
+                ++Dispatches;
+            }
+        });
+    ON_SCOPE_EXIT { ASC->OnPeriodicGameplayEffectExecuteDelegateOnSelf.Remove(OnPulse); };
     FMythicCondition Before;
     if (!Before.Capture(*ASC) || !TestEqual(TEXT("one real poison group"), Before.Statuses.Num(), 1)) return false;
     const double Due = Before.WrittenAt + Before.Statuses[0].FirstPulse;
@@ -824,13 +836,18 @@ bool FMythicStatusCheckpointBoundaryTest::RunTest(const FString &) {
     FMythicCondition Saved;
     if (!TestTrue(TEXT("one coherent save at the boundary"), !Writer.IsError() && !Bytes.IsEmpty())
         || !Saved.Capture(*ASC, &Reason) || !TestTrue(TEXT("the capture is settled"), Reason.IsNone())) return false;
+    TestEqual(TEXT("save settlement dispatches the due poison hit once"), Dispatches, 1);
     TestTrue(TEXT("the authored poison hit reached GAS"), Saved.Health.Value < Before.Health.Value);
     TestEqual(TEXT("settlement preserves the sampled instant"), Saved.WrittenAt, Due);
     Clock->Restore(Due);
     Fixture.World->Tick(LEVELTICK_All, 0.f);
     FMythicCondition After;
     if (!After.Capture(*ASC)) return false;
-    TestEqual(TEXT("Clock cannot dispatch the captured hit again"), After.Health.Value, Saved.Health.Value, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("Clock cannot dispatch the captured hit again"), Dispatches, 1);
+    const float ExpectedHealth = FMath::Min(
+        Saved.MaxHealth,
+        Saved.Health.Value + static_cast<float>(Saved.Health.PerSecond * FMath::Max(0., After.WrittenAt - Saved.WrittenAt)));
+    TestEqual(TEXT("only continuous recovery changes Health after settlement"), After.Health.Value, ExpectedHealth, UE_KINDA_SMALL_NUMBER);
     return true;
 }
 
