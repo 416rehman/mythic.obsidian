@@ -7,12 +7,15 @@ USTRUCT()
 struct FMythicGuestProof {
     GENERATED_BODY()
 
-    // Fixed Ed25519 wire sizes bound the reply before it reaches the login code.
+    // Compressed P-256 points and a bounded DER signature keep the login RPC fixed in size.
     UPROPERTY()
-    uint8 PublicKey[32]{};
+    uint8 PublicKey[33]{};
 
     UPROPERTY()
-    uint8 Signature[64]{};
+    uint8 Signature[72]{};
+
+    UPROPERTY()
+    uint8 Length = 0;
 
     static FGuid Challenge();
     static FMythicGuestProof Sign(const FGuid &Nonce, const FString &Profile);

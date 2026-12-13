@@ -299,6 +299,12 @@ bool FMythicCharacterSlotGuestResolutionTest::RunTest(const FString &Parameters)
     const FGuid FirstId = Proof.Verify(FirstChallenge);
     TestTrue(TEXT("the signed challenge proves the local profile"), FirstId.IsValid());
     TestFalse(TEXT("another connection cannot replay the reply"), Proof.Verify(SecondChallenge).IsValid());
+    auto Invalid = Proof;
+    FMemory::Memzero(Invalid.PublicKey);
+    TestFalse(TEXT("a signature requires a valid public point"), Invalid.Verify(FirstChallenge).IsValid());
+    Invalid = Proof;
+    Invalid.Length = sizeof(Invalid.Signature) + 1;
+    TestFalse(TEXT("a length outside the wire field is invalid"), Invalid.Verify(FirstChallenge).IsValid());
     Proof.Signature[0] ^= 1;
     TestFalse(TEXT("a changed signature is refused"), Proof.Verify(FirstChallenge).IsValid());
     TestFalse(TEXT("an empty reply cannot open a character"), FMythicGuestProof{}.Verify(FirstChallenge).IsValid());
@@ -461,10 +467,14 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
     UGameInstance *Game = NewObject<UGameInstance>(GEngine);
     Game->InitializeStandalone();
     UWorld *World = Game->GetWorld();
+    if (!World || !World->SetGameMode(FURL())) {
+        DestroyOwnedAbilityTestWorld(Game);
+        return false;
+    }
     World->InitializeActorsForPlay(FURL());
     UMythicSaveGameSubsystem *Saves = Game->GetSubsystem<UMythicSaveGameSubsystem>();
     const auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
-    AMythicGameMode *Mode = World->SpawnActor<AMythicGameMode>();
+    AMythicGameMode *Mode = World->GetAuthGameMode<AMythicGameMode>();
     AMythicPlayerController *Player = World->SpawnActor<AMythicPlayerController>();
     AMythicPlayerController *Refused = World->SpawnActor<AMythicPlayerController>();
     AMythicPlayerState *State = World->SpawnActor<AMythicPlayerState>();
@@ -477,7 +487,6 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         DestroyOwnedAbilityTestWorld(Game);
         return false;
     }
-    Mode->DefaultPawnClass = AMythicCharacter_Player::StaticClass();
     const FString Slot = Saves->CreateNewCharacter(FString(), FString(), false);
     const FString Newer = FGuid::NewGuid().ToString();
     if (!TestFalse(TEXT("a new character is written"), Slot.IsEmpty())

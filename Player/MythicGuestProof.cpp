@@ -14,25 +14,22 @@
 THIRD_PARTY_INCLUDES_START
 // OpenSSL names its opaque prompt type UI, which is a CoreUObject namespace.
 #define UI OpenSSL_UI
-#include <openssl/evp.h>
+#include <openssl/ec.h>
+#include <openssl/obj_mac.h>
 #include <openssl/rand.h>
 #undef UI
 THIRD_PARTY_INCLUDES_END
 
 namespace {
-    // The Ed25519 seed has the same size as its public key. Keeping both lets us reject damaged profiles.
-    constexpr int32 SeedBytes = sizeof(FMythicGuestProof::PublicKey);
-
     struct FFreeGuestKey {
-        void operator()(EVP_PKEY *Key) const { EVP_PKEY_free(Key); }
+        void operator()(EC_KEY *Key) const { EC_KEY_free(Key); }
     };
 
-    struct FFreeGuestContext {
-        void operator()(EVP_MD_CTX *Context) const { EVP_MD_CTX_free(Context); }
-    };
+    using FGuestKey = TUniquePtr<EC_KEY, FFreeGuestKey>;
 
-    using FGuestKey = TUniquePtr<EVP_PKEY, FFreeGuestKey>;
-    using FGuestContext = TUniquePtr<EVP_MD_CTX, FFreeGuestContext>;
+    bool ReadGuestKey(EC_KEY *Key, const uint8 *Bytes, size_t Count) {
+        return EC_KEY_oct2key(Key, Bytes, Count, nullptr) == 1 && EC_KEY_check_key(Key) == 1;
+    }
 }
 
 FGuid FMythicGuestProof::Challenge() {
@@ -41,62 +38,59 @@ FGuid FMythicGuestProof::Challenge() {
 }
 
 FMythicGuestProof FMythicGuestProof::Sign(const FGuid &Nonce, const FString &Profile) {
-    FMythicGuestProof Proof;
     if (!Nonce.IsValid() || Profile.IsEmpty()) {
         return {};
     }
+    FGuestKey Key(EC_KEY_new_by_curve_name(NID_X9_62_prime256v1));
+    FMythicGuestProof Proof;
+    if (!Key || ECDSA_size(Key.Get()) > static_cast<int>(sizeof(Proof.Signature))) {
+        return {};
+    }
+
+    // Pair the private scalar with its compressed point so a damaged profile cannot select a new character.
+    constexpr int32 PrivateBytes = sizeof(Proof.PublicKey) - 1;
+    constexpr int32 ProfileBytes = PrivateBytes + sizeof(Proof.PublicKey);
     TArray<uint8> Data;
     ON_SCOPE_EXIT {
-        if (!Data.IsEmpty()) {
-            OPENSSL_cleanse(Data.GetData(), Data.Num());
-        }
+        if (!Data.IsEmpty()) OPENSSL_cleanse(Data.GetData(), Data.Num());
     };
-    const bool bNew = !IFileManager::Get().FileExists(*Profile);
-    const int32 ProfileBytes = SeedBytes + sizeof(Proof.PublicKey);
-    if (bNew) {
+    IFileManager &Files = IFileManager::Get();
+    if (Files.FileExists(*Profile)) {
+        if (Files.FileSize(*Profile) != ProfileBytes || !FFileHelper::LoadFileToArray(Data, *Profile) ||
+            Data.Num() != ProfileBytes || EC_KEY_oct2priv(Key.Get(), Data.GetData(), PrivateBytes) != 1 ||
+            !ReadGuestKey(Key.Get(), Data.GetData() + PrivateBytes, sizeof(Proof.PublicKey))) {
+            return {};
+        }
+    } else {
+        if (EC_KEY_generate_key(Key.Get()) != 1) return {};
         Data.SetNumUninitialized(ProfileBytes);
-        if (RAND_priv_bytes(Data.GetData(), SeedBytes) != 1) {
+        if (EC_KEY_priv2oct(Key.Get(), Data.GetData(), PrivateBytes) != PrivateBytes ||
+            EC_POINT_point2oct(EC_KEY_get0_group(Key.Get()), EC_KEY_get0_public_key(Key.Get()), POINT_CONVERSION_COMPRESSED,
+                               Data.GetData() + PrivateBytes, sizeof(Proof.PublicKey), nullptr) != sizeof(Proof.PublicKey) ||
+            !FFileHelper::SaveArrayToFile(Data, *Profile, &Files, FILEWRITE_NoReplaceExisting)) {
             return {};
         }
-    } else if (IFileManager::Get().FileSize(*Profile) != ProfileBytes ||
-               !FFileHelper::LoadFileToArray(Data, *Profile) || Data.Num() != ProfileBytes) {
+    }
+    FMemory::Memcpy(Proof.PublicKey, Data.GetData() + PrivateBytes, sizeof(Proof.PublicKey));
+    const FBlake3Hash Digest = FBlake3::HashBuffer(&Nonce, sizeof(Nonce));
+    unsigned int Length = 0;
+    if (ECDSA_sign(0, Digest.GetBytes(), sizeof(Digest.GetBytes()), Proof.Signature, &Length, Key.Get()) != 1) {
         return {};
     }
-
-    FGuestKey Key(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, Data.GetData(), SeedBytes));
-    size_t Size = sizeof(Proof.PublicKey);
-    if (!Key || EVP_PKEY_get_raw_public_key(Key.Get(), Proof.PublicKey, &Size) != 1 || Size != sizeof(Proof.PublicKey)) {
-        return {};
-    }
-    uint8 *Recorded = Data.GetData() + SeedBytes;
-    if (bNew) {
-        FMemory::Memcpy(Recorded, Proof.PublicKey, Size);
-        if (!FFileHelper::SaveArrayToFile(Data, *Profile, &IFileManager::Get(), FILEWRITE_NoReplaceExisting)) {
-            return {};
-        }
-    } else if (FMemory::Memcmp(Recorded, Proof.PublicKey, Size) != 0) {
-        return {};
-    }
-
-    FGuestContext Context(EVP_MD_CTX_new());
-    Size = sizeof(Proof.Signature);
-    if (!Context || EVP_DigestSignInit(Context.Get(), nullptr, nullptr, nullptr, Key.Get()) != 1 ||
-        EVP_DigestSign(Context.Get(), Proof.Signature, &Size, reinterpret_cast<const uint8 *>(&Nonce), sizeof(Nonce)) != 1 ||
-        Size != sizeof(Proof.Signature)) {
-        return {};
-    }
+    Proof.Length = static_cast<uint8>(Length);
     return Proof;
 }
 
 FGuid FMythicGuestProof::Verify(const FGuid &Nonce) const {
-    if (!Nonce.IsValid()) {
+    if (!Nonce.IsValid() || !Length || Length > sizeof(Signature)) {
         return {};
     }
-    FGuestKey Key(EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, PublicKey, sizeof(PublicKey)));
-    FGuestContext Context(EVP_MD_CTX_new());
-    if (!Key || !Context || EVP_DigestVerifyInit(Context.Get(), nullptr, nullptr, nullptr, Key.Get()) != 1 ||
-        EVP_DigestVerify(Context.Get(), Signature, sizeof(Signature),
-                         reinterpret_cast<const uint8 *>(&Nonce), sizeof(Nonce)) != 1) {
+    FGuestKey Key(EC_KEY_new_by_curve_name(NID_X9_62_prime256v1));
+    if (!Key || !ReadGuestKey(Key.Get(), PublicKey, sizeof(PublicKey))) {
+        return {};
+    }
+    const FBlake3Hash Digest = FBlake3::HashBuffer(&Nonce, sizeof(Nonce));
+    if (ECDSA_verify(0, Digest.GetBytes(), sizeof(Digest.GetBytes()), Signature, Length, Key.Get()) != 1) {
         return {};
     }
     return FGuid::NewGuidFromHash(FBlake3::HashBuffer(PublicKey, sizeof(PublicKey)));
