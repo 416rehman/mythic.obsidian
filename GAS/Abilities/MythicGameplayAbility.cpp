@@ -68,12 +68,14 @@ UMythicGameplayAbility::UMythicGameplayAbility(const FObjectInitializer &ObjectI
 }
 
 bool UMythicGameplayAbility::CanRemainGrantedWhilePooled() const {
-    // Triggers could react while parked. Charges and grant hooks belong to the current occupant.
+    // Strike slots block event triggers while parked. Owned-tag triggers and charges carry occupant state.
     if (IsActive() || bIsAbilityEnding || ActiveHarmScope || AreChargesEnabled()
-        || ActivationPolicy == EMythicAbilityActivationPolicy::OnSpawn || !AbilityTriggers.IsEmpty()) return false;
+        || ActivationPolicy == EMythicAbilityActivationPolicy::OnSpawn) return false;
     if (!bHasGrantHooks.IsSet()) {
         const auto *Type = GetClass();
-        bHasGrantHooks = Type->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAbilityAdded))
+        bHasGrantHooks = AbilityTriggers.ContainsByPredicate([](const FAbilityTriggerData &Trigger) {
+            return Trigger.TriggerSource != EGameplayAbilityTriggerSource::GameplayEvent;
+        }) || Type->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAbilityAdded))
             || Type->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAbilityRemoved))
             || Type->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAvatarSet));
     }

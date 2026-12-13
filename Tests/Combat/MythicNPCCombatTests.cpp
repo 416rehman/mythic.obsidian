@@ -356,6 +356,7 @@ bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("the same ability can also have a transient grant"), Temporary.IsValid() && Temporary != Handle)) return false;
     if (!TestTrue(TEXT("release preserves the body"), Living->ReleaseEmbodiedActor(Fighter, Body) && IsValid(Body))) return false;
     TestFalse(TEXT("the parked grant cannot attack"), Body->TryActivateAttack());
+    TestFalse(TEXT("GAS cannot activate a retained grant while parked"), ASC->TryActivateAbility(Handle, false));
     TestTrue(TEXT("all occupant effects are removed"), !Effects.IsEmpty() && ASC->GetActiveEffects(FGameplayEffectQuery()).IsEmpty());
     TestTrue(TEXT("only the permanent spec survives"), ASC->GetActivatableAbilities().Num() == 1
         && ASC->FindAbilitySpecFromHandle(Handle) && !ASC->FindAbilitySpecFromHandle(Temporary));

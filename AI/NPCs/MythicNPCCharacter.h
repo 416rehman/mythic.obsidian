@@ -575,7 +575,8 @@ public:
 
     bool HasStrikeSlot(const AActor *Target) const;
     bool AllowsAbility(FGameplayAbilitySpecHandle Handle) const {
-        return !AttackAbilityHandle.IsValid() || Handle != AttackAbilityHandle || HasStrikeSlot(EngagedTarget);
+        if (IsParkedInPool()) return false;
+        return Handle != AttackAbilityHandle || (bCombatInitialized && HasStrikeSlot(EngagedTarget));
     }
 
     virtual void InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole);
