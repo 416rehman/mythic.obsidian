@@ -248,8 +248,7 @@ void UMythicResourceISM::OnRegister() {
 bool UMythicResourceISM::IsNavigationRelevant() const {
     if (!Super::IsNavigationRelevant()) return false;
     // A visibility trace against foliage triangles does not mean a walking capsule can hit them.
-    const auto *Mesh = GetStaticMesh();
-    const UBodySetup *Body = Mesh ? Mesh->GetBodySetup() : nullptr;
+    const UBodySetup *Body = GetStaticMesh()->GetBodySetup();
     return Body && (Body->AggGeom.GetElementCount() > 0
         || Body->GetCollisionTraceFlag() == CTF_UseComplexAsSimple);
 }
