@@ -1986,6 +1986,11 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
 
     bool Preflight(FMemoryReader &Ar, FName &OutDiagnostic) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_PreflightSections);
+        if (Living.bReplacingCheckpoint) {
+            OutDiagnostic = TEXT("LivingWorldRestoreInProgress");
+            Ar.SetError();
+            return false;
+        }
         int32 Version = 0;
         Ar << Version;
         if (Ar.IsError() || Version != FSections::LivingWorldSaveVersion) {
@@ -2041,6 +2046,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicPartySubsystem::FCheckpoint Party;
     UMythicDesignerSpawnerRegistry::FCheckpoint Placements;
     const UMythicLivingWorldSubsystem &Living;
+    const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;
     FMythicWeatherSimulation::FCheckpoint Weather;
     FMythicPlayerResourceDeltas::FCheckpoint PlayerEconomy;
@@ -2053,7 +2059,7 @@ TSharedPtr<FMythicLivingWorldCapture> UMythicLivingWorldSubsystem::CaptureLiving
     check(IsInGameThread());
     UWorld *World = SimulationWorld.Get();
     const auto *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-    if (!Clock || !WeatherSimulation || World->GetNetMode() == NM_Client) {
+    if (bReplacingCheckpoint || !Clock || !WeatherSimulation || World->GetNetMode() == NM_Client) {
         return nullptr;
     }
     for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
@@ -2112,9 +2118,11 @@ TSharedPtr<UMythicLivingWorldSubsystem::FSaveFrame> UMythicLivingWorldSubsystem:
 bool UMythicLivingWorldSubsystem::InstallLivingWorld(FSaveFrame &Frame) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_Load);
     auto *Clock = SimulationWorld.IsValid() ? SimulationWorld->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-    if (!Clock || !WeatherSimulation || !Frame.bReady || &Frame.Living != this
-        || Frame.PreparedWorld != SimulationWorld || Frame.PreparedAt != GFrameCounter
+    if (bReplacingCheckpoint || !Clock || !WeatherSimulation || !Frame.bReady || &Frame.Living != this
+        || Frame.PreparedWorld != SimulationWorld || Frame.PreparedAt != GFrameCounter || Frame.PreparedRun != SimulationRun
         || !PersistentNPCRegistry->CanReplaceCheckpoint()) return false;
+    // Stopping the worker retires every other frame from this run before callbacks can start a new one.
+    TGuardValue<bool> Replacing(bReplacingCheckpoint, true);
     Frame.bReady = false;
     const bool bRestartSimulation = SimThread.IsValid() && SimThread->IsRunning();
     StopSimulation();

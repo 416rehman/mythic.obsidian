@@ -401,6 +401,7 @@ private:
     TUniquePtr<FMythicWorldSimThread> SimThread;
     uint64 SimulationDeadline = 0;
     uint64 SimulationRun = 0;
+    bool bReplacingCheckpoint = false;
     TOptional<FSimulationEpoch> TravelEpoch;
 
     UPROPERTY()

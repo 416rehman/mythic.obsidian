@@ -192,12 +192,17 @@ bool FMythicLivingWorldSectionRoundTrip::RunTest(const FString &Parameters) {
     TestTrue(TEXT("the complete checkpoint restores pause"), Checkpoint.Clock->IsPaused());
 
     auto Prepared = Checkpoint.Living->PrepareLivingWorld(Checkpoint.Bytes, Diagnostic);
-    if (!TestTrue(TEXT("the complete world stages before publication"), Prepared.IsValid())) return false;
+    auto Sibling = Checkpoint.Living->PrepareLivingWorld(Checkpoint.Bytes, Diagnostic);
+    if (!TestTrue(TEXT("the complete world stages before publication"), Prepared.IsValid() && Sibling.IsValid())) return false;
     Checkpoint.Bytes.Reset();
     Checkpoint.Clock->Restore(LiveTime, false);
     TestTrue(TEXT("publication needs no original bytes"), Checkpoint.Living->InstallLivingWorld(*Prepared));
     TestEqual(TEXT("the staged Clock installs exactly once"), Checkpoint.Clock->GetWorldTime(), SavedTime);
     TestFalse(TEXT("a consumed plan cannot reapply its receipts"), Checkpoint.Living->InstallLivingWorld(*Prepared));
+    Checkpoint.Clock->Restore(LiveTime, false);
+    TestFalse(TEXT("a second plan from the previous run cannot replay receipts in the same frame"),
+              Checkpoint.Living->InstallLivingWorld(*Sibling));
+    TestEqual(TEXT("a superseded plan cannot rewind the new run"), Checkpoint.Clock->GetWorldTime(), LiveTime);
     return true;
 }
 #endif
