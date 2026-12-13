@@ -48,7 +48,8 @@ void CheckItemFrame(FAutomationTestBase &Test, AMythicWorldItem &Source, AMythic
 }
 
 void CheckRuntimeKey(FAutomationTestBase &Test, AMythicWorldItem &Source, AMythicWorldItem &Other,
-                     UMythicLootManagerSubsystem &Loot, AController &Recipient, UMythicClockSubsystem &Clock) {
+                     UMythicLootManagerSubsystem &Loot, AController &Recipient, UMythicClockSubsystem &Clock,
+                     TWeakObjectPtr<AMythicWorldItem> &Pending) {
     auto *World = Source.GetWorld();
     const auto Key = Source.GetSaveableActorId();
     const auto ItemGuid = Source.ItemInstance->GetItemInstanceGuid();
@@ -97,11 +98,7 @@ void CheckRuntimeKey(FAutomationTestBase &Test, AMythicWorldItem &Source, AMythi
     World->Tick(LEVELTICK_All, 0.0f);
     Test.TestTrue(TEXT("paused deadlines wait"), Restored->bOnlyRelevantToOwner);
     Clock.SetPaused(false);
-    World->Tick(LEVELTICK_All, 0.0f);
-    Test.TestTrue(TEXT("the saved deadline opens the drop"), !Restored->bOnlyRelevantToOwner
-                  && !Restored->GetTargetRecipient() && Restored->AllowsRecipient(nullptr));
-    Loot.UpdateRecipient(Recipient, true);
-    Test.TestFalse(TEXT("a later login cannot reclaim an expired entitlement"), Restored->bOnlyRelevantToOwner);
+    Pending = Restored;
 }
 
 class FWaitForWorldItemData final : public IAutomationLatentCommand {
@@ -109,6 +106,21 @@ class FWaitForWorldItemData final : public IAutomationLatentCommand {
     TStrongObjectPtr<UGameInstance> Game;
     double Deadline = FPlatformTime::Seconds() + 20;
     bool bCheckRuntime;
+    TWeakObjectPtr<AMythicWorldItem> Pending;
+    TWeakObjectPtr<AController> Recipient;
+
+    bool CheckRelease() {
+        // The simulation must accept earlier steps before Clock can dispatch the saved deadline.
+        Game->GetWorld()->Tick(LEVELTICK_All, 0.f);
+        auto *Drop = Pending.Get();
+        if (!Test.TestTrue(TEXT("the drop and recipient survive catch-up"), Drop && Recipient.IsValid())) return true;
+        if (Drop->bOnlyRelevantToOwner && FPlatformTime::Seconds() < Deadline) return false;
+        Test.TestTrue(TEXT("the saved deadline opens the drop"), !Drop->bOnlyRelevantToOwner
+                      && !Drop->GetTargetRecipient() && Drop->AllowsRecipient(nullptr));
+        Game->GetSubsystem<UMythicLootManagerSubsystem>()->UpdateRecipient(*Recipient.Get(), true);
+        Test.TestFalse(TEXT("a later login cannot reclaim an expired entitlement"), Drop->bOnlyRelevantToOwner);
+        return true;
+    }
 
     void Exercise() {
         UWorld *World = Game->GetWorld();
@@ -132,8 +144,26 @@ class FWaitForWorldItemData final : public IAutomationLatentCommand {
         auto *Source = Loot->CreateAndSpawn(Definition, FVector::ForwardVector, Controller, 1, 1, 0);
         auto *Other = Loot->CreateAndSpawn(Definition, FVector::RightVector, nullptr, 1, 1, 0);
         if (!Test.TestTrue(TEXT("the real factory issued a private and a public drop"), Source && Other)) return;
-        if (bCheckRuntime) CheckRuntimeKey(Test, *Source, *Other, *Loot, *Controller, *Clock);
-        else CheckItemFrame(Test, *Source, *Other);
+        if (bCheckRuntime) {
+            Recipient = Controller;
+            CheckRuntimeKey(Test, *Source, *Other, *Loot, *Controller, *Clock, Pending);
+        } else {
+            CheckItemFrame(Test, *Source, *Other);
+        }
+    }
+
+    bool StartWhenReady() {
+        auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
+        auto *Catalog = Game->GetSubsystem<UItemizationSubsystem>();
+        if (Registry && Registry->IsActiveRulesetReady() && Catalog && Catalog->AreItemCreationClosuresPrewarmed()) {
+            Exercise();
+            if (!Pending.IsExplicitlyNull()) return false;
+        } else if (FPlatformTime::Seconds() < Deadline) {
+            return false;
+        } else {
+            Test.AddError(TEXT("the shipped itemization ruleset did not become ready"));
+        }
+        return true;
     }
 
 public:
@@ -143,15 +173,8 @@ public:
     }
 
     virtual bool Update() override {
-        auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
-        auto *Catalog = Game->GetSubsystem<UItemizationSubsystem>();
-        if (Registry && Registry->IsActiveRulesetReady() && Catalog && Catalog->AreItemCreationClosuresPrewarmed()) {
-            Exercise();
-        } else if (FPlatformTime::Seconds() < Deadline) {
-            return false;
-        } else {
-            Test.AddError(TEXT("the shipped itemization ruleset did not become ready"));
-        }
+        const bool bFinished = Pending.IsExplicitlyNull() ? StartWhenReady() : CheckRelease();
+        if (!bFinished) return false;
         DestroyOwnedAbilityTestWorld(Game.Get());
         return true;
     }
