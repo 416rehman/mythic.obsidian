@@ -197,7 +197,7 @@ public:
     static int32 LevelFromUses(const TArray<int32> &Thresholds, float TailGrowth, int32 Ceiling, int64 Uses);
 
     // Authority-only. Restores persisted skill state and re-grants each restored skill's ability.
-    void RestoreSkills(const TArray<TSoftObjectPtr<UMythicSkillDefinition>> &SavedSkills, int32 SavedUnlockedSlots);
+    void RestoreSkills(TArray<TSoftObjectPtr<UMythicSkillDefinition>> SavedSkills);
 
     // Authority-only. Restores practice, levels and active modifiers, re-running every gate the live verbs run —
     // inert, capacity and cost alike — so a save that predates a content or ceiling change loads the part of itself

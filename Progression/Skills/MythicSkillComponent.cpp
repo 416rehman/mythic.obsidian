@@ -449,7 +449,7 @@ void UMythicSkillComponent::HandleDeferredCatalogueReady() {
     // Multicast callback order is unspecified. All three parts materialize in one explicit dependency order.
     if (bPendingProgressMaterialization) { bPendingProgressMaterialization=false; RestoreSkillProgress({},ModifierCapacity); }
     if (bPendingCooldownMaterialization) { bPendingCooldownMaterialization=false; RestoreAbilityCooldowns(CaptureAbilityCooldowns()); }
-    if (bHasPendingEquippedRestore) { auto Deferred=PendingEquippedSkills; RestoreSkills(Deferred,UnlockedSlots); }
+    if (bHasPendingEquippedRestore) RestoreSkills(MoveTemp(PendingEquippedSkills));
     --PendingRestoreLoads; Changed();
 }
 void UMythicSkillComponent::RestoreSkillProgress(const TArray<FMythicSkillProgress>& Saved,int32 Capacity) {
@@ -500,9 +500,11 @@ void UMythicSkillComponent::RestoreSkillProgress(const TArray<FMythicSkillProgre
     }
     Progress.MarkArrayDirty(); Changed();
 }
-void UMythicSkillComponent::RestoreSkills(const TArray<TSoftObjectPtr<UMythicSkillDefinition>>& Saved,int32 Slots) {
+void UMythicSkillComponent::RestoreSkills(TArray<TSoftObjectPtr<UMythicSkillDefinition>> Saved) {
     if (!GetOwner() || !GetOwner()->HasAuthority()) return;
-    PendingEquippedSkills=Saved; PendingEquippedSkills.SetNum(SlotCount); bHasPendingEquippedRestore=true;
+    PendingEquippedSkills = MoveTemp(Saved);
+    PendingEquippedSkills.SetNum(SlotCount, EAllowShrinking::No);
+    bHasPendingEquippedRestore = true;
     auto* Catalog = GetCatalog();
     if (Catalog && !Catalog->IsReady()) {
         UnlockedSlots=SlotCount; bStateReady=false;
@@ -511,19 +513,23 @@ void UMythicSkillComponent::RestoreSkills(const TArray<TSoftObjectPtr<UMythicSki
     }
     ++ServerActionSerial; const uint32 Serial = ++RestoreGeneration;
     UnlockedSlots = SlotCount; SizeSlots();
-    for (int32 i=0;i<SlotCount;++i) { ClearSlotAbility(i); EquippedSkills[i].Reset(); }
+    for (int32 i = 0; i < SlotCount; ++i) {
+        ClearSlotAbility(i);
+        if (Serial != RestoreGeneration) return;
+        EquippedSkills[i].Reset();
+    }
     TArray<FSoftObjectPath> Classes;
     TArray<TObjectPtr<UMythicSkillDefinition>> Definitions;
     Definitions.SetNum(SlotCount);
-    for (int32 i=0;i<FMath::Min(Saved.Num(),GetUnlockedSlots());++i) {
-        auto* Skill = Catalog ? Catalog->Find(Saved[i].ToSoftObjectPath()) : nullptr;
+    for (int32 i = 0; i < SlotCount; ++i) {
+        auto* Skill = Catalog ? Catalog->Find(PendingEquippedSkills[i].ToSoftObjectPath()) : nullptr;
         if (!Skill || !IsSkillUnlocked(Skill) || !Skill->HasPayload() || !GetSlotInputTag(i).IsValid() || Definitions.Contains(Skill)) continue;
         Definitions[i]=Skill;
         if (!Skill->RuntimeAbility.IsNull()) Classes.AddUnique(Skill->RuntimeAbility.ToSoftObjectPath());
     }
     ++PendingRestoreLoads;
     bStateReady=false;
-    UMythicAssetManager::LoadAsync(this,Classes,[this,Definitions,Serial](const TArray<UObject*>&) {
+    UMythicAssetManager::LoadAsync(this,Classes,[this, Definitions = MoveTemp(Definitions), Serial](const TArray<UObject*>&) {
         --PendingRestoreLoads;
         if (Serial != RestoreGeneration) { Changed(); return; }
         for (int32 i=0;i<SlotCount;++i) if (Definitions[i]) {

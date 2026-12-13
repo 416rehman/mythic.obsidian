@@ -58,8 +58,8 @@ bool FMythicFourSkillGrantRestore::RunTest(const FString&) {
     Verify();
     Skills->ServerEquipSkill(2,Saved[0].Get());
     TestTrue(TEXT("duplicate Q into R cannot displace R"),Skills->GetSkillInSlot(2)==Saved[2].Get());
-    Skills->RestoreSkills(Saved,4); Skills->SetRestoring(false); Verify();
-    Skills->RestoreSkills(Saved,4); Skills->SetRestoring(false); Verify();
+    Skills->RestoreSkills(Saved); Skills->SetRestoring(false); Verify();
+    Skills->RestoreSkills(Saved); Skills->SetRestoring(false); Verify();
     Skills->GrantSlot(); TestEqual(TEXT("legacy reward cannot grow a fifth slot"),Skills->GetUnlockedSlots(),4);
     return true;
 }

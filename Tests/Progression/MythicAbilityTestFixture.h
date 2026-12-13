@@ -45,7 +45,7 @@ inline void InitializeAbilityTestPlayer(AMythicPlayerState* Player,bool bResetCa
     ASC->InitAbilityActorInfo(Player,Player);
     auto* Skills=Player->GetSkillComponent();
     if (bResetCatalogue) FMythicAbilityCatalogTestAccess::Reset(Skills->GetCatalog());
-    Skills->RestoreSkills({},1); Skills->SetRestoring(false);
+    Skills->RestoreSkills({}); Skills->SetRestoring(false);
 }
 inline void RegisterAbilityTestDefinition(UMythicSkillComponent* Skills,UMythicSkillDefinition* Definition,bool bLearn=true,bool bLegacyProgression=true) {
     // Existing point/capacity regressions explicitly exercise the legacy compatibility contract.

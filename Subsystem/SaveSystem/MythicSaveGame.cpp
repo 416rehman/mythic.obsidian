@@ -75,7 +75,6 @@ UMythicSaveGame *UMythicSaveGame::ReadFrame(const TArray<uint8> &Bytes) {
 
 void UMythicSaveGame::FixupData() {
     if (CharacterData.DataVersion == CurrentCharacterSaveVersion) {
-        CharacterData.UnlockedSkillSlots = UMythicSkillComponent::SlotCount;
         CharacterData.EquippedSkills.SetNum(UMythicSkillComponent::SlotCount);
     }
 }

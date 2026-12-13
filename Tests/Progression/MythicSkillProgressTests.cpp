@@ -438,7 +438,7 @@ bool FMythicSkillProgressRoundTripTest::RunTest(const FString &Parameters) {
     Skills->RestoreSkillProgress(Data.SkillProgress,Data.SkillModifierCapacity);
     TArray<TSoftObjectPtr<UMythicSkillDefinition>> RestoredSlots;
     for (const auto& Path:Data.EquippedSkills) RestoredSlots.Add(TSoftObjectPtr<UMythicSkillDefinition>(Path));
-    Skills->RestoreSkills(RestoredSlots,Data.UnlockedSkillSlots);
+    Skills->RestoreSkills(RestoredSlots);
     Skills->SetRestoring(false);
     Skills->RestoreSkillProgress(Data.SkillProgress,Data.SkillModifierCapacity);
 

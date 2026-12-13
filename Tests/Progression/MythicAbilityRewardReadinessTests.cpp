@@ -29,7 +29,7 @@ bool FAbilityRewardReadinessTest::RunTest(const FString&) {
     TestFalse(TEXT("unconfigured reward cannot use pending intake to bypass catalogue membership"),Reward->Give(Context));
     FMythicSkillProgress Saved; Saved.Skill=B; Saved.bLearned=false; Saved.ActiveModifierIds={B->Modifiers[0].ModifierId}; Saved.Uses=19; Saved.Level=2;
     Skills->RestoreSkillProgress({Saved},2);
-    Skills->RestoreSkills({B,A},2);
+    Skills->RestoreSkills({B,A});
     FMythicAbilityCooldownSave Debt; Debt.Skill=FSoftObjectPath(B); Debt.RemainingSeconds=20;
     Skills->RestoreAbilityCooldowns({Debt});
     Reward->SkillDefinition=B;
@@ -47,7 +47,7 @@ bool FAbilityRewardReadinessTest::RunTest(const FString&) {
     auto* Reloaded=Game->GetWorld()->SpawnActor<AMythicPlayerState>();
     InitializeAbilityTestPlayer(Reloaded,false);
     auto* ReloadSkills=Reloaded->GetSkillComponent();
-    ReloadSkills->RestoreSkillProgress(EarlySave,2); ReloadSkills->RestoreSkills(EarlySlots,2); ReloadSkills->RestoreAbilityCooldowns(EarlyDebt);
+    ReloadSkills->RestoreSkillProgress(EarlySave,2); ReloadSkills->RestoreSkills(EarlySlots); ReloadSkills->RestoreAbilityCooldowns(EarlyDebt);
     TestEqual(TEXT("an immediate second save before readiness still retains both learned rows"),ReloadSkills->GetSkillProgress().Num(),2);
     FMythicAbilityCatalogTestAccess::Complete(Catalog,{A,B});
     Skills->SetRestoring(false); ReloadSkills->SetRestoring(false);

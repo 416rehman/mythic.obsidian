@@ -651,7 +651,6 @@ bool FMythicSkillSaveFieldsTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    TestEqual(TEXT("the save carries the open slot count"), Data.UnlockedSkillSlots, Skills->GetUnlockedSlots());
     if (!TestEqual(TEXT("the save carries one entry per slot"), Data.EquippedSkills.Num(),
                    Skills->GetEquippedSkills().Num())) {
         return false;
@@ -705,8 +704,6 @@ bool FMythicSkillRestoreTest::RunTest(const FString &Parameters) {
     UMythicSkillDefinition *Deeded = MakeSkillDef(Skills,EarnedDeed);
     UMythicSkillDefinition *Lost = MakeSkillDef(Skills,UnearnedDeed);
 
-    // The save as it comes off disk: a bound skill, a skill whose deed this character no longer has, and a slot count
-    // from a character who was later given a smaller ceiling.
     TArray<TSoftObjectPtr<UMythicSkillDefinition>> Saved;
     Saved.Add(Deeded);
     Saved.Add(Lost);
@@ -714,9 +711,9 @@ bool FMythicSkillRestoreTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    Skills->RestoreSkills(Saved, Ceiling + 5);
+    Skills->RestoreSkills(Saved);
 
-    TestEqual(TEXT("a saved count above the ceiling is clamped to it"), RawUnlockedSkillSlots(Skills), Ceiling);
+    TestEqual(TEXT("a shorter save leaves all slots open"), RawUnlockedSkillSlots(Skills), Ceiling);
     TestEqual(TEXT("the slot bar is sized to the ceiling"), Skills->GetEquippedSkills().Num(), Ceiling);
     TestTrue(TEXT("the bound skill comes back to its slot"), Skills->GetSkillInSlot(0) == Deeded);
     TestEqual(TEXT("and its ability is granted again"), CountGrantedSkillSpecs(Fixture.ASC, Deeded), 1);
@@ -739,14 +736,13 @@ bool FMythicSkillRestoreTest::RunTest(const FString &Parameters) {
     TArray<TSoftObjectPtr<UMythicSkillDefinition>> Reloaded;
     Reloaded.AddDefaulted();
     Reloaded.Add(Deeded);
-    Skills->RestoreSkills(Reloaded, 2);
+    Skills->RestoreSkills(Reloaded);
 
-    TestEqual(TEXT("a legacy saved count migrates to four available sockets"), RawUnlockedSkillSlots(Skills), UMythicSkillComponent::SlotCount);
+    TestEqual(TEXT("reloading preserves the full bar"), RawUnlockedSkillSlots(Skills), UMythicSkillComponent::SlotCount);
     TestNull(TEXT("an empty slot stays empty"), Skills->GetSkillInSlot(0));
     TestTrue(TEXT("the skill is bound at the slot it was saved in"), Skills->GetSkillInSlot(1) == Deeded);
     TestEqual(TEXT("its ability is still granted exactly once"), CountGrantedSkillSpecs(Fixture.ASC, Deeded), 1);
 
-    // The restored count is what the player grows from; a later unlock adds to it.
     Skills->MaxSlots = Ceiling + 1;
     Skills->GrantSlot();
     TestEqual(TEXT("even stale configuration cannot create a fifth ability slot"), Skills->GetUnlockedSlots(), UMythicSkillComponent::SlotCount);
@@ -764,10 +760,9 @@ bool FMythicSkillSaveFixupTest::RunTest(const FString &Parameters) {
         FSoftObjectPath(TEXT("/Game/Test/R.R")), FSoftObjectPath(TEXT("/Game/Test/T.T"))};
     UMythicSaveGame *Current = NewObject<UMythicSaveGame>();
     Current->CharacterData.DataVersion = CurrentCharacterSaveVersion;
-    Current->CharacterData.UnlockedSkillSlots = 1;
     Current->CharacterData.EquippedSkills = Assigned;
     Current->FixupData();
-    TestEqual(TEXT("current saves normalize malformed slot counts"), Current->CharacterData.UnlockedSkillSlots,
+    TestEqual(TEXT("the bar sizes from the skill component"), Current->CharacterData.EquippedSkills.Num(),
               UMythicSkillComponent::SlotCount);
     TestTrue(TEXT("assigned slots keep their positions"), Current->CharacterData.EquippedSkills == Assigned);
     Current->FixupData();

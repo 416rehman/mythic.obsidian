@@ -188,12 +188,11 @@ bool FSerializedCharacterData::Serialize(AActor *SourceActor, FSerializedCharact
             for (const TSoftObjectPtr<UMythicSkillDefinition> &Skill : SkillComp->GetEquippedSkillsForSave()) {
                 OutData.EquippedSkills.Add(Skill.ToSoftObjectPath());
             }
-            OutData.UnlockedSkillSlots = SkillComp->GetUnlockedSlots();
             OutData.SkillProgress = SkillComp->GetSkillProgress();
             OutData.AbilityCooldowns = SkillComp->CaptureAbilityCooldowns();
             OutData.SkillModifierCapacity = SkillComp->GetModifierCapacity();
-            UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Serialized %d skill slots (%d open), %d levelled skills (%d modifiers at once)"),
-                   OutData.EquippedSkills.Num(), OutData.UnlockedSkillSlots, OutData.SkillProgress.Num(),
+            UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Serialized %d skill slots, %d levelled skills (%d modifiers at once)"),
+                   OutData.EquippedSkills.Num(), OutData.SkillProgress.Num(),
                    OutData.SkillModifierCapacity);
         }
 
@@ -571,10 +570,7 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
             for (const FSoftObjectPath &SkillPath : InData.EquippedSkills) {
                 SavedSkills.Emplace(SkillPath);
             }
-            SavedSkills.SetNum(UMythicSkillComponent::SlotCount);
-            SkillComp->RestoreSkills(SavedSkills, UMythicSkillComponent::SlotCount);
-            UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Deserialize: Restored %d skill slots (%d open)"),
-                   InData.EquippedSkills.Num(), InData.UnlockedSkillSlots);
+            SkillComp->RestoreSkills(MoveTemp(SavedSkills));
         }
 
         if (SkillComp) SkillComp->SetRestoring(false);

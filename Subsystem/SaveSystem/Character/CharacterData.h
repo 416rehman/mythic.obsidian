@@ -29,7 +29,7 @@ class AMythicPlayerState;
  * Bump on any change to the character save format. Nothing is migrated: a save of an older version is replaced by a new
  * character, and a newer version is refused and left on disk for the build that wrote it.
  */
-constexpr int32 CurrentCharacterSaveVersion = 25;
+constexpr int32 CurrentCharacterSaveVersion = 26;
 
 USTRUCT(BlueprintType)
 struct FSerializedCharacterData {
@@ -211,16 +211,9 @@ struct FSerializedCharacterData {
     UPROPERTY(BlueprintReadWrite)
     TArray<FMythicRuneRollSet> RuneRolls;
 
-    // Per-player SKILL SLOTS â€” the skill bound to each slot (definition soft path; a null entry is an empty slot, so
-    // the array index is the slot index) plus how many slots are open. Persists UMythicSkillComponent, whose SaveGame
-    // flags are inert here for the same reason the rune ones are. Restored via RestoreSkills, which re-grants each
-    // skill's ability under that slot's input tag â€” restoring the array alone would leave filled slots whose keys do
-    // nothing.
+    // Empty paths preserve positions. The skill component owns the bar size and re-grants each binding.
     UPROPERTY(BlueprintReadWrite)
     TArray<FSoftObjectPath> EquippedSkills;
-
-    UPROPERTY(BlueprintReadWrite)
-    int32 UnlockedSkillSlots = 0;
 
     UPROPERTY(BlueprintReadWrite) FMythicQuickUseKey SelectedHealingItem;
     UPROPERTY(BlueprintReadWrite) FMythicQuickUseKey SelectedUtilityItem;
