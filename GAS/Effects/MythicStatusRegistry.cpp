@@ -18,10 +18,13 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Abilities/MythicAbilityRollSource.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Executions/MythicCombatIncident.h"
+#include "GAS/Executions/MythicDamageApplication.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -429,6 +432,30 @@ UAbilitySystemComponent *UMythicStatusRegistry::ResolveStatusEffectSourceASC(AAc
     return UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(GameState);
 }
 
+bool UMythicStatusRegistry::PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target, float &Period) {
+    const UGameplayEffect *Effect = Spec.Def.Get();
+    Period = Spec.GetPeriod();
+    if (!Effect || !FMath::IsFinite(Period) || Period < 0.f) return false;
+    const bool bPulse = Effect->Executions.Num() == 1
+        && Effect->Executions[0].CalculationClass == UMythicStatusDamage::StaticClass();
+    if (Period == UGameplayEffect::NO_PERIOD) {
+        return !bPulse && !Effect->Modifiers.ContainsByPredicate([](const FGameplayModifierInfo &Modifier) {
+            return Modifier.Attribute == UMythicAttributeSet_Life::GetDamageAttribute();
+        });
+    }
+
+    // With no GAS period, a Damage modifier would change the target continuously.
+    if (!bPulse || !Effect->Modifiers.IsEmpty() || Effect->DurationPolicy != EGameplayEffectDurationType::HasDuration
+        || Effect->bExecutePeriodicEffectOnApplication || Effect->StackPeriodResetPolicy != EGameplayEffectStackingPeriodPolicy::NeverReset
+        || Effect->PeriodicInhibitionPolicy != EGameplayEffectPeriodInhibitionRemovedPolicy::NeverReset
+        || !Target.IsA<UMythicAbilitySystemComponent>() || !UWorld::GetSubsystem<UMythicClockSubsystem>(Target.GetWorld())) {
+        UE_LOG(Myth, Error, TEXT("StatusRegistry: %s needs a finite, deferred MythicStatusDamage execution on a Mythic ASC."), *Effect->GetName());
+        return false;
+    }
+    Spec.Period = UGameplayEffect::NO_PERIOD;
+    return true;
+}
+
 bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
                                                AActor *Causer, float DurationOverride, const FGameplayEffectContextHandle &SourceContext,
                                                const UMythicGameplayAbility *Ability, const MythicCombat::FHitRollKey &RollKey) {
@@ -466,6 +493,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         return false;
     }
     Mythic->DamageOrigin = EMythicDamageOrigin::Periodic;
+    Mythic->SetStatusDefinition(Definition);
     Mythic->SourceRolls = RollKey;
     if (const auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(SourceContext)) {
         Mythic->SourceActivationId = Parent->SourceActivationId;
@@ -502,9 +530,8 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     }
 
     const UGameplayEffect *EffectCDO = Spec.Data->Def.Get();
-    if (!EffectCDO) {
-        return false;
-    }
+    float Period = 0.f;
+    if (!PrepareStatusPeriod(*Spec.Data, *TargetASC, Period)) return false;
     if (EffectCDO->GetStackingType() == EGameplayEffectStackingType::AggregateBySource
         && EffectCDO->bFactorInStackCount) {
         UE_LOG(Myth, Error,
@@ -601,6 +628,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         }
         return false;
     }
+    if (Period > 0.f) CastChecked<UMythicAbilitySystemComponent>(TargetASC)->TrackStatusPulse(AppliedHandle, Period, Period);
     RunReaction();
     FGameplayEventData ApplyEvent; ApplyEvent.EventTag=TAG_Event_ApplyStatus; ApplyEvent.Instigator=Instigator;
     ApplyEvent.Target=TargetASC->GetAvatarActor(); ApplyEvent.EventMagnitude=1; ApplyEvent.OptionalObject=Definition; ApplyEvent.ContextHandle=Context;

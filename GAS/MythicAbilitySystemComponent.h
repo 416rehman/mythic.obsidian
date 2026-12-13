@@ -41,6 +41,8 @@ public:
     FMythicAbilityMovement OnAbilityMovementEnded;
     /** Invalidates exact status reservations before canonical applications can invoke GAS callbacks. */
     FMythicStatusGroupWillApply OnStatusGroupWillApply;
+    void TrackStatusPulse(FActiveGameplayEffectHandle Handle, double Period, double FirstDelay);
+    bool GetStatusPhase(FActiveGameplayEffectHandle Handle, double Now, double &SecondsUntilPulse) const;
     /** Local projection invalidation after avatar, grant/removal or input suppression changes. No replicated loadout. */
     FSimpleMulticastDelegate OnAbilityProjectionChanged;
     bool CanAcceptAbilityInput() const;
@@ -125,6 +127,20 @@ public:
 
     UFUNCTION(Client, Unreliable, Category = "GameplayCue")
     void Client_ExecuteGameplayCue(FGameplayTag CueTag, FGameplayCueParameters Parameters);
+
+private:
+    struct FStatusPulse {
+        FActiveGameplayEffectHandle Handle;
+        double Period;
+        double Next;
+        double Ends;
+    };
+    TArray<FStatusPulse> StatusPulses;
+    uint64 StatusDeadlineHandle = 0;
+    double StatusDeadline = 0.;
+    void ArmStatusDeadline(double Due);
+    void ProcessStatusPulses();
+    void OnPulseRemoved(const FGameplayEffectRemovalInfo &Info, FActiveGameplayEffectHandle Handle);
 
 protected:
     struct FOwnedShield {

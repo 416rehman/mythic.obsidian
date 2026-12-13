@@ -573,10 +573,12 @@ bool UMythicAttributeSet_Life::ShouldRouteResolvedCombatTextToTarget(const bool 
 
 const UMythicStatusEffectDefinition *UMythicAttributeSet_Life::ResolvePeriodicStatusDefinition(
     const float Period, const FGameplayEffectContextHandle &Context) {
-    if (!FMath::IsFinite(Period) || Period <= 0.0f || !Context.IsValid()) {
-        return nullptr;
-    }
-    return Cast<UMythicStatusEffectDefinition>(Context.GetSourceObject());
+    if (!FMath::IsFinite(Period) || Period < 0.f || !Context.IsValid()) return nullptr;
+    const auto *Definition = Cast<UMythicStatusEffectDefinition>(Context.GetSourceObject());
+    if (Period > 0.f) return Definition;
+    const auto *Mythic = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+    return Mythic && Mythic->DamageOrigin == EMythicDamageOrigin::Periodic && Mythic->GetStatusDefinition() == Definition
+        ? Definition : nullptr;
 }
 
 EMythicLethalOutcome UMythicAttributeSet_Life::ResolveLethalOutcome(const bool bWouldBeLethal, const bool bCoopDownStateEnabled,

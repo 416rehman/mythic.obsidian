@@ -142,6 +142,7 @@ public:
 private:
     void EnsureIndexed() const { if (!bIndexed) { const_cast<UMythicStatusRegistry *>(this)->BuildIndex(); } }
     void BuildIndex();
+    static bool PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target, float &Period);
 
     bool bIndexed = false;
 

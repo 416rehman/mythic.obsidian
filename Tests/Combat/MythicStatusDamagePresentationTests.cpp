@@ -12,6 +12,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Tests/Combat/MythicStatusDamagePresentationTestTypes.h"
@@ -334,6 +335,8 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
         return false;
     }
 
+    TestTrue(TEXT("GAS owns duration and has no periodic engine timer"),
+             ActiveBurn->GetPeriod() == UGameplayEffect::NO_PERIOD && !ActiveBurn->PeriodHandle.IsValid());
     const FGameplayEffectContextHandle &Context = ActiveBurn->Spec.GetEffectContext();
     TestTrue(TEXT("the applied spec retains the exact Burn definition as SourceObject"),
              Context.GetSourceObject() == Burn);
@@ -599,6 +602,9 @@ bool FMythicStatusDamageContentContractTest::RunTest(const FString &Parameters) 
         const float Period = Effect->Period.GetValueAtLevel(1.0f);
         TestTrue(*FString::Printf(TEXT("%s has a finite positive tick period"), StatusName),
                  FMath::IsFinite(Period) && Period > 0.0f);
+        TestTrue(*FString::Printf(TEXT("%s has one status execution and no ongoing damage modifier"), StatusName),
+                 Effect->Modifiers.IsEmpty() && Effect->Executions.Num() == 1
+                 && Effect->Executions[0].CalculationClass == UMythicStatusDamage::StaticClass());
         TestFalse(*FString::Printf(TEXT("%s does not tick immediately on application"), StatusName),
                   Effect->bExecutePeriodicEffectOnApplication);
         TestTrue(*FString::Printf(TEXT("%s stacks independently for each source"), StatusName),

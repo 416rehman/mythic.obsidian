@@ -53,9 +53,8 @@ bool FMythicStatusEffectTest::RunTest(const FString &Parameters) {
                 TestTrue(*FString::Printf(TEXT("%s lasts a non-zero time"), *Label), DurationSeconds > 0.0f);
             }
 
-            // A damage-over-time needs a tick, or the modifier lands once and the status is a flat hit wearing a timer.
-            if (Effect->Modifiers.Num() > 0) {
-                TestTrue(*FString::Printf(TEXT("%s ticks, since it modifies an attribute over time"), *Label),
+            if (!Effect->Executions.IsEmpty()) {
+                TestTrue(*FString::Printf(TEXT("%s authors its tick period for the status registry"), *Label),
                          Effect->Period.GetValueAtLevel(0.0f) > 0.0f);
                 TestFalse(*FString::Printf(TEXT("%s does not tick on application, so the first tick is a beat later"), *Label),
                           Effect->bExecutePeriodicEffectOnApplication);

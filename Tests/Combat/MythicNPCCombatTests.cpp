@@ -16,6 +16,9 @@
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/Effects/MythicRestoreCondition.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
@@ -460,6 +463,71 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
     TestEqual(TEXT("strain advances on Clock time"), Living->ReadRecentEncounterStrain(*Restored), ExpectedStrain, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("buildup decays without a second proc"), ASC->GetSet<UMythicAttributeSet_Defense>()->GetPoisonBuildup(), ExpectedPoison, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("restoring a wound does not deal another hit"), Hits, 0);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusClockTest, "Mythic.Values.Status.ClockExecutesGAS",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusClockTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
+    if (!Clock || !Poison || !Poison->EffectToApply) return false;
+    const auto *Effect = Poison->EffectToApply.GetDefaultObject();
+    const double Period = Effect->Period.GetValueAtLevel(1.f);
+    if (!TestTrue(TEXT("the shipped poison can stack before its first tick"), Period > 0. && Effect->StackLimitCount > 1)) return false;
+    Clock->SetPaused(true);
+    const double Start = Clock->GetWorldTime();
+    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    auto *Target = Fixture.Acquire(Fighter);
+    auto *Source = Fixture.Acquire(Rival);
+    if (!Fixture.Living->ActivateEmbodiedActor(Fighter, Target) || !Fixture.Living->ActivateEmbodiedActor(Rival, Source)) return false;
+    auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Target->GetAbilitySystemComponent());
+    auto *Attacker = Source->GetAbilitySystemComponent();
+    const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>();
+    const float Before = Life->GetHealth();
+    if (!Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
+    const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
+    const auto Groups = ASC->GetActiveEffects(Query);
+    if (!TestEqual(TEXT("one active poison"), Groups.Num(), 1)) return false;
+    const auto Group = Groups[0];
+
+    int32 Received = 0;
+    int32 Sent = 0;
+    const auto OnTarget = ASC->OnPeriodicGameplayEffectExecuteDelegateOnSelf.AddLambda(
+        [&](UAbilitySystemComponent *Other, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle Handle) {
+            if (Other == Attacker && Handle == Group && Spec.GetContext().GetSourceObject() == Poison) ++Received;
+        });
+    const auto OnSource = Attacker->OnPeriodicGameplayEffectExecuteDelegateOnTarget.AddLambda(
+        [&](UAbilitySystemComponent *Other, const FGameplayEffectSpec &, FActiveGameplayEffectHandle Handle) {
+            if (Other == ASC && Handle == Group) ++Sent;
+        });
+    ON_SCOPE_EXIT {
+        ASC->OnPeriodicGameplayEffectExecuteDelegateOnSelf.Remove(OnTarget);
+        Attacker->OnPeriodicGameplayEffectExecuteDelegateOnTarget.Remove(OnSource);
+    };
+    auto Advance = [&](double Offset) {
+        Clock->Restore(Start + Offset);
+        Fixture.World->Tick(LEVELTICK_All, 0.f);
+    };
+    Advance(Period / 2.);
+    if (!Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
+    const auto *Active = ASC->GetActiveGameplayEffect(Group);
+    if (!TestTrue(TEXT("refresh keeps the GAS stack and no periodic timer"),
+            Active && Active->Spec.GetStackCount() == 2 && !Active->PeriodHandle.IsValid())) return false;
+    const float Damage = Active->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
+    if (!TestTrue(TEXT("both contributions fit in the living target"), Damage > 0.f && Damage < Before)) return false;
+    TestEqual(TEXT("neither application damages immediately"), Life->GetHealth(), Before);
+    Advance(Period);
+    TestEqual(TEXT("the original phase applies the exact aggregate once"), Life->GetHealth(), Before - Damage, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("target GAS callback"), Received, 1);
+    TestEqual(TEXT("source GAS callback"), Sent, 1);
+    if (!ASC->RemoveActiveGameplayEffect(Group)) return false;
+    Advance(Period * 2.);
+    TestEqual(TEXT("removing the group cancels its pulse"), Received, 1);
     return true;
 }
 #endif
