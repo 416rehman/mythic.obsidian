@@ -163,7 +163,7 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, int32 Hits) {
     if (!Server.Open(Test)) return false;
     const double Window = GetDefault<UMythicCombatSettings>()->DisengageSeconds;
     if (!Test.TestTrue(TEXT("Combat has an authored inactivity window"), FMath::IsFinite(Window) && Window > 0.)) return false;
-    Server.StopAutomaticTicks();
+    Server.Clock->SetPaused(true);
     auto *Player = Server.World->SpawnActor<AMythicPlayerState>();
     if (!Test.TestNotNull(TEXT("the authority has a player"), Player)) return false;
     InitializeAbilityTestPlayer(Player);
@@ -204,11 +204,15 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, int32 Hits) {
     const auto Weapon = MythicWeaponDamage::MakeDamageContainer();
     FHitResult Hit;
     Hit.HitObjectHandle = FActorInstanceHandle(Npc);
-    Server.Step();
+    const auto PublishCombat = [&] {
+        Server.PublishFrame();
+        Server.Worker().FinishDispatchedWork();
+    };
+    PublishCombat();
     uint32 Cursor = Server.Fabric->GetTotalEventCount();
     TArray<FMythicWorldEvent> Rows;
     const auto ReadCombat = [&] {
-        Server.Step();
+        PublishCombat();
         Rows.Reset();
         Server.Fabric->ReadSince(Cursor, Rows);
         Rows.RemoveAll([&](const auto &Row) { return Row.VictimEntityId != Identity.EntityId; });

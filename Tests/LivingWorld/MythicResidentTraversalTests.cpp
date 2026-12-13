@@ -29,6 +29,8 @@
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "AbilitySystemComponent.h"
+#include "GAS/MythicTags_GAS.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicBodyReleaseReturnTest, "Mythic.LivingWorld.Significance.PendingBodyRelease.ReturningObserver",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -461,7 +463,13 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     Spawner->TickEvaluate();
     if (!TestEqual(TEXT("Materialization after partial unload reuses the single slot"), Spawner->GetLiveCount(), 1)) return false;
     auto* NPC = Spawner->LiveNPCs[0].Get();
-    Spawner->OnDesignerNPCDeath(NPC);
+    NPC->InitializeASC();
+    auto* AbilitySystem = NPC->GetAbilitySystemComponent();
+    if (!TestNotNull(TEXT("The restored NPC owns its ability system"), AbilitySystem)) return false;
+    FGameplayEventData Death;
+    Death.EventTag = GAS_EVENT_DEATH;
+    Death.Target = NPC;
+    AbilitySystem->HandleGameplayEvent(Death.EventTag, &Death);
     NPC->Destroy();
     Spawner->CompleteLivingWorldRestore();
     Spawner->TickEvaluate();
