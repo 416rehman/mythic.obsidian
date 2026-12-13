@@ -1,6 +1,9 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
+#include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
+#include "HAL/PlatformMisc.h"
+#include "HAL/IConsoleManager.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AIController.h"
@@ -655,10 +658,12 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         const double Now = World->GetGameState()->GetServerWorldTimeSeconds();
         FObject Out = MakeShared<FJsonObject>();
         Out->SetNumberField(TEXT("server_time"), Now);
+        if (const auto* Driver = World->GetNetDriver()) {
+            Out->SetStringField(TEXT("net_driver"), Driver->GetClass()->GetPathName());
+            Out->SetBoolField(TEXT("iris"), Driver->IsUsingIrisReplication());
+            if (bServer) Out->SetNumberField(TEXT("net_hz"), Driver->GetNetServerMaxTickRate());
+        }
         if (Clock) {
-            if (const auto* Driver = World->GetNetDriver(); bServer && Driver) {
-                Out->SetNumberField(TEXT("net_hz"), Driver->GetNetServerMaxTickRate());
-            }
             FArray Frames;
             Frames.Reserve(ClockReadings.Num() * 2);
             for (const auto& Reading : ClockReadings) {
@@ -678,20 +683,27 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         Out->SetBoolField(TEXT("dedicated"), Mode == NM_DedicatedServer);
         Out->SetBoolField(TEXT("authority"), bServer);
         Out->SetNumberField(TEXT("task_workers"), FTaskGraphInterface::Get().GetNumWorkerThreads());
+        Out->SetNumberField(TEXT("platform_workers"), FPlatformMisc::NumberOfWorkerThreadsToSpawn());
+        Out->SetBoolField(TEXT("server_target"), UE_SERVER != 0);
 #if WITH_PUSH_MODEL
+        if (bServer) {
+            auto& Console = IConsoleManager::Get();
+            const auto* Properties = Console.FindConsoleVariable(TEXT("net.PushModelValidateProperties"));
+            const auto* Skips = Console.FindConsoleVariable(TEXT("net.PushModelValidateSkipUpdate"));
+            Out->SetBoolField(TEXT("push_validating"), Properties && Skips && Properties->GetBool() && Skips->GetBool());
+        }
         Out->SetBoolField(TEXT("push_model"), IS_PUSH_MODEL_ENABLED());
 #else
         Out->SetBoolField(TEXT("push_model"), false);
 #endif
-        auto* Simulation = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
-        if (Simulation) {
-            const auto &Weather = Simulation->GetWeatherView().GetProjection();
+        if (const auto* WeatherView = World->GetSubsystem<UMythicWeatherViewSubsystem>()) {
+            const auto& Weather = WeatherView->GetProjection();
             Out->SetNumberField(TEXT("weather_asset"), Weather.Current);
             Out->SetNumberField(TEXT("weather_seed"), Weather.CurrentSeed);
             Out->SetNumberField(TEXT("weather_next"), Weather.Next);
             Out->SetNumberField(TEXT("weather_blend_start"), Weather.BlendStartedAt);
         }
-        auto* LivingWorld = bServer ? Simulation : nullptr;
+        auto* LivingWorld = bServer ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
         auto* Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
         TArray<APlayerController*> Players;
         for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
@@ -700,17 +712,22 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
                 Players.Add(PC);
             }
         }
+        // The same two remote observers follow the route on either host. Keep the listen player's own camera in the census.
         Players.Sort([](const APlayerController& A, const APlayerController& B) {
+            if (A.IsLocalPlayerController() != B.IsLocalPlayerController()) return B.IsLocalPlayerController();
             return A.PlayerState->GetPlayerId() < B.PlayerState->GetPlayerId();
         });
         if (Registry && LivingWorld) {
-            Advance(*World, *Registry, *Out, Players);
+            int32 RemotePlayers = Players.Num();
+            while (RemotePlayers && Players[RemotePlayers - 1]->IsLocalPlayerController()) --RemotePlayers;
+            Advance(*World, *Registry, *Out, MakeArrayView(Players).Left(RemotePlayers));
             bSawTraveler |= MassPopulation(*Out, *World, *LivingWorld, *Registry, Route.Target);
         }
         FArray Cameras;
         for (const auto* PC : Players) {
             FObject Row = MakeShared<FJsonObject>();
             Row->SetNumberField(TEXT("player"), PC->PlayerState->GetPlayerId());
+            Row->SetBoolField(TEXT("local"), PC->IsLocalPlayerController());
             if (bServer && Route.Target.IsValid()) {
                 if (const AMythicNPCCharacter* Subject = Route.GetTargetBody()) {
                     const auto Public = Subject->GetEntityPresentationComponent_Implementation()->GetPresentationInstance();
