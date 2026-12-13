@@ -325,12 +325,41 @@ bool FMythicWeaponAttackSourceDomainTest::RunTest(
               EDomain::Invalid);
     Item->RemoveTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SWORD);
 
-    FGameplayTagContainer UnrelatedProbe;
-    UnrelatedProbe.AddTag(ITEMIZATION_TYPE_EQUIPMENT_GEAR_HEAD);
+    Definition->ItemType = ITEMIZATION_TYPE_EQUIPMENT_GEAR_HEAD;
     TestEqual(TEXT("a non-attack item domain is rejected"),
-              UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
-                  UnrelatedProbe),
+              UMythicWeaponAttackAbility::ResolveAttackSourceDomain(AttackFragment),
               EDomain::Invalid);
+
+    const FGameplayTag Root = ITEMIZATION_TYPE_EQUIPMENT_WEAPON;
+    const FGameplayTagContainer Filter(Root);
+    auto CheckSealedType = [&](const FGameplayTagContainer &Sealed) {
+        FGameplayTagContainer Probe;
+        Item->GetTypeProbe(Probe);
+        const auto WeaponTags = Probe.Filter(Filter);
+        FGameplayTagContainer Appended;
+        Item->AppendTypeTags(Appended, Root);
+        TestTrue(TEXT("the selected branch agrees with the full probe"), Appended == WeaponTags);
+        TestEqual(TEXT("domain matches the probe including inherited parents"), Item->HasTypeTag(Root), Probe.HasTag(Root));
+        TestEqual(TEXT("sealed tags agree in both directions"), Item->MatchesTypeTags(Root, Sealed), Sealed.Filter(Filter) == WeaponTags);
+    };
+    FGameplayTagContainer Sealed(ITEMIZATION_TYPE_EQUIPMENT_GEAR_HEAD);
+    CheckSealedType(Sealed);
+    Definition->ItemType = ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SWORD;
+    CheckSealedType(Sealed);
+    Sealed.AddTag(Definition->ItemType);
+    CheckSealedType(Sealed);
+    Sealed.AddTag(Root);
+    CheckSealedType(Sealed);
+    Sealed.RemoveTag(Root);
+    Item->AddTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON_AXE);
+    CheckSealedType(Sealed);
+    Sealed.AddTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON_AXE);
+    CheckSealedType(Sealed);
+    Definition->ItemType = ITEMIZATION_TYPE_EQUIPMENT_WEAPON_AXE;
+    CheckSealedType(Sealed);
+    Sealed.RemoveTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SWORD);
+    CheckSealedType(Sealed);
+    Item->RemoveTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON_AXE);
     TestEqual(TEXT("a fragment without live item provenance is rejected"),
               UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
                   NewObject<UAttackFragment>(GetTransientPackage())),

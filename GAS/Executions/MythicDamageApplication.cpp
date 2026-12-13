@@ -20,6 +20,7 @@
 #include "AI/MythicTags_AI.h"
 #include "GameModes/MythicCheatManager.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -346,7 +347,6 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         FinalDamage*=MythicContext->ActionShare;
     } else {
     FMythicWeaponDamageProjection WeaponDamage;
-    FGameplayTagContainer AttackSourceTags;
     const UAttackFragment *ExactAttackSource = Cast<UAttackFragment>(
         Spec->GetEffectContext().GetSourceObject());
     const auto &DynamicTags = Spec->GetDynamicAssetTags();
@@ -355,11 +355,9 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         switch (UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
             ExactAttackSource)) {
         case EMythicAttackSourceDomain::Weapon: {
-            static const FGameplayTagContainer WeaponTypes(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-            bAttackSourceInvalid =
-                !MythicCombat::ResolveWeaponTypeTags(
-                    ExactAttackSource, AttackSourceTags)
-                || DynamicTags.Filter(WeaponTypes) != AttackSourceTags;
+            // A pre-hit effect may have transformed the item since GAS sealed the spec.
+            const auto *Item = ExactAttackSource->GetOwningItemInstance();
+            bAttackSourceInvalid = !IsValid(Item) || !Item->MatchesTypeTags(ITEMIZATION_TYPE_EQUIPMENT_WEAPON, DynamicTags);
             break;
         }
         case EMythicAttackSourceDomain::HarvestTool:
@@ -386,7 +384,7 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     CaptureMagnitude(Statics.DamagePerHit, EvaluateParameters, DmgPerHit);
     if (!MythicCombat::ResolveWeaponDamageProjection(
             DmgPerHit,
-            AttackSourceTags,
+            DynamicTags,
             [&](const FGameplayAttribute &Attribute) -> float {
                 for (const auto *Capture : {&Statics.Power, &Statics.BonusSwordDamage, &Statics.BonusAxeDamage,
                         &Statics.BonusDaggerDamage, &Statics.BonusSickleDamage, &Statics.BonusSpearDamage, &Statics.BonusHammerDamage}) {
@@ -515,37 +513,21 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         }
     }
 
-    FGameplayTag ResolvedWeatherTag;
-    FGameplayTag WeatherBonusStatusTag;
-    {
-        const FMythicWeatherCombatConfig &WeatherCfg = Settings->WeatherCombat;
-        if (WeatherCfg.IsConfigured() && World) {
-            if (const UGameInstance *GI = World->GetGameInstance()) {
-                if (const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-                    ResolvedWeatherTag = Env->GetWeather();
-                }
-            }
-            if (ResolvedWeatherTag.IsValid()) {
-                FGameplayTagContainer HitDamageTags;
-                if (SourceTags) {
-                    HitDamageTags.AppendTags(MythicContext->ActionSnapshot ? MythicContext->ActionFacets : *SourceTags);
-                }
-                if (MythicContext->IsBurn()) { HitDamageTags.AddTag(GAS_DEBUFF_BURNING); }
-                if (MythicContext->IsBleed()) { HitDamageTags.AddTag(GAS_DEBUFF_BLEEDING); }
-                if (MythicContext->IsPoison()) { HitDamageTags.AddTag(GAS_DEBUFF_POISONED); }
-                if (MythicContext->IsFreeze()) { HitDamageTags.AddTag(GAS_DEBUFF_FROZEN); }
-                if (MythicContext->IsStun()) { HitDamageTags.AddTag(GAS_DEBUFF_STUNNED); }
-                if (MythicContext->IsSlow()) { HitDamageTags.AddTag(GAS_DEBUFF_SLOWED); }
-
-                const float WeatherMult =
-                    FMythicWeatherCombatRules::ResolveWeatherMultiplier(WeatherCfg.Mods, ResolvedWeatherTag, HitDamageTags);
-                if (WeatherMult != 1.0f) {
-                    FinalDamage = FMath::Max(0.0f, FinalDamage * WeatherMult);
+    FMythicWeatherCombatRules::FResult Weather;
+    const auto *Game = World ? World->GetGameInstance() : nullptr;
+    if (Game && Settings->WeatherCombat.IsConfigured()) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_Weather);
+        if (const auto *Environment = Game->GetSubsystem<UMythicEnvironmentSubsystem>()) {
+            const auto Sky = Environment->GetWeather();
+            if (Sky.IsValid()) {
+                // Action facets describe this strike. Other source states can affect the GAS captures independently.
+                const auto *Tags = SourceTags && MythicContext->ActionSnapshot ? &MythicContext->ActionFacets : SourceTags;
+                Weather = FMythicWeatherCombatRules::Resolve(Settings->WeatherCombat.Mods, Sky, Tags, MythicContext);
+                if (Weather.Multiplier != 1.f) {
+                    FinalDamage = FMath::Max(0.f, FinalDamage * Weather.Multiplier);
                     UE_LOG(Myth, Verbose, TEXT("DamageApplication:: weather %s x%.2f -> %f"),
-                           *ResolvedWeatherTag.ToString(), WeatherMult, FinalDamage);
+                           *Sky.ToString(), Weather.Multiplier, FinalDamage);
                 }
-                WeatherBonusStatusTag =
-                    FMythicWeatherCombatRules::ResolveWeatherStatusBonus(WeatherCfg.Mods, ResolvedWeatherTag, HitDamageTags);
             }
         }
     }
@@ -716,22 +698,12 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     AddBuildup(MythicContext->IsWeaken(), UMythicAttributeSet_Defense::GetWeakenBuildupAttribute());
     AddBuildup(MythicContext->IsTerrify(), UMythicAttributeSet_Defense::GetTerrifyBuildupAttribute());
 
-    if (WeatherBonusStatusTag.IsValid()) {
-        const FGameplayAttribute WeatherBuildupAttr =
-            WeatherBonusStatusTag == GAS_DEBUFF_BURNING    ? UMythicAttributeSet_Defense::GetBurnBuildupAttribute()
-            : WeatherBonusStatusTag == GAS_DEBUFF_BLEEDING ? UMythicAttributeSet_Defense::GetBleedBuildupAttribute()
-            : WeatherBonusStatusTag == GAS_DEBUFF_POISONED ? UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()
-            : WeatherBonusStatusTag == GAS_DEBUFF_SLOWED   ? UMythicAttributeSet_Defense::GetSlowBuildupAttribute()
-            : WeatherBonusStatusTag == GAS_DEBUFF_FROZEN   ? UMythicAttributeSet_Defense::GetFreezeBuildupAttribute()
-            : WeatherBonusStatusTag == GAS_DEBUFF_STUNNED  ? UMythicAttributeSet_Defense::GetStunBuildupAttribute()
-            : WeatherBonusStatusTag == GAS_DEBUFF_WEAKENED ? UMythicAttributeSet_Defense::GetWeakenBuildupAttribute()
-            : WeatherBonusStatusTag == GAS_DEBUFF_TERRIFIED ? UMythicAttributeSet_Defense::GetTerrifyBuildupAttribute()
-                                                           : FGameplayAttribute();
-        if (WeatherBuildupAttr.IsValid()) {
-            OutExecutionOutput.AddOutputModifier(FGameplayModifierEvaluatedData(
-                WeatherBuildupAttr, EGameplayModOp::Additive, StatusBuildupPerProc));
+    if (Game && Weather.StatusBonus.IsValid()) {
+        const auto *Registry = Game->GetSubsystem<UMythicStatusRegistry>();
+        if (const auto *Attribute = Registry ? Registry->FindBuildupByState(Weather.StatusBonus) : nullptr) {
+            AddBuildup(true, *Attribute);
             UE_LOG(Myth, Verbose, TEXT("DamageApplication:: weather bonus buildup %s (+%.0f)"),
-                   *WeatherBonusStatusTag.ToString(), StatusBuildupPerProc);
+                   *Weather.StatusBonus.ToString(), StatusBuildupPerProc);
         }
     }
 }

@@ -41,12 +41,47 @@ struct MYTHIC_API FMythicResolveStaminaConfig {
     float ResolveHalfPoint = 40.0f;
 };
 
+USTRUCT(BlueprintType)
+struct FMythicAbilityQueryBounds {
+    GENERATED_BODY()
+
+    /** Shortest and longest ability radius in cm. Both must be positive and ordered. Raising the minimum widens
+     * small searches. Lowering the maximum shortens aim, ground selection and area effects. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries")
+    FFloatInterval Radius;
+
+    /** Maximum distance in cm from the committed origin to a query or payload. Must be positive.
+     * Raise it to allow longer chains or lower it to keep effects near the original cast. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0", Units = "cm"))
+    float Reach = 0.f;
+
+    /** Recipients per query, at least one. Raising this admits more targets and line traces.
+     * Lowering it limits the number of targets hit or healed by each area effect. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "1"))
+    int32 MaxTargets = 0;
+
+    /** Party aim cone in degrees from zero to a full circle. Widen it to include more allies or narrow
+     * it to give the player finer control when party members are close together. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0", ClampMax = "360", Units = "deg"))
+    float PartyAngle = 0.f;
+
+    float ClampRadius(float Requested) const { return FMath::Clamp(Requested, Radius.Min, Radius.Max); }
+    bool InReach(const FVector &Origin, const FVector &Point) const {
+        return FVector::DistSquared(Origin, Point) <= FMath::Square(Reach);
+    }
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Combat"))
 class MYTHIC_API UMythicCombatSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
     UMythicCombatSettings();
+
+    /** Limits for aiming, damage, healing and chained effects. Positive distances in cm and recipient
+     * counts set how far and how many targets each cast can reach. Smaller limits reduce server queries. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Ability Queries")
+    FMythicAbilityQueryBounds AbilityQueries;
 
     /** World seconds before Game Mode restarts a dead player's pawn. Raise to extend the wait or lower for
      * faster returns. Zero restarts immediately. NPC deaths never schedule player respawn. */

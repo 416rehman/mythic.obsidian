@@ -39,4 +39,8 @@ struct FMythicWeatherState {
     static bool MatchesWeather(FGameplayTag Current, FGameplayTag Required) {
         return Current.IsValid() && Required.IsValid() && Current.MatchesTag(Required);
     }
+
+    static bool MatchesWeather(const FGameplayTagContainer &CurrentTags, FGameplayTag Required) {
+        return Required.IsValid() && CurrentTags.HasTag(Required);
+    }
 };

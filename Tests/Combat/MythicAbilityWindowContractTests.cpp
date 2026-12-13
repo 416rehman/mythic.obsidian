@@ -201,6 +201,14 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
     TestNull(TEXT("an unrelated attribute has no status"),
              Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetArmorAttribute()));
     TestNull(TEXT("an unset attribute has no status"), Registry->FindStatusByBuildupAttribute({}));
+    TestNull(TEXT("an unset state has no buildup"), Registry->FindBuildupByState({}));
+    for (const auto &Mod : GetDefault<UMythicCombatSettings>()->WeatherCombat.Mods) {
+        if (!Mod.AddStatusTag.IsValid()) continue;
+        const auto *Attribute = Registry->FindBuildupByState(Mod.AddStatusTag);
+        const auto *Owner = Attribute ? Registry->FindStatusByBuildupAttribute(*Attribute) : nullptr;
+        TestTrue(TEXT("every weather bonus borrows its own status gauge"),
+                 Owner && Owner->GrantedStateTag == Mod.AddStatusTag && Attribute == &Owner->BuildupAttribute);
+    }
     for (const auto *Status : Registry->GetAllStatuses()) {
         const FGameplayAttribute &Buildup = Status->BuildupAttribute;
         if (!Buildup.IsValid()) {
@@ -208,6 +216,10 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
         }
         TestTrue(*Buildup.GetName(), Defense->IsStateAttribute(Buildup));
         TestTrue(TEXT("lookup returns the exact shipped definition"), Registry->FindStatusByBuildupAttribute(Buildup) == Status);
+        if (Status->GrantedStateTag.IsValid()) {
+            TestTrue(TEXT("the granted state routes back to this definition's attribute"),
+                     Registry->FindBuildupByState(Status->GrantedStateTag) == &Buildup);
+        }
         TestEqual(TEXT("buildup cannot be negative"), Defense->ClampCurrentValue(Buildup, -Amount, nullptr), 0.0f);
         TestEqual(TEXT("resistance is capped"),
                   Defense->ClampCurrentValue(Status->ResistanceAttribute, 1.0f + Amount, nullptr), 1.0f);

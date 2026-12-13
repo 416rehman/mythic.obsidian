@@ -821,10 +821,37 @@ bool UMythicItemInstance::HasTag(const FGameplayTag &Tag) const {
 
 void UMythicItemInstance::GetTypeProbe(FGameplayTagContainer &Out) const {
     Out.Reset();
-    if (ItemDefinition) {
+    AppendTypeTags(Out);
+}
+
+bool UMythicItemInstance::HasTypeTag(FGameplayTag Type) const {
+    return (ItemDefinition && ItemDefinition->ItemType.MatchesTag(Type)) || ItemTags.HasTag(Type);
+}
+
+void UMythicItemInstance::AppendTypeTags(FGameplayTagContainer &Out, FGameplayTag Root) const {
+    if (ItemDefinition && (!Root.IsValid() || ItemDefinition->ItemType.MatchesTag(Root))) {
         Out.AddTag(ItemDefinition->ItemType);
     }
-    Out.AppendTags(ItemTags);
+    if (!Root.IsValid()) {
+        Out.AppendTags(ItemTags);
+        return;
+    }
+    for (const auto Tag : ItemTags) {
+        if (Tag.MatchesTag(Root)) Out.AddTag(Tag);
+    }
+}
+
+bool UMythicItemInstance::MatchesTypeTags(FGameplayTag Root, const FGameplayTagContainer &Other) const {
+    if (!Root.IsValid()) return false;
+    const auto Type = ItemDefinition ? ItemDefinition->ItemType : FGameplayTag{};
+    if (Type.MatchesTag(Root) && !Other.HasTagExact(Type)) return false;
+    for (const auto Tag : ItemTags) {
+        if (Tag.MatchesTag(Root) && !Other.HasTagExact(Tag)) return false;
+    }
+    for (const auto Tag : Other) {
+        if (Tag.MatchesTag(Root) && Tag != Type && !ItemTags.HasTagExact(Tag)) return false;
+    }
+    return true;
 }
 
 void UMythicItemInstance::ServerApplyTransform(const FGameplayTag &NewItemType,

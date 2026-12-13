@@ -4,7 +4,6 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Containers/ArrayView.h"
-#include "World/LivingWorld/Simulation/MythicWeatherState.h"
 #include "MythicWeatherCombatRules.generated.h"
 
 USTRUCT(BlueprintType)
@@ -16,8 +15,8 @@ struct FMythicWeatherDamageMod {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weather Combat", meta = (Categories = "Environment.Weather"))
     FGameplayTag WeatherTag;
 
-    /** Damage-type/element tag the HIT must carry (matched against the hit's context tags: aggregated source tags +
-     *  status-intent GAS.Debuff.* tags — see file header). EMPTY = matches ANY hit in this weather (a weather-wide mod). */
+    /** Which skill facet, source tag or status intent the hit needs. A parent includes its children.
+     * Leave empty to affect every hit in this weather. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weather Combat")
     FGameplayTag DamageTypeTag;
 
@@ -26,8 +25,8 @@ struct FMythicWeatherDamageMod {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weather Combat", meta = (ClampMin = "0.0"))
     float Multiplier = 1.0f;
 
-    /** OPTIONAL bonus status buildup: when this row matches, the execution feeds one extra buildup increment of this
-     *  status (GAS.Debuff.*) into the target — e.g. shock hits in rain add bonus Slowed buildup. Empty = no bonus. */
+    /** Granted state of a status with buildup. The first matching row with a state adds one proc of buildup.
+     * Leave empty for a damage adjustment alone. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weather Combat", meta = (Categories = "GAS.Debuff"))
     FGameplayTag AddStatusTag;
 };
@@ -36,43 +35,21 @@ USTRUCT(BlueprintType)
 struct FMythicWeatherCombatConfig {
     GENERATED_BODY()
 
-    /** The authored weather→combat rows. Empty = inert (weather never touches damage). */
+    /** Combat checks rows in order. Leave empty to keep damage and buildup independent of the weather. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weather Combat")
     TArray<FMythicWeatherDamageMod> Mods;
 
     bool IsConfigured() const { return Mods.Num() > 0; }
 };
 
+struct FMythicGameplayEffectContext;
+
 struct FMythicWeatherCombatRules {
-    static bool RowMatches(const FMythicWeatherDamageMod &Row, const FGameplayTag &Weather,
-                           const FGameplayTagContainer &HitDamageTags) {
-        if (!FMythicWeatherState::MatchesWeather(Weather, Row.WeatherTag)) {
-            return false;
-        }
-        if (Row.DamageTypeTag.IsValid() && !HitDamageTags.HasTag(Row.DamageTypeTag)) {
-            return false;
-        }
-        return true;
-    }
+    struct FResult {
+        float Multiplier = 1.f;
+        FGameplayTag StatusBonus;
+    };
 
-    static float ResolveWeatherMultiplier(TConstArrayView<FMythicWeatherDamageMod> Mods, const FGameplayTag &Weather,
-                                          const FGameplayTagContainer &HitDamageTags) {
-        float Result = 1.0f;
-        for (const FMythicWeatherDamageMod &Row : Mods) {
-            if (RowMatches(Row, Weather, HitDamageTags)) {
-                Result *= FMath::Max(0.0f, Row.Multiplier);
-            }
-        }
-        return Result;
-    }
-
-    static FGameplayTag ResolveWeatherStatusBonus(TConstArrayView<FMythicWeatherDamageMod> Mods, const FGameplayTag &Weather,
-                                                  const FGameplayTagContainer &HitDamageTags) {
-        for (const FMythicWeatherDamageMod &Row : Mods) {
-            if (Row.AddStatusTag.IsValid() && RowMatches(Row, Weather, HitDamageTags)) {
-                return Row.AddStatusTag;
-            }
-        }
-        return FGameplayTag();
-    }
+    static MYTHIC_API FResult Resolve(TConstArrayView<FMythicWeatherDamageMod> Mods, FGameplayTag Weather,
+                                      const FGameplayTagContainer *Tags, const FMythicGameplayEffectContext *Intents = nullptr);
 };

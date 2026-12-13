@@ -138,10 +138,11 @@ private:
     friend class FAbilityUtilityActionTest;
 #endif
     bool CheckTargetIncarnation(AActor* Actor,bool bRetain = true) const;
-    bool IsEligibleAbilityTarget(AActor* Target,bool bParty,bool bRequireLOS,bool bRetain) const;
+    bool IsEligibleAbilityTarget(AActor *Target, bool bParty, bool bRequireLOS, bool bRetain, float *OutHealthFraction = nullptr) const;
     struct FRetainedActor { TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation; FMythicEntityPresentationInstance Instance; FDelegateHandle Deactivated; };
     mutable TMap<TWeakObjectPtr<AActor>,FRetainedActor> RetainedActors;
     mutable TSet<TWeakObjectPtr<AActor>> InvalidatedActors;
+    float ResolveIntentRange() const;
     bool ResolveIntent();
     bool ResolveHostileIntent(float Range);
     void BeginAuthorityWindow();

@@ -5,9 +5,27 @@
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "Settings/MythicCombatSettings.h"
 #include "GameModes/MythicTags_Session.h"
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "Misc/ScopeExit.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAbilityQueryLimitTest, "Mythic.Arch.Combat.AbilityQueryBounds",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FMythicAbilityQueryLimitTest::RunTest(const FString &) {
+    const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
+    TestTrue(TEXT("the shipped ability radius has finite positive limits"),
+             FMath::IsFinite(Bounds.Radius.Min) && FMath::IsFinite(Bounds.Radius.Max)
+             && Bounds.Radius.Min > 0.f && Bounds.Radius.Min <= Bounds.Radius.Max);
+    TestTrue(TEXT("the committed origin can reach the query"),
+             FMath::IsFinite(Bounds.Reach) && Bounds.Reach >= Bounds.Radius.Max);
+    TestTrue(TEXT("the selection budget can return a target"), Bounds.MaxTargets > 0);
+    TestTrue(TEXT("party aim uses degrees"), FMath::IsWithinInclusive(Bounds.PartyAngle, 0.f, 360.f));
+    TestEqual(TEXT("small positive radii have a lower bound"), Bounds.ClampRadius(0.f), Bounds.Radius.Min);
+    TestEqual(TEXT("a build cannot exceed the area budget"), Bounds.ClampRadius(Bounds.Reach), Bounds.Radius.Max);
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAbilityTargetIntentTest,"Mythic.Combat.Abilities.TargetIntent",
     EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
@@ -49,7 +67,30 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     ASC->TryActivateAbility(Spec->Handle);
     TestTrue(TEXT("far on-ray target commits"),Window->IsWindowAuthority());
     TestTrue(TEXT("far pointed-at enemy wins over nearer enemy in the old broad cone"),Window->GetWindowTarget()==Far);
-    Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
+    FMythicAbilityQuery Query;
+    Query.Radius = Window->IntentRange;
+    Query.bRequireLOS = false;
+    const auto Select = [&] { return Window->QueryAbilityTargets(Query, Source->GetActorLocation(), Source->GetActorForwardVector()); };
+    const TArray<AActor *> Ordered{Near, Far};
+    Query.MaxTargets = Ordered.Num();
+    TestTrue(TEXT("visible candidates sort by distance and appear once"), Select() == Ordered);
+
+    const FVector FarPosition = Far->GetActorLocation();
+    const FVector NearPosition = Near->GetActorLocation();
+    Far->SetActorLocation(FVector(NearPosition.X, -NearPosition.Y, NearPosition.Z));
+    const auto Tied = Select();
+    TestTrue(TEXT("lexical actor names break exact distance ties"),
+             Tied.Num() == Ordered.Num() && Tied[0]->GetFName().LexicalLess(Tied[1]->GetFName()));
+    Far->SetActorLocation(FarPosition);
+
+    auto *FarASC = Far->GetPlayerState<AMythicPlayerState>()->GetMythicAbilitySystemComponent();
+    const auto &Health = UMythicAttributeSet_Life::GetHealthAttribute();
+    const float Before = FarASC->GetNumericAttribute(Health);
+    FarASC->SetNumericAttributeBase(Health, Before * 0.5f);
+    Query.bLowestHealthFirst = true;
+    Query.MaxTargets = 1;
+    const auto Wounded = Select();
+    TestTrue(TEXT("the wounded target outranks a nearer target"), Wounded.Num() == 1 && Wounded[0] == Far);
 
     Near->SetActorLocation(Eye+FVector(350,160,0));
 
@@ -59,6 +100,11 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     Block->SetCollisionObjectType(ECC_WorldStatic); Block->SetCollisionResponseToAllChannels(ECR_Ignore);
     Block->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block); Block->RegisterComponent();
     Wall->SetActorLocation(FVector(400,0,200));
+    Query.bRequireLOS = true;
+    const auto Visible = Select();
+    TestTrue(TEXT("an occluded target cannot displace the visible recipient"), Visible.Num() == 1 && Visible[0] == Near);
+    FarASC->SetNumericAttributeBase(Health, Before);
+    Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     const float Stamina=ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute());
     const int32 Uses=Skills->GetSkillUses(Definition);
     ASC->TryActivateAbility(Spec->Handle);

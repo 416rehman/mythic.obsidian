@@ -199,6 +199,13 @@ public:
 
     void GetTypeProbe(FGameplayTagContainer &Out) const;
 
+    /** Read the same definition and runtime tags as GetTypeProbe without owning a second container. */
+    bool HasTypeTag(FGameplayTag Type) const;
+    void AppendTypeTags(FGameplayTagContainer &Out, FGameplayTag Root = {}) const;
+
+    /** Both sides must carry exactly the same explicit tags at and below Root. Other branches are irrelevant. */
+    bool MatchesTypeTags(FGameplayTag Root, const FGameplayTagContainer &Other) const;
+
     void ServerApplyTransform(const FGameplayTag &NewItemType,
                               const FGameplayTagContainer &TagsToAdd,
                               const FGameplayTagContainer &TagsToRemove,

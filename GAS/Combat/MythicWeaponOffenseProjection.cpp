@@ -146,10 +146,7 @@ bool ResolveWeaponTypeTags(
         return false;
     }
 
-    FGameplayTagContainer TypeProbe;
-    Item->GetTypeProbe(TypeProbe);
-    static const FGameplayTagContainer WeaponTypes(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-    OutWeaponTypeTags = TypeProbe.Filter(WeaponTypes);
+    Item->AppendTypeTags(OutWeaponTypeTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
 
     FGameplayTag WeaponClassTag;
     const FGameplayAttribute *BonusAttribute = nullptr;

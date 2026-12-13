@@ -11,6 +11,7 @@ class UAbilityTask_PlayMontageAndWait;
 class UAbilityTask_WaitGameplayEvent;
 class UAnimMontage;
 class UAttackFragment;
+class UMythicItemInstance;
 class UGameplayEffect;
 class UMythicAnimNotify_SphereOverlap;
 class UMythicHarvestToolTypeDefinition;
@@ -63,7 +64,7 @@ public:
 
     /** Resolves exactly one weapon/tool domain from an item's current canonical type probe; ambiguous probes fail. */
     static EMythicAttackSourceDomain ResolveAttackSourceDomain(
-        const FGameplayTagContainer &ItemTypeProbe);
+        const UMythicItemInstance &Item);
 
     /** Resolves the attack domain from the exact live item instance that owns the granting fragment. */
     static EMythicAttackSourceDomain ResolveAttackSourceDomain(

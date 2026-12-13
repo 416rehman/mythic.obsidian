@@ -66,6 +66,7 @@ public:
 
     // Definition whose buildup attribute matches, used to turn a buildup change back into its status.
     UMythicStatusEffectDefinition *FindStatusByBuildupAttribute(const FGameplayAttribute &BuildupAttribute) const;
+    const FGameplayAttribute *FindBuildupByState(FGameplayTag State) const;
 
     /** Returns every canonical authored status for deterministic UI and tooling enumeration. */
     UFUNCTION(BlueprintPure, Category = "Status")
@@ -183,6 +184,9 @@ private:
 
     UPROPERTY(Transient)
     TMap<FGameplayAttribute, TObjectPtr<UMythicStatusEffectDefinition>> StatusByBuildup;
+
+    UPROPERTY(Transient)
+    TMap<FGameplayTag, TObjectPtr<UMythicStatusEffectDefinition>> BuildupByState;
 
     /** Bounded game-instance residency handle for the canonical status icon set used by all HUD surfaces. */
     TSharedPtr<FStreamableHandle> StatusIconResidency;

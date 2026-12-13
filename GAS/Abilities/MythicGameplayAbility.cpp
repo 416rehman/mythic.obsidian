@@ -166,10 +166,8 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     if (const UObject *Src = ReturnSpec.EffectContextHandle.GetSourceObject(); Src && Src != GetCurrentSourceObject()) {
         if (const UItemFragment *SrcFragment = Cast<UItemFragment>(Src)) {
             if (UMythicItemInstance *WeaponInst = SrcFragment->GetOwningItemInstance()) {
-                FGameplayTagContainer TypeProbe;
-                WeaponInst->GetTypeProbe(TypeProbe);
-                static const FGameplayTagContainer WeaponTypes(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-                const FGameplayTagContainer WeaponClassTags = TypeProbe.Filter(WeaponTypes);
+                FGameplayTagContainer WeaponClassTags;
+                WeaponInst->AppendTypeTags(WeaponClassTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
                 if (!WeaponClassTags.IsEmpty()) {
                     if (ReturnSpec.DamageApplicationEffectSpec.IsValid() && ReturnSpec.DamageApplicationEffectSpec.Data.IsValid()) {
                         ReturnSpec.DamageApplicationEffectSpec.Data->AppendDynamicAssetTags(WeaponClassTags);
@@ -244,7 +242,7 @@ void UMythicGameplayAbility::SendEvent(AActor *PrimaryTarget, const FGameplayAbi
     EventData.Instigator = SourceASC->GetAvatarActor();
     EventData.TargetData = TargetData;
     EventData.ContextHandle = EffectContextHandle;
-    EventData.InstigatorTags.AppendTags(BuildAbilityContextTags());
+    EventData.InstigatorTags = BuildAbilityContextTags();
 
     EventData.Target = PrimaryTarget;
     auto activations = SourceASC->HandleGameplayEvent(EventTag, &EventData);
@@ -939,10 +937,7 @@ FGameplayTagContainer UMythicGameplayAbility::BuildAbilityContextTags() const {
     if (UObject *Src = GetCurrentSourceObject()) {
         if (UItemFragment *SrcFragment = Cast<UItemFragment>(Src)) {
             if (UMythicItemInstance *WeaponInst = SrcFragment->GetOwningItemInstance()) {
-                FGameplayTagContainer TypeProbe;
-                WeaponInst->GetTypeProbe(TypeProbe);
-                static const FGameplayTagContainer WeaponTypes(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-                Out.AppendTags(TypeProbe.Filter(WeaponTypes));
+                WeaponInst->AppendTypeTags(Out, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
             }
         }
     }

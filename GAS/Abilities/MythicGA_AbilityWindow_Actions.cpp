@@ -153,7 +153,7 @@ FMythicAbilityDamageResult UMythicGA_AbilityWindow::ApplyAbilityAction(AActor* T
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ApplyAbilityAction);
     FMythicAbilityDamageResult Empty;
     const auto ValidTarget=[&](){ return IsValidAbilityTarget(Target,false,true) && !Target->GetActorLocation().ContainsNaN()
-        && FVector::DistSquared(Origin,Target->GetActorLocation())<=FMath::Square(6000.0f); };
+        && GetDefault<UMythicCombatSettings>()->AbilityQueries.InReach(Origin, Target->GetActorLocation()); };
     if (!IsWindowAuthority() || !ValidTarget()) return Empty;
     const auto* Found=ActionGroups.Find(ActionHandle);
     const TSharedPtr<FActionGroup> Group=Found ? *Found : nullptr;

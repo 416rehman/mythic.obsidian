@@ -79,6 +79,7 @@ void UMythicStatusRegistry::Deinitialize() {
     SurvivalEffects.Reset();
     StatusByType.Reset();
     StatusByBuildup.Reset();
+    BuildupByState.Reset();
     Library = nullptr;
     bIndexed = false;
     Super::Deinitialize();
@@ -141,6 +142,7 @@ void UMythicStatusRegistry::BuildIndex() {
     TArray<FSoftObjectPath> IconPaths;
     StatusByType.Reserve(Library->Statuses.Num());
     StatusByBuildup.Reserve(Library->Statuses.Num());
+    BuildupByState.Reserve(Library->Statuses.Num());
     IconPaths.Reserve(Library->Statuses.Num());
     for (UMythicStatusEffectDefinition *Definition : Library->Statuses) {
         if (!Definition) {
@@ -157,7 +159,10 @@ void UMythicStatusRegistry::BuildIndex() {
         }
         StatusByType.Add(Definition->StatusType, Definition);
         if (Definition->BuildupAttribute.IsValid()) {
-            StatusByBuildup.FindOrAdd(Definition->BuildupAttribute, Definition);
+            const auto &Owner = StatusByBuildup.FindOrAdd(Definition->BuildupAttribute, Definition);
+            if (Owner == Definition && Definition->GrantedStateTag.IsValid()) {
+                BuildupByState.FindOrAdd(Definition->GrantedStateTag, Definition);
+            }
         }
         const FSoftObjectPath IconPath = Definition->Icon.ToSoftObjectPath();
         if (IconPath.IsValid()) {
@@ -183,6 +188,12 @@ UMythicStatusEffectDefinition *UMythicStatusRegistry::FindStatus(FGameplayTag St
 UMythicStatusEffectDefinition *UMythicStatusRegistry::FindStatusByBuildupAttribute(const FGameplayAttribute &BuildupAttribute) const {
     EnsureIndexed();
     return StatusByBuildup.FindRef(BuildupAttribute);
+}
+
+const FGameplayAttribute *UMythicStatusRegistry::FindBuildupByState(FGameplayTag State) const {
+    EnsureIndexed();
+    const auto *Entry = BuildupByState.Find(State);
+    return Entry ? &(*Entry)->BuildupAttribute : nullptr;
 }
 
 TArray<UMythicStatusEffectDefinition *> UMythicStatusRegistry::GetAllStatuses() const {

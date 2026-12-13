@@ -516,10 +516,9 @@ const UAttackFragment *UMythicWeaponAttackAbility::ResolveAttackFragment(
 }
 
 EMythicAttackSourceDomain UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
-    const FGameplayTagContainer &ItemTypeProbe) {
-    const bool bWeapon =
-        ItemTypeProbe.HasTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-    const bool bTool = ItemTypeProbe.HasTag(ITEMIZATION_TYPE_EQUIPMENT_TOOL);
+    const UMythicItemInstance &Item) {
+    const bool bWeapon = Item.HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
+    const bool bTool = Item.HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_TOOL);
     // An item claiming both domains is contradictory content and can never name one target policy.
     if (bWeapon == bTool) {
         return EMythicAttackSourceDomain::Invalid;
@@ -547,9 +546,7 @@ EMythicAttackSourceDomain UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
     if (!IsValid(ItemInstance)) {
         return EMythicAttackSourceDomain::Invalid;
     }
-    FGameplayTagContainer ItemTypeProbe;
-    ItemInstance->GetTypeProbe(ItemTypeProbe);
-    const auto Domain=ResolveAttackSourceDomain(ItemTypeProbe);
+    const auto Domain = ResolveAttackSourceDomain(*ItemInstance);
     return AttackFragment->IsSecondaryAttack() && Domain!=EMythicAttackSourceDomain::Weapon
         ? EMythicAttackSourceDomain::Invalid : Domain;
 }

@@ -31,6 +31,9 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "TimerManager.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/MemStack.h"
+#include "Algo/BinarySearch.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 namespace {
 UAbilitySystemComponent* AbilityASC(AActor* Actor) { return UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor); }
@@ -121,16 +124,26 @@ FVector UMythicGA_AbilityWindow::GetMovementIntentDirection(bool bBackwardWhenNe
     return !ActivationMovement.IsNearlyZero() ? ActivationMovement : ActivationFacing*(bBackwardWhenNeutral ? -1.0 : 1.0);
 }
 float UMythicGA_AbilityWindow::GetWindowElapsed() const { return GetWorld() ? FMath::Max(0.0,GetWorld()->GetTimeSeconds()-StartTime) : 0; }
+float UMythicGA_AbilityWindow::ResolveIntentRange() const {
+    const float Fallback = GetAbilityNumber(AbilityParameter(TEXT("Ability.Parameter.Range")), IntentRange);
+    return GetDefault<UMythicCombatSettings>()->AbilityQueries.ClampRadius(GetAbilityParameter(TEXT("Range"), Fallback));
+}
+
 bool UMythicGA_AbilityWindow::ResolveIntent() {
     AActor* Avatar=WindowAvatar.Get(); if (!Avatar || !GetWorld()) return false;
     Origin=Avatar->GetActorLocation(); IntentTarget=Avatar;
     EMythicAbilityIntent Intent=InitialIntent;
     for (const auto& Override:IntentOverrides) if (HasAbilityFlag(Override.Key)) { Intent=Override.Value; break; }
-    const float Range=FMath::Clamp(GetAbilityParameter(TEXT("Range"),GetAbilityNumber(AbilityParameter(TEXT("Ability.Parameter.Range")),IntentRange)),1.0f,3000.0f);
+    const float Range = ResolveIntentRange();
     if (Intent==EMythicAbilityIntent::Self) return true;
     if (Intent==EMythicAbilityIntent::Hostile) return ResolveHostileIntent(Range);
     if (Intent==EMythicAbilityIntent::Party) {
-        FMythicAbilityQuery Query; Query.Radius=Range; Query.MaxTargets=32; Query.AngleDegrees=60; Query.bParty=Intent==EMythicAbilityIntent::Party;
+        const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
+        FMythicAbilityQuery Query;
+        Query.Radius = Range;
+        Query.MaxTargets = Bounds.MaxTargets;
+        Query.AngleDegrees = Bounds.PartyAngle;
+        Query.bParty = true;
         auto Found=QueryAbilityTargets(Query,Origin,GetAimDirection());
         Found.Remove(Avatar);
         Found.RemoveAll([Avatar,Range](AActor* Target) { return FVector::DistSquared(Avatar->GetActorLocation(),Target->GetActorLocation())>FMath::Square(Range); });
@@ -151,7 +164,7 @@ bool UMythicGA_AbilityWindow::ValidateAbilityGroundPoint(FVector Point,FVector& 
     GroundPoint=FVector::ZeroVector;
     AActor* Avatar=WindowAvatar.Get();
     if (!Avatar || !GetWorld() || Point.ContainsNaN()) return false;
-    const float Range=FMath::Clamp(GetAbilityParameter(TEXT("Range"),GetAbilityNumber(AbilityParameter(TEXT("Ability.Parameter.Range")),IntentRange)),1.0f,3000.0f);
+    const float Range = ResolveIntentRange();
     if (FVector::DistSquared(Avatar->GetActorLocation(),Point)>FMath::Square(Range+200)) return false;
     FHitResult Ground; FCollisionQueryParams Params(SCENE_QUERY_STAT(AbilityGroundValidation),false,Avatar);
     if (!GetWorld()->LineTraceSingleByChannel(Ground,Point+FVector(0,0,150),Point-FVector(0,0,350),ECC_WorldStatic,Params) || Ground.ImpactNormal.Z<0.5f) return false;
@@ -202,7 +215,7 @@ void UMythicGA_AbilityWindow::ActivateAbility(FGameplayAbilitySpecHandle Handle,
             else if (const auto* Character=Cast<ACharacter>(Pawn)) ActivationMovement=Character->GetCharacterMovement()->GetCurrentAcceleration().GetSafeNormal2D();
         }
         if (auto* PC=Cast<AMythicPlayerController>(Info->PlayerController.Get()); bRequiresCameraAim && PC && PC->GetLocalPlayer()) {
-            const float Range=FMath::Clamp(GetAbilityParameter(TEXT("Range"),GetAbilityNumber(AbilityParameter(TEXT("Ability.Parameter.Range")),IntentRange)),1.0f,3000.0f);
+            const float Range = ResolveIntentRange();
             if (!PC->AbilityIntentComponent || !PC->AbilityIntentComponent->TryCaptureAimDirection(Range,ActivationAim)) {
                 EndAbility(Handle,Info,Activation,true,true); return;
             }
@@ -298,7 +311,7 @@ void UMythicGA_AbilityWindow::PublishLifecycleEvent(FGameplayTag EventTag) {
     AActor* Focus=IntentTarget.Get();
     if (!FMath::IsFinite(Query.Radius) || Query.Radius<=0 || !FMath::IsFinite(Query.AngleDegrees)) Focus=nullptr;
     else if (!IsValidAbilityTarget(Focus,false,Query.bRequireLOS)
-        || FVector::DistSquared(CasterLocation,Focus->GetActorLocation())>FMath::Square(FMath::Clamp(Query.Radius,1.0f,3000.0f))) {
+        || FVector::DistSquared(CasterLocation,Focus->GetActorLocation())>FMath::Square(GetDefault<UMythicCombatSettings>()->AbilityQueries.ClampRadius(Query.Radius))) {
         const auto Targets=QueryAbilityTargets(Query,CasterLocation,GetAimDirection());
         Focus=Targets.IsEmpty() ? nullptr:Targets[0];
     }
@@ -361,61 +374,97 @@ float UMythicGA_AbilityWindow::GetAbilityHealthFraction(AActor* Target) const { 
 bool UMythicGA_AbilityWindow::IsValidAbilityTarget(AActor* Target,bool bParty,bool bRequireLOS) const {
     return IsEligibleAbilityTarget(Target,bParty,bRequireLOS,true);
 }
-bool UMythicGA_AbilityWindow::IsEligibleAbilityTarget(AActor* Target,bool bParty,bool bRequireLOS,bool bRetain) const {
-    if (!CheckTargetIncarnation(Target,bRetain)) return false;
-    AActor* Avatar=WindowAvatar.Get();
-    if (!IsValid(Target) || !Avatar || Target->GetWorld()!=GetWorld() || Target->IsActorBeingDestroyed()) return false;
-    const auto* ASC=AbilityASC(Target); const auto* Life=UMythicLifeComponent::FindHealthComponent(Target);
-    const auto* Vitals=ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
-    if (!ASC || ASC->GetAvatarActor()!=Target || !Life || Life->IsDead() || Life->IsDowned() || !Vitals || Vitals->GetHealth()<=0) return false;
+bool UMythicGA_AbilityWindow::IsEligibleAbilityTarget(AActor *Target, bool bParty, bool bRequireLOS, bool bRetain,
+                                                        float *OutHealthFraction) const {
+    if (!CheckTargetIncarnation(Target, bRetain)) return false;
+    AActor *Avatar = WindowAvatar.Get();
+    if (!IsValid(Target) || !Avatar || Target->GetWorld() != GetWorld() || Target->IsActorBeingDestroyed()) return false;
+    const auto *ASC = AbilityASC(Target);
+    if (!ASC || ASC->GetAvatarActor() != Target) return false;
+    const auto *Life = UMythicLifeComponent::FindHealthComponent(Target);
+    if (!Life || Life->IsDead() || Life->IsDowned()) return false;
+    const auto *Vitals = ASC->GetSet<UMythicAttributeSet_Life>();
+    const float Health = Vitals ? Vitals->GetHealth() : 0.f;
+    if (!(Health > 0.f)) return false;
     if (!(bParty ? UMythicCombatRelationshipLibrary::IsAbilityPartyMember(Avatar, Target)
-        : UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Avatar, Target))) return false;
-    return !bRequireLOS || AbilityLOS(GetWorld(),Avatar->GetActorLocation(),Target,Avatar);
-}
-TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery Query,FVector QueryOrigin,FVector Direction) const {
-    TArray<AActor*> Result;
-    if (!CurrentActorInfo || !CurrentActorInfo->IsNetAuthority() || !WindowAvatar.IsValid() || QueryOrigin.ContainsNaN() || Direction.ContainsNaN()
-        || !FMath::IsFinite(Query.Radius) || Query.Radius<=0 || !FMath::IsFinite(Query.AngleDegrees) || Query.MaxTargets<=0) return Result;
-    if (FVector::DistSquared(QueryOrigin,Origin)>FMath::Square(6000.0f)) return Result;
-    float Radius=FMath::Clamp(Query.Radius,1.0f,3000.0f);
-    int32 Cap=FMath::Clamp(Query.MaxTargets,1,32);
-    // These are authored hard bounds shared by the phase and its tell. A graph may explicitly
-    // resolve a build bonus before querying only when it also updates that phase's presentation.
-    TArray<FOverlapResult> Found;
-    FCollisionObjectQueryParams Objects(ECC_Pawn);
-    GetWorld()->OverlapMultiByObjectType(Found,QueryOrigin,FQuat::Identity,Objects,FCollisionShape::MakeSphere(Radius));
-    Direction=Direction.GetSafeNormal();
-    const float Cosine=FMath::Cos(FMath::DegreesToRadians(FMath::Clamp(Query.AngleDegrees,0.0f,360.0f)*0.5f));
-    const auto HealthFraction=[](const AActor& Actor) {
-        const auto* ASC=AbilityASC(const_cast<AActor*>(&Actor)); const auto* Vitals=ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
-        return Vitals && Vitals->GetMaxHealth()>0 ? Vitals->GetHealth()/Vitals->GetMaxHealth() : 1;
-    };
-    const auto Before=[this,&Query,QueryOrigin,&HealthFraction](const AActor& A,const AActor& B) {
-        if (Query.bPrioritizeSelf && (&A==WindowAvatar.Get() || &B==WindowAvatar.Get())) return &A==WindowAvatar.Get();
-        if (Query.bLowestHealthFirst) { const float AH=HealthFraction(A),BH=HealthFraction(B); if (AH!=BH) return AH<BH; }
-        const double AD=FVector::DistSquared(A.GetActorLocation(),QueryOrigin),BD=FVector::DistSquared(B.GetActorLocation(),QueryOrigin);
-        return AD==BD ? A.GetFName().LexicalLess(B.GetFName()) : AD<BD;
-    };
-    for (const auto& Hit:Found) {
-        AActor* Target=Hit.GetActor();
-        if (!IsEligibleAbilityTarget(Target,Query.bParty,false,false) || Result.Contains(Target)) continue;
-        const FVector Delta=Target->GetActorLocation()-QueryOrigin;
-        const FVector ArcDelta=Query.bHorizontalArc ? FVector(Delta.X,Delta.Y,0) : Delta;
-        const FVector ArcDirection=Query.bHorizontalArc ? FVector(Direction.X,Direction.Y,0).GetSafeNormal() : Direction;
-        if (Delta.SizeSquared()>FMath::Square(Radius) || (Query.AngleDegrees<360 && !ArcDirection.IsNearlyZero() && !ArcDelta.IsNearlyZero() && FVector::DotProduct(ArcDelta.GetSafeNormal(),ArcDirection)<Cosine)) continue;
-        if (Query.bRequireLOS && !AbilityLOS(GetWorld(),QueryOrigin,Target,WindowAvatar.Get())) continue;
-        const int32 Insert=Result.IndexOfByPredicate([&](AActor* Other){ return Before(*Target,*Other); });
-        if (Insert!=INDEX_NONE) { Result.Insert(Target,Insert); if (Result.Num()>Cap) Result.Pop(EAllowShrinking::No); }
-        else if (Result.Num()<Cap) Result.Add(Target);
+                 : UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Avatar, Target))) return false;
+    if (OutHealthFraction) {
+        const float Max = Vitals->GetMaxHealth();
+        *OutHealthFraction = Max > 0.f ? Health / Max : 1.f;
     }
-    // Retain only the bounded selected targets; a crowded overlap cannot consume the lifetime's identity budget.
-    Result.RemoveAll([this](AActor* Target){ return !CheckTargetIncarnation(Target); });
+    return !bRequireLOS || AbilityLOS(GetWorld(), Avatar->GetActorLocation(), Target, Avatar);
+}
+
+TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery Query, FVector QueryOrigin, FVector Direction) const {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QueryAbilityTargets);
+    TArray<AActor*> Result;
+    AActor *Avatar = WindowAvatar.Get();
+    if (!CurrentActorInfo || !CurrentActorInfo->IsNetAuthority() || !Avatar || QueryOrigin.ContainsNaN() || Direction.ContainsNaN()
+        || !FMath::IsFinite(Query.Radius) || Query.Radius <= 0 || !FMath::IsFinite(Query.AngleDegrees) || Query.MaxTargets <= 0) return Result;
+    const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
+    if (Bounds.MaxTargets <= 0 || !Bounds.InReach(Origin, QueryOrigin)) return Result;
+    const float Radius = Bounds.ClampRadius(Query.Radius);
+    const int32 Cap = FMath::Min(Query.MaxTargets, Bounds.MaxTargets);
+    TArray<FOverlapResult> Found;
+    UWorld *World = GetWorld();
+    World->OverlapMultiByObjectType(Found, QueryOrigin, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn),
+                                    FCollisionShape::MakeSphere(Radius));
+    if (Found.IsEmpty()) return Result;
+
+    struct FCandidate {
+        AActor *Actor;
+        double DistanceSquared;
+        float HealthFraction;
+        bool bSelf;
+
+        bool operator<(const FCandidate &Other) const {
+            if (bSelf != Other.bSelf) return bSelf;
+            if (HealthFraction != Other.HealthFraction) return HealthFraction < Other.HealthFraction;
+            if (DistanceSquared != Other.DistanceSquared) return DistanceSquared < Other.DistanceSquared;
+            return Actor->GetFName().LexicalLess(Other.Actor->GetFName());
+        }
+    };
+
+    const float RadiusSquared = FMath::Square(Radius);
+    Direction = Direction.GetSafeNormal();
+    if (Query.bHorizontalArc) Direction = FVector(Direction.X, Direction.Y, 0).GetSafeNormal();
+    const bool bCone = Query.AngleDegrees < 360.f && !Direction.IsNearlyZero();
+    const float Cosine = bCone ? FMath::Cos(FMath::DegreesToRadians(FMath::Max(Query.AngleDegrees, 0.f) * 0.5f)) : 0.f;
+    FMemMark Mark(FMemStack::Get());
+    TArray<FCandidate, TMemStackAllocator<>> Ranked;
+    Ranked.Reserve(FMath::Min(Found.Num(), Cap));
+    for (const auto &Hit : Found) {
+        AActor *Target = Hit.GetActor();
+        if (!IsValid(Target)) continue;
+        const FVector Delta = Target->GetActorLocation() - QueryOrigin;
+        FCandidate Candidate{Target, Delta.SizeSquared(), 1.f, Query.bPrioritizeSelf && Target == Avatar};
+        if (Candidate.DistanceSquared > RadiusSquared) continue;
+        if (bCone) {
+            const FVector Arc = Query.bHorizontalArc ? FVector(Delta.X, Delta.Y, 0) : Delta;
+            if (!Arc.IsNearlyZero() && FVector::DotProduct(Arc.GetSafeNormal(), Direction) < Cosine) continue;
+        }
+        // The last visible recipient sets a lower bound. Distance-only queries can reject a loser before GAS.
+        const bool bFull = Ranked.Num() == Cap;
+        if (bFull && !Query.bLowestHealthFirst && !(Candidate < Ranked.Last())) continue;
+        if (Ranked.ContainsByPredicate([Target](const FCandidate &Other) { return Target == Other.Actor; })) continue;
+        float *Health = Query.bLowestHealthFirst ? &Candidate.HealthFraction : nullptr;
+        if (!IsEligibleAbilityTarget(Target, Query.bParty, false, false, Health)) continue;
+        if (bFull && Query.bLowestHealthFirst && !(Candidate < Ranked.Last())) continue;
+        if (Query.bRequireLOS && !AbilityLOS(World, QueryOrigin, Target, Avatar)) continue;
+        if (bFull) Ranked.Pop(EAllowShrinking::No);
+        Ranked.Insert(Candidate, Algo::UpperBound(Ranked, Candidate));
+    }
+
+    Result.Reserve(Ranked.Num());
+    for (const auto &Entry : Ranked) {
+        if (CheckTargetIncarnation(Entry.Actor)) Result.Add(Entry.Actor);
+    }
     return Result;
 }
 void UMythicGA_AbilityWindow::ApplyAbilityPayload(AActor* Target,FName Row,float Scalar) {
     const auto* Payload=Payloads.Find(Row);
     if (!IsWindowAuthority() || !Payload || !IsValidAbilityTarget(Target,false,false) || !FMath::IsFinite(Scalar) || Scalar<0 || CurrentGeneration>=4
-        || FVector::DistSquared(Target->GetActorLocation(),Origin)>FMath::Square(6000.0f)) return;
+        || !GetDefault<UMythicCombatSettings>()->AbilityQueries.InReach(Origin, Target->GetActorLocation())) return;
     FMythicHarmScope Harm(*this, WindowAvatar.Get());
     if (Payload->Damage.DamageCalculationEffect && Payload->Damage.DamageApplicationEffect && Scalar>0) {
         auto Spec=MakeDamageContainerSpec(Payload->Damage); MarkSpecAsSkill(Spec);
