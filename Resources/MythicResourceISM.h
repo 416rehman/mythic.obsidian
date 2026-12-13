@@ -110,6 +110,8 @@ public:
 
     virtual FRewardsToGive GetOnKillRewards(AActor *Killer = nullptr) override;
     virtual void OnRegister() override;
+    virtual bool IsNavigationRelevant() const override;
+    virtual void GetNavigationData(FNavigationRelevantData &Data) const override;
     virtual void OnUnregister() override;
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -270,6 +272,9 @@ private:
     friend class UMythicHarvestIdentityValidationBuilder;
 #endif
 
+    virtual bool SupportsPartialNavigationUpdate() const override;
+    virtual void FullNavigationUpdate() override;
+    void PublishAvailabilityBounds(TConstArrayView<FTransform> Footprints);
     bool DecodeStableNodeIdAtIndex(int32 CurrentInstanceIndex,
                                    FMythicHarvestNodeId &OutNodeId) const;
     bool RejectSealedRuntimeMutation(const TCHAR *MutationName) const;
@@ -308,6 +313,7 @@ private:
     bool bProviderQuarantinePending = false;
     bool bHasAuthoredHarvestCollisionEnabled = false;
     bool bHarvestQueryCollisionSuppressed = false;
+    bool bDeferAvailabilityNavigation = false;
 #if WITH_DEV_AUTOMATION_TESTS
     int32 TestPrimitiveMapFailureCount = 0;
     int32 TestTransformReadFailureCount = 0;

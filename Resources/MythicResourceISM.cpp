@@ -1,7 +1,12 @@
 #include "Resources/MythicResourceISM.h"
 
+#include "AI/Navigation/NavigationElement.h"
+#include "AI/Navigation/NavigationRelevantData.h"
 #include "Misc/DataValidation.h"
 #include "Mythic.h"
+#include "NavAreas/NavArea_Null.h"
+#include "NavigationSystem.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "TimerManager.h"
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
@@ -224,6 +229,10 @@ FRewardsToGive UMythicResourceISM::GetOnKillRewards(AActor * /*Killer*/) {
 }
 
 void UMythicResourceISM::OnRegister() {
+    // PCG applies the mesh descriptor before registration. Baked collision would
+    // leave a permanent hole when harvesting moves an instance out of the tile.
+    bOverrideNavigationExport = true;
+    bForceNavigationObstacle = true;
     Super::OnRegister();
     if (const UWorld *World = GetWorld(); World && World->IsGameWorld()) {
         // This is intentionally irreversible for the lifetime of the object.
@@ -235,6 +244,25 @@ void UMythicResourceISM::OnRegister() {
         SuppressHarvestQueryCollision();
     }
     RequestDeferredIdentityRefresh();
+}
+
+bool UMythicResourceISM::IsNavigationRelevant() const {
+    if (!Super::IsNavigationRelevant()) return false;
+    // A visibility trace against foliage triangles does not mean a walking capsule can hit them.
+    const auto *Mesh = GetStaticMesh();
+    const UBodySetup *Body = Mesh ? Mesh->GetBodySetup() : nullptr;
+    return Body && (Body->AggGeom.GetElementCount() > 0
+        || Body->GetCollisionTraceFlag() == CTF_UseComplexAsSimple);
+}
+
+void UMythicResourceISM::GetNavigationData(FNavigationRelevantData &Data) const {
+    const int32 FirstArea = Data.Modifiers.GetAreas().Num();
+    Super::GetNavigationData(Data);
+    // The stock obstacle area still permits a path through solid collision.
+    TArray<FAreaNavModifier> &Areas = Data.Modifiers.GetMutableAreas();
+    for (int32 Index = FirstArea; Index < Areas.Num(); ++Index) {
+        Areas[Index].SetAreaClass(UNavArea_Null::StaticClass());
+    }
 }
 
 void UMythicResourceISM::OnUnregister() {
@@ -1139,6 +1167,32 @@ bool UMythicResourceISM::ApplyNodeAvailability(
     return ApplyNodeAvailabilityBatch(MakeArrayView(&Update, 1));
 }
 
+bool UMythicResourceISM::SupportsPartialNavigationUpdate() const {
+    return !bDeferAvailabilityNavigation && Super::SupportsPartialNavigationUpdate();
+}
+
+void UMythicResourceISM::FullNavigationUpdate() {
+    if (!bDeferAvailabilityNavigation) Super::FullNavigationUpdate();
+}
+
+void UMythicResourceISM::PublishAvailabilityBounds(TConstArrayView<FTransform> Footprints) {
+    if (Footprints.IsEmpty()) return;
+    const auto *Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+    if (!Nav) return;
+
+    // A streamed element can still classify partial updates as baked cell visibility.
+    // Refresh it once so UE accepts gameplay changes to individual footprints.
+    const auto *Octree = Nav->GetNavOctree();
+    const auto *Id = Nav->GetNavOctreeIdForElement(FNavigationElementHandle(this));
+    if (Octree && Id && Octree->IsValidElementId(*Id)) {
+        const auto &Source = Octree->GetElementById(*Id).GetSourceElement();
+        if (Source->IsInBaseNavigationData() && Source->IsFromLevelVisibilityChange()) {
+            UNavigationSystemV1::UpdateComponentInNavOctree(*this);
+        }
+    }
+    PartialNavigationUpdates(Footprints);
+}
+
 bool UMythicResourceISM::ApplyNodeAvailabilityBatch(
     const TConstArrayView<FMythicHarvestNodePresentationUpdate> Updates) {
     struct FPendingTransformUpdate {
@@ -1146,24 +1200,36 @@ bool UMythicResourceISM::ApplyNodeAvailabilityBatch(
         FTransform DesiredWorldTransform;
     };
 
-    TArray<FPendingTransformUpdate> PendingTransforms;
+    auto Matches = [](const FTransform &Actual, const FTransform &Desired) {
+        // A collapsed instance matrix has no recoverable rotation.
+        if (Desired.GetScale3D().IsZero()) {
+            return Actual.GetScale3D().IsZero()
+                && Actual.GetLocation().Equals(Desired.GetLocation());
+        }
+        return !Actual.GetScale3D().IsZero() && Actual.Equals(Desired);
+    };
+    const bool bUpdateNavigation = IsRegistered() && IsNavigationRelevant();
+    TArray<FTransform, TInlineAllocator<1>> Footprints;
+    if (bUpdateNavigation) Footprints.Reserve(Updates.Num());
+    TArray<FPendingTransformUpdate, TInlineAllocator<1>> PendingTransforms;
     PendingTransforms.Reserve(Updates.Num());
-    TSet<FMythicHarvestNodeId> SeenNodeIds;
+    TSet<FMythicHarvestNodeId, DefaultKeyFuncs<FMythicHarvestNodeId>,
+         TInlineSetAllocator<1>> SeenNodeIds;
     SeenNodeIds.Reserve(Updates.Num());
 
     for (const FMythicHarvestNodePresentationUpdate &Update : Updates) {
         FPrimitiveInstanceId PrimitiveId;
         const FTransform *Original =
             OriginalWorldTransformByNode.Find(Update.NodeId);
-        if (!Update.NodeId.IsValid() || SeenNodeIds.Contains(Update.NodeId)
+        bool bDuplicate = false;
+        SeenNodeIds.Add(Update.NodeId, &bDuplicate);
+        if (!Update.NodeId.IsValid() || bDuplicate
             || !Original
             || !ResolvePrimitiveInstanceId(Update.NodeId, PrimitiveId)) {
             QueueProviderQuarantineAndRetry(
                 TEXT("availability batch contains a duplicate/unresolved stable node"));
             return false;
         }
-        SeenNodeIds.Add(Update.NodeId);
-
         const int32 CurrentIndex = GetInstanceIndexForId(PrimitiveId);
         if (CurrentIndex == INDEX_NONE
             || PrimitiveInstanceDataManager.IndexToId(CurrentIndex)
@@ -1175,7 +1241,9 @@ bool UMythicResourceISM::ApplyNodeAvailabilityBatch(
 
         FTransform Desired = *Original;
         if (!Update.bAvailable) {
-            Desired.AddToTranslation(FVector(0.0, 0.0, -1000000.0));
+            // UE drops the physics body and skips zero-scale navigation instances.
+            // Keep the pivot local so depletion cannot inflate the cell bounds.
+            Desired.SetScale3D(FVector::ZeroVector);
         }
         FTransform CurrentWorldTransform;
         if (!GetInstanceTransform(CurrentIndex, CurrentWorldTransform, true)) {
@@ -1183,11 +1251,14 @@ bool UMythicResourceISM::ApplyNodeAvailabilityBatch(
                 TEXT("availability preflight could not read an instance transform"));
             return false;
         }
-        if (!CurrentWorldTransform.Equals(Desired, 0.1)) {
+        if (!Matches(CurrentWorldTransform, Desired)) {
             FPendingTransformUpdate &Pending =
                 PendingTransforms.AddDefaulted_GetRef();
             Pending.CurrentIndex = CurrentIndex;
             Pending.DesiredWorldTransform = Desired;
+            // UE would submit both transforms per run. A collapsed instance has no
+            // bounds, so each change needs only its authored footprint once.
+            if (bUpdateNavigation) Footprints.Add(*Original);
         }
     }
 
@@ -1206,6 +1277,7 @@ bool UMythicResourceISM::ApplyNodeAvailabilityBatch(
         }
     }
 
+    TArray<FTransform, TInlineAllocator<1>> RunTransforms;
     int32 RunStart = 0;
     while (RunStart < PendingTransforms.Num()) {
         int32 RunEnd = RunStart + 1;
@@ -1214,8 +1286,7 @@ bool UMythicResourceISM::ApplyNodeAvailabilityBatch(
                    == PendingTransforms[RunEnd - 1].CurrentIndex + 1) {
             ++RunEnd;
         }
-        TArray<FTransform> RunTransforms;
-        RunTransforms.Reserve(RunEnd - RunStart);
+        RunTransforms.Reset(RunEnd - RunStart);
         for (int32 PendingIndex = RunStart; PendingIndex < RunEnd;
              ++PendingIndex) {
             RunTransforms.Add(
@@ -1225,8 +1296,9 @@ bool UMythicResourceISM::ApplyNodeAvailabilityBatch(
         {
             TGuardValue<int32> NativeMutationGuard(NativeMutationDepth,
                                                    NativeMutationDepth + 1);
+            TGuardValue<bool> DeferNavigation(bDeferAvailabilityNavigation, bUpdateNavigation);
             bApplied = Super::BatchUpdateInstancesTransforms(
-                PendingTransforms[RunStart].CurrentIndex, RunTransforms,
+                PendingTransforms[RunStart].CurrentIndex, MakeArrayView(RunTransforms),
                 true, RunEnd == PendingTransforms.Num(), true);
         }
 #if WITH_DEV_AUTOMATION_TESTS
@@ -1234,19 +1306,20 @@ bool UMythicResourceISM::ApplyNodeAvailabilityBatch(
         ++AvailabilityNativeBatchCallCountForTests;
 #endif
         if (!bApplied) {
+            PublishAvailabilityBounds(Footprints);
             QueueProviderQuarantineAndRetry(
                 TEXT("native availability transform batch failed"));
             return false;
         }
         RunStart = RunEnd;
     }
+    PublishAvailabilityBounds(Footprints);
 
     for (const FPendingTransformUpdate &Pending : PendingTransforms) {
         FTransform AppliedWorldTransform;
         if (!GetInstanceTransform(Pending.CurrentIndex, AppliedWorldTransform,
                                   true)
-            || !AppliedWorldTransform.Equals(Pending.DesiredWorldTransform,
-                                             0.1)) {
+            || !Matches(AppliedWorldTransform, Pending.DesiredWorldTransform)) {
             QueueProviderQuarantineAndRetry(
                 TEXT("verified availability transform batch failed"));
             return false;

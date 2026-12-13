@@ -16,6 +16,8 @@
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
 #include "Materials/MaterialInterface.h"
 #include "NavigationSystem.h"
+#include "NavModifierComponent.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "World/Camping/MythicInfluenceSourceComponent.h"
 #include "World/LivingWorld/Spawn/MythicSpawnProtectionComponent.h"
 
@@ -32,6 +34,34 @@ FMythicPlacementParams::FMythicPlacementParams(const UMythicIdentitySettings& Po
 
 namespace {
 constexpr float GoldenAngleRadians = UE_TWO_PI / (UE_GOLDEN_RATIO * UE_GOLDEN_RATIO);
+
+void RegisterStructureNavigation(AActor& Structure) {
+    if (Structure.FindComponentByClass<UNavModifierComponent>()) return;
+
+    bool bHasBlocker = false;
+    for (UActorComponent* Component : Structure.GetComponents()) {
+        auto* Body = Cast<UPrimitiveComponent>(Component);
+        if (!Body || !Body->IsRegistered() || !Body->IsCollisionEnabled() || !Body->CanEverAffectNavigation()) continue;
+
+        // The stock modifier gathers every navigation-relevant collision body, including overlap-only shelter volumes.
+        if (!Body->IsQueryCollisionEnabled() || Body->GetCollisionResponseToChannel(ECC_Pawn) != ECR_Block) {
+            Body->SetCanEverAffectNavigation(false);
+            continue;
+        }
+        if (const UBodySetup* Setup = Body->GetBodySetup()) {
+            const auto& Shapes = Setup->AggGeom;
+            bHasBlocker |= !Shapes.BoxElems.IsEmpty() || !Shapes.ConvexElems.IsEmpty()
+                || !Shapes.SphereElems.IsEmpty() || !Shapes.SphylElems.IsEmpty();
+        }
+    }
+
+    // Without simple collision the engine would block an arbitrary box at the actor origin.
+    if (bHasBlocker) {
+        auto* Modifier = NewObject<UNavModifierComponent>(&Structure);
+        Structure.AddInstanceComponent(Modifier);
+        Modifier->RegisterComponent();
+    }
+}
 
 bool IsSolidCover(const FHitResult& Hit) {
     const UPrimitiveComponent* Component = Hit.GetComponent();
@@ -153,8 +183,10 @@ EPlaceablePlacementResult FindDeployablePlacement(const UPlaceableFragment& Plac
 
 void RegisterDeployedFootprint(AActor& Structure) {
     USceneComponent* Root = Structure.GetRootComponent();
-    if (!Structure.HasAuthority() || !Root || Structure.FindComponentByClass<UMythicSpawnProtectionComponent>()
-        || Structure.FindComponentByClass<UMythicShelterAuraComponent>()) {
+    if (!Structure.HasAuthority() || Structure.GetNetMode() == NM_Client || !Root) return;
+
+    RegisterStructureNavigation(Structure);
+    if (Structure.FindComponentByClass<UMythicSpawnProtectionComponent>() || Structure.FindComponentByClass<UMythicShelterAuraComponent>()) {
         return;
     }
 

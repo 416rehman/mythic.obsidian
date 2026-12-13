@@ -1,7 +1,14 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "AI/Navigation/NavigationElement.h"
+#include "AI/Navigation/NavigationRelevantData.h"
 #include "Components/BoxComponent.h"
+#include "Engine/AssetManager.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "NavAreas/NavArea_Null.h"
+#include "NavModifierComponent.h"
+#include "System/MythicAssetManager.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
@@ -52,6 +59,56 @@ bool FPlaceablePlacementRulesTest::RunTest(const FString &Parameters) {
               EPlaceablePlacementResult::Obstructed);
 
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicDeployedNavigationTest,
+    "Mythic.Itemization.Placement.DeployedNavigation",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicDeployedNavigationTest::RunTest(const FString &) {
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    UWorld *World = Game->GetWorld();
+    if (!TestNotNull(TEXT("deployment has an authority world"), World)) return false;
+
+    auto &Assets = UAssetManager::Get();
+    TArray<FPrimaryAssetId> Ids;
+    Assets.GetPrimaryAssetIdList(UMythicAssetManager::ItemDefinitionType, Ids);
+    int32 Checked = 0;
+    for (const auto &Id : Ids) {
+        auto *Item = Cast<UItemDefinition>(Assets.GetPrimaryAssetPath(Id).TryLoad());
+        const auto *Placeable = Item ? UItemDefinition::GetFragment<UPlaceableFragment>(Item) : nullptr;
+        if (!Placeable) continue;
+        auto *Class = Cast<UClass>(Placeable->DeployedActorClass.ToSoftObjectPath().TryLoad());
+        if (!TestNotNull(*Id.ToString(), Class)) return false;
+        AActor *Deployed = World->SpawnActor<AActor>(Class, FTransform::Identity);
+        if (!TestNotNull(TEXT("the deployed item spawns"), Deployed)) return false;
+        auto *Trigger = NewObject<UBoxComponent>(Deployed);
+        Deployed->AddInstanceComponent(Trigger);
+        Trigger->SetupAttachment(Deployed->GetRootComponent());
+        Trigger->SetCollisionResponseToAllChannels(ECR_Overlap);
+        Trigger->RegisterComponent();
+
+        MythicPlacement::RegisterDeployedFootprint(*Deployed);
+        MythicPlacement::RegisterDeployedFootprint(*Deployed);
+        TInlineComponentArray<UNavModifierComponent *> Modifiers(Deployed);
+        if (!TestEqual(TEXT("repeated placement registration adds one modifier"), Modifiers.Num(), 1)) return false;
+        auto *Modifier = Modifiers[0];
+        TestFalse(TEXT("overlap-only volumes stay out of the blocker"), Trigger->CanEverAffectNavigation());
+        TestTrue(TEXT("the structure has navigable bounds"), Modifier->GetNavigationBounds().IsValid != 0);
+        FNavigationRelevantData Data(FNavigationElement::CreateFromNavRelevantInterface(*Modifier));
+        Modifier->GetNavigationData(Data);
+        TestTrue(TEXT("the deployed collider removes walkable area"), Data.Modifiers.HasAreas());
+        for (const auto &Area : Data.Modifiers.GetAreas()) {
+            TestTrue(TEXT("the obstacle is impassable"), Area.GetAreaClass() == UNavArea_Null::StaticClass());
+        }
+        Deployed->Destroy();
+        TestFalse(TEXT("packing the item removes its modifier"), Modifier->IsRegistered());
+        ++Checked;
+    }
+    return TestTrue(TEXT("a shipped placeable exercised navigation"), Checked > 0);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

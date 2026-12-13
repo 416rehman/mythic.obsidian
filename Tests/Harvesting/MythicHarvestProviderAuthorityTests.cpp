@@ -613,7 +613,7 @@ bool FMythicHarvestClientPresentationRegistryTest::RunTest(
         TestTrue(TEXT("replicated state resolves the streamed provider"),
                  Provider->GetInstanceTransform(0, HiddenTransform, true));
         TestTrue(TEXT("replicated depleted state hides only presentation"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
         TestEqual(TEXT("replicated presentation authors no runtime nodes"),
                   Subsystem->Nodes.Num(), 0);
 
@@ -624,12 +624,12 @@ bool FMythicHarvestClientPresentationRegistryTest::RunTest(
         SetCellRows(*CellB, {ConflictingEqualVersion});
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("equal-version conflict cannot restore presentation"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
 
         Subsystem->UnregisterReplicationCell(*CellA);
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("old cell teardown preserves replacement snapshot"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
         TestEqual(TEXT("replacement remains the sole active source"),
                   Subsystem->ClientNodeSourcesByNode.FindChecked(NodeId).Num(),
                   1);
@@ -638,11 +638,11 @@ bool FMythicHarvestClientPresentationRegistryTest::RunTest(
         FTransform RestoredTransform;
         Provider->GetInstanceTransform(0, RestoredTransform, true);
         TestTrue(TEXT("Fast Array absence cannot semantically reveal a node"),
-                 RestoredTransform.GetLocation().Z < -999000.0);
+                 RestoredTransform.GetScale3D().IsZero());
         AdvanceHarvestWorldTimers(*World, 5.0f);
         Provider->GetInstanceTransform(0, RestoredTransform, true);
         TestTrue(TEXT("arbitrary callback delay cannot turn absence into availability"),
-                 RestoredTransform.GetLocation().Z < -999000.0);
+                 RestoredTransform.GetScale3D().IsZero());
         TestTrue(TEXT("missing transport rows retain their accepted source"),
                  Subsystem->ClientNodeSourcesByNode.Contains(NodeId)
                      && Subsystem->ClientNodeHighWater.Contains(NodeId));
@@ -680,14 +680,14 @@ bool FMythicHarvestClientPresentationRegistryTest::RunTest(
         SetCellRows(*CellC, {Depleted});
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("a newly relevant channel may install its current snapshot"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
 
         FMythicHarvestReplicatedNodeItem NewerDepleted = Depleted;
         NewerDepleted.Revision = 2;
         SetCellRows(*CellC, {NewerDepleted});
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("newer authority version advances live high-water"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
         Subsystem->UnregisterReplicationCell(*CellC);
         Provider->GetInstanceTransform(0, RestoredTransform, true);
         TestTrue(TEXT("cell relevance loss restores without version regress"),
@@ -703,7 +703,7 @@ bool FMythicHarvestClientPresentationRegistryTest::RunTest(
         SetCellRows(*CellD, {NewerDepleted});
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("identical high-water snapshot is valid on re-entry"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
 
         FMythicHarvestReplicatedNodeItem AvailableOnD = NewerDepleted;
         AvailableOnD.Generation = 2;
@@ -731,7 +731,7 @@ bool FMythicHarvestClientPresentationRegistryTest::RunTest(
                   Subsystem->ClientPresentationProviderByNode.Num(), 1);
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("OnRegister reapplies current depleted presentation"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
         FMythicHarvestReplicatedNodeItem SecondAvailable = LatestDepleted;
         SecondAvailable.Revision = 3;
         SecondAvailable.State = EMythicHarvestNodeState::Available;
@@ -749,7 +749,7 @@ bool FMythicHarvestClientPresentationRegistryTest::RunTest(
         SetCellRows(*CellD, {OldStreamHighWater});
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("old stream owns a high presentation watermark"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
 
         FMythicHarvestPresentationStreamToken StreamB;
         TestTrue(TEXT("authority presentation stream can rotate"),
@@ -791,17 +791,17 @@ bool FMythicHarvestClientPresentationRegistryTest::RunTest(
                   1u);
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("deferred restored state replays after activation"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
 
         Subsystem->UnregisterReplicationCell(*CellD);
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("old-cell teardown cannot remove the new stream"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
         Subsystem->RegisterReplicationCell(*CellD);
         SetCellRows(*CellD, {OldStreamHighWater});
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("old-stream replay cannot overwrite the new stream"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
 
         FMythicHarvestPresentationStreamToken StreamC;
         TestTrue(TEXT("an empty replacement stream can be created"),
@@ -811,12 +811,12 @@ bool FMythicHarvestClientPresentationRegistryTest::RunTest(
         Subsystem->HandleClientCellBatch(*CellE);
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("an empty Fast Array callback cannot reveal before its cell token arrives"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
         CellE->ReplicatedPresentationStream = StreamC;
         Subsystem->HandleClientCellBatch(*CellE);
         Provider->GetInstanceTransform(0, HiddenTransform, true);
         TestTrue(TEXT("a future empty cell remains hidden until the coordinator barrier"),
-                 HiddenTransform.GetLocation().Z < -999000.0);
+                 HiddenTransform.GetScale3D().IsZero());
         TestTrue(TEXT("the GameState coordinator activates an empty stream"),
                  Subsystem->ActivateClientPresentationStream(StreamC));
         Provider->GetInstanceTransform(0, RestoredTransform, true);
