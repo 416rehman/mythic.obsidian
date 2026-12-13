@@ -197,13 +197,20 @@ void AMythicCharacter::TryAlternateSpawnGrounding(double Now) {
     const int32 Rings = FMath::FloorToInt(FMath::Clamp(Rules.LocalScatterRadius / Spacing, 1., double(Rules.ArrivalProbeBudget)));
     const int32 Directions = FMath::CeilToInt(UE_DOUBLE_TWO_PI * Rings);
     const int32 Count = 2 + Rings * Directions;
-    for (int32 Check = 0; Check < FMath::Min(Count, int32(Rules.ArrivalProbeBudget)) && Arrival; ++Check) {
+    const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+    for (int32 Check = 0; Check < Rules.ArrivalProbeBudget && Arrival; ++Check) {
+        FVector Ground;
+        if (Arrival->PendingFloor.IsSet()) {
+            // A low sweep can find a floor the ordinary owner sweep cannot reproduce.
+            const FVector Floor = Arrival->PendingFloor.GetValue();
+            Arrival->PendingFloor.Reset();
+            if (ProbeGrounding(Floor, Ground) == EArrival::Ready && Ground.Equals(Floor, Rules.ArrivalFloorTolerance)
+                && OfferGroundingLocation(Ground)) return;
+            continue;
+        }
         const int32 Index = Arrival->Candidate;
-        Arrival->Candidate = (Index + 1) % Count;
         FVector Candidate = Arrival->Origin;
-        if (Index == 0) {
-            Candidate.Z -= GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
-        } else if (Index > 1) {
+        if (Index > 1) {
             const int32 Ring = 1 + (Index - 2) / Directions;
             const double Radius = double(Rules.LocalScatterRadius) * Ring / Rings;
             const double Angle = UE_DOUBLE_TWO_PI * ((Index - 2) % Directions) / Directions;
@@ -211,15 +218,20 @@ void AMythicCharacter::TryAlternateSpawnGrounding(double Now) {
             FMath::SinCos(&Sin, &Cos, Angle);
             Candidate += FVector(Cos * Radius, Sin * Radius, 0.);
         }
-        FVector Ground;
-        if (ProbeGrounding(Candidate, Ground) != EArrival::Ready || Ground.Equals(SpawnGrounding.Anchor, Rules.ArrivalFloorTolerance)) continue;
-        // Starting below an overhang can find floor that the owner's ordinary sweep cannot reproduce.
-        if (Index == 0) {
-            if (++Check >= Rules.ArrivalProbeBudget) continue;
-            FVector Verified;
-            if (ProbeGrounding(Ground, Verified) != EArrival::Ready || !Verified.Equals(Ground, Rules.ArrivalFloorTolerance)) continue;
+        const double Depth = Index == 0 ? HalfHeight : Arrival->ProbeDepth;
+        Candidate.Z -= Depth;
+        const EArrival Result = ProbeGrounding(Candidate, Ground);
+        // The only clear space below a wide ceiling may be beside a player already standing under it.
+        if (Index > 1 && Result == EArrival::Penetrating && HalfHeight > 0. && Depth + HalfHeight <= Rules.ArrivalSearchDepth) {
+            Arrival->ProbeDepth += HalfHeight;
+            continue;
         }
-        if (OfferGroundingLocation(Ground)) return;
+        Arrival->Candidate = (Index + 1) % Count;
+        Arrival->ProbeDepth = 0.;
+        if (Result != EArrival::Ready || Ground.Equals(SpawnGrounding.Anchor, Rules.ArrivalFloorTolerance)) continue;
+        if (Depth > 0.) {
+            Arrival->PendingFloor = Ground;
+        } else if (OfferGroundingLocation(Ground)) return;
     }
 }
 
@@ -254,7 +266,7 @@ EMythicArrivalProbe AMythicCharacter::CheckGrounding(double Now) {
     if (HasAuthority() && !GetActorLocation().Equals(SpawnGrounding.Anchor)) {
         // Only an external authority move, such as restoring a character, can reset the search origin.
         Arrival->Origin = GetActorLocation();
-        Arrival->Candidate = 0;
+        Arrival->RestartSearch();
         Arrival->NextAlternative = 0.;
         PublishGroundingAnchor(false);
     }
@@ -276,7 +288,7 @@ EMythicArrivalProbe AMythicCharacter::CheckGrounding(double Now) {
     if (Probe != EArrival::Ready) {
         if (SpawnGrounding.bOffered) PublishGroundingAnchor(false);
         // Probes spent before collision arrived tell us nothing about clearance below a new obstruction.
-        if (Probe == EArrival::Penetrating && Arrival->Stage == EArrival::NoFloor) Arrival->Candidate = 0;
+        if (Probe == EArrival::Penetrating && Arrival->Stage == EArrival::NoFloor) Arrival->RestartSearch();
         if (RejectedFloor(Probe)) TryAlternateSpawnGrounding(Now);
         return Probe;
     }

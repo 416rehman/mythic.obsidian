@@ -214,6 +214,26 @@ bool FMythicSpawnGroundingTest::RunTest(const FString &) {
     TestTrue(TEXT("Both guests can walk after independent floor checks"),
         !Clock->OnGroundingDue.IsBound() && First->GetCharacterMovement()->MovementMode == MOVE_Walking
         && Second->GetCharacterMovement()->MovementMode == MOVE_Walking && Separated(*First, *Second));
+    First->SetActorLocation(ClearSite);
+    Second->SetActorLocation(SharedFloor - FVector::RightVector * Rules.LocalScatterRadius);
+    Pawn->SetActorLocation(SharedFloor);
+    const FVector HighStart = SharedFloor + FVector::UpVector * (HalfHeight * 2.);
+    OverhangCollision->SetBoxExtent(FVector(Rules.LocalScatterRadius + HalfHeight, Rules.LocalScatterRadius + HalfHeight, HalfHeight / 2.));
+    Overhang->SetActorLocation(HighStart);
+    OverhangCollision->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+    auto *Late = JoinAt(HighStart);
+    if (!TestTrue(TEXT("The ceiling covers the center and the first search ring"),
+        Late && Late->ProbeGrounding(HighStart, Candidate) == EProbe::Penetrating
+        && Late->ProbeGrounding(HighStart + FVector::ForwardVector * Rules.LocalScatterRadius, Candidate) == EProbe::Penetrating)) return false;
+    const int32 DepthSteps = FMath::CeilToInt(Rules.ArrivalSearchDepth / HalfHeight);
+    for (int32 PassIndex = 0; PassIndex <= DepthSteps && Late->Arrival; ++PassIndex) {
+        Now += Rules.ArrivalRetrySeconds;
+        Clock->OnGroundingDue.Broadcast(Now, Pass.HostBudget);
+    }
+    TestTrue(TEXT("A late join finds the lower floor beside the occupied center and confirms it independently"),
+        !Late->Arrival && Late->GetCharacterMovement()->MovementMode == MOVE_Walking
+        && Separated(*Late, *Pawn) && Separated(*Late, *First) && Separated(*Late, *Second)
+        && FMath::IsNearlyEqual(Late->GetActorLocation().Z, SharedFloor.Z, double(Rules.ArrivalFloorTolerance)));
     return true;
 }
 

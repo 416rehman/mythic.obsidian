@@ -58,6 +58,14 @@ struct FMythicArrivalProgress {
     double NextReply = 0.;
     double NextWarning = 0.;
     int32 Candidate = 0;
+    double ProbeDepth = 0.;
+    TOptional<FVector> PendingFloor;
+
+    void RestartSearch() {
+        Candidate = 0;
+        ProbeDepth = 0.;
+        PendingFloor.Reset();
+    }
 };
 
 UCLASS(Abstract)
