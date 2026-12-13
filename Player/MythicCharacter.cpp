@@ -269,6 +269,8 @@ EMythicArrivalProbe AMythicCharacter::CheckGrounding(double Now) {
 
     if (Probe != EArrival::Ready) {
         if (SpawnGrounding.bOffered) PublishGroundingAnchor(false);
+        // Probes spent before collision arrived tell us nothing about clearance below a new obstruction.
+        if (Probe == EArrival::Penetrating && Arrival->Stage == EArrival::NoFloor) Arrival->Candidate = 0;
         if (RejectedFloor(Probe)) TryAlternateSpawnGrounding(Now);
         return Probe;
     }

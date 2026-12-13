@@ -91,10 +91,14 @@ bool FMythicSpawnGroundingTest::RunTest(const FString &) {
     FVector Candidate;
     TestTrue(TEXT("The primary capsule starts in the overhang"),
         Pawn->ProbeGrounding(Destination, Candidate) == EProbe::Penetrating);
-    const int32 BeforeCooldown = Pawn->Arrival->Candidate;
+    const double NextRetry = Pawn->Arrival->NextAlternative;
     Pawn->TickSpawnGrounding(Now);
-    if (!TestTrue(TEXT("An alternate pass cannot run again during cooldown"), Pawn->Arrival
-        && Pawn->Arrival->Candidate == BeforeCooldown && Pawn->GetActorLocation().Equals(Destination))) return false;
+    if (!TestTrue(TEXT("new collision restores the first probe without bypassing the retry deadline"), Pawn->Arrival
+        && Pawn->Arrival->Candidate == 0 && Pawn->Arrival->NextAlternative == NextRetry
+        && Pawn->GetActorLocation().Equals(Destination))) return false;
+    Pawn->TickSpawnGrounding(Now);
+    if (!TestTrue(TEXT("another blocked check cannot advance the cursor before the retry deadline"),
+        Pawn->Arrival && Pawn->Arrival->Candidate == 0 && Pawn->Arrival->NextAlternative == NextRetry)) return false;
     Now += Rules.ArrivalRetrySeconds;
     Pawn->TickSpawnGrounding(Now);
     if (!TestTrue(TEXT("Authority proposes a clear grounded anchor while movement remains disabled"),
