@@ -4,7 +4,6 @@
 #include "Engine/DeveloperSettings.h"
 #include "UObject/SoftObjectPtr.h"
 #include "World/LivingWorld/Bounty/MythicBountyRules.h"
-#include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 #include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
 #include "World/LivingWorld/Acquaintance/MythicMourningRules.h"
 #include "World/Camping/MythicCampsiteCore.h"
@@ -145,10 +144,6 @@ public:
     /** Faction responses to confirmed events. Rules use exact faction and event tags. */
     UPROPERTY(config, EditAnywhere, Category = "Living World|Faction Recognition")
     TArray<FMythicFactionRecognitionRule> FactionRecognitionRules;
-
-    /** How factions judge acts under territorial law or their own command authority. */
-    UPROPERTY(config, EditAnywhere, Category = "Living World|Faction Law")
-    TArray<FMythicFactionLawRule> FactionLawRules;
 
     /**
      * Default achievement set (the authored UMythicAchievementDefinition collection) the per-player

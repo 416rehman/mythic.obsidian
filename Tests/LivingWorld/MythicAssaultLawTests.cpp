@@ -17,6 +17,7 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Settings/MythicClockSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
@@ -143,6 +144,17 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
         return false;
     }
     const auto &Duty = Server.Patrol->FactionAuthorization;
+    const auto &Policy = UMythicRelationsAndLawSettings::Get();
+    for (const auto &Rule : Policy.FactionLawRules) {
+        TestTrue(TEXT("the authored action and ruling faction exist"),
+            Rule.Action.IsValid() && Server.Factions->FindFactionId(Rule.JusticeFaction).IsValid());
+    }
+    const int32 Actions = Duty.MissionActions.Num();
+    const int32 Used = Policy.MaxMissionExemptions - Actions;
+    if (!TestTrue(TEXT("the patrol can fill the remaining mission slots"),
+        Actions > 0 && Policy.CanGrantMissionActions(Used, Actions) && !Policy.CanGrantMissionActions(Used + 1, Actions))) {
+        return false;
+    }
     auto *Named = Server.Embodiment(Server.Resident(Server.Opponent, Duty.TargetRole));
     const auto Other = Server.Resident(Server.Opponent, Duty.TargetRole);
     if (!TestTrue(TEXT("both Mass members have a legal target role"), Named && Other.IsSet() && Duty.TargetRole.IsValid())) {
@@ -242,7 +254,7 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
         return false;
     }
     TestTrue(TEXT("command can permit the fight while the local charge remains"),
-             Judge() && Decision.Command.Verdict == EMythicFactionLawVerdict::Allow
+             Judge() && Decision.Command.bMatchedAuthoredRule && Decision.Command.Verdict == EMythicFactionLawVerdict::Allow
              && Decision.Territory.CrimeKind == EMythicCrimeKind::Assault);
     Input.SubjectEntityId = NamedId;
     TestFalse(TEXT("the mission applies to either soldier"), Judge());
@@ -265,7 +277,14 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
     Kill.PerpPlayerKey = Server.Player->GetCanonicalPlayerKey();
     const auto Murder = Server.Law->Evaluate(Kill);
     TestTrue(TEXT("a kill receives a fresh local murder decision and independent command permission"),
-             Murder.Territory.CrimeKind == EMythicCrimeKind::Murder && Murder.Command.Verdict == EMythicFactionLawVerdict::Allow);
+             Murder.Territory.CrimeKind == EMythicCrimeKind::Murder && Murder.Command.bMatchedAuthoredRule
+             && Murder.Command.Verdict == EMythicFactionLawVerdict::Allow);
+    auto Defense = Kill;
+    Defense.TerritorialFaction = Server.Command;
+    Defense.ActionFacts.AddTag(TAG_LAW_TARGET_PUBLIC_THREAT);
+    const auto DefenseRuling = Server.Law->Evaluate(Defense);
+    TestTrue(TEXT("the public defense rule also reaches the territorial kill path"),
+             DefenseRuling.Territory.bMatchedAuthoredRule && DefenseRuling.Territory.Verdict == EMythicFactionLawVerdict::Allow);
     Server.Clock->Restore(Server.Clock->GetWorldTime() + Duty.DurationSeconds, true);
     TestTrue(TEXT("the exact grant deadline removes service and mission scope"),
              Judge() && !Decision.Command.Faction.IsValid() && Decision.ServiceKind == EMythicFactionServiceKind::None && !Judge());

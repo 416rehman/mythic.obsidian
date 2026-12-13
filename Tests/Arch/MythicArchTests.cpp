@@ -24,10 +24,12 @@
 #include "GameplayTagsManager.h"
 #include "Interfaces/IPluginManager.h"
 #include "Internationalization/Regex.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
 #include "Misc/ScopeExit.h"
 #include "Modules/ModuleManager.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "Subsystems/EngineSubsystem.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Subsystems/LocalPlayerSubsystem.h"
@@ -752,6 +754,83 @@ bool FMythicArchAttributeMetadataTest::RunTest(const FString &Parameters) {
     }
     AddInfo(FString::Printf(TEXT("Checked %d current and maximum pairs across %d attribute sets."), PairCount, SetCount));
     return TestTrue(TEXT("the shipped sets have bounded attributes"), PairCount > 0);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSettingsLawOwnerTest, "Mythic.Settings.OneSectionPerOwner.RelationsAndLaw",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSettingsLawOwnerTest::RunTest(const FString &) {
+    MythicArchTests::FOwnership Registry;
+    if (!Registry.Load(*this)) {
+        return false;
+    }
+    const auto &Policy = UMythicRelationsAndLawSettings::Get();
+    UClass *Owner = Policy.GetClass();
+    const FString DomainName(TEXT("Relations and Law"));
+    const auto *Domain = Registry.Domains.Find(DomainName);
+    if (!TestTrue(TEXT("the faction law subsystem owns the registered section"), Domain
+        && Domain->OwnerClass == TEXT("UMythicFactionLawSubsystem") && Domain->SettingsSection == TEXT("Mythic Relations and Law"))) {
+        return false;
+    }
+    int32 Sections = 0;
+    for (const auto &Pair : Registry.Classes) {
+        if (Pair.Value.Kind == TEXT("DeveloperSettings") && Pair.Value.Domain == DomainName) {
+            ++Sections;
+            TestEqual(TEXT("the section resolves to the native policy"), Pair.Key, FString(Owner->GetPrefixCPP()) + Owner->GetName());
+        }
+    }
+    TestEqual(TEXT("the owner has one registered section"), Sections, 1);
+    TestTrue(TEXT("the editor and server read the Game section"), Policy.GetCategoryName() == NAME_Game
+        && Owner->ClassConfigName == NAME_Game && Owner->HasAnyClassFlags(CLASS_DefaultConfig));
+#if WITH_EDITOR
+    TestEqual(TEXT("designers see the registered section name"), Policy.GetSectionText().ToString(), Domain->SettingsSection);
+#endif
+
+    const FName RulesKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, FactionLawRules);
+    const FName OrdersKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, MaxActiveServiceOrders);
+    const FName MissionsKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, MaxMissionExemptions);
+    TArray<UClass *> Classes;
+    GetDerivedClasses(UDeveloperSettings::StaticClass(), Classes, true);
+    const FName Package = MythicArchTests::MythicScriptPackage();
+    for (const FName Key : {RulesKey, OrdersKey, MissionsKey}) {
+        const auto *Property = Owner->FindPropertyByName(Key);
+        TestTrue(*FString::Printf(TEXT("%s is editable Game config"), *Key.ToString()),
+            Property && Property->HasAllPropertyFlags(CPF_Config | CPF_Edit));
+        for (UClass *Class : Classes) {
+            if (Class == Owner || !MythicArchTests::IsLiveMythicNativeClass(Class, Package)) {
+                continue;
+            }
+            FString OtherValue;
+            TestFalse(*FString::Printf(TEXT("%s must not also own %s"), *Class->GetName(), *Key.ToString()),
+                Class->FindPropertyByName(Key) || GConfig->GetString(*Class->GetPathName(), *Key.ToString(), OtherValue, GGameIni));
+        }
+    }
+#if WITH_EDITOR
+    for (const UStruct *Type : {static_cast<const UStruct *>(Owner), static_cast<const UStruct *>(FMythicFactionLawRule::StaticStruct())}) {
+        for (TFieldIterator<FProperty> It(Type); It; ++It) {
+            if (It->GetOwnerStruct() == Type && It->HasAnyPropertyFlags(CPF_Edit)) {
+                TestTrue(*FString::Printf(TEXT("%s explains its effect to designers"), *It->GetName()),
+                    It->GetMetaData(TEXT("ToolTip")).Contains(TEXT(" ")));
+            }
+        }
+    }
+#endif
+    const FString Section = Owner->GetPathName();
+    TArray<FString> Rows;
+    GConfig->GetArray(*Section, *RulesKey.ToString(), Rows, GGameIni);
+    TestTrue(TEXT("all authored law rows loaded"), !Rows.IsEmpty() && Rows.Num() == Policy.FactionLawRules.Num());
+    int32 Orders = 0, Missions = 0;
+    if (!TestTrue(TEXT("both grant limits come from the configured section"),
+        GConfig->GetInt(*Section, *OrdersKey.ToString(), Orders, GGameIni) && Orders > 0 && Orders == Policy.MaxActiveServiceOrders
+        && GConfig->GetInt(*Section, *MissionsKey.ToString(), Missions, GGameIni) && Missions > 0 && Missions == Policy.MaxMissionExemptions)) {
+        return false;
+    }
+    TestTrue(TEXT("the last service slot is usable"), Policy.CanIssueServiceOrder(Orders - 1));
+    TestFalse(TEXT("a further order cannot enter a full world"), Policy.CanIssueServiceOrder(Orders));
+    TestTrue(TEXT("a complete mission can fill the grant budget"), Policy.CanGrantMissionActions(0, Missions));
+    TestFalse(TEXT("a whole mission is rejected if even one action will not fit"), Policy.CanGrantMissionActions(1, Missions));
+    TestFalse(TEXT("a large request cannot overflow the remaining count"), Policy.CanGrantMissionActions(1, MAX_int32));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchSettingsRegisteredTest, "Mythic.Arch.Settings.Registered",

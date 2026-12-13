@@ -14,7 +14,7 @@
 #include "Narrative/MythicQuestJournalComponent.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -22,9 +22,6 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 namespace {
-constexpr int32 MaxActiveServiceOrders = 256;
-constexpr int32 MaxMissionExemptions = 256;
-
 bool HasMilitaryRole(FGameplayTag Role) {
     return Role.MatchesTag(TAG_NPC_ROLE_GUARD) || Role.MatchesTag(TAG_NPC_ROLE_SOLDIER);
 }
@@ -258,7 +255,8 @@ bool UMythicFactionLawSubsystem::IssuePlayerServiceOrder(AMythicNPCCharacter *Is
     const FGrantCounts Counts = PruneGrants(Now);
     const FPlayerGrants *Existing = Grants.Find(PlayerKey);
     const auto *Previous = Existing ? Existing->Order.GetPtrOrNull() : nullptr;
-    if (Previous ? Previous->Faction != IssuerFaction : Counts.Orders >= MaxActiveServiceOrders) {
+    if (Previous ? Previous->Faction != IssuerFaction
+                 : !UMythicRelationsAndLawSettings::Get().CanIssueServiceOrder(Counts.Orders)) {
         return false;
     }
 
@@ -329,7 +327,7 @@ bool UMythicFactionLawSubsystem::GrantMissionExemption(AMythicNPCCharacter *Issu
             && Existing.Action == Action && Existing.TargetFaction == TargetFactionId && Existing.DesignatedTargetId == DesignatedId;
     }) : nullptr;
     if (!Entry) {
-        if (Counts.Missions >= MaxMissionExemptions) {
+        if (!UMythicRelationsAndLawSettings::Get().CanGrantMissionActions(Counts.Missions, 1)) {
             return false;
         }
         Entry = &Grants.FindOrAdd(PlayerKey).Missions.AddDefaulted_GetRef();
@@ -400,8 +398,9 @@ TOptional<double> UMythicFactionLawSubsystem::IssueQuestAuthorization(
     const double Now = UMythicClockSubsystem::Now(*World);
     const FGrantCounts Counts = PruneGrants(Now);
     const FPlayerGrants *Existing = Grants.Find(PlayerKey);
-    if ((bService && ((Existing && Existing->Order) || Counts.Orders >= MaxActiveServiceOrders))
-        || Scope.MissionActions.Num() > MaxMissionExemptions - Counts.Missions) {
+    const auto &Policy = UMythicRelationsAndLawSettings::Get();
+    if ((bService && ((Existing && Existing->Order) || !Policy.CanIssueServiceOrder(Counts.Orders)))
+        || !Policy.CanGrantMissionActions(Counts.Missions, Scope.MissionActions.Num())) {
         return {};
     }
 
@@ -536,7 +535,7 @@ FMythicFactionLawDecision UMythicFactionLawSubsystem::Evaluate(const FMythicFact
     const FScope Scope = ResolveScope(Player, &Context.PerpPlayerKey, Context);
     FGameplayTagContainer Facts;
     CollectActorFacts(*World, Player, Facts);
-    return EvaluateRules(Context, GetDefault<UMythicDeveloperSettings>()->FactionLawRules, Factions, Scope.Order, Facts, Scope.Missions);
+    return EvaluateRules(Context, UMythicRelationsAndLawSettings::Get().FactionLawRules, Factions, Scope.Order, Facts, Scope.Missions);
 }
 
 bool UMythicFactionLawSubsystem::EvaluateAssaultIfChanged(const AMythicPlayerState &Player, const FMythicAssaultLawInput &Input,
@@ -609,7 +608,8 @@ bool UMythicFactionLawSubsystem::EvaluateAssaultIfChanged(const AMythicPlayerSta
 
     const auto *Narrative = Registered ? Registered->GetNarrativeState() : nullptr;
     const uint64 Revision = Narrative ? Narrative->GetTagRevision() : 0;
-    if (Current == State.Facts && Scope.Missions.Num() == State.Missions.Num()) {
+    const auto &Policy = UMythicRelationsAndLawSettings::Get();
+    if (Current == State.Facts && Scope.Missions.Num() == State.Missions.Num() && State.RuleRevision == Policy.GetRuleRevision()) {
         int32 Index = 0;
         while (Index < Scope.Missions.Num() && Scope.Missions[Index].Id == State.Missions[Index]) {
             ++Index;
@@ -621,6 +621,7 @@ bool UMythicFactionLawSubsystem::EvaluateAssaultIfChanged(const AMythicPlayerSta
         }
     }
 
+    State.RuleRevision = Policy.GetRuleRevision();
     State.Facts = Current;
     State.Missions.Reset(Scope.Missions.Num());
     for (const FScopedMissionFact &Mission : Scope.Missions) {
@@ -631,8 +632,7 @@ bool UMythicFactionLawSubsystem::EvaluateAssaultIfChanged(const AMythicPlayerSta
     if (Input.Disposition == EMythicViolenceDisposition::DefenseOfOthers) {
         Context.ActionFacts.AddTag(TAG_LAW_TARGET_PUBLIC_THREAT);
     }
-    OutDecision = EvaluateRules(Context, GetDefault<UMythicDeveloperSettings>()->FactionLawRules, Factions,
-                                Scope.Order, State.ActorFacts, Scope.Missions);
+    OutDecision = EvaluateRules(Context, Policy.FactionLawRules, Factions, Scope.Order, State.ActorFacts, Scope.Missions);
     return true;
 }
 

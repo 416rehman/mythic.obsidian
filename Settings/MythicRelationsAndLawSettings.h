@@ -1,0 +1,44 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DeveloperSettings.h"
+#include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
+#include "MythicRelationsAndLawSettings.generated.h"
+
+UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Relations and Law"))
+class MYTHIC_API UMythicRelationsAndLawSettings : public UDeveloperSettings {
+    GENERATED_BODY()
+
+public:
+    static const UMythicRelationsAndLawSettings &Get() { return *GetDefault<UMythicRelationsAndLawSettings>(); }
+    virtual FName GetCategoryName() const override { return FName("Game"); }
+
+    /** Ordered verdicts for each faction and action. The first matching row wins within each authority. Move specific permissions above general crimes to exempt those acts from charges. */
+    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (TitleProperty = "Action"))
+    TArray<FMythicFactionLawRule> FactionLawRules;
+
+    /** Active service orders across all players in one server world, at least one. Raise to enlist more players at once or lower to restrict new orders until earlier ones expire. */
+    UPROPERTY(Config, EditAnywhere, Category = "Authorizations", meta = (ClampMin = "1"))
+    int32 MaxActiveServiceOrders;
+
+    /** Active mission exemptions across all players in one server world, at least one per permitted action and scope. Raise for more simultaneous quests or lower to bound law storage. A quest must fit in full. */
+    UPROPERTY(Config, EditAnywhere, Category = "Authorizations", meta = (ClampMin = "1"))
+    int32 MaxMissionExemptions;
+
+    bool CanIssueServiceOrder(int32 Active) const { return Active >= 0 && Active < MaxActiveServiceOrders; }
+
+    bool CanGrantMissionActions(int32 Active, int32 Requested) const {
+        return Active >= 0 && Requested >= 0
+            && (Requested == 0 || (Active <= MaxMissionExemptions && Requested <= MaxMissionExemptions - Active));
+    }
+
+    uint32 GetRuleRevision() const { return RuleRevision; }
+    virtual void PostReloadConfig(FProperty *PropertyThatWasLoaded) override;
+#if WITH_EDITOR
+    virtual void PostEditChangeProperty(FPropertyChangedEvent &Event) override;
+#endif
+
+private:
+    // Open incidents compare this alongside their other facts. No rule scan is needed on a repeated hit.
+    uint32 RuleRevision = 0;
+};
