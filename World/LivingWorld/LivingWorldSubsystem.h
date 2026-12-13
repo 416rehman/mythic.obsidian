@@ -241,9 +241,9 @@ public:
 
     void SaveLivingWorld(FArchive &Ar);
 
-    void LoadLivingWorld(FArchive &Ar);
+    void LoadLivingWorld(class FMemoryReader &Ar);
 
-    /** Reads only the save header, so a world from another build is refused before any domain is restored. */
+    /** Validate every registered frame and stage Clock and weather before any live domain changes. */
     bool PreflightLoadLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const;
 
 private:
@@ -255,14 +255,15 @@ private:
 #endif
     friend class FMythicTradingReserveInjectionHandoffTest;
 
-    int32 GetLiveSectionMask() const;
+    struct FSaveFrame;
     struct FSimulationEpoch {
+        static constexpr int32 SaveVersion = 1;
+        void Serialize(FArchive &Ar);
         double WorldTime = 0.0;
         double NextTick = 0.0;
         bool bPaused = false;
     };
 
-    bool ReadSaveHeader(FArchive &Ar, FName &OutDiagnostic, FSimulationEpoch &Epoch) const;
     bool LoadSettings();
 
     void InitializeSharedData();

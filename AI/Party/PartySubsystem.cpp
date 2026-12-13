@@ -818,10 +818,9 @@ void UMythicPartySubsystem::HandleCompanionBetrayal(const FString &PlayerKey, in
 }
 
 void UMythicPartySubsystem::Serialize(FArchive &Ar) {
-    constexpr int32 CurrentPartySaveVersion = 5;
-    int32 Version = CurrentPartySaveVersion;
+    int32 Version = SaveVersion;
     Ar << Version;
-    if (Ar.IsLoading() && Version != CurrentPartySaveVersion) {
+    if (Ar.IsLoading() && Version != SaveVersion) {
         Ar.SetError();
         return;
     }

@@ -15,7 +15,6 @@ public:
     void Tick(UMythicCausalFabric &Record);
     void Commit();
     bool Read(FMythicWeatherProjection &Out);
-    void Serialize(FArchive &Ar);
 
 private:
     enum class ERequest : uint8 { Target, Instant, Pause, Resume, Wind };
@@ -25,6 +24,27 @@ private:
         FLinearColor Wind = FLinearColor::Transparent;
     };
 
+public:
+    struct FCheckpoint {
+        static constexpr int32 SaveVersion = 1;
+
+        explicit FCheckpoint(const FMythicWeatherCatalog &InCatalog) : Catalog(InCatalog) {}
+        void Serialize(FArchive &Ar);
+
+    private:
+        friend class FMythicWeatherSimulation;
+        const FMythicWeatherCatalog &Catalog;
+        FMythicWeatherProjection State;
+        TArray<FRequest> Pending;
+        double Due = 0.0;
+        int32 Seed = 0;
+        uint8 SavedSeason = 0;
+    };
+
+    void Capture(FCheckpoint &Out);
+    void Restore(const FCheckpoint &Saved);
+
+private:
     void Publish();
     ESeason SeasonAt(double Time) const;
     void ScheduleExpiry(double Time);

@@ -174,8 +174,42 @@ void FMythicWeatherSimulation::Tick(UMythicCausalFabric &Record) {
     }
 }
 
-void FMythicWeatherSimulation::Serialize(FArchive &Ar) {
+void FMythicWeatherSimulation::Capture(FCheckpoint &Out) {
     check(IsInGameThread());
+    Out.State = State;
+    Out.Seed = Random.GetCurrentSeed();
+    Out.SavedSeason = Season;
+    Out.Due = Due;
+    // The save barrier owns both ends of the queue. Even a rejected save must preserve every command.
+    Out.Pending.Reset();
+    while (auto Item = Requests.Dequeue()) {
+        Out.Pending.Add(*Item);
+    }
+    for (const auto &Command : Out.Pending) Requests.Enqueue(Command);
+}
+
+void FMythicWeatherSimulation::Restore(const FCheckpoint &Saved) {
+    check(IsInGameThread());
+    Random.Initialize(Saved.Seed);
+    State = Saved.State;
+    Season = static_cast<ESeason>(Saved.SavedSeason);
+    Due = Saved.Due;
+    while (Requests.Dequeue()) {}
+    for (const auto &Command : Saved.Pending) Requests.Enqueue(Command);
+    // Pending fronts belong to the previous timeline.
+    PendingFronts.Reset();
+    while (Published.Dequeue()) {}
+    Published.Enqueue(State);
+}
+
+void FMythicWeatherSimulation::FCheckpoint::Serialize(FArchive &Ar) {
+    check(IsInGameThread());
+    int32 Version = SaveVersion;
+    Ar << Version;
+    if (Ar.IsError() || Version != SaveVersion) {
+        Ar.SetError();
+        return;
+    }
     auto Asset = [&](int32 &Index) {
         FSoftObjectPath Path;
         if (Ar.IsSaving()) {
@@ -192,8 +226,6 @@ void FMythicWeatherSimulation::Serialize(FArchive &Ar) {
     Asset(State.Current);
     Asset(State.Next);
     Asset(State.Goal);
-    int32 Seed = Random.GetCurrentSeed();
-    uint8 SavedSeason = Season;
     Ar << Seed << SavedSeason << Due << State.CurrentSeed << State.NextSeed << State.BlendStartedAt << State.PausedAt;
     Ar << State.Wind.bIsSet << State.Wind.Position;
     if (Ar.IsError() || State.Current == INDEX_NONE || SavedSeason >= UMythicClockSettings::SeasonCount
@@ -203,13 +235,7 @@ void FMythicWeatherSimulation::Serialize(FArchive &Ar) {
         return;
     }
 
-    // Saving holds the simulation barrier. Preserve even commands accepted since the last worker tick.
-    TArray<FRequest> Pending;
-    while (auto Item = Requests.Dequeue()) {
-        if (Ar.IsSaving()) {
-            Pending.Add(*Item);
-        }
-    }
+    if (Ar.IsLoading()) Pending.Reset();
     int32 Count = Pending.Num();
     Ar << Count;
     if (Ar.IsError() || Count < 0 || (Ar.IsLoading() && Count > Ar.TotalSize() - Ar.Tell())) {
@@ -235,14 +261,6 @@ void FMythicWeatherSimulation::Serialize(FArchive &Ar) {
             Ar.SetError();
             return;
         }
-        Requests.Enqueue(Command);
-    }
-    if (Ar.IsLoading()) {
-        Random.Initialize(Seed);
-        Season = static_cast<ESeason>(SavedSeason);
-        // Load owns both ends of the handoff. Pending fronts belong to the previous timeline.
-        while (Published.Dequeue()) {
-        }
-        Published.Enqueue(State);
+        if (Ar.IsLoading()) Pending.Add(Command);
     }
 }

@@ -756,10 +756,9 @@ void UMythicCausalFabric::Serialize(FArchive &Ar) {
     if (!Ar.IsSaving() && !Ar.IsLoading()) {
         return;
     }
-    constexpr int32 CurrentVersion = 5;
-    int32 Version = CurrentVersion;
+    int32 Version = SaveVersion;
     Ar << Version;
-    if (Ar.IsError() || Version != CurrentVersion) {
+    if (Ar.IsError() || Version != SaveVersion) {
         Ar.SetError();
         return;
     }

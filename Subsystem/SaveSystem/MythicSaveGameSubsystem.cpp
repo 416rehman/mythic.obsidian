@@ -1225,6 +1225,9 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
             OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
             return;
         }
+    } else {
+        OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
+        return;
     }
 
     if (const UMythicPOIDiscoverySubsystem *POI = GetGameInstance()->GetSubsystem<UMythicPOIDiscoverySubsystem>()) {
@@ -1441,8 +1444,7 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
             return;
         }
         UMythicLivingWorldSubsystem *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
-        if (!Data.LivingWorldBlob.IsEmpty()
-            && !LivingWorld->PreflightLoadLivingWorld(Data.LivingWorldBlob, HarvestDiagnostic)) {
+        if (!LivingWorld || !LivingWorld->PreflightLoadLivingWorld(Data.LivingWorldBlob, HarvestDiagnostic)) {
             UE_LOG(MythSaveLoad, Error,
                    TEXT("AsyncWorldLoadFinished: living world preflight failed (%s)"),
                    *HarvestDiagnostic.ToString());
@@ -1468,13 +1470,11 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
                    TEXT("AsyncWorldLoadFinished: a preflighted saved world actor domain failed installation"));
         }
 
-        if (!Data.LivingWorldBlob.IsEmpty()) {
-            FMemoryReader LWReader(Data.LivingWorldBlob, true);
-            LivingWorld->LoadLivingWorld(LWReader);
-            if (LWReader.IsError()) {
-                UE_LOG(MythSaveLoad, Fatal,
-                       TEXT("AsyncWorldLoadFinished: a preflighted living world failed installation"));
-            }
+        FMemoryReader LWReader(Data.LivingWorldBlob, true);
+        LivingWorld->LoadLivingWorld(LWReader);
+        if (LWReader.IsError()) {
+            UE_LOG(MythSaveLoad, Fatal,
+                   TEXT("AsyncWorldLoadFinished: a preflighted living world failed installation"));
         }
 
         if (Data.UnlockedPOIs.Num() > 0) {

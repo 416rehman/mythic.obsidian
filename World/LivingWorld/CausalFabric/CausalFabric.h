@@ -200,6 +200,7 @@ public:
         TArray<FMythicWorldEvent> &OutEvents,
         int32 MaxResults) const;
 
+    static constexpr int32 SaveVersion = 5;
     virtual void Serialize(FArchive &Ar) override;
 
 private:

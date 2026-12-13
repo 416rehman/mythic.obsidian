@@ -35,6 +35,7 @@ public:
     int32 GetActiveSchemeCount() const;
 
 
+    static constexpr int32 SaveVersion = 1;
     virtual void Serialize(FArchive &Ar) override;
 
 private:

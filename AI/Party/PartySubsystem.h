@@ -83,6 +83,7 @@ public:
     void ExitRestPhase(const FString &PlayerKey);
 
 
+    static constexpr int32 SaveVersion = 5;
     virtual void Serialize(FArchive &Ar) override;
 
 private:

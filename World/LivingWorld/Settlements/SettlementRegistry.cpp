@@ -435,14 +435,13 @@ void UMythicSettlementRegistry::Serialize(FArchive &Ar) {
         return;
     }
 
-    constexpr int32 CurrentVersion = 3;
-    int32 Version = CurrentVersion;
+    int32 Version = SaveVersion;
     int32 Count = Settlements.Num() + Detached.Num();
     Ar << Version << Count;
     const auto InvalidCount = [&Ar](int32 Entries, int64 MinimumBytes) {
         return Ar.IsError() || Entries < 0 || (Ar.IsLoading() && Entries > (Ar.TotalSize() - Ar.Tell()) / MinimumBytes);
     };
-    if (Version != CurrentVersion || InvalidCount(Count, sizeof(FMythicCellCoord) + sizeof(uint8) + sizeof(int32))) {
+    if (Version != SaveVersion || InvalidCount(Count, sizeof(FMythicCellCoord) + sizeof(uint8) + sizeof(int32))) {
         Ar.SetError();
         return;
     }

@@ -464,10 +464,9 @@ int32 UMythicSchemeEngine::GetActiveSchemeCount() const {
 }
 
 void UMythicSchemeEngine::Serialize(FArchive &Ar) {
-    constexpr int32 CurrentVersion = 1;
-    int32 Version = CurrentVersion;
+    int32 Version = SaveVersion;
     Ar << Version;
-    if (Ar.IsLoading() && Version != CurrentVersion) {
+    if (Ar.IsLoading() && Version != SaveVersion) {
         Ar.SetError();
         return;
     }

@@ -211,6 +211,7 @@ public:
     }
 
 
+    static constexpr int32 SaveVersion = 2;
     virtual void Serialize(FArchive &Ar) override;
 
 private:

@@ -98,6 +98,7 @@ public:
 
     void SeedTerritoryFromSettlements(UMythicTerritoryGrid *TerritoryGrid, UMythicFactionDatabase *FactionDB);
 
+    static constexpr int32 SaveVersion = 3;
     virtual void Serialize(FArchive &Ar) override;
 
 private:

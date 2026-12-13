@@ -616,10 +616,9 @@ void UMythicTerritoryGrid::GetSimulatedFactionCells(FMythicFactionId Faction, in
 }
 
 void UMythicTerritoryGrid::Serialize(FArchive &Ar) {
-    constexpr int32 CurrentVersion = 2;
-    int32 Version = CurrentVersion;
+    int32 Version = SaveVersion;
     Ar << Version;
-    if (Ar.IsLoading() && Version != CurrentVersion) {
+    if (Ar.IsLoading() && Version != SaveVersion) {
         Ar.SetError();
         return;
     }

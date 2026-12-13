@@ -51,14 +51,13 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Serialization/MemoryReader.h"
+#include "Subsystem/SaveSystem/World/MythicWorldSections.h"
 #include "VisualLogger/VisualLogger.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameStateBase.h"
 
 namespace {
-/** Bump on any change to a section's format. Another version is refused before the live world is torn down. */
-constexpr int32 LivingWorldSaveVersion = 10;
 constexpr int32 MaxRecentEncounters = 256;
 
 FMythicEntityId GetEncounterEntityId(const AActor &Actor) {
@@ -1421,12 +1420,97 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
     return true;
 }
 
+void UMythicLivingWorldSubsystem::FSimulationEpoch::Serialize(FArchive &Ar) {
+    int32 Version = SaveVersion;
+    uint8 Paused = bPaused;
+    Ar << Version << WorldTime << NextTick << Paused;
+    if (Version != SaveVersion || Paused > 1) {
+        Ar.SetError();
+        return;
+    }
+    bPaused = Paused != 0;
+}
+
+struct UMythicLivingWorldSubsystem::FSaveFrame {
+    using FSections = FMythicWorldSections;
+    using EId = FSections::EId;
+
+    explicit FSaveFrame(const UMythicLivingWorldSubsystem &InLiving)
+        : Living(InLiving), Weather(InLiving.WeatherCatalog) {}
+
+    // Capture, validation and restore share this ordered list. Missing stateful owners invalidate the checkpoint.
+    template <typename Visitor>
+    bool VisitSections(Visitor &&Visit) {
+        auto *World = Living.SimulationWorld.Get();
+        return World && World->GetNetMode() != NM_Client && Living.WeatherSimulation
+            && Visit(EId::Clock, &Epoch)
+            && Visit(EId::Weather, &Weather)
+            && Visit(EId::WorldRecord, Living.CausalFabric.Get())
+            && Visit(EId::Factions, Living.FactionDB.Get())
+            && Visit(EId::Territory, Living.TerritoryGrid.Get())
+            && Visit(EId::Schemes, Living.SchemeEngine.Get())
+            && Visit(EId::Identity, Living.PersistentNPCRegistry.Get())
+            && Visit(EId::Settlements, Living.SettlementRegistry.Get())
+            && Visit(EId::Party, World->GetSubsystem<UMythicPartySubsystem>())
+            && Visit(EId::Placements, Living.DesignerSpawnerRegistry.Get());
+    }
+
+    bool Write(FArchive &Ar) {
+        int32 Version = FSections::LivingWorldSaveVersion;
+        Ar << Version;
+        int32 Written = 0;
+        return VisitSections([&Ar, &Written](EId Id, auto *Owner) {
+            return static_cast<int32>(Id) == Written++ && FSections::Write(Ar, Id, Owner);
+        }) && Written == FSections::Count;
+    }
+
+    bool Preflight(FMemoryReader &Ar, FName &OutDiagnostic) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_PreflightSections);
+        int32 Version = 0;
+        Ar << Version;
+        if (Ar.IsError() || Version != FSections::LivingWorldSaveVersion) {
+            OutDiagnostic = TEXT("UnsupportedLivingWorldVersion");
+        } else if (!VisitSections([this, &Ar](EId Id, const auto *Owner) {
+            return Sections.Inspect(Ar, Id, Owner);
+        }) || !Sections.Complete(Ar)) {
+            OutDiagnostic = TEXT("InvalidLivingWorldSection");
+        } else if (!Sections.Install(Ar, EId::Clock, &Epoch)
+            || !FMath::IsFinite(Epoch.WorldTime) || Epoch.WorldTime < 0.0
+            || GetDefault<UMythicClockSettings>()->GetTimespan(Epoch.WorldTime) == FTimespan::MaxValue()
+            || !FMath::IsFinite(Epoch.NextTick) || Epoch.NextTick < 0.0) {
+            OutDiagnostic = TEXT("InvalidWorldTime");
+        } else if (!Sections.Install(Ar, EId::Weather, &Weather)) {
+            OutDiagnostic = TEXT("InvalidSavedWeather");
+        } else {
+            OutDiagnostic = NAME_None;
+            return true;
+        }
+        Ar.SetError();
+        return false;
+    }
+
+    bool Install(FMemoryReader &Ar) {
+        return VisitSections([this, &Ar](EId Id, auto *Owner) {
+            if (Id == EId::Clock || Id == EId::Weather) return true;
+            if (!Sections.Install(Ar, Id, Owner)) return false;
+            // Settlement restore changed governors after the grid published its danger anchors.
+            if (Id == EId::Settlements) Living.TerritoryGrid->CommitWrites();
+            return true;
+        });
+    }
+
+    const UMythicLivingWorldSubsystem &Living;
+    FSimulationEpoch Epoch;
+    FMythicWeatherSimulation::FCheckpoint Weather;
+    FSections Sections;
+};
+
 void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_Save);
 
     UWorld *World = SimulationWorld.Get();
     const auto *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-    if (!Clock || !WeatherSimulation) {
+    if (!Clock || !WeatherSimulation || World->GetNetMode() == NM_Client || !Ar.IsSaving() || Ar.IsError()) {
         Ar.SetError();
         return;
     }
@@ -1440,66 +1524,25 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
         }
     }
 
-    int32 Version = LivingWorldSaveVersion;
-    int32 SectionMask = GetLiveSectionMask();
-    Ar << Version;
-    Ar << SectionMask;
     if (SimThread) SimThread->FinishDispatchedWork();
     if (SimThread && SimThread->FlushPopulationCommands()) {
         OnSimCommitted(false, SimulationRun);
     }
-    double WorldTime = Clock->GetWorldTime();
-    double NextTick = SimThread ? SimThread->GetNextTickTime() : WorldTime + GetDefault<UMythicClockSettings>()->SimulationInterval();
-    bool bPaused = Clock->IsPaused();
-    Ar << WorldTime << NextTick << bPaused;
-    WeatherSimulation->Serialize(Ar);
-    if (Ar.IsError()) {
-        return;
-    }
-
-    UE_LOG(LogMythLivingWorld, Log, TEXT("Saving Living World state..."));
-
-    if (CausalFabric) {
-        CausalFabric->Serialize(Ar);
-    }
-
-    if (FactionDB) {
-        FactionDB->Serialize(Ar);
-    }
-
-    if (TerritoryGrid) {
-        TerritoryGrid->Serialize(Ar);
-    }
-
-    if (SchemeEngine) {
-        SchemeEngine->Serialize(Ar);
-    }
-
-    if (PersistentNPCRegistry) {
-        PersistentNPCRegistry->Serialize(Ar);
-    }
-
-    if (SettlementRegistry) {
-        SettlementRegistry->Serialize(Ar);
-    }
-
-    if (UMythicPartySubsystem *Party = World->GetSubsystem<UMythicPartySubsystem>()) {
-        Party->Serialize(Ar);
-    }
-
-    if (DesignerSpawnerRegistry) {
-        DesignerSpawnerRegistry->Serialize(Ar);
-    }
-
-    UE_LOG(LogMythLivingWorld, Log, TEXT("Living World state saved successfully."));
+    FSaveFrame Frame(*this);
+    Frame.Epoch.WorldTime = Clock->GetWorldTime();
+    Frame.Epoch.NextTick = SimThread ? SimThread->GetNextTickTime()
+                                     : Frame.Epoch.WorldTime + GetDefault<UMythicClockSettings>()->SimulationInterval();
+    Frame.Epoch.bPaused = Clock->IsPaused();
+    WeatherSimulation->Capture(Frame.Weather);
+    if (!Frame.Write(Ar)) Ar.SetError();
 }
 
-void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
+void UMythicLivingWorldSubsystem::LoadLivingWorld(FMemoryReader &Ar) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_Load);
 
     FName Diagnostic;
-    FSimulationEpoch Epoch;
-    if (!ReadSaveHeader(Ar, Diagnostic, Epoch)) {
+    FSaveFrame Frame(*this);
+    if (!Frame.Preflight(Ar, Diagnostic)) {
         UE_LOG(LogMythLivingWorld, Error, TEXT("Living World load refused: %s"), *Diagnostic.ToString());
         return;
     }
@@ -1512,54 +1555,9 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
     const bool bRestartSimulation = SimThread.IsValid() && SimThread->IsRunning();
     StopSimulation();
     BeginEntityIdentityRestoreBarrier();
-    Clock->Restore(Epoch.WorldTime, Epoch.bPaused);
-
-    UE_LOG(LogMythLivingWorld, Log, TEXT("Loading Living World state..."));
-
-    WeatherSimulation->Serialize(Ar);
-    if (!Ar.IsError() && CausalFabric) {
-        CausalFabric->Serialize(Ar);
-    }
-
-    if (!Ar.IsError() && FactionDB) {
-        FactionDB->Serialize(Ar);
-    }
-
-    if (!Ar.IsError() && TerritoryGrid) {
-        TerritoryGrid->Serialize(Ar);
-    }
-
-    if (!Ar.IsError() && SchemeEngine) {
-        SchemeEngine->Serialize(Ar);
-    }
-
-    if (!Ar.IsError() && PersistentNPCRegistry) {
-        PersistentNPCRegistry->Serialize(Ar);
-    }
-
-    if (!Ar.IsError() && SettlementRegistry) {
-        SettlementRegistry->Serialize(Ar);
-    }
-
-    // The grid published its danger anchors before the registry restored conquered governors.
-    if (!Ar.IsError() && TerritoryGrid) {
-        TerritoryGrid->CommitWrites();
-    }
-
-    if (!Ar.IsError()) {
-        if (UWorld *World = GetGameInstance()->GetWorld()) {
-            if (UMythicPartySubsystem *Party =
-                    World->GetSubsystem<UMythicPartySubsystem>()) {
-                Party->Serialize(Ar);
-            }
-        }
-    }
-
-    if (!Ar.IsError() && DesignerSpawnerRegistry) {
-        DesignerSpawnerRegistry->Serialize(Ar);
-    }
-
-    if (!Ar.IsError() && CompleteEntityIdentityRestoreBarrier()) {
+    Clock->Restore(Frame.Epoch.WorldTime, Frame.Epoch.bPaused);
+    WeatherSimulation->Restore(Frame.Weather);
+    if (Frame.Install(Ar) && CompleteEntityIdentityRestoreBarrier()) {
         UE_LOG(LogMythLivingWorld, Log,
                TEXT("Living World state loaded successfully."));
     }
@@ -1576,54 +1574,15 @@ void UMythicLivingWorldSubsystem::LoadLivingWorld(FArchive &Ar) {
             Chronicle->OnRecordRestored();
         }
         if (bRestartSimulation) {
-            StartSimulation(Epoch.NextTick);
+            StartSimulation(Frame.Epoch.NextTick);
         }
     }
 }
 
-int32 UMythicLivingWorldSubsystem::GetLiveSectionMask() const {
-    const UWorld *World = GetGameInstance()->GetWorld();
-    int32 Mask = 0;
-    if (CausalFabric) { Mask |= (1 << 0); }
-    if (FactionDB) { Mask |= (1 << 1); }
-    if (TerritoryGrid) { Mask |= (1 << 2); }
-    if (SchemeEngine) { Mask |= (1 << 3); }
-    if (PersistentNPCRegistry) { Mask |= (1 << 4); }
-    if (SettlementRegistry) { Mask |= (1 << 5); }
-    if (World && World->GetSubsystem<UMythicPartySubsystem>()) { Mask |= (1 << 6); }
-    if (DesignerSpawnerRegistry) { Mask |= (1 << 7); }
-    return Mask;
-}
-
-bool UMythicLivingWorldSubsystem::ReadSaveHeader(FArchive &Ar, FName &OutDiagnostic, FSimulationEpoch &Epoch) const {
-    int32 Version = 0;
-    int32 SectionMask = 0;
-    Ar << Version;
-    Ar << SectionMask;
-    Ar << Epoch.WorldTime << Epoch.NextTick << Epoch.bPaused;
-    if (Ar.IsError() || Version != LivingWorldSaveVersion) {
-        OutDiagnostic = TEXT("UnsupportedLivingWorldVersion");
-    }
-    else if (!FMath::IsFinite(Epoch.WorldTime) || Epoch.WorldTime < 0.0
-             || GetDefault<UMythicClockSettings>()->GetTimespan(Epoch.WorldTime) == FTimespan::MaxValue()
-             || !FMath::IsFinite(Epoch.NextTick) || Epoch.NextTick < 0.0) {
-        OutDiagnostic = TEXT("InvalidWorldTime");
-    }
-    else if (SectionMask != GetLiveSectionMask()) {
-        // Sections are unframed, so a stream with a different set cannot be aligned.
-        OutDiagnostic = TEXT("LivingWorldSectionSetMismatch");
-    }
-    else {
-        return true;
-    }
-    Ar.SetError();
-    return false;
-}
-
 bool UMythicLivingWorldSubsystem::PreflightLoadLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const {
     FMemoryReader Reader(Blob, true);
-    FSimulationEpoch Epoch;
-    return ReadSaveHeader(Reader, OutDiagnostic, Epoch);
+    FSaveFrame Frame(*this);
+    return Frame.Preflight(Reader, OutDiagnostic);
 }
 
 bool UMythicLivingWorldSubsystem::IsAnyFactionInFamine() const {
