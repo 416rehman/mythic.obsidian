@@ -98,15 +98,6 @@ public:
     TSoftObjectPtr<UMythicTerritoryGridSettings> TerritorySettings;
 
 
-    /**
-     * Real-time interval between background simulation ticks (seconds).
-     * Lower = more responsive world. Higher = less CPU.
-     * At 1.0s real time, the sim runs at reasonable game-time intervals.
-     */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Simulation", meta = (ClampMin = "0.1", ClampMax = "10.0"))
-    float SimTickIntervalSeconds = 1.0f;
-
-
     /** Max significance promotions per game frame */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Budgets", meta = (ClampMin = "1", ClampMax = "20"))
     int32 MaxPromotionsPerFrame = 4;

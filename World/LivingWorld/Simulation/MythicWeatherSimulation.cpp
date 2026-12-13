@@ -19,7 +19,7 @@ FMythicWeatherSimulation::FMythicWeatherSimulation(const FMythicWeatherCatalog &
     State.Current = Catalog.Choose(INDEX_NONE, Season, Random);
     State.CurrentSeed = Random.GetUnsignedInt();
     ScheduleExpiry(Now);
-    Publish();
+    Published.Enqueue(State);
 }
 
 ESeason FMythicWeatherSimulation::SeasonAt(double Time) const {
@@ -45,18 +45,20 @@ void FMythicWeatherSimulation::SetWind(const FLinearColor &Position) {
 }
 
 void FMythicWeatherSimulation::Publish() {
-    Published.GetWriteBuffer() = State;
-    Published.SwapWriteBuffers();
+    PendingFronts.Add(State);
+}
+
+void FMythicWeatherSimulation::Commit() {
+    // A delayed game-thread callback must never see a later step that is still changing the world.
+    for (const auto &Front : PendingFronts) {
+        Published.Enqueue(Front);
+    }
+    PendingFronts.Reset();
 }
 
 bool FMythicWeatherSimulation::Read(FMythicWeatherProjection &Out) {
     check(IsInGameThread());
-    if (!Published.IsDirty()) {
-        return false;
-    }
-    Published.SwapReadBuffers();
-    Out = Published.Read();
-    return true;
+    return Published.Dequeue(Out);
 }
 
 void FMythicWeatherSimulation::ReportFront(UMythicCausalFabric &Record) const {
@@ -106,6 +108,8 @@ void FMythicWeatherSimulation::Tick(UMythicCausalFabric &Record) {
             State.Next = State.Goal = INDEX_NONE;
             ScheduleExpiry(State.PausedAt >= 0 ? State.PausedAt : Now);
             ReportFront(Record);
+            Publish();
+            bChanged = false;
             break;
         case ERequest::Pause:
             if (State.PausedAt < 0) {
@@ -143,6 +147,8 @@ void FMythicWeatherSimulation::Tick(UMythicCausalFabric &Record) {
             if (State.Goal == INDEX_NONE) {
                 ScheduleExpiry(Due);
             }
+            Publish();
+            bChanged = false;
             continue;
         }
         if (State.Goal == State.Current) {
@@ -160,6 +166,8 @@ void FMythicWeatherSimulation::Tick(UMythicCausalFabric &Record) {
         State.BlendStartedAt = Due;
         State.NextSeed = Random.GetUnsignedInt();
         Due += BlendSeconds;
+        Publish();
+        bChanged = false;
     }
     if (bChanged) {
         Publish();
@@ -232,6 +240,9 @@ void FMythicWeatherSimulation::Serialize(FArchive &Ar) {
     if (Ar.IsLoading()) {
         Random.Initialize(Seed);
         Season = static_cast<ESeason>(SavedSeason);
-        Publish();
+        // Load owns both ends of the handoff. Pending fronts belong to the previous timeline.
+        while (Published.Dequeue()) {
+        }
+        Published.Enqueue(State);
     }
 }

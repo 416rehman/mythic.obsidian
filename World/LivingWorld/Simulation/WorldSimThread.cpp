@@ -14,6 +14,8 @@
 #include "World/LivingWorld/MythicPlayerEconomyDelta.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
+#include "World/Trading/MythicTags_Trading.h"
+#include "World/Trading/MythicTradeContractTypes.h"
 #include "HAL/PlatformProcess.h"
 #include "ProfilingDebugging/CountersTrace.h"
 
@@ -32,7 +34,7 @@ void FMythicWorldSimThread::Setup(
     UMythicTerritoryGrid *InTerritoryGrid,
     UMythicSettlementRegistry *InSettlementRegistry,
     const UMythicLivingWorldSettings *InSettings,
-    float InTickIntervalSeconds,
+    double InTickIntervalSeconds,
     UMythicSchemeEngine *InSchemeEngine,
     FMythicPlayerResourceDeltas *InPlayerResourceDeltas,
     FMythicWeatherSimulation *InWeather
@@ -46,7 +48,8 @@ void FMythicWorldSimThread::Setup(
     TickIntervalSeconds = InTickIntervalSeconds;
     SchemeEngine = InSchemeEngine;
     PlayerResourceDeltas = InPlayerResourceDeltas;
-    MaxReserveInjectionPerAxisPerTick = GetDefault<UMythicDeveloperSettings>()->Trading.MaxReserveInjectionPerAxisPerTick;
+    const auto *Developer = GetDefault<UMythicDeveloperSettings>();
+    MaxReserveInjectionPerAxisPerTick = Developer->Trading.MaxReserveInjectionPerAxisPerTick;
 
     const auto *Clock = GetDefault<UMythicClockSettings>();
     DiplomacyWindow = Clock->DiplomacyWindowSeconds;
@@ -59,6 +62,11 @@ void FMythicWorldSimThread::Setup(
     KillMilitaryArmsLoss = Settings ? FMath::Max(0.f, Settings->KillMilitaryArmsLoss) : 0.f;
     DeathTimes.Reserve(MaxPopulationCommandsPerTick);
     Casualties.SetNum(MaxFactions);
+    if (Developer->bEnableTrading) {
+        TradeLatches.SetNum(MaxFactions);
+        DeficitThreshold = Developer->Trading.DeficitReserveThreshold;
+        RearmThreshold = Developer->Trading.DeficitRearmThreshold;
+    }
     if (MaxFactions > 0) {
         EventScores.Reserve(MaxFactions * MaxFactions);
         Ideology.Reserve(MaxFactions);
@@ -73,6 +81,7 @@ void FMythicWorldSimThread::StartThread(double FirstTick) {
     }
 
     NextTickTime = FirstTick;
+    IssuedSteps = GetTickCount();
     Work.store(Idle, std::memory_order_relaxed);
     WakeEvent->Reset();
     bRunning.store(true, std::memory_order_relaxed);
@@ -117,11 +126,17 @@ void FMythicWorldSimThread::WakeForRecords() {
     }
 }
 
-void FMythicWorldSimThread::Wake() {
+bool FMythicWorldSimThread::Wake(int32 Steps, TArray<FSanitation> Pressure) {
     check(IsInGameThread());
-    if (IsRunning() && Work.fetch_add(Tick, std::memory_order_release) == Idle) {
+    if (!IsRunning() || Steps <= 0) return false;
+    if (!Pressure.IsEmpty()) {
+        PendingPressure.Enqueue(FPressureBatch{IssuedSteps, IssuedSteps + Steps, MoveTemp(Pressure)});
+    }
+    IssuedSteps += Steps;
+    if (Work.fetch_add(static_cast<uint64>(Steps) * Tick, std::memory_order_release) == Idle) {
         WakeEvent->Trigger();
     }
+    return true;
 }
 
 void FMythicWorldSimThread::FinishDispatchedWork() const {
@@ -146,8 +161,9 @@ uint32 FMythicWorldSimThread::Run() {
         uint64 Expected;
         do {
             const uint64 Batch = Work.exchange(Processing, std::memory_order_acquire);
-            for (uint64 Step = 0; Step < Batch / Tick; ++Step) {
-                SimTick(NextTickTime);
+            // Record readers can drain many steps at once. Schedule a single proxy update for this batch.
+            for (uint64 Left = Batch / Tick; Left; --Left) {
+                SimTick(NextTickTime, Left == 1 ? EStep::Simulation : EStep::Intermediate);
                 TickCount.fetch_add(1, std::memory_order_relaxed);
             }
             if ((Batch & Records) && Fabric) SimTick({}, EStep::RecordsOnly);
@@ -189,6 +205,7 @@ void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
             Weather->Tick(*Fabric);
         }
     }
+    ApplySanitation();
     TickEconomy();
     TickPopulation();
     TickDiplomacy();
@@ -204,14 +221,16 @@ void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
         SettlementRegistry->TickShopSuccession(CurrentSimTime, Settings->ShopSuccessionDelaySeconds);
 
         SettlementRegistry->TickConquest(TerritoryGrid, FactionDB, Fabric, Settings->SettlementConquestThreshold);
+        if (Fabric && !TradeLatches.IsEmpty()) RecordTradeDeficits();
     }
 
     CommitAllSnapshots();
+    if (Weather) Weather->Commit();
 
     if (Due) {
         NextTickTime = *Due + TickIntervalSeconds;
     }
-    OnWorldSimCommitted.Broadcast(true);
+    if (Step == EStep::Simulation) OnWorldSimCommitted.Broadcast(true);
 }
 
 bool FMythicWorldSimThread::FlushPopulationCommands() {
@@ -312,6 +331,55 @@ void FMythicWorldSimThread::CommitAllSnapshots() {
     }
 }
 
+
+void FMythicWorldSimThread::ApplySanitation() {
+    const auto *Batch = PendingPressure.Peek();
+    if (!Batch) return;
+    const uint64 Step = GetTickCount();
+    if (Step < Batch->First) return;
+    if (PlayerResourceDeltas && SettlementRegistry) {
+        for (const auto &Sample : Batch->Towns) {
+            // A transfer or conquest can change the governor between two grants in the same frame.
+            if (const auto *Town = SettlementRegistry->GetSimulatedSettlement(Sample.SettlementId)) {
+                const auto *Governor = FactionDB->GetFactionMutable(Town->GoverningFaction);
+                if (Governor && Governor->bAlive && Governor->bHasEconomy) {
+                    PlayerResourceDeltas->Enqueue(Town->GoverningFaction, EMythicResourceType::Food, -Sample.Food);
+                }
+            }
+        }
+    }
+    if (Step + 1 == Batch->End) PendingPressure.Dequeue();
+}
+
+void FMythicWorldSimThread::RecordTradeDeficits() {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_TradeDeficits);
+    // A shortage can clear before the ledger sees the next snapshot. Sample the final governor and
+    // reserves of this step, using the first settlement for a faction as the event location.
+    bool Visited[FMythicFactionId::InvalidIndex] = {};
+    for (const int32 Id : SettlementRegistry->GetActiveIds()) {
+        const auto *Town = SettlementRegistry->GetSimulatedSettlement(Id);
+        if (!Town) continue;
+        const auto Governor = Town->GoverningFaction;
+        if (!TradeLatches.IsValidIndex(Governor.Index) || Visited[Governor.Index]) continue;
+        Visited[Governor.Index] = true;
+        const auto *Faction = FactionDB->GetFactionMutable(Governor);
+        if (!Faction || !Faction->bAlive || !Faction->bHasEconomy) continue;
+
+        auto &Latch = TradeLatches[Governor.Index];
+        const auto Report = [&](float Reserve, bool &bLatched, FGameplayTag Tag) {
+            if (MythicTradeContracts::ShouldFireDeficitBeat(Reserve, DeficitThreshold, RearmThreshold, bLatched, bLatched)) {
+                FMythicWorldEvent Event;
+                Event.EventTag = Tag;
+                Event.PrimaryFaction = Governor;
+                Event.Cell = Town->CenterCell;
+                Event.CategoryFlags = EMythicEventCategory::Trade;
+                Fabric->Submit(Event);
+            }
+        };
+        Report(Faction->Reserves.Materials, Latch.bMaterials, TAG_TRADING_EVENT_DEFICIT_MATERIALS);
+        Report(Faction->Reserves.Arms, Latch.bArms, TAG_TRADING_EVENT_DEFICIT_ARMS);
+    }
+}
 
 void FMythicWorldSimThread::TickEconomy() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_Economy);

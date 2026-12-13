@@ -12,6 +12,7 @@
 #include "Misc/ScopeExit.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -262,7 +263,8 @@ bool FMythicCellRecordCursorTest::RunTest(const FString &Parameters) {
     const int32 Limit = Settings->MaxFabricQueriesPerThink;
     const uint32 Capacity = Settings->FabricCapacity;
     const uint32 Total = Capacity + Limit + 1;
-    Record->BeginSimulationTick(Settings->SimTickIntervalSeconds);
+    const double Interval = GetDefault<UMythicClockSettings>()->SimulationInterval();
+    Record->BeginSimulationTick(Interval);
     for (uint32 Index = 0; Index < Total; ++Index) {
         Attack.Cell = Reads[Index % UE_ARRAY_COUNT(Reads)].Cell;
         Record->Submit(Attack);
@@ -275,7 +277,7 @@ bool FMythicCellRecordCursorTest::RunTest(const FString &Parameters) {
         return false;
     }
     const auto Read = [&] {
-        Record->ReadCellsSince(MakeArrayView(Reads), 0., Settings->SimTickIntervalSeconds, Limit);
+        Record->ReadCellsSince(MakeArrayView(Reads), 0., Interval, Limit);
     };
     uint32 Delivered = 0;
     for (int32 Pass = 0; Pass <= Settings->FabricCapacity / Limit + 1; ++Pass) {

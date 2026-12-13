@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/SpscQueue.h"
 #include "HAL/Event.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "HAL/Runnable.h"
@@ -37,7 +38,7 @@ public:
         UMythicTerritoryGrid *InTerritoryGrid,
         class UMythicSettlementRegistry *InSettlementRegistry,
         const UMythicLivingWorldSettings *InSettings,
-        float InTickIntervalSeconds,
+        double InTickIntervalSeconds,
         UMythicSchemeEngine *InSchemeEngine = nullptr,
         FMythicPlayerResourceDeltas *InPlayerResourceDeltas = nullptr,
         class FMythicWeatherSimulation *InWeather = nullptr
@@ -45,7 +46,18 @@ public:
 
     void StartThread(double FirstTick);
     void WakeForRecords();
-    void Wake();
+    struct FSanitation {
+        int32 SettlementId;
+        float Food;
+    };
+
+    /** The returned count includes the batch already claimed by the worker. Only the game thread dispatches. */
+    uint64 OutstandingSteps() const {
+        check(IsInGameThread());
+        return IssuedSteps - GetTickCount();
+    }
+
+    bool Wake(int32 Steps = 1, TArray<FSanitation> Pressure = {});
 
     /** Only the game thread schedules work. Once drained it owns the writer state until its next dispatch. */
     void FinishDispatchedWork() const;
@@ -62,7 +74,7 @@ public:
 
     uint64 GetTickCount() const { return TickCount.load(std::memory_order_relaxed); }
 
-    float GetTickIntervalSeconds() const { return TickIntervalSeconds; }
+    double GetTickIntervalSeconds() const { return TickIntervalSeconds; }
 
 
     virtual bool Init() override;
@@ -101,7 +113,7 @@ private:
         Tick = Records << 1
     };
 
-    enum class EStep : uint8 { Simulation, RecordsOnly };
+    enum class EStep : uint8 { Simulation, Intermediate, RecordsOnly };
     void SimTick(TOptional<double> Due = {}, EStep Step = EStep::Simulation);
 
     void CommitAllSnapshots();
@@ -110,7 +122,9 @@ private:
     bool bTransferred = false;
 
 
+    void ApplySanitation();
     void TickEconomy();
+    void RecordTradeDeficits();
     void TickPopulation();
     void TickDiplomacy();
     void TickTerritoryPropagation();
@@ -128,9 +142,19 @@ private:
 
     std::atomic<bool> bRunning{false};
 
-    float TickIntervalSeconds = 1.0f;
+    double TickIntervalSeconds = 0.;
 
     std::atomic<uint64> TickCount{0};
+    uint64 IssuedSteps = 0;
+
+    // No queue entry is needed for the common case with no nearby corpses. Step ranges allow batches to
+    // merge in Work while keeping the sample paired with exactly the ticks it covered.
+    struct FPressureBatch {
+        uint64 First;
+        uint64 End;
+        TArray<FSanitation> Towns;
+    };
+    TSpscQueue<FPressureBatch> PendingPressure;
 
 
     UMythicCausalFabric *Fabric = nullptr;
@@ -142,6 +166,14 @@ private:
     UMythicSchemeEngine *SchemeEngine = nullptr;
     FMythicPlayerResourceDeltas *PlayerResourceDeltas = nullptr;
     float MaxReserveInjectionPerAxisPerTick = 0.0f;
+
+    struct FTradeLatch {
+        bool bMaterials = false;
+        bool bArms = false;
+    };
+    TArray<FTradeLatch> TradeLatches;
+    float DeficitThreshold = 0.f;
+    float RearmThreshold = 0.f;
 
     struct FCasualties {
         int32 Population = 0;

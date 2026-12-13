@@ -9,6 +9,8 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicClockSettings.h"
+#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldRecordSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -24,6 +26,8 @@
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
+#include "World/Trading/MythicTags_Trading.h"
+#include "World/Trading/MythicTradeLedgerSubsystem.h"
 
 struct FMythicWorldClockFixture {
     TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
@@ -78,6 +82,15 @@ struct FMythicWorldClockFixture {
             }
         }
         return true;
+    }
+
+    FMythicWorldSimThread &Worker() const { return *Living->SimThread; }
+
+    void AdvanceFrame() const {
+        World->Tick(LEVELTICK_All, 0.f);
+        // Observe the committed step in the fixture. Ordinary game frames never block for the worker.
+        Worker().FinishDispatchedWork();
+        Living->AdoptWeather();
     }
 
     void StopAutomaticTicks() const {
@@ -342,7 +355,7 @@ bool FMythicClockSaveRoundTripTest::RunTest(const FString &Parameters) {
     };
     TestTrue(TEXT("the restored event is inside the current diplomacy window"), InWindow());
     TestTrue(TEXT("the saved clock stays paused until explicitly resumed"), Restored.Clock->IsPaused());
-    Restored.Clock->Restore(SavedTime + Restored.Time->DiplomacyWindowSeconds + Restored.Settings->SimTickIntervalSeconds);
+    Restored.Clock->Restore(SavedTime + Restored.Time->DiplomacyWindowSeconds + Restored.Time->SimulationInterval());
     TestFalse(TEXT("the event expires as the restored clock advances"), InWindow());
     return true;
 }
@@ -355,7 +368,7 @@ bool FMythicWeatherSaveRoundTrip::RunTest(const FString &Parameters) {
     FMythicWeatherProjection Saved;
     FMythicWeatherProjection Expected;
     auto Continue = [&](FMythicWorldClockFixture &Server) {
-        const double Step = Server.Settings->SimTickIntervalSeconds;
+        const double Step = Server.Time->SimulationInterval();
         const double Pause = Saved.BlendStartedAt + Step;
         Server.WeatherStep(Pause);
         const auto &Front = Server.Living->WeatherProjection;
@@ -384,7 +397,7 @@ bool FMythicWeatherSaveRoundTrip::RunTest(const FString &Parameters) {
             return false;
         }
         Server.Living->SetWindTarget(FLinearColor::Transparent);
-        Server.WeatherStep(Server.Settings->SimTickIntervalSeconds);
+        Server.WeatherStep(Server.Time->SimulationInterval());
         Saved = Server.Living->WeatherProjection;
         if (!TestTrue(TEXT("a blend has started without a presenter"), Saved.Next != INDEX_NONE && Saved.Goal != INDEX_NONE)) {
             return false;
@@ -492,6 +505,232 @@ bool FMythicClockDeadlines::RunTest(const FString &Parameters) {
     TestEqual(TEXT("rollback resumes a cadence within one interval"), AfterRollback, 1);
     Clock.Cancel(Repeating);
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockTimeSkipCatchUp, "Mythic.Clock.TimeSkipCatchUp",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicClockTimeSkipCatchUp::RunTest(const FString &) {
+    FMythicWorldClockFixture Server;
+    if (!Server.Open(*this)) return false;
+    auto &Worker = Server.Worker();
+    Worker.FinishDispatchedWork();
+    const auto *Row = Server.Time->SimulationCadence();
+    if (!TestNotNull(TEXT("simulation has a Clock cadence"), Row)) return false;
+    const uint64 Budget = Row->BudgetFor(Server.World->GetNetMode());
+    const uint64 Before = Worker.GetTickCount();
+    const double First = Worker.GetNextTickTime();
+    const auto Target = Server.Clock->GetTimespan() + FTimespan::FromHours(8);
+    const double Until = (Target - Server.Time->CalendarStart).GetTotalDays() * Server.Time->DayLengthSeconds;
+    const uint64 Expected = 1 + static_cast<uint64>(FMath::FloorToInt64((Until - First) / Row->IntervalSeconds));
+    if (!TestTrue(TEXT("the shipped skip spans several frames"), Expected > Budget && Budget > 1)) return false;
+
+    // Two real front changes in one step must both reach authority subscribers, including on a headless server.
+    if (!TestTrue(TEXT("clear and rain are authored"), Server.Living->RequestWeather(Environment_Weather_Clear, true)
+            && Server.Living->RequestWeather(Environment_Weather_Rain, true))) return false;
+    TArray<FGameplayTag> Fronts;
+    const auto Handler = Server.Living->OnWeatherChanged.AddLambda([&] { Fronts.Add(Server.Living->Weather.Tag); });
+
+    // The existing simulation registration precedes this callback on the same deadline.
+    Server.Clock->ScheduleAt(First + Row->IntervalSeconds, FSimpleDelegate::CreateLambda([&] {
+        Server.Clock->SetPaused(true);
+    }));
+    Server.Clock->SetTimespan(Target);
+    Server.AdvanceFrame();
+    Server.Living->OnWeatherChanged.Remove(Handler);
+    TestTrue(TEXT("the epoch advances exactly eight hours"), FMath::IsNearlyEqual(Server.Clock->GetWorldTime(), Until));
+    TestTrue(TEXT("coalesced commits retain ordered weather changes"),
+             Fronts.Num() == 2 && Fronts[0] == Environment_Weather_Clear && Fronts[1] == Environment_Weather_Rain);
+    if (!TestTrue(TEXT("the pause follows the tied step"), Server.Clock->IsPaused() && Worker.GetTickCount() == Before + 2)) {
+        return false;
+    }
+    Server.AdvanceFrame();
+    TestEqual(TEXT("pause holds the remaining work"), Worker.GetTickCount(), Before + 2);
+    Server.Clock->SetPaused(false);
+
+    uint64 Frames = 0;
+    while (Worker.GetTickCount() - Before < Expected) {
+        const uint64 Previous = Worker.GetTickCount();
+        Server.AdvanceFrame();
+        const uint64 Count = Worker.GetTickCount() - Previous;
+        if (!TestTrue(TEXT("each resumed frame fills the available budget"),
+                      Count == FMath::Min(Budget, Expected - (Previous - Before)))) return false;
+        ++Frames;
+    }
+    Server.AdvanceFrame();
+    TestEqual(TEXT("the skip owes exactly the elapsed fixed steps"), Worker.GetTickCount() - Before, Expected);
+    TestTrue(TEXT("the next step is outside the skip"), Worker.GetNextTickTime() > Until
+             && Worker.GetNextTickTime() <= Until + Row->IntervalSeconds);
+    AddInfo(FString::Printf(TEXT("Eight calendar hours ran %llu steps in %llu grants including one interrupted grant"),
+                            Expected, Frames + 1));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockSurvivesSave, "Mythic.Clock.SurvivesSave",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicClockSurvivesSave::RunTest(const FString &) {
+    TArray<uint8> Bytes;
+    double SavedTime = 0.;
+    double NextDue = 0.;
+    {
+        FMythicWorldClockFixture Server;
+        if (!Server.Open(*this)) return false;
+        const auto *Row = Server.Time->SimulationCadence();
+        if (!TestNotNull(TEXT("simulation cadence"), Row)) return false;
+        Server.Worker().FinishDispatchedWork();
+        const double First = Server.Worker().GetNextTickTime();
+        // Keep the sample between boundaries so calendar precision cannot change the number of due slots.
+        SavedTime = First + (Row->BudgetFor(Server.World->GetNetMode()) + .5) * Row->IntervalSeconds;
+        Server.Clock->SetTimespan(Server.Time->GetTimespan(SavedTime));
+        Server.AdvanceFrame();
+        NextDue = Server.Worker().GetNextTickTime();
+        SavedTime = Server.Clock->GetWorldTime();
+        if (!TestTrue(TEXT("the save falls one deadline behind"), NextDue <= SavedTime
+                && SavedTime < NextDue + Row->IntervalSeconds)) return false;
+        FMemoryWriter Writer(Bytes);
+        Server.Living->SaveLivingWorld(Writer);
+        if (!TestFalse(TEXT("a skipped epoch saves"), Writer.IsError())) return false;
+    }
+    FMythicWorldClockFixture Restored;
+    if (!Restored.Open(*this)) return false;
+    FMemoryReader Reader(Bytes);
+    Restored.Living->LoadLivingWorld(Reader);
+    if (!TestFalse(TEXT("the skipped epoch restores"), Reader.IsError())) return false;
+    auto &Worker = Restored.Worker();
+    Worker.FinishDispatchedWork();
+    TestEqual(TEXT("restore retains the advanced time"), Restored.Clock->GetWorldTime(), SavedTime);
+    TestEqual(TEXT("restore retains the first unprocessed step"), Worker.GetNextTickTime(), NextDue);
+    Restored.AdvanceFrame();
+    Restored.AdvanceFrame();
+    TestEqual(TEXT("only the outstanding step runs"), Worker.GetTickCount(), uint64{1});
+    TestEqual(TEXT("the resumed deadline stays in phase"), Worker.GetNextTickTime(), NextDue + Restored.Time->SimulationInterval());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockCadenceBudget, "Mythic.Clock.CadenceBudget",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicClockCadenceBudget::RunTest(const FString &) {
+    FMythicWorldClockFixture Server;
+    if (!Server.Open(*this)) return false;
+    Server.StopAutomaticTicks();
+    const auto *Row = Server.Time->SimulationCadence();
+    if (!TestNotNull(TEXT("simulation cadence"), Row)) return false;
+
+    auto &Clock = *Server.Clock;
+    const int32 Budget = Row->BudgetFor(Server.World->GetNetMode());
+    const double First = Clock.GetWorldTime() + Row->IntervalSeconds;
+    int32 Available = 0;
+    int32 Offered = 0;
+    int32 Accepted = 0;
+    int32 Attempts = 0;
+    const uint64 Handle = Clock.RegisterCadence(Row->Id, First, UMythicClockSubsystem::FCountedSteps::CreateLambda([&](int32 Count) {
+        ++Attempts;
+        Offered = Count;
+        const int32 Taken = FMath::Min(Count, Available);
+        Accepted += Taken;
+        Available -= Taken;
+        return Taken;
+    }));
+    bool bReachedEnd = false;
+    const double Last = First + Budget * Row->IntervalSeconds;
+    Clock.ScheduleAt(Last, FSimpleDelegate::CreateLambda([&] { bReachedEnd = true; }));
+    const auto Frame = [&] { Server.World->Tick(LEVELTICK_All, 0.f); };
+    Frame();
+    TestEqual(TEXT("a future phase does not fire"), Attempts, 0);
+    Clock.Restore(Last);
+    Frame();
+    TestEqual(TEXT("a blocked consumer is offered one grant without spinning"), Attempts, 1);
+    TestEqual(TEXT("the grant cannot exceed the authored budget"), Offered, Budget);
+    TestFalse(TEXT("blocked work retains its place in the deadline heap"), bReachedEnd);
+    Available = 1;
+    Frame();
+    TestEqual(TEXT("the refused grant is retried intact"), Offered, Budget);
+    TestEqual(TEXT("only accepted slots advance the phase"), Accepted, 1);
+    TestFalse(TEXT("a partial grant still holds the later deadline"), bReachedEnd);
+    Available = Budget;
+    Frame();
+    TestEqual(TEXT("every due slot runs once"), Accepted, Budget + 1);
+    TestTrue(TEXT("the tied callback runs after the final slot"), bReachedEnd);
+    Clock.Cancel(Handle);
+    Available = Budget;
+    Clock.Restore(Last + Row->IntervalSeconds);
+    Frame();
+    TestEqual(TEXT("cancelling the stable handle removes the next recurrence"), Accepted, Budget + 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockTradeDeficits, "Mythic.Clock.TradeDeficits",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicClockTradeDeficits::RunTest(const FString &) {
+    // Trading is optional. Exercise its enabled path with the same authored limits used by a real world.
+    auto *Developer = GetMutableDefault<UMythicDeveloperSettings>();
+    TGuardValue<bool> TradingEnabled(Developer->bEnableTrading, true);
+    FMythicWorldClockFixture Server;
+    if (!Server.Open(*this)) return false;
+    if (!TestNotNull(TEXT("the authority ledger exists"), Server.World->GetSubsystem<UMythicTradeLedgerSubsystem>())) return false;
+
+    FMythicFactionId Governor;
+    FGameplayTag FactionTag;
+    Server.Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Faction) {
+        if (!Governor.IsValid() && Faction.bHasEconomy && Faction.FactionTag.IsValid()) {
+            Governor = Id;
+            FactionTag = Faction.FactionTag;
+        }
+    });
+    auto *Town = Server.World->SpawnActor<AMythicSettlement>();
+    if (!TestTrue(TEXT("an economy can govern the settlement"), Governor.IsValid() && Town)) return false;
+    Town->SettlementTag = FGameplayTag::RequestGameplayTag(TEXT("Settlement.IronHill"));
+    Town->InitialFactionTag = FactionTag;
+    Town->DispatchBeginPlay();
+    const auto &Location = Town->GetSettlementData();
+    if (!TestTrue(TEXT("the governor resolves by shipped tag"), Location.GoverningFaction == Governor)) return false;
+
+    auto &Worker = Server.Worker();
+    const auto *Row = Server.Time->SimulationCadence();
+    if (!TestNotNull(TEXT("simulation cadence"), Row)) return false;
+    const int32 Steps = Row->BudgetFor(Server.World->GetNetMode());
+    const auto &Trade = Developer->Trading;
+    const float Share = Trade.MaxReserveInjectionPerAxisPerTick;
+    const float Shortage = Trade.DeficitReserveThreshold - Share - Share;
+    const float Delivery = Steps * Share;
+    if (!TestTrue(TEXT("one full grant can repay and rearm the shortage"),
+            Shortage >= -Server.Settings->MaxReserve && Shortage + Delivery > Trade.DeficitRearmThreshold)) return false;
+
+    const auto &Rules = GetDefault<UMythicWorldRecordSettings>()->GetRules();
+    const auto Check = [&](FGameplayTag Tag, double First, double Last) {
+        TArray<FMythicWorldEvent> Events;
+        Server.Fabric->QueryEventsByTag(Tag, First, Last, MAX_int32, Events);
+        if (!TestEqual(TEXT("the recovered shortage leaves exactly one public deed"), Events.Num(), 1)) return false;
+        const auto *Rule = Rules->Find(Tag);
+        const auto &Event = Events[0];
+        return TestTrue(TEXT("the first due step records the governing faction, settlement and trade policy"),
+            Rule && Event.PrimaryFaction == Governor && Event.Cell == Location.CenterCell && Event.WorldTime == First
+            && Event.CategoryFlags == EMythicEventCategory::Trade && Event.Significance == Rule->Significance);
+    };
+    const auto RunShortage = [&] {
+        Worker.FinishDispatchedWork();
+        // Establish opening stocks at the writer barrier. Each capped delivery only applies during TickEconomy.
+        Server.Factions->ForEachAliveFactionMutable([&](FMythicFactionId, FMythicFactionData &Faction) {
+            if (Faction.bHasEconomy) Faction.Reserves.Materials = Faction.Reserves.Arms = Shortage;
+        });
+        Server.Factions->CommitWrites();
+        Server.Living->EnqueuePlayerResourceDelta(Governor, EMythicResourceType::Materials, Delivery);
+        Server.Living->EnqueuePlayerResourceDelta(Governor, EMythicResourceType::Arms, Delivery);
+        const double First = Worker.GetNextTickTime();
+        const double Last = First + (Steps - 1) * Row->IntervalSeconds;
+        Server.Clock->Restore(Last);
+        Server.AdvanceFrame();
+        FMythicFactionData Final;
+        if (!TestTrue(TEXT("the last snapshot alone misses both deficits"), Server.Factions->GetFaction(Governor, Final)
+                && Final.Reserves.Materials > Trade.DeficitRearmThreshold && Final.Reserves.Arms > Trade.DeficitRearmThreshold)) {
+            return false;
+        }
+        return Check(TAG_TRADING_EVENT_DEFICIT_MATERIALS, First, Last) && Check(TAG_TRADING_EVENT_DEFICIT_ARMS, First, Last);
+    };
+    return RunShortage() && RunShortage();
 }
 
 #endif

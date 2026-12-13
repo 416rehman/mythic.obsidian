@@ -115,6 +115,7 @@ private:
     mutable bool bVisiting = false;
 
     friend class UMythicTerritoryGrid;
+    friend class FMythicWorldSimThread;
     const FMythicSettlementData *GetSimulatedSettlement(int32 Id) const { return Settlements.Find(Id); }
 
     int32 NextSettlementId = 0;

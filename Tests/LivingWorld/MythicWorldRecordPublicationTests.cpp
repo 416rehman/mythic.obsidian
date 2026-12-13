@@ -7,6 +7,7 @@
 #include "Misc/ScopeExit.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Settings/MythicClockSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -391,7 +392,7 @@ bool FMythicWorldRecordOneIntakeTest::RunTest(const FString &Parameters) {
                       && Living->GetPersistentNPCRegistry() && Actions && Clock)) {
         return false;
     }
-    Clock->Restore(Clock->GetWorldTime() + Living->GetSettings()->SimTickIntervalSeconds);
+    Clock->Restore(Clock->GetWorldTime() + GetDefault<UMythicClockSettings>()->SimulationInterval());
     const double Stamp = Clock->GetWorldTime();
     FMythicActionEvent Action;
     Action.ActionTag = TAG_LIVINGWORLD_ACTION_PUBLIC_DEFENSE;

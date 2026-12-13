@@ -89,7 +89,6 @@ private:
     void HandleWorldSimCommitted();
 
     void SampleLedger(double NowSeconds);
-    void EmitDeficitBeats();
     void EmitRumorBeat(double NowSeconds);
 
     bool IsAuthority() const;
@@ -106,8 +105,6 @@ private:
     double LastRumorSnapshotSeconds = -1.0e18;
 
     double LastRumorBeatSeconds[ResourceTypeCount] = {-1.0e18, -1.0e18, -1.0e18, -1.0e18};
-
-    TMap<uint32, bool> DeficitLatches;
 
     TArray<FMythicTradeContractOffer> OpenOffers;
     int32 NextOfferId = 1;

@@ -4,12 +4,6 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include <atomic>
 
-namespace MythicPlayerEconomyDelta {
-    inline uint32 MakeKey(const FMythicFactionId &FactionId, EMythicResourceType Axis) {
-        return (static_cast<uint32>(FactionId.Index) << 8) | static_cast<uint32>(Axis);
-    }
-}
-
 class FMythicPlayerResourceDeltas {
     static_assert(std::atomic<double>::is_always_lock_free);
 

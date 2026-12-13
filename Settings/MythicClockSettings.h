@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "Engine/EngineBaseTypes.h"
 #include "World/EnvironmentController/EnvironmentTypes.h"
 #include "MythicClockSettings.generated.h"
 
@@ -28,6 +29,10 @@ struct FMythicCadence {
     /** Runs per frame on a remote client, at least one. Raise for quicker presentation or lower to smooth out frames. */
     UPROPERTY(EditAnywhere, Category = "Schedule", meta = (ClampMin = "1"))
     int32 ClientBudget = 1;
+
+    int32 BudgetFor(ENetMode Mode) const {
+        return Mode == NM_Client ? ClientBudget : Mode == NM_DedicatedServer ? ServerBudget : HostBudget;
+    }
 };
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Clock"))
@@ -95,6 +100,11 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName WeatherCadenceId;
 
+    /** Selects the fixed World Simulation step. A shorter interval runs more steps per world day. The host and
+     *  server budgets cap both catch-up steps per frame and outstanding worker steps. Clients only present results. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName SimulationCadenceId;
+
     /** Named schedules for recurring work. Each entry sets its world interval and the maximum callbacks per frame for each network role. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (TitleProperty = "Id"))
     TArray<FMythicCadence> Cadences;
@@ -102,6 +112,20 @@ public:
     /** Curve points in fractions of one day. X is elapsed server time and Y is world time. Increase Y for faster simulation up to that point. Both axes must rise from zero to one. */
     UPROPERTY(Config, EditAnywhere, Category = "Calendar")
     TArray<FVector2D> RateCurve;
+
+    int32 FindCadence(FName Id) const {
+        return Cadences.IndexOfByPredicate([Id](const FMythicCadence &Row) { return Row.Id == Id; });
+    }
+
+    const FMythicCadence *SimulationCadence() const {
+        const int32 Index = FindCadence(SimulationCadenceId);
+        return Cadences.IsValidIndex(Index) ? &Cadences[Index] : nullptr;
+    }
+
+    double SimulationInterval() const {
+        const auto *Row = SimulationCadence();
+        return Row ? Row->IntervalSeconds : 0.;
+    }
 
     bool HasValidRateCurve() const {
         if (RateCurve.Num() < 2 || RateCurve[0] != FVector2D::ZeroVector || RateCurve.Last() != FVector2D::UnitVector) {

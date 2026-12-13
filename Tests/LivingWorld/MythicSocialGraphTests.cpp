@@ -9,6 +9,7 @@
 #include "MassExecutor.h"
 #include "MassProcessingContext.h"
 #include "Misc/ScopeExit.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "Tasks/Task.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -158,7 +159,7 @@ bool FMythicSocialGraphReportsTest::RunTest(const FString &Parameters) {
     }
     const auto *Knowledge = GetDefault<UMythicKnowledgeSettings>();
     const int32 Budget = Knowledge->MaxBeliefPropagationsPerTick;
-    const double Interval = Living->GetSettings()->SimTickIntervalSeconds;
+    const double Interval = GetDefault<UMythicClockSettings>()->SimulationInterval();
     auto *Graph = Living->GetSocialGraph();
     auto &Manager = Mass->GetMutableEntityManager();
     const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicSignificanceFragment::StaticStruct(),

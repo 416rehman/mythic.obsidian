@@ -6,7 +6,6 @@
 #include "World/Trading/MythicCargoRisk.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
-#include "World/LivingWorld/MythicPlayerEconomyDelta.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -82,7 +81,6 @@ void UMythicTradeLedgerSubsystem::HandleWorldSimCommitted() {
     const double NowSeconds = UMythicClockSubsystem::Now(*World);
 
     SampleLedger(NowSeconds);
-    EmitDeficitBeats();
     EmitRumorBeat(NowSeconds);
 
     for (int32 i = OpenOffers.Num() - 1; i >= 0; --i) {
@@ -126,53 +124,6 @@ void UMythicTradeLedgerSubsystem::SampleLedger(double NowSeconds) {
     if (NowSeconds - LastRumorSnapshotSeconds >= RefreshSeconds) {
         RumorSnapshot = LiveLedger;
         LastRumorSnapshotSeconds = NowSeconds;
-    }
-}
-
-void UMythicTradeLedgerSubsystem::EmitDeficitBeats() {
-    UMythicLivingWorldSubsystem *LWS = LivingWorld.Get();
-    UMythicFactionDatabase *FactionDB = LWS ? LWS->GetFactionDatabase() : nullptr;
-    if (!FactionDB) {
-        return;
-    }
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    const float DeficitThreshold = Dev ? Dev->Trading.DeficitReserveThreshold : -25.0f;
-    const float RearmThreshold = Dev ? Dev->Trading.DeficitRearmThreshold : 0.0f;
-
-    TMap<uint8, int32> FactionToSettlement;
-    for (const TPair<int32, FMythicTradeLedgerEntry> &Pair : LiveLedger) {
-        if (!FactionToSettlement.Contains(Pair.Value.GoverningFactionIndex)) {
-            FactionToSettlement.Add(Pair.Value.GoverningFactionIndex, Pair.Key);
-        }
-    }
-
-    const EMythicResourceType Axes[] = {EMythicResourceType::Materials, EMythicResourceType::Arms};
-
-    for (const TPair<uint8, int32> &FS : FactionToSettlement) {
-        FMythicFactionId FactionId;
-        FactionId.Index = FS.Key;
-        FMythicFactionData Faction;
-        if (!FactionDB->GetFaction(FactionId, Faction)) {
-            continue;
-        }
-        for (const EMythicResourceType Axis : Axes) {
-            const uint32 Key = MythicPlayerEconomyDelta::MakeKey(FactionId, Axis);
-            bool &bLatched = DeficitLatches.FindOrAdd(Key);
-            bool bNewLatch = bLatched;
-            const bool bFire = MythicTradeContracts::ShouldFireDeficitBeat(Faction.Reserves.GetResource(Axis),
-                                                                           DeficitThreshold, RearmThreshold, bLatched, bNewLatch);
-            bLatched = bNewLatch;
-            if (!bFire) {
-                continue;
-            }
-            FVector Anchor = FVector::ZeroVector;
-            ResolveSettlementAnchor(FS.Value, Anchor);
-            const FGameplayTag Tag = (Axis == EMythicResourceType::Arms) ? TAG_TRADING_EVENT_DEFICIT_ARMS
-                                                                         : TAG_TRADING_EVENT_DEFICIT_MATERIALS;
-            SubmitTradeBeat(Tag, FactionId, Anchor, 0.5f);
-            UE_LOG(Myth, Log, TEXT("TradeLedger: deficit beat %s for faction %d (reserve %.1f <= %.1f)"),
-                   *Tag.ToString(), static_cast<int32>(FactionId.Index), Faction.Reserves.GetResource(Axis), DeficitThreshold);
-        }
     }
 }
 

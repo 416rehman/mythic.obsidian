@@ -137,12 +137,12 @@ uint64 UMythicClockSubsystem::ScheduleAt(double WorldTime, FSimpleDelegate Callb
     if (!Callback.IsBound() || !FMath::IsFinite(WorldTime)) {
         return 0;
     }
-    Deadlines.HeapPush(FDeadline{WorldTime, ++LastHandle, INDEX_NONE, MoveTemp(Callback)});
+    Deadlines.HeapPush(FDeadline{WorldTime, ++LastHandle, INDEX_NONE, FCallback(TInPlaceType<FSimpleDelegate>{}, MoveTemp(Callback))});
     return LastHandle;
 }
 
 uint64 UMythicClockSubsystem::RegisterCadence(FName Id, uint32 Seed, FSimpleDelegate Callback) {
-    const int32 Index = Settings->Cadences.IndexOfByPredicate([Id](const FMythicCadence &Row) { return Row.Id == Id; });
+    const int32 Index = Settings->FindCadence(Id);
     if (Index == INDEX_NONE || !Callback.IsBound()) {
         return 0;
     }
@@ -151,7 +151,22 @@ uint64 UMythicClockSubsystem::RegisterCadence(FName Id, uint32 Seed, FSimpleDele
         return 0;
     }
     const double First = GetWorldTime() + FRandomStream(Seed).GetFraction() * Interval;
-    Deadlines.HeapPush(FDeadline{First, ++LastHandle, Index, MoveTemp(Callback)});
+    Deadlines.HeapPush(FDeadline{First, ++LastHandle, Index, FCallback(TInPlaceType<FSimpleDelegate>{}, MoveTemp(Callback))});
+    return LastHandle;
+}
+
+uint64 UMythicClockSubsystem::RegisterCadence(FName Id, double FirstDue, FCountedSteps Callback) {
+    const int32 Index = Settings->FindCadence(Id);
+    if (GetWorld()->GetNetMode() == NM_Client || Index == INDEX_NONE || !Callback.IsBound()
+        || !FMath::IsFinite(FirstDue) || FirstDue < 0.) {
+        return 0;
+    }
+    const auto &Row = Settings->Cadences[Index];
+    if (!FMath::IsFinite(Row.IntervalSeconds) || Row.IntervalSeconds <= 0.
+        || FirstDue + Row.IntervalSeconds <= FirstDue || Row.BudgetFor(GetWorld()->GetNetMode()) <= 0) {
+        return 0;
+    }
+    Deadlines.HeapPush(FDeadline{FirstDue, ++LastHandle, Index, FCallback(TInPlaceType<FCountedSteps>{}, MoveTemp(Callback))});
     return LastHandle;
 }
 
@@ -190,21 +205,58 @@ void UMythicClockSubsystem::RunDue(double NowSeconds) {
     const ENetMode Mode = GetWorld()->GetNetMode();
     Remaining.Reset(Settings->Cadences.Num());
     for (const FMythicCadence &Row : Settings->Cadences) {
-        Remaining.Add(Mode == NM_Client ? Row.ClientBudget : Mode == NM_DedicatedServer ? Row.ServerBudget : Row.HostBudget);
+        Remaining.Add(Row.BudgetFor(Mode));
     }
     const uint64 StartHandle = LastHandle;
     while (!IsPaused() && !Deadlines.IsEmpty() && Deadlines.HeapTop().At <= NowSeconds) {
         FDeadline Entry;
         Deadlines.HeapPop(Entry, EAllowShrinking::No);
-        if (!Entry.Callback.IsBound()) {
-            continue;
-        }
         if (Entry.Handle > StartHandle) {
             Deferred.Add(MoveTemp(Entry));
             continue;
         }
+        if (Entry.Callback.IsType<FCountedSteps>()) {
+            auto &Steps = Entry.Callback.Get<FCountedSteps>();
+            if (!Steps.IsBound() || !Remaining.IsValidIndex(Entry.Cadence)) continue;
+            const double Interval = Settings->Cadences[Entry.Cadence].IntervalSeconds;
+            int32 &Budget = Remaining[Entry.Cadence];
+            if (Budget <= 0) {
+                Deadlines.HeapPush(MoveTemp(Entry));
+                break;
+            }
+
+            // Gather only consecutive slots. Advance by the same additions as the worker to keep both
+            // clocks aligned even for fractional intervals, including ties with ordinary deadlines.
+            double Next = Entry.At;
+            int32 Count = 0;
+            do {
+                ++Count;
+                Next += Interval;
+            } while (Count < Budget && Next <= NowSeconds && (Deadlines.IsEmpty() || Next < Deadlines.HeapTop().At
+                || (Next == Deadlines.HeapTop().At && Entry.Handle < Deadlines.HeapTop().Handle)));
+
+            RunningCadence = Entry.Handle;
+            const int32 Accepted = FMath::Clamp(Steps.Execute(Count), 0, Count);
+            if (!RunningCadence || !Steps.IsBound()) {
+                RunningCadence = 0;
+                continue;
+            }
+            RunningCadence = 0;
+            Budget -= Accepted;
+            if (Accepted == Count) {
+                Entry.At = Next;
+            } else {
+                for (int32 Index = 0; Index < Accepted; ++Index) Entry.At += Interval;
+            }
+            Deadlines.HeapPush(MoveTemp(Entry));
+            // Keep later jobs behind work the simulation could not yet accept. Never spin waiting on the writer.
+            if (Accepted < Count) break;
+            continue;
+        }
+        auto &Callback = Entry.Callback.Get<FSimpleDelegate>();
+        if (!Callback.IsBound()) continue;
         if (Entry.Cadence == INDEX_NONE) {
-            Entry.Callback.Execute();
+            Callback.Execute();
             continue;
         }
         if (!Remaining.IsValidIndex(Entry.Cadence)) {
@@ -218,8 +270,8 @@ void UMythicClockSubsystem::RunDue(double NowSeconds) {
         const double Interval = Settings->Cadences[Entry.Cadence].IntervalSeconds;
         Entry.At = NowSeconds + Interval - FMath::Fmod(NowSeconds - Entry.At, Interval);
         RunningCadence = Entry.Handle;
-        Entry.Callback.Execute();
-        if (RunningCadence && Entry.Callback.IsBound()) {
+        Callback.Execute();
+        if (RunningCadence && Callback.IsBound()) {
             Deferred.Add(MoveTemp(Entry));
         }
         RunningCadence = 0;

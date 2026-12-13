@@ -6,10 +6,10 @@
 #include "MassExecutionContext.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -50,9 +50,9 @@ void UMythicBeliefPropagationProcessor::Execute(FMassEntityManager &EntityManage
         return;
     }
 
-    const auto *Settings = Living->GetSettings();
+    const double Interval = GetDefault<UMythicClockSettings>()->SimulationInterval();
     const double WorldTime = Clock->GetWorldTime();
-    if (!Settings || (WorldTime >= LastPropagationTime && WorldTime - LastPropagationTime < Settings->SimTickIntervalSeconds)) {
+    if (Interval <= 0. || (WorldTime >= LastPropagationTime && WorldTime - LastPropagationTime < Interval)) {
         return;
     }
     LastPropagationTime = WorldTime;

@@ -5,6 +5,7 @@
 #include "MassEntitySubsystem.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -125,11 +126,21 @@ bool FMythicWorldSimDispatchTest::RunTest(const FString &) {
     Worker.Wake();
     Worker.FinishDispatchedWork();
     TestEqual(TEXT("the worker accepts another batch after going idle"), Worker.GetTickCount(), Before + 3);
-    Worker.Wake();
+    const auto *Row = GetDefault<UMythicClockSettings>()->SimulationCadence();
+    if (!TestNotNull(TEXT("simulation cadence"), Row)) return false;
+    const int32 Batch = Row->BudgetFor(Server.World->GetNetMode());
+    int32 Notifications = 0;
+    const auto Handle = Worker.OnWorldSimCommitted.AddLambda([&](bool bSimulated) {
+        if (bSimulated) ++Notifications;
+    });
+    TestTrue(TEXT("a full grant is accepted"), Worker.Wake(Batch));
     Worker.Stop();
-    Worker.Wake();
+    TestFalse(TEXT("stop rejects another grant"), Worker.Wake(Batch));
     Worker.StopThread();
-    TestEqual(TEXT("shutdown completes accepted work and rejects later dispatch"), Worker.GetTickCount(), Before + 4);
+    Worker.OnWorldSimCommitted.Remove(Handle);
+    TestEqual(TEXT("one full grant schedules one game-thread update"), Notifications, 1);
+    TestEqual(TEXT("shutdown completes every accepted step"), Worker.GetTickCount(), Before + 3 + Batch);
+    TestEqual(TEXT("shutdown leaves no queued work"), Worker.OutstandingSteps(), uint64{0});
     return true;
 }
 

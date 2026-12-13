@@ -265,7 +265,7 @@ private:
     bool AdoptWeather();
     void ApplyWeather(const FMythicWeatherProjection &State);
     void StartSimulation(double FirstTick);
-    void WakeSimulation(double Due);
+    int32 WakeSimulation(int32 Requested);
 
     double StopSimulation();
 
@@ -283,7 +283,7 @@ private:
 
     void OnSimCommitted(bool bSimulated, uint64 Run);
 
-    void ApplySettlementSanitationPressure();
+    TArray<FMythicWorldSimThread::FSanitation> SampleSettlementSanitation() const;
 
     TMap<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>> EmbodiedActors;
     TSharedPtr<FStreamableHandle> ResidentPossessionLoad;

@@ -120,7 +120,7 @@ void UMythicLivingWorldSubsystem::OnWorldReady(const FActorsInitializedParams &P
         return;
     }
     SimulationWorld = World;
-    double FirstTick = Clock->GetWorldTime() + Settings->SimTickIntervalSeconds;
+    double FirstTick = Clock->GetWorldTime() + GetDefault<UMythicClockSettings>()->SimulationInterval();
     if (TravelEpoch) {
         Clock->Restore(TravelEpoch->WorldTime, TravelEpoch->bPaused);
         FirstTick = TravelEpoch->NextTick;
@@ -973,7 +973,7 @@ bool UMythicLivingWorldSubsystem::CopySimDiagnostics(uint64 &OutTickCount, float
         return false;
     }
     OutTickCount = SimThread->GetTickCount();
-    OutTickIntervalSeconds = SimThread->GetTickIntervalSeconds();
+    OutTickIntervalSeconds = static_cast<float>(SimThread->GetTickIntervalSeconds());
     OutRunning = SimThread->IsRunning();
     return true;
 }
@@ -995,8 +995,11 @@ bool UMythicLivingWorldSubsystem::LoadSettings() {
         return false;
     }
 
-    if (!FMath::IsFinite(Settings->SimTickIntervalSeconds) || Settings->SimTickIntervalSeconds <= 0.0f) {
-        UE_LOG(LogMythLivingWorld, Error, TEXT("Living World needs a positive simulation tick interval."));
+    const auto *Clock = GetDefault<UMythicClockSettings>();
+    const auto *Row = Clock->SimulationCadence();
+    if (!Row || Clock->SimulationCadenceId.IsNone() || Clock->SimulationCadenceId == Clock->WeatherCadenceId
+        || !FMath::IsFinite(Row->IntervalSeconds) || Row->IntervalSeconds <= 0. || Row->HostBudget <= 0 || Row->ServerBudget <= 0) {
+        UE_LOG(LogMythLivingWorld, Error, TEXT("Mythic Clock needs a simulation cadence with a positive interval and budgets."));
         return false;
     }
     return true;
@@ -1080,9 +1083,11 @@ bool UMythicLivingWorldSubsystem::AdoptWeather() {
     if (!WeatherSimulation || !WeatherSimulation->Read(State)) {
         return false;
     }
-    ApplyWeather(State);
+    do {
+        ApplyWeather(State);
+    } while (WeatherSimulation->Read(State));
     if (IsValid(Replicator)) {
-        Replicator->PublishWeather(State);
+        Replicator->PublishWeather(WeatherProjection);
     }
     return true;
 }
@@ -1092,24 +1097,34 @@ void UMythicLivingWorldSubsystem::StartSimulation(double FirstTick) {
         PlayerResourceDeltas = MakeUnique<FMythicPlayerResourceDeltas>();
     }
     SimThread = MakeUnique<FMythicWorldSimThread>();
-    SimThread->Setup(CausalFabric, FactionDB, TerritoryGrid, SettlementRegistry, Settings, Settings->SimTickIntervalSeconds, SchemeEngine,
+    SimThread->Setup(CausalFabric, FactionDB, TerritoryGrid, SettlementRegistry, Settings, GetDefault<UMythicClockSettings>()->SimulationInterval(), SchemeEngine,
                      PlayerResourceDeltas.Get(), WeatherSimulation.Get());
     SimThread->OnWorldSimCommitted.AddUObject(this, &ThisClass::OnSimCommitted, SimulationRun);
     SimThread->StartThread(FirstTick);
     CausalFabric->OnPausedFrame.BindRaw(SimThread.Get(), &FMythicWorldSimThread::WakeForRecords);
     auto *Clock = SimulationWorld->GetSubsystem<UMythicClockSubsystem>();
-    SimulationDeadline = Clock->ScheduleAt(FirstTick, FSimpleDelegate::CreateUObject(this, &ThisClass::WakeSimulation, FirstTick));
+    SimulationDeadline = Clock->RegisterCadence(GetDefault<UMythicClockSettings>()->SimulationCadenceId, FirstTick,
+        UMythicClockSubsystem::FCountedSteps::CreateUObject(this, &ThisClass::WakeSimulation));
+    if (!SimulationDeadline) {
+        UE_LOG(LogMythLivingWorld, Error, TEXT("Clock rejected the world simulation schedule."));
+        StopSimulation();
+    }
 }
 
-void UMythicLivingWorldSubsystem::WakeSimulation(double Due) {
-    if (!SimulationWorld.IsValid() || !SimThread || !SimThread->IsRunning()) {
-        return;
+int32 UMythicLivingWorldSubsystem::WakeSimulation(int32 Requested) {
+    UWorld *World = SimulationWorld.Get();
+    if (!World || !SimThread || !SimThread->IsRunning()) {
+        if (World) World->GetSubsystem<UMythicClockSubsystem>()->Cancel(SimulationDeadline);
+        SimulationDeadline = 0;
+        return 0;
     }
-    SimThread->Wake();
-    // Scheduling from the current time would lose ticks after a hitch.
-    const double Next = Due + SimThread->GetTickIntervalSeconds();
-    auto *Clock = SimulationWorld->GetSubsystem<UMythicClockSubsystem>();
-    SimulationDeadline = Clock->ScheduleAt(Next, FSimpleDelegate::CreateUObject(this, &ThisClass::WakeSimulation, Next));
+    const auto *Row = GetDefault<UMythicClockSettings>()->SimulationCadence();
+    if (!Row) return 0;
+    const int32 Limit = Row->BudgetFor(World->GetNetMode());
+    const uint64 Outstanding = SimThread->OutstandingSteps();
+    if (Outstanding >= static_cast<uint64>(Limit)) return 0;
+    const int32 Steps = FMath::Min(Requested, Limit - static_cast<int32>(Outstanding));
+    return SimThread->Wake(Steps, SampleSettlementSanitation()) ? Steps : 0;
 }
 
 void UMythicLivingWorldSubsystem::OnSimCommitted(bool bSimulated, uint64 Run) {
@@ -1120,7 +1135,6 @@ void UMythicLivingWorldSubsystem::OnSimCommitted(bool bSimulated, uint64 Run) {
         }
         if (bSimulated) {
             Subsystem->AdoptWeather();
-            Subsystem->ApplySettlementSanitationPressure();
         }
         if (IsValid(Subsystem->Replicator)) {
             Subsystem->Replicator->SyncProxies(Subsystem);
@@ -1131,33 +1145,21 @@ void UMythicLivingWorldSubsystem::OnSimCommitted(bool bSimulated, uint64 Run) {
     });
 }
 
-void UMythicLivingWorldSubsystem::ApplySettlementSanitationPressure() {
-    const UWorld *World = GetWorld();
-    if (!World) {
-        return;
-    }
-    const UMythicCorpseHazardSubsystem *Hazard = World->GetSubsystem<UMythicCorpseHazardSubsystem>();
-    if (!Hazard || !TerritoryGrid) {
-        return;
-    }
-    if (Hazard->GetRegisteredCorpseCount() <= 0) {
-        return;
-    }
+TArray<FMythicWorldSimThread::FSanitation> UMythicLivingWorldSubsystem::SampleSettlementSanitation() const {
+    const UWorld *World = SimulationWorld.Get();
+    const auto *Hazard = World ? World->GetSubsystem<UMythicCorpseHazardSubsystem>() : nullptr;
+    TArray<FMythicWorldSimThread::FSanitation> Samples;
+    if (!Hazard || !TerritoryGrid || !SettlementRegistry || Hazard->GetRegisteredCorpseCount() <= 0) return Samples;
 
-    if (!SettlementRegistry) {
-        return;
-    }
+    // Only the game thread reads corpse actors. The worker applies each town's cost on every accepted step.
+    const UMythicSettlementRegistry::FReadScope Towns(*SettlementRegistry);
     for (const int32 Id : SettlementRegistry->GetActiveIds()) {
-        const auto &Data = *SettlementRegistry->GetSettlementData(Id);
-        if (!Data.GoverningFaction.IsValid()) {
-            continue;
-        }
-        const float Penalty = Hazard->GetSanitationPenaltyForLocation(TerritoryGrid->CellToWorld(Data.CenterCell));
-        if (Penalty <= 0.0f) {
-            continue;
-        }
-        EnqueuePlayerResourceDelta(Data.GoverningFaction, EMythicResourceType::Food, -Penalty);
+        const auto *Town = SettlementRegistry->GetSettlementData(Id);
+        if (!Town) continue;
+        const float Penalty = Hazard->GetSanitationPenaltyForLocation(TerritoryGrid->CellToWorld(Town->CenterCell));
+        if (Penalty > 0.f) Samples.Add({Id, Penalty});
     }
+    return Samples;
 }
 
 double UMythicLivingWorldSubsystem::StopSimulation() {
@@ -1471,7 +1473,7 @@ void UMythicLivingWorldSubsystem::SaveLivingWorld(FArchive &Ar) {
         OnSimCommitted(false, SimulationRun);
     }
     double WorldTime = Clock->GetWorldTime();
-    double NextTick = SimThread ? SimThread->GetNextTickTime() : WorldTime + Settings->SimTickIntervalSeconds;
+    double NextTick = SimThread ? SimThread->GetNextTickTime() : WorldTime + GetDefault<UMythicClockSettings>()->SimulationInterval();
     bool bPaused = Clock->IsPaused();
     Ar << WorldTime << NextTick << bPaused;
     WeatherSimulation->Serialize(Ar);

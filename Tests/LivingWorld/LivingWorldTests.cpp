@@ -108,7 +108,6 @@ namespace LivingWorldTestHelpers {
     UMythicLivingWorldSettings *CreateLivingWorldSettings() {
         auto *Settings = NewObject<UMythicLivingWorldSettings>();
         Settings->FabricCapacity = 64;
-        Settings->SimTickIntervalSeconds = 1.0f;
         return Settings;
     }
 

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Containers/SpscQueue.h"
-#include "Containers/TripleBuffer.h"
 #include "World/LivingWorld/Simulation/MythicWeatherState.h"
 
 class UMythicCausalFabric;
@@ -14,6 +13,7 @@ public:
     void SetPaused(bool bPaused);
     void SetWind(const FLinearColor &Position);
     void Tick(UMythicCausalFabric &Record);
+    void Commit();
     bool Read(FMythicWeatherProjection &Out);
     void Serialize(FArchive &Ar);
 
@@ -32,7 +32,9 @@ private:
 
     const FMythicWeatherCatalog &Catalog;
     FMythicWeatherProjection State;
-    TTripleBuffer<FMythicWeatherProjection> Published;
+    // Consumers on the authority must see every front, even when a single frame advances several steps.
+    TArray<FMythicWeatherProjection> PendingFronts;
+    TSpscQueue<FMythicWeatherProjection> Published;
     TSpscQueue<FRequest> Requests;
     FRandomStream Random;
     double SeasonSeconds;
