@@ -6,7 +6,6 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
-#include "Kismet/GameplayStatics.h"
 #include "UObject/UnrealType.h"
 #include "Character/Appearance/MythicAppearanceMeshComponent.h"
 #include "Materials/Material.h"
@@ -50,12 +49,15 @@ bool FMythicAppearanceSaveTest::RunTest(const FString&) {
     Save->CharacterData.AppearanceStamp.Items.Add({FGuid::NewGuid(),8});
     FSerializedInventoryData Inventory; Inventory.AppearanceStamps=Save->CharacterData.AppearanceStamp.Items;
     Save->CharacterData.Inventories.Add(Inventory);
-    auto ChecksumBytes=[](UMythicSaveGame* Object) {TArray<uint8> Bytes; FMemoryWriter Writer(Bytes);FObjectAndNameAsStringProxyArchive Archive(Writer,false);Object->Serialize(Archive);return Bytes;};
-    const auto Before=ChecksumBytes(Save);
-    TArray<uint8> Disk;TestTrue(TEXT("Real save-game archive writes"),UGameplayStatics::SaveGameToMemory(Save,Disk));
-    auto* Loaded=Cast<UMythicSaveGame>(UGameplayStatics::LoadGameFromMemory(Disk));
-    if(!TestNotNull(TEXT("Real save-game archive reads"),Loaded))return false;
-    TestTrue(TEXT("Checksum bytes identical after actual disk format round trip"),Before==ChecksumBytes(Loaded));
+    TArray<uint8> Disk;
+    if (!TestTrue(TEXT("real save frame writes"), Save->CaptureArchive(Disk)
+                  && UMythicSaveGame::SealFrame(Disk, Save->WorldData.LivingWorldBlob))) return false;
+    auto *Loaded = UMythicSaveGame::ReadFrame(Disk);
+    if (!TestNotNull(TEXT("real save frame reads"), Loaded)) return false;
+    TArray<uint8> Rewritten;
+    TestTrue(TEXT("the entire frame survives the round trip"), Loaded->CaptureArchive(Rewritten)
+             && UMythicSaveGame::SealFrame(Rewritten, Loaded->WorldData.LivingWorldBlob)
+             && Rewritten == Disk);
     TestTrue(TEXT("Complete personal recipe survives"),Loaded->CharacterData.AppearanceRecipe==Save->CharacterData.AppearanceRecipe);
     TestTrue(TEXT("Presence survives the round trip"),Loaded->CharacterData.bHasAppearanceRecipe);
     TestFalse(TEXT("Save request session excluded from payload"),Loaded->CharacterData.AppearanceStamp.Session.IsValid());

@@ -19,10 +19,6 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Save Data")
     FDateTime CreationTime;
 
-    /** Integrity checksum computed natively over the serialized payload; Blueprint may inspect but cannot overwrite it. */
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Save Data")
-    FString DataChecksum;
-
     /** Character payload populated for character slots; Blueprint may stage data but native validation owns loading. */
     UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Save Data")
     FSerializedCharacterData CharacterData;
@@ -31,6 +27,11 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Save Data")
     FSerializedWorldData WorldData;
 
+    /** Capture tagged UObject state on the game thread. The opaque simulation section stays in its own buffer. */
+    bool CaptureArchive(TArray<uint8> &Bytes);
+    /** Append only immutable plain data. The slot's worker owns Bytes until the frame is complete. */
+    static bool SealFrame(TArray<uint8> &Bytes, TConstArrayView<uint8> LivingWorld);
+    static UMythicSaveGame *ReadFrame(const TArray<uint8> &Bytes);
 
     void FixupData();
 };

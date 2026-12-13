@@ -31,7 +31,7 @@
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
-#include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
+#include "Tests/SaveSystem/MythicSlotFrameFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Translators/MassCharacterMovementTranslators.h"
 #include "World/Entity/MythicEntityId.h"
@@ -67,21 +67,21 @@ bool AdmitsSave(FAutomationTestBase &Test, UMythicSaveGameSubsystem &SaveSystem,
     return bAdmitted;
 }
 
-/** A real new character, restamped as another build's schema; the load decides on the version before the checksum. */
+/** Write a valid envelope carrying the requested character schema. */
 bool WriteCharacterFromBuild(UMythicSaveGameSubsystem &SaveSystem, const FString &Slot, const int32 DataVersion) {
     if (SaveSystem.CreateNewCharacter(FString(), FString(), false, Slot) != Slot) {
         return false;
     }
-    UMythicSaveGame *Save = Cast<UMythicSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
+    UMythicSaveGame *Save = FMythicSlotFrameFixture::Read(Slot);
     if (!Save) {
         return false;
     }
     Save->CharacterData.DataVersion = DataVersion;
-    return UGameplayStatics::SaveGameToSlot(Save, Slot, 0);
+    return FMythicSlotFrameFixture::Write(*Save, Slot);
 }
 
 int32 ReadSchemaVersion(const FString &Slot) {
-    const UMythicSaveGame *Save = Cast<UMythicSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
+    const UMythicSaveGame *Save = FMythicSlotFrameFixture::Read(Slot);
     return Save ? Save->CharacterData.DataVersion : INDEX_NONE;
 }
 

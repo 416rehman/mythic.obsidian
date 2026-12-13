@@ -6,6 +6,7 @@
 #include "Mythic/Subsystem/SaveSystem/World/WorldData.h"
 #include "Mythic/Subsystem/SaveSystem/MythicSaveGameManifest.h"
 #include "Mythic/World/Harvesting/MythicHarvestReceiptTypes.h"
+#include "Tasks/Task.h"
 #include "MythicSaveGameSubsystem.generated.h"
 
 class AActor;
@@ -364,10 +365,20 @@ private:
 
     static FString SanitizeSlotName(const FString &Input);
 
-    static FString ComputeChecksum(const TArray<uint8> &Data);
+    friend struct FMythicSlotFrameFixture;
+    static bool WriteSlot(UMythicSaveGame &Save, const FString &Slot);
+    static UMythicSaveGame *ReadSlot(const FString &Slot);
+    static FGuid ReadSavedLedgerEpoch(const FString &SafeSlotName);
+    void StartWorldRead(const FString &SafeSlotName);
 
-    static bool ValidateChecksum(const TArray<uint8> &Data, const FString &ExpectedChecksum);
+    struct FSlotSeal {
+        TSharedPtr<TArray<uint8>> Bytes;
+        UE::Tasks::FTask Worker;
+    };
 
+    TMap<FString, FSlotSeal> PendingSeals;
+    void StartSlotWrite(UMythicSaveGame &Save, const FString &Slot);
+    void SubmitSealedSlot(const FString &Slot);
     void FindSaveGames(TArray<FString> &OutSaveFiles) const;
     void UpdateManifestInternal(const FMythicCharacterMetadata &Metadata, bool bRemove = false);
 };

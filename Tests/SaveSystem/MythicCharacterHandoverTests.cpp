@@ -12,9 +12,6 @@
 #include "Kismet/GameplayStatics.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
-#include "Misc/SecureHash.h"
-#include "Serialization/MemoryWriter.h"
-#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Settings/MythicSessionSettings.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -22,7 +19,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Subsystem/SaveSystem/Character/CharacterData.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
-#include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
+#include "Tests/SaveSystem/MythicSlotFrameFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Harvesting/MythicHarvestReceiptLedgerComponent.h"
@@ -43,19 +40,6 @@ FMythicCharacterLoadComplete TrackLoad(const FLoadResult &Result) {
 
 bool LoadFinishedAs(const FLoadResult &Result, const EMythicCharacterLoadResult Expected) {
     return Result->IsSet() && Result->GetValue() == Expected;
-}
-
-/** Writes Save with the checksum a real character write carries, so the load reads past it. */
-bool WriteVerifiedSave(UMythicSaveGame &Save, const FString &Slot) {
-    Save.DataChecksum.Reset();
-    TArray<uint8> Bytes;
-    FMemoryWriter Writer(Bytes);
-    FObjectAndNameAsStringProxyArchive Archive(Writer, false);
-    Save.Serialize(Archive);
-    FSHAHash Hash;
-    FSHA1::HashBuffer(Bytes.GetData(), Bytes.Num(), Hash.Hash);
-    Save.DataChecksum = Hash.ToString();
-    return UGameplayStatics::SaveGameToSlot(&Save, Slot, 0);
 }
 
 /** A world saved while Slot played Lineage at ledger revision 2, so it fences that lineage when restored. */
@@ -237,8 +221,10 @@ bool FMythicCharacterCopiedSlotTest::RunTest(const FString &Parameters) {
         DestroyOwnedAbilityTestWorld(Game);
         return false;
     }
-    USaveGame *Save = UGameplayStatics::LoadGameFromSlot(Original, 0);
-    if (TestTrue(TEXT("a copy of the original is written"), Save && UGameplayStatics::SaveGameToSlot(Save, Copy, 0))) {
+    TArray<uint8> OriginalBytes;
+    if (TestTrue(TEXT("a copy of the original is written"),
+                 UGameplayStatics::LoadDataFromSlot(OriginalBytes, Original, 0)
+                 && UGameplayStatics::SaveDataToSlot(OriginalBytes, Copy, 0))) {
         AddExpectedMessagePlain(TEXT("character does not belong to slot"), ELogVerbosity::Error,
                                 EAutomationExpectedMessageFlags::Contains, 1);
         TestTrue(TEXT("the second slot starts loading"), Saves->RequestCharacterLoad(Logins.Newer, Copy, TrackLoad(Later)));
@@ -304,7 +290,7 @@ bool FMythicCharacterQueuedSaveOutlivesPlayerTest::RunTest(const FString &Parame
     ADD_LATENT_AUTOMATION_COMMAND(FWhenCharacterIO(this, Game, [this, Slot, QueuedSaveSucceeded]() {
         TestTrue(TEXT("the queued save is written after its player is gone"),
                  QueuedSaveSucceeded->IsSet() && QueuedSaveSucceeded->GetValue());
-        const UMythicSaveGame *OnDisk = Cast<UMythicSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
+        const UMythicSaveGame *OnDisk = FMythicSlotFrameFixture::Read(Slot);
         TestTrue(TEXT("the disk holds what the player had when it asked"),
                  OnDisk && OnDisk->CharacterData.CharacterName == TEXT("Queued Name"));
     }));
@@ -546,8 +532,7 @@ bool FMythicCharacterRetiredHarvestLineageTest::RunTest(const FString &Parameter
     Outdated->CharacterData.DataVersion = CurrentCharacterSaveVersion - 1;
     Outdated->CharacterData.HarvestReceiptLedger = OldLedger;
     Outdated->CharacterData.HarvestItemEscrow = OldEscrow;
-    Outdated->DataChecksum = TEXT("unverified");
-    if (!TestTrue(TEXT("the outdated save is written"), UGameplayStatics::SaveGameToSlot(Outdated, Slot, 0))) {
+    if (!TestTrue(TEXT("the outdated save is written"), FMythicSlotFrameFixture::Write(*Outdated, Slot))) {
         DestroyOwnedAbilityTestWorld(Game);
         return false;
     }
@@ -567,7 +552,7 @@ bool FMythicCharacterRetiredHarvestLineageTest::RunTest(const FString &Parameter
                       LoadFinishedAs(ReturningLoad, EMythicCharacterLoadResult::Loaded))) {
             return;
         }
-        UMythicSaveGame *Replacement = Cast<UMythicSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
+        UMythicSaveGame *Replacement = FMythicSlotFrameFixture::Read(Slot);
         if (!TestNotNull(TEXT("the replacement is on disk"), Replacement)) {
             return;
         }
@@ -594,7 +579,7 @@ bool FMythicCharacterRetiredHarvestLineageTest::RunTest(const FString &Parameter
         // A crash after the lineage is retired but before the new character is written leaves the old one on disk.
         World->DestroyActor(Returning);
         Replacement->CharacterData.HarvestReceiptLedger.LedgerEpoch = OldLineage;
-        if (!TestTrue(TEXT("the save left by the crash is written"), WriteVerifiedSave(*Replacement, Slot))) {
+        if (!TestTrue(TEXT("the save left by the crash is written"), FMythicSlotFrameFixture::Write(*Replacement, Slot))) {
             return;
         }
         TestTrue(TEXT("the save left by the crash starts loading"),
@@ -644,7 +629,7 @@ bool FMythicCharacterDeletedHarvestLineageTest::RunTest(const FString &Parameter
                    Slot)) {
         return false;
     }
-    const UMythicSaveGame *Deleted = Cast<UMythicSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
+    const UMythicSaveGame *Deleted = FMythicSlotFrameFixture::Read(Slot);
     if (!TestNotNull(TEXT("the character is on disk"), Deleted)) {
         return false;
     }
@@ -679,7 +664,7 @@ bool FMythicCharacterDeletedHarvestLineageTest::RunTest(const FString &Parameter
                    SaveSystem->CreateNewCharacter(FString(), FString(), false, Slot), Slot)) {
         return false;
     }
-    const UMythicSaveGame *Made = Cast<UMythicSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
+    const UMythicSaveGame *Made = FMythicSlotFrameFixture::Read(Slot);
     if (!TestNotNull(TEXT("the new character is on disk"), Made)) {
         return false;
     }
@@ -727,8 +712,7 @@ bool FMythicCharacterUnwrittenCharacterTest::RunTest(const FString &Parameters) 
     SaveSystem->DeleteCharacter(Slot);
     if (!TestTrue(TEXT("the slot is blocked"), IFileManager::Get().MakeDirectory(*Blocker, true))
         || !TestFalse(TEXT("nothing can be written to it"),
-                      UGameplayStatics::SaveGameToSlot(
-                          UGameplayStatics::CreateSaveGameObject(UMythicSaveGame::StaticClass()), Slot, 0))) {
+                      FMythicSlotFrameFixture::Write(*NewObject<UMythicSaveGame>(), Slot))) {
         return false;
     }
 

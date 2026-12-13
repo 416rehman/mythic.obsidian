@@ -2,11 +2,8 @@
 #include "Misc/AutomationTest.h"
 #include "Engine/GameInstance.h"
 #include "Kismet/GameplayStatics.h"
-#include "Misc/SecureHash.h"
-#include "Serialization/MemoryWriter.h"
-#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
-#include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
+#include "Tests/SaveSystem/MythicSlotFrameFixture.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicPerPlayerSaveSlotTest,
@@ -57,21 +54,13 @@ bool FMythicCreateNewCharacterStubTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("explicit id is returned unchanged"), ReturnedID, ExplicitID);
     TestTrue(TEXT("stub save exists on disk"), UGameplayStatics::DoesSaveGameExist(ReturnedID, 0));
 
-    UMythicSaveGame *Loaded = Cast<UMythicSaveGame>(UGameplayStatics::LoadGameFromSlot(ReturnedID, 0));
+    UMythicSaveGame *Loaded = FMythicSlotFrameFixture::Read(ReturnedID);
     if (TestNotNull(TEXT("stub save loads back"), Loaded)) {
-        TestFalse(TEXT("stub carries a checksum"), Loaded->DataChecksum.IsEmpty());
-
-        const FString StoredChecksum = Loaded->DataChecksum;
-        Loaded->DataChecksum = TEXT("");
-        TArray<uint8> TempBuffer;
-        FMemoryWriter MemWriter(TempBuffer);
-        FObjectAndNameAsStringProxyArchive Ar(MemWriter, false);
-        Loaded->Serialize(Ar);
-        FSHAHash Hash;
-        FSHA1::HashBuffer(TempBuffer.GetData(), TempBuffer.Num(), Hash.Hash);
-        TestTrue(TEXT("checksum validates against a re-serialize"),
-                 Hash.ToString().Equals(StoredChecksum, ESearchCase::IgnoreCase));
-        Loaded->DataChecksum = StoredChecksum;
+        TArray<uint8> Bytes;
+        if (!TestTrue(TEXT("the new slot has a complete frame"),
+                      UGameplayStatics::LoadDataFromSlot(Bytes, ReturnedID, 0) && !Bytes.IsEmpty())) return false;
+        Bytes.Last() ^= 1;
+        TestNull(TEXT("damaging the integrity check rejects the slot"), UMythicSaveGame::ReadFrame(Bytes));
 
         TestEqual(TEXT("display name round-trips as the character name"), Loaded->CharacterData.CharacterName, DisplayName);
         TestEqual(TEXT("stub is stamped with the current save version"),
