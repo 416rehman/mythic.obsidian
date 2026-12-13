@@ -1415,22 +1415,25 @@ void UMythicSaveGameSubsystem::StartWorldRead(const FString &SafeSlotName) {
 
 void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
     const FString &SlotName, UMythicSaveGame *SaveObj, FHistory Loaded) {
-    PendingWorldLoadSlots.Remove(SlotName);
-    RestoringWorld.Reset();
+    const uint64 Sequence = RestoreSequence;
     UWorld *World = GetWorld();
-    UMythicHarvestWorldSubsystem *HarvestWorld = World
-        ? World->GetSubsystem<UMythicHarvestWorldSubsystem>() : nullptr;
-    auto AbortHarvestRestore = [this, HarvestWorld]() {
-        ArmAutosave();
-        if (HarvestWorld) {
-            HarvestWorld->AbortSaveRestore();
+    auto *HarvestWorld = UWorld::GetSubsystem<UMythicHarvestWorldSubsystem>(World);
+    bool bInstalled = false;
+    // Restoring a rule or GAS effect can synchronously release a player. No callback may save a partial world
+    // or retire its receipts against the previous world's authority indexes.
+    ON_SCOPE_EXIT {
+        if (!bInstalled && IsCurrentRestore(Sequence) && HarvestWorld) HarvestWorld->AbortSaveRestore();
+        if (IsCurrentRestore(Sequence)) {
+            PendingWorldLoadSlots.Remove(SlotName);
+            RestoringWorld.Reset();
+            ArmAutosave();
+            CheckpointDepartures();
+            OnSaveGameActionFinished.Broadcast(SlotName, bInstalled);
         }
     };
 
     if (!SaveObj) {
         UE_LOG(MythSaveLoad, Error, TEXT("AsyncWorldLoadFinished: missing or invalid world frame for %s"), *SlotName);
-        AbortHarvestRestore();
-        OnSaveGameActionFinished.Broadcast(SlotName, false);
         return;
     }
 
@@ -1453,8 +1456,6 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
             UE_LOG(MythSaveLoad, Error,
                    TEXT("AsyncWorldLoadFinished: invalid harvest snapshot (%s)"),
                    *HarvestDiagnostic.ToString());
-            AbortHarvestRestore();
-            OnSaveGameActionFinished.Broadcast(SlotName, false);
             return;
         }
 
@@ -1473,8 +1474,6 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
                     UE_LOG(MythSaveLoad, Error,
                            TEXT("AsyncWorldLoadFinished: world snapshot predates compacted player receipts (%s)"),
                            *HarvestDiagnostic.ToString());
-                    AbortHarvestRestore();
-                    OnSaveGameActionFinished.Broadcast(SlotName, false);
                     return;
                 }
                 if (Ledger && MythicPlayerState
@@ -1502,9 +1501,6 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
                         UE_LOG(MythSaveLoad, Error,
                                TEXT("AsyncWorldLoadFinished: candidate world/character harvest fence rejected (%s)"),
                                *HarvestDiagnostic.ToString());
-                        AbortHarvestRestore();
-                        OnSaveGameActionFinished.Broadcast(
-                            SlotName, false);
                         return;
                     }
                 }
@@ -1517,8 +1513,6 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
             UE_LOG(MythSaveLoad, Error,
                    TEXT("AsyncWorldLoadFinished: harvest transaction preflight failed (%s)"),
                    *HarvestDiagnostic.ToString());
-            AbortHarvestRestore();
-            OnSaveGameActionFinished.Broadcast(SlotName, false);
             return;
         }
         FSerializedWorldActorHelper ActorRestore;
@@ -1527,8 +1521,6 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
             UE_LOG(MythSaveLoad, Error,
                    TEXT("AsyncWorldLoadFinished: saved world actor preflight failed (%s)"),
                    *HarvestDiagnostic.ToString());
-            AbortHarvestRestore();
-            OnSaveGameActionFinished.Broadcast(SlotName, false);
             return;
         }
         UMythicLivingWorldSubsystem *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
@@ -1537,8 +1529,6 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
             UE_LOG(MythSaveLoad, Error,
                    TEXT("AsyncWorldLoadFinished: living world preflight failed (%s)"),
                    *HarvestDiagnostic.ToString());
-            AbortHarvestRestore();
-            OnSaveGameActionFinished.Broadcast(SlotName, false);
             return;
         }
         TArray<TWeakObjectPtr<UMythicHarvestRewardEscrowComponent>> OnlineStakes;
@@ -1613,11 +1603,10 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
         }
     }
     else {
-        AbortHarvestRestore();
-        OnSaveGameActionFinished.Broadcast(SlotName, false);
         return;
     }
 
+    if (!IsCurrentRestore(Sequence)) return;
     if (SlotName == AuthoritySlot) {
         History = Loaded;
         // Only the selected payload has passed validation.
@@ -1626,9 +1615,8 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
     } else {
         History.LatestDeliveries = History.FallbackDeliveries = 0;
     }
-    ArmAutosave();
+    bInstalled = true;
     UE_LOG(MythSaveLoad, Log, TEXT("AsyncWorldLoadFinished: Success for %s"), *SlotName);
-    OnSaveGameActionFinished.Broadcast(SlotName, true);
 }
 
 

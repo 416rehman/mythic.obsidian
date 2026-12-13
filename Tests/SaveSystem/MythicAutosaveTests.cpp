@@ -5,6 +5,7 @@
 #include "GameMapsSettings.h"
 #include "Kismet/GameplayStatics.h"
 #include "Settings/MythicPersistenceSettings.h"
+#include "Settings/MythicSessionSettings.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/SaveSystem/MythicSlotFrameFixture.h"
@@ -53,6 +54,16 @@ public:
                     Saves->SaveWorld(Route);
                     Test->TestTrue(TEXT("a delayed seal cannot consume this write"),
                                    FMythicSlotFrameFixture::RejectPreviousSeal(*Saves, Route, Previous));
+                    // The capture already owns the first value. Change it so installation must notify listeners.
+                    auto *State = World->GetGameState<AMythicGameState>();
+                    State->AuthorityRestoreSessionRules(MakeArrayView(&Rule, 1));
+                    SessionWatch = State->OnSessionRuleChangedNative.AddLambda([this](FGameplayTag Changed, float, float) {
+                        if (Changed != Rule.Rule) return;
+                        bObservedRestore = true;
+                        Test->TestEqual(TEXT("callbacks cannot capture a partly installed world"), Saves->GetPendingWorldLoadCount(), 1);
+                        Test->TestEqual(TEXT("prior authority indexes cannot release a receipt during replacement"),
+                                        Saves->GetCoveredDeliverySequence(*World), uint64(0));
+                    });
                     Saves->LoadWorld(Route);
                     Test->TestTrue(TEXT("restore suspends the deadline"), Saves->GetAutosaveTimeRemaining() < 0.f);
                 } else {
@@ -105,6 +116,10 @@ private:
     double Interval = 0.0;
     double Deadline = 0.0;
 
+    FMythicSessionRuleValue Rule;
+    FDelegateHandle SessionWatch;
+    bool bObservedRestore = false;
+
     bool Open() {
         const auto &Settings = UMythicPersistenceSettings::Get();
         Interval = Settings.AutosaveIntervalSeconds;
@@ -128,6 +143,14 @@ private:
         // Open the real capture gate without letting GameState start a command-line deployment in this fixture.
         Harvest->OnWorldBeginPlay(*World);
 
+        const auto *Choice = GetDefault<UMythicSessionSettings>()->Rules.Rules.FindByPredicate(
+            [](const auto &Row) { return Row.Id.IsValid() && Row.bPersistsWithWorld && Row.MinValue < Row.MaxValue; });
+        if (!Test->TestNotNull(TEXT("one authored rule can change across checkpoints"), Choice)) return Close();
+        Rule.Rule = Choice->Id;
+        Rule.Value = Choice->MinValue;
+        World->GetGameState<AMythicGameState>()->AuthorityRestoreSessionRules(MakeArrayView(&Rule, 1));
+        Rule.Value = Choice->MaxValue;
+
         Route = FGuid::NewGuid().ToString(EGuidFormats::Digits);
         Deadline = FPlatformTime::Seconds() + 30.0;
         Saves->BeginAuthorityWorld(*World, Route);
@@ -139,6 +162,7 @@ private:
     }
 
     void VerifyRestored() const {
+        Test->TestTrue(TEXT("a real session rule changed while restoring"), bObservedRestore);
         Test->TestEqual(TEXT("a restore only verified one index"), Saves->GetCoveredDeliverySequence(*World), uint64(0));
         Test->TestEqual(TEXT("the world restores the latest saved Clock"), Clock->GetWorldTime(), SavedTime);
         Test->TestEqual(TEXT("the restored Clock receives a fresh deadline"), Saves->GetAutosaveTimeRemaining(),
@@ -146,6 +170,9 @@ private:
     }
 
     bool Close() {
+        if (World && SessionWatch.IsValid()) {
+            if (auto *State = World->GetGameState<AMythicGameState>()) State->OnSessionRuleChangedNative.Remove(SessionWatch);
+        }
         if (Saves && World) Saves->EndAuthorityWorld(*World);
         if (!Route.IsEmpty()) {
             UGameplayStatics::DeleteGameInSlot(Route, 0);
