@@ -180,7 +180,7 @@ void UMythicMassHumanoidView::SetVisible(TConstArrayView<const FMythicMassHumano
         }
         if (bNeeds && !Row.bNeedsBody) WakeBody(*GetWorld(), Sample->ReplacementInstance.IsValid() ? Sample->ReplacementInstance : Sample->Instance);
         const bool bUnchanged = !bNewLook && Row.ReplacementInstance == Sample->ReplacementInstance && Row.MotionEpoch == Sample->MotionEpoch
-            && Row.bNeedsBody == bNeeds && Row.bEmbodied == Sample->bEmbodied
+            && Row.bNeedsBody == bNeeds && Row.bEmbodied == Sample->bEmbodied && Row.bEngaged == Sample->bEngaged
             && Row.Location.Equals(Sample->Location, 1.) && Row.Rotation.Equals(Sample->Rotation, 1.)
             && Row.Scale.Equals(Sample->Scale, .001f) && Row.SpeedCmS == Sample->SpeedCmS
             && Row.LastBraceServerTime == Sample->LastBraceServerTime;
@@ -188,6 +188,7 @@ void UMythicMassHumanoidView::SetVisible(TConstArrayView<const FMythicMassHumano
         if (bNewLook) Row.Outfit = Sample->Outfit;
         Row.MotionEpoch = Sample->MotionEpoch;
         Row.bEmbodied = Sample->bEmbodied;
+        Row.bEngaged = Sample->bEngaged;
         Row.bNeedsBody = bNeeds;
         Row.ReplacementInstance = Sample->ReplacementInstance;
         Row.Location = Sample->Location;
@@ -489,6 +490,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
     } else {
         const auto& Manager = Mass->GetEntityManager();
         const auto* Party = World.GetSubsystem<UMythicPartySubsystem>();
+        const auto* Decisions = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
         for (auto It = Active.CreateIterator(); It; ++It) {
             FActive& Entry = It.Value();
             auto* Body = Entry.Body.Get();
@@ -528,6 +530,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
             Sample.Rotation = Transform.Rotator();
             Sample.Scale = FVector3f(Transform.GetScale3D());
             Sample.SpeedCmS = Speed;
+            Sample.bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity->EntityId);
             const auto& Outfit = Appearance->GetPublicState();
             if (Outfit.Revision != Sample.Outfit.Revision || Outfit.Incarnation != Sample.Outfit.Incarnation) Sample.Outfit = Outfit;
         }
@@ -537,6 +540,8 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
             if (!Identity || !GetRestingPlacement(It.Key(), Identity->EntityId, Identity->Cell, Placement)
                 || (Living->FindEmbodiedActor(It.Key()) && !It.Value().Sample.ReplacementInstance.IsValid())) {
                 It.RemoveCurrent();
+            } else {
+                It.Value().Sample.bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity->EntityId);
             }
         }
     }
@@ -589,6 +594,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
             }
             Ranked.Sort([](const FSelection& A, const FSelection& B) {
                 if (A.bNeedsBody != B.bNeedsBody) return A.bNeedsBody;
+                if (A.Sample->bEngaged != B.Sample->bEngaged) return A.Sample->bEngaged;
                 if (A.DistanceSquared != B.DistanceSquared) return A.DistanceSquared < B.DistanceSquared;
                 return GetTypeHash(A.Sample->Instance) < GetTypeHash(B.Sample->Instance);
             });

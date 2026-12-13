@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AI/Cognition/MythicEngagement.h"
 #include "Components/ActorComponent.h"
 #include "Mass/EntityHandle.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -24,6 +25,14 @@ class MYTHIC_API UMythicCognitiveBrainSubsystem : public UWorldSubsystem {
     GENERATED_BODY()
 
 public:
+    virtual void Initialize(FSubsystemCollectionBase &Collection) override;
+    virtual void Deinitialize() override;
+
+    const FMythicEngagementSlots &GetEngagements() const { return Engagements; }
+    EMythicEngagementAction RequestStrike(const FMythicEntityId &Attacker, const FMythicEntityId &Target,
+                                         EMythicStrikeRole Role, const FPrimaryAssetId &Definition);
+    void ReleaseStrike(const FMythicEntityId &Attacker) { Engagements.Release(Attacker); }
+
     virtual void OnWorldBeginPlay(UWorld &World) override;
     virtual void OnWorldEndPlay(UWorld &World) override;
 
@@ -43,6 +52,8 @@ private:
     friend class FMythicCognitiveBatchTest;
     friend class FMythicPlayerDeathClosesTest;
 #endif
+    FMythicEngagementSlots Engagements;
+    FDelegateHandle RetiredHandle;
     struct FSlot {
         TWeakObjectPtr<UMythicCognitiveBrainComponent> Brain;
         double Next;

@@ -1,4 +1,5 @@
 #include "Mass/MythicMassWildlife.h"
+#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
 
@@ -151,10 +152,16 @@ void UMythicMassWildlifeView::GetLifetimeReplicatedProps(TArray<FLifetimePropert
 void UMythicMassWildlifeView::SetVisible(TConstArrayView<const FMythicMassAnimal*> Selected) {
     Desired.Reset();
     for (const FMythicMassAnimal* Animal : Selected) {
-        Desired.Add(Animal->Instance);
+        Desired.Add(Animal->Instance, Animal->bEngaged);
     }
-    const int32 Removed = Animals.Items.RemoveAllSwap([&](const FMythicMassAnimal& Animal) {
-        return Desired.Remove(Animal.Instance) == 0;
+    const int32 Removed = Animals.Items.RemoveAllSwap([&](FMythicMassAnimal& Animal) {
+        bool bEngaged;
+        if (!Desired.RemoveAndCopyValue(Animal.Instance, bEngaged)) return true;
+        if (Animal.bEngaged != bEngaged) {
+            Animal.bEngaged = bEngaged;
+            Animals.MarkItemDirty(Animal);
+        }
+        return false;
     }, EAllowShrinking::No);
     if (Removed) {
         Animals.MarkArrayDirty();
@@ -363,11 +370,14 @@ void UMythicMassWildlifeSubsystem::RefreshAuthority() {
         return;
     }
     const FMassEntityManager& Manager = Mass->GetEntityManager();
+    const auto* Decisions = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
     for (auto It = Resting.CreateIterator(); It; ++It) {
         const auto* Identity = Manager.IsEntityValid(It.Key()) ? Manager.GetFragmentDataPtr<FMythicIdentityFragment>(It.Key()) : nullptr;
         if (!Identity || !It.Value().Floor.IsValid() || Identity->Cell != It.Value().Cell
             || Living->FindEmbodiedActor(It.Key())) {
             It.RemoveCurrent();
+        } else {
+            It.Value().Sample.bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity->EntityId);
         }
     }
     TRACE_COUNTER_SET(MythicMassResting, Resting.Num());
@@ -384,7 +394,9 @@ void UMythicMassWildlifeSubsystem::RefreshAuthority() {
                     Ranked.Add({&Entry.Value.Sample, DistSq});
                 }
             }
-            Ranked.Sort([](const FSelection& A, const FSelection& B) { return A.DistanceSquared < B.DistanceSquared; });
+            Ranked.Sort([](const FSelection& A, const FSelection& B) {
+                return A.Sample->bEngaged != B.Sample->bEngaged ? A.Sample->bEngaged : A.DistanceSquared < B.DistanceSquared;
+            });
             const int32 Count = FMath::Min(Ranked.Num(), Policy.Limit);
             Selected.Reserve(Count);
             for (int32 Index = 0; Index < Count; ++Index) Selected.Add(Ranked[Index].Sample);
@@ -591,7 +603,9 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
             Sorted.Add(&Candidate);
         }
     }
-    Sorted.Sort([](const FCandidate& A, const FCandidate& B) { return A.DistanceSquared < B.DistanceSquared; });
+    Sorted.Sort([](const FCandidate& A, const FCandidate& B) {
+        return A.Sample.bEngaged != B.Sample.bEngaged ? A.Sample.bEngaged : A.DistanceSquared < B.DistanceSquared;
+    });
     auto& Manager = Mass->GetMutableEntityManager();
     Keep.Reset();
     int32 RemainingLoads = MaxProviderRequestsPerRefresh;

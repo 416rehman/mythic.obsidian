@@ -19,6 +19,7 @@ USTRUCT()
 struct FMythicMassAnimal : public FFastArraySerializerItem {
     GENERATED_BODY()
     UPROPERTY() FMythicEntityPresentationInstance Instance;
+    UPROPERTY() bool bEngaged = false;
     UPROPERTY() FVector_NetQuantize10 Location;
     UPROPERTY() FRotator Rotation = FRotator::ZeroRotator;
     UPROPERTY() FVector3f Scale = FVector3f::OneVector;
@@ -54,7 +55,7 @@ public:
     const TArray<FMythicMassAnimal>& GetVisible() const { return Animals.Items; }
 private:
     UPROPERTY(Replicated) FMythicMassAnimalArray Animals;
-    TSet<FMythicEntityPresentationInstance> Desired;
+    TMap<FMythicEntityPresentationInstance, bool> Desired;
 };
 
 USTRUCT(BlueprintType)

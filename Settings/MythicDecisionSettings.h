@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GameplayTagContainer.h"
 #include "Engine/DeveloperSettings.h"
 #include "MythicDecisionSettings.generated.h"
 
@@ -161,11 +162,49 @@ struct FMythicDecisionUtility {
     }
 };
 
+USTRUCT()
+struct FMythicEngagementLimits {
+    GENERATED_BODY()
+
+    /** Simultaneous close strikes facing a target, zero or more. Raise to allow more frontal pressure and attack montages. */
+    UPROPERTY(EditAnywhere, Category = "Combat", meta = (ClampMin = "0"))
+    int32 Melee = 0;
+
+    /** Simultaneous ranged strikes against a target, zero or more. Raise to allow denser volleys and more projectile work. */
+    UPROPERTY(EditAnywhere, Category = "Combat", meta = (ClampMin = "0"))
+    int32 Ranged = 0;
+
+    /** Simultaneous close strikes behind a target, zero or more. Raise to let more attackers exploit a flank at once. */
+    UPROPERTY(EditAnywhere, Category = "Combat", meta = (ClampMin = "0"))
+    int32 Flank = 0;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Decision"))
 class MYTHIC_API UMythicDecisionSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    /** Concurrent attack slots per player, in attackers per role. Raising limits increases incoming pressure and replicated attacks. */
+    UPROPERTY(Config, EditAnywhere, Category = "Combat")
+    FMythicEngagementLimits PlayerSlots;
+
+    /** Concurrent attack slots per NPC, in attackers per role. Raising limits increases incoming pressure and replicated attacks. */
+    UPROPERTY(Config, EditAnywhere, Category = "Combat")
+    FMythicEngagementLimits NpcSlots;
+
+    /** Per target identity definition, override attackers per role from zero up. Higher counts let large targets face more simultaneous strikes. */
+    UPROPERTY(Config, EditAnywhere, Category = "Combat")
+    TMap<FPrimaryAssetId, FMythicEngagementLimits> TargetSlots;
+
+    /** Ability asset tag for ranged attacks. More matching attacks use volley slots instead of close or flanking slots. */
+    UPROPERTY(Config, EditAnywhere, Category = "Combat", meta = (Categories = "Ability.Action.Reach"))
+    FGameplayTag RangedReach;
+
+    const FMythicEngagementLimits &SlotsFor(const FPrimaryAssetId &Definition, bool bPlayer) const {
+        if (const auto *Limits = TargetSlots.Find(Definition)) return *Limits;
+        return bPlayer ? PlayerSlots : NpcSlots;
+    }
+
     /** Decision weights, time limits and memory thresholds for NPCs. Higher scores win once they clear the current intention's margin. */
     UPROPERTY(Config, EditAnywhere, Category = "Decision", meta = (ShowOnlyInnerProperties))
     FMythicDecisionUtility Utility;

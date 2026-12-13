@@ -19,6 +19,7 @@ USTRUCT()
 struct MYTHIC_API FMythicMassHumanoidSample : public FFastArraySerializerItem {
     GENERATED_BODY()
     UPROPERTY() FMythicEntityPresentationInstance Instance;
+    UPROPERTY() bool bEngaged = false;
     UPROPERTY() FVector_NetQuantize10 Location;
     UPROPERTY() FRotator Rotation = FRotator::ZeroRotator;
     UPROPERTY() FVector3f Scale = FVector3f::OneVector;

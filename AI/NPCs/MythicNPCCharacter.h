@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
 #include "AttributeSet.h"
 #include "GameplayTagContainer.h"
 #include "Abilities/GameplayAbilityTypes.h"
@@ -224,6 +225,10 @@ protected:
     // identity belongs in viewer-entitled owner signals and never broadcasts from this shared actor.
     UPROPERTY(Transient)
     TObjectPtr<AActor> EngagedTarget;
+
+    FMythicEntityInstanceHandle EngagementTarget;
+    FDelegateHandle AttackEnded;
+    void ReleaseStrike();
 
     // The LifeAttributeSet for the NPC
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Stats")
@@ -566,6 +571,11 @@ public:
     // activated. Driven by the AIController when in melee range of the current hostile target.
     UFUNCTION(BlueprintCallable, Category = "Mythic NPC | Combat")
     bool TryActivateAttack();
+
+    bool HasStrikeSlot(const AActor *Target) const;
+    bool AllowsAbility(FGameplayAbilitySpecHandle Handle) const {
+        return !AttackAbilityHandle.IsValid() || Handle != AttackAbilityHandle || HasStrikeSlot(EngagedTarget);
+    }
 
     virtual void InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole);
 

@@ -457,6 +457,9 @@ bool UMythicGameplayAbility::CanActivateAbility(const FGameplayAbilitySpecHandle
         return false;
     }
 
+    if (const auto *Npc = Cast<AMythicNPCCharacter>(ActorInfo->AvatarActor.Get()); Npc && !Npc->AllowsAbility(Handle)) {
+        return false;
+    }
     if (!Super::CanActivateAbility(Handle, ActorInfo, SourceTags, TargetTags, OptionalRelevantTags)) {
         return false;
     }

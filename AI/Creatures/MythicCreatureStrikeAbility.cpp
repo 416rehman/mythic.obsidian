@@ -13,7 +13,7 @@ namespace {
 bool IsStrikeTarget(const AMythicCreatureCharacter &Creature, const AMythicAIController *AI, AActor *Target) {
     const auto *Victim = UMythicLifeComponent::FindHealthComponent(Target);
     return AI && Victim && !Victim->IsDead() && !Creature.IsConfined() && Creature.LifeComponent && !Creature.LifeComponent->IsDead()
-        && AI->GetCurrentHostileTarget() == Target && Target->GetActorEnableCollision();
+        && AI->GetCurrentHostileTarget() == Target && Creature.HasStrikeSlot(Target) && Target->GetActorEnableCollision();
 }
 
 bool CanStrike(const AMythicCreatureCharacter &Creature, AActor *Target) {

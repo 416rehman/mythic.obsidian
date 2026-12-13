@@ -576,7 +576,10 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
             }
         }
     }
-    Sorted.Sort([](const FCandidate& A, const FCandidate& B){return A.Distance < B.Distance;});
+    Sorted.Sort([](const FCandidate& A, const FCandidate& B) {
+        const bool bEngaged = A.Sample && A.Sample->bEngaged;
+        return bEngaged != (B.Sample && B.Sample->bEngaged) ? bEngaged : A.Distance < B.Distance;
+    });
     Keep.Reset();
     for (const auto& Pair : Visible) {
         const auto& Visual = Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Pair.Value);

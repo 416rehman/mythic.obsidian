@@ -115,7 +115,21 @@ void AMythicNPCCharacter::SetEngagedTarget(AActor *Target) {
         return;
     }
 
-    EngagedTarget = IsValid(Target) ? Target : nullptr;
+    if (EngagedTarget != Target || !EngagementTarget.IsValid()) {
+        const bool bCancel = EngagedTarget && AttackAbilityHandle.IsValid() && AbilitySystemComponent;
+        EngagementTarget.Reset();
+        EngagedTarget = IsValid(Target) ? Target : nullptr;
+        if (bCancel) {
+            ReleaseStrike();
+            AbilitySystemComponent->CancelAbilityHandle(AttackAbilityHandle);
+        }
+        if (EngagedTarget && EngagedTarget->Implements<UMythicPresentableEntity>()) {
+            auto *Subject = IMythicPresentableEntity::Execute_GetEntityPresentationComponent(EngagedTarget);
+            if (Subject && Subject->GetOwner() == EngagedTarget) {
+                EngagementTarget = FMythicEntityInstanceHandle(Subject->GetPresentationInstance(), Subject);
+            }
+        }
+    }
     ApplyNetRate();
     if (!EntityPresentationComponent) {
         return;
@@ -267,6 +281,11 @@ void AMythicNPCCharacter::GrantAttackAbility() {
     }
     if (AttackAbilityHandle.IsValid() && AbilitySystemComponent->FindAbilitySpecFromHandle(AttackAbilityHandle)) {
         return;
+    }
+    if (!AttackEnded.IsValid()) {
+        AttackEnded = AbilitySystemComponent->OnAbilityEnded.AddWeakLambda(this, [this](const FAbilityEndedData &Data) {
+            if (Data.AbilitySpecHandle == AttackAbilityHandle) ReleaseStrike();
+        });
     }
     AttackAbilityHandle = AbilitySystemComponent->GiveAbility(
         FGameplayAbilitySpec(RoleAttackAbility.GetDefaultObject(), 1, INDEX_NONE, this));
@@ -765,11 +784,53 @@ void AMythicNPCCharacter::ApplyCombatScaling(
     }
 }
 
+void AMythicNPCCharacter::ReleaseStrike() {
+    if (!EntityPresentationComponent) return;
+    if (auto *Decisions = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>()) {
+        Decisions->ReleaseStrike(EntityPresentationComponent->GetAuthorityEntityId());
+    }
+}
+
+bool AMythicNPCCharacter::HasStrikeSlot(const AActor *Target) const {
+    if (!HasAuthority() || EngagedTarget != Target || !EngagementTarget.IsValid() || !EntityPresentationComponent
+        || !EntityPresentationComponent->GetPresentationInstance().IsValid()) return false;
+    const auto *Decisions = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    return Decisions && Decisions->GetEngagements().Holds(EntityPresentationComponent->GetAuthorityEntityId(),
+        EngagementTarget.Component->GetAuthorityEntityId());
+}
+
 bool AMythicNPCCharacter::TryActivateAttack() {
-    if (!HasAuthority() || !bCombatInitialized || !AbilitySystemComponent || !AttackAbilityHandle.IsValid()) {
+    if (!HasAuthority() || !bCombatInitialized || !AbilitySystemComponent || !AttackAbilityHandle.IsValid()
+        || !EntityPresentationComponent || !EntityPresentationComponent->GetPresentationInstance().IsValid()
+        || !IsValid(EngagedTarget) || !EngagementTarget.IsValid()) return false;
+    auto *Decisions = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    const auto *Attack = AbilitySystemComponent->FindAbilitySpecFromHandle(AttackAbilityHandle);
+    if (!Decisions || !Attack || !Attack->Ability || Attack->IsActive()) return false;
+
+    const FVector Delta = GetActorLocation() - EngagedTarget->GetActorLocation();
+    const bool bBehind = FVector::DotProduct(Delta, EngagedTarget->GetActorForwardVector()) < 0.;
+    const bool bRanged = Attack->Ability->GetAssetTags().HasTag(GetDefault<UMythicDecisionSettings>()->RangedReach);
+    const auto Role = bRanged ? EMythicStrikeRole::Ranged : bBehind ? EMythicStrikeRole::Flank : EMythicStrikeRole::Melee;
+    const auto &Subject = *EngagementTarget.Component.Get();
+    const auto Action = Decisions->RequestStrike(EntityPresentationComponent->GetAuthorityEntityId(),
+        Subject.GetAuthorityEntityId(), Role, Subject.GetPublicIdentitySnapshot().PublicIdentityDefinitionId);
+    if (Action != EMythicEngagementAction::Strike) {
+        if (auto *AI = Cast<AMythicAIController>(GetController())) {
+            if (Action == EMythicEngagementAction::Wait) {
+                AI->ClearFocus(EAIFocusPriority::Gameplay);
+            } else {
+                AI->SetFocus(EngagedTarget);
+                if (Action == EMythicEngagementAction::Circle && AI->GetMoveStatus() != EPathFollowingStatus::Moving) {
+                    const FVector Tangent = FVector::CrossProduct(Delta, FVector::UpVector);
+                    AI->MoveToLocation(EngagedTarget->GetActorLocation() + Tangent);
+                }
+            }
+        }
         return false;
     }
-    return AbilitySystemComponent->TryActivateAbility(AttackAbilityHandle);
+    if (AbilitySystemComponent->TryActivateAbility(AttackAbilityHandle)) return true;
+    ReleaseStrike();
+    return false;
 }
 
 void AMythicNPCCharacter::SeedAttributesFromData() {
@@ -806,6 +867,7 @@ void AMythicNPCCharacter::OnReturnedToPool() {
     if (EntityPresentationComponent) {
         EntityPresentationComponent->AuthorityDeactivateEmbodiment();
     }
+    EngagementTarget.Reset();
     EngagedTarget = nullptr;
     CurrentActivityTag = FGameplayTag();
     Appearance = FMythicAppearance();
@@ -920,6 +982,7 @@ void AMythicNPCCharacter::PrepareForEmbodiment() {
         EntityPresentationComponent->AuthorityDeactivateEmbodiment();
     }
     ClearAmbientAppearance();
+    EngagementTarget.Reset();
     EngagedTarget = nullptr;
     CurrentActivityTag = FGameplayTag();
     Appearance = FMythicAppearance();
@@ -1485,6 +1548,10 @@ void AMythicNPCCharacter::HandleNPCDeath(AActor *DeadActor) {
 }
 
 void AMythicNPCCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    if (AbilitySystemComponent && AttackEnded.IsValid()) {
+        AbilitySystemComponent->OnAbilityEnded.Remove(AttackEnded);
+        AttackEnded.Reset();
+    }
     if (HasAuthority()) {
         if (bMassEmbodimentSpawn && EndPlayReason == EEndPlayReason::Destroyed) {
             if (AController *Retained = PooledController.Get()) {
