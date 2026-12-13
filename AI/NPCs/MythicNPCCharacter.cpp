@@ -874,6 +874,7 @@ void AMythicNPCCharacter::OnReturnedToPool() {
     if (LifeComponent) {
         LifeComponent->UninitializeFromAbilitySystem();
     }
+    if (DefenseAttributes) DefenseAttributes->ClearBuildupDeadlines();
     ResetCombatRuntimeStateToPristine();
 
     if (UWorld *World = GetWorld()) {

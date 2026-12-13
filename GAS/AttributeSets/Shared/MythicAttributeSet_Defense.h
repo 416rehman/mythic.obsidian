@@ -5,6 +5,7 @@
 #include "AbilitySystemComponent.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/Effects/MythicCrowdControl.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
 
 #include "MythicAttributeSet_Defense.generated.h"
 UCLASS()
@@ -162,7 +163,10 @@ public:
     static TConstArrayView<FGameplayAttribute> GetBuildupAttributes();
     static float ComputeBuildupAfterDecay(float Cur, float DecayPerSecond, float DeltaSeconds);
 
-    static void DecayAllBuildups(UAbilitySystemComponent *ASC, float DecayPerSecond, float DeltaSeconds);
+    /** Current buildup in points, projected from the last GAS write on the authoritative clock. */
+    UFUNCTION(BlueprintPure, Category = "Buildup")
+    float ReadBuildup(const FGameplayAttribute &Attribute) const;
+    float ReadBuildupAt(int32 Index, double Now) const;
 
     /**
      * Buildup needed before a status lands, from the authored base less whatever the ATTACKER has specialised
@@ -173,6 +177,7 @@ public:
 
     static bool BuildupCrossesThreshold(float NewBuildup, float ThresholdReduction);
 
+    void ClearBuildupDeadlines();
     void ResetCcAndBuildupState();
 
     UFUNCTION()
@@ -247,6 +252,16 @@ protected:
     virtual TConstArrayView<FGameplayAttribute> GetStateAttributes() const override { return GetBuildupAttributes(); }
 
 private:
+    friend class UMythicBuildupExpiry;
+    void TrackBuildup(int32 Index, float Current);
+    void ArmBuildupDeadline(double Due);
+    void CommitExpiredBuildups();
+
+    UPROPERTY(Replicated)
+    double BuildupEndsAt[static_cast<int32>(FMythicCondition::EBuildup::Count)] = {};
+    double BuildupDeadline = 0.;
+    uint64 BuildupHandle = 0;
+
     float ShieldBeforeChange = 0.0f;
 
     TMap<FGameplayTag, FMythicCcTrackState> CcHardTrackStates;

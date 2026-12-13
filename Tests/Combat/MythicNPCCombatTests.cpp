@@ -19,7 +19,7 @@
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "MassEntityManager.h"
@@ -426,7 +426,7 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
     const float ExpectedHealth = FMath::Min(Life->GetMaxHealth(), Health + Defense->GetHealthRegenRate() * static_cast<float>(Delay));
     const float ExpectedStrain = MythicEncounter::DecayStrain(Strain, Delay, MythicEncounter::GetTuning());
     const float ExpectedPoison = Defense->ComputeBuildupAfterDecay(Poison,
-        GetDefault<UMythicDeveloperSettings>()->StatusBuildupDecayPerSecond, static_cast<float>(Delay));
+        GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond, static_cast<float>(Delay));
     if (!Living->ReleaseEmbodiedActor(Fighter, Target)) return false;
     TestTrue(TEXT("Mass alone retains the numbers"), !Living->FindEmbodiedActor(Fighter)
         && Fixture.Read(Fighter).Health.Value == Health && Fixture.Read(Fighter).Stamina.Value == Stamina

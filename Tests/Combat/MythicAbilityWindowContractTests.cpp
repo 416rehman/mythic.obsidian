@@ -18,6 +18,9 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/Effects/MythicBuildupExpiry.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "Misc/ScopeExit.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
@@ -185,11 +188,12 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
     }
     const float Amount = GetDefault<UMythicCombatSettings>()->StatusBuildupPerProc;
     const float Rate = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
-    const float Interval = GetDefault<UMythicLifeComponent>()->RegenInterval;
-    if (!TestTrue(TEXT("shipped buildup decays"), Amount > 0 && Rate > 0 && Interval > 0)) {
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    if (!TestTrue(TEXT("shipped buildup decays"), Clock && Amount > 0 && Rate > 0)) {
         return false;
     }
 
+    Clock->SetPaused(true);
     TArray<FGameplayAttribute> Buildups;
     TestNull(TEXT("an unrelated attribute has no status"),
              Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetArmorAttribute()));
@@ -212,23 +216,76 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
     }
     ASC->GetOwner()->SetRole(ROLE_AutonomousProxy);
     ASC->CacheIsNetSimulated();
-    UMythicAttributeSet_Defense::DecayAllBuildups(ASC, Rate, Interval);
     Defense->ResetCcAndBuildupState();
     for (const FGameplayAttribute &Attribute : Buildups) {
         TestEqual(*Attribute.GetName(), ASC->GetNumericAttribute(Attribute), Amount);
     }
     ASC->GetOwner()->SetRole(ROLE_Authority);
     ASC->CacheIsNetSimulated();
-    UMythicAttributeSet_Defense::DecayAllBuildups(ASC, Rate, Interval);
-    const float Expected = FMath::Max(0.0f, Amount - Rate * Interval);
+    Clock->Restore(Clock->GetWorldTime() + Amount / (2. * Rate), true);
+    const float Expected = Amount / 2.f;
     for (const FGameplayAttribute &Attribute : Buildups) {
-        TestEqual(*Attribute.GetName(), ASC->GetNumericAttribute(Attribute), Expected);
+        TestEqual(*Attribute.GetName(), Defense->ReadBuildup(Attribute), Expected, UE_KINDA_SMALL_NUMBER);
     }
     Defense->ResetCcAndBuildupState();
     for (const FGameplayAttribute &Attribute : Buildups) {
         TestEqual(*Attribute.GetName(), ASC->GetNumericAttribute(Attribute), 0.0f);
     }
     AddInfo(FString::Printf(TEXT("Checked %d status buildup attributes."), Buildups.Num()));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLazyRateTest, "Mythic.Values.RateAttribute.Lazy",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FMythicLazyRateTest::RunTest(const FString &) {
+    FAbilityCombatFixture Fixture;
+    if (!Fixture.World->SetGameMode(FURL())) return false;
+    Fixture.World->InitializeActorsForPlay(FURL());
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *ASC = Fixture.Combatant();
+    const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
+    const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    const float Amount = GetDefault<UMythicCombatSettings>()->StatusBuildupPerProc;
+    const float Rate = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
+    if (!TestTrue(TEXT("the real settings and defense set resolve"), Clock && Registry && Defense && Amount > 0.f && Rate > 0.f)) return false;
+
+    const auto &Poison = Defense->GetPoisonBuildupAttribute();
+    const auto &Burn = Defense->GetBurnBuildupAttribute();
+    if (!TestTrue(TEXT("the status library includes both gauges"),
+            Registry->FindStatusByBuildupAttribute(Poison) && Registry->FindStatusByBuildupAttribute(Burn))) return false;
+    const auto Apply = [&](const FGameplayAttribute &Attribute, float Gain) {
+        ASC->ApplyGameplayEffectToSelf(AttributeEffect(Attribute, Gain), 1.f, ASC->MakeEffectContext());
+    };
+    int32 Commits = 0;
+    const auto Handle = ASC->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
+        [&Commits](UAbilitySystemComponent *, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+            if (Spec.Def && Spec.Def->IsA<UMythicGE_BuildupExpiry>()) ++Commits;
+        });
+    ON_SCOPE_EXIT { ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Handle); };
+
+    Clock->SetPaused(true);
+    const double Start = Clock->GetWorldTime();
+    const double Window = static_cast<double>(Amount) / Rate;
+    Apply(Poison, Amount);
+    Clock->Restore(Start + Window / 2., true);
+    TestEqual(TEXT("the curve projects halfway"), Defense->ReadBuildup(Poison), Amount / 2.f, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("reads do not materialize intermediate values"), ASC->GetNumericAttribute(Poison), Amount);
+    Apply(Poison, Amount / 2.f);
+    Apply(Burn, Amount);
+    TestEqual(TEXT("the next hit settles elapsed decay in its own modifier"), ASC->GetNumericAttribute(Poison), Amount, UE_KINDA_SMALL_NUMBER);
+    TestTrue(TEXT("no periodic or active GE performs the work"), ASC->GetActiveEffects(FGameplayEffectQuery()).IsEmpty());
+    const auto Advance = [&](double Time) {
+        Clock->Restore(Time);
+        Fixture.World->Tick(LEVELTICK_All, 0.f);
+    };
+    Advance(Start + Window);
+    TestEqual(TEXT("refreshing a gauge makes the old deadline harmless"), Commits, 0);
+    Advance(Start + Window * 2.);
+    TestEqual(TEXT("one GE commits both crossed thresholds"), Commits, 1);
+    TestEqual(TEXT("poison reaches zero"), ASC->GetNumericAttribute(Poison), 0.f);
+    TestEqual(TEXT("burn reaches zero"), ASC->GetNumericAttribute(Burn), 0.f);
+    Advance(Clock->GetWorldTime() + Window);
+    TestEqual(TEXT("a settled gauge registers no recurring work"), Commits, 1);
     return true;
 }
 

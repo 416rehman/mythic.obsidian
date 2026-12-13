@@ -6,7 +6,7 @@
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GameplayEffectExtension.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 
@@ -49,7 +49,7 @@ bool FMythicCondition::Capture(const UMythicAbilitySystemComponent &ASC) {
     Strain = Life->ReadEncounterStrain(WrittenAt);
     const auto Attributes = UMythicAttributeSet_Defense::GetBuildupAttributes();
     for (int32 Index = 0; Index < Attributes.Num(); ++Index) {
-        Buildups[Index] = Attributes[Index].GetNumericValue(Defense);
+        Buildups[Index] = Defense->ReadBuildupAt(Index, WrittenAt);
     }
     return true;
 }
@@ -72,7 +72,7 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     SetGauge(Utility->GetCurrentStaminaAttribute(), Stamina.Read(Elapsed, Utility->GetMaxStamina()));
     SetGauge(Life->GetEncounterStrainAttribute(), MythicEncounter::DecayStrain(Strain, Elapsed, MythicEncounter::GetTuning()));
     const auto Attributes = Defense->GetBuildupAttributes();
-    const float Decay = GetDefault<UMythicDeveloperSettings>()->StatusBuildupDecayPerSecond;
+    const float Decay = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
     for (int32 Index = 0; Index < Attributes.Num(); ++Index) {
         SetGauge(Attributes[Index], Defense->ComputeBuildupAfterDecay(Buildups[Index], Decay, static_cast<float>(Elapsed)));
     }

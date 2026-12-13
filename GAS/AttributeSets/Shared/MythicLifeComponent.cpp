@@ -1008,11 +1008,6 @@ void UMythicLifeComponent::ApplyRegen() {
             }
         }
     }
-
-    const float Decay = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
-    if (Decay > 0.0f) {
-        UMythicAttributeSet_Defense::DecayAllBuildups(AbilitySystemComponent, Decay, RegenInterval);
-    }
 }
 
 float UMythicLifeComponent::ComputeRegenTarget(float Cur, float Max, float Rate, float DeltaSeconds) {
