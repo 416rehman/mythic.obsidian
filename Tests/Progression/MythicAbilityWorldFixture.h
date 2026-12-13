@@ -12,7 +12,13 @@ inline void DestroyOwnedAbilityTestWorld(UGameInstance* Game) {
     check(World && World->WorldType==EWorldType::Game && World->GetGameInstance()==Game);
     UPackage* FixturePackage=World->GetPackage();
     const bool bOwnsTemporaryPackage=FixturePackage && FixturePackage->GetName().StartsWith(TEXT("/Temp/"));
-    if (World->HasBegunPlay()) { World->BeginTearingDown(); World->EndPlay(EEndPlayReason::Quit); }
+    // GAS can finish loading a cue after a standalone world is destroyed, even before BeginPlay.
+    if (!World->bIsTearingDown) {
+        World->BeginTearingDown();
+    }
+    if (World->HasBegunPlay()) {
+        World->EndPlay(EEndPlayReason::Quit);
+    }
     World->RemoveFromRoot();
     Game->Shutdown();
     GEngine->DestroyWorldContext(World);

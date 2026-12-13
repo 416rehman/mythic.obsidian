@@ -9,6 +9,10 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Engine/World.h"
+#include "MassEntityManager.h"
+#include "MassEntitySubsystem.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "Misc/ScopeExit.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -317,32 +321,42 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicDirectEntityPresentationTest::RunTest(
     const FString & /*Parameters*/) {
-    FScopedEntityPresentationWorld Fixture(NM_ListenServer);
-    UWorld *World = Fixture.Get();
-    const UMythicLivingWorldSettings *Settings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
+    TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    auto *World = Game->GetWorld();
+    if (!World || !World->SetGameMode(FURL())) return false;
+    World->InitializeActorsForPlay(FURL());
+    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (!TestTrue(TEXT("the game owns the authority registry and Mass"),
+            Living && Living->CanBindIdentity(World) && Mass)) return false;
+    const auto *Settings = Living->GetSettings();
     UClass *NPCClass = Settings ? Settings->EmbodiedNPCClass.LoadSynchronous() : nullptr;
-    AMythicNPCCharacter *NPC = World && NPCClass
-        ? World->SpawnActor<AMythicNPCCharacter>(NPCClass) : nullptr;
+    FActorSpawnParameters Spawn;
+    Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto *NPC = NPCClass ? World->SpawnActor<AMythicNPCCharacter>(NPCClass, FTransform::Identity, Spawn) : nullptr;
     UMythicEntityPresentationComponent *Presentation = NPC
         ? NPC->GetEntityPresentationComponent_Implementation() : nullptr;
     if (!World || !NPC || !Presentation) {
         AddError(TEXT("the direct-actor presentation fixture could not spawn"));
         return false;
     }
-    if (UAbilitySystemComponent *ASC = NPC->GetAbilitySystemComponent(); ASC && !ASC->HasBeenInitialized()) {
-        ASC->InitializeComponent();
-    }
-
-    const FGuid AuthoredGuid(0x01234567u, 0x89abcdefu,
-                             0x10293847u, 0x56aabbccu);
-    FMythicDirectEntityPresentationTestAccess::SetAuthoredIdentity(
-        *NPC, AuthoredGuid);
+    const FGuid AuthoredGuid = FGuid::NewGuid();
+    FMythicDirectEntityPresentationTestAccess::SetAuthoredIdentity(*NPC, AuthoredGuid);
+    if (!NPC->HasActorBegunPlay()) NPC->DispatchBeginPlay();
     FMythicDirectEntityPresentationTestAccess::Activate(*NPC);
 
     const FMythicEntityId &EntityId =
         Presentation->GetAuthorityEntityId();
-    TestTrue(TEXT("a direct actor receives a valid canonical identity"),
-             EntityId.IsValid());
+    const auto Entity = NPC->GetMassSource();
+    const auto &Manager = Mass->GetEntityManager();
+    if (!TestTrue(TEXT("the placed actor binds its canonical record to one Mass body"),
+            EntityId.IsValid() && Living->GetPersistentNPCRegistry()->FindIdentityRecord(EntityId)
+            && Entity.IsSet() && Entity == NPC->GetBodyLink() && Manager.IsEntityValid(Entity)
+            && Living->FindEmbodiedActor(Entity) == NPC
+            && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId == EntityId
+            && Manager.GetFragmentDataPtr<FMythicConditionFragment>(Entity))) return false;
     TestEqual(TEXT("placed actors use the authored-world domain"),
               EntityId.GetDomain(), EMythicEntityDomain::AuthoredWorld);
     TestTrue(TEXT("the baked GUID survives as the private canonical value"),

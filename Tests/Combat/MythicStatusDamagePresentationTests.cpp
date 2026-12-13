@@ -16,6 +16,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Tests/Combat/MythicStatusDamagePresentationTestTypes.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Misc/ScopeExit.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Player/MythicPlayerState.h"
@@ -219,7 +220,7 @@ bool FMythicStatusDamageSourceASCTest::RunTest(const FString &Parameters) {
     UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
     GameInstance->InitializeStandalone();
     ON_SCOPE_EXIT {
-        GameInstance->Shutdown();
+        DestroyOwnedAbilityTestWorld(GameInstance);
     };
 
     UWorld *World = GameInstance->GetWorld();
@@ -287,7 +288,7 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
     UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
     GameInstance->InitializeStandalone();
     ON_SCOPE_EXIT {
-        GameInstance->Shutdown();
+        DestroyOwnedAbilityTestWorld(GameInstance);
     };
 
     UWorld *World = GameInstance->GetWorld();
@@ -467,7 +468,7 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
     UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
     GameInstance->InitializeStandalone();
     ON_SCOPE_EXIT {
-        GameInstance->Shutdown();
+        DestroyOwnedAbilityTestWorld(GameInstance);
     };
 
     UWorld *World = GameInstance->GetWorld();

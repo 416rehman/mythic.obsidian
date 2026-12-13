@@ -194,104 +194,6 @@ bool FMythicNPCTierDamageTest::RunTest(const FString &Parameters) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicNPCCommittedVitalityTest,
-    "Mythic.Combat.NPCCommittedVitality",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
-    static const TCHAR *DummyPawnPath =
-        TEXT("/Game/Mythic/AI/NPCs/Dummy/Pawn_Dummy.Pawn_Dummy_C");
-
-    FScopedNPCCombatWorld Fixture;
-    UWorld *World = Fixture.Get();
-    UClass *PawnClass = LoadClass<AMythicNPCCharacter>(nullptr, DummyPawnPath);
-    FActorSpawnParameters SpawnParameters;
-    SpawnParameters.SpawnCollisionHandlingOverride =
-        ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    AMythicNPCCharacter *NPC = World && PawnClass
-        ? World->SpawnActor<AMythicNPCCharacter>(
-              PawnClass, FTransform::Identity, SpawnParameters)
-        : nullptr;
-    UAbilitySystemComponent *ASC = NPC ? NPC->GetAbilitySystemComponent() : nullptr;
-    // InitWorld intentionally omits the full map-start lifecycle to keep this fixture small. Production worlds call
-    // InitializeComponent before BeginPlay; reproduce that one lifecycle step so GAS discovers the pawn's four
-    // default-subobject AttributeSets instead of testing an impossible half-constructed actor.
-    if (ASC && !ASC->HasBeenInitialized()) {
-        ASC->InitializeComponent();
-    }
-    if (NPC && !NPC->HasActorBegunPlay()) {
-        NPC->DispatchBeginPlay();
-    }
-    UMythicEntityPresentationComponent *Presentation = NPC
-        ? NPC->GetEntityPresentationComponent_Implementation() : nullptr;
-    if (!World || !PawnClass || !NPC || !ASC || !Presentation) {
-        AddError(TEXT("the authored Pawn_Dummy vitality fixture could not initialize"));
-        return false;
-    }
-
-    FMythicPublicIdentitySnapshot Identity;
-    Identity.PublicKindTag =
-        MythicEntityPresentationTags::EntityKindHumanoid;
-    const FMythicEntityId EntityId =
-        FMythicEntityId::FromAuthorityGuid(
-            EMythicEntityDomain::Runtime,
-            FGuid(0x65065001u, 0x65065002u, 0x65065003u, 0x65065004u));
-    TestTrue(TEXT("the authority prepares an exact logical embodiment"),
-             Presentation->AuthorityPrepareEmbodiment(EntityId, Identity));
-    TestTrue(TEXT("the complete combat transaction activates the NPC"),
-             NPC->ActivatePreparedEmbodiment());
-
-    const float MaximumHealth = ASC->GetNumericAttribute(
-        UMythicAttributeSet_Life::GetMaxHealthAttribute());
-    const float Health = ASC->GetNumericAttribute(
-        UMythicAttributeSet_Life::GetHealthAttribute());
-    const float Armor = ASC->GetNumericAttribute(
-        UMythicAttributeSet_Defense::GetArmorAttribute());
-
-    TestTrue(TEXT("the authored 500 baseline and 10 Strength resolve to 650 MaxHealth"),
-             FMath::IsNearlyEqual(MaximumHealth, 650.0f, 0.01f));
-    TestTrue(TEXT("a new embodiment starts at its resolved maximum"),
-             FMath::IsNearlyEqual(Health, MaximumHealth, 0.01f));
-    TestTrue(TEXT("the same derivation layer resolves 10 Armor to 11.5"),
-             FMath::IsNearlyEqual(Armor, 11.5f, 0.01f));
-    TestFalse(TEXT("a committed NPC is visible instead of being parked by a numeric sentinel"),
-              NPC->IsHidden());
-    TestTrue(TEXT("a committed NPC restores collision"),
-             NPC->GetActorEnableCollision());
-
-    TInlineComponentArray<UMythicLifeComponent *> LifeComponents;
-    NPC->GetComponents(LifeComponents);
-    TestEqual(TEXT("an NPC has exactly one authoritative life component"),
-               LifeComponents.Num(), 1);
-    TestTrue(TEXT("the spawned NPC owns the authoritative death transaction"),
-             NPC->HasAuthority());
-    TestTrue(TEXT("the canonical life component is bound to NPC teardown"),
-             LifeComponents.Num() == 1
-                 && LifeComponents[0]->OnDeathNative.IsBound());
-
-    UGameplayEffect *LethalDamage = NewObject<UGameplayEffect>(
-        GetTransientPackage(), TEXT("Test_NPCLethalDamage"));
-    LethalDamage->DurationPolicy = EGameplayEffectDurationType::Instant;
-    FGameplayModifierInfo DamageModifier;
-    DamageModifier.Attribute =
-        UMythicAttributeSet_Life::GetDamageAttribute();
-    DamageModifier.ModifierOp = EGameplayModOp::Additive;
-    DamageModifier.ModifierMagnitude =
-        FGameplayEffectModifierMagnitude(FScalableFloat(MaximumHealth));
-    LethalDamage->Modifiers.Add(DamageModifier);
-
-    ASC->ApplyGameplayEffectToSelf(
-        LethalDamage, 1.0f, ASC->MakeEffectContext());
-    TestTrue(TEXT("lethal damage publishes the dead state"),
-             ASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
-    TestTrue(TEXT("lethal damage consumes all health"),
-             FMath::IsNearlyZero(ASC->GetNumericAttribute(
-                 UMythicAttributeSet_Life::GetHealthAttribute())));
-    TestFalse(TEXT("death immediately retires the living nameplate identity"),
-               Presentation->GetPresentationInstance().IsValid());
-    return true;
-}
 #if WITH_DEV_AUTOMATION_TESTS
 namespace {
 struct FMythicPoolTestWorld {
@@ -355,6 +257,77 @@ struct FMythicPoolTestWorld {
 };
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicNPCCommittedVitalityTest,
+    "Mythic.Combat.NPCCommittedVitality",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Living = Fixture.Living;
+    auto *PawnClass = Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous();
+    if (!TestNotNull(TEXT("Population resolves the authored body"), PawnClass)) return false;
+
+    const auto Entity = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    auto *NPC = Living->AcquireEmbodiedActor(Entity, PawnClass, FVector::ZeroVector, FRotator::ZeroRotator);
+    if (!TestTrue(TEXT("the complete combat transaction activates the NPC"),
+            NPC && Living->ActivateEmbodiedActor(Entity, NPC))) return false;
+    auto *ASC = NPC->GetAbilitySystemComponent();
+    const auto *Presentation = NPC->GetEntityPresentationComponent_Implementation();
+    if (!TestTrue(TEXT("GAS and presentation belong to the same registered Mass body"),
+            ASC && Presentation && Presentation->GetPresentationInstance().IsValid()
+            && NPC->GetMassSource() == Entity && Living->FindEmbodiedActor(Entity) == NPC
+            && Presentation->GetAuthorityEntityId()
+                == Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId)) return false;
+
+    const float MaximumHealth = ASC->GetNumericAttribute(
+        UMythicAttributeSet_Life::GetMaxHealthAttribute());
+    const float Health = ASC->GetNumericAttribute(
+        UMythicAttributeSet_Life::GetHealthAttribute());
+    const float Armor = ASC->GetNumericAttribute(
+        UMythicAttributeSet_Defense::GetArmorAttribute());
+
+    TestTrue(TEXT("the authored 500 baseline and 10 Strength resolve to 650 MaxHealth"),
+             FMath::IsNearlyEqual(MaximumHealth, 650.0f, 0.01f));
+    TestTrue(TEXT("a new embodiment starts at its resolved maximum"),
+             FMath::IsNearlyEqual(Health, MaximumHealth, 0.01f));
+    TestTrue(TEXT("the same derivation layer resolves 10 Armor to 11.5"),
+             FMath::IsNearlyEqual(Armor, 11.5f, 0.01f));
+    TestFalse(TEXT("a committed NPC is visible instead of being parked by a numeric sentinel"),
+              NPC->IsHidden());
+    TestTrue(TEXT("a committed NPC restores collision"),
+             NPC->GetActorEnableCollision());
+
+    TInlineComponentArray<UMythicLifeComponent *> LifeComponents;
+    NPC->GetComponents(LifeComponents);
+    TestEqual(TEXT("an NPC has exactly one authoritative life component"),
+               LifeComponents.Num(), 1);
+    TestTrue(TEXT("the spawned NPC owns the authoritative death transaction"),
+             NPC->HasAuthority());
+    TestTrue(TEXT("the canonical life component is bound to NPC teardown"),
+             LifeComponents.Num() == 1
+                 && LifeComponents[0]->OnDeathNative.IsBound());
+
+    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    auto *Source = Fixture.Acquire(Rival);
+    if (!TestTrue(TEXT("a second Mass combatant commits"), Source && Living->ActivateEmbodiedActor(Rival, Source))) return false;
+    auto *Attacker = Source->GetAbilitySystemComponent();
+    const auto Hit = Attacker->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Attacker->MakeEffectContext());
+    if (!TestTrue(TEXT("the authored attack resolves a real damage application"), Hit.IsValid())) return false;
+    const float LastHit = GetDefault<UMythicCombatSettings>()->MinChipDamage;
+    if (!TestTrue(TEXT("the strike floor leaves one lethal hit"), LastHit > 0.f && LastHit < Health)) return false;
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), LastHit);
+    Attacker->ApplyGameplayEffectSpecToTarget(*Hit.Data, ASC);
+    TestTrue(TEXT("lethal damage publishes the dead state"),
+             ASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
+    TestTrue(TEXT("lethal damage consumes all health"),
+             FMath::IsNearlyZero(ASC->GetNumericAttribute(
+                 UMythicAttributeSet_Life::GetHealthAttribute())));
+    TestFalse(TEXT("death immediately retires the living nameplate identity"),
+               Presentation->GetPresentationInstance().IsValid());
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPoolAbilityKeyTest, "Mythic.Population.Pool.KeyedByAbilities",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -532,7 +505,7 @@ bool FMythicActiveVitalTest::RunTest(const FString &) {
     const double CostDelay = Vitals->SecondsUntilStaminaCostChanges(PendingCost);
     if (!TestTrue(TEXT("an unaffordable cost has a wake before the cap"),
             !Vitals->CanSpendStamina(PendingCost) && CostDelay > 0. && CostDelay < Delay)) return false;
-    Advance(Start + CostDelay);
+    Clock->Restore(Start + CostDelay, true);
     TestTrue(TEXT("the projected affordability edge matches the GAS check"), Vitals->CanSpendStamina(PendingCost));
     TestEqual(TEXT("no more wakes for an affordable cost during recovery"), Vitals->SecondsUntilStaminaCostChanges(PendingCost), 0.);
     TestEqual(TEXT("typed reads include elapsed recovery"), Utility->GetCurrentStamina(), Halfway, UE_KINDA_SMALL_NUMBER);
@@ -897,7 +870,8 @@ bool FMythicStatusHandoffTest::RunTest(const FString &) {
     const float AtFirstPulse = Saved.Health.Read(Row->FirstPulse, Saved.MaxHealth);
     const float Expected = FMath::Min(Saved.MaxHealth, AtFirstPulse - Damage + Saved.Health.PerSecond * static_cast<float>(Elapsed - Row->FirstPulse));
     TestEqual(TEXT("one bodiless pulse changes projected health"), Life->GetHealth(), Expected, UE_KINDA_SMALL_NUMBER);
-    Clock->Restore(Saved.WrittenAt + Elapsed + Row->FirstPulse / 2.);
+    const double ResumedAt = Clock->GetWorldTime();
+    Clock->Restore(ResumedAt + Row->FirstPulse / 2.);
     Fixture.World->Tick(LEVELTICK_All, 0.f);
     const auto *Presentation = Restored->GetEntityPresentationComponent_Implementation();
     if (!TestNotNull(TEXT("the active body has a public projection"), Presentation)) return false;
@@ -905,10 +879,15 @@ bool FMythicStatusHandoffTest::RunTest(const FString &) {
     TestEqual(TEXT("remote health agrees to the public transport precision"), Presentation->GetPublicHealthFraction(),
         Life->GetHealth() / Life->GetMaxHealth(), PublicStep);
     const FMythicRateAttribute Recovery{Expected, Saved.Health.PerSecond};
-    TestEqual(TEXT("resume never pulses early"), Life->GetHealth(), Recovery.Read(Row->FirstPulse / 2., Saved.MaxHealth), UE_KINDA_SMALL_NUMBER);
-    Clock->Restore(Saved.WrittenAt + Elapsed + Row->FirstPulse);
+    // The engine can advance a zero-delta tick by the minimum frame time.
+    const double SecondsBeforePulse = Clock->GetWorldTime() - ResumedAt;
+    TestTrue(TEXT("the sample precedes the next pulse"), SecondsBeforePulse < Row->FirstPulse);
+    TestEqual(TEXT("resume never pulses early"), Life->GetHealth(), Recovery.Read(SecondsBeforePulse, Saved.MaxHealth), UE_KINDA_SMALL_NUMBER);
+    Clock->Restore(ResumedAt + Row->FirstPulse);
     Fixture.World->Tick(LEVELTICK_All, 0.f);
-    TestEqual(TEXT("the original phase resumes once"), Life->GetHealth(), Recovery.Read(Row->FirstPulse, Saved.MaxHealth) - Damage, UE_KINDA_SMALL_NUMBER);
+    const double SecondsAfterPulse = Clock->GetWorldTime() - ResumedAt;
+    TestTrue(TEXT("the sample spans one pulse"), SecondsAfterPulse >= Row->FirstPulse && SecondsAfterPulse < Row->FirstPulse + Period);
+    TestEqual(TEXT("the original phase resumes once"), Life->GetHealth(), Recovery.Read(SecondsAfterPulse, Saved.MaxHealth) - Damage, UE_KINDA_SMALL_NUMBER);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusLinkTest, "Mythic.Population.Handoff.CachedCaster",

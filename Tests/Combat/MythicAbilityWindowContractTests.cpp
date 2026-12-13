@@ -522,7 +522,14 @@ bool FAbilityDirectControlTest::RunTest(const FString&) {
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityCueOwnershipTest,"Mythic.Combat.Abilities.SharedRecipientCueOwnership",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FAbilityCueOwnershipTest::RunTest(const FString&) {
-    FAbilityCombatFixture F; auto* Target=F.Combatant(); auto* A=F.Combatant(); auto* B=F.Combatant();
+    TWeakObjectPtr<UWorld> CueWorld;
+    ON_SCOPE_EXIT {
+        TestTrue(TEXT("deferred cues cannot re-enter the released recipient world"),
+                 !CueWorld.IsValid() || CueWorld->bIsTearingDown);
+    };
+    FAbilityCombatFixture F;
+    CueWorld = F.World;
+    auto* Target=F.Combatant(); auto* A=F.Combatant(); auto* B=F.Combatant();
     const FGameplayTag Tag=FGameplayTag::RequestGameplayTag(TEXT("GameplayCue.Ability.BellOfLastStand.WindowTarget"));
     FGameplayCueParameters First; First.Instigator=A->GetAvatarActor(); First.EffectContext=A->MakeEffectContext();
     FGameplayCueParameters Second; Second.Instigator=B->GetAvatarActor(); Second.EffectContext=B->MakeEffectContext();

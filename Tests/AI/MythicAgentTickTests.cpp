@@ -6,11 +6,16 @@
 
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
 #include "GameplayEffect.h"
+#include "Misc/ScopeExit.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "Settings/MythicValuesSettings.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "UObject/GarbageCollection.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
-#include "World/Survival/MythicSurvivalComponent.h"
 
 namespace MythicAgentTickTestsLocal {
     const UCharacterMovementComponent *MovementDefaultsOf(const ACharacter *CharacterCDO) {
@@ -107,29 +112,47 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSurvivalStatusRootingTest,
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSurvivalStatusRootingTest::RunTest(const FString &Parameters) {
-    // The mapped status list holds loaded UClass pointers. Unreflected, they survive in the editor only because the
-    // asset registry happens to hold the same classes, and dangle in -game after the first collection.
-    const FProperty *Property = UMythicSurvivalComponent::StaticClass()->FindPropertyByName(TEXT("MappedStatuses"));
-    if (!TestNotNull(TEXT("MappedStatuses is visible to reflection, so the GC can trace it"), Property)) {
-        return false;
-    }
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    const auto* Registry = Game->GetSubsystem<UMythicStatusRegistry>();
+    if (!TestNotNull(TEXT("the Values registry initialized"), Registry)) return false;
 
-    const FArrayProperty *ArrayProperty = CastField<FArrayProperty>(Property);
-    if (!TestNotNull(TEXT("MappedStatuses is a reflected array"), ArrayProperty)) {
-        return false;
-    }
+    const auto& Values = UMythicValuesSettings::Get();
+    const TSoftClassPtr<UGameplayEffect> Authored[] = {
+        Values.SurvivalStarvingEffect, Values.SurvivalWellFedEffect,
+        Values.SurvivalDehydratedEffect, Values.SurvivalColdEffect
+    };
+    const auto Rows = Registry->GetSurvivalEffects();
+    if (!TestTrue(TEXT("the shipped survival effects are indexed"),
+                  Values.bSurvivalNeedsEnabled && Rows.Num() == static_cast<int32>(UE_ARRAY_COUNT(Authored)))) return false;
 
-    const FStructProperty *Inner = CastField<FStructProperty>(ArrayProperty->Inner);
-    if (!TestNotNull(TEXT("MappedStatuses holds a reflected struct"), Inner)) {
-        return false;
+    // An editor asset can have unrelated hard references. Check the exact array exposed to Survival as well.
+    const auto* RowType = FMythicMappedSurvivalStatus::StaticStruct();
+    bool bRootedRows = false;
+    for (TFieldIterator<FArrayProperty> It(Registry->GetClass()); It; ++It) {
+        const auto* Inner = CastField<FStructProperty>(It->Inner);
+        if (Inner && Inner->Struct == RowType) {
+            const auto* Storage = It->ContainerPtrToValuePtr<TArray<FMythicMappedSurvivalStatus>>(Registry);
+            if (Storage->GetData() == Rows.GetData()) bRootedRows = true;
+        }
     }
+    TestTrue(TEXT("the Values registry reflects the array consumed by Survival"), bRootedRows);
+    TestNotNull(TEXT("each row reflects a strong gameplay effect class reference"),
+                FindFProperty<FClassProperty>(RowType, GET_MEMBER_NAME_CHECKED(FMythicMappedSurvivalStatus, Effect)));
 
-    const FProperty *EffectProperty = Inner->Struct->FindPropertyByName(TEXT("Effect"));
-    if (!TestNotNull(TEXT("The mapped status exposes its effect class to the GC"), EffectProperty)) {
-        return false;
+    TArray<TWeakObjectPtr<UClass>> Loaded;
+    for (const auto& Soft : Authored) {
+        UClass* Effect = Soft.Get();
+        if (!TestNotNull(TEXT("the registry loaded the authored class"), Effect)) return false;
+        Loaded.Emplace(Effect);
     }
-    TestNotNull(TEXT("The effect class is a reflected class reference"), CastField<FClassProperty>(EffectProperty));
-
+    CollectGarbage(RF_NoFlags);
+    for (const auto& Effect : Loaded) {
+        TestTrue(TEXT("the same loaded class is still mapped after collection"),
+                 Effect.IsValid() && Registry->GetSurvivalEffects().ContainsByPredicate(
+                     [&](const FMythicMappedSurvivalStatus& Row) { return Row.Effect.Get() == Effect.Get(); }));
+    }
     return true;
 }
 
