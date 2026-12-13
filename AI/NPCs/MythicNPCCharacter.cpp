@@ -15,7 +15,7 @@
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicAgentDetailSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "AI/MythicTags_AI.h"
 #include "GAS/MythicTags_GAS.h"
 #include "AI/MonsterAffixes/MonsterAffixPool.h"
@@ -1507,13 +1507,13 @@ void AMythicNPCCharacter::BeginPlay() {
     EntityPresentationComponent->OnPresentationRevision.AddUObject(this, &ThisClass::RefreshLocalBodyCollision);
     RefreshLocalBodyVisibility();
 
-    const UMythicAgentDetailSettings *AgentDetail = GetDefault<UMythicAgentDetailSettings>();
-    const FMythicAgentRotationConfig &Rotation = AgentDetail->NPCRotation;
+    const auto &Population = UMythicPopulationSettings::Get();
+    const FMythicAgentRotationConfig &Rotation = Population.NPCRotation;
     bUseControllerRotationYaw = !Rotation.bRotateInMovementComponent;
     if (UCharacterMovementComponent *CMC = GetCharacterMovement()) {
         CMC->bUseControllerDesiredRotation = Rotation.bRotateInMovementComponent;
-        CMC->RotationRate = UMythicAgentDetailSettings::MakeRotationRate(Rotation);
-        CMC->bAlwaysCheckFloor = AgentDetail->NPCFloor.bAlwaysCheckFloor;
+        CMC->RotationRate = Rotation.RotationRate();
+        CMC->bAlwaysCheckFloor = Population.NPCFloor.bAlwaysCheckFloor;
     }
 
     InitializeASC();

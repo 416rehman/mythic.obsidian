@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "Animation/AnimData/IAnimationDataModel.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Animation/BlendProfile.h"
@@ -9,8 +10,6 @@
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Engine/DataTable.h"
 #include "Engine/SkeletalMesh.h"
-#include "Mass/MythicMassHumanoids.h"
-#include "Mass/MythicMassWildlife.h"
 #include "Misc/AutomationTest.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
@@ -67,7 +66,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicFittedMassAnimationTest, "Mythic.LivingW
 bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
     const auto* Catalog = UMythicAppearanceCatalog::Get();
     if (!TestNotNull(TEXT("Configured appearance catalog"), Catalog)) return false;
-    const auto& Providers = GetDefault<UMythicMassHumanoidSettings>()->PartProviders;
+    const auto& Providers = UMythicPopulationSettings::Get().PartProviders;
     const int32 GaitSequences[] = {1, 4, 5};
     const auto* Landing = LoadObject<UAnimSequence>(nullptr,
         TEXT("/Game/Mythic/LivingWorld/Mass/Humanoids/AS_HumanoidMassLanding.AS_HumanoidMassLanding"));
@@ -126,7 +125,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWildlifeMassAnimationTest, "Mythic.Livin
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
 bool FMythicWildlifeMassAnimationTest::RunTest(const FString& Parameters) {
-    const auto& Providers = GetDefault<UMythicMassWildlifeSettings>()->SpeciesProviders;
+    const auto& Providers = UMythicPopulationSettings::Get().SpeciesProviders;
     auto* Table = GetDefault<UMythicDeveloperSettings>()->CreaturePresentationTable.LoadSynchronous();
     if (!TestNotNull(TEXT("Configured creature presentation table"), Table)) return false;
     TMap<uint8, const FMythicCreaturePresentationRow*> Rows;

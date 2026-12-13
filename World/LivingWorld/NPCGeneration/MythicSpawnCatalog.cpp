@@ -1,11 +1,11 @@
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "Settings/MythicPopulationSettings.h"
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/AssetManager.h"
 #include "Engine/DataTable.h"
-#include "Mass/MythicMassWildlife.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
@@ -73,7 +73,7 @@ FSpawnCatalog CompileSpawnCatalog(const UDataTable* SpeciesTable, const UDataTab
             Catalog.Presentation.Add(Row.SpeciesId, &Row);
         });
 
-    const auto& Providers = GetDefault<UMythicMassWildlifeSettings>()->SpeciesProviders;
+    const auto& Providers = UMythicPopulationSettings::Get().SpeciesProviders;
     Catalog.Providers = Providers.Num();
     for (const auto& [Id, Provider] : Providers) {
         ++Catalog.References;

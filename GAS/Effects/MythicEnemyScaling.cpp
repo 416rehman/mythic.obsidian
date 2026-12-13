@@ -2,10 +2,9 @@
 #include "MythicEnemyScaling.h"
 
 #include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
-#include "AI/MythicTags_AI.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicCombatSettings.h"
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_SETBYCALLER_SCALING_HEALTH, "SetByCaller.Scaling.Health",
                                "Runtime health multiplier fed to the CombatScaling GE");
@@ -30,17 +29,13 @@ FVector2D FMythicEnemyScaling::ComputeStatMultiplier(int32 PartySize, float PerE
 }
 
 FMythicTierScaling FMythicEnemyScaling::GetTierScaling(const FGameplayTag &TierTag) {
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
-        const int32 Wanted = GetAITierInt(TierTag);
-        for (const FMythicEnemyTierScaling &Row : Settings->EnemyTierScaling) {
-            if (GetAITierInt(Row.Tier) == Wanted) {
-                return FMythicTierScaling{Row.HealthMultiplier, Row.DamageMultiplier, Row.XpMultiplier,
-                                          Row.ItemLevelBonus};
-            }
+    const auto &Rows = GetDefault<UMythicCombatSettings>()->EnemyTierScaling;
+    for (FGameplayTag Key = TierTag; Key.IsValid(); Key = Key.RequestDirectParent()) {
+        if (const FMythicTierScaling *Row = Rows.Find(Key)) {
+            return *Row;
         }
     }
-    // An unconfigured tier leaves the enemy at its authored strength rather than erasing it.
-    return FMythicTierScaling{1.0f, 1.0f, 1.0f, 0};
+    return {};
 }
 
 int32 FMythicEnemyScaling::ComputeDropItemLevel(float WorldItemLevelBase, const FGameplayTag &TierTag) {

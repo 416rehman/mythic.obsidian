@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Character/Appearance/MythicAppearanceCatalog.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Engine/SkeletalMesh.h"
 #include "GameFramework/PlayerController.h"
 #include "Mass/MythicMassHumanoidPlayback.h"
@@ -60,7 +61,7 @@ bool FMythicMassPlaybackTest::RunTest(const FString&) {
     if (!Mass || !Visualization) return false;
     const auto* Catalog = UMythicAppearanceCatalog::Get();
     if (!Catalog) return false;
-    const auto& Providers = GetDefault<UMythicMassHumanoidSettings>()->PartProviders;
+    const auto& Providers = UMythicPopulationSettings::Get().PartProviders;
     TArray<int32> Parts;
     TArray<FMythicMassPaletteData> Palettes;
     for (const auto& Definition : Catalog->Parts) {

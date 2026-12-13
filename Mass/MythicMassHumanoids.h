@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Character/Appearance/MythicAppearanceTypes.h"
-#include "Engine/DeveloperSettings.h"
 #include "MassEntityQuery.h"
 #include "Mass/MythicMassGroundPose.h"
 #include "Mass/MythicMassPalette.h"
@@ -17,28 +16,11 @@ class UAnimSequence;
 class UBlendSpace;
 class UAnimSequenceTransformProviderData;
 class UMaterialInstanceDynamic;
-class UMaterialInterface;
 class UMythicAppearanceRenderer;
 class UMythicAppearanceCatalog;
-class USkeletalMesh;
 struct FStreamableHandle;
 struct FMythicAppearancePart;
 struct FMythicMassHumanoidSample;
-
-UCLASS(Config=Mass, DefaultConfig, meta=(DisplayName="LivingWorld Mass Humanoids"))
-class UMythicMassHumanoidSettings : public UDeveloperSettings {
-    GENERATED_BODY()
-public:
-    UPROPERTY(Config, EditAnywhere, Category="Animation")
-    TMap<TSoftObjectPtr<USkeletalMesh>, TSoftObjectPtr<UAnimSequenceTransformProviderData>> PartProviders;
-    UPROPERTY(Config, EditAnywhere, Category="Appearance")
-    TMap<TSoftObjectPtr<UMaterialInterface>, TSoftObjectPtr<UMaterialInterface>> PaletteMaterials;
-    UPROPERTY(Config, EditAnywhere, Category="Distance", meta=(ClampMin="0")) float EnterDistance = 4500.f;
-    UPROPERTY(Config, EditAnywhere, Category="Distance", meta=(ClampMin="0")) float ExitDistance = 3500.f;
-    UPROPERTY(Config, EditAnywhere, Category="Distance", meta=(ClampMin="0")) float MaxDistance = 18000.f;
-    UPROPERTY(Config, EditAnywhere, Category="Budgets", meta=(ClampMin="0", ClampMax="128")) int32 MaxInstancesPerView = 32;
-    UPROPERTY(Config, EditAnywhere, Category="Budgets", meta=(ClampMin="0", ClampMax="1024")) int32 MaxRetainedHumanoids = 128;
-};
 
 USTRUCT(BlueprintType)
 struct FMythicMassHumanoidStats {

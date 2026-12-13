@@ -2,7 +2,6 @@
 
 #include "Components/ActorComponent.h"
 #include "AI/Creatures/MythicCreatureAnimInstance.h"
-#include "Engine/DeveloperSettings.h"
 #include "MassEntityQuery.h"
 #include "MassProcessor.h"
 #include "MassSkinnedMeshRepresentationTypes.h"
@@ -13,32 +12,8 @@
 #include "MythicMassWildlife.generated.h"
 
 class AMythicCreatureCharacter;
-class UAnimSequenceTransformProviderData;
 class UMythicMassWildlifeView;
 struct FStreamableHandle;
-
-UCLASS(Config=Mass, DefaultConfig, meta=(DisplayName="LivingWorld Mass Wildlife"))
-class UMythicMassWildlifeSettings : public UDeveloperSettings {
-    GENERATED_BODY()
-public:
-    UPROPERTY(Config, EditAnywhere, Category="Presentation")
-    TMap<uint8, TSoftObjectPtr<UAnimSequenceTransformProviderData>> SpeciesProviders;
-
-    UPROPERTY(Config, EditAnywhere, Category="Presentation", meta=(ClampMin="0"))
-    float EnterDistance = 4500.f;
-
-    UPROPERTY(Config, EditAnywhere, Category="Presentation", meta=(ClampMin="0"))
-    float ExitDistance = 3500.f;
-
-    UPROPERTY(Config, EditAnywhere, Category="Presentation", meta=(ClampMin="0"))
-    float MaxDistance = 18000.f;
-
-    UPROPERTY(Config, EditAnywhere, Category="Budgets", meta=(ClampMin="0",ClampMax="128"))
-    int32 MaxInstancesPerView = 32;
-
-    UPROPERTY(Config, EditAnywhere, Category="Budgets", meta=(ClampMin="0",ClampMax="1024"))
-    int32 MaxRetainedAnimals = 128;
-};
 
 USTRUCT()
 struct FMythicMassAnimal : public FFastArraySerializerItem {

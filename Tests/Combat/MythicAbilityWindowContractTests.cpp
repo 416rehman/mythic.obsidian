@@ -26,7 +26,6 @@
 #include "Misc/Parse.h"
 #include "Rewards/LootScaling.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Tests/Combat/MythicTestEffects.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Combat/MythicAbilityWindowTestProbe.h"
@@ -185,7 +184,7 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
         return false;
     }
     const float Amount = GetDefault<UMythicCombatSettings>()->StatusBuildupPerProc;
-    const float Rate = GetDefault<UMythicDeveloperSettings>()->StatusBuildupDecayPerSecond;
+    const float Rate = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
     const float Interval = GetDefault<UMythicLifeComponent>()->RegenInterval;
     if (!TestTrue(TEXT("shipped buildup decays"), Amount > 0 && Rate > 0 && Interval > 0)) {
         return false;

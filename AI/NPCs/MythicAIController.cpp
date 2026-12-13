@@ -8,7 +8,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicCombatSettings.h"
 #include "AbilitySystemGlobals.h"
 #include "Perception/AIPerceptionComponent.h"
 #include "Components/StateTreeComponent.h"
@@ -215,8 +215,8 @@ void AMythicAIController::HandlePerceivedActor(AActor &Actor, const FAIStimulus 
                     }
                 }
                 int32 ChosenIdx = INDEX_NONE;
-                const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-                if (Settings && Settings->bThreatTargetingEnabled) {
+                const auto *Settings = GetDefault<UMythicCombatSettings>();
+                if (Settings->bThreatTargetingEnabled) {
                     TArray<float, TInlineAllocator<8>> Threats;
                     for (const AActor *H : Candidates) {
                         const float *Found = ThreatTable.Find(H);
@@ -995,8 +995,8 @@ void AMythicAIController::HandleThreatFromHit(const FGameplayEventData *Payload)
         return;
     }
 
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    const float Delta = Settings && Settings->bThreatTargetingEnabled
+    const auto *Settings = GetDefault<UMythicCombatSettings>();
+    const float Delta = Settings->bThreatTargetingEnabled
         ? ComputeThreatDelta(Payload->EventMagnitude, Settings->ThreatPerDamage, 0.0f) : 0.f;
     if (Delta > 0.f) {
         ThreatTable.FindOrAdd(Attacker) += Delta;

@@ -1,4 +1,5 @@
 #include "Mass/MythicMassHumanoidView.h"
+#include "Settings/MythicPopulationSettings.h"
 
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicAIController.h"
@@ -43,7 +44,6 @@ constexpr float SampleInterval = .25f;
 constexpr double HeartbeatSeconds = 2.;
 constexpr double LeaseSeconds = 4.5;
 constexpr double TeleportDistance = 800.;
-constexpr int32 MaxRowsPerView = 128;
 
 bool CanReplaceBody(const AMythicNPCCharacter& Body) {
     const auto* AI = Cast<AMythicAIController>(Body.GetController());
@@ -206,7 +206,7 @@ void UMythicMassHumanoidView::SetVisible(TConstArrayView<const FMythicMassHumano
 
 void UMythicMassHumanoidView::SubmitRendered(TConstArrayView<FMythicMassHumanoidAck> Rendered) {
     const auto* PC = Cast<APlayerController>(GetOwner());
-    if (!PC || !PC->IsLocalController() || Rendered.Num() > MaxRowsPerView) return;
+    if (!PC || !PC->IsLocalController() || !UMythicPopulationSettings::Get().AcceptsViewRows(Rendered.Num())) return;
     const double Now = GetWorld()->GetTimeSeconds();
     if (!bResendRendered && LastSubmitted.Num() == Rendered.Num() && Algo::Compare(LastSubmitted, Rendered)) {
         if (Rendered.IsEmpty() || Now - LastSubmitTime < HeartbeatSeconds) return;
@@ -224,7 +224,7 @@ void UMythicMassHumanoidView::SubmitRendered(TConstArrayView<FMythicMassHumanoid
 }
 
 void UMythicMassHumanoidView::ServerSubmitRendered_Implementation(const TArray<FMythicMassHumanoidAck>& Rendered) {
-    if (Rendered.Num() > MaxRowsPerView) return;
+    if (!UMythicPopulationSettings::Get().AcceptsViewRows(Rendered.Num())) return;
     auto Previous = MoveTemp(Confirmed);
     for (const auto& Ack : Rendered) {
         const int32* Idx = RowIndices.Find(Ack.Instance);
@@ -279,11 +279,11 @@ bool UMythicMassHumanoidView::ShouldSuppress(const AMythicNPCCharacter& Body, co
     const int32* Idx = RowIndices.Find(Instance);
     if (!Idx) return false;
     const auto& Row = Humanoids.Items[*Idx];
-    const auto* Settings = GetDefault<UMythicMassHumanoidSettings>();
+    const auto Policy = UMythicPopulationSettings::Get().ModularView();
     const double RangeSq = FVector::DistSquaredXY(ViewLocation, Body.GetActorLocation());
     const auto* Appearance = Body.GetAmbientAppearanceRenderer();
-    if (!Row.bEmbodied || Row.bNeedsBody || !Appearance || RangeSq < FMath::Square(Settings->ExitDistance)
-        || RangeSq > FMath::Square(Settings->MaxDistance)
+    if (!Row.bEmbodied || Row.bNeedsBody || !Appearance || RangeSq < Policy.ExitSquared
+        || RangeSq > Policy.MaxSquared
         || FVector::DistSquaredXY(Body.GetActorLocation(), Row.Location) > FMath::Square(TeleportDistance)
         || Row.Outfit.Incarnation != Appearance->GetPublicState().Incarnation || Row.Outfit.Revision != Appearance->GetPublicState().Revision) return false;
     return CanReplaceBody(Body);
@@ -384,7 +384,7 @@ void UMythicMassHumanoidInterestSubsystem::OnWorldEndPlay(UWorld& World) {
 
 void UMythicMassHumanoidInterestSubsystem::Remember(FMassEntityHandle Entity, AMythicNPCCharacter& Body) {
     UWorld& World = *GetWorld();
-    const int32 Capacity = FMath::Clamp(GetDefault<UMythicMassHumanoidSettings>()->MaxRetainedHumanoids, 0, 1024);
+    const int32 Capacity = UMythicPopulationSettings::Get().RetainedLimit();
     if (!Capacity || World.bIsTearingDown || !Body.HasAuthority() || Body.IsHidden() || !Body.LifeComponent || Body.LifeComponent->IsDead()) {
         return;
     }
@@ -539,7 +539,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
             }
         }
     }
-    const auto* Settings = GetDefault<UMythicMassHumanoidSettings>();
+    const auto Policy = UMythicPopulationSettings::Get().ModularView();
     const auto* Grid = Living ? Living->GetTerritoryGrid() : nullptr;
     TArray<FMassEntityHandle,TInlineAllocator<FMythicResidentAdmission::MaxReturningSlots>> NearReturning;
     PendingReplacements.Reset();
@@ -559,13 +559,13 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                 }
                 const double DistSq = FVector::DistSquared(Observer, Sample.Location);
                 if (Sample.ReplacementInstance.IsValid()) {
-                    if (DistSq <= FMath::Square(Settings->MaxDistance) && View->RowIndices.Contains(Sample.Instance) && !View->IsConfirmed(Sample.ReplacementInstance)
+                    if (DistSq <= Policy.MaxSquared && View->RowIndices.Contains(Sample.Instance) && !View->IsConfirmed(Sample.ReplacementInstance)
                         && (View->IsConfirmed(Sample.Instance) || Now - Pair.Value.ReplacementStarted < LeaseSeconds)) {
                         Ranked.Add({&Sample, DistSq, true});
                         PendingReplacements.Add(Sample.Instance);
                     }
-                } else if (DistSq <= FMath::Square(Settings->MaxDistance)) {
-                    Ranked.Add({&Sample, DistSq, DistSq < FMath::Square(Settings->ExitDistance)});
+                } else if (DistSq <= Policy.MaxSquared) {
+                    Ranked.Add({&Sample, DistSq, DistSq < Policy.ExitSquared});
                 }
             }
             const AActor* ViewTarget = PC->GetViewTarget();
@@ -579,10 +579,10 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                 const bool bConfirmed = View->IsConfirmed(Sample.Instance);
                 const auto* Body = Entry.Body.Get();
                 const bool bViewerAllows = Body && ViewerAllowsMass(*PC, ViewTarget, *Body);
-                const float Minimum = bConfirmed ? Settings->ExitDistance : Settings->EnterDistance;
-                if (bViewerAllows && Entry.bEligible && DistSq >= FMath::Square(Minimum) && DistSq <= FMath::Square(Settings->MaxDistance)) {
+                const float MinimumSquared = Policy.NearestSquared(bConfirmed);
+                if (bViewerAllows && Entry.bEligible && DistSq >= MinimumSquared && DistSq <= Policy.MaxSquared) {
                     Ranked.Add({&Sample, DistSq, false});
-                } else if (bConfirmed && DistSq <= FMath::Square(Settings->MaxDistance)) {
+                } else if (bConfirmed && DistSq <= Policy.MaxSquared) {
                     Ranked.Add({&Sample, DistSq, true});
                 }
             }
@@ -591,7 +591,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                 if (A.DistanceSquared != B.DistanceSquared) return A.DistanceSquared < B.DistanceSquared;
                 return GetTypeHash(A.Sample->Instance) < GetTypeHash(B.Sample->Instance);
             });
-            const int32 Count = FMath::Min(Ranked.Num(), FMath::Clamp(Settings->MaxInstancesPerView, 0, MaxRowsPerView));
+            const int32 Count = FMath::Min(Ranked.Num(), Policy.Limit);
             Selected.Reserve(Count);
             for (int32 Index = 0; Index < Count; ++Index) {
                 const auto& Row = Ranked[Index];

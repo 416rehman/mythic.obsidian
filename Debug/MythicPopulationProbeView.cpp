@@ -1,4 +1,5 @@
 #include "Debug/MythicPopulationProbeView.h"
+#include "Settings/MythicPopulationSettings.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "AI/Creatures/MythicCreatureCharacter.h"
@@ -71,7 +72,7 @@ static void SamplePaletteCatalog(FJsonObject& Out, const UMythicAppearanceCatalo
     }
     Schema->SetObjectField(TEXT("parts"), Definitions);
     auto Adapters = MakeShared<FJsonObject>();
-    for (const auto& Pair : GetDefault<UMythicMassHumanoidSettings>()->PaletteMaterials) {
+    for (const auto& Pair : UMythicPopulationSettings::Get().PaletteMaterials) {
         Adapters->SetStringField(Pair.Key.ToSoftObjectPath().ToString(), Pair.Value.ToSoftObjectPath().ToString());
     }
     Schema->SetObjectField(TEXT("material_adapters"), Adapters);
@@ -197,7 +198,7 @@ void SampleHumanoidView(FJsonObject& Out, UWorld& World, APlayerController& View
     Out.SetNumberField(TEXT("mass_part_instances"), Stats.PartInstances);
     Out.SetNumberField(TEXT("replaced_bodies"), Stats.ReplacedBodies);
     Out.SetNumberField(TEXT("material_batches"), Stats.MaterialBatches);
-    Out.SetNumberField(TEXT("mass_view_budget"), GetDefault<UMythicMassHumanoidSettings>()->MaxInstancesPerView);
+    Out.SetNumberField(TEXT("mass_view_budget"), UMythicPopulationSettings::Get().ModularView().Limit);
     TMap<FMythicEntityPresentationInstance, TSharedPtr<FJsonObject>> Rows;
     if (const auto* View = Viewer.FindComponentByClass<UMythicMassHumanoidView>()) {
         for (const auto& Sample : View->GetVisible()) {

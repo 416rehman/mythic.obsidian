@@ -1,4 +1,5 @@
 #include "Mass/MythicMassHumanoids.h"
+#include "Settings/MythicPopulationSettings.h"
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -370,8 +371,8 @@ void UMythicMassHumanoidSubsystem::FinishWithdrawals(UWorld* World, ELevelTick, 
 
 const UMythicMassHumanoidSubsystem::FPartResource* UMythicMassHumanoidSubsystem::ResolvePart(
     const UMythicAppearanceCatalog& Catalog, const FMythicAppearancePart& Definition, int32& LoadBudget, int32& BatchBudget) {
-    const auto* Settings = GetDefault<UMythicMassHumanoidSettings>();
-    const auto* ProviderRef = Settings->PartProviders.Find(Definition.Mesh);
+    const auto& Settings = UMythicPopulationSettings::Get();
+    const auto* ProviderRef = Settings.PartProviders.Find(Definition.Mesh);
     if (!ProviderRef || ProviderRef->IsNull() || !Definition.Socket.IsNone()) return nullptr;
     auto& Resource = Parts.FindOrAdd(Definition.Id);
     if (Resource.Mesh.IsValid()) return &Resource;
@@ -390,7 +391,7 @@ const UMythicMassHumanoidSubsystem::FPartResource* UMythicMassHumanoidSubsystem:
         if (Base.IsNull()) continue;
         Assets.AddUnique(Base.ToSoftObjectPath());
         if (!Binding.Channel.IsNone()) {
-            const auto* Variant = Settings->PaletteMaterials.Find(Base);
+            const auto* Variant = Settings.PaletteMaterials.Find(Base);
             if (!Variant || Variant->IsNull()) return nullptr;
             Assets.AddUnique(Variant->ToSoftObjectPath());
         }
@@ -432,7 +433,7 @@ const UMythicMassHumanoidSubsystem::FPartResource* UMythicMassHumanoidSubsystem:
         Part.MaterialOverrides[Slot] = Base;
         const uint16 Mask = Resource.SlotMasks.FindRef(Binding.Slot);
         if (!Mask) continue;
-        const auto* Variant = Settings->PaletteMaterials.Find(TSoftObjectPtr<UMaterialInterface>(Base));
+        const auto* Variant = Settings.PaletteMaterials.Find(TSoftObjectPtr<UMaterialInterface>(Base));
         auto* Parent = Variant ? Cast<UMaterialInstance>(Variant->Get()) : nullptr;
         if (!Parent || Parent->Parent != Base) return nullptr;
         auto* Material = UMaterialInstanceDynamic::Create(Parent, this);
@@ -483,8 +484,9 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
     if (!Mass || !Registry || !Catalog || !Interest || Mass->GetEntityManager().RequiresDeferredCommands()) return;
     NextRefreshTime = Now + RefreshInterval;
     auto& Manager = Mass->GetMutableEntityManager();
-    const auto* Settings = GetDefault<UMythicMassHumanoidSettings>();
-    const int32 Limit = FMath::Clamp(Settings->MaxInstancesPerView, 0, 128);
+    const auto& Settings = UMythicPopulationSettings::Get();
+    const auto Policy = Settings.ModularView();
+    const int32 Limit = Policy.Limit;
     TArray<FVector,TInlineAllocator<2>> Cameras;
     for (const auto& [Controller, RegisteredView] : Interest->Views) {
         const auto* PC = Controller.Get();
@@ -540,7 +542,7 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
             continue;
         }
         const bool bNear = Cameras.ContainsByPredicate([&](const FVector& Camera) {
-            return FVector::DistSquared(Camera, New->Transform.GetLocation()) < FMath::Square(Settings->ExitDistance);
+            return FVector::DistSquared(Camera, New->Transform.GetLocation()) < Policy.ExitSquared;
         });
         if (!bNear && New->Sample && TransferGroundedVisual(Manager, Visible, *Previous, *New->Sample)) {
             Candidates.Remove(Previous->Instance);
@@ -555,10 +557,10 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
         auto& Candidate = Pair.Value;
         double Distance = TNumericLimits<double>::Max();
         for (const FVector& Camera : Cameras) Distance = FMath::Min(Distance, FVector::DistSquared(Camera, Candidate.Transform.GetLocation()));
-        const float MinDistance = Visible.Contains(Candidate.Instance) ? Settings->ExitDistance : Settings->EnterDistance;
+        const float MinimumSquared = Policy.NearestSquared(Visible.Contains(Candidate.Instance));
         const bool bWaitingForPawn = !Candidate.Body && Candidate.Sample && (!Candidate.Sample->bEmbodied || (Candidate.Sample->bNeedsBody && Visible.Contains(Candidate.Instance)));
         if (!Candidate.Outfit->Parts.IsEmpty() && Candidate.Outfit->Parts.Num() <= MythicAppearanceLimits::Parts
-            && (bWaitingForPawn || Distance >= FMath::Square(MinDistance)) && Distance < FMath::Square(Settings->MaxDistance)
+            && (bWaitingForPawn || Distance >= MinimumSquared) && Distance < Policy.MaxSquared
             && !(Candidate.Body && Candidate.Sample && Candidate.Sample->bNeedsBody)) {
             Candidate.Distance = Distance;
             Sorted.Add(&Candidate);

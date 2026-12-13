@@ -1,4 +1,5 @@
 #include "Mass/MythicMassWildlife.h"
+#include "Settings/MythicPopulationSettings.h"
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
@@ -277,7 +278,8 @@ void UMythicMassWildlifeSubsystem::OnUnregistered(const FMythicEntityPresentatio
 }
 
 void UMythicMassWildlifeSubsystem::Remember(FMassEntityHandle Entity, AMythicCreatureCharacter& Body) {
-    const auto* Settings = GetDefault<UMythicMassWildlifeSettings>();
+    const auto& Settings = UMythicPopulationSettings::Get();
+    const int32 Capacity = Settings.RetainedLimit();
     const auto* Presentation = Body.GetEntityPresentationComponent_Implementation();
     const UCharacterMovementComponent* Movement = Body.GetCharacterMovement();
     auto* Floor = Cast<UPrimitiveComponent>(Body.GetMovementBaseObject());
@@ -285,15 +287,15 @@ void UMythicMassWildlifeSubsystem::Remember(FMassEntityHandle Entity, AMythicCre
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity) || !Presentation || !Body.LifeComponent || Body.LifeComponent->IsDead()
         || !Presentation->GetPublicIdentitySnapshot().IsActive() || !Floor || !Movement->IsMovingOnGround()
-        || Floor->Mobility != EComponentMobility::Static || !Settings->SpeciesProviders.Contains(Body.GetSpeciesId())
-        || Settings->MaxRetainedAnimals <= 0 || World.bIsTearingDown) {
+        || Floor->Mobility != EComponentMobility::Static || !Settings.SpeciesProviders.Contains(Body.GetSpeciesId())
+        || Capacity <= 0 || World.bIsTearingDown) {
         return;
     }
     const auto* Identity = Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
     if (!Identity || Mass->GetEntityManager().DoesEntityHaveElement<FMythicDeadTag>(Entity)) {
         return;
     }
-    if (!Resting.Contains(Entity) && Resting.Num() >= FMath::Min(1024, Settings->MaxRetainedAnimals)) {
+    if (!Resting.Contains(Entity) && Resting.Num() >= Capacity) {
         double OldestTime = TNumericLimits<double>::Max();
         FMassEntityHandle Oldest;
         for (const auto& Existing : Resting) {
@@ -369,7 +371,7 @@ void UMythicMassWildlifeSubsystem::RefreshAuthority() {
     }
     TRACE_COUNTER_SET(MythicMassResting, Resting.Num());
     int32 RowCount = 0;
-    const auto* Settings = GetDefault<UMythicMassWildlifeSettings>();
+    const auto Policy = UMythicPopulationSettings::Get().SpeciesView();
     for (const auto& [Controller, RegisteredView] : Views) {
         const auto* PC = Controller.Get();
         auto* View = RegisteredView.Get();
@@ -378,12 +380,12 @@ void UMythicMassWildlifeSubsystem::RefreshAuthority() {
             const FVector Location = Pawn->GetActorLocation();
             for (const auto& Entry : Resting) {
                 const double DistSq = FVector::DistSquared(Location, Entry.Value.Sample.Location);
-                if (DistSq >= FMath::Square(Settings->ExitDistance) && DistSq <= FMath::Square(Settings->MaxDistance)) {
+                if (DistSq >= Policy.ExitSquared && DistSq <= Policy.MaxSquared) {
                     Ranked.Add({&Entry.Value.Sample, DistSq});
                 }
             }
             Ranked.Sort([](const FSelection& A, const FSelection& B) { return A.DistanceSquared < B.DistanceSquared; });
-            const int32 Count = FMath::Min(Ranked.Num(), FMath::Clamp(Settings->MaxInstancesPerView, 0, 128));
+            const int32 Count = FMath::Min(Ranked.Num(), Policy.Limit);
             Selected.Reserve(Count);
             for (int32 Index = 0; Index < Count; ++Index) Selected.Add(Ranked[Index].Sample);
         }
@@ -412,7 +414,7 @@ FSkinnedMeshInstanceVisualizationDescHandle UMythicMassWildlifeSubsystem::Resolv
     if (const auto* Existing = Meshes.Find(Key)) {
         return *Existing;
     }
-    const auto* Soft = GetDefault<UMythicMassWildlifeSettings>()->SpeciesProviders.Find(Species);
+    const auto* Soft = UMythicPopulationSettings::Get().SpeciesProviders.Find(Species);
     if (!Soft || Soft->IsNull()) {
         return {};
     }
@@ -565,10 +567,11 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
             }
         }
     }
-    const auto* Settings = GetDefault<UMythicMassWildlifeSettings>();
+    const auto& Settings = UMythicPopulationSettings::Get();
+    const auto Policy = Settings.SpeciesView();
     for (const auto& Entry : Bodies) {
         AMythicCreatureCharacter* Body = Entry.Value.Get();
-        if (!Body || !Settings->SpeciesProviders.Contains(Body->GetSpeciesId()) || !CanDrawBody(*Body, Entry.Key)) {
+        if (!Body || !Settings.SpeciesProviders.Contains(Body->GetSpeciesId()) || !CanDrawBody(*Body, Entry.Key)) {
             continue;
         }
         auto& Candidate = Candidates.FindOrAdd(Entry.Key);
@@ -588,8 +591,8 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
         for (const FVector& Camera : Cameras) {
             Distance = FMath::Min(Distance, FVector::DistSquared(Camera, Candidate.Sample.Location));
         }
-        const float MinDistance = Visible.Contains(Entry.Key) ? Settings->ExitDistance : Settings->EnterDistance;
-        if (Distance >= FMath::Square(MinDistance) && Distance <= FMath::Square(Settings->MaxDistance)) {
+        const float MinimumSquared = Policy.NearestSquared(Visible.Contains(Entry.Key));
+        if (Distance >= MinimumSquared && Distance <= Policy.MaxSquared) {
             Candidate.DistanceSquared = Distance;
             Sorted.Add(&Candidate);
         }
@@ -598,7 +601,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
     auto& Manager = Mass->GetMutableEntityManager();
     Keep.Reset();
     int32 RemainingLoads = MaxProviderRequestsPerRefresh;
-    SelectWildlifeCandidates(Sorted.Num(), FMath::Clamp(Settings->MaxInstancesPerView, 0, 128), OverflowCandidate,
+    SelectWildlifeCandidates(Sorted.Num(), Policy.Limit, OverflowCandidate,
         [&](int32 Index) { return Visible.Contains(Sorted[Index]->Sample.Instance); }, [&](int32 Index) {
         const auto& Sample = Sorted[Index]->Sample;
         AMythicCreatureCharacter* Body = Sorted[Index]->Body;
@@ -609,7 +612,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
         if (!Mesh.IsValid()) {
             return false;
         }
-        auto* Provider = Settings->SpeciesProviders.FindChecked(Sample.Species).Get();
+        auto* Provider = Settings.SpeciesProviders.FindChecked(Sample.Species).Get();
         if (Body && (Body->GetMesh()->GetSkinnedAsset() != Provider->GetSkinnedAsset()
             || !Cast<UMythicCreatureAnimInstance>(Body->GetMesh()->GetAnimInstance())
             || Body->GetIdleAnimation() != Provider->GetSequences()[0].Sequence.Get()

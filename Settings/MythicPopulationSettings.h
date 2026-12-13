@@ -1,0 +1,122 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DeveloperSettings.h"
+#include "MythicPopulationSettings.generated.h"
+
+class UAnimSequenceTransformProviderData;
+class UMaterialInterface;
+class USkeletalMesh;
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicAgentRotationConfig {
+    GENERATED_BODY()
+
+    /** Enabled turns NPCs during movement without a second transform write. Disable to compare controller-driven facing. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Rotation")
+    bool bRotateInMovementComponent = false;
+
+    /** NPC turn speed in degrees per second, from zero to the yaw limit. Raise for quicker turns or lower for wider turns. Zero prevents turning. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Rotation", meta = (ClampMin = "0"))
+    float YawRateDegreesPerSecond = 0.f;
+
+    /** Upper bound on NPC yaw in degrees per second, zero or more. Raise to permit faster turns or lower to limit abrupt changes in facing. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Rotation", meta = (ClampMin = "0"))
+    float MaxYawRateDegreesPerSecond = 0.f;
+
+    FRotator RotationRate() const {
+        const float Speed = FMath::Clamp(YawRateDegreesPerSecond, 0.f, FMath::Max(0.f, MaxYawRateDegreesPerSecond));
+        return FRotator(0.f, Speed, 0.f);
+    }
+};
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicAgentFloorConfig {
+    GENERATED_BODY()
+
+    /** Enabled sweeps every frame under stationary NPCs. Disable to reuse the floor until movement, a teleport or a changed base requires another sweep. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Floor")
+    bool bAlwaysCheckFloor = false;
+};
+
+struct FMythicPopulationView {
+    float EnterSquared;
+    float ExitSquared;
+    float MaxSquared;
+    int32 Limit;
+
+    float NearestSquared(bool bAlreadyVisible) const {
+        return bAlreadyVisible ? ExitSquared : EnterSquared;
+    }
+};
+
+UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Population"))
+class MYTHIC_API UMythicPopulationSettings : public UDeveloperSettings {
+    GENERATED_BODY()
+
+public:
+    static const UMythicPopulationSettings &Get() { return *GetDefault<UMythicPopulationSettings>(); }
+
+    /** One animation provider per modular skeletal mesh. Add a compatible track to let Mass animate that part or remove it to keep the full appearance. */
+    UPROPERTY(Config, EditAnywhere, Category = "Presentation")
+    TMap<TSoftObjectPtr<USkeletalMesh>, TSoftObjectPtr<UAnimSequenceTransformProviderData>> PartProviders;
+
+    /** One instanced palette material per source material. Add a match to batch that surface with its colours intact or remove it to retain the original body. */
+    UPROPERTY(Config, EditAnywhere, Category = "Presentation")
+    TMap<TSoftObjectPtr<UMaterialInterface>, TSoftObjectPtr<UMaterialInterface>> PaletteMaterials;
+
+    /** One animation provider per authored species id. Add a compatible track for Mass presentation or remove it to exclude that id from the view. The spawn catalog checks each id. */
+    UPROPERTY(Config, EditAnywhere, Category = "Presentation")
+    TMap<uint8, TSoftObjectPtr<UAnimSequenceTransformProviderData>> SpeciesProviders;
+
+    /** Camera distance in cm at which Mass can take over a new body, between exit and maximum distance. Raise to keep detailed bodies longer or lower to batch sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Distance", meta = (Units = "cm", ClampMin = "0"))
+    float EnterDistance;
+
+    /** Camera distance in cm for returning a visible instance to its near body, from zero to enter distance. Raise for earlier handoff or lower to avoid repeated swaps. */
+    UPROPERTY(Config, EditAnywhere, Category = "Distance", meta = (Units = "cm", ClampMin = "0"))
+    float ExitDistance;
+
+    /** Furthest camera distance in cm for Mass bodies, at least the enter distance. Raise for longer visibility or lower to reduce rendering and replication work. */
+    UPROPERTY(Config, EditAnywhere, Category = "Distance", meta = (Units = "cm", ClampMin = "0"))
+    float MaxDistance;
+
+    /** Modular bodies per viewer, zero to the view row limit. Raise to batch more equipped NPCs or lower to leave more in their detailed representation. Zero disables this view. */
+    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "0"))
+    int32 MaxModularInstancesPerView;
+
+    /** Species bodies per viewer, zero to the view row limit. Raise to batch more tracked species or lower to reduce instance uploads. Zero disables this view. */
+    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "0"))
+    int32 MaxSpeciesInstancesPerView;
+
+    /** Rows per connection and representation, zero or more. Raise to allow larger view budgets and client acknowledgements or lower to cap server processing per update. */
+    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "0"))
+    int32 MaxViewRows;
+
+    /** Idle NPCs the server may retain per representation, zero to the retention row limit. Raise to avoid rebuilding bodies or lower to conserve memory. Zero stops retention. */
+    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "0"))
+    int32 MaxRetainedPerView;
+
+    /** Server retention ceiling in rows per representation, zero or more. Raise for larger memory budgets or lower to restrict how many idle NPCs each view can hold. */
+    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "0"))
+    int32 MaxRetentionRows;
+
+    /** NPC facing during movement. Enable movement-driven turning to save transform writes and raise or lower the yaw rate to adjust response speed. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Movement")
+    FMythicAgentRotationConfig NPCRotation;
+
+    /** NPC floor queries. Enable continuous checks for immediate stationary updates or disable to save idle sweeps. Player movement is independent. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Movement")
+    FMythicAgentFloorConfig NPCFloor;
+
+    FMythicPopulationView ModularView() const { return View(MaxModularInstancesPerView); }
+    FMythicPopulationView SpeciesView() const { return View(MaxSpeciesInstancesPerView); }
+    int32 RetainedLimit() const { return FMath::Clamp(MaxRetainedPerView, 0, FMath::Max(0, MaxRetentionRows)); }
+    bool AcceptsViewRows(int32 Count) const { return Count >= 0 && Count <= MaxViewRows; }
+
+private:
+    FMythicPopulationView View(int32 Requested) const {
+        return {FMath::Square(EnterDistance), FMath::Square(ExitDistance), FMath::Square(MaxDistance),
+            FMath::Clamp(Requested, 0, FMath::Max(0, MaxViewRows))};
+    }
+};

@@ -8,7 +8,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameplayEffect.h"
 #include "Player/MythicCharacter_Player.h"
-#include "Settings/MythicAgentDetailSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "UObject/UnrealType.h"
 #include "World/Survival/MythicSurvivalComponent.h"
 
@@ -23,30 +23,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAgentRotationRateTest,
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
 bool FMythicAgentRotationRateTest::RunTest(const FString &Parameters) {
-    FMythicAgentRotationConfig Config;
+    const auto &Population = UMythicPopulationSettings::Get();
+    auto Config = Population.NPCRotation;
+    const FRotator Normal = Config.RotationRate();
+    TestEqual(TEXT("authored NPC yaw reaches movement"), static_cast<float>(Normal.Yaw), Config.YawRateDegreesPerSecond);
+    TestEqual(TEXT("pitch stays zero"), static_cast<float>(Normal.Pitch), 0.0f);
+    TestEqual(TEXT("roll stays zero"), static_cast<float>(Normal.Roll), 0.0f);
+    TestTrue(TEXT("the shipped NPC turn rate is positive"), Config.YawRateDegreesPerSecond > 0.f);
+    TestTrue(TEXT("NPCs rotate during movement"), Config.bRotateInMovementComponent);
 
-    Config.YawRateDegreesPerSecond = 640.0f;
-    const FRotator Normal = UMythicAgentDetailSettings::MakeRotationRate(Config);
-    TestEqual(TEXT("Authored yaw reaches the movement component"), static_cast<float>(Normal.Yaw), 640.0f);
-    TestEqual(TEXT("Pitch stays zero"), static_cast<float>(Normal.Pitch), 0.0f);
-    TestEqual(TEXT("Roll stays zero"), static_cast<float>(Normal.Roll), 0.0f);
-
-    Config.YawRateDegreesPerSecond = -50.0f;
-    TestEqual(TEXT("A negative authored rate clamps to zero rather than spinning backwards"),
-              static_cast<float>(UMythicAgentDetailSettings::MakeRotationRate(Config).Yaw), 0.0f);
-
-    Config.YawRateDegreesPerSecond = 100000.0f;
-    TestEqual(TEXT("An absurd authored rate clamps to the ceiling"),
-              static_cast<float>(UMythicAgentDetailSettings::MakeRotationRate(Config).Yaw), 3600.0f);
-
-    const UMythicAgentDetailSettings *Settings = GetDefault<UMythicAgentDetailSettings>();
-    if (TestNotNull(TEXT("Agent detail settings resolve"), Settings)) {
-        TestTrue(TEXT("The shipped default turn rate is usable, not zero"),
-                 Settings->NPCRotation.YawRateDegreesPerSecond > 0.0f);
-        TestTrue(TEXT("The shipped default keeps rotation inside PerformMovement; the controller-write path is rollback only"),
-                 Settings->NPCRotation.bRotateInMovementComponent);
-    }
-
+    Config.YawRateDegreesPerSecond = -Config.MaxYawRateDegreesPerSecond;
+    TestEqual(TEXT("negative yaw clamps to zero"), static_cast<float>(Config.RotationRate().Yaw), 0.f);
+    Config.YawRateDegreesPerSecond = TNumericLimits<float>::Max();
+    TestEqual(TEXT("an excessive turn respects the Population limit"),
+              static_cast<float>(Config.RotationRate().Yaw), Config.MaxYawRateDegreesPerSecond);
     return true;
 }
 
@@ -95,14 +85,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAgentFloorBandTest,
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
 bool FMythicAgentFloorBandTest::RunTest(const FString &Parameters) {
-    const UMythicAgentDetailSettings *Settings = GetDefault<UMythicAgentDetailSettings>();
-    if (!TestNotNull(TEXT("Agent detail settings resolve"), Settings)) {
-        return false;
-    }
-
-    // Letting an idle AI reuse its cached floor is the shipped default; the engine still forces a sweep after a real
-    // move, a teleport, a dynamic base or an invalidated cache.
-    TestFalse(TEXT("AI characters reuse the cached floor by default"), Settings->NPCFloor.bAlwaysCheckFloor);
+    TestFalse(TEXT("idle NPCs reuse the cached floor by default"),
+              UMythicPopulationSettings::Get().NPCFloor.bAlwaysCheckFloor);
 
     // The player must keep the engine's per-frame floor sweep: only AMythicNPCCharacter reads the row.
     const AMythicCharacter_Player *Player = GetDefault<AMythicCharacter_Player>();

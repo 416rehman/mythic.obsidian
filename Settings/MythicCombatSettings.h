@@ -13,6 +13,7 @@
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Combat/MythicCombatThreatAssessment.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
+#include "GAS/Effects/MythicEnemyScaling.h"
 #include "MythicCombatSettings.generated.h"
 
 class UGameplayEffect;
@@ -46,6 +47,22 @@ class MYTHIC_API UMythicCombatSettings : public UDeveloperSettings {
 
 public:
     UMythicCombatSettings();
+
+    /** One scaling row per NPC tier tag. More specific tags override their parent for GAS scaling, kill XP and loot. Removing a row restores the nearest parent or the base values. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "NPC tiers", meta = (Categories = "AI.Tier"))
+    TMap<FGameplayTag, FMythicTierScaling> EnemyTierScaling;
+
+    /** Enable to prefer the perceived attacker with most threat. Disable to prefer the nearest hostile NPC or player. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Threat")
+    bool bThreatTargetingEnabled;
+
+    /** Threat units per point of damage, from zero up. Raise to give damage more weight in NPC targeting or lower to favour other sources of threat. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Threat", meta = (ClampMin = "0.0"))
+    float ThreatPerDamage;
+
+    /** Buildup points lost per world second by each status, from zero up. Raise to require closer hits to trigger a status or lower to let buildup persist. Zero prevents decay. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Status", meta = (ClampMin = "0.0"))
+    float StatusBuildupDecayPerSecond;
 
     virtual FName GetCategoryName() const override { return FName("Game"); }
 

@@ -11,32 +11,24 @@ UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_SCALING_HEALTH);
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_SCALING_DAMAGE);
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_STATE_COMBATSCALING);
 
-struct FMythicTierScaling {
-    float HealthMult = 1.0f;
-    float DamageMult = 1.0f;
-    float XpMult = 1.0f;
-    int32 ItemLevelBonus = 0;
-};
-
-/** One authored row of the enemy tier ladder. Lives in project settings so a designer owns the numbers. */
 USTRUCT(BlueprintType)
-struct MYTHIC_API FMythicEnemyTierScaling {
+struct MYTHIC_API FMythicTierScaling {
     GENERATED_BODY()
 
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, meta = (Categories = "AI.Tier"))
-    FGameplayTag Tier;
+    /** Multiplier above zero for an NPC's GAS maximum health. Raising it extends a fight. Lowering it makes the NPC easier to defeat. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0.01"))
+    float HealthMult = 1.0f;
 
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0.01"))
-    float HealthMultiplier = 1.0f;
+    /** Multiplier above zero for damage from this tier. Raise it for harder hits or lower it for more forgiving combat. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0.01"))
+    float DamageMult = 1.0f;
 
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0.01"))
-    float DamageMultiplier = 1.0f;
+    /** Multiplier above zero for the XP granted on a credited kill. Raising it speeds progression and lowering it slows progression. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0.01"))
+    float XpMult = 1.0f;
 
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0.01"))
-    float XpMultiplier = 1.0f;
-
-    /** Added to the world's base item level for anything this tier drops. A tougher kill drops better gear. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0"))
+    /** Whole levels added to the world's base item level, from zero up. Raise for stronger drops or lower to stay closer to local gear. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0"))
     int32 ItemLevelBonus = 0;
 };
 

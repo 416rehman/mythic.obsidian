@@ -4,7 +4,7 @@
 #include "GAS/Effects/MythicEnemyScaling.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
 #include "Itemization/Sockets/MythicSocketTypes.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicCombatSettings.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicDropItemLevelTest,
@@ -94,14 +94,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicEnemyTierLadderTest::RunTest(const FString &Parameters) {
-    // The ladder was five rows of magic numbers in a C++ switch, so no designer could retune it. It is
-    // project settings now; assert it ships configured rather than empty, or every tier silently
-    // flattens to 1x and the tier system stops existing.
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    if (!TestNotNull(TEXT("developer settings resolve"), Settings)) {
-        return false;
+    const auto &Scaling = GetDefault<UMythicCombatSettings>()->EnemyTierScaling;
+    const FGameplayTag Shipped[] = {AI_TIER_NORMAL, AI_TIER_SUPERIOR, AI_TIER_ELITE, AI_TIER_CHAMPION, AI_TIER_BOSS};
+    for (const FGameplayTag &Tier : Shipped) {
+        const auto *Row = Scaling.Find(Tier);
+        if (!TestNotNull(*Tier.ToString(), Row)) return false;
+        const auto Resolved = FMythicEnemyScaling::GetTierScaling(Tier);
+        TestTrue(TEXT("each shipped tier scales combat, XP and drops from one positive row"),
+                 Resolved.HealthMult == Row->HealthMult && Resolved.DamageMult == Row->DamageMult
+                     && Resolved.XpMult == Row->XpMult && Resolved.ItemLevelBonus == Row->ItemLevelBonus
+                     && Row->HealthMult > 0.f && Row->DamageMult > 0.f && Row->XpMult > 0.f && Row->ItemLevelBonus >= 0);
     }
-    TestEqual(TEXT("all five tiers are authored"), Settings->EnemyTierScaling.Num(), 5);
 
     const FMythicTierScaling Normal = FMythicEnemyScaling::GetTierScaling(AI_TIER_NORMAL);
     const FMythicTierScaling Boss = FMythicEnemyScaling::GetTierScaling(AI_TIER_BOSS);

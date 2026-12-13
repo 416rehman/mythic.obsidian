@@ -18,7 +18,6 @@
 #include "World/Hunting/MythicSpoorRules.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
 #include "World/Trading/MythicTradingConfig.h"
-#include "GAS/Effects/MythicEnemyScaling.h"
 #include "MythicDeveloperSettings.generated.h"
 
 class UMythicAbilityTagRelationshipMapping;
@@ -219,17 +218,6 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float DeathProficiencyPenaltyFraction = 0.0f;
 
-    /**
-     * Per-tier enemy scaling, and the item level bonus a kill of that tier adds to the world's base.
-     *
-     * These five rows were a switch of magic numbers in C++, which meant no designer could retune the
-     * tier ladder and nothing could grant a tier a better drop. Seeded with the values that switch used,
-     * so leaving this untouched behaves exactly as before.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Combat")
-    TArray<FMythicEnemyTierScaling> EnemyTierScaling;
-
-
     /** Global loot table consulted by loot rewards when an item has no more specific table. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Loot")
     TSoftObjectPtr<UMythicLootTable> GlobalLootTable;
@@ -357,28 +345,6 @@ public:
      *  (a 0 fraction would re-allow sprinting the instant stamina leaves 0, flickering the bonus every regen tick). */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Stamina", meta = (ClampMin = "0.05", ClampMax = "1.0"))
     float SprintRecoverStaminaFraction = 0.2f;
-
-    /**
-     * Aggro/threat targeting. When FALSE (default), an NPC targets the geometrically CLOSEST perceived hostile (today's
-     * behaviour). When TRUE, each NPC accrues per-attacker threat (damage dealt to it) and targets the HIGHEST-threat
-     * perceived hostile instead — letting a tank hold aggro off the squishy players. Falls back to closest when no
-     * perceived candidate has accrued threat, so it degrades gracefully.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Combat")
-    bool bThreatTargetingEnabled = false;
-
-    /** Threat accrued per point of damage dealt to an NPC (the damage→threat multiplier). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Combat", meta = (ClampMin = "0.0"))
-    float ThreatPerDamage = 1.0f;
-
-    /**
-     * Status-buildup decay rate (Burn/Bleed/Poison/Slow/Freeze/Stun buildup points shed per second). 0 (default) = no
-     * decay — sub-threshold buildup persists indefinitely (today's behaviour). A positive value gives the Souls-like
-     * falloff: scattered hits no longer accumulate status across unrelated encounters; you must SUSTAIN hits to cross
-     * the threshold. Applied server-side in the existing regen tick to every afflicted entity. Recommend ~5-15 to enable.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Combat", meta = (ClampMin = "0.0"))
-    float StatusBuildupDecayPerSecond = 0.0f;
 
     /**
      * Active typed release/season control plane for affix generation. It owns the exact concrete profile closure;
