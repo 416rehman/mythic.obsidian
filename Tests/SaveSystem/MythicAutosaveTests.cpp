@@ -23,6 +23,16 @@ public:
             Test->AddError(TEXT("The authority checkpoint did not settle"));
             return Close();
         }
+        if (Phase == EPhase::WaitingForDeadline) {
+            // Older simulation work must finish before the Clock can release the checkpoint.
+            World->Tick(LEVELTICK_All, 0.f);
+            const float Remaining = Saves->GetAutosaveTimeRemaining();
+            if (Remaining == 0.f) return false;
+            Test->TestEqual(TEXT("one write covers every missed deadline"), Saves->GetInFlightSaveCount(), 1);
+            Test->TestEqual(TEXT("the next deadline starts at dispatch"), Remaining, static_cast<float>(Interval));
+            Phase = EPhase::Writing;
+            return false;
+        }
         if (Saves->GetInFlightSaveCount() || Saves->GetPendingWorldLoadCount()) return false;
 
         if (Phase == EPhase::Writing) {
@@ -39,7 +49,7 @@ public:
                     Saves->LoadWorld(Route);
                     Test->TestTrue(TEXT("restore suspends the deadline"), Saves->GetAutosaveTimeRemaining() < 0.f);
                 } else {
-                    World->Tick(LEVELTICK_All, 0.f);
+                    Phase = EPhase::WaitingForDeadline;
                 }
                 return false;
             }
@@ -74,8 +84,8 @@ public:
     }
 
 private:
-    enum class EPhase : uint8 { Writing, Restart };
-    EPhase Phase = EPhase::Writing;
+    enum class EPhase : uint8 { WaitingForDeadline, Writing, Restart };
+    EPhase Phase = EPhase::WaitingForDeadline;
     FAutomationTestBase *Test;
     TStrongObjectPtr<UGameInstance> Game;
     UWorld *World = nullptr;
@@ -118,12 +128,6 @@ private:
         World->Tick(LEVELTICK_All, 0.f);
         Test->TestEqual(TEXT("a paused skip writes nothing"), Saves->GetInFlightSaveCount(), 0);
         Clock->SetPaused(false);
-        World->Tick(LEVELTICK_All, 0.f);
-        const double NextDue = Clock->GetWorldTime() + Interval;
-        World->Tick(LEVELTICK_All, 0.f);
-        Test->TestEqual(TEXT("unpausing coalesces the missed deadlines"), Saves->GetInFlightSaveCount(), 1);
-        Test->TestEqual(TEXT("the next deadline uses the new Clock epoch"), Saves->GetAutosaveTimeRemaining(),
-                        static_cast<float>(NextDue - Clock->GetWorldTime()));
         return false;
     }
 
