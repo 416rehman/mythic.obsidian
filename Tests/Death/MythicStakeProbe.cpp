@@ -4,6 +4,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
@@ -25,6 +26,12 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 namespace {
+bool CanRecoverStake(const APlayerController &Player) {
+    const APawn *Pawn = Player.GetPawn();
+    const auto *Life = UMythicLifeComponent::FindHealthComponent(Pawn);
+    return Pawn && Life && Pawn->GetController() == &Player && !Life->IsDowned() && !Life->IsDead() && Life->GetHealth() > 0.f;
+}
+
 AMythicPlayerGravestone *FindStakeMarker(UWorld &World) {
     for (TActorIterator<AMythicPlayerGravestone> It(&World); It; ++It) {
         if (IsValid(*It) && !It->IsActorBeingDestroyed()) return *It;
@@ -64,7 +71,8 @@ void FMythicStakeProbe::Observe(APlayerController &Player, const FString &StopFi
         UE_LOG(Myth, Display, TEXT("MythicStakeQA purse player=%d balance=%d stone=%d"),
                PC->PlayerState->GetPlayerId(), Coins, bMarker);
     }
-    if (!bOpened && Stone && Stone->IsActorInRange(PC->GetPawn()) && IFileManager::Get().FileExists(*(StopFile + TEXT(".open")))) {
+    if (!bOpened && Stone && Stone->IsActorInRange(PC->GetPawn()) && CanRecoverStake(*PC)
+        && IFileManager::Get().FileExists(*(StopFile + TEXT(".open")))) {
         bOpened = true;
         UE_LOG(Myth, Display, TEXT("MythicStakeQA opening player=%d"), PC->PlayerState->GetPlayerId());
         // Both requests must leave before the first reply arrives.
@@ -74,6 +82,7 @@ void FMythicStakeProbe::Observe(APlayerController &Player, const FString &StopFi
 }
 
 bool FMythicStakeProbe::Poll(UWorld &World, TConstArrayView<APlayerController *> Players, const FString &StopFile) {
+    if (!Started()) Start = FPlatformTime::Seconds();
     const auto Finish = [&](bool Passed) {
         UE_LOG(Myth, Display, TEXT("MythicStakeQA authority dedicated=%d phase=%d passed=%d elapsed_ms=%.3f"),
                World.IsNetMode(NM_DedicatedServer), int32(Phase), Passed, (FPlatformTime::Seconds() - Start) * 1000.);
@@ -91,10 +100,17 @@ bool FMythicStakeProbe::Poll(UWorld &World, TConstArrayView<APlayerController *>
         if (Player->IsLocalPlayerController()) continue;
         auto *PC = Cast<AMythicPlayerController>(Player);
         if (!PC || !Party->IsReadyController(PC)) continue;
+        if (!CanRecoverStake(*PC)) {
+            UE_LOG(Myth, Display, TEXT("MythicStakeQA incapacitated player=%d pawn=%s phase=%d"),
+                PC->PlayerState->GetPlayerId(), *GetNameSafe(PC->GetPawn()), int32(Phase));
+            return Finish(false);
+        }
         if (PC->PlayerState->GetPlayerId() == HelperId || (Phase == EPhase::Begin && Owner)) Helper = PC;
         else Owner = PC;
     }
     auto *Stone = FindStakeMarker(World);
+    // The owner disconnects once. Losing a required pawn cannot count as a successful interaction.
+    if (Started() && (!Helper || (!Owner && Phase != EPhase::Disconnect && Phase != EPhase::Rejoin))) return Finish(false);
     if (Phase == EPhase::Disconnect && Helper && !Owner && !Stone) {
         Phase = EPhase::Rejoin;
         UE_LOG(Myth, Display, TEXT("MythicStakeQA offline"));
@@ -112,7 +128,6 @@ bool FMythicStakeProbe::Poll(UWorld &World, TConstArrayView<APlayerController *>
     };
 
     if (Phase == EPhase::Begin) {
-        Start = FPlatformTime::Seconds();
         Identity = Player->GetPersistentEntityId();
         HelperId = Helper->PlayerState->GetPlayerId();
         HelperBalance = Helper->GetCarriedCurrency();

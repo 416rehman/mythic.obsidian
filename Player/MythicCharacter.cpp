@@ -429,6 +429,9 @@ void AMythicCharacter::PossessedBy(AController *NewController) {
 }
 
 void AMythicCharacter::UnPossessed() {
+    if (HasAuthority() && SpawnGrounding.Revision && !SpawnGrounding.bPending) {
+        UE_LOG(Myth, Log, TEXT("SpawnGrounding: %s released revision=%u"), *GetNameSafe(this), SpawnGrounding.Revision);
+    }
     if (Arrival) {
         if (HasAuthority()) {
             SpawnGrounding.bPending = false;

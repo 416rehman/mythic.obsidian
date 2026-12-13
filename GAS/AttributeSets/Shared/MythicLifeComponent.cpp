@@ -44,6 +44,10 @@
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/MythicGameplayEffectContext.h"
 
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+#include "Tests/Combat/MythicCombatAttribution.h"
+#endif
+
 
 UMythicLifeComponent::UMythicLifeComponent(const FObjectInitializer &ObjectInitializer)
     : Super(ObjectInitializer) {
@@ -344,6 +348,9 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
         }
     }
 
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    MythicCombatQA::RecordLife(AbilitySystemComponent.Get(), TEXT("downed"), Killer);
+#endif
     UE_LOG(Myth, Log, TEXT("LifeComponent: %s is DOWNED (co-op)."), *GetNameSafe(Owner));
     OnDownedNative.Broadcast(Owner);
     OnDowned.Broadcast(Owner);
@@ -374,6 +381,9 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
             if (AbilitySystemComponent) {
                 SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, false);
             }
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+            MythicCombatQA::RecordLife(AbilitySystemComponent.Get(), TEXT("bleedout"), DownedKiller.Get());
+#endif
             StartDeath(DownedKiller.Get());
         }), BleedOut,false);
     }
@@ -621,6 +631,9 @@ bool UMythicLifeComponent::IsKillCreditedToOther(const AActor *Victim, const AAc
 
 void UMythicLifeComponent::StartDeath(AActor *Killer) {
     if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || IsDead()) return;
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    MythicCombatQA::RecordLife(AbilitySystemComponent.Get(), TEXT("terminal"), Killer);
+#endif
     FMythicDeathRecord::Resolve(*this, Killer);
 }
 

@@ -5,6 +5,10 @@
 #include "ProfilingDebugging/CountersTrace.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GAS/MythicGameplayEffectContext.h"
+
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+#include "Tests/Combat/MythicCombatAttribution.h"
+#endif
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -375,6 +379,10 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
             MythicCtx->ResolvedDamage.ShieldAbsorbed = ShieldAbsorbed;
             MythicCtx->ResolvedDamage.bKilled = bKilledThisApplication;
         }
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+        MythicCombatQA::RecordLife(ASC, TEXT("settled"), Source, &Data, HealthBeforeDamage,
+                                   AppliedHealthDamage, ShieldAbsorbed, bKilledThisApplication, bDirectHealth);
+#endif
         RecordAcceptedDamage(HealthBeforeDamage, DamageDone, AppliedHealthDamage, bKilledThisApplication, bPeriodic,
             bDirectHealth, Source, Victim, MythicCtx, Life, bCountStrike);
         if (!bDirectHealth) {
