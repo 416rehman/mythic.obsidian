@@ -1,6 +1,11 @@
 #include "SavedWorldActor.h"
+#include "Settings/MythicPersistenceSettings.h"
 #include "MythicSaveableActor.h"
-#include "Kismet/GameplayStatics.h"
+#include "Engine/GameInstance.h"
+#include "GameFramework/GameStateBase.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "WorldPartition/ActorInstanceGuids.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "EngineUtils.h"
 #include "Engine/Level.h"
@@ -8,78 +13,49 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 
+FSerializedWorldActorHelper::FSerializedWorldActorHelper() = default;
+FSerializedWorldActorHelper::~FSerializedWorldActorHelper() = default;
+
+FMythicEntityId IMythicSaveableActor::GetSaveableActorId() const {
+    check(IsInGameThread());
+    const auto *Actor = Cast<AActor>(this);
+    if (!IsValid(Actor) || Actor->IsTemplate() || !Actor->HasAuthority() || Actor->GetNetMode() == NM_Client) return {};
+
+    if (Actor->HasAnyFlags(RF_WasLoaded)) {
+        return FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld,
+                                                  FActorInstanceGuid::GetActorInstanceGuid(*Actor));
+    }
+    if (!RuntimeSaveGuid.IsValid()) RuntimeSaveGuid = FGuid::NewGuid();
+    return FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::Runtime, RuntimeSaveGuid);
+}
+
 namespace SavedWorldActorPrivate {
-/** FString keys match case-insensitively by default; a saved actor identity is exact. */
-struct FSavedActorIdMapKeyFuncs : TDefaultMapKeyFuncs<FString, AActor *, false> {
-    static bool Matches(KeyInitType Left, KeyInitType Right) {
-        return Left.Equals(Right, ESearchCase::CaseSensitive);
-    }
-
-    static uint32 GetKeyHash(KeyInitType Key) {
-        return FCrc::StrCrc32<TCHAR>(*Key);
-    }
-};
-
-struct FSavedActorIdSetKeyFuncs : DefaultKeyFuncs<FString, false> {
-    static bool Matches(KeyInitType Left, KeyInitType Right) {
-        return Left.Equals(Right, ESearchCase::CaseSensitive);
-    }
-
-    static uint32 GetKeyHash(KeyInitType Key) {
-        return FCrc::StrCrc32<TCHAR>(*Key);
-    }
-};
-
-using FSavedActorIdMap = TMap<FString, AActor *, FDefaultSetAllocator, FSavedActorIdMapKeyFuncs>;
-using FSavedActorIdSet = TSet<FString, FSavedActorIdSetKeyFuncs>;
-
-void BuildLiveSaveableActorIndex(UWorld *World, FSavedActorIdMap &OutActorsById, FSavedActorIdSet &OutAmbiguousIds) {
-    for (TActorIterator<AActor> It(World); It; ++It) {
-        AActor *Actor = *It;
-        if (!Actor) {
-            continue;
-        }
-
-        IMythicSaveableActor *Saveable = Cast<IMythicSaveableActor>(Actor);
-        if (!Saveable) {
-            continue;
-        }
-
-        const FString ActorId = Saveable->GetSaveableActorId();
-        if (OutActorsById.Contains(ActorId)) {
-            OutAmbiguousIds.Add(ActorId);
-            continue;
-        }
-        OutActorsById.Add(ActorId, Actor);
-    }
+bool CanRestore(const UWorld *World) {
+    check(IsInGameThread());
+    return IsValid(World) && !World->bIsTearingDown && World->GetNetMode() != NM_Client;
 }
-
-void ApplyRecordToActor(AActor &Actor, IMythicSaveableActor &Saveable, const FSerializedWorldActorData &Record) {
-    FMemoryReader MemReader(Record.ByteData);
-    FObjectAndNameAsStringProxyArchive Ar(MemReader, true);
-    Ar.ArIsSaveGame = true;
-    Actor.Serialize(Ar);
-
-    Saveable.DeserializeCustomData(Record.CustomData);
-}
-
-bool ValidateRecordBounds(const FSerializedWorldActorData &Record, const FString &ClassPath,
+bool ValidateRecordBounds(const UMythicPersistenceSettings &Limits, const FSerializedWorldActorData &Record,
+                          const FString &ClassPath,
                           int64 &InOutTotalPayloadBytes, FName &OutDiagnosticCode) {
-    if (Record.ActorId.IsEmpty()
-        || Record.ActorId.Len() > FSerializedWorldActorHelper::AbsoluteMaximumStableIdCharacters) {
+    if (!Record.ActorId.IsValid() || (!Record.IsRuntime()
+        && Record.ActorId.GetDomain() != EMythicEntityDomain::AuthoredWorld)) {
         OutDiagnosticCode = TEXT("InvalidSavedWorldActorId");
         return false;
     }
+    if (Record.Transform.ContainsNaN()) {
+        OutDiagnosticCode = TEXT("InvalidSavedWorldActorTransform");
+        return false;
+    }
     if (ClassPath.IsEmpty()
-        || ClassPath.Len() > FSerializedWorldActorHelper::AbsoluteMaximumClassPathCharacters) {
+        || ClassPath.Len() > Limits.MaxActorClassCharacters) {
         OutDiagnosticCode = TEXT("InvalidSavedWorldActorClassPath");
         return false;
     }
-    if (Record.ByteData.Num() > FSerializedWorldActorHelper::AbsoluteMaximumActorArchiveBytes) {
+    if (Record.ByteData.Num() > Limits.MaxActorArchiveBytes) {
         OutDiagnosticCode = TEXT("SavedWorldActorArchiveCapacityExceeded");
         return false;
     }
-    if (Record.CustomData.Num() > FSerializedWorldActorHelper::AbsoluteMaximumActorCustomDataBytes) {
+    if (Record.CustomData.Num() > Limits.MaxActorCustomBytes) {
         OutDiagnosticCode = TEXT("SavedWorldActorCustomDataCapacityExceeded");
         return false;
     }
@@ -87,7 +63,7 @@ bool ValidateRecordBounds(const FSerializedWorldActorData &Record, const FString
     const int64 RecordPayloadBytes = static_cast<int64>(Record.ByteData.Num())
         + static_cast<int64>(Record.CustomData.Num());
     if (RecordPayloadBytes
-        > FSerializedWorldActorHelper::AbsoluteMaximumTotalPayloadBytes - InOutTotalPayloadBytes) {
+        > Limits.MaxWorldActorBytes - InOutTotalPayloadBytes) {
         OutDiagnosticCode = TEXT("SavedWorldActorPayloadCapacityExceeded");
         return false;
     }
@@ -97,8 +73,7 @@ bool ValidateRecordBounds(const FSerializedWorldActorData &Record, const FString
     return true;
 }
 
-bool ValidateRuntimeSpawnClass(const FSoftClassPath &ActorClassPath, FName &OutDiagnosticCode) {
-    UClass *ActorClass = ActorClassPath.TryLoadClass<AActor>();
+bool ValidateRuntimeSpawnClass(UClass *ActorClass, FName &OutDiagnosticCode) {
     if (!ActorClass) {
         OutDiagnosticCode = TEXT("UnresolvedSavedWorldActorClass");
         return false;
@@ -122,57 +97,6 @@ bool ValidateRuntimeSpawnClass(const FSoftClassPath &ActorClassPath, FName &OutD
     return true;
 }
 
-bool PreflightSavedActorDomain(const TArray<FSerializedWorldActorData> &InActors,
-                               const FSavedActorIdMap &LiveActorsById, const FSavedActorIdSet &AmbiguousLiveIds,
-                               FName &OutDiagnosticCode) {
-    if (InActors.Num() > FSerializedWorldActorHelper::AbsoluteMaximumActorRecords) {
-        OutDiagnosticCode = TEXT("SavedWorldActorCapacityExceeded");
-        return false;
-    }
-
-    FSavedActorIdSet RecordIds;
-    RecordIds.Reserve(InActors.Num());
-    FSavedActorIdSet ValidatedRuntimeClassPaths;
-    int64 TotalPayloadBytes = 0;
-
-    for (const FSerializedWorldActorData &Record : InActors) {
-        const FString ClassPath = Record.ActorClass.ToString();
-        if (!ValidateRecordBounds(Record, ClassPath, TotalPayloadBytes, OutDiagnosticCode)) {
-            return false;
-        }
-        if (RecordIds.Contains(Record.ActorId)) {
-            OutDiagnosticCode = TEXT("DuplicateSavedWorldActorId");
-            return false;
-        }
-        RecordIds.Add(Record.ActorId);
-        if (AmbiguousLiveIds.Contains(Record.ActorId)) {
-            OutDiagnosticCode = TEXT("AmbiguousLiveSavedWorldActorId");
-            return false;
-        }
-
-        if (!Record.bWasRuntimeSpawned) {
-            continue;
-        }
-
-        if (Record.Transform.ContainsNaN()) {
-            OutDiagnosticCode = TEXT("InvalidSavedWorldActorTransform");
-            return false;
-        }
-        if (LiveActorsById.Contains(Record.ActorId)) {
-            continue;
-        }
-        if (ValidatedRuntimeClassPaths.Contains(ClassPath)) {
-            continue;
-        }
-        if (!ValidateRuntimeSpawnClass(Record.ActorClass, OutDiagnosticCode)) {
-            return false;
-        }
-        ValidatedRuntimeClassPaths.Add(ClassPath);
-    }
-
-    OutDiagnosticCode = NAME_None;
-    return true;
-}
 } // namespace SavedWorldActorPrivate
 
 bool FSerializedWorldActorHelper::SerializeAll(UWorld *World,
@@ -180,13 +104,14 @@ bool FSerializedWorldActorHelper::SerializeAll(UWorld *World,
                                                TArray<FSerializedWorldActorData> &OutActors) {
     OutActors.Empty();
 
-    if (!World) {
+    if (!SavedWorldActorPrivate::CanRestore(World)) {
         UE_LOG(MythSaveLoad, Error, TEXT("SerializeAll: rejected because the world is unavailable"));
         return false;
     }
 
+    const auto &Limits = UMythicPersistenceSettings::Get();
     TArray<FSerializedWorldActorData> CapturedActors;
-    SavedWorldActorPrivate::FSavedActorIdSet CapturedIds;
+    TSet<FMythicEntityId> CapturedIds;
     int64 TotalPayloadBytes = 0;
 
     for (TActorIterator<AActor> It(World); It; ++It) {
@@ -200,9 +125,9 @@ bool FSerializedWorldActorHelper::SerializeAll(UWorld *World,
             continue;
         }
 
-        if (CapturedActors.Num() >= AbsoluteMaximumActorRecords) {
+        if (CapturedActors.Num() >= Limits.MaxWorldActors) {
             UE_LOG(MythSaveLoad, Error, TEXT("SerializeAll: rejected at %s because the world exceeds the %d saveable actor bound"),
-                   *Actor->GetName(), AbsoluteMaximumActorRecords);
+                   *Actor->GetName(), Limits.MaxWorldActors);
             return false;
         }
 
@@ -211,32 +136,33 @@ bool FSerializedWorldActorHelper::SerializeAll(UWorld *World,
         ActorData.ActorClass = FSoftClassPath(Actor->GetClass());
         ActorData.Transform = Actor->GetTransform();
 
-        ActorData.bWasRuntimeSpawned = !Actor->HasAnyFlags(RF_WasLoaded);
-
         FMemoryWriter MemWriter(ActorData.ByteData);
         FObjectAndNameAsStringProxyArchive Ar(MemWriter, true);
         Ar.ArIsSaveGame = true;
         Actor->Serialize(Ar);
 
         Saveable->SerializeCustomData(ActorData.CustomData);
-
+        if (Ar.IsError() || (Actor->IsA<AMythicWorldItem>() && ActorData.CustomData.IsEmpty())) {
+            UE_LOG(MythSaveLoad, Error, TEXT("SerializeAll rejected an incomplete actor capture for %s"), *Actor->GetName());
+            return false;
+        }
         const FString ClassPath = ActorData.ActorClass.ToString();
         FName DiagnosticCode = NAME_None;
-        if (!SavedWorldActorPrivate::ValidateRecordBounds(ActorData, ClassPath, TotalPayloadBytes, DiagnosticCode)) {
+        if (!SavedWorldActorPrivate::ValidateRecordBounds(Limits, ActorData, ClassPath, TotalPayloadBytes, DiagnosticCode)) {
             UE_LOG(MythSaveLoad, Error, TEXT("SerializeAll: rejected %s [%s] (%s)"),
                    *Actor->GetName(), *ClassPath, *DiagnosticCode.ToString());
             return false;
         }
         if (CapturedIds.Contains(ActorData.ActorId)) {
             UE_LOG(MythSaveLoad, Error, TEXT("SerializeAll: rejected %s because another live saveable actor already claims id %s"),
-                   *Actor->GetName(), *ActorData.ActorId);
+                   *Actor->GetName(), *ActorData.ActorId.ToDebugString());
             return false;
         }
         CapturedIds.Add(ActorData.ActorId);
 
         UE_LOG(MythSaveLoad, Verbose, TEXT("SerializeAll: captured %s (class %s, runtime %s, archive %d, custom %d)"),
-               *ActorData.ActorId, *ClassPath,
-               ActorData.bWasRuntimeSpawned ? TEXT("true") : TEXT("false"),
+               *ActorData.ActorId.ToDebugString(), *ClassPath,
+               ActorData.IsRuntime() ? TEXT("true") : TEXT("false"),
                ActorData.ByteData.Num(), ActorData.CustomData.Num());
 
         CapturedActors.Add(MoveTemp(ActorData));
@@ -244,20 +170,20 @@ bool FSerializedWorldActorHelper::SerializeAll(UWorld *World,
 
     int32 CarriedForward = 0;
     for (const FSerializedWorldActorData &Deferred : CarryForwardPlaced) {
-        if (Deferred.bWasRuntimeSpawned || CapturedIds.Contains(Deferred.ActorId)) {
+        if (Deferred.IsRuntime() || CapturedIds.Contains(Deferred.ActorId)) {
             continue;
         }
-        if (CapturedActors.Num() >= AbsoluteMaximumActorRecords) {
+        if (CapturedActors.Num() >= Limits.MaxWorldActors) {
             UE_LOG(MythSaveLoad, Error, TEXT("SerializeAll: rejected because carrying %s forward exceeds the %d saveable actor bound"),
-                   *Deferred.ActorId, AbsoluteMaximumActorRecords);
+                   *Deferred.ActorId.ToDebugString(), Limits.MaxWorldActors);
             return false;
         }
 
         const FString ClassPath = Deferred.ActorClass.ToString();
         FName DiagnosticCode = NAME_None;
-        if (!SavedWorldActorPrivate::ValidateRecordBounds(Deferred, ClassPath, TotalPayloadBytes, DiagnosticCode)) {
+        if (!SavedWorldActorPrivate::ValidateRecordBounds(Limits, Deferred, ClassPath, TotalPayloadBytes, DiagnosticCode)) {
             UE_LOG(MythSaveLoad, Error, TEXT("SerializeAll: rejected carried-forward %s [%s] (%s)"),
-                   *Deferred.ActorId, *ClassPath, *DiagnosticCode.ToString());
+                   *Deferred.ActorId.ToDebugString(), *ClassPath, *DiagnosticCode.ToString());
             return false;
         }
         CapturedIds.Add(Deferred.ActorId);
@@ -272,165 +198,209 @@ bool FSerializedWorldActorHelper::SerializeAll(UWorld *World,
     return true;
 }
 
+bool FSerializedWorldActorHelper::StageItem(FPreparedActor &Row, UObject &Outer, FName &Diagnostic) {
+    return AMythicWorldItem::StageSavedItem(Outer, Row.Record->ActorId, Row.Record->CustomData, Row.Item,
+                                            Row.Recipient, Row.PublicAt, Row.bAutoPickup, Diagnostic);
+}
+
 bool FSerializedWorldActorHelper::PreflightDeserialize(UWorld *World, const TArray<FSerializedWorldActorData> &InActors,
                                                        FName &OutDiagnosticCode) {
-    if (!World || World->bIsTearingDown) {
+    PreparedWorld.Reset();
+    PreparedActors.Reset();
+    Orphans.Reset();
+    SpawnClasses.Reset();
+    if (!SavedWorldActorPrivate::CanRestore(World)) {
         OutDiagnosticCode = TEXT("SavedWorldActorWorldUnavailable");
         return false;
     }
-
-    SavedWorldActorPrivate::FSavedActorIdMap LiveActorsById;
-    SavedWorldActorPrivate::FSavedActorIdSet AmbiguousLiveIds;
-    SavedWorldActorPrivate::BuildLiveSaveableActorIndex(World, LiveActorsById, AmbiguousLiveIds);
-
-    return SavedWorldActorPrivate::PreflightSavedActorDomain(InActors, LiveActorsById, AmbiguousLiveIds, OutDiagnosticCode);
-}
-
-bool FSerializedWorldActorHelper::DeserializeAll(UWorld *World, const TArray<FSerializedWorldActorData> &InActors,
-                                                 TArray<FSerializedWorldActorData> &OutDeferredPlaced) {
-    OutDeferredPlaced.Reset();
-
-    if (!World || World->bIsTearingDown) {
-        UE_LOG(MythSaveLoad, Error, TEXT("DeserializeAll: rejected because the world is unavailable"));
+    const auto &Limits = UMythicPersistenceSettings::Get();
+    if (InActors.Num() > Limits.MaxWorldActors) {
+        OutDiagnosticCode = TEXT("SavedWorldActorCapacityExceeded");
         return false;
     }
 
-    SavedWorldActorPrivate::FSavedActorIdMap LiveActorsById;
-    SavedWorldActorPrivate::FSavedActorIdSet AmbiguousLiveIds;
-    SavedWorldActorPrivate::BuildLiveSaveableActorIndex(World, LiveActorsById, AmbiguousLiveIds);
-
-    FName DiagnosticCode = NAME_None;
-    if (!SavedWorldActorPrivate::PreflightSavedActorDomain(InActors, LiveActorsById, AmbiguousLiveIds, DiagnosticCode)) {
-        UE_LOG(MythSaveLoad, Error, TEXT("DeserializeAll: rejected %d saved actor records before any mutation (%s)"),
-               InActors.Num(), *DiagnosticCode.ToString());
-        return false;
+    TMap<FMythicEntityId, AActor *> Live;
+    Live.Reserve(InActors.Num());
+    for (TActorIterator<AActor> It(World); It; ++It) {
+        auto *Saveable = Cast<IMythicSaveableActor>(*It);
+        if (!Saveable) continue;
+        const FMythicEntityId Key = Saveable->GetSaveableActorId();
+        if (!Key.IsValid() || Live.Contains(Key)) {
+            OutDiagnosticCode = TEXT("AmbiguousLiveSavedWorldActorId");
+            return false;
+        }
+        // Reserve even a leased body's key so saved rows cannot adopt or replace its inventory.
+        Live.Add(Key, *It);
     }
 
-    TSet<AActor *> SpawnedThisLoad;
-    SavedWorldActorPrivate::FSavedActorIdSet SavedIds;
-    SavedIds.Reserve(InActors.Num());
-
-    for (const FSerializedWorldActorData &Data : InActors) {
-        SavedIds.Add(Data.ActorId);
-
-        AActor *TargetActor = LiveActorsById.FindRef(Data.ActorId);
-        if (!TargetActor && !Data.bWasRuntimeSpawned) {
-            OutDeferredPlaced.Add(Data);
-            UE_LOG(MythSaveLoad, Verbose, TEXT("DeserializeAll: deferred placed actor %s until its cell streams in"),
-                   *Data.ActorId);
-            continue;
+    int32 Drops = 0;
+    int64 Bytes = 0;
+    TSet<FMythicEntityId> Keys;
+    Keys.Reserve(InActors.Num());
+    PreparedActors.Reserve(InActors.Num());
+    for (const auto &Data : InActors) {
+        if (!SavedWorldActorPrivate::ValidateRecordBounds(Limits, Data, Data.ActorClass.ToString(), Bytes, OutDiagnosticCode)) {
+            return false;
         }
-
-        if (!TargetActor) {
-            UClass *ActorClass = Data.ActorClass.TryLoadClass<AActor>();
-            if (!ActorClass) {
-                UE_LOG(MythSaveLoad, Fatal, TEXT("DeserializeAll: preflighted class %s for %s stopped resolving after restore began"),
-                       *Data.ActorClass.ToString(), *Data.ActorId);
-                return false;
-            }
-
-            FActorSpawnParameters Params;
-            Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-
-            TargetActor = World->SpawnActor<AActor>(ActorClass, Data.Transform, Params);
-            if (!TargetActor) {
-                UE_LOG(MythSaveLoad, Fatal, TEXT("DeserializeAll: preflighted runtime actor %s [%s] failed to spawn"),
-                       *Data.ActorId, *Data.ActorClass.ToString());
-                return false;
-            }
-            SpawnedThisLoad.Add(TargetActor);
-
-            UE_LOG(MythSaveLoad, Verbose, TEXT("DeserializeAll: spawned runtime actor %s at %s"),
-                   *Data.ActorClass.ToString(), *Data.Transform.GetLocation().ToString());
-        }
-
-        IMythicSaveableActor *Saveable = Cast<IMythicSaveableActor>(TargetActor);
-        if (!Saveable) {
-            UE_LOG(MythSaveLoad, Fatal, TEXT("DeserializeAll: restore target for %s does not implement the saveable interface"),
-                   *Data.ActorId);
+        bool bDuplicate = false;
+        Keys.Add(Data.ActorId, &bDuplicate);
+        if (bDuplicate) {
+            OutDiagnosticCode = TEXT("DuplicateSavedWorldActorId");
             return false;
         }
 
-        SavedWorldActorPrivate::ApplyRecordToActor(*TargetActor, *Saveable, Data);
-
-        UE_LOG(MythSaveLoad, Verbose, TEXT("DeserializeAll: restored %s (custom %d bytes)"),
-               *Data.ActorId, Data.CustomData.Num());
-    }
-
-    TArray<AActor *> ToDestroy;
-    for (TActorIterator<AActor> It(World); It; ++It) {
-        AActor *Actor = *It;
-        if (!Actor) {
+        auto &Row = PreparedActors.AddDefaulted_GetRef();
+        Row.Record = &Data;
+        AActor *Actor = Live.FindRef(Data.ActorId);
+        UClass *ActorClass = nullptr;
+        if (Actor) {
+            if (!CastChecked<IMythicSaveableActor>(Actor)->ShouldCaptureWorldActor()
+                || Data.ActorClass != FSoftClassPath(Actor->GetClass())) {
+                OutDiagnosticCode = TEXT("SavedWorldActorTargetMismatch");
+                return false;
+            }
+            Row.Live = Actor;
+            ActorClass = Actor->GetClass();
+        } else if (Data.IsRuntime()) {
+            auto &Class = SpawnClasses.FindOrAdd(Data.ActorClass);
+            if (!Class.IsValid()) {
+                Class.Reset(Data.ActorClass.TryLoadClass<AActor>());
+                if (!SavedWorldActorPrivate::ValidateRuntimeSpawnClass(Class.Get(), OutDiagnosticCode)) return false;
+            }
+            ActorClass = Class.Get();
+            Row.SpawnClass = ActorClass;
+        } else {
             continue;
         }
-        IMythicSaveableActor *Saveable = Cast<IMythicSaveableActor>(Actor);
-        if (!Saveable) {
-            continue;
-        }
-        const bool bIsRuntimeSpawned = !Actor->HasAnyFlags(RF_WasLoaded);
-        const bool bSpawnedThisLoad = SpawnedThisLoad.Contains(Actor);
-        const bool bPresentInSave = SavedIds.Contains(Saveable->GetSaveableActorId());
-        if (ShouldDestroyOnReconcile(bIsRuntimeSpawned, bSpawnedThisLoad, bPresentInSave)) {
-            ToDestroy.Add(Actor);
+
+        if (ActorClass->IsChildOf(AMythicWorldItem::StaticClass())) {
+            AActor *Outer = Actor ? Actor : World->GetGameState();
+            if (!Outer) {
+                OutDiagnosticCode = TEXT("WorldItemOwnerUnavailable");
+                return false;
+            }
+            if (!StageItem(Row, *Outer, OutDiagnosticCode)) return false;
+            if (Data.IsRuntime()) {
+                ++Drops;
+                if (auto *Drop = Cast<AMythicWorldItem>(Actor); Drop && Drop->RecipientId != Row.Recipient) {
+                    // A formerly public channel cannot be trusted to become owner-only in place.
+                    Orphans.Add(Drop);
+                    Row.Live.Reset();
+                    Row.SpawnClass = ActorClass;
+                }
+            }
         }
     }
-    for (AActor *Actor : ToDestroy) {
-        UE_LOG(MythSaveLoad, Verbose, TEXT("DeserializeAll: destroying stale runtime actor %s (absent from save)"), *Actor->GetName());
-        Actor->Destroy();
+    if (Drops > 0) {
+        auto *Loot = UGameInstance::GetSubsystem<UMythicLootManagerSubsystem>(World->GetGameInstance());
+        if (!Loot || !Loot->CanRestoreDrops(Drops)) {
+            OutDiagnosticCode = TEXT("SavedWorldItemCapacityExceeded");
+            return false;
+        }
     }
 
-    UE_LOG(MythSaveLoad, Log, TEXT("DeserializeAll: restored %d saved actors, spawned %d, deferred %d placed, destroyed %d stale runtime actors"),
-           InActors.Num() - OutDeferredPlaced.Num(), SpawnedThisLoad.Num(), OutDeferredPlaced.Num(), ToDestroy.Num());
+    for (const auto &Entry : Live) {
+        // Leased bodies do not save their contents. They must still retire before LivingWorld reinstalls its inventory.
+        if (Entry.Key.GetDomain() == EMythicEntityDomain::Runtime && !Keys.Contains(Entry.Key)) {
+            Orphans.Add(Entry.Value);
+        }
+    }
+    PreparedWorld = World;
+    OutDiagnosticCode = NAME_None;
+    return true;
+}
+
+bool FSerializedWorldActorHelper::Apply(FPreparedActor &Row, AActor &Target) {
+    const auto &Data = *Row.Record;
+    auto *Saveable = Cast<IMythicSaveableActor>(&Target);
+    if (!Saveable || !Saveable->ShouldCaptureWorldActor() || Saveable->GetSaveableActorId() != Data.ActorId
+        || FSoftClassPath(Target.GetClass()) != Data.ActorClass) return false;
+
+    FMemoryReader Reader(Data.ByteData);
+    FObjectAndNameAsStringProxyArchive Ar(Reader, true);
+    Ar.ArIsSaveGame = true;
+    Target.Serialize(Ar);
+    if (Ar.IsError() || !Reader.AtEnd()) return false;
+
+    if (auto *Drop = Cast<AMythicWorldItem>(&Target)) {
+        return Drop->CommitStagedRestore(Row.Item.Get(), Row.Recipient, Row.PublicAt, Row.bAutoPickup);
+    }
+    Saveable->DeserializeCustomData(Data.CustomData);
+    return true;
+}
+
+bool FSerializedWorldActorHelper::DeserializeAll(TArray<FSerializedWorldActorData> &OutDeferredPlaced) {
+    UWorld *World = PreparedWorld.Get();
+    PreparedWorld.Reset();
+    if (!SavedWorldActorPrivate::CanRestore(World)) return false;
+    OutDeferredPlaced.Reset();
+
+    for (auto &Weak : Orphans) {
+        AActor *Actor = Weak.Get();
+        if (Actor && !Actor->Destroy()) return false;
+    }
+    int32 Spawned = 0;
+    auto *Loot = UGameInstance::GetSubsystem<UMythicLootManagerSubsystem>(World->GetGameInstance());
+    for (auto &Row : PreparedActors) {
+        const auto &Data = *Row.Record;
+        AActor *Target = Row.Live.Get();
+        if (!Target && !Data.IsRuntime()) {
+            OutDeferredPlaced.Add(Data);
+            continue;
+        }
+        if (Row.SpawnClass) {
+            FActorSpawnParameters Params;
+            Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+            Params.CustomPreSpawnInitialization = [Guid = Data.ActorId.GetAuthorityGuid(),
+                                                   bPrivate = Row.Recipient.IsValid()](AActor *Actor) {
+                if (bPrivate) Actor->bOnlyRelevantToOwner = true;
+                CastChecked<IMythicSaveableActor>(Actor)->RuntimeSaveGuid = Guid;
+            };
+            if (Row.Item.IsValid()) {
+                if (!Loot) return false;
+                Target = Loot->SpawnForRestore(Row.SpawnClass, Data.Transform, Params);
+            } else {
+                Target = World->SpawnActor<AActor>(Row.SpawnClass, Data.Transform, Params);
+            }
+            ++Spawned;
+        }
+        if (!IsValid(Target) || !Apply(Row, *Target)) return false;
+    }
+    UE_LOG(MythSaveLoad, Log, TEXT("Restored %d actors, spawned %d, deferred %d, retired %d"),
+           PreparedActors.Num() - OutDeferredPlaced.Num(), Spawned, OutDeferredPlaced.Num(), Orphans.Num());
     return true;
 }
 
 bool FSerializedWorldActorHelper::RestoreDeferredPlacedActors(ULevel *Level,
                                                               TArray<FSerializedWorldActorData> &InOutDeferred) {
-    if (!Level || InOutDeferred.IsEmpty()) {
-        return false;
-    }
+    if (!Level || InOutDeferred.IsEmpty() || !SavedWorldActorPrivate::CanRestore(Level->GetWorld())) return false;
 
-    int32 Applied = 0;
+    TMap<FMythicEntityId, AActor *> Resident;
     for (AActor *Actor : Level->Actors) {
-        if (!Actor) {
-            continue;
-        }
-        IMythicSaveableActor *Saveable = Cast<IMythicSaveableActor>(Actor);
-        if (!Saveable) {
-            continue;
-        }
+        if (!IsValid(Actor) || !Actor->HasAnyFlags(RF_WasLoaded)) continue;
+        auto *Saveable = Cast<IMythicSaveableActor>(Actor);
+        if (!Saveable || !Saveable->ShouldCaptureWorldActor()) continue;
+        const auto Id = Saveable->GetSaveableActorId();
+        if (!Id.IsValid() || Resident.Contains(Id)) return false;
+        Resident.Add(Id, Actor);
+    }
+    if (Resident.IsEmpty()) return false;
 
-        const FString ActorId = Saveable->GetSaveableActorId();
-        const int32 Index = InOutDeferred.IndexOfByPredicate(
-            [&ActorId](const FSerializedWorldActorData &Record) {
-                return Record.ActorId.Equals(ActorId, ESearchCase::CaseSensitive);
-            });
-        if (Index == INDEX_NONE) {
+    const int32 Before = InOutDeferred.Num();
+    for (int32 Index = Before - 1; Index >= 0; --Index) {
+        const auto &Data = InOutDeferred[Index];
+        AActor *Actor = Resident.FindRef(Data.ActorId);
+        if (!Actor) continue;
+
+        FPreparedActor Row;
+        Row.Record = &Data;
+        FName Diagnostic;
+        if ((Actor->IsA<AMythicWorldItem>() && !StageItem(Row, *Actor, Diagnostic)) || !Apply(Row, *Actor)) {
+            UE_LOG(MythSaveLoad, Error, TEXT("Rejected deferred actor %s [%s]"),
+                   *Data.ActorId.ToDebugString(), *Diagnostic.ToString());
             continue;
         }
-
-        SavedWorldActorPrivate::ApplyRecordToActor(*Actor, *Saveable, InOutDeferred[Index]);
         InOutDeferred.RemoveAtSwap(Index, EAllowShrinking::No);
-        ++Applied;
-
-        UE_LOG(MythSaveLoad, Verbose, TEXT("RestoreDeferredPlacedActors: applied %s from streamed level %s"),
-               *ActorId, *Level->GetOutermost()->GetName());
     }
-
-    if (Applied > 0) {
-        UE_LOG(MythSaveLoad, Log, TEXT("RestoreDeferredPlacedActors: applied %d deferred placed actors, %d still pending"),
-               Applied, InOutDeferred.Num());
-    }
-    return Applied > 0;
-}
-
-bool FSerializedWorldActorHelper::ShouldDestroyOnReconcile(const bool bIsRuntimeSpawned, const bool bSpawnedThisLoad,
-                                                           const bool bPresentInSave) {
-    if (!bIsRuntimeSpawned) {
-        return false;
-    }
-    if (bSpawnedThisLoad) {
-        return false;
-    }
-    return !bPresentInSave;
+    return Before != InOutDeferred.Num();
 }

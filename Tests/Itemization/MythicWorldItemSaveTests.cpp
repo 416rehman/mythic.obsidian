@@ -2,144 +2,177 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "Engine/Engine.h"
-#include "Engine/GameInstance.h"
-#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/GameModeBase.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/Loot/MythicWorldItem.h"
-#include "Misc/ScopeExit.h"
-#include "Serialization/MemoryReader.h"
-#include "Serialization/MemoryWriter.h"
+#include "Itemization/ItemizationSubsystem.h"
+#include "Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "Itemization/MythicLootSettings.h"
+#include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
+#include "Settings/MythicDeveloperSettings.h"
+#include "Subsystem/SaveSystem/World/SavedWorldActor.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 namespace {
-const FGuid TestWorldItemFrameMagic(0x4D59574C, 0x44495445, 0x4D465231, 0x8A931C57);
+void CheckItemFrame(FAutomationTestBase &Test, AMythicWorldItem &Source, AMythicWorldItem &Other) {
+    TArray<uint8> Frame;
+    Source.SerializeCustomData(Frame);
+    if (!Test.TestTrue(TEXT("the shipped item produced a frame"), Frame.Num() > static_cast<int32>(sizeof(FGuid) + sizeof(int32)))) return;
 
-struct FParsedWorldItemFrame {
-    FGuid SaveGuid;
-    FString StableContainerId;
-    FString ItemClassPath;
-    int32 HashOffset = INDEX_NONE;
-    int32 PayloadOffset = INDEX_NONE;
-    int32 PayloadSize = 0;
-};
+    auto *Previous = Source.ItemInstance;
+    auto *Unrelated = Other.ItemInstance;
+    const auto Guid = Previous->GetItemInstanceGuid();
+    Test.AddExpectedError(TEXT("WorldItemIdentityMismatch"), EAutomationExpectedErrorFlags::Contains, 1);
+    Test.TestFalse(TEXT("the same class cannot adopt another drop's identity"), Other.TryDeserializeCustomData(Frame));
+    Test.TestEqual(TEXT("the unrelated item stays published"), Other.ItemInstance, Unrelated);
 
-bool ReadBoundedAscii(FArchive &Archive, FString &OutValue) {
-    int32 Count = 0;
-    Archive << Count;
-    if (Archive.IsError() || Count <= 0 || Count > 4096
-        || Archive.TotalSize() - Archive.Tell() < Count) return false;
-    TArray<ANSICHAR> Bytes;
-    Bytes.SetNumUninitialized(Count + 1);
-    Archive.Serialize(Bytes.GetData(), Count);
-    Bytes[Count] = 0;
-    OutValue = UTF8_TO_TCHAR(Bytes.GetData());
-    return !Archive.IsError() && !OutValue.IsEmpty();
+    auto Corrupt = Frame;
+    Corrupt.Last() ^= 1;
+    Test.AddExpectedError(TEXT("CorruptWorldItemFrame"), EAutomationExpectedErrorFlags::Contains, 1);
+    Test.TestFalse(TEXT("the checksum covers the whole frame"), Source.TryDeserializeCustomData(Corrupt));
+    auto Unknown = Frame;
+    FMemory::Memzero(Unknown.GetData() + sizeof(FGuid), sizeof(int32));
+    Test.AddExpectedError(TEXT("UnsupportedWorldItemFrame"), EAutomationExpectedErrorFlags::Contains, 1);
+    Test.TestFalse(TEXT("unknown versions fail closed"), Source.TryDeserializeCustomData(Unknown));
+    Test.TestEqual(TEXT("neither rejection changed the source"), Source.ItemInstance, Previous);
+
+    if (!Test.TestTrue(TEXT("the exact target accepts its frame"), Source.TryDeserializeCustomData(Frame))) return;
+    Test.TestNotEqual(TEXT("restore published a staged item"), Source.ItemInstance, Previous);
+    Test.TestEqual(TEXT("item identity survived"), Source.ItemInstance->GetItemInstanceGuid(), Guid);
+    Test.TestTrue(TEXT("only the new instance is registered"),
+                  Source.IsReplicatedSubObjectRegistered(Source.ItemInstance) && !Source.IsReplicatedSubObjectRegistered(Previous));
 }
 
-bool ParseFrame(const TArray<uint8> &Bytes, FParsedWorldItemFrame &Out) {
-    FMemoryReader Reader(Bytes, true);
-    FGuid Magic;
-    int32 Version = 0;
-    Reader << Magic;
-    Reader << Version;
-    Reader << Out.SaveGuid;
-    if (Magic != TestWorldItemFrameMagic || Version != 1 || !Out.SaveGuid.IsValid()
-        || !ReadBoundedAscii(Reader, Out.StableContainerId)
-        || !ReadBoundedAscii(Reader, Out.ItemClassPath)) return false;
-    Reader << Out.PayloadSize;
-    Out.HashOffset = static_cast<int32>(Reader.Tell());
-    Reader.Seek(Reader.Tell() + 32);
-    Out.PayloadOffset = static_cast<int32>(Reader.Tell());
-    return !Reader.IsError() && Out.PayloadSize > 0
-        && Out.PayloadOffset + Out.PayloadSize == Bytes.Num();
+void CheckRuntimeKey(FAutomationTestBase &Test, AMythicWorldItem &Source, AMythicWorldItem &Other,
+                     UMythicLootManagerSubsystem &Loot, AController &Recipient, UMythicClockSubsystem &Clock) {
+    auto *World = Source.GetWorld();
+    const auto Key = Source.GetSaveableActorId();
+    const auto ItemGuid = Source.ItemInstance->GetItemInstanceGuid();
+    const auto OtherKey = Other.GetSaveableActorId();
+    const auto Location = Source.GetActorLocation();
+    Test.TestTrue(TEXT("runtime keys are valid and independent of the item's GUID"),
+                  Key.IsValid() && Key.GetDomain() == EMythicEntityDomain::Runtime && Key.GetAuthorityGuid() != ItemGuid);
+    Test.TestTrue(TEXT("different bodies have different ids"), Key != OtherKey);
+
+    const auto Deadline = Clock.GetWorldTime() + GetDefault<UMythicLootSettings>()->PrivateDropSeconds;
+    TArray<FSerializedWorldActorData> Records;
+    if (!Test.TestTrue(TEXT("capture both drops"), FSerializedWorldActorHelper::SerializeAll(World, {}, Records))) return;
+    auto *Record = Records.FindByPredicate([&](const auto &Row) { return Row.ActorId == Key; });
+    auto *Unrelated = Records.FindByPredicate([&](const auto &Row) { return Row.ActorId == OtherKey; });
+    if (!Test.TestTrue(TEXT("both actor records are keyed"), Record && Unrelated)) return;
+
+    FName Diagnostic;
+    FSerializedWorldActorHelper Restore;
+    Swap(Record->CustomData, Unrelated->CustomData);
+    Test.TestFalse(TEXT("swapped item frames fail before reconciliation"), Restore.PreflightDeserialize(World, Records, Diagnostic));
+    Test.TestEqual(TEXT("the rejected envelope names the identity mismatch"), Diagnostic, FName(TEXT("WorldItemIdentityMismatch")));
+    Swap(Record->CustomData, Unrelated->CustomData);
+    Test.TestEqual(TEXT("a rejected batch has no visible effect"), Source.ItemInstance->GetItemInstanceGuid(), ItemGuid);
+
+    const FName OldName = Source.GetFName();
+    Source.Destroy();
+    TArray<FSerializedWorldActorData> Deferred;
+    if (!Test.TestTrue(TEXT("reconstruct a missing body"),
+                       Restore.PreflightDeserialize(World, Records, Diagnostic) && Restore.DeserializeAll(Deferred))) return;
+    AMythicWorldItem *Restored = nullptr;
+    for (TActorIterator<AMythicWorldItem> It(World); It; ++It) {
+        if (It->GetSaveableActorId() == Key) Restored = *It;
+    }
+    if (!Test.TestNotNull(TEXT("the respawned body has the saved actor id"), Restored)) return;
+    Test.TestNotEqual(TEXT("the allocation name changed"), Restored->GetFName(), OldName);
+    Test.TestTrue(TEXT("no drop scatter on replay"), Restored->GetActorLocation().Equals(Location));
+    Test.TestEqual(TEXT("the same item survived"), Restored->ItemInstance->GetItemInstanceGuid(), ItemGuid);
+    Test.TestTrue(TEXT("private peer rebound"), Restored->GetTargetRecipient() == &Recipient
+                  && Restored->AllowsRecipient(&Recipient) && Restored->bOnlyRelevantToOwner);
+    Loot.UpdateRecipient(Recipient, false);
+    Test.TestFalse(TEXT("disconnect cannot publish a private drop"), Restored->AllowsRecipient(nullptr));
+    Test.TestNull(TEXT("the disconnected controller is released"), Restored->GetTargetRecipient());
+    Loot.UpdateRecipient(Recipient, true);
+    Test.TestTrue(TEXT("the same typed character reclaims access"), Restored->AllowsRecipient(&Recipient));
+    Clock.Restore(Deadline, true);
+    World->Tick(LEVELTICK_All, 0.0f);
+    Test.TestTrue(TEXT("paused deadlines wait"), Restored->bOnlyRelevantToOwner);
+    Clock.SetPaused(false);
+    World->Tick(LEVELTICK_All, 0.0f);
+    Test.TestTrue(TEXT("the saved deadline opens the drop"), !Restored->bOnlyRelevantToOwner
+                  && !Restored->GetTargetRecipient() && Restored->AllowsRecipient(nullptr));
+    Loot.UpdateRecipient(Recipient, true);
+    Test.TestFalse(TEXT("a later login cannot reclaim an expired entitlement"), Restored->bOnlyRelevantToOwner);
 }
 
-struct FWorldItemSaveFixture {
-    UGameInstance *GameInstance = nullptr;
-    UWorld *World = nullptr;
-    UItemDefinition *Definition = nullptr;
+class FWaitForWorldItemData final : public IAutomationLatentCommand {
+    FAutomationTestBase &Test;
+    TStrongObjectPtr<UGameInstance> Game;
+    double Deadline = FPlatformTime::Seconds() + 20;
+    bool bCheckRuntime;
 
-    bool Initialize(FAutomationTestBase &Test) {
-        if (!Test.TestNotNull(TEXT("engine is available"), GEngine)) return false;
-        GameInstance = NewObject<UGameInstance>(GEngine);
-        GameInstance->InitializeStandalone();
-        World = GameInstance->GetWorld();
-        if (!Test.TestNotNull(TEXT("standalone world exists"), World)) return false;
-        Definition = NewObject<UItemDefinition>(GameInstance);
-        return Test.TestNotNull(TEXT("loaded item definition fixture exists"), Definition);
+    void Exercise() {
+        UWorld *World = Game->GetWorld();
+        if (!Test.TestTrue(TEXT("authority world starts"), World && World->SetGameMode(FURL()))) return;
+        World->InitializeActorsForPlay(FURL());
+        auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+        auto *Loot = Game->GetSubsystem<UMythicLootManagerSubsystem>();
+        const auto &Possessions = GetDefault<UMythicDeveloperSettings>()->ResidentPossessions;
+        if (!Test.TestTrue(TEXT("shipped items and owners are available"), Clock && Loot && !Possessions.IsEmpty())) return;
+        auto *Definition = Possessions[0].Item.LoadSynchronous();
+        if (!Test.TestNotNull(TEXT("a resident item is preloaded"), Definition)) return;
+        auto *Controller = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
+        auto *Player = World->SpawnActor<AMythicPlayerState>();
+        if (!Test.TestTrue(TEXT("player and controller spawn"), Controller && Player)) return;
+        Controller->PlayerState = Player;
+        Player->SetOwner(Controller);
+        Player->AuthoritySetPersistentEntityId(FMythicEntityId::FromAuthorityGuid(
+            EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()));
+
+        Clock->SetPaused(true);
+        auto *Source = Loot->CreateAndSpawn(Definition, FVector::ForwardVector, Controller, 1, 1, 0);
+        auto *Other = Loot->CreateAndSpawn(Definition, FVector::RightVector, nullptr, 1, 1, 0);
+        if (!Test.TestTrue(TEXT("the real factory issued a private and a public drop"), Source && Other)) return;
+        if (bCheckRuntime) CheckRuntimeKey(Test, *Source, *Other, *Loot, *Controller, *Clock);
+        else CheckItemFrame(Test, *Source, *Other);
     }
 
-    AMythicWorldItem *SpawnItem(FAutomationTestBase &Test, const bool bWithItem = true) const {
-        AMythicWorldItem *Actor = World ? World->SpawnActor<AMythicWorldItem>() : nullptr;
-        if (!Test.TestNotNull(TEXT("world item actor spawned"), Actor) || !bWithItem) return Actor;
-        UMythicItemInstance *Item = NewObject<UMythicItemInstance>(Actor);
-        Item->SetOwner(Actor);
-        Item->InitializeFixtureForTests(Definition, 1, 37);
-        Actor->SetItemInstance(Item);
-        if (!Test.TestTrue(TEXT("fixture item received a stable identity"),
-                           Item->GetItemInstanceGuid().IsValid())) return nullptr;
-        return Actor;
+public:
+    FWaitForWorldItemData(FAutomationTestBase &InTest, bool bRuntime)
+        : Test(InTest), Game(NewObject<UGameInstance>(GEngine)), bCheckRuntime(bRuntime) {
+        Game->InitializeStandalone();
     }
 
-    void Shutdown() {
-        if (GameInstance) GameInstance->Shutdown();
+    virtual bool Update() override {
+        auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
+        auto *Catalog = Game->GetSubsystem<UItemizationSubsystem>();
+        if (Registry && Registry->IsActiveRulesetReady() && Catalog && Catalog->AreItemCreationClosuresPrewarmed()) {
+            Exercise();
+        } else if (FPlatformTime::Seconds() < Deadline) {
+            return false;
+        } else {
+            Test.AddError(TEXT("the shipped itemization ruleset did not become ready"));
+        }
+        DestroyOwnedAbilityTestWorld(Game.Get());
+        return true;
     }
 };
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicWorldItemFramedSaveTest,
-    "Mythic.Itemization.Save.WorldItemFramingIsTransactional",
+    FMythicWorldItemFramedSaveTest, "Mythic.Itemization.Save.WorldItemFramingIsTransactional",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicWorldItemFramedSaveTest::RunTest(const FString &Parameters) {
-    FWorldItemSaveFixture Fixture;
-    ON_SCOPE_EXIT { Fixture.Shutdown(); };
-    if (!Fixture.Initialize(*this)) return false;
+bool FMythicWorldItemFramedSaveTest::RunTest(const FString &) {
+    ADD_LATENT_AUTOMATION_COMMAND(FWaitForWorldItemData(*this, false));
+    return true;
+}
 
-    AMythicWorldItem *Source = Fixture.SpawnItem(*this);
-    AMythicWorldItem *Target = Fixture.SpawnItem(*this);
-    if (!Source || !Target) return false;
-    UMythicItemInstance *Sentinel = Target->ItemInstance;
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicWorldItemKeyTest, "Mythic.Persistence.NoPathKeys",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-    TArray<uint8> Framed;
-    Source->SerializeCustomData(Framed);
-    FParsedWorldItemFrame Parsed;
-    if (!TestTrue(TEXT("world-item custom data has a bounded versioned frame"), ParseFrame(Framed, Parsed))) {
-        return false;
-    }
-
-    TestTrue(TEXT("a complete framed payload restores"), Target->TryDeserializeCustomData(Framed));
-    TestNotEqual(TEXT("restore publishes a staged replacement only after validation"), Target->ItemInstance, Sentinel);
-    TestEqual(TEXT("stable item identity roundtrips"), Target->ItemInstance->GetItemInstanceGuid(),
-              Source->ItemInstance->GetItemInstanceGuid());
-    TestEqual(TEXT("runtime world-drop identity follows its persisted frame"),
-              Target->GetSaveableActorId(), Source->GetSaveableActorId());
-
-    AMythicWorldItem *CorruptTarget = Fixture.SpawnItem(*this);
-    UMythicItemInstance *CorruptSentinel = CorruptTarget ? CorruptTarget->ItemInstance : nullptr;
-    if (!CorruptTarget || !CorruptSentinel) return false;
-    TArray<uint8> Corrupt = Framed;
-    Corrupt.Last() ^= 0x5a;
-    AddExpectedError(TEXT("nested item checksum mismatch"), EAutomationExpectedErrorFlags::Contains, 1);
-    TestFalse(TEXT("checksum corruption rejects the entire item"),
-              CorruptTarget->TryDeserializeCustomData(Corrupt));
-    TestEqual(TEXT("failed restore leaves the published item untouched"),
-              CorruptTarget->ItemInstance, CorruptSentinel);
-
-    AMythicWorldItem *VersionTarget = Fixture.SpawnItem(*this);
-    UMythicItemInstance *VersionSentinel = VersionTarget ? VersionTarget->ItemInstance : nullptr;
-    if (!VersionTarget || !VersionSentinel) return false;
-    TArray<uint8> UnknownVersion = Framed;
-    const int32 UnsupportedVersion = 999;
-    FMemory::Memcpy(UnknownVersion.GetData() + 16, &UnsupportedVersion, sizeof(UnsupportedVersion));
-    AddExpectedError(TEXT("invalid/unsupported framed header version"),
-                     EAutomationExpectedErrorFlags::Contains, 1);
-    TestFalse(TEXT("an unknown framed version fails closed"),
-              VersionTarget->TryDeserializeCustomData(UnknownVersion));
-    TestEqual(TEXT("unknown-version failure is also non-destructive"),
-              VersionTarget->ItemInstance, VersionSentinel);
+bool FMythicWorldItemKeyTest::RunTest(const FString &) {
+    ADD_LATENT_AUTOMATION_COMMAND(FWaitForWorldItemData(*this, true));
     return true;
 }
 

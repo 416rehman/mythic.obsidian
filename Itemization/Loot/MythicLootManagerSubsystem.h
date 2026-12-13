@@ -5,6 +5,7 @@
 #include "MythicLootCreditContext.h"
 #include "MythicLootManagerSubsystem.generated.h"
 
+class UMythicClockSubsystem;
 class APlayerController;
 class IInventoryProviderInterface;
 class UMythicItemInstance;
@@ -48,6 +49,20 @@ protected:
     float WorldItemFXInterval = 0.33f;
 
 private:
+    friend class AMythicWorldItem;
+    friend struct FSerializedWorldActorHelper;
+
+    bool CanRestoreDrops(int32 Count) const;
+    AMythicWorldItem *SpawnForRestore(UClass *Class, const FTransform &Transform, const FActorSpawnParameters &Params);
+    void TrackDrop(AMythicWorldItem &Drop);
+    void WatchPrivateDrop(AMythicWorldItem &Drop);
+    void ReleaseDueDrops();
+    void ArmRelease(UMythicClockSubsystem &Clock, double When);
+
+    TSet<TWeakObjectPtr<AMythicWorldItem>> PrivateDrops;
+    TWeakObjectPtr<UMythicClockSubsystem> ReleaseClock;
+    uint64 ReleaseHandle = 0;
+    double ReleaseAt = 0;
     UPROPERTY(Transient)
     TObjectPtr<UMythicLootTable> GlobalLootTable;
 
@@ -97,6 +112,8 @@ public:
                            const FMythicEntityId &PossessionVictim = {});
 
     bool HasWorldItemCapacity();
+    void UpdateRecipient(AController &Controller, bool bConnected);
+    virtual void Deinitialize() override;
 
     /** Returns whether the server destroyed the world item for the requesting controller. */
     bool DestroyWorldItem(AMythicWorldItem *WorldItem, AController *Controller);

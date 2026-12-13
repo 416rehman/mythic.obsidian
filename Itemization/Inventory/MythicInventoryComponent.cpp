@@ -1473,8 +1473,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryPickupWorldItem(
         Controller = Pawn->GetController();
     }
 
-    const AController *Recipient = WorldItem->GetTargetRecipient();
-    if ((Recipient && Recipient != Controller)
+    if (!WorldItem->AllowsRecipient(Controller)
         || !UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *WorldItem)) {
         return EMythicInventoryActionResult::InvalidRequest;
     }

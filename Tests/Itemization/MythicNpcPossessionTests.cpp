@@ -222,7 +222,7 @@ void Observe(APlayerController &Player, TSet<FString> &Observed) {
     }
 }
 
-bool Reload(UWorld &World, UMythicLivingWorldSubsystem &Living, const FString &Projection, int32 &WorldBytes) {
+bool Reload(UWorld &World, UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Projection, int32 &WorldBytes) {
     TArray<FSerializedWorldActorData> Actors;
     TArray<uint8> Blob;
     if (!FSerializedWorldActorHelper::SerializeAll(&World, {}, Actors)
@@ -235,9 +235,10 @@ bool Reload(UWorld &World, UMythicLivingWorldSubsystem &Living, const FString &P
     WorldBytes = Blob.Num();
     FName Error;
     TArray<FSerializedWorldActorData> Deferred;
-    if (!FSerializedWorldActorHelper::PreflightDeserialize(&World, Actors, Error)
+    FSerializedWorldActorHelper Restore;
+    if (!Restore.PreflightDeserialize(&World, Actors, Error)
         || !Living.PreflightLoadLivingWorld(Blob, Error)
-        || !FSerializedWorldActorHelper::DeserializeAll(&World, Actors, Deferred) || !Deferred.IsEmpty()) return false;
+        || !Restore.DeserializeAll(Deferred) || !Deferred.IsEmpty()) return false;
     FMemoryReader Reader(Blob, true);
     Living.LoadLivingWorld(Reader);
     return !Reader.IsError() && Reader.AtEnd();
@@ -379,7 +380,7 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     auto *Drop = FindDrop(*World, Count);
     if (!Test.TestTrue(TEXT("one local offer after repeated attempts"), Count == 1 && Drop && Drop->ItemInstance
         && Drop->ItemInstance->GetItemInstanceGuid() == Guid)) return;
-    const FString DropId = Drop->GetSaveableActorId();
+    const FMythicEntityId DropId = Drop->GetSaveableActorId();
     TArray<FSerializedWorldActorData> Actors;
     Test.TestTrue(TEXT("the world actor save never duplicates goods held by Identity"),
         FSerializedWorldActorHelper::SerializeAll(World, {}, Actors)

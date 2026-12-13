@@ -997,7 +997,7 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
         return;
     }
 
-    SaveObj->WorldData = WorldData;
+    SaveObj->WorldData = MoveTemp(WorldData);
     SaveObj->SaveSlotName = SafeSlotName;
     SaveObj->CreationTime = FDateTime::Now();
 
@@ -1011,7 +1011,7 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
     SavedDelegate.BindUObject(this, &UMythicSaveGameSubsystem::HandleAsyncSaveFinished);
 
     InFlightWorldRewardOutboxSnapshots.Add(
-        SafeSlotName, WorldData.HarvestRewardOutbox);
+        SafeSlotName, SaveObj->WorldData.HarvestRewardOutbox);
     InFlightSaveSlots.Add(SafeSlotName);
     UGameplayStatics::AsyncSaveGameToSlot(SaveObj, SafeSlotName, 0, SavedDelegate);
 }
@@ -1038,8 +1038,6 @@ void UMythicSaveGameSubsystem::LoadWorld(const FString &SlotName) {
         OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
         return;
     }
-
-    DeferredPlacedActorRestores.Empty();
 
     UWorld *World = GetWorld();
     UMythicHarvestWorldSubsystem *HarvestWorld = World
@@ -1187,7 +1185,8 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(const FString &SlotN
             OnSaveGameActionFinished.Broadcast(SlotName, false);
             return;
         }
-        if (!FSerializedWorldActorHelper::PreflightDeserialize(
+        FSerializedWorldActorHelper ActorRestore;
+        if (!ActorRestore.PreflightDeserialize(
                 World, Data.SavedActors, HarvestDiagnostic)) {
             UE_LOG(MythSaveLoad, Error,
                    TEXT("AsyncWorldLoadFinished: saved world actor preflight failed (%s)"),
@@ -1219,9 +1218,7 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(const FString &SlotN
                    *HarvestDiagnostic.ToString());
         }
 
-        if (!FSerializedWorldActorHelper::DeserializeAll(World,
-                                                        Data.SavedActors,
-                                                        DeferredPlacedActorRestores)) {
+        if (!ActorRestore.DeserializeAll(DeferredPlacedActorRestores)) {
             UE_LOG(MythSaveLoad, Fatal,
                    TEXT("AsyncWorldLoadFinished: a preflighted saved world actor domain failed installation"));
         }

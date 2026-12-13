@@ -53,33 +53,46 @@ bool FSerializedInventoryData::ReadResident(const TArray<uint8> &Snapshot, const
 }
 
 bool FSerializedItemData::Capture(UMythicItemInstance &Item) {
-    const auto &Limits = UMythicPersistenceSettings::Get();
-    if (!Item.GetItemInstanceGuid().IsValid() || !Item.GetItemDefinition()) return false;
     ItemClass = FSoftClassPath(Item.GetClass());
     ByteData.Reset();
     FMemoryWriter Writer(ByteData);
+    if (WritePayload(Item, Writer)) return true;
+    ByteData.Reset();
+    return false;
+}
+
+bool FSerializedItemData::WritePayload(UMythicItemInstance &Item, FArchive &Writer) {
+    const auto &Limits = UMythicPersistenceSettings::Get();
+    if (!Item.GetItemInstanceGuid().IsValid() || !Item.GetItemDefinition()) return false;
+    const int64 Start = Writer.Tell();
     FObjectAndNameAsStringProxyArchive Ar(Writer, false);
     Ar.ArIsSaveGame = true;
     Item.Serialize(Ar);
-    return !Ar.IsError() && !ByteData.IsEmpty() && ByteData.Num() <= Limits.MaxItemBytes;
+    const int64 Size = Writer.Tell() - Start;
+    return !Ar.IsError() && Size > 0 && Size <= Limits.MaxItemBytes;
 }
 
 bool FSerializedItemData::Stage(UObject *ItemOuter, const int32 SaveIndex,
                                 TStrongObjectPtr<UMythicItemInstance> &OutItem) const {
+    return StagePayload(ItemOuter, SaveIndex, ItemClass, ByteData, OutItem);
+}
+
+bool FSerializedItemData::StagePayload(UObject *ItemOuter, const int32 SaveIndex, const FSoftClassPath &ClassPath,
+                                       TConstArrayView<uint8> Payload, TStrongObjectPtr<UMythicItemInstance> &OutItem) {
     const auto &Limits = UMythicPersistenceSettings::Get();
-    if (!ItemOuter || ByteData.IsEmpty()
-        || ByteData.Num() > Limits.MaxItemBytes
-        || !ItemClass.IsValid()) {
+    if (!ItemOuter || Payload.IsEmpty()
+        || Payload.Num() > Limits.MaxItemBytes
+        || !ClassPath.IsValid()) {
         UE_LOG(MythSaveLoad, Error, TEXT("  Slot[%d]: empty or oversized item payload rejected"), SaveIndex);
         return false;
     }
 
-    UClass *ResolvedClass = ItemClass.ResolveClass();
+    UClass *ResolvedClass = ClassPath.ResolveClass();
     if (!ResolvedClass || !ResolvedClass->IsChildOf(UMythicItemInstance::StaticClass())
         || ResolvedClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)
-        || FSoftClassPath(ResolvedClass) != ItemClass) {
+        || FSoftClassPath(ResolvedClass) != ClassPath) {
         UE_LOG(MythSaveLoad, Error, TEXT("  Slot[%d]: item class is not preloaded or allowed: %s"),
-               SaveIndex, *ItemClass.ToString());
+               SaveIndex, *ClassPath.ToString());
         return false;
     }
 
@@ -87,7 +100,7 @@ bool FSerializedItemData::Stage(UObject *ItemOuter, const int32 SaveIndex,
     if (!NewItem) return false;
     TStrongObjectPtr<UMythicItemInstance> StagedItem(NewItem);
 
-    FMemoryReader MemReader(ByteData, true);
+    FMemoryReaderView MemReader(MakeMemoryView(Payload.GetData(), Payload.Num()), true);
     MemReader.ArMaxSerializeSize = Limits.MaxItemBytes;
     // Match the ordinary save writer: network archives omit FText fields.
     FObjectAndNameAsStringProxyArchive Ar(MemReader, false);
@@ -98,7 +111,7 @@ bool FSerializedItemData::Stage(UObject *ItemOuter, const int32 SaveIndex,
         || !NewItem->GetItemInstanceGuid().IsValid()) {
         UE_LOG(MythSaveLoad, Error,
                TEXT("  Slot[%d]: invalid current item payload (archive=%d, consumed=%lld/%d, definition=%s, guid=%s)"),
-               SaveIndex, Ar.IsError() ? 1 : 0, MemReader.Tell(), ByteData.Num(),
+               SaveIndex, Ar.IsError() ? 1 : 0, MemReader.Tell(), Payload.Num(),
                NewItem->GetItemDefinition() ? TEXT("valid") : TEXT("missing"),
                NewItem->GetItemInstanceGuid().IsValid() ? TEXT("valid") : TEXT("missing"));
         return false;

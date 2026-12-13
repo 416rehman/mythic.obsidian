@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "UObject/Interface.h"
+#include "World/Entity/MythicEntityId.h"
 #include "MythicSaveableActor.generated.h"
 
 UINTERFACE(MinimalAPI, Blueprintable)
@@ -16,16 +17,15 @@ public:
     /** A transient presentation can opt out when its durable owner already captures the same goods. */
     virtual bool ShouldCaptureWorldActor() const { return true; }
 
-    virtual FString GetSaveableActorId() const {
-        if (const AActor *Actor = Cast<AActor>(this)) {
-            return Actor->GetPathName();
-        }
-        return FString();
-    }
+    /** Placed actors use their cooked level instance identity. Runtime actors keep the authority's first issued key. */
+    FMythicEntityId GetSaveableActorId() const;
 
     virtual void SerializeCustomData(TArray<uint8> &OutCustomData) {
     }
 
     virtual void DeserializeCustomData(const TArray<uint8> &InCustomData) {
     }
+private:
+    friend struct FSerializedWorldActorHelper;
+    mutable FGuid RuntimeSaveGuid;
 };

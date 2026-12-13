@@ -44,12 +44,11 @@ private:
     UWorld *World = nullptr;
 };
 
-FSerializedWorldActorData MakePlacedRecord(const FString &ActorId) {
+FSerializedWorldActorData MakePlacedRecord() {
     FSerializedWorldActorData Record;
-    Record.ActorId = ActorId;
+    Record.ActorId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld, FGuid::NewGuid());
     Record.ActorClass = FSoftClassPath(AMythicToggleable::StaticClass());
     Record.Transform = FTransform::Identity;
-    Record.bWasRuntimeSpawned = false;
     return Record;
 }
 
@@ -71,30 +70,27 @@ bool FSavedWorldActorNonResidentPlacedRecordTest::RunTest(
     }
 
     TArray<FSerializedWorldActorData> Records;
-    Records.Add(MakePlacedRecord(TEXT("/Game/Levels/IslandMap_WP.IslandMap_WP:PersistentLevel.UnresidentPlot")));
+    Records.Add(MakePlacedRecord());
+    FSerializedWorldActorHelper Restore;
 
     FName DiagnosticCode = TEXT("Unset");
     TestTrue(TEXT("a placed record whose World Partition cell is not resident passes preflight"),
-             FSerializedWorldActorHelper::PreflightDeserialize(World, Records, DiagnosticCode));
+             Restore.PreflightDeserialize(World, Records, DiagnosticCode));
     TestTrue(TEXT("an accepted preflight reports no diagnostic"), DiagnosticCode.IsNone());
 
     TArray<FSerializedWorldActorData> Deferred;
     TestTrue(TEXT("restore accepts the domain"),
-             FSerializedWorldActorHelper::DeserializeAll(World, Records, Deferred));
+             Restore.DeserializeAll(Deferred));
     TestEqual(TEXT("the non-resident placed record is deferred, not dropped"), Deferred.Num(), 1);
     if (Deferred.Num() == 1) {
-        TestEqual(TEXT("the deferred record keeps its exact identity"),
-                  Deferred[0].ActorId, Records[0].ActorId);
+        TestTrue(TEXT("the deferred record keeps its exact identity"), Deferred[0].ActorId == Records[0].ActorId);
     }
 
-    // The same domain must still reject what it always rejected.
-    TArray<FSerializedWorldActorData> DuplicateRecords;
-    DuplicateRecords.Add(MakePlacedRecord(TEXT("/Game/Levels/IslandMap_WP.IslandMap_WP:PersistentLevel.Duplicated")));
-    DuplicateRecords.Add(MakePlacedRecord(TEXT("/Game/Levels/IslandMap_WP.IslandMap_WP:PersistentLevel.Duplicated")));
+    TArray<FSerializedWorldActorData> DuplicateRecords = {Records[0], Records[0]};
 
     DiagnosticCode = NAME_None;
     TestFalse(TEXT("two records claiming one identity still reject"),
-              FSerializedWorldActorHelper::PreflightDeserialize(World, DuplicateRecords, DiagnosticCode));
+              Restore.PreflightDeserialize(World, DuplicateRecords, DiagnosticCode));
     TestEqual(TEXT("the duplicate rejection names its cause"),
               DiagnosticCode, FName(TEXT("DuplicateSavedWorldActorId")));
 
@@ -116,7 +112,9 @@ bool FSavedWorldActorDeferredStreamInTest::RunTest(
         return false;
     }
 
-    AMythicToggleable *Toggleable = World->SpawnActor<AMythicToggleable>();
+    FActorSpawnParameters Params;
+    Params.OverrideActorGuid = FGuid::NewGuid();
+    AMythicToggleable *Toggleable = World->SpawnActor<AMythicToggleable>(Params);
     if (!Toggleable) {
         AddError(TEXT("the fixture could not spawn a saveable actor"));
         return false;
@@ -126,7 +124,10 @@ bool FSavedWorldActorDeferredStreamInTest::RunTest(
         AddError(TEXT("the spawned fixture actor does not implement the saveable interface"));
         return false;
     }
-    const FString ResidentId = Saveable->GetSaveableActorId();
+    Toggleable->SetFlags(RF_WasLoaded);
+    const auto ResidentId = Saveable->GetSaveableActorId();
+    TestTrue(TEXT("placed save identity uses the engine instance GUID"), ResidentId.IsValid()
+             && ResidentId.GetDomain() == EMythicEntityDomain::AuthoredWorld);
 
     TArray<FSerializedWorldActorData> Captured;
     TestTrue(TEXT("capture succeeds"),
@@ -138,19 +139,16 @@ bool FSavedWorldActorDeferredStreamInTest::RunTest(
 
     TArray<FSerializedWorldActorData> Deferred;
     FSerializedWorldActorData AsIfStreamedOut = Captured[0];
-    AsIfStreamedOut.bWasRuntimeSpawned = false;
     Deferred.Add(AsIfStreamedOut);
 
-    FSerializedWorldActorData Unrelated =
-        MakePlacedRecord(TEXT("/Game/Levels/IslandMap_WP.IslandMap_WP:PersistentLevel.StillUnresident"));
+    const auto Unrelated = MakePlacedRecord();
     Deferred.Add(Unrelated);
 
     TestTrue(TEXT("the streamed-in level applies its matching deferred record"),
              FSerializedWorldActorHelper::RestoreDeferredPlacedActors(World->PersistentLevel, Deferred));
     TestEqual(TEXT("only the matched record is consumed"), Deferred.Num(), 1);
     if (Deferred.Num() == 1) {
-        TestEqual(TEXT("the record with no resident actor stays pending"),
-                  Deferred[0].ActorId, Unrelated.ActorId);
+        TestTrue(TEXT("the unmatched record stays pending"), Deferred[0].ActorId == Unrelated.ActorId);
     }
 
     TestFalse(TEXT("a second stream-in of the same level applies nothing"),
@@ -164,11 +162,11 @@ bool FSavedWorldActorDeferredStreamInTest::RunTest(
               Resaved.Num(), 2);
     TestTrue(TEXT("the still-pending record is re-emitted unchanged"),
              Resaved.ContainsByPredicate([&Unrelated](const FSerializedWorldActorData &Record) {
-                 return Record.ActorId.Equals(Unrelated.ActorId, ESearchCase::CaseSensitive);
+                 return Record.ActorId == Unrelated.ActorId;
              }));
     TestTrue(TEXT("the resident actor is still written from the live world"),
              Resaved.ContainsByPredicate([&ResidentId](const FSerializedWorldActorData &Record) {
-                 return Record.ActorId.Equals(ResidentId, ESearchCase::CaseSensitive);
+                 return Record.ActorId == ResidentId;
              }));
 
     // A resident actor already captured live must not be duplicated by its own stale carry-forward row.
@@ -183,4 +181,30 @@ bool FSavedWorldActorDeferredStreamInTest::RunTest(
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FSaveReconcileDecisionTest,
+    "Mythic.SaveSystem.Reconcile.ShouldDestroy",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FSaveReconcileDecisionTest::RunTest(const FString &) {
+    FScopedSavedWorldActorWorld Fixture;
+    UWorld *World = Fixture.Get();
+    if (!TestNotNull(TEXT("authority world"), World)) return false;
+
+    auto *Retained = World->SpawnActor<AMythicToggleable>();
+    TArray<FSerializedWorldActorData> Rows;
+    if (!Retained || !TestTrue(TEXT("runtime save captures"), FSerializedWorldActorHelper::SerializeAll(World, {}, Rows))) return false;
+    auto *Orphan = World->SpawnActor<AMythicToggleable>();
+    FName Diagnostic;
+    FSerializedWorldActorHelper Restore;
+    if (!Orphan || !TestTrue(TEXT("prepare succeeds"), Restore.PreflightDeserialize(World, Rows, Diagnostic))) return false;
+    auto *Late = World->SpawnActor<AMythicToggleable>();
+    TArray<FSerializedWorldActorData> Deferred;
+    TestTrue(TEXT("commit succeeds"), Restore.DeserializeAll(Deferred));
+    TestTrue(TEXT("an exact live id survives"), IsValid(Retained));
+    TestTrue(TEXT("only the original runtime orphan retires"), !IsValid(Orphan) || Orphan->IsActorBeingDestroyed());
+    TestTrue(TEXT("new spawns are outside the captured batch"), IsValid(Late));
+    TestFalse(TEXT("a consumed batch cannot be replayed"), Restore.DeserializeAll(Deferred));
+    return true;
+}
 #endif

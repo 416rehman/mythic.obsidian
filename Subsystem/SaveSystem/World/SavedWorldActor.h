@@ -2,15 +2,19 @@
 
 #include "CoreMinimal.h"
 #include "UObject/SoftObjectPath.h"
+#include "World/Entity/MythicEntityId.h"
+#include "UObject/StrongObjectPtr.h"
 #include "SavedWorldActor.generated.h"
+
+class UMythicItemInstance;
 
 USTRUCT(BlueprintType)
 struct FSerializedWorldActorData {
     GENERATED_BODY()
 
-    /** Stable case-sensitive identity: a package path for placed actors or an actor-owned persistent identity at runtime. */
-    UPROPERTY(BlueprintReadWrite)
-    FString ActorId;
+    /** Authority identity. The domain distinguishes a placed actor from a spawned actor. */
+    UPROPERTY(SaveGame)
+    FMythicEntityId ActorId;
 
     /** Exact actor class captured by the authority; runtime rows may spawn only this validated saveable class. */
     UPROPERTY(BlueprintReadWrite)
@@ -28,19 +32,15 @@ struct FSerializedWorldActorData {
     UPROPERTY(BlueprintReadWrite)
     TArray<uint8> CustomData;
 
-    /** True only for a runtime actor; false denotes one exact placed actor that may not be resident yet. */
-    UPROPERTY(BlueprintReadWrite)
-    bool bWasRuntimeSpawned = false;
+    bool IsRuntime() const { return ActorId.GetDomain() == EMythicEntityDomain::Runtime; }
 };
 
 /** Authority-only bounded serializer and all-or-nothing preflight for the generic saved-world-actor domain. */
 struct FSerializedWorldActorHelper {
-    static constexpr int32 AbsoluteMaximumActorRecords = 131072;
-    static constexpr int32 AbsoluteMaximumStableIdCharacters = 4096;
-    static constexpr int32 AbsoluteMaximumClassPathCharacters = 4096;
-    static constexpr int32 AbsoluteMaximumActorArchiveBytes = 16 * 1024 * 1024;
-    static constexpr int32 AbsoluteMaximumActorCustomDataBytes = 16 * 1024 * 1024;
-    static constexpr int64 AbsoluteMaximumTotalPayloadBytes = 1024ll * 1024ll * 1024ll;
+    FSerializedWorldActorHelper();
+    ~FSerializedWorldActorHelper();
+    FSerializedWorldActorHelper(const FSerializedWorldActorHelper &) = delete;
+    FSerializedWorldActorHelper &operator=(const FSerializedWorldActorHelper &) = delete;
 
     /**
      * Captures every live saveable actor, enforcing the same hard bounds and identity contract used by restore.
@@ -58,30 +58,39 @@ struct FSerializedWorldActorHelper {
      * is not required to be resident: World Partition streams its cell in later, so a non-resident placed record is
      * deferred rather than rejected. An identity claimed by two live actors is still ambiguous and rejects.
      */
-    static bool PreflightDeserialize(
+    bool PreflightDeserialize(
         UWorld *World,
         const TArray<FSerializedWorldActorData> &InActors,
         FName &OutDiagnosticCode);
 
-    /**
-     * Re-runs full preflight, then restores/spawns/reconciles the actor domain. False means preflight rejected before
-     * mutation; any impossible archive/spawn/identity failure after mutation begins is fatal to avoid a partial world.
-     * OutDeferredPlaced receives every placed record whose actor is not resident yet; the caller must hold it and feed
-     * it to both RestoreDeferredPlacedActors and the next SerializeAll.
-     */
-    static bool DeserializeAll(
-        UWorld *World,
-        const TArray<FSerializedWorldActorData> &InActors,
-        TArray<FSerializedWorldActorData> &OutDeferredPlaced);
+    /** Consume the prepared batch once, on this game thread before its source snapshot leaves scope. */
+    bool DeserializeAll(TArray<FSerializedWorldActorData> &OutDeferredPlaced);
 
     /**
      * Applies any deferred placed record owned by the actors in one newly added level, removing each applied record
-     * from InOutDeferred. Scans only that level, so World Partition cell streaming stays O(cell). Returns true when at
+     * from InOutDeferred. Indexes only the new cell and probes each deferred row once. Returns true when at
      * least one record was applied.
      */
     static bool RestoreDeferredPlacedActors(
         ULevel *Level,
         TArray<FSerializedWorldActorData> &InOutDeferred);
 
-    static bool ShouldDestroyOnReconcile(bool bIsRuntimeSpawned, bool bSpawnedThisLoad, bool bPresentInSave);
+private:
+    struct FPreparedActor {
+        const FSerializedWorldActorData *Record = nullptr;
+        TWeakObjectPtr<AActor> Live;
+        UClass *SpawnClass = nullptr;
+        TStrongObjectPtr<UMythicItemInstance> Item;
+        FMythicEntityId Recipient;
+        double PublicAt = 0;
+        bool bAutoPickup = false;
+    };
+
+    static bool StageItem(FPreparedActor &Row, UObject &Outer, FName &Diagnostic);
+    static bool Apply(FPreparedActor &Row, AActor &Target);
+
+    TWeakObjectPtr<UWorld> PreparedWorld;
+    TArray<FPreparedActor> PreparedActors;
+    TArray<TWeakObjectPtr<AActor>> Orphans;
+    TMap<FSoftClassPath, TStrongObjectPtr<UClass>> SpawnClasses;
 };

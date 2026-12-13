@@ -18,9 +18,8 @@
 #include "AbilitySystemInterface.h"
 #include "AbilitySystemComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
-#include "EngineUtils.h"
 #include "Components/SkeletalMeshComponent.h"
-#include "Itemization/Loot/MythicWorldItem.h"
+#include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "PhysicsEngine/PhysicalAnimationComponent.h"
 #include "Kismet/GameplayStatics.h"
@@ -124,15 +123,9 @@ void AMythicGameMode::Logout(AController *Exiting) {
         RespawnTimers.Remove(Exiting);
     }
 
-    if (HasAuthority() && GetWorld() && Exiting) {
-        for (TActorIterator<AMythicWorldItem> It(GetWorld()); It; ++It) {
-            AMythicWorldItem *WorldItem = *It;
-            if (WorldItem && WorldItem->GetTargetRecipient() == Exiting) {
-                WorldItem->SetOwner(nullptr);
-                WorldItem->bOnlyRelevantToOwner = false;
-                WorldItem->SetTargetRecipient(nullptr);
-                WorldItem->FlushNetDormancy();
-            }
+    if (HasAuthority() && Exiting && GetGameInstance()) {
+        if (auto *Loot = GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>()) {
+            Loot->UpdateRecipient(*Exiting, false);
         }
     }
 
@@ -238,9 +231,11 @@ void AMythicGameMode::OnPostLogin(AController *NewPlayer) {
             this, [this, Player = TWeakObjectPtr<APlayerController>(Cast<APlayerController>(NewPlayer)),
                    State = TWeakObjectPtr<APlayerState>(NewPlayer->PlayerState)](
                       const EMythicCharacterLoadResult Result) {
-                if (Result != EMythicCharacterLoadResult::Loaded && Player.IsValid() && State.IsValid()
-                    && Player->PlayerState == State.Get()) {
+                if (!Player.IsValid() || !State.IsValid() || Player->PlayerState != State.Get()) return;
+                if (Result != EMythicCharacterLoadResult::Loaded) {
                     FailCharacterLogin(Player.Get(), CharacterLoginFailureReason(Result));
+                } else if (auto *Loot = GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>()) {
+                    Loot->UpdateRecipient(*Player.Get(), true);
                 }
             }));
     } else {

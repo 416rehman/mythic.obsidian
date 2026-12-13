@@ -1,4 +1,4 @@
-﻿
+
 
 #pragma once
 
@@ -9,6 +9,7 @@
 #include "Mythic/Subsystem/SaveSystem/World/MythicSaveableActor.h"
 #include "Net/UnrealNetwork.h"
 #include "World/Entity/MythicEntityId.h"
+#include "UObject/StrongObjectPtr.h"
 #include "MythicWorldItem.generated.h"
 
 class UMythicItemInstance;
@@ -22,26 +23,17 @@ class MYTHIC_API AMythicWorldItem : public AActor, public IMythicSaveableActor,
     GENERATED_BODY()
 
 protected:
-    virtual void PostInitializeComponents() override;
-
     virtual void BeginPlay() override;
 
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
     /** Optional controller that exclusively sees and may collect this private drop. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Item", ReplicatedUsing=OnRep_TargetRecipient)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Item", ReplicatedUsing=OnRep_TargetRecipient)
     AController *TargetRecipient;
 
     /** Enables walk-over pickup for stackable loot; disable for deliberate interactions such as quest hand-ins. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Item")
     bool bAutoPickup = true;
-
-    /**
-     * Persistent identity for a runtime-spawned world drop. Actor object names are allocation-order dependent, so
-     * they are not a safe save identity across reconnects. Placed actors retain their package path identity.
-     */
-    UPROPERTY(SaveGame)
-    FGuid WorldItemSaveGuid;
 
 public:
     AMythicWorldItem();
@@ -91,11 +83,11 @@ public:
     void OnRep_ItemInstance();
 
     AController *GetTargetRecipient() const { return TargetRecipient; }
+    bool AllowsRecipient(const AController *Controller) const;
     USoundBase *GetPickupSound() const { return PickupSound; }
     bool IsPickupBlockedByCapacity(const AController *Controller, FGameplayTag Action) const;
 
     virtual bool ShouldCaptureWorldActor() const override { return !IsPossessionProjection(); }
-    virtual FString GetSaveableActorId() const override;
 
     /**
      * Transactional structural restore seam. The existing item remains published if the frame, nested current item
@@ -159,5 +151,15 @@ private:
 
     uint32 InteractionRevision = 0;
 
-    bool CommitStagedRestore(UMythicItemInstance *StagedItem, const FGuid &RestoredSaveGuid);
+    friend struct FSerializedWorldActorHelper;
+    static bool StageSavedItem(UObject &Outer, const FMythicEntityId &Id, const TArray<uint8> &Frame,
+                               TStrongObjectPtr<UMythicItemInstance> &Item, FMythicEntityId &Recipient,
+                               double &PublicAt, bool &bSavedAutoPickup, FName &Diagnostic);
+    bool CommitStagedRestore(UMythicItemInstance *StagedItem, const FMythicEntityId &Recipient,
+                             double PublicAt, bool bSavedAutoPickup);
+
+    // The entitlement survives loss of the connection. Only the controller reference is replicated.
+    FMythicEntityId RecipientId;
+    double PublicDeadline = 0;
+    void BindRecipient(AController *Controller);
 };

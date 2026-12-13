@@ -1,6 +1,8 @@
 #include "MythicLootManagerSubsystem.h"
 
 #include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Interaction/MythicInteractionComponent.h"
 #include "../Loot/MythicWorldItem.h"
 #include "Engine/World.h"
@@ -129,7 +131,8 @@ bool UMythicLootManagerSubsystem::HasWorldItemCapacity() {
 AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
     UMythicItemInstance *item, const FVector &location, float radius, AController *TargetRecipient, bool bAllowAutoPickup,
     const FMythicEntityId &PossessionVictim) {
-    if (PossessionVictim.IsValid() && !HasWorldItemCapacity()) return nullptr;
+    if (!GetWorld() || GetWorld()->GetNetMode() == NM_Client) return nullptr;
+    if (PossessionVictim.IsValid() && (TargetRecipient || !HasWorldItemCapacity())) return nullptr;
     if (!DefaultWorldItemClass) {
         UE_LOG(Myth, Warning, TEXT("Default world item class is not configured in Mythic developer settings."));
         return nullptr;
@@ -148,6 +151,7 @@ AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
     auto spawn_params = FActorSpawnParameters();
     if (TargetRecipient) {
         spawn_params.Owner = TargetRecipient;
+        spawn_params.CustomPreSpawnInitialization = [](AActor *Actor) { Actor->bOnlyRelevantToOwner = true; };
     }
     else {
         auto GameMode = GetWorld()->GetAuthGameMode();
@@ -166,9 +170,14 @@ AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
         return nullptr;
     }
 
-    WorldItem->bOnlyRelevantToOwner = TargetRecipient != nullptr;
     WorldItem->PossessionVictim = PossessionVictim;
-    WorldItem->SetTargetRecipient(TargetRecipient);
+    if (TargetRecipient) {
+        WorldItem->SetTargetRecipient(TargetRecipient);
+        if (!WorldItem->AllowsRecipient(TargetRecipient) || !WorldItem->RecipientId.IsValid()) {
+            WorldItem->Destroy();
+            return nullptr;
+        }
+    }
     if (!bAllowAutoPickup) {
         WorldItem->DisableAutomaticPickup();
     }
@@ -177,14 +186,89 @@ AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
 
     WorldItem->EmulateDropPhysics(start_location, radius);
 
-    LiveWorldItems.Add(WorldItem);
-    if (!PossessionVictim.IsValid() && WorldItemLifetimeSeconds > 0.0f) {
-        WorldItem->SetLifeSpan(WorldItemLifetimeSeconds);
-    }
+    TrackDrop(*WorldItem);
     EnforceWorldItemBudget();
-    UpdateWorldItemFXTimer();
-
     return WorldItem;
+}
+
+void UMythicLootManagerSubsystem::TrackDrop(AMythicWorldItem &Drop) {
+    LiveWorldItems.Add(&Drop);
+    if (!Drop.IsPossessionProjection() && WorldItemLifetimeSeconds > 0.0f) {
+        Drop.SetLifeSpan(WorldItemLifetimeSeconds);
+    }
+    UpdateWorldItemFXTimer();
+}
+
+bool UMythicLootManagerSubsystem::CanRestoreDrops(int32 Count) const {
+    // Orphans retire before admission, so only the saved set counts against the cap.
+    const UWorld *World = GetWorld();
+    return World && World->GetNetMode() != NM_Client && Count >= 0 && Count <= MaxLiveWorldItems;
+}
+
+AMythicWorldItem *UMythicLootManagerSubsystem::SpawnForRestore(UClass *Class, const FTransform &Transform,
+                                                               const FActorSpawnParameters &Params) {
+    if (!GetWorld() || GetWorld()->GetNetMode() == NM_Client) return nullptr;
+    auto *Drop = GetWorld()->SpawnActor<AMythicWorldItem>(Class, Transform, Params);
+    if (Drop) TrackDrop(*Drop);
+    return Drop;
+}
+
+void UMythicLootManagerSubsystem::WatchPrivateDrop(AMythicWorldItem &Drop) {
+    auto *Clock = Drop.GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    check(Clock);
+    if (Clock != ReleaseClock.Get()) {
+        if (auto *Previous = ReleaseClock.Get()) Previous->Cancel(ReleaseHandle);
+        ReleaseClock = Clock;
+        ReleaseHandle = 0;
+        PrivateDrops.Reset();
+    }
+    PrivateDrops.Add(&Drop);
+    if (!ReleaseHandle || Drop.PublicDeadline < ReleaseAt) ArmRelease(*Clock, Drop.PublicDeadline);
+}
+
+void UMythicLootManagerSubsystem::ArmRelease(UMythicClockSubsystem &Clock, double When) {
+    Clock.Cancel(ReleaseHandle);
+    ReleaseAt = When;
+    ReleaseHandle = Clock.ScheduleAt(When, FSimpleDelegate::CreateUObject(this, &ThisClass::ReleaseDueDrops));
+}
+
+void UMythicLootManagerSubsystem::ReleaseDueDrops() {
+    ReleaseHandle = 0;
+    auto *Clock = ReleaseClock.Get();
+    if (!Clock || Clock->GetWorld() != GetWorld()) return;
+    const double Now = Clock->GetWorldTime();
+    double Next = TNumericLimits<double>::Max();
+    for (auto It = PrivateDrops.CreateIterator(); It; ++It) {
+        auto *Drop = It->Get();
+        if (!Drop || !Drop->RecipientId.IsValid() || Drop->GetWorld() != GetWorld()) {
+            It.RemoveCurrent();
+        } else if (Drop->PublicDeadline <= Now) {
+            It.RemoveCurrent();
+            Drop->SetTargetRecipient(nullptr);
+        } else {
+            Next = FMath::Min(Next, Drop->PublicDeadline);
+        }
+    }
+    if (!PrivateDrops.IsEmpty()) ArmRelease(*Clock, Next);
+}
+
+void UMythicLootManagerSubsystem::UpdateRecipient(AController &Controller, bool bConnected) {
+    if (!Controller.HasAuthority() || Controller.GetWorld() != GetWorld()) return;
+    const auto *State = Controller.GetPlayerState<AMythicPlayerState>();
+    for (const auto &Weak : PrivateDrops) {
+        auto *Drop = Weak.Get();
+        if (!Drop || Drop->GetWorld() != GetWorld() || !Drop->RecipientId.IsValid()) continue;
+        if (!bConnected && Drop->TargetRecipient == &Controller) Drop->BindRecipient(nullptr);
+        if (bConnected && State && Drop->RecipientId == State->GetPersistentEntityId()) Drop->BindRecipient(&Controller);
+    }
+}
+
+void UMythicLootManagerSubsystem::Deinitialize() {
+    if (auto *Clock = ReleaseClock.Get()) Clock->Cancel(ReleaseHandle);
+    PrivateDrops.Reset();
+    ReleaseClock.Reset();
+    LiveWorldItems.Reset();
+    Super::Deinitialize();
 }
 
 void UMythicLootManagerSubsystem::EnforceWorldItemBudget() {
@@ -323,7 +407,7 @@ bool UMythicLootManagerSubsystem::DestroyWorldItem(AMythicWorldItem *WorldItem, 
     if (Controller->HasAuthority() && IsValid(Pawn) && IsValid(WorldItem) && !WorldItem->IsActorBeingDestroyed()
         && !WorldItem->IsPossessionProjection()
         && UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *WorldItem)
-        && (!WorldItem->GetTargetRecipient() || WorldItem->GetTargetRecipient() == Controller)) {
+        && WorldItem->AllowsRecipient(Controller)) {
         return WorldItem->Destroy();
     }
     UE_LOG(Myth, Warning, TEXT("Player %s does not have permission to destroy WorldItem"), *Controller->GetName());

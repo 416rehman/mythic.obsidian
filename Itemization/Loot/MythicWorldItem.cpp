@@ -1,4 +1,4 @@
-﻿
+
 
 #include "MythicWorldItem.h"
 
@@ -20,9 +20,14 @@
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInterface.h"
 #include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
+#include "GameFramework/GameStateBase.h"
+#include "Itemization/MythicLootSettings.h"
+#include "Settings/MythicPersistenceSettings.h"
+#include "Subsystem/SaveSystem/Character/SavedInventory.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
-#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -33,12 +38,7 @@ class UNavigationSystemV1;
 
 namespace {
 const FGuid WorldItemFrameMagic(0x4D59574C, 0x44495445, 0x4D465231, 0x8A931C57);
-constexpr int32 WorldItemFrameVersion = 1;
-constexpr int32 MaxWorldItemClassPathBytes = 4096;
-constexpr int32 MaxWorldItemStableIdBytes = 4096;
-constexpr int32 MaxWorldItemPayloadBytes = 16 * 1024 * 1024;
-constexpr int32 MaxWorldItemCustomDataBytes = MaxWorldItemPayloadBytes
-    + MaxWorldItemClassPathBytes + MaxWorldItemStableIdBytes + 256;
+constexpr int32 WorldItemFrameVersion = 2;
 
 bool SerializeWorldItemBoundedUtf8(FArchive &Ar, FString &Value, const int32 MaxBytes) {
     int32 ByteCount = 0;
@@ -83,88 +83,15 @@ bool SerializeWorldItemBoundedUtf8(FArchive &Ar, FString &Value, const int32 Max
     return true;
 }
 
-bool ComputePayloadHash(const TArray<uint8> &Payload, FSHA256Signature &OutHash) {
-    return !Payload.IsEmpty() && Payload.Num() <= MaxWorldItemPayloadBytes
-        && MythicItemizationHash::Sha256(MakeArrayView(Payload), OutHash);
+FMythicEntityId RecipientIdentity(const AController *Controller) {
+    const auto *Player = IsValid(Controller) ? Controller->GetPlayerState<AMythicPlayerState>() : nullptr;
+    return IsValid(Player) ? Player->GetPersistentEntityId() : FMythicEntityId();
 }
-
-UClass *ResolveLoadedItemClass(const FString &ClassPathString) {
-    const FSoftClassPath ClassPath(ClassPathString);
-    UClass *ItemClass = ClassPath.IsValid() ? ClassPath.ResolveClass() : nullptr;
-    if (!ItemClass || !ItemClass->IsChildOf(UMythicItemInstance::StaticClass())
-        || ItemClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)
-        || FSoftClassPath(ItemClass).ToString() != ClassPathString) {
-        return nullptr;
-    }
-    return ItemClass;
-}
-
-bool DeserializeItemPayload(AMythicWorldItem &Owner,
-                            const FString &ClassPathString,
-                            const TArray<uint8> &Payload,
-                            UMythicItemInstance *&OutItem,
-                            FName &OutDiagnostic) {
-    OutItem = nullptr;
-    if (Payload.IsEmpty() || Payload.Num() > MaxWorldItemPayloadBytes) {
-        OutDiagnostic = TEXT("InvalidItemPayloadSize");
-        return false;
-    }
-
-    UClass *ItemClass = ResolveLoadedItemClass(ClassPathString);
-    if (!ItemClass) {
-        // Save restore is not an asset-loading hot path. The world/itemization closure must be prewarmed first.
-        OutDiagnostic = TEXT("ItemClassNotLoadedOrInvalid");
-        return false;
-    }
-
-    UMythicItemInstance *StagedItem = NewObject<UMythicItemInstance>(&Owner, ItemClass);
-    if (!StagedItem) {
-        OutDiagnostic = TEXT("ItemAllocationFailed");
-        return false;
-    }
-
-    FMemoryReader PayloadReader(Payload, true);
-    PayloadReader.ArMaxSerializeSize = MaxWorldItemPayloadBytes;
-    // Save games are not network archives, but this flag engages UE's generic TArray allocation ceiling while
-    // retaining the same binary layout. Item fragments apply their own tighter, semantic count/byte limits.
-    PayloadReader.ArIsNetArchive = true;
-    FObjectAndNameAsStringProxyArchive ItemArchive(PayloadReader, false);
-    ItemArchive.ArIsSaveGame = true;
-    ItemArchive.ArMaxSerializeSize = MaxWorldItemPayloadBytes;
-    ItemArchive.ArIsNetArchive = true;
-    StagedItem->Serialize(ItemArchive);
-    if (ItemArchive.IsError() || !PayloadReader.AtEnd() || !StagedItem->GetItemDefinition()) {
-        OutDiagnostic = TEXT("CorruptTruncatedOrUnloadedItemPayload");
-        StagedItem->MarkAsGarbage();
-        return false;
-    }
-
-    if (!StagedItem->GetItemInstanceGuid().IsValid()) {
-        OutDiagnostic = TEXT("MissingCurrentItemInstanceGuid");
-        StagedItem->MarkAsGarbage();
-        return false;
-    }
-
-    OutItem = StagedItem;
-    return true;
-}
-}
-
-void AMythicWorldItem::PostInitializeComponents() {
-    Super::PostInitializeComponents();
-
-    if (HasAuthority() && !HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject)
-        && !WorldItemSaveGuid.IsValid()) {
-        WorldItemSaveGuid = FGuid::NewGuid();
-    }
 }
 
 void AMythicWorldItem::BeginPlay() {
     Super::BeginPlay();
 
-    if (HasAuthority() && !WorldItemSaveGuid.IsValid()) {
-        WorldItemSaveGuid = FGuid::NewGuid();
-    }
     PublishInteractionTarget();
 
     if (HasAuthority() && IsValid(StaticMesh)) {
@@ -192,7 +119,7 @@ void AMythicWorldItem::OnPickupOverlap(UPrimitiveComponent *OverlappedComponent,
         return;
     }
     AController *PawnController = Pawn->GetController();
-    if (!PawnController || (TargetRecipient && TargetRecipient != PawnController)) {
+    if (!PawnController || !AllowsRecipient(PawnController)) {
         return;
     }
 
@@ -237,13 +164,13 @@ AMythicWorldItem::AMythicWorldItem() {
 }
 
 void AMythicWorldItem::PublishInteractionTarget() {
-    if (!HasAuthority() || !WorldItemSaveGuid.IsValid() || !IsValid(ItemInstance)
+    if (!HasAuthority() || !IsValid(ItemInstance)
         || !GetWorld() || !GetWorld()->IsGameWorld()) {
         return;
     }
     ++InteractionRevision;
-    const FMythicEntityId EntityId = FMythicEntityId::FromAuthorityGuid(
-        EMythicEntityDomain::Runtime, WorldItemSaveGuid);
+    const FMythicEntityId EntityId = GetSaveableActorId();
+    if (!EntityId.IsValid()) return;
     if (EntityPresentation->GetAuthorityEntityId() == EntityId && EntityPresentation->GetPresentationInstance().IsValid()) {
         return;
     }
@@ -258,7 +185,7 @@ bool AMythicWorldItem::CanInteractWithItem(const AController *Controller) const 
     const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
     return HasAuthority() && IsValid(Pawn) && IsValid(ItemInstance)
         && ItemInstance->GetItemDefinition() && ItemInstance->GetStacks() > 0
-        && (!TargetRecipient || TargetRecipient == Controller)
+        && AllowsRecipient(Controller)
         && UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *this);
 }
 
@@ -419,220 +346,165 @@ void AMythicWorldItem::EmulateDropPhysics(const FVector &location, float radius)
 }
 
 void AMythicWorldItem::OnRep_TargetRecipient() {
-    if (TargetRecipient) {
-        APlayerController *OwnerPlayerController = Cast<APlayerController>(GetOwner());
-        if (!OwnerPlayerController) {
-            UE_LOG(Myth, Warning, TEXT("AMythicWorldItem::OnRep_ForAll: Owner is not a player controller"));
-            return;
-        }
+    SetActorHiddenInGame(TargetRecipient ? !TargetRecipient->IsLocalController() : RecipientId.IsValid());
+}
 
+bool AMythicWorldItem::AllowsRecipient(const AController *Controller) const {
+    if (!RecipientId.IsValid()) return !TargetRecipient || TargetRecipient == Controller;
+    return Controller && Controller == TargetRecipient && RecipientIdentity(Controller) == RecipientId;
+}
 
-        auto isLocalPlayer = OwnerPlayerController->IsLocalController();
-        SetActorHiddenInGame(!isLocalPlayer);
-    }
-    else {
-        SetActorHiddenInGame(false);
-    }
+void AMythicWorldItem::BindRecipient(AController *Controller) {
+    check(HasAuthority());
+    ++InteractionRevision;
+    TargetRecipient = Controller;
+    bOnlyRelevantToOwner = RecipientId.IsValid() || Controller != nullptr;
+    AActor *OwnerActor = Controller;
+    if (!bOnlyRelevantToOwner) OwnerActor = GetWorld()->GetGameState();
+    SetOwner(OwnerActor);
+    OnRep_TargetRecipient();
+    FlushNetDormancy();
+    ForceNetUpdate();
 }
 
 void AMythicWorldItem::SetTargetRecipient(AController *NewTargetRecipient) {
-    checkf(HasAuthority(), TEXT("AMythicWorldItem::SetTargetRecipient: Only call this on the server"));
-
-    if (TargetRecipient != NewTargetRecipient) {
-        ++InteractionRevision;
-        TargetRecipient = NewTargetRecipient;
+    if (!HasAuthority() || GetNetMode() == NM_Client || IsPossessionProjection()) return;
+    if (NewTargetRecipient) {
+        const auto Id = RecipientIdentity(NewTargetRecipient);
+        auto *Loot = UGameInstance::GetSubsystem<UMythicLootManagerSubsystem>(GetGameInstance());
+        if (!Loot || !Id.IsValid() || NewTargetRecipient->GetWorld() != GetWorld()) return;
+        if (Id != RecipientId) {
+            const double Duration = GetDefault<UMythicLootSettings>()->PrivateDropSeconds;
+            if (Duration <= 0) return;
+            RecipientId = Id;
+            PublicDeadline = UMythicClockSubsystem::Now(*GetWorld()) + Duration;
+            Loot->WatchPrivateDrop(*this);
+        }
+    } else {
+        RecipientId.Reset();
+        PublicDeadline = 0;
     }
-    OnRep_TargetRecipient();
-}
-
-FString AMythicWorldItem::GetSaveableActorId() const {
-    // Package-loaded/placed actors already have a stable path. Runtime actor names are allocation-order dependent,
-    // so their persisted GUID is the only cross-session identity suitable for world-save reconciliation.
-    if (!HasAnyFlags(RF_WasLoaded) && WorldItemSaveGuid.IsValid()) {
-        return FString::Printf(TEXT("world-item/%s"),
-                               *WorldItemSaveGuid.ToString(EGuidFormats::DigitsWithHyphensLower));
-    }
-    return GetPathName();
+    BindRecipient(NewTargetRecipient);
 }
 
 void AMythicWorldItem::SerializeCustomData(TArray<uint8> &OutCustomData) {
     OutCustomData.Reset();
-    if (!HasAuthority() || !ItemInstance || !ItemInstance->GetItemDefinition()
-        || !ItemInstance->GetItemInstanceGuid().IsValid()) {
-        UE_LOG(MythSaveLoad, Error,
-               TEXT("World item save rejected [%s]: authority, definition and stable item identity are required"),
-               *GetNameSafe(this));
-        return;
-    }
+    const auto Id = GetSaveableActorId();
+    if (!Id.IsValid() || IsPossessionProjection() || !IsValid(ItemInstance)
+        || (TargetRecipient && !AllowsRecipient(TargetRecipient))) return;
 
-    TArray<uint8> ItemPayload;
-    FMemoryWriter ItemWriter(ItemPayload, true);
-    FObjectAndNameAsStringProxyArchive ItemArchive(ItemWriter, false);
-    ItemArchive.ArIsSaveGame = true;
-    ItemInstance->Serialize(ItemArchive);
-    if (ItemArchive.IsError() || ItemPayload.IsEmpty()
-        || ItemPayload.Num() > MaxWorldItemPayloadBytes) {
-        UE_LOG(MythSaveLoad, Error,
-               TEXT("World item save rejected [%s]: nested item payload failed or exceeded %d bytes"),
-               *GetNameSafe(this), MaxWorldItemPayloadBytes);
-        return;
-    }
-
-    if (!WorldItemSaveGuid.IsValid()) WorldItemSaveGuid = FGuid::NewGuid();
-    FString StableContainerId = GetSaveableActorId();
-    FString ItemClassPath = FSoftClassPath(ItemInstance->GetClass()).ToString();
-    FSHA256Signature PayloadHash{};
-    if (!WorldItemSaveGuid.IsValid() || !ComputePayloadHash(ItemPayload, PayloadHash)) {
-        UE_LOG(MythSaveLoad, Error, TEXT("World item save rejected [%s]: identity/hash creation failed"),
-               *GetNameSafe(this));
-        return;
-    }
-
-    TArray<uint8> StagedCustomData;
-    FMemoryWriter FrameWriter(StagedCustomData, true);
+    FMemoryWriter Writer(OutCustomData, true);
     FGuid Magic = WorldItemFrameMagic;
     int32 Version = WorldItemFrameVersion;
-    int32 PayloadSize = ItemPayload.Num();
-    FrameWriter << Magic;
-    FrameWriter << Version;
-    FrameWriter << WorldItemSaveGuid;
-    if (!SerializeWorldItemBoundedUtf8(FrameWriter, StableContainerId, MaxWorldItemStableIdBytes)
-        || !SerializeWorldItemBoundedUtf8(FrameWriter, ItemClassPath, MaxWorldItemClassPathBytes)) {
-        UE_LOG(MythSaveLoad, Error,
-               TEXT("World item save rejected [%s]: invalid or unbounded save identity/item class path"),
-               *GetNameSafe(this));
+    uint8 Domain = static_cast<uint8>(Id.GetDomain());
+    FGuid Key = Id.GetAuthorityGuid();
+    FGuid Recipient = RecipientId.GetAuthorityGuid();
+    double PublicAt = PublicDeadline;
+    uint8 AutoPickup = bAutoPickup;
+    Writer << Magic << Version << Domain << Key << Recipient << PublicAt << AutoPickup;
+
+    FString ItemClassPath = FSoftClassPath(ItemInstance->GetClass()).ToString();
+    const auto &Limits = UMythicPersistenceSettings::Get();
+    FSHA256Signature Hash{};
+    if (!SerializeWorldItemBoundedUtf8(Writer, ItemClassPath, Limits.MaxDropClassBytes)
+        || !FSerializedItemData::WritePayload(*ItemInstance, Writer)
+        || OutCustomData.Num() > Limits.MaxActorCustomBytes - static_cast<int32>(sizeof(Hash.Signature))
+        || !MythicItemizationHash::Sha256(OutCustomData, Hash)) {
+        OutCustomData.Reset();
         return;
     }
-    FrameWriter << PayloadSize;
-    FrameWriter.Serialize(PayloadHash.Signature, UE_ARRAY_COUNT(PayloadHash.Signature));
-    FrameWriter.Serialize(ItemPayload.GetData(), ItemPayload.Num());
-    if (FrameWriter.IsError() || StagedCustomData.Num() > MaxWorldItemCustomDataBytes) {
-        UE_LOG(MythSaveLoad, Error, TEXT("World item save rejected [%s]: outer frame write failed"),
-               *GetNameSafe(this));
-        return;
+    Writer.Serialize(Hash.Signature, sizeof(Hash.Signature));
+    if (Writer.IsError()) OutCustomData.Reset();
+}
+
+bool AMythicWorldItem::StageSavedItem(UObject &Outer, const FMythicEntityId &Id, const TArray<uint8> &Frame,
+                                       TStrongObjectPtr<UMythicItemInstance> &Item, FMythicEntityId &Recipient,
+                                       double &PublicAt, bool &bSavedAutoPickup, FName &Diagnostic) {
+    const auto &Limits = UMythicPersistenceSettings::Get();
+    FSHA256Signature Hash{};
+    const int32 SignedSize = Frame.Num() - static_cast<int32>(sizeof(Hash.Signature));
+    if (!Id.IsValid() || SignedSize <= 0 || Frame.Num() > Limits.MaxActorCustomBytes) {
+        Diagnostic = TEXT("InvalidWorldItemSize");
+        return false;
+    }
+    const TConstArrayView<uint8> Signed(Frame.GetData(), SignedSize);
+    FMemoryReaderView Reader(MakeMemoryView(Signed.GetData(), Signed.Num()), true);
+    FGuid Magic;
+    int32 Version = 0;
+    Reader << Magic << Version;
+    if (Reader.IsError() || Magic != WorldItemFrameMagic || Version != WorldItemFrameVersion) {
+        Diagnostic = TEXT("UnsupportedWorldItemFrame");
+        return false;
+    }
+    if (!MythicItemizationHash::Sha256(Signed, Hash)
+        || FMemory::Memcmp(Hash.Signature, Frame.GetData() + SignedSize, sizeof(Hash.Signature)) != 0) {
+        Diagnostic = TEXT("CorruptWorldItemFrame");
+        return false;
     }
 
-    OutCustomData = MoveTemp(StagedCustomData);
+    uint8 Domain = 0;
+    FGuid Key;
+    FGuid RecipientGuid;
+    uint8 AutoPickup = 0;
+    Reader << Domain << Key << RecipientGuid << PublicAt << AutoPickup;
+    if (Reader.IsError() || Id.GetAuthorityGuid() != Key || Domain != static_cast<uint8>(Id.GetDomain())) {
+        Diagnostic = TEXT("WorldItemIdentityMismatch");
+        return false;
+    }
+    Recipient = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, RecipientGuid);
+    FString ClassPath;
+    if (!FMath::IsFinite(PublicAt) || (Recipient.IsValid() ? PublicAt <= 0 : PublicAt != 0) || AutoPickup > 1
+        || !SerializeWorldItemBoundedUtf8(Reader, ClassPath, Limits.MaxDropClassBytes)
+        || !FSerializedItemData::StagePayload(&Outer, INDEX_NONE, FSoftClassPath(ClassPath),
+                                              Signed.RightChop(static_cast<int32>(Reader.Tell())), Item)) {
+        Diagnostic = TEXT("InvalidWorldItemPayload");
+        return false;
+    }
+    bSavedAutoPickup = AutoPickup != 0;
+    Diagnostic = NAME_None;
+    return true;
 }
 
 bool AMythicWorldItem::TryDeserializeCustomData(const TArray<uint8> &InCustomData) {
-    if (!HasAuthority() || InCustomData.IsEmpty()
-        || InCustomData.Num() > MaxWorldItemCustomDataBytes) {
-        UE_LOG(MythSaveLoad, Error,
-               TEXT("World item restore rejected [%s]: unauthorized, empty or oversized outer payload"),
-               *GetNameSafe(this));
+    if (!HasAuthority() || GetNetMode() == NM_Client || IsPossessionProjection()) return false;
+    TStrongObjectPtr<UMythicItemInstance> Item;
+    FMythicEntityId Recipient;
+    double PublicAt = 0;
+    bool bSavedAutoPickup = false;
+    FName Diagnostic;
+    if (!StageSavedItem(*this, GetSaveableActorId(), InCustomData, Item, Recipient, PublicAt, bSavedAutoPickup, Diagnostic)) {
+        UE_LOG(MythSaveLoad, Error, TEXT("World item restore rejected [%s] (%s)"), *GetName(), *Diagnostic.ToString());
         return false;
     }
-
-    FString ItemClassPath;
-    TArray<uint8> ItemPayload;
-    FGuid RestoredSaveGuid;
-    FString StableContainerId;
-
-    FMemoryReader FrameReader(InCustomData, true);
-    FGuid Magic;
-    FrameReader << Magic;
-    if (FrameReader.IsError()) {
-        UE_LOG(MythSaveLoad, Error, TEXT("World item restore rejected [%s]: truncated outer marker"),
-               *GetNameSafe(this));
-        return false;
-    }
-
-    if (Magic != WorldItemFrameMagic) {
-        UE_LOG(MythSaveLoad, Error,
-               TEXT("World item restore rejected [%s]: unsupported save frame"),
-               *GetNameSafe(this));
-        return false;
-    }
-    {
-        int32 Version = 0;
-        int32 PayloadSize = 0;
-        FSHA256Signature SavedHash{};
-        FrameReader << Version;
-        FrameReader << RestoredSaveGuid;
-        if (FrameReader.IsError() || Version != WorldItemFrameVersion
-            || !RestoredSaveGuid.IsValid()
-            || !SerializeWorldItemBoundedUtf8(FrameReader, StableContainerId,
-                                               MaxWorldItemStableIdBytes)
-            || !SerializeWorldItemBoundedUtf8(FrameReader, ItemClassPath, MaxWorldItemClassPathBytes)) {
-            UE_LOG(MythSaveLoad, Error,
-                   TEXT("World item restore rejected [%s]: invalid/unsupported framed header version %d"),
-                   *GetNameSafe(this), Version);
-            return false;
-        }
-        const FString ExpectedStableContainerId = HasAnyFlags(RF_WasLoaded)
-            ? GetPathName()
-            : FString::Printf(TEXT("world-item/%s"),
-                              *RestoredSaveGuid.ToString(EGuidFormats::DigitsWithHyphensLower));
-        if (StableContainerId != ExpectedStableContainerId) {
-            UE_LOG(MythSaveLoad, Error,
-                   TEXT("World item restore rejected [%s]: save identity does not match this container"),
-                   *GetNameSafe(this));
-            return false;
-        }
-
-        FrameReader << PayloadSize;
-        FrameReader.Serialize(SavedHash.Signature, UE_ARRAY_COUNT(SavedHash.Signature));
-        const int64 Remaining = FrameReader.TotalSize() - FrameReader.Tell();
-        if (FrameReader.IsError() || PayloadSize <= 0 || PayloadSize > MaxWorldItemPayloadBytes
-            || Remaining != PayloadSize) {
-            UE_LOG(MythSaveLoad, Error,
-                   TEXT("World item restore rejected [%s]: invalid/truncated framed payload size %d"),
-                   *GetNameSafe(this), PayloadSize);
-            return false;
-        }
-
-        ItemPayload.SetNumUninitialized(PayloadSize);
-        FrameReader.Serialize(ItemPayload.GetData(), PayloadSize);
-        FSHA256Signature ActualHash{};
-        if (FrameReader.IsError() || !FrameReader.AtEnd()
-            || !ComputePayloadHash(ItemPayload, ActualHash)
-            || FMemory::Memcmp(SavedHash.Signature, ActualHash.Signature,
-                               UE_ARRAY_COUNT(SavedHash.Signature)) != 0) {
-            UE_LOG(MythSaveLoad, Error,
-                   TEXT("World item restore rejected [%s]: nested item checksum mismatch"),
-                   *GetNameSafe(this));
-            return false;
-        }
-    }
-
-    UMythicItemInstance *StagedItem = nullptr;
-    FName Diagnostic = NAME_None;
-    if (!DeserializeItemPayload(*this, ItemClassPath, ItemPayload, StagedItem, Diagnostic)) {
-        UE_LOG(MythSaveLoad, Error, TEXT("World item restore rejected [%s]: %s"),
-               *GetNameSafe(this), *Diagnostic.ToString());
-        return false;
-    }
-
-    return CommitStagedRestore(StagedItem, RestoredSaveGuid);
+    return CommitStagedRestore(Item.Get(), Recipient, PublicAt, bSavedAutoPickup);
 }
 
-bool AMythicWorldItem::CommitStagedRestore(
-    UMythicItemInstance *StagedItem, const FGuid &RestoredSaveGuid) {
-    if (!StagedItem || !RestoredSaveGuid.IsValid()
-        || !StagedItem->GetItemDefinition() || !StagedItem->GetItemInstanceGuid().IsValid()) {
-        if (StagedItem) StagedItem->MarkAsGarbage();
-        return false;
-    }
+bool AMythicWorldItem::CommitStagedRestore(UMythicItemInstance *StagedItem, const FMythicEntityId &Recipient,
+                                            double PublicAt, bool bSavedAutoPickup) {
+    if (IsPossessionProjection() || !IsValid(StagedItem) || !HasAuthority() || GetNetMode() == NM_Client) return false;
 
-    // Nothing touches replication or presentation until the complete current-format structural graph validates.
-    // Fragment/application reconciliation owns the nonblocking live Affix/Stat Definition closure afterward.
-    StagedItem->SetOwner(this);
-    if (StagedItem->GetOwningActor() != this) {
-        StagedItem->MarkAsGarbage();
-        return false;
+    AController *Controller = nullptr;
+    UMythicLootManagerSubsystem *Loot = nullptr;
+    if (Recipient.IsValid()) {
+        Loot = UGameInstance::GetSubsystem<UMythicLootManagerSubsystem>(GetGameInstance());
+        if (!Loot) return false;
+        for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It) {
+            if (RecipientIdentity(It->Get()) == Recipient) {
+                Controller = It->Get();
+                break;
+            }
+        }
     }
+    RecipientId = Recipient;
+    PublicDeadline = PublicAt;
+    if (Loot) Loot->WatchPrivateDrop(*this);
+    bAutoPickup = bSavedAutoPickup;
+    BindRecipient(Controller);
 
     UMythicItemInstance *PreviousItem = ItemInstance;
-    ItemInstance = StagedItem;
-    WorldItemSaveGuid = RestoredSaveGuid;
-    if (PreviousItem && PreviousItem != StagedItem) {
-        if (PreviousItem->GetOwningActor() == this) PreviousItem->Destroy();
-        else PreviousItem->MarkAsGarbage();
-    }
-    PublishInteractionTarget();
-    OnRep_ItemInstance();
-    return true;
+    if (IsValid(PreviousItem) && PreviousItem->GetOwningActor() == this) PreviousItem->Destroy();
+    SetItemInstance(StagedItem);
+    return ItemInstance == StagedItem && StagedItem->GetOwningActor() == this;
 }
 
 void AMythicWorldItem::DeserializeCustomData(const TArray<uint8> &InCustomData) {

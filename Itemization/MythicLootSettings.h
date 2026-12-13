@@ -4,11 +4,15 @@
 #include "Engine/DeveloperSettings.h"
 #include "MythicLootSettings.generated.h"
 
-UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Loot"))
+UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Items"))
 class MYTHIC_API UMythicLootSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    /** Whole world seconds, at least one, that a personal drop stays exclusive to its character. Raise for a longer recovery
+     * window after disconnect or lower to make unclaimed goods available to everyone sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Drops", meta = (ClampMin = "1"))
+    int32 PrivateDropSeconds;
     /**
      * Number of TALENTS rolled on an item, indexed by EItemRarity (Common=0, Rare=1, Epic=2, Legendary=3, Mythic=4).
      * Owner-corrected model: Talents are passive abilities innate to HIGH-RARITY weapons, so any Rare-or-better item

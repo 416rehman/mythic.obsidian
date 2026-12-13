@@ -35,6 +35,9 @@ struct FSerializedItemData {
 
     bool Capture(UMythicItemInstance &Item);
     bool Stage(UObject *ItemOuter, int32 Index, TStrongObjectPtr<UMythicItemInstance> &OutItem) const;
+    static bool WritePayload(UMythicItemInstance &Item, FArchive &Writer);
+    static bool StagePayload(UObject *ItemOuter, int32 Index, const FSoftClassPath &ClassPath,
+                             TConstArrayView<uint8> Payload, TStrongObjectPtr<UMythicItemInstance> &OutItem);
 };
 
 USTRUCT(BlueprintType)
