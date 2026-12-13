@@ -20,6 +20,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSecretsTest::RunTest(const FString &Parameters) {
+    FMythicSecretDef Discovery;
+    TestFalse(TEXT("A personal find needs a persistent story key"), FMythicSecretRules::CanExamine(Discovery, false, false));
+    TestTrue(TEXT("A shared find uses the switch save state"), FMythicSecretRules::CanExamine(Discovery, true, false));
+    TestFalse(TEXT("A consumed switch cannot grant twice"), FMythicSecretRules::CanExamine(Discovery, true, true));
+    Discovery.FoundTag = TAG_Secret_Found;
+    TestTrue(TEXT("A personal find leaves the switch available"), FMythicSecretRules::CanExamine(Discovery, false, false));
+
     const FGameplayTag TagA = GAS_EVENT_KILL;
     const FGameplayTag TagB = GAS_EVENT_TALKED_TO_NPC;
     const FGameplayTag TagC = GAS_EVENT_ITEM_ACQUIRED;

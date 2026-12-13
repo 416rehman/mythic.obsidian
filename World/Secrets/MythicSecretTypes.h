@@ -26,10 +26,7 @@ struct FMythicSecretDef {
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Secret")
     FMythicStoryCondition RequireCondition;
 
-    // OPTIONAL one-shot latch + story flag. When valid: the secret reveals at most once PER PLAYER (persisted — a reload
-    // stays found), and the tag becomes an owned story flag other content (secrets/quests/dialogue) can require. Author a
-    // child of Secret.Found (e.g. Secret.Found.SunkenIdol) so it reads clearly in the ledger. UNSET = a repeatable find
-    // (still session-guarded by the trigger so it doesn't spam on re-entry; see the trigger actors).
+    /** Story tag saved on the finder. Required for per-character examination. Leave empty only for a shared one-shot or a session-only volume. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Secret")
     FGameplayTag FoundTag;
 
@@ -55,6 +52,10 @@ struct FMythicSecretDef {
 };
 
 struct FMythicSecretRules {
+    static bool CanExamine(const FMythicSecretDef &Secret, bool bOneShot, bool bConsumed) {
+        return bOneShot ? !bConsumed : Secret.FoundTag.IsValid();
+    }
+
     static bool CanReveal(bool bAlreadyFound, const FMythicStoryCondition &Cond, const FGameplayTagContainer &OwnedTags) {
         if (bAlreadyFound) {
             return false;

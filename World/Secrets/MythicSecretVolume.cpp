@@ -2,7 +2,6 @@
 #include "World/Secrets/MythicSecretVolume.h"
 
 #include "World/Secrets/MythicSecretReveal.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Components/SphereComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Controller.h"
@@ -43,9 +42,6 @@ void AMythicSecretVolume::BeginPlay() {
 void AMythicSecretVolume::OnSecretSphereBeginOverlap(UPrimitiveComponent *, AActor *OtherActor,
                                                      UPrimitiveComponent *, int32,
                                                      bool, const FHitResult &) {
-    if (!GetDefault<UMythicDeveloperSettings>()->bSecretsEnabled) {
-        return;
-    }
     if (bGlobalOneShot && bGlobalConsumed) {
         return;
     }

@@ -6,6 +6,8 @@
 #include "GameplayTagContainer.h"
 #include "Interaction/IMythicInteractable.h"
 #include "Subsystem/SaveSystem/World/MythicSaveableActor.h"
+#include "StructUtils/InstancedStruct.h"
+#include "World/Secrets/MythicSecretTypes.h"
 #include "MythicToggleable.generated.h"
 
 class UStaticMeshComponent;
@@ -87,7 +89,7 @@ protected:
     UPROPERTY(SaveGame)
     bool bHasActivated = false;
 
-    // Initial state when first placed (before any save restore).
+    /** Start a new switch on or off before its saved state loads. Discoveries always start unclaimed. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Toggleable")
     bool bStartsOn = false;
 
@@ -108,7 +110,11 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Toggleable")
     bool bConsumeKeyOnUnlock = false;
 
-    // One-shot: can only be switched ON once (a one-time portcullis lever); further interacts no-op.
+    /** Optional discovery for this object's primary action. Empty keeps the normal switch. Set a story tag for individual finds or enable One Shot to share a single saved find. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
+    TInstancedStruct<FMythicSecretDef> Secret;
+
+    /** On allows one activation in the world. Off lets a regular switch change repeatedly and lets each character examine a secret once. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Toggleable")
     bool bOneShot = false;
 
@@ -133,12 +139,13 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Toggleable")
     TArray<TObjectPtr<AMythicToggleable>> LinkedToggleables;
 
-    // Interaction prompt data (matches the container/station pattern).
+    /** Primary action label shown on focus. Use a verb such as Examine for discoveries. Changing the text has no effect on eligibility. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
     FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Use", "Use")};
 
 private:
     void ApplyState(bool bNewIsOn);
+    void Unlock();
 
     bool ServerTryUnlockWithKey(AActor *Interactor);
 

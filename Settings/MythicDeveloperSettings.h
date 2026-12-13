@@ -462,13 +462,7 @@ public:
     FMythicTradingConfig Trading;
 
     // ─────────────────────────────────── Secrets / Easter Eggs ───────────────────────────────────
-    /**
-     * SECRETS master gate. When TRUE (default), placed secret triggers (AMythicSecretVolume / AMythicSecretInteractable)
-     * can reveal their authored payoff. The system is ALREADY inert-by-default (an empty world has no secrets and does
-     * nothing), so this is not required to keep the world quiet — it exists so a designer can globally disable ALL
-     * secrets (e.g. during a timed event, or to A/B a build) WITHOUT deleting the placed actors. When FALSE, every
-     * trigger's reveal is skipped = the placed secrets go dormant. Defaults ON because a placed secret is already opt-in.
-     */
+    /** Enable discoveries from volumes and examined objects. Turn off to pause story, codex and item grants without clearing saved finds. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Secrets")
     bool bSecretsEnabled = true;
 

@@ -8,6 +8,8 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Net/UnrealNetwork.h"
+#include "Net/Core/PushModel/PushModel.h"
+#include "World/Secrets/MythicSecretReveal.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
@@ -28,14 +30,17 @@ AMythicToggleable::AMythicToggleable() {
 
 void AMythicToggleable::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-    DOREPLIFETIME(AMythicToggleable, bIsOn);
-    DOREPLIFETIME(AMythicToggleable, bLocked);
+    FDoRepLifetimeParams Params;
+    Params.bIsPushBased = true;
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicToggleable, bIsOn, Params);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicToggleable, bLocked, Params);
 }
 
 void AMythicToggleable::BeginPlay() {
     Super::BeginPlay();
-    if (HasAuthority() && bStartsOn && !bIsOn) {
+    if (HasAuthority() && bStartsOn && !bIsOn && !Secret.IsValid()) {
         bIsOn = true;
+        MARK_PROPERTY_DIRTY_FROM_NAME(AMythicToggleable, bIsOn, this);
     }
     OnToggleVisualChanged(bIsOn);
     OnLockStateChanged(bLocked);
@@ -116,9 +121,7 @@ bool AMythicToggleable::ServerTryUnlockWithKey(AActor *Interactor) {
         return false;
     }
 
-    bLocked = false;
-    FlushNetDormancy();
-    OnLockStateChanged(false);
+    Unlock();
     if (Plan.bConsumeKey && Key) {
         Key->ConsumeItem(1);
     }
@@ -184,33 +187,54 @@ bool AMythicToggleable::ServerTryPickLock(AActor *Interactor) {
         return false;
     }
 
-    bLocked = false;
-    FlushNetDormancy();
-    OnLockStateChanged(false);
+    Unlock();
     return true;
 }
 
-void AMythicToggleable::ServerToggle(AActor *Interactor) {
-    if (!HasAuthority()) {
-        return;
+void AMythicToggleable::Unlock() {
+    FlushNetDormancy();
+    bLocked = false;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicToggleable, bLocked, this);
+    OnLockStateChanged(false);
+}
+
+namespace {
+APlayerController *TogglePlayer(AActor *Interactor) {
+    if (const auto *Pawn = Cast<APawn>(Interactor)) {
+        return Cast<APlayerController>(Pawn->GetController());
     }
+    return Cast<APlayerController>(Interactor);
+}
+}
+
+void AMythicToggleable::ServerToggle(AActor *Interactor) {
+    if (!HasAuthority()) return;
+
+    const auto *Discovery = Secret.GetPtr();
+    auto *Player = Discovery ? TogglePlayer(Interactor) : nullptr;
+    if (Discovery && !FMythicSecretRules::CanExamine(*Discovery, bOneShot, bHasActivated || bIsOn)) return;
     if (bLocked) {
-        const bool bUnlockedByKey = ServerTryUnlockWithKey(Interactor);
-        if (!bUnlockedByKey && bLockPickable) {
+        // Story gates must pass before we consume a key or submit a lockpick attempt.
+        if (Discovery && !FMythicSecretReveal::CanRevealSecret(Player, *Discovery)) return;
+        if (!ServerTryUnlockWithKey(Interactor) && bLockPickable) {
             ServerTryPickLock(Interactor);
         }
     }
-    const FMythicToggleOutcome Outcome = ResolveToggle(bIsOn, bLocked, bOneShot, bHasActivated);
-    if (bOneShot && Outcome.bChanged) {
-        bHasActivated = true;
-    }
-    if (!Outcome.bChanged) {
-        return;
+
+    const auto Outcome = ResolveToggle(bIsOn, bLocked, bOneShot, bHasActivated);
+    if (!Outcome.bChanged) return;
+    if (bOneShot) bHasActivated = true;
+    if (Discovery) {
+        if (!FMythicSecretReveal::TryRevealSecret(Player, *Discovery, GetActorLocation())) {
+            bHasActivated = false;
+            return;
+        }
+        if (!bOneShot) return;
     }
     ApplyState(Outcome.bNewIsOn);
 
     for (const TObjectPtr<AMythicToggleable> &Linked : LinkedToggleables) {
-        if (Linked && Linked != this) {
+        if (Linked && Linked != this && !Linked->Secret.IsValid()) {
             Linked->ApplyState(Outcome.bNewIsOn);
         }
     }
@@ -220,8 +244,9 @@ void AMythicToggleable::ApplyState(const bool bNewIsOn) {
     if (!HasAuthority() || bIsOn == bNewIsOn) {
         return;
     }
-    bIsOn = bNewIsOn;
     FlushNetDormancy();
+    bIsOn = bNewIsOn;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicToggleable, bIsOn, this);
     OnToggleVisualChanged(bIsOn);
 }
 
@@ -236,6 +261,8 @@ void AMythicToggleable::OnRep_Locked() {
 void AMythicToggleable::DeserializeCustomData(const TArray<uint8> &) {
     if (HasAuthority()) {
         FlushNetDormancy();
+        MARK_PROPERTY_DIRTY_FROM_NAME(AMythicToggleable, bLocked, this);
+        MARK_PROPERTY_DIRTY_FROM_NAME(AMythicToggleable, bIsOn, this);
     }
     OnToggleVisualChanged(bIsOn);
     OnLockStateChanged(bLocked);
@@ -261,6 +288,10 @@ USceneComponent *AMythicToggleable::GetWidgetAttachmentComponent_Implementation(
 }
 
 bool AMythicToggleable::GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const {
+    if (const auto *Discovery = Secret.GetPtr()) {
+        if (!FMythicSecretRules::CanExamine(*Discovery, bOneShot, bIsOn)
+            || !FMythicSecretReveal::CanRevealSecret(TogglePlayer(Interactor), *Discovery)) return false;
+    }
     OutInteractionData.PrimaryAction = InteractionAction;
     return true;
 }
