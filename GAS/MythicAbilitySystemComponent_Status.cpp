@@ -37,7 +37,7 @@ bool UMythicAbilitySystemComponent::CaptureStatusPhase(FActiveGameplayEffectHand
             if (Pulse.bExpiresNow || (Pulse.Next <= Pulse.Ends && Pulse.Next <= Now)) return false;
             Group.PulseOrder = Index;
             Group.Period = Pulse.Period;
-            Group.FirstPulse = FMath::Max(0., Pulse.Next - Now);
+            Group.FirstPulse = FMath::Clamp(Pulse.Next - Now, 0., Pulse.Period);
             Group.Remaining = FMath::Max(0., Pulse.Ends - Now);
             return true;
         }

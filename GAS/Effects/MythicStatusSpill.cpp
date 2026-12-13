@@ -13,6 +13,15 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 
 namespace {
+bool IsCapturedStatus(const FActiveGameplayEffect &Effect) {
+    if (Effect.IsPendingRemove) return false;
+    const auto &Spec = Effect.Spec;
+    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+    const auto *Definition = Context ? Context->GetStatusDefinition() : nullptr;
+    return Definition && Context->DamageOrigin == EMythicDamageOrigin::Periodic && Context->GetSourceObject() == Definition
+        && Spec.Def && Definition->EffectToApply.GetDefaultObject() == Spec.Def;
+}
+
 AActor *FindStatusSource(const UWorld &World, const FMythicEntityId &Id) {
     const auto *Registry = World.GetSubsystem<UMythicEntityPresentationRegistry>();
     FMythicEntityPresentationInstance Instance;
@@ -38,17 +47,30 @@ void UMythicStatusRegistry::RefreshSource(const FGameplayEffectSpec &Spec, const
     Context->AddInstigator(Resolved, Resolved);
 }
 
+bool UMythicStatusRegistry::ClearCapturedGroups(UMythicAbilitySystemComponent &ASC) {
+    if (!ASC.IsOwnerActorAuthoritative()) return false;
+    // Removal can synchronously mutate the GAS container. Keep handles, and leave gear, perks and passive grants intact.
+    TArray<FActiveGameplayEffectHandle, TInlineAllocator<static_cast<int32>(FMythicConditionValues::EBuildup::Count)>> Previous;
+    for (const FActiveGameplayEffect &Effect : &ASC.GetActiveGameplayEffects()) {
+        if (IsCapturedStatus(Effect)) Previous.Add(Effect.Handle);
+    }
+    const TWeakObjectPtr<AActor> Avatar = ASC.GetAvatarActor();
+    for (const auto Handle : Previous) {
+        if (ASC.GetActiveGameplayEffect(Handle) && !ASC.RemoveActiveGameplayEffect(Handle)) return false;
+        if (!IsValid(&ASC) || !Avatar.IsValid() || ASC.GetAvatarActor() != Avatar.Get()) return false;
+    }
+    return true;
+}
+
 bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups) {
     Groups.Reset();
     if (!ASC.IsOwnerActorAuthoritative() || !ASC.GetWorld()) return false;
     const float ServerSeconds = ASC.GetWorld()->GetTimeSeconds();
     for (const FActiveGameplayEffect &Effect : &ASC.GetActiveGameplayEffects()) {
-        if (Effect.IsPendingRemove) continue;
+        if (!IsCapturedStatus(Effect)) continue;
         const auto &Spec = Effect.Spec;
         const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
-        const auto *Definition = Context ? Context->GetStatusDefinition() : nullptr;
-        if (!Definition || Context->DamageOrigin != EMythicDamageOrigin::Periodic
-            || Context->GetSourceObject() != Definition || !Spec.Def || Definition->EffectToApply.GetDefaultObject() != Spec.Def) continue;
+        const auto *Definition = Context->GetStatusDefinition();
         FMythicStatusSpill Group;
         Group.Remaining = Effect.GetTimeRemaining(ServerSeconds);
         if (Spec.Def->Period.GetValueAtLevel(Spec.GetLevel()) > 0.f && !ASC.CaptureStatusPhase(Effect.Handle, Now, Group)) return false;

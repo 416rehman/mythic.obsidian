@@ -22,6 +22,7 @@
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "MythicPlayerController.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
@@ -87,37 +88,24 @@ void AMythicCharacter_Player::NotifyControllerChanged() {
 
 void AMythicCharacter_Player::InitializeASC() {
     if (AppearanceRenderer) AppearanceRenderer->RefreshBinding();
-    auto OwningController = GetController();
-    auto ASCInterface = Cast<IAbilitySystemInterface>(OwningController);
-    if (ASCInterface) {
-        this->ASC_Ref = ASCInterface->GetAbilitySystemComponent();
-        if (ASC_Ref && ASC_Ref->HasBeenInitialized()) {
-            ASC_Ref->InitAbilityActorInfo(GetPlayerState<AMythicPlayerState>(), this);
-            if (LifeComponent && !LifeComponent->IsInitialized()) {
-                LifeComponent->InitializeWithAbilitySystem(ASC_Ref);
-            }
-            if (HasAuthority() && EntityPresentationComponent) {
-                EntityPresentationComponent->AuthorityBindAbilitySystem(ASC_Ref);
-            }
-            if (TraversalComponent) TraversalComponent->InitializeAbilitySystem(Cast<UMythicAbilitySystemComponent>(ASC_Ref));
+    auto *State = GetPlayerState<AMythicPlayerState>();
+    auto *Interface = Cast<IAbilitySystemInterface>(GetController());
+    if (!Interface) Interface = Cast<IAbilitySystemInterface>(State);
+    if (!Interface) return;
+    ASC_Ref = Interface->GetAbilitySystemComponent();
+    if (!ASC_Ref || !ASC_Ref->HasBeenInitialized()) return;
+    ASC_Ref->InitAbilityActorInfo(State, this);
+    if (LifeComponent && !LifeComponent->IsInitialized()) LifeComponent->InitializeWithAbilitySystem(ASC_Ref);
+    if (HasAuthority()) {
+        auto *Game = GetGameInstance();
+        const auto *Saves = Game ? Game->GetSubsystem<UMythicSaveGameSubsystem>() : nullptr;
+        if (State && Saves && Saves->IsCharacterLoadedBy(State->GetPersistentCharacterId(), State)) {
+            auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+            if (Living && !Living->RestorePlayerCondition(*State)) return;
         }
-        return;
+        if (EntityPresentationComponent) EntityPresentationComponent->AuthorityBindAbilitySystem(ASC_Ref);
     }
-
-    ASCInterface = Cast<IAbilitySystemInterface>(GetPlayerState());
-    if (ASCInterface) {
-        this->ASC_Ref = ASCInterface->GetAbilitySystemComponent();
-        if (ASC_Ref && ASC_Ref->HasBeenInitialized()) {
-            ASC_Ref->InitAbilityActorInfo(GetPlayerState<AMythicPlayerState>(), this);
-            if (LifeComponent && !LifeComponent->IsInitialized()) {
-                LifeComponent->InitializeWithAbilitySystem(ASC_Ref);
-            }
-            if (HasAuthority() && EntityPresentationComponent) {
-                EntityPresentationComponent->AuthorityBindAbilitySystem(ASC_Ref);
-            }
-            if (TraversalComponent) TraversalComponent->InitializeAbilitySystem(Cast<UMythicAbilitySystemComponent>(ASC_Ref));
-        }
-    }
+    if (TraversalComponent) TraversalComponent->InitializeAbilitySystem(Cast<UMythicAbilitySystemComponent>(ASC_Ref));
 }
 
 void AMythicCharacter_Player::BeginPlay() {

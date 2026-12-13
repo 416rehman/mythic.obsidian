@@ -622,6 +622,42 @@ bool UMythicLivingWorldSubsystem::IsRestorableSubject(const FMythicEntityId &Id)
     return Party && Party->ReferencesEntityIdentity(Id);
 }
 
+namespace {
+AMythicPlayerState *LoadedConditionPlayer(const UMythicSaveGameSubsystem *Saves, APlayerState *State) {
+    auto *Player = Cast<AMythicPlayerState>(State);
+    if (!IsValid(Player) || Player->IsOnlyASpectator() || !Player->GetPersistentEntityId().IsValid()) return nullptr;
+    return Saves && Saves->IsCharacterLoadedBy(Player->GetPersistentCharacterId(), Player) ? Player : nullptr;
+}
+}
+
+bool UMythicLivingWorldSubsystem::DetachPlayerCondition(const AMythicPlayerState &Player) {
+    if (!Player.HasAuthority() || Player.GetWorld() != SimulationWorld.Get()) return false;
+    const auto Id = Player.GetPersistentEntityId();
+    auto *ASC = Player.GetMythicAbilitySystemComponent();
+    if (!Id.IsValid() || !ASC || ASC->GetOwnerActor() != &Player || DetachedConditions.BySubject.Contains(Id)) return false;
+    ASC->SettleDepartingCondition();
+    FMythicCondition Saved;
+    Saved.Subject = Id;
+    if (!IsValid(ASC) || !Saved.Capture(*ASC) || DetachedConditions.BySubject.Contains(Id)) return false;
+    DetachedConditions.Add(Id) = MoveTemp(Saved);
+    return true;
+}
+
+bool UMythicLivingWorldSubsystem::RestorePlayerCondition(AMythicPlayerState &Player) {
+    const auto Id = Player.GetPersistentEntityId();
+    if (!DetachedConditions.BySubject.Contains(Id)) return true;
+    if (!Player.HasAuthority() || Player.GetWorld() != SimulationWorld.Get()) return false;
+    auto *ASC = Player.GetMythicAbilitySystemComponent();
+    // Login can finish before possession. The same owner retries when the authoritative avatar binds.
+    if (!ASC || !ASC->GetAvatarActor()) return true;
+    if (ASC->GetOwnerActor() != &Player || ASC->GetAvatarActor() != Player.GetPawn()) return false;
+    FMythicCondition Saved;
+    if (!DetachedConditions.Take(Id, Saved)) return false;
+    if (Saved.Restore(*ASC)) return true;
+    if (!DetachedConditions.BySubject.Contains(Id)) DetachedConditions.Add(Id) = MoveTemp(Saved);
+    return false;
+}
+
 bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &Out) const {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicPersistence_GatherConditions);
     auto *World = SimulationWorld.Get();
@@ -629,7 +665,20 @@ bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &O
     if (!Mass || World->GetNetMode() == NM_Client) return false;
     // A streamed-out resident can outlive its previous Mass allocation.
     for (const auto &Row : DetachedConditions.Rows) {
-        if (IsRestorableSubject(Row.Subject)) Out.Add(Row.Subject) = Row;
+        if (Row.Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter || IsRestorableSubject(Row.Subject)) {
+            Out.Add(Row.Subject) = Row;
+        }
+    }
+    const auto *Saves = GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
+    for (auto It = World->GetPlayerControllerIterator(); It; ++It) {
+        auto *Controller = It->Get();
+        const auto *Player = Controller ? LoadedConditionPlayer(Saves, Controller->PlayerState) : nullptr;
+        if (!Player) continue;
+        const auto Id = Player->GetPersistentEntityId();
+        if (DetachedConditions.BySubject.Contains(Id)) continue;
+        auto *ASC = Player->GetMythicAbilitySystemComponent();
+        if (!ASC || ASC->GetOwnerActor() != Player) continue;
+        if (Out.BySubject.Contains(Id) || !Out.Add(Id).Capture(*ASC)) return false;
     }
     auto &Manager = Mass->GetMutableEntityManager();
     TSharedPtr<FMassEntityManager> ManagerView(&Manager, [](FMassEntityManager *) {});
@@ -1832,11 +1881,12 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             for (const auto &Member : Members.Value) Companions.Add(Member.PersistedEntityId);
         }
         for (const auto &Row : Conditions.Rows) {
+            if (!FMythicConditionCheckpoint::Valid(Row, Statuses, Epoch.WorldTime)) return false;
+            if (Row.Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter) continue;
             const auto *SubjectRecord = Identity->FindIdentityRecord(Row.Subject);
             if (!SubjectRecord || SubjectRecord->IsPermaDead()
                 || (!Identity->FindResident(Row.Subject) && !Placements.ByEntity.Contains(Row.Subject)
-                    && !Companions.Contains(Row.Subject) && SubjectRecord->Provenance != EMythicEntityIdentityProvenance::AuthoredNPC)
-                || !FMythicConditionCheckpoint::Valid(Row, Statuses, Epoch.WorldTime)) return false;
+                    && !Companions.Contains(Row.Subject) && SubjectRecord->Provenance != EMythicEntityIdentityProvenance::AuthoredNPC)) return false;
         }
         for (const auto &Entry : Placements.ByEntity) {
             const auto *Row = Identity->FindIdentityRecord(Entry.Key);
@@ -1849,6 +1899,11 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             const auto *Player = Controller ? Controller->GetPlayerState<AMythicPlayerState>() : nullptr;
             auto *Knowledge = Player ? Player->GetEntityViewerKnowledgeComponent() : nullptr;
             if (!Knowledge) continue;
+            if (Conditions.BySubject.Contains(Player->GetPersistentEntityId())) {
+                const auto *ASC = Player->GetMythicAbilitySystemComponent();
+                if (!ASC || ASC->IsConditionTransitionActive()
+                    || (ASC->GetAvatarActor() && ASC->GetAvatarActor() != Player->GetPawn())) return false;
+            }
             Viewers.Add(Knowledge);
             for (const auto &Dossier : Knowledge->GetLearnedDossiersForSave()) {
                 if (Dossier.EntityId.GetDomain() == EMythicEntityDomain::LivingWorld
@@ -2050,10 +2105,20 @@ bool UMythicLivingWorldSubsystem::InstallLivingWorld(FSaveFrame &Frame) {
     PlayerResourceDeltas->Install(Frame.PlayerEconomy);
     // Party and placement restore may create their Mass rows during installation.
     DetachedConditions = MoveTemp(Frame.Conditions);
-    for (const auto &Row : DetachedConditions.Rows) ArmConditionDeadline({}, Row);
+    for (const auto &Row : DetachedConditions.Rows) {
+        if (Row.Subject.GetDomain() == EMythicEntityDomain::LivingWorld) ArmConditionDeadline({}, Row);
+    }
     if (!Frame.Install() || !CompleteEntityIdentityRestoreBarrier()) {
         UE_LOG(LogMythLivingWorld, Error, TEXT("Living World identity publication failed."));
         return false;
+    }
+    // Restoration can run before or after login. Equipment grants are present for every player with a loaded claim.
+    bool bRestoredPlayers = true;
+    const auto *Saves = GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
+    for (const auto &Viewer : Frame.Viewers) {
+        const auto *Knowledge = Viewer.Get();
+        auto *Player = Knowledge ? LoadedConditionPlayer(Saves, Cast<APlayerState>(Knowledge->GetOwner())) : nullptr;
+        if (Player) bRestoredPlayers &= RestorePlayerCondition(*Player);
     }
     CausalFabric->BindWorld(GetWorld());
     AdoptWeather();
@@ -2061,6 +2126,7 @@ bool UMythicLivingWorldSubsystem::InstallLivingWorld(FSaveFrame &Frame) {
         Chronicle->OnRecordRestored();
     }
     if (bRestartSimulation) StartSimulation(Frame.Epoch.NextTick);
+    if (!bRestoredPlayers) return false;
     UE_LOG(LogMythLivingWorld, Log, TEXT("Living World state loaded successfully."));
     return true;
 }

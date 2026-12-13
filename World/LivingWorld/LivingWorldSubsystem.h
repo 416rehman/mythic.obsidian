@@ -27,6 +27,7 @@ enum class EMythicEntityRetirementResult : uint8 {
 
 enum class EMythicBodyRelease : uint8 { Return, RememberPose, DiscardTimeline };
 
+class AMythicPlayerState;
 struct FMassEntityView;
 struct FActorsInitializedParams;
 struct FMythicLivingWorldCapture;
@@ -260,6 +261,8 @@ public:
     void SaveLivingWorld(FArchive &Ar);
 
     struct FSaveFrame;
+    bool RestorePlayerCondition(AMythicPlayerState &Player);
+    bool DetachPlayerCondition(const AMythicPlayerState &Player);
     TSharedPtr<FSaveFrame> PrepareLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const;
     bool InstallLivingWorld(FSaveFrame &Frame);
     void LoadLivingWorld(class FMemoryReader &Ar);

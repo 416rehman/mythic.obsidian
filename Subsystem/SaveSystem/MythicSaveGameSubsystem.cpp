@@ -700,6 +700,7 @@ void UMythicSaveGameSubsystem::HandleAsyncSaveFinished(const FString &SlotName, 
     }
     OnSaveGameActionFinished.Broadcast(SlotName, bSuccess);
     StartNextQueuedCharacterSave(SlotName);
+    if (bCurrent && SlotName == AuthoritySlot) CheckpointDepartures();
 }
 
 void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, const int32 UserIndex, USaveGame *LoadedSaveGame) {
@@ -788,6 +789,15 @@ void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, 
         UE_LOG(MythSaveLoad, Error, TEXT("AsyncLoadFinished: Failed to deserialize"));
         FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
         return;
+    }
+
+    // Character grants, gear and identity must exist before GAS can resume this world's stamped gauges and effects.
+    if (auto *Player = FSerializedCharacterData::ResolveCharacterPlayer(TargetActor)) {
+        auto *Living = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        if (Living && !Living->RestorePlayerCondition(*Player)) {
+            FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
+            return;
+        }
     }
 
     // Persistence readiness below can ask for a durable save of this character straight away.
@@ -880,8 +890,22 @@ const AMythicPlayerState *UMythicSaveGameSubsystem::TakeCharacterFromEarlierLogi
 
 void UMythicSaveGameSubsystem::ReleaseCharacter(const FString &CharacterID, const AActor *Player) {
     const FString SafeSlotName = SanitizeSlotName(CharacterID);
-    CharacterSlotClaims.Release(SafeSlotName, FSerializedCharacterData::ResolveCharacterPlayer(Player));
+    const auto *State = FSerializedCharacterData::ResolveCharacterPlayer(Player);
+    if (State && CharacterSlotClaims.IsLoadedBy(SafeSlotName, State)) {
+        auto *Living = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        if (Living && Living->DetachPlayerCondition(*State) && State->GetWorld() == AuthorityWorld.Get()) bPendingDeparture = true;
+    }
+    CharacterSlotClaims.Release(SafeSlotName, State);
+    CheckpointDepartures();
     StartCharacterLoadWhenReady(SafeSlotName);
+}
+
+void UMythicSaveGameSubsystem::CheckpointDepartures() {
+    if (!bPendingDeparture || !bAuthorityReady || bShuttingDown || AuthorityWorld.Get() != GetWorld()
+        || InFlightSaveSlots.Contains(AuthoritySlot) || !PendingWorldLoadSlots.IsEmpty()) return;
+    // Several players can leave while the previous write seals. One later sample includes every detached row.
+    bPendingDeparture = false;
+    SaveWorld(AuthoritySlot);
 }
 
 bool UMythicSaveGameSubsystem::TryResolveAuthorityWorldSlot(const UWorld &World, FString &OutSlotName) {
@@ -1123,6 +1147,7 @@ void UMythicSaveGameSubsystem::EndAuthorityWorld(UWorld &World) {
         AuthoritySlot.Reset();
         History = {};
         bAuthorityReady = false;
+        bPendingDeparture = false;
     }
 }
 

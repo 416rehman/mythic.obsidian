@@ -1,6 +1,7 @@
 #include "GAS/Effects/MythicRestoreCondition.h"
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
+#include "Player/MythicPlayerState.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "Settings/MythicValuesSettings.h"
@@ -25,6 +26,8 @@
 
 namespace {
 FMythicEntityId ConditionSubject(const UMythicAbilitySystemComponent &ASC) {
+    // PlayerState keeps the same authority ASC across a respawn and while the departing pawn is unpossessed.
+    if (const auto *Player = Cast<AMythicPlayerState>(ASC.GetOwner())) return Player->GetPersistentEntityId();
     const auto *Avatar = ASC.GetAvatarActor();
     const auto *Presentable = Cast<IMythicPresentableEntity>(Avatar);
     const auto *Presentation = Presentable ? Presentable->GetEntityPresentationComponent_Implementation() : nullptr;
@@ -93,7 +96,7 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC) {
     const auto *Utility = ASC.GetSet<UMythicAttributeSet_Utility>();
     const auto *World = ASC.GetWorld();
     const auto *Survival = ASC.GetSet<UMythicAttributeSet_Survival>();
-    if (!World || !ASC.IsOwnerActorAuthoritative() || !Life || !Defense || !Utility || !Survival || Life->GetHealth() <= 0.f) return false;
+    if (!World || !ASC.IsOwnerActorAuthoritative() || !Life || !Defense || !Utility || !Survival) return false;
     const FMythicEntityId Id = ConditionSubject(ASC);
     if (!Id.IsValid() || (Subject.IsValid() && Subject != Id)) return false;
     // Clock owns due changes. Keep the live body until the budgeted pass has settled them.
@@ -102,6 +105,14 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC) {
     Subject = Id;
     Needs = FMythicMetabolism::Capture(*Survival);
     Needs.StatusMask = ASC.ActiveSurvivalMask;
+    if (Life->GetHealth() <= 0.f) {
+        // Death owns the respawn gauges. A disconnect must not refill food or water.
+        if (Subject.GetDomain() != EMythicEntityDomain::PlayerCharacter) return false;
+        Health = {};
+        Statuses.Reset();
+        Recovery.Changes.Reset();
+        return true;
+    }
 
     MaxHealth = Life->GetMaxHealth();
     Health = {Life->GetHealth(), FMath::Max(0.f, Defense->GetHealthRegenRate())};
@@ -139,6 +150,8 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     if (!World || !ASC.IsOwnerActorAuthoritative() || !Life || !Defense || !Utility || !Survival
         || !Subject.IsValid() || Subject != ConditionSubject(ASC) || (!IsSet() && !Statuses.IsEmpty())) return false;
 
+    const bool bPlayer = Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter;
+    if (bPlayer && (!UMythicStatusRegistry::ClearCapturedGroups(ASC) || ConditionSubject(ASC) != Subject)) return false;
     auto Spec = ASC.MakeOutgoingSpec(UMythicGE_RestoreCondition::StaticClass(), 1.f, ASC.MakeEffectContext());
     if (!Spec.IsValid()) return false;
     const auto SetGauge = [&Spec](const FGameplayAttribute &Attribute, float Value) {
@@ -149,16 +162,21 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     auto *Game = World->GetGameInstance();
     const auto *Creature = Cast<AMythicCreatureCharacter>(ASC.GetAvatarActor());
     const auto *Living = Creature && Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-    const auto Initial = FMythicMetabolism::Initial(Subject, Living && Living->GetCreatureAggressionMatrix().Hunts(Creature->GetSpeciesId()));
-    const auto &Metabolism = IsSet() ? Needs : Initial;
-    // Reinstall the authored bases. Active effects can modify them again without accumulating the previous body's bonuses.
-    SetGauge(Survival->GetNourishmentDecayRateAttribute(), -Initial.Nourishment.PerSecond);
-    SetGauge(Survival->GetHydrationDecayRateAttribute(), -Initial.Hydration.PerSecond);
+    const auto Initial = bPlayer ? FMythicMetabolism{} :
+        FMythicMetabolism::Initial(Subject, Living && Living->GetCreatureAggressionMatrix().Hunts(Creature->GetSpeciesId()));
+    const auto &Metabolism = IsSet() || bPlayer ? Needs : Initial;
+    // Players keep the rates granted by their own equipment and progression. Only a pooled NPC needs its initial bases.
+    if (!bPlayer) {
+        SetGauge(Survival->GetNourishmentDecayRateAttribute(), -Initial.Nourishment.PerSecond);
+        SetGauge(Survival->GetHydrationDecayRateAttribute(), -Initial.Hydration.PerSecond);
+    }
     SetGauge(Survival->GetNourishmentAttribute(), Metabolism.Nourishment.Read(Elapsed, Survival->GetMaxNourishment()));
     SetGauge(Survival->GetHydrationAttribute(), Metabolism.Hydration.Read(Elapsed, Survival->GetMaxHydration()));
-    if (IsSet()) {
+    if (IsSet() || bPlayer) {
         SetGauge(Survival->GetWarmthAttribute(), Metabolism.Warmth);
         SetGauge(Survival->GetWetnessAttribute(), Metabolism.Wetness);
+    }
+    if (IsSet()) {
         SetGauge(Life->GetHealthAttribute(), FMath::Min(Projection.Health, Life->GetMaxHealth()));
         SetGauge(Defense->GetShieldAttribute(), Shield.Read(Elapsed, Defense->GetMaxShield()));
         SetGauge(Utility->GetCurrentStaminaAttribute(), Recovery.Read(Stamina, Elapsed, Utility->GetMaxStamina(),
@@ -171,7 +189,7 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
         }
     }
     if (!ASC.ApplyGameplayEffectSpecToSelf(*Spec.Data).WasSuccessfullyApplied() || ConditionSubject(ASC) != Subject) return false;
-    const uint8 PreviousMask = IsSet() ? Needs.StatusMask
+    const uint8 PreviousMask = IsSet() || bPlayer ? Needs.StatusMask
         : (Initial.MaxNourishment > 0.f && Initial.Nourishment.Value / Initial.MaxNourishment > FSurvivalThresholds().WellFedEnter
             ? ESSB_WellFed : ESSB_None);
     if (!ASC.RefreshSurvivalStates(PreviousMask) || ConditionSubject(ASC) != Subject) return false;

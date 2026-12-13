@@ -393,6 +393,8 @@ private:
 
     FHistory History;
     bool bAuthorityReady = false;
+    bool bPendingDeparture = false;
+    void CheckpointDepartures();
 
     static FString CheckpointSlot(const FString &Slot, uint64 Number);
     static FString IndexSlot(const FString &Slot, uint64 Number);

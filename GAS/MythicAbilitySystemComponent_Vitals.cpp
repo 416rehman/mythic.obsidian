@@ -203,6 +203,17 @@ void UMythicAbilitySystemComponent::ArmVitalDeadline() {
     }
 }
 
+void UMythicAbilitySystemComponent::SettleDepartingCondition() {
+    auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
+    if (!Clock || !IsOwnerActorAuthoritative() || IsConditionTransitionActive()) return;
+    // Logout is the last opportunity to drain a due boundary before its target leaves the authority.
+    if (VitalDeadlineHandle && VitalDeadline <= Clock->GetWorldTime()) {
+        Clock->Cancel(VitalDeadlineHandle);
+        CommitVitalCrossings();
+    }
+    if (IsValid(this)) ExecuteDueStatusPulses();
+}
+
 void UMythicAbilitySystemComponent::CommitVitalCrossings() {
     VitalDeadlineHandle = 0;
     if (!VitalOwner.IsValid() || !IsOwnerActorAuthoritative() || !GetWorld()) return;

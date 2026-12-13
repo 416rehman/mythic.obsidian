@@ -93,6 +93,7 @@ public:
                                   const UMythicGameplayAbility *Ability = nullptr,
                                   const MythicCombat::FHitRollKey &RollKey = {});
 
+    static bool ClearCapturedGroups(UMythicAbilitySystemComponent &ASC);
     static bool CaptureGroups(const UMythicAbilitySystemComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups);
     bool ResumeGroup(UMythicAbilitySystemComponent &ASC, const FMythicStatusSpill &Group, double Remaining, double Delay) const;
     static void RefreshSource(const FGameplayEffectSpec &Spec, const UWorld &World);

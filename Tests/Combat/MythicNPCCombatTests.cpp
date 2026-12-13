@@ -10,6 +10,9 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
 #include "GameplayEffect.h"
+#include "Player/MythicCharacter_Player.h"
+#include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #if WITH_DEV_AUTOMATION_TESTS
@@ -1057,5 +1060,62 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusCheckpointTest, "Mythic.Population
 
 bool FMythicStatusCheckpointTest::RunTest(const FString &) {
     return CheckStatusDeadline(*this, true, true);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPlayerConditionCheckpointTest, "Mythic.Persistence.World.PlayerCondition",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *World = Fixture.World;
+    auto *Living = Fixture.Living;
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    auto *Player = World->SpawnActor<AMythicPlayerState>();
+    auto *Controller = World->SpawnActor<AMythicPlayerController>();
+    auto *Pawn = World->SpawnActor<AMythicCharacter_Player>();
+    if (!Clock || !Registry || !Player || !Controller || !Pawn) return false;
+    Clock->SetPaused(true);
+    Controller->PlayerState = Player;
+    Player->SetOwner(Controller);
+    if (!Player->AuthoritySetPersistentEntityId(FMythicEntityId::FromAuthorityGuid(
+            EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()))) return false;
+    Controller->Possess(Pawn);
+    auto *ASC = Player->GetMythicAbilitySystemComponent();
+    if (!ASC) return false;
+    ASC->InitAbilityActorInfo(Player, Pawn);
+    FMythicCondition Fresh;
+    if (!Fresh.Capture(*ASC) || !Fresh.IsSet()) return false;
+    auto Wound = Fresh;
+    Wound.Health.Value /= 2.f;
+    Wound.Needs.Nourishment.Value /= 2.f;
+    Wound.Needs.Hydration.Value /= 2.f;
+    const auto *Poison = Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute());
+    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    auto *Source = Fixture.Acquire(Rival);
+    if (!Poison || !Living->ActivateEmbodiedActor(Rival, Source) || !Wound.Restore(*ASC)
+        || !Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
+    FMythicCondition Before;
+    if (!Before.Capture(*ASC) || !TestEqual(TEXT("one credited status before departure"), Before.Statuses.Num(), 1)
+        || !Living->DetachPlayerCondition(*Player)) return false;
+    TArray<uint8> Bytes;
+    FMemoryWriter Writer(Bytes);
+    Living->SaveLivingWorld(Writer);
+    if (Writer.IsError() || !Fresh.Restore(*ASC)) return false;
+    FName Diagnostic;
+    auto Frame = Living->PrepareLivingWorld(Bytes, Diagnostic);
+    if (!Frame || !Living->InstallLivingWorld(*Frame) || !Living->RestorePlayerCondition(*Player)) return false;
+    FMythicCondition After;
+    if (!After.Capture(*ASC) || !TestEqual(TEXT("one status survived a world reload"), After.Statuses.Num(), 1)) return false;
+    TestEqual(TEXT("the world kept health"), After.Health.Value, Before.Health.Value);
+    TestEqual(TEXT("the world kept food"), After.Needs.Nourishment.Value, Before.Needs.Nourishment.Value);
+    TestEqual(TEXT("the world kept water"), After.Needs.Hydration.Value, Before.Needs.Hydration.Value);
+    TestTrue(TEXT("the same incident resumes at its previous phase"), After.Statuses[0].Source == Before.Statuses[0].Source
+        && After.Statuses[0].Rolls.IncidentId == Before.Statuses[0].Rolls.IncidentId
+        && After.Statuses[0].FirstPulse == Before.Statuses[0].FirstPulse);
+    if (!Living->RestorePlayerCondition(*Player) || !After.Capture(*ASC)) return false;
+    TestEqual(TEXT("a repeated possession cannot duplicate the group"), After.Statuses.Num(), 1);
+    return true;
 }
 #endif

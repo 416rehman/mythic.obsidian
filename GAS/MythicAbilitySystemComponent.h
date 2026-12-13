@@ -50,6 +50,7 @@ public:
     FMythicAbilityMovement OnAbilityMovementEnded;
     /** Invalidates exact status reservations before canonical applications can invoke GAS callbacks. */
     FMythicStatusGroupWillApply OnStatusGroupWillApply;
+    void SettleDepartingCondition();
     bool IsStatusPulseDue() const;
     bool ExecuteDueStatusPulses();
     void TrackStatusPulse(FActiveGameplayEffectHandle Handle, double Period, double FirstDelay, bool bExpiresNow = false);
