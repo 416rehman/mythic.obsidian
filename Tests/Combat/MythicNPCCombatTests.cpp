@@ -18,6 +18,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "MassEntityQuery.h"
+#include "Serialization/MemoryWriter.h"
 #include "MassExecutionContext.h"
 #include "Settings/MythicValuesSettings.h"
 #include "World/Survival/SurvivalCore.h"
@@ -322,16 +323,19 @@ struct FMythicPoolTestWorld {
         if (World) DestroyOwnedAbilityTestWorld(Game.Get());
     }
 
-    FMassEntityHandle Create(FGameplayTag Tag, EMythicEntityIdentityProvenance Provenance = EMythicEntityIdentityProvenance::Runtime) {
+    FMassEntityHandle Create(FGameplayTag Tag, EMythicEntityIdentityProvenance Provenance = EMythicEntityIdentityProvenance::Runtime,
+                             FMythicEntityId Existing = {}) {
         const UScriptStruct *Composition[] = {
             FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(), FMythicNPCTag::StaticStruct()
         };
-        const auto Entity = Manager->CreateEntity(Manager->CreateArchetype(MakeArrayView(Composition)));
+        TArray<FMassEntityHandle> Created;
+        const auto Creation = Manager->BatchCreateEntities(Manager->CreateArchetype(MakeArrayView(Composition)), 1, Created);
+        const auto Entity = Created[0];
         Entities.Add(Entity);
         auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         Identity.RoleTag = Tag;
         Identity.NameSeed = GetTypeHash(Tag);
-        Identity.EntityId = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(Identity.NameSeed, Provenance);
+        Identity.EntityId = Existing.IsValid() ? Existing : Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(Identity.NameSeed, Provenance);
         return Entity;
     }
 
@@ -929,19 +933,18 @@ bool FMythicStatusSourcePoolTest::RunTest(const FString &) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusTerminalTest, "Mythic.Population.Handoff.LethalResume",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicStatusTerminalTest::RunTest(const FString &) {
+namespace {
+bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReload) {
     FMythicPoolTestWorld Fixture;
-    if (!Fixture.Open(*this)) return false;
+    if (!Fixture.Open(Test)) return false;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
     if (!Clock || !Poison || !Poison->EffectToApply) return false;
     Clock->SetPaused(true);
-    const auto Guard = Fixture.Create(TAG_NPC_ROLE_GUARD);
-    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Provenance = EMythicEntityIdentityProvenance::AuthoredNPC;
+    auto Guard = Fixture.Create(TAG_NPC_ROLE_GUARD, Provenance);
+    auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT, Provenance);
     auto *Target = Fixture.Acquire(Guard);
     auto *Source = Fixture.Acquire(Rival);
     auto *Living = Fixture.Living;
@@ -951,11 +954,11 @@ bool FMythicStatusTerminalTest::RunTest(const FString &) {
     if (!Wound.Capture(*ASC) || !Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
     const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
     const auto Groups = ASC->GetActiveEffects(Query);
-    if (!TestEqual(TEXT("one active poison group"), Groups.Num(), 1)) return false;
+    if (!Test.TestEqual(TEXT("one active poison group"), Groups.Num(), 1)) return false;
     const auto *Original = ASC->GetActiveGameplayEffect(Groups[0]);
     const float Damage = Original->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
     const double Period = Original->Spec.Def->Period.GetValueAtLevel(Original->Spec.GetLevel());
-    if (!TestTrue(TEXT("the real effect can cross the death threshold"), Damage > 0.f && Damage < Wound.MaxHealth && Period > 0.)) return false;
+    if (!Test.TestTrue(TEXT("the real effect can cross the death threshold"), Damage > 0.f && Damage < Wound.MaxHealth && Period > 0.)) return false;
     const double Tail = Wound.Health.PerSecond > 0.f ? FMath::Min(Period / 2., Damage / (4. * Wound.Health.PerSecond)) : Period / 2.;
     Clock->Restore(Wound.WrittenAt + Period - Tail, true);
     Wound.WrittenAt = Clock->GetWorldTime();
@@ -963,30 +966,96 @@ bool FMythicStatusTerminalTest::RunTest(const FString &) {
     if (!Wound.Restore(*ASC) || !Living->ReleaseEmbodiedActor(Guard, Target)) return false;
     const auto Saved = Fixture.Read(Guard);
     const auto Deadline = Saved.LethalDeadline();
-    if (!TestTrue(TEXT("the pending pulse has one exact lethal deadline"), Deadline.IsSet()
+    if (!Test.TestTrue(TEXT("the pending pulse has one exact lethal deadline"), Deadline.IsSet()
             && FMath::IsNearlyEqual(Deadline.GetValue(), Saved.WrittenAt + Tail, UE_DOUBLE_KINDA_SMALL_NUMBER))) return false;
     const FMythicStatusProjection Projected(Saved, Period);
-    if (!TestTrue(TEXT("the solver stops before the credited source's pulse"),
+    if (!Test.TestTrue(TEXT("the solver stops before the credited source's pulse"),
             Saved.Statuses.IsValidIndex(Projected.LethalGroup) && Projected.Health > 0.f && Projected.Health <= Damage
             && Saved.Statuses[Projected.LethalGroup].Source == Source->GetNPCDataRef().EntityId)) return false;
 
+    const auto SourceId = Source->GetNPCDataRef().EntityId;
+    Test.TestEqual(TEXT("one pending lethal threshold after release"), Living->GetConditionDeadlineCount(), 1);
+    if (bReload) {
+        TArray<uint8> Bytes;
+        FMemoryWriter Writer(Bytes);
+        Living->SaveLivingWorld(Writer);
+        FName Diagnostic;
+        auto Frame = Living->PrepareLivingWorld(Bytes, Diagnostic);
+        if (!Test.TestTrue(TEXT("preflight and install the live source and released target"), !Writer.IsError()
+                && Frame.IsValid() && Living->InstallLivingWorld(*Frame))) return false;
+        Fixture.Entities.Reset();
+        Test.TestEqual(TEXT("restore replaces the old timer"), Living->GetConditionDeadlineCount(), 1);
+        Guard = Fixture.Create(TAG_NPC_ROLE_GUARD, Provenance, Saved.Subject);
+        Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT, Provenance, SourceId);
+        Source = Fixture.Acquire(Rival);
+        if (!Living->ActivateEmbodiedActor(Rival, Source)) return false;
+        const auto Rebound = Fixture.Read(Guard);
+        if (!Test.TestTrue(TEXT("the new Mass handle owns the wound, needs, attribution and phase"),
+                Rebound.Subject == Saved.Subject && Rebound.Health.Value == Saved.Health.Value
+                && Rebound.Needs.Hydration.Value == Saved.Needs.Hydration.Value
+                && Rebound.Needs.Nourishment.Value == Saved.Needs.Nourishment.Value
+                && Rebound.Statuses.Num() == Saved.Statuses.Num() && Rebound.LethalDeadline() == Deadline
+                && Rebound.Statuses[Projected.LethalGroup].Source == SourceId)) return false;
+    }
     Clock->Restore(Deadline.GetValue() + Period, true);
-    auto *Restored = Fixture.Acquire(Guard);
-    if (!Living->ActivateEmbodiedActor(Guard, Restored)) return false;
-    ASC = CastChecked<UMythicAbilitySystemComponent>(Restored->GetAbilitySystemComponent());
-    const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>();
-    TestEqual(TEXT("applying the restore GE does not kill"), Life->GetHealth(), Projected.Health, UE_KINDA_SMALL_NUMBER);
+    AMythicNPCCharacter *Restored = nullptr;
+    if (!bOffscreen) {
+        Restored = Fixture.Acquire(Guard);
+        if (!Living->ActivateEmbodiedActor(Guard, Restored)) return false;
+        ASC = CastChecked<UMythicAbilitySystemComponent>(Restored->GetAbilitySystemComponent());
+        Test.TestEqual(TEXT("applying the restore GE does not kill"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(),
+                       Projected.Health, UE_KINDA_SMALL_NUMBER);
+        Test.TestEqual(TEXT("the live ASC replaced the Mass deadline"), Living->GetConditionDeadlineCount(), 0);
+    }
     auto *Attacker = Source->GetAbilitySystemComponent();
     int32 Count = 0;
     const auto Event = Attacker->OnPeriodicGameplayEffectExecuteDelegateOnTarget.AddLambda(
         [&](UAbilitySystemComponent *OtherASC, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
-            if (OtherASC == ASC && Spec.GetContext().GetSourceObject() == Poison) ++Count;
+            if (!OtherASC || Spec.GetContext().GetSourceObject() != Poison) return;
+            ++Count;
+            const auto *Victim = Cast<AMythicNPCCharacter>(OtherASC->GetAvatarActor());
+            if (bOffscreen) {
+                Test.TestTrue(TEXT("the deadline uses an invisible server body"),
+                    Victim && Victim->IsHidden() && !Victim->GetIsReplicated() && !Victim->GetActorEnableCollision());
+            } else {
+                Test.TestTrue(TEXT("the visible body owns the pulse"), OtherASC == ASC);
+            }
         });
     ON_SCOPE_EXIT { Attacker->OnPeriodicGameplayEffectExecuteDelegateOnTarget.Remove(Event); };
     Clock->SetPaused(false);
     Fixture.World->Tick(LEVELTICK_All, 0.f);
-    TestEqual(TEXT("GAS receives exactly one final pulse"), Count, 1);
-    TestTrue(TEXT("the damage execution settles death"), !IsValid(Restored) || Restored->IsParkedInPool() || Life->GetHealth() <= 0.f);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    Test.TestEqual(TEXT("GAS receives exactly one final pulse"), Count, 1);
+    Test.TestEqual(TEXT("no stale deadline can replay it"), Living->GetConditionDeadlineCount(), 0);
+    if (bOffscreen) {
+        Test.TestNull(TEXT("the temporary server body returns immediately"), Living->FindEmbodiedActor(Guard));
+        Test.TestEqual(TEXT("the expired group released its spill"), Living->GetBodyStatusSpillCount(), 0);
+    } else {
+        Test.TestTrue(TEXT("the damage execution settles death"), !IsValid(Restored) || Restored->IsParkedInPool()
+            || ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth() <= 0.f);
+    }
     return true;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusTerminalTest, "Mythic.Population.Handoff.LethalResume",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusTerminalTest::RunTest(const FString &) {
+    return CheckStatusDeadline(*this, false, false);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusOffscreenTest, "Mythic.Population.Handoff.LethalOffscreen",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusOffscreenTest::RunTest(const FString &) {
+    return CheckStatusDeadline(*this, true, false);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusCheckpointTest, "Mythic.Population.Handoff.LethalAfterLoad",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusCheckpointTest::RunTest(const FString &) {
+    return CheckStatusDeadline(*this, true, true);
 }
 #endif

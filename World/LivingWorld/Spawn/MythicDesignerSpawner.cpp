@@ -454,14 +454,28 @@ void AMythicDesignerSpawner::SpawnNPC(const FMythicDesignerLiveNPC* Saved) {
         if (!Saved) LWS->TryRetireEntityIdentity(EntityId);
         return;
     }
-    if (!NPC->ActivatePreparedEmbodiment()) {
-        UE_LOG(LogMythLivingWorld, Error,
-               TEXT("DesignerSpawner '%s': failed to activate prepared embodiment."),
-               *DesignerId.ToString());
+    auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (!Mass) {
         NPC->Destroy();
         if (!Saved) LWS->TryRetireEntityIdentity(EntityId);
         return;
     }
+    auto &Manager = Mass->GetMutableEntityManager();
+    const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
+    const auto Link = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
+    auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Link);
+    Identity.EntityId = EntityId;
+    Identity.NameSeed = NameSeed;
+    Identity.Faction.Index = FactionIndex;
+    Identity.Cell = Cell;
+    if (auto *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>()) Brain->BindSourceEntity(Link);
+    if (!LWS->ActivateEmbodiedActor(Link, NPC)) {
+        if (Manager.IsEntityValid(Link)) Manager.DestroyEntity(Link);
+        if (IsValid(NPC)) NPC->Destroy();
+        if (!Saved) LWS->TryRetireEntityIdentity(EntityId);
+        return;
+    }
+    MassLinks.Add(EntityId, Link);
 
     if (NPC->LifeComponent) {
         NPC->LifeComponent->OnDeath.AddDynamic(this, &AMythicDesignerSpawner::OnDesignerNPCDeath);
@@ -471,22 +485,6 @@ void AMythicDesignerSpawner::SpawnNPC(const FMythicDesignerLiveNPC* Saved) {
     NPC->OnEndPlay.AddUniqueDynamic(this, &ThisClass::OnDesignerNPCEndPlay);
     LiveNPCs.Add(WeakNPC);
     LiveEntityIds.Add(WeakNPC, EntityId);
-    if (auto* Mass = World->GetSubsystem<UMassEntitySubsystem>()) {
-        auto& Manager = Mass->GetMutableEntityManager();
-        const UScriptStruct* Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
-        const auto Link = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
-        auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Link);
-        Identity.EntityId = EntityId;
-        Identity.NameSeed = NameSeed;
-        Identity.Faction.Index = FactionIndex;
-        Identity.Cell = Cell;
-        MassLinks.Add(EntityId, Link);
-        if (auto *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-            Brain->BindSourceEntity(Link);
-        }
-        LWS->RegisterEmbodiedActor(Link, NPC);
-    }
-
     if (!Saved) {
         SpawnerRegistry->RecordSpawn(DesignerId, EntityId, NPC->GetActorTransform());
         ++CachedSpawnsEver;

@@ -4,7 +4,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Mass/EntityHandle.h"
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Effects/MythicConditionCheckpoint.h"
 #include "UObject/ObjectKey.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
@@ -30,6 +30,7 @@ enum class EMythicBodyRelease : uint8 { Return, RememberPose, DiscardTimeline };
 struct FMassEntityView;
 struct FActorsInitializedParams;
 struct FMythicLivingWorldCapture;
+struct FMythicConditionFragment;
 class AMythicNPCCharacter;
 class UAbilitySystemComponent;
 class AMythicCreatureCharacter;
@@ -183,6 +184,7 @@ public:
     AMythicNPCCharacter *AcquireEmbodiedActor(FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot);
 
     int32 GetBodyStatusSpillCount() const { return BodyStatusSpills.Num(); }
+    int32 GetConditionDeadlineCount() const { return ConditionDeadlines.Num(); }
     bool ReadBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Expected, FMythicCondition &Out) const;
     bool ActivateEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
     bool ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor,
@@ -322,6 +324,30 @@ private:
     TSparseArray<FBodyStatusSpill> BodyStatusSpills;
     friend class UMythicConditionObserver;
     bool FreeBodyStatusSpill(FMassEntityHandle Entity, int32 Slot);
+    AMythicNPCCharacter *AcquireBody(FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot,
+                                     bool bConditionOnly);
+    bool CommitBodyCondition(FMassEntityHandle Entity, AMythicNPCCharacter *Actor, bool bConditionOnly);
+    bool IsRestorableSubject(const FMythicEntityId &Subject) const;
+    bool GatherConditions(FMythicConditionCheckpoint &Out) const;
+    void StoreBodyCondition(FMassEntityHandle Entity, FMythicConditionFragment &Row, FMythicCondition &&Saved);
+    void AttachBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Id, FMythicConditionFragment &Row);
+    void DetachBodyCondition(FMassEntityHandle Entity, const FMythicConditionFragment &Row);
+    void CancelConditionDeadline(const FMythicEntityId &Id);
+    void ClearConditionDeadlines();
+    void ArmConditionDeadline(FMassEntityHandle Entity, const FMythicCondition &Saved, double Earliest = 0.);
+    void ResolveConditionDeadline(FMythicEntityId Id, uint64 Generation);
+
+    struct FThresholdHandle {
+        FMassEntityHandle Entity;
+        uint64 Handle = 0;
+        uint64 Generation = 0;
+        TWeakObjectPtr<UClass> BodyClass;
+        TWeakObjectPtr<AMythicNPCCharacter> Retiring;
+        bool bTemporary = false;
+    };
+    uint64 ConditionGeneration = 0;
+    TMap<FMythicEntityId, FThresholdHandle> ConditionDeadlines;
+    FMythicConditionCheckpoint DetachedConditions;
     TSharedPtr<FStreamableHandle> ResidentPossessionLoad;
 
     struct FEmbodimentPool {

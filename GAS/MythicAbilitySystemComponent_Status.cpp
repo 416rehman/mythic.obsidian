@@ -62,6 +62,20 @@ void UMythicAbilitySystemComponent::ArmStatusDeadline(double Due) {
     }
 }
 
+bool UMythicAbilitySystemComponent::IsStatusPulseDue() const {
+    const auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
+    return Clock && IsOwnerActorAuthoritative() && !IsConditionTransitionActive()
+        && StatusDeadlineHandle && StatusDeadline <= Clock->GetWorldTime();
+}
+
+bool UMythicAbilitySystemComponent::ExecuteDueStatusPulses() {
+    if (!IsStatusPulseDue()) return false;
+    auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    Clock->Cancel(StatusDeadlineHandle);
+    ProcessStatusPulses();
+    return true;
+}
+
 void UMythicAbilitySystemComponent::ProcessStatusPulses() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicASC_ProcessStatusPulses);
     StatusDeadlineHandle = 0;

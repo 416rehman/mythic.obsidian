@@ -1,0 +1,150 @@
+#include "GAS/Effects/MythicConditionCheckpoint.h"
+
+#include "GameplayEffect.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
+
+namespace {
+bool SerializeConditionId(FArchive &Ar, FMythicEntityId &Id) {
+    bool bValid = false;
+    return Id.NetSerialize(Ar, nullptr, bValid) && bValid && !Ar.IsError();
+}
+
+bool ConditionCountFits(FArchive &Ar, int32 Count, int64 MinimumBytes) {
+    return !Ar.IsError() && Count >= 0 && (!Ar.IsLoading()
+        || (Ar.Tell() <= Ar.TotalSize() && Count <= (Ar.TotalSize() - Ar.Tell()) / MinimumBytes));
+}
+
+bool SerializeStatusGroup(FArchive &Ar, FMythicStatusSpill &Group) {
+    Ar << Group.Status;
+    if (!SerializeConditionId(Ar, Group.Source)) return false;
+    Ar << Group.Rolls.IncidentId << Group.Rolls.HitIndex << Group.Activation << Group.Branch << Group.Generation
+       << Group.Stacks << Group.PulseOrder << Group.Damage << Group.Control << Group.Remaining << Group.Period
+       << Group.FirstPulse << Group.bWorldSource << Group.bInhibited;
+
+    int32 Count = Group.SourceTags.Num();
+    Ar << Count;
+    if (!ConditionCountFits(Ar, Count, sizeof(int32))) return false;
+    if (Ar.IsLoading()) {
+        for (int32 Index = 0; Index < Count; ++Index) {
+            FGameplayTag Tag;
+            Ar << Tag;
+            if (Ar.IsError() || !Tag.IsValid() || Group.SourceTags.HasTagExact(Tag)) return false;
+            Group.SourceTags.AddTag(Tag);
+        }
+    } else {
+        for (auto Tag : Group.SourceTags) Ar << Tag;
+    }
+    return !Ar.IsError();
+}
+
+bool SerializeCondition(FArchive &Ar, FMythicCondition &Row) {
+    if (!SerializeConditionId(Ar, Row.Subject) || !Row.Subject.IsValid()) return false;
+    auto Gauge = [&Ar](FMythicRateAttribute &Rate) { Ar << Rate.Value << Rate.PerSecond; };
+    Ar << Row.WrittenAt << Row.MaxHealth << Row.Strain;
+    Gauge(Row.Health);
+    Gauge(Row.Shield);
+    Gauge(Row.Stamina);
+    Gauge(Row.Needs.Nourishment);
+    Gauge(Row.Needs.Hydration);
+    Ar << Row.Needs.MaxNourishment << Row.Needs.MaxHydration << Row.Needs.Warmth << Row.Needs.Wetness << Row.Needs.StatusMask;
+    for (float &Value : Row.Buildups) Ar << Value;
+
+    int32 Changes = Row.Recovery.Changes.Num();
+    Ar << Changes;
+    if (!ConditionCountFits(Ar, Changes, sizeof(double) + 2 * sizeof(float))) return false;
+    for (int32 Index = 0; Index < Changes; ++Index) {
+        auto &Change = Ar.IsLoading() ? Row.Recovery.Changes.AddDefaulted_GetRef() : Row.Recovery.Changes[Index];
+        Ar << Change.At << Change.Health << Change.Stamina;
+        if (Ar.IsError()) return false;
+    }
+    int32 Groups = Row.Statuses.Num();
+    Ar << Groups;
+    if (!ConditionCountFits(Ar, Groups, 2 * sizeof(FGuid))) return false;
+    for (int32 Index = 0; Index < Groups; ++Index) {
+        auto &Group = Ar.IsLoading() ? Row.Statuses.AddDefaulted_GetRef() : Row.Statuses[Index];
+        if (!SerializeStatusGroup(Ar, Group)) return false;
+    }
+    return true;
+}
+}
+
+FMythicCondition &FMythicConditionCheckpoint::Add(const FMythicEntityId &Id) {
+    check(Id.IsValid() && !BySubject.Contains(Id));
+    BySubject.Add(Id, Rows.Num());
+    auto &Row = Rows.AddDefaulted_GetRef();
+    Row.Subject = Id;
+    return Row;
+}
+
+bool FMythicConditionCheckpoint::Take(const FMythicEntityId &Id, FMythicCondition &Out) {
+    int32 Slot;
+    if (!BySubject.RemoveAndCopyValue(Id, Slot)) return false;
+    Out = MoveTemp(Rows[Slot]);
+    Rows.RemoveAtSwap(Slot, 1, EAllowShrinking::No);
+    if (Rows.IsValidIndex(Slot)) BySubject.FindChecked(Rows[Slot].Subject) = Slot;
+    return true;
+}
+
+void FMythicConditionCheckpoint::Serialize(FArchive &Ar) {
+    int32 Version = SaveVersion;
+    int32 Count = Rows.Num();
+    Ar << Version << Count;
+    if (Version != SaveVersion || !ConditionCountFits(Ar, Count, sizeof(FGuid))) {
+        Ar.SetError();
+        return;
+    }
+    if (Ar.IsSaving()) {
+        for (auto &Row : Rows) {
+            if (!SerializeCondition(Ar, Row)) {
+                Ar.SetError();
+                return;
+            }
+        }
+        return;
+    }
+    Rows.Reset();
+    BySubject.Reset();
+    for (int32 Index = 0; Index < Count; ++Index) {
+        auto &Row = Rows.AddDefaulted_GetRef();
+        if (!SerializeCondition(Ar, Row) || BySubject.Contains(Row.Subject)) {
+            Ar.SetError();
+            return;
+        }
+        BySubject.Add(Row.Subject, Index);
+    }
+}
+
+bool FMythicConditionCheckpoint::Valid(const FMythicCondition &Row, const UMythicStatusRegistry *Statuses, double Epoch) {
+    const auto ValidRate = [](const FMythicRateAttribute &Rate) {
+        return FMath::IsFinite(Rate.Value) && Rate.Value >= 0.f && FMath::IsFinite(Rate.PerSecond);
+    };
+    if (!Row.Subject.IsValid() || !FMath::IsWithinInclusive(Row.WrittenAt, 0., Epoch)
+        || !ValidRate(Row.Health) || !ValidRate(Row.Shield) || !ValidRate(Row.Stamina)
+        || !ValidRate(Row.Needs.Nourishment) || !ValidRate(Row.Needs.Hydration)
+        || !FMath::IsFinite(Row.MaxHealth) || Row.MaxHealth < Row.Health.Value
+        || !FMath::IsFinite(Row.Needs.MaxNourishment) || Row.Needs.MaxNourishment < Row.Needs.Nourishment.Value
+        || !FMath::IsFinite(Row.Needs.MaxHydration) || Row.Needs.MaxHydration < Row.Needs.Hydration.Value
+        || !FMath::IsFinite(Row.Needs.Warmth) || !FMath::IsFinite(Row.Needs.Wetness) || !FMath::IsFinite(Row.Strain)
+        || (!Row.IsSet() && (!Row.Statuses.IsEmpty() || !Row.Recovery.Changes.IsEmpty()))) return false;
+    for (const float Value : Row.Buildups) if (!FMath::IsFinite(Value) || Value < 0.f) return false;
+    double Last = 0.;
+    for (const auto &Change : Row.Recovery.Changes) {
+        if (!FMath::IsFinite(Change.At) || Change.At < Last || !FMath::IsFinite(Change.Health)
+            || !FMath::IsFinite(Change.Stamina)) return false;
+        Last = Change.At;
+    }
+    for (const auto &Group : Row.Statuses) {
+        const auto *Definition = Statuses ? Statuses->FindStatus(Group.Status) : nullptr;
+        const auto *Effect = Definition ? Definition->EffectToApply.GetDefaultObject() : nullptr;
+        if (!Effect || !Group.Rolls.IsValid() || Group.Stacks <= 0
+            || (Effect->StackLimitCount > 0 && Group.Stacks > Effect->StackLimitCount)
+            || (Group.bWorldSource && Group.Source.IsValid())
+            || !FMath::IsFinite(Group.Damage) || Group.Damage < 0.f
+            || (Group.Control.IsSet() && !FMath::IsFinite(Group.Control.GetValue()))
+            || !FMath::IsFinite(Group.Remaining) || Group.Remaining <= 0.
+            || !FMath::IsFinite(Group.Period) || Group.Period != Effect->Period.GetValueAtLevel(1.f)
+            || !FMath::IsWithinInclusive(Group.FirstPulse, 0., Group.Period)) return false;
+    }
+    return true;
+}

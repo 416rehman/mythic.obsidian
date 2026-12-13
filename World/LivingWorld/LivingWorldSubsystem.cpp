@@ -6,6 +6,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Effects/MythicRestoreCondition.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "World/Entity/IMythicPresentableEntity.h"
@@ -69,6 +70,7 @@
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
 #include "VisualLogger/VisualLogger.h"
 #include "EngineUtils.h"
+#include "Misc/ScopeExit.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameStateBase.h"
 
@@ -174,6 +176,7 @@ void UMythicLivingWorldSubsystem::OnWorldTearDown(UWorld *World) {
         CausalFabric->BindWorld(nullptr);
     }
     SocialGraph->ResetForLivingWorldRestore();
+    ClearConditionDeadlines();
     SimulationWorld.Reset();
     EmbodiedActors.Reset();
     BodyStatusSpills.Reset();
@@ -474,7 +477,7 @@ static TSharedPtr<FMythicLivingWorldDecisionHistory> FindBodyWatch(UWorld* World
 
 void UMythicLivingWorldSubsystem::RegisterEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor) {
     EmbodiedActors.Add(Entity, Actor);
-    if (Actor && !Actor->IsA<AMythicCreatureCharacter>()) {
+    if (Actor && !Actor->IsHidden() && !Actor->IsA<AMythicCreatureCharacter>()) {
         if (auto* Interest = UWorld::GetSubsystem<UMythicMassHumanoidInterestSubsystem>(Actor->GetWorld())) {
             Interest->RegisterBody(Entity, *Actor);
         }
@@ -509,17 +512,23 @@ AMythicNPCCharacter *UMythicLivingWorldSubsystem::FindEmbodiedActor(FMassEntityH
 }
 
 
-static AMythicNPCCharacter *SpawnMassBody(UWorld &World, UClass *ActorClass, const FVector &Loc, const FRotator &Rot) {
+static AMythicNPCCharacter *SpawnMassBody(UWorld &World, UClass *ActorClass, const FVector &Loc, const FRotator &Rot,
+                                         bool bConditionOnly = false) {
     FActorSpawnParameters SpawnInfo;
     SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    SpawnInfo.CustomPreSpawnInitialization = [](AActor *Actor) {
-        CastChecked<AMythicNPCCharacter>(Actor)->ConfigureMassEmbodimentSpawn();
+    SpawnInfo.CustomPreSpawnInitialization = [bConditionOnly](AActor *Actor) {
+        CastChecked<AMythicNPCCharacter>(Actor)->ConfigureMassEmbodimentSpawn(bConditionOnly);
     };
     return World.SpawnActor<AMythicNPCCharacter>(ActorClass, Loc, Rot, SpawnInfo);
 }
 
 AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(
     FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot) {
+    return AcquireBody(Entity, ActorClass, Loc, Rot, false);
+}
+
+AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireBody(
+    FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot, bool bConditionOnly) {
     UWorld *World = GetWorld();
     if (!World || World->GetNetMode() == NM_Client || !ActorClass || !ActorClass->IsChildOf(AMythicNPCCharacter::StaticClass())) {
         return nullptr;
@@ -530,7 +539,8 @@ AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(
     const auto *Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
     if (!Identity || !Identity->EntityId.IsValid() || View.HasTag<FMythicDeadTag>()
         || !View.GetFragmentDataPtr<FMythicConditionFragment>()) return nullptr;
-    const FMythicEmbodimentRole Role(*this, View, *Identity);
+    FMythicEmbodimentRole Role(*this, View, *Identity);
+    Role.bConditionOnly = bConditionOnly;
 
     AMythicNPCCharacter *Body = nullptr;
     if (Settings && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 0) {
@@ -549,9 +559,11 @@ AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(
     }
 
     if (Body) {
+        const bool bReplicate = !bConditionOnly && ActorClass->GetDefaultObject<AMythicNPCCharacter>()->GetIsReplicated();
+        if (Body->GetIsReplicated() != bReplicate) Body->SetReplicates(bReplicate);
         Body->SetActorLocationAndRotation(Loc, Rot, false, nullptr, ETeleportType::TeleportPhysics);
     } else {
-        Body = SpawnMassBody(*World, ActorClass, Loc, Rot);
+        Body = SpawnMassBody(*World, ActorClass, Loc, Rot, bConditionOnly);
     }
     if (IsValid(Body)) {
         Body->PrepareForEmbodiment();
@@ -601,6 +613,232 @@ void UMythicLivingWorldSubsystem::ParkEmbodiedActor(FMassEntityHandle Entity, AM
     Actor.Destroy();
 }
 
+bool UMythicLivingWorldSubsystem::IsRestorableSubject(const FMythicEntityId &Id) const {
+    const auto *Record = PersistentNPCRegistry ? PersistentNPCRegistry->FindIdentityRecord(Id) : nullptr;
+    if (!Record || Record->IsPermaDead()) return false;
+    if (PersistentNPCRegistry->FindResident(Id) || (DesignerSpawnerRegistry && DesignerSpawnerRegistry->Owns(Id))
+        || Record->Provenance == EMythicEntityIdentityProvenance::AuthoredNPC) return true;
+    const auto *Party = UWorld::GetSubsystem<UMythicPartySubsystem>(GetWorld());
+    return Party && Party->ReferencesEntityIdentity(Id);
+}
+
+bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &Out) const {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicPersistence_GatherConditions);
+    auto *World = SimulationWorld.Get();
+    auto *Mass = World ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+    if (!Mass || World->GetNetMode() == NM_Client) return false;
+    // A streamed-out resident can outlive its previous Mass allocation.
+    for (const auto &Row : DetachedConditions.Rows) {
+        if (IsRestorableSubject(Row.Subject)) Out.Add(Row.Subject) = Row;
+    }
+    auto &Manager = Mass->GetMutableEntityManager();
+    TSharedPtr<FMassEntityManager> ManagerView(&Manager, [](FMassEntityManager *) {});
+    FMassEntityQuery Query(ManagerView);
+    Query.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+    Query.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly);
+    Query.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
+    FMassExecutionContext Context(Manager);
+    bool bComplete = true;
+    Query.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
+        const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
+        const auto Conditions = Chunk.GetFragmentView<FMythicConditionFragment>();
+        for (int32 Index = 0; bComplete && Index < Identities.Num(); ++Index) {
+            const auto &Id = Identities[Index].EntityId;
+            if (!IsRestorableSubject(Id)) continue;
+            const auto Entity = Chunk.GetEntity(Index);
+            if (Out.BySubject.Contains(Id)) {
+                bComplete = false;
+                return;
+            }
+            auto &Saved = Out.Add(Id);
+            if (auto *Actor = FindEmbodiedActor(Entity)) {
+                auto *ASC = LivingBodyASC(*Actor, Id);
+                bComplete = ASC && Saved.Capture(*ASC);
+            } else {
+                const auto &Row = Conditions[Index];
+                if (Row.Values.Subject.IsValid() && Row.Values.Subject != Id) {
+                    bComplete = false;
+                    return;
+                }
+                static_cast<FMythicConditionValues &>(Saved) = Row.Values;
+                Saved.Subject = Id;
+                if (Row.StatusSpill != INDEX_NONE) {
+                    bComplete = BodyStatusSpills.IsValidIndex(Row.StatusSpill) && BodyStatusSpills[Row.StatusSpill].Entity == Entity;
+                    if (!bComplete) return;
+                    Saved.Statuses = BodyStatusSpills[Row.StatusSpill].Groups;
+                    Saved.Recovery = BodyStatusSpills[Row.StatusSpill].Recovery;
+                }
+            }
+        }
+    });
+    // Local hazard objects cannot follow a save to another process. Source tags and the incident still do.
+    Out.BySubject.Empty();
+    for (auto &Row : Out.Rows) {
+        for (auto &Group : Row.Statuses) Group.LocalSource = {};
+    }
+    return bComplete;
+}
+
+void UMythicLivingWorldSubsystem::StoreBodyCondition(FMassEntityHandle Entity, FMythicConditionFragment &Row, FMythicCondition &&Saved) {
+    check(Row.StatusSpill == INDEX_NONE);
+    Row.Values = Saved;
+    if (auto *Pending = ConditionDeadlines.Find(Saved.Subject)) Pending->Entity = Entity;
+    else ArmConditionDeadline(Entity, Saved);
+    if (!Saved.Statuses.IsEmpty() || !Saved.Recovery.Changes.IsEmpty()) {
+        Row.StatusSpill = BodyStatusSpills.Add(FBodyStatusSpill{Entity, MoveTemp(Saved.Statuses), MoveTemp(Saved.Recovery)});
+    }
+}
+
+void UMythicLivingWorldSubsystem::AttachBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Id, FMythicConditionFragment &Row) {
+    if (Row.StatusSpill != INDEX_NONE || Row.Values.IsSet() || DetachedConditions.Rows.IsEmpty()) return;
+    FMythicCondition Saved;
+    if (DetachedConditions.Take(Id, Saved)) StoreBodyCondition(Entity, Row, MoveTemp(Saved));
+}
+
+void UMythicLivingWorldSubsystem::DetachBodyCondition(FMassEntityHandle Entity, const FMythicConditionFragment &Row) {
+    const auto &Id = Row.Values.Subject;
+    const bool bKeep = Id.IsValid() && Row.Values.IsSet() && SimulationWorld.IsValid() && IsRestorableSubject(Id);
+    const bool bSpilled = Row.StatusSpill != INDEX_NONE && BodyStatusSpills.IsValidIndex(Row.StatusSpill)
+        && BodyStatusSpills[Row.StatusSpill].Entity == Entity;
+    if (bKeep) {
+        auto &Saved = DetachedConditions.Add(Id);
+        static_cast<FMythicConditionValues &>(Saved) = Row.Values;
+        if (bSpilled) {
+            auto &Spill = BodyStatusSpills[Row.StatusSpill];
+            Saved.Statuses = MoveTemp(Spill.Groups);
+            Saved.Recovery = MoveTemp(Spill.Recovery);
+        }
+    }
+    if (auto *Pending = ConditionDeadlines.Find(Id); Pending && Pending->Entity == Entity) {
+        if (bKeep) Pending->Entity = {};
+        else CancelConditionDeadline(Id);
+    }
+    if (bSpilled) FreeBodyStatusSpill(Entity, Row.StatusSpill);
+}
+
+void UMythicLivingWorldSubsystem::CancelConditionDeadline(const FMythicEntityId &Id) {
+    FThresholdHandle Pending;
+    if (!ConditionDeadlines.RemoveAndCopyValue(Id, Pending)) return;
+    if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(SimulationWorld.Get())) Clock->Cancel(Pending.Handle);
+}
+
+void UMythicLivingWorldSubsystem::ClearConditionDeadlines() {
+    if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(SimulationWorld.Get())) {
+        for (const auto &Entry : ConditionDeadlines) Clock->Cancel(Entry.Value.Handle);
+    }
+    ConditionDeadlines.Reset();
+    DetachedConditions = {};
+}
+
+void UMythicLivingWorldSubsystem::ArmConditionDeadline(
+    FMassEntityHandle Entity, const FMythicCondition &Saved, double Earliest) {
+    if (Saved.Statuses.IsEmpty()) return;
+    const auto Due = Saved.LethalDeadline();
+    if (!Due.IsSet()) return;
+    auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(SimulationWorld.Get());
+    if (!Clock) return;
+    CancelConditionDeadline(Saved.Subject);
+    auto &Pending = ConditionDeadlines.Add(Saved.Subject);
+    Pending.Entity = Entity;
+    Pending.Generation = ++ConditionGeneration;
+    if (const auto *Body = FindEmbodiedActor(Entity)) Pending.BodyClass = Body->GetClass();
+    Pending.Handle = Clock->ScheduleAt(FMath::Max(Earliest, Due.GetValue()),
+        FSimpleDelegate::CreateUObject(this, &ThisClass::ResolveConditionDeadline, Saved.Subject, Pending.Generation));
+}
+
+void UMythicLivingWorldSubsystem::ResolveConditionDeadline(FMythicEntityId Id, uint64 Generation) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicPopulation_ConditionDeadline);
+    auto *World = SimulationWorld.Get();
+    const auto *Pending = ConditionDeadlines.Find(Id);
+    if (!World || World->GetNetMode() == NM_Client || !Pending || Pending->Generation != Generation) return;
+    auto Entity = Pending->Entity;
+    UClass *BodyClass = Pending->BodyClass.Get();
+    auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    if (!Mass || !Clock || !PersistentNPCRegistry) {
+        ConditionDeadlines.Remove(Id);
+        return;
+    }
+    auto &Manager = Mass->GetMutableEntityManager();
+    const bool bTemporary = !Entity.IsSet() || Pending->bTemporary;
+    auto *Body = Pending->Retiring.Get();
+    const auto Retry = [&] {
+        // Leave the current owner intact. A contested inventory or callback must not drop or replay a hit.
+        auto &Next = ConditionDeadlines.FindOrAdd(Id);
+        Next.Entity = Entity;
+        Next.BodyClass = BodyClass;
+        Next.Generation = ++ConditionGeneration;
+        Next.Retiring = Body;
+        Next.bTemporary = bTemporary;
+        Next.Handle = Clock->ScheduleAt(Clock->GetWorldTime() + GetDefault<UMythicClockSettings>()->SimulationInterval(),
+            FSimpleDelegate::CreateUObject(this, &ThisClass::ResolveConditionDeadline, Id, Next.Generation));
+    };
+    if (Manager.RequiresDeferredCommands()) {
+        Retry();
+        return;
+    }
+    if (!Body && PersistentNPCRegistry->IsPermaDead(Id)) {
+        ConditionDeadlines.Remove(Id);
+        FMythicCondition Retired;
+        DetachedConditions.Take(Id, Retired);
+        return;
+    }
+    if (!Entity.IsSet()) {
+        // A settlement can remain streamed out until after its resident's last pulse.
+        const auto *Resident = PersistentNPCRegistry->FindResident(Id);
+        const auto *Record = PersistentNPCRegistry->FindIdentityRecord(Id);
+        if (!Resident || !Record || !DetachedConditions.BySubject.Contains(Id)) {
+            // A party member or placement will bind its own class and resume from the same Clock stamp.
+            ConditionDeadlines.Remove(Id);
+            return;
+        }
+        FMythicIdentityFragment Identity;
+        Identity.EntityId = Id;
+        Identity.NameSeed = Record->NameSeed;
+        Identity.RoleTag = Resident->RoleTag;
+        Identity.Cell = Resident->LastCell;
+        Identity.Faction = Resident->Faction;
+        const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
+        Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
+        Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity) = Identity;
+        AttachBodyCondition(Entity, Id, Manager.GetFragmentDataChecked<FMythicConditionFragment>(Entity));
+    }
+    bool bKeepLink = false;
+    ON_SCOPE_EXIT {
+        if (bTemporary && !bKeepLink && Manager.IsEntityValid(Entity)) Manager.DestroyEntity(Entity);
+    };
+    ConditionDeadlines.Remove(Id);
+    if (!Body) {
+        if (FindEmbodiedActor(Entity) || !FindBodyCondition(*World, Entity, Id)) return;
+        const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        if (!BodyClass) {
+            const auto *Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
+            BodyClass = Creature ? FindCreatureEmbodimentClass(Creature->SpeciesId) : Settings->EmbodiedNPCClass.Get();
+        }
+        const FVector Site = Identity.bHasSpawnOverride ? Identity.SpawnOverridePos : TerritoryGrid->CellToWorld(Identity.Cell);
+        Body = BodyClass ? AcquireBody(Entity, BodyClass, Site, FRotator::ZeroRotator, true) : nullptr;
+        if (!CommitBodyCondition(Entity, Body, true)) {
+            if (IsValid(Body) && Body->GetNPCDataRef().EntityId == Id) {
+                if (!ReleaseEmbodiedActor(Entity, Body, EMythicBodyRelease::DiscardTimeline)) Body->Destroy();
+            }
+            Body = nullptr;
+            if (!FindEmbodiedActor(Entity) && FindBodyCondition(*World, Entity, Id)) {
+                bKeepLink = true;
+                Retry();
+            }
+            return;
+        }
+        // Projection stops before the last hit. GAS owns mitigation, attribution, drops and the final outcome.
+        if (auto *ASC = LivingBodyASC(*Body, Id)) ASC->ExecuteDueStatusPulses();
+    }
+    if (!IsValid(Body) || FindEmbodiedActor(Entity) != Body || Body->GetNPCDataRef().EntityId != Id) return;
+    const auto Mode = LivingBodyASC(*Body, Id) ? EMythicBodyRelease::Return : EMythicBodyRelease::DiscardTimeline;
+    if (!ReleaseEmbodiedActor(Entity, Body, Mode) && IsValid(Body) && FindEmbodiedActor(Entity) == Body) {
+        bKeepLink = true;
+        Retry();
+    }
+}
+
 bool UMythicLivingWorldSubsystem::FreeBodyStatusSpill(FMassEntityHandle Entity, int32 Slot) {
     if (!BodyStatusSpills.IsValidIndex(Slot) || BodyStatusSpills[Slot].Entity != Entity) return false;
     BodyStatusSpills.RemoveAt(Slot);
@@ -626,19 +864,32 @@ bool UMythicLivingWorldSubsystem::ReadBodyCondition(FMassEntityHandle Entity, co
 }
 
 bool UMythicLivingWorldSubsystem::ActivateEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor) {
+    return CommitBodyCondition(Entity, Actor, false);
+}
+
+bool UMythicLivingWorldSubsystem::CommitBodyCondition(FMassEntityHandle Entity, AMythicNPCCharacter *Actor, bool bConditionOnly) {
     UWorld *World = GetWorld();
     if (!World || !IsValid(Actor) || !Actor->HasAuthority() || Actor->GetWorld() != World || FindEmbodiedActor(Entity)) return false;
     const FMythicEntityId Expected = Actor->GetNPCDataRef().EntityId;
+    auto *Before = FindBodyCondition(*World, Entity, Expected);
+    if (!Before) return false;
+    AttachBodyCondition(Entity, Expected, *Before);
     // GAS callbacks can move this entity to a different chunk. Hold a copy until presentation commits.
     FMythicCondition Saved;
     if (!ReadBodyCondition(Entity, Expected, Saved)) return false;
-    if (!Actor->ActivatePreparedEmbodiment(&Saved) || !IsValid(Actor) || Actor->GetNPCDataRef().EntityId != Expected) return false;
+    const bool bReady = bConditionOnly ? Actor->RestorePreparedCondition(Saved) : Actor->ActivatePreparedEmbodiment(&Saved);
+    if (!bReady || !IsValid(Actor) || Actor->GetNPCDataRef().EntityId != Expected || FindEmbodiedActor(Entity)) return false;
+    if (bConditionOnly) {
+        const auto *ASC = LivingBodyASC(*Actor, Expected);
+        if (!ASC || !ASC->IsStatusPulseDue()) return false;
+    }
     auto *Committed = FindBodyCondition(*World, Entity, Expected);
     if (!Committed) return false;
     if (Committed->StatusSpill != INDEX_NONE) {
         if (!FreeBodyStatusSpill(Entity, Committed->StatusSpill)) return false;
         Committed->StatusSpill = INDEX_NONE;
     }
+    CancelConditionDeadline(Expected);
     Committed->Values = {};
     Committed->Values.Subject = Expected;
     RegisterEmbodiedActor(Entity, Actor);
@@ -676,10 +927,7 @@ bool UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(
     if (Saved.IsSet()) {
         auto *Row = FindBodyCondition(*GetWorld(), Entity, Expected);
         if (!Row || Row->StatusSpill != INDEX_NONE || FindEmbodiedActor(Entity) != Actor || !LivingBodyASC(*Actor, Expected)) return false;
-        Row->Values = Saved;
-        if (!Saved.Statuses.IsEmpty() || !Saved.Recovery.Changes.IsEmpty()) {
-            Row->StatusSpill = BodyStatusSpills.Add(FBodyStatusSpill{Entity, MoveTemp(Saved.Statuses), MoveTemp(Saved.Recovery)});
-        }
+        StoreBodyCondition(Entity, *Row, MoveTemp(Saved));
     }
     if (Mode == EMythicBodyRelease::RememberPose) {
         if (auto *Creature = Cast<AMythicCreatureCharacter>(Actor)) {
@@ -1550,7 +1798,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::Settlements, Living.SettlementRegistry.Get(), Settlements)
             && Visit(EId::Party, World->GetSubsystem<UMythicPartySubsystem>(), Party)
             && Visit(EId::Placements, Living.DesignerSpawnerRegistry.Get(), Placements)
-            && Visit(EId::PlayerEconomy, &PlayerEconomy, PlayerEconomy);
+            && Visit(EId::PlayerEconomy, &PlayerEconomy, PlayerEconomy)
+            && Visit(EId::Conditions, &Conditions, Conditions);
     }
 
     template <typename T, typename Storage>
@@ -1577,6 +1826,18 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
 
     bool ValidateReferences() {
         if (!Identity.IsValid()) return false;
+        const auto *Statuses = Living.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
+        TSet<FMythicEntityId> Companions;
+        for (const auto &Members : Party) {
+            for (const auto &Member : Members.Value) Companions.Add(Member.PersistedEntityId);
+        }
+        for (const auto &Row : Conditions.Rows) {
+            const auto *SubjectRecord = Identity->FindIdentityRecord(Row.Subject);
+            if (!SubjectRecord || SubjectRecord->IsPermaDead()
+                || (!Identity->FindResident(Row.Subject) && !Placements.ByEntity.Contains(Row.Subject)
+                    && !Companions.Contains(Row.Subject) && SubjectRecord->Provenance != EMythicEntityIdentityProvenance::AuthoredNPC)
+                || !FMythicConditionCheckpoint::Valid(Row, Statuses, Epoch.WorldTime)) return false;
+        }
         for (const auto &Entry : Placements.ByEntity) {
             const auto *Row = Identity->FindIdentityRecord(Entry.Key);
             if (!Row || Row->Provenance != EMythicEntityIdentityProvenance::DesignerSpawner) return false;
@@ -1606,6 +1867,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     };
 
     bool Write(FMythicLivingWorldCapture &Captured) {
+        if (!Living.GatherConditions(Conditions)) return false;
         FMemoryWriter Frozen(Captured.Frozen);
         int32 Written = 0;
         return VisitSections([&](EId Id, auto *Owner, auto &Pending) {
@@ -1621,7 +1883,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
                     Ar.Serialize(Bytes.GetData() + Begin, Size);
                     return !Ar.IsError();
                 };
-            } else if constexpr (std::is_same_v<T, FSimulationEpoch> || std::is_same_v<T, FMythicPlayerResourceDeltas::FCheckpoint>) {
+            } else if constexpr (std::is_same_v<T, FSimulationEpoch> || std::is_same_v<T, FMythicConditionCheckpoint>
+                || std::is_same_v<T, FMythicPlayerResourceDeltas::FCheckpoint>) {
                 Writer = [Id, Rows = MoveTemp(Pending)](FArchive &Ar, TArray<uint8> &) mutable {
                     return FSections::Write(Ar, Id, &Rows);
                 };
@@ -1701,6 +1964,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     FSimulationEpoch Epoch;
     FMythicWeatherSimulation::FCheckpoint Weather;
     FMythicPlayerResourceDeltas::FCheckpoint PlayerEconomy;
+    FMythicConditionCheckpoint Conditions;
     FSections Sections;
 };
 
@@ -1779,10 +2043,14 @@ bool UMythicLivingWorldSubsystem::InstallLivingWorld(FSaveFrame &Frame) {
         if (auto *Knowledge = Viewer.Get()) Knowledge->AuthorityClearRecognitionBindings();
     }
     BeginEntityIdentityRestoreBarrier();
+    ClearConditionDeadlines();
     Clock->Restore(Frame.Epoch.WorldTime, Frame.Epoch.bPaused);
     WeatherSimulation->Restore(Frame.Weather);
     if (!PlayerResourceDeltas) PlayerResourceDeltas = MakeUnique<FMythicPlayerResourceDeltas>();
     PlayerResourceDeltas->Install(Frame.PlayerEconomy);
+    // Party and placement restore may create their Mass rows during installation.
+    DetachedConditions = MoveTemp(Frame.Conditions);
+    for (const auto &Row : DetachedConditions.Rows) ArmConditionDeadline({}, Row);
     if (!Frame.Install() || !CompleteEntityIdentityRestoreBarrier()) {
         UE_LOG(LogMythLivingWorld, Error, TEXT("Living World identity publication failed."));
         return false;

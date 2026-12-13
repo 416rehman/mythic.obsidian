@@ -50,6 +50,8 @@ public:
     FMythicAbilityMovement OnAbilityMovementEnded;
     /** Invalidates exact status reservations before canonical applications can invoke GAS callbacks. */
     FMythicStatusGroupWillApply OnStatusGroupWillApply;
+    bool IsStatusPulseDue() const;
+    bool ExecuteDueStatusPulses();
     void TrackStatusPulse(FActiveGameplayEffectHandle Handle, double Period, double FirstDelay, bool bExpiresNow = false);
     bool CaptureStatusPhase(FActiveGameplayEffectHandle Handle, double Now, FMythicStatusSpill &Group) const;
     /** Local projection invalidation after avatar, grant/removal or input suppression changes. No replicated loadout. */

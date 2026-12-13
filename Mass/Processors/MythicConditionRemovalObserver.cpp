@@ -19,30 +19,37 @@ UMythicConditionObserver::UMythicConditionObserver() : Conditions(*this) {
 
 void UMythicConditionObserver::ConfigureQueries(const TSharedRef<FMassEntityManager> &) {
     Conditions.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadWrite);
+    Conditions.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 }
 
 void UMythicConditionObserver::Execute(FMassEntityManager &EntityManager, FMassExecutionContext &Context) {
     auto *World = EntityManager.GetWorld();
     const auto *Event = Context.GetAuxData().GetPtr<FMassObserverExecutionContext>();
     if (!Event || !World) return;
+    auto *Game = World->GetGameInstance();
+    auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    if (Living && Living->GetWorld() != World) Living = nullptr;
     if (Event->GetOperationType() == EMassObservedOperation::AddElement || Event->GetOperationType() == EMassObservedOperation::CreateEntity) {
         const double Birth = UMythicClockSubsystem::Now(*World);
-        Conditions.ForEachEntityChunk(Context, [Birth](FMassExecutionContext &Chunk) {
-            for (auto &Row : Chunk.GetMutableFragmentView<FMythicConditionFragment>()) {
+        Conditions.ForEachEntityChunk(Context, [Birth, Living](FMassExecutionContext &Chunk) {
+            auto Rows = Chunk.GetMutableFragmentView<FMythicConditionFragment>();
+            const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
+            for (int32 Index = 0; Index < Rows.Num(); ++Index) {
+                auto &Row = Rows[Index];
                 if (!Row.Values.IsSet()) Row.Values.WrittenAt = Birth;
+                if (Living && !Identities.IsEmpty() && !Living->DetachedConditions.Rows.IsEmpty()) {
+                    Living->AttachBodyCondition(Chunk.GetEntity(Index), Identities[Index].EntityId, Row);
+                }
             }
         });
         return;
     }
 
-    auto *Game = World->GetGameInstance();
-    auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-    if (!Living || Living->GetWorld() != World || !Living->GetBodyStatusSpillCount()) return;
+    if (!Living) return;
     Conditions.ForEachEntityChunk(Context, [Living](FMassExecutionContext &Chunk) {
         const auto Rows = Chunk.GetFragmentView<FMythicConditionFragment>();
         for (int32 Index = 0; Index < Rows.Num(); ++Index) {
-            const int32 Slot = Rows[Index].StatusSpill;
-            if (Slot != INDEX_NONE) Living->FreeBodyStatusSpill(Chunk.GetEntity(Index), Slot);
+            Living->DetachBodyCondition(Chunk.GetEntity(Index), Rows[Index]);
         }
     });
 }

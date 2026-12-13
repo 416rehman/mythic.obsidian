@@ -1087,7 +1087,8 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
     FMassArchetypeHandle Archetype = EntityManager.CreateArchetype(MakeArrayView(Composition));
 
     TArray<FMassEntityHandle> Spawned;
-    EntityManager.BatchCreateEntities(Archetype, 1, Spawned);
+    // Publish the add observer only after the companion's persisted identity is bound.
+    const auto Creation = EntityManager.BatchCreateEntities(Archetype, 1, Spawned);
     if (Spawned.Num() != 1) { return FMassEntityHandle(); }
     const FMassEntityHandle Entity = Spawned[0];
 

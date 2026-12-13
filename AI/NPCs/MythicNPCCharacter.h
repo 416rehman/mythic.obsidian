@@ -52,6 +52,7 @@ struct FMythicEmbodimentRole {
     bool bAmbient;
     bool bGeneratedPerson;
     bool bUnarmedCivilian;
+    bool bConditionOnly = false;
     bool bEquipResident;
 };
 
@@ -546,12 +547,13 @@ public:
     virtual void WakeFromPool();
 
     /** Applies the authority-side Mass spawn policy before pawn auto-possession can run. */
-    void ConfigureMassEmbodimentSpawn();
+    void ConfigureMassEmbodimentSpawn(bool bConditionOnly = false);
 
     /** Keeps a reused Mass body hidden/unregistered while restoring runtime components for its next logical entity. */
     void PrepareForEmbodiment();
 
     /** Activates the fully initialized presentation and reveals/collision-enables the body last; authority only. */
+    bool RestorePreparedCondition(const FMythicCondition &Condition);
     bool ActivatePreparedEmbodiment(const FMythicCondition *Condition = nullptr);
     virtual EMythicNPCBodyStatus GetPreparedBodyStatus() const;
     bool IsBodyReadyForLocalPresentation() const;

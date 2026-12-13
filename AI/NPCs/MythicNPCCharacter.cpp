@@ -936,11 +936,12 @@ void AMythicNPCCharacter::WakeFromPool() {
     ParkMovementForPool();
 }
 
-void AMythicNPCCharacter::ConfigureMassEmbodimentSpawn() {
+void AMythicNPCCharacter::ConfigureMassEmbodimentSpawn(bool bConditionOnly) {
     if (!HasAuthority()) {
         return;
     }
     bMassEmbodimentSpawn = true;
+    if (bConditionOnly) bReplicates = false;
     bNetLoadOnClient = false;
     AutoPossessAI = EAutoPossessAI::Disabled;
     if (USkeletalMeshComponent* DriverMesh = GetMesh(); DriverMesh && IsNetMode(NM_DedicatedServer)) {
@@ -997,24 +998,26 @@ void AMythicNPCCharacter::PrepareForEmbodiment() {
     SetActorTickEnabled(false);
 }
 
+bool AMythicNPCCharacter::RestorePreparedCondition(const FMythicCondition &Condition) {
+    return HasAuthority() && Condition.Subject == NPCData.EntityId && CommitCombatInitializationForEmbodiment()
+        && Condition.Restore(*CastChecked<UMythicAbilitySystemComponent>(AbilitySystemComponent));
+}
+
 bool AMythicNPCCharacter::ActivatePreparedEmbodiment(const FMythicCondition *Condition) {
-    if (!HasAuthority() || !EntityPresentationComponent || bMassEmbodimentSpawn != (Condition != nullptr)
+    if (!HasAuthority() || !EntityPresentationComponent || (bMassEmbodimentSpawn && !Condition)
         || !EntityPresentationComponent->GetAuthorityEntityId().IsValid()
         || (ResidentInventory && ResidentInventoryEntityId != NPCData.EntityId)
         || GetPreparedBodyStatus() != EMythicNPCBodyStatus::Ready) {
         return false;
     }
     PresentationLifecycle = EPresentationLifecycle::Managed;
-    if (!CommitCombatInitializationForEmbodiment()) {
-        return false;
-    }
     FMythicCondition Fresh;
     if (!Condition) {
         Fresh.Subject = NPCData.EntityId;
         Fresh.WrittenAt = UMythicClockSubsystem::Now(*GetWorld());
         Condition = &Fresh;
     }
-    if (Condition->Subject != NPCData.EntityId || !Condition->Restore(*CastChecked<UMythicAbilitySystemComponent>(AbilitySystemComponent))) return false;
+    if (!RestorePreparedCondition(*Condition)) return false;
     if (bMassEmbodimentSpawn && !RestoreEmbodimentController()) {
         return false;
     }
@@ -1858,7 +1861,9 @@ void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEn
     const FMythicPersonalityFragment *PersonalityFrag = EntityManager.GetFragmentDataPtr<FMythicPersonalityFragment>(InEntityHandle);
     const FMythicScheduleFragment *ScheduleFrag = EntityManager.GetFragmentDataPtr<FMythicScheduleFragment>(InEntityHandle);
 
-    if (CognitiveBrain && IdentityFrag && PersonalityFrag && ScheduleFrag) {
+    if (CognitiveBrain && IdentityFrag && (InRole.bConditionOnly || !PersonalityFrag || !ScheduleFrag)) {
+        CognitiveBrain->BindSourceEntity(InEntityHandle);
+    } else if (CognitiveBrain && IdentityFrag && PersonalityFrag && ScheduleFrag) {
         CognitiveBrain->InitializeBrain(
             IdentityFrag->Faction,
             ScheduleFrag->HomeCell,
@@ -1891,9 +1896,9 @@ void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEn
                 }
             }
         }
-        if (InRole.bGeneratedPerson && UsesAmbientAppearance()) {
+        if (!InRole.bConditionOnly && InRole.bGeneratedPerson && UsesAmbientAppearance()) {
             PrepareAmbientAppearance(*IdentityFrag);
-        } else {
+        } else if (!InRole.bConditionOnly) {
             ApplyAppearanceFromIdentity(*IdentityFrag);
             USkeletalMeshComponent *BodyMesh = GetMesh();
             bAmbientBodyRecipeInvalid = InRole.bGeneratedPerson
