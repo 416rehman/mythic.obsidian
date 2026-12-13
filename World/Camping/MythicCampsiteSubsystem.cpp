@@ -26,7 +26,6 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "Mythic.h"
@@ -175,8 +174,7 @@ void UMythicCampsiteSubsystem::CollapsePiece(UMythicCampComponent *Piece) {
 
     if (UWorld *World = GetWorld()) {
         if (UItemDefinition *ItemDef = Piece->SourceItemDefinition.LoadSynchronous()) {
-            UGameInstance *GI = World->GetGameInstance();
-            if (UMythicLootManagerSubsystem *Loot = GI ? GI->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr) {
+            if (UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(World)) {
                 AController *Recipient = nullptr;
                 if (UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>()) {
                     if (const APawn *OwnerPawn = Registry->GetPawnForKey(Piece->GetOwnerPlayerKey())) {
@@ -464,8 +462,7 @@ void UMythicCampsiteSubsystem::ProcessDueEvents(double CurrentTime) {
 int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, int32 DangerTier) {
     const auto &Events = GetEventConfig();
     UWorld *World = GetWorld();
-    UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
+    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
     if (!World || !NPCManager || !Events.AmbushNPCType.IsValid()) {
         return 0;
     }
@@ -522,8 +519,7 @@ int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, 
 bool UMythicCampsiteSubsystem::DispatchMerchant(const FMythicResolvedCamp &Camp) {
     const auto &Events = GetEventConfig();
     UWorld *World = GetWorld();
-    UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
+    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
     if (!World || !NPCManager || !Events.MerchantNPCType.IsValid()) {
         return false;
     }
@@ -546,8 +542,7 @@ bool UMythicCampsiteSubsystem::DispatchMerchant(const FMythicResolvedCamp &Camp)
 
 void UMythicCampsiteSubsystem::SubmitCampChronicle(const FVector &NearLocation, bool bDispatched) const {
     const UWorld *World = GetWorld();
-    UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (!LWS || !LWS->IsSystemActive()) {
         return;
     }
@@ -575,8 +570,7 @@ bool UMythicCampsiteSubsystem::IsPacingRestPhase() const {
 
 bool UMythicCampsiteSubsystem::IsNight() const {
     const UWorld *World = GetWorld();
-    UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    if (UMythicEnvironmentSubsystem *Env = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr) {
+    if (UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(World)) {
         return Env->GetDayTimeTag() == Environment_Time_Night;
     }
     return false;
@@ -584,8 +578,7 @@ bool UMythicCampsiteSubsystem::IsNight() const {
 
 int32 UMythicCampsiteSubsystem::DangerTierAt(const FVector &Location) const {
     const UWorld *World = GetWorld();
-    UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (LWS && LWS->IsSystemActive()) {
         if (UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
             return static_cast<int32>(Grid->GetCellDangerTier(Grid->WorldToCell(Location)));

@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Mass/MythicMassSignals.h"
+#include "Engine/World.h"
 #include "Mass/Processors/ActorSpawnProcessor.h"
 #include "Mass/Processors/CreatureEcologyProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -119,7 +120,7 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
     UWorld* World = Game->GetWorld();
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
-    auto* Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
     auto* Signals = World->GetSubsystem<UMassSignalSubsystem>();
     if (!TestTrue(TEXT("The authority has a live population and signal bus"), Living && Living->IsSystemActive() && Mass && Signals)) return false;

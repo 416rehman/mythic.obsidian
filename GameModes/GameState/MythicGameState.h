@@ -12,9 +12,14 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "MythicGameState.generated.h"
 
+class AMythicLivingWorldReplicator;
+class AMythicPOIReplicator;
 class URewardManager;
 class UMythicHarvestWorldSubsystem;
 class UWorldTierAttributes;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnLivingWorldProxiesChanged);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnPOIsChanged);
 
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicSessionRuleChangedNative, FGameplayTag /*Rule*/, float /*OldValue*/, float /*NewValue*/);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FMythicSessionRuleChanged, FGameplayTag, Rule, float, NewValue);
@@ -47,6 +52,12 @@ class MYTHIC_API AMythicGameState : public AGameStateBase, public IAbilitySystem
     bool SetHarvestPresentationStreamToken(
         const FMythicHarvestPresentationStreamToken &Token);
 
+    friend class AMythicLivingWorldReplicator;
+    TWeakObjectPtr<AMythicLivingWorldReplicator> LivingProjection;
+
+    friend class AMythicPOIReplicator;
+    TWeakObjectPtr<AMythicPOIReplicator> POIProjection;
+
     friend class UMythicClockSubsystem;
     void PublishClock(const FMythicClockAnchor &Anchor);
 
@@ -72,6 +83,14 @@ protected:
     UPROPERTY(BlueprintReadOnly)
     FActiveGameplayEffectHandle ActiveWorldTierInitEffectHandle;
 public:
+    /** Fires after a complete public world update arrives or the projection changes worlds. */
+    UPROPERTY(BlueprintAssignable, Category = "Living World")
+    FMythicOnLivingWorldProxiesChanged OnLivingWorldProxiesChanged;
+
+    /** Map and compass refresh once when this world's complete set of visible landmarks changes. */
+    UPROPERTY(BlueprintAssignable, Category = "POI")
+    FMythicOnPOIsChanged OnPOIsChanged;
+
     /** Authored raw-armor mitigation curve used by both damage execution and UI; output units are a [0,1] fraction. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic | Baseline")
     FCurveTableRowHandle ArmorMitigationCurveRowHandle;

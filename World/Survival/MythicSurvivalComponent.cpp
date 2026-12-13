@@ -7,12 +7,11 @@
 #include "GAS/Effects/MythicRestoreCondition.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "GAS/MythicTags_GAS.h"
 #include "AbilitySystemComponent.h"
 #include "GameplayEffect.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerState.h"
 #include "Player/MythicPlayerController.h"
@@ -63,10 +62,8 @@ void UMythicSurvivalComponent::StartRates(UMythicAbilitySystemComponent &ASC, co
     for (const auto &Tag : ExposureTags()) {
         ASC.RegisterGameplayTagEvent(Tag).AddUObject(this, &ThisClass::OnExposureTag);
     }
-    if (auto *Game = GetWorld()->GetGameInstance()) {
-        if (auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            Living->OnWeatherChanged.AddUObject(this, &ThisClass::RefreshExposure);
-        }
+    if (auto *View = UWorld::GetSubsystem<UMythicWeatherViewSubsystem>(GetWorld())) {
+        View->OnWeatherChanged.AddUObject(this, &ThisClass::RefreshExposure);
     }
     FGameplayEffectSpec Initial(GetDefault<UMythicGE_RestoreCondition>(), ASC.MakeEffectContext(), 1.f);
     SetSurvivalGauge(Initial, Set.GetNourishmentDecayRateAttribute(), Settings.NourishmentDecayPerSecond);
@@ -81,8 +78,8 @@ void UMythicSurvivalComponent::StopRates() {
     const auto *Set = SurvivalSet.Get();
     if (!ASC) return;
     ExposureAt = 0.;
-    if (auto *Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-        if (auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->OnWeatherChanged.RemoveAll(this);
+    if (auto *View = UWorld::GetSubsystem<UMythicWeatherViewSubsystem>(GetWorld())) {
+        View->OnWeatherChanged.RemoveAll(this);
     }
     for (const auto &Gauge : SurvivalGauges()) ASC->GetGameplayAttributeValueChangeDelegate(Gauge).RemoveAll(this);
     for (const auto &Tag : ExposureTags()) ASC->RegisterGameplayTagEvent(Tag).RemoveAll(this);
@@ -137,8 +134,8 @@ void UMythicSurvivalComponent::AppendExposure(FGameplayEffectSpec &Spec) {
     if (!ASC || !Set) return;
     bApplyingExposure = true;
     bool bCold = false, bWet = false;
-    if (auto *Game = GetWorld()->GetGameInstance()) {
-        if (const auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>()) ClassifyWeather(Living->Weather.Tag, bCold, bWet);
+    if (auto *View = UWorld::GetSubsystem<UMythicWeatherViewSubsystem>(GetWorld())) {
+        ClassifyWeather(View->GetWeather().Tag, bCold, bWet);
     }
     const float Warmth = Set->GetWarmth(), Wetness = Set->GetWetness();
     const FWarmthWetnessRates Rates(UMythicValuesSettings::Get(), Set->GetMaxWarmth(), Set->GetMaxWetness());

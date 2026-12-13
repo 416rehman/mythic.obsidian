@@ -69,7 +69,7 @@ const TCHAR *RelationName(ERel Relation) {
 struct FSessionRulesWorld {
     UGameInstance *Game = nullptr;
     UWorld *World = nullptr;
-    AMythicSessionRulesTestGameState *GameState = nullptr;
+    AMythicGameState *GameState = nullptr;
 
     ~FSessionRulesWorld() {
         if (Game) {
@@ -81,7 +81,7 @@ struct FSessionRulesWorld {
         Game = NewObject<UGameInstance>(GEngine);
         Game->InitializeStandalone();
         World = Game->GetWorld();
-        GameState = AMythicSessionRulesTestGameState::Install(World);
+        GameState = MythicSessionFixture::Install(World);
         return Test.TestNotNull(TEXT("standalone world exists"), World)
             && Test.TestNotNull(TEXT("the session-rules GameState installs"), GameState);
     }
@@ -411,7 +411,7 @@ bool FMythicCombatRollReplayTest::RunTest(const FString &) {
     const auto First = SpawnProductionPlayer(Fixture.World);
     const auto Second = SpawnProductionPlayer(Fixture.World);
     if (!TestTrue(TEXT("three players enter an authority PvP session"), Source.IsReady() && First.IsReady() && Second.IsReady()
-        && AMythicSessionRulesTestGameState::SetRule(Fixture.World, SESSION_RULE_PVP, 1.0f))) {
+        && MythicSessionFixture::SetRule(Fixture.World, SESSION_RULE_PVP, 1.0f))) {
         return false;
     }
     const auto Handle = Source.ASC->GiveAbility(FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE, Source.State));
@@ -505,7 +505,7 @@ bool FMythicHarmScopeTest::RunTest(const FString &Parameters) {
     const auto A = SpawnProductionPlayer(World);
     const auto B = SpawnProductionPlayer(World);
     if (!TestTrue(TEXT("two players enter combat"), A.IsReady() && B.IsReady()
-        && AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f))) {
+        && MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f))) {
         return false;
     }
     const auto Handle = A.ASC->GiveAbility(FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE, A.State));
@@ -534,12 +534,12 @@ bool FMythicHarmScopeTest::RunTest(const FString &Parameters) {
             TestEqual(TEXT("the nested hit has a new verdict"), Nested.ResolutionCount, 1);
         }
         TestTrue(TEXT("the previous dispatch resumes"), FMythicHarmScope::Find(*Ability) == &Dispatch);
-        TestTrue(TEXT("PvP turns off"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 0.0f));
+        TestTrue(TEXT("PvP turns off"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 0.0f));
         TestFalse(TEXT("the same hit sees new session rules"), FMythicHarmScope::Allows(Earlier, A.State, B.Avatar));
         TestEqual(TEXT("a rule flip does not change the relation"), Dispatch.ResolutionCount, 1);
     }
     TestTrue(TEXT("the completed call retains no verdict"), FMythicHarmScope::Find(*Ability) == nullptr);
-    TestTrue(TEXT("PvP turns on again"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
+    TestTrue(TEXT("PvP turns on again"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
     auto Delayed = Ability->MakeDamageContainerSpec(Weapon);
     Ability->AddTargetsToDamageContainerSpec(Delayed, {}, {B.Avatar});
     bool bJoined = false;
@@ -671,14 +671,14 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
                                          A.ASC->MakeEffectContext());
     }));
 
-    TestTrue(TEXT("PvP turns on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
+    TestTrue(TEXT("PvP turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
     Run(TEXT("party-less, PvP on"), true);
 
     // Party mates answer to friendly fire, not PvP: PvP stays on and every path must still refuse.
     TestTrue(TEXT("the two players join one party"), JoinSameParty(World, A.Key, B.Key));
     Run(TEXT("same party, PvP on, friendly fire off"), false);
 
-    TestTrue(TEXT("friendly fire turns on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_FRIENDLYFIRE, 1.0f));
+    TestTrue(TEXT("friendly fire turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_FRIENDLYFIRE, 1.0f));
     Run(TEXT("same party, friendly fire on"), true);
 
     // An Override hides a kill behind a non-negative magnitude. A third, party-less player takes it so the dead
@@ -691,13 +691,13 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
             Effect->Modifiers[0].ModifierOp = EGameplayModOp::Override;
             A.ASC->ApplyGameplayEffectToTarget(Effect, C.ASC, 1.0f, A.ASC->MakeEffectContext());
         };
-        TestTrue(TEXT("PvP turns off for the override"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 0.0f));
+        TestTrue(TEXT("PvP turns off for the override"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 0.0f));
         OverrideHealthToZero();
         TestEqual(TEXT("PvP off: a Health Override to 0 from another player is refused"), HealthOf(C.ASC), FullHealth, KINDA_SMALL_NUMBER);
         TestFalse(TEXT("PvP off: the refused override downs or kills nobody"), IsDownedOrDead(C.ASC));
         ++OverridesChecked;
 
-        TestTrue(TEXT("PvP turns back on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
+        TestTrue(TEXT("PvP turns back on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
         OverrideHealthToZero();
         TestEqual(TEXT("PvP on: the same override lands"), HealthOf(C.ASC), 0.0f, KINDA_SMALL_NUMBER);
         TestTrue(TEXT("PvP on: the override is lethal"), IsDownedOrDead(C.ASC));
@@ -767,7 +767,7 @@ bool FMythicSessionRulesUnpossessedAvatarTest::RunTest(const FString &Parameters
     TestFalse(TEXT("PvP off: another player may not harm the unpossessed avatar"), FLib::CanHarm(B.Avatar, A.Avatar));
     TestFalse(TEXT("PvP off: a hit on the unpossessed avatar is refused in the pipeline"), HealthDropped(A.ASC, HitA));
     TestTrue(TEXT("the unpossessed avatar may always harm itself"), FLib::CanHarm(A.Avatar, A.State));
-    TestTrue(TEXT("PvP turns on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
+    TestTrue(TEXT("PvP turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
     TestTrue(TEXT("PvP on: the unpossessed avatar may harm another player"), FLib::CanHarm(A.Avatar, B.Avatar));
     TestTrue(TEXT("PvP on: another player may harm the unpossessed avatar"), FLib::CanHarm(B.Avatar, A.Avatar));
     TestTrue(TEXT("PvP on: a hit on the unpossessed avatar lands in the pipeline"), HealthDropped(A.ASC, HitA));
@@ -792,7 +792,7 @@ bool FMythicSessionRulesMidSessionToggleTest::RunTest(const FString &Parameters)
     if (!TestTrue(TEXT("two production players initialize"), A.IsReady() && B.IsReady())) {
         return false;
     }
-    TestTrue(TEXT("PvP turns on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
+    TestTrue(TEXT("PvP turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
 
     UGameplayEffect *Periodic = NewObject<UGameplayEffect>(GetTransientPackage());
     Periodic->DurationPolicy = EGameplayEffectDurationType::HasDuration;
@@ -818,14 +818,14 @@ bool FMythicSessionRulesMidSessionToggleTest::RunTest(const FString &Parameters)
     Advance();
     TestEqual(TEXT("the first timer tick lands"), HealthOf(B.ASC), FullHealth - 10.0f, KINDA_SMALL_NUMBER);
 
-    TestTrue(TEXT("PvP flips off mid-effect"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 0.0f));
+    TestTrue(TEXT("PvP flips off mid-effect"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 0.0f));
     Advance();
     TestEqual(TEXT("the next tick is vetoed"), HealthOf(B.ASC), FullHealth - 10.0f, KINDA_SMALL_NUMBER);
     Advance();
     TestEqual(TEXT("every tick under PvP off is vetoed"), HealthOf(B.ASC), FullHealth - 10.0f, KINDA_SMALL_NUMBER);
     TestNotNull(TEXT("the effect is still active, not removed"), B.ASC->GetActiveGameplayEffect(Handle));
 
-    TestTrue(TEXT("PvP flips back on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
+    TestTrue(TEXT("PvP flips back on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
     Advance();
     TestEqual(TEXT("ticks resume without reapplying"), HealthOf(B.ASC), FullHealth - 15.0f, KINDA_SMALL_NUMBER);
 
@@ -878,7 +878,7 @@ bool FMythicSessionRulesStatusGateSparesAlliesTest::RunTest(const FString &Param
     for (const FStatus &Status : Statuses) {
         TestFalse(FString::Printf(TEXT("%s is refused on a party mate with friendly fire off"), Status.TagName), Apply(Status));
     }
-    TestTrue(TEXT("friendly fire turns on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_FRIENDLYFIRE, 1.0f));
+    TestTrue(TEXT("friendly fire turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_FRIENDLYFIRE, 1.0f));
     for (const FStatus &Status : Statuses) {
         TestTrue(FString::Printf(TEXT("%s lands on a party mate with friendly fire on"), Status.TagName), Apply(Status));
     }
@@ -898,7 +898,7 @@ bool FMythicSessionRulesPvPKillPaysNothingTest::RunTest(const FString &Parameter
         return false;
     }
     UWorld *World = Fixture.World;
-    TestTrue(TEXT("PvP turns on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
+    TestTrue(TEXT("PvP turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
 
     // The killer is a Mythic controller with its own PlayerState: the one shape the kill-reward path pays.
     AMythicPlayerController *KillerPC = World->SpawnActor<AMythicPlayerController>();

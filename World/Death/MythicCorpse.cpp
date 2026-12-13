@@ -624,7 +624,7 @@ void AMythicCorpse::OnRep_BodyParts() {
         Mesh->RegisterComponent();
         Mesh->SetComponentTickEnabled(false);
         if (Part.CreatureCoatIndex > 0 && GetGameInstance()) {
-            if (const auto *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+            if (const auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
                 if (const auto *Tuning = LivingWorld->FindCreaturePresentation(Part.CreatureSpeciesId)) {
                     Tuning->Variation.ApplyCoat(*Mesh, Part.CreatureCoatIndex);
                 }
@@ -1416,7 +1416,7 @@ void AMythicCorpse::ServerPublishLoot(bool bAdmitPossessions) {
     }
     const bool bLootable = CanReceivePossessions();
     if (bAdmitPossessions && bLootable && DeathIncidentId.IsValid()) {
-        if (auto *Living = UGameInstance::GetSubsystem<UMythicLivingWorldSubsystem>(GetGameInstance())) {
+        if (auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
             Living->TransferNpcPossessionsToCorpse(*this);
         }
     }

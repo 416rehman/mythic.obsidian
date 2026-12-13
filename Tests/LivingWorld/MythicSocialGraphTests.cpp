@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -36,7 +37,7 @@ bool FMythicSocialGraphCaptureTest::RunTest(const FString &Parameters) {
         return false;
     }
     World->InitializeActorsForPlay(FURL());
-    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!TestTrue(TEXT("Mass and the shipped social graph are available"),
@@ -149,7 +150,7 @@ bool FMythicSocialGraphReportsTest::RunTest(const FString &Parameters) {
         return false;
     }
     World->InitializeActorsForPlay(FURL());
-    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!TestTrue(TEXT("the authority owns the social graph and simulation clock"),

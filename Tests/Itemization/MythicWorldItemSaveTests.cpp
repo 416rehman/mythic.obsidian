@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -117,7 +118,7 @@ class FWaitForWorldItemData final : public IAutomationLatentCommand {
         if (Drop->bOnlyRelevantToOwner && FPlatformTime::Seconds() < Deadline) return false;
         Test.TestTrue(TEXT("the saved deadline opens the drop"), !Drop->bOnlyRelevantToOwner
                       && !Drop->GetTargetRecipient() && Drop->AllowsRecipient(nullptr));
-        Game->GetSubsystem<UMythicLootManagerSubsystem>()->UpdateRecipient(*Recipient.Get(), true);
+        Game->GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>()->UpdateRecipient(*Recipient.Get(), true);
         Test.TestFalse(TEXT("a later login cannot reclaim an expired entitlement"), Drop->bOnlyRelevantToOwner);
         return true;
     }
@@ -127,8 +128,8 @@ class FWaitForWorldItemData final : public IAutomationLatentCommand {
         if (!Test.TestTrue(TEXT("authority world starts"), World && World->SetGameMode(FURL()))) return;
         World->InitializeActorsForPlay(FURL());
         auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
-        auto *Loot = Game->GetSubsystem<UMythicLootManagerSubsystem>();
-        const auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto *Loot = World->GetSubsystem<UMythicLootManagerSubsystem>();
+        const auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
         if (!Test.TestTrue(TEXT("shipped items and owners are available"),
                 Clock && Loot && Living && !Living->GetRoleCatalog().ItemAssets.IsEmpty())) return;
         auto *Definition = Cast<UItemDefinition>(Living->GetRoleCatalog().ItemAssets[0].ResolveObject());

@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "Engine/World.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
@@ -8,7 +9,6 @@
 #include "Components/SplineComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "Engine/GameInstance.h"
 #include "UObject/ConstructorHelpers.h"
 
 AMythicSettlement::AMythicSettlement() {
@@ -126,35 +126,33 @@ void AMythicSettlement::BeginPlay() {
     SettlementData.Economy = Economy;
     SettlementData.bIsHostileCamp = bIsHostileCamp;
 
-    if (UGameInstance *GI = GetGameInstance()) {
-        if (UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            if (InitialFactionTag.IsValid()) {
-                FMythicFactionId ResolvedId;
-                if (const UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase()) {
-                    ResolvedId = FactionDB->FindFactionId(InitialFactionTag);
-                }
-
-                if (ResolvedId.IsValid()) {
-                    SettlementData.GoverningFaction = ResolvedId;
-                }
-                else {
-                    UE_LOG(LogMythSettlement, Warning, TEXT("Settlement '%s' could not resolve faction tag '%s' — no matching faction in database."),
-                           *SettlementName.ToString(), *InitialFactionTag.ToString());
-                }
+    if (UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
+        if (InitialFactionTag.IsValid()) {
+            FMythicFactionId ResolvedId;
+            if (const UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase()) {
+                ResolvedId = FactionDB->FindFactionId(InitialFactionTag);
             }
 
-            if (const UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
-                RasterizeSplineToCells(Grid);
-
-                BuildSpawnAnchors(*Grid);
+            if (ResolvedId.IsValid()) {
+                SettlementData.GoverningFaction = ResolvedId;
             }
+            else {
+                UE_LOG(LogMythSettlement, Warning, TEXT("Settlement '%s' could not resolve faction tag '%s' — no matching faction in database."),
+                       *SettlementName.ToString(), *InitialFactionTag.ToString());
+            }
+        }
 
-            LWS->RegisterSettlement(this);
+        if (const UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
+            RasterizeSplineToCells(Grid);
+
+            BuildSpawnAnchors(*Grid);
         }
-        else {
-            UE_LOG(LogMythSettlement, Warning, TEXT("Settlement '%s' could not find Living World Subsystem."),
-                   *SettlementName.ToString());
-        }
+
+        LWS->RegisterSettlement(this);
+    }
+    else {
+        UE_LOG(LogMythSettlement, Warning, TEXT("Settlement '%s' could not find Living World Subsystem."),
+               *SettlementName.ToString());
     }
 }
 

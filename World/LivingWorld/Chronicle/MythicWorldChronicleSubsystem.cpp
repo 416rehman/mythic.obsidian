@@ -2,10 +2,8 @@
 
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
-#include "World/LivingWorld/Chronicle/MythicChronicleRelayComponent.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
-#include "Engine/GameInstance.h"
 #include "Settings/MythicWorldRecordSettings.h"
 #include "Engine/World.h"
 
@@ -58,16 +56,11 @@ TArray<FMythicChronicleEntry> FMythicChronicleProjection::Recent(int32 MaxCount)
 }
 
 void UMythicWorldChronicleSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
-    Collection.InitializeDependency<UMythicLivingWorldSubsystem>();
-
     Super::Initialize(Collection);
     Revision = FGuid::NewGuid();
-
-    if (UGameInstance *GI = GetGameInstance()) {
-        if (UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            LivingWorld = LWS;
-            CommitHandle = LWS->OnWorldSimCommitted.AddUObject(this, &UMythicWorldChronicleSubsystem::HandleWorldSimCommitted);
-        }
+    if (auto *WorldSimulation = Collection.InitializeDependency<UMythicLivingWorldSubsystem>()) {
+        LivingWorld = WorldSimulation;
+        CommitHandle = WorldSimulation->OnWorldSimCommitted.AddUObject(this, &ThisClass::HandleWorldSimCommitted);
     }
 }
 
@@ -163,34 +156,6 @@ FMythicChronicleProjection UMythicWorldChronicleSubsystem::MakeProjection() cons
     return Projection;
 }
 
-void UMythicWorldChronicleSubsystem::IngestReplicatedProjection(UMythicChronicleRelayComponent &Relay) {
-    const auto &Projection = Relay.GetProjection();
-    if (Relay.GetWorld() != GetWorld() || !Projection.Revision.IsValid()) {
-        return;
-    }
-    const int32 Count = Projection.VisibleCount;
-    const uint32 Newest = Count ? Projection.At(Count - 1).Sequence : 0;
-    if (LastIngestedRevision != Projection.Revision) {
-        // Initial history and restored history populate the panel without replaying old notification toasts.
-        ClientRelay = &Relay;
-        LastIngestedRevision = Projection.Revision;
-        LastIngestedSequence = Newest;
-        return;
-    }
-    if (Count && Newest < LastIngestedSequence) {
-        return;
-    }
-    ClientRelay = &Relay;
-    int32 First = Count;
-    while (First && Projection.At(First - 1).Sequence > LastIngestedSequence) {
-        --First;
-    }
-    LastIngestedSequence = FMath::Max(LastIngestedSequence, Newest);
-    for (int32 Index = First; Index < Count; ++Index) {
-        OnChronicleEntry.Broadcast(Projection.At(Index));
-    }
-}
-
 FString UMythicWorldChronicleSubsystem::EventTagToReadable(const FGameplayTag &Tag) {
     if (!Tag.IsValid()) {
         return TEXT("World Event");
@@ -253,12 +218,6 @@ FText UMythicWorldChronicleSubsystem::FormatEvent(const FMythicWorldEvent &Event
 TArray<FMythicChronicleEntry> UMythicWorldChronicleSubsystem::GetRecentChronicle(int32 MaxCount) const {
     TArray<FMythicChronicleEntry> Result;
     if (MaxCount <= 0) {
-        return Result;
-    }
-    if (const UWorld *World = GetWorld(); World && World->GetNetMode() == NM_Client) {
-        if (const auto *Relay = ClientRelay.Get(); Relay && Relay->GetWorld() == World) {
-            return Relay->GetProjection().Recent(MaxCount);
-        }
         return Result;
     }
     UMythicLivingWorldSubsystem *LWS = LivingWorld.Get();

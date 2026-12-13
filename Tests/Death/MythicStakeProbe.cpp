@@ -33,7 +33,7 @@ AMythicPlayerGravestone *FindStakeMarker(UWorld &World) {
 }
 
 bool FindSettlementSite(UWorld &World, FVector &Site) {
-    const auto *Living = World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     if (!Living) return false;
     const auto *Grid = Living->GetTerritoryGrid();
     const auto *Factions = Living->GetFactionDatabase();

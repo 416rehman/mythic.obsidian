@@ -55,11 +55,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
     if (!World) {
         return;
     }
-    UGameInstance *GI = World->GetGameInstance();
-    if (!GI) {
-        return;
-    }
-    UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (!LWS || !LWS->IsSystemActive()) {
         return;
     }

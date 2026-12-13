@@ -1,4 +1,5 @@
 #include "GAS/Executions/MythicDeathRecord.h"
+#include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -41,7 +42,7 @@ struct FMythicDeathFixture {
             return false;
         }
         World->InitializeActorsForPlay(FURL());
-        Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+        Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
         Clock = World->GetSubsystem<UMythicClockSubsystem>();
         if (!Test.TestTrue(TEXT("the server runs the shipped population simulation"), Living && Living->IsSystemActive() && Clock
             && World->GetSubsystem<UMassEntitySubsystem>() && !Simulation->ArmedRoles.IsEmpty())) {
@@ -269,6 +270,8 @@ bool FMythicPermanentDeathTravel::RunTest(const FString &Parameters) {
     if (!Server.Open(*this)) {
         return false;
     }
+    Server.World->BeginPlay();
+    if (!TestTrue(TEXT("the play world entered gameplay"), Server.World->HasBegunPlay())) return false;
     const auto Victim = Server.Spawn(TAG_NPC_ROLE_CIVILIAN);
     const auto Survivor = Server.Spawn(TAG_NPC_ROLE_CIVILIAN);
     FMythicFactionData Before;
@@ -277,7 +280,8 @@ bool FMythicPermanentDeathTravel::RunTest(const FString &Parameters) {
         return false;
     }
     const auto Last = Server.Fabric->GetTotalEventCount();
-    Server.World->BeginTearingDown();
+    if (!TestTrue(TEXT("travel ends play for the world and its subsystems"),
+                  Server.World->EndPlay(EEndPlayReason::LevelTransition))) return false;
     TestFalse(TEXT("the worker stopped before detachment"), Server.Living->IsSystemActive());
     TestFalse(TEXT("the detached world cannot accept further deaths"), Server.Kill(Survivor, TAG_NPC_ROLE_CIVILIAN));
     TestFalse(TEXT("a rejected post-travel death leaves the survivor alive"), Server.Registry->IsPermaDead(Survivor));

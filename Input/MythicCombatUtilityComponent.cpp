@@ -20,7 +20,6 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
-#include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/OverlapResult.h"
@@ -135,8 +134,7 @@ bool UMythicCombatUtilityComponent::ResolveAuthoritySubject(const FMythicEntityP
         auto* NPC=Cast<AMythicNPCCharacter>(Candidate);
         auto* Brain=NPC ? NPC->FindComponentByClass<UMythicCognitiveBrainComponent>() : nullptr;
         auto* Mass=GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-        auto* GI=GetWorld()->GetGameInstance();
-        auto* Living=GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+        auto* Living=UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
         if (!NPC || !Brain || !Mass || !Living) return false;
         const auto Entity=Brain->GetSourceEntity(); auto& Manager=Mass->GetMutableEntityManager();
         if (!Entity.IsSet() || !Manager.IsEntityValid(Entity) || Living->FindEmbodiedActor(Entity)!=NPC) return false;

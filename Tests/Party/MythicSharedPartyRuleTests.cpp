@@ -72,7 +72,7 @@ bool FMythicSharedPartyRuleDrivesRosterTest::RunTest(const FString &Parameters) 
     Game->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     UWorld *World = Game->GetWorld();
-    AMythicSessionRulesTestGameState *GameState = AMythicSessionRulesTestGameState::Install(World);
+    AMythicGameState *GameState = MythicSessionFixture::Install(World);
     UMythicSessionPartySubsystem *Parties = World->GetSubsystem<UMythicSessionPartySubsystem>();
     UMythicHarvestClaimMembershipSubsystem *Membership = World->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
     UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
@@ -109,16 +109,16 @@ bool FMythicSharedPartyRuleDrivesRosterTest::RunTest(const FString &Parameters) 
 
     TestTrue(TEXT("shared party on: both players share one party GUID"), SharedParty(TEXT("shared party on")));
 
-    TestTrue(TEXT("PvP turns on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
+    TestTrue(TEXT("PvP turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
     TestFalse(TEXT("PvP on: the shared party dissolves"), SharedParty(TEXT("PvP on")));
 
-    TestTrue(TEXT("PvP turns off"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 0.0f));
+    TestTrue(TEXT("PvP turns off"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 0.0f));
     TestTrue(TEXT("PvP off: the shared party re-forms"), SharedParty(TEXT("PvP off")));
 
-    TestTrue(TEXT("shared party turns off"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_SHAREDPARTY, 0.0f));
+    TestTrue(TEXT("shared party turns off"), MythicSessionFixture::SetRule(World, SESSION_RULE_SHAREDPARTY, 0.0f));
     TestFalse(TEXT("shared party off: the players are party-less"), SharedParty(TEXT("shared party off")));
 
-    TestTrue(TEXT("shared party turns on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_SHAREDPARTY, 1.0f));
+    TestTrue(TEXT("shared party turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_SHAREDPARTY, 1.0f));
     TestTrue(TEXT("shared party on again: the party re-forms"), SharedParty(TEXT("shared party on again")));
 
     AddInfo(FString::Printf(TEXT("%d table cases; live roster checked across 5 rule states for 2 players"), TableChecked));

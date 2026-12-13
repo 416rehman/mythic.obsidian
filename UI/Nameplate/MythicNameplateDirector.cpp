@@ -2,6 +2,7 @@
 
 #include "CommonUIExtensions.h"
 #include "Engine/AssetManager.h"
+#include "Engine/DataTable.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
@@ -48,8 +49,10 @@
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 #include "Itemization/MythicLootSettings.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "Settings/MythicDeveloperSettings.h"
+#include "World/LivingWorld/LivingWorldSettings.h"
+#include "World/LivingWorld/LivingWorldReplication.h"
+#include "World/LivingWorld/Roles/MythicNpcRoleDefinition.h"
 
 #define LOCTEXT_NAMESPACE "MythicNameplateDirector"
 
@@ -174,6 +177,10 @@ void UMythicNameplateDirector::Deinitialize() {
     UnbindPlayerState();
     UnbindAttention();
 
+    if (SemanticDatabaseLoad.IsValid()) {
+        SemanticDatabaseLoad->CancelHandle();
+        SemanticDatabaseLoad.Reset();
+    }
     for (TPair<FPrimaryAssetId, TSharedPtr<FStreamableHandle>> &Pair :
          PendingPrimaryAssetLoads) {
         if (Pair.Value.IsValid()) {
@@ -193,6 +200,7 @@ void UMythicNameplateDirector::Deinitialize() {
     IdentityDefinitions.Reset();
     ActionDefinitions.Reset();
     KnowledgeFactDefinitions.Reset();
+    LabelSettings = nullptr;
     ArchetypeLabels.Reset();
     ActiveEntries.Reset();
     PendingAmbientWhisperChallenger.Reset();
@@ -539,6 +547,14 @@ void UMythicNameplateDirector::EnsureRuntimeBindings() {
     UWorld *World = GetTickableGameObjectWorld();
     if (!LocalPlayer || !World) {
         return;
+    }
+
+    auto *Labels = AMythicLivingWorldReplicator::ForWorld(World);
+    const int32 Revision = Labels ? Labels->GetFactionRevision() : INDEX_NONE;
+    if (Labels != FactionLabels.Get() || Revision != FactionLabelRevision) {
+        FactionLabels = Labels;
+        FactionLabelRevision = Revision;
+        RequestProjectionRefresh();
     }
 
     UMythicUserSettings *CurrentSettings = UMythicUserSettings::Get();
@@ -2465,19 +2481,9 @@ FText UMythicNameplateDirector::ResolveFactionLabel(
     if (!FactionTag.IsValid()) {
         return FText::GetEmpty();
     }
-    UWorld *World = GetTickableGameObjectWorld();
-    UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LivingWorld = GameInstance
-        ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>()
-        : nullptr;
-    UMythicFactionDatabase *FactionDatabase = LivingWorld
-        ? LivingWorld->GetFactionDatabase()
-        : nullptr;
-    FMythicFactionData Faction;
-    return FactionDatabase
-        && FactionDatabase->FindFactionByTag(FactionTag, Faction)
-        ? Faction.DisplayName
-        : FText::GetEmpty();
+    const auto *View = AMythicLivingWorldReplicator::ForWorld(GetTickableGameObjectWorld());
+    const auto *Faction = View ? View->FindFactionByTag(FactionTag) : nullptr;
+    return Faction ? Faction->DisplayName : FText::GetEmpty();
 }
 
 UMythicEntityIdentityDefinition *
@@ -2665,21 +2671,63 @@ void UMythicNameplateDirector::EnsureSemanticDatabasesRequested() {
     if (bSemanticDatabasesRequested) {
         return;
     }
-    UWorld *World = GetTickableGameObjectWorld();
-    UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LivingWorld = GameInstance
-        ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>()
-        : nullptr;
-    if (!LivingWorld || LivingWorld->GetRoleCatalog().Rows.IsEmpty()) return;
-
     bSemanticDatabasesRequested = true;
-    for (const auto& Row : LivingWorld->GetRoleCatalog().Rows) {
-        ArchetypeLabels.Add(Row.Archetype.RoleTag, FText::FromName(Row.Archetype.DisplayName));
+    const auto &Settings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings;
+    if (Settings.Get() || Settings.IsNull()) {
+        LoadSemanticTables();
+        return;
     }
-    for (const auto& Pair : LivingWorld->GetCreatureSpeciesRows()) {
-        const auto& Kind = *Pair.Value;
-        if (!Kind.DisplayName.IsEmpty()) ArchetypeLabels.Add(Kind.SpeciesTag, Kind.DisplayName);
+    SemanticDatabaseLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(
+        Settings.ToSoftObjectPath(), FStreamableDelegate::CreateUObject(this, &ThisClass::LoadSemanticTables));
+}
+
+void UMythicNameplateDirector::LoadSemanticTables() {
+    LabelSettings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.Get();
+    SemanticDatabaseLoad.Reset();
+    if (!LabelSettings) {
+        return;
     }
+    auto &Assets = UAssetManager::Get();
+    TArray<FPrimaryAssetId> Roles;
+    Assets.GetPrimaryAssetIdList(UMythicNpcRoleDefinition::PrimaryAssetType, Roles);
+    TArray<FSoftObjectPath> Paths;
+    Paths.Reserve(Roles.Num() + 1);
+    for (const auto &Role : Roles) {
+        const FSoftObjectPath Path = Assets.GetPrimaryAssetPath(Role);
+        if (Path.IsValid()) Paths.Add(Path);
+    }
+    if (!LabelSettings->CreatureSpeciesTable.IsNull()) {
+        Paths.Add(LabelSettings->CreatureSpeciesTable.ToSoftObjectPath());
+    }
+    if (Paths.IsEmpty()) {
+        HandleSemanticDatabasesLoaded();
+        return;
+    }
+    SemanticDatabaseLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(
+        Paths, FStreamableDelegate::CreateUObject(this, &ThisClass::HandleSemanticDatabasesLoaded));
+}
+
+void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
+    ArchetypeLabels.Reset();
+    if (SemanticDatabaseLoad) {
+        TArray<UMythicNpcRoleDefinition *> Roles;
+        SemanticDatabaseLoad->GetLoadedAssets(Roles);
+        for (const auto *Role : Roles) {
+            if (Role && Role->Archetype.RoleTag.IsValid() && !Role->Archetype.DisplayName.IsNone()) {
+                ArchetypeLabels.Add(Role->Archetype.RoleTag, FText::FromName(Role->Archetype.DisplayName));
+            }
+        }
+    }
+    if (const UDataTable *Species = LabelSettings->CreatureSpeciesTable.Get()) {
+        Species->ForeachRow<FMythicCreatureSpeciesRow>(GetName(), [this](FName, const FMythicCreatureSpeciesRow &Row) {
+            if (Row.SpeciesTag.IsValid() && !Row.DisplayName.IsEmpty()) {
+                ArchetypeLabels.Add(Row.SpeciesTag, Row.DisplayName);
+            }
+        });
+    }
+    // Only localized labels stay with a local player. Creature placement and behavior stay with the server.
+    LabelSettings = nullptr;
+    SemanticDatabaseLoad.Reset();
     RequestProjectionRefresh();
 }
 

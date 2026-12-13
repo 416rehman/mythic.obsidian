@@ -28,7 +28,6 @@
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Curves/RealCurve.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Player/MythicPlayerController.h"
 #include "GameFramework/Pawn.h"
@@ -515,9 +514,9 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
 
     FMythicWeatherCombatRules::FResult Weather;
     const auto *Game = World ? World->GetGameInstance() : nullptr;
-    if (Game && Settings->WeatherCombat.IsConfigured()) {
+    if (World && Settings->WeatherCombat.IsConfigured()) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_Weather);
-        if (const auto *Environment = Game->GetSubsystem<UMythicEnvironmentSubsystem>()) {
+        if (const auto *Environment = World->GetSubsystem<UMythicEnvironmentSubsystem>()) {
             const auto Sky = Environment->GetWeather();
             if (Sky.IsValid()) {
                 // Action facets describe this strike. Other source states can affect the GAS captures independently.

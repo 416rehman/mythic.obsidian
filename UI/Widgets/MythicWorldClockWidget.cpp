@@ -1,11 +1,11 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "MythicWorldClockWidget.h"
+#include "Engine/World.h"
 
 #include "Animation/WidgetAnimation.h"
 #include "CommonTextBlock.h"
 #include "Components/Image.h"
-#include "Engine/GameInstance.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "TimerManager.h"
 #include "UI/MythicHUDLayout.h"
@@ -13,7 +13,7 @@
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 
 #define LOCTEXT_NAMESPACE "Mythic"
 
@@ -165,8 +165,7 @@ void UMythicWorldClockWidget::NativeConstruct() {
         RefreshCalendar(Clock->GetTimespan());
         RefreshPhaseLine();
     }
-    const UGameInstance *GI = GetGameInstance();
-    if (auto *LivingWorld = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr) {
+    if (auto *LivingWorld = UWorld::GetSubsystem<UMythicWeatherViewSubsystem>(GetWorld())) {
         Simulation = LivingWorld;
         LivingWorld->OnWeatherChanged.AddUObject(this, &ThisClass::RefreshWeather);
         RefreshWeather();
@@ -204,7 +203,7 @@ void UMythicWorldClockWidget::RefreshWeather() {
     }
 
     // The face leads the sky. Two distinct fronts can share a gameplay tag.
-    const auto &Weather = LivingWorld->WeatherProjection;
+    const auto &Weather = LivingWorld->GetProjection();
     const int32 Front = Weather.Next != INDEX_NONE ? Weather.Next : Weather.Current;
     const auto &Rows = GetDefault<UMythicWorldSimulationSettings>()->WeatherTypes;
     if (!Rows.IsValidIndex(Front)) {

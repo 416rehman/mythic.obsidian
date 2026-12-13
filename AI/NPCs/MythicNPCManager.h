@@ -5,7 +5,7 @@
 #include "FamilyDefinition.h"
 #include "MythicAIController.h"
 #include "MythicNPCData.h"
-#include "Subsystems/GameInstanceSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "MythicNPCManager.generated.h"
 
 class AMythicNPCCharacter;
@@ -44,10 +44,9 @@ struct FMythicNPCPoolBucket {
 };
 
 UCLASS()
-class MYTHIC_API UMythicNPCManager : public UGameInstanceSubsystem {
+class MYTHIC_API UMythicNPCManager : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
-    virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     AMythicNPCCharacter *GetFromPool(UClass *NPCClass);
 
     // The spawn API is BlueprintCallable and the subsystem exists on clients too; a client-side SpawnActor

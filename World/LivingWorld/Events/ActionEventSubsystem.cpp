@@ -18,7 +18,6 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Player/MythicCharacter.h"
-#include "Engine/GameInstance.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMythActionEvent, Log, All);
 
@@ -583,9 +582,7 @@ UMythicLivingWorldSubsystem *UMythicActionEventSubsystem::ResolveLivingWorld() c
     }
     UMythicActionEventSubsystem *Self = const_cast<UMythicActionEventSubsystem *>(this);
     if (const UWorld *World = GetWorld()) {
-        if (const UGameInstance *GI = World->GetGameInstance()) {
-            Self->LivingWorldSubsystem = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-        }
+        Self->LivingWorldSubsystem = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     }
     return LivingWorldSubsystem;
 }

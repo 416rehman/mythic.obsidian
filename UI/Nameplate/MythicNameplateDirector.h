@@ -22,6 +22,8 @@ class UMythicEntityPresentationComponent;
 class UMythicEntityViewerKnowledgeComponent;
 class UMythicNameplateLayer;
 class UMythicNameplatePolicy;
+class AMythicLivingWorldReplicator;
+class UMythicLivingWorldSettings;
 class UMythicUserSettings;
 class USceneComponent;
 class UMythicEntityCombatPresentationComponent;
@@ -311,6 +313,8 @@ private:
     void RequestPrimaryAsset(const FPrimaryAssetId &AssetId, bool bIdentityDefinition);
     void HandlePrimaryAssetLoaded(FPrimaryAssetId AssetId, bool bIdentityDefinition);
     void EnsureSemanticDatabasesRequested();
+    void LoadSemanticTables();
+    void HandleSemanticDatabasesLoaded();
     UMythicEntityKnowledgeFactDefinition *ResolveKnowledgeFactDefinition(
         FGameplayTag FactTag);
     void RequestKnowledgeFactDefinition(FGameplayTag FactTag);
@@ -365,6 +369,9 @@ private:
     TMap<FGameplayTag, TObjectPtr<UMythicEntityKnowledgeFactDefinition>>
         KnowledgeFactDefinitions;
 
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicLivingWorldSettings> LabelSettings;
+
     /** Localized semantic labels indexed once from canonical role/species data; tags are identity, never UI strings. */
     UPROPERTY(Transient)
     TMap<FGameplayTag, FText> ArchetypeLabels;
@@ -393,6 +400,7 @@ private:
     TMap<FInteractableMarkerKey, FInteractableMarkerVisibility> InteractableMarkerVisibility;
     TSet<FPrimaryAssetId> RequestedPrimaryAssets;
     TMap<FPrimaryAssetId, TSharedPtr<FStreamableHandle>> PendingPrimaryAssetLoads;
+    TSharedPtr<FStreamableHandle> SemanticDatabaseLoad;
     TSet<FPrimaryAssetId> RequestedKnowledgeFactAssets;
     TMap<FPrimaryAssetId, TSharedPtr<FStreamableHandle>>
         PendingKnowledgeFactLoads;
@@ -411,6 +419,8 @@ private:
     double ActionRailExpansionStartSeconds = 0.0;
     bool bProjectionRefreshRequested = true;
     bool bPresentationLayerNeedsFullSync = false;
+    TWeakObjectPtr<AMythicLivingWorldReplicator> FactionLabels;
+    int32 FactionLabelRevision = INDEX_NONE;
     bool bSemanticDatabasesRequested = false;
     EMythicNameplatePresentationMode PresentationMode;
 };

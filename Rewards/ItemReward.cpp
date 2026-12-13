@@ -1,7 +1,7 @@
 #include "ItemReward.h"
+#include "Engine/World.h"
 
 #include "Mythic.h"
-#include "Engine/GameInstance.h"
 #include "GameFramework/PlayerController.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Player/MythicPlayerController.h"
@@ -15,7 +15,7 @@ bool UItemReward::Give(FRewardContext &Context) const {
 
     checkf(ItemContext->PlayerController, TEXT("Player is null"));
 
-    auto MythicLootManager = ItemContext->PlayerController->GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>();
+    auto MythicLootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(ItemContext->PlayerController->GetWorld());
     checkf(MythicLootManager, TEXT("MythicLootManager not found"));
 
     auto ItemLvl = ItemContext->ItemLevel;

@@ -1,4 +1,5 @@
 #include "MythicCheatManager.h"
+#include "Engine/World.h"
 #include "UObject/UObjectIterator.h"
 #include "UI/MythicHUDLayout.h"
 #include "CommonUIExtensions.h"
@@ -306,8 +307,7 @@ void UMythicCheatManager::MythListSaves() {
 
 namespace {
 UMythicLivingWorldSubsystem *Cheat_WeatherSimulation(const APlayerController *Player) {
-    const UGameInstance *GI = Player ? Player->GetGameInstance() : nullptr;
-    return GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    return UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Player ? Player->GetWorld() : nullptr);
 }
 
 void Cheat_RequestWeather(const APlayerController *Player, const FString &WeatherTag, bool bInstant) {
@@ -333,9 +333,9 @@ void UMythicCheatManager::MythListWeather() {
         return;
     }
 
-    const auto &Catalog = Simulation->WeatherCatalog;
-    UE_LOG(Myth, Warning, TEXT(">>> Current Weather: %s (%s)"), *Simulation->Weather.Tag.ToString(),
-           *GetNameSafe(Catalog.GetAsset(Simulation->WeatherProjection.Current)));
+    const auto &Catalog = Simulation->GetWeatherView().GetCatalog();
+    UE_LOG(Myth, Warning, TEXT(">>> Current Weather: %s (%s)"), *Simulation->GetWeatherView().GetWeather().Tag.ToString(),
+           *GetNameSafe(Catalog.GetAsset(Simulation->GetWeatherView().GetProjection().Current)));
     UE_LOG(Myth, Warning, TEXT(">>> Available Weather Types (%d):"), Catalog.Num());
     for (const UWeatherType *Type : Catalog.GetAssets()) {
         const bool bTagTarget = Catalog.GetAsset(Catalog.FindTag(Type->Tag)) == Type;
@@ -408,7 +408,7 @@ void UMythicCheatManager::MythGiveItem(const FString &ItemName, int32 Count, int
         return;
     }
 
-    UMythicLootManagerSubsystem *LootManager = PC->GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>();
+    UMythicLootManagerSubsystem *LootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(PC->GetWorld());
     if (!LootManager) {
         UE_LOG(Myth, Error, TEXT(">>> No LootManager Subsystem"));
         return;
@@ -451,7 +451,7 @@ void UMythicCheatManager::MythSpawnItem(const FString &ItemName, int32 Count, in
     }
 
     UGameInstance *GameInstance = Controller->GetGameInstance();
-    UMythicLootManagerSubsystem *Loot = GameInstance->GetSubsystem<UMythicLootManagerSubsystem>();
+    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(Controller->GetWorld());
     UMythicItemFactorySubsystem *Factory = GameInstance->GetSubsystem<UMythicItemFactorySubsystem>();
     if (!Loot || !Factory) {
         UE_LOG(Myth, Warning, TEXT(">>> World loot is unavailable"));
@@ -1079,7 +1079,7 @@ void UMythicCheatManager::MythLivingWorldStatus() {
     APlayerController *PC = GetOuterAPlayerController();
     if (!PC) { return; }
 
-    UMythicLivingWorldSubsystem *LW = PC->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(PC->GetWorld());
     if (!LW) {
         UE_LOG(Myth, Error, TEXT(">>> Living World Subsystem not found"));
         return;
@@ -1117,7 +1117,7 @@ void UMythicCheatManager::MythLivingWorldFactions() {
     APlayerController *PC = GetOuterAPlayerController();
     if (!PC) { return; }
 
-    UMythicLivingWorldSubsystem *LW = PC->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(PC->GetWorld());
     if (!LW || !LW->GetFactionDatabase()) {
         UE_LOG(Myth, Error, TEXT(">>> Living World / Faction DB not available"));
         return;
@@ -1169,7 +1169,7 @@ void UMythicCheatManager::MythLivingWorldTerritory() {
         return;
     }
 
-    UMythicLivingWorldSubsystem *LW = PC->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(PC->GetWorld());
     if (!LW || !LW->GetTerritoryGrid()) {
         UE_LOG(Myth, Error, TEXT(">>> Living World / Territory Grid not available"));
         return;
@@ -1256,7 +1256,7 @@ void UMythicCheatManager::MythLivingWorldSettlements() {
     APlayerController *PC = GetOuterAPlayerController();
     if (!PC) { return; }
 
-    UMythicLivingWorldSubsystem *LW = PC->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(PC->GetWorld());
     if (!LW) {
         UE_LOG(Myth, Error, TEXT(">>> Living World Subsystem not found"));
         return;
@@ -1312,7 +1312,7 @@ void UMythicCheatManager::MythLivingWorldTransferSettlement(int32 SettlementId, 
     APlayerController *PC = GetOuterAPlayerController();
     if (!PC) { return; }
 
-    UMythicLivingWorldSubsystem *LW = PC->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(PC->GetWorld());
     if (!LW) {
         UE_LOG(Myth, Error, TEXT(">>> Living World Subsystem not found"));
         return;
@@ -1443,7 +1443,7 @@ void UMythicCheatManager::MythLivingWorldPressure() {
         return;
     }
 
-    UMythicLivingWorldSubsystem *LW = PC->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(PC->GetWorld());
     if (!LW || !LW->GetTerritoryGrid()) {
         UE_LOG(Myth, Error, TEXT(">>> Living World not available"));
         return;
@@ -1518,7 +1518,7 @@ void UMythicCheatManager::MythLivingWorldSignificance() {
         return;
     }
 
-    UMythicLivingWorldSubsystem *LW = PC->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(PC->GetWorld());
     if (!LW || !LW->GetTerritoryGrid()) {
         UE_LOG(Myth, Error, TEXT(">>> Living World not available"));
         return;
@@ -1594,7 +1594,7 @@ void UMythicCheatManager::MythLivingWorldForcePromote() {
         return;
     }
 
-    UMythicLivingWorldSubsystem *LW = PC->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(PC->GetWorld());
     if (!LW || !LW->GetTerritoryGrid()) {
         UE_LOG(Myth, Error, TEXT(">>> Living World not available"));
         return;
@@ -1659,7 +1659,7 @@ void UMythicCheatManager::MythLivingWorldSocialGraph() {
     APlayerController *PC = GetOuterAPlayerController();
     if (!PC) { return; }
 
-    UMythicLivingWorldSubsystem *LW = PC->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(PC->GetWorld());
     if (!LW || !LW->GetSocialGraph()) {
         UE_LOG(Myth, Error, TEXT(">>> Social Graph not available"));
         return;
@@ -1681,7 +1681,7 @@ void UMythicCheatManager::MythLivingWorldSchemes() {
     APlayerController *PC = GetOuterAPlayerController();
     if (!PC) { return; }
 
-    UMythicLivingWorldSubsystem *LW = PC->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(PC->GetWorld());
     if (!LW || !LW->GetSchemeEngine()) {
         UE_LOG(Myth, Error, TEXT(">>> Scheme Engine not available"));
         return;
@@ -2188,8 +2188,7 @@ int32 Cheat_WornSlot(const UMythicRuneComponent *Runes, const UMythicRuneDefinit
 // The same three axes HandleTriggerEvent gathers, so "open now" here is what the clause will see.
 FGameplayTagContainer Cheat_WorldTags(const APlayerController *PC) {
     FGameplayTagContainer Tags;
-    const UGameInstance *GI = PC ? PC->GetGameInstance() : nullptr;
-    if (const UMythicEnvironmentSubsystem *Env = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr) {
+    if (const UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(PC ? PC->GetWorld() : nullptr)) {
         Env->AppendWorldTags(Tags);
     }
     return Tags;

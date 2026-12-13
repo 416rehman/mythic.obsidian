@@ -2,13 +2,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/StaticArray.h"
 #include "Subsystems/LocalPlayerSubsystem.h"
-#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "MythicWarMapTypes.h"
 #include "MythicWarMapSubsystem.generated.h"
 
+class AMythicGameState;
 class UTexture2D;
-class UMythicLivingWorldSubsystem;
+class AGameStateBase;
+class AMythicLivingWorldReplicator;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnWarMapChanged);
 
@@ -17,7 +19,7 @@ class MYTHIC_API UMythicWarMapSubsystem : public ULocalPlayerSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void PlayerControllerChanged(APlayerController *NewPlayerController) override;
     virtual void Deinitialize() override;
 
 
@@ -64,7 +66,7 @@ public:
     FMythicWarMapMarker GetPlayerMarker() const;
 
     /** Rebuild the texture + accumulators from the current replicated proxies, then broadcast OnWarMapChanged. Bound
-     *  to the living-world subsystem's OnLivingWorldProxiesChanged. Safe to call manually (e.g. on screen open). */
+     *  to the current game state's public projections. Safe to call manually on screen open. */
     UFUNCTION(BlueprintCallable, Category = "War Map")
     void RefreshNow();
 
@@ -85,9 +87,21 @@ public:
     int32 GetLastLegendEntryCount() const { return LastLegendEntryCount; }
 
 private:
-    UMythicLivingWorldSubsystem* GetLivingWorld() const;
-
+    UWorld *CurrentWorld() const;
     bool EnsureGridResolved();
+    void BindWorld(UWorld *World);
+    void BindState(AGameStateBase *State);
+
+    UFUNCTION()
+    void HandleLandmarksChanged();
+
+    TWeakObjectPtr<UWorld> BoundWorld;
+    TWeakObjectPtr<AMythicGameState> BoundState;
+    TWeakObjectPtr<AMythicLivingWorldReplicator> PaintedSource;
+    int32 PaintedTerritory = INDEX_NONE;
+    int32 PaintedFactionCount = 0;
+    int32 ClaimedCellCount = 0;
+    TStaticArray<int32, MAX_uint8> ClaimCounts;
 
     FColor ResolveColor(uint8 FactionIndex) const;
 
@@ -106,14 +120,12 @@ private:
 
     TArray<uint8> DominantByCell;
 
-    TArray<FMythicFactionData> CachedInitialFactions;
+    TArray<FColor> FactionColors;
 
     int32 GridW = 0;
     int32 GridH = 0;
     FVector2D WorldOrigin = FVector2D::ZeroVector;
     float CellWorldSize = 0.0f;
-
-    bool bBoundToProxies = false;
 
     int32 LastSettlementMarkerCount = 0;
     int32 LastEncounterMarkerCount = 0;

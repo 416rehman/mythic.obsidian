@@ -37,7 +37,6 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "UI/ViewModels/MythicPlayerStatusViewModel.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
@@ -211,7 +210,7 @@ struct FMythicPoolTestWorld {
         World = Game->GetWorld();
         if (!World || !World->SetGameMode(FURL())) return false;
         World->InitializeActorsForPlay(FURL());
-        Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+        Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
         auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
         const auto *Settings = Living ? Living->GetSettings() : nullptr;
         if (!Test.TestTrue(TEXT("the authored class pool can retain both roles"), Mass && Living && Living->GetPersistentNPCRegistry()

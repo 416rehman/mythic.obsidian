@@ -187,7 +187,7 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game) {
 
     UItemDefinition *ToolDefinition = nullptr;
     TArray<UItemDefinition *> Armor;
-    const auto* Living = Game.GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Game.GetWorld());
     if (!Test.TestNotNull(TEXT("shipped NPC role catalog"), Living)) return;
     for (const auto& Path : Living->GetRoleCatalog().ItemAssets) {
         auto* Definition = Cast<UItemDefinition>(Path.TryLoad());

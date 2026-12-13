@@ -62,7 +62,7 @@ void UMythicPartySubsystem::OnWorldBeginPlay(UWorld &InWorld) {
 
     UGameInstance *GI = InWorld.GetGameInstance();
     if (GI) {
-        if (UMythicLivingWorldSubsystem *LW = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+        if (UMythicLivingWorldSubsystem *LW = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>()) {
             LivingWorld = LW;
             CausalFabric = LW->GetCausalFabric();
             SocialGraph = LW->GetSocialGraph();
@@ -501,7 +501,7 @@ float UMythicPartySubsystem::EvaluateLoyaltyImpact(
     }
 
     FMythicFactionData CompanionFactionData;
-    UMythicLivingWorldSubsystem *LWS = GetWorld()->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     if (!LWS || !LWS->GetFactionDatabase() || !LWS->GetFactionDatabase()->GetFaction(Member.OriginalFaction, CompanionFactionData)) {
         return 0.0f;
     }

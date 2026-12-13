@@ -116,8 +116,7 @@ void AMythicCreatureCharacter::OnRep_CreatureIdentity() {
 }
 
 void AMythicCreatureCharacter::ResolveSpeciesPresentation(bool bUseBaseAggression) {
-    const UGameInstance *GameInstance = GetGameInstance();
-    const auto *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     const FMythicCreatureSpeciesRow *Species = LivingWorld ? LivingWorld->FindCreatureSpecies(SpeciesId) : nullptr;
     if (Species) {
         if (bUseBaseAggression) {
@@ -158,8 +157,7 @@ void AMythicCreatureCharacter::InitializeFromMassEntity(const FMassEntityHandle 
         if (CreatureFrag->IsDomestic()) {
             LivestockAnchor = Identity && Identity->bHasSpawnOverride ? Identity->SpawnOverridePos : GetActorLocation();
         } else if (TerritorialDefenseDistance > 0.0f) {
-            const UGameInstance *GameInstance = GetGameInstance();
-            const auto *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+            const auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
             const auto *Grid = LivingWorld ? LivingWorld->GetTerritoryGrid() : nullptr;
             if (Grid && Grid->IsValidCoord(CreatureFrag->DenCell)) {
                 CreatureHome = Grid->CellToWorld(CreatureFrag->DenCell);
@@ -249,14 +247,12 @@ void AMythicCreatureCharacter::ApplyIndividualVariation(bool bKeepGroundContact)
 }
 
 const FMythicCreaturePresentationRow *AMythicCreatureCharacter::FindPresentation(uint8 Id) const {
-    const UGameInstance *GameInstance = GetGameInstance();
-    const auto *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     return LivingWorld ? LivingWorld->FindCreaturePresentation(Id) : nullptr;
 }
 
 FMythicNpcEcologyState AMythicCreatureCharacter::GetCreatureEcologyState() const {
-    const UGameInstance *GameInstance = GetGameInstance();
-    if (const auto *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr) {
+    if (const auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
         return LivingWorld->ReadCreatureEcology(*this);
     }
     FMythicNpcEcologyState State;

@@ -13,7 +13,6 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Controller.h"
 #include "Engine/World.h"
-#include "Engine/GameInstance.h"
 #include "Net/UnrealNetwork.h"
 
 
@@ -75,11 +74,9 @@ bool TrySubmitTheft(AActor *Instigator, AActor *OwnedActor, const FMythicOwnersh
 
     FMythicFactionId OwnerFactionId;
     if (Ownership.OwnerFactionTag.IsValid()) {
-        if (const UGameInstance *GI = World->GetGameInstance()) {
-            if (const UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-                if (const UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase()) {
-                    OwnerFactionId = FactionDB->FindFactionId(Ownership.OwnerFactionTag);
-                }
+        if (const UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World)) {
+            if (const UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase()) {
+                OwnerFactionId = FactionDB->FindFactionId(Ownership.OwnerFactionTag);
             }
         }
     }

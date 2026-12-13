@@ -53,6 +53,7 @@
 #include "World/Death/MythicCorpseHazardSubsystem.h"
 
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
+#include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 #include "World/EnvironmentController/MythicEnvironmentController.h"
 #include "World/EnvironmentController/EnvironmentTypes.h"
 
@@ -665,7 +666,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::OnInspectView() {
     if (!Rep || !Rep->HasAuthority() || !Rep->IsEnabled() || !PC) return;
     UWorld* World = PC->GetWorld();
     auto* Sub = World ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
-    auto* LW = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    auto* LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     FVector Origin, Direction;
     if (!LW || !Sub || !GetViewPoint(PC, Origin, Direction) || Origin.ContainsNaN() || Direction.ContainsNaN() || !Direction.Normalize()) return;
     FMassEntityManager& Mass = Sub->GetMutableEntityManager();
@@ -1124,7 +1125,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
 
     UMassEntitySubsystem *MassSub = World->GetSubsystem<UMassEntitySubsystem>();
     UMythicLivingWorldSubsystem *LW =
-        OwnerPC->GetGameInstance() ? OwnerPC->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+        UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(OwnerPC->GetWorld());
     UMythicTerritoryGrid *Grid = LW ? LW->GetTerritoryGrid() : nullptr;
     if (!MassSub || !LW || !Grid) {
         SetPanelText(TEXT("LivingWorld"), TEXT("{red}LivingWorld and Mass require a running game or PIE world."));
@@ -1222,7 +1223,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     }
     Header += TEXT("\n");
 
-    if (UMythicEnvironmentSubsystem *Env = OwnerPC->GetGameInstance() ? OwnerPC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr) {
+    if (UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(OwnerPC->GetWorld())) {
         const FDateTime Date = Env->GetCurrentTime();
         const FGameplayTag WeatherTag = Env->GetWeather();
         Header += FString::Printf(TEXT("{white}Clock: {yellow}Y%d M%d (%s) D%d %02d:%02d{white}  %s  Weather: {yellow}%s{white}\n"),
@@ -1838,7 +1839,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         Header += FString::Printf(TEXT("{white}Species:%s\n"), *SpeciesStr);
     }
 
-    if (const UMythicNPCManager *NpcMgr = OwnerPC->GetGameInstance() ? OwnerPC->GetGameInstance()->GetSubsystem<UMythicNPCManager>() : nullptr) {
+    if (const UMythicNPCManager *NpcMgr = UWorld::GetSubsystem<UMythicNPCManager>(OwnerPC->GetWorld())) {
         Header += FString::Printf(
             TEXT("{white}NPCs(mgr): active {yellow}%d{white} cached {grey}%d{white} families {grey}%d{white}/{grey}%d{white} pooled {grey}%d{white}\n"),
             NpcMgr->GetActiveNPCCount(), NpcMgr->GetCachedNPCCount(),
@@ -2580,24 +2581,28 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     }
     case 7: {
         Detail += TEXT("{cyan}Environment{white}\n");
-        UMythicEnvironmentSubsystem *Env = OwnerPC->GetGameInstance() ? OwnerPC->GetGameInstance()->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr;
-        AMythicEnvironmentController *Ctrl = Env ? Env->GetEnvironmentController() : nullptr;
-        if (!Env || !Ctrl) {
-            Detail += TEXT("{red}Environment controller unavailable.\n");
+        UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(OwnerPC->GetWorld());
+        const auto *View = World->GetSubsystem<UMythicWeatherViewSubsystem>();
+        if (!Env || !View) {
+            Detail += TEXT("{red}Weather state unavailable.\n");
             break;
         }
         const FDateTime Date = Env->GetCurrentTime();
         const FGameplayTag WeatherTag = Env->GetWeather();
         const bool bPaused = Env->IsWeatherPaused();
-        const float SunYaw = Ctrl->GetSunPositionForCurrentTime();
+        const auto *Sky = View->GetEnvironmentController();
         Detail += FString::Printf(TEXT("{white}Clock: {yellow}Y%d M%d (%s) D%d %02d:%02d{white}  phase: {yellow}%s{white}\n"),
                                   Date.GetYear(), Date.GetMonth(), SeasonToString(Env->GetSeason()), Date.GetDay(),
                                   Date.GetHour(), Date.GetMinute(), DayTimeToString(Env->GetDayTime()));
         Detail += FString::Printf(TEXT("{white}Weather: {yellow}%s{white}  cycle: %s\n"),
                                   WeatherTag.IsValid() ? *WeatherTag.ToString() : TEXT("(none)"), bPaused ? TEXT("{red}PAUSED{white}") : TEXT("{green}running{white}"));
-        Detail += FString::Printf(TEXT("{white}Sun yaw: {yellow}%.1f deg{grey} (0=18h 90=00h 180=06h 270=12h){white}\n"), SunYaw);
-        const UWeatherType *CurWeather = Ctrl->GetCurrentWeather();
-        const UWeatherType *GoalWeather = Ctrl->GetGuaranteedTargetWeather();
+        if (Sky) {
+            Detail += FString::Printf(TEXT("{white}Sun pitch: {yellow}%.1f deg{white}\n"), Sky->GetSunPositionForCurrentTime());
+        }
+        const auto &Catalog = View->GetCatalog();
+        const auto &Forecast = View->GetProjection();
+        const UWeatherType *CurWeather = Catalog.GetAsset(Forecast.Current);
+        const UWeatherType *GoalWeather = Catalog.GetAsset(Forecast.Goal);
         Detail += FString::Printf(TEXT("{white}Current type: {yellow}%s{white}  guaranteed goal: %s\n"),
                                   CurWeather && CurWeather->Tag.IsValid() ? *CurWeather->Tag.ToString() : TEXT("(none)"),
                                   GoalWeather && GoalWeather->Tag.IsValid() ? *FString::Printf(TEXT("{yellow}%s{white}"), *GoalWeather->Tag.ToString()) : TEXT("{grey}(stable - no pending goal){white}"));
@@ -2606,20 +2611,22 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             PercStr = FString::Printf(TEXT("{yellow}x%.2f{white}"), AE->GetPerceptionMultiplier());
         }
         Detail += FString::Printf(TEXT("{white}Weather types registered: {yellow}%d{white}  perception mult: %s\n"),
-                                  Ctrl->GetWeatherTypes().Num(), *PercStr);
-        {
+                                  Catalog.GetAssets().Num(), *PercStr);
+        if (Sky) {
             bool bActive = false;
             FGameplayTag TgtTag;
             float Prog = 0.0f;
             double ElapsedMin = 0.0;
             float LenMin = 0.0f;
-            Ctrl->GetWeatherTransitionInfo(bActive, TgtTag, Prog, ElapsedMin, LenMin);
+            Sky->GetWeatherTransitionInfo(bActive, TgtTag, Prog, ElapsedMin, LenMin);
             if (bActive) {
                 Detail += FString::Printf(TEXT("{white}Transition: {yellow}-> %s{white} {yellow}%.0f%%{white} (%.1f/%.1f min)\n"),
                                           TgtTag.IsValid() ? *TgtTag.ToString() : TEXT("(loading)"), Prog * 100.0f, ElapsedMin, LenMin);
             } else {
                 Detail += TEXT("{white}Transition: {grey}(stable - no transition in progress){white}\n");
             }
+        } else if (const auto *Next = Catalog.GetAsset(Forecast.Next)) {
+            Detail += FString::Printf(TEXT("{white}Transition target: {yellow}%s{white}\n"), *Next->Tag.ToString());
         }
         if (UMythicEnvironmentHazardComponent *Haz = OwnerPC->FindComponentByClass<UMythicEnvironmentHazardComponent>()) {
             TArray<int32> HazIdx;
@@ -2898,8 +2905,10 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         } else {
             Detail += TEXT("{grey}(autosave/respawn - client, N/A)\n");
         }
-        Detail += FString::Printf(TEXT("{white}Replicated proxies: factions {yellow}%d{white} encounters {yellow}%d{white}\n"),
-                                  LW->GetAllFactionProxies().Num(), LW->GetAllEncounterProxies().Num());
+        if (const auto *View = AMythicLivingWorldReplicator::ForWorld(World)) {
+            Detail += FString::Printf(TEXT("{white}Replicated proxies: factions {yellow}%d{white} encounters {yellow}%d{white}\n"),
+                                      View->GetAllFactionProxies().Num(), View->GetAllEncounterProxies().Num());
+        }
         Detail += TEXT("\n{cyan}Creatures (nearest){white}\n");
         for (const FNearbyCreature& Entry : NearbyCreatures) {
             const FMythicCreatureFragment &Species = Entry.Species;
@@ -3023,7 +3032,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     }
     case 11: {
         Detail += TEXT("{cyan}Chronicle{white}\n");
-        if (const UMythicWorldChronicleSubsystem *Chron = OwnerPC->GetGameInstance() ? OwnerPC->GetGameInstance()->GetSubsystem<UMythicWorldChronicleSubsystem>() : nullptr) {
+        if (const UMythicWorldChronicleSubsystem *Chron = UWorld::GetSubsystem<UMythicWorldChronicleSubsystem>(OwnerPC->GetWorld())) {
             const TArray<FMythicChronicleEntry> Recent = Chron->GetRecentChronicle(8);
             Detail += FString::Printf(TEXT("{white}Chronicle: {yellow}%d{white} recent entries\n"), Recent.Num());
             for (int32 i = Recent.Num() - 1; i >= 0; --i) {

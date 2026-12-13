@@ -4,7 +4,6 @@
 #include "GAS/MythicTags_GAS.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AbilitySystemComponent.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntitySubsystem.h"
@@ -105,7 +104,7 @@ FIncidents::FKey FIncidents::KeyFor(AActor *Source, AActor &Target) const {
 void FIncidents::Bind(UWorld &World) {
     if (Clock.IsValid()) return;
     Clock = World.GetSubsystem<UMythicClockSubsystem>();
-    if (auto *Game = World.GetGameInstance()) LivingWorld = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    LivingWorld = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     Window = GetDefault<UMythicCombatSettings>()->DisengageSeconds;
 }
 

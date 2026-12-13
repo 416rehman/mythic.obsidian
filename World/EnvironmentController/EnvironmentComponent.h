@@ -6,7 +6,7 @@
 #include "Components/ActorComponent.h"
 #include "EnvironmentComponent.generated.h"
 
-class UMythicLivingWorldSubsystem;
+class UMythicWeatherViewSubsystem;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnDayTimeChangedSignature, EDayTime, PrevDayTime, EDayTime, NewDayTime);
 
@@ -41,7 +41,7 @@ struct FMythicEnvironmentEvents {
     static void BroadcastCalendar(FTimespan Previous, FTimespan Current, FOnHourChangedSignature &Hour,
                                   FOnDayTimeChangedSignature &Phase, FOnDayChangedSignature &Day,
                                   FOnMonthChangedSignature &Month, FOnYearChangedSignature &Year);
-    FMythicWeatherChange ReadWeather(const UMythicLivingWorldSubsystem &Simulation);
+    FMythicWeatherChange ReadWeather(const UMythicWeatherViewSubsystem &Simulation);
 
 private:
     int32 CurrentFront = INDEX_NONE;
@@ -63,7 +63,7 @@ private:
     void HandleCalendarChanged(FTimespan Previous, FTimespan Current);
     void HandleWeatherChanged();
 
-    TWeakObjectPtr<UMythicLivingWorldSubsystem> Simulation;
+    TWeakObjectPtr<UMythicWeatherViewSubsystem> Simulation;
     FMythicEnvironmentEvents Events;
 
 public:

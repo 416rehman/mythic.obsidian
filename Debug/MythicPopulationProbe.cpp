@@ -531,7 +531,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             }
             if (FixedAnchor.IsSet()) Route.Anchor = FixedAnchor.GetValue();
         }
-        auto* LivingWorld = World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto* LivingWorld = World.GetSubsystem<UMythicLivingWorldSubsystem>();
         if (Route.Start < 0.) {
             if (!LivingWorld || !VisitTravelerTerritory(World, *LivingWorld, *Players[1], Out)) return;
             Route.Start = Now;
@@ -683,9 +683,9 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
 #else
         Out->SetBoolField(TEXT("push_model"), false);
 #endif
-        auto* Simulation = World->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto* Simulation = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
         if (Simulation) {
-            const auto &Weather = Simulation->WeatherProjection;
+            const auto &Weather = Simulation->GetWeatherView().GetProjection();
             Out->SetNumberField(TEXT("weather_asset"), Weather.Current);
             Out->SetNumberField(TEXT("weather_seed"), Weather.CurrentSeed);
             Out->SetNumberField(TEXT("weather_next"), Weather.Next);

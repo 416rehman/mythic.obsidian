@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Mythic/Itemization/Loot/MythicWorldItem.h"
-#include "Subsystems/GameInstanceSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "MythicLootCreditContext.h"
 #include "MythicLootManagerSubsystem.generated.h"
 
@@ -19,7 +19,7 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FOnMythicPreLootRoll, APlayerController *, 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnMythicAbilityLootCredit,const FMythicLootCreditContext&,FLootTierBonus&);
 
 UCLASS()
-class MYTHIC_API UMythicLootManagerSubsystem : public UGameInstanceSubsystem {
+class MYTHIC_API UMythicLootManagerSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 protected:
@@ -119,6 +119,5 @@ public:
     bool DestroyWorldItem(AMythicWorldItem *WorldItem, AController *Controller);
     void PlayDismantleSound(APlayerController &Controller, TConstArrayView<TObjectPtr<USoundBase>> Sounds);
 
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
 };

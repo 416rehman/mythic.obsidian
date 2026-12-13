@@ -7,7 +7,10 @@
 #include "Net/UnrealNetwork.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
-#include "Engine/GameInstance.h"
+#include "GameModes/GameState/MythicGameState.h"
+#include "Misc/ScopeExit.h"
+#include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
+#include "World/LivingWorld/Factions/FactionColor.h"
 #include "Engine/World.h"
 
 AMythicLivingWorldReplicator::AMythicLivingWorldReplicator() {
@@ -16,37 +19,52 @@ AMythicLivingWorldReplicator::AMythicLivingWorldReplicator() {
     bNetLoadOnClient = false;
     bAlwaysRelevant = true;
     PrimaryActorTick.bCanEverTick = false;
+}
 
-    FactionProxies.OwnerReplicator = this;
-    TerritoryProxies.OwnerReplicator = this;
-    EncounterProxies.OwnerReplicator = this;
-    SettlementProxies.OwnerReplicator = this;
+AMythicLivingWorldReplicator *AMythicLivingWorldReplicator::GetWorldProjection(const UObject *WorldContextObject) {
+    return ForWorld(WorldContextObject ? WorldContextObject->GetWorld() : nullptr);
+}
+
+AMythicLivingWorldReplicator *AMythicLivingWorldReplicator::ForWorld(const UWorld *World) {
+    const auto *State = World ? World->GetGameState<AMythicGameState>() : nullptr;
+    auto *Projection = State && State->GetWorld() == World ? State->LivingProjection.Get() : nullptr;
+    return Projection && Projection->GetWorld() == World ? Projection : nullptr;
 }
 
 void AMythicLivingWorldReplicator::BeginPlay() {
     Super::BeginPlay();
-
-    if (!HasAuthority()) {
-        if (const UWorld *World = GetWorld()) {
-            if (UGameInstance *GI = World->GetGameInstance()) {
-                if (UMythicLivingWorldSubsystem *Sub = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-                    ClientSubsystem = Sub;
-                    Sub->RegisterClientReplicator(this);
-                    OnRep_Weather();
-                }
-            }
-        }
-    }
+    UWorld *World = GetWorld();
+    World->GameStateSetEvent.AddUObject(this, &ThisClass::SetGameState);
+    SetGameState(World->GetGameState());
 }
 
 void AMythicLivingWorldReplicator::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (!HasAuthority()) {
-        if (UMythicLivingWorldSubsystem *Sub = ClientSubsystem.Get()) {
-            Sub->RegisterClientReplicator(nullptr);
-        }
-    }
-    ClientSubsystem.Reset();
+    GetWorld()->GameStateSetEvent.RemoveAll(this);
+    SetGameState(nullptr);
     Super::EndPlay(EndPlayReason);
+}
+
+void AMythicLivingWorldReplicator::SetGameState(AGameStateBase *NewState) {
+    auto *Next = Cast<AMythicGameState>(NewState);
+    if (Next && Next->GetWorld() != GetWorld()) {
+        Next = nullptr;
+    }
+    AMythicGameState *Previous = BoundState.Get();
+    if (Previous == Next) {
+        return;
+    }
+    if (Previous && Previous->LivingProjection == this) {
+        Previous->LivingProjection.Reset();
+        Previous->OnLivingWorldProxiesChanged.Broadcast();
+    }
+    BoundState = Next;
+    if (Next) {
+        Next->LivingProjection = this;
+        if (!HasAuthority()) {
+            OnRep_Weather();
+        }
+        Next->OnLivingWorldProxiesChanged.Broadcast();
+    }
 }
 
 void AMythicLivingWorldReplicator::PublishWeather(const FMythicWeatherProjection &State) {
@@ -57,82 +75,97 @@ void AMythicLivingWorldReplicator::PublishWeather(const FMythicWeatherProjection
 }
 
 void AMythicLivingWorldReplicator::OnRep_Weather() {
-    if (auto *Subsystem = ClientSubsystem.Get()) {
-        Subsystem->ApplyWeather(Weather);
+    UWorld *World = GetWorld();
+    if (World && ForWorld(World) == this) {
+        if (auto *Environment = World->GetSubsystem<UMythicWeatherViewSubsystem>()) {
+            Environment->ApplyWeather(Weather);
+        }
     }
 }
 
-void AMythicLivingWorldReplicator::NotifyClientProxiesChanged() {
-    if (UMythicLivingWorldSubsystem *Sub = ClientSubsystem.Get()) {
-        Sub->OnLivingWorldProxiesChanged.Broadcast();
+void AMythicLivingWorldReplicator::PostNetReceive() {
+    Super::PostNetReceive();
+    PublishChanges();
+}
+
+void AMythicLivingWorldReplicator::PublishChanges() {
+    // Fast arrays finish their swaps before PostNetReceive. Index the final order and wake UI once per batch.
+    const bool bFactionsChanged = FactionKey != FactionProxies.ArrayReplicationKey;
+    const bool bTerritoryChanged = TerritoryKey != TerritoryProxies.ArrayReplicationKey;
+    if (!bFactionsChanged && !bTerritoryChanged && SettlementKey == SettlementProxies.ArrayReplicationKey
+        && EncounterKey == EncounterProxies.ArrayReplicationKey) {
+        return;
+    }
+    FactionKey = FactionProxies.ArrayReplicationKey;
+    TerritoryKey = TerritoryProxies.ArrayReplicationKey;
+    SettlementKey = SettlementProxies.ArrayReplicationKey;
+    EncounterKey = EncounterProxies.ArrayReplicationKey;
+    if (bFactionsChanged) {
+        FactionTagIndex.Reset();
+        if (!HasAuthority()) {
+            FactionProxyIndex.Reset();
+        }
+        for (int32 Index = 0; Index < FactionProxies.Items.Num(); ++Index) {
+            const auto &Item = FactionProxies.Items[Index];
+            if (!HasAuthority()) {
+                FactionProxyIndex.Add(Item.FactionId, Index);
+            }
+            if (Item.FactionTag.IsValid()) {
+                FactionTagIndex.Add(Item.FactionTag, Index);
+            }
+        }
+    }
+    if (bTerritoryChanged && !HasAuthority()) {
+        // Cell coordinates never change in place. Only a removal can move existing rows.
+        if (TerritoryProxies.bRemovedCells) {
+            TerritoryProxyIndex.Reset();
+            TerritoryProxies.bRemovedCells = false;
+        }
+        for (int32 Index = TerritoryProxyIndex.Num(); Index < TerritoryProxies.Items.Num(); ++Index) {
+            TerritoryProxyIndex.Add(TerritoryProxies.Items[Index].Cell, Index);
+        }
+    }
+    if (auto *State = BoundState.Get(); State && ForWorld(GetWorld()) == this) {
+        State->OnLivingWorldProxiesChanged.Broadcast();
     }
 }
 
 const FMythicFactionProxyItem *AMythicLivingWorldReplicator::GetFactionProxy(FMythicFactionId FactionId) const {
-    for (const FMythicFactionProxyItem &Item : FactionProxies.Items) {
-        if (Item.FactionId == FactionId) {
-            return &Item;
-        }
-    }
-    return nullptr;
+    const int32 *Index = FactionProxyIndex.Find(FactionId);
+    return Index ? &FactionProxies.Items[*Index] : nullptr;
+}
+
+const FMythicFactionProxyItem *AMythicLivingWorldReplicator::FindFactionByTag(FGameplayTag Tag) const {
+    const int32 *Index = FactionTagIndex.Find(Tag);
+    return Index ? &FactionProxies.Items[*Index] : nullptr;
 }
 
 bool AMythicLivingWorldReplicator::GetTerritoryProxy(FMythicCellCoord Cell, FMythicTerritoryProxyItem &OutProxy) const {
-    for (const FMythicTerritoryProxyItem &Item : TerritoryProxies.Items) {
-        if (Item.Cell == Cell) {
-            OutProxy = Item;
-            return true;
-        }
+    if (const int32 *Index = TerritoryProxyIndex.Find(Cell)) {
+        OutProxy = TerritoryProxies.Items[*Index];
+        return true;
     }
     return false;
 }
 
-void FMythicFactionProxyItem::PostReplicatedAdd(const FMythicFactionProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
+bool AMythicLivingWorldReplicator::K2_GetFactionProxy(FMythicFactionId FactionId, FMythicFactionProxyItem &OutProxy) const {
+    if (const FMythicFactionProxyItem *Proxy = GetFactionProxy(FactionId)) {
+        OutProxy = *Proxy;
+        return true;
+    }
+    return false;
 }
 
-void FMythicFactionProxyItem::PostReplicatedChange(const FMythicFactionProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
+TArray<FMythicFactionProxyItem> AMythicLivingWorldReplicator::K2_GetAllFactionProxies() const {
+    return GetAllFactionProxies();
 }
 
-void FMythicFactionProxyItem::PreReplicatedRemove(const FMythicFactionProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
+bool AMythicLivingWorldReplicator::K2_GetTerritoryProxy(FMythicCellCoord Cell, FMythicTerritoryProxyItem &OutProxy) const {
+    return GetTerritoryProxy(Cell, OutProxy);
 }
 
-void FMythicTerritoryProxyItem::PostReplicatedAdd(const FMythicTerritoryProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
-}
-
-void FMythicTerritoryProxyItem::PostReplicatedChange(const FMythicTerritoryProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
-}
-
-void FMythicTerritoryProxyItem::PreReplicatedRemove(const FMythicTerritoryProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
-}
-
-void FMythicEncounterProxyItem::PostReplicatedAdd(const FMythicEncounterProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
-}
-
-void FMythicEncounterProxyItem::PostReplicatedChange(const FMythicEncounterProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
-}
-
-void FMythicEncounterProxyItem::PreReplicatedRemove(const FMythicEncounterProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
-}
-
-void FMythicSettlementProxyItem::PostReplicatedAdd(const FMythicSettlementProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
-}
-
-void FMythicSettlementProxyItem::PostReplicatedChange(const FMythicSettlementProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
-}
-
-void FMythicSettlementProxyItem::PreReplicatedRemove(const FMythicSettlementProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientProxiesChanged(); }
+TArray<FMythicEncounterProxyItem> AMythicLivingWorldReplicator::K2_GetAllEncounterProxies() const {
+    return GetAllEncounterProxies();
 }
 
 void AMythicLivingWorldReplicator::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
@@ -152,80 +185,75 @@ bool AMythicLivingWorldReplicator::TerritoryProxyNeedsUpdate(const FMythicTerrit
 }
 
 void AMythicLivingWorldReplicator::SyncProxies(UMythicLivingWorldSubsystem *Subsystem) {
-    if (!HasAuthority() || !Subsystem) {
+    if (!HasAuthority() || !Subsystem || Subsystem->GetWorld() != GetWorld()) {
         return;
     }
+    ON_SCOPE_EXIT { PublishChanges(); };
 
-    UMythicFactionDatabase *FactionDB = Subsystem->GetFactionDatabase();
-    if (FactionDB) {
-        bool bFactionsChanged = false;
-
-        const UMythicLivingWorldSettings *LWSettings = Subsystem->GetSettings();
-        const float MaxReserve = (LWSettings ? FMath::Max(LWSettings->MaxReserve, 1.0f) : 100.0f);
-
-        for (uint8 i = 0; i < FactionDB->GetMaxFactions(); ++i) {
-            FMythicFactionId FactionId;
-            FactionId.Index = i;
-
-            FMythicFactionData FData;
-            if (FactionDB->GetFaction(FactionId, FData)) {
-                if (FData.Status == EMythicFactionStatus::Dormant || FData.Status == EMythicFactionStatus::Annihilated) {
-                    if (int32 *DeadIdxPtr = FactionProxyIndex.Find(FactionId)) {
-                        const int32 RemovedIdx = *DeadIdxPtr;
-                        FactionProxyIndex.Remove(FactionId);
-                        FactionProxies.Items.RemoveAtSwap(RemovedIdx);
-                        if (RemovedIdx < FactionProxies.Items.Num()) {
-                            FactionProxyIndex[FactionProxies.Items[RemovedIdx].FactionId] = RemovedIdx;
-                        }
-                        FactionProxies.MarkArrayDirty();
-                        bFactionsChanged = true;
-                    }
-                    continue;
-                }
-                FMythicFactionProxyItem *FoundProxy = nullptr;
-                if (int32 *ProxyIdxPtr = FactionProxyIndex.Find(FactionId)) {
-                    FoundProxy = &FactionProxies.Items[*ProxyIdxPtr];
-                }
-
-                if (!FoundProxy) {
-                    FMythicFactionProxyItem NewProxy;
-                    NewProxy.FactionId = FactionId;
-                    int32 NewIdx = FactionProxies.Items.Add(NewProxy);
-                    FactionProxyIndex.Add(FactionId, NewIdx);
-                    FoundProxy = &FactionProxies.Items[NewIdx];
-                    FactionProxies.MarkItemDirty(*FoundProxy);
-                    bFactionsChanged = true;
-                }
-
-                const uint8 NewWealth = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(FMath::Max(FData.Reserves.Wealth, 0.0f) / MaxReserve * 255.0f), 0,
-                                                                        255));
-                const uint8 NewMilitary = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(FData.MilitaryStrength * 255.0f), 0, 255));
-                if (FoundProxy->Status != FData.Status ||
-                    FoundProxy->Population != FData.Population ||
-                    FoundProxy->ControlledCellCount != FData.ControlledCellCount ||
-                    FoundProxy->WealthLevel != NewWealth ||
-                    FoundProxy->MilitaryStrength != NewMilitary) {
-                    FoundProxy->Status = FData.Status;
-                    FoundProxy->Population = FData.Population;
-                    FoundProxy->ControlledCellCount = FData.ControlledCellCount;
-                    FoundProxy->WealthLevel = NewWealth;
-                    FoundProxy->MilitaryStrength = NewMilitary;
-
-                    FactionProxies.MarkItemDirty(*FoundProxy);
-                    bFactionsChanged = true;
-                }
+    const auto *Settings = Subsystem->GetSettings();
+    if (const auto *FactionDB = Subsystem->GetFactionDatabase(); FactionDB && Settings) {
+        const UMythicFactionDatabase::FReadScope Read(*FactionDB);
+        const float MaxReserve = FMath::Max(Settings->MaxReserve, 1.0f);
+        const auto IsVisible = [](const FMythicFactionData &Data) {
+            return Data.bAlive && Data.Status != EMythicFactionStatus::Dormant
+                && Data.Status != EMythicFactionStatus::Annihilated;
+        };
+        auto &Items = FactionProxies.Items;
+        // A restore can shrink the published set. Retire those rows as well as inactive factions.
+        for (int32 Index = Items.Num() - 1; Index >= 0; --Index) {
+            const auto *Row = Read.Find(Items[Index].FactionId);
+            if (Row && IsVisible(*Row)) {
+                continue;
             }
+            FactionProxyIndex.Remove(Items[Index].FactionId);
+            Items.RemoveAtSwap(Index, 1, EAllowShrinking::No);
+            if (Items.IsValidIndex(Index)) {
+                FactionProxyIndex[Items[Index].FactionId] = Index;
+            }
+            FactionProxies.MarkArrayDirty();
         }
 
-        if (bFactionsChanged) {
-            FactionProxies.MarkArrayDirty();
+        for (int32 Index = 0; Index < Read.Rows.Num(); ++Index) {
+            const auto &Data = Read.Rows[Index];
+            if (!IsVisible(Data)) {
+                continue;
+            }
+            FMythicFactionId Id;
+            Id.Index = static_cast<uint8>(Index);
+            const int32 *Existing = FactionProxyIndex.Find(Id);
+            const bool bNew = !Existing;
+            const int32 Slot = bNew ? Items.AddDefaulted() : *Existing;
+            auto &Item = Items[Slot];
+            if (bNew) {
+                Item.FactionId = Id;
+                FactionProxyIndex.Add(Id, Slot);
+            }
+            const auto Quantize = [](float Value) {
+                return static_cast<uint8>(FMath::RoundToInt(FMath::Clamp(Value, 0.f, 1.f) * MAX_uint8));
+            };
+            const uint8 Wealth = Quantize(Data.Reserves.Wealth / MaxReserve);
+            const uint8 Military = Quantize(Data.MilitaryStrength);
+            const FColor Color = MythicFactionColor::GetFactionColor(Data, Id.Index);
+            if (bNew || Item.Status != Data.Status || Item.Population != Data.Population
+                || Item.ControlledCellCount != Data.ControlledCellCount || Item.WealthLevel != Wealth
+                || Item.MilitaryStrength != Military || Item.FactionTag != Data.FactionTag || Item.Color != Color
+                || !Item.DisplayName.IdenticalTo(Data.DisplayName)) {
+                Item.FactionTag = Data.FactionTag;
+                Item.DisplayName = Data.DisplayName;
+                Item.Color = Color;
+                Item.Status = Data.Status;
+                Item.Population = Data.Population;
+                Item.ControlledCellCount = Data.ControlledCellCount;
+                Item.WealthLevel = Wealth;
+                Item.MilitaryStrength = Military;
+                FactionProxies.MarkItemDirty(Item);
+            }
         }
     }
 
     UMythicTerritoryGrid *Grid = Subsystem->GetTerritoryGrid();
     if (Grid) {
-        bool bTerritoryChanged = false;
-        Grid->VisitChangedCells([this, &bTerritoryChanged](const FMythicCellCoord &Cell, const FMythicTerritoryCell &State) {
+        Grid->VisitChangedCells([this](const FMythicCellCoord &Cell, const FMythicTerritoryCell &State) {
             const FMythicFactionId ControllingFaction = State.DominantFaction;
             constexpr uint8 NewContested = 0;
 
@@ -235,7 +263,6 @@ void AMythicLivingWorldReplicator::SyncProxies(UMythicLivingWorldSubsystem *Subs
                     Proxy.ControllingFaction = ControllingFaction;
                     Proxy.ContestedLevel = NewContested;
                     TerritoryProxies.MarkItemDirty(Proxy);
-                    bTerritoryChanged = true;
                 }
             }
             else {
@@ -246,13 +273,8 @@ void AMythicLivingWorldReplicator::SyncProxies(UMythicLivingWorldSubsystem *Subs
                 const int32 NewIdx = TerritoryProxies.Items.Add(NewProxy);
                 TerritoryProxyIndex.Add(Cell, NewIdx);
                 TerritoryProxies.MarkItemDirty(TerritoryProxies.Items[NewIdx]);
-                bTerritoryChanged = true;
             }
         });
-
-        if (bTerritoryChanged) {
-            TerritoryProxies.MarkArrayDirty();
-        }
     }
 
     if (UMythicEncounterDirector *EncounterDir = GetWorld() ? GetWorld()->GetSubsystem<UMythicEncounterDirector>() : nullptr) {

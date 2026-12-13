@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Mass/Tags/MythicMassTags.h"
+#include "Engine/World.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
@@ -87,7 +88,7 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
     UWorld* World = Game->GetWorld();
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
-    auto* Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!Living || !Living->IsSystemActive() || !Mass) return false;
     auto* Registry = Living->GetPersistentNPCRegistry();

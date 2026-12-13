@@ -102,8 +102,7 @@ int32 AMythicStorageContainer::ServerStock() {
         return 0;
     }
 
-    const UGameInstance *GI = GetGameInstance();
-    UMythicLootManagerSubsystem *LootManager = GI ? GI->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr;
+    UMythicLootManagerSubsystem *LootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     if (!LootManager) {
         UE_LOG(Myth, Warning, TEXT("%s: cannot stock — no loot manager subsystem (server-only)."), *GetName());
         return 0;

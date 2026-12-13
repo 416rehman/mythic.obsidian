@@ -995,7 +995,7 @@ bool FMythicRunePreLootRollTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    UMythicLootManagerSubsystem *LootManager = Fixture.GameInstance->GetSubsystem<UMythicLootManagerSubsystem>();
+    UMythicLootManagerSubsystem *LootManager = Fixture.GameInstance->GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>();
     if (!TestNotNull(TEXT("the loot manager exists on the authority game instance"), LootManager)) {
         return false;
     }
@@ -1066,7 +1066,7 @@ bool FMythicRunePreLootRollUnbindTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    UMythicLootManagerSubsystem *LootManager = Fixture.GameInstance->GetSubsystem<UMythicLootManagerSubsystem>();
+    UMythicLootManagerSubsystem *LootManager = Fixture.GameInstance->GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>();
     AMythicRuneTestCharacter *Wearer = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the loot manager exists"), LootManager) || !TestNotNull(TEXT("the pawn spawned"), Wearer)) {
         return false;

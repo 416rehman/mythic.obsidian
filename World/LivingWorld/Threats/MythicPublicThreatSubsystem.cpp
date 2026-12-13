@@ -5,7 +5,6 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -33,8 +32,7 @@ constexpr int32 MaxReportedWitnessIds = 4;
 constexpr int32 MaxOwnerDepth = 8;
 
 UMythicLivingWorldSubsystem *ResolveDefenseLivingWorld(const UWorld *World) {
-    const UGameInstance *GameInstance = World && World->GetNetMode() != NM_Client ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     return LivingWorld && LivingWorld->IsSystemActive() ? LivingWorld : nullptr;
 }
 

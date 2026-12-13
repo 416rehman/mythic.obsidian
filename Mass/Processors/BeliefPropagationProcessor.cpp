@@ -11,7 +11,6 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
 UMythicBeliefPropagationProcessor::UMythicBeliefPropagationProcessor() {
@@ -41,12 +40,11 @@ void UMythicBeliefPropagationProcessor::Execute(FMassEntityManager &EntityManage
         return;
     }
     const UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>();
-    const UGameInstance *Game = World->GetGameInstance();
-    if (!Clock || Clock->IsPaused() || !Game) {
+    if (!Clock || Clock->IsPaused()) {
         return;
     }
 
-    UMythicLivingWorldSubsystem *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (!Living || !Living->IsSystemActive()) {
         return;
     }

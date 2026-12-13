@@ -2,7 +2,6 @@
 
 #include "Algo/AnyOf.h"
 #include "Components/CapsuleComponent.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
@@ -202,8 +201,7 @@ void UMythicCheatManager::MythSpawnPed(const FString &Options) {
         return;
     }
     UWorld *World = Pawn->GetWorld();
-    const UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
-    const auto *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (!LivingWorld || !LivingWorld->IsSystemActive()) {
         UE_LOG(Myth, Warning, TEXT("LivingWorld is unavailable."));
         return;

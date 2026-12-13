@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Serialization/MemoryWriter.h"
@@ -28,7 +29,7 @@ struct FSectionCheckpoint {
         UWorld *World = Game->GetWorld();
         if (!Test.TestTrue(TEXT("an authority world starts"), World && World->SetGameMode(FURL()))) return false;
         World->InitializeActorsForPlay(FURL());
-        Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+        Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
         Clock = World->GetSubsystem<UMythicClockSubsystem>();
         if (!Test.TestTrue(TEXT("the shipped simulation and Clock are active"), Living && Living->IsSystemActive() && Clock)) return false;
         Clock->SetPaused(true);

@@ -59,11 +59,9 @@ void UMythicEmergentQuestSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
 
     BuildDefaultRulePool();
 
-    if (UGameInstance *GI = InWorld.GetGameInstance()) {
-        if (UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            LivingWorld = LWS;
-            CommitHandle = LWS->OnWorldSimCommitted.AddUObject(this, &UMythicEmergentQuestSubsystem::HandleWorldSimCommitted);
-        }
+    if (UMythicLivingWorldSubsystem *LWS = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>()) {
+        LivingWorld = LWS;
+        CommitHandle = LWS->OnWorldSimCommitted.AddUObject(this, &UMythicEmergentQuestSubsystem::HandleWorldSimCommitted);
     }
 
     if (CleanupIntervalSeconds > 0.0f) {

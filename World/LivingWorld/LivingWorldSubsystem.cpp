@@ -94,81 +94,70 @@ bool RollNpcPossessions(const MythicPedFactory::FRoleCatalog& Roles, uint32 Seed
 }
 }
 
-bool UMythicLivingWorldSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    return true;
-}
-
 UMythicLivingWorldSubsystem::~UMythicLivingWorldSubsystem() {
     StopSimulation();
 }
 
 void UMythicLivingWorldSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
+    Collection.InitializeDependency<UMythicClockSubsystem>();
     Super::Initialize(Collection);
 
     UE_LOG(LogMythLivingWorld, Log, TEXT("Living World Subsystem initializing..."));
 
-    if (!LoadSettings() || !WeatherCatalog.Initialize()) {
+    WeatherView = Collection.InitializeDependency<UMythicWeatherViewSubsystem>();
+    if (!LoadSettings() || !WeatherView || !WeatherView->GetCatalog().Num()) {
         UE_LOG(LogMythLivingWorld, Error, TEXT("Failed to load Living World settings. System will not start."));
         return;
     }
 
     if (!LoadSpawnCatalog()) return;
     InitializeSharedData();
-    FWorldDelegates::OnWorldInitializedActors.AddUObject(this, &ThisClass::OnWorldReady);
-    FWorldDelegates::OnWorldBeginTearDown.AddUObject(this, &ThisClass::OnWorldTearDown);
 }
 
-void UMythicLivingWorldSubsystem::OnWorldReady(const FActorsInitializedParams &Params) {
-    UWorld *World = Params.World;
-    if (!World || World->GetGameInstance() != GetGameInstance() || !World->IsGameWorld()
-        || !World->GetAuthGameMode() || World->GetNetMode() == NM_Client || SimulationWorld == World) {
-        return;
-    }
-
-    if (SimulationWorld.IsValid() || SimThread) {
-        OnWorldTearDown(SimulationWorld.Get());
-    }
+bool UMythicLivingWorldSubsystem::PrepareWorld() {
+    UWorld *World = GetWorld();
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
-    if (!Clock || !TerritoryConfig || !FactionDB || !TerritoryGrid) {
-        return;
+    if (!Clock || !TerritoryConfig || !FactionDB || !TerritoryGrid || !CausalFabric || SimulationWorld.IsValid()) {
+        return false;
     }
     SimulationWorld = World;
-    double FirstTick = Clock->GetWorldTime() + GetDefault<UMythicClockSettings>()->SimulationInterval();
-    if (TravelEpoch) {
-        Clock->Restore(TravelEpoch->WorldTime, TravelEpoch->bPaused);
-        FirstTick = TravelEpoch->NextTick;
-        TravelEpoch.Reset();
-    }
+    FirstSimulationTick = Clock->GetWorldTime() + GetDefault<UMythicClockSettings>()->SimulationInterval();
     CausalFabric->BindWorld(World);
-    FActorSpawnParameters SpawnParams;
-    SpawnParams.Name = TEXT("MythicLivingWorldReplicator");
-    Replicator = World->SpawnActor<AMythicLivingWorldReplicator>(SpawnParams);
-    if (!WeatherSimulation) {
-        const uint32 Seed = HashCombineFast(TerritoryConfig->BiomeWorldSeed, GetTypeHash(GetDefault<UMythicClockSettings>()->CalendarStart.GetTicks()));
-        WeatherSimulation = MakePimpl<FMythicWeatherSimulation>(WeatherCatalog, Seed, Clock->GetWorldTime());
-    }
-    if (!AdoptWeather() && Replicator) {
-        Replicator->PublishWeather(WeatherProjection);
-    }
-    if (!bAuthorityAssetsLoaded) {
-        LoadCreatureEmbodiments();
-        PreloadResidentPossessions();
-        bAuthorityAssetsLoaded = true;
-    }
-    WarmEmbodimentPools();
-    StartSimulation(FirstTick);
+    const uint32 Seed = HashCombineFast(TerritoryConfig->BiomeWorldSeed, GetTypeHash(GetDefault<UMythicClockSettings>()->CalendarStart.GetTicks()));
+    WeatherSimulation = MakePimpl<FMythicWeatherSimulation>(WeatherView->GetCatalog(), Seed, Clock->GetWorldTime());
+    LoadCreatureEmbodiments();
+    PreloadResidentPossessions();
+    return true;
 }
 
-void UMythicLivingWorldSubsystem::OnWorldTearDown(UWorld *World) {
-    if (SimulationWorld.Get() != World) {
-        return;
-    }
-    const double NextTick = StopSimulation();
+bool UMythicLivingWorldSubsystem::StartPreparedWorld() {
+    UWorld *World = SimulationWorld.Get();
+    if (!World || World->bIsTearingDown || SimThread) return false;
+    Replicator = World->SpawnActor<AMythicLivingWorldReplicator>();
+    if (!Replicator) return false;
+    if (!AdoptWeather()) Replicator->PublishWeather(WeatherView->GetProjection());
+    Replicator->SyncProxies(this);
+    WarmEmbodimentPools();
+    StartSimulation(FirstSimulationTick);
+    return IsSystemActive();
+}
+
+void UMythicLivingWorldSubsystem::OnWorldEndPlay(UWorld &InWorld) {
+    ReleaseWorld();
+    Super::OnWorldEndPlay(InWorld);
+}
+
+void UMythicLivingWorldSubsystem::PreDeinitialize() {
+    // Travel can cancel an asynchronous restore before EndPlay runs.
+    ReleaseWorld();
+    Super::PreDeinitialize();
+}
+
+void UMythicLivingWorldSubsystem::ReleaseWorld() {
+    if (!SimulationWorld.IsValid() && !SimThread) return;
+    StopSimulation();
     if (SettlementRegistry) {
         SettlementRegistry->DetachForTravel();
-    }
-    if (const auto *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
-        TravelEpoch = FSimulationEpoch{Clock->GetWorldTime(), NextTick, Clock->IsPaused()};
     }
     if (CausalFabric) {
         CausalFabric->BindWorld(nullptr);
@@ -413,13 +402,7 @@ UClass *UMythicLivingWorldSubsystem::FindCreatureEmbodimentClass(FGameplayTag Sp
 void UMythicLivingWorldSubsystem::Deinitialize() {
     UE_LOG(LogMythLivingWorld, Log, TEXT("Living World Subsystem deinitializing..."));
 
-    FWorldDelegates::OnWorldInitializedActors.RemoveAll(this);
-    FWorldDelegates::OnWorldBeginTearDown.RemoveAll(this);
-    StopSimulation();
-    if (CausalFabric) {
-        CausalFabric->BindWorld(nullptr);
-    }
-    SimulationWorld.Reset();
+    ReleaseWorld();
     ResidentPossessionLoad.Reset();
     CreatureEmbodimentClasses.Reset();
     CreatureSpeciesIds.Reset();
@@ -440,11 +423,6 @@ void UMythicLivingWorldSubsystem::Deinitialize() {
     FactionConfig = nullptr;
     TerritoryConfig = nullptr;
     Settings = nullptr;
-
-    if (IsValid(Replicator)) {
-        Replicator->Destroy();
-    }
-    Replicator = nullptr;
 
     Super::Deinitialize();
 }
@@ -661,7 +639,7 @@ bool UMythicLivingWorldSubsystem::GatherConditions(FMythicConditionCheckpoint &O
             Out.Add(Row.Subject) = Row;
         }
     }
-    const auto *Saves = GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
+    const auto *Saves = GetWorld()->GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
     for (auto It = World->GetPlayerControllerIterator(); It; ++It) {
         auto *Controller = It->Get();
         const auto *Player = Controller ? LoadedConditionPlayer(Saves, Controller->PlayerState) : nullptr;
@@ -1107,7 +1085,7 @@ bool UMythicLivingWorldSubsystem::SettleExpiredStake(const FMythicEntityId &Reci
     check(IsInGameThread());
     UWorld *World = SimulationWorld.Get();
     const auto *Outbox = World ? World->GetSubsystem<UMythicHarvestRewardOutboxSubsystem>() : nullptr;
-    const auto *Saves = GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
+    const auto *Saves = GetWorld()->GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
     if (!Outbox || !Saves || !TerritoryGrid || !FactionDB || !PlayerResourceDeltas) return false;
     FMythicFactionId Holder = TerritoryGrid->GetDominantFaction(TerritoryGrid->WorldToCell(Site));
     if (!Holder.IsValid() || !FactionDB->HasEconomy(Holder)) Holder = {};
@@ -1192,7 +1170,7 @@ void UMythicLivingWorldSubsystem::PreloadResidentPossessions() {
 
     ResidentPossessionLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(
         Assets, FStreamableDelegate::CreateWeakLambda(this, [this, Assets] {
-            UMythicItemFactorySubsystem *Factory = GetGameInstance()->GetSubsystem<UMythicItemFactorySubsystem>();
+            UMythicItemFactorySubsystem *Factory = UGameInstance::GetSubsystem<UMythicItemFactorySubsystem>(GetWorld()->GetGameInstance());
             if (!Factory) {
                 return;
             }
@@ -1441,7 +1419,7 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
 
 bool UMythicLivingWorldSubsystem::RequestWeather(FGameplayTag Tag, bool bInstant) {
     check(IsInGameThread());
-    const int32 Target = WeatherCatalog.FindTag(Tag);
+    const int32 Target = WeatherView->GetCatalog().FindTag(Tag);
     if (!SimulationWorld.IsValid() || !WeatherSimulation || Target == INDEX_NONE) {
         return false;
     }
@@ -1463,27 +1441,16 @@ void UMythicLivingWorldSubsystem::SetWindTarget(const FLinearColor &Position) {
     }
 }
 
-void UMythicLivingWorldSubsystem::ApplyWeather(const FMythicWeatherProjection &State) {
-    check(IsInGameThread());
-    if (!WeatherCatalog.GetAsset(State.Current)) {
-        return;
-    }
-    WeatherProjection = State;
-    const auto &Front = WeatherCatalog.GetEntry(State.Current);
-    Weather = {Front.Tag, Front.bImpairsPerception};
-    OnWeatherChanged.Broadcast();
-}
-
 bool UMythicLivingWorldSubsystem::AdoptWeather() {
     FMythicWeatherProjection State;
     if (!WeatherSimulation || !WeatherSimulation->Read(State)) {
         return false;
     }
     do {
-        ApplyWeather(State);
+        WeatherView->ApplyWeather(State);
     } while (WeatherSimulation->Read(State));
     if (IsValid(Replicator)) {
-        Replicator->PublishWeather(WeatherProjection);
+        Replicator->PublishWeather(WeatherView->GetProjection());
     }
     return true;
 }
@@ -1559,7 +1526,7 @@ TArray<FMythicWorldSimThread::FSanitation> UMythicLivingWorldSubsystem::SampleSe
     return Samples;
 }
 
-double UMythicLivingWorldSubsystem::StopSimulation() {
+void UMythicLivingWorldSubsystem::StopSimulation() {
     ++SimulationRun;
     if (auto *World = SimulationWorld.Get()) {
         if (auto *Actions = World->GetSubsystem<UMythicActionEventSubsystem>()) {
@@ -1574,69 +1541,11 @@ double UMythicLivingWorldSubsystem::StopSimulation() {
         }
         SimulationDeadline = 0;
     }
-    if (!SimThread) {
-        return 0.0;
-    }
+    if (!SimThread) return;
     CausalFabric->OnPausedFrame.Unbind();
     SimThread->StopThread();
     SimThread->FlushPopulationCommands();
-    const double NextTick = SimThread->GetNextTickTime();
     SimThread.Reset();
-    return NextTick;
-}
-
-void UMythicLivingWorldSubsystem::RegisterClientReplicator(AMythicLivingWorldReplicator *InReplicator) {
-    Replicator = InReplicator;
-    OnLivingWorldProxiesChanged.Broadcast();
-}
-
-const FMythicFactionProxyItem *UMythicLivingWorldSubsystem::GetFactionProxy(FMythicFactionId FactionId) const {
-    return Replicator ? Replicator->GetFactionProxy(FactionId) : nullptr;
-}
-
-bool UMythicLivingWorldSubsystem::GetTerritoryProxy(FMythicCellCoord Cell, FMythicTerritoryProxyItem &OutProxy) const {
-    return Replicator ? Replicator->GetTerritoryProxy(Cell, OutProxy) : false;
-}
-
-const TArray<FMythicFactionProxyItem> &UMythicLivingWorldSubsystem::GetAllFactionProxies() const {
-    static const TArray<FMythicFactionProxyItem> Empty;
-    return Replicator ? Replicator->GetAllFactionProxies() : Empty;
-}
-
-const TArray<FMythicEncounterProxyItem> &UMythicLivingWorldSubsystem::GetAllEncounterProxies() const {
-    static const TArray<FMythicEncounterProxyItem> Empty;
-    return Replicator ? Replicator->GetAllEncounterProxies() : Empty;
-}
-
-const TArray<FMythicTerritoryProxyItem> &UMythicLivingWorldSubsystem::GetAllTerritoryProxies() const {
-    static const TArray<FMythicTerritoryProxyItem> Empty;
-    return Replicator ? Replicator->GetAllTerritoryProxies() : Empty;
-}
-
-const TArray<FMythicSettlementProxyItem> &UMythicLivingWorldSubsystem::GetAllSettlementProxies() const {
-    static const TArray<FMythicSettlementProxyItem> Empty;
-    return Replicator ? Replicator->GetAllSettlementProxies() : Empty;
-}
-
-
-bool UMythicLivingWorldSubsystem::K2_GetFactionProxy(FMythicFactionId FactionId, FMythicFactionProxyItem &OutProxy) const {
-    if (const FMythicFactionProxyItem *Proxy = GetFactionProxy(FactionId)) {
-        OutProxy = *Proxy;
-        return true;
-    }
-    return false;
-}
-
-TArray<FMythicFactionProxyItem> UMythicLivingWorldSubsystem::K2_GetAllFactionProxies() const {
-    return GetAllFactionProxies();
-}
-
-bool UMythicLivingWorldSubsystem::K2_GetTerritoryProxy(FMythicCellCoord Cell, FMythicTerritoryProxyItem &OutProxy) const {
-    return GetTerritoryProxy(Cell, OutProxy);
-}
-
-TArray<FMythicEncounterProxyItem> UMythicLivingWorldSubsystem::K2_GetAllEncounterProxies() const {
-    return GetAllEncounterProxies();
 }
 
 void UMythicLivingWorldSubsystem::SeedTerritoryFromSettlements() {
@@ -1665,7 +1574,7 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
         It->BeginLivingWorldRestore();
     }
     if (UMythicNPCManager *NPCManager =
-            GetGameInstance()->GetSubsystem<UMythicNPCManager>()) {
+            UWorld::GetSubsystem<UMythicNPCManager>(GetWorld())) {
         NPCManager->ResetForLivingWorldRestore();
     }
 
@@ -1840,7 +1749,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     using EId = FSections::EId;
 
     explicit FSaveFrame(const UMythicLivingWorldSubsystem &InLiving)
-        : Living(InLiving), Weather(InLiving.WeatherCatalog) {}
+        : Living(InLiving), Weather(InLiving.GetWeatherView().GetCatalog()) {}
 
     // Capture, validation and restore share this ordered list. Missing stateful owners invalidate the checkpoint.
     template <typename Visitor>
@@ -1890,7 +1799,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             const auto Index = Balance.Faction.Index;
             if (!Factions.Factions.IsValidIndex(Index) || !Factions.Factions[Index].bHasEconomy) return false;
         }
-        const auto *Statuses = Living.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
+        const auto *Statuses = Living.GetWorld()->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
         TSet<FMythicEntityId> Companions;
         for (const auto &Members : Party) {
             for (const auto &Member : Members.Value) Companions.Add(Member.PersistedEntityId);
@@ -2137,7 +2046,7 @@ bool UMythicLivingWorldSubsystem::InstallLivingWorld(FSaveFrame &Frame) {
     }
     // Restoration can run before or after login. Equipment grants are present for every player with a loaded claim.
     bool bRestoredPlayers = true;
-    const auto *Saves = GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
+    const auto *Saves = GetWorld()->GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
     for (const auto &Viewer : Frame.Viewers) {
         const auto *Knowledge = Viewer.Get();
         auto *Player = Knowledge ? LoadedConditionPlayer(Saves, Cast<APlayerState>(Knowledge->GetOwner())) : nullptr;
@@ -2145,10 +2054,11 @@ bool UMythicLivingWorldSubsystem::InstallLivingWorld(FSaveFrame &Frame) {
     }
     CausalFabric->BindWorld(GetWorld());
     AdoptWeather();
-    if (auto *Chronicle = GetGameInstance()->GetSubsystem<UMythicWorldChronicleSubsystem>()) {
+    if (auto *Chronicle = GetWorld()->GetSubsystem<UMythicWorldChronicleSubsystem>()) {
         Chronicle->OnRecordRestored();
     }
-    if (bRestartSimulation) StartSimulation(Frame.Epoch.NextTick);
+    FirstSimulationTick = Frame.Epoch.NextTick;
+    if (bRestartSimulation) StartSimulation(FirstSimulationTick);
     if (!bRestoredPlayers) return false;
     UE_LOG(LogMythLivingWorld, Log, TEXT("Living World state loaded successfully."));
     return true;

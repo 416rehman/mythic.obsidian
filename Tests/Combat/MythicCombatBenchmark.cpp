@@ -118,7 +118,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                 Observer = PC;
             }
         }
-        const auto *LivingWorld = World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        const auto *LivingWorld = World.GetSubsystem<UMythicLivingWorldSubsystem>();
         if (bStakes && Stakes.Started()) {
             if (Stakes.Poll(World, Players, StopFile)) FinishAt = Now + Duration;
             return;

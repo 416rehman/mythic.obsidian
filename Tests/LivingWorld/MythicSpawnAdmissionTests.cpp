@@ -285,7 +285,7 @@ bool FMythicLivestockAnchorRulesTest::RunTest(const FString& Parameters) {
     TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
     Game->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
-    const auto* Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     if (!Living) return false;
     const auto Domestic = Living->GetDomesticCreatureSpecies();
     const FMythicCreatureSpeciesRow* Wild = nullptr;

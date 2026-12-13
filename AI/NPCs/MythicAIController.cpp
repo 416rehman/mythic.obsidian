@@ -35,7 +35,6 @@
 #include "EngineUtils.h"
 #include "MassEntitySubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "TimerManager.h"
@@ -336,8 +335,7 @@ void AMythicAIController::UpdateEncounterAssessment(const APawn &MyPawn, const A
     const FMythicEncounterTuning &Tuning = MythicEncounter::GetTuning();
     const FMythicArmedResponseTuning &Rules = Tuning.ArmedResponse;
     NextEncounterAssessmentAt = Now + Rules.AssessmentInterval;
-    const UGameInstance *GI = GetWorld()->GetGameInstance();
-    const UMythicLivingWorldSubsystem *LivingWorld = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     const auto IsSeen = [this](const AActor &Actor) {
         const FActorPerceptionInfo *Info = AIPerception ? AIPerception->GetActorInfo(Actor) : nullptr;
         return Info && IsSightedOrStruck(*Info);
@@ -627,11 +625,9 @@ void AMythicAIController::TickIdleBehavior() {
     }
     UMythicLivingWorldSubsystem *LW = nullptr;
     UMythicTerritoryGrid *Grid = nullptr;
-    if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-        LW = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-        if (LW) {
-            Grid = LW->GetTerritoryGrid();
-        }
+    LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
+    if (LW) {
+        Grid = LW->GetTerritoryGrid();
     }
     if (!Grid) {
         return;
@@ -742,12 +738,10 @@ bool AMythicAIController::TickActivityBehavior(UMythicCognitiveBrainComponent *B
 
     if (!bActivitySourceResolved) {
         bActivitySourceResolved = true;
-        if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-            if (const UMythicLivingWorldSubsystem *Subsys = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-                if (const UMythicLivingWorldSettings *Settings = Subsys->GetSettings()) {
-                    if (UMythicActivityCatalog *Catalog = Settings->ActivityCatalog.LoadSynchronous()) {
-                        CachedActivityCatalog = Catalog;
-                    }
+        if (const UMythicLivingWorldSubsystem *Subsys = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
+            if (const UMythicLivingWorldSettings *Settings = Subsys->GetSettings()) {
+                if (UMythicActivityCatalog *Catalog = Settings->ActivityCatalog.LoadSynchronous()) {
+                    CachedActivityCatalog = Catalog;
                 }
             }
         }
@@ -912,8 +906,7 @@ void AMythicAIController::RefreshLiveCell() {
     }
 
     UWorld *World = GetWorld();
-    const UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    const auto *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     const UMythicTerritoryGrid *Grid = LWS ? LWS->GetTerritoryGrid() : nullptr;
     auto *EntitySubsystem = World ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
     if (!Grid || !EntitySubsystem) {
@@ -1064,10 +1057,8 @@ ETeamAttitude::Type AMythicAIController::GetTeamAttitudeTowards(const AActor &Ot
     }
 
     const UMythicFactionDatabase *FactionDB = nullptr;
-    if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-        if (const UMythicLivingWorldSubsystem *LW = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            FactionDB = LW->GetFactionDatabase();
-        }
+    if (const UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
+        FactionDB = LW->GetFactionDatabase();
     }
     if (!FactionDB) {
         return ETeamAttitude::Neutral;

@@ -1,6 +1,5 @@
 #include "Mass/Processors/MythicConditionRemovalObserver.h"
 
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntityManager.h"
@@ -26,9 +25,7 @@ void UMythicConditionObserver::Execute(FMassEntityManager &EntityManager, FMassE
     auto *World = EntityManager.GetWorld();
     const auto *Event = Context.GetAuxData().GetPtr<FMassObserverExecutionContext>();
     if (!Event || !World) return;
-    auto *Game = World->GetGameInstance();
-    auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-    if (Living && Living->GetWorld() != World) Living = nullptr;
+    auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (Event->GetOperationType() == EMassObservedOperation::AddElement || Event->GetOperationType() == EMassObservedOperation::CreateEntity) {
         const double Birth = UMythicClockSubsystem::Now(*World);
         Conditions.ForEachEntityChunk(Context, [Birth, Living](FMassExecutionContext &Chunk) {

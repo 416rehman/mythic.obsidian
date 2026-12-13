@@ -1,7 +1,6 @@
 #include "AI/Creatures/MythicCreatureAIController.h"
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -299,8 +298,7 @@ void AMythicCreatureAIController::EvaluateBehavior() {
         return;
     }
 
-    const UGameInstance *GameInstance = GetWorld()->GetGameInstance();
-    const auto *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     if (!LivingWorld) return;
     const auto &Relations = LivingWorld->GetKindRelations();
     const auto ObserverKind = Relations.FromSource(Creature->GetSpeciesId());

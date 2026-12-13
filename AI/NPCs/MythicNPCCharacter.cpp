@@ -237,8 +237,7 @@ void AMythicNPCCharacter::InitializeBrainFromNPCData() {
     if (!CognitiveBrain || !NPCData.Faction.IsValid()) {
         return;
     }
-    const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-    const UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     const UMythicFactionDatabase *FactionDB = LWS ? LWS->GetFactionDatabase() : nullptr;
     if (!FactionDB) {
         return;
@@ -576,11 +575,9 @@ TArray<FGameplayTag> AMythicNPCCharacter::ResolveIndividualAffixes() const {
     }
 
     uint8 Danger = static_cast<uint8>(EMythicDangerTier::Safe);
-    if (const UGameInstance *GI = GetGameInstance()) {
-        if (const UMythicLivingWorldSubsystem *LW = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            if (const UMythicTerritoryGrid *Grid = LW->GetTerritoryGrid()) {
-                Danger = static_cast<uint8>(Grid->GetCellDangerTier(Grid->WorldToCell(GetActorLocation())));
-            }
+    if (const UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
+        if (const UMythicTerritoryGrid *Grid = LW->GetTerritoryGrid()) {
+            Danger = static_cast<uint8>(Grid->GetCellDangerTier(Grid->WorldToCell(GetActorLocation())));
         }
     }
 
@@ -1006,8 +1003,7 @@ bool AMythicNPCCharacter::ActivatePreparedEmbodiment() {
     const auto Prepared = EntityPresentationComponent->GetAuthorityEntityId();
     if (!Prepared.IsValid() || (NPCData.EntityId.IsValid() && Prepared != NPCData.EntityId)) return false;
     NPCData.EntityId = Prepared;
-    auto *Game = GetGameInstance();
-    auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     if (!Living || !Living->CanBindIdentity(GetWorld())) return ActivatePreparedEmbodiment(nullptr);
     const auto *Registry = Living->GetPersistentNPCRegistry();
     const auto *Record = Registry ? Registry->FindIdentityRecord(NPCData.EntityId) : nullptr;
@@ -1025,8 +1021,7 @@ bool AMythicNPCCharacter::ActivateLinkedBody(const FMythicIdentityFragment &Iden
     if (!HasAuthority() || !CognitiveBrain || BodyLink.IsSet() || !Identity.EntityId.IsValid() || Identity.EntityId != NPCData.EntityId) return false;
     auto *World = GetWorld();
     auto *Mass = UWorld::GetSubsystem<UMassEntitySubsystem>(World);
-    auto *Game = GetGameInstance();
-    auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     if (!Mass || !Living || Living->GetWorld() != World) return false;
     auto &Manager = Mass->GetMutableEntityManager();
     if (Manager.RequiresDeferredCommands()) return false;
@@ -1042,8 +1037,7 @@ bool AMythicNPCCharacter::ActivateLinkedBody(const FMythicIdentityFragment &Iden
 bool AMythicNPCCharacter::ReleaseLinkedBody(bool bDiscard) {
     if (!BodyLink.IsSet()) return true;
     auto *World = GetWorld();
-    auto *Game = GetGameInstance();
-    auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     const auto Link = BodyLink;
     if (Living && Living->GetWorld() == World && Living->FindEmbodiedActor(Link) == this) {
         if (bDiscard || !World || World->bIsTearingDown) Living->UnregisterEmbodiedActor(Link);
@@ -1111,8 +1105,7 @@ void AMythicNPCCharacter::ApplyNetRate() {
     if (!HasAuthority()) {
         return;
     }
-    const UGameInstance *GameInstance = GetGameInstance();
-    const UMythicLivingWorldSubsystem *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     const UMythicLivingWorldSettings *Settings = LivingWorld ? LivingWorld->GetSettings() : nullptr;
     if (!Settings) {
         return;
@@ -1616,8 +1609,7 @@ void AMythicNPCCharacter::HandleNPCDeath(AActor *DeadActor) {
                                               // The manager reclaims its own; anything else (Mass embodiment)
                                               // owns its lifecycle and tears down as before.
                                               if (const UWorld *W = GetWorld()) {
-                                                  UGameInstance *GI = W->GetGameInstance();
-                                                  if (UMythicNPCManager *Mgr = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr) {
+                                                  if (UMythicNPCManager *Mgr = UWorld::GetSubsystem<UMythicNPCManager>(W)) {
                                                       if (Mgr->ReclaimNPC(this)) {
                                                           return;
                                                       }
@@ -1761,9 +1753,7 @@ void AMythicNPCCharacter::TryActivateDirectEntityPresentation() {
     const bool bAuthoredWorldActor = AuthoredWorldIdentityGuid.IsValid();
     const FGuid IdentityGuid = bAuthoredWorldActor
         ? AuthoredWorldIdentityGuid : FGuid::NewGuid();
-    const UGameInstance *GameInstance = GetGameInstance();
-    const UMythicLivingWorldSubsystem *LivingWorld = GameInstance
-        ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     const bool bLivingWorldActive = LivingWorld && LivingWorld->CanBindIdentity(GetWorld());
     UMythicPersistentNPCRegistry *Registry = bLivingWorldActive
         ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
@@ -2080,7 +2070,7 @@ bool AMythicNPCCharacter::ArchiveResidentInventory() const {
     if (!ResidentInventory) {
         return true;
     }
-    UMythicLivingWorldSubsystem *LivingWorld = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     UMythicPersistentNPCRegistry *Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
     if (!Registry) return false;
     if (Registry->IsPermaDead(ResidentInventoryEntityId)) {
@@ -2250,9 +2240,7 @@ void AMythicNPCCharacter::ApplyAppearanceFromIdentity(const FMythicIdentityFragm
 
     UMythicLivingWorldSubsystem *LWS = nullptr;
     if (const UWorld *World = GetWorld()) {
-        if (UGameInstance *GI = World->GetGameInstance()) {
-            LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-        }
+        LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     }
 
     if (LWS) {

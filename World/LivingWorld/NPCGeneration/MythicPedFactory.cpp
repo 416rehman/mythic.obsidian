@@ -2,7 +2,6 @@
 
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Components/CapsuleComponent.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
@@ -135,8 +134,7 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
         return Reject(TEXT("Creature species cannot be combined with a humanoid role or faction."));
     }
 
-    UGameInstance *GI = World.GetGameInstance();
-    UMythicLivingWorldSubsystem *LivingWorld = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LivingWorld = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     if (!LivingWorld || !LivingWorld->IsSystemActive()) {
         return Reject(TEXT("LivingWorld has not initialized."));
     }

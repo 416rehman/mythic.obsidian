@@ -122,17 +122,12 @@ bool FMythicSettingsSessionTabTest::RunTest(const FString &Parameters) {
         DestroyOwnedAbilityTestWorld(Game);
     };
     UWorld *World = Game->GetWorld();
-    // AActor::ProcessEvent drops every RPC on a world whose actors were never initialised, silently.
-    World->InitializeActorsForPlay(FURL());
-    if (!TestTrue(TEXT("the world initialised its actors, or every RPC below is swallowed"), World->AreActorsInitialized())) {
-        return false;
-    }
-    AMythicSessionRulesTestGameState *GameState = AMythicSessionRulesTestGameState::Install(World);
+    AMythicGameState *GameState = MythicSessionFixture::Install(World);
     AMythicPlayerController *Host = SpawnSessionController(World, true);
     if (!TestNotNull(TEXT("the session-rules GameState installs"), GameState) || !TestNotNull(TEXT("the host spawns"), Host)) {
         return false;
     }
-    TestTrue(TEXT("PvP turns on for the read"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
+    TestTrue(TEXT("PvP turns on for the read"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
 
     UMythicSettingAccess::BeginStaging();
     UMythicSettingAccess::SetSessionContext(Host);
@@ -175,12 +170,7 @@ bool FMythicSettingsSessionReadOnlyTest::RunTest(const FString &Parameters) {
         DestroyOwnedAbilityTestWorld(Game);
     };
     UWorld *World = Game->GetWorld();
-    // AActor::ProcessEvent drops every RPC on a world whose actors were never initialised, silently.
-    World->InitializeActorsForPlay(FURL());
-    if (!TestTrue(TEXT("the world initialised its actors, or every RPC below is swallowed"), World->AreActorsInitialized())) {
-        return false;
-    }
-    AMythicSessionRulesTestGameState *GameState = AMythicSessionRulesTestGameState::Install(World);
+    AMythicGameState *GameState = MythicSessionFixture::Install(World);
     AMythicPlayerController *Guest = SpawnSessionController(World, false);
     AMythicPlayerController *Host = SpawnSessionController(World, true);
     if (!TestNotNull(TEXT("the session-rules GameState installs"), GameState)
@@ -197,7 +187,7 @@ bool FMythicSettingsSessionReadOnlyTest::RunTest(const FString &Parameters) {
         MakeSessionRow(*FMythicSessionRules::FindDefinition(Config, SESSION_RULE_FRIENDLYFIRE));
 
     // A non-default live value, so a reset has something to stage and a refused write something to leave alone.
-    TestTrue(TEXT("PvP turns on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
+    TestTrue(TEXT("PvP turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
     const uint32 RevisionBefore = GameState->GetSessionRulesRevision();
 
     UMythicSettingAccess::BeginStaging();
@@ -278,12 +268,7 @@ bool FMythicSettingsSessionUnregisteredRuleTest::RunTest(const FString &Paramete
         DestroyOwnedAbilityTestWorld(Game);
     };
     UWorld *World = Game->GetWorld();
-    // AActor::ProcessEvent drops every RPC on a world whose actors were never initialised, silently.
-    World->InitializeActorsForPlay(FURL());
-    if (!TestTrue(TEXT("the world initialised its actors, or every RPC below is swallowed"), World->AreActorsInitialized())) {
-        return false;
-    }
-    AMythicSessionRulesTestGameState *GameState = AMythicSessionRulesTestGameState::Install(World);
+    AMythicGameState *GameState = MythicSessionFixture::Install(World);
     AMythicPlayerController *Host = SpawnSessionController(World, true);
     if (!TestNotNull(TEXT("the session-rules GameState installs"), GameState) || !TestNotNull(TEXT("the host spawns"), Host)) {
         return false;

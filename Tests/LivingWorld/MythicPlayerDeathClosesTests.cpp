@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -118,7 +119,7 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
     auto *World = S.Game->GetWorld();
     if (!TestTrue(TEXT("the authority starts"), World && World->SetGameMode(FURL()))) return false;
     World->InitializeActorsForPlay(FURL());
-    auto *Living = S.Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = S.Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Batch = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!TestTrue(TEXT("the authority has a population and Decision"), Living && Living->IsSystemActive() && Batch && Mass)) return false;

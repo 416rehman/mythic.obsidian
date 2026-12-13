@@ -44,6 +44,7 @@ enum class EMythicCharacterLoadResult : uint8 {
     Failed,
 };
 
+DECLARE_DELEGATE_OneParam(FMythicWorldReady, bool);
 DECLARE_DELEGATE_OneParam(FMythicCharacterLoadComplete, EMythicCharacterLoadResult);
 
 /**
@@ -142,9 +143,6 @@ public:
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     virtual void Deinitialize() override;
 
-    /** Placed saveable actors whose World Partition cell was not resident at restore; applied as each cell streams in. */
-    int32 GetDeferredPlacedActorRestoreCount() const { return DeferredPlacedActorRestores.Num(); }
-
     /** Broadcast on the game thread before a character/world save or load begins; presentation listeners are read-only. */
     UPROPERTY(BlueprintAssignable, Category = "Save System | Events")
     FOnSaveGameActionStarted OnSaveGameActionStarted;
@@ -190,7 +188,7 @@ public:
     static bool TryResolveAuthorityWorldSlot(const UWorld &World, FString &OutSlotName);
 
     /** Bind the resolved authority slot to this world. Existing slots must restore successfully before autosave. */
-    void BeginAuthorityWorld(UWorld &World, const FString &Slot);
+    void BeginAuthorityWorld(UWorld &World, const FString &Slot, FMythicWorldReady Ready = {});
     void EndAuthorityWorld(UWorld &World);
     float GetAutosaveTimeRemaining() const;
 
@@ -326,7 +324,6 @@ private:
                             FQueuedCharacterSave &&Request);
     void StartNextQueuedCharacterSave(const FString &SafeSlotName);
 
-    void HandleLevelAddedToWorld(ULevel *Level, UWorld *World);
 
     void HandleAsyncSaveFinished(const FString &SlotName, const int32 UserIndex, bool bSuccess);
     void HandleAsyncLoadFinished(const FString &SlotName, const int32 UserIndex, USaveGame *LoadedSaveGame);
@@ -410,6 +407,8 @@ private:
         uint64 SourceSequence = 0;
     };
     TMap<FString, FWorldWrite> WorldWrites;
+    FMythicWorldReady StartupComplete;
+    void FinishStartup(const FString &Slot, bool bSuccess);
     TWeakObjectPtr<UWorld> AuthorityWorld;
     TWeakObjectPtr<UWorld> RestoringWorld;
     FString AuthoritySlot;
@@ -420,12 +419,6 @@ private:
     void ArmAutosave();
     void Autosave();
     void FinishCheckpoint(const FWorldWrite &Write, bool bSuccess);
-
-    /** Placed records whose cell was not resident at restore; applied on stream-in and re-emitted by the next save. */
-    TArray<FSerializedWorldActorData> DeferredPlacedActorRestores;
-
-    FDelegateHandle LevelAddedToWorldHandle;
-
 
     static FString SanitizeSlotName(const FString &Input);
 

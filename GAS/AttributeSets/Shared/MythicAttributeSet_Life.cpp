@@ -315,8 +315,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                         HealthLost, bLethal);
                 }
                 if (Source && InstigatorASC && !bPeriodic) {
-                    UGameInstance *GameInstance = Victim->GetGameInstance();
-                    if (auto *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr) {
+                    if (auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Victim->GetWorld())) {
                         LivingWorld->RecordEncounterDamage(*InstigatorASC, *ASC, HealthLost / FMath::Max(1.0f, GetMaxHealth()), bLethal);
                     }
                 }

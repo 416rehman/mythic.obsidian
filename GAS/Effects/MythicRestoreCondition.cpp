@@ -161,7 +161,7 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     const double Elapsed = Projection.Elapsed;
     auto *Game = World->GetGameInstance();
     const auto *Creature = Cast<AMythicCreatureCharacter>(ASC.GetAvatarActor());
-    const auto *Living = Creature && Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto *Living = Creature ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
     const auto Initial = bPlayer ? FMythicMetabolism{} :
         FMythicMetabolism::Initial(Subject, Living && Living->GetKindRelations().HuntsSource(Creature->GetSpeciesId()));
     const auto &Metabolism = IsSet() || bPlayer ? Needs : Initial;

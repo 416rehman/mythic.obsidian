@@ -27,7 +27,6 @@
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
-#include "Engine/GameInstance.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "TimerManager.h"
@@ -51,9 +50,7 @@ void AMythicDesignerSpawner::OnConstruction(const FTransform& Transform) {
 
 UMythicLivingWorldSubsystem *AMythicDesignerSpawner::GetLWS() const {
     if (const UWorld *World = GetWorld()) {
-        if (UGameInstance *GI = World->GetGameInstance()) {
-            return GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-        }
+        return UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     }
     return nullptr;
 }

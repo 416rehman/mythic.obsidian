@@ -64,8 +64,7 @@ float AMythicBeeHive::ProductionMultiplierNow() const {
         return 1.0f;
     }
     const UWorld *World = GetWorld();
-    const UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    const UMythicEnvironmentSubsystem *Env = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr;
+    const UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(World);
     return Env && Env->MatchesWeather(Environment_Weather_Snow) ? 0.0f : 1.0f;
 }
 

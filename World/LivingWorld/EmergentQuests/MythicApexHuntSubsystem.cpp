@@ -27,7 +27,6 @@
 #include "Settings/MythicDeveloperSettings.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "GameFramework/Pawn.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "Mythic.h"
@@ -80,8 +79,7 @@ double UMythicApexHuntSubsystem::Now() const {
 
 bool UMythicApexHuntSubsystem::IsRainingNow() const {
     const UWorld *World = GetWorld();
-    const UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    const UMythicEnvironmentSubsystem *Env = GI ? GI->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr;
+    const UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(World);
     return Env && Env->MatchesWeather(Environment_Weather_Rain);
 }
 
@@ -165,8 +163,7 @@ bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
         return false;
     }
 
-    UGameInstance *GI = World->GetGameInstance();
-    UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
+    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
     if (!NPCManager) {
         return false;
     }
@@ -296,8 +293,7 @@ void UMythicApexHuntSubsystem::RetireOffer(int32 OfferIndex, bool) {
 
 void UMythicApexHuntSubsystem::SubmitApexChronicle(const FVector &NearLocation, bool bCompleted) const {
     const UWorld *World = GetWorld();
-    UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (!LWS || !LWS->IsSystemActive()) {
         return;
     }

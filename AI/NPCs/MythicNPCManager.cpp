@@ -17,10 +17,7 @@
 
 namespace {
 UMythicLivingWorldSubsystem *ResolveLivingWorld(const UWorld *World) {
-    UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LivingWorld = GameInstance
-        ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>()
-        : nullptr;
+    UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     return LivingWorld && LivingWorld->IsSystemActive() ? LivingWorld : nullptr;
 }
 
@@ -47,15 +44,6 @@ bool AllocateManagerIdentity(
 
 int32 UMythicNPCManager::ResolveCombatLevelAt(const FVector &SpawnLocation) const {
     return MythicCombat::ResolveCombatLevelAt(GetWorld(), SpawnLocation);
-}
-
-void UMythicNPCManager::Initialize(FSubsystemCollectionBase &Collection) {
-    if (GetWorld()->GetNetMode() >= NM_Client) {
-        UE_LOG(Myth, Log, TEXT("Skipping NPC Manager initialization on client"));
-        return;
-    }
-
-    Super::Initialize(Collection);
 }
 
 AMythicNPCCharacter *UMythicNPCManager::GetFromPool(UClass *NPCClass) {

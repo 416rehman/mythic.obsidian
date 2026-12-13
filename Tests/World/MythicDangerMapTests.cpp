@@ -1,5 +1,6 @@
 
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -61,7 +62,7 @@ namespace MythicDangerMapTest {
                 return false;
             }
             World->InitializeActorsForPlay(FURL());
-            Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+            Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
             if (!Test.TestTrue(TEXT("the shipped simulation is running"), Living && Living->IsSystemActive() && Living->GetSettings())) {
                 return false;
             }

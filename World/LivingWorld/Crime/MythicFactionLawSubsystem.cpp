@@ -5,7 +5,6 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Mythic.h"
@@ -31,8 +30,7 @@ bool IsViolentAction(FGameplayTag Action) {
 }
 
 const UMythicFactionDatabase *FindLawFactionDatabase(const UWorld *World) {
-    const UGameInstance *GameInstance = World && World->GetNetMode() != NM_Client ? World->GetGameInstance() : nullptr;
-    const UMythicLivingWorldSubsystem *LivingWorld = GameInstance ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     return LivingWorld && LivingWorld->IsSystemActive() ? LivingWorld->GetFactionDatabase() : nullptr;
 }
 
@@ -62,8 +60,7 @@ bool HasActiveQuest(const AMythicPlayerState &Player, const UMythicQuestDefiniti
 
 template <typename FVisit>
 int32 VisitActorFacts(const UWorld &World, const AMythicPlayerState *Player, bool bIncludeStory, FVisit &&Visit) {
-    const UGameInstance *GameInstance = World.GetGameInstance();
-    if (const auto *Environment = GameInstance ? GameInstance->GetSubsystem<UMythicEnvironmentSubsystem>() : nullptr) {
+    if (const auto *Environment = World.GetSubsystem<UMythicEnvironmentSubsystem>()) {
         const FGameplayTag Time = Environment->GetDayTimeTag();
         if (Time.IsValid()) {
             Visit(Time);

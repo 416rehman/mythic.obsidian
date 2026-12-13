@@ -25,7 +25,6 @@
 #include "AbilitySystemComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
-#include "Engine/GameInstance.h"
 #include "TimerManager.h"
 
 
@@ -47,9 +46,7 @@ void UMythicAvengerSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
         return;
     }
 
-    if (UGameInstance *GI = InWorld.GetGameInstance()) {
-        LivingWorld = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-    }
+    LivingWorld = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>();
 
     const float Interval = FMath::Max(5.0f, Config.CheckIntervalSeconds);
     InWorld.GetTimerManager().SetTimer(CheckTimerHandle, this, &UMythicAvengerSubsystem::HandleAvengerCheck, Interval,
@@ -215,8 +212,7 @@ bool UMythicAvengerSubsystem::SpawnAvenger(const FString &PlayerKey, APawn *Targ
     if (!World || !IsValid(TargetPawn)) {
         return false;
     }
-    UGameInstance *GI = World->GetGameInstance();
-    UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
+    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
     if (!NPCManager || !Config.AvengerNPCType.IsValid()) {
         return false;
     }

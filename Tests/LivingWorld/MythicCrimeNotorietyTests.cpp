@@ -252,7 +252,7 @@ public:
           Deadline(FPlatformTime::Seconds() + 5.0) {}
 
     virtual bool Update() override {
-        const auto *LivingWorld = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+        const auto *LivingWorld = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
         const auto *Fabric = LivingWorld ? LivingWorld->GetCausalFabric() : nullptr;
         const int32 Matches = Fabric ? Fabric->GetRecentEvents(64).FilterByPredicate([this](const FMythicWorldEvent &Event) {
             return Event.EventTag == Action && Event.VictimEntityId == Subject;
@@ -291,7 +291,7 @@ bool FMythicIndependentFactionWitnessReviewTest::RunTest(const FString &Paramete
     }
     World->InitializeActorsForPlay(FURL());
     auto *Events = World->GetSubsystem<UMythicActionEventSubsystem>();
-    const auto *LivingWorld = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto *LivingWorld = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto *Fabric = LivingWorld ? LivingWorld->GetCausalFabric() : nullptr;
     if (!TestTrue(TEXT("An authoritative action queue and LivingWorld simulation are available"),
                   Events && LivingWorld && LivingWorld->IsSystemActive() && Fabric)) {

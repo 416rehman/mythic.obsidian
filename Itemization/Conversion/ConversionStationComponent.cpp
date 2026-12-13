@@ -639,9 +639,7 @@ void UConversionStationComponent::RouteInstance(UMythicItemInstance *Inst, EConv
     if (!IsValid(Inst)) {
         return;
     }
-    UMythicLootManagerSubsystem *Loot = GetWorld() && GetWorld()->GetGameInstance()
-        ? GetWorld()->GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>()
-        : nullptr;
+    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     const FVector Loc = GetOwner() ? GetOwner()->GetActorLocation() : FVector::ZeroVector;
 
     switch (Routing) {
@@ -682,9 +680,7 @@ void UConversionStationComponent::RouteInstance(UMythicItemInstance *Inst, EConv
 }
 
 void UConversionStationComponent::ProduceAndRoute(UConversionRecipe *R, const FConversionJobEntry &Job) {
-    UMythicLootManagerSubsystem *Loot = GetWorld() && GetWorld()->GetGameInstance()
-        ? GetWorld()->GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>()
-        : nullptr;
+    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     if (!Loot || !R) {
         return;
     }
@@ -803,9 +799,7 @@ void UConversionStationComponent::MintTo(UItemDefinition *Def, int32 Qty, AContr
     if (!Def || Qty <= 0) {
         return;
     }
-    UMythicLootManagerSubsystem *Loot = GetWorld() && GetWorld()->GetGameInstance()
-        ? GetWorld()->GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>()
-        : nullptr;
+    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     if (!Loot) {
         return;
     }

@@ -23,7 +23,6 @@
 #include "AI/NPCs/MythicAIController.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "GameFramework/Pawn.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "Mythic.h"
@@ -43,9 +42,7 @@ void UMythicVendettaSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
         return;
     }
 
-    if (UGameInstance *GI = InWorld.GetGameInstance()) {
-        LivingWorld = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-    }
+    LivingWorld = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>();
 
     if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
     }

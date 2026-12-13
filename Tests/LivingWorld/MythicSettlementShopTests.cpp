@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -55,7 +56,7 @@ bool FLivingWorldSettlementRegistrySerializeGuardTest::RunTest(const FString &Pa
     if (!TestTrue(TEXT("the game world has an authority"), World && World->SetGameMode(FURL()))) {
         return false;
     }
-    auto *Living = Server.Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = Server.Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Registry = Living ? Living->GetSettlementRegistry() : nullptr;
     TArray<uint8> Bytes;
     if (!TestTrue(TEXT("the authority writes the current empty section"), Registry && SaveSettlements(*Registry, Bytes))
@@ -98,7 +99,7 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
     FSettlementWorld Server;
     Server.Game->InitializeStandalone();
     auto *World = Server.Game->GetWorld();
-    auto *Living = Server.Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = Server.Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
     if (!TestTrue(TEXT("standalone authority loads the shipped settings"), World && World->SetGameMode(FURL())
         && Living && Living->GetSettings() && Living->GetSettlementRegistry() && Living->GetPersistentNPCRegistry() && Clock)) {

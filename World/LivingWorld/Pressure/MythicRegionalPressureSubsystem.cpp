@@ -20,7 +20,6 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "Mythic.h"
@@ -71,8 +70,7 @@ double UMythicRegionalPressureSubsystem::Now() const {
 
 FIntPoint UMythicRegionalPressureSubsystem::CellOf(const FVector &Location) const {
     const UWorld *World = GetWorld();
-    UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (LWS && LWS->IsSystemActive()) {
         if (UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
             const FMythicCellCoord Coord = Grid->WorldToCell(Location);
@@ -379,8 +377,7 @@ void UMythicRegionalPressureSubsystem::ProcessDueRaids(double CurrentTime) {
 bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &Raid) {
     const auto &RaidPolicy = UMythicDirectorSettings::Get().FarmRaids;
     UWorld *World = GetWorld();
-    UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
+    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
     if (!World || !NPCManager || !RaidPolicy.RaidNPCType.IsValid()) {
         return false;
     }
@@ -452,8 +449,7 @@ bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &
 
 void UMythicRegionalPressureSubsystem::SubmitFarmChronicle(const FVector &NearLocation, bool bDispatched) const {
     const UWorld *World = GetWorld();
-    UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (!LWS || !LWS->IsSystemActive()) {
         return;
     }

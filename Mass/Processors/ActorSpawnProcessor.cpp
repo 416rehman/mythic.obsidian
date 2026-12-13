@@ -123,9 +123,7 @@ void UMythicActorSpawnProcessor::ConfigureQueries(const TSharedRef<FMassEntityMa
 void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicActorSpawn_Execute);
     UWorld* World = GetWorld();
-    UGameInstance* GameInstance = World ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem* LivingWorld = GameInstance
-        ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem* LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (!LivingWorld || !LivingWorld->IsSystemActive()) {
         return;
     }

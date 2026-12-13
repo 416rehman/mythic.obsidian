@@ -6,6 +6,7 @@
 #include "Interaction/MythicInteractionComponent.h"
 #include "../Loot/MythicWorldItem.h"
 #include "Engine/World.h"
+#include "Engine/GameInstance.h"
 #include "GameFramework/GameState.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
@@ -48,8 +49,7 @@ UMythicItemInstance *UMythicLootManagerSubsystem::Create(UItemDefinition *item_d
         return nullptr;
     }
 
-    UMythicItemFactorySubsystem *Factory = GetGameInstance()
-        ? GetGameInstance()->GetSubsystem<UMythicItemFactorySubsystem>() : nullptr;
+    auto *Factory = UGameInstance::GetSubsystem<UMythicItemFactorySubsystem>(GetWorld()->GetGameInstance());
     if (!Factory) {
         UE_LOG(Myth, Error, TEXT("Item factory is unavailable; item %s was not created"), *item_def->GetName());
         return nullptr;
@@ -368,7 +368,7 @@ void UMythicLootManagerSubsystem::RunWorldItemFXPass() {
 }
 
 void UMythicLootManagerSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
-    Collection.InitializeDependency<UMythicItemFactorySubsystem>();
+    Collection.InitializeDependency<UMythicClockSubsystem>();
     Super::Initialize(Collection);
 
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
@@ -446,15 +446,4 @@ void UMythicLootManagerSubsystem::PlayDismantleSound(
     LastDismantleSounds.Add(ControllerKey, Sound);
     Controller.ClientPlaySound(Sound, FMath::FRandRange(DismantleMinVolume, DismantleMaxVolume),
                                FMath::FRandRange(DismantleMinPitch, DismantleMaxPitch));
-}
-
-bool UMythicLootManagerSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    UWorld *World = Outer->GetWorld();
-    if (World->WorldType != EWorldType::None && World->GetNetMode() < NM_Client) {
-        UE_LOG(Myth, Log, TEXT("LootManager created on server"));
-        return true;
-    }
-
-    UE_LOG(Myth, Warning, TEXT("LootManager will not be created on client"));
-    return false;
 }

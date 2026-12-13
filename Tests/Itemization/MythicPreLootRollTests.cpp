@@ -46,7 +46,7 @@ bool BuildPreLootRollFixture(FAutomationTestBase &Test, FMythicPreLootRollFixtur
     }
     // The standalone world never initialises its actors, so the game state is installed by hand.
     Out.World->SetGameState(GameState);
-    Out.LootManager = Out.GameInstance->GetSubsystem<UMythicLootManagerSubsystem>();
+    Out.LootManager = Out.GameInstance->GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>();
     return Test.TestNotNull(TEXT("the loot manager exists on the authority game instance"), Out.LootManager);
 }
 

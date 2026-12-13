@@ -1,4 +1,5 @@
 #include "MythicPlayerController.h"
+#include "Engine/World.h"
 #include "Input/MythicControlsComponent.h"
 #include "Input/MythicQuickUseComponent.h"
 #include "Input/MythicCombatUtilityComponent.h"
@@ -1888,8 +1889,7 @@ int32 AMythicPlayerController::GrantCurrencyOfDefinition(UItemDefinition *Curren
     if (!HasAuthority() || !CurrencyDef || Amount <= 0) {
         return 0;
     }
-    UGameInstance *GI = GetGameInstance();
-    UMythicLootManagerSubsystem *Loot = GI ? GI->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr;
+    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     if (!Loot) {
         return 0;
     }
@@ -1991,7 +1991,7 @@ void AMythicPlayerController::RecordVendorAcquaintance(const AMythicVendor *Vend
     }
 
     FGameplayTag VendorFactionTag;
-    if (const UMythicLivingWorldSubsystem *LW = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr) {
+    if (const UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
         if (const UMythicFactionDatabase *FactionDB = LW->GetFactionDatabase()) {
             FMythicFactionData FactionData;
             if (FactionDB->GetFaction(Vendor->GetVendorFaction(), FactionData)) {
@@ -3024,9 +3024,7 @@ void AMythicPlayerController::ServerRecruitNpc_Implementation(AMythicNPCCharacte
         }
 
         float Standing = 0.0f;
-        const UMythicLivingWorldSubsystem *LWS = GetGameInstance()
-                                                     ? GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>()
-                                                     : nullptr;
+        const UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
         if (const AMythicPlayerState *PS = GetPlayerState<AMythicPlayerState>()) {
             const UMythicFactionStandingComponent *Faction = PS->GetFactionStanding();
             const UMythicFactionDatabase *FactionDB = LWS ? LWS->GetFactionDatabase() : nullptr;
@@ -3526,7 +3524,7 @@ void AMythicPlayerController::CheckZoneEntry() {
     if (!AvatarPawn) {
         return;
     }
-    UMythicLivingWorldSubsystem *LW = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     const UMythicTerritoryGrid *Grid = LW ? LW->GetTerritoryGrid() : nullptr;
     if (!Grid) {
         return;
@@ -3596,7 +3594,7 @@ void AMythicPlayerController::ServerFastTravel_Implementation(int32 SettlementId
         return;
     }
 
-    UMythicLivingWorldSubsystem *LW = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     if (!LW) {
         return;
     }
@@ -3653,8 +3651,7 @@ void AMythicPlayerController::ServerFastTravelToPOI_Implementation(int32 POIId) 
     if (!AvatarPawn) {
         return;
     }
-    UGameInstance *GI = GetGameInstance();
-    UMythicPOIDiscoverySubsystem *POI = GI ? GI->GetSubsystem<UMythicPOIDiscoverySubsystem>() : nullptr;
+    auto *POI = GetWorld()->GetSubsystem<UMythicPOIDiscoverySubsystem>();
     if (!POI) {
         return;
     }
@@ -3760,9 +3757,7 @@ void AMythicPlayerController::ServerExecuteBarterOffer_Implementation(AMythicNPC
     }
     PlayerInv->ServerRemoveItemByDefinition(CostDef, Offer.CostQty);
 
-    if (UMythicLootManagerSubsystem *Loot = GetGameInstance()
-        ? GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>()
-        : nullptr) {
+    if (UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld())) {
         Loot->CreateAndGive(RewardDef, Offer.RewardQty, this, this, 0);
     }
 }

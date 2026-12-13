@@ -10,6 +10,8 @@
 #include "World/LivingWorld/Simulation/MythicWeatherState.h"
 #include "LivingWorldReplication.generated.h"
 
+class AGameStateBase;
+class AMythicGameState;
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicFactionProxyItem : public FFastArraySerializerItem {
@@ -17,6 +19,15 @@ struct MYTHIC_API FMythicFactionProxyItem : public FFastArraySerializerItem {
 
     UPROPERTY(BlueprintReadOnly, Category = "Living World|Faction")
     FMythicFactionId FactionId;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Living World|Faction")
+    FGameplayTag FactionTag;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Living World|Faction")
+    FText DisplayName;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Living World|Faction")
+    FColor Color = FColor::Transparent;
 
     UPROPERTY(BlueprintReadOnly, Category = "Living World|Faction")
     EMythicFactionStatus Status = EMythicFactionStatus::Dormant;
@@ -36,10 +47,6 @@ struct MYTHIC_API FMythicFactionProxyItem : public FFastArraySerializerItem {
     // Relative military strength [0-255 mapped to 0-1] for UI
     UPROPERTY(BlueprintReadOnly, Category = "Living World|Faction")
     uint8 MilitaryStrength = 0;
-
-    void PreReplicatedRemove(const struct FMythicFactionProxyArray &InArraySerializer);
-    void PostReplicatedAdd(const struct FMythicFactionProxyArray &InArraySerializer);
-    void PostReplicatedChange(const struct FMythicFactionProxyArray &InArraySerializer);
 };
 
 USTRUCT()
@@ -48,8 +55,6 @@ struct MYTHIC_API FMythicFactionProxyArray : public FFastArraySerializer {
 
     UPROPERTY()
     TArray<FMythicFactionProxyItem> Items;
-
-    class AMythicLivingWorldReplicator *OwnerReplicator = nullptr;
 
     bool NetDeltaSerialize(FNetDeltaSerializeInfo &DeltaParms) {
         return FFastArraySerializer::FastArrayDeltaSerialize<FMythicFactionProxyItem, FMythicFactionProxyArray>(Items, DeltaParms, *this);
@@ -60,7 +65,6 @@ template <>
 struct TStructOpsTypeTraits<FMythicFactionProxyArray> : public TStructOpsTypeTraitsBase2<FMythicFactionProxyArray> {
     enum { WithNetDeltaSerializer = true };
 };
-
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicTerritoryProxyItem : public FFastArraySerializerItem {
@@ -74,10 +78,6 @@ struct MYTHIC_API FMythicTerritoryProxyItem : public FFastArraySerializerItem {
 
     UPROPERTY(BlueprintReadOnly, Category = "Living World|Territory")
     uint8 ContestedLevel = 0;
-
-    void PreReplicatedRemove(const struct FMythicTerritoryProxyArray &InArraySerializer);
-    void PostReplicatedAdd(const struct FMythicTerritoryProxyArray &InArraySerializer);
-    void PostReplicatedChange(const struct FMythicTerritoryProxyArray &InArraySerializer);
 };
 
 USTRUCT()
@@ -87,7 +87,10 @@ struct MYTHIC_API FMythicTerritoryProxyArray : public FFastArraySerializer {
     UPROPERTY()
     TArray<FMythicTerritoryProxyItem> Items;
 
-    class AMythicLivingWorldReplicator *OwnerReplicator = nullptr;
+    bool bRemovedCells = false;
+    void PreReplicatedRemove(const TArrayView<int32> &RemovedIndices, int32) {
+        bRemovedCells |= !RemovedIndices.IsEmpty();
+    }
 
     bool NetDeltaSerialize(FNetDeltaSerializeInfo &DeltaParms) {
         return FFastArraySerializer::FastArrayDeltaSerialize<FMythicTerritoryProxyItem, FMythicTerritoryProxyArray>(Items, DeltaParms, *this);
@@ -98,7 +101,6 @@ template <>
 struct TStructOpsTypeTraits<FMythicTerritoryProxyArray> : public TStructOpsTypeTraitsBase2<FMythicTerritoryProxyArray> {
     enum { WithNetDeltaSerializer = true };
 };
-
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicEncounterProxyItem : public FFastArraySerializerItem {
@@ -118,10 +120,6 @@ struct MYTHIC_API FMythicEncounterProxyItem : public FFastArraySerializerItem {
 
     UPROPERTY(BlueprintReadOnly, Category = "Living World|Encounter")
     FMythicFactionId OriginFaction;
-
-    void PreReplicatedRemove(const struct FMythicEncounterProxyArray &InArraySerializer);
-    void PostReplicatedAdd(const struct FMythicEncounterProxyArray &InArraySerializer);
-    void PostReplicatedChange(const struct FMythicEncounterProxyArray &InArraySerializer);
 };
 
 USTRUCT()
@@ -130,8 +128,6 @@ struct MYTHIC_API FMythicEncounterProxyArray : public FFastArraySerializer {
 
     UPROPERTY()
     TArray<FMythicEncounterProxyItem> Items;
-
-    class AMythicLivingWorldReplicator *OwnerReplicator = nullptr;
 
     bool NetDeltaSerialize(FNetDeltaSerializeInfo &DeltaParms) {
         return FFastArraySerializer::FastArrayDeltaSerialize<FMythicEncounterProxyItem, FMythicEncounterProxyArray>(Items, DeltaParms, *this);
@@ -142,7 +138,6 @@ template <>
 struct TStructOpsTypeTraits<FMythicEncounterProxyArray> : public TStructOpsTypeTraitsBase2<FMythicEncounterProxyArray> {
     enum { WithNetDeltaSerializer = true };
 };
-
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicSettlementProxyItem : public FFastArraySerializerItem {
@@ -162,10 +157,6 @@ struct MYTHIC_API FMythicSettlementProxyItem : public FFastArraySerializerItem {
 
     UPROPERTY(BlueprintReadOnly, Category = "Living World|Settlement")
     bool bIsCapital = false;
-
-    void PreReplicatedRemove(const struct FMythicSettlementProxyArray &InArraySerializer);
-    void PostReplicatedAdd(const struct FMythicSettlementProxyArray &InArraySerializer);
-    void PostReplicatedChange(const struct FMythicSettlementProxyArray &InArraySerializer);
 };
 
 USTRUCT()
@@ -174,8 +165,6 @@ struct MYTHIC_API FMythicSettlementProxyArray : public FFastArraySerializer {
 
     UPROPERTY()
     TArray<FMythicSettlementProxyItem> Items;
-
-    class AMythicLivingWorldReplicator *OwnerReplicator = nullptr;
 
     bool NetDeltaSerialize(FNetDeltaSerializeInfo &DeltaParms) {
         return FFastArraySerializer::FastArrayDeltaSerialize<FMythicSettlementProxyItem, FMythicSettlementProxyArray>(Items, DeltaParms, *this);
@@ -187,7 +176,6 @@ struct TStructOpsTypeTraits<FMythicSettlementProxyArray> : public TStructOpsType
     enum { WithNetDeltaSerializer = true };
 };
 
-
 UCLASS(NotBlueprintable, Transient)
 class MYTHIC_API AMythicLivingWorldReplicator : public AInfo {
     GENERATED_BODY()
@@ -197,8 +185,10 @@ public:
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
     virtual void BeginPlay() override;
+    virtual void PostNetReceive() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
+private:
     UPROPERTY(Replicated)
     FMythicFactionProxyArray FactionProxies;
 
@@ -217,10 +207,24 @@ public:
 
     TMap<FMythicCellCoord, int32> TerritoryProxyIndex;
 
+    TMap<FGameplayTag, int32> FactionTagIndex;
+    int32 FactionKey = INDEX_NONE;
+    int32 TerritoryKey = INDEX_NONE;
+    int32 SettlementKey = INDEX_NONE;
+    int32 EncounterKey = INDEX_NONE;
+
+public:
     void SyncProxies(class UMythicLivingWorldSubsystem *Subsystem);
 
-    static bool TerritoryProxyNeedsUpdate(const FMythicTerritoryProxyItem &Existing, FMythicFactionId NewFaction, uint8 NewContestedLevel);
+    UFUNCTION(BlueprintPure, Category = "Living World", meta = (WorldContext = "WorldContextObject"))
+    static AMythicLivingWorldReplicator *GetWorldProjection(const UObject *WorldContextObject);
 
+    static AMythicLivingWorldReplicator *ForWorld(const UWorld *World);
+    const FMythicFactionProxyItem *FindFactionByTag(FGameplayTag Tag) const;
+    int32 GetTerritoryRevision() const { return TerritoryKey; }
+    int32 GetFactionRevision() const { return FactionKey; }
+
+    static bool TerritoryProxyNeedsUpdate(const FMythicTerritoryProxyItem &Existing, FMythicFactionId NewFaction, uint8 NewContestedLevel);
 
     const FMythicFactionProxyItem *GetFactionProxy(FMythicFactionId FactionId) const;
 
@@ -234,7 +238,17 @@ public:
 
     const TArray<FMythicSettlementProxyItem> &GetAllSettlementProxies() const { return SettlementProxies.Items; }
 
-    void NotifyClientProxiesChanged();
+    UFUNCTION(BlueprintPure, Category = "Living World", meta = (DisplayName = "Get Faction Proxy"))
+    bool K2_GetFactionProxy(FMythicFactionId FactionId, FMythicFactionProxyItem &OutProxy) const;
+
+    UFUNCTION(BlueprintPure, Category = "Living World", meta = (DisplayName = "Get All Faction Proxies"))
+    TArray<FMythicFactionProxyItem> K2_GetAllFactionProxies() const;
+
+    UFUNCTION(BlueprintPure, Category = "Living World", meta = (DisplayName = "Get Territory Proxy"))
+    bool K2_GetTerritoryProxy(FMythicCellCoord Cell, FMythicTerritoryProxyItem &OutProxy) const;
+
+    UFUNCTION(BlueprintPure, Category = "Living World", meta = (DisplayName = "Get All Encounter Proxies"))
+    TArray<FMythicEncounterProxyItem> K2_GetAllEncounterProxies() const;
     void PublishWeather(const FMythicWeatherProjection &State);
 
 private:
@@ -244,5 +258,7 @@ private:
     UFUNCTION()
     void OnRep_Weather();
 
-    TWeakObjectPtr<class UMythicLivingWorldSubsystem> ClientSubsystem;
+    void SetGameState(AGameStateBase *NewState);
+    void PublishChanges();
+    TWeakObjectPtr<AMythicGameState> BoundState;
 };

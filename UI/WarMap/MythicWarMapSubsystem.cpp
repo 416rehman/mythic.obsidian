@@ -3,67 +3,95 @@
 
 #include "Engine/Texture2D.h"
 #include "Engine/LocalPlayer.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "TextureResource.h"
 
-#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "Settings/MythicDeveloperSettings.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/Factions/FactionColor.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
 #include "Player/MythicPlayerController.h"
-#include "World/POI/MythicPOIDiscoverySubsystem.h"
+#include "GameModes/GameState/MythicGameState.h"
 #include "World/POI/MythicPOIReplicator.h"
 
 
-void UMythicWarMapSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
-    Super::Initialize(Collection);
+UWorld *UMythicWarMapSubsystem::CurrentWorld() const {
+    const ULocalPlayer *Player = GetLocalPlayer();
+    return Player ? Player->GetWorld() : nullptr;
+}
+
+void UMythicWarMapSubsystem::PlayerControllerChanged(APlayerController *NewPlayerController) {
+    Super::PlayerControllerChanged(NewPlayerController);
+    if (!NewPlayerController || NewPlayerController->GetWorld() != BoundWorld.Get()) {
+        BindWorld(nullptr);
+    }
 }
 
 void UMythicWarMapSubsystem::Deinitialize() {
-    if (bBoundToProxies) {
-        if (UMythicLivingWorldSubsystem* LWS = GetLivingWorld()) {
-            LWS->OnLivingWorldProxiesChanged.RemoveAll(this);
-        }
-        bBoundToProxies = false;
-    }
-    WarMapTexture = nullptr;
-    PixelBuffer.Empty();
-    DominantByCell.Empty();
-    CachedInitialFactions.Empty();
+    BindWorld(nullptr);
     Super::Deinitialize();
 }
 
-
-UMythicLivingWorldSubsystem* UMythicWarMapSubsystem::GetLivingWorld() const {
-    if (const ULocalPlayer* LP = GetLocalPlayer()) {
-        if (const UGameInstance* GI = LP->GetGameInstance()) {
-            return GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-        }
+void UMythicWarMapSubsystem::BindWorld(UWorld *World) {
+    if (World && BoundWorld.Get() == World) {
+        return;
     }
-    return nullptr;
+    if (UWorld *Previous = BoundWorld.Get()) {
+        Previous->GameStateSetEvent.RemoveAll(this);
+    }
+    GridW = GridH = 0;
+    BindState(nullptr);
+    BoundWorld = World;
+    PaintedSource.Reset();
+    PaintedTerritory = INDEX_NONE;
+    WarMapTexture = nullptr;
+    CellWorldSize = 0.f;
+    WorldOrigin = FVector2D::ZeroVector;
+    DominantByCell.Reset();
+    PixelBuffer.Reset();
+    FactionColors.Reset();
+    LastSettlementMarkerCount = LastEncounterMarkerCount = LastLegendEntryCount = ClaimedCellCount = 0;
+    if (World) {
+        World->GameStateSetEvent.AddUObject(this, &ThisClass::BindState);
+        BindState(World->GetGameState());
+    }
+}
+
+void UMythicWarMapSubsystem::BindState(AGameStateBase *State) {
+    if (auto *Previous = BoundState.Get()) {
+        Previous->OnPOIsChanged.RemoveAll(this);
+        Previous->OnLivingWorldProxiesChanged.RemoveAll(this);
+    }
+    auto *Next = Cast<AMythicGameState>(State);
+    BoundState = Next && Next->GetWorld() == BoundWorld.Get() ? Next : nullptr;
+    if (auto *Source = BoundState.Get()) {
+        Source->OnPOIsChanged.AddDynamic(this, &ThisClass::HandleLandmarksChanged);
+        Source->OnLivingWorldProxiesChanged.AddDynamic(this, &ThisClass::HandleProxiesChanged);
+    }
+    if (GridW > 0) {
+        HandleProxiesChanged();
+    }
+}
+
+void UMythicWarMapSubsystem::HandleLandmarksChanged() {
+    // A waypoint change leaves every territory texel intact.
+    OnWarMapChanged.Broadcast();
 }
 
 bool UMythicWarMapSubsystem::EnsureGridResolved() {
+    UWorld *World = CurrentWorld();
+    BindWorld(World);
+    if (!World) {
+        return false;
+    }
     if (GridW > 0 && GridH > 0) {
         return true;
     }
-
-    UMythicLivingWorldSubsystem* LWS = GetLivingWorld();
-    if (!LWS) {
-        return false;
-    }
-
-    if (!bBoundToProxies) {
-        LWS->OnLivingWorldProxiesChanged.AddDynamic(this, &UMythicWarMapSubsystem::HandleProxiesChanged);
-        bBoundToProxies = true;
-    }
-
-    const UMythicLivingWorldSettings* LWSettings = LWS->GetSettings();
+    const auto *LWSettings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
     if (!LWSettings) {
         return false;
     }
@@ -83,20 +111,19 @@ bool UMythicWarMapSubsystem::EnsureGridResolved() {
         return false;
     }
 
-    CachedInitialFactions.Reset();
-    if (const UMythicFactionDatabaseSettings* FactionSettings = LWSettings->FactionSettings.LoadSynchronous()) {
-        CachedInitialFactions = FactionSettings->InitialFactions;
-    }
-
     const int32 Count = GridW * GridH;
-    DominantByCell.Init(0xFF, Count);
+    for (int32 &Claims : ClaimCounts) {
+        Claims = 0;
+    }
+    DominantByCell.Init(FMythicFactionId().Index, Count);
     PixelBuffer.Init(Style.UnclaimedColor, Count);
 
     return true;
 }
 
 FColor UMythicWarMapSubsystem::ResolveColor(uint8 FactionIndex) const {
-    return MythicWarMap::ResolveFactionColorForId(FactionIndex, CachedInitialFactions);
+    return FactionColors.IsValidIndex(FactionIndex) ? FactionColors[FactionIndex]
+        : MythicFactionColor::DeterministicColorForId(FactionIndex);
 }
 
 
@@ -112,7 +139,6 @@ void UMythicWarMapSubsystem::EnsureTexture() {
     WarMapTexture->SRGB = false;
     WarMapTexture->Filter = TextureFilter::TF_Bilinear;
     WarMapTexture->NeverStream = true;
-    WarMapTexture->UpdateResource();
 }
 
 void UMythicWarMapSubsystem::UploadTexture() {
@@ -139,8 +165,7 @@ UTexture2D* UMythicWarMapSubsystem::GetWarMapTexture() {
     if (!EnsureGridResolved()) {
         return nullptr;
     }
-    EnsureTexture();
-    if (PixelBuffer.Num() != GridW * GridH) {
+    if (!WarMapTexture) {
         RefreshNow();
     }
     return WarMapTexture;
@@ -148,6 +173,27 @@ UTexture2D* UMythicWarMapSubsystem::GetWarMapTexture() {
 
 
 void UMythicWarMapSubsystem::HandleProxiesChanged() {
+    UWorld *World = CurrentWorld();
+    if (!World || BoundWorld.Get() != World) {
+        return;
+    }
+    const auto *Projection = AMythicLivingWorldReplicator::ForWorld(World);
+    if (Projection && Projection == PaintedSource.Get() && PaintedTerritory == Projection->GetTerritoryRevision()) {
+        bool bSamePalette = Projection->GetAllFactionProxies().Num() == PaintedFactionCount;
+        for (const auto &Faction : Projection->GetAllFactionProxies()) {
+            if (!FactionColors.IsValidIndex(Faction.FactionId.Index)
+                || FactionColors[Faction.FactionId.Index] != Faction.Color) {
+                bSamePalette = false;
+                break;
+            }
+        }
+        if (bSamePalette) {
+            LastSettlementMarkerCount = Projection->GetAllSettlementProxies().Num();
+            LastEncounterMarkerCount = Projection->GetAllEncounterProxies().Num();
+            OnWarMapChanged.Broadcast();
+            return;
+        }
+    }
     RefreshNow();
 }
 
@@ -155,29 +201,31 @@ void UMythicWarMapSubsystem::RefreshNow() {
     if (!EnsureGridResolved()) {
         return;
     }
-    EnsureTexture();
-
+    auto *Projection = AMythicLivingWorldReplicator::ForWorld(BoundWorld.Get());
+    PaintedSource = Projection;
+    PaintedTerritory = Projection ? Projection->GetTerritoryRevision() : INDEX_NONE;
+    PaintedFactionCount = Projection ? Projection->GetAllFactionProxies().Num() : 0;
     const int32 Count = GridW * GridH;
-    if (DominantByCell.Num() != Count) {
-        DominantByCell.Init(0xFF, Count);
-    }
-    if (PixelBuffer.Num() != Count) {
-        PixelBuffer.Init(Style.UnclaimedColor, Count);
-    }
-
-    UMythicLivingWorldSubsystem* LWS = GetLivingWorld();
-    if (!LWS) {
-        return;
-    }
-
-    for (const FMythicTerritoryProxyItem& Item : LWS->GetAllTerritoryProxies()) {
-        const int32 X = Item.Cell.X;
-        const int32 Y = Item.Cell.Y;
-        if (X < 0 || X >= GridW || Y < 0 || Y >= GridH) {
-            continue;
+    // The fast array may shrink after a world restore. Never leave an old claim in a removed cell.
+    DominantByCell.Init(FMythicFactionId().Index, Count);
+    FactionColors.Reset();
+    if (Projection) {
+        for (const auto &Faction : Projection->GetAllFactionProxies()) {
+            while (FactionColors.Num() <= Faction.FactionId.Index) {
+                FactionColors.Add(MythicFactionColor::DeterministicColorForId(FactionColors.Num()));
+            }
+            FactionColors[Faction.FactionId.Index] = Faction.Color;
         }
-        DominantByCell[MythicWarMap::CoordToTexelIndex(X, Y, GridW)] = Item.ControllingFaction.Index;
+        for (const auto &Item : Projection->GetAllTerritoryProxies()) {
+            const int32 X = Item.Cell.X;
+            const int32 Y = Item.Cell.Y;
+            if (X >= 0 && X < GridW && Y >= 0 && Y < GridH) {
+                DominantByCell[MythicWarMap::CoordToTexelIndex(X, Y, GridW)] = Item.ControllingFaction.Index;
+            }
+        }
     }
+    bool bUpload = !WarMapTexture;
+    EnsureTexture();
 
     const FMythicWarMapStyle PODStyle = Style.ToPOD();
 
@@ -188,6 +236,10 @@ void UMythicWarMapSubsystem::RefreshNow() {
         return ResolveColor(Idx);
     };
 
+    ClaimedCellCount = LastLegendEntryCount = 0;
+    for (int32 &Claims : ClaimCounts) {
+        Claims = 0;
+    }
     for (int32 Y = 0; Y < GridH; ++Y) {
         for (int32 X = 0; X < GridW; ++X) {
             const int32 Idx = MythicWarMap::CoordToTexelIndex(X, Y, GridW);
@@ -195,6 +247,12 @@ void UMythicWarMapSubsystem::RefreshNow() {
             FMythicWarMapCell Cell;
             Cell.FactionIndex = DominantByCell[Idx];
             Cell.bPlayerOwned = false;
+            if (Cell.FactionIndex != FMythicFactionId().Index) {
+                ++ClaimedCellCount;
+                if (ClaimCounts[Cell.FactionIndex]++ == 0) {
+                    ++LastLegendEntryCount;
+                }
+            }
 
             FColor Px = MythicWarMap::CellToColor(Cell, ColorFor, PODStyle);
 
@@ -203,29 +261,16 @@ void UMythicWarMapSubsystem::RefreshNow() {
                 Px = MythicWarMap::ApplyBorder(Px, PODStyle);
             }
 
+            bUpload |= PixelBuffer[Idx] != Px;
             PixelBuffer[Idx] = Px;
         }
     }
 
-    UploadTexture();
-
-    {
-        TArray<FMythicWarMapMarker> Markers;
-        GetMarkers(Markers);
-        LastSettlementMarkerCount = 0;
-        LastEncounterMarkerCount = 0;
-        for (const FMythicWarMapMarker& M : Markers) {
-            if (M.Kind == EMythicWarMapMarkerKind::Encounter) {
-                ++LastEncounterMarkerCount;
-            } else {
-                ++LastSettlementMarkerCount;
-            }
-        }
-        TArray<FMythicWarMapLegendEntry> Legend;
-        GetLegendEntries(Legend);
-        LastLegendEntryCount = Legend.Num();
+    if (bUpload) {
+        UploadTexture();
     }
-
+    LastSettlementMarkerCount = Projection ? Projection->GetAllSettlementProxies().Num() : 0;
+    LastEncounterMarkerCount = Projection ? Projection->GetAllEncounterProxies().Num() : 0;
     OnWarMapChanged.Broadcast();
 }
 
@@ -236,21 +281,21 @@ void UMythicWarMapSubsystem::GetLegendEntries(TArray<FMythicWarMapLegendEntry>& 
         return;
     }
 
-    TMap<uint8, int32> CountByIndex;
-    for (const uint8 Idx : DominantByCell) {
-        if (Idx != 0xFF) {
-            CountByIndex.FindOrAdd(Idx)++;
-        }
+    const auto *Projection = AMythicLivingWorldReplicator::ForWorld(CurrentWorld());
+    if (!Projection || BoundWorld.Get() != CurrentWorld()) {
+        return;
     }
-
-    Out.Reserve(CountByIndex.Num());
-    for (const TPair<uint8, int32>& Pair : CountByIndex) {
+    Out.Reserve(LastLegendEntryCount);
+    for (int32 Index = 0; Index < ClaimCounts.Num(); ++Index) {
+        if (!ClaimCounts[Index]) {
+            continue;
+        }
         FMythicWarMapLegendEntry Entry;
-        Entry.FactionId.Index = Pair.Key;
-        Entry.Color = ResolveColor(Pair.Key);
-        Entry.ControlledCellCount = Pair.Value;
-        if (static_cast<int32>(Pair.Key) < CachedInitialFactions.Num()) {
-            Entry.DisplayName = CachedInitialFactions[Pair.Key].DisplayName;
+        Entry.FactionId.Index = static_cast<uint8>(Index);
+        Entry.Color = ResolveColor(Entry.FactionId.Index);
+        Entry.ControlledCellCount = ClaimCounts[Index];
+        if (const auto *Faction = Projection->GetFactionProxy(Entry.FactionId)) {
+            Entry.DisplayName = Faction->DisplayName;
         }
         Out.Add(Entry);
     }
@@ -261,7 +306,7 @@ void UMythicWarMapSubsystem::GetLegendEntries(TArray<FMythicWarMapLegendEntry>& 
 }
 
 bool UMythicWarMapSubsystem::GetMarkerWorldXY(const FMythicWarMapMarker& Marker, FVector2D& OutWorldXY) const {
-    if (CellWorldSize <= 0.0f || GridW <= 0 || GridH <= 0) {
+    if (BoundWorld.Get() != CurrentWorld() || CellWorldSize <= 0.0f || GridW <= 0 || GridH <= 0) {
         OutWorldXY = FVector2D::ZeroVector;
         return false;
     }
@@ -275,27 +320,28 @@ void UMythicWarMapSubsystem::GetMarkers(TArray<FMythicWarMapMarker>& Out) const 
         return;
     }
 
-    UMythicLivingWorldSubsystem* LWS = GetLivingWorld();
-    if (!LWS) {
+    UWorld *World = CurrentWorld();
+    if (!World || World != BoundWorld.Get()) {
         return;
     }
+    if (const auto *Projection = AMythicLivingWorldReplicator::ForWorld(World)) {
+        for (const FMythicSettlementProxyItem& S : Projection->GetAllSettlementProxies()) {
+            FMythicWarMapMarker M;
+            M.NormalizedPos = MythicWarMap::CellToNormalized(S.CenterCell.X, S.CenterCell.Y, GridW, GridH);
+            M.Color = ResolveColor(S.GoverningFaction.Index);
+            M.Label = S.DisplayName;
+            M.bIsCapital = S.bIsCapital;
+            M.Kind = S.bIsCapital ? EMythicWarMapMarkerKind::Capital : EMythicWarMapMarkerKind::Settlement;
+            Out.Add(M);
+        }
 
-    for (const FMythicSettlementProxyItem& S : LWS->GetAllSettlementProxies()) {
-        FMythicWarMapMarker M;
-        M.NormalizedPos = MythicWarMap::CellToNormalized(S.CenterCell.X, S.CenterCell.Y, GridW, GridH);
-        M.Color = ResolveColor(S.GoverningFaction.Index);
-        M.Label = S.DisplayName;
-        M.bIsCapital = S.bIsCapital;
-        M.Kind = S.bIsCapital ? EMythicWarMapMarkerKind::Capital : EMythicWarMapMarkerKind::Settlement;
-        Out.Add(M);
-    }
-
-    for (const FMythicEncounterProxyItem& E : LWS->GetAllEncounterProxies()) {
-        FMythicWarMapMarker M;
-        M.NormalizedPos = MythicWarMap::CellToNormalized(E.Cell.X, E.Cell.Y, GridW, GridH);
-        M.Color = ResolveColor(E.OriginFaction.Index);
-        M.Kind = EMythicWarMapMarkerKind::Encounter;
-        Out.Add(M);
+        for (const FMythicEncounterProxyItem& E : Projection->GetAllEncounterProxies()) {
+            FMythicWarMapMarker M;
+            M.NormalizedPos = MythicWarMap::CellToNormalized(E.Cell.X, E.Cell.Y, GridW, GridH);
+            M.Color = ResolveColor(E.OriginFaction.Index);
+            M.Kind = EMythicWarMapMarkerKind::Encounter;
+            Out.Add(M);
+        }
     }
 
     if (CellWorldSize > 0.0f) {
@@ -321,22 +367,17 @@ void UMythicWarMapSubsystem::GetMarkers(TArray<FMythicWarMapMarker>& Out) const 
         }
     }
 
-    if (CellWorldSize > 0.0f) {
-        if (const UGameInstance* GI = GetLocalPlayer() ? GetLocalPlayer()->GetGameInstance() : nullptr) {
-            if (UMythicPOIDiscoverySubsystem* POI = GI->GetSubsystem<UMythicPOIDiscoverySubsystem>()) {
-                TArray<FMythicPOIProxyItem> POIs;
-                POI->GetReplicatedPOIs(POIs);
-                for (const FMythicPOIProxyItem& P : POIs) {
-                    FMythicWarMapMarker M;
-                    M.NormalizedPos = MythicWarMap::WorldToNormalized(FVector2D(P.Anchor.X, P.Anchor.Y), WorldOrigin,
-                                                                      CellWorldSize, GridW, GridH);
-                    M.Color = Style.WaypointColor;
-                    M.Label = P.DisplayName;
-                    M.Kind = EMythicWarMapMarkerKind::Waypoint;
-                    M.SourceId = P.POIId;
-                    Out.Add(M);
-                }
-            }
+    if (const auto *POI = AMythicPOIReplicator::ForWorld(World); POI && CellWorldSize > 0.0f) {
+        const auto Points = POI->GetAllPOIs();
+        Out.Reserve(Out.Num() + Points.Num());
+        for (const auto &Point : Points) {
+            auto &Marker = Out.AddDefaulted_GetRef();
+            Marker.NormalizedPos = MythicWarMap::WorldToNormalized(FVector2D(Point.Anchor.X, Point.Anchor.Y), WorldOrigin,
+                                                                   CellWorldSize, GridW, GridH);
+            Marker.Color = Style.WaypointColor;
+            Marker.Label = Point.DisplayName;
+            Marker.Kind = EMythicWarMapMarkerKind::Waypoint;
+            Marker.SourceId = Point.POIId;
         }
     }
 }
@@ -346,7 +387,7 @@ FMythicWarMapMarker UMythicWarMapSubsystem::GetPlayerMarker() const {
     M.Kind = EMythicWarMapMarkerKind::Player;
     M.Color = Style.PlayerOwnedColor;
 
-    if (GridW <= 0 || GridH <= 0 || CellWorldSize <= 0.0f) {
+    if (BoundWorld.Get() != CurrentWorld() || GridW <= 0 || GridH <= 0 || CellWorldSize <= 0.0f) {
         return M;
     }
 
@@ -367,11 +408,5 @@ FVector2D UMythicWarMapSubsystem::CellToUV(FMythicCellCoord Cell) const {
 }
 
 int32 UMythicWarMapSubsystem::GetAccumulatedClaimedCellCount() const {
-    int32 N = 0;
-    for (const uint8 Idx : DominantByCell) {
-        if (Idx != 0xFF) {
-            ++N;
-        }
-    }
-    return N;
+    return BoundWorld.Get() == CurrentWorld() ? ClaimedCellCount : 0;
 }

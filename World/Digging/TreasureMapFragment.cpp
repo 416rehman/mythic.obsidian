@@ -7,7 +7,6 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "GameFramework/PlayerController.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Mythic/Mythic.h"
 
@@ -24,8 +23,7 @@ void UTreasureMapFragment::OnItemActivated(UMythicItemInstance *ItemInstance) {
 
     if (TargetAnchor.IsNearlyZero()) {
         UWorld *World = Owner->GetWorld();
-        UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-        if (UMythicDiggingSubsystem *Dig = GI ? GI->GetSubsystem<UMythicDiggingSubsystem>() : nullptr) {
+        if (UMythicDiggingSubsystem *Dig = UWorld::GetSubsystem<UMythicDiggingSubsystem>(World)) {
             if (const UMythicDigSiteRegistry *Reg = Dig->GetRegistry()) {
                 FMythicDigSiteEntry Entry;
                 if (Reg->FindSiteById(TargetDigSiteId, Entry)) {

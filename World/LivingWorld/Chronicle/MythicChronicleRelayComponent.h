@@ -13,6 +13,12 @@ class MYTHIC_API UMythicChronicleRelayComponent : public UActorComponent {
 public:
     UMythicChronicleRelayComponent();
 
+    UPROPERTY(BlueprintAssignable, Category = "Chronicle")
+    FMythicOnChronicleEntry OnChronicleEntry;
+
+    UFUNCTION(BlueprintPure, Category = "Chronicle")
+    TArray<FMythicChronicleEntry> GetRecentChronicle(int32 MaxCount) const { return ReplicatedChronicle.Recent(MaxCount); }
+
     const FMythicChronicleProjection &GetProjection() const { return ReplicatedChronicle; }
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
@@ -32,4 +38,6 @@ private:
     void UpdateProjection(const FGuid &Revision, uint32 ExpiredThrough, TConstArrayView<FMythicChronicleEntry> Changes);
 
     int32 MaxRelayEntries = 0;
+    FGuid LastIngestedRevision;
+    uint32 LastIngestedSequence = 0;
 };

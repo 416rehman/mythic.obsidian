@@ -5,7 +5,6 @@
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemComponent.h"
 #include "Mythic.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Rewards/LootScaling.h"
 #include "Settings/MythicDeveloperSettings.h"
@@ -54,7 +53,7 @@ bool ULootReward::Give(FRewardContext &Context) const {
     auto ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Context.PlayerController);
     checkf(ASC, TEXT("AbilitySystemComponent is null"));
 
-    auto MythicLootManager = PlayerController->GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>();
+    auto MythicLootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(PlayerController->GetWorld());
     checkf(MythicLootManager, TEXT("LootReward::Give - MythicLootManager not found"));
 
     auto GameState = PlayerController->GetWorld()->GetGameState<AMythicGameState>();

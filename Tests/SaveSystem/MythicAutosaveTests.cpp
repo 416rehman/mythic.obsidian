@@ -1,4 +1,15 @@
 #include "Misc/AutomationTest.h"
+#include "World/LivingWorld/MythicWorldStateSubsystem.h"
+#include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
+#include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
+#include "AI/NPCs/MythicNPCManager.h"
+#include "Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "World/Digging/MythicDiggingSubsystem.h"
+#include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
+#include "World/POI/MythicPOIDiscoverySubsystem.h"
+#include "World/Death/MythicCemeterySubsystem.h"
+#include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GameModes/GameState/MythicGameState.h"
@@ -14,9 +25,29 @@
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 
 namespace {
+bool CheckWorldOwners(FAutomationTestBase &Test, UWorld &World, bool bExpected) {
+    bool bOK = true;
+    auto Check = [&](const UWorldSubsystem *Owner, const TCHAR *Label) {
+        bOK &= Test.TestEqual(Label, Owner != nullptr, bExpected);
+        if (Owner) bOK &= Test.TestTrue(TEXT("the caller owns this subsystem"), Owner->GetWorld() == &World);
+    };
+    Check(World.GetSubsystem<UMythicLivingWorldSubsystem>(), TEXT("simulation"));
+    Check(World.GetSubsystem<UMythicWorldChronicleSubsystem>(), TEXT("Chronicle"));
+    Check(World.GetSubsystem<UMythicCemeterySubsystem>(), TEXT("cemeteries"));
+    Check(World.GetSubsystem<UMythicPOIDiscoverySubsystem>(), TEXT("landmarks"));
+    Check(World.GetSubsystem<UMythicEnvironmentSubsystem>(), TEXT("environment commands"));
+    Check(World.GetSubsystem<UMythicDiggingSubsystem>(), TEXT("digging"));
+    Check(World.GetSubsystem<UMythicLootManagerSubsystem>(), TEXT("loot"));
+    Check(World.GetSubsystem<UMythicNPCManager>(), TEXT("NPC manager"));
+    Check(World.GetSubsystem<UMythicWorldSaveSubsystem>(), TEXT("streaming and startup"));
+    Check(World.GetSubsystem<UMythicWorldStateSubsystem>(), TEXT("world flags"));
+    return bOK;
+}
+
 class FAuthorityCheckpointRun final : public IAutomationLatentCommand {
 public:
-    explicit FAuthorityCheckpointRun(FAutomationTestBase *InTest) : Test(InTest) {}
+    explicit FAuthorityCheckpointRun(FAutomationTestBase *InTest, bool bInTravel = false)
+        : Test(InTest), bTravel(bInTravel) {}
 
     virtual bool Update() override {
         if (!Game.IsValid()) return Open();
@@ -40,6 +71,13 @@ public:
             const auto *Index = FMythicSlotFrameFixture::Read(FMythicSlotFrameFixture::Index(Route, Number));
             if (!Test->TestTrue(TEXT("one logical index for each completed write"),
                                 Index && Index->CheckpointNumber == Number && Index->SaveSlotName == Route)) return Close();
+            if (bTravel) {
+                SavedTime = Clock->GetWorldTime();
+                if (!Travel()) return Close();
+                Saves->BeginAuthorityWorld(*World, Route);
+                Phase = EPhase::Restart;
+                return false;
+            }
             if (Number < Writes) {
                 Test->TestEqual(TEXT("only a second publication covers a transfer in both indexes"),
                                 Saves->GetCoveredDeliverySequence(*World) != 0, Number > 1);
@@ -105,6 +143,7 @@ private:
     enum class EPhase : uint8 { WaitingForDeadline, Writing, Restart };
     EPhase Phase = EPhase::WaitingForDeadline;
     FAutomationTestBase *Test;
+    const bool bTravel;
     TStrongObjectPtr<UGameInstance> Game;
     UWorld *World = nullptr;
     UMythicSaveGameSubsystem *Saves = nullptr;
@@ -120,6 +159,61 @@ private:
     FDelegateHandle SessionWatch;
     bool bObservedRestore = false;
 
+    bool InitializePlayWorld() {
+        if (!Test->TestTrue(TEXT("standalone authority starts"), World && World->SetGameMode(FURL()))) return false;
+        World->InitializeActorsForPlay(FURL());
+        if (!World->GetGameState<AMythicGameState>()) {
+            auto *State = World->SpawnActor<AMythicGameState>();
+            if (!Test->TestNotNull(TEXT("the authority has its Harvest coordinator"), State)) return false;
+            World->SetGameState(State);
+        }
+        Clock = World->GetSubsystem<UMythicClockSubsystem>();
+        Saves = Game->GetSubsystem<UMythicSaveGameSubsystem>();
+        auto *Harvest = World->GetSubsystem<UMythicHarvestWorldSubsystem>();
+        if (!Test->TestTrue(TEXT("Clock, Harvest and Persistence are installed"), Clock && Saves && Harvest)) return false;
+        Harvest->OnWorldBeginPlay(*World);
+        return true;
+    }
+
+    bool ReplaceWorld(UPackage *Package) {
+        auto *Next = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, Package, true, ERHIFeatureLevel::Num, nullptr, true);
+        if (!Test->TestNotNull(TEXT("destination world"), Next)) return false;
+        auto *Previous = World;
+        Previous->BeginTearingDown();
+        if (Previous->HasBegunPlay()) Previous->EndPlay(EEndPlayReason::LevelTransition);
+        Previous->DestroyWorld(false, Next);
+        Previous->GetPackage()->SetDirtyFlag(false);
+        Game->GetWorldContext()->SetCurrentWorld(Next);
+        Next->SetGameInstance(Game.Get());
+        World = Next;
+        Next->InitWorld();
+        Test->TestNull(TEXT("retired world detached its simulation"), Previous->GetSubsystem<UMythicLivingWorldSubsystem>());
+        return true;
+    }
+
+    bool Travel() {
+#if WITH_EDITOR
+        if (!CheckWorldOwners(*Test, *World, true)) return false;
+        const TWeakObjectPtr<UMythicLivingWorldSubsystem> Old = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+        const FSoftObjectPath Menu(UGameMapsSettings::GetGameDefaultMap(EDefaultMapRequestType::Client));
+        if (!Test->TestFalse(TEXT("the shell is authored"), Menu.IsNull())) return false;
+        const FString Name = UWorld::ConvertToPIEPackageName(Menu.GetLongPackageName(), World->GetUniqueID());
+        if (!Test->TestNull(TEXT("the temporary shell does not shadow an open map"), FindPackage(nullptr, *Name))) return false;
+        auto *Shell = CreatePackage(*Name);
+        Shell->SetPackageFlags(PKG_PlayInEditor);
+        if (!ReplaceWorld(Shell) || !CheckWorldOwners(*Test, *World, false)) return false;
+        Test->TestFalse(TEXT("travel stopped the outgoing worker"), Old.IsValid() && Old->IsSystemActive());
+        Test->TestTrue(TEXT("no campaign deadline in the menu"), Saves->GetAutosaveTimeRemaining() < 0.f);
+        Test->TestNull(TEXT("no sky state in the menu"), World->GetSubsystem<UMythicWeatherViewSubsystem>());
+        if (!ReplaceWorld(nullptr) || !InitializePlayWorld()) return false;
+        Test->TestTrue(TEXT("a new simulation is created"), Old.Get() != World->GetSubsystem<UMythicLivingWorldSubsystem>());
+        Test->TestTrue(TEXT("no time survives before the slot opens"), Clock->GetWorldTime() < SavedTime);
+        return true;
+#else
+        return false;
+#endif
+    }
+
     bool Open() {
         const auto &Settings = UMythicPersistenceSettings::Get();
         Interval = Settings.AutosaveIntervalSeconds;
@@ -129,19 +223,7 @@ private:
         Game.Reset(NewObject<UGameInstance>(GEngine));
         Game->InitializeStandalone();
         World = Game->GetWorld();
-        if (!Test->TestTrue(TEXT("standalone authority starts"), World && World->SetGameMode(FURL()))) return Close();
-        World->InitializeActorsForPlay(FURL());
-        if (!World->GetGameState<AMythicGameState>()) {
-            auto *State = World->SpawnActor<AMythicGameState>();
-            if (!Test->TestNotNull(TEXT("the authority has its Harvest coordinator"), State)) return Close();
-            World->SetGameState(State);
-        }
-        Clock = World->GetSubsystem<UMythicClockSubsystem>();
-        Saves = Game->GetSubsystem<UMythicSaveGameSubsystem>();
-        auto *Harvest = World->GetSubsystem<UMythicHarvestWorldSubsystem>();
-        if (!Test->TestTrue(TEXT("Clock, Harvest and Persistence are installed"), Clock && Saves && Harvest)) return Close();
-        // Open the real capture gate without letting GameState start a command-line deployment in this fixture.
-        Harvest->OnWorldBeginPlay(*World);
+        if (!InitializePlayWorld()) return Close();
 
         const auto *Choice = GetDefault<UMythicSessionSettings>()->Rules.Rules.FindByPredicate(
             [](const auto &Row) { return Row.Id.IsValid() && Row.bPersistsWithWorld && Row.MinValue < Row.MaxValue; });
@@ -162,7 +244,13 @@ private:
     }
 
     void VerifyRestored() const {
-        Test->TestTrue(TEXT("a real session rule changed while restoring"), bObservedRestore);
+        if (bTravel) {
+            const auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+            Test->TestTrue(TEXT("restored world owns its running worker"), Living && Living->IsSystemActive());
+            Test->TestTrue(TEXT("a new play world rebuilt its owners"), CheckWorldOwners(*Test, *World, true));
+        } else {
+            Test->TestTrue(TEXT("a real session rule changed while restoring"), bObservedRestore);
+        }
         Test->TestEqual(TEXT("a restore only verified one index"), Saves->GetCoveredDeliverySequence(*World), uint64(0));
         Test->TestEqual(TEXT("the world restores the latest saved Clock"), Clock->GetWorldTime(), SavedTime);
         Test->TestEqual(TEXT("the restored Clock receives a fresh deadline"), Saves->GetAutosaveTimeRemaining(),
@@ -186,6 +274,37 @@ private:
     }
 };
 }
+
+#if WITH_EDITOR
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNoWorldStateOnClient, "Mythic.Scope.NoWorldStateOnClient",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicNoWorldStateOnClient::RunTest(const FString &Parameters) {
+    UWorld::InitializationValues Setup;
+    Setup.CreatePhysicsScene(false).ShouldSimulatePhysics(false).EnableTraceCollision(false).CreateNavigation(false).CreateAISystem(false);
+    TArray<UWorld *> Worlds;
+    for (ENetMode Role : {NM_ListenServer, NM_Client, NM_DedicatedServer}) {
+        auto *World = UWorld::CreateWorld(EWorldType::PIE, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Setup, true);
+        if (!TestNotNull(TEXT("play world"), World)) break;
+        Worlds.Add(World);
+        World->SetPlayInEditorInitialNetMode(Role);
+        World->InitWorld(Setup);
+        TestEqual(TEXT("role at creation"), World->GetNetMode(), Role);
+        CheckWorldOwners(*this, *World, Role != NM_Client);
+        TestNotNull(TEXT("weather can arrive before the presenter"), World->GetSubsystem<UMythicWeatherViewSubsystem>());
+    }
+    for (auto *World : Worlds) World->DestroyWorld(false);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWorldTravelResets, "Mythic.Scope.TravelResets",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicWorldTravelResets::RunTest(const FString &Parameters) {
+    ADD_LATENT_AUTOMATION_COMMAND(FAuthorityCheckpointRun(this, true));
+    return true;
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCaptureBudgetTest, "Mythic.Persistence.GatherBudget",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

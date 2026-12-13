@@ -101,7 +101,7 @@ void AMythicCharacter_Player::InitializeASC() {
         auto *Game = GetGameInstance();
         const auto *Saves = Game ? Game->GetSubsystem<UMythicSaveGameSubsystem>() : nullptr;
         if (State && Saves && Saves->IsCharacterLoadedBy(State->GetPersistentCharacterId(), State)) {
-            auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+            auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
             if (Living && !Living->RestorePlayerCondition(*State)) return;
         }
         if (EntityPresentationComponent) EntityPresentationComponent->AuthorityBindAbilitySystem(ASC_Ref);

@@ -1,5 +1,6 @@
 #include "MythicSaveGameSubsystem.h"
 #include "Engine/LocalPlayer.h"
+#include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "Mythic/Subsystem/SaveSystem/MythicSaveGame.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/Paths.h"
@@ -31,7 +32,6 @@
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Serialization/MemoryReader.h"
 #include "Settings/MythicSessionSettings.h"
@@ -245,28 +245,13 @@ FString UMythicSaveGameSubsystem::SanitizeSlotName(const FString &Input) {
 void UMythicSaveGameSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
     bShuttingDown = false;
-
-    LevelAddedToWorldHandle = FWorldDelegates::LevelAddedToWorld.AddUObject(
-        this, &UMythicSaveGameSubsystem::HandleLevelAddedToWorld);
 }
 
 void UMythicSaveGameSubsystem::Deinitialize() {
     bShuttingDown = true;
     if (UWorld *World = AuthorityWorld.Get()) EndAuthorityWorld(*World);
     DrainCaptures(true);
-    FWorldDelegates::LevelAddedToWorld.Remove(LevelAddedToWorldHandle);
-    LevelAddedToWorldHandle.Reset();
-    DeferredPlacedActorRestores.Empty();
-
     Super::Deinitialize();
-}
-
-void UMythicSaveGameSubsystem::HandleLevelAddedToWorld(ULevel *Level, UWorld *World) {
-    if (DeferredPlacedActorRestores.IsEmpty() || !Level || World != GetWorld()) {
-        return;
-    }
-
-    FSerializedWorldActorHelper::RestoreDeferredPlacedActors(Level, DeferredPlacedActorRestores);
 }
 
 bool UMythicSaveGameSubsystem::WriteSlot(UMythicSaveGame &Save, const FString &Slot) {
@@ -794,7 +779,7 @@ void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, 
 
     // Character grants, gear and identity must exist before GAS can resume this world's stamped gauges and effects.
     if (auto *Player = FSerializedCharacterData::ResolveCharacterPlayer(TargetActor)) {
-        auto *Living = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Player->GetWorld());
         if (Living && !Living->RestorePlayerCondition(*Player)) {
             FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
             return;
@@ -892,7 +877,7 @@ void UMythicSaveGameSubsystem::ReleaseCharacter(const FString &CharacterID, cons
     const FString SafeSlotName = SanitizeSlotName(CharacterID);
     const auto *State = FSerializedCharacterData::ResolveCharacterPlayer(Player);
     if (State && CharacterSlotClaims.IsLoadedBy(SafeSlotName, State)) {
-        auto *Living = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(State->GetWorld());
         if (Living && Living->DetachPlayerCondition(*State) && State->GetWorld() == AuthorityWorld.Get()) bPendingDeparture = true;
     }
     CharacterSlotClaims.Release(SafeSlotName, State);
@@ -1115,12 +1100,26 @@ void UMythicSaveGameSubsystem::ReadWorldCheckpoint(const FString &Slot, uint64 S
     ReadSlotAsync(bBackup ? CheckpointSlot(Slot, 0) : Slot, IndexRead);
 }
 
-void UMythicSaveGameSubsystem::BeginAuthorityWorld(UWorld &World, const FString &Slot) {
-    if (&World != GetWorld() || World.GetNetMode() == NM_Client || Slot.IsEmpty() || IsCheckpointFilename(Slot)) return;
+void UMythicSaveGameSubsystem::FinishStartup(const FString &Slot, bool bSuccess) {
+    if (Slot != AuthoritySlot || !StartupComplete.IsBound()) return;
+    auto Ready = MoveTemp(StartupComplete);
+    StartupComplete.Unbind();
+    Ready.ExecuteIfBound(bSuccess);
+}
+
+void UMythicSaveGameSubsystem::BeginAuthorityWorld(UWorld &World, const FString &Slot, FMythicWorldReady Ready) {
+    if (bShuttingDown || &World != GetWorld() || World.GetNetMode() == NM_Client || Slot.IsEmpty() || IsCheckpointFilename(Slot)) {
+        Ready.ExecuteIfBound(false);
+        return;
+    }
     if (UWorld *Previous = AuthorityWorld.Get()) {
-        if (Previous == &World) return;
+        if (Previous == &World) {
+            Ready.ExecuteIfBound(bAuthorityReady && AuthoritySlot == Slot);
+            return;
+        }
         EndAuthorityWorld(*Previous);
     }
+    StartupComplete = MoveTemp(Ready);
     AuthorityWorld = &World;
     AuthoritySlot = SanitizeSlotName(Slot);
     // An outgoing map may still be sealing the first snapshot of this deployment.
@@ -1128,6 +1127,7 @@ void UMythicSaveGameSubsystem::BeginAuthorityWorld(UWorld &World, const FString 
         LoadWorld(AuthoritySlot);
     } else {
         bAuthorityReady = true;
+        FinishStartup(AuthoritySlot, true);
         ArmAutosave();
     }
 }
@@ -1143,6 +1143,7 @@ void UMythicSaveGameSubsystem::EndAuthorityWorld(UWorld &World) {
     }
     if (AuthorityWorld.Get() == &World) {
         CancelAutosave();
+        StartupComplete.Unbind();
         AuthorityWorld.Reset();
         AuthoritySlot.Reset();
         History = {};
@@ -1309,37 +1310,29 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
         return;
     }
 
-    if (!FSerializedWorldActorHelper::SerializeAll(World,
-                                                   DeferredPlacedActorRestores,
+    const auto *Scope = World->GetSubsystem<UMythicWorldSaveSubsystem>();
+    if (!Scope || !FSerializedWorldActorHelper::SerializeAll(World,
+                                                   Scope->DeferredPlacedActorRestores,
                                                    WorldData.SavedActors)) {
         UE_LOG(MythSaveLoad, Error,
                TEXT("SaveWorld: saved world actor capture failed"));
         return;
     }
 
-    auto *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *LivingWorld = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     Living = LivingWorld ? LivingWorld->CaptureLivingWorld() : nullptr;
     if (!Living) {
         UE_LOG(MythSaveLoad, Error, TEXT("SaveWorld: Living World capture failed"));
         return;
     }
 
-    if (const UMythicPOIDiscoverySubsystem *POI = GetGameInstance()->GetSubsystem<UMythicPOIDiscoverySubsystem>()) {
-        TArray<TPair<int32, FMythicPOIRegistryEntry>> Entries;
-        POI->GetUnlockedPOIsForSave(Entries);
-        WorldData.UnlockedPOIs.Reset();
-        WorldData.UnlockedPOIs.Reserve(Entries.Num());
-        for (const TPair<int32, FMythicPOIRegistryEntry> &Pair : Entries) {
-            FSerializedPOIUnlock Row;
-            Row.POIId = Pair.Key;
-            Row.Anchor = Pair.Value.Anchor;
-            Row.POITag = Pair.Value.Tag;
-            Row.DisplayName = Pair.Value.Name;
-            Row.Radius = Pair.Value.Radius;
-            WorldData.UnlockedPOIs.Add(MoveTemp(Row));
-        }
+    const auto *POI = World->GetSubsystem<UMythicPOIDiscoverySubsystem>();
+    if (!POI) {
+        OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
+        return;
     }
-    if (const UMythicDiggingSubsystem *Digging = GetGameInstance()->GetSubsystem<UMythicDiggingSubsystem>()) {
+    WorldData.UnlockedPOIs = POI->GetUnlockedPOIsForSave();
+    if (const UMythicDiggingSubsystem *Digging = World->GetSubsystem<UMythicDiggingSubsystem>()) {
         Digging->GetConsumedSiteIds(WorldData.ConsumedDigSiteIds);
     }
     if (const UWorld *FlagWorld = GetWorld()) {
@@ -1380,6 +1373,7 @@ void UMythicSaveGameSubsystem::LoadWorld(const FString &SlotName) {
 
 void UMythicSaveGameSubsystem::StartWorldRead(const FString &SafeSlotName) {
     if (!WorldSlotExists(SafeSlotName)) {
+        FinishStartup(SafeSlotName, false);
         if (!AutosaveHandle) ArmAutosave();
         UE_LOG(MythSaveLoad, Warning, TEXT("LoadWorld: Slot %s does not exist"), *SafeSlotName);
         OnSaveGameActionFinished.Broadcast(SafeSlotName, false);
@@ -1399,6 +1393,7 @@ void UMythicSaveGameSubsystem::StartWorldRead(const FString &SafeSlotName) {
     FName HarvestDiagnostic;
     if (!HarvestWorld
         || !HarvestWorld->BeginSaveRestore(HarvestDiagnostic)) {
+        FinishStartup(SafeSlotName, false);
         if (!AutosaveHandle) ArmAutosave();
         UE_LOG(MythSaveLoad, Error,
                TEXT("LoadWorld: could not gate harvest state (%s)"),
@@ -1426,6 +1421,7 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
         if (IsCurrentRestore(Sequence)) {
             PendingWorldLoadSlots.Remove(SlotName);
             RestoringWorld.Reset();
+            FinishStartup(SlotName, bInstalled);
             ArmAutosave();
             CheckpointDepartures();
             OnSaveGameActionFinished.Broadcast(SlotName, bInstalled);
@@ -1515,6 +1511,13 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
                    *HarvestDiagnostic.ToString());
             return;
         }
+        auto *POI = World->GetSubsystem<UMythicPOIDiscoverySubsystem>();
+        FMythicPOIRegistry SavedPOIs;
+        if (!POI || !SavedPOIs.Load(Data.UnlockedPOIs)) {
+            UE_LOG(MythSaveLoad, Error, TEXT("World restore rejected invalid landmark discoveries or a missing authority"));
+            return;
+        }
+
         FSerializedWorldActorHelper ActorRestore;
         if (!ActorRestore.PreflightDeserialize(
                 World, Data.SavedActors, HarvestDiagnostic)) {
@@ -1523,8 +1526,9 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
                    *HarvestDiagnostic.ToString());
             return;
         }
-        UMythicLivingWorldSubsystem *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
-        auto LivingFrame = LivingWorld ? LivingWorld->PrepareLivingWorld(Data.LivingWorldBlob, HarvestDiagnostic) : nullptr;
+        UMythicLivingWorldSubsystem *LivingWorld = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto *Scope = World->GetSubsystem<UMythicWorldSaveSubsystem>();
+        auto LivingFrame = Scope && LivingWorld ? LivingWorld->PrepareLivingWorld(Data.LivingWorldBlob, HarvestDiagnostic) : nullptr;
         if (!LivingFrame) {
             UE_LOG(MythSaveLoad, Error,
                    TEXT("AsyncWorldLoadFinished: living world preflight failed (%s)"),
@@ -1555,7 +1559,7 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
                    *HarvestDiagnostic.ToString());
         }
 
-        if (!ActorRestore.DeserializeAll(DeferredPlacedActorRestores)) {
+        if (!ActorRestore.DeserializeAll(Scope->DeferredPlacedActorRestores)) {
             UE_LOG(MythSaveLoad, Fatal,
                    TEXT("AsyncWorldLoadFinished: a preflighted saved world actor domain failed installation"));
         }
@@ -1565,15 +1569,11 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
                    TEXT("AsyncWorldLoadFinished: a preflighted living world failed installation"));
         }
 
-        if (Data.UnlockedPOIs.Num() > 0) {
-            if (UMythicPOIDiscoverySubsystem *POI = GetGameInstance()->GetSubsystem<UMythicPOIDiscoverySubsystem>()) {
-                for (const FSerializedPOIUnlock &Row : Data.UnlockedPOIs) {
-                    POI->ServerUnlockPOI(Row.POIId, Row.Anchor, Row.POITag, Row.DisplayName, Row.Radius);
-                }
-            }
+        if (!POI->Restore(MoveTemp(SavedPOIs))) {
+            UE_LOG(MythSaveLoad, Fatal, TEXT("World restore could not publish preflighted landmark discoveries"));
         }
         if (Data.ConsumedDigSiteIds.Num() > 0) {
-            if (UMythicDiggingSubsystem *Digging = GetGameInstance()->GetSubsystem<UMythicDiggingSubsystem>()) {
+            if (UMythicDiggingSubsystem *Digging = World->GetSubsystem<UMythicDiggingSubsystem>()) {
                 Digging->LoadConsumedSiteIds(Data.ConsumedDigSiteIds);
             }
         }

@@ -1,65 +1,43 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/GameInstanceSubsystem.h"
-#include "GameplayTagContainer.h"
-#include "Containers/Map.h"
-#include "Containers/Set.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
+#include "Subsystem/SaveSystem/World/SavedWorldFlags.h"
 #include "MythicPOIDiscoverySubsystem.generated.h"
 
-struct FMythicPOIProxyItem;
 class AMythicPOIReplicator;
 class APawn;
 
-DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnPOIsChanged);
+class FMythicPOIRegistry {
+public:
+    bool Load(TConstArrayView<FSerializedPOIUnlock> Saved);
 
-struct FMythicPOIRegistryEntry {
-    FVector Anchor = FVector::ZeroVector;
-    FGameplayTag Tag;
-    FText Name;
-    float Radius = 0.0f;
+private:
+    friend class UMythicPOIDiscoverySubsystem;
+
+    bool Add(FSerializedPOIUnlock Row);
+
+    TArray<FSerializedPOIUnlock> Rows;
+    TMap<int32, int32> IndexById;
 };
 
 UCLASS()
-class MYTHIC_API UMythicPOIDiscoverySubsystem : public UGameInstanceSubsystem {
+class MYTHIC_API UMythicPOIDiscoverySubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
-    virtual void Deinitialize() override;
-
-    void ServerUnlockPOI(int32 Id, FVector Anchor, FGameplayTag Tag, FText Name, float Radius = 0.0f);
-
-    bool IsPOIUnlocked(int32 Id) const { return UnlockedPOIs.Contains(Id); }
-
-    TArray<int32> GetUnlockedIds() const { return UnlockedPOIs.Array(); }
-
+    bool ServerUnlockPOI(int32 Id, const FVector &Anchor, FGameplayTag Tag, const FText &Name, float Radius);
+    bool IsPOIUnlocked(int32 Id) const { return Registry.IndexById.Contains(Id); }
     bool ResolvePOIAnchor(int32 Id, FVector &OutAnchor) const;
-
     int32 ResolveCurrentPOI(const FVector &Location) const;
-
     void ServerFastTravelToPOI(APawn *TravelingPawn, int32 DestPOIId);
 
-    // ── CLIENT ──
-    /** Fired when the replicated POI set changes (client). UMG compass / war-map bind this. */
-    UPROPERTY(BlueprintAssignable, Category = "POI")
-    FMythicOnPOIsChanged OnPOIsChanged;
-
-    void RegisterClientReplicator(AMythicPOIReplicator *InReplicator);
-
-    void NotifyPOIsChanged() { OnPOIsChanged.Broadcast(); }
-
-    void GetReplicatedPOIs(TArray<FMythicPOIProxyItem> &Out) const;
-
-    void GetUnlockedPOIsForSave(TArray<TPair<int32, FMythicPOIRegistryEntry>> &Out) const;
+    const TArray<FSerializedPOIUnlock> &GetUnlockedPOIsForSave() const { return Registry.Rows; }
+    bool Restore(FMythicPOIRegistry &&Loaded);
 
 private:
-    void EnsureReplicator();
+    bool EnsureReplicator();
 
-    TSet<int32> UnlockedPOIs;
-
-    TMap<int32, FMythicPOIRegistryEntry> Registry;
-
-    UPROPERTY()
-    TObjectPtr<AMythicPOIReplicator> Replicator;
+    FMythicPOIRegistry Registry;
+    TWeakObjectPtr<AMythicPOIReplicator> Replicator;
 };

@@ -83,12 +83,10 @@ bool UMythicDialogueComponent::TryStartDialogue(AActor *NPC) {
     const UMythicCognitiveBrainComponent *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>();
     if (Brain) {
         RoleTag = Brain->GetRole();
-        if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-            if (const UMythicLivingWorldSubsystem *LW = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-                FMythicFactionData FactionData;
-                if (LW->GetFactionDatabase() && LW->GetFactionDatabase()->GetFaction(Brain->GetFaction(), FactionData)) {
-                    FactionTag = FactionData.FactionTag;
-                }
+        if (const UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
+            FMythicFactionData FactionData;
+            if (LW->GetFactionDatabase() && LW->GetFactionDatabase()->GetFaction(Brain->GetFaction(), FactionData)) {
+                FactionTag = FactionData.FactionTag;
             }
         }
     }

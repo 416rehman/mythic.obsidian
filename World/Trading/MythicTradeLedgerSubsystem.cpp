@@ -19,7 +19,6 @@
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "GameFramework/Pawn.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Mythic.h"
 
@@ -40,11 +39,9 @@ void UMythicTradeLedgerSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     if (!IsAuthority()) {
         return;
     }
-    if (UGameInstance *GI = InWorld.GetGameInstance()) {
-        if (UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            LivingWorld = LWS;
-            CommitHandle = LWS->OnWorldSimCommitted.AddUObject(this, &UMythicTradeLedgerSubsystem::HandleWorldSimCommitted);
-        }
+    if (UMythicLivingWorldSubsystem *LWS = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>()) {
+        LivingWorld = LWS;
+        CommitHandle = LWS->OnWorldSimCommitted.AddUObject(this, &UMythicTradeLedgerSubsystem::HandleWorldSimCommitted);
     }
     UE_LOG(Myth, Log, TEXT("TradeLedger: subsystem live (trading enabled)"));
 }
@@ -173,11 +170,8 @@ bool UMythicTradeLedgerSubsystem::GetLedgerViewForPlayer(int32 SettlementId, AMy
     bool bPOIUnlocked = false;
     FVector Anchor;
     if (ResolveSettlementAnchor(SettlementId, Anchor)) {
-        if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-            if (const UMythicPOIDiscoverySubsystem *POI = GI->GetSubsystem<UMythicPOIDiscoverySubsystem>()) {
-                const int32 POIId = POI->ResolveCurrentPOI(Anchor);
-                bPOIUnlocked = POIId != INDEX_NONE && POI->IsPOIUnlocked(POIId);
-            }
+        if (const auto *POI = GetWorld()->GetSubsystem<UMythicPOIDiscoverySubsystem>()) {
+            bPOIUnlocked = POI->ResolveCurrentPOI(Anchor) != INDEX_NONE;
         }
     }
 

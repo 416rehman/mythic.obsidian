@@ -1,5 +1,6 @@
 
 #include "MythicVendor.h"
+#include "Engine/World.h"
 
 #include "Mythic.h"
 #include "Engine/GameInstance.h"
@@ -62,8 +63,7 @@ UItemDefinition *AMythicVendor::ResolveCurrencyItemDefinition() const {
 
 void AMythicVendor::BeginPlay() {
     if (VendorFactionTag.IsValid()) {
-        const UGameInstance *GI = GetGameInstance();
-        const UMythicLivingWorldSubsystem *LW = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+        const UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
         const UMythicFactionDatabase *DB = LW ? LW->GetFactionDatabase() : nullptr;
         if (DB) {
             const FMythicFactionId Resolved = DB->FindFactionId(VendorFactionTag);
@@ -257,8 +257,7 @@ float AMythicVendor::ResolveScarcityMultiplier(const UItemDefinition *Def) const
         return 1.0f;
     }
 
-    const UGameInstance *GI = GetGameInstance();
-    const UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     const UMythicFactionDatabase *FDB = LWS ? LWS->GetFactionDatabase() : nullptr;
     if (!FDB) {
         return 1.0f;
@@ -369,8 +368,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteBuy(AMythicPlayerController *Buyer
         return Reject;
     }
 
-    UGameInstance *GI = GetGameInstance();
-    UMythicLootManagerSubsystem *Loot = GI ? GI->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr;
+    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     if (!Loot) {
         return Reject;
     }
@@ -480,8 +478,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteSell(AMythicPlayerController *Sell
         Plan.TotalPrice = ApplyContrabandPremium(Plan.TotalPrice, ContrabandPremium);
     }
 
-    UGameInstance *GI = GetGameInstance();
-    UMythicLootManagerSubsystem *Loot = GI ? GI->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr;
+    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     if (!Loot) {
         return Reject;
     }
@@ -568,7 +565,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteDelivery(AMythicPlayerController *
     Deliverer->GrantCurrencyOfDefinition(CurrencyDef, Payout);
     GrantTradingXp(Deliverer, Payout);
 
-    if (UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+    if (UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
         const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
         const float PerUnit = Dev ? Dev->Trading.DeliveryUnitsToReservePerUnit : 1.0f;
         LWS->EnqueuePlayerResourceDelta(VendorFaction, ReserveAxis, PerUnit * static_cast<float>(Units));

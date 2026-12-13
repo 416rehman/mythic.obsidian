@@ -6,6 +6,10 @@
 #include "GameFramework/Info.h"
 #include "MythicPOIReplicator.generated.h"
 
+class AGameStateBase;
+class AMythicGameState;
+class AMythicPOIReplicator;
+struct FSerializedPOIUnlock;
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicPOIProxyItem : public FFastArraySerializerItem {
@@ -26,10 +30,6 @@ struct MYTHIC_API FMythicPOIProxyItem : public FFastArraySerializerItem {
     // Player-facing name ("Sunken Temple") for the discovery toast / map label.
     UPROPERTY(BlueprintReadOnly, Category = "POI")
     FText DisplayName;
-
-    void PostReplicatedAdd(const struct FMythicPOIProxyArray &InArraySerializer);
-    void PostReplicatedChange(const struct FMythicPOIProxyArray &InArraySerializer);
-    void PreReplicatedRemove(const struct FMythicPOIProxyArray &InArraySerializer);
 };
 
 USTRUCT()
@@ -39,7 +39,8 @@ struct MYTHIC_API FMythicPOIProxyArray : public FFastArraySerializer {
     UPROPERTY()
     TArray<FMythicPOIProxyItem> Items;
 
-    class AMythicPOIReplicator *OwnerReplicator = nullptr;
+    TWeakObjectPtr<AMythicPOIReplicator> OwnerReplicator;
+    void PostReplicatedReceive(const FFastArraySerializer::FPostReplicatedReceiveParameters &Parameters);
 
     bool NetDeltaSerialize(FNetDeltaSerializeInfo &DeltaParms) {
         return FFastArraySerializer::FastArrayDeltaSerialize<FMythicPOIProxyItem, FMythicPOIProxyArray>(Items, DeltaParms, *this);
@@ -63,15 +64,20 @@ public:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
-    UPROPERTY(Replicated)
-    FMythicPOIProxyArray POIProxies;
-
-    void ServerAddPOI(int32 POIId, const FVector &Anchor, const FGameplayTag &POITag, const FText &DisplayName);
-
-    const TArray<FMythicPOIProxyItem> &GetAllPOIs() const { return POIProxies.Items; }
-
-    void NotifyClientPOIsChanged();
+    static const AMythicPOIReplicator *ForWorld(const UWorld *World);
+    TConstArrayView<FMythicPOIProxyItem> GetAllPOIs() const { return POIProxies.Items; }
 
 private:
-    TWeakObjectPtr<class UMythicPOIDiscoverySubsystem> ClientSubsystem;
+    friend class UMythicPOIDiscoverySubsystem;
+    friend struct FMythicPOIProxyArray;
+
+    void SetGameState(AGameStateBase *NewState);
+    void NotifyChanged() const;
+    void AddProjection(const FSerializedPOIUnlock &Row);
+    void ReplaceProjection(TConstArrayView<FSerializedPOIUnlock> Rows);
+
+    TWeakObjectPtr<AMythicGameState> BoundState;
+
+    UPROPERTY(Replicated)
+    FMythicPOIProxyArray POIProxies;
 };

@@ -193,10 +193,8 @@ void AMythicFarmPlot::SampleMoisture(double Now) {
 
     bool bCovered = UMythicInfluenceSourceComponent::GetTotalInfluenceAt(GetWorld(), GetActorLocation(), TAG_Influence_Irrigation) > 0.0f;
     if (!bCovered && FarmingConfig.bRainRefillsMoisture) {
-        if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-            if (UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-                bCovered = Env->MatchesWeather(Environment_Weather_Rain);
-            }
+        if (UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(GetWorld())) {
+            bCovered = Env->MatchesWeather(Environment_Weather_Rain);
         }
     }
 
@@ -260,10 +258,8 @@ bool AMythicFarmPlot::ServerTryPlant(AActor *Interactor) {
     }
 
     FGameplayTag SeasonTag;
-    if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-        if (UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-            SeasonTag = Env->GetSeasonTag();
-        }
+    if (UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(GetWorld())) {
+        SeasonTag = Env->GetSeasonTag();
     }
     if (!FMythicFarmingRules::CanPlantInSeason(Crop->AllowedSeasonTags, SeasonTag)) {
         UE_LOG(Myth, Log, TEXT("AMythicFarmPlot: %s is out of season (%s)"), *GetNameSafe(Crop), *SeasonTag.ToString());
@@ -312,10 +308,8 @@ bool AMythicFarmPlot::ServerTryHarvest(AActor *Interactor) {
 
     const float Pollination = UMythicInfluenceSourceComponent::GetTotalInfluenceAt(GetWorld(), PlotLoc, TAG_Influence_Pollination);
     FGameplayTag SeasonTag;
-    if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-        if (UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-            SeasonTag = Env->GetSeasonTag();
-        }
+    if (UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(GetWorld())) {
+        SeasonTag = Env->GetSeasonTag();
     }
     FMythicCropQualityInputs QualityIn;
     QualityIn.WetUptimeFraction = FMythicFarmingRules::WetUptimeFraction(WetUptimeSeconds, GrowTimeSeconds);

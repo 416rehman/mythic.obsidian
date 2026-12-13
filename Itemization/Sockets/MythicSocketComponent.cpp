@@ -1,6 +1,6 @@
 #include "Itemization/Sockets/MythicSocketComponent.h"
+#include "Engine/World.h"
 
-#include "Engine/GameInstance.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
@@ -131,8 +131,7 @@ void UMythicSocketComponent::ServerUnsocketGem_Implementation(UMythicItemInstanc
             return;
         }
         const UWorld *World = GetWorld();
-        UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-        UMythicLootManagerSubsystem *Loot = GI ? GI->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr;
+        UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(World);
         if (!Loot) {
             UE_LOG(Myth, Warning, TEXT("SocketComponent::Unsocket: LootManager unavailable; gem discarded."));
             return;

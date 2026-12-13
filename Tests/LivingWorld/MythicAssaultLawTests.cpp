@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -101,7 +102,7 @@ struct FAssaultLawFixture {
             return false;
         }
         World->InitializeActorsForPlay(FURL());
-        Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+        Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
         Clock = World->GetSubsystem<UMythicClockSubsystem>();
         Law = World->GetSubsystem<UMythicFactionLawSubsystem>();
         Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();

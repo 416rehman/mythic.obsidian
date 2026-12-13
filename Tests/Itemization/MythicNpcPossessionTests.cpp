@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -238,7 +239,7 @@ bool RunAuthority(UWorld &World, APlayerController &Observer) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcPossessionQA);
     const double Started = FPlatformTime::Seconds();
     auto *Game = World.GetGameInstance();
-    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     auto *Player = Cast<AMythicPlayerController>(&Observer);
     if (!Player || !Player->HasAuthority() || !Player->GetPawn() || !Registry) return false;
@@ -314,7 +315,7 @@ bool RunAuthority(UWorld &World, APlayerController &Observer) {
 
 void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     auto *World = Game.GetWorld();
-    auto *Living = Game.GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = Game.GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     if (!Test.TestTrue(TEXT("shipped authority world"), World && Registry && Living->GetTerritoryGrid()
         && World->SetGameMode(FURL()))) return;

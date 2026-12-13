@@ -3,7 +3,6 @@
 
 #include "MythicGrave.h"
 #include "Engine/World.h"
-#include "Engine/GameInstance.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
 #include "Misc/FileHelper.h"
@@ -18,20 +17,10 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogMythCemetery, Log, All);
 
-bool UMythicCemeterySubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    if (!World) {
-        return false;
-    }
-    return World->GetNetMode() != NM_Client;
-}
-
 void UMythicCemeterySubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
 
-    if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-        LivingWorldSubsystem = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-    }
+    LivingWorldSubsystem = Collection.InitializeDependency<UMythicLivingWorldSubsystem>();
 
     GraveClass = AMythicGrave::StaticClass();
 

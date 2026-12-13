@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -28,9 +29,9 @@ bool FMythicChronicleRestoreTest::RunTest(const FString &Parameters) {
         return false;
     }
     World->InitializeActorsForPlay(FURL());
-    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
-    auto *Chronicle = Game->GetSubsystem<UMythicWorldChronicleSubsystem>();
+    auto *Chronicle = Game->GetWorld()->GetSubsystem<UMythicWorldChronicleSubsystem>();
     if (!TestTrue(TEXT("the authority has Clock, Chronicle and World Record"),
                   Clock && Chronicle && Living && Living->IsSystemActive() && Living->GetCausalFabric())) {
         return false;

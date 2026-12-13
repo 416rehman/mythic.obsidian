@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 #include "Misc/ScopeExit.h"
 #include "Mass/Processors/ScheduleTransitionProcessor.h"
 #include "Mass/Processors/ActorSpawnProcessor.h"
@@ -52,7 +53,7 @@ bool FMythicBodyReleaseReturnTest::RunTest(const FString&) {
     UWorld* World = Game->GetWorld();
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
-    auto* Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!Living || !Living->IsSystemActive() || !Mass) return false;
     auto& Manager = Mass->GetMutableEntityManager();
@@ -103,7 +104,7 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
         return false;
     }
     World->InitializeActorsForPlay(FURL());
-    auto* Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!TestTrue(TEXT("Authoritative schedule world is active"), Living && Living->IsSystemActive() && Mass)) {
         return false;
@@ -278,7 +279,7 @@ bool FMythicRetainedHumanoidTest::RunTest(const FString&) {
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
     auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
-    auto* Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
     auto* Public = World->GetSubsystem<UMythicEntityPresentationRegistry>();
     if (!Interest || !Mass || !Public || !Living || !Living->IsSystemActive()) return false;
@@ -383,7 +384,7 @@ bool FMythicTravelerArrivalTest::RunTest(const FString&) {
     UWorld* World = Game->GetWorld();
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
-    auto* Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     auto* Registry = Living->GetPersistentNPCRegistry();
     const UScriptStruct* Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicScheduleFragment::StaticStruct(),
@@ -445,7 +446,7 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     UWorld* World = Game->GetWorld();
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
-    auto* Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Registry = Living->GetDesignerSpawnerRegistry();
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     const FName Key(TEXT("RestoreTest"));

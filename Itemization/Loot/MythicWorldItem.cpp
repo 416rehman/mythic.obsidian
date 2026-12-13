@@ -1,11 +1,11 @@
 
 
 #include "MythicWorldItem.h"
+#include "Engine/World.h"
 
 #include "Mythic.h"
 #include "NavigationSystem.h"
 #include "Components/StaticMeshComponent.h"
-#include "Engine/GameInstance.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -249,7 +249,7 @@ bool AMythicWorldItem::ExecuteContextAction_Implementation(
         return Result == EMythicInventoryActionResult::Succeeded;
     }
 
-    UMythicLootManagerSubsystem *Loot = UGameInstance::GetSubsystem<UMythicLootManagerSubsystem>(GetGameInstance());
+    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     if (!Loot || !Loot->DestroyWorldItem(this, RequestingController)) {
         return false;
     }
@@ -371,7 +371,7 @@ void AMythicWorldItem::SetTargetRecipient(AController *NewTargetRecipient) {
     if (!HasAuthority() || GetNetMode() == NM_Client || IsPossessionProjection()) return;
     if (NewTargetRecipient) {
         const auto Id = RecipientIdentity(NewTargetRecipient);
-        auto *Loot = UGameInstance::GetSubsystem<UMythicLootManagerSubsystem>(GetGameInstance());
+        auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
         if (!Loot || !Id.IsValid() || NewTargetRecipient->GetWorld() != GetWorld()) return;
         if (Id != RecipientId) {
             const double Duration = GetDefault<UMythicLootSettings>()->PrivateDropSeconds;
@@ -486,7 +486,7 @@ bool AMythicWorldItem::CommitStagedRestore(UMythicItemInstance *StagedItem, cons
     AController *Controller = nullptr;
     UMythicLootManagerSubsystem *Loot = nullptr;
     if (Recipient.IsValid()) {
-        Loot = UGameInstance::GetSubsystem<UMythicLootManagerSubsystem>(GetGameInstance());
+        Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
         if (!Loot) return false;
         for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It) {
             if (RecipientIdentity(It->Get()) == Recipient) {

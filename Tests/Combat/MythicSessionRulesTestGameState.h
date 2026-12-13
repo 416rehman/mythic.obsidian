@@ -1,39 +1,41 @@
 #pragma once
 
+#if WITH_DEV_AUTOMATION_TESTS
+
 #include "CoreMinimal.h"
 #include "Engine/World.h"
-#include "GameplayTagContainer.h"
+#include "GameFramework/GameModeBase.h"
+#include "GameMapsSettings.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Settings/MythicSessionSettings.h"
-#include "MythicSessionRulesTestGameState.generated.h"
 
-/** Concrete fixture for the abstract production GameState, so every resolver in a test world reads a live rule table. */
-UCLASS()
-class AMythicSessionRulesTestGameState : public AMythicGameState {
-    GENERATED_BODY()
+namespace MythicSessionFixture {
+inline const AGameModeBase *GameModeDefaults() {
+    const UClass *Mode = LoadClass<AGameModeBase>(nullptr, *UGameMapsSettings::GetGlobalDefaultGameMode());
+    return Mode ? Mode->GetDefaultObject<AGameModeBase>() : nullptr;
+}
 
-public:
-    /** Spawns the fixture and installs it as the world's GameState; a standalone test world never does this itself. */
-    static AMythicSessionRulesTestGameState *Install(UWorld *World) {
-        AMythicSessionRulesTestGameState *GameState =
-            World ? World->SpawnActor<AMythicSessionRulesTestGameState>() : nullptr;
-        if (GameState) {
-            World->SetGameState(GameState);
-        }
-        return GameState;
-    }
+inline AMythicGameState *Install(UWorld *World) {
+    if (!World) return nullptr;
+    const auto *Mode = GameModeDefaults();
+    UClass *StateClass = Mode ? Mode->GameStateClass.Get() : nullptr;
+    if (!StateClass || !StateClass->IsChildOf(AMythicGameState::StaticClass())) return nullptr;
 
-    /** Authority write through the production setter. True when the installed table now reads the clamped value. */
-    static bool SetRule(UWorld *World, const FGameplayTag &Rule, float Value) {
-        AMythicSessionRulesTestGameState *GameState =
-            World ? World->GetGameState<AMythicSessionRulesTestGameState>() : nullptr;
-        const FMythicSessionRuleDefinition *Def =
-            FMythicSessionRules::FindDefinition(GetDefault<UMythicSessionSettings>()->Rules, Rule);
-        if (!GameState || !Def) {
-            return false;
-        }
-        GameState->AuthoritySetSessionRule(Rule, Value, nullptr);
-        return FMath::IsNearlyEqual(GameState->GetSessionRule(Rule),
-                                    FMythicSessionRules::ClampToDefinition(*Def, Value));
-    }
-};
+    // PostInitializeComponents installs the GameState and applies its authored world-tier effect.
+    // RPCs also need initialized actors, even in a standalone world without BeginPlay.
+    if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
+    if (!World->AreActorsInitialized()) return nullptr;
+    auto *State = World->SpawnActor<AMythicGameState>(StateClass, FTransform::Identity);
+    return World->GetGameState() == State ? State : nullptr;
+}
+
+inline bool SetRule(UWorld *World, const FGameplayTag &Rule, float Value) {
+    auto *State = World ? World->GetGameState<AMythicGameState>() : nullptr;
+    const auto *Def = FMythicSessionRules::FindDefinition(GetDefault<UMythicSessionSettings>()->Rules, Rule);
+    if (!State || !Def) return false;
+    State->AuthoritySetSessionRule(Rule, Value, nullptr);
+    return FMath::IsNearlyEqual(State->GetSessionRule(Rule), FMythicSessionRules::ClampToDefinition(*Def, Value));
+}
+}
+
+#endif

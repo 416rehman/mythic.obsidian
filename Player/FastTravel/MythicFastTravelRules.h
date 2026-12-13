@@ -4,11 +4,13 @@
 #include "Containers/Set.h"
 
 namespace MythicFastTravel {
-    inline bool CanFastTravelTo(const TSet<int32> &Unlocked, int32 DestId, bool bBlocked) {
+    template <typename TUnlocked>
+    inline bool CanFastTravelTo(const TUnlocked &Unlocked, int32 DestId, bool bBlocked) {
         return DestId != INDEX_NONE && !bBlocked && Unlocked.Contains(DestId);
     }
 
-    inline bool CanFastTravelBetween(const TSet<int32> &Unlocked, int32 SourceId, int32 DestId, bool bBlocked) {
+    template <typename TUnlocked>
+    inline bool CanFastTravelBetween(const TUnlocked &Unlocked, int32 SourceId, int32 DestId, bool bBlocked) {
         return CanFastTravelTo(Unlocked, DestId, bBlocked) && SourceId != INDEX_NONE && Unlocked.Contains(SourceId);
     }
 

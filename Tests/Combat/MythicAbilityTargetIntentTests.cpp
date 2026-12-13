@@ -34,8 +34,8 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     auto* World=Game->GetWorld();
     // Two party-less players are hostile only under the live PvP rule, so the world carries a real rule table.
-    if (!TestNotNull(TEXT("the session-rules GameState installs"),AMythicSessionRulesTestGameState::Install(World))) return false;
-    TestTrue(TEXT("PvP turns on"),AMythicSessionRulesTestGameState::SetRule(World,SESSION_RULE_PVP,1));
+    if (!TestNotNull(TEXT("the session-rules GameState installs"),MythicSessionFixture::Install(World))) return false;
+    TestTrue(TEXT("PvP turns on"),MythicSessionFixture::SetRule(World,SESSION_RULE_PVP,1));
     auto MakePlayer=[&]() {
         auto* Player=World->SpawnActor<AMythicPlayerState>(); InitializeAbilityTestPlayer(Player);
         return InitializeAbilityTestAvatar(Player);

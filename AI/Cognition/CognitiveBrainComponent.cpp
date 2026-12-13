@@ -34,7 +34,6 @@
 #include "Async/ParallelFor.h"
 #include "MassSimulationSubsystem.h"
 #include "ProfilingDebugging/CountersTrace.h"
-#include "Engine/GameInstance.h"
 
 DEFINE_LOG_CATEGORY(LogMythCognition);
 
@@ -342,8 +341,7 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     }
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCognition_Batch);
     const auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
-    const auto *Game = World->GetGameInstance();
-    const auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (!Mass || !Living || !Living->IsSystemActive()) {
         return;
     }
@@ -488,12 +486,10 @@ void UMythicCognitiveBrainComponent::BeginPlay() {
         return;
     }
     Decisions = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
-    if (UGameInstance *GI = GetWorld()->GetGameInstance()) {
-        if (UMythicLivingWorldSubsystem *LW = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            FactionDB = LW->GetFactionDatabase();
-            SocialGraph = LW->GetSocialGraph();
-            Settings = LW->GetSettings();
-        }
+    if (UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
+        FactionDB = LW->GetFactionDatabase();
+        SocialGraph = LW->GetSocialGraph();
+        Settings = LW->GetSettings();
     }
 
     if (!Decisions || !FactionDB || !Settings) {
@@ -535,10 +531,8 @@ void UMythicCognitiveBrainComponent::ResetForReuse() {
 void UMythicCognitiveBrainComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     StopThinking();
     if (SourceEntity.IsSet()) {
-        if (UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-            if (auto *Living = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-                if (Living->FindEmbodiedActor(SourceEntity) == GetOwner()) Living->UnregisterEmbodiedActor(SourceEntity);
-            }
+        if (auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
+            if (Living->FindEmbodiedActor(SourceEntity) == GetOwner()) Living->UnregisterEmbodiedActor(SourceEntity);
         }
     }
     Super::EndPlay(EndPlayReason);
@@ -591,9 +585,7 @@ FText UMythicCognitiveBrainComponent::GetDisplayName() const {
         if (UMassEntitySubsystem *Ess = UWorld::GetSubsystem<UMassEntitySubsystem>(GetWorld())) {
             if (Ess->GetEntityManager().IsEntityValid(SourceEntity)) {
                 if (const FMythicIdentityFragment *Id = Ess->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(SourceEntity)) {
-                    const UGameInstance *GameInstance = GetWorld()->GetGameInstance();
-                    const UMythicLivingWorldSubsystem *LivingWorld = GameInstance
-                        ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+                    const UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
                     const UMythicPersistentNPCRegistry *Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
                     if (const FMythicResidentRecord *Resident = Registry ? Registry->FindResident(Id->EntityId) : nullptr) {
                         return FText::FromString(Resident->Name);
@@ -706,12 +698,10 @@ FText UMythicCognitiveBrainComponent::SelectDialogue(AActor *InteractingPlayer, 
         Vars.RecentEvent = UMythicWorldChronicleSubsystem::EventTagToReadable(Recent->EventTag);
     }
 
-    if (const UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr) {
-        if (UMythicLivingWorldSubsystem *LW = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            FMythicSettlementData HomeSettlement;
-            if (LW->CopySettlementAtCell(HomeCell, HomeSettlement)) {
-                Vars.SettlementName = HomeSettlement.DisplayName.ToString();
-            }
+    if (UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
+        FMythicSettlementData HomeSettlement;
+        if (LW->CopySettlementAtCell(HomeCell, HomeSettlement)) {
+            Vars.SettlementName = HomeSettlement.DisplayName.ToString();
         }
     }
 

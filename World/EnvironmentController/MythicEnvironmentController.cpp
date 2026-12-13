@@ -1,7 +1,7 @@
 #include "MythicEnvironmentController.h"
+#include "Engine/World.h"
 
 #include "Mythic.h"
-#include "MythicEnvironmentSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "System/MythicAssetManager.h"
@@ -15,8 +15,7 @@
 #if !UE_SERVER
 #include "DynamicWindSubsystem.h"
 #endif
-#include "Engine/GameInstance.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 
 namespace {
     const TArray<TObjectPtr<UWeatherType>> NoWeatherAssets;
@@ -100,8 +99,8 @@ void AMythicEnvironmentController::OnConstruction(const FTransform &Transform) {
     }
 }
 
-UMythicLivingWorldSubsystem *AMythicEnvironmentController::GetSimulation() const {
-    return UGameInstance::GetSubsystem<UMythicLivingWorldSubsystem>(GetGameInstance());
+UMythicWeatherViewSubsystem *AMythicEnvironmentController::GetWeatherView() const {
+    return UWorld::GetSubsystem<UMythicWeatherViewSubsystem>(GetWorld());
 }
 
 void AMythicEnvironmentController::BeginPlay() {
@@ -109,7 +108,7 @@ void AMythicEnvironmentController::BeginPlay() {
     if (GetNetMode() == NM_DedicatedServer) {
         return;
     }
-    auto *Environment = UGameInstance::GetSubsystem<UMythicEnvironmentSubsystem>(GetGameInstance());
+    auto *Environment = GetWeatherView();
     if (!Environment) {
         return;
     }
@@ -131,10 +130,8 @@ void AMythicEnvironmentController::BeginPlay() {
         NightLightIntensity = NighttimeDirectionalLight->GetLightComponent()->Intensity;
     }
     UpdateLighting(GetTimespan(), true);
-    if (auto *Simulation = GetSimulation()) {
-        Simulation->OnWeatherChanged.AddUObject(this, &ThisClass::HandleWeatherChanged);
-        HandleWeatherChanged();
-    }
+    Environment->OnWeatherChanged.AddUObject(this, &ThisClass::HandleWeatherChanged);
+    HandleWeatherChanged();
     Environment->SetEnvironmentController(this);
 }
 
@@ -152,31 +149,31 @@ float AMythicEnvironmentController::GetSunPositionForCurrentTime() const {
 }
 
 UWeatherType *AMythicEnvironmentController::GetCurrentWeather() const {
-    const auto *Simulation = GetSimulation();
-    return Simulation ? Simulation->WeatherCatalog.GetAsset(Simulation->WeatherProjection.Current) : nullptr;
+    const auto *Simulation = GetWeatherView();
+    return Simulation ? Simulation->GetCatalog().GetAsset(Simulation->GetProjection().Current) : nullptr;
 }
 
 UWeatherType *AMythicEnvironmentController::GetGuaranteedTargetWeather() const {
-    const auto *Simulation = GetSimulation();
-    return Simulation ? Simulation->WeatherCatalog.GetAsset(Simulation->WeatherProjection.Goal) : nullptr;
+    const auto *Simulation = GetWeatherView();
+    return Simulation ? Simulation->GetCatalog().GetAsset(Simulation->GetProjection().Goal) : nullptr;
 }
 
 const TArray<TObjectPtr<UWeatherType>> &AMythicEnvironmentController::GetWeatherTypes() const {
-    const auto *Simulation = GetSimulation();
-    return Simulation ? Simulation->WeatherCatalog.GetAssets() : NoWeatherAssets;
+    const auto *Simulation = GetWeatherView();
+    return Simulation ? Simulation->GetCatalog().GetAssets() : NoWeatherAssets;
 }
 
 UWeatherType *AMythicEnvironmentController::GetWeatherTypeByTag(FGameplayTag Tag) const {
-    const auto *Simulation = GetSimulation();
-    return Simulation ? Simulation->WeatherCatalog.GetAsset(Simulation->WeatherCatalog.FindTag(Tag)) : nullptr;
+    const auto *Simulation = GetWeatherView();
+    return Simulation ? Simulation->GetCatalog().GetAsset(Simulation->GetCatalog().FindTag(Tag)) : nullptr;
 }
 
 UWeatherType *AMythicEnvironmentController::GetNextWeatherTypeToReachTargetWeather(UWeatherType *FromWeather, UWeatherType *TargetWeather) {
-    const auto *Simulation = GetSimulation();
+    const auto *Simulation = GetWeatherView();
     if (!Simulation) {
         return nullptr;
     }
-    const auto &Catalog = Simulation->WeatherCatalog;
+    const auto &Catalog = Simulation->GetCatalog();
     return Catalog.GetAsset(Catalog.NextToward(Catalog.FindAsset(FromWeather), Catalog.FindAsset(TargetWeather)));
 }
 
@@ -231,8 +228,8 @@ void AMythicEnvironmentController::BindWindCollection() {
         if (bApplyingWeather || Update.Key != WindTargetName) {
             return;
         }
-        if (const auto *Simulation = GetSimulation()) {
-            const auto &Wind = Simulation->WeatherProjection.Wind;
+        if (const auto *Simulation = GetWeatherView()) {
+            const auto &Wind = Simulation->GetProjection().Wind;
             if (Wind.bIsSet && Update.Value != Wind.Position) {
                 TGuardValue<bool> Guard(bApplyingWeather, true);
                 WindCollection->SetVectorParameterValue(WindTargetName, Wind.Position);
@@ -276,13 +273,10 @@ void AMythicEnvironmentController::EndPlay(const EEndPlayReason::Type EndPlayRea
             WeatherHandle = 0;
         }
     }
-    if (auto *Simulation = GetSimulation()) {
-        Simulation->OnWeatherChanged.RemoveAll(this);
-    }
-    if (const UGameInstance *GI = GetGameInstance()) {
-        UMythicEnvironmentSubsystem *Environment = GI->GetSubsystem<UMythicEnvironmentSubsystem>();
-        if (Environment && Environment->GetEnvironmentController() == this) {
-            Environment->SetEnvironmentController(nullptr);
+    if (auto *View = GetWeatherView()) {
+        View->OnWeatherChanged.RemoveAll(this);
+        if (View->GetEnvironmentController() == this) {
+            View->SetEnvironmentController(nullptr);
         }
     }
     if (UMaterialParameterCollectionInstance *Instance = WindCollection.Get()) {
@@ -306,23 +300,23 @@ void AMythicEnvironmentController::HandleCalendarChanged(FTimespan Previous, FTi
 
 void AMythicEnvironmentController::GetWeatherTransitionInfo(bool &bActive, FGameplayTag &TargetTag, float &Progress,
                                                            double &ElapsedMinutes, float &LengthMinutes) const {
-    const auto *Simulation = GetSimulation();
+    const auto *Simulation = GetWeatherView();
     const auto *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-    const auto *Target = Simulation ? Simulation->WeatherCatalog.GetAsset(Simulation->WeatherProjection.Next) : nullptr;
+    const auto *Target = Simulation ? Simulation->GetCatalog().GetAsset(Simulation->GetProjection().Next) : nullptr;
     bActive = Target != nullptr;
     TargetTag = Target ? Target->Tag : FGameplayTag();
     LengthMinutes = GetDefault<UMythicWorldSimulationSettings>()->TransitionDurationInMins;
-    ElapsedMinutes = Target && Clock ? ElapsedBlendMinutes(Simulation->WeatherProjection, *Clock) : 0.0;
+    ElapsedMinutes = Target && Clock ? ElapsedBlendMinutes(Simulation->GetProjection(), *Clock) : 0.0;
     Progress = ComputeWeatherTransitionProgress(!bActive, ElapsedMinutes, LengthMinutes);
 }
 
 void AMythicEnvironmentController::HandleWeatherChanged() {
-    const auto *Simulation = GetSimulation();
+    const auto *Simulation = GetWeatherView();
     if (!Simulation) {
         return;
     }
 
-    const auto &Projection = Simulation->WeatherProjection;
+    const auto &Projection = Simulation->GetProjection();
     const auto Change = Events.ReadWeather(*Simulation);
     Visuals.TransitionToWeather = Change.Next;
     if (GetNetMode() != NM_DedicatedServer && (WindCollection.IsValid() || FogComponent)) {
@@ -339,12 +333,12 @@ void AMythicEnvironmentController::HandleWeatherChanged() {
 
 void AMythicEnvironmentController::ApplyWeatherVisuals() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicEnvironment_ApplyWeatherVisuals);
-    const auto *Simulation = GetSimulation();
+    const auto *Simulation = GetWeatherView();
     if (!Simulation || GetNetMode() == NM_DedicatedServer) {
         return;
     }
     auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
-    const auto &Projection = Simulation->WeatherProjection;
+    const auto &Projection = Simulation->GetProjection();
     const bool bHasSource = Projection.Current != INDEX_NONE;
     const bool bHasTarget = Projection.Next != INDEX_NONE;
     float Progress = 0.f;
@@ -390,6 +384,6 @@ void AMythicEnvironmentController::ApplyWeatherVisuals() {
 }
 
 bool AMythicEnvironmentController::IsWeatherPaused() const {
-    const auto *Simulation = GetSimulation();
-    return Simulation && Simulation->WeatherProjection.PausedAt >= 0.0;
+    const auto *Simulation = GetWeatherView();
+    return Simulation && Simulation->GetProjection().PausedAt >= 0.0;
 }

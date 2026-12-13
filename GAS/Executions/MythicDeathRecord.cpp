@@ -46,7 +46,6 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "Itemization/MythicTags_Inventory.h"
-#include "Engine/GameInstance.h"
 #include "AI/MythicTags_AI.h"
 #include "Knowledge/MythicCodexTypes.h"
 #include "Knowledge/MythicCodexComponent.h"
@@ -289,8 +288,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     auto *ASC = Life.AbilitySystemComponent.Get();
     auto *VictimNpc = Cast<AMythicNPCCharacter>(Owner);
     const bool bVictimIsPlayer = UMythicCombatRelationshipLibrary::IsPlayerPawn(Owner);
-    auto *Game = World->GetGameInstance();
-    auto *LivingWorld = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     Pose = Owner->GetActorTransform();
     Velocity = Owner->GetVelocity();
     WorldTime = UMythicClockSubsystem::Now(*World);

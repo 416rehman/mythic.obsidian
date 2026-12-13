@@ -244,7 +244,7 @@ void UMythicLivingWorldSubsystem::RetryNpcPossessions() {
 
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_RetryNpcPossessions);
     const FName Map = PossessionMap(*World);
-    auto *Loot = GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>();
+    auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     TSet<FMythicCellCoord, DefaultKeyFuncs<FMythicCellCoord>, TInlineSetAllocator<4>> Observed;
     for (auto It = World->GetPlayerControllerIterator(); It; ++It) {
         const auto *Controller = It->Get();

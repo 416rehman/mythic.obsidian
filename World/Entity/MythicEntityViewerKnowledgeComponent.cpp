@@ -1,7 +1,6 @@
 #include "World/Entity/MythicEntityViewerKnowledgeComponent.h"
 
 #include "Engine/World.h"
-#include "Engine/GameInstance.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameStateBase.h"
 #include "Net/UnrealNetwork.h"
@@ -18,10 +17,7 @@ void MarkOfflineSafeDossierRetention(
     if (!World || EntityId.GetDomain() != EMythicEntityDomain::LivingWorld) {
         return;
     }
-    UGameInstance *GameInstance = World->GetGameInstance();
-    UMythicLivingWorldSubsystem *LivingWorld = GameInstance
-        ? GameInstance->GetSubsystem<UMythicLivingWorldSubsystem>()
-        : nullptr;
+    UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     UMythicPersistentNPCRegistry *IdentityRegistry = LivingWorld
         ? LivingWorld->GetPersistentNPCRegistry()
         : nullptr;

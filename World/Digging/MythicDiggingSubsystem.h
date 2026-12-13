@@ -1,13 +1,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/GameInstanceSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "Containers/Set.h"
 #include "World/Digging/MythicDigSite.h"
 #include "MythicDiggingSubsystem.generated.h"
 
 UCLASS()
-class MYTHIC_API UMythicDiggingSubsystem : public UGameInstanceSubsystem {
+class MYTHIC_API UMythicDiggingSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:

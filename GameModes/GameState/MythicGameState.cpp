@@ -6,8 +6,6 @@
 #include "Net/Core/PushModel/PushModel.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
-#include "Engine/GameInstance.h"
-#include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "GameFramework/Controller.h"
 #include "Player/MythicPlayerController.h"
@@ -35,7 +33,13 @@ void AMythicGameState::PostInitializeComponents() {
     Super::PostInitializeComponents();
 
     check(AbilitySystemComponent);
-    AbilitySystemComponent->InitAbilityActorInfo( this, nullptr);
+    AbilitySystemComponent->InitAbilityActorInfo(this, nullptr);
+    if (HasAuthority()) {
+        // Slot installation may replace these defaults before the first actor begins play.
+        SetWorldTier(WorldTier);
+        HighestWorldTier = ComputeHighestTier(HighestWorldTier, WorldTier);
+        SeedSessionRules();
+    }
 }
 
 void AMythicGameState::PublishClock(const FMythicClockAnchor &Anchor) {
@@ -93,10 +97,8 @@ void AMythicGameState::AddPlayerState(APlayerState *PlayerState) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();
         }
-        if (UGameInstance *GI = GetGameInstance()) {
-            if (UMythicNPCManager *Mgr = GI->GetSubsystem<UMythicNPCManager>()) {
-                Mgr->RefreshCombatScalingOnActive();
-            }
+        if (UMythicNPCManager *Mgr = UWorld::GetSubsystem<UMythicNPCManager>(GetWorld())) {
+            Mgr->RefreshCombatScalingOnActive();
         }
     }
 }
@@ -107,10 +109,8 @@ void AMythicGameState::RemovePlayerState(APlayerState *PlayerState) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();
         }
-        if (UGameInstance *GI = GetGameInstance()) {
-            if (UMythicNPCManager *Mgr = GI->GetSubsystem<UMythicNPCManager>()) {
-                Mgr->RefreshCombatScalingOnActive();
-            }
+        if (UMythicNPCManager *Mgr = UWorld::GetSubsystem<UMythicNPCManager>(GetWorld())) {
+            Mgr->RefreshCombatScalingOnActive();
         }
     }
 }
@@ -125,36 +125,10 @@ void AMythicGameState::BeginPlay() {
         }
     }
 
-    SetWorldTier(WorldTier);
-
-    if (HasAuthority()) {
-        HighestWorldTier = ComputeHighestTier(HighestWorldTier, WorldTier);
-        SeedSessionRules();
-    }
+    if (!HasAuthority()) SetWorldTier(WorldTier);
 
     if (ArmorMitigationCurveRowHandle.IsNull()) {
         UE_LOG(Myth, Error, TEXT("MythicGameState: ArmorMitigationCurveRowHandle is unset - Armor will provide no mitigation."));
-    }
-
-    if (HasAuthority()) {
-        UWorld *World = GetWorld();
-        UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-        UMythicSaveGameSubsystem *SaveSys = GI
-            ? GI->GetSubsystem<UMythicSaveGameSubsystem>() : nullptr;
-        FString AuthorityWorldSlot;
-        if (SaveSys
-            && UMythicSaveGameSubsystem::TryResolveAuthorityWorldSlot(*World, AuthorityWorldSlot)) {
-            SaveSys->BeginAuthorityWorld(*World, AuthorityWorldSlot);
-        }
-        else if (World && World->GetNetMode() == NM_DedicatedServer) {
-#if UE_BUILD_SHIPPING
-            UE_LOG(Myth, Fatal,
-                   TEXT("Shipping dedicated server requires -MythicWorldSlot=<deployment-instance-id>; DebugWorld is forbidden."));
-#else
-            UE_LOG(Myth, Warning,
-                   TEXT("Dedicated server has no -MythicWorldSlot; world persistence and autosave are disabled for this development run."));
-#endif
-        }
     }
 }
 

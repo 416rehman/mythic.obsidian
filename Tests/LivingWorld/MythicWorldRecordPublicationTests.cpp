@@ -1,4 +1,5 @@
 #include "GAS/Executions/MythicDeathRecord.h"
+#include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -385,7 +386,7 @@ bool FMythicWorldRecordOneIntakeTest::RunTest(const FString &Parameters) {
         return false;
     }
     World->InitializeActorsForPlay(FURL());
-    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Actions = World->GetSubsystem<UMythicActionEventSubsystem>();
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     if (!TestTrue(TEXT("the world has its record, action and clock owners"),

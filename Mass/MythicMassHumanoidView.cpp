@@ -13,7 +13,6 @@
 #include "Algo/Compare.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "Components/SkeletalMeshComponent.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -390,7 +389,7 @@ void UMythicMassHumanoidInterestSubsystem::Remember(FMassEntityHandle Entity, AM
     if (!Capacity || World.bIsTearingDown || !Body.HasAuthority() || Body.IsHidden() || !Body.LifeComponent || Body.LifeComponent->IsDead()) {
         return;
     }
-    const auto* Living = World.GetGameInstance() ? World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto* Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto* Grid = Living ? Living->GetTerritoryGrid() : nullptr;
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     const auto* Identity = Mass && Mass->GetEntityManager().IsEntityValid(Entity)
@@ -454,7 +453,7 @@ bool UMythicMassHumanoidInterestSubsystem::IsRestingRepresentationConfirmed(FMas
     const auto& Sample = Retained.FindChecked(Entity).Sample;
     const auto* Ack = View->Confirmed.Find(Sample.Instance);
     if (!Ack || Sample.ReplacementInstance.IsValid() || !View->IsConfirmed(Sample.Instance) || *Ack != FMythicMassHumanoidAck::FromSample(Sample)) return false;
-    const auto* Living = World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto* Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     const auto* Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     const auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
     const auto* Identity = Mass && Mass->GetEntityManager().IsEntityValid(Entity) ? Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity) : nullptr;
@@ -481,7 +480,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
     }
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassHumanoid_Interest);
     UWorld& World = *GetWorld();
-    const auto* Living = World.GetGameInstance() ? World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto* Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     const double Now = World.GetTimeSeconds();
     if (!Living || !Mass) {

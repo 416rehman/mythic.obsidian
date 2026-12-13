@@ -1,4 +1,5 @@
 #include "GAS/Executions/MythicDeathRecord.h"
+#include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -71,7 +72,7 @@ struct FMythicWorldClockFixture {
             return false;
         }
         World->InitializeActorsForPlay(FURL());
-        Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+        Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
         Clock = World->GetSubsystem<UMythicClockSubsystem>();
         if (!Test.TestTrue(TEXT("the shipped world has a running simulation and Clock"),
                            Clock && Living && Living->IsSystemActive() && Living->GetSettings())) {
@@ -314,7 +315,7 @@ bool FMythicOneDayBand::RunTest(const FString &) {
     Witness->CallInitialize(Server.World, Manager.AsShared());
     Schedule->CallInitialize(Server.World, Manager.AsShared());
     const auto Midnight = FTimespan::FromDays(Server.Clock->GetTimespan().GetDays() + 1);
-    const float Weather = Server.Living->Weather.bImpairsPerception ? Server.Settings->WeatherPerceptionMultiplier : 1.f;
+    const float Weather = Server.Living->GetWeatherView().GetWeather().bImpairsPerception ? Server.Settings->WeatherPerceptionMultiplier : 1.f;
 
     const auto Observe = [&](float Hour, EDayTime Expected) {
         Server.Clock->SetTimespan(Midnight + FTimespan::FromHours(Hour));
@@ -607,7 +608,7 @@ bool FMythicWeatherSaveRoundTrip::RunTest(const FString &Parameters) {
         const double Step = Server.Time->SimulationInterval();
         const double Pause = Saved.BlendStartedAt + Step;
         Server.WeatherStep(Pause);
-        const auto &Front = Server.Living->WeatherProjection;
+        const auto &Front = Server.Living->GetWeatherView().GetProjection();
         TestEqual(TEXT("the pending pause runs once at the next deadline"), Front.PausedAt, Pause);
         Server.WeatherStep(Pause + Server.Time->DayLengthSeconds);
         TestEqual(TEXT("the same blend survives a paused day"), Front.NextSeed, Saved.NextSeed);
@@ -616,8 +617,8 @@ bool FMythicWeatherSaveRoundTrip::RunTest(const FString &Parameters) {
         TestTrue(TEXT("resume shifts the transition by the pause duration"),
                  FMath::IsNearlyEqual(Front.BlendStartedAt, Saved.BlendStartedAt + Server.Time->DayLengthSeconds + Step));
         const double Resume = Pause + Server.Time->DayLengthSeconds + Step;
-        for (int32 Index = 1; Index <= Server.Living->WeatherCatalog.Num(); ++Index) {
-            Server.WeatherStep(Resume + Server.Time->DayLengthSeconds * Index / Server.Living->WeatherCatalog.Num());
+        for (int32 Index = 1; Index <= Server.Living->GetWeatherView().GetCatalog().Num(); ++Index) {
+            Server.WeatherStep(Resume + Server.Time->DayLengthSeconds * Index / Server.Living->GetWeatherView().GetCatalog().Num());
         }
         return Front;
     };
@@ -634,7 +635,7 @@ bool FMythicWeatherSaveRoundTrip::RunTest(const FString &Parameters) {
         }
         Server.Living->SetWindTarget(FLinearColor::Transparent);
         Server.WeatherStep(Server.Time->SimulationInterval());
-        Saved = Server.Living->WeatherProjection;
+        Saved = Server.Living->GetWeatherView().GetProjection();
         if (!TestTrue(TEXT("a blend has started without a presenter"), Saved.Next != INDEX_NONE && Saved.Goal != INDEX_NONE)) {
             return false;
         }
@@ -656,7 +657,7 @@ bool FMythicWeatherSaveRoundTrip::RunTest(const FString &Parameters) {
         return false;
     }
     Restored.StopAutomaticTicks();
-    const auto &Loaded = Restored.Living->WeatherProjection;
+    const auto &Loaded = Restored.Living->GetWeatherView().GetProjection();
     TestTrue(TEXT("both assets, goal and seeds survive"), Saved.Current == Loaded.Current && Saved.Next == Loaded.Next
              && Saved.Goal == Loaded.Goal && Saved.CurrentSeed == Loaded.CurrentSeed && Saved.NextSeed == Loaded.NextSeed);
     TestTrue(TEXT("an explicit wind origin survives"), Loaded.Wind.bIsSet && Loaded.Wind.Position == Saved.Wind.Position);
@@ -765,7 +766,7 @@ bool FMythicClockTimeSkipCatchUp::RunTest(const FString &) {
     if (!TestTrue(TEXT("clear and rain are authored"), Server.Living->RequestWeather(Environment_Weather_Clear, true)
             && Server.Living->RequestWeather(Environment_Weather_Rain, true))) return false;
     TArray<FGameplayTag> Fronts;
-    const auto Handler = Server.Living->OnWeatherChanged.AddLambda([&] { Fronts.Add(Server.Living->Weather.Tag); });
+    const auto Handler = Server.Living->GetWeatherView().OnWeatherChanged.AddLambda([&] { Fronts.Add(Server.Living->GetWeatherView().GetWeather().Tag); });
 
     // The existing simulation registration precedes this callback on the same deadline.
     Server.Clock->ScheduleAt(First + Row->IntervalSeconds, FSimpleDelegate::CreateLambda([&] {
@@ -775,7 +776,7 @@ bool FMythicClockTimeSkipCatchUp::RunTest(const FString &) {
     TestTrue(TEXT("the epoch advances exactly eight hours"), FMath::IsNearlyEqual(Server.Clock->GetWorldTime(), Until));
     const double BeforeFrame = Server.World->GetTimeSeconds();
     Server.AdvanceFrame();
-    Server.Living->OnWeatherChanged.Remove(Handler);
+    Server.Living->GetWeatherView().OnWeatherChanged.Remove(Handler);
     // Unreal clamps even a zero delta to the world's minimum frame time before Clock dispatches the pause.
     const double Frame = Server.World->GetTimeSeconds() - BeforeFrame;
     const double PausedAt = Server.Time->ConvertSeconds(Server.Time->ConvertSeconds(Until, true) + Frame, false);

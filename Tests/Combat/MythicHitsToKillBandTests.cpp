@@ -38,10 +38,10 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Stats/MythicStatDefinition.h"
+#include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "UObject/UnrealType.h"
 
 namespace MythicHitsToKillBand {
-const TCHAR *const GameModePath = TEXT("/Game/Mythic/Gameplay/GameModes/BP_MythicGameMode.BP_MythicGameMode_C");
 const TCHAR *const ImplicitDamagePath =
     TEXT("/Game/Mythic/Itemization/Affixes/Definitions/DA_Affix_DamagePerHit.DA_Affix_DamagePerHit");
 const FName RollMagnitudeName(TEXT("HitsToKillBand.ImplicitRoll"));
@@ -269,8 +269,7 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
     // A fresh -Cmd run may still be scanning, and the class, item and proficiency lookups below need all of it.
     Registry.SearchAllAssets(true);
 
-    const UClass *GameModeClass = LoadClass<AGameModeBase>(nullptr, GameModePath);
-    const AGameModeBase *GameMode = GameModeClass ? GameModeClass->GetDefaultObject<AGameModeBase>() : nullptr;
+    const AGameModeBase *GameMode = MythicSessionFixture::GameModeDefaults();
     const UClass *GameStateClass = GameMode ? GameMode->GameStateClass.Get() : nullptr;
     const UClass *PlayerStateClass = GameMode ? GameMode->PlayerStateClass.Get() : nullptr;
     const AMythicGameState *GameState =

@@ -2,11 +2,11 @@
 #include "MythicFactionStandingComponent.h"
 
 #include "Mythic.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/LivingWorldReplication.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/Pawn.h"
 
@@ -86,8 +86,7 @@ void UMythicFactionStandingComponent::ServerApplyKillStanding(FMythicFactionId V
         return;
     }
     UWorld *World = GetWorld();
-    UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    auto *LWS = World ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
     UMythicFactionDatabase *FDB = LWS ? LWS->GetFactionDatabase() : nullptr;
     if (!FDB) {
         return;
@@ -144,19 +143,10 @@ void UMythicFactionStandingComponent::NotifyStandingTierChange(FMythicFactionId 
     if (OldTier == NewTier) {
         return;
     }
-    FString FactionName = FString::Printf(TEXT("Faction %d"), Faction.Index);
-    if (UWorld *World = GetWorld()) {
-        if (UGameInstance *GI = World->GetGameInstance()) {
-            if (UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-                if (UMythicFactionDatabase *FDB = LWS->GetFactionDatabase()) {
-                    FMythicFactionData Data;
-                    if (FDB->GetFaction(Faction, Data)) {
-                        FactionName = Data.DisplayName.ToString();
-                    }
-                }
-            }
-        }
-    }
+    const auto *Projection = AMythicLivingWorldReplicator::ForWorld(GetWorld());
+    const auto *PublicFaction = Projection ? Projection->GetFactionProxy(Faction) : nullptr;
+    const FString FactionName = PublicFaction ? PublicFaction->DisplayName.ToString()
+        : FString::Printf(TEXT("Faction %d"), Faction.Index);
     ClientNotifyStandingTier(FactionName, NewTier);
 }
 

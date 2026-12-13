@@ -23,7 +23,6 @@
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Mythic.h"
 
@@ -137,8 +136,7 @@ bool AMythicPlayerStall::IsStallOwner(const AController *Controller) const {
 
 
 FMythicFactionId AMythicPlayerStall::ResolveLocalFaction() const {
-    const UGameInstance *GI = GetGameInstance();
-    UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     UMythicTerritoryGrid *Grid = LWS ? LWS->GetTerritoryGrid() : nullptr;
     if (!LWS || !Grid) {
         return FMythicFactionId();
@@ -162,8 +160,7 @@ float AMythicPlayerStall::ComputeFairUnitPrice(const UItemDefinition *Def) const
         const EMythicEconomyAxis Axis = FMythicEconomyPricing::AxisForItem(TypeTags, ItemAxisMap);
         const FMythicFactionId Faction = ResolveLocalFaction();
         if (Axis != EMythicEconomyAxis::None && Faction.IsValid()) {
-            const UGameInstance *GI = GetGameInstance();
-            const UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+            const UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
             const UMythicFactionDatabase *FDB = LWS ? LWS->GetFactionDatabase() : nullptr;
             FMythicFactionData Data;
             if (FDB && FDB->GetFaction(Faction, Data) && Data.bHasEconomy) {
@@ -280,8 +277,7 @@ int32 AMythicPlayerStall::RunDrainPass(FRandomStream &Rng) {
 
     if (TotalSold > 0 && UnitsToReserve > 0.0f) {
         const FMythicFactionId Faction = ResolveLocalFaction();
-        const UGameInstance *GI = GetGameInstance();
-        UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+        UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
         if (LWS && Faction.IsValid()) {
             for (int32 AxisOrd = 0; AxisOrd < ResourceTypeCount; ++AxisOrd) {
                 if (AxisUnits[AxisOrd] > 0.0f) {
@@ -360,8 +356,7 @@ FMythicTradePlan AMythicPlayerStall::Server_ExecuteStallPurchase(AMythicPlayerCo
     if (!Def || Def->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY)) {
         return Reject;
     }
-    UGameInstance *GI = GetGameInstance();
-    UMythicLootManagerSubsystem *Loot = GI ? GI->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr;
+    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     if (!Loot) {
         return Reject;
     }

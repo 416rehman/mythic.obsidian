@@ -99,13 +99,8 @@ bool FMythicSessionAdminRpcRejectedTest::RunTest(const FString &Parameters) {
     Game->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     UWorld *World = Game->GetWorld();
-    AMythicSessionRulesTestGameState *GameState = AMythicSessionRulesTestGameState::Install(World);
+    AMythicGameState *GameState = MythicSessionFixture::Install(World);
     if (!TestNotNull(TEXT("the session-rules GameState installs"), GameState)) {
-        return false;
-    }
-    // AActor::ProcessEvent drops every RPC on a world whose actors were never initialised, silently.
-    World->InitializeActorsForPlay(FURL());
-    if (!TestTrue(TEXT("the world initialised its actors, or every RPC below is swallowed"), World->AreActorsInitialized())) {
         return false;
     }
     TGuardValue<int32> WriteBudget(GetMutableDefault<UMythicSessionSettings>()->MaxRuleWritesPerSecond, 8);

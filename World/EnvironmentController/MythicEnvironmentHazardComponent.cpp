@@ -1,11 +1,10 @@
 #include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
 
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
 #include "GameplayEffect.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Player/MythicPlayerController.h"
@@ -26,8 +25,7 @@ void UMythicEnvironmentHazardComponent::BeginPlay() {
         Clock->OnDayPhaseChanged.AddUObject(this, &ThisClass::HandleDaytimeChanged);
         Clock->OnSeasonChanged.AddUObject(this, &ThisClass::HandleSeasonChanged);
     }
-    const UGameInstance *GI = World->GetGameInstance();
-    if (UMythicLivingWorldSubsystem *Simulation = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr) {
+    if (UMythicWeatherViewSubsystem *Simulation = UWorld::GetSubsystem<UMythicWeatherViewSubsystem>(GetWorld())) {
         LivingWorld = Simulation;
         Simulation->OnWeatherChanged.AddUObject(this, &ThisClass::ReevaluateAll);
     }
@@ -39,7 +37,7 @@ void UMythicEnvironmentHazardComponent::EndPlay(const EEndPlayReason::Type EndPl
         Clock->OnDayPhaseChanged.RemoveAll(this);
         Clock->OnSeasonChanged.RemoveAll(this);
     }
-    if (UMythicLivingWorldSubsystem *Simulation = LivingWorld.Get()) {
+    if (UMythicWeatherViewSubsystem *Simulation = LivingWorld.Get()) {
         Simulation->OnWeatherChanged.RemoveAll(this);
     }
     LivingWorld.Reset();
@@ -94,8 +92,8 @@ void UMythicEnvironmentHazardComponent::ReevaluateAllOnce() {
 
     FGameplayTagContainer OwnedTags;
     ASC->GetOwnedGameplayTags(OwnedTags);
-    const UMythicLivingWorldSubsystem *Simulation = LivingWorld.Get();
-    const FGameplayTag LiveWeather = Simulation ? Simulation->Weather.Tag : FGameplayTag();
+    const UMythicWeatherViewSubsystem *Simulation = LivingWorld.Get();
+    const FGameplayTag LiveWeather = Simulation ? Simulation->GetWeather().Tag : FGameplayTag();
     const EDayTime DayPhase = Clock->GetDayPhase();
     const ESeason Season = Clock->GetSeason();
 

@@ -9,7 +9,7 @@ class UCommonTextBlock;
 class UImage;
 class UMaterialInstanceDynamic;
 class UMythicHUDLayout;
-class UMythicLivingWorldSubsystem;
+class UMythicWeatherViewSubsystem;
 class UWidgetAnimation;
 
 UCLASS()
@@ -87,7 +87,7 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> FaceMID;
 
-    TWeakObjectPtr<UMythicLivingWorldSubsystem> Simulation;
+    TWeakObjectPtr<UMythicWeatherViewSubsystem> Simulation;
 
     FTimerHandle LayoutTimer;
     FTimerHandle PhaseWordTimer;

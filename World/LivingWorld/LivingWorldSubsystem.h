@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/GameInstanceSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "Mass/EntityHandle.h"
 #include "GAS/Effects/MythicConditionCheckpoint.h"
 #include "UObject/ObjectKey.h"
@@ -11,13 +11,11 @@
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/Simulation/MythicWeatherState.h"
-#include "World/LivingWorld/Simulation/MythicWeatherCatalog.h"
+#include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/MythicPlayerEconomyDelta.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "LivingWorldSubsystem.generated.h"
-
-DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnLivingWorldProxiesChanged);
 
 /** Outcome of the authority-only logical-entity retirement transaction. */
 enum class EMythicEntityRetirementResult : uint8 {
@@ -31,7 +29,6 @@ enum class EMythicBodyRelease : uint8 { Return, RememberPose, DiscardTimeline, D
 
 class AMythicPlayerState;
 struct FMassEntityView;
-struct FActorsInitializedParams;
 struct FMythicLivingWorldCapture;
 struct FMythicConditionFragment;
 class AMythicNPCCharacter;
@@ -62,22 +59,16 @@ enum class EMythicBiome : uint8;
 struct FStreamableHandle;
 
 UCLASS()
-class MYTHIC_API UMythicLivingWorldSubsystem : public UGameInstanceSubsystem {
+class MYTHIC_API UMythicLivingWorldSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    UPROPERTY(Transient)
-    FMythicWeatherCatalog WeatherCatalog;
-
-    FMythicWeatherProjection WeatherProjection;
-    FMythicWeatherState Weather;
-    FSimpleMulticastDelegate OnWeatherChanged;
+    UMythicWeatherViewSubsystem &GetWeatherView() const { return *WeatherView; }
 
     bool RequestWeather(FGameplayTag Tag, bool bInstant);
     void SetWeatherPaused(bool bPaused);
     void SetWindTarget(const FLinearColor &Position);
 
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     virtual void Deinitialize() override;
 
@@ -94,41 +85,6 @@ public:
 
     bool IsAnyFactionInFamine() const;
 
-
-    /** CLIENT-side: fired when the replicated faction/territory proxies change. UI binds this to refresh. */
-    UPROPERTY(BlueprintAssignable, Category = "Living World")
-    FMythicOnLivingWorldProxiesChanged OnLivingWorldProxiesChanged;
-
-    void RegisterClientReplicator(AMythicLivingWorldReplicator *InReplicator);
-
-    const FMythicFactionProxyItem *GetFactionProxy(FMythicFactionId FactionId) const;
-
-    bool GetTerritoryProxy(FMythicCellCoord Cell, FMythicTerritoryProxyItem &OutProxy) const;
-
-    const TArray<FMythicFactionProxyItem> &GetAllFactionProxies() const;
-
-    const TArray<FMythicEncounterProxyItem> &GetAllEncounterProxies() const;
-
-    const TArray<FMythicTerritoryProxyItem> &GetAllTerritoryProxies() const;
-
-    const TArray<FMythicSettlementProxyItem> &GetAllSettlementProxies() const;
-
-
-    /** BP: the replicated faction proxy for a faction. Returns false if that faction isn't currently replicated. */
-    UFUNCTION(BlueprintPure, Category = "Living World", meta = (DisplayName = "Get Faction Proxy"))
-    bool K2_GetFactionProxy(FMythicFactionId FactionId, FMythicFactionProxyItem &OutProxy) const;
-
-    /** BP: all currently-replicated faction proxies (active factions). */
-    UFUNCTION(BlueprintPure, Category = "Living World", meta = (DisplayName = "Get All Faction Proxies"))
-    TArray<FMythicFactionProxyItem> K2_GetAllFactionProxies() const;
-
-    /** BP: the replicated territory proxy (controlling faction) for a cell. Returns false if that cell isn't synced. */
-    UFUNCTION(BlueprintPure, Category = "Living World", meta = (DisplayName = "Get Territory Proxy"))
-    bool K2_GetTerritoryProxy(FMythicCellCoord Cell, FMythicTerritoryProxyItem &OutProxy) const;
-
-    /** BP: all currently-replicated active encounters (type/state/cell/faction — for a client map/HUD). */
-    UFUNCTION(BlueprintPure, Category = "Living World", meta = (DisplayName = "Get All Encounter Proxies"))
-    TArray<FMythicEncounterProxyItem> K2_GetAllEncounterProxies() const;
 
     /** Get the territory grid for spatial queries. Lock-free read. */
     UFUNCTION(BlueprintCallable, Category = "Living World")
@@ -294,16 +250,21 @@ private:
     bool LoadSettings();
 
     void InitializeSharedData();
-    void OnWorldReady(const FActorsInitializedParams &Params);
-    void OnWorldTearDown(UWorld *World);
+    friend class UMythicWorldSaveSubsystem;
+    bool PrepareWorld();
+    bool StartPreparedWorld();
+    void ReleaseWorld();
+    virtual void OnWorldEndPlay(UWorld &InWorld) override;
+    virtual void PreDeinitialize() override;
 
     friend class AMythicLivingWorldReplicator;
     bool AdoptWeather();
-    void ApplyWeather(const FMythicWeatherProjection &State);
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicWeatherViewSubsystem> WeatherView;
     void StartSimulation(double FirstTick);
     int32 WakeSimulation(int32 Requested);
 
-    double StopSimulation();
+    void StopSimulation();
 
     void SeedTerritoryFromSettlements();
 
@@ -398,13 +359,12 @@ private:
     TObjectPtr<UMythicTerritoryGrid> TerritoryGrid;
 
     TWeakObjectPtr<UWorld> SimulationWorld;
-    bool bAuthorityAssetsLoaded = false;
     TPimplPtr<class FMythicWeatherSimulation> WeatherSimulation;
     TUniquePtr<FMythicWorldSimThread> SimThread;
     uint64 SimulationDeadline = 0;
     uint64 SimulationRun = 0;
     bool bReplacingCheckpoint = false;
-    TOptional<FSimulationEpoch> TravelEpoch;
+    double FirstSimulationTick = 0.0;
 
     UPROPERTY()
     TObjectPtr<const UMythicFactionDatabaseSettings> FactionConfig;

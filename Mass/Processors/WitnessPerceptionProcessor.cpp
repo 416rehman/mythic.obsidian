@@ -266,12 +266,8 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
         return;
     }
 
-    UGameInstance *GI = World->GetGameInstance();
-    if (!GI) {
-        return;
-    }
 
-    UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
+    UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (!LWS || !LWS->IsSystemActive()) {
         return;
     }
@@ -290,7 +286,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
     if (const UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>(); Clock && Clock->GetDayPhase() == EDayTime::Night) {
         EnvPerceptionMul *= Settings->NightPerceptionMultiplier;
     }
-    if (LWS->Weather.bImpairsPerception) {
+    if (LWS->GetWeatherView().GetWeather().bImpairsPerception) {
         EnvPerceptionMul *= Settings->WeatherPerceptionMultiplier;
     }
     ActionSub->SetPerceptionMultiplier(EnvPerceptionMul);

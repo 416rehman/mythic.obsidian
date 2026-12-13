@@ -10,7 +10,7 @@
 
 class UGameplayEffect;
 class UAbilitySystemComponent;
-class UMythicLivingWorldSubsystem;
+class UMythicWeatherViewSubsystem;
 
 USTRUCT(BlueprintType)
 struct FEnvironmentHazardCondition {
@@ -109,5 +109,5 @@ private:
 
     TArray<FGameplayTag> BoundSuppressionTags;
 
-    TWeakObjectPtr<UMythicLivingWorldSubsystem> LivingWorld;
+    TWeakObjectPtr<UMythicWeatherViewSubsystem> LivingWorld;
 };

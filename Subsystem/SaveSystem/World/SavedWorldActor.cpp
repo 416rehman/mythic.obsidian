@@ -1,7 +1,7 @@
 #include "SavedWorldActor.h"
+#include "Engine/World.h"
 #include "Settings/MythicPersistenceSettings.h"
 #include "MythicSaveableActor.h"
-#include "Engine/GameInstance.h"
 #include "GameFramework/GameStateBase.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
@@ -292,7 +292,7 @@ bool FSerializedWorldActorHelper::PreflightDeserialize(UWorld *World, const TArr
         }
     }
     if (Drops > 0) {
-        auto *Loot = UGameInstance::GetSubsystem<UMythicLootManagerSubsystem>(World->GetGameInstance());
+        auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(World);
         if (!Loot || !Loot->CanRestoreDrops(Drops)) {
             OutDiagnosticCode = TEXT("SavedWorldItemCapacityExceeded");
             return false;
@@ -340,7 +340,7 @@ bool FSerializedWorldActorHelper::DeserializeAll(TArray<FSerializedWorldActorDat
         if (Actor && !Actor->Destroy()) return false;
     }
     int32 Spawned = 0;
-    auto *Loot = UGameInstance::GetSubsystem<UMythicLootManagerSubsystem>(World->GetGameInstance());
+    auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(World);
     for (auto &Row : PreparedActors) {
         const auto &Data = *Row.Record;
         AActor *Target = Row.Live.Get();

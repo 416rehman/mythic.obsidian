@@ -23,7 +23,6 @@
 #include "Mythic/Player/MythicCharacter.h"
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemComponent.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
@@ -868,7 +867,7 @@ AMythicWorldItem *UMythicInventoryComponent::AddItem(UMythicItemInstance *ItemIn
     NotifyOwnerItemAcquired(PickupDef, AmountAdded);
 
     if (AmountAdded != OriginalQty) {
-        UMythicLootManagerSubsystem *LootManager = GetOwner()->GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>();
+        UMythicLootManagerSubsystem *LootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
         AMythicWorldItem *WorldItem = LootManager->Spawn(ItemInstance, GetOwner()->GetActorLocation(), 100, TargetRecipient);
         if (WorldItem) {
             return WorldItem;
@@ -1437,7 +1436,7 @@ bool UMythicInventoryComponent::DropItem(int32 SlotIndex, const FVector &locatio
         return false;
     }
 
-    UMythicLootManagerSubsystem *loot_manager = lOwner->GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>();
+    UMythicLootManagerSubsystem *loot_manager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(lOwner->GetWorld());
 
     AMythicWorldItem *world_item = loot_manager->Spawn(item_instance, location, radius, TargetRecipient, false);
     if (world_item == nullptr) {
@@ -1511,9 +1510,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::DropItemQuantity(
         return EMythicInventoryActionResult::CommitFailed;
     }
 
-    UGameInstance *GameInstance = GetOwner() ? GetOwner()->GetGameInstance() : nullptr;
-    UMythicLootManagerSubsystem *LootManager = GameInstance
-        ? GameInstance->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr;
+    UMythicLootManagerSubsystem *LootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
     if (!LootManager) {
         DroppedClone->MarkAsGarbage();
         return EMythicInventoryActionResult::SpawnFailed;
@@ -1577,7 +1574,7 @@ EMythicInventoryActionResult UMythicInventoryComponent::TryPickupWorldItem(
     const int32 OriginalQuantity = Item->GetStacks();
     int32 AmountAdded = 0;
     if (WorldItem->IsPossessionProjection()) {
-        auto *Living = UGameInstance::GetSubsystem<UMythicLivingWorldSubsystem>(InventoryOwner->GetGameInstance());
+        auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(InventoryOwner->GetWorld());
         if (Living && Living->CollectNpcPossession(*WorldItem, *this)) AmountAdded = OriginalQuantity;
     } else {
         AmountAdded = AddToAnySlot(Item);

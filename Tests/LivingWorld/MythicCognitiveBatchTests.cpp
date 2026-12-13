@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -38,7 +39,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
         return false;
     }
     World->InitializeActorsForPlay(FURL());
-    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     auto *Batch = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();

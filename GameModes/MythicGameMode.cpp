@@ -1,6 +1,7 @@
 
 
 #include "MythicGameMode.h"
+#include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "Player/MythicSessionPartySubsystem.h"
 #include "Player/MythicPlayerController.h"
 
@@ -118,6 +119,7 @@ void AMythicGameMode::HandleRespawn(TWeakObjectPtr<AController> Player, TWeakObj
 }
 
 void AMythicGameMode::Logout(AController *Exiting) {
+    WaitingForWorld.RemoveSwap(Exiting);
     if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())
         Parties->UnregisterController(Cast<AMythicPlayerController>(Exiting));
     if (HasAuthority() && Exiting) {
@@ -132,7 +134,7 @@ void AMythicGameMode::Logout(AController *Exiting) {
     CancelRespawn(Exiting);
 
     if (HasAuthority() && Exiting && GetGameInstance()) {
-        if (auto *Loot = GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>()) {
+        if (auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld())) {
             Loot->UpdateRecipient(*Exiting, false);
         }
     }
@@ -187,9 +189,36 @@ void AMythicGameMode::StampSessionAdmin(AController *Controller) {
                                                      GetDefault<UMythicSessionSettings>()->bListenHostIsAdmin));
 }
 
+void AMythicGameMode::StartPlay() {
+    if (const auto *Save = GetWorld()->GetSubsystem<UMythicWorldSaveSubsystem>(); Save && !Save->IsReady()) {
+        bStartPlayDeferred = Save->IsWaiting();
+        return;
+    }
+    Super::StartPlay();
+}
+
+void AMythicGameMode::WorldRestoreFinished(bool bSuccess) {
+    auto Waiting = MoveTemp(WaitingForWorld);
+    for (const auto &Weak : Waiting) {
+        auto *Controller = Weak.Get();
+        if (!Controller || Controller->GetWorld() != GetWorld() || !Controller->PlayerState) continue;
+        if (bSuccess) OnPostLogin(Controller);
+        else FailCharacterLogin(Cast<APlayerController>(Controller), CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
+    }
+    if (bStartPlayDeferred && bSuccess && !GetWorld()->bIsTearingDown) {
+        bStartPlayDeferred = false;
+        Super::StartPlay();
+    }
+}
+
 void AMythicGameMode::OnPostLogin(AController *NewPlayer) {
     if (!HasAuthority() || !NewPlayer || !NewPlayer->PlayerState) {
         Super::OnPostLogin(NewPlayer);
+        return;
+    }
+    if (const auto *Save = GetWorld()->GetSubsystem<UMythicWorldSaveSubsystem>(); Save && !Save->IsReady()) {
+        if (Save->IsWaiting()) WaitingForWorld.AddUnique(NewPlayer);
+        else FailCharacterLogin(Cast<APlayerController>(NewPlayer), CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
         return;
     }
     UMythicSaveGameSubsystem *SaveSys = GetSaveSubsystem();
@@ -296,7 +325,7 @@ void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &
                 if (!Player.IsValid() || !State.IsValid() || Player->PlayerState != State.Get()) return;
                 if (Result != EMythicCharacterLoadResult::Loaded) {
                     FailCharacterLogin(Player.Get(), CharacterLoginFailureReason(Result));
-                } else if (auto *Loot = GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>()) {
+                } else if (auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld())) {
                     Loot->UpdateRecipient(*Player.Get(), true);
                 }
             }));
@@ -306,6 +335,7 @@ void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &
 }
 
 void AMythicGameMode::RestartPlayer(AController *NewPlayer) {
+    if (const auto *Save = GetWorld()->GetSubsystem<UMythicWorldSaveSubsystem>(); Save && !Save->IsReady()) return;
     APlayerController *Player = Cast<APlayerController>(NewPlayer);
     AMythicPlayerState *State = Player ? Player->GetPlayerState<AMythicPlayerState>() : nullptr;
     if (Player && (!State || State->IsOnlyASpectator() || !State->GetPersistentEntityId().IsValid())) {
@@ -410,9 +440,7 @@ void AMythicGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     }
     GuestChallenges.Reset();
     PendingRespawns.Reset();
-    if (UMythicSaveGameSubsystem *Saves = GetSaveSubsystem()) {
-        Saves->EndAuthorityWorld(*GetWorld());
-    }
+    WaitingForWorld.Reset();
     Super::EndPlay(EndPlayReason);
 }
 

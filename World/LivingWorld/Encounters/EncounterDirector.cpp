@@ -38,7 +38,6 @@
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
-#include "Engine/GameInstance.h"
 
 DEFINE_LOG_CATEGORY(LogMythEncounter);
 
@@ -56,14 +55,12 @@ void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
         return;
     }
 
-    if (UGameInstance *GI = InWorld.GetGameInstance()) {
-        if (UMythicLivingWorldSubsystem *LW = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            LivingWorld = LW;
-            CausalFabric = LW->GetCausalFabric();
-            FactionDB = LW->GetFactionDatabase();
-            TerritoryGrid = LW->GetTerritoryGrid();
-            Settings = LW->GetSettings();
-        }
+    if (UMythicLivingWorldSubsystem *LW = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>()) {
+        LivingWorld = LW;
+        CausalFabric = LW->GetCausalFabric();
+        FactionDB = LW->GetFactionDatabase();
+        TerritoryGrid = LW->GetTerritoryGrid();
+        Settings = LW->GetSettings();
     }
 
     if (!CausalFabric || !FactionDB || !TerritoryGrid || !Settings) {
@@ -245,10 +242,8 @@ bool UMythicEncounterDirector::EvaluateTemplate(
     if (!Template.RequiredWorldState.IsEmpty()) {
         FGameplayTagContainer WorldState;
         if (const UWorld *World = GetWorld()) {
-            if (const UGameInstance *GI = World->GetGameInstance()) {
-                if (const UMythicEnvironmentSubsystem *Env = GI->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-                    Env->AppendWorldTags(WorldState);
-                }
+            if (const UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(World)) {
+                Env->AppendWorldTags(WorldState);
             }
         }
         if (!Template.RequiredWorldState.Matches(WorldState)) {

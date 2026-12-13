@@ -47,9 +47,7 @@ void UMythicBountySubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     }
 
 
-    if (UGameInstance *GI = InWorld.GetGameInstance()) {
-        LivingWorld = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-    }
+    LivingWorld = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>();
 
     const float Interval = FMath::Max(5.0f, Config.CheckIntervalSeconds);
     InWorld.GetTimerManager().SetTimer(CheckTimerHandle, this, &UMythicBountySubsystem::HandleBountyCheck, Interval,
@@ -277,8 +275,7 @@ int32 UMythicBountySubsystem::SpawnHunters(const FString &PlayerKey, APawn *Targ
     if (!World || !IsValid(TargetPawn)) {
         return 0;
     }
-    UGameInstance *GI = World->GetGameInstance();
-    UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
+    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
     if (!NPCManager || !Config.HunterNPCType.IsValid()) {
         return 0;
     }

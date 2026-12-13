@@ -139,7 +139,7 @@ public:
 
         for (const auto& Weak : Warmed) CheckParked(Weak.Get(), true);
         if (Stage == 0) {
-            const auto* LivingWorld = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+            const auto* LivingWorld = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
             const auto* Registry = LivingWorld && LivingWorld->IsSystemActive() ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
             const FMythicEntityId DirectId = Presentation(Direct.Get())->GetAuthorityEntityId();
             const FMythicEntityId AuthoredId = Presentation(Authored.Get())->GetAuthorityEntityId();
@@ -275,7 +275,7 @@ bool FMythicPoolStartupPresentationTest::RunTest(const FString&) {
     Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto* WarmNPC = World->SpawnActor<AMythicNPCCharacter>(FVector(1000, 0, 500), FRotator::ZeroRotator, Spawn);
     auto* WarmCreature = World->SpawnActor<AMythicCreatureCharacter>(FVector(2000, 0, 500), FRotator::ZeroRotator, Spawn);
-    const auto* LivingWorld = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* LivingWorld = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto* Settings = LivingWorld ? LivingWorld->GetSettings() : nullptr;
     UClass* DirectClass = Settings ? Settings->EmbodiedNPCClass.LoadSynchronous() : AMythicNPCCharacter::StaticClass();
     auto* Direct = DirectClass
@@ -327,7 +327,7 @@ bool FMythicDirectEntityPresentationTest::RunTest(
     auto *World = Game->GetWorld();
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
-    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!TestTrue(TEXT("the game owns the authority registry and Mass"),
             Living && Living->CanBindIdentity(World) && Mass)) return false;
@@ -351,14 +351,20 @@ bool FMythicDirectEntityPresentationTest::RunTest(
         Presentation->GetAuthorityEntityId();
     const auto Entity = NPC->GetMassSource();
     const auto &Manager = Mass->GetEntityManager();
+    auto *Registry = Living->GetPersistentNPCRegistry();
+    const auto *Record = Registry ? Registry->FindIdentityRecord(EntityId) : nullptr;
     if (!TestTrue(TEXT("the placed actor binds its canonical record to one Mass body"),
-            EntityId.IsValid() && Living->GetPersistentNPCRegistry()->FindIdentityRecord(EntityId)
+            EntityId.IsValid() && Record
             && Entity.IsSet() && Entity == NPC->GetBodyLink() && Manager.IsEntityValid(Entity)
             && Living->FindEmbodiedActor(Entity) == NPC
             && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId == EntityId
             && Manager.GetFragmentDataPtr<FMythicConditionFragment>(Entity))) return false;
-    TestEqual(TEXT("placed actors use the authored-world domain"),
-              EntityId.GetDomain(), EMythicEntityDomain::AuthoredWorld);
+    TestEqual(TEXT("placed NPCs stay in the LivingWorld save domain"),
+              EntityId.GetDomain(), EMythicEntityDomain::LivingWorld);
+    TestEqual(TEXT("the registry records the authored origin"),
+              Record->Provenance, EMythicEntityIdentityProvenance::AuthoredNPC);
+    TestTrue(TEXT("rebinding the placed GUID reuses its canonical identity"),
+             Registry->GetOrCreateAuthoredIdentity(AuthoredGuid) == EntityId);
     TestTrue(TEXT("the baked GUID survives as the private canonical value"),
              EntityId.GetAuthorityGuid() == AuthoredGuid);
     TestTrue(TEXT("the direct actor activates its public embodiment"),

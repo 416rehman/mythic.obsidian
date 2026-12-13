@@ -81,7 +81,7 @@ void SelectWildlifeCandidates(int32 Count, int32 Limit, int32& Overflow, TFuncti
 }
 
 UMythicLivingWorldSubsystem* GetLivingWorld(UWorld& World) {
-    return World.GetGameInstance() ? World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    return World.GetSubsystem<UMythicLivingWorldSubsystem>();
 }
 
 bool CanDrawBody(const AMythicCreatureCharacter& Body, const FMythicEntityPresentationInstance& Instance) {

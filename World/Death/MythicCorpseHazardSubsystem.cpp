@@ -257,8 +257,7 @@ void UMythicCorpseHazardSubsystem::ApplyDiseaseFromCorpse(AMythicCorpse *Corpse,
 
 UMythicLivingWorldSubsystem *UMythicCorpseHazardSubsystem::ResolveLivingWorld() const {
     const UWorld *World = GetWorld();
-    const UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
-    return GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    return UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
 }
 
 float UMythicCorpseHazardSubsystem::GetSanitationPenaltyForLocation(const FVector &SettlementLocation) const {

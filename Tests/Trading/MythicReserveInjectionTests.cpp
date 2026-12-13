@@ -130,7 +130,7 @@ bool FMythicReserveInjectionProbe::Run(UWorld &World, FAutomationTestBase *Test)
         return Passed;
     };
     auto *Clock = World.GetSubsystem<UMythicClockSubsystem>();
-    auto *Living = World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     if (!Check(TEXT("the server started LivingWorld"),
                   Clock && Living && Living->IsSystemActive() && Living->PlayerResourceDeltas)) {
         return false;

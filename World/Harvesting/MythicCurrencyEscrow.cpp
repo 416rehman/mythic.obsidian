@@ -1,6 +1,5 @@
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GameFramework/Pawn.h"
@@ -22,8 +21,7 @@ constexpr int32 LastStakeDangerTier = static_cast<int32>(EMythicDangerTier::COUN
 static_assert(LastStakeDangerTier > 0);
 
 UMythicLivingWorldSubsystem *StakeEconomy(UWorld *World) {
-    auto *Game = World ? World->GetGameInstance() : nullptr;
-    return Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    return UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
 }
 
 float StakeDanger(const UMythicLivingWorldSubsystem *Living, const FVector &Place) {

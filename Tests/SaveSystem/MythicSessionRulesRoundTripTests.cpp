@@ -55,13 +55,13 @@ bool FMythicSessionRulesRoundTripTest::RunTest(const FString &Parameters) {
     Game->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     UWorld *World = Game->GetWorld();
-    AMythicSessionRulesTestGameState *Source = AMythicSessionRulesTestGameState::Install(World);
+    AMythicGameState *Source = MythicSessionFixture::Install(World);
     if (!TestNotNull(TEXT("the source GameState installs"), Source)) {
         return false;
     }
-    TestTrue(TEXT("friendly fire turns on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_FRIENDLYFIRE, 1.0f));
-    TestTrue(TEXT("PvP turns on"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_PVP, 1.0f));
-    TestTrue(TEXT("shared party turns off"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_SHAREDPARTY, 0.0f));
+    TestTrue(TEXT("friendly fire turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_FRIENDLYFIRE, 1.0f));
+    TestTrue(TEXT("PvP turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
+    TestTrue(TEXT("shared party turns off"), MythicSessionFixture::SetRule(World, SESSION_RULE_SHAREDPARTY, 0.0f));
 
     FSerializedWorldData Written;
     Written.SessionRules = Source->GetPersistentSessionRules();
@@ -85,7 +85,7 @@ bool FMythicSessionRulesRoundTripTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("the archive carries every row back, junk included"), Loaded.SessionRules.Num(), 4);
     TestTrue(TEXT("the archive keeps the rule tags"), HasRow(Loaded.SessionRules, SESSION_RULE_PVP) && HasRow(Loaded.SessionRules, GAS_STATE_DEAD));
 
-    AMythicSessionRulesTestGameState *Restored = AMythicSessionRulesTestGameState::Install(World);
+    AMythicGameState *Restored = MythicSessionFixture::Install(World);
     if (!TestNotNull(TEXT("a fresh GameState installs for the restore"), Restored)) {
         return false;
     }
@@ -115,7 +115,7 @@ bool FMythicSessionRulesRoundTripTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("a non-persistent rule is not written"), Withheld.Num(), 2);
         TestFalse(TEXT("the withheld row is the non-persistent one"), HasRow(Withheld, SESSION_RULE_SHAREDPARTY));
 
-        AMythicSessionRulesTestGameState *Fresh = AMythicSessionRulesTestGameState::Install(World);
+        AMythicGameState *Fresh = MythicSessionFixture::Install(World);
         if (!TestNotNull(TEXT("a third GameState installs"), Fresh)) {
             return false;
         }
@@ -125,11 +125,11 @@ bool FMythicSessionRulesRoundTripTest::RunTest(const FString &Parameters) {
 
         // The host flips a non-persistent rule before the async world load lands. The restore overlays the live
         // table, so a save that never mentions the rule cannot put it back to its default.
-        AMythicSessionRulesTestGameState *Live = AMythicSessionRulesTestGameState::Install(World);
+        AMythicGameState *Live = MythicSessionFixture::Install(World);
         if (!TestNotNull(TEXT("a fourth GameState installs"), Live)) {
             return false;
         }
-        TestTrue(TEXT("shared party turns off live before the restore"), AMythicSessionRulesTestGameState::SetRule(World, SESSION_RULE_SHAREDPARTY, 0.0f));
+        TestTrue(TEXT("shared party turns off live before the restore"), MythicSessionFixture::SetRule(World, SESSION_RULE_SHAREDPARTY, 0.0f));
         const TArray<FMythicSessionRuleValue> WithoutSharedParty = Loaded.SessionRules.FilterByPredicate(
             [](const FMythicSessionRuleValue &Row) { return Row.Rule != SESSION_RULE_SHAREDPARTY; });
         TestFalse(TEXT("the restored save carries no shared-party row"), HasRow(WithoutSharedParty, SESSION_RULE_SHAREDPARTY));

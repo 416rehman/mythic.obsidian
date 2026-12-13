@@ -57,7 +57,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         }
     }
     if (!TestEqual(TEXT("one LivingWorld replicator belongs to the authoritative world"),Replicators,1)) return false;
-    auto* LWS=Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* LWS=Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Mass=World->GetSubsystem<UMassEntitySubsystem>();
     auto* PresentationRegistry=World->GetSubsystem<UMythicEntityPresentationRegistry>();
     if (!TestTrue(TEXT("real Mass, living world and presentation registries are available"),LWS && Mass && PresentationRegistry && LWS->GetSettings() && LWS->GetFactionDatabase() && LWS->GetTerritoryGrid() && LWS->GetPersistentNPCRegistry())) return false;

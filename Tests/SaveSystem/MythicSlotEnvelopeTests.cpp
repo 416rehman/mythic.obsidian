@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -22,7 +23,7 @@ bool FMythicPersistenceSlotEnvelopeTest::RunTest(const FString &) {
     auto *World = Game->GetWorld();
     if (!TestTrue(TEXT("the shipped authority starts"), World && World->SetGameMode(FURL()))) return false;
     World->InitializeActorsForPlay(FURL());
-    auto *Living = Game->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     if (!TestTrue(TEXT("LivingWorld registered"), Living && Living->IsSystemActive())) return false;
     auto *Save = NewObject<UMythicSaveGame>();
     auto &Data = Save->WorldData;

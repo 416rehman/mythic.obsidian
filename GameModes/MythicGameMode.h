@@ -21,6 +21,7 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic")
     void RequestRespawn(AController *Controller);
 
+    virtual void StartPlay() override;
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void Logout(AController *Exiting) override;
@@ -60,6 +61,11 @@ private:
     void ExpireGuestLogin(TWeakObjectPtr<AController> Player);
     FGuid ConsumeGuestChallenge(AController *Player);
     void LoadLoginCharacter(AController *NewPlayer, const FString &Slot);
+
+    friend class UMythicWorldSaveSubsystem;
+    void WorldRestoreFinished(bool bSuccess);
+    TArray<TWeakObjectPtr<AController>> WaitingForWorld;
+    bool bStartPlayDeferred = false;
 
 protected:
     void CancelRespawn(AController *Controller);

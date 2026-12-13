@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "Templates/SubclassOf.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -48,11 +48,10 @@ struct FMythicCemeteryDeathRecord {
 };
 
 UCLASS()
-class MYTHIC_API UMythicCemeterySubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicCemeterySubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
 
     void NotifyDeath(const FMythicCemeteryDeathRecord &Record);

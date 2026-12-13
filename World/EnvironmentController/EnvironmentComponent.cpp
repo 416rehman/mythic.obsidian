@@ -1,10 +1,10 @@
 #include "EnvironmentComponent.h"
+#include "Engine/World.h"
 
-#include "Engine/GameInstance.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 
 void FMythicEnvironmentEvents::BroadcastCalendar(FTimespan Previous, FTimespan Current, FOnHourChangedSignature &Hour,
                                                 FOnDayTimeChangedSignature &Phase, FOnDayChangedSignature &Day,
@@ -36,9 +36,9 @@ void FMythicEnvironmentEvents::BroadcastCalendar(FTimespan Previous, FTimespan C
     }
 }
 
-FMythicWeatherChange FMythicEnvironmentEvents::ReadWeather(const UMythicLivingWorldSubsystem &Simulation) {
-    const auto &State = Simulation.WeatherProjection;
-    const auto &Catalog = Simulation.WeatherCatalog;
+FMythicWeatherChange FMythicEnvironmentEvents::ReadWeather(const UMythicWeatherViewSubsystem &Simulation) {
+    const auto &State = Simulation.GetProjection();
+    const auto &Catalog = Simulation.GetCatalog();
     FMythicWeatherChange Change{
         Catalog.GetAsset(CurrentFront), Catalog.GetAsset(State.Current), Catalog.GetAsset(State.Next),
         CurrentFront != State.Current || CurrentSeed != State.CurrentSeed,
@@ -77,8 +77,7 @@ void UEnvironmentComponent::BeginPlay() {
         const EDayTime Phase = Clock->GetDayPhase();
         OnDaytimeChanged.Broadcast(Phase, Phase);
     }
-    const UGameInstance *GI = World->GetGameInstance();
-    if (auto *LivingWorld = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr) {
+    if (auto *LivingWorld = UWorld::GetSubsystem<UMythicWeatherViewSubsystem>(GetWorld())) {
         Simulation = LivingWorld;
         LivingWorld->OnWeatherChanged.AddUObject(this, &ThisClass::HandleWeatherChanged);
         HandleWeatherChanged();

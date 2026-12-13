@@ -2,13 +2,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/GameInstanceSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "MythicWorldChronicleSubsystem.generated.h"
 
 class UMythicLivingWorldSubsystem;
-class UMythicChronicleRelayComponent;
 
 USTRUCT(BlueprintType)
 struct FMythicChronicleEntry {
@@ -56,7 +55,7 @@ struct FMythicChronicleProjection {
 };
 
 UCLASS()
-class MYTHIC_API UMythicWorldChronicleSubsystem : public UGameInstanceSubsystem {
+class MYTHIC_API UMythicWorldChronicleSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
@@ -76,7 +75,6 @@ public:
     DECLARE_MULTICAST_DELEGATE_ThreeParams(FProjectionUpdate, const FGuid &, uint32, TConstArrayView<FMythicChronicleEntry>);
     FProjectionUpdate OnProjectionUpdate;
     FMythicChronicleProjection MakeProjection() const;
-    void IngestReplicatedProjection(UMythicChronicleRelayComponent &Relay);
 
     static FString EventTagToReadable(const FGameplayTag &Tag);
 
@@ -96,8 +94,4 @@ private:
     TArray<FMythicWorldEvent> Fresh;
     TArray<FMythicChronicleEntry> Changes;
     FGuid Revision;
-
-    TWeakObjectPtr<UMythicChronicleRelayComponent> ClientRelay;
-    FGuid LastIngestedRevision;
-    uint32 LastIngestedSequence = 0;
 };

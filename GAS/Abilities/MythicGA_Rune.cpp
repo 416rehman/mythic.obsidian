@@ -3,7 +3,6 @@
 #include "GAS/Abilities/MythicGA_SystemDash.h"
 
 #include "AbilitySystemComponent.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -391,8 +390,7 @@ AMythicPlayerController *UMythicGA_Rune::ResolvePlayerController() const {
 
 UMythicLootManagerSubsystem *UMythicGA_Rune::ResolveLootManager() const {
     const UWorld *World = GetWorld();
-    const UGameInstance *GameInstance = World ? World->GetGameInstance() : nullptr;
-    return GameInstance ? GameInstance->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr;
+    return UWorld::GetSubsystem<UMythicLootManagerSubsystem>(World);
 }
 
 UMythicStatLedgerComponent *UMythicGA_Rune::ResolveStatLedger() const {

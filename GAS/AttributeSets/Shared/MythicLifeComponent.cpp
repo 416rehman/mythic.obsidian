@@ -42,7 +42,6 @@
 #include "World/Death/MythicCorpse.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
-#include "Engine/GameInstance.h"
 #include "GAS/MythicGameplayEffectContext.h"
 
 

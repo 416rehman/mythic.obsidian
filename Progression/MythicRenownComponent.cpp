@@ -1,5 +1,6 @@
 
 #include "GAS/Progression/MythicRenownComponent.h"
+#include "Engine/World.h"
 
 #include "GAS/Progression/MythicRenownRules.h"
 #include "Progression/MythicTags_MetaProgression.h"
@@ -14,7 +15,6 @@
 
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/PlayerController.h"
-#include "Engine/GameInstance.h"
 #include "GameplayTagsManager.h"
 #include "Net/UnrealNetwork.h"
 
@@ -120,8 +120,7 @@ EMythicRenownTier UMythicRenownComponent::EffectiveTier(const FGameplayTag &Scop
     const FGameplayTag FactionRoot = FactionRootTag();
     if (FactionRoot.IsValid() && Scope.MatchesTag(FactionRoot)) {
         if (const UMythicFactionStandingComponent *Standing = ResolveFactionStanding()) {
-            const UGameInstance *GI = GetOwner() ? GetOwner()->GetGameInstance() : nullptr;
-            const UMythicLivingWorldSubsystem *LWS = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+            const UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
             const UMythicFactionDatabase *FDB = LWS ? LWS->GetFactionDatabase() : nullptr;
             if (FDB) {
                 const FMythicFactionId FactionId = FDB->FindFactionId(Scope);

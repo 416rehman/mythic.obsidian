@@ -1,7 +1,6 @@
 
 #include "Settings/MythicCombatSettings.h"
 
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameplayEffect.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -280,11 +279,9 @@ namespace MythicCombat {
 int32 ResolveCombatLevelAt(const UWorld *World, const FVector &Location) {
     EMythicDangerTier Tier = EMythicDangerTier::Safe;
     if (World) {
-        if (const UGameInstance *GI = World->GetGameInstance()) {
-            if (const UMythicLivingWorldSubsystem *LWS = GI->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-                if (const UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
-                    Tier = Grid->GetCellDangerTier(Grid->WorldToCell(Location));
-                }
+        if (const UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World)) {
+            if (const UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
+                Tier = Grid->GetCellDangerTier(Grid->WorldToCell(Location));
             }
         }
     }

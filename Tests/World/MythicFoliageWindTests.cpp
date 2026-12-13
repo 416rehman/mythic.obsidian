@@ -44,8 +44,8 @@ bool FMythicFoliageWindTest::RunTest(const FString &Parameters) {
         return false;
     }
     World->InitializeActorsForPlay(FURL());
-    auto *Env = Instance->GetSubsystem<UMythicEnvironmentSubsystem>();
-    auto *LivingWorld = Instance->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Env = World->GetSubsystem<UMythicEnvironmentSubsystem>();
+    auto *LivingWorld = Instance->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     const auto *Settings = GetDefault<UMythicWorldSimulationSettings>();
     if (!TestTrue(TEXT("simulation and Clock ready"), Env && Clock && LivingWorld && LivingWorld->IsSystemActive())) {
@@ -64,10 +64,10 @@ bool FMythicFoliageWindTest::RunTest(const FString &Parameters) {
     Env->SetWeatherInstantly(Rain->Tag);
     Env->SetWindTargetPosition(MarkerPosition);
     Step();
-    const auto &Projection = LivingWorld->WeatherProjection;
+    const auto &Projection = LivingWorld->GetWeatherView().GetProjection();
     TestTrue(TEXT("a wind marker needs no presenter or material"), Projection.Wind.bIsSet && Projection.Wind.Position == Marker);
-    TestEqual(TEXT("the world owns the completed weather"), LivingWorld->Weather.Tag, Rain->Tag);
-    TestEqual(TEXT("witness visibility follows the same weather"), LivingWorld->Weather.bImpairsPerception, Rain->bImpairsPerception);
+    TestEqual(TEXT("the world owns the completed weather"), LivingWorld->GetWeatherView().GetWeather().Tag, Rain->Tag);
+    TestEqual(TEXT("witness visibility follows the same weather"), LivingWorld->GetWeatherView().GetWeather().bImpairsPerception, Rain->bImpairsPerception);
     TestTrue(TEXT("rain persists without a presenter"), Env->MatchesWeather(Environment_Weather_Rain));
     TestTrue(TEXT("weather matches its parent tag"), Env->MatchesWeather(Environment_Weather));
     TestFalse(TEXT("rain is not snow"), Env->MatchesWeather(Environment_Weather_Snow));
@@ -120,7 +120,7 @@ bool FMythicFoliageWindTest::RunTest(const FString &Parameters) {
     Step();
     if (!TestTrue(TEXT("the queued command starts an authored transition"),
                   Controller->GetGuaranteedTargetWeather() == Clear && Controller->WeatherHandle != 0
-                  && LivingWorld->WeatherCatalog.GetAsset(Projection.Next) == Clear)) {
+                  && LivingWorld->GetWeatherView().GetCatalog().GetAsset(Projection.Next) == Clear)) {
         return false;
     }
 

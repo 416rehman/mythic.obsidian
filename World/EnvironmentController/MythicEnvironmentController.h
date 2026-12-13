@@ -8,7 +8,7 @@
 #include "GameFramework/Info.h"
 #include "MythicEnvironmentController.generated.h"
 
-class UMythicLivingWorldSubsystem;
+class UMythicWeatherViewSubsystem;
 class UMaterialParameterCollectionInstance;
 class UExponentialHeightFogComponent;
 class USkyAtmosphereComponent;
@@ -37,7 +37,7 @@ class MYTHIC_API AMythicEnvironmentController : public AInfo {
 
     void HandleCalendarChanged(FTimespan Previous, FTimespan Current);
     void UpdateLighting(FTimespan Calendar, bool bNewDay) const;
-    UMythicLivingWorldSubsystem *GetSimulation() const;
+    UMythicWeatherViewSubsystem *GetWeatherView() const;
     void HandleWeatherChanged();
     void ApplyWeatherVisuals();
 

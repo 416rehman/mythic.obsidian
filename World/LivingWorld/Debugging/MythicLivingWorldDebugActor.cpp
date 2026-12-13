@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Debugging/MythicLivingWorldDebugActor.h"
+#include "Engine/World.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -8,7 +9,6 @@
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
-#include "Engine/GameInstance.h"
 
 AMythicLivingWorldDebugActor::AMythicLivingWorldDebugActor() {
     PrimaryActorTick.bCanEverTick = true;
@@ -30,9 +30,7 @@ AMythicLivingWorldDebugActor::AMythicLivingWorldDebugActor() {
 void AMythicLivingWorldDebugActor::BeginPlay() {
     Super::BeginPlay();
 
-    if (UGameInstance *GI = GetGameInstance()) {
-        LivingWorldSubsystem = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
-    }
+    LivingWorldSubsystem = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
 }
 
 void AMythicLivingWorldDebugActor::Tick(float DeltaTime) {

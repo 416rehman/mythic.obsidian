@@ -17,7 +17,6 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/PlayerController.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
 AMythicLandmarkPOI::AMythicLandmarkPOI() {
@@ -64,8 +63,7 @@ void AMythicLandmarkPOI::OnDiscoverySphereBeginOverlap(UPrimitiveComponent *, AA
     const APawn *Pawn = Cast<APawn>(OtherActor);
     const bool bIsPlayer = Pawn && Pawn->GetController() && Pawn->GetController()->IsPlayerController();
 
-    UGameInstance *GI = GetGameInstance();
-    UMythicPOIDiscoverySubsystem *Sub = GI ? GI->GetSubsystem<UMythicPOIDiscoverySubsystem>() : nullptr;
+    auto *Sub = GetWorld()->GetSubsystem<UMythicPOIDiscoverySubsystem>();
     if (!Sub) {
         return;
     }
@@ -76,10 +74,11 @@ void AMythicLandmarkPOI::OnDiscoverySphereBeginOverlap(UPrimitiveComponent *, AA
         return;
     }
 
-    Sub->ServerUnlockPOI(POIId, GetActorLocation(), POITag, DisplayName, DiscoveryRadius);
+    if (!Sub->ServerUnlockPOI(POIId, GetActorLocation(), POITag, DisplayName, DiscoveryRadius)) {
+        return;
+    }
 
-    // Credited to whoever walked in. ShouldRegisterDiscovery already rejects a repeat, so this counts each
-    // landmark once.
+    // Credit the discoverer only once the world owns the unlock and its public projection.
     if (AController *Discoverer = Pawn ? Pawn->GetController() : nullptr) {
         if (const AMythicPlayerState *PS = Discoverer->GetPlayerState<AMythicPlayerState>()) {
             if (UMythicStatLedgerComponent *Ledger = PS->GetStatLedgerComponent()) {

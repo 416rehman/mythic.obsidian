@@ -1,42 +1,62 @@
-
 #include "World/POI/MythicPOIReplicator.h"
 
-#include "World/POI/MythicPOIDiscoverySubsystem.h"
-#include "Net/UnrealNetwork.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GameModes/GameState/MythicGameState.h"
+#include "Net/UnrealNetwork.h"
+#include "Subsystem/SaveSystem/World/SavedWorldFlags.h"
 
 AMythicPOIReplicator::AMythicPOIReplicator() {
     bReplicates = true;
     bAlwaysRelevant = true;
+    bNetLoadOnClient = false;
     PrimaryActorTick.bCanEverTick = false;
-
     POIProxies.OwnerReplicator = this;
 }
 
 void AMythicPOIReplicator::BeginPlay() {
     Super::BeginPlay();
-
-    if (!HasAuthority()) {
-        if (const UWorld *World = GetWorld()) {
-            if (UGameInstance *GI = World->GetGameInstance()) {
-                if (UMythicPOIDiscoverySubsystem *Sub = GI->GetSubsystem<UMythicPOIDiscoverySubsystem>()) {
-                    ClientSubsystem = Sub;
-                    Sub->RegisterClientReplicator(this);
-                }
-            }
-        }
-    }
+    UWorld *World = GetWorld();
+    World->GameStateSetEvent.AddUObject(this, &ThisClass::SetGameState);
+    SetGameState(World->GetGameState());
 }
 
 void AMythicPOIReplicator::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (!HasAuthority()) {
-        if (UMythicPOIDiscoverySubsystem *Sub = ClientSubsystem.Get()) {
-            Sub->RegisterClientReplicator(nullptr);
-        }
-    }
-    ClientSubsystem.Reset();
+    GetWorld()->GameStateSetEvent.RemoveAll(this);
+    SetGameState(nullptr);
     Super::EndPlay(EndPlayReason);
+}
+
+const AMythicPOIReplicator *AMythicPOIReplicator::ForWorld(const UWorld *World) {
+    const auto *State = World ? World->GetGameState<AMythicGameState>() : nullptr;
+    const auto *Projection = State && State->GetWorld() == World ? State->POIProjection.Get() : nullptr;
+    return Projection && Projection->GetWorld() == World ? Projection : nullptr;
+}
+
+void AMythicPOIReplicator::SetGameState(AGameStateBase *NewState) {
+    auto *Next = Cast<AMythicGameState>(NewState);
+    if (Next && Next->GetWorld() != GetWorld()) {
+        Next = nullptr;
+    }
+    AMythicGameState *Previous = BoundState.Get();
+    if (Previous == Next) {
+        return;
+    }
+    // A late EndPlay from an old channel must leave its replacement registered.
+    if (Previous && Previous->POIProjection == this) {
+        Previous->POIProjection.Reset();
+        Previous->OnPOIsChanged.Broadcast();
+    }
+    BoundState = Next;
+    if (Next) {
+        Next->POIProjection = this;
+        NotifyChanged();
+    }
+}
+
+void AMythicPOIReplicator::NotifyChanged() const {
+    if (auto *State = BoundState.Get(); State && ForWorld(GetWorld()) == this) {
+        State->OnPOIsChanged.Broadcast();
+    }
 }
 
 void AMythicPOIReplicator::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
@@ -44,39 +64,31 @@ void AMythicPOIReplicator::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> 
     DOREPLIFETIME(AMythicPOIReplicator, POIProxies);
 }
 
-void AMythicPOIReplicator::ServerAddPOI(int32 POIId, const FVector &Anchor, const FGameplayTag &POITag, const FText &DisplayName) {
-    if (!HasAuthority() || POIId == INDEX_NONE) {
-        return;
+void AMythicPOIReplicator::AddProjection(const FSerializedPOIUnlock &Row) {
+    check(HasAuthority());
+    auto &Item = POIProxies.Items.AddDefaulted_GetRef();
+    Item.POIId = Row.POIId;
+    Item.Anchor = Row.Anchor;
+    Item.POITag = Row.POITag;
+    Item.DisplayName = Row.DisplayName;
+    POIProxies.MarkItemDirty(Item);
+}
+
+void AMythicPOIReplicator::ReplaceProjection(TConstArrayView<FSerializedPOIUnlock> Rows) {
+    if (!POIProxies.Items.IsEmpty()) {
+        POIProxies.Items.Reset(Rows.Num());
+        POIProxies.MarkArrayDirty();
     }
-    for (const FMythicPOIProxyItem &Existing : POIProxies.Items) {
-        if (Existing.POIId == POIId) {
-            return;
-        }
+    POIProxies.Items.Reserve(Rows.Num());
+    for (const auto &Row : Rows) {
+        AddProjection(Row);
     }
-    FMythicPOIProxyItem NewItem;
-    NewItem.POIId = POIId;
-    NewItem.Anchor = Anchor;
-    NewItem.POITag = POITag;
-    NewItem.DisplayName = DisplayName;
-    const int32 NewIdx = POIProxies.Items.Add(NewItem);
-    POIProxies.MarkItemDirty(POIProxies.Items[NewIdx]);
-    POIProxies.MarkArrayDirty();
+    NotifyChanged();
 }
 
-void AMythicPOIReplicator::NotifyClientPOIsChanged() {
-    if (UMythicPOIDiscoverySubsystem *Sub = ClientSubsystem.Get()) {
-        Sub->NotifyPOIsChanged();
+void FMythicPOIProxyArray::PostReplicatedReceive(const FFastArraySerializer::FPostReplicatedReceiveParameters &) {
+    // Initial replication can precede BeginPlay. Binding the GameState replays that complete view.
+    if (const auto *Projection = OwnerReplicator.Get()) {
+        Projection->NotifyChanged();
     }
-}
-
-void FMythicPOIProxyItem::PostReplicatedAdd(const FMythicPOIProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientPOIsChanged(); }
-}
-
-void FMythicPOIProxyItem::PostReplicatedChange(const FMythicPOIProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientPOIsChanged(); }
-}
-
-void FMythicPOIProxyItem::PreReplicatedRemove(const FMythicPOIProxyArray &InArraySerializer) {
-    if (InArraySerializer.OwnerReplicator) { InArraySerializer.OwnerReplicator->NotifyClientPOIsChanged(); }
 }

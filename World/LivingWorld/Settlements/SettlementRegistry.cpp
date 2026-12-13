@@ -1,6 +1,6 @@
 
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
-#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -242,8 +242,7 @@ int32 UMythicSettlementRegistry::ClaimVacantShop(
     if (!World || World->GetNetMode() == NM_Client || ClaimantEntityId.GetDomain() != EMythicEntityDomain::LivingWorld) {
         return INDEX_NONE;
     }
-    const UGameInstance *Game = World->GetGameInstance();
-    const auto *Living = Game ? Game->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     const auto *People = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     const auto *Identity = People ? People->FindIdentityRecord(ClaimantEntityId) : nullptr;
     if (!Identity || Identity->IsPermaDead()) {

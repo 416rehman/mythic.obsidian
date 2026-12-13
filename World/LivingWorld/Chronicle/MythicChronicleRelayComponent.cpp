@@ -2,7 +2,6 @@
 
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
 #include "GameFramework/Actor.h"
-#include "Engine/GameInstance.h"
 #include "Settings/MythicWorldRecordSettings.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
@@ -54,16 +53,34 @@ void UMythicChronicleRelayComponent::UpdateProjection(
 }
 
 void UMythicChronicleRelayComponent::OnRep_ReplicatedChronicle() {
-    if (auto *Chronicle = ResolveChronicle()) {
-        Chronicle->IngestReplicatedProjection(*this);
+    const auto &Projection = ReplicatedChronicle;
+    if (!Projection.Revision.IsValid()) {
+        return;
+    }
+    const int32 Count = Projection.VisibleCount;
+    const uint32 Newest = Count ? Projection.At(Count - 1).Sequence : 0;
+    if (LastIngestedRevision != Projection.Revision) {
+        // Initial history and restored history populate the panel without replaying old notification toasts.
+        LastIngestedRevision = Projection.Revision;
+        LastIngestedSequence = Newest;
+        return;
+    }
+    if (Count && Newest < LastIngestedSequence) {
+        return;
+    }
+    int32 First = Count;
+    while (First && Projection.At(First - 1).Sequence > LastIngestedSequence) {
+        --First;
+    }
+    LastIngestedSequence = FMath::Max(LastIngestedSequence, Newest);
+    for (int32 Index = First; Index < Count; ++Index) {
+        OnChronicleEntry.Broadcast(Projection.At(Index));
     }
 }
 
 UMythicWorldChronicleSubsystem *UMythicChronicleRelayComponent::ResolveChronicle() const {
     if (const UWorld *World = GetWorld()) {
-        if (UGameInstance *GI = World->GetGameInstance()) {
-            return GI->GetSubsystem<UMythicWorldChronicleSubsystem>();
-        }
+        return UWorld::GetSubsystem<UMythicWorldChronicleSubsystem>(World);
     }
     return nullptr;
 }

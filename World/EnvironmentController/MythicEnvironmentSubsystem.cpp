@@ -2,22 +2,12 @@
 
 #include "MythicEnvironmentSubsystem.h"
 
-#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 #include "EnvironmentTags.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-
-void UMythicEnvironmentSubsystem::SetEnvironmentController(AMythicEnvironmentController *Controller) {
-    EnvironmentController = Controller;
-    if (Controller) {
-        OnEnvironmentControllerRegisterDelegate.Broadcast(Controller);
-    }
-}
-
-AMythicEnvironmentController *UMythicEnvironmentSubsystem::GetEnvironmentController() const {
-    return EnvironmentController.Get();
-}
 
 FDateTime UMythicEnvironmentSubsystem::GetCurrentTime() const {
     const UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
@@ -27,8 +17,8 @@ FDateTime UMythicEnvironmentSubsystem::GetCurrentTime() const {
 
 FGameplayTag UMythicEnvironmentSubsystem::GetWeather() const {
     check(IsInGameThread());
-    const auto *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
-    return LivingWorld ? LivingWorld->Weather.Tag : FGameplayTag();
+    const auto *View = GetWorld()->GetSubsystem<UMythicWeatherViewSubsystem>();
+    return View ? View->GetWeather().Tag : FGameplayTag();
 }
 
 void UMythicEnvironmentSubsystem::AppendWorldTags(FGameplayTagContainer &Tags) const {
@@ -87,41 +77,41 @@ FGameplayTag UMythicEnvironmentSubsystem::GetSeasonTag() const {
 }
 
 UWeatherType *UMythicEnvironmentSubsystem::GetWeatherTypeByTag(FGameplayTag Tag) {
-    const auto *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
-    return LivingWorld ? LivingWorld->WeatherCatalog.GetAsset(LivingWorld->WeatherCatalog.FindTag(Tag)) : nullptr;
+    const auto *View = GetWorld()->GetSubsystem<UMythicWeatherViewSubsystem>();
+    return View ? View->GetCatalog().GetAsset(View->GetCatalog().FindTag(Tag)) : nullptr;
 }
 
 bool UMythicEnvironmentSubsystem::IsWeatherPaused() {
-    const auto *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
-    return LivingWorld && LivingWorld->WeatherProjection.PausedAt >= 0.0;
+    const auto *View = GetWorld()->GetSubsystem<UMythicWeatherViewSubsystem>();
+    return View && View->GetProjection().PausedAt >= 0.0;
 }
 
 void UMythicEnvironmentSubsystem::SetTargetWeather(FGameplayTag TargetWeather) {
-    if (auto *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+    if (auto *LivingWorld = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
         LivingWorld->RequestWeather(TargetWeather, false);
     }
 }
 
 void UMythicEnvironmentSubsystem::SetWeatherInstantly(FGameplayTag Weather) {
-    if (auto *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+    if (auto *LivingWorld = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
         LivingWorld->RequestWeather(Weather, true);
     }
 }
 
 void UMythicEnvironmentSubsystem::SetWindTargetPosition(FVector WorldPosition) {
-    if (auto *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>(); LivingWorld && !WorldPosition.ContainsNaN()) {
+    if (auto *LivingWorld = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>(); LivingWorld && !WorldPosition.ContainsNaN()) {
         LivingWorld->SetWindTarget(FLinearColor(WorldPosition));
     }
 }
 
 void UMythicEnvironmentSubsystem::PauseWeather() {
-    if (auto *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+    if (auto *LivingWorld = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
         LivingWorld->SetWeatherPaused(true);
     }
 }
 
 void UMythicEnvironmentSubsystem::ResumeWeather() {
-    if (auto *LivingWorld = GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+    if (auto *LivingWorld = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
         LivingWorld->SetWeatherPaused(false);
     }
 }

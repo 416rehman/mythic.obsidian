@@ -289,7 +289,7 @@ void UMythicGA_AbilityWindow::BeginAuthorityWindow() {
     PublishLifecycleEvent(GAS_EVENT_SKILL_BEGIN);
     if (bCleaned || bEnding) return;
     ArmRecast();
-    if (bListenForLootCredits) if (auto* Loot=GetWorld()->GetGameInstance()->GetSubsystem<UMythicLootManagerSubsystem>())
+    if (bListenForLootCredits) if (auto* Loot=UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld()))
         LootListener=Loot->OnAbilityLootCredit.AddUObject(this,&ThisClass::HandleLootCredit);
     if (CastCue.IsValid()) PlayAbilityCue(CastCue,Origin,false,nullptr);
     FTimerHandle Timeout;
@@ -690,7 +690,7 @@ void UMythicGA_AbilityWindow::CleanupWindow() {
     if (GetWorld()) {
         for (auto& Timer:Timers) GetWorld()->GetTimerManager().ClearTimer(Timer);
         GetWorld()->GetTimerManager().ClearTimer(MovementSampleTimer);
-        if (auto* GI=GetWorld()->GetGameInstance()) if (auto* Loot=GI->GetSubsystem<UMythicLootManagerSubsystem>()) Loot->OnAbilityLootCredit.Remove(LootListener);
+        if (auto* Loot=GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>()) Loot->OnAbilityLootCredit.Remove(LootListener);
     }
     for (const auto& Listener:Listeners) if (auto* ASC=Listener.ASC.Get()) {
         if (Listener.bStatus) ASC->RegisterGameplayTagEvent(Listener.Tag,EGameplayTagEventType::NewOrRemoved).Remove(Listener.Handle);

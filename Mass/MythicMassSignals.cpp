@@ -1,6 +1,5 @@
 #include "Mass/MythicMassSignals.h"
 
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -28,7 +27,7 @@ bool PublishDeath(FMassEntityManager& Manager, FMassEntityHandle Entity, const F
     if (!Identity || Identity->EntityId != Victim || !Signals) return false;
     if (bDeferred) {
         // A restore can replace the identity ledger before Mass flushes the command.
-        const auto* Living = World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+        const auto* Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
         const auto* Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
         if (!Registry || !Registry->IsPermaDead(Victim)) return false;
     }

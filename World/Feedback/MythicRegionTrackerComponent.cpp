@@ -2,7 +2,6 @@
 #include "MythicRegionTrackerComponent.h"
 
 #include "Net/UnrealNetwork.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "GameFramework/Pawn.h"
@@ -103,8 +102,7 @@ void UMythicRegionTrackerComponent::Sample() {
         return;
     }
 
-    UGameInstance *GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-    UMythicLivingWorldSubsystem *LW = GI ? GI->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     const UMythicTerritoryGrid *Grid = LW ? LW->GetTerritoryGrid() : nullptr;
     if (!Grid) {
         return;
