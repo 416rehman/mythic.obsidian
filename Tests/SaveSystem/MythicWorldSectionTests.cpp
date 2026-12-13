@@ -7,7 +7,10 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicPlayerEconomyDelta.h"
+#include "Itemization/MythicLootSettings.h"
 
 namespace {
 struct FSectionCheckpoint {
@@ -107,6 +110,53 @@ bool FMythicLivingWorldOwnerDeclarations::RunTest(const FString &Parameters) {
     Checkpoint.Bytes.Add(0);
     TestFalse(TEXT("trailing data is refused"), Checkpoint.Living->PreflightLoadLivingWorld(Checkpoint.Bytes, Diagnostic));
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDeliveryOwnerTest, "Mythic.Arch.Persistence.DeliveryOwner",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicDeliveryOwnerTest::RunTest(const FString &) {
+    FSectionCheckpoint Checkpoint;
+    if (!Checkpoint.Capture(*this)) return false;
+    const auto *Factions = Checkpoint.Living->GetFactionDatabase();
+    if (!Factions || Factions->GetRegisteredCount() >= FMythicFactionId::InvalidIndex) return false;
+    FMythicFactionId Unassigned;
+    Unassigned.Index = static_cast<uint8>(Factions->GetRegisteredCount());
+    const auto Amount = static_cast<double>(GetDefault<UMythicLootSettings>()->DeathStake.MinStake);
+    if (!(Amount > 0.)) return false;
+
+    using FSections = FMythicWorldSections;
+    FMemoryReader Reader(Checkpoint.Bytes, true);
+    int32 Version;
+    Reader << Version;
+    while (!Reader.AtEnd() && !Reader.IsError()) {
+        const int64 Start = Reader.Tell();
+        FSections::FSectionHeader Header;
+        Header.Serialize(Reader);
+        const int64 End = Reader.Tell() + Header.Bytes;
+        if (Header.Id != FSections::EId::PlayerEconomy) {
+            Reader.Seek(End);
+            continue;
+        }
+        FMythicPlayerResourceDeltas::FCheckpoint Pending;
+        Pending.Serialize(Reader);
+        if (Reader.IsError() || Reader.Tell() != End) return false;
+        Pending.Balances.Add({Unassigned, EMythicResourceType::Wealth, Amount});
+        TArray<uint8> Invalid;
+        Invalid.Append(Checkpoint.Bytes.GetData(), static_cast<int32>(Start));
+        FMemoryWriter Writer(Invalid, true, true);
+        if (!FSections::Write(Writer, Header.Id, &Pending)) return false;
+        Invalid.Append(Checkpoint.Bytes.GetData() + End, Checkpoint.Bytes.Num() - static_cast<int32>(End));
+
+        FName Diagnostic;
+        TestFalse(TEXT("future factions cannot inherit an old delivery"),
+                  Checkpoint.Living->PreflightLoadLivingWorld(Invalid, Diagnostic));
+        TestEqual(TEXT("framing passed and ownership failed"), Diagnostic, FName(TEXT("InvalidLivingWorldReferences")));
+        TestTrue(TEXT("a refused transfer leaves the live economy running"), Checkpoint.Living->IsSystemActive());
+        return TestTrue(TEXT("the original owners still validate"),
+                        Checkpoint.Living->PreflightLoadLivingWorld(Checkpoint.Bytes, Diagnostic));
+    }
+    return false;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLivingWorldSectionRoundTrip, "Mythic.Persistence.RoundTrip.LivingWorldSections",

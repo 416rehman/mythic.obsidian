@@ -1895,6 +1895,11 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
 
     bool ValidateReferences() {
         if (!Identity.IsValid()) return false;
+        for (const auto &Balance : PlayerEconomy.Balances) {
+            // A later conquest can allocate an unused index. Only the saved faction owns this balance.
+            const auto Index = Balance.Faction.Index;
+            if (!Factions.Factions.IsValidIndex(Index) || !Factions.Factions[Index].bHasEconomy) return false;
+        }
         const auto *Statuses = Living.GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
         TSet<FMythicEntityId> Companions;
         for (const auto &Members : Party) {
