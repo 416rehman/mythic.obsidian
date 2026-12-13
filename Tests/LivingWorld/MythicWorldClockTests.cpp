@@ -837,19 +837,20 @@ bool FMythicClockCadenceBudget::RunTest(const FString &) {
     const int32 Budget = Row->BudgetFor(Server.World->GetNetMode());
     const double First = Clock.GetWorldTime() + Row->IntervalSeconds;
     int32 Available = 0;
-    int32 Offered = 0;
     int32 Accepted = 0;
     int32 Attempts = 0;
     const uint64 Handle = Clock.RegisterCadence(Row->Id, First, UMythicClockSubsystem::FCountedSteps::CreateLambda([&](int32 Count) {
         ++Attempts;
-        Offered = Count;
+        if (Attempts <= 2) TestEqual(TEXT("the first grant and its retry stop before the intervening job"), Count, 1);
         const int32 Taken = FMath::Min(Count, Available);
         Accepted += Taken;
         Available -= Taken;
         return Taken;
     }));
     bool bReachedEnd = false;
-    const double Last = First + Budget * Row->IntervalSeconds;
+    int32 AcceptedAtBoundary = INDEX_NONE;
+    Clock.ScheduleAt(First + Row->IntervalSeconds / 2., FSimpleDelegate::CreateLambda([&] { AcceptedAtBoundary = Accepted; }));
+    const double Last = First + (Budget + 1) * Row->IntervalSeconds;
     Clock.ScheduleAt(Last, FSimpleDelegate::CreateLambda([&] { bReachedEnd = true; }));
     const auto Frame = [&] { Server.World->Tick(LEVELTICK_All, 0.f); };
     Frame();
@@ -857,22 +858,25 @@ bool FMythicClockCadenceBudget::RunTest(const FString &) {
     Clock.Restore(Last);
     Frame();
     TestEqual(TEXT("a blocked consumer is offered one grant without spinning"), Attempts, 1);
-    TestEqual(TEXT("the grant cannot exceed the authored budget"), Offered, Budget);
+    TestEqual(TEXT("a refused step blocks the intervening job"), AcceptedAtBoundary, INDEX_NONE);
     TestFalse(TEXT("blocked work retains its place in the deadline heap"), bReachedEnd);
     Available = 1;
     Frame();
-    TestEqual(TEXT("the refused grant is retried intact"), Offered, Budget);
+    TestEqual(TEXT("the next job sees exactly the first accepted step"), AcceptedAtBoundary, 1);
     TestEqual(TEXT("only accepted slots advance the phase"), Accepted, 1);
     TestFalse(TEXT("a partial grant still holds the later deadline"), bReachedEnd);
-    Available = Budget;
+    Available = Budget + 1;
     Frame();
-    TestEqual(TEXT("every due slot runs once"), Accepted, Budget + 1);
+    TestEqual(TEXT("the whole frame shares the authored budget across grants"), Accepted, Budget + 1);
+    TestFalse(TEXT("exhausting the budget defers the final step"), bReachedEnd);
+    Frame();
+    TestEqual(TEXT("every due slot runs once"), Accepted, Budget + 2);
     TestTrue(TEXT("the tied callback runs after the final slot"), bReachedEnd);
     Clock.Cancel(Handle);
     Available = Budget;
     Clock.Restore(Last + Row->IntervalSeconds);
     Frame();
-    TestEqual(TEXT("cancelling the stable handle removes the next recurrence"), Accepted, Budget + 1);
+    TestEqual(TEXT("cancelling the stable handle removes the next recurrence"), Accepted, Budget + 2);
     return true;
 }
 
