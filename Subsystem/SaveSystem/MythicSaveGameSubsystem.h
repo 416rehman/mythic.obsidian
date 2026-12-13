@@ -171,6 +171,9 @@ public:
     void EndAuthorityWorld(UWorld &World);
     float GetAutosaveTimeRemaining() const;
 
+    /** A transfer is safe to forget when either authority index can recover it. */
+    uint64 GetCoveredDeliverySequence(const UWorld &World) const;
+
     /**
      * Captures SourceActor now and writes its validated character slot in the background, after any write of that slot
      * already in flight, so SourceActor may be destroyed straight after the call. SourceActor is the PlayerState or
@@ -261,6 +264,8 @@ private:
     struct FHistory {
         uint64 Latest = 0;
         uint64 Oldest = 0;
+        uint64 LatestDeliveries = 0;
+        uint64 FallbackDeliveries = 0;
     };
 
     struct FQueuedCharacterSave {
@@ -377,6 +382,7 @@ private:
         TArray<FString> Characters;
         FHistory Next;
         uint64 RetireFrom = 0;
+        uint64 SourceSequence = 0;
     };
     TMap<FString, FWorldWrite> WorldWrites;
     TWeakObjectPtr<UWorld> AuthorityWorld;

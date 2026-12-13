@@ -534,7 +534,7 @@ public:
     UFUNCTION(BlueprintImplementableEvent, Category = "Placeable")
     void OnDeployRejected(const FText &Reason);
 
-    UFUNCTION(Server, Reliable, WithValidation, Category = "Interaction")
+    UFUNCTION(Server, Reliable, Category = "Interaction")
     void ServerInteractPrimary(AActor *Interactable);
 
     UFUNCTION(Server, Reliable)

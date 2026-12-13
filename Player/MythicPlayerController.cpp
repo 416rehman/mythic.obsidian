@@ -2425,11 +2425,8 @@ void AMythicPlayerController::ClientNotifyDeployRejected_Implementation(const FT
     OnDeployRejected(Reason);
 }
 
-bool AMythicPlayerController::ServerInteractPrimary_Validate(AActor *Interactable) {
-    return Interactable != nullptr;
-}
-
 void AMythicPlayerController::ServerInteractPrimary_Implementation(AActor *Interactable) {
+    // Another player may have collected the target while this request was in flight.
     if (!HasAuthority() || !IsValid(Interactable)) {
         return;
     }

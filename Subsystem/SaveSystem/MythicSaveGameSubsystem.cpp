@@ -305,11 +305,14 @@ void UMythicSaveGameSubsystem::StartSlotWrite(UMythicSaveGame &Save, const FStri
     } else {
         auto &Write = WorldWrites.Add(Slot);
         Write.Source = GetWorld();
+        Write.SourceSequence = RestoreSequence;
         Write.Outbox = MoveTemp(Save.WorldData.HarvestRewardOutbox);
         if (Save.CheckpointNumber) {
             const uint64 Count = FMath::Max(1, UMythicPersistenceSettings::Get().AutosaveHistoryCount);
             Write.RetireFrom = History.Oldest;
             Write.Next.Latest = Save.CheckpointNumber;
+            Write.Next.LatestDeliveries = Write.Outbox.SnapshotSequence;
+            Write.Next.FallbackDeliveries = History.LatestDeliveries;
             Write.Next.Oldest = FMath::Max(History.Oldest, Save.CheckpointNumber - FMath::Min(Count, History.Latest));
         }
     }
@@ -629,10 +632,13 @@ void UMythicSaveGameSubsystem::HandleAsyncSaveFinished(const FString &SlotName, 
     FWorldWrite Write;
     WorldWrites.RemoveAndCopyValue(SlotName, Write);
     UWorld *World = Write.Source.Get();
-    if (bSuccess && World && World == GetWorld()) {
-        if (Write.Next.Latest && AuthorityWorld.Get() == World && AuthoritySlot == SlotName) {
-            History = Write.Next;
-        }
+    const bool bCurrent = World && World == GetWorld() && Write.SourceSequence == RestoreSequence;
+    if (bSuccess && World && Write.Next.Latest && AuthorityWorld.Get() == World && AuthoritySlot == SlotName) {
+        History = Write.Next;
+        // Another world may have loaded while the save was in flight.
+        if (!bCurrent) History.LatestDeliveries = History.FallbackDeliveries = 0;
+    }
+    if (bSuccess && bCurrent) {
         auto *Outbox = World->GetSubsystem<UMythicHarvestRewardOutboxSubsystem>();
         FName Diagnostic;
         if (!Outbox
@@ -643,7 +649,7 @@ void UMythicSaveGameSubsystem::HandleAsyncSaveFinished(const FString &SlotName, 
                    *SlotName, *Diagnostic.ToString());
         }
     }
-    FinishCheckpoint(Write, bSuccess);
+    FinishCheckpoint(Write, bSuccess && bCurrent);
     if (PendingWorldLoadSlots.Remove(SlotName)) {
         RestoringWorld.Reset();
         StartWorldRead(SlotName);
@@ -1098,6 +1104,11 @@ void UMythicSaveGameSubsystem::ArmAutosave() {
     AutosaveHandle = Clock->ScheduleAt(AutosaveDue, FSimpleDelegate::CreateUObject(this, &ThisClass::Autosave));
 }
 
+uint64 UMythicSaveGameSubsystem::GetCoveredDeliverySequence(const UWorld &World) const {
+    return AuthorityWorld.Get() == &World && bAuthorityReady && PendingWorldLoadSlots.IsEmpty()
+        ? History.FallbackDeliveries : 0;
+}
+
 float UMythicSaveGameSubsystem::GetAutosaveTimeRemaining() const {
     const UWorld *World = AuthorityWorld.Get();
     if (AutosaveHandle && World) {
@@ -1534,7 +1545,11 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
 
     if (SlotName == AuthoritySlot) {
         History = Loaded;
+        // Only the selected payload has passed validation.
+        if (Loaded.Latest) History.LatestDeliveries = SaveObj->WorldData.HarvestRewardOutbox.SnapshotSequence;
         bAuthorityReady = true;
+    } else {
+        History.LatestDeliveries = History.FallbackDeliveries = 0;
     }
     ArmAutosave();
     UE_LOG(MythSaveLoad, Log, TEXT("AsyncWorldLoadFinished: Success for %s"), *SlotName);

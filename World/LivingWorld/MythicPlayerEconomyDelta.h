@@ -111,7 +111,7 @@ public:
                 uint64 LastIssuedSnapshot, uint64 DurableSnapshot) {
         if (!Recipient.IsValid() || Recipient.GetDomain() != EMythicEntityDomain::PlayerCharacter || !Revision || Coins <= 0) return false;
         if (const auto *Last = Settlements.Find(Recipient); Last && Last->Revision >= Revision) {
-            return Last->Snapshot <= DurableSnapshot;
+            return DurableSnapshot && Last->Snapshot <= DurableSnapshot;
         }
         if (!Holder.IsValid() || LastIssuedSnapshot == MAX_uint64) return false;
         Enqueue(Holder, EMythicResourceType::Wealth, static_cast<double>(Coins));

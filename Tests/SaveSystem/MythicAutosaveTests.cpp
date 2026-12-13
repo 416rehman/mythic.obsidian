@@ -40,6 +40,8 @@ public:
             if (!Test->TestTrue(TEXT("one logical index for each completed write"),
                                 Index && Index->CheckpointNumber == Number && Index->SaveSlotName == Route)) return Close();
             if (Number < Writes) {
+                Test->TestEqual(TEXT("only a second publication covers a transfer in both indexes"),
+                                Saves->GetCoveredDeliverySequence(*World) != 0, Number > 1);
                 ++Number;
                 Clock->Restore(Clock->GetWorldTime() + Interval);
                 if (Number == Writes) {
@@ -132,6 +134,7 @@ private:
     }
 
     void VerifyRestored() const {
+        Test->TestEqual(TEXT("a restore only verified one index"), Saves->GetCoveredDeliverySequence(*World), uint64(0));
         Test->TestEqual(TEXT("the world restores the latest saved Clock"), Clock->GetWorldTime(), SavedTime);
         Test->TestEqual(TEXT("the restored Clock receives a fresh deadline"), Saves->GetAutosaveTimeRemaining(),
                         static_cast<float>(Interval));

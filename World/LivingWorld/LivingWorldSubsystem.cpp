@@ -51,6 +51,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Serialization/MemoryReader.h"
+#include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "Subsystem/SaveSystem/World/MythicWorldSections.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
 #include "VisualLogger/VisualLogger.h"
@@ -683,11 +684,12 @@ bool UMythicLivingWorldSubsystem::SettleExpiredStake(const FMythicEntityId &Reci
     check(IsInGameThread());
     UWorld *World = SimulationWorld.Get();
     const auto *Outbox = World ? World->GetSubsystem<UMythicHarvestRewardOutboxSubsystem>() : nullptr;
-    if (!Outbox || !TerritoryGrid || !FactionDB || !PlayerResourceDeltas) return false;
+    const auto *Saves = GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
+    if (!Outbox || !Saves || !TerritoryGrid || !FactionDB || !PlayerResourceDeltas) return false;
     FMythicFactionId Holder = TerritoryGrid->GetDominantFaction(TerritoryGrid->WorldToCell(Site));
     if (!Holder.IsValid() || !FactionDB->HasEconomy(Holder)) Holder = {};
     return PlayerResourceDeltas->Settle(Recipient, Revision, Coins, Holder,
-        Outbox->GetLastIssuedWorldSnapshotSequence(), Outbox->GetLastDurableWorldSnapshotSequence());
+        Outbox->GetLastIssuedWorldSnapshotSequence(), Saves->GetCoveredDeliverySequence(*World));
 }
 
 void UMythicLivingWorldSubsystem::EnqueuePlayerResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta) {

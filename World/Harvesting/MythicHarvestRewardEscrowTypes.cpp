@@ -122,11 +122,13 @@ bool FMythicHarvestItemEscrowSaveV1::Validate(
     }
 
     TSet<FMythicEntityId> Receipts;
+    TSet<uint64> ExpiryRevisions;
     Receipts.Reserve(Snapshot.Stakes.Num());
     for (const auto &Stake : Snapshot.Stakes) {
         if (!Stake.Receipt.IsValid() || Stake.Receipt.GetDomain() != EMythicEntityDomain::Runtime
             || !Stake.Recipient.IsValid() || Stake.Recipient.GetDomain() != EMythicEntityDomain::PlayerCharacter
-            || Stake.ExpiryRevision > Snapshot.EscrowRevision || (Stake.ExpiryRevision && !Stake.IsExpired())
+            || Stake.ExpiryRevision > Snapshot.EscrowRevision
+            || (Stake.ExpiryRevision && (!Stake.IsExpired() || ExpiryRevisions.Contains(Stake.ExpiryRevision)))
             || !Stake.WorldEpoch.IsValid() || !Stake.Site.IsValid() || Stake.Amount < 0
             || !FMath::IsFinite(Stake.Remaining) || Stake.Remaining < 0.
             || (!Stake.bExpires && Stake.Remaining != 0.) || Receipts.Contains(Stake.Receipt)) {
@@ -134,6 +136,7 @@ bool FMythicHarvestItemEscrowSaveV1::Validate(
             return false;
         }
         Receipts.Add(Stake.Receipt);
+        if (Stake.ExpiryRevision) ExpiryRevisions.Add(Stake.ExpiryRevision);
     }
 
     TSet<FMythicHarvestReceiptKey> SeenKeys;

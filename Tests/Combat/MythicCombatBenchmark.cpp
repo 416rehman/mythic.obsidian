@@ -23,6 +23,7 @@
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Tests/Death/MythicStakeProbe.h"
 #include "Tests/Itemization/MythicNpcPossessionProbe.h"
 #include "Tests/Trading/MythicReserveInjectionProbe.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -46,7 +47,10 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     bool bComplete = false;
     bool bPossessions = false;
     bool bReserves = false;
-    bool IsCombat() const { return !bPossessions && !bReserves; }
+    bool bStakes = false;
+    FMythicStakeProbe Stakes;
+    int32 ProbeCount() const { return int32(bPossessions) + int32(bReserves) + int32(bStakes); }
+    bool IsCombat() const { return ProbeCount() == 0; }
     bool bReady = false;
     TSet<FString> Observed;
     TMap<int32, FReceipts> Receipts;
@@ -92,12 +96,13 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                 continue;
             }
             if (World.IsNetMode(NM_Client)) {
-                if (bPossessions) {
+                if (bPossessions || bStakes) {
                     if (!bReady) {
                         UE_LOG(Myth, Display, TEXT("MythicCombatQA ready player=%d"), State->GetPlayerId());
                         bReady = true;
                     }
-                    MythicNpcPossessionTests::Observe(*PC, Observed);
+                    if (bStakes) Stakes.Observe(*PC, StopFile);
+                    else MythicNpcPossessionTests::Observe(*PC, Observed);
                     return;
                 }
                 ASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute())
@@ -112,6 +117,10 @@ struct FWorkload : TSharedFromThis<FWorkload> {
             }
         }
         const auto *LivingWorld = World.GetGameInstance()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        if (bStakes && Stakes.Started()) {
+            if (Stakes.Poll(World, Players, StopFile)) FinishAt = Now + Duration;
+            return;
+        }
         if (!Observer || Players.Num() != ExpectedPlayers || !LivingWorld || !LivingWorld->IsSystemActive()) {
             ReadyAt = 0;
             return;
@@ -128,6 +137,11 @@ struct FWorkload : TSharedFromThis<FWorkload> {
             UE_LOG(Myth, Display, TEXT("MythicPossessionQA authority dedicated=%d player=%d passed=%d"),
                 World.IsNetMode(NM_DedicatedServer), Observer->PlayerState->GetPlayerId(), bPassed);
             FinishAt = FPlatformTime::Seconds() + Duration;
+            return;
+        }
+        if (bStakes) {
+            if (!MythicNpcPossessionTests::Ready(World)) return;
+            if (Stakes.Poll(World, Players, StopFile)) FinishAt = Now + Duration;
             return;
         }
         if (bReserves) {
@@ -197,6 +211,7 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
     auto Workload = MakeShared<FWorkload>();
     Workload->bPossessions = FParse::Param(Args, TEXT("MythicNpcPossessionsQA"));
     Workload->bReserves = FParse::Param(Args, TEXT("MythicReserveCarryQA"));
+    Workload->bStakes = FParse::Param(Args, TEXT("MythicDeathStakesQA"));
     float PollSeconds = 0;
     FParse::Value(Args, TEXT("MythicCombatQAStop="), Workload->StopFile);
     FParse::Value(Args, TEXT("MythicCombatQAPoll="), PollSeconds);
@@ -205,7 +220,7 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
     FParse::Value(Args, TEXT("MythicCombatQAPlayers="), Workload->ExpectedPlayers);
     FParse::Value(Args, TEXT("MythicCombatQAWarmup="), Workload->Warmup);
     FParse::Value(Args, TEXT("MythicCombatQADuration="), Workload->Duration);
-    if ((Workload->bPossessions && Workload->bReserves) || Workload->StopFile.IsEmpty() || !(PollSeconds > 0)
+    if (Workload->ProbeCount() > 1 || Workload->StopFile.IsEmpty() || !(PollSeconds > 0)
         || (Workload->ExpectedPlayers != 0 && (Workload->ExpectedPlayers < 0 || !(Workload->Duration > 0)
             || Workload->Warmup < 0 || (Workload->IsCombat() && Workload->Spawn.IsEmpty())))
         || (!Workload->Spawn.IsEmpty() && (!Workload->IsCombat() || Workload->ExpectedPlayers == 0))) {

@@ -228,6 +228,15 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
             && Loaded->CharacterData.HarvestItemEscrow.Stakes[0].Remaining == Lifetime / 2.)) return;
         FName Diagnostic;
         const auto &Snapshot = Loaded->CharacterData.HarvestItemEscrow;
+        auto Duplicate = Snapshot;
+        auto &Expired = Duplicate.Stakes[0];
+        Expired.Remaining = 0.;
+        Expired.ExpiryRevision = Duplicate.EscrowRevision;
+        auto Copy = Expired;
+        Copy.Receipt = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::Runtime, FGuid::NewGuid());
+        Duplicate.Stakes.Add(Copy);
+        Test.TestFalse(TEXT("two different receipts cannot share an expiry revision"),
+                       FMythicHarvestItemEscrowSaveV1::Validate(Duplicate, Diagnostic));
         auto *Stranger = Guest->GetPlayerState<AMythicPlayerState>()->GetHarvestRewardEscrow();
         Test.TestFalse(TEXT("a different character cannot adopt the receipt"), Stranger->RestoreSaveSnapshot(Snapshot, Diagnostic));
         Clock->Restore(Lifetime + Lifetime, true);
@@ -315,6 +324,7 @@ bool FMythicStakeSettlementTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("the complete transfer and receipt restore"), !Reader.IsError() && Reader.AtEnd())) return false;
     FMythicPlayerResourceDeltas Reloaded;
     Reloaded.Install(Restored);
+    TestFalse(TEXT("a named save cannot retire a receipt"), Reloaded.Settle(Recipient, 1, Amount, Holder, 1, 0));
     TestTrue(TEXT("reload confirms a published transfer after a change of governor"), Reloaded.Settle(Recipient, 1, Amount, {}, 1, 1));
     FMythicResourceStock Wealth;
     Reloaded.Apply(Holder, Wealth, Amount, Amount + Amount);
