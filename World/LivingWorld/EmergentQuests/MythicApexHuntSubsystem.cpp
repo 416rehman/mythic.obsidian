@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntSubsystem.h"
+#include "Settings/MythicDirectorSettings.h"
 
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
@@ -41,15 +42,15 @@ bool UMythicApexHuntSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
 }
 
 void UMythicApexHuntSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
+    const auto &Config = UMythicDirectorSettings::Get().ApexHunts;
     Super::OnWorldBeginPlay(InWorld);
     if (InWorld.GetNetMode() == NM_Client) {
         return;
     }
     if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
-        Config = Settings->ApexHunts;
         SpoorConfig = Settings->Spoor;
-        bEnabled = Settings->bEnableApexHunts;
     }
+    bEnabled = UMythicDirectorSettings::Get().bEnableApexHunts;
     if (bEnabled && Config.Species.Num() > 0) {
         const float Interval = FMath::Max(10.0f, Config.CheckIntervalSeconds);
         InWorld.GetTimerManager().SetTimer(CheckTimerHandle, this, &UMythicApexHuntSubsystem::HandleCheck, Interval,
@@ -86,6 +87,7 @@ bool UMythicApexHuntSubsystem::IsRainingNow() const {
 
 
 void UMythicApexHuntSubsystem::HandleCheck() {
+    const auto &Config = UMythicDirectorSettings::Get().ApexHunts;
     if (!IsAuthority() || !bEnabled) {
         return;
     }
@@ -112,6 +114,7 @@ void UMythicApexHuntSubsystem::HandleCheck() {
 }
 
 bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
+    const auto &Config = UMythicDirectorSettings::Get().ApexHunts;
     UWorld *World = GetWorld();
     if (!World || !Config.Species.IsValidIndex(SpeciesIndex)) {
         return false;
@@ -254,6 +257,7 @@ UObjectiveDefinition *UMythicApexHuntSubsystem::BuildApexObjective(const FMythic
 }
 
 void UMythicApexHuntSubsystem::SpawnTrailStart(const FVector &HunterLocation, const FVector &HuntSite) {
+    const auto &Config = UMythicDirectorSettings::Get().ApexHunts;
     UWorld *World = GetWorld();
     if (!World) {
         return;

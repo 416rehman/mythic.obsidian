@@ -13,7 +13,7 @@
 #include "Objectives/ObjectiveTracker.h"
 #include "Rewards/LootReward.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicFactionStandingComponent.h"
@@ -37,19 +37,16 @@ bool UMythicAvengerSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     if (World->GetNetMode() == NM_Client) {
         return false;
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    return Settings && Settings->bEnableAvengers;
+    return UMythicDirectorSettings::Get().bEnableAvengers;
 }
 
 void UMythicAvengerSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
+    const auto &Config = UMythicDirectorSettings::Get().Avengers;
     Super::OnWorldBeginPlay(InWorld);
     if (InWorld.GetNetMode() == NM_Client) {
         return;
     }
 
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
-        Config = Settings->Avengers;
-    }
     if (UGameInstance *GI = InWorld.GetGameInstance()) {
         LivingWorld = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
     }
@@ -93,11 +90,12 @@ int32 UMythicAvengerSubsystem::GetTrackedAvengerCount() const {
 }
 
 
-void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(uint32 VictimNameHash, const FText &VictimName,
+void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(const FGuid &Incident, uint32 VictimNameHash, const FText &VictimName,
                                                       FGameplayTag VictimRole, float Significance,
                                                       FMythicFactionId VictimFaction, AMythicPlayerController *KillerPC) {
+    const auto &Config = UMythicDirectorSettings::Get().Avengers;
     UWorld *World = GetWorld();
-    if (!World || !IsAuthority() || !KillerPC || VictimNameHash == 0) {
+    if (!World || !IsAuthority() || !KillerPC || !Incident.IsValid() || VictimNameHash == 0) {
         return;
     }
     const AMythicPlayerState *KillerPS = KillerPC->GetPlayerState<AMythicPlayerState>();
@@ -124,22 +122,16 @@ void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(uint32 VictimNameHash, con
         return;
     }
 
-    float Notoriety = 0.0f;
-    if (const UMythicFactionStandingComponent *Standing = KillerPS->GetFactionStanding()) {
-        for (const FMythicFactionStandingEntry &Entry : Standing->GetStandings()) {
-            if (Entry.Faction.IsValid() && VictimFaction.IsValid() && Entry.Faction.Index == VictimFaction.Index) {
-                Notoriety = FMath::Max(0.0f, -Entry.Value);
-                break;
-            }
-        }
-    }
+    const auto *Relations = KillerPS->GetFactionStanding();
+    const float Standing = Relations ? Relations->GetStanding(VictimFaction) : 0.f;
+    FRandomStream Roll(GetTypeHash(Incident));
 
     const double Now = UMythicClockSubsystem::Now(*World);
     const double *Last = LastDispatchTime.Find(PlayerKey);
     const double TimeSinceLast = Last ? (Now - *Last) : TNumericLimits<double>::Max();
     const int32 LiveAvengers = CountLiveAvengers(PlayerKey);
 
-    if (!MythicMourning::ShouldSpawnAvenger(bNotable, Notoriety, TimeSinceLast, LiveAvengers, FMath::FRand(), Config)) {
+    if (!MythicMourning::ShouldSpawnAvenger(bNotable, Standing, TimeSinceLast, LiveAvengers, Roll.GetFraction(), Config)) {
         return;
     }
 
@@ -159,6 +151,7 @@ void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(uint32 VictimNameHash, con
     Pending.DueTime = Now + FMath::Max(0.0f, Config.TelegraphDelaySeconds);
     Pending.VictimName = VictimName;
     Pending.Faction = VictimFaction;
+    Pending.PlacementSeed = Roll.GetCurrentSeed();
     PendingDispatches.Add(PlayerKey, Pending);
 
     UE_LOG(LogMythLivingWorld, Log, TEXT("Avenger: vengeance for '%s' telegraphed against '%s' (spawns in %.0fs)"),
@@ -200,7 +193,7 @@ void UMythicAvengerSubsystem::ProcessDueDispatches(double Now) {
             continue;
         }
 
-        const bool bSpawned = SpawnAvenger(Pair.Key, TargetPawn);
+        const bool bSpawned = SpawnAvenger(Pair.Key, TargetPawn, Pair.Value.PlacementSeed);
         LastDispatchTime.Add(Pair.Key, Now);
         if (bSpawned) {
             SubmitAvengerChronicle(Pair.Value.Faction, TargetPawn, true);
@@ -216,7 +209,8 @@ void UMythicAvengerSubsystem::ProcessDueDispatches(double Now) {
     }
 }
 
-bool UMythicAvengerSubsystem::SpawnAvenger(const FString &PlayerKey, APawn *TargetPawn) {
+bool UMythicAvengerSubsystem::SpawnAvenger(const FString &PlayerKey, APawn *TargetPawn, int32 PlacementSeed) {
+    const auto &Config = UMythicDirectorSettings::Get().Avengers;
     UWorld *World = GetWorld();
     if (!World || !IsValid(TargetPawn)) {
         return false;
@@ -231,14 +225,15 @@ bool UMythicAvengerSubsystem::SpawnAvenger(const FString &PlayerKey, APawn *Targ
     }
 
     const FVector TargetLoc = TargetPawn->GetActorLocation();
-    const float MinDist = FMath::Max(500.0f, Config.MinSpawnDistance);
+    const float MinDist = Config.MinSpawnDistance;
+    FRandomStream Placement(PlacementSeed);
     const float MaxDist = FMath::Max(MinDist, Config.MaxSpawnDistance);
-    const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
-    const float Dist = FMath::FRandRange(MinDist, MaxDist);
+    const float Angle = Placement.FRandRange(0.0f, 2.0f * PI);
+    const float Dist = Placement.FRandRange(MinDist, MaxDist);
 
     FMythicPlacementParams Params;
     Params.CellCenterXY = TargetLoc + FVector(FMath::Cos(Angle) * Dist, FMath::Sin(Angle) * Dist, 0.0f);
-    Params.ScatterRadius = 400.0f;
+    Params.ScatterRadius = Config.ScatterRadius;
 
     FTransform SpawnXf;
     if (!MythicPlacement::FindValidSpawn(World, Params, SpawnXf)) {

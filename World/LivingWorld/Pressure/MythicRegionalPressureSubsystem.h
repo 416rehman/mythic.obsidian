@@ -92,7 +92,6 @@ private:
     FMythicRegionalPressureConfig Config;
     FMythicFarmingConfig FarmingConfig;
     FMythicHarvestPressureConfig HarvestConfig;
-    bool bFarmRaidsEnabled = false;
     bool bHarvestPressureEnabled = true;
     bool bWarnedMissingRaidContent = false;
 };

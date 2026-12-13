@@ -23,7 +23,7 @@ public:
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
     virtual void Deinitialize() override;
 
-    void NotifyNpcKilledByPlayer(uint32 VictimNameHash, const FText &VictimName, FGameplayTag VictimRole,
+    void NotifyNpcKilledByPlayer(const FGuid &Incident, uint32 VictimNameHash, const FText &VictimName, FGameplayTag VictimRole,
                                  float Significance, FMythicFactionId VictimFaction, AMythicPlayerController *KillerPC);
 
     int32 GetPendingAvengerCount() const { return PendingDispatches.Num(); }
@@ -33,6 +33,7 @@ private:
     struct FPendingAvengerDispatch {
         double DueTime = 0.0;
         FText VictimName;
+        int32 PlacementSeed = 0;
         FMythicFactionId Faction;
     };
 
@@ -40,7 +41,7 @@ private:
     void ProcessDueDispatches(double Now);
     void RefreshAvengerPursuit();
 
-    bool SpawnAvenger(const FString &PlayerKey, APawn *TargetPawn);
+    bool SpawnAvenger(const FString &PlayerKey, APawn *TargetPawn, int32 PlacementSeed);
 
     int32 CountLiveAvengers(const FString &PlayerKey);
 
@@ -60,7 +61,6 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UObjectiveDefinition>> ActiveAvengerObjectives;
 
-    FMythicAvengerConfig Config;
 
     FTimerHandle CheckTimerHandle;
 

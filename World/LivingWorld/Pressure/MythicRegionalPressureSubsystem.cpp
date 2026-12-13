@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/LivingWorld/Pressure/MythicTags_Pressure.h"
@@ -41,7 +42,6 @@ void UMythicRegionalPressureSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
         Config = Settings->RegionalPressure;
         FarmingConfig = Settings->Farming;
-        bFarmRaidsEnabled = Settings->bEnableFarmRaids;
         HarvestConfig = Settings->HarvestPressure;
         bHarvestPressureEnabled = Settings->bHarvestPressureEnabled;
     }
@@ -275,7 +275,7 @@ void UMythicRegionalPressureSubsystem::HandleCheck() {
 
     ProcessDueRaids(CurrentTime);
 
-    if (bFarmRaidsEnabled) {
+    if (UMythicDirectorSettings::Get().bEnableFarmRaids) {
         for (const TPair<FIntPoint, FCluster> &Pair : FarmClusters) {
             EvaluateFarmCell(Pair.Key, Pair.Value.Sum / FMath::Max(1, Pair.Value.Count), CurrentTime);
         }
@@ -291,13 +291,14 @@ void UMythicRegionalPressureSubsystem::HandleCheck() {
 
 
 void UMythicRegionalPressureSubsystem::EvaluateFarmCell(const FIntPoint &Cell, const FVector &Center, double CurrentTime) {
+    const auto &RaidPolicy = UMythicDirectorSettings::Get().FarmRaids;
     for (const FPendingFarmRaid &Pending : PendingRaids) {
         if (Pending.Cell == Cell) {
             return;
         }
     }
     if (const double *Last = LastRaidTimeByCell.Find(Cell)) {
-        if (CurrentTime - *Last < Config.PerCellCooldownSeconds) {
+        if (CurrentTime - *Last < RaidPolicy.PerCellCooldownSeconds) {
             return;
         }
     }
@@ -307,7 +308,7 @@ void UMythicRegionalPressureSubsystem::EvaluateFarmCell(const FIntPoint &Cell, c
         return;
     }
     const float Value = FMythicRegionalPressureRules::Resolve(*State, CurrentTime, Config.DecayPerSecond);
-    if (Value < Config.FarmRaidThreshold || Config.FarmRaidThreshold <= 0.0f) {
+    if (Value < RaidPolicy.FarmRaidThreshold || RaidPolicy.FarmRaidThreshold <= 0.0f) {
         return;
     }
 
@@ -318,7 +319,7 @@ void UMythicRegionalPressureSubsystem::EvaluateFarmCell(const FIntPoint &Cell, c
     const float EffectiveDeterrence = FMythicFarmingRules::DeterrenceEffectiveness(RawDeterrence, Deposits,
                                                                                    FarmingConfig.HabituationEffectFactor);
     const float EffectiveThreshold = FMythicRegionalPressureRules::EffectiveRaidThreshold(
-        Config.FarmRaidThreshold, EffectiveDeterrence, Config.DeterrenceThresholdFactor);
+        RaidPolicy.FarmRaidThreshold, EffectiveDeterrence, RaidPolicy.DeterrenceThresholdFactor);
 
     if (Value < EffectiveThreshold) {
         Habituation.Value = Deposits + FarmingConfig.HabituationPerDeterredCheck;
@@ -329,15 +330,14 @@ void UMythicRegionalPressureSubsystem::EvaluateFarmCell(const FIntPoint &Cell, c
     if (IsPacingRestPhase()) {
         return;
     }
-    if (!NearestPlayerPawn(Center, Config.PlayerNearRadius)) {
+    if (!NearestPlayerPawn(Center, RaidPolicy.PlayerNearRadius)) {
         return;
     }
-    if (!Config.RaidNPCType.IsValid()) {
+    if (!RaidPolicy.RaidNPCType.IsValid()) {
         if (!bWarnedMissingRaidContent) {
             bWarnedMissingRaidContent = true;
             UE_LOG(Myth, Warning,
-                   TEXT("RegionalPressure: bEnableFarmRaids is ON but RegionalPressure.RaidNPCType is unset — no raid "
-                        "will spawn. Author an NPC type tag (CONTENT) to activate farm raids."));
+                   TEXT("Set FarmRaids.RaidNPCType in Mythic Director to enable farm raids."));
         }
         return;
     }
@@ -346,14 +346,15 @@ void UMythicRegionalPressureSubsystem::EvaluateFarmCell(const FIntPoint &Cell, c
     FPendingFarmRaid Pending;
     Pending.Cell = Cell;
     Pending.Center = Center;
-    Pending.DueTime = CurrentTime + FMath::Max(0.0f, Config.TelegraphDelaySeconds);
+    Pending.DueTime = CurrentTime + FMath::Max(0.0f, RaidPolicy.TelegraphDelaySeconds);
     Pending.PressureAtTelegraph = Value;
     PendingRaids.Add(Pending);
     UE_LOG(Myth, Log, TEXT("RegionalPressure: FARM RAID telegraphed at cell (%d,%d) (pressure %.1f, fires in %.0fs)"),
-           Cell.X, Cell.Y, Value, Config.TelegraphDelaySeconds);
+           Cell.X, Cell.Y, Value, RaidPolicy.TelegraphDelaySeconds);
 }
 
 void UMythicRegionalPressureSubsystem::ProcessDueRaids(double CurrentTime) {
+    const auto &RaidPolicy = UMythicDirectorSettings::Get().FarmRaids;
     for (int32 i = PendingRaids.Num() - 1; i >= 0; --i) {
         const FPendingFarmRaid Pending = PendingRaids[i];
         if (Pending.DueTime > CurrentTime) {
@@ -362,7 +363,7 @@ void UMythicRegionalPressureSubsystem::ProcessDueRaids(double CurrentTime) {
         if (IsPacingRestPhase()) {
             continue;
         }
-        if (NearestPlayerPawn(Pending.Center, Config.PlayerNearRadius)) {
+        if (NearestPlayerPawn(Pending.Center, RaidPolicy.PlayerNearRadius)) {
             LastRaidTimeByCell.Add(Pending.Cell, CurrentTime);
             if (DispatchFarmRaid(Pending)) {
                 SubmitFarmChronicle(Pending.Center, true);
@@ -376,21 +377,22 @@ void UMythicRegionalPressureSubsystem::ProcessDueRaids(double CurrentTime) {
 }
 
 bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &Raid) {
+    const auto &RaidPolicy = UMythicDirectorSettings::Get().FarmRaids;
     UWorld *World = GetWorld();
     UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
     UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
-    if (!World || !NPCManager || !Config.RaidNPCType.IsValid()) {
+    if (!World || !NPCManager || !RaidPolicy.RaidNPCType.IsValid()) {
         return false;
     }
-    APawn *TargetPawn = NearestPlayerPawn(Raid.Center, Config.PlayerNearRadius);
+    APawn *TargetPawn = NearestPlayerPawn(Raid.Center, RaidPolicy.PlayerNearRadius);
     if (!TargetPawn) {
         return false;
     }
 
-    const int32 PackCount = FMythicRegionalPressureRules::RaidPackCount(Raid.PressureAtTelegraph, Config.FarmRaidThreshold,
-                                                                        Config.RaidBaseCount, Config.RaidMaxCount);
-    const float MinDist = FMath::Max(500.0f, Config.MinSpawnDistance);
-    const float MaxDist = FMath::Max(MinDist, Config.MaxSpawnDistance);
+    const int32 PackCount = FMythicRegionalPressureRules::RaidPackCount(Raid.PressureAtTelegraph, RaidPolicy.FarmRaidThreshold,
+                                                                        RaidPolicy.RaidBaseCount, RaidPolicy.RaidMaxCount);
+    const float MinDist = FMath::Max(500.0f, RaidPolicy.MinSpawnDistance);
+    const float MaxDist = FMath::Max(MinDist, RaidPolicy.MaxSpawnDistance);
     int32 Spawned = 0;
     for (int32 i = 0; i < PackCount; ++i) {
         const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
@@ -405,10 +407,10 @@ bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &
             continue;
         }
         AMythicNPCCharacter *Raider =
-            NPCManager->SpawnRandomNPC(Config.RaidNPCType, SpawnXf.GetLocation(), SpawnXf.GetRotation().Rotator());
+            NPCManager->SpawnRandomNPC(RaidPolicy.RaidNPCType, SpawnXf.GetLocation(), SpawnXf.GetRotation().Rotator());
         if (!Raider) {
             UE_LOG(Myth, Warning, TEXT("RegionalPressure: SpawnRandomNPC failed for raid type %s — check the NPC type data table (CONTENT)"),
-                   *Config.RaidNPCType.ToString());
+                   *RaidPolicy.RaidNPCType.ToString());
             break;
         }
         if (UMythicCognitiveBrainComponent *Brain = Raider->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
@@ -435,7 +437,7 @@ bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &
         }
     }
     for (AMythicFarmPlot *Plot : CellPlots) {
-        Plot->ServerApplyRaidStageRegression(Config.StageRegressionPerRaid);
+        Plot->ServerApplyRaidStageRegression(RaidPolicy.StageRegressionPerRaid);
     }
 
     if (FMythicPressureCellState *State = Cells.Find(FMythicPressureKey(Raid.Cell, TAG_Pressure_Farm))) {

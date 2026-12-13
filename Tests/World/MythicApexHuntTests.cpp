@@ -1,6 +1,6 @@
 
 #include "Misc/AutomationTest.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
 #include "World/Hunting/MythicSpoorRules.h"
 
@@ -12,7 +12,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicApexHuntTest::RunTest(const FString &Parameters) {
     using Rules = FMythicApexHuntRules;
 
-    const auto &Hunts = GetDefault<UMythicDeveloperSettings>()->ApexHunts;
+    const auto &Hunts = UMythicDirectorSettings::Get().ApexHunts;
     TestTrue(TEXT("an unknown species feeds shared hunting pressure"), Rules::PressureChannel(nullptr) == TAG_Pressure_Hunt);
     TSet<FGameplayTag> Pages;
     for (const auto &Species : Hunts.Species) {

@@ -149,7 +149,7 @@ uint64 UMythicClockSubsystem::ScheduleAt(double WorldTime, FSimpleDelegate Callb
     return LastHandle;
 }
 
-uint64 UMythicClockSubsystem::RegisterCadence(FName Id, uint32 Seed, FSimpleDelegate Callback) {
+uint64 UMythicClockSubsystem::RegisterCadence(FName Id, TOptional<uint32> Seed, FSimpleDelegate Callback) {
     const int32 Index = Settings->FindCadence(Id);
     if (Index == INDEX_NONE || !Callback.IsBound()) {
         return 0;
@@ -158,7 +158,7 @@ uint64 UMythicClockSubsystem::RegisterCadence(FName Id, uint32 Seed, FSimpleDele
     if (!FMath::IsFinite(Interval) || Interval <= 0.0) {
         return 0;
     }
-    const double First = GetWorldTime() + FRandomStream(Seed).GetFraction() * Interval;
+    const double First = GetWorldTime() + (Seed.IsSet() ? FRandomStream(Seed.GetValue()).GetFraction() : 1.) * Interval;
     Deadlines.HeapPush(FDeadline{First, ++LastHandle, Index, FCallback(TInPlaceType<FSimpleDelegate>{}, MoveTemp(Callback))});
     return LastHandle;
 }

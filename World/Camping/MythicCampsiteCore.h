@@ -100,67 +100,63 @@ USTRUCT(BlueprintType)
 struct FMythicCampEventConfig {
     GENERATED_BODY()
 
-    /** Seconds between camp-event checks (ONE repeating server timer, armed only while >= 1 camp anchor is live). */
+    /** Seconds between authority checks, at least 10. Raise to check less often or lower for faster responses. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "10.0"))
-    float CheckIntervalSeconds = 60.0f;
+    float CheckIntervalSeconds = 0.f;
 
-    /** Ambush chance per check at danger tier 1 BEFORE the per-tier ramp (Safe/tier-0 cells NEVER ambush). */
+    /** Ambush chance per eligible camp check from zero to one, before danger adds risk. Raise for more attacks or lower for quieter camps. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float AmbushBaseChance = 0.0f;
+    float AmbushBaseChance = 0.f;
 
-    /** Extra ambush chance per danger tier (Low=1 .. Extreme=4): greed into danger manufactures combat content. */
+    /** Extra ambush chance per danger tier from zero to one. Raise to punish dangerous camps more or lower to reduce regional differences. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float AmbushChancePerDangerTier = 0.04f;
+    float AmbushChancePerDangerTier = 0.f;
 
-    /** Hard ceiling on the per-check ambush chance. */
+    /** Maximum ambush chance per check from zero to one. Raise for more frequent attacks or lower to protect even dangerous camps. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float AmbushMaxChance = 0.25f;
+    float AmbushMaxChance = 0.f;
 
-    /** Hostile camp events fire at NIGHT only (Environment.Time.Night) when true — the classic night-watch beat. */
+    /** Enable to restrict camp ambushes to the Clock night phase. Disable for daytime danger as well. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events")
-    bool bAmbushNightOnly = true;
+    bool bAmbushNightOnly = false;
 
-    /** Seconds between the TELEGRAPH beat (chronicle line — "something circles the firelight") and the spawn: the
-     *  party ALWAYS gets a real warning window (Raid Gates law b). */
+    /** Seconds of warning before dispatch, zero or more. Raise for more time to respond or lower for a faster encounter. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "0.0"))
-    float TelegraphDelaySeconds = 25.0f;
+    float TelegraphDelaySeconds = 0.f;
 
-    /** Minimum seconds between events at the SAME camp (armed when an event actually dispatches). */
+    /** Seconds between dispatches at one camp, zero or more. Raise for longer breaks or lower for more frequent visits. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "0.0"))
-    float PerCampCooldownSeconds = 900.0f;
+    float PerCampCooldownSeconds = 0.f;
 
-    /** A camp only rolls events while at least one player pawn is within this radius (cm) of its fire —
-     *  the online/proximity gate (Raid Gates law c). */
+    /** Distance in cm from the event centre, at least 500. Raise to include more nearby players or lower to require closer proximity. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "500.0"))
-    float PlayerNearRadius = 3000.0f;
+    float PlayerNearRadius = 0.f;
 
-    /** Ambushers in a danger-tier-1 pack (danger scales it up via MythicEncounterDefaults::DangerScaledEntityCount). */
+    /** NPCs before danger scales an ambush, at least one. Raise for larger groups or lower for smaller attacks. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "1"))
-    int32 AmbushBaseCount = 2;
+    int32 AmbushBaseCount = 0;
 
-    /** Hard cap on ambushers per event. */
+    /** NPCs allowed per camp ambush, at least one. Raise for larger high-danger attacks or lower to cap Population demand. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "1"))
-    int32 AmbushMaxCount = 5;
+    int32 AmbushMaxCount = 0;
 
-    /** NPC-type tag handed to UMythicNPCManager::SpawnRandomNPC per ambusher (CONTENT — unset = ambushes stay silent,
-     *  warned once). */
+    /** NPC type requested for an ambush. Choose a populated definition to enable attacks or clear it to leave camps unchallenged. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events")
     FGameplayTag AmbushNPCType;
 
-    /** Ambushers spawn on a ring near-but-not-on the camp: min ring radius (cm). */
+    /** Inner spawn radius in cm, at least 500. Raise to keep pursuers farther away or lower for closer encounters. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "500.0"))
-    float MinSpawnDistance = 1400.0f;
+    float MinSpawnDistance = 0.f;
 
-    /** Max ring radius (cm). */
+    /** Outer spawn radius in cm, at least the inner radius. Raise to spread arrivals or lower to keep them near the target. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "500.0"))
-    float MaxSpawnDistance = 2600.0f;
+    float MaxSpawnDistance = 0.f;
 
-    /** FRIENDLY traveling-merchant visitor: chance per check (independent of danger; no night gate — a fire at dusk
-     *  draws travelers). 0 disables. Requires MerchantNPCType (CONTENT). */
+    /** Chance per camp check from zero to one. Raise for more merchant visits or lower to reduce them. Zero prevents visits. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float MerchantChancePerCheck = 0.02f;
+    float MerchantChancePerCheck = 0.f;
 
-    /** NPC-type tag for the vendor-flavored visitor (CONTENT — unset = no merchant visits, warned once). */
+    /** NPC type requested for a camp visit. Choose an available merchant to enable visits or clear it to disable them. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camp Events")
     FGameplayTag MerchantNPCType;
 };
@@ -182,10 +178,6 @@ struct FMythicCampingConfig {
     /** The P2 rest payoff ladder (tier → XP multiplier + duration). */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camping")
     FMythicRestBonusConfig RestBonus;
-
-    /** Camp-event tuning (only read while bEnableCampEvents is TRUE). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camping")
-    FMythicCampEventConfig Events;
 };
 
 

@@ -44,55 +44,55 @@ struct MYTHIC_API FMythicRegionalPressureConfig {
     /** Pressure a MATURE plot emits per second (a lone plot crosses the default threshold in ~25 min of ripeness). */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "0.0"))
     float FarmPressurePerMaturePlotPerSecond = 0.01f;
+};
 
-    /** Farm pressure at which a raid telegraphs (before the scarecrow-deterrence threshold raise). <= 0 disables. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicFarmRaidConfig {
+    GENERATED_BODY()
+
+    /** Pressure needed before crops attract a raid, nonnegative. Raise for safer farms or lower for earlier raids. Zero disables raids. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "0.0"))
-    float FarmRaidThreshold = 15.0f;
+    float FarmRaidThreshold = 0.f;
 
-    /** Each point of EFFECTIVE scarecrow deterrence raises the raid threshold by this fraction of itself
-     *  (threshold × (1 + deterrence × this)). */
+    /** Nonnegative threshold increase per point of crop protection. Raise to make deterrence stronger or lower to weaken it. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "0.0"))
-    float DeterrenceThresholdFactor = 0.5f;
+    float DeterrenceThresholdFactor = 0.f;
 
-    /** Seconds between the TELEGRAPH beat (chronicle line — "something stirs beyond the fields") and the spawn: the
-     *  party ALWAYS gets a real warning window (P6 gate b). */
+    /** Seconds of warning before dispatch, zero or more. Raise for more time to respond or lower for a faster encounter. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "0.0"))
-    float TelegraphDelaySeconds = 30.0f;
+    float TelegraphDelaySeconds = 0.f;
 
-    /** A farm cell only raids while a player pawn is within this radius (cm) of the plot cluster — the ONLINE +
-     *  PROXIMITY gate (P6 gate c + the C6 addition: no absent-owner losses, ever). */
+    /** Distance in cm from the event centre, at least 500. Raise to include more nearby players or lower to require closer proximity. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "500.0"))
-    float PlayerNearRadius = 6000.0f;
+    float PlayerNearRadius = 0.f;
 
-    /** Minimum seconds between raids on the SAME farm cell (armed when a raid actually dispatches). */
+    /** Minimum seconds between raids on a cell, zero or more. Raise to space raids out or lower for earlier attacks. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "0.0"))
-    float PerCellCooldownSeconds = 1800.0f;
+    float PerCellCooldownSeconds = 0.f;
 
-    /** NPC-type tag handed to UMythicNPCManager::SpawnRandomNPC per raider (CONTENT — unset = raids stay silent,
-     *  warned once). */
+    /** NPC type sent to raid a farm. Choose an available type to permit dispatch or clear it to prevent raids. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm")
     FGameplayTag RaidNPCType;
 
-    /** Raiders in a base pack (pressure overshoot past the threshold scales it up to the max). */
+    /** NPCs in a basic farm raid, at least one. Raise for larger groups or lower to reduce pressure on farmers. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "1"))
-    int32 RaidBaseCount = 2;
+    int32 RaidBaseCount = 0;
 
-    /** Hard cap on raiders per raid. */
+    /** Maximum NPCs per farm raid, at least one. Raise to permit larger raids or lower to cap Population demand. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "1"))
-    int32 RaidMaxCount = 4;
+    int32 RaidMaxCount = 0;
 
-    /** Raiders spawn on a ring near-but-not-on the farm: min ring radius (cm) — the perimeter grace window. */
+    /** Inner spawn radius in cm, at least 500. Raise to keep pursuers farther away or lower for closer encounters. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "500.0"))
-    float MinSpawnDistance = 1500.0f;
+    float MinSpawnDistance = 0.f;
 
-    /** Max ring radius (cm). */
+    /** Outer spawn radius in cm, at least the inner radius. Raise to spread arrivals or lower to keep them near the target. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "500.0"))
-    float MaxSpawnDistance = 3000.0f;
+    float MaxSpawnDistance = 0.f;
 
-    /** Growth stages each plot in the raided cell regresses when the raid lands (NEVER uproots — C6 stage-regression,
-     *  never seed loss; the plot floors at its seedling stage). */
+    /** Growth stages lost per raid, nonnegative. Raise to delay the next harvest or lower to protect crops without losing seeds. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm", meta = (ClampMin = "1"))
-    int32 StageRegressionPerRaid = 1;
+    int32 StageRegressionPerRaid = 0;
 };
 
 struct FMythicRegionalPressureRules {

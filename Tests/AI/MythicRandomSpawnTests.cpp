@@ -9,7 +9,7 @@
 #include "AI/NPCs/NPCDefinition.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/GameInstance.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRandomSpawnDefinitionIndexTest,
@@ -96,10 +96,7 @@ bool FMythicSpawnerConfigChainTest::RunTest(const FString &Parameters) {
     // tag, or a tag naming a type nobody authored, is a system that looks alive and silently spawns
     // nothing. The chain is asserted here so drift between config and content fails a build, not a
     // playtest.
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    if (!TestNotNull(TEXT("Developer settings resolve"), Dev)) {
-        return false;
-    }
+    const auto &Director = UMythicDirectorSettings::Get();
 
     UGameInstance *GI = NewObject<UGameInstance>(GetTransientPackage());
     UMythicNPCManager *Manager = NewObject<UMythicNPCManager>(GI);
@@ -110,11 +107,11 @@ bool FMythicSpawnerConfigChainTest::RunTest(const FString &Parameters) {
         FGameplayTag Tag;
     };
     const TArray<FSlot> Slots = {
-        {TEXT("BountyHunters.HunterNPCType"), Dev->bEnableBountyHunters, Dev->BountyHunters.HunterNPCType},
-        {TEXT("Avengers.AvengerNPCType"), Dev->bEnableAvengers, Dev->Avengers.AvengerNPCType},
-        {TEXT("Camping.Events.AmbushNPCType"), Dev->bEnableCampEvents, Dev->Camping.Events.AmbushNPCType},
-        {TEXT("Camping.Events.MerchantNPCType"), Dev->bEnableCampEvents, Dev->Camping.Events.MerchantNPCType},
-        {TEXT("RegionalPressure.RaidNPCType"), Dev->bEnableFarmRaids, Dev->RegionalPressure.RaidNPCType},
+        {TEXT("BountyHunters.HunterNPCType"), Director.bEnableBountyHunters, Director.BountyHunters.HunterNPCType},
+        {TEXT("Avengers.AvengerNPCType"), Director.bEnableAvengers, Director.Avengers.AvengerNPCType},
+        {TEXT("CampEvents.AmbushNPCType"), Director.bEnableCampEvents, Director.CampEvents.AmbushNPCType},
+        {TEXT("CampEvents.MerchantNPCType"), Director.bEnableCampEvents, Director.CampEvents.MerchantNPCType},
+        {TEXT("FarmRaids.RaidNPCType"), Director.bEnableFarmRaids, Director.FarmRaids.RaidNPCType},
     };
 
     int32 Live = 0;

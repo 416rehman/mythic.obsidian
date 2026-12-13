@@ -73,7 +73,7 @@ public:
     FCalendarChanged OnCalendarChanged;
 
     uint64 ScheduleAt(double WorldTime, FSimpleDelegate Callback);
-    uint64 RegisterCadence(FName Id, uint32 Seed, FSimpleDelegate Callback);
+    uint64 RegisterCadence(FName Id, TOptional<uint32> Seed, FSimpleDelegate Callback);
     /** Return the steps accepted by the authority worker. Unaccepted deadlines retain their original order. */
     DECLARE_DELEGATE_RetVal_OneParam(int32, FCountedSteps, int32);
     uint64 RegisterCadence(FName Id, double FirstDue, FCountedSteps Callback);

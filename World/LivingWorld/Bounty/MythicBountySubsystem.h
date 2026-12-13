@@ -63,7 +63,6 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UObjectiveDefinition>> ActiveBountyObjectives;
 
-    FMythicBountyConfig Config;
 
     FTimerHandle CheckTimerHandle;
 

@@ -3,9 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
 #include "UObject/SoftObjectPtr.h"
-#include "World/LivingWorld/Bounty/MythicBountyRules.h"
 #include "World/LivingWorld/Creatures/CreatureAggressionTypes.h"
-#include "World/LivingWorld/Acquaintance/MythicMourningRules.h"
 #include "World/Camping/MythicCampsiteCore.h"
 #include "World/Gathering/MythicYieldQuality.h"
 #include "World/Farming/MythicFarmingRules.h"
@@ -16,7 +14,6 @@
 #include "World/Fishing/MythicFishStockRules.h"
 #include "World/Hunting/MythicSkinningRules.h"
 #include "World/Hunting/MythicSpoorRules.h"
-#include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
 #include "World/Trading/MythicTradingConfig.h"
 #include "MythicDeveloperSettings.generated.h"
 
@@ -498,66 +495,7 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie")
     TSoftClassPtr<UGameplayEffect> CamaraderieEffect;
 
-    // ─────────────────────────────────── Reputation-Driven Encounters ───────────────────────────────────
-    /**
-     * REPUTATION-DRIVEN AMBIENT ENCOUNTERS master switch. When TRUE (default), the EncounterDirector folds ONE
-     * multiplicative reputation term into any encounter template that OPTS IN by setting a RequiredReputationBand
-     * (Reputation.Band.Feared / Renowned) — so a feared/infamous party draws more bounty-seekers + glory-challengers and
-     * a renowned party draws more rivals/help-seekers, and a template banded to the "wrong" reputation is gated out.
-     * When FALSE, the term is SKIPPED entirely: every template spawns at its authored BaseProbability/EntityCount exactly
-     * as it would with no reputation system — byte-identical. Defaults ON because the feature is ALREADY inert unless a
-     * template opts in (an unstamped RequiredReputationBand is ignored regardless of this switch), so this exists to let
-     * a designer globally disable ALL reputation gating (an A/B, a timed event) WITHOUT editing every template. Mirrors
-     * bSecretsEnabled / bProcAffixesEnabled.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Reputation Encounters")
-    bool bReputationEncountersEnabled = true;
-
-    // ─────────────────────────────────── Bounty Hunters ───────────────────────────────────
-    /**
-     * Notoriety→bounty-hunters MASTER switch (J2). When FALSE (default), UMythicBountySubsystem is never created — no
-     * timer, no standing polls, no spawns; the world is byte-identical to before. When TRUE, high notoriety (a player's
-     * worst faction standing, fed by the crime pipeline / kills / trespass) telegraphs and then dispatches roaming
-     * hunter packs near the player (never during the pacing director's Rest phase). Requires BountyHunters.HunterNPCType
-     * to be authored (CONTENT) before any hunt actually fires.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters")
-    bool bEnableBountyHunters = false;
-
-    /** Bounty tuning: tier thresholds, cooldown, pack sizes, chance, telegraph delay, hunter NPC type, spawn ring.
-     *  Defaults are deliberately high-threshold/low-chance (near-inert even when the master switch is on). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (EditCondition = "bEnableBountyHunters"))
-    FMythicBountyConfig BountyHunters;
-
-    // ─────────────────────────────────── Avengers ───────────────────────────────────
-    /**
-     * Mourning→avenger MASTER switch (J3). When FALSE (default), UMythicAvengerSubsystem is never created — no timer,
-     * no state; the world is byte-identical to before. When TRUE, a NOTABLE NPC killed by a player (the cemetery's
-     * notability gate) has a LOW, notoriety-scaled chance to raise an avenger: a telegraphed "kin swear vengeance"
-     * beat (objective + chronicle), then one faction-mate spawned near the killer who hunts them. Requires
-     * Avengers.AvengerNPCType to be authored (CONTENT) before any vengeance actually fires.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Avengers")
-    bool bEnableAvengers = false;
-
-    /** Avenger tuning: chance curve, cooldown, telegraph delay, avenger NPC type, spawn ring. Defaults are
-     *  deliberately low-chance (near-inert even when the master switch is on). */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (EditCondition = "bEnableAvengers"))
-    FMythicAvengerConfig Avengers;
-
-    // ─────────────────────────────────── Camping ───────────────────────────────────
-    /**
-     * CAMP EVENTS master switch (Wave N, Raid Gates d). When FALSE (default), the campsite subsystem's event timer is
-     * never armed — no rolls, no telegraphs, no spawns; camps/comfort/rest still work fully (they are core loop, not
-     * events). When TRUE, a camp with players nearby can draw a telegraphed NIGHT AMBUSH (chance from the cell's
-     * danger tier — Safe cells never roll) and an occasional FRIENDLY traveling merchant. Requires
-     * Camping.Events.AmbushNPCType / MerchantNPCType to be authored (CONTENT) before anything actually spawns.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Camping")
-    bool bEnableCampEvents = false;
-
-    /** Camping tuning: camp cluster radius, per-player piece cap (oldest-collapses), the comfort→Rested payoff ladder,
-     *  and camp-event knobs (only read while bEnableCampEvents is TRUE). Defaults are gentle/near-inert. */
+    /** Camp radius, piece limit and Rested bonuses. Raise the radius for wider sharing or lower it to keep comfort near each fire. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Camping")
     FMythicCampingConfig Camping;
 
@@ -597,18 +535,7 @@ public:
     FMythicBreedingParams Breeding;
 
     // ─────────────────────────────────── Regional Pressure (P5, Wave L) ───────────────────────────────────
-    /**
-     * FARM RAIDS master switch (P6 Raid Gates d). When FALSE (default), no raid ever rolls — pressure still accrues
-     * (a few float ops per minute, only while mature plots exist) so QueryPressure stays truthful for Wave P, but the
-     * world never spawns a raider. When TRUE, a farm cell whose Pressure.Farm crosses the (scarecrow-raised) threshold
-     * draws a TELEGRAPHED creature raid — online/proximity-gated, never during the pacing Rest phase, and crop damage
-     * is stage regression ONLY (never seed loss). Requires RegionalPressure.RaidNPCType (CONTENT) before anything spawns.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Regional Pressure")
-    bool bEnableFarmRaids = false;
-
-    /** P5 regional-pressure tuning: check cadence, decay, farm-channel emission/threshold/raid knobs. The
-     *  accumulate/decay half serves every future channel (hunt/fish in Wave P); the raid half is farm content. */
+    /** Regional pressure cadence, decay and farm accumulation. Increase decay for shorter regional memory or reduce it to retain pressure. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Regional Pressure")
     FMythicRegionalPressureConfig RegionalPressure;
 
@@ -669,34 +596,6 @@ public:
      *  Nodes only spawn through the (master-gated, default-OFF) apex-hunt subsystem. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")
     FMythicSpoorConfig Spoor;
-
-    // ─────────────────────────────────── Apex Hunts (Wave P) ───────────────────────────────────
-    /**
-     * APEX HUNTS master switch (P5i/P6i; P6 Raid-Gates posture — default OFF ⇒ the subsystem never arms its timer:
-     * no offers, no spawns, no trails; byte-identical world). When TRUE, a player who masters a species' bestiary
-     * page to FULL tier can be offered a tier-boosted apex hunt — gated on a HEALTHY local population
-     * (Pressure.Hunt.<Species> below the threshold: over-hunting eats your own apex content). Requires authored
-     * ApexHunts.Species rows (CONTENT) before anything actually offers.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts")
-    bool bEnableApexHunts = false;
-
-    /** Apex-hunt tuning + species rows. HuntPressurePerKill inside is ALWAYS read (the P6i over-hunting feed at the
-     *  kill site) — the rest only while bEnableApexHunts is TRUE. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts")
-    FMythicApexHuntConfig ApexHunts;
-
-    // ─────────────────────────────────── Homestead (Wave K) ───────────────────────────────────
-    /**
-     * HOMESTEAD RAIDS master switch (K5; P6 Raid Gates d — default OFF ⇒ vendetta RetaliationRaids never target the
-     * homestead: no telegraphs, no spawns, no structure damage; byte-identical world). When TRUE, a faction whose
-     * grudge crosses RaidAt while the hunted player's party owns a claimed homestead — AND a member is online + near —
-     * mounts a TELEGRAPHED raid at the totem: chronicle beat, warning delay, pacing-Rest re-check at fire time, then
-     * a spawned pack and a Damaged (repairable, NEVER deleted/downgraded) shell. Requires Homestead.Raids.RaidNPCType
-     * (CONTENT) before anything actually spawns.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Homestead")
-    bool bEnableHomesteadRaids = false;
 
     // ─────────────────────────────────── Trading (Wave O) ───────────────────────────────────
     /**

@@ -42,89 +42,85 @@ USTRUCT(BlueprintType)
 struct FMythicDirectorConfig {
     GENERATED_BODY()
 
-
-    /** Weight of normalized recent damage in the intensity blend. */
+    /** Nonnegative damage weight in the intensity average. Raise to react more to recent injuries or lower to favour kills and downs. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Intensity", meta = (ClampMin = "0.0"))
-    float DamageWeight = 0.5f;
+    float DamageWeight = 0.f;
 
-    /** Weight of kill-throughput in the intensity blend. */
+    /** Nonnegative kill weight in the intensity average. Raise to react more to kills or lower to favour damage and downs. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Intensity", meta = (ClampMin = "0.0"))
-    float KillsWeight = 0.3f;
+    float KillsWeight = 0.f;
 
-    /** Weight of downs in the intensity blend. */
+    /** Nonnegative downed-player weight in the intensity average. Raise for stronger reactions to downs or lower to favour other signals. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Intensity", meta = (ClampMin = "0.0"))
-    float DownsWeight = 0.2f;
+    float DownsWeight = 0.f;
 
-    /** Kills/sec that maps to "full" kill intensity (throughput is clamped to this reference). */
+    /** Kills per second for a full kill signal, at least 0.01. Raise to require more kills for peak pressure or lower to reach it sooner. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Intensity", meta = (ClampMin = "0.01"))
-    float KillsPerSecReference = 1.5f;
+    float KillsPerSecReference = 0.f;
 
-    /** Downs-in-window that maps to "full" down intensity. */
+    /** Players downed in one window for full pressure, at least one. Raise for slower growth or lower for a faster response. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Intensity", meta = (ClampMin = "1"))
-    int32 DownsReference = 2;
+    int32 DownsReference = 0;
 
-
-    /** Blended intensity at/above which BuildUp is allowed to crest into Peak. */
+    /** Intensity fraction from zero to one that starts a peak. Raise to require heavier combat or lower for earlier peaks. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Thresholds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float HighIntensityThreshold = 0.6f;
+    float HighIntensityThreshold = 0.f;
 
-    /** Blended intensity at/below which SustainPeak is allowed to relax (combat calming). */
+    /** Calm intensity fraction from zero to one, below the high threshold. Raise to ease pressure sooner or lower to require a quieter fight. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Thresholds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float LowIntensityThreshold = 0.2f;
+    float LowIntensityThreshold = 0.f;
 
-    /** Avg party HP at/below which the party is "exhausted" → forces SustainPeak to relax. */
+    /** Average party health fraction from zero to one that calls for relief. Raise for earlier relief or lower to sustain danger longer. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Thresholds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float LowHealthPct = 0.4f;
+    float LowHealthPct = 0.f;
 
-    /** Avg party HP at/above which the party is "recovered" → allowed to leave Rest for a new BuildUp. */
+    /** Average health fraction from zero to one needed to leave rest. Raise for a longer recovery or lower to resume encounters sooner. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Thresholds", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float RecoveredHealthPct = 0.75f;
+    float RecoveredHealthPct = 0.f;
 
-    /** Downs-in-window at/above which SustainPeak is forced to relax (the party is getting wrecked). */
+    /** Downs per sample window that end a sustained peak, at least one. Raise for later relief or lower to react earlier. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Thresholds", meta = (ClampMin = "1"))
-    int32 DownsForcingRelax = 1;
+    int32 DownsForcingRelax = 0;
 
-    /** Seconds of no-threat that lets SustainPeak relax early even if intensity hasn't fully decayed. */
+    /** Seconds without a threat before pressure can ease, zero or more. Raise to sustain peaks or lower for earlier relief. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Thresholds", meta = (ClampMin = "0.0"))
-    float ThreatIdleForRelax = 8.0f;
+    float ThreatIdleForRelax = 0.f;
 
-
-    /** Lower bound of the spawn-intensity multiplier (Rest floor). */
+    /** Nonnegative encounter multiplier during relief and rest. Raise for busier recovery or lower for fewer encounters. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Multiplier", meta = (ClampMin = "0.0"))
-    float MinSpawnIntensityMultiplier = 0.35f;
+    float MinSpawnIntensityMultiplier = 0.f;
 
-    /** Upper bound of the spawn-intensity multiplier (Peak ceiling). */
+    /** Encounter multiplier at peak, at least the resting multiplier. Raise for more encounters or lower for quieter peaks. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Multiplier", meta = (ClampMin = "0.0"))
-    float MaxSpawnIntensityMultiplier = 1.75f;
+    float MaxSpawnIntensityMultiplier = 0.f;
 
-    /** How fast the multiplier can rise toward its phase target (units/sec). */
+    /** Nonnegative multiplier gain per second. Raise for a faster ramp to the peak or lower for a gentler change. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Multiplier", meta = (ClampMin = "0.0"))
-    float MultiplierRisePerSec = 0.25f;
+    float MultiplierRisePerSec = 0.f;
 
-    /** How fast the multiplier can fall toward its phase target (units/sec). */
+    /** Nonnegative multiplier reduction per second. Raise for faster relief or lower for a longer taper. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Multiplier", meta = (ClampMin = "0.0"))
-    float MultiplierFallPerSec = 0.5f;
+    float MultiplierFallPerSec = 0.f;
 
-
-    /** BuildUp will crest to Peak after this long even without high intensity (guarantees the world eventually escalates). */
+    /** Seconds before a quiet build reaches peak intensity, zero or more. Raise for more preparation or lower for quicker encounters. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Dwell", meta = (ClampMin = "0.0"))
-    float BuildUpDuration = 20.0f;
+    float BuildUpDuration = 0.f;
 
-    /** Minimum time held in Peak before SustainPeak is entered (a single calm sample can't collapse the crest). */
+    /** Seconds guaranteed at peak intensity, zero or more. Raise for longer peaks or lower to allow earlier relief. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Dwell", meta = (ClampMin = "0.0"))
-    float MinPeakDuration = 15.0f;
+    float MinPeakDuration = 0.f;
 
-    /** Hard cap on continuous SustainPeak before a forced relax (no infinite peak). */
+    /** Maximum seconds at a sustained peak, zero or more. Raise for longer fights or lower to force relief sooner. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Dwell", meta = (ClampMin = "0.0"))
-    float SustainPeakMax = 30.0f;
+    float SustainPeakMax = 0.f;
 
-    /** Time held in Relax before dropping to Rest. */
+    /** Seconds spent easing pressure before rest, zero or more. Raise to prolong the transition or lower to begin rest sooner. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Dwell", meta = (ClampMin = "0.0"))
-    float RelaxDuration = 12.0f;
+    float RelaxDuration = 0.f;
 
-    /** Guaranteed breather: minimum time in Rest before a new BuildUp may begin (gated additionally on recovered HP). */
+    /** Minimum rest in seconds before a recovered party can face pressure again, zero or more. Raise for longer breaks or lower for more frequent peaks. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Director|Dwell", meta = (ClampMin = "0.0"))
-    float RestDuration = 15.0f;
+    float RestDuration = 0.f;
 };
 
 USTRUCT(BlueprintType)

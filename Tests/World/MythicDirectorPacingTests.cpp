@@ -1,5 +1,6 @@
 
 #include "Misc/AutomationTest.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "World/GameDirector/MythicDirectorPacing.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -8,33 +9,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 namespace {
-    FMythicDirectorConfig MakeFastConfig() {
-        FMythicDirectorConfig C;
-        C.BuildUpDuration = 4.0f;
-        C.MinPeakDuration = 4.0f;
-        C.SustainPeakMax = 20.0f;
-        C.RelaxDuration = 4.0f;
-        C.RestDuration = 4.0f;
-        C.MultiplierRisePerSec = 0.5f;
-        C.MultiplierFallPerSec = 0.5f;
-        C.MinSpawnIntensityMultiplier = 0.35f;
-        C.MaxSpawnIntensityMultiplier = 1.75f;
-        C.HighIntensityThreshold = 0.6f;
-        C.LowIntensityThreshold = 0.2f;
-        C.LowHealthPct = 0.4f;
-        C.RecoveredHealthPct = 0.75f;
-        C.DownsForcingRelax = 1;
-        C.ThreatIdleForRelax = 8.0f;
-        return C;
-    }
-
     FMythicDirectorInputs HotInputs() {
+        const auto &Config = UMythicDirectorSettings::Get().Pacing;
         FMythicDirectorInputs In;
         In.RecentDamageTakenNorm = 1.0f;
-        In.DownsInWindow = 2;
-        In.KillsPerSec = 1.5f;
+        In.DownsInWindow = FMath::Max(Config.DownsReference, Config.DownsForcingRelax);
+        In.KillsPerSec = Config.KillsPerSecReference;
         In.TimeSinceLastThreat = 0.0f;
-        In.AvgPartyHealthPct = 0.3f;
+        In.AvgPartyHealthPct = Config.LowHealthPct;
         return In;
     }
 
@@ -50,7 +32,13 @@ namespace {
 }
 
 bool FMythicDirectorPacingTest::RunTest(const FString& Parameters) {
-    const FMythicDirectorConfig Cfg = MakeFastConfig();
+    const auto &Director = UMythicDirectorSettings::Get();
+    const auto &Cfg = Director.Pacing;
+    const auto *Cadence = Director.PacingCadence();
+    if (!TestNotNull(TEXT("Clock schedules the Director"), Cadence)) return false;
+    const float Sample = static_cast<float>(Cadence->IntervalSeconds);
+    if (!TestTrue(TEXT("the shipped director samples inside peak and rest"), Sample > 0.f
+        && Cfg.MinPeakDuration > 2 * Sample && Cfg.RestDuration > Sample)) return false;
 
     {
         TestEqual(TEXT("Fully hot inputs → intensity 1.0"),
@@ -61,31 +49,30 @@ bool FMythicDirectorPacingTest::RunTest(const FString& Parameters) {
                   FMythicDirectorPacing::ComputeIntensity(Zero, Cfg), 0.0f, 0.001f);
         FMythicDirectorInputs Dmg;
         Dmg.RecentDamageTakenNorm = 1.0f;
-        TestEqual(TEXT("Damage-only intensity ≈ DamageWeight fraction (0.5)"),
-                  FMythicDirectorPacing::ComputeIntensity(Dmg, Cfg), 0.5f, 0.001f);
+        TestEqual(TEXT("Damage uses its share of total weight"),
+                  FMythicDirectorPacing::ComputeIntensity(Dmg, Cfg),
+                  Cfg.DamageWeight / (Cfg.DamageWeight + Cfg.KillsWeight + Cfg.DownsWeight), 0.001f);
         FMythicDirectorInputs Over = HotInputs();
         Over.RecentDamageTakenNorm = 5.0f;
         TestTrue(TEXT("Intensity never exceeds 1.0"),
                  FMythicDirectorPacing::ComputeIntensity(Over, Cfg) <= 1.0f + KINDA_SMALL_NUMBER);
     }
 
-    FMythicDirectorState AfterCombat;
     {
         FMythicDirectorState S = FMythicDirectorPacing::MakeInitialState(Cfg);
         const float StartMult = S.SpawnIntensityMultiplier;
         const FMythicDirectorInputs Hot = HotInputs();
 
-        S = FMythicDirectorPacing::Step(Hot, Cfg, S, 1.0f);
+        S = FMythicDirectorPacing::Step(Hot, Cfg, S, Sample);
         TestTrue(TEXT("Hot pressure crests BuildUp → Peak on the first step"),
                  S.Phase == EMythicDirectorPhase::Peak);
 
-        for (int32 i = 0; i < 20; ++i) {
-            S = FMythicDirectorPacing::Step(Hot, Cfg, S, 1.0f);
+        for (int32 i = 0; i <= FMath::CeilToInt((Cfg.MinPeakDuration + Cfg.RelaxDuration) / Sample); ++i) {
+            S = FMythicDirectorPacing::Step(Hot, Cfg, S, Sample);
             TestTrue(TEXT("Multiplier stays within [min,max] every step (combat run)"),
                      S.SpawnIntensityMultiplier >= Cfg.MinSpawnIntensityMultiplier - 0.001f &&
                      S.SpawnIntensityMultiplier <= Cfg.MaxSpawnIntensityMultiplier + 0.001f);
         }
-        AfterCombat = S;
 
         TestTrue(TEXT("Sustained exhaustion drives the phase to Relax or Rest"),
                  S.Phase == EMythicDirectorPhase::Relax || S.Phase == EMythicDirectorPhase::Rest);
@@ -103,22 +90,22 @@ bool FMythicDirectorPacingTest::RunTest(const FString& Parameters) {
 
         const FMythicDirectorInputs Calm = CalmRecoveredInputs();
 
-        S = FMythicDirectorPacing::Step(Calm, Cfg, S, 1.0f);
+        S = FMythicDirectorPacing::Step(Calm, Cfg, S, Sample);
         TestTrue(TEXT("Rest holds during its guaranteed dwell (no early exit)"),
                  S.Phase == EMythicDirectorPhase::Rest);
 
         int32 Guard = 0;
-        while (S.Phase == EMythicDirectorPhase::Rest && Guard++ < 20) {
-            S = FMythicDirectorPacing::Step(Calm, Cfg, S, 1.0f);
+        while (S.Phase == EMythicDirectorPhase::Rest && Guard++ < FMath::CeilToInt(Cfg.RestDuration / Sample)) {
+            S = FMythicDirectorPacing::Step(Calm, Cfg, S, Sample);
         }
         TestTrue(TEXT("After RestDuration + recovered HP, phase advances to BuildUp"),
                  S.Phase == EMythicDirectorPhase::BuildUp);
 
         const float M0 = S.SpawnIntensityMultiplier;
-        S = FMythicDirectorPacing::Step(Calm, Cfg, S, 1.0f);
+        S = FMythicDirectorPacing::Step(Calm, Cfg, S, Sample);
         const float M1 = S.SpawnIntensityMultiplier;
         TestTrue(TEXT("BuildUp multiplier rises step-over-step"), M1 > M0 - 0.001f && M1 >= M0);
-        S = FMythicDirectorPacing::Step(Calm, Cfg, S, 1.0f);
+        S = FMythicDirectorPacing::Step(Calm, Cfg, S, Sample);
         const float M2 = S.SpawnIntensityMultiplier;
         TestTrue(TEXT("BuildUp multiplier keeps rising toward max"), M2 >= M1);
     }
@@ -130,10 +117,10 @@ bool FMythicDirectorPacingTest::RunTest(const FString& Parameters) {
         S.TimeInPhase = 0.0f;
 
         FMythicDirectorInputs StillHurt = CalmRecoveredInputs();
-        StillHurt.AvgPartyHealthPct = 0.5f;
+        StillHurt.AvgPartyHealthPct = Cfg.LowHealthPct;
 
-        for (int32 i = 0; i < 20; ++i) {
-            S = FMythicDirectorPacing::Step(StillHurt, Cfg, S, 1.0f);
+        for (int32 i = 0; i <= FMath::CeilToInt(Cfg.RestDuration / Sample); ++i) {
+            S = FMythicDirectorPacing::Step(StillHurt, Cfg, S, Sample);
         }
         TestTrue(TEXT("Rest does NOT end while party HP is unrecovered"),
                  S.Phase == EMythicDirectorPhase::Rest);
@@ -143,13 +130,13 @@ bool FMythicDirectorPacingTest::RunTest(const FString& Parameters) {
         FMythicDirectorState S = FMythicDirectorPacing::MakeInitialState(Cfg);
         const FMythicDirectorInputs Hot = HotInputs();
 
-        S = FMythicDirectorPacing::Step(Hot, Cfg, S, 1.0f);
+        S = FMythicDirectorPacing::Step(Hot, Cfg, S, Sample);
         TestTrue(TEXT("Entered Peak"), S.Phase == EMythicDirectorPhase::Peak);
-        S = FMythicDirectorPacing::Step(Hot, Cfg, S, 1.0f);
+        S = FMythicDirectorPacing::Step(Hot, Cfg, S, Sample);
 
         FMythicDirectorInputs OneCalm = CalmRecoveredInputs();
         const FMythicDirectorState Before = S;
-        S = FMythicDirectorPacing::Step(OneCalm, Cfg, S, 1.0f);
+        S = FMythicDirectorPacing::Step(OneCalm, Cfg, S, Sample);
         TestTrue(TEXT("Single calm sample does NOT flip Peak → Relax (min-dwell hysteresis)"),
                  S.Phase == EMythicDirectorPhase::Peak);
         TestTrue(TEXT("Peak dwell advanced (not reset) by the off-sample"),
@@ -161,7 +148,7 @@ bool FMythicDirectorPacingTest::RunTest(const FString& Parameters) {
         bool bInBounds = true;
         for (int32 i = 0; i < 200; ++i) {
             const FMythicDirectorInputs In = (i % 7 < 4) ? HotInputs() : CalmRecoveredInputs();
-            S = FMythicDirectorPacing::Step(In, Cfg, S, 1.0f);
+            S = FMythicDirectorPacing::Step(In, Cfg, S, Sample);
             if (S.SpawnIntensityMultiplier < Cfg.MinSpawnIntensityMultiplier - 0.001f ||
                 S.SpawnIntensityMultiplier > Cfg.MaxSpawnIntensityMultiplier + 0.001f) {
                 bInBounds = false;

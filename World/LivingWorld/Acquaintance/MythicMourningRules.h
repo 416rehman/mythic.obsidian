@@ -10,57 +10,59 @@ USTRUCT(BlueprintType)
 struct FMythicAvengerConfig {
     GENERATED_BODY()
 
-    /** Base chance [0,1] a qualifying notable kill spawns an avenger (LOW by default — vengeance is an event, not a tax). */
+    /** Chance of vengeance after a qualifying death from zero to one. Raise for more pursuits or lower for fewer. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float BaseChance = 0.10f;
+    float BaseChance = 0.f;
 
-    /** Extra chance per 100 points of the killer's notoriety with the victim's faction (a hated killer draws vengeance). */
+    /** Extra pursuit chance per point of standing below neutral with the victim’s faction, zero or more. Raise for stronger reprisals or lower for fewer. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "0.0"))
-    float ChancePerNotoriety100 = 0.10f;
+    float ChancePerStandingPoint = 0.f;
 
-    /** Ceiling on the composed chance (vengeance never becomes a certainty). */
+    /** Maximum vengeance probability from zero to one. Raise to make low standing riskier or lower to limit retaliation. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float MaxChance = 0.5f;
+    float MaxChance = 0.f;
 
-    /** Minimum seconds between avenger beats against the SAME player (armed when an avenger actually dispatches). */
+    /** Minimum seconds between pursuits of the same player, zero or more. Raise for longer breaks or lower to allow earlier pursuit. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "0.0"))
-    float CooldownSeconds = 900.0f;
+    float CooldownSeconds = 0.f;
 
-    /** Seconds between the TELEGRAPH ("kin swear vengeance") and the avenger actually appearing. */
+    /** Seconds of warning before dispatch, zero or more. Raise for more time to respond or lower for a faster encounter. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "0.0"))
-    float TelegraphDelaySeconds = 30.0f;
+    float TelegraphDelaySeconds = 0.f;
 
-    /** Seconds between subsystem upkeep checks (ONE repeating server timer — never Tick). */
+    /** Seconds between authority checks, at least 5. Raise to check less often or lower for faster responses. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "5.0"))
-    float CheckIntervalSeconds = 15.0f;
+    float CheckIntervalSeconds = 0.f;
 
-    /** Max simultaneously-live avengers per hunted player (an at-cap player is never re-dispatched). */
+    /** Avengers allowed per killer, at least one. Raise for more simultaneous pursuers or lower to ease pressure. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "1"))
-    int32 MaxSimultaneousAvengers = 2;
+    int32 MaxSimultaneousAvengers = 0;
 
-    /** NPC-type tag handed to UMythicNPCManager::SpawnRandomNPC for the avenger (CONTENT — unset keeps the whole beat
-     *  silent, telegraph included, mirroring the bounty content gate). */
+    /** NPC type requested for retaliation. Choose an available type to dispatch an avenger or clear it to prevent dispatch. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers")
     FGameplayTag AvengerNPCType;
 
-    /** Avengers appear on a ring near-but-not-on the killer: min ring radius (cm). */
+    /** Inner spawn radius in cm, at least 500. Raise to keep pursuers farther away or lower for closer encounters. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "500.0"))
-    float MinSpawnDistance = 2000.0f;
+    float MinSpawnDistance = 0.f;
 
-    /** Max ring radius (cm). */
+    /** Outer spawn radius in cm, at least the inner radius. Raise to spread arrivals or lower to keep them near the target. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "500.0"))
-    float MaxSpawnDistance = 3500.0f;
+    float MaxSpawnDistance = 0.f;
+
+    /** Search radius in cm around the selected pursuit point, zero or more. Raise to let Identity try more distant ground or lower for tighter arrivals. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Avengers", meta = (ClampMin = "0"))
+    float ScatterRadius = 0.f;
 };
 
 
 namespace MythicMourning {
-inline float AvengerChance(float KillerNotoriety, const FMythicAvengerConfig &Config) {
-    const float Notoriety = FMath::Max(0.0f, KillerNotoriety);
-    const float Chance = Config.BaseChance + Config.ChancePerNotoriety100 * (Notoriety / 100.0f);
+inline float AvengerChance(float Standing, const FMythicAvengerConfig &Config) {
+    const float Chance = Config.BaseChance + Config.ChancePerStandingPoint * FMath::Max(0.f, -Standing);
     return FMath::Clamp(Chance, 0.0f, FMath::Clamp(Config.MaxChance, 0.0f, 1.0f));
 }
 
-inline bool ShouldSpawnAvenger(bool bNotableDeath, float KillerNotoriety, double TimeSinceLast, int32 LiveAvengers,
+inline bool ShouldSpawnAvenger(bool bNotableDeath, float Standing, double TimeSinceLast, int32 LiveAvengers,
                                float Roll01, const FMythicAvengerConfig &Config) {
     if (!bNotableDeath) {
         return false;
@@ -71,6 +73,6 @@ inline bool ShouldSpawnAvenger(bool bNotableDeath, float KillerNotoriety, double
     if (LiveAvengers >= FMath::Max(1, Config.MaxSimultaneousAvengers)) {
         return false;
     }
-    return MythicCombat::RollSucceeds(AvengerChance(KillerNotoriety, Config), Roll01);
+    return MythicCombat::RollSucceeds(AvengerChance(Standing, Config), Roll01);
 }
 }

@@ -1,5 +1,6 @@
 
 #include "Misc/AutomationTest.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "World/Camping/MythicCampsiteCore.h"
 #include "World/Camping/MythicCampfireFuel.h"
 #include "GameplayTagContainer.h"
@@ -171,7 +172,7 @@ bool FMythicCampsiteEventGatesTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("chance 1 always fires (roll 1)"), CanFireHostileCampEvent(false, true, true, true, 1.0f, 1.0f));
     TestFalse(TEXT("roll above chance misses"), CanFireHostileCampEvent(false, true, true, true, 0.9f, 0.5f));
 
-    FMythicCampEventConfig Events;
+    const auto &Events = UMythicDirectorSettings::Get().CampEvents;
     TestEqual(TEXT("danger tier 0 (Safe) → chance 0"), ComputeAmbushChance(0, Events), 0.0f);
     TestEqual(TEXT("negative tier → chance 0"), ComputeAmbushChance(-2, Events), 0.0f);
     float Prev = 0.0f;
@@ -181,7 +182,8 @@ bool FMythicCampsiteEventGatesTest::RunTest(const FString &Parameters) {
         TestTrue(TEXT("chance never exceeds the max clamp"), Chance <= Events.AmbushMaxChance);
         Prev = Chance;
     }
-    TestEqual(TEXT("tier 2 = base + 2*step"), ComputeAmbushChance(2, Events), 0.08f);
+    TestEqual(TEXT("tier 2 = base + 2*step"), ComputeAmbushChance(2, Events),
+              FMath::Min(Events.AmbushMaxChance, Events.AmbushBaseChance + 2 * Events.AmbushChancePerDangerTier));
     TestEqual(TEXT("huge tier clamps at max"), ComputeAmbushChance(100, Events), Events.AmbushMaxChance);
 
     return true;

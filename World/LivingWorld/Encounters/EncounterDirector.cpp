@@ -32,7 +32,7 @@
 #include "GAS/Progression/MythicRenownComponent.h"
 #include "World/LivingWorld/Vendetta/MythicVendettaSubsystem.h"
 #include "World/LivingWorld/Encounters/MythicReputationEncounterMath.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "World/Trading/MythicTradeLedgerSubsystem.h"
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
 #include "GameFramework/Pawn.h"
@@ -313,8 +313,7 @@ bool UMythicEncounterDirector::EvaluateTemplate(
     OutFaction = ChosenFaction;
 
     if (Template.RequiredReputationBand.IsValid()) {
-        const UMythicDeveloperSettings *DevSettings = GetDefault<UMythicDeveloperSettings>();
-        if (DevSettings && DevSettings->bReputationEncountersEnabled) {
+        if (UMythicDirectorSettings::Get().bReputationEncountersEnabled) {
             const FMythicPartyReputation PartyRep = ComputePartyReputation(OutCell);
             const float Scaled = FMythicReputationEncounterMath::ScaleWeight(
                 Template.BaseProbability, Template.RequiredReputationBand, PartyRep, Template.ReputationWeightScale);
@@ -425,8 +424,7 @@ void UMythicEncounterDirector::SpawnEncounter(
     NewEncounter.EntityCount = MythicEncounterDefaults::DangerScaledEntityCount(Template.EntityCount, CellDanger);
 
     if (Template.RequiredReputationBand.IsValid()) {
-        const UMythicDeveloperSettings *DevSettings = GetDefault<UMythicDeveloperSettings>();
-        if (DevSettings && DevSettings->bReputationEncountersEnabled) {
+        if (UMythicDirectorSettings::Get().bReputationEncountersEnabled) {
             const FMythicPartyReputation PartyRep = ComputePartyReputation(Cell);
             NewEncounter.EntityCount = FMythicReputationEncounterMath::ScalePackSize(
                 NewEncounter.EntityCount, Template.RequiredReputationBand, PartyRep, Template.ReputationWeightScale,

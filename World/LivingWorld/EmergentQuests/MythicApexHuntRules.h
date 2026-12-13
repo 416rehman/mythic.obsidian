@@ -13,26 +13,23 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicApexHuntSpecies {
     GENERATED_BODY()
 
-    /** The species' bestiary key (Codex.Bestiary.Creature.X) — the FULL-tier knowledge gate reads this page, and the
-     *  offer objective's payload filter matches the apex's kill against it (the creature publishes the same stamp). */
+    /** Codex key used to qualify and complete the hunt. Choose the species page whose knowledge and kill record should count. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex", meta = (Categories = "Codex.Bestiary"))
     FGameplayTag BestiaryKey;
 
-    /** NPC-type tag handed to UMythicNPCManager::SpawnRandomNPC — author the APEX-TIER variant here (the tier boost
-     *  IS the NPC type's authored tier; the proven public spawn path does the rest). Unset = the row never offers. */
+    /** NPC type to cast for this hunt. Choose a populated definition for the target or clear to prevent this offer. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex")
     FGameplayTag ApexNPCType;
 
-    /** Over-hunting channel queried for the population gate. Unset = the native Pressure.Hunt root (coarse but truthful). */
+    /** Regional channel shared by kills and hunt availability. Select a species channel for local pressure or clear to share general hunt pressure. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex", meta = (Categories = "Pressure.Hunt"))
     FGameplayTag HuntPressureChannel;
 
-    /** Trophy item DEF minted through the offer objective's reward on completion (C13 forward contract: inert-but-
-     *  tradable now; K's wall consumes Trophy.* later). Unset = loot-only reward. */
+    /** Optional item awarded for a completed hunt. Set a definition to add a trophy or clear to leave the hunt loot only. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex")
     TSoftObjectPtr<UItemDefinition> TrophyItem;
 
-    /** Display name for the offer headline ("The Great {Species}"). */
+    /** Name shown in the hunt offer. Set the localised target name for the objective and journal. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex")
     FText SpeciesName;
 };
@@ -41,43 +38,43 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicApexHuntConfig {
     GENERATED_BODY()
 
-    /** Seconds between offer-gate checks (ONE repeating server timer, armed only while the master switch is on). */
+    /** Seconds between authority checks, at least 10. Raise to check less often or lower for faster responses. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "10.0"))
-    float CheckIntervalSeconds = 90.0f;
+    float CheckIntervalSeconds = 0.f;
 
-    /** Pressure.Hunt at/above which the population is UNHEALTHY → no apex offer (conservation gate). <= 0 disables the gate. */
+    /** Hunting pressure above which offers stop, nonnegative. Raise to allow more hunting or lower for earlier protection. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "0.0"))
-    float PopulationPressureThreshold = 5.0f;
+    float PopulationPressureThreshold = 0.f;
 
-    /** Minimum seconds between offers of the SAME species (armed when an offer retires — kill, expiry, or despawn). */
+    /** Seconds between offers, zero or more. Raise to space hunts out or lower for more frequent offers. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "0.0"))
-    float OfferCooldownSeconds = 1800.0f;
+    float OfferCooldownSeconds = 0.f;
 
-    /** How long an offer (and its live apex) stays current before it retires. */
+    /** Seconds before a hunt expires, at least 60. Raise to give more time or lower for a shorter pursuit. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "60.0"))
-    float OfferLifetimeSeconds = 900.0f;
+    float OfferLifetimeSeconds = 0.f;
 
-    /** Apex spawn ring around the offered player (min/max cm) — far enough to make the trail matter. */
+    /** Minimum hunt distance in cm, at least 1000. Raise to send the party farther afield or lower for a shorter journey. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "1000.0"))
-    float SpawnMinDistance = 6000.0f;
+    float SpawnMinDistance = 0.f;
 
+    /** Maximum hunt distance in cm, at least the minimum. Raise for longer journeys or lower to keep targets nearer. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "1000.0"))
-    float SpawnMaxDistance = 12000.0f;
+    float SpawnMaxDistance = 0.f;
 
-    /** Spoor trail nodes chained from the hunter toward the apex site (0 = no trail, marker only). */
+    /** Number of hunt clues, at least one. Raise for more trail markers or lower for sparser guidance. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "0"))
-    int32 TrailNodeCount = 3;
+    int32 TrailNodeCount = 0;
 
-    /** Bestiary kills for the FULL knowledge tier (0 = the codex component's default of 10). */
+    /** Kills needed for full bestiary knowledge, zero or more. Raise to delay offers or lower for earlier access. Zero uses the bestiary threshold. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "0"))
     int32 KillThresholdFullOverride = 0;
 
-    /** P6i: Pressure.Hunt pushed at the kill site per player creature kill (the over-hunting feed the population gate
-     *  + the content-noted spawn-weight decay / predator-raid escalation read). Read even while apex hunts are OFF. */
+    /** Nonnegative local pressure added per kill, even without offers. Raise to close hunts sooner or lower to permit more hunting. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "0.0"))
-    float HuntPressurePerKill = 1.0f;
+    float HuntPressurePerKill = 0.f;
 
-    /** The huntable apex species rows (CONTENT — empty ⇒ the subsystem never arms its timer). */
+    /** One row per bestiary key. Add a row to make that hunt available or remove it to stop offers for that species. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts")
     TArray<FMythicApexHuntSpecies> Species;
 };

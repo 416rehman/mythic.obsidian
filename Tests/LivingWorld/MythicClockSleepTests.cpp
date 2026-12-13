@@ -173,9 +173,9 @@ bool FMythicClockSleepAmbush::RunTest(const FString &) {
     Camps->RegisterPiece(Piece);
     FMythicResolvedCamp Camp;
     if (!TestTrue(TEXT("the live camp can telegraph a hostile event"), Camps->GetCampAt(Player->GetPawn()->GetActorLocation(), Camp)
-            && Camps->GetConfig().Events.AmbushNPCType.IsValid() && !Camps->IsPacingRestPhase())) return false;
+            && Camps->GetEventConfig().AmbushNPCType.IsValid() && !Camps->IsPacingRestPhase())) return false;
     const double Now = Server.Clock->GetWorldTime();
-    const double Due = Now + Camps->GetConfig().Events.TelegraphDelaySeconds;
+    const double Due = Now + Camps->GetEventConfig().TelegraphDelaySeconds;
     if (!TestTrue(TEXT("the telegraph spans the settle window"), Due > Now + Server.Settings->SleepSettleSeconds)) return false;
     Camps->TelegraphEvent(Camp, Camps->DangerTierAt(Camp.Center), true, Now);
     Player->ServerSleepUntil(Server.Clock->NextLightHour());

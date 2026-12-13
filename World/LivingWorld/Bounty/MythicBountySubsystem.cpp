@@ -13,7 +13,7 @@
 #include "Objectives/ObjectiveTracker.h"
 #include "Rewards/LootReward.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicFactionStandingComponent.h"
@@ -36,19 +36,16 @@ bool UMythicBountySubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     if (World->GetNetMode() == NM_Client) {
         return false;
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    return Settings && Settings->bEnableBountyHunters;
+    return UMythicDirectorSettings::Get().bEnableBountyHunters;
 }
 
 void UMythicBountySubsystem::OnWorldBeginPlay(UWorld &InWorld) {
+    const auto &Config = UMythicDirectorSettings::Get().BountyHunters;
     Super::OnWorldBeginPlay(InWorld);
     if (InWorld.GetNetMode() == NM_Client) {
         return;
     }
 
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
-        Config = Settings->BountyHunters;
-    }
 
     if (UGameInstance *GI = InWorld.GetGameInstance()) {
         LivingWorld = GI->GetSubsystem<UMythicLivingWorldSubsystem>();
@@ -116,6 +113,7 @@ void UMythicBountySubsystem::HandleBountyCheck() {
 
 
 void UMythicBountySubsystem::EvaluatePlayer(AMythicPlayerController *PC, double Now) {
+    const auto &Config = UMythicDirectorSettings::Get().BountyHunters;
     UWorld *World = GetWorld();
     if (!World || !PC) {
         return;
@@ -200,6 +198,7 @@ void UMythicBountySubsystem::EvaluatePlayer(AMythicPlayerController *PC, double 
 
 void UMythicBountySubsystem::TelegraphHunt(const FString &PlayerKey, AMythicPlayerController *PC, int32 Tier,
                                            FMythicFactionId Faction, double Now) {
+    const auto &Config = UMythicDirectorSettings::Get().BountyHunters;
     const int32 PackCount =
         MythicBounty::HunterCountForTier(Tier, Config.BaseHunters, Config.HuntersPerTier, Config.MaxSimultaneousHunters);
 
@@ -273,6 +272,7 @@ void UMythicBountySubsystem::ProcessDueDispatches(double Now) {
 }
 
 int32 UMythicBountySubsystem::SpawnHunters(const FString &PlayerKey, APawn *TargetPawn, int32 Tier) {
+    const auto &Config = UMythicDirectorSettings::Get().BountyHunters;
     UWorld *World = GetWorld();
     if (!World || !IsValid(TargetPawn)) {
         return 0;

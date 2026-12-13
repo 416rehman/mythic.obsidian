@@ -11,55 +11,49 @@ USTRUCT(BlueprintType)
 struct FMythicBountyConfig {
     GENERATED_BODY()
 
-    /** ASCENDING notoriety thresholds, one per wanted tier (tier 0 at/above [0], tier 1 at/above [1], ...). Notoriety =
-     *  the player's WORST faction standing magnitude (a Condemn crime ≈ 15, a faction-member kill ≈ 25). Below the first
-     *  threshold there is no bounty. Defaults are HIGH on purpose (near-inert): ~tier 0 at a sustained rap sheet, not a
-     *  bar brawl. Empty = no tier ever resolves (inert even when the master switch is on). */
+    /** Ascending pursuit thresholds in points per bounty tier, zero or more. Raise to delay pursuit or lower for earlier hunters. An empty list disables bounties. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "0.0"))
-    TArray<float> TierThresholds = {150.0f, 300.0f, 500.0f};
+    TArray<float> TierThresholds;
 
-    /** Minimum seconds between hunter dispatches against the SAME player (armed when a pack actually dispatches). */
+    /** Minimum seconds between pursuits of the same player, zero or more. Raise for longer breaks or lower to allow earlier pursuit. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "0.0"))
-    float CooldownSeconds = 900.0f;
+    float CooldownSeconds = 0.f;
 
-    /** Max simultaneously-live hunters per hunted player. A player already at cap is never re-dispatched. */
+    /** Hunters allowed per pursued player, at least one. Raise to permit larger groups or lower to reduce Population demand. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "1"))
-    int32 MaxSimultaneousHunters = 4;
+    int32 MaxSimultaneousHunters = 0;
 
-    /** Chance [0,1] a qualifying check actually telegraphs a hunt (LOW by default — hunters are an event, not a faucet).
-     *  Boundary rule shared with the combat rolls: <= 0 NEVER dispatches, >= 1 always does. */
+    /** Chance that a qualifying bounty check triggers a warning, from zero to one. Raise for more hunts or lower for fewer. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float SpawnChancePerCheck = 0.15f;
+    float SpawnChancePerCheck = 0.f;
 
-    /** Seconds between the TELEGRAPH beat ("hunters are asking about you") and the actual spawn — the player always gets
-     *  a real warning window. */
+    /** Seconds of warning before dispatch, zero or more. Raise for more time to respond or lower for a faster encounter. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "0.0"))
-    float TelegraphDelaySeconds = 45.0f;
+    float TelegraphDelaySeconds = 0.f;
 
-    /** Seconds between bounty checks (ONE repeating server timer — never Tick; latency, not a frame budget). */
+    /** Seconds between authority checks, at least 5. Raise to check less often or lower for faster responses. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "5.0"))
-    float CheckIntervalSeconds = 30.0f;
+    float CheckIntervalSeconds = 0.f;
 
-    /** Hunters in a tier-0 pack. */
+    /** Hunters in the first bounty tier, at least one. Raise for larger groups or lower for smaller pursuits. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "1"))
-    int32 BaseHunters = 1;
+    int32 BaseHunters = 0;
 
-    /** Extra hunters added per wanted tier above 0 (tier 2 pack = BaseHunters + 2×this, capped by MaxSimultaneousHunters). */
+    /** Additional hunters for each higher bounty tier, zero or more. Raise to escalate faster or lower for smaller groups. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "0"))
-    int32 HuntersPerTier = 1;
+    int32 HuntersPerTier = 0;
 
-    /** NPC-type tag handed to UMythicNPCManager::SpawnRandomNPC for each hunter (the hunter-flavored NPC template —
-     *  CONTENT: needs a matching NPC definition; unset/unmatched falls back to the generic NPC the manager spawns). */
+    /** NPC type requested for bounty hunters. Choose a populated type to enable pursuit or clear it to disable dispatch. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters")
     FGameplayTag HunterNPCType;
 
-    /** Hunters spawn on a ring near-but-not-on the player: min ring radius (cm). */
+    /** Inner spawn radius in cm, at least 500. Raise to keep pursuers farther away or lower for closer encounters. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "500.0"))
-    float MinSpawnDistance = 2200.0f;
+    float MinSpawnDistance = 0.f;
 
-    /** Max ring radius (cm). */
+    /** Outer spawn radius in cm, at least the inner radius. Raise to spread arrivals or lower to keep them near the target. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "500.0"))
-    float MaxSpawnDistance = 3800.0f;
+    float MaxSpawnDistance = 0.f;
 };
 
 

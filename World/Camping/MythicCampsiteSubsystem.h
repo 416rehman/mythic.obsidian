@@ -41,6 +41,7 @@ public:
     void CollectComfortSources(const FVector &Center, float Radius, TArray<FMythicComfortSource> &OutSources);
 
     const FMythicCampingConfig &GetConfig() const { return Config; }
+    const FMythicCampEventConfig &GetEventConfig() const;
 
     bool WouldExceedPieceCap(const APlayerState *PlayerState) const;
 

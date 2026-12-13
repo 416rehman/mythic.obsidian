@@ -1,5 +1,6 @@
 
 #include "Misc/AutomationTest.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceTypes.h"
 #include "World/LivingWorld/Acquaintance/MythicMourningRules.h"
 
@@ -152,20 +153,15 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicAvengerGateTest::RunTest(const FString &Parameters) {
     using namespace MythicMourning;
 
-    FMythicAvengerConfig Config;
+    const auto &Config = UMythicDirectorSettings::Get().Avengers;
 
-    TestEqual(TEXT("zero notoriety → base chance"), AvengerChance(0.0f, Config), Config.BaseChance);
-    TestEqual(TEXT("100 notoriety → base + step"), AvengerChance(100.0f, Config), Config.BaseChance + Config.ChancePerNotoriety100);
-    TestEqual(TEXT("absurd notoriety clamps at MaxChance"), AvengerChance(1.0e6f, Config), Config.MaxChance);
-    TestEqual(TEXT("negative notoriety clamps to base"), AvengerChance(-500.0f, Config), Config.BaseChance);
-    {
-        float Prev = -1.0f;
-        for (float N = 0.0f; N <= 800.0f; N += 50.0f) {
-            const float C = AvengerChance(N, Config);
-            TestTrue(TEXT("chance never decreases as notoriety rises"), C >= Prev);
-            Prev = C;
-        }
-    }
+    TestEqual(TEXT("neutral standing uses the base chance"), AvengerChance(0.f, Config), Config.BaseChance);
+    TestEqual(TEXT("a point below neutral increases the chance"), AvengerChance(-1.f, Config),
+              Config.BaseChance + Config.ChancePerStandingPoint);
+    TestEqual(TEXT("friendly standing adds no risk"), AvengerChance(1.f, Config), Config.BaseChance);
+    if (!TestTrue(TEXT("standing affects reprisals"), Config.ChancePerStandingPoint > 0.f)) return false;
+    const float Limit = (Config.BaseChance - Config.MaxChance) / Config.ChancePerStandingPoint;
+    TestEqual(TEXT("reprisals stop rising at the authored limit"), AvengerChance(Limit - 1.f, Config), Config.MaxChance);
 
     TestTrue(TEXT("all gates pass → avenger"),
              ShouldSpawnAvenger( true, 0.0f, 1000.0, 0, 0.05f, Config));
@@ -186,7 +182,7 @@ bool FMythicAvengerGateTest::RunTest(const FString &Parameters) {
     {
         FMythicAvengerConfig Zero = Config;
         Zero.BaseChance = 0.0f;
-        Zero.ChancePerNotoriety100 = 0.0f;
+        Zero.ChancePerStandingPoint = 0.0f;
         TestFalse(TEXT("chance 0 never fires (even roll 0)"), ShouldSpawnAvenger(true, 0.0f, 1.0e9, 0, 0.0f, Zero));
     }
     TestFalse(TEXT("roll above chance → no"), ShouldSpawnAvenger(true, 0.0f, 1.0e9, 0, Config.BaseChance + 0.01f, Config));

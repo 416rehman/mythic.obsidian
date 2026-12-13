@@ -27,7 +27,7 @@
 #include "Engine/World.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/MythicPlayerController.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
@@ -247,7 +247,7 @@ void FMythicDeathRecord::NotifyMemory(AActor *Owner, const FMythicCorpseIdentity
 
     if (KillerPC) {
         if (UMythicAvengerSubsystem *Avengers = World->GetSubsystem<UMythicAvengerSubsystem>()) {
-            Avengers->NotifyNpcKilledByPlayer(Record.SourceNameHash, Record.DisplayName, Record.RoleTag,
+            Avengers->NotifyNpcKilledByPlayer(IncidentId, Record.SourceNameHash, Record.DisplayName, Record.RoleTag,
                                               Record.Significance, VictimFaction, KillerPC);
         }
     }
@@ -422,7 +422,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
         if (auto *Pressure = World->GetSubsystem<UMythicRegionalPressureSubsystem>(); bCreature && Pressure) {
             const FVector KillLoc = Pose.GetLocation();
             Pressure->NotifyHuntingKillNear(KillLoc);
-            const auto &Hunts = GetDefault<UMythicDeveloperSettings>()->ApexHunts;
+            const auto &Hunts = UMythicDirectorSettings::Get().ApexHunts;
             const auto *Species = BestiaryKey.IsValid() ? Hunts.Species.FindByPredicate(
                 [BestiaryKey](const auto &Row) { return Row.BestiaryKey == BestiaryKey; }) : nullptr;
             Pressure->AddPressure(KillLoc, FMythicApexHuntRules::PressureChannel(Species), Hunts.HuntPressurePerKill);

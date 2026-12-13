@@ -59,7 +59,6 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UObjectiveDefinition>> ActiveObjectiveRoots;
 
-    FMythicApexHuntConfig Config;
     FMythicSpoorConfig SpoorConfig;
     bool bEnabled = false;
     bool bWarnedMissingContent = false;

@@ -1,5 +1,6 @@
 
 #include "World/Camping/MythicCampsiteSubsystem.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/Camping/MythicCampComponent.h"
@@ -39,6 +40,10 @@ bool UMythicCampsiteSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     return World->GetNetMode() != NM_Client;
 }
 
+const FMythicCampEventConfig &UMythicCampsiteSubsystem::GetEventConfig() const {
+    return UMythicDirectorSettings::Get().CampEvents;
+}
+
 void UMythicCampsiteSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     Super::OnWorldBeginPlay(InWorld);
     if (InWorld.GetNetMode() == NM_Client) {
@@ -46,8 +51,8 @@ void UMythicCampsiteSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     }
     if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
         Config = Settings->Camping;
-        bEventsEnabled = Settings->bEnableCampEvents;
     }
+    bEventsEnabled = UMythicDirectorSettings::Get().bEnableCampEvents;
     if (auto *Clock = InWorld.GetSubsystem<UMythicClockSubsystem>(); Clock && bEventsEnabled) {
         Clock->OnBeforeSleepSkip.AddUObject(this, &ThisClass::LimitSleepToAmbush);
     }
@@ -286,6 +291,7 @@ void UMythicCampsiteSubsystem::CollectComfortSources(const FVector &Center, floa
 
 
 void UMythicCampsiteSubsystem::UpdateEventTimer() {
+    const auto &Events = GetEventConfig();
     UWorld *World = GetWorld();
     if (!World) {
         return;
@@ -305,7 +311,7 @@ void UMythicCampsiteSubsystem::UpdateEventTimer() {
 
     FTimerManager &Timers = World->GetTimerManager();
     if (bAnyAnchor && !Timers.IsTimerActive(EventTimerHandle)) {
-        const float Interval = FMath::Max(10.0f, Config.Events.CheckIntervalSeconds);
+        const float Interval = FMath::Max(10.0f, Events.CheckIntervalSeconds);
         Timers.SetTimer(EventTimerHandle, this, &UMythicCampsiteSubsystem::HandleEventCheck, Interval, true,
  Interval);
     }
@@ -330,11 +336,11 @@ void UMythicCampsiteSubsystem::HandleEventCheck() {
 }
 
 void UMythicCampsiteSubsystem::EvaluateCampForEvents(const FMythicResolvedCamp &Camp, double CurrentTime) {
+    const auto &Events = GetEventConfig();
     const UMythicCampComponent *Anchor = Camp.Anchor.Get();
     if (!Anchor) {
         return;
     }
-    const FMythicCampEventConfig &Events = Config.Events;
 
     const FObjectKey AnchorKey(Anchor);
     if (const double *Last = LastEventTimeByAnchor.Find(AnchorKey)) {
@@ -364,8 +370,7 @@ void UMythicCampsiteSubsystem::EvaluateCampForEvents(const FMythicResolvedCamp &
              MythicCampsite::ComputeAmbushChance(DangerTier, Events) > 0.0f) {
         bWarnedMissingAmbushContent = true;
         UE_LOG(Myth, Warning,
-               TEXT("Campsite: bEnableCampEvents is ON but Camping.Events.AmbushNPCType is unset — no ambush will "
-                    "spawn. Author an NPC type tag (CONTENT) to activate night ambushes."));
+               TEXT("Set CampEvents.AmbushNPCType in Mythic Director to enable camp ambushes."));
     }
 
     if (bPlayerNear && Events.MerchantChancePerCheck > 0.0f) {
@@ -373,8 +378,7 @@ void UMythicCampsiteSubsystem::EvaluateCampForEvents(const FMythicResolvedCamp &
             if (!bWarnedMissingMerchantContent) {
                 bWarnedMissingMerchantContent = true;
                 UE_LOG(Myth, Warning,
-                       TEXT("Campsite: Camping.Events.MerchantChancePerCheck > 0 but MerchantNPCType is unset — no "
-                            "merchant will visit. Author a vendor-flavored NPC type tag (CONTENT)."));
+                       TEXT("Set CampEvents.MerchantNPCType in Mythic Director to enable merchant visits."));
             }
         }
         else if (MythicCombat::RollSucceeds(Events.MerchantChancePerCheck, FMath::FRand())) {
@@ -384,23 +388,25 @@ void UMythicCampsiteSubsystem::EvaluateCampForEvents(const FMythicResolvedCamp &
 }
 
 void UMythicCampsiteSubsystem::TelegraphEvent(const FMythicResolvedCamp &Camp, int32 DangerTier, bool bHostile, double CurrentTime) {
+    const auto &Events = GetEventConfig();
     if (bHostile) {
         SubmitCampChronicle(Camp.Center, false);
     }
 
     FPendingCampEvent Pending;
     Pending.Anchor = Camp.Anchor;
-    Pending.DueTime = CurrentTime + FMath::Max(0.0f, Config.Events.TelegraphDelaySeconds);
+    Pending.DueTime = CurrentTime + FMath::Max(0.0f, Events.TelegraphDelaySeconds);
     Pending.DangerTier = DangerTier;
     Pending.bHostile = bHostile;
     PendingEvents.Add(Pending);
 
     UE_LOG(Myth, Log, TEXT("Campsite: %s telegraphed at camp %s (danger %d, fires in %.0fs)"),
            bHostile ? TEXT("AMBUSH") : TEXT("merchant visit"), *GetNameSafe(Camp.Anchor->GetOwner()), DangerTier,
-           Config.Events.TelegraphDelaySeconds);
+           Events.TelegraphDelaySeconds);
 }
 
 void UMythicCampsiteSubsystem::LimitSleepToAmbush(UMythicClockSubsystem::FSleepWindow &Window) {
+    const auto &Events = GetEventConfig();
     if (PendingEvents.IsEmpty() || IsPacingRestPhase()) return;
     // Read the actual telegraphs. A dissolved camp, departing party or merchant must never stop the night.
     for (const FPendingCampEvent &Pending : PendingEvents) {
@@ -408,7 +414,7 @@ void UMythicCampsiteSubsystem::LimitSleepToAmbush(UMythicClockSubsystem::FSleepW
         const auto *Anchor = Pending.Anchor.Get();
         FMythicResolvedCamp Camp;
         if (!Anchor || !Anchor->GetOwner() || !GetCampAt(Anchor->GetOwner()->GetActorLocation(), Camp)) continue;
-        const auto *Pawn = NearestPlayerPawn(Camp.Center, Config.Events.PlayerNearRadius);
+        const auto *Pawn = NearestPlayerPawn(Camp.Center, Events.PlayerNearRadius);
         auto *Player = Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
         if (Player) {
             const double Due = FMath::Max(Now(), Pending.DueTime);
@@ -418,6 +424,7 @@ void UMythicCampsiteSubsystem::LimitSleepToAmbush(UMythicClockSubsystem::FSleepW
 }
 
 void UMythicCampsiteSubsystem::ProcessDueEvents(double CurrentTime) {
+    const auto &Events = GetEventConfig();
     if (PendingEvents.Num() == 0) {
         return;
     }
@@ -435,7 +442,7 @@ void UMythicCampsiteSubsystem::ProcessDueEvents(double CurrentTime) {
         const UMythicCampComponent *Anchor = Pending.Anchor.Get();
         FMythicResolvedCamp Camp;
         const bool bCampAlive = Anchor && Anchor->GetOwner() && GetCampAt(Anchor->GetOwner()->GetActorLocation(), Camp);
-        if (bCampAlive && AnyPlayerNear(Camp.Center, Config.Events.PlayerNearRadius)) {
+        if (bCampAlive && AnyPlayerNear(Camp.Center, Events.PlayerNearRadius)) {
             LastEventTimeByAnchor.Add(FObjectKey(Anchor), CurrentTime);
             if (Pending.bHostile) {
                 if (DispatchAmbush(Camp, Pending.DangerTier) > 0) {
@@ -455,13 +462,14 @@ void UMythicCampsiteSubsystem::ProcessDueEvents(double CurrentTime) {
 }
 
 int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, int32 DangerTier) {
+    const auto &Events = GetEventConfig();
     UWorld *World = GetWorld();
     UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
     UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
-    if (!World || !NPCManager || !Config.Events.AmbushNPCType.IsValid()) {
+    if (!World || !NPCManager || !Events.AmbushNPCType.IsValid()) {
         return 0;
     }
-    APawn *TargetPawn = NearestPlayerPawn(Camp.Center, Config.Events.PlayerNearRadius);
+    APawn *TargetPawn = NearestPlayerPawn(Camp.Center, Events.PlayerNearRadius);
     if (!TargetPawn) {
         return 0;
     }
@@ -473,11 +481,11 @@ int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, 
     }
 
     const int32 PackCount = MythicEncounterDefaults::DangerScaledEntityCount(
-        FMath::Max(1, Config.Events.AmbushBaseCount), static_cast<EMythicDangerTier>(FMath::Clamp(DangerTier, 0, 4)),
-        FMath::Max(1, Config.Events.AmbushMaxCount));
+        FMath::Max(1, Events.AmbushBaseCount), static_cast<EMythicDangerTier>(FMath::Clamp(DangerTier, 0, 4)),
+        FMath::Max(1, Events.AmbushMaxCount));
 
-    const float MinDist = FMath::Max(500.0f, Config.Events.MinSpawnDistance);
-    const float MaxDist = FMath::Max(MinDist, Config.Events.MaxSpawnDistance);
+    const float MinDist = FMath::Max(500.0f, Events.MinSpawnDistance);
+    const float MaxDist = FMath::Max(MinDist, Events.MaxSpawnDistance);
     int32 Spawned = 0;
     for (int32 i = 0; i < PackCount; ++i) {
         const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
@@ -492,10 +500,10 @@ int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, 
             continue;
         }
         AMythicNPCCharacter *Ambusher =
-            NPCManager->SpawnRandomNPC(Config.Events.AmbushNPCType, SpawnXf.GetLocation(), SpawnXf.GetRotation().Rotator());
+            NPCManager->SpawnRandomNPC(Events.AmbushNPCType, SpawnXf.GetLocation(), SpawnXf.GetRotation().Rotator());
         if (!Ambusher) {
             UE_LOG(Myth, Warning, TEXT("Campsite: SpawnRandomNPC failed for ambush type %s — check the NPC type data table (CONTENT)"),
-                   *Config.Events.AmbushNPCType.ToString());
+                   *Events.AmbushNPCType.ToString());
             break;
         }
         if (UMythicCognitiveBrainComponent *Brain = Ambusher->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
@@ -512,10 +520,11 @@ int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, 
 }
 
 bool UMythicCampsiteSubsystem::DispatchMerchant(const FMythicResolvedCamp &Camp) {
+    const auto &Events = GetEventConfig();
     UWorld *World = GetWorld();
     UGameInstance *GI = World ? World->GetGameInstance() : nullptr;
     UMythicNPCManager *NPCManager = GI ? GI->GetSubsystem<UMythicNPCManager>() : nullptr;
-    if (!World || !NPCManager || !Config.Events.MerchantNPCType.IsValid()) {
+    if (!World || !NPCManager || !Events.MerchantNPCType.IsValid()) {
         return false;
     }
     const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
@@ -529,7 +538,7 @@ bool UMythicCampsiteSubsystem::DispatchMerchant(const FMythicResolvedCamp &Camp)
     }
     const FRotator FaceFire = (Camp.Center - SpawnXf.GetLocation()).Rotation();
     AMythicNPCCharacter *Merchant =
-        NPCManager->SpawnRandomNPC(Config.Events.MerchantNPCType, SpawnXf.GetLocation(), FRotator(0.0f, FaceFire.Yaw, 0.0f));
+        NPCManager->SpawnRandomNPC(Events.MerchantNPCType, SpawnXf.GetLocation(), FRotator(0.0f, FaceFire.Yaw, 0.0f));
     UE_LOG(Myth, Log, TEXT("Campsite: traveling merchant %s at camp %s"),
            Merchant ? TEXT("arrived") : TEXT("found no valid arrival"), *Camp.Center.ToCompactString());
     return Merchant != nullptr;
