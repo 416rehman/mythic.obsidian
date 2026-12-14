@@ -24,6 +24,7 @@
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "AI/MythicTags_AI.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "Mass/MythicMassRowEvents.h"
 
 namespace {
     int32 ResolveTargetTierInt(const UAbilitySystemComponent *ASC) {
@@ -221,6 +222,11 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
 
     if (CurrentBuildup < EffectiveThreshold) {
         TrackBuildup(Index, CurrentBuildup);
+        if (bPoise && Data.EvaluatedData.Magnitude > 0.f) {
+            if (AActor *Avatar = TargetASC->GetAvatarActor()) {
+                MythicMassRowEvents::RecordForActor(*Avatar, EMythicMassRowEventKind::Flinch);
+            }
+        }
         return;
     }
 
@@ -237,11 +243,12 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     AActor *Instigator = Handle.GetInstigator();
     AActor *Causer = Handle.GetEffectCauser();
     float Duration = 0.f;
+    bool bBuckle = false;
     if (bPoise) {
         const auto *Grace = Registry->FindStatus(GAS_STATUS_POISE_GRACE);
         if (!Grace || !Definition->bHardCrowdControl || !Context) return;
         const auto *Pawn = Cast<APawn>(TargetASC->GetAvatarActor());
-        const bool bBuckle = GetDefault<UMythicDecisionSettings>()->Utility.BucklesOnBreak(
+        bBuckle = GetDefault<UMythicDecisionSettings>()->Utility.BucklesOnBreak(
             Pawn && !Pawn->IsPlayerControlled(), TargetASC->HasMatchingGameplayTag(GAS_STATE_EXHAUSTED),
             Context->ResolvedDamage.Force, EffectiveThreshold, Rules.HeavyBand);
         Duration = bBuckle ? Rules.HeavySeconds : Rules.BriefSeconds;
@@ -252,6 +259,9 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
     const bool bApplied = UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Definition, Instigator, Causer, Duration, Handle);
     if (bPoise && bApplied) {
         UMythicAttributeSet_Life::AddEncounterStrain(*TargetASC, Rules.BreakStrain, UMythicClockSubsystem::Now(*World));
+        if (AActor *Avatar = TargetASC->GetAvatarActor()) {
+            MythicMassRowEvents::RecordForActor(*Avatar, EMythicMassRowEventKind::Stagger, bBuckle ? 1 : 0, Duration);
+        }
     }
 }
 

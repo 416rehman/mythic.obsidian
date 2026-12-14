@@ -8,6 +8,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "Mass/MythicMassRowEvents.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 
@@ -73,6 +74,7 @@ void UMythicCreatureStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Ha
 
     Target = VictimInstance;
     Creature->StartStrikePresentation();
+    MythicMassRowEvents::RecordForActor(*Creature, EMythicMassRowEventKind::Swing, 0, Creature->GetStrikeLength());
     Creature->GetWorldTimerManager().SetTimer(StrikeTimer, this, &ThisClass::Strike, Creature->GetStrikeWindup());
 }
 

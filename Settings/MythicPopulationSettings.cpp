@@ -20,6 +20,7 @@ bool UMythicPopulationSettings::HasValidAdmission() const {
         && FMath::IsFinite(BodyRetentionMarginCells) && BodyRetentionMarginCells >= 0.f
         && MaxResidentVisibilityChecks > 0
         && ModularPresentation.IsValid() && SpeciesPresentation.IsValid()
+        && RowEvents.IsValid() && SpeciesRowEvents.IsValid()
         && ModularBodiesPerPlayer > 0 && SpeciesBodiesPerPlayer >= 0 && MindsPerPlayer > 0
         && PendingPerPlayer > 0 && PromotionsPerPlayer > 0 && RescoresPerPlayer > 0
         && MaxBodyWorkPerTick > 0 && MaxBodyWorkPerTick <= PendingPerPlayer && PendingPerPlayer <= Single

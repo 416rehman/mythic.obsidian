@@ -207,6 +207,10 @@ void SampleHumanoidView(FJsonObject& Out, UWorld& World, APlayerController& View
             Row->SetNumberField(TEXT("network_speed"), Sample.SpeedCmS);
             Row->SetNumberField(TEXT("motion_epoch"), Sample.MotionEpoch);
             Row->SetNumberField(TEXT("last_brace_server_time"), Sample.LastBraceServerTime);
+            Row->SetNumberField(TEXT("row_event_count"), Sample.RowEvents.Events.Num());
+            Row->SetNumberField(TEXT("latest_row_event_sequence"), Sample.RowEvents.LatestSequence());
+            Row->SetNumberField(TEXT("latest_row_event_kind"),
+                Sample.RowEvents.Events.IsEmpty() ? 0 : static_cast<int32>(Sample.RowEvents.Events.Last().Kind));
             Row->SetBoolField(TEXT("embodied"), Sample.bEmbodied);
             Row->SetBoolField(TEXT("needs_body"), Sample.bNeedsBody);
             VectorField(*Row, TEXT("owner_location"), Sample.Location);

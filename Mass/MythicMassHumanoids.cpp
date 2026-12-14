@@ -70,6 +70,7 @@ TRACE_DECLARE_INT_COUNTER(MythicMassReadyParts, TEXT("Mythic/MassHumanoids/Ready
 TRACE_DECLARE_INT_COUNTER(MythicMassCustomFloats, TEXT("Mythic/MassHumanoids/SubmittedCustomFloats"));
 TRACE_DECLARE_INT_COUNTER(MythicMassMoving, TEXT("Mythic/MassHumanoids/LocomotionBlends"));
 TRACE_DECLARE_INT_COUNTER(MythicMassBracing, TEXT("Mythic/MassHumanoids/BraceLayers"));
+TRACE_DECLARE_INT_COUNTER(MythicMassRowEventLayers, TEXT("Mythic/MassHumanoids/RowEventLayers"));
 
 namespace {
 
@@ -243,6 +244,7 @@ void UMythicMassHumanoidSubsystem::OnWorldBeginPlay(UWorld& World) {
 void UMythicMassHumanoidSubsystem::OnWorldEndPlay(UWorld& World) {
     FWorldDelegates::OnWorldPostActorTick.RemoveAll(this);
     PendingBraces.Reset();
+    PendingRowEvents.Reset();
     PendingWithdrawals.Reset();
     if (auto* Simulation = World.GetSubsystem<UMassSimulationSubsystem>()) {
         Simulation->GetOnProcessingPhaseStarted(EMassProcessingPhase::PrePhysics).RemoveAll(this);
@@ -448,8 +450,22 @@ void UMythicMassHumanoidSubsystem::QueueReplicatedBrace(const FMythicMassHumanoi
     PendingBraces.Add(Sample.Instance, {Sample.Outfit.Incarnation, Sample.MotionEpoch, Sample.LastBraceServerTime});
 }
 
+void UMythicMassHumanoidSubsystem::QueueReplicatedRowEvents(const FMythicMassHumanoidSample& Sample) {
+    if (!Visible.Contains(Sample.Instance) || Sample.RowEvents.Events.IsEmpty()) return;
+    const uint32 LatestSequence = Sample.RowEvents.LatestSequence();
+    const int32 MaxEvents = UMythicPopulationSettings::Get().RowEvents.MaxEventsPerRow;
+    if (FPendingRowEvents* Existing = PendingRowEvents.Find(Sample.Instance);
+        Existing && Existing->MotionEpoch == Sample.MotionEpoch && Existing->OutfitIncarnation == Sample.Outfit.Incarnation) {
+        if (LatestSequence > Existing->Channel.LatestSequence()) {
+            Existing->Channel.MergeFrom(Sample.RowEvents, MaxEvents);
+        }
+        return;
+    }
+    PendingRowEvents.Add(Sample.Instance, {Sample.Outfit.Incarnation, Sample.MotionEpoch, Sample.RowEvents});
+}
+
 void UMythicMassHumanoidSubsystem::Refresh(float) {
-    if (!PendingBraces.IsEmpty()) {
+    if (!PendingBraces.IsEmpty() || !PendingRowEvents.IsEmpty()) {
         if (auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>()) {
             auto& Manager = Mass->GetMutableEntityManager();
             if (Manager.RequiresDeferredCommands()) return;
@@ -462,8 +478,19 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
                     Motion.LastBraceServerTime = FMath::Max(Motion.LastBraceServerTime, Cue.ServerTime);
                 }
             }
+            const int32 MaxEvents = UMythicPopulationSettings::Get().RowEvents.MaxEventsPerRow;
+            for (const auto& [Instance, Cue] : PendingRowEvents) {
+                const auto Entity = FindVisual(Instance);
+                if (!Manager.IsEntityValid(Entity)) continue;
+                const auto& Visual = Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Entity);
+                if (Visual.MotionEpoch == Cue.MotionEpoch && Visual.OutfitIncarnation == Cue.OutfitIncarnation) {
+                    auto& Motion = Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(Entity);
+                    Motion.ReplicatedRowEvents.MergeFrom(Cue.Channel, MaxEvents);
+                }
+            }
         }
         PendingBraces.Reset();
+        PendingRowEvents.Reset();
     }
     const double Now = GetWorld()->GetTimeSeconds();
     if (Now < NextRefreshTime) return;
@@ -613,6 +640,14 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
                 Prior->bTracksReady = false;
                 Prior->bPaletteSubmitted = false;
                 Motion.bEntryOffsetCaptured = false;
+                Motion.ReplicatedRowEvents.Reset();
+                Motion.RowEventPlayback.Reset();
+                Motion.ActiveBaseEventSequence = 0;
+                Motion.ActiveManualLayerMask = 0;
+                Motion.bWasRowEventBaseOverride = false;
+            }
+            if (Candidate.Sample) {
+                Motion.ReplicatedRowEvents.MergeFrom(Candidate.Sample->RowEvents, Settings.RowEvents.MaxEventsPerRow);
             }
             Prior->MotionEpoch = Epoch;
             Keep.Add(Candidate.Instance);
@@ -657,6 +692,9 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
         Next.OutfitIncarnation = Candidate.Outfit->Incarnation;
         Motion.NetworkSpeed = Speed;
         Motion.LastBraceServerTime = Brace;
+        if (Candidate.Sample) {
+            Motion.ReplicatedRowEvents = Candidate.Sample->RowEvents;
+        }
         Next.MotionEpoch = Epoch;
         Motion.Phase = Candidate.Outfit->AmbientAnimationPhase / 256.f;
         if (Prior) {
@@ -737,6 +775,7 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
     const auto* GameState = GetWorld()->GetGameState();
     const double WorldTime = GetWorld()->GetTimeSeconds();
     const double ServerTime = GameState ? GameState->GetServerWorldTimeSeconds() : WorldTime;
+    const FMythicMassRowEventTuning& RowEventTuning = UMythicPopulationSettings::Get().RowEvents;
     Frame.MaterialBatches = Population->Stats.MaterialBatches;
     Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         auto Visuals = Chunk.GetMutableFragmentView<FMythicMassHumanoidVisual>();
@@ -838,20 +877,30 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
             const float Delta = Chunk.GetDeltaTimeSeconds();
             const bool bLocalBrace = Movement && Movement->IsMovingOnGround() && (Motion.bWasFalling || FMythicMassHumanoidSample::IsHardStop(Motion.PreviousSpeed, Speed));
             AdvanceBrace(Motion, bLocalBrace, Delta, ServerTime);
+            Motion.RowEventPlayback.Ingest(Motion.ReplicatedRowEvents, ServerTime, RowEventTuning);
+            Motion.RowEventPlayback.Advance(Delta, RowEventTuning);
+            const FMythicMassRowEventEval EventEval = FirstTrack.Player
+                ? Motion.RowEventPlayback.Evaluate(FirstTrack.Player->GetNumLayers(), FirstTrack.Player->GetSequences().Num(), RowEventTuning)
+                : Motion.RowEventPlayback.Evaluate(0, 0, RowEventTuning);
             Motion.bWasFalling = bFalling;
             Motion.PreviousSpeed = Speed;
             const float BlendAlpha = FMath::Clamp(Motion.HandoffTime / PresentationTuning.PoseHandoffSeconds, 0.f, 1.f);
             const bool bCrossing = bEntering || Motion.bReturnAligned || Motion.HandoffTime < PresentationTuning.PoseHandoffSeconds;
-            const bool bSeek = bEntering || Motion.bReturnAligned;
-            const float TargetGaitWeight = Speed > PresentationTuning.IdleSpeedThresholdCmS ? 1.f : 0.f;
-            const float GaitWeight = Motion.bReturnAligned ? FMath::Lerp(Motion.ReturnFromPose.GaitWeight, Motion.EntryPose.GaitWeight, BlendAlpha)
+            const bool bSeek = (bEntering || Motion.bReturnAligned) && !EventEval.bOverrideBaseLayer;
+            const float TargetGaitWeight = (!EventEval.bSuppressLocomotion && Speed > PresentationTuning.IdleSpeedThresholdCmS) ? 1.f : 0.f;
+            float GaitWeight = Motion.bReturnAligned ? FMath::Lerp(Motion.ReturnFromPose.GaitWeight, Motion.EntryPose.GaitWeight, BlendAlpha)
                 : (bCrossing ? FMath::Lerp(Motion.EntryPose.GaitWeight, TargetGaitWeight, BlendAlpha) : TargetGaitWeight);
+            if (EventEval.bSuppressLocomotion) {
+                GaitWeight = 0.f;
+            }
             const bool bMoving = GaitWeight > ZERO_ANIMWEIGHT_THRESH;
             const bool bBracing = Motion.BraceTime < PresentationTuning.BraceLengthSeconds;
             FMassRepresentationAnimationFragment Animation;
-            Animation.AnimData.SequenceIndex = 0;
-            Animation.AnimData.Position = Motion.Phase;
-            Animation.AnimData.BlendTime = PresentationTuning.LocomotionBlendSeconds;
+            Animation.AnimData.SequenceIndex = EventEval.bOverrideBaseLayer ? EventEval.BaseSequenceIndex : 0;
+            Animation.AnimData.Position = EventEval.bOverrideBaseLayer ? EventEval.BasePosition : Motion.Phase;
+            Animation.AnimData.BlendTime = EventEval.bOverrideBaseLayer ? 0.f : PresentationTuning.LocomotionBlendSeconds;
+            Animation.AnimData.LoopMode = EventEval.bOverrideBaseLayer && EventEval.bBaseClamp
+                ? EAnimSequenceTrackLoopMode::Clamp : EAnimSequenceTrackLoopMode::Loop;
             FMassRepresentationAnimationBlendSpaceLayersFragment Locomotion;
             if (bMoving) {
                 auto& Layer = Locomotion.BlendSpaceLayers.AddDefaulted_GetRef();
@@ -890,12 +939,29 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
                 }
             }
             FMassRepresentationAnimationManualLayersFragment Gesture;
-            if (bBracing) {
+            uint8 NextManualLayerMask = 0;
+            for (const FMythicMassRowEventEval::FLayer& LayerEval : EventEval.ManualLayers) {
+                auto& Layer = Gesture.ManualLayers.AddDefaulted_GetRef();
+                Layer.LayerIndex = LayerEval.LayerIndex;
+                Layer.Data.SequenceIndex = LayerEval.SequenceIndex;
+                Layer.Data.Position = LayerEval.Position;
+                Layer.Data.LoopMode = LayerEval.bClamp ? EAnimSequenceTrackLoopMode::Clamp : EAnimSequenceTrackLoopMode::Loop;
+                if (LayerEval.LayerIndex >= 0 && LayerEval.LayerIndex < 8) {
+                    NextManualLayerMask |= static_cast<uint8>(1u << LayerEval.LayerIndex);
+                }
+            }
+            const bool bUseBraceLayer = bBracing && !EventEval.ClaimsLayer(2);
+            if (bUseBraceLayer) {
                 auto& Layer = Gesture.ManualLayers.AddDefaulted_GetRef();
                 Layer.LayerIndex = 2;
                 Layer.Data.SequenceIndex = 3;
                 Layer.Data.Position = Motion.BraceTime;
+                NextManualLayerMask |= static_cast<uint8>(1u << 2);
             }
+            const bool bNeedsAutoPlaySwitch = bSeek
+                || (EventEval.bOverrideBaseLayer != Motion.bWasRowEventBaseOverride)
+                || (EventEval.bOverrideBaseLayer && EventEval.BaseEventSequence != Motion.ActiveBaseEventSequence);
+            bool bAppliedAutoPlay = !bNeedsAutoPlaySwitch;
             const bool bWasVisible = Visual.bTracksReady;
             bool bAllReady = Visual.bPaletteSubmitted;
             for (int32 PartIndex = 0; PartIndex < Visual.Meshes.Num(); ++PartIndex) {
@@ -907,23 +973,47 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
                     const bool bReady = Player->GetSequences().IsValidIndex(Base) && Player->GetSequences()[Base].Sequence.Get() != nullptr;
                     bAllReady &= bReady;
                     Frame.ReadyPartTracks += bReady;
-                    if (bSeek) {
-                        bAllReady &= Player->SetAutoPlayData(Track, 0, Animation.AnimData);
-                        if (bMoving) bAllReady &= Player->SetBlendSpaceData(Track, 1, Locomotion.BlendSpaceLayers[0].Data);
+                    if (bNeedsAutoPlaySwitch) {
+                        const bool bSet = Player->SetAutoPlayData(Track, 0, Animation.AnimData);
+                        bAllReady &= bSet;
+                        bAppliedAutoPlay &= bSet;
                     }
-                    if (bMoving && !FMath::IsNearlyEqual(Player->GetLayerWeight(Track,1), GaitWeight, .002f)) {
-                        Player->SetLayerWeight(Track,1,GaitWeight);
+                    if (bSeek && bMoving) {
+                        bAllReady &= Player->SetBlendSpaceData(Track, 1, Locomotion.BlendSpaceLayers[0].Data);
+                    }
+                    if (EventEval.bSuppressLocomotion) {
+                        if (!FMath::IsNearlyZero(Player->GetLayerWeight(Track, 1), .002f)) {
+                            Player->SetLayerWeight(Track, 1, 0.f);
+                        }
+                    } else if (bMoving && !FMath::IsNearlyEqual(Player->GetLayerWeight(Track, 1), GaitWeight, .002f)) {
+                        Player->SetLayerWeight(Track, 1, GaitWeight);
                     }
                     if (bMoving && !bSeek && Player->GetBlendSpaceIndex(Track, 1) == 0) {
                         const float Rate = Locomotion.BlendSpaceLayers[0].Data.PlayRate;
                         if (!FMath::IsNearlyEqual(Player->GetPlayRate(Track, 1), Rate, .002f)) Player->SetPlayRate(Track, 1, Rate);
                     }
-                    if (bBracing) {
+                    for (const FMythicMassRowEventEval::FLayer& LayerEval : EventEval.ManualLayers) {
+                        if (LayerEval.LayerIndex < Player->GetNumLayers()) {
+                            Player->SetLayerWeight(Track, LayerEval.LayerIndex, LayerEval.Weight);
+                        }
+                    }
+                    if (bUseBraceLayer) {
                         const float Weight = FMath::Min(1.f, (PresentationTuning.BraceLengthSeconds - Motion.BraceTime) / FMath::Max(PresentationTuning.BraceBlendOutSeconds, UE_SMALL_NUMBER));
-                        Player->SetLayerWeight(Track,2,Weight);
+                        Player->SetLayerWeight(Track, 2, Weight);
+                    }
+                    const uint8 StaleLayers = static_cast<uint8>(Motion.ActiveManualLayerMask & ~NextManualLayerMask);
+                    for (int32 LayerBit = 1; LayerBit < 8; ++LayerBit) {
+                        if ((StaleLayers & (1u << LayerBit)) != 0 && LayerBit < Player->GetNumLayers()) {
+                            Player->SetLayerWeight(Track, LayerBit, 0.f);
+                        }
                     }
                 } else bAllReady = false;
             }
+            if (bAppliedAutoPlay && !Visual.Meshes.IsEmpty()) {
+                Motion.bWasRowEventBaseOverride = EventEval.bOverrideBaseLayer;
+                Motion.ActiveBaseEventSequence = EventEval.bOverrideBaseLayer ? EventEval.BaseEventSequence : 0;
+            }
+            Motion.ActiveManualLayerMask = NextManualLayerMask;
             Visual.bPaletteSubmitted = true;
             const auto* Resolved = bAllReady && VisComponent ? VisComponent->FindResolvedAnimState(Entity) : nullptr;
             Visual.bTracksReady = Resolved && Resolved->AnimSequence.IsValid();
@@ -968,6 +1058,7 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
             Frame.PartInstances += Visual.Meshes.Num();
             Frame.Moving += bMoving;
             Frame.Bracing += bBracing;
+            Frame.ActiveRowEvents += !Motion.RowEventPlayback.Active.IsEmpty();
         }
     });
     Frame.ActiveMaterialBatches = Playback.ActiveBatches;
@@ -983,6 +1074,7 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
     TRACE_COUNTER_SET(MythicMassCustomFloats, Frame.PartInstances * MythicMassPalette::NumFloats);
     TRACE_COUNTER_SET(MythicMassMoving, Frame.Moving);
     TRACE_COUNTER_SET(MythicMassBracing, Frame.Bracing);
+    TRACE_COUNTER_SET(MythicMassRowEventLayers, Frame.ActiveRowEvents);
 }
 
 #if WITH_DEV_AUTOMATION_TESTS

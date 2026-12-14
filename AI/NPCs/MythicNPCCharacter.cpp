@@ -35,6 +35,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/MythicMassHumanoidView.h"
+#include "Mass/MythicMassRowEvents.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
@@ -829,7 +830,12 @@ bool AMythicNPCCharacter::TryActivateAttack() {
         }
         return false;
     }
-    if (AbilitySystemComponent->TryActivateAbility(AttackAbilityHandle)) return true;
+    if (AbilitySystemComponent->TryActivateAbility(AttackAbilityHandle)) {
+        if (!IsA<AMythicCreatureCharacter>()) {
+            MythicMassRowEvents::RecordForActor(*this, EMythicMassRowEventKind::Swing, static_cast<uint8>(StrikeRole));
+        }
+        return true;
+    }
     ReleaseStrike();
     return false;
 }
@@ -1483,6 +1489,8 @@ void AMythicNPCCharacter::ServerSetActivity(FGameplayTag ActivityTag) {
             EntityPresentationComponent->SetObservableFact(
                 MythicEntityPresentationTags::ObservableSlotActivity,
                 ActivityTag, FMythicPresentationHandle());
+            MythicMassRowEvents::RecordForActor(
+                *this, EMythicMassRowEventKind::ActivityStart, static_cast<uint8>(GetTypeHash(ActivityTag.GetTagName()) & 0xFFu));
         }
         else {
             EntityPresentationComponent->ClearObservableFact(

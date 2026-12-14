@@ -4,6 +4,7 @@
 #include "MassEntityQuery.h"
 #include "Mass/MythicMassGroundPose.h"
 #include "Mass/MythicMassPalette.h"
+#include "Mass/MythicMassRowEvents.h"
 #include "MassProcessor.h"
 #include "MassSkinnedMeshRepresentationTypes.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -33,6 +34,7 @@ struct FMythicMassHumanoidStats {
     UPROPERTY(BlueprintReadOnly, Category="Mass") int32 ReadyPartTracks = 0;
     UPROPERTY(BlueprintReadOnly, Category="Mass") int32 Moving = 0;
     UPROPERTY(BlueprintReadOnly, Category="Mass") int32 Bracing = 0;
+    UPROPERTY(BlueprintReadOnly, Category="Mass") int32 ActiveRowEvents = 0;
 };
 
 // Mass copies this payload directly into the instance custom data stream.
@@ -54,6 +56,11 @@ struct FMythicMassPresentationMotion : public FMassFragment {
     float RestingTimeLeft = 0.f;
     float LastBraceServerTime = -1.f;
     float ConsumedBraceServerTime = -1.f;
+    FMythicMassRowEventChannel ReplicatedRowEvents;
+    FMythicMassRowEventPlaybackState RowEventPlayback;
+    uint32 ActiveBaseEventSequence = 0;
+    uint8 ActiveManualLayerMask = 0;
+    bool bWasRowEventBaseOverride = false;
     float Phase = 0.f;
     float PreviousSpeed = 0.f;
     float BraceTime = 1.f;
@@ -70,6 +77,9 @@ struct FMythicMassPresentationMotion : public FMassFragment {
     bool bReturnDrawMatched = false;
     bool bEntryOffsetCaptured = false;
     bool bWasFalling = false;
+};
+template<> struct TMassFragmentTraits<FMythicMassPresentationMotion> {
+    enum { AuthorAcceptsItsNotTriviallyCopyable = true };
 };
 
 USTRUCT()
@@ -106,15 +116,22 @@ public:
     FMassEntityHandle FindVisual(const FMythicEntityPresentationInstance& Instance) const { return Visible.FindRef(Instance); }
     void OnBodyAppearanceReady(AMythicNPCCharacter& Body, UMythicAppearanceRenderer& Renderer);
     void QueueReplicatedBrace(const FMythicMassHumanoidSample& Sample);
+    void QueueReplicatedRowEvents(const FMythicMassHumanoidSample& Sample);
     UFUNCTION(BlueprintPure, Category="LivingWorld|Mass")
     FMythicMassHumanoidStats GetPresentationStats() const { return Stats; }
 private:
     friend class UMythicMassHumanoidProcessor;
     friend class FMythicReplicatedContactTest;
+    friend class FMythicRowEventDeliveryTest;
     struct FPendingBrace {
         FGuid OutfitIncarnation;
         uint32 MotionEpoch;
         float ServerTime;
+    };
+    struct FPendingRowEvents {
+        FGuid OutfitIncarnation;
+        uint32 MotionEpoch;
+        FMythicMassRowEventChannel Channel;
     };
     struct FCandidate {
         FMythicEntityPresentationInstance Instance;
@@ -147,6 +164,7 @@ private:
     TMap<FMythicEntityPresentationInstance, TWeakObjectPtr<AMythicNPCCharacter>> Bodies;
     TMap<FMythicEntityPresentationInstance, FMassEntityHandle> Visible;
     TMap<FMythicEntityPresentationInstance, FPendingBrace> PendingBraces;
+    TMap<FMythicEntityPresentationInstance, FPendingRowEvents> PendingRowEvents;
     TMap<FMassEntityHandle, TArray<FSkinnedMeshInstanceVisualizationDescHandle, TInlineAllocator<8>>> PendingWithdrawals;
     TMap<FName, FPartResource> Parts;
     FMythicMassHumanoidStats Stats;

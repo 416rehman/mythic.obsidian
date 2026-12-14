@@ -3,6 +3,7 @@
 #include "Components/ActorComponent.h"
 #include "AI/Creatures/MythicCreatureAnimInstance.h"
 #include "MassEntityQuery.h"
+#include "Mass/MythicMassRowEvents.h"
 #include "MassProcessor.h"
 #include "MassSkinnedMeshRepresentationTypes.h"
 #include "Net/Serialization/FastArraySerializer.h"
@@ -26,12 +27,19 @@ struct FMythicMassAnimal : public FFastArraySerializerItem {
     UPROPERTY() uint8 Species = 0;
     UPROPERTY() uint8 Coat = 0;
     UPROPERTY() uint8 Phase = 0;
+    UPROPERTY() FMythicMassRowEventChannel RowEvents;
+
+    void PostReplicatedAdd(const FFastArraySerializer& Array) { PostReplicatedChange(Array); }
+    void PostReplicatedChange(const FFastArraySerializer& Array);
+private:
+    uint32 ForwardedRowEventSequence = 0;
 };
 
 USTRUCT()
 struct FMythicMassAnimalArray : public FFastArraySerializer {
     GENERATED_BODY()
     UPROPERTY() TArray<FMythicMassAnimal> Items;
+    TWeakObjectPtr<UMythicMassWildlifeSubsystem> Presentation;
     bool NetDeltaSerialize(FNetDeltaSerializeInfo& Params) {
         return FastArrayDeltaSerialize<FMythicMassAnimal, FMythicMassAnimalArray>(Items, Params, *this);
     }
@@ -52,10 +60,12 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
     void SetVisible(TConstArrayView<const FMythicMassAnimal*> Selected);
     void RemoveVisible(const FMythicEntityPresentationInstance& Instance);
+    void PushRowEvent(const FMythicEntityPresentationInstance& Instance, const FMythicMassRowEvent& Event, int32 MaxEvents);
+    bool HasVisibleRow(const FMythicEntityPresentationInstance& Instance) const;
     const TArray<FMythicMassAnimal>& GetVisible() const { return Animals.Items; }
 private:
     UPROPERTY(Replicated) FMythicMassAnimalArray Animals;
-    TMap<FMythicEntityPresentationInstance, bool> Desired;
+    TMap<FMythicEntityPresentationInstance, const FMythicMassAnimal*> Desired;
 };
 
 USTRUCT(BlueprintType)
@@ -74,6 +84,10 @@ struct FMythicMassAnimalVisual : public FMassFragment {
     TWeakObjectPtr<AMythicCreatureCharacter> Body;
     FMythicEntityPresentationInstance Instance;
     FTransform LastTransform;
+    FMythicMassRowEventChannel ReplicatedRowEvents;
+    FMythicMassRowEventPlaybackState RowEventPlayback;
+    uint32 ActiveBaseEventSequence = 0;
+    bool bWasRowEventBaseOverride = false;
     float Phase = 0.f;
     float IdleLength = 0.f;
     float AlertLength = 0.f;
@@ -89,6 +103,9 @@ struct FMythicMassAnimalVisual : public FMassFragment {
     bool bSubmitted = false;
     bool bNativeVisible = false;
 };
+template<> struct TMassFragmentTraits<FMythicMassAnimalVisual> {
+    enum { AuthorAcceptsItsNotTriviallyCopyable = true };
+};
 
 UCLASS()
 class UMythicMassWildlifeSubsystem : public UWorldSubsystem {
@@ -102,6 +119,9 @@ public:
     void Remember(FMassEntityHandle Entity, AMythicCreatureCharacter& Body);
     bool GetRestingPlacement(FMassEntityHandle Entity, FMythicCellCoord Cell, FTransform& OutBody) const;
     void Forget(FMassEntityHandle Entity);
+    bool RecordRowEvent(FMassEntityHandle Entity, EMythicMassRowEventKind Kind, uint8 Variant = 0, float DurationSeconds = 0.f);
+    bool RecordRowEventByInstance(const FMythicEntityPresentationInstance& Instance, EMythicMassRowEventKind Kind, uint8 Variant = 0, float DurationSeconds = 0.f);
+    void QueueReplicatedRowEvents(const FMythicMassAnimal& Sample);
     UFUNCTION(BlueprintPure, Category="LivingWorld|Mass")
     FMythicMassWildlifeStats GetPresentationStats() const { return Stats; }
 private:
@@ -109,6 +129,8 @@ private:
     friend class FMythicWildlifeAdmissionTest;
     friend UMythicMassWildlifeView;
     friend class FMythicMassViewRegistrationTest;
+    friend class FMythicRowEventProducersTest;
+    friend class FMythicRowEventDeliveryTest;
     TMap<TWeakObjectPtr<const APlayerController>, TWeakObjectPtr<UMythicMassWildlifeView>> Views;
     struct FSelection {
         const FMythicMassAnimal* Sample;
@@ -132,6 +154,13 @@ private:
         TWeakObjectPtr<UPrimitiveComponent> Floor;
         double ReleasedAt = 0;
     };
+    struct FDyingRow {
+        FMythicMassAnimal Sample;
+        double ExpiresAt = 0;
+    };
+    double CurrentServerTime() const;
+    bool PushSampleEvent(const FMythicEntityPresentationInstance& Instance, FMythicMassRowEventChannel& Channel,
+        EMythicMassRowEventKind Kind, uint8 Variant, float DurationSeconds);
     void RefreshLocal(float DeltaSeconds);
     void RefreshAuthority();
     void RefreshPresentation();
@@ -149,6 +178,8 @@ private:
     void OnRegistered(const FMythicEntityPresentationInstance& Instance, UMythicEntityPresentationComponent* Component);
     void OnUnregistered(const FMythicEntityPresentationInstance& Instance, UMythicEntityPresentationComponent* Component);
     TMap<FMassEntityHandle, FRestingAnimal> Resting;
+    TMap<FMassEntityHandle, FDyingRow> Dying;
+    TMap<FMythicEntityPresentationInstance, FMythicMassRowEventChannel> PendingRowEvents;
     TMap<FMythicEntityPresentationInstance, FMassEntityHandle> Visible;
     TMap<FMythicEntityPresentationInstance, TWeakObjectPtr<AMythicCreatureCharacter>> Bodies;
     TMap<uint16, FSkinnedMeshInstanceVisualizationDescHandle> Meshes;
@@ -156,6 +187,7 @@ private:
     TMap<FMassEntityHandle, FSkinnedMeshInstanceVisualizationDescHandle> PendingWithdrawals;
     double NextLocalRefresh = 0.;
     int32 OverflowCandidate = 0;
+    uint32 NextRowEventSequence = 1;
     FTimerHandle RefreshTimer;
 };
 

@@ -15,6 +15,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerController.h"
 #include "GenericTeamAgentInterface.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -128,10 +129,16 @@ void UMythicMassHumanoidView::OnUnregister() {
 }
 
 void FMythicMassHumanoidSample::PostReplicatedChange(const FMythicMassHumanoidArray& Array) {
-    if (LastBraceServerTime <= ForwardedBraceServerTime) return;
-    if (auto* Presentation = Array.Presentation.Get()) {
+    auto* Presentation = Array.Presentation.Get();
+    if (!Presentation) return;
+    if (LastBraceServerTime > ForwardedBraceServerTime) {
         Presentation->QueueReplicatedBrace(*this);
         ForwardedBraceServerTime = LastBraceServerTime;
+    }
+    const uint32 LatestSequence = RowEvents.LatestSequence();
+    if (LatestSequence > ForwardedRowEventSequence) {
+        Presentation->QueueReplicatedRowEvents(*this);
+        ForwardedRowEventSequence = LatestSequence;
     }
 }
 
@@ -178,7 +185,7 @@ void UMythicMassHumanoidView::SetVisible(TConstArrayView<const FMythicMassHumano
             && Row.bNeedsBody == bNeeds && Row.bEmbodied == Sample->bEmbodied && Row.bEngaged == Sample->bEngaged
             && Row.Location.Equals(Sample->Location, 1.) && Row.Rotation.Equals(Sample->Rotation, 1.)
             && Row.Scale.Equals(Sample->Scale, .001f) && Row.SpeedCmS == Sample->SpeedCmS
-            && Row.LastBraceServerTime == Sample->LastBraceServerTime;
+            && Row.LastBraceServerTime == Sample->LastBraceServerTime && Row.RowEvents == Sample->RowEvents;
         if (bUnchanged) continue;
         if (bNewLook) Row.Outfit = Sample->Outfit;
         Row.MotionEpoch = Sample->MotionEpoch;
@@ -191,6 +198,7 @@ void UMythicMassHumanoidView::SetVisible(TConstArrayView<const FMythicMassHumano
         Row.Scale = Sample->Scale;
         Row.SpeedCmS = Sample->SpeedCmS;
         Row.LastBraceServerTime = Sample->LastBraceServerTime;
+        Row.RowEvents = Sample->RowEvents;
         Humanoids.MarkItemDirty(Row);
     }
     for (auto It = PendingMappings.CreateIterator(); It; ++It) {
@@ -307,6 +315,35 @@ void UMythicMassHumanoidView::RemoveVisible(const FMythicEntityPresentationInsta
     }
 }
 
+bool UMythicMassHumanoidView::HasDistantVisibleRow(const FMythicEntityPresentationInstance& Instance) const {
+    const int32* Index = RowIndices.Find(Instance);
+    return Index && Humanoids.Items.IsValidIndex(*Index) && !Humanoids.Items[*Index].bNeedsBody;
+}
+
+void UMythicMassHumanoidView::PushRowEvent(
+    const FMythicEntityPresentationInstance& Instance, const FMythicMassRowEvent& Event, int32 MaxEvents, bool bRevokeLease) {
+    const int32* Index = RowIndices.Find(Instance);
+    if (!Index || !Humanoids.Items.IsValidIndex(*Index)) {
+        return;
+    }
+    FMythicMassHumanoidSample& Row = Humanoids.Items[*Index];
+    bool bChanged = Row.RowEvents.Push(Event, MaxEvents);
+    if (bRevokeLease) {
+        Confirmed.Remove(Instance);
+        Row.bEmbodied = false;
+        Row.bNeedsBody = false;
+        Row.SpeedCmS = 0;
+        Row.ReplacementInstance = {};
+        bChanged = true;
+    }
+    if (bChanged) {
+        Humanoids.MarkItemDirty(Row);
+        if (AActor* Owner = GetOwner()) {
+            Owner->ForceNetUpdate();
+        }
+    }
+}
+
 bool UMythicMassHumanoidInterestSubsystem::CanReleaseIdleBody(const AMythicNPCCharacter& Body) {
     return CanReplaceBody(Body);
 }
@@ -338,6 +375,90 @@ void UMythicMassHumanoidInterestSubsystem::UnregisterBody(FMassEntityHandle Enti
     Active.Remove(Entity);
 }
 
+double UMythicMassHumanoidInterestSubsystem::CurrentServerTime() const {
+    const UWorld* World = GetWorld();
+    const AGameStateBase* GameState = World ? World->GetGameState() : nullptr;
+    return GameState ? GameState->GetServerWorldTimeSeconds() : (World ? World->GetTimeSeconds() : 0.);
+}
+
+bool UMythicMassHumanoidInterestSubsystem::PushSampleEvent(const FMythicEntityPresentationInstance& Instance,
+    FMythicMassRowEventChannel& Channel, EMythicMassRowEventKind Kind, uint8 Variant, float DurationSeconds) {
+    if (!Instance.IsValid() || Kind <= EMythicMassRowEventKind::None || Kind >= EMythicMassRowEventKind::Count) {
+        return false;
+    }
+    const FMythicMassRowEventTuning& Tuning = UMythicPopulationSettings::Get().RowEvents;
+    const FMythicMassRowEvent Event{
+        NextRowEventSequence++,
+        static_cast<float>(CurrentServerTime()),
+        FMath::Max(0.f, DurationSeconds),
+        Kind,
+        Variant};
+    if (!Channel.Push(Event, Tuning.MaxEventsPerRow)) {
+        return false;
+    }
+    for (const auto& Pair : Views) {
+        if (auto* View = Pair.Value.Get()) {
+            View->PushRowEvent(Instance, Event, Tuning.MaxEventsPerRow, Kind == EMythicMassRowEventKind::Death);
+        }
+    }
+    return true;
+}
+
+bool UMythicMassHumanoidInterestSubsystem::RecordRowEvent(
+    FMassEntityHandle Entity, EMythicMassRowEventKind Kind, uint8 Variant, float DurationSeconds) {
+    const UWorld* World = GetWorld();
+    if (!World || World->bIsTearingDown || World->GetNetMode() == NM_Client || !Entity.IsSet()) {
+        return false;
+    }
+    if (Kind != EMythicMassRowEventKind::Death) {
+        const auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
+        if (Mass && Mass->GetEntityManager().IsEntityValid(Entity)
+            && Mass->GetEntityManager().DoesEntityHaveElement<FMythicDeadTag>(Entity)) {
+            return false;
+        }
+    }
+    if (FActive* Entry = Active.Find(Entity)) {
+        return PushSampleEvent(Entry->Sample.Instance, Entry->Sample.RowEvents, Kind, Variant, DurationSeconds);
+    }
+    if (FRetained* Entry = Retained.Find(Entity)) {
+        return PushSampleEvent(Entry->Sample.Instance, Entry->Sample.RowEvents, Kind, Variant, DurationSeconds);
+    }
+    return false;
+}
+
+bool UMythicMassHumanoidInterestSubsystem::RecordRowEventByInstance(
+    const FMythicEntityPresentationInstance& Instance, EMythicMassRowEventKind Kind, uint8 Variant, float DurationSeconds) {
+    const UWorld* World = GetWorld();
+    if (!World || World->bIsTearingDown || World->GetNetMode() == NM_Client || !Instance.IsValid()) {
+        return false;
+    }
+    for (auto& Pair : Active) {
+        if (Pair.Value.Sample.Instance == Instance) {
+            return PushSampleEvent(Instance, Pair.Value.Sample.RowEvents, Kind, Variant, DurationSeconds);
+        }
+    }
+    for (auto& Pair : Retained) {
+        if (Pair.Value.Sample.Instance == Instance) {
+            return PushSampleEvent(Instance, Pair.Value.Sample.RowEvents, Kind, Variant, DurationSeconds);
+        }
+    }
+    const FMythicMassRowEventTuning& Tuning = UMythicPopulationSettings::Get().RowEvents;
+    const FMythicMassRowEvent Event{
+        NextRowEventSequence++,
+        static_cast<float>(CurrentServerTime()),
+        FMath::Max(0.f, DurationSeconds),
+        Kind,
+        Variant};
+    bool bPushed = false;
+    for (const auto& Pair : Views) {
+        if (auto* View = Pair.Value.Get(); View && View->RowIndices.Contains(Instance)) {
+            View->PushRowEvent(Instance, Event, Tuning.MaxEventsPerRow, Kind == EMythicMassRowEventKind::Death);
+            bPushed = true;
+        }
+    }
+    return bPushed;
+}
+
 bool UMythicMassHumanoidInterestSubsystem::DoesSupportWorldType(EWorldType::Type WorldType) const {
     return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
 }
@@ -346,13 +467,48 @@ void UMythicMassHumanoidInterestSubsystem::Initialize(FSubsystemCollectionBase& 
     Super::Initialize(Collection);
     if (auto* Signals = Collection.InitializeDependency<UMassSignalSubsystem>()) {
         Signals->GetSignalDelegateByName(MythicMass::Died()).AddWeakLambda(this, [this](FName, TConstArrayView<FMassEntityHandle> Entities) {
+            const FMythicMassRowEventTuning& Tuning = UMythicPopulationSettings::Get().RowEvents;
+            const double Now = CurrentServerTime();
+            const double WorldNow = GetWorld() ? GetWorld()->GetTimeSeconds() : Now;
             for (const auto Entity : Entities) {
-                Forget(Entity);
-                if (const auto* Entry = Active.Find(Entity)) {
-                    const auto Instance = Entry->Sample.Instance;
-                    Active.Remove(Entity);
+                FActive RemovedActive;
+                const bool bHadActive = Active.RemoveAndCopyValue(Entity, RemovedActive);
+                FRetained RemovedRetained;
+                const bool bHadRetained = Retained.RemoveAndCopyValue(Entity, RemovedRetained);
+                if (!bHadActive && !bHadRetained) {
+                    continue;
+                }
+                FMythicMassHumanoidSample Sample = bHadActive ? RemovedActive.Sample : RemovedRetained.Sample;
+                const FMythicEntityPresentationInstance Instance = Sample.Instance;
+                bool bAnyDistant = false;
+                for (const auto& Pair : Views) {
+                    if (auto* View = Pair.Value.Get()) {
+                        if (Tuning.DeathLingerSeconds > 0.f && View->HasDistantVisibleRow(Instance)) {
+                            bAnyDistant = true;
+                        } else {
+                            View->RemoveVisible(Instance);
+                        }
+                    }
+                }
+                if (bAnyDistant && Instance.IsValid()) {
+                    FDying& Dead = Dying.FindOrAdd(Entity);
+                    Dead.Sample = MoveTemp(Sample);
+                    Dead.Sample.bEmbodied = false;
+                    Dead.Sample.bNeedsBody = false;
+                    Dead.Sample.SpeedCmS = 0;
+                    Dead.Sample.ReplacementInstance = {};
+                    Dead.ExpiresAt = WorldNow + Tuning.DeathLingerSeconds;
+                    const FMythicMassRowEvent DeathEvent{
+                        NextRowEventSequence++,
+                        static_cast<float>(Now),
+                        Tuning.Death.LengthSeconds,
+                        EMythicMassRowEventKind::Death,
+                        0};
+                    Dead.Sample.RowEvents.Push(DeathEvent, Tuning.MaxEventsPerRow);
                     for (const auto& Pair : Views) {
-                        if (auto* View = Pair.Value.Get()) View->RemoveVisible(Instance);
+                        if (auto* View = Pair.Value.Get(); View && View->HasDistantVisibleRow(Instance)) {
+                            View->PushRowEvent(Instance, DeathEvent, Tuning.MaxEventsPerRow, true);
+                        }
                     }
                 }
             }
@@ -376,8 +532,10 @@ void UMythicMassHumanoidInterestSubsystem::OnWorldEndPlay(UWorld& World) {
     Views.Reset();
     Retained.Reset();
     Active.Reset();
+    Dying.Reset();
     OwnerOnlyRows = 0;
     NearReturningCount = 0;
+    NextRowEventSequence = 1;
     Super::OnWorldEndPlay(World);
 }
 
@@ -473,7 +631,7 @@ void UMythicMassHumanoidInterestSubsystem::Forget(FMassEntityHandle Entity) {
 
 void UMythicMassHumanoidInterestSubsystem::Refresh() {
     NearReturningCount = 0;
-    if (Retained.IsEmpty() && Active.IsEmpty() && !OwnerOnlyRows) {
+    if (Retained.IsEmpty() && Active.IsEmpty() && Dying.IsEmpty() && !OwnerOnlyRows) {
         return;
     }
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassHumanoid_Interest);
@@ -481,9 +639,12 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
     const auto* Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     const double Now = World.GetTimeSeconds();
+    const float ServerNow = static_cast<float>(CurrentServerTime());
+    const FMythicMassRowEventTuning& RowEventTuning = UMythicPopulationSettings::Get().RowEvents;
     if (!Living || !Mass) {
         Retained.Reset();
         Active.Reset();
+        Dying.Reset();
     } else {
         const auto& Manager = Mass->GetEntityManager();
         const auto* Party = World.GetSubsystem<UMythicPartySubsystem>();
@@ -513,6 +674,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
             if (Entry.bSampled && FVector::DistSquared(Sample.Location, Transform.GetLocation()) > FMath::Square(UMythicPopulationSettings::Get().ModularPresentation.TeleportDistanceCm)) {
                 Sample.MotionEpoch = NextMotionEpoch++;
                 Sample.LastBraceServerTime = -1.f;
+                Sample.RowEvents.Reset();
                 Entry.RegisteredAt = Now;
             } else {
                 if (Body->GetLastLandedTime() >= Entry.RegisteredAt)
@@ -520,6 +682,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                 const auto* Movement = Body->GetCharacterMovement();
                 if (Entry.bSampled && Movement && Movement->IsMovingOnGround() && Sample.IsHardStop(Sample.SpeedCmS, Speed))
                     Sample.LastBraceServerTime = Now;
+                Sample.RowEvents.PruneExpired(ServerNow, RowEventTuning.EventRetentionSeconds, RowEventTuning.DeathLingerSeconds);
             }
             Entry.bSampled = true;
             Entry.bEligible = CanReplaceBody(*Body) && !(Party && Party->IsCompanionEntity(It.Key()));
@@ -539,6 +702,16 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                 It.RemoveCurrent();
             } else {
                 It.Value().Sample.bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity->EntityId);
+                It.Value().Sample.RowEvents.PruneExpired(ServerNow, RowEventTuning.EventRetentionSeconds, RowEventTuning.DeathLingerSeconds);
+            }
+        }
+        for (auto It = Dying.CreateIterator(); It; ++It) {
+            if (Now >= It.Value().ExpiresAt) {
+                const FMythicEntityPresentationInstance ExpiredInstance = It.Value().Sample.Instance;
+                It.RemoveCurrent();
+                for (const auto& Pair : Views) {
+                    if (auto* View = Pair.Value.Get()) View->RemoveVisible(ExpiredInstance);
+                }
             }
         }
     }
@@ -588,6 +761,13 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                     Ranked.Add({&Sample, DistSq, false});
                 } else if (bConfirmed && DistSq <= Policy.MaxSquared) {
                     Ranked.Add({&Sample, DistSq, true});
+                }
+            }
+            for (const auto& Pair : Dying) {
+                const auto& Sample = Pair.Value.Sample;
+                const double DistSq = FVector::DistSquared(Observer, Sample.Location);
+                if (DistSq >= Policy.ExitSquared && DistSq <= Policy.MaxSquared) {
+                    Ranked.Add({&Sample, DistSq, false});
                 }
             }
             Ranked.Sort([](const FSelection& A, const FSelection& B) {

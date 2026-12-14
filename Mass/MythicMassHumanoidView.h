@@ -2,7 +2,9 @@
 
 #include "Character/Appearance/MythicAppearanceTypes.h"
 #include "Components/ActorComponent.h"
+#include "CoreMinimal.h"
 #include "Mass/EntityHandle.h"
+#include "Mass/MythicMassRowEvents.h"
 #include "Net/Serialization/FastArraySerializer.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "World/Entity/MythicEntityId.h"
@@ -27,6 +29,7 @@ struct MYTHIC_API FMythicMassHumanoidSample : public FFastArraySerializerItem {
     UPROPERTY() uint32 MotionEpoch = 0;
     UPROPERTY() uint16 SpeedCmS = 0;
     UPROPERTY() float LastBraceServerTime = -1.f;
+    UPROPERTY() FMythicMassRowEventChannel RowEvents;
     UPROPERTY() bool bEmbodied = false;
     UPROPERTY() bool bNeedsBody = false;
     UPROPERTY() FMythicEntityPresentationInstance ReplacementInstance;
@@ -36,6 +39,7 @@ struct MYTHIC_API FMythicMassHumanoidSample : public FFastArraySerializerItem {
     void PostReplicatedChange(const FMythicMassHumanoidArray& Array);
 private:
     float ForwardedBraceServerTime = -1.f;
+    uint32 ForwardedRowEventSequence = 0;
 };
 
 USTRUCT()
@@ -81,8 +85,11 @@ private:
     friend class UMythicMassHumanoidInterestSubsystem;
     friend class FMythicHumanoidViewLeaseTest;
     friend class FMythicRetainedHumanoidTest;
+    friend class FMythicRowEventProducersTest;
     void SetVisible(TConstArrayView<const FMythicMassHumanoidSample*> Selected, const TSet<FMythicEntityPresentationInstance>& NeedsBody);
     void RemoveVisible(const FMythicEntityPresentationInstance& Instance);
+    void PushRowEvent(const FMythicEntityPresentationInstance& Instance, const FMythicMassRowEvent& Event, int32 MaxEvents, bool bRevokeLease = false);
+    bool HasDistantVisibleRow(const FMythicEntityPresentationInstance& Instance) const;
     void LinkReplacement(const FMythicEntityPresentationInstance& Previous, const FMythicEntityPresentationInstance& Replacement);
     bool HasAcknowledgedReplacement(const FMythicEntityPresentationInstance& Previous, const FMythicEntityPresentationInstance& Replacement) const;
     UPROPERTY(Replicated) FMythicMassHumanoidArray Humanoids;
@@ -111,6 +118,8 @@ public:
     void Remember(FMassEntityHandle Entity, AMythicNPCCharacter& Body);
     void RegisterBody(FMassEntityHandle Entity, AMythicNPCCharacter& Body);
     void UnregisterBody(FMassEntityHandle Entity);
+    bool RecordRowEvent(FMassEntityHandle Entity, EMythicMassRowEventKind Kind, uint8 Variant = 0, float DurationSeconds = 0.f);
+    bool RecordRowEventByInstance(const FMythicEntityPresentationInstance& Instance, EMythicMassRowEventKind Kind, uint8 Variant = 0, float DurationSeconds = 0.f);
     bool GetRestingPlacement(FMassEntityHandle Entity, const FMythicEntityId& Identity, FMythicCellCoord Cell, FTransform& Out) const;
     bool IsRestingRepresentationConfirmed(FMassEntityHandle Entity, const FMythicEntityId& Id, FMythicCellCoord Cell,
         const FVector& CapsuleCenter, const APlayerController& Viewer, const AMythicNPCCharacter* PreparedBody) const;
@@ -124,6 +133,7 @@ private:
     friend UMythicMassHumanoidView;
     friend UMythicMassHumanoidSubsystem;
     friend class FMythicMassViewRegistrationTest;
+    friend class FMythicRowEventProducersTest;
     TMap<TWeakObjectPtr<const APlayerController>, TWeakObjectPtr<UMythicMassHumanoidView>> Views;
     struct FSelection {
         const FMythicMassHumanoidSample* Sample;
@@ -151,11 +161,20 @@ private:
         bool bEligible = false;
         bool bSampled = false;
     };
+    struct FDying {
+        FMythicMassHumanoidSample Sample;
+        double ExpiresAt = 0.;
+    };
+    bool PushSampleEvent(const FMythicEntityPresentationInstance& Instance, FMythicMassRowEventChannel& Channel,
+        EMythicMassRowEventKind Kind, uint8 Variant, float DurationSeconds);
+    double CurrentServerTime() const;
     void Refresh();
     TMap<FMassEntityHandle, FRetained> Retained;
     TMap<FMassEntityHandle, FActive> Active;
+    TMap<FMassEntityHandle, FDying> Dying;
     FTimerHandle RefreshTimer;
     int32 OwnerOnlyRows = 0;
     int32 NearReturningCount = 0;
     uint32 NextMotionEpoch = 1;
+    uint32 NextRowEventSequence = 1;
 };

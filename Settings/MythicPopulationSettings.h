@@ -188,6 +188,115 @@ struct MYTHIC_API FMythicSpeciesPresentationTuning {
     }
 };
 
+/** Layer, sequence, timing, and blending configuration for a single Mass row event playback clip. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicMassRowEventClipTuning {
+    GENERATED_BODY()
+
+    /** Preferred transform provider layer index played by this event, zero or higher. Layer 0 replaces base pose; higher indices use manual layers. Read by Mass row event evaluation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
+    int32 LayerIndex = 0;
+
+    /** Fallback transform provider layer index used when the active provider exposes fewer layers than LayerIndex, zero or higher. Ensures partial providers still animate events. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
+    int32 FallbackLayerIndex = 0;
+
+    /** Preferred sequence slot index in the transform provider sequence table, zero or higher. Change to select another authored sequence on multi-clip providers. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
+    int32 SequenceIndex = 0;
+
+    /** Fallback sequence slot index used when SequenceIndex is outside the provider sequence array, zero or higher. Keeps events playable on compact providers. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
+    int32 FallbackSequenceIndex = 0;
+
+    /** Initial playback offset into the event sequence in seconds, zero or higher. Raise to skip windup frames or lower toward zero for full clip playback. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0", Units = "s"))
+    float StartSeconds = 0.f;
+
+    /** Default active playback duration for this event in seconds, above zero, when the producer supplies no override length. Raise for longer animations or lower to blend out sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.05", Units = "s"))
+    float LengthSeconds = 0.f;
+
+    /** Tail crossfade duration in seconds over which manual layer weight ramps down to zero, zero or higher. Raise for softer exits or zero for hard holds. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0", Units = "s"))
+    float BlendOutSeconds = 0.f;
+
+    /** Peak manual layer blend weight applied while this event is active, from zero to one. Raise for stronger overlays or lower to let locomotion show through. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float PeakWeight = 0.f;
+
+    /** Tie-break priority when multiple row events target the same layer, zero or higher. Higher numbers take precedence over lower numbers during simultaneous triggers. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
+    int32 Priority = 0;
+
+    /** When enabled, active playback of this event zeros locomotion blend weights so base movement does not fight full-body reactions. Read by Mass animation processors. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    bool bSuppressLocomotion = false;
+
+    /** When enabled, elapsed playback clamps at the end of the clip instead of expiring until the row itself retires. Used for distant death presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    bool bHoldEndPose = false;
+
+    bool IsValid() const {
+        return LayerIndex >= 0 && FallbackLayerIndex >= 0 && SequenceIndex >= 0 && FallbackSequenceIndex >= 0
+            && FMath::IsFinite(StartSeconds) && StartSeconds >= 0.f
+            && FMath::IsFinite(LengthSeconds) && LengthSeconds > 0.f
+            && FMath::IsFinite(BlendOutSeconds) && BlendOutSeconds >= 0.f
+            && FMath::IsFinite(PeakWeight) && PeakWeight >= 0.f && PeakWeight <= 1.f
+            && Priority >= 0;
+    }
+};
+
+/** Bounded event channel retention and per-kind clip configuration for replicated Mass presentation rows. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicMassRowEventTuning {
+    GENERATED_BODY()
+
+    /** Maximum number of replicated events retained on one Mass viewer row at once, at least one. Raise for rapid bursts or lower to bound per-row replication bandwidth. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1"))
+    int32 MaxEventsPerRow = 0;
+
+    /** Seconds an ordinary replicated row event remains in the authority channel buffer before pruning, above zero. Raise for lossy networks or lower to trim idle rows faster. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.1", Units = "s"))
+    float EventRetentionSeconds = 0.f;
+
+    /** Seconds a distant Mass row lingers after death before withdrawal so remote viewers see the death event, above zero. Raise for slower dissolves or lower to reclaim slots sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.1", Units = "s"))
+    float DeathLingerSeconds = 0.f;
+
+    /** Maximum future server-clock offset in seconds accepted immediately by a client before holding an event until the replicated clock catches up, zero or higher. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0", Units = "s"))
+    float ClockSkewToleranceSeconds = 0.f;
+
+    /** Playback layer and clip parameters used when an NPC starts a contextual activity on a distant Mass row. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FMythicMassRowEventClipTuning Activity;
+
+    /** Playback layer and clip parameters used when an NPC starts a melee or natural attack swing on a distant Mass row. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FMythicMassRowEventClipTuning Swing;
+
+    /** Playback layer and clip parameters used when a non-breaking blow triggers a sub-break poise flinch on a distant Mass row. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FMythicMassRowEventClipTuning Flinch;
+
+    /** Playback layer and clip parameters used when poise breaks and forces a stagger reaction on a distant Mass row. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FMythicMassRowEventClipTuning Stagger;
+
+    /** Playback layer and clip parameters used when an NPC dies while visible only as a distant Mass row. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FMythicMassRowEventClipTuning Death;
+
+    bool IsValid() const {
+        return MaxEventsPerRow > 0
+            && FMath::IsFinite(EventRetentionSeconds) && EventRetentionSeconds > 0.f
+            && FMath::IsFinite(DeathLingerSeconds) && DeathLingerSeconds > 0.f
+            && FMath::IsFinite(ClockSkewToleranceSeconds) && ClockSkewToleranceSeconds >= 0.f
+            && Activity.IsValid() && Swing.IsValid() && Flinch.IsValid() && Stagger.IsValid() && Death.IsValid();
+    }
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Population"))
 class MYTHIC_API UMythicPopulationSettings : public UDeveloperSettings {
     GENERATED_BODY()
@@ -329,6 +438,14 @@ public:
     /** Refresh cadence and asset streaming budgets for species Mass proxies. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
     FMythicSpeciesPresentationTuning SpeciesPresentation;
+
+    /** Replicated activity, swing, flinch, stagger, and death layer playback configuration for modular Mass viewer rows. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FMythicMassRowEventTuning RowEvents;
+
+    /** Replicated activity, swing, flinch, stagger, and death layer playback configuration for species Mass viewer rows. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FMythicMassRowEventTuning SpeciesRowEvents;
 
     FMythicPopulationPreparation Preparation() const {
         return { MinPreparationDistance, PreparationLookaheadSeconds, MaxPreparationDistance };
