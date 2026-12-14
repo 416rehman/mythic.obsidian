@@ -302,6 +302,7 @@ public:
     // No-copy access for hot paths (perception attitude queries read the affiliation map every sense event).
     const FMythicNPCData &GetNPCDataRef() const { return NPCData; }
     void BindDesignerIdentity(const FMythicEntityId& Id) { if (HasAuthority()) NPCData.EntityId = Id; }
+    FMythicEntityId GetCombatEntityId() const;
 
     /** Returns the authored baseline effects applied once when this NPC initializes its combat state. */
     UFUNCTION(BlueprintPure, Category = "Mythic NPC | Combat")
@@ -394,7 +395,6 @@ protected:
     void ResetCombatRuntimeStateToPristine();
     bool HasCanonicalCombatAttributeSets() const;
     bool CommitCombatInitializationForEmbodiment();
-    FMythicEntityId GetCombatEntityId() const;
     float ResolveStableScalingPercentile(uint32 Salt) const;
 
     UFUNCTION()

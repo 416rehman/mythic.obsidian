@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "NativeGameplayTags.h"
+#include "World/Entity/MythicEntityId.h"
 #include "MythicAcquaintanceTypes.generated.h"
 
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_NPC_WARMTH_HOSTILE)
@@ -47,6 +48,9 @@ ENUM_CLASS_FLAGS(EMythicNpcRelationFlags)
 USTRUCT(BlueprintType)
 struct FMythicNpcRelation {
     GENERATED_BODY()
+
+    UPROPERTY(SaveGame)
+    FMythicEntityId EntityId;
 
     UPROPERTY(SaveGame)
     uint32 NpcNameHash = 0;
@@ -142,11 +146,74 @@ struct FMythicAcquaintanceRules {
         return 0.0f;
     }
 
+    static uint32 KeyHashForEntity(const FMythicEntityId &EntityId) {
+        if (!EntityId.IsValid()) {
+            return 0u;
+        }
+        const uint32 Hash = GetTypeHash(EntityId);
+        return Hash != 0u ? Hash : 1u;
+    }
+
     static FMythicNpcRelation *FindRelation(TArray<FMythicNpcRelation> &Relations, uint32 NpcNameHash) {
         return Relations.FindByPredicate([NpcNameHash](const FMythicNpcRelation &R) { return R.NpcNameHash == NpcNameHash; });
     }
     static const FMythicNpcRelation *FindRelation(const TArray<FMythicNpcRelation> &Relations, uint32 NpcNameHash) {
         return Relations.FindByPredicate([NpcNameHash](const FMythicNpcRelation &R) { return R.NpcNameHash == NpcNameHash; });
+    }
+
+    static int32 FindRelationIndex(const TArray<FMythicNpcRelation> &Relations, const FMythicEntityId &EntityId) {
+        if (!EntityId.IsValid()) {
+            return INDEX_NONE;
+        }
+        const int32 ExactIndex = Relations.IndexOfByPredicate([&EntityId](const FMythicNpcRelation &R) {
+            return R.EntityId == EntityId;
+        });
+        if (ExactIndex != INDEX_NONE) {
+            return ExactIndex;
+        }
+        const uint32 KeyHash = KeyHashForEntity(EntityId);
+        return Relations.IndexOfByPredicate([KeyHash](const FMythicNpcRelation &R) {
+            return !R.EntityId.IsValid() && R.NpcNameHash == KeyHash;
+        });
+    }
+
+    static FMythicNpcRelation *FindRelation(TArray<FMythicNpcRelation> &Relations, const FMythicEntityId &EntityId) {
+        const int32 Index = FindRelationIndex(Relations, EntityId);
+        return Index != INDEX_NONE ? &Relations[Index] : nullptr;
+    }
+    static const FMythicNpcRelation *FindRelation(const TArray<FMythicNpcRelation> &Relations, const FMythicEntityId &EntityId) {
+        const int32 Index = FindRelationIndex(Relations, EntityId);
+        return Index != INDEX_NONE ? &Relations[Index] : nullptr;
+    }
+
+    static FMythicNpcRelation &AddRelationSlot(TArray<FMythicNpcRelation> &Relations, const FMythicEntityId &EntityId,
+                                               uint32 NpcNameHash, const FMythicAcquaintanceConfig &Config) {
+        const int32 Cap = FMath::Max(1, Config.MaxRelations);
+        while (Relations.Num() >= Cap) {
+            int32 OldestIdx = 0;
+            for (int32 i = 1; i < Relations.Num(); ++i) {
+                if (Relations[i].LastInteractionTime < Relations[OldestIdx].LastInteractionTime) {
+                    OldestIdx = i;
+                }
+            }
+            Relations.RemoveAt(OldestIdx, 1, EAllowShrinking::No);
+        }
+        FMythicNpcRelation NewRel;
+        NewRel.EntityId = EntityId;
+        NewRel.NpcNameHash = NpcNameHash;
+        return Relations[Relations.Add(NewRel)];
+    }
+
+    static float ApplyToRelationRow(FMythicNpcRelation &Rel, FGameplayTag Faction, EMythicNpcInteraction Interaction,
+                                    double Now, const FMythicAcquaintanceConfig &Config) {
+        Rel.Warmth = DecayedWarmth(Rel.Warmth, Rel.LastInteractionTime, Now, Config.DecayPerDay, Config.SecondsPerWorldDay);
+        Rel.Warmth = FMath::Clamp(Rel.Warmth + WarmthDeltaFor(Interaction, Config), WarmthMin, WarmthMax);
+        Rel.Flags |= static_cast<uint32>(FlagFor(Interaction));
+        Rel.LastInteractionTime = Now;
+        if (Faction.IsValid()) {
+            Rel.Faction = Faction;
+        }
+        return Rel.Warmth;
     }
 
     static float ApplyInteraction(TArray<FMythicNpcRelation> &Relations, uint32 NpcNameHash, FGameplayTag Faction,
@@ -156,29 +223,29 @@ struct FMythicAcquaintanceRules {
         }
         FMythicNpcRelation *Rel = FindRelation(Relations, NpcNameHash);
         if (!Rel) {
-            const int32 Cap = FMath::Max(1, Config.MaxRelations);
-            while (Relations.Num() >= Cap) {
-                int32 OldestIdx = 0;
-                for (int32 i = 1; i < Relations.Num(); ++i) {
-                    if (Relations[i].LastInteractionTime < Relations[OldestIdx].LastInteractionTime) {
-                        OldestIdx = i;
-                    }
-                }
-                Relations.RemoveAt(OldestIdx, 1, EAllowShrinking::No);
-            }
-            FMythicNpcRelation NewRel;
-            NewRel.NpcNameHash = NpcNameHash;
-            Rel = &Relations[Relations.Add(NewRel)];
+            Rel = &AddRelationSlot(Relations, FMythicEntityId(), NpcNameHash, Config);
         }
+        return ApplyToRelationRow(*Rel, Faction, Interaction, Now, Config);
+    }
 
-        Rel->Warmth = DecayedWarmth(Rel->Warmth, Rel->LastInteractionTime, Now, Config.DecayPerDay, Config.SecondsPerWorldDay);
-        Rel->Warmth = FMath::Clamp(Rel->Warmth + WarmthDeltaFor(Interaction, Config), WarmthMin, WarmthMax);
-        Rel->Flags |= static_cast<uint32>(FlagFor(Interaction));
-        Rel->LastInteractionTime = Now;
-        if (Faction.IsValid()) {
-            Rel->Faction = Faction;
+    static float ApplyInteraction(TArray<FMythicNpcRelation> &Relations, const FMythicEntityId &EntityId, FGameplayTag Faction,
+                                  EMythicNpcInteraction Interaction, double Now, const FMythicAcquaintanceConfig &Config) {
+        const uint32 KeyHash = KeyHashForEntity(EntityId);
+        if (KeyHash == 0) {
+            return 0.0f;
         }
-        return Rel->Warmth;
+        FMythicNpcRelation *Rel = FindRelation(Relations, EntityId);
+        if (!Rel) {
+            Rel = &AddRelationSlot(Relations, EntityId, KeyHash, Config);
+        } else {
+            if (!Rel->EntityId.IsValid()) {
+                Rel->EntityId = EntityId;
+            }
+            if (Rel->NpcNameHash == 0) {
+                Rel->NpcNameHash = KeyHash;
+            }
+        }
+        return ApplyToRelationRow(*Rel, Faction, Interaction, Now, Config);
     }
 
     static EMythicWarmthTier WarmthTier(float Warmth) {

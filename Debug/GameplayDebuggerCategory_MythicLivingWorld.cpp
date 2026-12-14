@@ -1596,7 +1596,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         bool bDespaired = false;
         int32 DomVent = 0;
         float DomVentValue = 0.0f;
-        int32 FightTarget = INDEX_NONE;
+        FMassEntityHandle FightTarget;
         double LastEventTime = 0.0;
     };
     TArray<FNearbyHydrated> NearbyHydrated;
@@ -1627,7 +1627,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 if (PsyView[i].bDespaired) {
                     ++DespairedCount;
                 }
-                if (PsyView[i].FightTargetEntity != INDEX_NONE) {
+                if (PsyView[i].FightTargetEntity.IsSet()) {
                     ++MobOnPlayerCount;
                 }
                 if (!bReadHydrated && !bShowPressure) {
@@ -2284,7 +2284,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 Detail += FString::Printf(TEXT("{white}NPC i:%d (%d,%d) T%d %.2f %s: {green}%d contacts{white} vent {yellow}%s %.2f{white}%s\n"),
                                           Src.Handle.Index, Src.Cell.X, Src.Cell.Y, static_cast<int32>(Src.Tier), Src.Score, *Src.Role, NumE,
                                           VentChannelName(Src.DomVent), Src.DomVentValue,
-                                          Src.FightTarget != INDEX_NONE ? *FString::Printf(TEXT(" {red}mob->i:%d{white} agit %.0fs"), Src.FightTarget, Agit) : TEXT(""));
+                                          Src.FightTarget.IsSet() ? *FString::Printf(TEXT(" {red}mob->%s{white} agit %.0fs"), *Src.FightTarget.DebugGetDescription(), Agit) : TEXT(""));
                 for (const FMythicSocialEdge &E : Edges) {
                     const int32 R = FMath::Clamp(static_cast<int32>(E.Relation), 0, static_cast<int32>(EMythicSocialRelation::COUNT) - 1);
                     const double Age = RecordTime - E.LastInteractionTime;

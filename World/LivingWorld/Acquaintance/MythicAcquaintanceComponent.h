@@ -20,6 +20,10 @@ public:
 
     float ServerRecordInteraction(uint32 NpcNameHash, FGameplayTag Faction, EMythicNpcInteraction Interaction);
 
+    float ServerRecordInteraction(const FMythicEntityId &EntityId, FGameplayTag Faction, EMythicNpcInteraction Interaction);
+
+    float ServerRecordInteractionForActor(const AActor *Npc, FGameplayTag Faction, EMythicNpcInteraction Interaction);
+
     void RestoreRelations(const TArray<FMythicNpcRelation> &InRelations);
 
 
@@ -27,11 +31,17 @@ public:
 
     bool GetRelation(uint32 NpcNameHash, FMythicNpcRelation &Out) const;
 
+    bool GetRelation(const FMythicEntityId &EntityId, FMythicNpcRelation &Out) const;
+
     float GetCurrentWarmth(uint32 NpcNameHash) const;
+
+    float GetCurrentWarmth(const FMythicEntityId &EntityId) const;
 
     EMythicWarmthTier GetWarmthTier(uint32 NpcNameHash) const;
 
-    /** Blueprint convenience: the warmth tier toward a live NPC actor (hashes its FName — the shared identity rule). */
+    EMythicWarmthTier GetWarmthTierForEntity(const FMythicEntityId &EntityId) const;
+
+    /** Blueprint convenience: returns the warmth tier toward a live NPC or vendor resolved through typed entity identity. */
     UFUNCTION(BlueprintPure, Category = "Acquaintance")
     EMythicWarmthTier GetWarmthTierForActor(const AActor *Npc) const;
 

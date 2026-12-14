@@ -113,7 +113,7 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
     TArray<FDeferredPressureBoost> DeferredBoosts;
     DeferredBoosts.Reserve(16);
 
-    TMap<int32, int32> FightTargetCounts;
+    TMap<FMassEntityHandle, int32> FightTargetCounts;
 
     HydratedEntityQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         if (PressureBudget <= 0) {
@@ -245,7 +245,7 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
                     DeferredBoosts.Add(Boost);
                 }
 
-                if (BestVentChannel == FightVent && Psycho.FightTargetEntity != INDEX_NONE) {
+                if (BestVentChannel == FightVent && Psycho.FightTargetEntity.IsSet()) {
                     FightTargetCounts.FindOrAdd(Psycho.FightTargetEntity)++;
                 }
 
@@ -266,7 +266,7 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
 
             for (int32 i = 0; i < NumEntities; ++i) {
                 FMythicPsychodynamicFragment &Psycho = PsychoView[i];
-                if (Psycho.FightTargetEntity == INDEX_NONE) {
+                if (!Psycho.FightTargetEntity.IsSet()) {
                     continue;
                 }
 

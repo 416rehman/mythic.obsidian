@@ -4,6 +4,7 @@
 #include "World/Trading/MythicStallSales.h"
 #include "World/Trading/MythicTags_Trading.h"
 #include "World/Trading/MythicTradeLedgerSubsystem.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -136,17 +137,7 @@ bool AMythicPlayerStall::IsStallOwner(const AController *Controller) const {
 
 
 FMythicFactionId AMythicPlayerStall::ResolveLocalFaction() const {
-    UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
-    UMythicTerritoryGrid *Grid = LWS ? LWS->GetTerritoryGrid() : nullptr;
-    if (!LWS || !Grid) {
-        return FMythicFactionId();
-    }
-    const FMythicCellCoord Cell = Grid->WorldToCell(GetActorLocation());
-    FMythicSettlementData Settlement;
-    if (LWS->CopySettlementAtCell(Cell, Settlement) && Settlement.GoverningFaction.IsValid()) {
-        return Settlement.GoverningFaction;
-    }
-    return Grid->GetDominantFaction(Cell);
+    return MythicCurrency::ResolveLocationFaction(GetWorld(), GetActorLocation());
 }
 
 float AMythicPlayerStall::ComputeFairUnitPrice(const UItemDefinition *Def) const {
@@ -157,17 +148,16 @@ float AMythicPlayerStall::ComputeFairUnitPrice(const UItemDefinition *Def) const
     if (EconomyParams.Elasticity > 0.0f && ItemAxisMap.Num() > 0) {
         FGameplayTagContainer TypeTags;
         TypeTags.AddTag(Def->ItemType);
-        const EMythicEconomyAxis Axis = FMythicEconomyPricing::AxisForItem(TypeTags, ItemAxisMap);
+        const TOptional<EMythicResourceType> Resource = FMythicEconomyPricing::ResourceForItem(TypeTags, ItemAxisMap);
         const FMythicFactionId Faction = ResolveLocalFaction();
-        if (Axis != EMythicEconomyAxis::None && Faction.IsValid()) {
+        if (Resource.IsSet() && Faction.IsValid()) {
             const UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
             const UMythicFactionDatabase *FDB = LWS ? LWS->GetFactionDatabase() : nullptr;
             FMythicFactionData Data;
             if (FDB && FDB->GetFaction(Faction, Data) && Data.bHasEconomy) {
-                const EMythicResourceType Res = static_cast<EMythicResourceType>(static_cast<uint8>(Axis) - 1);
-                Scarcity = FMythicEconomyPricing::ComputeScarcityMultiplier(Data.Reserves.GetResource(Res),
-                                                                            Data.Demand.GetResource(Res),
-                                                                            Data.Prices.GetResource(Res), Axis, EconomyParams);
+                Scarcity = FMythicEconomyPricing::ComputeScarcityMultiplier(Data.Reserves.GetResource(*Resource),
+                                                                            Data.Demand.GetResource(*Resource),
+                                                                            Data.Prices.GetResource(*Resource), *Resource, EconomyParams);
             }
         }
     }
@@ -242,7 +232,7 @@ int32 AMythicPlayerStall::RunDrainPass(FRandomStream &Rng) {
 
     int32 TotalSold = 0;
     int32 Proceeds = 0;
-    float AxisUnits[ResourceTypeCount] = {0.0f, 0.0f, 0.0f, 0.0f};
+    FMythicResourceStock SoldStock;
 
     for (int32 Slot = 0; Slot < Inv->GetNumSlots(); ++Slot) {
         UMythicItemInstance *Item = Inv->GetItem(Slot);
@@ -265,9 +255,8 @@ int32 AMythicPlayerStall::RunDrainPass(FRandomStream &Rng) {
         Proceeds += FMath::Max(FMath::RoundToInt(Listed), 0) * SoldUnits;
         FGameplayTagContainer TypeTags;
         TypeTags.AddTag(Def->ItemType);
-        const EMythicEconomyAxis Axis = FMythicEconomyPricing::AxisForItem(TypeTags, ItemAxisMap);
-        if (Axis != EMythicEconomyAxis::None) {
-            AxisUnits[static_cast<uint8>(Axis) - 1] += static_cast<float>(SoldUnits);
+        if (const TOptional<EMythicResourceType> Resource = FMythicEconomyPricing::ResourceForItem(TypeTags, ItemAxisMap); Resource.IsSet()) {
+            SoldStock.GetResourceMutable(*Resource) += static_cast<float>(SoldUnits);
         }
     }
 
@@ -279,10 +268,10 @@ int32 AMythicPlayerStall::RunDrainPass(FRandomStream &Rng) {
         const FMythicFactionId Faction = ResolveLocalFaction();
         UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
         if (LWS && Faction.IsValid()) {
-            for (int32 AxisOrd = 0; AxisOrd < ResourceTypeCount; ++AxisOrd) {
-                if (AxisUnits[AxisOrd] > 0.0f) {
-                    LWS->EnqueuePlayerResourceDelta(Faction, static_cast<EMythicResourceType>(AxisOrd),
-                                                    AxisUnits[AxisOrd] * UnitsToReserve);
+            for (const EMythicResourceType Resource : MythicResources::All) {
+                const float Units = SoldStock.GetResource(Resource);
+                if (Units > 0.0f) {
+                    LWS->EnqueuePlayerResourceDelta(Faction, Resource, Units * UnitsToReserve);
                 }
             }
         }

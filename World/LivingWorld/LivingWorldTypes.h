@@ -76,6 +76,35 @@ struct MYTHIC_API FMythicCellCoord {
     FString ToString() const { return FString::Printf(TEXT("(%d,%d)"), X, Y); }
 };
 
+struct MYTHIC_API FMythicGridHierarchy {
+    static bool IsWholeMultiple(float DerivedCellSizeCm, float BaseCellSizeCm, int32 *OutMultiplier = nullptr) {
+        if (!FMath::IsFinite(DerivedCellSizeCm) || !FMath::IsFinite(BaseCellSizeCm)
+            || BaseCellSizeCm <= 0.0f || DerivedCellSizeCm < BaseCellSizeCm) {
+            return false;
+        }
+        const double Ratio = static_cast<double>(DerivedCellSizeCm) / static_cast<double>(BaseCellSizeCm);
+        const int64 Multiplier = FMath::RoundToInt64(Ratio);
+        if (Multiplier < 1 || Multiplier > MAX_int32
+            || !FMath::IsNearlyEqual(Ratio, static_cast<double>(Multiplier), UE_KINDA_SMALL_NUMBER)) {
+            return false;
+        }
+        if (OutMultiplier) {
+            *OutMultiplier = static_cast<int32>(Multiplier);
+        }
+        return true;
+    }
+
+    static FMythicCellCoord CoarsenCell(const FMythicCellCoord &BaseCell, int32 ScaleFactor) {
+        if (ScaleFactor <= 1) {
+            return BaseCell;
+        }
+        auto FloorDiv = [ScaleFactor](int32 Coord) {
+            return Coord >= 0 ? Coord / ScaleFactor : -((-Coord + ScaleFactor - 1) / ScaleFactor);
+        };
+        return FMythicCellCoord(FloorDiv(BaseCell.X), FloorDiv(BaseCell.Y));
+    }
+};
+
 
 UENUM(BlueprintType)
 enum class EMythicMoralAxis : uint8 {
@@ -115,6 +144,15 @@ enum class EMythicResourceType : uint8 {
 };
 
 static constexpr int32 ResourceTypeCount = static_cast<int32>(EMythicResourceType::COUNT);
+
+namespace MythicResources {
+inline constexpr EMythicResourceType All[ResourceTypeCount] = {
+    EMythicResourceType::Food,
+    EMythicResourceType::Materials,
+    EMythicResourceType::Arms,
+    EMythicResourceType::Wealth,
+};
+}
 
 
 USTRUCT(BlueprintType)

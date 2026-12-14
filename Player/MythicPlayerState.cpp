@@ -168,6 +168,12 @@ bool AMythicPlayerState::AuthoritySetPersistentEntityId(
     }
 
     PersistentEntityId = InEntityId;
+    if (UWorld *World = GetWorld()) {
+        if (UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>()) {
+            AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(GetPlayerController());
+            Registry->RegisterPlayerEntityIdentity(PersistentEntityId, this, MythicPC);
+        }
+    }
     PersistentEntityIdentityReady.Broadcast(PersistentEntityId);
     if (GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>()) Parties->NotifyPlayerReady(this);
     return true;

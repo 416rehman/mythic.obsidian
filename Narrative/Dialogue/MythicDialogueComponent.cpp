@@ -17,6 +17,7 @@
 #include "UI/Dialogue/MythicDialoguePanel.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
@@ -78,18 +79,9 @@ bool UMythicDialogueComponent::TryStartDialogue(AActor *NPC) {
     }
 
     const FGameplayTag NamedTag = NpcChar ? NpcChar->GetQuestNpcTag() : FGameplayTag();
-    FGameplayTag RoleTag;
-    FGameplayTag FactionTag;
     const UMythicCognitiveBrainComponent *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>();
-    if (Brain) {
-        RoleTag = Brain->GetRole();
-        if (const UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
-            FMythicFactionData FactionData;
-            if (LW->GetFactionDatabase() && LW->GetFactionDatabase()->GetFaction(Brain->GetFaction(), FactionData)) {
-                FactionTag = FactionData.FactionTag;
-            }
-        }
-    }
+    const FGameplayTag RoleTag = Brain ? Brain->GetRole() : FGameplayTag();
+    const FGameplayTag FactionTag = MythicCurrency::ResolveActorFactionTag(NPC);
 
     UMythicDialogueGraph *Graph = Import->ResolveGraphForNpc(NamedTag, RoleTag, FactionTag);
     if (!Graph) {
@@ -106,16 +98,17 @@ bool UMythicDialogueComponent::TryStartDialogue(AActor *NPC) {
     ActiveGraph = Graph;
     ActiveNodeId = Entry->Id;
     ActiveNpc = NPC;
-    ActiveNpcId = NpcChar ? NpcChar->GetNPCDataRef().EntityId : FMythicEntityId();
+    ActiveNpcId = MythicCurrency::ResolveEntityId(NPC);
     WriteClientNode(*Entry, Owned);
 
     if (AMythicPlayerState *MPS = Cast<AMythicPlayerState>(GetOwner())) {
-        const uint32 NpcNameHash = GetTypeHash(NPC->GetFName());
-        if (UMythicAcquaintanceComponent *Acquaintance = MPS->GetAcquaintanceComponent()) {
-            Acquaintance->ServerRecordInteraction(NpcNameHash, FactionTag, EMythicNpcInteraction::Met);
-        }
-        if (UMythicDossierComponent *DossierComp = MPS->GetDossierComponent()) {
-            DossierComp->ServerObserveNpc(NpcNameHash, Brain ? Brain->GetDisplayName() : FText(), FactionTag, RoleTag);
+        if (ActiveNpcId.IsValid()) {
+            if (UMythicAcquaintanceComponent *Acquaintance = MPS->GetAcquaintanceComponent()) {
+                Acquaintance->ServerRecordInteraction(ActiveNpcId, FactionTag, EMythicNpcInteraction::Met);
+            }
+            if (UMythicDossierComponent *DossierComp = MPS->GetDossierComponent()) {
+                DossierComp->ServerObserveNpc(ActiveNpcId, Brain ? Brain->GetDisplayName() : FText(), FactionTag, RoleTag);
+            }
         }
     }
     return true;
@@ -136,7 +129,7 @@ void UMythicDialogueComponent::ServerPickChoice_Implementation(const FString &No
     AMythicPlayerState *MythicPS = Cast<AMythicPlayerState>(GetOwner());
     AMythicNPCCharacter *Issuer = Cast<AMythicNPCCharacter>(ActiveNpc.Get());
     if (!CanTalkTo(Cast<APlayerState>(Owner), ActiveNpc.Get())
-        || (Issuer && ActiveNpcId != Issuer->GetNPCDataRef().EntityId)) {
+        || (Issuer && ActiveNpcId != MythicCurrency::ResolveEntityId(Issuer))) {
         EndDialogueInternal();
         return;
     }

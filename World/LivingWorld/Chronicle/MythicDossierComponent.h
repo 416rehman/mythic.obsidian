@@ -12,6 +12,9 @@ struct FMythicNpcDossier {
     GENERATED_BODY()
 
     UPROPERTY(SaveGame)
+    FMythicEntityId EntityId;
+
+    UPROPERTY(SaveGame)
     uint32 NameHash = 0;
 
     UPROPERTY(BlueprintReadOnly, SaveGame, Category = "Dossier")
@@ -52,6 +55,48 @@ struct FMythicDossierRules {
     static const FMythicNpcDossier *Find(const TArray<FMythicNpcDossier> &Dossiers, uint32 NameHash) {
         return Dossiers.FindByPredicate([NameHash](const FMythicNpcDossier &D) { return D.NameHash == NameHash; });
     }
+    static int32 FindIndex(const TArray<FMythicNpcDossier> &Dossiers, const FMythicEntityId &EntityId) {
+        if (!EntityId.IsValid()) {
+            return INDEX_NONE;
+        }
+        const int32 ExactIndex = Dossiers.IndexOfByPredicate([&EntityId](const FMythicNpcDossier &D) {
+            return D.EntityId == EntityId;
+        });
+        if (ExactIndex != INDEX_NONE) {
+            return ExactIndex;
+        }
+        const uint32 KeyHash = FMythicAcquaintanceRules::KeyHashForEntity(EntityId);
+        return Dossiers.IndexOfByPredicate([KeyHash](const FMythicNpcDossier &D) {
+            return !D.EntityId.IsValid() && D.NameHash == KeyHash;
+        });
+    }
+    static FMythicNpcDossier *Find(TArray<FMythicNpcDossier> &Dossiers, const FMythicEntityId &EntityId) {
+        const int32 Index = FindIndex(Dossiers, EntityId);
+        return Index != INDEX_NONE ? &Dossiers[Index] : nullptr;
+    }
+    static const FMythicNpcDossier *Find(const TArray<FMythicNpcDossier> &Dossiers, const FMythicEntityId &EntityId) {
+        const int32 Index = FindIndex(Dossiers, EntityId);
+        return Index != INDEX_NONE ? &Dossiers[Index] : nullptr;
+    }
+
+    static FMythicNpcDossier &AddDossierSlot(TArray<FMythicNpcDossier> &Dossiers, const FMythicEntityId &EntityId,
+                                             uint32 NameHash, double Now, int32 Cap) {
+        const int32 EffectiveCap = FMath::Max(1, Cap);
+        while (Dossiers.Num() >= EffectiveCap) {
+            int32 OldestIdx = 0;
+            for (int32 i = 1; i < Dossiers.Num(); ++i) {
+                if (Dossiers[i].LastUpdateTime < Dossiers[OldestIdx].LastUpdateTime) {
+                    OldestIdx = i;
+                }
+            }
+            Dossiers.RemoveAt(OldestIdx, 1, EAllowShrinking::No);
+        }
+        FMythicNpcDossier NewRow;
+        NewRow.EntityId = EntityId;
+        NewRow.NameHash = NameHash;
+        NewRow.LastUpdateTime = Now;
+        return Dossiers[Dossiers.Add(NewRow)];
+    }
 
     static FMythicNpcDossier *Upsert(TArray<FMythicNpcDossier> &Dossiers, uint32 NameHash, double Now, int32 Cap) {
         if (NameHash == 0) {
@@ -59,19 +104,26 @@ struct FMythicDossierRules {
         }
         FMythicNpcDossier *Row = Find(Dossiers, NameHash);
         if (!Row) {
-            const int32 EffectiveCap = FMath::Max(1, Cap);
-            while (Dossiers.Num() >= EffectiveCap) {
-                int32 OldestIdx = 0;
-                for (int32 i = 1; i < Dossiers.Num(); ++i) {
-                    if (Dossiers[i].LastUpdateTime < Dossiers[OldestIdx].LastUpdateTime) {
-                        OldestIdx = i;
-                    }
-                }
-                Dossiers.RemoveAt(OldestIdx, 1, EAllowShrinking::No);
-            }
-            FMythicNpcDossier NewRow;
-            NewRow.NameHash = NameHash;
-            Row = &Dossiers[Dossiers.Add(NewRow)];
+            return &AddDossierSlot(Dossiers, FMythicEntityId(), NameHash, Now, Cap);
+        }
+        Row->LastUpdateTime = Now;
+        return Row;
+    }
+
+    static FMythicNpcDossier *Upsert(TArray<FMythicNpcDossier> &Dossiers, const FMythicEntityId &EntityId, double Now, int32 Cap) {
+        const uint32 KeyHash = FMythicAcquaintanceRules::KeyHashForEntity(EntityId);
+        if (KeyHash == 0) {
+            return nullptr;
+        }
+        FMythicNpcDossier *Row = Find(Dossiers, EntityId);
+        if (!Row) {
+            return &AddDossierSlot(Dossiers, EntityId, KeyHash, Now, Cap);
+        }
+        if (!Row->EntityId.IsValid()) {
+            Row->EntityId = EntityId;
+        }
+        if (Row->NameHash == 0) {
+            Row->NameHash = KeyHash;
         }
         Row->LastUpdateTime = Now;
         return Row;
@@ -103,7 +155,12 @@ public:
 
     void ServerObserveNpc(uint32 NameHash, const FText &DisplayName, FGameplayTag Faction, FGameplayTag RoleTag);
 
+    void ServerObserveNpc(const FMythicEntityId &EntityId, const FText &DisplayName, FGameplayTag Faction, FGameplayTag RoleTag);
+
     void ServerRecordNpcDeath(uint32 NameHash, uint32 KillerNameHash, const FText &DisplayName, FGameplayTag Faction,
+                              FGameplayTag RoleTag, bool bUpsertIfMissing);
+
+    void ServerRecordNpcDeath(const FMythicEntityId &EntityId, uint32 KillerNameHash, const FText &DisplayName, FGameplayTag Faction,
                               FGameplayTag RoleTag, bool bUpsertIfMissing);
 
     void RestoreDossiers(const TArray<FMythicNpcDossier> &InDossiers);
@@ -114,6 +171,8 @@ public:
     const TArray<FMythicNpcDossier> &GetDossiers() const { return Dossiers; }
 
     bool GetDossier(uint32 NameHash, FMythicNpcDossier &Out) const;
+
+    bool GetDossier(const FMythicEntityId &EntityId, FMythicNpcDossier &Out) const;
 
     UFUNCTION(BlueprintPure, Category = "Dossier")
     int32 GetDossierCount() const { return Dossiers.Num(); }

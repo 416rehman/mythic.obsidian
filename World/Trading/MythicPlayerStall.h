@@ -52,9 +52,9 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stall|Economy")
     FMythicEconomyPricingParams EconomyParams;
 
-    // Item-type → economy axis map (empty default ⇒ every item is axis None ⇒ no scarcity, no P9 injection axis).
+    /** Maps each item type tag to a LivingWorld resource category for stall scarcity pricing and reserve updates; empty leaves pricing unmodulated. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stall|Economy")
-    TMap<FGameplayTag, EMythicEconomyAxis> ItemAxisMap;
+    TMap<FGameplayTag, EMythicResourceType> ItemAxisMap;
 
     // The currency def the COLLECT verb mints the till into (the project gold). Unset ⇒ collect refuses (honest).
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stall")

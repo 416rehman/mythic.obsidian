@@ -3,14 +3,15 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
+#include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicRegionalPressureRules.generated.h"
 
 struct FMythicPressureKey {
-    FIntPoint Cell = FIntPoint::ZeroValue;
+    FMythicCellCoord Cell;
     FGameplayTag Channel;
 
     FMythicPressureKey() = default;
-    FMythicPressureKey(const FIntPoint &InCell, const FGameplayTag &InChannel) : Cell(InCell), Channel(InChannel) {}
+    FMythicPressureKey(const FMythicCellCoord &InCell, const FGameplayTag &InChannel) : Cell(InCell), Channel(InChannel) {}
 
     bool operator==(const FMythicPressureKey &Other) const { return Cell == Other.Cell && Channel == Other.Channel; }
 
@@ -36,9 +37,9 @@ struct MYTHIC_API FMythicRegionalPressureConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float DecayPerSecond = 0.005f;
 
-    /** Cell edge (cm) for the fallback spatial quantizer when no territory grid is available. */
+    /** Cell edge (cm) for the fallback spatial quantizer when no territory grid is available, at least 1000 cm and a whole multiple of the territory cell size. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "1000.0"))
-    float FallbackCellSizeCm = 12800.0f;
+    float FallbackCellSizeCm = 12000.0f;
 
     // ── Farm channel (Pressure.Farm) ──
     /** Pressure a MATURE plot emits per second (a lone plot crosses the default threshold in ~25 min of ripeness). */
@@ -132,8 +133,8 @@ struct FMythicRegionalPressureRules {
         return FMath::Clamp(Base + Extra, Base, Max);
     }
 
-    static FIntPoint QuantizeToCell(const FVector &WorldLocation, float CellSizeCm) {
+    static FMythicCellCoord QuantizeToCell(const FVector &WorldLocation, float CellSizeCm) {
         const float Size = FMath::Max(1.0f, CellSizeCm);
-        return FIntPoint(FMath::FloorToInt(WorldLocation.X / Size), FMath::FloorToInt(WorldLocation.Y / Size));
+        return FMythicCellCoord(FMath::FloorToInt(WorldLocation.X / Size), FMath::FloorToInt(WorldLocation.Y / Size));
     }
 };

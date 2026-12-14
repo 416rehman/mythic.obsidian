@@ -12,6 +12,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -148,12 +149,7 @@ void CollectDefenseWitnesses(UWorld &World, UMythicFactionDatabase &FactionDB, c
             continue;
         }
 
-        const auto *Brain = Witness->FindComponentByClass<UMythicCognitiveBrainComponent>();
-        FMythicFactionId Faction = Brain ? Brain->GetFaction() : FMythicFactionId{};
-        if (!Faction.IsValid() && Witness->GetNPCDataRef().Faction.IsValid()) {
-            FMythicFactionData FactionData;
-            FactionDB.FindFactionByTag(Witness->GetNPCDataRef().Faction, FactionData, &Faction);
-        }
+        const FMythicFactionId Faction = MythicCurrency::ResolveActorFaction(Witness, &FactionDB);
         if (Faction != Pending.DefenseFaction) {
             continue;
         }
@@ -204,9 +200,9 @@ void CollectViolenceReports(UWorld &World, UMythicFactionDatabase &FactionDB,
 
         EMythicMoralSeverity Severity = EMythicMoralSeverity::Condemn;
         if (!bAssault) {
-            const auto *Brain = Witness.FindComponentByClass<UMythicCognitiveBrainComponent>();
-            const FMythicFactionId WitnessFaction = Brain && Brain->GetFaction().IsValid()
-                ? Brain->GetFaction() : Crime.ViolatedFaction;
+            const FMythicFactionId ResolvedWitnessFaction = MythicCurrency::ResolveActorFaction(&Witness, &FactionDB);
+            const FMythicFactionId WitnessFaction = ResolvedWitnessFaction.IsValid()
+                ? ResolvedWitnessFaction : Crime.ViolatedFaction;
             FMythicFactionMoralProfile Profile;
             if (!FactionDB.GetFactionMoralProfile(WitnessFaction, Profile)) {
                 continue;

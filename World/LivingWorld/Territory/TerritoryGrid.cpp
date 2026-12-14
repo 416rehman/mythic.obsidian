@@ -35,6 +35,10 @@ auto HostilityOf(const UMythicTerritoryGrid &Grid) {
 
 EDataValidationResult UMythicTerritoryGridSettings::IsDataValid(FDataValidationContext &Context) const {
     EDataValidationResult Result = CombineDataValidationResults(Super::IsDataValid(Context), EDataValidationResult::Valid);
+    if (!FMath::IsFinite(CellWorldSize) || CellWorldSize <= 0.0f) {
+        Context.AddError(LOCTEXT("InvalidTerritoryCellSize", "Territory Cell World Size must be finite and positive."));
+        Result = EDataValidationResult::Invalid;
+    }
     if (!DangerTiers.AreBandsAscending()) {
         Context.AddError(LOCTEXT("DangerTiersNotAscending",
             "Danger tier distances must be above zero and rise from Low to Moderate to High to Extreme."));
@@ -387,6 +391,9 @@ FMythicFactionId UMythicTerritoryGrid::GetSimulatedDominantFaction(const FMythic
 }
 
 FMythicCellCoord UMythicTerritoryGrid::WorldToCell(const FVector &WorldPosition) const {
+    if (CellWorldSize <= 0.0f || Width <= 0 || Height <= 0) {
+        return FMythicCellCoord(0, 0);
+    }
     const float LocalX = static_cast<float>(WorldPosition.X) - static_cast<float>(WorldOrigin.X);
     const float LocalY = static_cast<float>(WorldPosition.Y) - static_cast<float>(WorldOrigin.Y);
 

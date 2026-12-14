@@ -164,8 +164,9 @@ void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handl
             Schedule->HomeCell.X, Schedule->HomeCell.Y, Schedule->WorkCell.X, Schedule->WorkCell.Y));
     }
     if (const auto* Psy = Fragment<FMythicPsychodynamicFragment>(Mass, Handle)) {
-        AddLine(Text, FString::Printf(TEXT("Pressure | despaired %s | last event %.1fs | fight target Mass index %d"),
-            YesNo(Psy->bDespaired), Psy->LastEventTime, Psy->FightTargetEntity));
+        AddLine(Text, FString::Printf(TEXT("Pressure | despaired %s | last event %.1fs | fight target %s"),
+            YesNo(Psy->bDespaired), Psy->LastEventTime,
+            Psy->FightTargetEntity.IsSet() ? *Psy->FightTargetEntity.DebugGetDescription() : TEXT("none")));
         for (int32 Channel = 0; Channel < PressureChannelCount; ++Channel) {
             AddLine(Text, FString::Printf(TEXT("  %s %.2f"), *EnumLabel(static_cast<EMythicPressureChannel>(Channel)), Psy->Pressure[Channel]));
         }

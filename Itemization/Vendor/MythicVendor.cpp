@@ -31,20 +31,6 @@
 #include "Settings/MythicDeveloperSettings.h"
 
 namespace {
-    EMythicResourceType ResourceTypeForAxis(EMythicEconomyAxis Axis) {
-        switch (Axis) {
-        case EMythicEconomyAxis::Materials:
-            return EMythicResourceType::Materials;
-        case EMythicEconomyAxis::Arms:
-            return EMythicResourceType::Arms;
-        case EMythicEconomyAxis::Wealth:
-            return EMythicResourceType::Wealth;
-        case EMythicEconomyAxis::Food:
-        default:
-            return EMythicResourceType::Food;
-        }
-    }
-
     int32 SumPlayerCurrency(AMythicPlayerController *Player) {
         return Player ? Player->GetCarriedCurrency() : 0;
     }
@@ -252,8 +238,8 @@ float AMythicVendor::ResolveScarcityMultiplier(const UItemDefinition *Def) const
     }
     FGameplayTagContainer TypeTags;
     TypeTags.AddTag(Def->ItemType);
-    const EMythicEconomyAxis Axis = FMythicEconomyPricing::AxisForItem(TypeTags, ItemAxisMap);
-    if (Axis == EMythicEconomyAxis::None) {
+    const TOptional<EMythicResourceType> Resource = FMythicEconomyPricing::ResourceForItem(TypeTags, ItemAxisMap);
+    if (!Resource.IsSet()) {
         return 1.0f;
     }
 
@@ -266,9 +252,8 @@ float AMythicVendor::ResolveScarcityMultiplier(const UItemDefinition *Def) const
     if (!FDB->GetFaction(VendorFaction, FData) || !FData.bHasEconomy) {
         return 1.0f;
     }
-    const EMythicResourceType Res = ResourceTypeForAxis(Axis);
     return FMythicEconomyPricing::ComputeScarcityMultiplier(
-        FData.Reserves.GetResource(Res), FData.Demand.GetResource(Res), FData.Prices.GetResource(Res), Axis, EconomyParams);
+        FData.Reserves.GetResource(*Resource), FData.Demand.GetResource(*Resource), FData.Prices.GetResource(*Resource), *Resource, EconomyParams);
 }
 
 float AMythicVendor::GetDecayedSellPressureUnits(const FGameplayTag &TypeTag) const {

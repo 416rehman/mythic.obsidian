@@ -11,7 +11,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicEconomyScarcityMultiplierTest::RunTest(const FString &Parameters) {
     using P = FMythicEconomyPricing;
-    using Axis = EMythicEconomyAxis;
+    using Axis = EMythicResourceType;
 
     FMythicEconomyPricingParams Params;
     Params.Elasticity = 0.1f;
@@ -38,7 +38,7 @@ bool FMythicEconomyScarcityMultiplierTest::RunTest(const FString &Parameters) {
     Inert.Elasticity = 0.0f;
     TestEqual(TEXT("Elasticity 0 -> exactly 1.0"), P::ComputeScarcityMultiplier(-500.0f, 999.0f, 50.0f, Axis::Food, Inert), 1.0f);
 
-    TestEqual(TEXT("Axis None -> 1.0"), P::ComputeScarcityMultiplier(-500.0f, 999.0f, 50.0f, Axis::None, Params), 1.0f);
+    TestEqual(TEXT("Axis COUNT -> 1.0"), P::ComputeScarcityMultiplier(-500.0f, 999.0f, 50.0f, Axis::COUNT, Params), 1.0f);
 
     TestEqual(TEXT("no market signal -> 1.0"), P::ComputeScarcityMultiplier(300.0f, 0.0f, 0.0f, Axis::Food, Params), 1.0f);
 
@@ -91,7 +91,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicEconomyAxisForItemTest::RunTest(const FString &Parameters) {
     using P = FMythicEconomyPricing;
-    using Axis = EMythicEconomyAxis;
+    using Axis = EMythicResourceType;
 
     TMap<FGameplayTag, Axis> Map;
     Map.Add(ITEMIZATION_TYPE_CONSUMABLE_FOOD.GetTag(), Axis::Food);
@@ -101,20 +101,20 @@ bool FMythicEconomyAxisForItemTest::RunTest(const FString &Parameters) {
 
     FGameplayTagContainer FoodTags;
     FoodTags.AddTag(ITEMIZATION_TYPE_CONSUMABLE_FOOD.GetTag());
-    TestEqual(TEXT("food type tag -> Food"), P::AxisForItem(FoodTags, Map), Axis::Food);
+    TestEqual(TEXT("food type tag -> Food"), P::ResourceForItem(FoodTags, Map).Get(Axis::COUNT), Axis::Food);
 
     FGameplayTagContainer OreTags;
     OreTags.AddTag(ITEMIZATION_TYPE_MINING_ORE.GetTag());
-    TestEqual(TEXT("ore (child of Mining) -> Materials"), P::AxisForItem(OreTags, Map), Axis::Materials);
+    TestEqual(TEXT("ore (child of Mining) -> Materials"), P::ResourceForItem(OreTags, Map).Get(Axis::COUNT), Axis::Materials);
 
     FGameplayTagContainer UnmappedTags;
     UnmappedTags.AddTag(ITEMIZATION_TYPE_LEARNING_TOME.GetTag());
-    TestEqual(TEXT("unmapped type -> None"), P::AxisForItem(UnmappedTags, Map), Axis::None);
+    TestFalse(TEXT("unmapped type -> unset"), P::ResourceForItem(UnmappedTags, Map).IsSet());
 
     FGameplayTagContainer Empty;
-    TestEqual(TEXT("empty container -> None"), P::AxisForItem(Empty, Map), Axis::None);
+    TestFalse(TEXT("empty container -> unset"), P::ResourceForItem(Empty, Map).IsSet());
     TMap<FGameplayTag, Axis> EmptyMap;
-    TestEqual(TEXT("empty map -> None"), P::AxisForItem(FoodTags, EmptyMap), Axis::None);
+    TestFalse(TEXT("empty map -> unset"), P::ResourceForItem(FoodTags, EmptyMap).IsSet());
 
     return true;
 }

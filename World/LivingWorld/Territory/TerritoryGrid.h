@@ -40,9 +40,9 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "16", ClampMax = "1024"))
     int32 GridHeight = 128;
 
-    /** World-space size of each cell in centimeters */
+    /** World-space size of each base grid cell in centimeters, at least 100. Derived grids must be whole multiples of this size. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "100.0"))
-    float CellWorldSize = 5000.0f;
+    float CellWorldSize = 1000.0f;
 
     /** World-space origin offset (bottom-left corner of grid in world coordinates) */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
@@ -230,7 +230,7 @@ public:
 private:
     int32 Width = 0;
     int32 Height = 0;
-    float CellWorldSize = 5000.0f;
+    float CellWorldSize = 0.0f;
     FVector2D WorldOrigin = FVector2D::ZeroVector;
     float InfluenceBleedRate = 0.05f;
     float MinControlThreshold = 0.1f;

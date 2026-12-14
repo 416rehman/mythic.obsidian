@@ -132,7 +132,7 @@ void UMythicTradeLedgerSubsystem::EmitRumorBeat(double NowSeconds) {
         if (NowSeconds - LastRumorBeatSeconds[AxisOrd] < Cooldown) {
             continue;
         }
-        const EMythicResourceType Axis = static_cast<EMythicResourceType>(AxisOrd);
+        const EMythicResourceType Axis = MythicResources::All[AxisOrd];
         int32 FromIdx = INDEX_NONE, ToIdx = INDEX_NONE;
         float Differential = 0.0f;
         if (!MythicTradeLedger::FindBestArbitrage(Entries, Axis, FromIdx, ToIdx, Differential) ||
@@ -199,7 +199,7 @@ bool UMythicTradeLedgerSubsystem::GetLedgerViewForPlayer(int32 SettlementId, AMy
     OutView.bLive = false;
     OutView.Staleness = Staleness;
     for (int32 AxisOrd = 0; AxisOrd < ResourceTypeCount; ++AxisOrd) {
-        const EMythicResourceType Axis = static_cast<EMythicResourceType>(AxisOrd);
+        const EMythicResourceType Axis = MythicResources::All[AxisOrd];
         OutView.Prices.GetResourceMutable(Axis) =
             MythicTradeLedger::QuantizeStalePrice(Rumor->Prices.GetResource(Axis), Staleness);
     }

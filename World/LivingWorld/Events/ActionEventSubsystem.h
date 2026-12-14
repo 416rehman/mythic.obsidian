@@ -113,5 +113,9 @@ private:
 
     /** Credits the perpetrator's deed counter for this action, when the perpetrator is a player and a row maps it. */
     void RecordDeed(const AActor *Perpetrator, const FGameplayTag &ActionTag) const;
+
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicOneFactionAnswerTest;
+#endif
 };
 

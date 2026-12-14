@@ -58,8 +58,12 @@ bool UMythicSessionPartySubsystem::IsReadyController(const AMythicPlayerControll
     const FString& Key=Player->GetPersistentCharacterId();
     if (Key.IsEmpty() || Key.Len()>256 || Key.StartsWith(TEXT("session:"),ESearchCase::CaseSensitive)
         || Player->GetCanonicalPlayerKey()!=Key || Player->GetPlayerController()!=Controller) return false;
+    const FMythicEntityId PlayerEntityId = Player->GetPersistentEntityId();
     const auto* Registry=GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>();
-    if (!Registry || Registry->GetPlayerStateForKey(Key)!=Player || Registry->GetPlayerControllerForKey(Key)!=Controller) return false;
+    if (!Registry || Registry->GetPlayerStateForEntity(PlayerEntityId)!=Player
+        || Registry->GetPlayerControllerForEntity(PlayerEntityId)!=Controller
+        || Registry->GetPlayerStateForKey(Key)!=Player
+        || Registry->GetPlayerControllerForKey(Key)!=Controller) return false;
     int32 MatchingKey=0; bool bExactJoined=false;
     for (const auto& Entry:Joined) if (Entry.Controller.IsValid() && Entry.Player.IsValid()) {
         bExactJoined |= Entry.Controller.Get()==Controller && Entry.Player.Get()==Player;

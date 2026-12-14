@@ -12,6 +12,7 @@
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
@@ -176,11 +177,12 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
         if (!Row) return;
     }
 
-    const auto *SourceBrain = Source ? Source->FindComponentByClass<UMythicCognitiveBrainComponent>() : nullptr;
     const auto *VictimBrain = Victim.FindComponentByClass<UMythicCognitiveBrainComponent>();
+    const auto *Living = LivingWorld.Get();
+    const auto *FactionDB = Living ? Living->GetFactionDatabase() : nullptr;
     Row->Subject = Row->Key.Victim.Group ? Participant(&Victim).Id : Row->Key.Victim.Id;
-    Row->SourceFaction = SourceBrain ? SourceBrain->GetFaction() : FMythicFactionId{};
-    Row->TargetFaction = VictimBrain ? VictimBrain->GetFaction() : FMythicFactionId{};
+    Row->SourceFaction = MythicCurrency::ResolveActorFaction(Source, FactionDB);
+    Row->TargetFaction = MythicCurrency::ResolveActorFaction(&Victim, FactionDB);
     ++Row->Hits;
     Row->Damage += HealthLost;
     Row->ActionCategory = ActionCategory;
@@ -215,7 +217,6 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     auto &Review = Reviews.FindOrAdd(Id);
     const FGameplayTag Role = VictimBrain ? VictimBrain->GetRole() : FGameplayTag{};
     const auto *Asc = Npc->GetAbilitySystemComponent();
-    const auto *Living = LivingWorld.Get();
     const bool bExempt = (Asc && Asc->HasMatchingGameplayTag(AI_KIND_CREATURE))
         || IsOutlawTarget(Row->TargetFaction, Role, Living);
     const auto Grade = ClassifyNpcViolence(bExempt, Review.bNpcInitiated);

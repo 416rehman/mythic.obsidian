@@ -32,6 +32,7 @@
 #include "Itemization/Storage/MythicStorageContainer.h"
 #include "World/Death/MythicCorpse.h"
 #include "World/Ownership/MythicOwnership.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Trading/MythicPlayerStall.h"
 #include "Itemization/Vendor/MythicVendor.h"
 #include "Itemization/Inventory/MythicTrade.h"
@@ -1993,17 +1994,8 @@ void AMythicPlayerController::RecordVendorAcquaintance(const AMythicVendor *Vend
         return;
     }
 
-    FGameplayTag VendorFactionTag;
-    if (const UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
-        if (const UMythicFactionDatabase *FactionDB = LW->GetFactionDatabase()) {
-            FMythicFactionData FactionData;
-            if (FactionDB->GetFaction(Vendor->GetVendorFaction(), FactionData)) {
-                VendorFactionTag = FactionData.FactionTag;
-            }
-        }
-    }
-
-    Acquaintance->ServerRecordInteraction(GetTypeHash(Vendor->GetFName()), VendorFactionTag, EMythicNpcInteraction::Traded);
+    const FGameplayTag VendorFactionTag = MythicCurrency::ResolveActorFactionTag(Vendor);
+    Acquaintance->ServerRecordInteractionForActor(Vendor, VendorFactionTag, EMythicNpcInteraction::Traded);
 }
 
 bool AMythicPlayerController::ServerVendorRepair_Validate(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex) {
@@ -3032,7 +3024,7 @@ void AMythicPlayerController::ServerRecruitNpc_Implementation(AMythicNPCCharacte
             const UMythicFactionStandingComponent *Faction = PS->GetFactionStanding();
             const UMythicFactionDatabase *FactionDB = LWS ? LWS->GetFactionDatabase() : nullptr;
             if (Faction && FactionDB) {
-                Standing = Faction->GetStanding(FactionDB->FindFactionId(NPC->GetNPCDataRef().Faction));
+                Standing = Faction->GetStanding(MythicCurrency::ResolveActorFaction(NPC, FactionDB));
             }
         }
 

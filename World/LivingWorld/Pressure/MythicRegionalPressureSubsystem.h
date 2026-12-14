@@ -60,7 +60,7 @@ private:
     };
 
     struct FPendingFarmRaid {
-        FIntPoint Cell = FIntPoint::ZeroValue;
+        FMythicCellCoord Cell;
         FVector Center = FVector::ZeroVector;
         double DueTime = 0.0;
         float PressureAtTelegraph = 0.0f;
@@ -69,7 +69,7 @@ private:
     void UpdateCheckTimer();
     void HandleCheck();
 
-    void EvaluateFarmCell(const FIntPoint &Cell, const FVector &Center, double Now);
+    void EvaluateFarmCell(const FMythicCellCoord &Cell, const FVector &Center, double Now);
     void ProcessDueRaids(double Now);
     bool DispatchFarmRaid(const FPendingFarmRaid &Raid);
     void SubmitFarmChronicle(const FVector &NearLocation, bool bDispatched) const;
@@ -77,14 +77,14 @@ private:
     bool IsAuthority() const;
     double Now() const;
     bool IsPacingRestPhase() const;
-    FIntPoint CellOf(const FVector &Location) const;
+    FMythicCellCoord CellOf(const FVector &Location) const;
     APawn *NearestPlayerPawn(const FVector &Location, float MaxRadius) const;
 
     TArray<FRatedSource> Sources;
     TMap<FMythicPressureKey, FMythicPressureCellState> Cells;
-    TMap<FIntPoint, FMythicPressureCellState> HabituationByCell;
+    TMap<FMythicCellCoord, FMythicPressureCellState> HabituationByCell;
     TArray<FPendingFarmRaid> PendingRaids;
-    TMap<FIntPoint, double> LastRaidTimeByCell;
+    TMap<FMythicCellCoord, double> LastRaidTimeByCell;
     uint64 CheckCadenceHandle = 0;
 
     FMythicRegionalPressureConfig Config;

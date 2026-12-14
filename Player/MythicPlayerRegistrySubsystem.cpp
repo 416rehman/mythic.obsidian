@@ -48,6 +48,12 @@ void UMythicPlayerRegistrySubsystem::PreDeinitialize() {
         Registry->OnPresentationUnregistered.RemoveAll(this);
     }
     PlayerEntities.Reset();
+    RegisteredPlayerStates.Reset();
+    RegisteredPlayerControllers.Reset();
+    RegisteredPawns.Reset();
+    ObjectToKeyMap.Reset();
+    RegisteredByEntityId.Reset();
+    ObjectToEntityIdMap.Reset();
     Super::PreDeinitialize();
 }
 
@@ -204,6 +210,47 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayer(const FString &CanonicalKey,
         ObjectToKeyMap.Add(FObjectKey(Pawn), CanonicalKey);
         OnPawnAvailable.Broadcast(CanonicalKey, Pawn);
     }
+
+    if (PlayerState && PlayerState->GetPersistentEntityId().IsValid()) {
+        RegisterPlayerEntityIdentity(PlayerState->GetPersistentEntityId(), PlayerState, PlayerController);
+    }
+}
+
+void UMythicPlayerRegistrySubsystem::RegisterPlayerEntityIdentity(const FMythicEntityId &EntityId, AMythicPlayerState *PlayerState, AMythicPlayerController *PlayerController) {
+    if (!EntityId.IsValid()) {
+        return;
+    }
+
+    UnregisterPlayerEntityIdentity(EntityId);
+
+    auto UnregisterPriorEntity = [this](const UObject *Obj) {
+        if (Obj) {
+            if (const FMythicEntityId *Prior = ObjectToEntityIdMap.Find(FObjectKey(Obj))) {
+                UnregisterPlayerEntityIdentity(*Prior);
+            }
+        }
+    };
+    UnregisterPriorEntity(PlayerState);
+    UnregisterPriorEntity(PlayerController);
+    APawn *Pawn = PlayerState ? PlayerState->GetPawn() : nullptr;
+    UnregisterPriorEntity(Pawn);
+
+    FRegisteredPlayer Entry;
+    Entry.PlayerState = PlayerState;
+    Entry.PlayerController = PlayerController;
+    Entry.Pawn = Pawn;
+    RegisteredByEntityId.Add(EntityId, Entry);
+
+    if (PlayerState) {
+        ObjectToEntityIdMap.Add(FObjectKey(PlayerState), EntityId);
+    }
+    if (PlayerController) {
+        ObjectToEntityIdMap.Add(FObjectKey(PlayerController), EntityId);
+    }
+    if (Pawn) {
+        ObjectToEntityIdMap.Add(FObjectKey(Pawn), EntityId);
+        OnPlayerEntityPawnAvailable.Broadcast(EntityId, Pawn);
+    }
 }
 
 void UMythicPlayerRegistrySubsystem::UnregisterPlayer(const FString &CanonicalKey) {
@@ -211,25 +258,49 @@ void UMythicPlayerRegistrySubsystem::UnregisterPlayer(const FString &CanonicalKe
         return;
     }
 
-    if (const TWeakObjectPtr<AMythicPlayerState> *FoundPS = RegisteredPlayerStates.Find(CanonicalKey)) {
-        if (AMythicPlayerState *PS = FoundPS->Get()) {
-            ObjectToKeyMap.Remove(FObjectKey(PS));
+    FMythicEntityId LinkedEntityId;
+    auto UnlinkKeyedObject = [this, &LinkedEntityId, &CanonicalKey](const auto &Map) {
+        if (const auto *Found = Map.Find(CanonicalKey)) {
+            if (UObject *Obj = Found->Get()) {
+                ObjectToKeyMap.Remove(FObjectKey(Obj));
+                if (!LinkedEntityId.IsValid()) {
+                    if (const FMythicEntityId *FoundEntity = ObjectToEntityIdMap.Find(FObjectKey(Obj))) {
+                        LinkedEntityId = *FoundEntity;
+                    }
+                }
+            }
         }
-    }
-    if (const TWeakObjectPtr<AMythicPlayerController> *FoundPC = RegisteredPlayerControllers.Find(CanonicalKey)) {
-        if (AMythicPlayerController *PC = FoundPC->Get()) {
-            ObjectToKeyMap.Remove(FObjectKey(PC));
-        }
-    }
-    if (const TWeakObjectPtr<APawn> *FoundPawn = RegisteredPawns.Find(CanonicalKey)) {
-        if (APawn *Pawn = FoundPawn->Get()) {
-            ObjectToKeyMap.Remove(FObjectKey(Pawn));
-        }
-    }
+    };
+    UnlinkKeyedObject(RegisteredPlayerStates);
+    UnlinkKeyedObject(RegisteredPlayerControllers);
+    UnlinkKeyedObject(RegisteredPawns);
 
     RegisteredPlayerStates.Remove(CanonicalKey);
     RegisteredPlayerControllers.Remove(CanonicalKey);
     RegisteredPawns.Remove(CanonicalKey);
+    if (LinkedEntityId.IsValid()) {
+        UnregisterPlayerEntityIdentity(LinkedEntityId);
+    }
+}
+
+void UMythicPlayerRegistrySubsystem::UnregisterPlayerEntityIdentity(const FMythicEntityId &EntityId) {
+    if (!EntityId.IsValid()) {
+        return;
+    }
+
+    FRegisteredPlayer Removed;
+    if (!RegisteredByEntityId.RemoveAndCopyValue(EntityId, Removed)) {
+        return;
+    }
+    if (const AMythicPlayerState *PS = Removed.PlayerState.Get()) {
+        ObjectToEntityIdMap.Remove(FObjectKey(PS));
+    }
+    if (const AMythicPlayerController *PC = Removed.PlayerController.Get()) {
+        ObjectToEntityIdMap.Remove(FObjectKey(PC));
+    }
+    if (const APawn *Pawn = Removed.Pawn.Get()) {
+        ObjectToEntityIdMap.Remove(FObjectKey(Pawn));
+    }
 }
 
 void UMythicPlayerRegistrySubsystem::UnregisterObject(UObject *PlayerObject) {
@@ -240,6 +311,10 @@ void UMythicPlayerRegistrySubsystem::UnregisterObject(UObject *PlayerObject) {
     FString Key;
     if (GetKeyForObject(PlayerObject, Key)) {
         UnregisterPlayer(Key);
+    }
+    const FMythicEntityId EntityId = FindEntityIdForObject(PlayerObject);
+    if (EntityId.IsValid()) {
+        UnregisterPlayerEntityIdentity(EntityId);
     }
 }
 
@@ -264,6 +339,27 @@ APawn *UMythicPlayerRegistrySubsystem::GetPawnForKey(const FString &CanonicalKey
     return nullptr;
 }
 
+AMythicPlayerState *UMythicPlayerRegistrySubsystem::GetPlayerStateForEntity(const FMythicEntityId &EntityId) const {
+    if (const FRegisteredPlayer *Found = EntityId.IsValid() ? RegisteredByEntityId.Find(EntityId) : nullptr) {
+        return Found->PlayerState.Get();
+    }
+    return nullptr;
+}
+
+AMythicPlayerController *UMythicPlayerRegistrySubsystem::GetPlayerControllerForEntity(const FMythicEntityId &EntityId) const {
+    if (const FRegisteredPlayer *Found = EntityId.IsValid() ? RegisteredByEntityId.Find(EntityId) : nullptr) {
+        return Found->PlayerController.Get();
+    }
+    return nullptr;
+}
+
+APawn *UMythicPlayerRegistrySubsystem::GetPawnForEntity(const FMythicEntityId &EntityId) const {
+    if (const FRegisteredPlayer *Found = EntityId.IsValid() ? RegisteredByEntityId.Find(EntityId) : nullptr) {
+        return Found->Pawn.Get();
+    }
+    return nullptr;
+}
+
 const FString *UMythicPlayerRegistrySubsystem::FindKeyForObject(const UObject *PlayerObject) const {
     return PlayerObject ? ObjectToKeyMap.Find(FObjectKey(PlayerObject)) : nullptr;
 }
@@ -274,6 +370,13 @@ bool UMythicPlayerRegistrySubsystem::GetKeyForObject(UObject *PlayerObject, FStr
         return true;
     }
     return false;
+}
+
+FMythicEntityId UMythicPlayerRegistrySubsystem::FindEntityIdForObject(const UObject *PlayerObject) const {
+    if (const FMythicEntityId *Found = PlayerObject ? ObjectToEntityIdMap.Find(FObjectKey(PlayerObject)) : nullptr) {
+        return *Found;
+    }
+    return {};
 }
 
 AMythicPlayerState* UMythicPlayerRegistrySubsystem::ResolveRegisteredKey(const TMap<FString, TWeakObjectPtr<AMythicPlayerState>>& Map, const FString& Key) {
@@ -287,4 +390,12 @@ AMythicPlayerState* UMythicPlayerRegistrySubsystem::ResolveRegisteredKey(const T
     }
 
     return Found->Get();
+}
+
+AMythicPlayerState *UMythicPlayerRegistrySubsystem::ResolveRegisteredEntity(const TMap<FMythicEntityId, TWeakObjectPtr<AMythicPlayerState>> &Map, const FMythicEntityId &EntityId) {
+    if (!EntityId.IsValid()) {
+        return nullptr;
+    }
+    const TWeakObjectPtr<AMythicPlayerState> *Found = Map.Find(EntityId);
+    return (Found && Found->IsValid()) ? Found->Get() : nullptr;
 }

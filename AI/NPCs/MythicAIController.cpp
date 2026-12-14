@@ -23,6 +23,7 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
@@ -1052,20 +1053,10 @@ UAbilitySystemComponent *AMythicAIController::GetAbilitySystemComponent() const 
 
 ETeamAttitude::Type AMythicAIController::GetTeamAttitudeTowards(const AActor &Other) const {
     APawn *MyPawn = GetPawn();
-    UMythicCognitiveBrainComponent *MyBrain = MyPawn ? MyPawn->FindComponentByClass<UMythicCognitiveBrainComponent>() : nullptr;
-    if (!MyBrain) {
-        return ETeamAttitude::Neutral;
-    }
-    const FMythicFactionId MyFaction = MyBrain->GetFaction();
-    if (!MyFaction.IsValid()) {
-        return ETeamAttitude::Neutral;
-    }
-
-    const UMythicFactionDatabase *FactionDB = nullptr;
-    if (const UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
-        FactionDB = LW->GetFactionDatabase();
-    }
-    if (!FactionDB) {
+    const UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
+    const UMythicFactionDatabase *FactionDB = LW ? LW->GetFactionDatabase() : nullptr;
+    const FMythicFactionId MyFaction = MythicCurrency::ResolveActorFaction(MyPawn, FactionDB);
+    if (!MyFaction.IsValid() || !FactionDB) {
         return ETeamAttitude::Neutral;
     }
 
@@ -1075,8 +1066,7 @@ ETeamAttitude::Type AMythicAIController::GetTeamAttitudeTowards(const AActor &Ot
             OtherActor = OtherController->GetPawn();
         }
     }
-    UMythicCognitiveBrainComponent *OtherBrain = OtherActor ? OtherActor->FindComponentByClass<UMythicCognitiveBrainComponent>() : nullptr;
-    const FMythicFactionId OtherFaction = OtherBrain ? OtherBrain->GetFaction() : FMythicFactionId();
+    const FMythicFactionId OtherFaction = MythicCurrency::ResolveActorFaction(OtherActor, FactionDB);
 
     if (OtherFaction.IsValid()) {
         if (OtherFaction == MyFaction) {

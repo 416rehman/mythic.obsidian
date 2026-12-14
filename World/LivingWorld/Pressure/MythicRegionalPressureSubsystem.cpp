@@ -58,13 +58,12 @@ double UMythicRegionalPressureSubsystem::Now() const {
     return World ? UMythicClockSubsystem::Now(*World) : 0.0;
 }
 
-FIntPoint UMythicRegionalPressureSubsystem::CellOf(const FVector &Location) const {
+FMythicCellCoord UMythicRegionalPressureSubsystem::CellOf(const FVector &Location) const {
     const UWorld *World = GetWorld();
     UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
     if (LWS && LWS->IsSystemActive()) {
         if (UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
-            const FMythicCellCoord Coord = Grid->WorldToCell(Location);
-            return FIntPoint(Coord.X, Coord.Y);
+            return Grid->WorldToCell(Location);
         }
     }
     return FMythicRegionalPressureRules::QuantizeToCell(Location, Config.FallbackCellSizeCm);
@@ -234,7 +233,7 @@ void UMythicRegionalPressureSubsystem::HandleCheck() {
         FVector Sum = FVector::ZeroVector;
         int32 Count = 0;
     };
-    TMap<FIntPoint, FCluster> FarmClusters;
+    TMap<FMythicCellCoord, FCluster> FarmClusters;
 
     bool bAnyDead = false;
     for (FRatedSource &Source : Sources) {
@@ -246,7 +245,7 @@ void UMythicRegionalPressureSubsystem::HandleCheck() {
         const float Dt = static_cast<float>(FMath::Max(0.0, CurrentTime - Source.LastAccrueTime));
         Source.LastAccrueTime = CurrentTime;
         const FVector Location = Actor->GetActorLocation();
-        const FIntPoint Cell = CellOf(Location);
+        const FMythicCellCoord Cell = CellOf(Location);
         if (Source.RatePerSecond > 0.0f && Dt > 0.0f) {
             FMythicPressureCellState &State = Cells.FindOrAdd(FMythicPressureKey(Cell, Source.Channel));
             FMythicRegionalPressureRules::Accumulate(State, Source.RatePerSecond * Dt, CurrentTime, Config.DecayPerSecond);
@@ -264,7 +263,7 @@ void UMythicRegionalPressureSubsystem::HandleCheck() {
     ProcessDueRaids(CurrentTime);
 
     if (UMythicDirectorSettings::Get().bEnableFarmRaids) {
-        for (const TPair<FIntPoint, FCluster> &Pair : FarmClusters) {
+        for (const TPair<FMythicCellCoord, FCluster> &Pair : FarmClusters) {
             EvaluateFarmCell(Pair.Key, Pair.Value.Sum / FMath::Max(1, Pair.Value.Count), CurrentTime);
         }
     }
@@ -278,7 +277,7 @@ void UMythicRegionalPressureSubsystem::HandleCheck() {
 }
 
 
-void UMythicRegionalPressureSubsystem::EvaluateFarmCell(const FIntPoint &Cell, const FVector &Center, double CurrentTime) {
+void UMythicRegionalPressureSubsystem::EvaluateFarmCell(const FMythicCellCoord &Cell, const FVector &Center, double CurrentTime) {
     const auto &RaidPolicy = UMythicDirectorSettings::Get().FarmRaids;
     for (const FPendingFarmRaid &Pending : PendingRaids) {
         if (Pending.Cell == Cell) {

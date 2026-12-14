@@ -35,6 +35,7 @@
 #include "Player/MythicFactionStandingComponent.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Death/MythicCorpse.h"
 #include "World/Death/MythicCemeterySubsystem.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
@@ -119,10 +120,10 @@ bool FMythicDeathRecord::Publish(UMythicLivingWorldSubsystem &Living, const FMyt
 }
 
 void FMythicDeathRecord::FindVictim(AActor &Owner, const UMythicLivingWorldSubsystem *Living) {
+    VictimFaction = MythicCurrency::ResolveActorFaction(&Owner, Living ? Living->GetFactionDatabase() : nullptr);
     const auto *Brain = Owner.FindComponentByClass<UMythicCognitiveBrainComponent>();
     if (Brain) {
         Entity = Brain->GetSourceEntity();
-        VictimFaction = Brain->GetFaction();
         VictimRole = Brain->GetRole();
         Cell = Brain->GetHomeCell();
     }
@@ -211,13 +212,10 @@ void FMythicDeathRecord::NotifyMemory(AActor *Owner, const FMythicCorpseIdentity
     Record.SourceTier = Identity.SourceTier;
     Record.Significance = static_cast<float>(Identity.SourceTier);
     auto *KillerPC = Cast<AMythicPlayerController>(Controller);
-    uint32 KillerNameHash = 0;
-    if (KillerPS) {
-        KillerNameHash = GetTypeHash(KillerPS->GetCanonicalPlayerKey());
-    }
-    else if (Killer && Killer != Owner) {
-        KillerNameHash = GetTypeHash(Killer->GetFName());
-    }
+    const FMythicEntityId ResolvedKillerId = KillerId.IsValid() ? KillerId
+        : (KillerPS ? KillerPS->GetPersistentEntityId()
+                    : (Killer && Killer != Owner ? MythicCurrency::ResolveEntityId(Killer) : FMythicEntityId()));
+    const uint32 KillerNameHash = MythicCurrency::EntityKeyHash(ResolvedKillerId);
     Record.KillerNameHash = KillerNameHash;
 
     if (UMythicCemeterySubsystem *Cemetery = World->GetSubsystem<UMythicCemeterySubsystem>()) {
@@ -226,7 +224,12 @@ void FMythicDeathRecord::NotifyMemory(AActor *Owner, const FMythicCorpseIdentity
 
     if (KillerPS) {
         if (UMythicAcquaintanceComponent *Acquaintance = KillerPS->GetAcquaintanceComponent()) {
-            Acquaintance->ServerRecordInteraction(Record.SourceNameHash, Record.Faction, EMythicNpcInteraction::Killed);
+            if (Identity.SourceEntityId.IsValid()) {
+                Acquaintance->ServerRecordInteraction(Identity.SourceEntityId, Record.Faction, EMythicNpcInteraction::Killed);
+            }
+            else {
+                Acquaintance->ServerRecordInteraction(Record.SourceNameHash, Record.Faction, EMythicNpcInteraction::Killed);
+            }
         }
     }
 
@@ -238,8 +241,14 @@ void FMythicDeathRecord::NotifyMemory(AActor *Owner, const FMythicCorpseIdentity
             }
             if (UMythicDossierComponent *DossierComp = MythicPS->GetDossierComponent()) {
                 const bool bIsKiller = (MythicPS == KillerPS);
-                DossierComp->ServerRecordNpcDeath(Record.SourceNameHash, KillerNameHash, Record.DisplayName,
-                                                  Record.Faction, Record.RoleTag, bIsKiller);
+                if (Identity.SourceEntityId.IsValid()) {
+                    DossierComp->ServerRecordNpcDeath(Identity.SourceEntityId, KillerNameHash, Record.DisplayName,
+                                                      Record.Faction, Record.RoleTag, bIsKiller);
+                }
+                else {
+                    DossierComp->ServerRecordNpcDeath(Record.SourceNameHash, KillerNameHash, Record.DisplayName,
+                                                      Record.Faction, Record.RoleTag, bIsKiller);
+                }
             }
         }
     }
@@ -365,9 +374,10 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     static const FGameplayTag KindParent = AI_KIND_CREATURE.GetTag().RequestDirectParent();
     FGameplayTag EnemyTierTag;
     FMythicCorpseIdentity CorpseIdentity;
+    const FMythicEntityId ResolvedVictimId = VictimId.IsValid() ? VictimId : MythicCurrency::ResolveEntityId(Owner);
     CorpseIdentity.DeathIncidentId = IncidentId;
-    CorpseIdentity.SourceEntityId = VictimId;
-    CorpseIdentity.SourceNameHash = GetTypeHash(Owner->GetFName());
+    CorpseIdentity.SourceEntityId = ResolvedVictimId;
+    CorpseIdentity.SourceNameHash = MythicCurrency::EntityKeyHash(ResolvedVictimId);
     CorpseIdentity.RoleTag = VictimRole;
     KillContext.bCriticalKill = Life.bLethalCritical;
     KillContext.OverkillFraction = Life.LethalOverkillFraction;
@@ -384,6 +394,10 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
         if (!CorpseIdentity.SourceKind.IsValid() && Tag.MatchesTag(KindParent)) {
             CorpseIdentity.SourceKind = Tag;
         }
+    }
+
+    if (!CorpseIdentity.Faction.IsValid()) {
+        CorpseIdentity.Faction = MythicCurrency::ResolveActorFactionTag(Owner, LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr);
     }
 
     Life.CommitDeathState(Owner);
@@ -430,8 +444,8 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     }
 
     if (bKilledByOther && Actions) {
-        if (const auto *Brain = Source ? Source->FindComponentByClass<UMythicCognitiveBrainComponent>() : nullptr) {
-            KillAction.PerpFactionOverride = Brain->GetFaction();
+        if (Source) {
+            KillAction.PerpFactionOverride = MythicCurrency::ResolveActorFaction(Source, LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr);
         }
         if (bRecorded) Actions->ObserveViolence(KillAction);
         else Actions->SubmitAction(KillAction);

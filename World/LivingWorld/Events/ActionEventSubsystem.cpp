@@ -1,6 +1,7 @@
 
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "Settings/MythicClockSettings.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
@@ -667,13 +668,9 @@ FMythicCellCoord UMythicActionEventSubsystem::ResolveActorCell(const AActor *Act
 }
 
 FMythicFactionId UMythicActionEventSubsystem::ResolveActorFaction(const AActor *Actor) const {
-    if (!Actor) {
-        return FMythicFactionId();
-    }
-    if (UMythicCognitiveBrainComponent *Brain = Actor->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-        return Brain->GetFaction();
-    }
-    return FMythicFactionId();
+    const UMythicLivingWorldSubsystem *LivingWorld = LivingWorldSubsystem.Get();
+    const UMythicFactionDatabase *FactionDB = LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr;
+    return MythicCurrency::ResolveActorFaction(Actor, FactionDB);
 }
 
 void UMythicActionEventSubsystem::RecordDeed(const AActor *Perpetrator, const FGameplayTag &ActionTag) const {

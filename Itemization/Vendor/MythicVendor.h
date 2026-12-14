@@ -141,6 +141,7 @@ public:
     int32 GetBuybackPrice(int32 Index) const;
 
     const FMythicFactionId &GetVendorFaction() const { return VendorFaction; }
+    FGameplayTag GetVendorFactionTag() const { return VendorFactionTag; }
 
 public:
     /** Name shown at the top of the trade screen ("Village Trader"). Empty falls back to nothing on the UI. */
@@ -196,12 +197,9 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor|Economy")
     FMythicEconomyPricingParams EconomyParams;
 
-    // Maps an item's type tag (UItemDefinition::ItemType) to an economy axis. EMPTY (default) ⇒ every item is axis None ⇒
-    // scarcity pricing is inert. Keys may be specific tags (exact match) or parent tags (hierarchical match), e.g.
-    // "Itemization.Type.Consumable.Food" → Food, "Itemization.Type.Mining" → Materials, "Itemization.Type.Equipment.Weapon"
-    // → Arms, "Itemization.Type.Currency" → Wealth.
+    /** Maps each item type tag to a LivingWorld resource category for scarcity pricing; leave empty to disable scarcity modulation on this vendor. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor|Economy")
-    TMap<FGameplayTag, EMythicEconomyAxis> ItemAxisMap;
+    TMap<FGameplayTag, EMythicResourceType> ItemAxisMap;
 
     // Local sell-pressure: how much each unit a player DUMPS into this vendor decays that item type's buy-back rate toward
     // SellPressureFloorMult. 0 (default) ⇒ the feature is off (no accumulator effect, prices as before). A small value
@@ -286,6 +284,9 @@ protected:
     float ContrabandPremium = 1.25f;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicOneFactionAnswerTest;
+#endif
     void GrantTradingXp(AMythicPlayerController *Trader, int32 Coins);
 
     int32 ResolveTraderLevel(AMythicPlayerController *Trader) const;

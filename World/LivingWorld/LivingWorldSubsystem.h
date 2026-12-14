@@ -236,6 +236,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicWorldClockFixture;
     friend class FMythicPatrolAuthorizationClockTest;
+    friend class FMythicCombatTagDeadlineTest;
     friend struct FMythicWeatherFixture;
     friend struct FMythicDeathFixture;
 #endif

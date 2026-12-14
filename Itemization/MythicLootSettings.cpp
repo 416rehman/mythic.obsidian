@@ -1,7 +1,11 @@
 #include "Itemization/MythicLootSettings.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "Settings/MythicDeveloperSettings.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowTypes.h"
 #include "World/Harvesting/MythicHarvestSaveTypes.h"
+#include "World/LivingWorld/LivingWorldSettings.h"
+#include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
@@ -105,6 +109,19 @@ bool UMythicLootSettings::ValidateHarvest(TArray<FText> &OutErrors) const {
         OutErrors.Add(LOCTEXT("InvalidPromptDrawSize", "Prompt Draw Size must be finite and positive on both axes, or the prompt draws nothing."));
     }
     RequireFinitePositive(ReplicationGridSizeCentimeters, LOCTEXT("InvalidReplicationGrid", "Replication Grid Size must be finite and positive."));
+    if (IsInGameThread() && FMath::IsFinite(ReplicationGridSizeCentimeters) && ReplicationGridSizeCentimeters > 0.0f) {
+        if (const UMythicDeveloperSettings *DevSettings = GetDefault<UMythicDeveloperSettings>()) {
+            if (const UMythicLivingWorldSettings *LWSettings = DevSettings->LivingWorldSettings.LoadSynchronous()) {
+                if (const UMythicTerritoryGridSettings *GridSettings = LWSettings->TerritorySettings.LoadSynchronous()) {
+                    if (!FMythicGridHierarchy::IsWholeMultiple(ReplicationGridSizeCentimeters, GridSettings->CellWorldSize)) {
+                        OutErrors.Add(LOCTEXT(
+                            "ReplicationGridNotMultipleOfTerritory",
+                            "Replication Grid Size must be a whole multiple of the Living World territory cell size."));
+                    }
+                }
+            }
+        }
+    }
     RequireFinitePositive(ReplicationCullDistanceCentimeters, LOCTEXT("InvalidReplicationCull", "Replication Cull Distance must be finite and positive."));
     RequireFiniteNonNegative(ReplicationRelevancyMarginCentimeters,
                              LOCTEXT("InvalidReplicationMargin", "Replication Relevancy Margin must be finite and non-negative."));

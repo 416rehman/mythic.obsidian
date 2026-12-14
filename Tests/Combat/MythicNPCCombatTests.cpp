@@ -56,6 +56,8 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "Settings/MythicClockSettings.h"
+#include "World/LivingWorld/Simulation/WorldSimThread.h"
 #endif
 
 namespace {
@@ -1488,6 +1490,22 @@ bool FMythicCombatTagDeadlineTest::RunTest(const FString &) {
     auto *Living = Fixture.Living;
     if (!TestNotNull(TEXT("clock and living world exist"), Clock) || !Living) return false;
 
+    const auto *Step = GetDefault<UMythicClockSettings>()->SimulationCadence();
+    if (!TestTrue(TEXT("clock has a simulation cadence"),
+                  Step && Step->IntervalSeconds > 0.0 && Step->BudgetFor(Fixture.World->GetNetMode()) > 0)) {
+        return false;
+    }
+    const auto DrainClock = [&](double Elapsed) {
+        const int32 Frames = FMath::CeilToInt(
+            FMath::Max(0.0, Elapsed) / (Step->IntervalSeconds * Step->BudgetFor(Fixture.World->GetNetMode())));
+        for (int32 Index = 0; Index <= Frames; ++Index) {
+            Fixture.World->Tick(LEVELTICK_All, 0.f);
+            if (Living->SimThread) {
+                Living->SimThread->FinishDispatchedWork();
+            }
+        }
+    };
+
     const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
     const auto Other = Fixture.Create(TAG_NPC_ROLE_GUARD);
     auto *Target = Fixture.Acquire(Fighter);
@@ -1510,7 +1528,7 @@ bool FMythicCombatTagDeadlineTest::RunTest(const FString &) {
     TestTrue(TEXT("paused Clock keeps GAS.State.InCombat active"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
 
     Clock->SetPaused(false);
-    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    DrainClock(Duration + 1.0);
     TestFalse(TEXT("unpausing past the Clock deadline clears GAS.State.InCombat"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
 
     Clock->SetPaused(true);
@@ -1533,13 +1551,17 @@ bool FMythicCombatTagDeadlineTest::RunTest(const FString &) {
     BorrowerLife->MarkInCombat();
     TestTrue(TEXT("new occupant enters combat cleanly"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
 
-    Clock->Restore(T0 + Duration + 0.5, false);
-    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    const double CheckAt = T0 + Duration + 0.5;
+    const double ElapsedToCheck = CheckAt - Clock->GetWorldTime();
+    Clock->Restore(CheckAt, false);
+    DrainClock(ElapsedToCheck);
     TestTrue(TEXT("previous occupant's cancelled deadline cannot clear the borrower's combat state"),
              ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
 
-    Clock->Restore(T1 + Duration + 0.5, false);
-    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    const double ExpireAt = T1 + Duration + 0.5;
+    const double ElapsedToExpire = ExpireAt - Clock->GetWorldTime();
+    Clock->Restore(ExpireAt, false);
+    DrainClock(ElapsedToExpire);
     TestFalse(TEXT("borrower leaves combat once its own Clock deadline elapses"),
               ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
     return true;

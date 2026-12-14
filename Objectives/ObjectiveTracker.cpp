@@ -7,6 +7,7 @@
 #include "AbilitySystemInterface.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "GameFramework/PlayerController.h"
 #include "Player/MythicPlayerController.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
@@ -306,7 +307,7 @@ void UObjectiveTracker::HandleGameplayEvent(const FGameplayEventData *Payload) {
             const bool bPersonalKill = Instigator && (Instigator == PC->GetPawn() || Instigator == PC || Instigator == Player);
             if (!bPersonalKill || !Brain || !TargetNpc->GetNPCDataRef().EntityId.IsValid()
                 || (Prog.Definition->RequiredTargetFaction.IsValid()
-                    && Prog.Definition->RequiredTargetFaction != TargetNpc->GetNPCDataRef().Faction)
+                    && Prog.Definition->RequiredTargetFaction != MythicCurrency::ResolveActorFactionTag(TargetNpc))
                 || (Prog.Definition->RequiredTargetRole.IsValid() && Prog.Definition->RequiredTargetRole != Brain->GetRole())) {
                 continue;
             }

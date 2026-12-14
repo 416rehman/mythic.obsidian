@@ -47,8 +47,8 @@ bool FMythicRegionalPressureTest::RunTest(const FString &Parameters) {
 
     {
         TMap<FMythicPressureKey, FMythicPressureCellState> Cells;
-        const FIntPoint CellA(3, -7);
-        const FIntPoint CellB(4, -7);
+        const FMythicCellCoord CellA(3, -7);
+        const FMythicCellCoord CellB(4, -7);
 
         Rules::Accumulate(Cells.FindOrAdd(FMythicPressureKey(CellA, TAG_Pressure_Farm)), 12.0f, 0.0, 0.0f);
         Rules::Accumulate(Cells.FindOrAdd(FMythicPressureKey(CellA, TAG_Pressure_Hunt)), 3.0f, 0.0, 0.0f);
@@ -79,9 +79,9 @@ bool FMythicRegionalPressureTest::RunTest(const FString &Parameters) {
     }
 
     {
-        TestEqual(TEXT("origin quantizes to (0,0)"), Rules::QuantizeToCell(FVector(0, 0, 0), 1000.0f), FIntPoint(0, 0));
-        TestEqual(TEXT("positive floors"), Rules::QuantizeToCell(FVector(1999, 500, 0), 1000.0f), FIntPoint(1, 0));
-        TestEqual(TEXT("negative floors (not truncates)"), Rules::QuantizeToCell(FVector(-1, -1001, 0), 1000.0f), FIntPoint(-1, -2));
+        TestEqual(TEXT("origin quantizes to (0,0)"), Rules::QuantizeToCell(FVector(0, 0, 0), 1000.0f), FMythicCellCoord(0, 0));
+        TestEqual(TEXT("positive floors"), Rules::QuantizeToCell(FVector(1999, 500, 0), 1000.0f), FMythicCellCoord(1, 0));
+        TestEqual(TEXT("negative floors (not truncates)"), Rules::QuantizeToCell(FVector(-1, -1001, 0), 1000.0f), FMythicCellCoord(-1, -2));
     }
 
     return true;

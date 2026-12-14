@@ -65,10 +65,10 @@ void AMythicSettlement::RebuildSpawnCellPreview() {
         return;
     }
 
-    float CellWorldSize = 5000.0f;
+    float CellWorldSize = 0.0f;
     FVector2D WorldOrigin = FVector2D::ZeroVector;
-    int32 GridWidth = 128;
-    int32 GridHeight = 128;
+    int32 GridWidth = 0;
+    int32 GridHeight = 0;
 
     if (const UMythicDeveloperSettings *DevSettings = GetDefault<UMythicDeveloperSettings>()) {
         if (const UMythicLivingWorldSettings *LWSettings = DevSettings->LivingWorldSettings.LoadSynchronous()) {
@@ -79,6 +79,9 @@ void AMythicSettlement::RebuildSpawnCellPreview() {
                 GridHeight = GridSettings->GridHeight;
             }
         }
+    }
+    if (CellWorldSize <= 0.0f || GridWidth <= 0 || GridHeight <= 0) {
+        return;
     }
 
     TArray<FMythicCellCoord> Cells;

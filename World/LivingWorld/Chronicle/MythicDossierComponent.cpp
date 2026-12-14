@@ -51,7 +51,10 @@ void UMythicDossierComponent::HandleRelationChanged(const FMythicNpcRelation &Re
     if (!Owner || !Owner->HasAuthority()) {
         return;
     }
-    if (FMythicNpcDossier *Row = FMythicDossierRules::Upsert(Dossiers, Relation.NpcNameHash, NowSeconds(), MaxDossiers)) {
+    FMythicNpcDossier *Row = Relation.EntityId.IsValid()
+        ? FMythicDossierRules::Upsert(Dossiers, Relation.EntityId, NowSeconds(), MaxDossiers)
+        : FMythicDossierRules::Upsert(Dossiers, Relation.NpcNameHash, NowSeconds(), MaxDossiers);
+    if (Row) {
         FMythicDossierRules::ApplyRelationEvent(*Row, Relation, Interaction);
         OnDossiersChanged.Broadcast();
     }
@@ -64,6 +67,26 @@ void UMythicDossierComponent::ServerObserveNpc(uint32 NameHash, const FText &Dis
         return;
     }
     if (FMythicNpcDossier *Row = FMythicDossierRules::Upsert(Dossiers, NameHash, NowSeconds(), MaxDossiers)) {
+        if (!DisplayName.IsEmpty()) {
+            Row->DisplayName = DisplayName;
+        }
+        if (Faction.IsValid()) {
+            Row->Faction = Faction;
+        }
+        if (RoleTag.IsValid()) {
+            Row->RoleTag = RoleTag;
+        }
+        OnDossiersChanged.Broadcast();
+    }
+}
+
+void UMythicDossierComponent::ServerObserveNpc(const FMythicEntityId &EntityId, const FText &DisplayName, FGameplayTag Faction,
+                                               FGameplayTag RoleTag) {
+    const AActor *Owner = GetOwner();
+    if (!Owner || !Owner->HasAuthority() || !EntityId.IsValid()) {
+        return;
+    }
+    if (FMythicNpcDossier *Row = FMythicDossierRules::Upsert(Dossiers, EntityId, NowSeconds(), MaxDossiers)) {
         if (!DisplayName.IsEmpty()) {
             Row->DisplayName = DisplayName;
         }
@@ -110,6 +133,39 @@ void UMythicDossierComponent::ServerRecordNpcDeath(uint32 NameHash, uint32 Kille
     OnDossiersChanged.Broadcast();
 }
 
+void UMythicDossierComponent::ServerRecordNpcDeath(const FMythicEntityId &EntityId, uint32 KillerNameHash, const FText &DisplayName,
+                                                   FGameplayTag Faction, FGameplayTag RoleTag, bool bUpsertIfMissing) {
+    const AActor *Owner = GetOwner();
+    if (!Owner || !Owner->HasAuthority() || !EntityId.IsValid()) {
+        return;
+    }
+    FMythicNpcDossier *Row = FMythicDossierRules::Find(Dossiers, EntityId);
+    if (!Row) {
+        if (!bUpsertIfMissing) {
+            return;
+        }
+        Row = FMythicDossierRules::Upsert(Dossiers, EntityId, NowSeconds(), MaxDossiers);
+        if (!Row) {
+            return;
+        }
+    }
+    else {
+        Row->LastUpdateTime = NowSeconds();
+    }
+    Row->bDead = true;
+    Row->KillerNameHash = KillerNameHash;
+    if (!DisplayName.IsEmpty()) {
+        Row->DisplayName = DisplayName;
+    }
+    if (Faction.IsValid()) {
+        Row->Faction = Faction;
+    }
+    if (RoleTag.IsValid()) {
+        Row->RoleTag = RoleTag;
+    }
+    OnDossiersChanged.Broadcast();
+}
+
 void UMythicDossierComponent::RestoreDossiers(const TArray<FMythicNpcDossier> &InDossiers) {
     const AActor *Owner = GetOwner();
     if (!Owner || !Owner->HasAuthority() || InDossiers.Num() == 0) {
@@ -131,6 +187,14 @@ void UMythicDossierComponent::RestoreDossiers(const TArray<FMythicNpcDossier> &I
 
 bool UMythicDossierComponent::GetDossier(uint32 NameHash, FMythicNpcDossier &Out) const {
     if (const FMythicNpcDossier *Row = FMythicDossierRules::Find(Dossiers, NameHash)) {
+        Out = *Row;
+        return true;
+    }
+    return false;
+}
+
+bool UMythicDossierComponent::GetDossier(const FMythicEntityId &EntityId, FMythicNpcDossier &Out) const {
+    if (const FMythicNpcDossier *Row = FMythicDossierRules::Find(Dossiers, EntityId)) {
         Out = *Row;
         return true;
     }

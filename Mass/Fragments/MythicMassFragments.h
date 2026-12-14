@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Mass/EntityHandle.h"
 #include "MassEntityTypes.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -180,7 +181,7 @@ struct MYTHIC_API FMythicPsychodynamicFragment : public FMassFragment {
 
     double LastEventTime = 0.0;
 
-    int32 FightTargetEntity = INDEX_NONE;
+    FMassEntityHandle FightTargetEntity;
 
     bool bDespaired = false;
 };
