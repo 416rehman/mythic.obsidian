@@ -1135,7 +1135,7 @@ bool FMythicClockFarmAndPursuitCadenceTest::RunTest(const FString &) {
         ClockSettings->EmergentQuestCleanupCadenceId, ClockSettings->DesignerSpawnerCadenceId, ClockSettings->PlayerFeedbackCadenceId,
         ClockSettings->ScheduleTransitionCadenceId, ClockSettings->CreatureEcologyCadenceId, ClockSettings->PopulationSpawnerCadenceId,
         ClockSettings->TerritoryPatrolSpawnerCadenceId, ClockSettings->TravelerRouteCadenceId, ClockSettings->CreatureSpawnerCadenceId,
-        ClockSettings->GroupSpawnerCadenceId, ClockSettings->TravelerSpawnerCadenceId
+        ClockSettings->GroupSpawnerCadenceId, ClockSettings->TravelerSpawnerCadenceId, ClockSettings->ReviveChannelCadenceId
     };
     for (const FName Id : CadenceIds) {
         const int32 Index = ClockSettings->FindCadence(Id);

@@ -13,6 +13,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicDamageApplication.h"
@@ -97,12 +98,12 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
         return false;
     };
     if (ASC.IsConditionTransitionActive()) return Reject(TEXT("TransitionInProgress"));
-    const auto *Life = ASC.GetSet<UMythicAttributeSet_Life>();
+    const auto *LifeSet = ASC.GetSet<UMythicAttributeSet_Life>();
     const auto *Defense = ASC.GetSet<UMythicAttributeSet_Defense>();
     const auto *Utility = ASC.GetSet<UMythicAttributeSet_Utility>();
     const auto *World = ASC.GetWorld();
     const auto *Survival = ASC.GetSet<UMythicAttributeSet_Survival>();
-    if (!World || !ASC.IsOwnerActorAuthoritative() || !Life || !Defense || !Utility || !Survival) return Reject(TEXT("MissingAuthoritativeValues"));
+    if (!World || !ASC.IsOwnerActorAuthoritative() || !LifeSet || !Defense || !Utility || !Survival) return Reject(TEXT("MissingAuthoritativeValues"));
     const FMythicEntityId Id = ConditionSubject(ASC);
     if (!Id.IsValid() || (Subject.IsValid() && Subject != Id)) return Reject(TEXT("SubjectMismatch"));
     // Clock owns due changes. Keep the live body until the budgeted pass has settled them.
@@ -111,8 +112,15 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
     Subject = Id;
     Needs = FMythicMetabolism::Capture(*Survival);
     Needs.StatusMask = ASC.ActiveSurvivalMask;
+    if (const auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor())) {
+        Life = Body->GetLifeState();
+    } else if (const auto *Actions = World->GetSubsystem<UMythicActionEventSubsystem>()) {
+        if (const FMythicEntityLifeState *StoredLife = Actions->GetCombatLifeStates().FindState(Id)) {
+            Life = *StoredLife;
+        }
+    }
     StrikesTaken = 0;
-    if (Life->GetHealth() <= 0.f) {
+    if (LifeSet->GetHealth() <= 0.f) {
         // Death owns the respawn gauges. A disconnect must not refill food or water.
         if (Subject.GetDomain() != EMythicEntityDomain::PlayerCharacter) return Reject(TEXT("DeadNpcBody"));
         Health = {};
@@ -127,14 +135,14 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
     if (const auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor())) {
         StrikesTaken = Body->GetStrikeCount();
     }
-    MaxHealth = Life->GetMaxHealth();
-    Health = {Life->GetHealth(), FMath::Max(0.f, Defense->GetHealthRegenRate())};
+    MaxHealth = LifeSet->GetMaxHealth();
+    Health = {LifeSet->GetHealth(), FMath::Max(0.f, Defense->GetHealthRegenRate())};
     // Temporary shield grants leave with their effects. They cannot become permanent points on another body.
     MaxShield = FMath::Max(0.f, Defense->GetMaxShield());
     Shield = {FMath::Max(0.f, Defense->GetShield() - ASC.GetTotalOwnedShield()), FMath::Max(0.f, Defense->GetShieldRegenRate())};
     MaxStamina = FMath::Max(0.f, Utility->GetMaxStamina());
     Stamina = {Utility->GetCurrentStamina(), FMath::Max(0.f, Utility->GetStaminaRegenRate())};
-    Strain = Life->ReadEncounterStrain(WrittenAt);
+    Strain = LifeSet->ReadEncounterStrain(WrittenAt);
     const auto Attributes = UMythicAttributeSet_Defense::GetBuildupAttributes();
     for (int32 Index = 0; Index < Attributes.Num(); ++Index) {
         Buildups[Index] = Defense->ReadBuildupAt(Index, WrittenAt);
@@ -158,11 +166,11 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     if (ASC.IsConditionTransitionActive()) return false;
     TGuardValue<bool> Applying(ASC.bApplyingCondition, true);
     const auto *World = ASC.GetWorld();
-    const auto *Life = ASC.GetSet<UMythicAttributeSet_Life>();
+    const auto *LifeSet = ASC.GetSet<UMythicAttributeSet_Life>();
     const auto *Defense = ASC.GetSet<UMythicAttributeSet_Defense>();
     const auto *Utility = ASC.GetSet<UMythicAttributeSet_Utility>();
     const auto *Survival = ASC.GetSet<UMythicAttributeSet_Survival>();
-    if (!World || !ASC.IsOwnerActorAuthoritative() || !Life || !Defense || !Utility || !Survival
+    if (!World || !ASC.IsOwnerActorAuthoritative() || !LifeSet || !Defense || !Utility || !Survival
         || !Subject.IsValid() || Subject != ConditionSubject(ASC) || (!IsSet() && !Statuses.IsEmpty())) return false;
 
     const bool bPlayer = Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter;
@@ -192,12 +200,12 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
         SetGauge(Survival->GetWetnessAttribute(), Metabolism.Wetness);
     }
     if (IsSet()) {
-        SetGauge(Life->GetHealthAttribute(), FMath::Min(Projection.Health, Life->GetMaxHealth()));
+        SetGauge(LifeSet->GetHealthAttribute(), FMath::Min(Projection.Health, LifeSet->GetMaxHealth()));
         SetGauge(Defense->GetShieldAttribute(), FMath::Min(Projection.Shield, Defense->GetMaxShield()));
         // Gear equipped on return cannot raise the recovery ceiling for time already spent away.
         const float Recovered = Recovery.Read(Stamina, Elapsed, MaxStamina, &FMythicRecovery::FChange::Stamina);
         SetGauge(Utility->GetCurrentStaminaAttribute(), FMath::Min(Recovered, Utility->GetMaxStamina()));
-        SetGauge(Life->GetEncounterStrainAttribute(), MythicEncounter::DecayStrain(Strain, Elapsed, MythicEncounter::GetTuning()));
+        SetGauge(LifeSet->GetEncounterStrainAttribute(), MythicEncounter::DecayStrain(Strain, Elapsed, MythicEncounter::GetTuning()));
         const auto Attributes = Defense->GetBuildupAttributes();
         const float Decay = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
         for (int32 Index = 0; Index < Attributes.Num(); ++Index) {
@@ -212,6 +220,7 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     if (auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor())) {
         Body->LastStrike = {};
         Body->StrikesTaken = IsSet() ? StrikesTaken : 0;
+        Body->RestoreLifeState(Life, UMythicClockSubsystem::Now(*World));
     }
     if (Statuses.IsEmpty()) return true;
     const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;

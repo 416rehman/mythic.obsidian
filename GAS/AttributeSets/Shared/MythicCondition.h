@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "GAS/Executions/MythicCombatRoll.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "UObject/ObjectKey.h"
 #include "World/Entity/MythicEntityId.h"
 
@@ -93,6 +94,7 @@ struct MYTHIC_API FMythicConditionValues {
     FMythicMetabolism Needs;
     float Strain = 0.f;
     float Buildups[static_cast<uint8>(EBuildup::Count)] = {};
+    FMythicEntityLifeState Life;
 
     bool IsSet() const { return Health.Value > 0.f; }
 };

@@ -50,6 +50,22 @@ bool SerializeCondition(FArchive &Ar, FMythicCondition &Row) {
     Ar << Row.Needs.MaxNourishment << Row.Needs.MaxHydration << Row.Needs.Warmth << Row.Needs.Wetness << Row.Needs.StatusMask;
     for (float &Value : Row.Buildups) Ar << Value;
 
+    uint8 PhaseRaw = static_cast<uint8>(Row.Life.Phase);
+    uint8 bHasDownedBy = Row.Life.DownedBy.IsValid() ? 1u : 0u;
+    uint8 bRevivable = Row.Life.bRevivable ? 1u : 0u;
+    Ar << PhaseRaw << bHasDownedBy << bRevivable << Row.Life.BleedOutAt << Row.Life.InCombatUntil;
+    if (Ar.IsLoading()) {
+        if (Ar.IsError() || PhaseRaw > static_cast<uint8>(EMythicLifePhase::Dead)) {
+            return false;
+        }
+        Row.Life.Phase = static_cast<EMythicLifePhase>(PhaseRaw);
+        Row.Life.bRevivable = bRevivable != 0u;
+        Row.Life.DownedBy.Reset();
+    }
+    if (bHasDownedBy && !SerializeConditionId(Ar, Row.Life.DownedBy)) {
+        return false;
+    }
+
     int32 Changes = Row.Recovery.Changes.Num();
     Ar << Changes;
     if (!ConditionCountFits(Ar, Changes, sizeof(double) + 2 * sizeof(float))) return false;
@@ -130,6 +146,11 @@ bool FMythicConditionCheckpoint::Valid(const FMythicCondition &Row, const UMythi
         || !FMath::IsFinite(Row.Needs.Warmth) || !FMath::IsFinite(Row.Needs.Wetness) || !FMath::IsFinite(Row.Strain)
         || (!Row.IsSet() && (!Row.Statuses.IsEmpty() || !Row.Recovery.Changes.IsEmpty()))) return false;
     for (const float Value : Row.Buildups) if (!FMath::IsFinite(Value) || Value < 0.f) return false;
+    if (static_cast<uint8>(Row.Life.Phase) > static_cast<uint8>(EMythicLifePhase::Dead)
+        || !FMath::IsFinite(Row.Life.BleedOutAt) || Row.Life.BleedOutAt < 0.0
+        || !FMath::IsFinite(Row.Life.InCombatUntil) || Row.Life.InCombatUntil < 0.0) {
+        return false;
+    }
     double Last = 0.;
     for (const auto &Change : Row.Recovery.Changes) {
         if (!FMath::IsFinite(Change.At) || Change.At < Last || !FMath::IsFinite(Change.Health)

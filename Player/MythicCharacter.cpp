@@ -474,10 +474,14 @@ void AMythicCharacter::OnRep_PlayerState() {
 }
 
 void AMythicCharacter::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode) {
-    if (HasAuthority() && (PrevMovementMode == MOVE_Walking || PrevMovementMode == MOVE_NavWalking)) {
+    if (HasAuthority()) {
         const auto *Move = GetCharacterMovement();
-        if (Move && Move->IsFalling()) {
-            if (auto *Life = UMythicLifeComponent::FindHealthComponent(this)) Life->RememberGround(Move->GetLastUpdateLocation());
+        const bool bFalling = Move && Move->IsFalling();
+        if (auto *Life = UMythicLifeComponent::FindHealthComponent(this)) {
+            if ((PrevMovementMode == MOVE_Walking || PrevMovementMode == MOVE_NavWalking) && bFalling) {
+                Life->RememberGround(Move->GetLastUpdateLocation());
+            }
+            Life->NotifyMovementModeChanged(bFalling, static_cast<float>(GetActorLocation().Z));
         }
     }
     Super::OnMovementModeChanged(PrevMovementMode, PreviousCustomMode);

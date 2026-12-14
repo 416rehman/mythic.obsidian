@@ -4,6 +4,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "AbilitySystemComponent.h"
 #include "Engine/World.h"
 #include "Mass/Fragments/MythicMassFragments.h"
@@ -80,6 +81,11 @@ FIncidents::FParticipant FIncidents::Participant(AActor *Actor) {
         Result.Id = Presentation->GetAuthorityEntityId();
     }
     if (!Result.Id.IsValid()) {
+        if (const auto *Life = UMythicLifeComponent::FindHealthComponent(Actor)) {
+            Result.Id = Life->GetBoundEntityId();
+        }
+    }
+    if (!Result.Id.IsValid()) {
         if (const auto *Npc = Cast<AMythicNPCCharacter>(Actor)) Result.Id = Npc->GetNPCDataRef().EntityId;
         if (!Result.Id.IsValid()) Result.Local = FObjectKey(Actor);
     }
@@ -139,17 +145,35 @@ FHitRollKey FIncidents::Reserve(AActor *Source, AActor &Target) {
 }
 
 AActor *FIncidents::ResolveSource(const UWorld &World, const FMythicEntityId &Id) {
+    auto IsLiveActor = [&World](const AActor *Actor) {
+        return IsValid(Actor) && Actor->GetWorld() == &World && !Actor->IsActorBeingDestroyed();
+    };
     const auto *Registry = World.GetSubsystem<UMythicEntityPresentationRegistry>();
     FMythicEntityPresentationInstance Instance;
-    if (!Registry || !Registry->FindAuthorityInstance(Id, Instance)) return nullptr;
-    const auto *Component = Registry->ResolvePresentationComponent(Instance);
-    if (!Component || Component->GetAuthorityEntityId() != Id) return nullptr;
-    auto *Actor = Component->GetOwner();
-    if (!IsValid(Actor) || Actor->GetWorld() != &World || Actor->IsActorBeingDestroyed()) return nullptr;
-    if (const auto *NPC = Cast<AMythicNPCCharacter>(Actor)) {
-        if (NPC->IsParkedInPool() || NPC->GetNPCDataRef().EntityId != Id) return nullptr;
+    if (Registry && Registry->FindAuthorityInstance(Id, Instance)) {
+        const auto *Component = Registry->ResolvePresentationComponent(Instance);
+        if (Component && Component->GetAuthorityEntityId() == Id) {
+            AActor *Actor = Component->GetOwner();
+            if (IsLiveActor(Actor)) {
+                if (const auto *NPC = Cast<AMythicNPCCharacter>(Actor)) {
+                    if (!NPC->IsParkedInPool() && NPC->GetNPCDataRef().EntityId == Id) {
+                        return Actor;
+                    }
+                } else {
+                    return Actor;
+                }
+            }
+        }
     }
-    return Actor;
+    if (const auto *Actions = World.GetSubsystem<UMythicActionEventSubsystem>()) {
+        if (const auto *Entry = Actions->GetCombatLifeStates().FindEntry(Id)) {
+            AActor *Actor = Entry->BoundActor.Get();
+            if (IsLiveActor(Actor)) {
+                return Actor;
+            }
+        }
+    }
+    return nullptr;
 }
 
 AActor *FIncidents::FallSource(AActor &Victim, const FStrikeReceipt &Strike) const {

@@ -37,7 +37,7 @@ public:
     bool IsSourceAttribute(const FGameplayAttribute& Attribute) const;
 
     static void ApplyLanding(class AMythicCharacter &Body, float Speed);
-    static void ApplyWorldBoundary(class AMythicCharacter &Body, float Health);
+    static void ApplyWorldBoundary(AActor &Body, float Health);
     static bool CaptureStatusDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,
                                      FMythicStatusSpill &Group);
     static bool ExecuteTargetDamage(const FGameplayEffectCustomExecutionParameters &Params,

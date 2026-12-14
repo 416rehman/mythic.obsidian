@@ -213,6 +213,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName TravelerSpawnerCadenceId;
 
+    /** Cadence row polling active co-op revive channels in world seconds and authority budget per frame. Lower for finer progress updates or raise to reduce channel checks. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName ReviveChannelCadenceId;
+
     /** Recurring work. Each row sets the interval in world seconds and per-frame allowances by network role. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (TitleProperty = "Id"))
     TArray<FMythicCadence> Cadences;

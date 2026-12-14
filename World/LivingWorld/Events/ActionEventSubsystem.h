@@ -5,6 +5,7 @@
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/Crime/CrimeTypes.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "ActionEventSubsystem.generated.h"
 
@@ -21,6 +22,8 @@ public:
     virtual void Deinitialize() override;
 
     MythicCombat::FIncidents &GetCombatIncidents() { return Incidents; }
+    MythicCombat::FLifeStore &GetCombatLifeStates() { return LifeStates; }
+    const MythicCombat::FLifeStore &GetCombatLifeStates() const { return LifeStates; }
     void SubmitAction(const FMythicActionEvent &Action);
     void ObserveViolence(const FMythicActionEvent &Action);
     void RecordViolenceDecision(const FMythicActionEvent &Action);
@@ -53,6 +56,7 @@ public:
 
 private:
     MythicCombat::FIncidents Incidents;
+    MythicCombat::FLifeStore LifeStates;
     enum class EDelivery : uint8 { Record, WitnessesOnly };
     void DispatchAction(const FMythicActionEvent &Action, EDelivery Delivery);
     struct FCrimeKey {

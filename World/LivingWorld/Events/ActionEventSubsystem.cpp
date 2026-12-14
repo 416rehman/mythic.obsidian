@@ -621,6 +621,7 @@ void UMythicActionEventSubsystem::ReleaseWaiters() {
 }
 
 void UMythicActionEventSubsystem::Deinitialize() {
+    LifeStates.Flush();
     ReleaseWaiters();
     PendingEvents.Reset();
     LivingWorldSubsystem = nullptr;

@@ -10,6 +10,7 @@
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GameplayEffectTypes.h"
 #include "Rewards/LootReward.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Death/MythicCorpseTypes.h"
 #include "GAS/Abilities/MythicAbilityWindowTypes.h"
@@ -18,7 +19,6 @@
 
 class UMythicAbilitySystemComponent;
 class APawn;
-class ACharacter;
 class AMythicCorpse;
 struct FMythicDeathRecord;
 
@@ -82,7 +82,16 @@ public:
     int32 GetStrikeCount() const { return StrikesTaken; }
     AActor *ResolveFallSource() const;
     void RememberGround(const FVector &Location);
-    void HandleWorldBoundary(class AMythicCharacter &Body);
+    void HandleWorldBoundary(AActor &Body);
+    void BindEntityIdentity(const FMythicEntityId &InEntityId, FMassEntityHandle InMassEntity = {}, bool bInRevivable = false);
+    void SetRevivable(bool bInRevivable);
+    void EnableMovementSampling();
+    void NotifyMovementModeChanged(bool bFalling, float WorldZ);
+    FMythicEntityId GetBoundEntityId() const { return BoundEntityId; }
+    FMythicEntityId GetEntityId() const;
+    FMassEntityHandle GetMassEntity() const;
+    const FMythicEntityLifeState &GetLifeState() const { return LifeState; }
+    void RestoreLifeState(const FMythicEntityLifeState &InState, double WorldTime);
 
     // Returns the current maximum health value.
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
@@ -207,7 +216,7 @@ public:
 
     // True while the owner is in the co-op downed state (incapacitated, bleeding out, revivable).
     UFUNCTION(BlueprintPure, Category = "Mythic|Health")
-    bool IsDowned() const { return bIsDowned; }
+    bool IsDowned() const { return LifeState.IsDowned(); }
 
     // True once the owner has latched the dead state (GAS.State.Dead). Distinct from downed: a dead pawn is NOT revivable.
     UFUNCTION(BlueprintPure, Category = "Mythic|Health")
@@ -260,11 +269,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
     TObjectPtr<class UProficiencyDefinition> ReviveRewardProficiency = nullptr;
 
-    bool bPayReviverOnNextRevive = false;
+    void ServerBeginReviveChannel(AActor *Reviver);
 
     static float ComputeReviveReward(bool bReviverIsEligiblePlayer, float ConfiguredReward);
-
-    void ServerBeginReviveChannel(APawn *Reviver);
 
     // Normalized revive-channel progress [0,1] for the UI bar (0 when no channel / ReviveChannelSeconds<=0). Reads the
     // replicated progress so both the downed player and the reviver can show it.
@@ -409,16 +416,19 @@ protected:
     friend class UMythicAbilitySystemComponent;
     void SetSprintExhausted(bool bExhausted);
 
-    // SERVER, players only: one timer publishes GAS.State.Moving and GAS.Event.Moved so movement runes never tick.
+    void HandleBleedOutDeadline();
+    void HandleMovementSampleDeadline();
+    void SyncLifeState();
+    AActor *ResolveDownedKiller() const;
+
+    // Authority entity and player bodies: Clock-scheduled sampling publishes GAS.State.Moving and GAS.Event.Moved.
     void StartMovementSampling();
     void SampleMovement();
     void RaiseMovedEvent(float Centimetres) const;
     void ResetMovementSampling();
-    // The movement-mode change is the exact edge; the sampler only confirms it in case the pawn was already airborne.
-    UFUNCTION()
-    void HandleMovementModeChanged(ACharacter *Character, EMovementMode PrevMovementMode, uint8 PreviousCustomMode);
     void LatchFallState(bool bFalling, float Z);
-    FTimerHandle MovementSampleTimerHandle;
+    uint64 MovementSampleDeadlineHandle = 0;
+    bool bMovementSamplingEnabled = false;
     FVector LastSampledLocation = FVector::ZeroVector;
     bool bHasSampledLocation = false;
     bool bMovingTagActive = false;
@@ -445,10 +455,13 @@ protected:
     float BaseWalkSpeed = 0.0f;
 
     uint64 CombatTagDeadlineHandle = 0;
+    uint64 BleedOutDeadlineHandle = 0;
+    uint64 ReviveChannelCadenceHandle = 0;
 
-    bool bIsDowned = false;
-    FTimerHandle BleedOutTimerHandle;
-    TWeakObjectPtr<AActor> DownedKiller;
+    FMythicEntityId BoundEntityId;
+    FMassEntityHandle BoundMassEntity;
+    FMythicEntityLifeState LifeState;
+    TWeakObjectPtr<AActor> DownedKillerActor;
 
     friend class UMythicAttributeSet_Life;
 #if WITH_AUTOMATION_WORKER
@@ -467,9 +480,7 @@ protected:
 
     UPROPERTY(Replicated)
     float ReviveProgressSeconds = 0.0f;
-    TWeakObjectPtr<APawn> ActiveReviver;
-    float ReviverHealthAtLastTick = 0.0f;
-    FTimerHandle ReviveChannelTimerHandle;
+    TWeakObjectPtr<AActor> ActiveReviver;
     void ReviveChannelTick();
     void CancelReviveChannel();
 };

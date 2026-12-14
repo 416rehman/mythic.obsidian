@@ -306,8 +306,8 @@ bool UMythicDamageApplication::CaptureStatusDefense(const FGameplayEffectSpec &S
 }
 
 namespace {
-FGameplayEffectContextHandle ApplyImpact(AMythicCharacter &Body, FGameplayTag Origin, float Input) {
-    auto *Target = Body.GetAbilitySystemComponent();
+FGameplayEffectContextHandle ApplyImpact(AActor &Body, FGameplayTag Origin, float Input) {
+    auto *Target = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Body);
     const auto *World = Body.GetWorld();
     if (!Target || !World || !Body.HasAuthority() || !FMath::IsFinite(Input) || Input <= 0.f) return {};
     const auto *Life = UMythicLifeComponent::FindHealthComponent(&Body);
@@ -339,7 +339,7 @@ void UMythicDamageApplication::ApplyLanding(AMythicCharacter &Body, float Speed)
                                         !Context || !Context->ResolvedDamage.bAccepted);
 }
 
-void UMythicDamageApplication::ApplyWorldBoundary(AMythicCharacter &Body, float Health) {
+void UMythicDamageApplication::ApplyWorldBoundary(AActor &Body, float Health) {
     ApplyImpact(Body, GAS_HIT_ENVIRONMENT_KILLZ, Health);
 }
 

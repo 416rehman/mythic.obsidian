@@ -3,6 +3,7 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/World.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "Itemization/Vendor/MythicVendor.h"
@@ -113,6 +114,12 @@ FMythicEntityId ResolveEntityId(const AActor *Actor) {
                     return Identity->EntityId;
                 }
             }
+        }
+    }
+    if (const UMythicLifeComponent *Life = UMythicLifeComponent::FindHealthComponent(Actor)) {
+        const FMythicEntityId BoundId = Life->GetBoundEntityId();
+        if (BoundId.IsValid()) {
+            return BoundId;
         }
     }
     if (const IMythicSaveableActor *Saveable = Cast<IMythicSaveableActor>(Actor)) {

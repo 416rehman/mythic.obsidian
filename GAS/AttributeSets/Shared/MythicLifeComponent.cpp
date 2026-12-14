@@ -5,16 +5,13 @@
 #include "GameFramework/WorldSettings.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
-
 #include "Mythic.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicHealthBands.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
-#include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/Controller.h"
@@ -31,7 +28,6 @@
 #include "Objectives/ObjectiveTracker.h"
 #include "MythicAttributeSet_Life.h"
 #include "Settings/MythicDeveloperSettings.h"
-#include "TimerManager.h"
 #include "AbilitySystemGlobals.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
@@ -44,6 +40,7 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Net/UnrealNetwork.h"
 #include "World/Death/MythicCorpse.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -53,6 +50,19 @@
 #include "Tests/Combat/MythicCombatAttribution.h"
 #endif
 
+namespace {
+float ReadActorHealth(const AActor &Actor, const float Fallback) {
+    if (const UMythicLifeComponent *Life = UMythicLifeComponent::FindHealthComponent(&Actor)) {
+        return Life->GetHealth();
+    }
+    if (const UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(&Actor)) {
+        if (const UMythicAttributeSet_Life *LifeSet = ASC->GetSet<UMythicAttributeSet_Life>()) {
+            return LifeSet->GetHealth();
+        }
+    }
+    return Fallback;
+}
+}
 
 UMythicLifeComponent::UMythicLifeComponent(const FObjectInitializer &ObjectInitializer)
     : Super(ObjectInitializer) {
@@ -148,10 +158,8 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(OnKillGameplayEventTag).AddUObject(this, &ThisClass::HandleKill);
     }
 
-    if (const ACharacter *Char = Cast<ACharacter>(GetOwner())) {
-        if (const UCharacterMovementComponent *Move = Char->GetCharacterMovement()) {
-            BaseWalkSpeed = Move->MaxWalkSpeed;
-        }
+    if (const UCharacterMovementComponent *Move = Owner->FindComponentByClass<UCharacterMovementComponent>()) {
+        BaseWalkSpeed = Move->MaxWalkSpeed;
     }
     const FGameplayTag SprintTag = GAS_STATE_SPRINTING;
     const FGameplayTag MovementAffectingTags[] = {GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED, GAS_BUFF_HASTE, SprintTag};
@@ -173,11 +181,19 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
     auto HealthAttr = UMythicAttributeSet_Life::GetHealthAttribute();
     auto MaxHealthAttr = UMythicAttributeSet_Life::GetMaxHealthAttribute();
 
-    if (GetOwner()->HasAuthority()) {
+    if (Owner->HasAuthority()) {
         const_cast<UMythicAttributeSet_Life *>(LifeSet.Get())->ResetForRespawn();
         if (const UMythicAttributeSet_Utility *Util = AbilitySystemComponent->GetSet<UMythicAttributeSet_Utility>()) {
             AbilitySystemComponent->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), Util->GetMaxStamina());
         }
+        LifeState.bRevivable = LifeState.bRevivable || IsOwnerRevivablePlayer();
+        if (!BoundEntityId.IsValid()) {
+            BoundEntityId = MythicCurrency::ResolveEntityId(Owner);
+        }
+        if (!BoundMassEntity.IsSet()) {
+            BoundMassEntity = FMythicLifeRules::ResolveMassEntity(GetWorld(), Owner);
+        }
+        SyncLifeState();
     }
 
     AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(HealthAttr).AddUObject(this, &ThisClass::TriggerHealthChange);
@@ -203,16 +219,20 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     UnbindEncumbranceInventoryDelegates();
 
     UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
-    if (GetWorld()) {
-        GetWorld()->GetTimerManager().ClearTimer(BleedOutTimerHandle);
-        GetWorld()->GetTimerManager().ClearTimer(MovementSampleTimerHandle);
-    }
-    if (ACharacter *Char = Cast<ACharacter>(GetOwner())) {
-        Char->MovementModeChangedDelegate.RemoveDynamic(this, &ThisClass::HandleMovementModeChanged);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
+    UMythicClockSubsystem::CancelHandle(GetWorld(), MovementSampleDeadlineHandle);
     ResetMovementSampling();
 
     CancelReviveChannel();
+
+    if (UWorld *World = GetWorld()) {
+        const FMythicEntityId EntityId = GetEntityId();
+        if (EntityId.IsValid()) {
+            if (UMythicActionEventSubsystem *Actions = World->GetSubsystem<UMythicActionEventSubsystem>()) {
+                Actions->GetCombatLifeStates().UnbindComponent(EntityId, this);
+            }
+        }
+    }
 
     if (AbilitySystemComponent && OnDeathGameplayEventTag.IsValid()) {
         if (FGameplayEventMulticastDelegate *Del = AbilitySystemComponent->GenericGameplayEventCallbacks.Find(OnDeathGameplayEventTag)) {
@@ -272,8 +292,9 @@ void UMythicLifeComponent::HandleDeathEvent(const FGameplayEventData *Payload) {
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
     const auto *Origin = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(LethalOrigin);
     const bool bDownEnabled = Settings && Settings->bCoopDownStateEnabled && (!Origin || Origin->bAllowDown);
+    const bool bRevivableTarget = LifeState.bRevivable || IsOwnerRevivablePlayer();
     const EMythicLethalOutcome Outcome =
-        UMythicAttributeSet_Life::ResolveLethalOutcome( true, bDownEnabled, bIsDowned, IsOwnerRevivablePlayer());
+        UMythicAttributeSet_Life::ResolveLethalOutcome(true, bDownEnabled, IsDowned(), bRevivableTarget);
     if (Outcome == EMythicLethalOutcome::EnterDownState) {
         EnterDownedState(Killer);
         return;
@@ -286,8 +307,92 @@ bool UMythicLifeComponent::IsOwnerRevivablePlayer() const {
     return OwnerPawn && OwnerPawn->IsPlayerControlled();
 }
 
+void UMythicLifeComponent::BindEntityIdentity(const FMythicEntityId &InEntityId, FMassEntityHandle InMassEntity, bool bInRevivable) {
+    BoundEntityId = InEntityId;
+    if (InMassEntity.IsSet()) {
+        BoundMassEntity = InMassEntity;
+    }
+    LifeState.bRevivable = bInRevivable || IsOwnerRevivablePlayer();
+    SyncLifeState();
+}
+
+void UMythicLifeComponent::SetRevivable(bool bInRevivable) {
+    LifeState.bRevivable = bInRevivable || IsOwnerRevivablePlayer();
+    SyncLifeState();
+}
+
+void UMythicLifeComponent::EnableMovementSampling() {
+    bMovementSamplingEnabled = true;
+    if (IsInitialized() && MovementSampleDeadlineHandle == 0) {
+        StartMovementSampling();
+    }
+}
+
+void UMythicLifeComponent::NotifyMovementModeChanged(const bool bFalling, const float WorldZ) {
+    LatchFallState(bFalling, WorldZ);
+}
+
+FMythicEntityId UMythicLifeComponent::GetEntityId() const {
+    if (BoundEntityId.IsValid()) {
+        return BoundEntityId;
+    }
+    return MythicCurrency::ResolveEntityId(GetOwner());
+}
+
+FMassEntityHandle UMythicLifeComponent::GetMassEntity() const {
+    return FMythicLifeRules::ResolveMassEntity(GetWorld(), GetOwner(), BoundMassEntity);
+}
+
+void UMythicLifeComponent::RestoreLifeState(const FMythicEntityLifeState &InState, const double WorldTime) {
+    LifeState = InState;
+    if (IsOwnerRevivablePlayer()) {
+        LifeState.bRevivable = true;
+    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
+    if (AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
+        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, LifeState.IsDowned());
+        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, LifeState.IsDead());
+        if (LifeState.InCombatUntil > WorldTime) {
+            SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_INCOMBAT, true);
+            if (UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
+                CombatTagDeadlineHandle = Clock->ScheduleAt(
+                    LifeState.InCombatUntil,
+                    FSimpleDelegate::CreateUObject(this, &ThisClass::ClearInCombat));
+            }
+        }
+    }
+    SyncLifeState();
+}
+
+void UMythicLifeComponent::SyncLifeState() {
+    UWorld *World = GetWorld();
+    AActor *Owner = GetOwner();
+    if (!World || !Owner || !Owner->HasAuthority()) {
+        return;
+    }
+    const FMythicEntityId EntityId = GetEntityId();
+    if (!EntityId.IsValid()) {
+        return;
+    }
+    if (UMythicActionEventSubsystem *Actions = World->GetSubsystem<UMythicActionEventSubsystem>()) {
+        Actions->GetCombatLifeStates().Upsert(EntityId, LifeState, GetMassEntity(), this, AbilitySystemComponent.Get(), Owner);
+        Actions->GetCombatLifeStates().SyncToMassFragment(*World, EntityId);
+    }
+}
+
+AActor *UMythicLifeComponent::ResolveDownedKiller() const {
+    if (LifeState.DownedBy.IsValid()) {
+        if (const UWorld *World = GetWorld()) {
+            if (AActor *Resolved = MythicCombat::FIncidents::ResolveSource(*World, LifeState.DownedBy)) {
+                return Resolved;
+            }
+        }
+    }
+    return DownedKillerActor.Get();
+}
+
 bool UMythicLifeComponent::CanReviveTarget(const bool bTargetDowned, const bool bReviverDowned) {
-    return bTargetDowned && !bReviverDowned;
+    return FMythicLifeRules::CanReviveTarget(bTargetDowned, bReviverDowned);
 }
 
 void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
@@ -295,18 +400,17 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
         return;
     }
     AActor *Owner = GetOwner();
-    bIsDowned = true;
-    DownedKiller = Killer;
+    LifeState.Phase = EMythicLifePhase::Downed;
+    LifeState.DownedBy = MythicCurrency::ResolveEntityId(Killer);
+    DownedKillerActor = Killer;
     CancelReviveChannel();
 
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, true);
     AbilitySystemComponent->CancelAllAbilities();
 
-    if (ACharacter *Char = Cast<ACharacter>(Owner)) {
-        if (UCharacterMovementComponent *Move = Char->GetCharacterMovement()) {
-            Move->StopMovementImmediately();
-            Move->DisableMovement();
-        }
+    if (UCharacterMovementComponent *Move = Owner ? Owner->FindComponentByClass<UCharacterMovementComponent>() : nullptr) {
+        Move->StopMovementImmediately();
+        Move->DisableMovement();
     }
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
@@ -316,59 +420,75 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
     OnDownedNative.Broadcast(Owner);
     OnDowned.Broadcast(Owner);
 
+    UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
     const float BleedOut = Settings ? Settings->DownedBleedOutSeconds : 30.0f;
-    if (UWorld *W = GetWorld(); W && BleedOut > 0.0f) {
-        W->GetTimerManager().SetTimer(BleedOutTimerHandle, FTimerDelegate::CreateWeakLambda(this, [this]() {
-            if (!bIsDowned) {
-                return;
-            }
-            // Bleeding out is the third way to die, so it gets the same last word as a lethal hit.
-            if (AbilitySystemComponent && LifeSet) {
-                FGameplayEventData PrePayload;
-                PrePayload.EventTag = GAS_EVENT_DEATH_PRE;
-                PrePayload.Instigator = DownedKiller.Get();
-                PrePayload.Target = GetOwner();
-                AbilitySystemComponent->HandleGameplayEvent(GAS_EVENT_DEATH_PRE, &PrePayload);
-                if (const_cast<UMythicAttributeSet_Life *>(LifeSet.Get())->ConsumeDeathHandled()) {
-                    LeaveDownedState();
-                    CancelReviveChannel();
-                    OnRevivedNative.Broadcast(GetOwner());
-                    OnRevived.Broadcast(GetOwner());
-                    return;
-                }
-            }
-            FinishDownedDeath();
-        }), BleedOut,false);
+    if (UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+        Clock && BleedOut > 0.0f) {
+        LifeState.BleedOutAt = Clock->GetWorldTime() + static_cast<double>(BleedOut);
+        BleedOutDeadlineHandle = Clock->ScheduleAt(
+            LifeState.BleedOutAt,
+            FSimpleDelegate::CreateUObject(this, &ThisClass::HandleBleedOutDeadline));
+    } else {
+        LifeState.BleedOutAt = 0.0;
     }
+    SyncLifeState();
+}
+
+void UMythicLifeComponent::HandleBleedOutDeadline() {
+    BleedOutDeadlineHandle = 0;
+    if (!IsDowned()) {
+        return;
+    }
+    AActor *Killer = ResolveDownedKiller();
+    // Bleeding out is the third way to die, so it gets the same last word as a lethal hit.
+    if (AbilitySystemComponent && LifeSet) {
+        FGameplayEventData PrePayload;
+        PrePayload.EventTag = GAS_EVENT_DEATH_PRE;
+        PrePayload.Instigator = Killer;
+        PrePayload.Target = GetOwner();
+        AbilitySystemComponent->HandleGameplayEvent(GAS_EVENT_DEATH_PRE, &PrePayload);
+        if (const_cast<UMythicAttributeSet_Life *>(LifeSet.Get())->ConsumeDeathHandled()) {
+            LeaveDownedState();
+            CancelReviveChannel();
+            OnRevivedNative.Broadcast(GetOwner());
+            OnRevived.Broadcast(GetOwner());
+            return;
+        }
+    }
+    FinishDownedDeath();
 }
 
 void UMythicLifeComponent::FinishDownedDeath() {
-    if (!bIsDowned) return;
-    if (auto *World = GetWorld()) World->GetTimerManager().ClearTimer(BleedOutTimerHandle);
-    bIsDowned = false;
+    if (!IsDowned()) return;
+    AActor *Killer = ResolveDownedKiller();
+    UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
+    LifeState.BleedOutAt = 0.0;
     if (AbilitySystemComponent) SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, false);
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    MythicCombatQA::RecordLife(AbilitySystemComponent.Get(), TEXT("bleedout"), DownedKiller.Get());
+    MythicCombatQA::RecordLife(AbilitySystemComponent.Get(), TEXT("bleedout"), Killer);
 #endif
-    StartDeath(DownedKiller.Get());
+    StartDeath(Killer);
+    if (!IsDead()) {
+        LifeState.Phase = EMythicLifePhase::Dead;
+        SyncLifeState();
+    }
 }
 
 void UMythicLifeComponent::LeaveDownedState() {
-    if (UWorld *W = GetWorld()) {
-        W->GetTimerManager().ClearTimer(BleedOutTimerHandle);
-    }
-    bIsDowned = false;
-    DownedKiller = nullptr;
+    UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
+    LifeState.Phase = EMythicLifePhase::Alive;
+    LifeState.DownedBy.Reset();
+    LifeState.BleedOutAt = 0.0;
+    DownedKillerActor = nullptr;
     if (AbilitySystemComponent) {
         SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, false);
     }
 
-    if (ACharacter *Char = Cast<ACharacter>(GetOwner())) {
-        if (UCharacterMovementComponent *Move = Char->GetCharacterMovement()) {
-            Move->SetMovementMode(MOVE_Walking);
-        }
+    if (UCharacterMovementComponent *Move = GetOwner() ? GetOwner()->FindComponentByClass<UCharacterMovementComponent>() : nullptr) {
+        Move->SetMovementMode(MOVE_Walking);
     }
+    SyncLifeState();
 }
 
 void UMythicLifeComponent::ServerSetHealthFraction(float Fraction) {
@@ -382,12 +502,12 @@ void UMythicLifeComponent::ServerSetHealthFraction(float Fraction) {
 }
 
 void UMythicLifeComponent::ServerReviveFromDowned() {
-    if (!AbilitySystemComponent || !bIsDowned) {
+    if (!AbilitySystemComponent || !IsDowned()) {
         return;
     }
-    APawn *Reviver = ActiveReviver.Get();
-    const bool bPayReviver = bPayReviverOnNextRevive;
-    bPayReviverOnNextRevive = false;
+    AActor *Reviver = ActiveReviver.Get();
+    const bool bPayReviver = LifeState.bPayReviverOnNextRevive;
+    LifeState.bPayReviverOnNextRevive = false;
     LeaveDownedState();
 
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
@@ -402,8 +522,9 @@ void UMythicLifeComponent::ServerReviveFromDowned() {
     CancelReviveChannel();
     UE_LOG(Myth, Log, TEXT("LifeComponent: %s REVIVED from downed."), *GetNameSafe(GetOwner()));
 
-    AMythicPlayerController *ReviverPC = (bPayReviver && Reviver && Reviver != GetOwner())
-        ? Cast<AMythicPlayerController>(Reviver->GetController())
+    const APawn *ReviverPawn = Cast<APawn>(Reviver);
+    AMythicPlayerController *ReviverPC = (bPayReviver && ReviverPawn && Reviver != GetOwner())
+        ? Cast<AMythicPlayerController>(ReviverPawn->GetController())
         : nullptr;
     const float ReviveReward = ComputeReviveReward(ReviverPC != nullptr, ReviveXPReward);
     if (ReviveReward > 0.0f && ReviverPC) {
@@ -433,7 +554,7 @@ void UMythicLifeComponent::ServerReviveFromDowned() {
         }
 
         FString ReviverKey;
-        if (const AMythicPlayerState *ReviverPS = Reviver->GetPlayerState<AMythicPlayerState>()) {
+        if (const AMythicPlayerState *ReviverPS = ReviverPawn ? ReviverPawn->GetPlayerState<AMythicPlayerState>() : Cast<AMythicPlayerState>(Reviver)) {
             ReviverKey = ReviverPS->GetCanonicalPlayerKey();
         }
         if (!ReviverKey.IsEmpty()) {
@@ -448,32 +569,27 @@ void UMythicLifeComponent::ServerReviveFromDowned() {
 }
 
 float UMythicLifeComponent::ComputeReviveReward(bool bReviverIsEligiblePlayer, float ConfiguredReward) {
-    return bReviverIsEligiblePlayer ? FMath::Max(0.0f, ConfiguredReward) : 0.0f;
-}
-
-namespace {
-    constexpr float ReviveChannelTickIntervalSeconds = 0.1f;
+    return FMythicLifeRules::ComputeReviveReward(bReviverIsEligiblePlayer, ConfiguredReward);
 }
 
 float UMythicLifeComponent::ComputeReviveProgressAfterTick(float CurrentSeconds, float DeltaSeconds, float ChannelSeconds) {
-    const float MaxProgress = FMath::Max(0.0f, ChannelSeconds);
-    return FMath::Clamp(CurrentSeconds + FMath::Max(0.0f, DeltaSeconds), 0.0f, MaxProgress);
+    return FMythicLifeRules::ComputeReviveProgressAfterTick(CurrentSeconds, DeltaSeconds, ChannelSeconds);
 }
 
 bool UMythicLifeComponent::IsReviveComplete(float ProgressSeconds, float ChannelSeconds) {
-    return ChannelSeconds > 0.0f && ProgressSeconds >= ChannelSeconds;
+    return FMythicLifeRules::IsReviveComplete(ProgressSeconds, ChannelSeconds);
 }
 
 bool UMythicLifeComponent::ShouldContinueReviveChannel(bool bTargetDowned, bool bReviverValid, bool bReviverDowned, bool bReviverInRange) {
-    return bTargetDowned && bReviverValid && !bReviverDowned && bReviverInRange;
+    return FMythicLifeRules::ShouldContinueReviveChannel(bTargetDowned, bReviverValid, bReviverDowned, bReviverInRange);
 }
 
 bool UMythicLifeComponent::ShouldInterruptReviveOnDamage(float ReviverHealthNow, float ReviverHealthAtLastTick) {
-    return ReviverHealthNow + KINDA_SMALL_NUMBER < ReviverHealthAtLastTick;
+    return FMythicLifeRules::ShouldInterruptReviveOnDamage(ReviverHealthNow, ReviverHealthAtLastTick);
 }
 
 bool UMythicLifeComponent::IsDead() const {
-    return AbilitySystemComponent && AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD);
+    return LifeState.IsDead() || (AbilitySystemComponent && AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD));
 }
 
 float UMythicLifeComponent::GetReviveProgress01() const {
@@ -485,78 +601,96 @@ float UMythicLifeComponent::GetReviveProgress01() const {
     return FMath::Clamp(ReviveProgressSeconds / ChannelSeconds, 0.0f, 1.0f);
 }
 
-void UMythicLifeComponent::ServerBeginReviveChannel(APawn *Reviver) {
-    if (!AbilitySystemComponent || !bIsDowned || !Reviver || !GetOwner() || !GetOwner()->HasAuthority()) {
+void UMythicLifeComponent::ServerBeginReviveChannel(AActor *Reviver) {
+    if (!AbilitySystemComponent || !IsDowned() || !Reviver || Reviver == GetOwner() || !GetOwner() || !GetOwner()->HasAuthority()) {
         return;
     }
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
     const float ChannelSeconds = Settings ? Settings->ReviveChannelSeconds : 0.0f;
     if (ChannelSeconds <= 0.0f) {
         ActiveReviver = Reviver;
-        bPayReviverOnNextRevive = true;
+        LifeState.ReviverId = MythicCurrency::ResolveEntityId(Reviver);
+        LifeState.bPayReviverOnNextRevive = true;
         ServerReviveFromDowned();
         return;
     }
     UWorld *W = GetWorld();
-    if (!W) {
-        return;
-    }
-    if (W->GetTimerManager().IsTimerActive(ReviveChannelTimerHandle)) {
+    UMythicClockSubsystem *Clock = W ? W->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    if (!W || !Clock || ReviveChannelCadenceHandle != 0) {
         return;
     }
     ActiveReviver = Reviver;
+    LifeState.ReviverId = MythicCurrency::ResolveEntityId(Reviver);
+    LifeState.ReviveLastSampleAt = Clock->GetWorldTime();
+    LifeState.ReviveProgressSeconds = 0.0f;
     ReviveProgressSeconds = 0.0f;
-    ReviverHealthAtLastTick = 0.0f;
-    if (const UMythicLifeComponent *ReviverLife = FindHealthComponent(Reviver)) {
-        ReviverHealthAtLastTick = ReviverLife->GetHealth();
-    }
-    W->GetTimerManager().SetTimer(ReviveChannelTimerHandle, this, &UMythicLifeComponent::ReviveChannelTick,
-                                  ReviveChannelTickIntervalSeconds,true);
+    LifeState.ReviverHealthAtLastTick = ReadActorHealth(*Reviver, 0.0f);
+    const FName CadenceId = GetDefault<UMythicClockSettings>()->ReviveChannelCadenceId;
+    ReviveChannelCadenceHandle = Clock->RegisterCadence(
+        CadenceId, TOptional<uint32>(), FSimpleDelegate::CreateUObject(this, &ThisClass::ReviveChannelTick));
+    SyncLifeState();
 }
 
 void UMythicLifeComponent::ReviveChannelTick() {
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
     const float ChannelSeconds = Settings ? Settings->ReviveChannelSeconds : 0.0f;
     const float RangeSq = FMath::Square(Settings ? FMath::Max(1.0f, Settings->ReviveChannelRange) : 250.0f);
+    UWorld *W = GetWorld();
+    const UMythicClockSubsystem *Clock = W ? W->GetSubsystem<UMythicClockSubsystem>() : nullptr;
 
-    const APawn *Reviver = ActiveReviver.Get();
-    const bool bReviverValid = Reviver != nullptr;
+    const AActor *Reviver = ActiveReviver.Get();
+    const bool bReviverValid = IsValid(Reviver);
     bool bReviverIncapacitated = false;
     bool bReviverInRange = false;
-    float ReviverHealthNow = ReviverHealthAtLastTick;
+    float ReviverHealthNow = LifeState.ReviverHealthAtLastTick;
     if (bReviverValid) {
         if (const UMythicLifeComponent *ReviverLife = FindHealthComponent(Reviver)) {
             bReviverIncapacitated = ReviverLife->IsDowned() || ReviverLife->IsDead();
-            ReviverHealthNow = ReviverLife->GetHealth();
+        } else if (const UMythicActionEventSubsystem *Actions = W ? W->GetSubsystem<UMythicActionEventSubsystem>() : nullptr) {
+            if (const FMythicEntityLifeState *ReviverState = Actions->GetCombatLifeStates().FindState(LifeState.ReviverId)) {
+                bReviverIncapacitated = ReviverState->IsDowned() || ReviverState->IsDead();
+            }
         }
-        if (const AActor *Owner = GetOwner()) {
-            bReviverInRange = FVector::DistSquared(Owner->GetActorLocation(), Reviver->GetActorLocation()) <= RangeSq;
+        ReviverHealthNow = ReadActorHealth(*Reviver, ReviverHealthNow);
+        FVector TargetLocation = FVector::ZeroVector;
+        FVector ReviverLocation = FVector::ZeroVector;
+        const FMassEntityHandle ReviverMass = FMythicLifeRules::ResolveMassEntity(W, Reviver);
+        if (FMythicLifeRules::ResolveEntityLocation(W, GetMassEntity(), GetOwner(), TargetLocation)
+            && FMythicLifeRules::ResolveEntityLocation(W, ReviverMass, Reviver, ReviverLocation)) {
+            bReviverInRange = FVector::DistSquared(TargetLocation, ReviverLocation) <= RangeSq;
         }
     }
 
     const bool bDamageInterrupt = Settings && Settings->bReviveInterruptOnReviverDamage
-        && ShouldInterruptReviveOnDamage(ReviverHealthNow, ReviverHealthAtLastTick);
+        && ShouldInterruptReviveOnDamage(ReviverHealthNow, LifeState.ReviverHealthAtLastTick);
 
-    if (bDamageInterrupt || !ShouldContinueReviveChannel(bIsDowned, bReviverValid, bReviverIncapacitated, bReviverInRange)) {
+    if (bDamageInterrupt || !ShouldContinueReviveChannel(IsDowned(), bReviverValid, bReviverIncapacitated, bReviverInRange)) {
         CancelReviveChannel();
         return;
     }
 
-    ReviverHealthAtLastTick = ReviverHealthNow;
-    ReviveProgressSeconds = ComputeReviveProgressAfterTick(ReviveProgressSeconds, ReviveChannelTickIntervalSeconds, ChannelSeconds);
-    if (IsReviveComplete(ReviveProgressSeconds, ChannelSeconds)) {
-        bPayReviverOnNextRevive = true;
+    const double Now = Clock ? Clock->GetWorldTime() : LifeState.ReviveLastSampleAt;
+    const float DeltaSeconds = static_cast<float>(FMath::Max(0.0, Now - LifeState.ReviveLastSampleAt));
+    LifeState.ReviveLastSampleAt = Now;
+    LifeState.ReviverHealthAtLastTick = ReviverHealthNow;
+    LifeState.ReviveProgressSeconds = ComputeReviveProgressAfterTick(LifeState.ReviveProgressSeconds, DeltaSeconds, ChannelSeconds);
+    ReviveProgressSeconds = LifeState.ReviveProgressSeconds;
+    SyncLifeState();
+    if (IsReviveComplete(LifeState.ReviveProgressSeconds, ChannelSeconds)) {
+        LifeState.bPayReviverOnNextRevive = true;
         ServerReviveFromDowned();
     }
 }
 
 void UMythicLifeComponent::CancelReviveChannel() {
-    if (UWorld *W = GetWorld()) {
-        W->GetTimerManager().ClearTimer(ReviveChannelTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), ReviveChannelCadenceHandle);
     ActiveReviver = nullptr;
+    LifeState.ReviverId.Reset();
+    LifeState.ReviveLastSampleAt = 0.0;
+    LifeState.ReviveProgressSeconds = 0.0f;
+    LifeState.ReviverHealthAtLastTick = 0.0f;
     ReviveProgressSeconds = 0.0f;
-    ReviverHealthAtLastTick = 0.0f;
+    SyncLifeState();
 }
 
 void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
@@ -565,7 +699,7 @@ void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> 
 }
 
 bool UMythicLifeComponent::IsEligibleForSharedKillCredit(bool bIsKiller, float DistSqToVictim, float RangeSq) {
-    return bIsKiller || (RangeSq > 0.0f && DistSqToVictim <= RangeSq);
+    return FMythicLifeRules::IsEligibleForSharedKillCredit(bIsKiller, DistSqToVictim, RangeSq);
 }
 
 void UMythicLifeComponent::SetReplicatedStateTag(UAbilitySystemComponent *ASC, const FGameplayTag &Tag, bool bActive) {
@@ -592,21 +726,27 @@ void UMythicLifeComponent::StartDeath(AActor *Killer) {
 }
 
 void UMythicLifeComponent::CommitDeathState(AActor *Owner) {
+    UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
+    UMythicClockSubsystem::CancelHandle(GetWorld(), MovementSampleDeadlineHandle);
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DYING, true);
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, true);
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
     AbilitySystemComponent->CancelAllAbilities();
 
-    bIsDowned = false;
+    LifeState.Phase = EMythicLifePhase::Dead;
+    LifeState.DownedBy.Reset();
+    LifeState.BleedOutAt = 0.0;
+    LifeState.InCombatUntil = 0.0;
+    DownedKillerActor = nullptr;
     CancelReviveChannel();
     ClearInCombat();
 
-    if (ACharacter *Char = Cast<ACharacter>(Owner)) {
-        if (UCharacterMovementComponent *Move = Char->GetCharacterMovement()) {
+    if (Owner) {
+        if (UCharacterMovementComponent *Move = Owner->FindComponentByClass<UCharacterMovementComponent>()) {
             Move->StopMovementImmediately();
             Move->DisableMovement();
         }
-        if (UCapsuleComponent *Capsule = Char->GetCapsuleComponent()) {
+        if (UCapsuleComponent *Capsule = Owner->FindComponentByClass<UCapsuleComponent>()) {
             Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         }
     }
@@ -650,12 +790,21 @@ void UMythicLifeComponent::SpawnDeathStakeGravestone(AController *PlayerControll
 }
 
 void UMythicLifeComponent::RestoreAfterDeath() {
+    LifeState.Phase = EMythicLifePhase::Alive;
+    LifeState.DownedBy.Reset();
+    LifeState.BleedOutAt = 0.0;
+    DownedKillerActor = nullptr;
+    if (AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
+        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DYING, false);
+        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, false);
+        SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, false);
+    }
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StartVitalRates(*this);
-    if (ACharacter *Char = Cast<ACharacter>(GetOwner())) {
-        if (UCharacterMovementComponent *Move = Char->GetCharacterMovement()) {
+    if (AActor *Owner = GetOwner()) {
+        if (UCharacterMovementComponent *Move = Owner->FindComponentByClass<UCharacterMovementComponent>()) {
             Move->SetMovementMode(MOVE_Walking);
         }
-        if (UCapsuleComponent *Capsule = Char->GetCapsuleComponent()) {
+        if (UCapsuleComponent *Capsule = Owner->FindComponentByClass<UCapsuleComponent>()) {
             Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
         }
     }
@@ -663,6 +812,7 @@ void UMythicLifeComponent::RestoreAfterDeath() {
     ReevaluateCrowdControl();
 
     ResetKillContextCapture();
+    SyncLifeState();
 }
 
 AActor *UMythicLifeComponent::ResolveFallSource() const {
@@ -678,15 +828,15 @@ void UMythicLifeComponent::RememberGround(const FVector &Location) {
     if (Settings && !Location.ContainsNaN() && Location.Z > Settings->KillZ) LastGround = Location;
 }
 
-void UMythicLifeComponent::HandleWorldBoundary(AMythicCharacter &Body) {
+void UMythicLifeComponent::HandleWorldBoundary(AActor &Body) {
     if (bResolvingBoundary || !Body.HasAuthority() || GetOwner() != &Body || !IsInitialized() || IsDead()) return;
     TGuardValue<bool> Guard(bResolvingBoundary, true);
     const auto Subject = MythicCombat::FIncidents::Identify(Body);
-    if (auto *Movement = Body.GetCharacterMovement()) Movement->StopMovementImmediately();
+    if (auto *Movement = Body.FindComponentByClass<UCharacterMovementComponent>()) Movement->StopMovementImmediately();
     // Death, inventory, the stake and the rise query all take the owner's transform during settlement.
     if (LastGround.IsSet()) Body.SetActorLocation(LastGround.GetValue(), false, nullptr, ETeleportType::TeleportPhysics);
     if (!IsValid(&Body) || !IsInitialized() || IsDead() || Subject != MythicCombat::FIncidents::Identify(Body)) return;
-    if (bIsDowned) {
+    if (IsDowned()) {
         // The original hit already spent all health. End the same bleed-out instead of paying twice.
         ResetLethalCause();
         LethalOrigin = GAS_HIT_ENVIRONMENT_KILLZ;
@@ -699,7 +849,11 @@ void UMythicLifeComponent::HandleWorldBoundary(AMythicCharacter &Body) {
 
 void UMythicLifeComponent::ResetKillContextCapture() {
     LastGround.Reset();
-    if (const auto *Body = GetOwner(); Body && Body->HasAuthority()) RememberGround(Body->GetActorLocation());
+    FVector Ground = FVector::ZeroVector;
+    if (const auto *Body = GetOwner(); Body && Body->HasAuthority()
+        && FMythicLifeRules::ResolveEntityLocation(GetWorld(), GetMassEntity(), Body, Ground)) {
+        RememberGround(Ground);
+    }
     LastStrike = {};
     StrikesTaken = 0;
     ResetLethalCause();
@@ -745,8 +899,9 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
     const float MaxHealth = FMath::Max(1.0f, GetMaxHealth());
     LethalOverkillFraction = FMath::Max(0.0f, (DamageMagnitude - FMath::Max(0.0f, OldValue)) / MaxHealth);
 
-    const AMythicNPCCharacter *Victim = Cast<AMythicNPCCharacter>(GetOwner());
-    if (!bCanTransferImpact || !Victim || Victim->IsA<AMythicCreatureCharacter>() || DamageEffectSpec->GetPeriod() > 0.f
+    const AActor *Victim = GetOwner();
+    if (!bCanTransferImpact || !Victim || !AbilitySystemComponent || UMythicCombatRelationshipLibrary::IsPlayerPawn(Victim)
+        || AbilitySystemComponent->HasMatchingGameplayTag(AI_KIND_CREATURE) || DamageEffectSpec->GetPeriod() > 0.f
         || (MythicCtx && MythicCtx->DamageOrigin == GAS_HIT_PERIODIC)) {
         return;
     }
@@ -755,24 +910,30 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
     const AActor *Causer = ContextHandle.GetEffectCauser();
     const AActor *Source = Causer && Causer != Victim && Causer->GetWorld() == Victim->GetWorld() && !Causer->IsA<AController>()
         ? Causer : Attacker;
-    const FVector Center = Victim->GetActorLocation();
-    if (Source && Source != Victim && Source->GetWorld() == Victim->GetWorld()) {
-        LethalBodyImpact.Direction = (Center - Source->GetActorLocation()).GetSafeNormal();
+    FVector Center = FVector::ZeroVector;
+    FMythicLifeRules::ResolveEntityLocation(Victim->GetWorld(), GetMassEntity(), Victim, Center);
+    FVector SourceLocation = FVector::ZeroVector;
+    if (Source && Source != Victim && Source->GetWorld() == Victim->GetWorld()
+        && FMythicLifeRules::ResolveEntityLocation(Source->GetWorld(), FMythicLifeRules::ResolveMassEntity(Source->GetWorld(), Source),
+                                                   Source, SourceLocation)) {
+        LethalBodyImpact.Direction = (Center - SourceLocation).GetSafeNormal();
         if (!LethalBodyImpact.Direction.ContainsNaN() && !LethalBodyImpact.Direction.IsNearlyZero()) {
             LethalBodyImpact.Source = EMythicCorpseImpactSource::AttackerBearing;
         }
     }
     if (const FHitResult *Hit = ContextHandle.GetHitResult(); Hit && Hit->GetActor() == Victim && Hit->GetComponent()
         && !Hit->ImpactPoint.ContainsNaN()) {
-        const UCapsuleComponent *Capsule = Victim->GetCapsuleComponent();
-        const float Radius = Capsule->GetScaledCapsuleRadius();
-        const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
-        const FVector Offset = Hit->ImpactPoint - Center;
-        if (Offset.Size2D() <= Radius + LethalHitContactToleranceCm && FMath::Abs(Offset.Z) <= HalfHeight + LethalHitContactToleranceCm) {
-            LethalBodyImpact.Contact.X = FVector::DotProduct(Offset, Victim->GetActorRightVector()) / FMath::Max(1.f, Radius);
-            LethalBodyImpact.Contact.Y = Offset.Z / FMath::Max(1.f, HalfHeight);
-            if (LethalBodyImpact.Source != EMythicCorpseImpactSource::None) {
-                LethalBodyImpact.Source = EMythicCorpseImpactSource::HitContact;
+        const UCapsuleComponent *Capsule = Victim->FindComponentByClass<UCapsuleComponent>();
+        if (Capsule) {
+            const float Radius = Capsule->GetScaledCapsuleRadius();
+            const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+            const FVector Offset = Hit->ImpactPoint - Center;
+            if (Offset.Size2D() <= Radius + LethalHitContactToleranceCm && FMath::Abs(Offset.Z) <= HalfHeight + LethalHitContactToleranceCm) {
+                LethalBodyImpact.Contact.X = FVector::DotProduct(Offset, Victim->GetActorRightVector()) / FMath::Max(1.f, Radius);
+                LethalBodyImpact.Contact.Y = Offset.Z / FMath::Max(1.f, HalfHeight);
+                if (LethalBodyImpact.Source != EMythicCorpseImpactSource::None) {
+                    LethalBodyImpact.Source = EMythicCorpseImpactSource::HitContact;
+                }
             }
         }
         const FVector Travel = (Hit->TraceEnd - Hit->TraceStart).GetSafeNormal();
@@ -792,7 +953,8 @@ void UMythicLifeComponent::HandleCrowdControlTagChanged(const FGameplayTag Tag, 
     if (Tag == GAS_STATE_SPRINTING && AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
         if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
             const float Threshold = GetDefault<UMythicCombatSettings>()->MovingSpeedThresholdCmPerSec;
-            ASC->SetSprintMovement(NewCount > 0 && GetOwner()->GetVelocity().SizeSquared2D() > FMath::Square(Threshold));
+            const FVector Velocity = FMythicLifeRules::ResolveEntityVelocity(GetWorld(), GetMassEntity(), GetOwner());
+            ASC->SetSprintMovement(NewCount > 0 && Velocity.SizeSquared2D() > FMath::Square(Threshold));
         }
     }
     ReevaluateCrowdControl();
@@ -810,8 +972,8 @@ void UMythicLifeComponent::ReevaluateCrowdControl() {
         || AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DOWNED)) {
         return;
     }
-    ACharacter *Char = Cast<ACharacter>(GetOwner());
-    UCharacterMovementComponent *Move = Char ? Char->GetCharacterMovement() : nullptr;
+    const AActor *Owner = GetOwner();
+    UCharacterMovementComponent *Move = Owner ? Owner->FindComponentByClass<UCharacterMovementComponent>() : nullptr;
     if (!Move) {
         return;
     }
@@ -962,23 +1124,15 @@ void UMythicLifeComponent::SetSprintExhausted(bool bExhausted) {
 }
 
 float UMythicLifeComponent::ComputeRegenTarget(float Cur, float Max, float Rate, float DeltaSeconds) {
-    if (Rate <= 0.0f || Cur >= Max) {
-        return Cur;
-    }
-    return FMath::Min(Cur + Rate * DeltaSeconds, Max);
+    return FMythicLifeRules::ComputeRegenTarget(Cur, Max, Rate, DeltaSeconds);
 }
 
 float UMythicLifeComponent::ComputeStaminaAfterSprintTick(float Cur, float DrainPerSecond, float DeltaSeconds) {
-    const float Drain = FMath::Max(0.0f, DrainPerSecond) * FMath::Max(0.0f, DeltaSeconds);
-    return FMath::Max(0.0f, Cur - Drain);
+    return FMythicLifeRules::ComputeStaminaAfterSprintTick(Cur, DrainPerSecond, DeltaSeconds);
 }
 
 bool UMythicLifeComponent::ShouldRecoverFromExhaustion(float CurrentStamina, float MaxStamina, float RecoverFraction) {
-    if (MaxStamina <= 0.0f) {
-        return false;
-    }
-    const float Threshold = FMath::Clamp(RecoverFraction, 0.0f, 1.0f) * MaxStamina;
-    return CurrentStamina >= Threshold;
+    return FMythicLifeRules::ShouldRecoverFromExhaustion(CurrentStamina, MaxStamina, RecoverFraction);
 }
 
 namespace {
@@ -1011,8 +1165,7 @@ double UMythicLifeComponent::SecondsUntilStaminaCostChanges(float Cost) const {
 }
 
 float UMythicLifeComponent::EffectiveStaminaCost(float RawCost, float StaminaCostReduction) {
-    if (!FMath::IsFinite(RawCost) || RawCost<0.0f || !FMath::IsFinite(StaminaCostReduction)) return MAX_flt;
-    return RawCost * (1.0f - FMath::Clamp(StaminaCostReduction, 0.0f, 1.0f));
+    return FMythicLifeRules::EffectiveStaminaCost(RawCost, StaminaCostReduction);
 }
 
 bool UMythicLifeComponent::TrySpendStamina(float Cost) {
@@ -1044,9 +1197,12 @@ void UMythicLifeComponent::ClearGameplayTags() const {
 }
 
 void UMythicLifeComponent::StartMovementSampling() {
-    const APawn *OwnerPawn = Cast<APawn>(GetOwner());
+    const AActor *Owner = GetOwner();
+    const APawn *OwnerPawn = Cast<APawn>(Owner);
+    const bool bPlayerControlled = OwnerPawn && OwnerPawn->IsPlayerControlled();
     UWorld *World = GetWorld();
-    if (!World || !OwnerPawn || !OwnerPawn->HasAuthority() || !OwnerPawn->IsPlayerControlled()) {
+    UMythicClockSubsystem *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    if (!World || !Clock || !Owner || !Owner->HasAuthority() || (!bMovementSamplingEnabled && !bPlayerControlled)) {
         return;
     }
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
@@ -1055,15 +1211,27 @@ void UMythicLifeComponent::StartMovementSampling() {
         return;
     }
     ResetMovementSampling();
-    World->GetTimerManager().SetTimer(MovementSampleTimerHandle, this, &ThisClass::SampleMovement, Interval, true);
-    if (ACharacter *Char = Cast<ACharacter>(GetOwner())) {
-        Char->MovementModeChangedDelegate.AddUniqueDynamic(this, &ThisClass::HandleMovementModeChanged);
-    }
+    UMythicClockSubsystem::CancelHandle(World, MovementSampleDeadlineHandle);
+    MovementSampleDeadlineHandle = Clock->ScheduleAt(
+        Clock->GetWorldTime() + static_cast<double>(Interval),
+        FSimpleDelegate::CreateUObject(this, &ThisClass::HandleMovementSampleDeadline));
 }
 
-void UMythicLifeComponent::HandleMovementModeChanged(ACharacter *Character, EMovementMode PrevMovementMode, uint8 PreviousCustomMode) {
-    const UCharacterMovementComponent *Move = Character ? Character->GetCharacterMovement() : nullptr;
-    LatchFallState(Move && Move->IsFalling(), Character ? static_cast<float>(Character->GetActorLocation().Z) : 0.0f);
+void UMythicLifeComponent::HandleMovementSampleDeadline() {
+    MovementSampleDeadlineHandle = 0;
+    if (!IsInitialized() || !AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
+        return;
+    }
+    SampleMovement();
+    UWorld *World = GetWorld();
+    UMythicClockSubsystem *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
+    const float Interval = Settings ? Settings->MovementSampleIntervalSeconds : 0.0f;
+    if (Clock && Interval > 0.0f && IsInitialized() && !IsDead()) {
+        MovementSampleDeadlineHandle = Clock->ScheduleAt(
+            Clock->GetWorldTime() + static_cast<double>(Interval),
+            FSimpleDelegate::CreateUObject(this, &ThisClass::HandleMovementSampleDeadline));
+    }
 }
 
 void UMythicLifeComponent::LatchFallState(const bool bFalling, const float Z) {
@@ -1114,12 +1282,16 @@ float UMythicLifeComponent::GetFallDepthMetres() const {
     if (!bFallTracked) {
         return 0.0f;
     }
-    const ACharacter *Char = Cast<ACharacter>(GetOwner());
-    const UCharacterMovementComponent *Move = Char ? Char->GetCharacterMovement() : nullptr;
+    const AActor *Owner = GetOwner();
+    const UCharacterMovementComponent *Move = Owner ? Owner->FindComponentByClass<UCharacterMovementComponent>() : nullptr;
     if (!Move || !Move->IsFalling()) {
         return 0.0f;
     }
-    return FMath::Max(0.0f, FallStartZ - static_cast<float>(Char->GetActorLocation().Z)) / 100.0f;
+    FVector Location = FVector::ZeroVector;
+    if (!FMythicLifeRules::ResolveEntityLocation(GetWorld(), GetMassEntity(), Owner, Location)) {
+        return 0.0f;
+    }
+    return FMath::Max(0.0f, FallStartZ - static_cast<float>(Location.Z)) / 100.0f;
 }
 
 void UMythicLifeComponent::SampleMovement() {
@@ -1129,13 +1301,15 @@ void UMythicLifeComponent::SampleMovement() {
         return;
     }
 
-    const FVector Location = Owner->GetActorLocation();
+    FVector Location = FVector::ZeroVector;
+    if (!FMythicLifeRules::ResolveEntityLocation(GetWorld(), GetMassEntity(), Owner, Location)) {
+        return;
+    }
     FVector Delta = bHasSampledLocation ? Location - LastSampledLocation : FVector::ZeroVector;
     LastSampledLocation = Location;
     bHasSampledLocation = true;
 
-    const ACharacter *Char = Cast<ACharacter>(Owner);
-    const UCharacterMovementComponent *Move = Char ? Char->GetCharacterMovement() : nullptr;
+    const UCharacterMovementComponent *Move = Owner->FindComponentByClass<UCharacterMovementComponent>();
     const bool bFalling = Move && Move->IsFalling();
     LatchFallState(bFalling, static_cast<float>(Location.Z));
     if (bFalling) {
@@ -1145,7 +1319,8 @@ void UMythicLifeComponent::SampleMovement() {
     }
 
     const float Threshold = FMath::Max(0.0f, Settings->MovingSpeedThresholdCmPerSec);
-    const bool bTravelling = Owner->GetVelocity().SizeSquared2D() > FMath::Square(Threshold);
+    const FVector Velocity = FMythicLifeRules::ResolveEntityVelocity(GetWorld(), GetMassEntity(), Owner);
+    const bool bTravelling = Velocity.SizeSquared2D() > FMath::Square(Threshold);
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
         ASC->SetSprintMovement(bTravelling && ASC->HasMatchingGameplayTag(GAS_STATE_SPRINTING));
     }
@@ -1182,21 +1357,26 @@ void UMythicLifeComponent::MarkInCombat() {
         SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_INCOMBAT, true);
     }
     UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
+    LifeState.InCombatUntil = 0.0;
     const double Duration = static_cast<double>(CombatTagDuration);
     if (Duration > 0.0) {
         if (UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
+            LifeState.InCombatUntil = Clock->GetWorldTime() + Duration;
             CombatTagDeadlineHandle = Clock->ScheduleAt(
-                Clock->GetWorldTime() + Duration,
+                LifeState.InCombatUntil,
                 FSimpleDelegate::CreateUObject(this, &ThisClass::ClearInCombat));
         }
     }
+    SyncLifeState();
 }
 
 void UMythicLifeComponent::ClearInCombat() {
     UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
+    LifeState.InCombatUntil = 0.0;
     if (AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
         SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_INCOMBAT, false);
     }
+    SyncLifeState();
 }
 
 float UMythicLifeComponent::GetHealth() const {

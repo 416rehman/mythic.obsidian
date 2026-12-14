@@ -24,11 +24,13 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "TimerManager.h"
 #include "UObject/StrongObjectPtr.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -56,6 +58,7 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
     };
 
     FAutomationTestBase &Test;
+    TFunction<void(UMythicLivingWorldSubsystem *)> DrainSim;
     TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
     AMythicPlayerState *Player = nullptr;
     AMythicCharacter_Player *Avatar = nullptr;
@@ -67,7 +70,8 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
     int32 Closures = 0;
     FDelegateHandle Before, After;
 
-    explicit FPlayerDeathScenario(FAutomationTestBase &InTest) : Test(InTest) {
+    FPlayerDeathScenario(FAutomationTestBase &InTest, TFunction<void(UMythicLivingWorldSubsystem *)> InDrainSim)
+        : Test(InTest), DrainSim(MoveTemp(InDrainSim)) {
         Game->InitializeStandalone();
     }
 
@@ -100,13 +104,23 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
     }
 
     bool Update() override {
-        // Advance the fixture's real bleed-out timer on the next engine frame, without touching GFrameCounter.
-        auto &Timers = Game->GetWorld()->GetTimerManager();
-        if (Timers.HasBeenTickedThisFrame()) {
-            return false;
+        UWorld *World = Game->GetWorld();
+        UMythicClockSubsystem *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+        UMythicLivingWorldSubsystem *Living = World ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+        const auto *Step = GetDefault<UMythicClockSettings>()->SimulationCadence();
+        if (!Test.TestTrue(TEXT("clock and simulation cadence are active"), Clock && Living && Step && Step->IntervalSeconds > 0.0)) {
+            return true;
         }
-        const float Seconds = GetDefault<UMythicDeveloperSettings>()->DownedBleedOutSeconds;
-        Timers.Tick(Seconds + static_cast<float>(GetDefault<UMythicClockSettings>()->SimulationInterval()));
+        const double Seconds = static_cast<double>(GetDefault<UMythicDeveloperSettings>()->DownedBleedOutSeconds) + 1.0;
+        const int32 Budget = FMath::Max(1, Step->BudgetFor(World->GetNetMode()));
+        const int32 Frames = FMath::CeilToInt(Seconds / (Step->IntervalSeconds * Budget));
+        Clock->Restore(Clock->GetWorldTime() + Seconds, false);
+        for (int32 Index = 0; Index <= Frames; ++Index) {
+            World->Tick(LEVELTICK_All, 0.0f);
+            if (DrainSim) {
+                DrainSim(Living);
+            }
+        }
         Test.TestEqual(TEXT("bleeding out ends the incident once"), Closures, 1);
         return true;
     }
@@ -114,7 +128,11 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
 }
 
 bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
-    auto Scenario = MakeShared<FPlayerDeathScenario>(*this);
+    auto Scenario = MakeShared<FPlayerDeathScenario>(*this, [](UMythicLivingWorldSubsystem *Living) {
+        if (Living && Living->SimThread) {
+            Living->SimThread->FinishDispatchedWork();
+        }
+    });
     auto &S = *Scenario;
     auto *World = S.Game->GetWorld();
     if (!TestTrue(TEXT("the authority starts"), World && World->SetGameMode(FURL()))) return false;

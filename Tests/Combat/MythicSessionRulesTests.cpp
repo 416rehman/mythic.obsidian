@@ -48,6 +48,7 @@
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UI/Settings/MythicSettingDefinition.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 
 namespace {
@@ -135,6 +136,15 @@ bool IsDownedOrDead(const UAbilitySystemComponent *ASC) {
 void AdvanceWorld(UWorld *World, float Seconds) {
     ++GFrameCounter;
     World->GetTimerManager().Tick(Seconds);
+}
+
+void AdvanceClock(UWorld *World, float Seconds) {
+    if (UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
+        if (Seconds > 0.0f) {
+            Clock->Restore(Clock->GetWorldTime() + static_cast<double>(Seconds), false);
+        }
+    }
+    World->Tick(LEVELTICK_All, 0.0f);
 }
 
 void RefillHealth(UAbilitySystemComponent *ASC) {
@@ -963,8 +973,8 @@ bool FMythicSessionRulesPvPKillPaysNothingTest::RunTest(const FString &Parameter
     if (VictimLife->IsDowned()) {
         // The shipped co-op down state downs a player first; bleeding out is the death that credits the killer.
         const float BleedOut = GetDefault<UMythicDeveloperSettings>()->DownedBleedOutSeconds + 1.0f;
-        AdvanceWorld(World, BleedOut);
-        AdvanceWorld(World, BleedOut);
+        AdvanceClock(World, BleedOut);
+        AdvanceClock(World, BleedOut);
     }
     TestTrue(TEXT("the downed player bleeds out to a real death"), Victim.ASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
     const float PlayerVictimXP = KillerASC->GetNumericAttributeBase(CombatXP);

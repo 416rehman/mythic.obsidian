@@ -11,7 +11,7 @@
 #include "GameplayEffect.h"
 #include "Misc/ScopeExit.h"
 #include "ScalableFloat.h"
-#include "TimerManager.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -104,12 +104,15 @@ void ApplyDirectHealthLoss(UAbilitySystemComponent *ASC, const float Amount) {
     ApplyInstantModifier(ASC, UMythicAttributeSet_Life::GetHealthAttribute(), -Amount);
 }
 
-// A whole test body runs inside one engine frame, where the timer manager delivers nothing: it refuses a second
-// tick per frame and only fires a timer once time has passed its expiry. Moving the frame counter and passing a
-// delta just past one interval restores both, so every sample below is a real timer delivery.
+// Life movement sampling runs on Clock deadlines processed during UWorld pre-actor tick.
 void AdvanceOneSample(UWorld &World, const float IntervalSeconds) {
     ++GFrameCounter;
-    World.GetTimerManager().Tick(IntervalSeconds * 1.01f);
+    if (UMythicClockSubsystem *Clock = World.GetSubsystem<UMythicClockSubsystem>()) {
+        if (IntervalSeconds > 0.0f) {
+            Clock->Restore(Clock->GetWorldTime() + static_cast<double>(IntervalSeconds) * 1.001, false);
+        }
+    }
+    World.Tick(LEVELTICK_All, 0.0f);
 }
 
 }
