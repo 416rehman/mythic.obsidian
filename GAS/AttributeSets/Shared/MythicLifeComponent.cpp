@@ -1,5 +1,8 @@
 #include "MythicLifeComponent.h"
 #include "GAS/Executions/MythicDeathRecord.h"
+#include "GAS/Executions/MythicDamageApplication.h"
+#include "Player/MythicCharacter.h"
+#include "GameFramework/WorldSettings.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -36,6 +39,7 @@
 #include "Itemization/Inventory/MythicEncumbrance.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/InventoryProviderInterface.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Net/UnrealNetwork.h"
@@ -135,10 +139,6 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(OnDeathGameplayEventTag).AddUObject(this, &ThisClass::HandleDeathEvent);
     }
 
-    if (OnReceivedHitGameplayEventTag.IsValid()) {
-        AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(OnReceivedHitGameplayEventTag).AddUObject(this, &ThisClass::HandleReceivedHit);
-    }
-
     if (OnDeliveredHitGameplayEventTag.IsValid()) {
         AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(OnDeliveredHitGameplayEventTag).AddUObject(this, &ThisClass::HandleDamageDelivered);
     }
@@ -212,16 +212,8 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
 
     CancelReviveChannel();
 
-    ClearStagger();
-
     if (AbilitySystemComponent && OnDeathGameplayEventTag.IsValid()) {
         if (FGameplayEventMulticastDelegate *Del = AbilitySystemComponent->GenericGameplayEventCallbacks.Find(OnDeathGameplayEventTag)) {
-            Del->RemoveAll(this);
-        }
-    }
-
-    if (AbilitySystemComponent && OnReceivedHitGameplayEventTag.IsValid()) {
-        if (FGameplayEventMulticastDelegate *Del = AbilitySystemComponent->GenericGameplayEventCallbacks.Find(OnReceivedHitGameplayEventTag)) {
             Del->RemoveAll(this);
         }
     }
@@ -262,41 +254,6 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     AbilitySystemComponent = nullptr;
 }
 
-void UMythicLifeComponent::HandleReceivedHit(const FGameplayEventData *Payload) {
-    if (!Payload || !AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
-        return;
-    }
-    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
-    if (!Context || !Context->ResolvedDamage.bCanStagger) return;
-    if (bStaggered || AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
-        return;
-    }
-    if (!IsHeavyHit(Payload->EventMagnitude, GetMaxHealth(), HeavyHitHealthFraction)) {
-        return;
-    }
-    UWorld *W = GetWorld();
-    const double Now = W ? W->GetTimeSeconds() : 0.0;
-    if (W && IsStaggerImmune(Now, LastStaggerTime, StaggerImmunityWindow)) {
-        return;
-    }
-    LastStaggerTime = Now;
-    bStaggered = true;
-
-    SetReplicatedStateTag(AbilitySystemComponent, GAS_DEBUFF_STUNNED, true);
-    if (W) {
-        W->GetTimerManager().SetTimer(StaggerTimerHandle, FTimerDelegate::CreateWeakLambda(this, [this]() {
-            if (AbilitySystemComponent) {
-                SetReplicatedStateTag(AbilitySystemComponent, GAS_DEBUFF_STUNNED, false);
-            }
-            bStaggered = false;
-        }), StaggerDuration,false);
-    }
-    else {
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_DEBUFF_STUNNED, false);
-        bStaggered = false;
-    }
-}
-
 void UMythicLifeComponent::HandleDeathEvent(const FGameplayEventData *Payload) {
     if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
         return;
@@ -311,7 +268,8 @@ void UMythicLifeComponent::HandleDeathEvent(const FGameplayEventData *Payload) {
     AActor *Killer = Payload ? const_cast<AActor *>(Payload->Instigator.Get()) : nullptr;
 
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    const bool bDownEnabled = Settings && Settings->bCoopDownStateEnabled;
+    const auto *Origin = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(LethalOrigin);
+    const bool bDownEnabled = Settings && Settings->bCoopDownStateEnabled && (!Origin || Origin->bAllowDown);
     const EMythicLethalOutcome Outcome =
         UMythicAttributeSet_Life::ResolveLethalOutcome( true, bDownEnabled, bIsDowned, IsOwnerRevivablePlayer());
     if (Outcome == EMythicLethalOutcome::EnterDownState) {
@@ -341,7 +299,6 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
 
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, true);
     AbilitySystemComponent->CancelAllAbilities();
-    ClearStagger();
 
     if (ACharacter *Char = Cast<ACharacter>(Owner)) {
         if (UCharacterMovementComponent *Move = Char->GetCharacterMovement()) {
@@ -379,16 +336,20 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
                     return;
                 }
             }
-            bIsDowned = false;
-            if (AbilitySystemComponent) {
-                SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, false);
-            }
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-            MythicCombatQA::RecordLife(AbilitySystemComponent.Get(), TEXT("bleedout"), DownedKiller.Get());
-#endif
-            StartDeath(DownedKiller.Get());
+            FinishDownedDeath();
         }), BleedOut,false);
     }
+}
+
+void UMythicLifeComponent::FinishDownedDeath() {
+    if (!bIsDowned) return;
+    if (auto *World = GetWorld()) World->GetTimerManager().ClearTimer(BleedOutTimerHandle);
+    bIsDowned = false;
+    if (AbilitySystemComponent) SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DOWNED, false);
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    MythicCombatQA::RecordLife(AbilitySystemComponent.Get(), TEXT("bleedout"), DownedKiller.Get());
+#endif
+    StartDeath(DownedKiller.Get());
 }
 
 void UMythicLifeComponent::LeaveDownedState() {
@@ -601,17 +562,6 @@ void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> 
     DOREPLIFETIME(UMythicLifeComponent, ReviveProgressSeconds);
 }
 
-void UMythicLifeComponent::ClearStagger() {
-    if (UWorld *W = GetWorld()) {
-        W->GetTimerManager().ClearTimer(StaggerTimerHandle);
-    }
-    if (bStaggered && AbilitySystemComponent) {
-        SetReplicatedStateTag(AbilitySystemComponent, GAS_DEBUFF_STUNNED, false);
-    }
-    bStaggered = false;
-    LastStaggerTime = 0.0;
-}
-
 bool UMythicLifeComponent::IsEligibleForSharedKillCredit(bool bIsKiller, float DistSqToVictim, float RangeSq) {
     return bIsKiller || (RangeSq > 0.0f && DistSqToVictim <= RangeSq);
 }
@@ -644,8 +594,6 @@ void UMythicLifeComponent::CommitDeathState(AActor *Owner) {
     SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_DEAD, true);
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
     AbilitySystemComponent->CancelAllAbilities();
-
-    ClearStagger();
 
     bIsDowned = false;
     CancelReviveChannel();
@@ -714,7 +662,42 @@ void UMythicLifeComponent::RestoreAfterDeath() {
     ResetKillContextCapture();
 }
 
+AActor *UMythicLifeComponent::ResolveFallSource() const {
+    auto *Victim = GetOwner();
+    if (!LastStrike.Incident.IsValid() || !Victim || !Victim->GetWorld()) return nullptr;
+    auto *Actions = Victim->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>();
+    return Actions ? Actions->GetCombatIncidents().FallSource(*Victim, LastStrike) : nullptr;
+}
+
+void UMythicLifeComponent::RememberGround(const FVector &Location) {
+    const auto *World = GetWorld();
+    const auto *Settings = World ? World->GetWorldSettings() : nullptr;
+    if (Settings && !Location.ContainsNaN() && Location.Z > Settings->KillZ) LastGround = Location;
+}
+
+void UMythicLifeComponent::HandleWorldBoundary(AMythicCharacter &Body) {
+    if (bResolvingBoundary || !Body.HasAuthority() || GetOwner() != &Body || !IsInitialized() || IsDead()) return;
+    TGuardValue<bool> Guard(bResolvingBoundary, true);
+    const auto Subject = MythicCombat::FIncidents::Identify(Body);
+    if (auto *Movement = Body.GetCharacterMovement()) Movement->StopMovementImmediately();
+    // Death, inventory, the stake and the rise query all take the owner's transform during settlement.
+    if (LastGround.IsSet()) Body.SetActorLocation(LastGround.GetValue(), false, nullptr, ETeleportType::TeleportPhysics);
+    if (!IsValid(&Body) || !IsInitialized() || IsDead() || Subject != MythicCombat::FIncidents::Identify(Body)) return;
+    if (bIsDowned) {
+        // The original hit already spent all health. End the same bleed-out instead of paying twice.
+        ResetLethalCause();
+        LethalOrigin = GAS_HIT_ENVIRONMENT_KILLZ;
+        LethalCauseTags.AddTag(LethalOrigin);
+        FinishDownedDeath();
+        return;
+    }
+    UMythicDamageApplication::ApplyWorldBoundary(Body, GetHealth());
+}
+
 void UMythicLifeComponent::ResetKillContextCapture() {
+    LastGround.Reset();
+    if (const auto *Body = GetOwner(); Body && Body->HasAuthority()) RememberGround(Body->GetActorLocation());
+    LastStrike = {};
     StrikesTaken = 0;
     ResetLethalCause();
 }
@@ -1027,17 +1010,6 @@ double UMythicLifeComponent::SecondsUntilStaminaCostChanges(float Cost) const {
 float UMythicLifeComponent::EffectiveStaminaCost(float RawCost, float StaminaCostReduction) {
     if (!FMath::IsFinite(RawCost) || RawCost<0.0f || !FMath::IsFinite(StaminaCostReduction)) return MAX_flt;
     return RawCost * (1.0f - FMath::Clamp(StaminaCostReduction, 0.0f, 1.0f));
-}
-
-bool UMythicLifeComponent::IsHeavyHit(float EventMagnitude, float MaxHealth, float HeavyHitHealthFraction) {
-    return MaxHealth > 0.0f && EventMagnitude >= HeavyHitHealthFraction * MaxHealth;
-}
-
-bool UMythicLifeComponent::IsStaggerImmune(double Now, double LastStaggerTime, float ImmunityWindow) {
-    if (LastStaggerTime <= 0.0) {
-        return false;
-    }
-    return (Now - LastStaggerTime) < ImmunityWindow;
 }
 
 bool UMythicLifeComponent::TrySpendStamina(float Cost) {

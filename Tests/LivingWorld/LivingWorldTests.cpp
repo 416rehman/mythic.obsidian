@@ -1293,31 +1293,6 @@ bool FMythicRegenStepTest::RunTest(const FString &Parameters) {
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicStaggerTriggerTest,
-    "Mythic.GAS.Stagger.Trigger",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicStaggerTriggerTest::RunTest(const FString &Parameters) {
-    using L = UMythicLifeComponent;
-    TestTrue(TEXT("200 dmg vs 1000 HP @ 0.15 → heavy"), L::IsHeavyHit(200.0f, 1000.0f, 0.15f));
-    TestFalse(TEXT("100 dmg vs 1000 HP → chip, no stagger"), L::IsHeavyHit(100.0f, 1000.0f, 0.15f));
-    TestTrue(TEXT("exactly the computed threshold → heavy (>=)"), L::IsHeavyHit(0.15f * 1000.0f, 1000.0f, 0.15f));
-    TestTrue(TEXT("scales down: 20 dmg vs 100 HP → heavy"), L::IsHeavyHit(20.0f, 100.0f, 0.15f));
-    TestFalse(TEXT("10 dmg vs 100 HP → chip"), L::IsHeavyHit(10.0f, 100.0f, 0.15f));
-    TestFalse(TEXT("zero MaxHealth never staggers"), L::IsHeavyHit(500.0f, 0.0f, 0.15f));
-    TestFalse(TEXT("negative MaxHealth never staggers"), L::IsHeavyHit(500.0f, -100.0f, 0.15f));
-
-    TestTrue(TEXT("within window → immune"), L::IsStaggerImmune( 5.5, 5.0, 1.5f));
-    TestFalse(TEXT("exactly at window edge → not immune"), L::IsStaggerImmune(6.5, 5.0, 1.5f));
-    TestFalse(TEXT("past window → not immune"), L::IsStaggerImmune(7.0, 5.0, 1.5f));
-    TestFalse(TEXT("first hit early (Now=1.0 < Window, Last=0) → NOT immune"), L::IsStaggerImmune(1.0, 0.0, 1.5f));
-    TestFalse(TEXT("never-staggered at Now=0.2 → NOT immune"), L::IsStaggerImmune(0.2, 0.0, 1.5f));
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicEffectiveStaminaCostTest,
     "Mythic.GAS.Stamina.EffectiveCost",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -2463,18 +2438,19 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicFallDamageTest::RunTest(const FString &Parameters) {
-    auto Compute = &AMythicCharacter::ComputeFallDamage;
-
-    TestEqual(TEXT("below safe speed → 0"), Compute(1000.0f, 1200.0f, 0.05f, 100.0f), 0.0f);
-    TestEqual(TEXT("exactly safe speed → 0"), Compute(1200.0f, 1200.0f, 0.05f, 100.0f), 0.0f);
-
-    TestEqual(TEXT("above safe → linear"), Compute(2000.0f, 1200.0f, 0.05f, 100.0f), 40.0f);
-
-    TestEqual(TEXT("damage capped at max"), Compute(5000.0f, 1200.0f, 0.05f, 100.0f), 100.0f);
-
-    TestEqual(TEXT("max<=0 → uncapped"), Compute(5000.0f, 1200.0f, 0.05f, 0.0f), 190.0f);
-
-    TestEqual(TEXT("zero scale → 0"), Compute(5000.0f, 1200.0f, 0.0f, 100.0f), 0.0f);
+    const auto &Combat = *GetDefault<UMythicCombatSettings>();
+    const auto &Curve = Combat.FallCurve;
+    if (!TestTrue(TEXT("safe and maximum landing speeds are authored"), Curve.Num() >= 2)) return false;
+    TestTrue(TEXT("a landing at the threshold is safe"), Curve[0].Speed >= 0.f && Curve[0].Damage == 0.f
+        && Combat.LandingDamage(Curve[0].Speed) == 0.f);
+    for (int32 Index = 1; Index < Curve.Num(); ++Index) {
+        const auto &Start = Curve[Index - 1];
+        const auto &End = Curve[Index];
+        TestTrue(TEXT("greater speeds never lower damage"), End.Speed > Start.Speed && End.Damage >= Start.Damage);
+        TestEqual(TEXT("the midpoint interpolates"), Combat.LandingDamage((Start.Speed + End.Speed) / 2.f),
+                  (Start.Damage + End.Damage) / 2.f, UE_KINDA_SMALL_NUMBER);
+    }
+    TestEqual(TEXT("the last point caps damage"), Combat.LandingDamage(Curve.Last().Speed * 2.f), Curve.Last().Damage);
 
     return true;
 }

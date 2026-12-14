@@ -59,6 +59,10 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_TerrifyResistance)
     FGameplayAttributeData TerrifyResistance;
 
+    /** Base stance in points before equipment and condition adjust a blow. */
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_Poise)
+    FGameplayAttributeData Poise;
+
     // Tracks current buildup towards Burn
     UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_BurnBuildup)
     FGameplayAttributeData BurnBuildup;
@@ -90,6 +94,10 @@ protected:
     // Tracks current buildup towards Terrify
     UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_TerrifyBuildup)
     FGameplayAttributeData TerrifyBuildup;
+
+    /** Force points carried between blows until the stance breaks or recovers. */
+    UPROPERTY(BlueprintReadOnly, Category = "Buildup", ReplicatedUsing = OnRep_StaggerBuildup)
+    FGameplayAttributeData StaggerBuildup;
 
     // Reduces incoming damage from enemies under status effects
     UPROPERTY(BlueprintReadOnly, Category = "Attributes", ReplicatedUsing = OnRep_DecreasedDamageFromEnemiesUnderStatusEffects)
@@ -146,6 +154,7 @@ public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, StunResistance);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, WeakenResistance);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, TerrifyResistance);
+    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, Poise);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, BurnBuildup);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, BleedBuildup);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, PoisonBuildup);
@@ -154,6 +163,7 @@ public:
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, StunBuildup);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, WeakenBuildup);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, TerrifyBuildup);
+    ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, StaggerBuildup);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, DecreasedDamageFromEnemiesUnderStatusEffects);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, HealthRegenRate);
     ATTRIBUTE_ACCESSORS(UMythicAttributeSet_Defense, MaxShield);
@@ -209,6 +219,8 @@ public:
     UFUNCTION()
     virtual void OnRep_TerrifyResistance(const FGameplayAttributeData &OldTerrifyResistance);
     UFUNCTION()
+    virtual void OnRep_Poise(const FGameplayAttributeData &OldPoise);
+    UFUNCTION()
     virtual void OnRep_BurnBuildup(const FGameplayAttributeData &OldBurnBuildup);
     UFUNCTION()
     virtual void OnRep_BleedBuildup(const FGameplayAttributeData &OldBleedBuildup);
@@ -224,6 +236,8 @@ public:
     virtual void OnRep_WeakenBuildup(const FGameplayAttributeData &OldWeakenBuildup);
     UFUNCTION()
     virtual void OnRep_TerrifyBuildup(const FGameplayAttributeData &OldTerrifyBuildup);
+    UFUNCTION()
+    virtual void OnRep_StaggerBuildup(const FGameplayAttributeData &OldStaggerBuildup);
     UFUNCTION()
     virtual void OnRep_DecreasedDamageFromEnemiesUnderStatusEffects(const FGameplayAttributeData &OldDecreasedDamageFromEnemiesUnderStatusEffects);
     UFUNCTION()
@@ -260,6 +274,7 @@ protected:
 private:
     friend class UMythicBuildupExpiry;
     void TrackBuildup(int32 Index, float Current);
+    bool bBreakingPoise = false;
     void ArmBuildupDeadline(double Due);
     void CommitExpiredBuildups();
 

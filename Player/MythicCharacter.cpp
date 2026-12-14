@@ -21,11 +21,9 @@
 #include "Input/MythicInputComponent.h"
 #include "Input/MythicInputConfig.h"
 #include "GAS/MythicAbilitySystemComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Effects/MythicCrowdControl.h"
-#include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
-#include "GameplayEffect.h"
 
 namespace {
 const FName ModularBodyTag(TEXT("Mythic.Character.Body"));
@@ -37,11 +35,7 @@ bool RejectedFloor(EArrival Result) {
         || Result == EArrival::Blocked || Result == EArrival::FloorMismatch;
 }
 
-// A pawn with no Defense set takes plain fall damage; reading the absent attribute would answer 0 and make it immune.
-float ResolveFallDamageTaken(const UAbilitySystemComponent &ASC) {
-    const FGameplayAttribute Attribute = UMythicAttributeSet_Defense::GetFallDamageTakenAttribute();
-    return ASC.HasAttributeSetForAttribute(Attribute) ? FMath::Max(0.0f, ASC.GetNumericAttribute(Attribute)) : 1.0f;
-}
+
 }
 
 AMythicCharacter::AMythicCharacter(const FObjectInitializer &ObjectInitializer) : Super(ObjectInitializer) {
@@ -415,49 +409,18 @@ void AMythicCharacter::ServerSetSneaking_Implementation(bool bNewSneaking) {
     bIsSneaking = bNewSneaking;
 }
 
-float AMythicCharacter::ComputeFallDamage(float ImpactSpeed, float SafeSpeed, float DamagePerSpeed, float MaxDamage) {
-    const float Excess = ImpactSpeed - SafeSpeed;
-    if (Excess <= 0.0f || DamagePerSpeed <= 0.0f) {
-        return 0.0f;
-    }
-    const float Damage = Excess * DamagePerSpeed;
-    return MaxDamage > 0.0f ? FMath::Min(Damage, MaxDamage) : Damage;
-}
-
 void AMythicCharacter::Landed(const FHitResult &Hit) {
     Super::Landed(Hit);
+    if (!HasAuthority()) return;
+    const auto *Movement = GetCharacterMovement();
+    const float Speed = Movement ? FMath::Max(0.f, static_cast<float>(-Movement->Velocity.Z)) : 0.f;
+    if (auto *Life = UMythicLifeComponent::FindHealthComponent(this)) Life->RememberGround(GetActorLocation());
+    UMythicDamageApplication::ApplyLanding(*this, Speed);
+}
 
-    if (!HasAuthority()) {
-        return;
-    }
-    UAbilitySystemComponent *ASC = GetAbilitySystemComponent();
-    const UCharacterMovementComponent *Move = GetCharacterMovement();
-    const float ImpactSpeed = Move ? FMath::Abs(Move->Velocity.Z) : 0.0f;
-
-    float Damage = 0.0f;
-    if (ASC && bEnableFallDamage && FallDamageEffect) {
-        Damage = ComputeFallDamage(ImpactSpeed, SafeFallSpeed, FallDamagePerSpeed, MaxFallDamage) * ResolveFallDamageTaken(*ASC);
-        if (Damage > 0.0f) {
-            Damage = OnFallDamageComputed(ImpactSpeed, ModifyFallDamage(ImpactSpeed, Damage));
-        }
-    }
-    const bool bPrevented = !ASC || ASC->HasMatchingGameplayTag(GAS_IMMUNE_FALLDAMAGE) || Damage <= 0.0f;
-    OnFallDamageResolved.Broadcast(ImpactSpeed, Damage, bPrevented);
-    if (bPrevented) {
-        return;
-    }
-
-    FGameplayEffectContextHandle Ctx = ASC->MakeEffectContext();
-    Ctx.AddInstigator(this, this);
-    if (FMythicGameplayEffectContext *MythicCtx = FMythicGameplayEffectContext::ExtractEffectContext(Ctx)) {
-        MythicCtx->DamageOrigin = GAS_HIT_FALL;
-        MythicCtx->AddHitTag(GAS_HIT_FALL);
-    }
-    const FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(FallDamageEffect, 1.0f, Ctx);
-    if (Spec.IsValid()) {
-        Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Damage);
-        ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
-    }
+void AMythicCharacter::FellOutOfWorld(const UDamageType &) {
+    if (!HasAuthority()) return;
+    if (auto *Life = UMythicLifeComponent::FindHealthComponent(this)) Life->HandleWorldBoundary(*this);
 }
 
 void AMythicCharacter::BeginPlay() {
@@ -511,6 +474,12 @@ void AMythicCharacter::OnRep_PlayerState() {
 }
 
 void AMythicCharacter::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode) {
+    if (HasAuthority() && (PrevMovementMode == MOVE_Walking || PrevMovementMode == MOVE_NavWalking)) {
+        const auto *Move = GetCharacterMovement();
+        if (Move && Move->IsFalling()) {
+            if (auto *Life = UMythicLifeComponent::FindHealthComponent(this)) Life->RememberGround(Move->GetLastUpdateLocation());
+        }
+    }
     Super::OnMovementModeChanged(PrevMovementMode, PreviousCustomMode);
     OnMythicMovementModeChange.Broadcast(PrevMovementMode, PreviousCustomMode);
 }

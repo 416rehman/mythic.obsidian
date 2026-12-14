@@ -25,9 +25,9 @@ struct FMythicWeatherDamageMod {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weather Combat", meta = (ClampMin = "0.0"))
     float Multiplier = 1.0f;
 
-    /** Granted state of a status with buildup. The first matching row with a state adds one proc of buildup.
+    /** Status type receiving bonus buildup. The first matching row adds one proc before resistance.
      * Leave empty for a damage adjustment alone. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weather Combat", meta = (Categories = "GAS.Debuff"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weather Combat", meta = (Categories = "Status.Type"))
     FGameplayTag AddStatusTag;
 };
 

@@ -155,18 +155,6 @@ protected:
     }
 };
 
-/** The shape of GE_FallDamage and GE_Rune_SelfDamage: Instant, Life.Damage += SetByCaller.Generic. Test-only. */
-UCLASS(NotBlueprintable, Hidden)
-class UMythicRuneTestDamageMetaEffect : public UGameplayEffect {
-    GENERATED_BODY()
-
-public:
-    UMythicRuneTestDamageMetaEffect() {
-        DurationPolicy = EGameplayEffectDurationType::Instant;
-        MythicRuneTestEffects::AddSetByCallerModifier(this, UMythicAttributeSet_Life::GetDamageAttribute());
-    }
-};
-
 /** The shape of GE_InstantHeal: Instant, Life.Healing += SetByCaller.Generic. Test-only. */
 UCLASS(NotBlueprintable, Hidden)
 class UMythicRuneTestHealMetaEffect : public UGameplayEffect {
@@ -256,13 +244,9 @@ public:
         // PostInitializeComponents fills these in a live world; the standalone test world never runs it.
         CachedASC = AbilitySystem;
         CachedLife = Life;
-        bEnableFallDamage = true;
-        FallDamageEffect = UMythicRuneTestDamageMetaEffect::StaticClass();
     }
 
     virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override { return AbilitySystem; }
-
-    float GetSafeFallSpeed() const { return SafeFallSpeed; }
 
     UPROPERTY()
     TObjectPtr<UMythicAbilitySystemComponent> AbilitySystem;

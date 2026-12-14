@@ -2,11 +2,10 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "GameplayTagContainer.h"
 #include "World/EnvironmentController/EnvironmentTypes.h"
 #include "World/Death/MythicCorpseHazard.h"
 #include "MythicWorldSimulationSettings.generated.h"
-
-class UGameplayEffect;
 
 USTRUCT()
 struct FMythicSeasonalWeather {
@@ -94,10 +93,9 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards")
     FName CorpseHazardCadenceId;
 
-    /** Required duration Gameplay Effect for exposed pawns. Use a concrete class with the configured
-     * SetByCaller keys and refresh one stack per target to avoid multiplying penalties. */
-    UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards")
-    TSubclassOf<UGameplayEffect> DiseaseEffectClass;
+    /** Status applied to nearby bodies when a corpse becomes contagious. Select a world exposure whose GAS curves use disease severity as their input. */
+    UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards", meta = (Categories = "Status.Type"))
+    FGameplayTag DiseaseStatus;
 
     virtual FName GetCategoryName() const override { return FName("Game"); }
 

@@ -157,6 +157,11 @@ struct FMythicDecisionUtility {
     UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
     float WorkIdle = 0;
 
+    /** A depleted NPC can buckle under a lighter blow. Players always use the incoming force band. */
+    bool BucklesOnBreak(bool bNPC, bool bExhausted, float Force, float Threshold, float HeavyBand) const {
+        return (bNPC && bExhausted) || Force >= Threshold * HeavyBand;
+    }
+
     float ScoreRoutineDesire(float Weight, float Pressure, float Multiplier) const {
         return FMath::Clamp(Weight * Pressure * Multiplier, 0.f, RoutineCeiling);
     }

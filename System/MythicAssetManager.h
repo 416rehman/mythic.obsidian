@@ -50,7 +50,8 @@ private:
     void StoreHandle(const FSoftObjectPath &AssetPath, TSharedPtr<FStreamableHandle> Handle);
 
     void LoadAssetInternal(const FSoftObjectPath &AssetPath, TFunction<void(UObject *)> OnLoaded, TAsyncLoadPriority Priority);
-    void LoadAssetsInternal(const TArray<FSoftObjectPath> &AssetPaths, TFunction<void(const TArray<UObject *> &)> OnLoaded, TAsyncLoadPriority Priority);
+    void LoadAssetsInternal(const TArray<FSoftObjectPath> &AssetPaths, TFunction<void(const TArray<UObject *> &)> OnLoaded,
+                            TAsyncLoadPriority Priority, bool bKeepResident = false);
 };
 
 

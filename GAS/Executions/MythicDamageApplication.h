@@ -36,10 +36,12 @@ public:
     void CaptureActionAttributes(const UAbilitySystemComponent* ASC,struct FMythicAbilityActionSource& Out) const;
     bool IsSourceAttribute(const FGameplayAttribute& Attribute) const;
 
+    static void ApplyLanding(class AMythicCharacter &Body, float Speed);
+    static void ApplyWorldBoundary(class AMythicCharacter &Body, float Health);
     static bool CaptureStatusDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,
                                      FMythicStatusSpill &Group);
-    static void ExecuteStatusTick(const FGameplayEffectCustomExecutionParameters &Params,
-                                  FGameplayEffectCustomExecutionOutput &Output);
+    static bool ExecuteTargetDamage(const FGameplayEffectCustomExecutionParameters &Params,
+                                    FGameplayEffectCustomExecutionOutput &Output, const FGameplayTag &Magnitude);
     static float ApplySkillDamageBonus(float Damage, bool bIsSkillHit, float BonusSkillDamage);
 
     // Buildup one landed proc contributes. Never negative: a hit must never drain the meter it is filling.
@@ -70,12 +72,22 @@ private:
     TArray<FGameplayEffectAttributeCaptureDefinition> MoreComposeCaptures;
 };
 
-/** The status already owns a rolled aggregate. It has no weapon captures or second mitigation roll. */
+/** An instant, authored amount needs only the target captures. */
 UCLASS()
-class MYTHIC_API UMythicStatusDamage : public UGameplayEffectExecutionCalculation {
+class MYTHIC_API UMythicFixedDamage : public UGameplayEffectExecutionCalculation {
     GENERATED_BODY()
 public:
-    UMythicStatusDamage();
+    UMythicFixedDamage();
+
+protected:
+    virtual void Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
+                                        FGameplayEffectCustomExecutionOutput &Output) const override;
+};
+
+/** The Clock supplies the status aggregate and its original source. */
+UCLASS()
+class MYTHIC_API UMythicStatusDamage : public UMythicFixedDamage {
+    GENERATED_BODY()
 
 protected:
     virtual void Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,

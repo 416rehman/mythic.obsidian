@@ -106,11 +106,15 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Removal")
     bool bAllowSourceGroupRemoval = false;
 
+    /** GAS chance per paid hit, zero to one before diminishing returns. Higher values build this status more often. Leave unset for force, direct and trigger-only effects. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
+    FGameplayAttribute OnHitChanceAttribute;
+
     /** Attribute that accumulates buildup until the effective threshold applies this status. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
     FGameplayAttribute BuildupAttribute;
 
-    /** Resistance attribute that raises required buildup and gates the status-application roll. */
+    /** GAS resistance from zero to one. Higher resistance rejects more rolls. Stagger uses Poise points here as the threshold for force. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
     FGameplayAttribute ResistanceAttribute;
 
@@ -160,6 +164,10 @@ public:
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
     FGameplayAttribute ControlMagnitudeAttribute;
+
+    /** On uses the world ASC and the hazard's positive severity as the GAS effect level. Higher severity samples stronger exposure curves. Off uses ordinary source rolls. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
+    bool bWorldExposure = false;
 
     /** Whether this status obeys hard-CC immunity and diminishing-return escalation rules. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")

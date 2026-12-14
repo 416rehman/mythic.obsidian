@@ -105,7 +105,11 @@ bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
 
         TestNotNull(*FString::Printf(TEXT("%s has an EffectToApply"), *Label), Definition->EffectToApply.Get());
         TestTrue(*FString::Printf(TEXT("%s has a GrantedStateTag"), *Label), Definition->GrantedStateTag.IsValid());
-        if (!bRuneBuff) {
+        if (Definition->bWorldExposure) {
+            TestTrue(TEXT("world exposure has no weapon, buildup or control roll"), !bRuneBuff
+                && !Definition->OnHitChanceAttribute.IsValid() && !Definition->BuildupAttribute.IsValid()
+                && !Definition->bHardCrowdControl && !Definition->ResistanceAttribute.IsValid());
+        } else if (!bRuneBuff) {
             TestTrue(*FString::Printf(TEXT("%s has an OnsetCueTag"), *Label), Definition->OnsetCueTag.IsValid());
             TestTrue(*FString::Printf(TEXT("%s has a BuildupAttribute"), *Label), Definition->BuildupAttribute.IsValid());
             TestTrue(*FString::Printf(TEXT("%s has a ResistanceAttribute"), *Label), Definition->ResistanceAttribute.IsValid());
@@ -136,16 +140,7 @@ bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
     }
 
     // Every buildup the damage pipeline writes must resolve to a status, or that status silently never fires.
-    const TArray<FGameplayAttribute> PipelineBuildups = {
-        UMythicAttributeSet_Defense::GetBurnBuildupAttribute(),
-        UMythicAttributeSet_Defense::GetBleedBuildupAttribute(),
-        UMythicAttributeSet_Defense::GetPoisonBuildupAttribute(),
-        UMythicAttributeSet_Defense::GetSlowBuildupAttribute(),
-        UMythicAttributeSet_Defense::GetFreezeBuildupAttribute(),
-        UMythicAttributeSet_Defense::GetStunBuildupAttribute(),
-        UMythicAttributeSet_Defense::GetWeakenBuildupAttribute(),
-        UMythicAttributeSet_Defense::GetTerrifyBuildupAttribute(),
-    };
+    const auto PipelineBuildups = UMythicAttributeSet_Defense::GetBuildupAttributes();
     for (const FGameplayAttribute &Buildup : PipelineBuildups) {
         TestTrue(*FString::Printf(TEXT("a status covers the %s the damage pipeline feeds"), *Buildup.GetName()), CoveredBuildups.Contains(Buildup));
     }
@@ -190,12 +185,20 @@ bool FMythicStatusRollableTest::RunTest(const FString &Parameters) {
             ++RuneBuffsExempt;
             continue;
         }
+        if (Definition->bWorldExposure) {
+            TestFalse(TEXT("a world exposure does not roll on gear"), Definition->OnHitChanceAttribute.IsValid());
+            continue;
+        }
+        if (Definition->BuildupAttribute == UMythicAttributeSet_Defense::GetStaggerBuildupAttribute()) {
+            TestTrue(TEXT("Poise opposes force"), !Definition->OnHitChanceAttribute.IsValid()
+                && Definition->ResistanceAttribute == UMythicAttributeSet_Defense::GetPoiseAttribute());
+            continue;
+        }
         ++DebuffsChecked;
-        int32 Dot = INDEX_NONE;
-        const FString Leaf = TagPath.FindLastChar(TCHAR('.'), Dot) ? TagPath.RightChop(Dot + 1) : TagPath;
-        const FString ChanceAttribute = FString::Printf(TEXT("Apply%sOnHitChance"), *Leaf);
-
-        TestTrue(*FString::Printf(TEXT("%s can be rolled by loot (%s has an embedded affix tier set)"), *Leaf, *ChanceAttribute),
+        if (!TestTrue(*FString::Printf(TEXT("%s has an on-hit attribute"), *TagPath),
+                      Definition->OnHitChanceAttribute.IsValid())) continue;
+        const FString ChanceAttribute = Definition->OnHitChanceAttribute.GetName();
+        TestTrue(*FString::Printf(TEXT("%s can be rolled by loot (%s has an embedded affix tier set)"), *TagPath, *ChanceAttribute),
                  RollableAttributes.Contains(ChanceAttribute));
     }
 

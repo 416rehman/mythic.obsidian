@@ -20,29 +20,9 @@ struct FMythicCorpseHazardConfig {
     UPROPERTY(EditAnywhere, Category = "Disease", meta = (ClampMin = "0"))
     float DiseaseSeverityPerStage = 0;
 
-    /** Power points removed per severity unit. Raise to weaken attacks more or lower to preserve damage. Zero leaves power unchanged. */
-    UPROPERTY(EditAnywhere, Category = "Disease", meta = (ClampMin = "0"))
-    float DiseasePowerMalusPerSeverity = 0;
-
-    /** Health per second removed per severity unit. Raise to slow healing further or lower to ease recovery. Zero leaves regeneration unchanged. */
-    UPROPERTY(EditAnywhere, Category = "Disease", meta = (ClampMin = "0"))
-    float DiseaseHealthRegenMalusPerSeverity = 0;
-
     /** Duration in Clock sampling intervals, above zero. Raise to stay sick longer after leaving the aura or lower for faster recovery. */
     UPROPERTY(EditAnywhere, Category = "Disease", meta = (ClampMin = "0"))
     float DiseaseDurationIntervals = 0;
-
-    /** Required unique SetByCaller name for the negative power change. It must match the disease Gameplay Effect. */
-    UPROPERTY(EditAnywhere, Category = "Disease")
-    FName PowerMagnitude;
-
-    /** Required unique SetByCaller name for the negative health regeneration change. It must match the disease Gameplay Effect. */
-    UPROPERTY(EditAnywhere, Category = "Disease")
-    FName RegenMagnitude;
-
-    /** Required unique SetByCaller name for disease duration in seconds. It must match the disease Gameplay Effect. */
-    UPROPERTY(EditAnywhere, Category = "Disease")
-    FName DurationMagnitude;
 
     /** Settlement penalty radius in centimetres. Raise to include more unburied bodies or lower to restrict the affected area. Zero disables the penalty. */
     UPROPERTY(EditAnywhere, Category = "Sanitation", meta = (ClampMin = "0", Units = "cm"))

@@ -8,6 +8,8 @@
 #include "AbilitySystemGlobals.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Engine/AssetManager.h"
+#include "Engine/GameInstance.h"
+#include "UObject/UnrealType.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
@@ -78,8 +80,8 @@ void UMythicStatusRegistry::Deinitialize() {
     }
     SurvivalEffects.Reset();
     StatusByType.Reset();
+    OnHit.Reset();
     StatusByBuildup.Reset();
-    BuildupByState.Reset();
     Library = nullptr;
     bIndexed = false;
     Super::Deinitialize();
@@ -117,6 +119,58 @@ void UMythicStatusRegistry::IndexSurvivalEffects() {
     Add(ESSB_Cold, Values.SurvivalColdEffect, NSLOCTEXT("MythicSurvival", "Cold", "Cold"), CODEX_TERM_STATUS_COLD);
 }
 
+TConstArrayView<FMythicStatusProc> UMythicStatusRegistry::OnHitFor(const UAbilitySystemComponent *ASC) {
+    const UWorld *World = ASC ? ASC->GetWorld() : nullptr;
+    const UGameInstance *Game = World ? World->GetGameInstance() : nullptr;
+    const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
+    return Registry ? Registry->GetOnHit() : TConstArrayView<FMythicStatusProc>{};
+}
+
+namespace {
+// Execution CDOs predate the game instance. Discover the GAS families here and bind actual pairs in BuildIndex.
+struct FStatusFields {
+    TArray<FGameplayAttribute> Chances;
+    TArray<FGameplayAttribute> Resistances;
+    TArray<FGameplayAttribute> Scaling;
+    TArray<FGameplayAttribute> Buildups;
+
+    FStatusFields() {
+        for (TFieldIterator<FStructProperty> It(UMythicAttributeSet_Offense::StaticClass(), EFieldIterationFlags::None); It; ++It) {
+            if (It->Struct != FGameplayAttributeData::StaticStruct()) continue;
+            const FString Name = It->GetName();
+            if (Name.StartsWith(TEXT("Apply")) && Name.EndsWith(TEXT("OnHitChance"))) Chances.Emplace(*It);
+            if (Name.EndsWith(TEXT("BonusDamage")) || Name.EndsWith(TEXT("DurationMultiplier"))) Scaling.Emplace(*It);
+        }
+        for (TFieldIterator<FStructProperty> It(UMythicAttributeSet_Defense::StaticClass(), EFieldIterationFlags::None); It; ++It) {
+            if (It->Struct != FGameplayAttributeData::StaticStruct()) continue;
+            const FString Name = It->GetName();
+            if (Name.EndsWith(TEXT("Resistance"))) Resistances.Emplace(*It);
+            if (Name.EndsWith(TEXT("Buildup"))) Buildups.Emplace(*It);
+        }
+        checkf(Buildups.Num() == static_cast<int32>(FMythicCondition::EBuildup::Count),
+               TEXT("The saved buildup layout must cover every Defense field"));
+    }
+};
+
+const FStatusFields &StatusFields() {
+    static const FStatusFields Fields;
+    return Fields;
+}
+}
+
+TConstArrayView<FGameplayAttribute> UMythicStatusRegistry::ProcAttributes(EGameplayEffectAttributeCaptureSource Side) {
+    const auto &Fields = StatusFields();
+    return Side == EGameplayEffectAttributeCaptureSource::Source ? Fields.Chances : Fields.Resistances;
+}
+
+TConstArrayView<FGameplayAttribute> UMythicStatusRegistry::ScalingAttributes() { return StatusFields().Scaling; }
+TConstArrayView<FGameplayAttribute> UMythicStatusRegistry::BuildupAttributes() { return StatusFields().Buildups; }
+
+void UMythicStatusRegistry::AppendCaptures(TArray<FGameplayEffectAttributeCaptureDefinition> &Out,
+                                            EGameplayEffectAttributeCaptureSource Side) {
+    for (const auto &Attribute : ProcAttributes(Side)) Out.Emplace(Attribute, Side, false);
+}
+
 void UMythicStatusRegistry::BuildIndex() {
     if (bIndexed) {
         return;
@@ -141,8 +195,8 @@ void UMythicStatusRegistry::BuildIndex() {
 
     TArray<FSoftObjectPath> IconPaths;
     StatusByType.Reserve(Library->Statuses.Num());
+    OnHit.Reserve(Library->Statuses.Num());
     StatusByBuildup.Reserve(Library->Statuses.Num());
-    BuildupByState.Reserve(Library->Statuses.Num());
     IconPaths.Reserve(Library->Statuses.Num());
     for (UMythicStatusEffectDefinition *Definition : Library->Statuses) {
         if (!Definition) {
@@ -160,8 +214,17 @@ void UMythicStatusRegistry::BuildIndex() {
         StatusByType.Add(Definition->StatusType, Definition);
         if (Definition->BuildupAttribute.IsValid()) {
             const auto &Owner = StatusByBuildup.FindOrAdd(Definition->BuildupAttribute, Definition);
-            if (Owner == Definition && Definition->GrantedStateTag.IsValid()) {
-                BuildupByState.FindOrAdd(Definition->GrantedStateTag, Definition);
+            if (Owner == Definition && Definition->GrantedStateTag.IsValid()
+                && Definition->OnHitChanceAttribute.IsValid() && Definition->ResistanceAttribute.IsValid()) {
+                auto &Row = OnHit.AddDefaulted_GetRef();
+                Row.Type = Definition->StatusType;
+                Row.Buildup = Definition->BuildupAttribute;
+                Row.Chance = FGameplayEffectAttributeCaptureDefinition(Definition->OnHitChanceAttribute,
+                    EGameplayEffectAttributeCaptureSource::Source, false);
+                Row.Resistance = FGameplayEffectAttributeCaptureDefinition(Definition->ResistanceAttribute,
+                    EGameplayEffectAttributeCaptureSource::Target, false);
+                const FNameBuilder Identity(Row.Type.GetTagName());
+                Row.RollId = GetTypeHash(Identity.ToView());
             }
         }
         const FSoftObjectPath IconPath = Definition->Icon.ToSoftObjectPath();
@@ -188,12 +251,6 @@ UMythicStatusEffectDefinition *UMythicStatusRegistry::FindStatus(FGameplayTag St
 UMythicStatusEffectDefinition *UMythicStatusRegistry::FindStatusByBuildupAttribute(const FGameplayAttribute &BuildupAttribute) const {
     EnsureIndexed();
     return StatusByBuildup.FindRef(BuildupAttribute);
-}
-
-const FGameplayAttribute *UMythicStatusRegistry::FindBuildupByState(FGameplayTag State) const {
-    EnsureIndexed();
-    const auto *Entry = BuildupByState.Find(State);
-    return Entry ? &(*Entry)->BuildupAttribute : nullptr;
 }
 
 TArray<UMythicStatusEffectDefinition *> UMythicStatusRegistry::GetAllStatuses() const {
@@ -495,16 +552,27 @@ bool UMythicStatusRegistry::PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbil
     return true;
 }
 
+bool UMythicStatusRegistry::ApplyWorldExposure(UAbilitySystemComponent &Target, const UMythicStatusEffectDefinition *Definition,
+                                               AActor &Causer, float Severity, float Duration) {
+    if (!Definition || !Definition->bWorldExposure || !Causer.HasAuthority() || Target.GetWorld() != Causer.GetWorld()) return false;
+    return ApplyStatusEffect(&Target, Definition, nullptr, &Causer, Duration, {}, nullptr, {}, Severity);
+}
+
 bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
                                                AActor *Causer, float DurationOverride, const FGameplayEffectContextHandle &SourceContext,
-                                               const UMythicGameplayAbility *Ability, const MythicCombat::FHitRollKey &RollKey) {
+                                               const UMythicGameplayAbility *Ability, const MythicCombat::FHitRollKey &RollKey,
+                                               float ExposureLevel) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_StatusApplication);
     if (!TargetASC || !TargetASC->IsOwnerActorAuthoritative() || !Definition) {
         return false;
     }
     if (!Definition->EffectToApply) return false;
 
-    AActor *StatusSourceActor = Instigator ? Instigator : Causer;
+    const bool bExposure = Definition->bWorldExposure;
+    if (bExposure && (Instigator || !Causer || !FMath::IsFinite(ExposureLevel) || ExposureLevel <= 0.f
+        || !FMath::IsFinite(DurationOverride) || DurationOverride <= 0.f)) return false;
+    // Physical hazards may own their own stack. An exposure always belongs to the world, even when a corpse caused it.
+    AActor *StatusSourceActor = bExposure ? nullptr : (Instigator ? Instigator : Causer);
     const bool bAllowed = Ability ? FMythicHarmScope::Admit(*Ability, StatusSourceActor, TargetASC->GetAvatarActor())
                                   : FMythicHarmScope::Allows(SourceContext, StatusSourceActor, TargetASC->GetAvatarActor());
     if (!bAllowed) {
@@ -564,7 +632,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     // Burn/Bleed/etc booleans describe proc intent on the hit that built the status. A fresh periodic context must
     // not inherit those flags as damage identity; the exact definition above is the canonical status provenance.
 
-    const FGameplayEffectSpecHandle Spec = SourceASC->MakeOutgoingSpec(Definition->EffectToApply, 1.0f, Context);
+    const FGameplayEffectSpecHandle Spec = SourceASC->MakeOutgoingSpec(Definition->EffectToApply, bExposure ? ExposureLevel : 1.f, Context);
     if (!Spec.IsValid()) {
         return false;
     }
@@ -584,11 +652,12 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
     const int32 ExistingStackCount = ExistingStack ? ExistingStack->Spec.GetStackCount() : 0;
     const int32 StackLimit = EffectCDO->StackLimitCount;
     const bool bAtStackLimit = StackLimit > 0 && ExistingStackCount >= StackLimit;
+    const bool bRefreshedExposureLevel = bExposure && ExistingStack && bAtStackLimit && ExistingStack->Spec.GetLevel() != ExposureLevel;
     const FStatusApplierStats Applier(Instigator, SourceContext, SourceASC);
     const UMythicCombatSettings *CombatSettings = Applier.Settings;
     const float BaseDamage = CombatSettings->StatusBaseDamagePerTick;
     const float BaseDuration = CombatSettings->StatusBaseDurationSeconds;
-    const float DamageScale = bAtStackLimit ? 0.0f : CombatSettings->StatusDamageScale
+    const float DamageScale = bExposure || bAtStackLimit ? 0.0f : CombatSettings->StatusDamageScale
         * Applier.PowerMultiplier() * Applier.Bonus(Definition->BonusDamageAttribute);
     const float NewDamageRoll = bAtStackLimit
                                     ? 0.0f
@@ -603,7 +672,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, Damage);
     }
     const float DurationScale = CombatSettings->StatusDurationScale * Applier.Multiplier(Definition->DurationMultiplierAttribute);
-    const float Duration = FMath::IsFinite(DurationOverride) && DurationOverride>0
+    const float Duration = bExposure ? DurationOverride : FMath::IsFinite(DurationOverride) && DurationOverride > 0.f
         ? FMath::Clamp(DurationOverride * DurationScale, CombatSettings->MinStatusDurationSeconds, CombatSettings->MaxStatusDurationSeconds)
         : RollMagnitudeOrBase(Definition->DurationSeconds, BaseDuration, DurationScale, Rolls.Roll(MythicCombat::ERollLane::Duration));
     if (Duration > 0.0f) {
@@ -669,6 +738,10 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
             else Defense->CcHardTrackStates.Remove(Definition->StatusType);
         }
         return false;
+    }
+    if (bRefreshedExposureLevel) {
+        // GAS skips aggregator updates when stack count stays at the cap, even if exposure severity changed.
+        TargetASC->UpdateActiveGameplayEffectSetByCallerMagnitudes(AppliedHandle, {});
     }
     if (StatusTarget) StatusTarget->TrackStatusPulse(AppliedHandle, Period, Period);
     RunReaction();

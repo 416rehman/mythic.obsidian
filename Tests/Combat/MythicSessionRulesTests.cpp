@@ -454,6 +454,14 @@ bool FMythicCombatRollReplayTest::RunTest(const FString &) {
 
     Source.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetApplyBurnOnHitChanceAttribute(), Chance);
     Source.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetApplyBleedOnHitChanceAttribute(), Chance);
+    const auto Procs = UMythicStatusRegistry::OnHitFor(Source.ASC);
+    const auto *Burn = Procs.FindByPredicate([](const auto &Row) {
+        return Row.Buildup == UMythicAttributeSet_Defense::GetBurnBuildupAttribute();
+    });
+    const auto *Bleed = Procs.FindByPredicate([](const auto &Row) {
+        return Row.Buildup == UMythicAttributeSet_Defense::GetBleedBuildupAttribute();
+    });
+    if (!TestTrue(TEXT("both status roll keys resolve"), Burn && Bleed)) return false;
     const auto Replay = [&](bool bForceBurn) {
         RefillHealth(Second.ASC);
         auto Context = Source.ASC->MakeEffectContext();
@@ -465,7 +473,7 @@ bool FMythicCombatRollReplayTest::RunTest(const FString &) {
         Hit->SourceRolls = Owner->SourceRolls;
         Hit->HitRolls = Receipts[1];
         if (bForceBurn) {
-            Hit->SetBurn(true);
+            Hit->SetIntent(Burn->Type, true);
         }
         const auto Calculation = Source.ASC->MakeOutgoingSpec(Weapon.DamageCalculationEffect, 1.0f, Context);
         const auto Application = Source.ASC->MakeOutgoingSpec(Weapon.DamageApplicationEffect, 1.0f, Context);
@@ -475,13 +483,13 @@ bool FMythicCombatRollReplayTest::RunTest(const FString &) {
         }
         Source.ASC->ApplyGameplayEffectSpecToSelf(*Calculation.Data);
         TestEqual(TEXT("replay restores the source critical"), Hit->IsCriticalHit(), bCritical);
-        TestEqual(TEXT("burn follows its lane or a guaranteed proc"), Hit->IsBurn(),
-                  bForceBurn || RollSucceeds(Chance, SourceRolls.Roll(ERollLane::Burn)));
-        TestEqual(TEXT("forcing burn leaves bleed unchanged"), Hit->IsBleed(),
-                  RollSucceeds(Chance, SourceRolls.Roll(ERollLane::Bleed)));
+        TestEqual(TEXT("burn follows its lane or a guaranteed proc"), Hit->HasIntent(Burn->Type),
+                  bForceBurn || RollSucceeds(Chance, SourceRolls.Branch(Burn->RollId).Roll(ERollLane::StatusProc)));
+        TestEqual(TEXT("forcing burn leaves bleed unchanged"), Hit->HasIntent(Bleed->Type),
+                  RollSucceeds(Chance, SourceRolls.Branch(Bleed->RollId).Roll(ERollLane::StatusProc)));
         // Isolate damage replay from persistent buildup on the same target.
-        Hit->SetBurn(false);
-        Hit->SetBleed(false);
+        Hit->SetIntent(Burn->Type, false);
+        Hit->SetIntent(Bleed->Type, false);
         Source.ASC->ApplyGameplayEffectSpecToTarget(*Application.Data, Second.ASC);
         return FullHealth - HealthOf(Second.ASC);
     };

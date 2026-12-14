@@ -8,58 +8,43 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "Settings/MythicCombatSettings.h"
 
-struct FMythicDamageCalcStatics {
-    FGameplayEffectAttributeCaptureDefinition CriticalHitChance;
-    FGameplayEffectAttributeCaptureDefinition ApplyBurnOnHitChance;
-    FGameplayEffectAttributeCaptureDefinition ApplyBleedOnHitChance;
-    FGameplayEffectAttributeCaptureDefinition ApplyPoisonOnHitChance;
-    FGameplayEffectAttributeCaptureDefinition ApplySlowOnHitChance;
-    FGameplayEffectAttributeCaptureDefinition ApplyFreezeOnHitChance;
-    FGameplayEffectAttributeCaptureDefinition ApplyStunOnHitChance;
-    FGameplayEffectAttributeCaptureDefinition ApplyWeakenOnHitChance;
-    FGameplayEffectAttributeCaptureDefinition ApplyTerrifyOnHitChance;
+namespace {
+const FGameplayEffectAttributeCaptureDefinition &CriticalCapture() {
+    static const FGameplayEffectAttributeCaptureDefinition Capture(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute(),
+        EGameplayEffectAttributeCaptureSource::Source, false);
+    return Capture;
+}
 
-    FMythicDamageCalcStatics() {
-        CriticalHitChance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute(),
-                                                                      EGameplayEffectAttributeCaptureSource::Source, false);
-        ApplyBurnOnHitChance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Offense::GetApplyBurnOnHitChanceAttribute(),
-                                                                         EGameplayEffectAttributeCaptureSource::Source, false);
-        ApplyBleedOnHitChance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Offense::GetApplyBleedOnHitChanceAttribute(),
-                                                                          EGameplayEffectAttributeCaptureSource::Source, false);
-        ApplyPoisonOnHitChance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Offense::GetApplyPoisonOnHitChanceAttribute(),
-                                                                           EGameplayEffectAttributeCaptureSource::Source, false);
-        ApplySlowOnHitChance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Offense::GetApplySlowOnHitChanceAttribute(),
-                                                                         EGameplayEffectAttributeCaptureSource::Source, false);
-        ApplyFreezeOnHitChance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Offense::GetApplyFreezeOnHitChanceAttribute(),
-                                                                           EGameplayEffectAttributeCaptureSource::Source, false);
-        ApplyStunOnHitChance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Offense::GetApplyStunOnHitChanceAttribute(),
-                                                                         EGameplayEffectAttributeCaptureSource::Source, false);
-        ApplyWeakenOnHitChance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Offense::GetApplyWeakenOnHitChanceAttribute(),
-                                                                           EGameplayEffectAttributeCaptureSource::Source, false);
-        ApplyTerrifyOnHitChance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Offense::GetApplyTerrifyOnHitChanceAttribute(),
-                                                                            EGameplayEffectAttributeCaptureSource::Source, false);
+template <typename ReadChance>
+void ResolveRolls(FMythicGameplayEffectContext &Context, TConstArrayView<FMythicStatusProc> Procs, ReadChance &&Read) {
+    const auto &Key = Context.SourceRolls.IsValid() ? Context.SourceRolls : Context.HitRolls;
+    if (!Key.IsValid()) return;
+    const MythicCombat::FHitRolls Rolls(Key);
+    const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
+    using MythicCombat::ERollLane;
+    const auto Resolve = [&](FGameplayTag Type, const FGameplayEffectAttributeCaptureDefinition &Capture,
+                             const MythicCombat::FHitRolls &Stream, ERollLane Lane) {
+        if (Context.IntentOverrides.HasTagExact(Type)) return;
+        const float Chance = Read(Capture);
+        const bool bProc = Chance > 0.f && MythicCombat::RollSucceeds(
+            MythicCombat::DiminishProbability(Chance, SoftCap), Stream.Roll(Lane));
+        if (bProc || Context.HasIntent(Type)) Context.SetCalculatedIntent(Type, bProc);
+    };
+    Resolve(GAS_HIT_CRITICAL, CriticalCapture(), Rolls, ERollLane::CriticalHit);
+    for (const auto &Proc : Procs) {
+        Resolve(Proc.Type, Proc.Chance, Rolls.Branch(Proc.RollId), ERollLane::StatusProc);
     }
-};
-
-static FMythicDamageCalcStatics &MythicDamageCalcStatics() {
-    static FMythicDamageCalcStatics Statics;
-    return Statics;
+}
 }
 
 UMythicDamageCalculation::UMythicDamageCalculation() {
-    RelevantAttributesToCapture.Add(MythicDamageCalcStatics().CriticalHitChance);
-    RelevantAttributesToCapture.Add(MythicDamageCalcStatics().ApplyBurnOnHitChance);
-    RelevantAttributesToCapture.Add(MythicDamageCalcStatics().ApplyBleedOnHitChance);
-    RelevantAttributesToCapture.Add(MythicDamageCalcStatics().ApplyPoisonOnHitChance);
-    RelevantAttributesToCapture.Add(MythicDamageCalcStatics().ApplySlowOnHitChance);
-    RelevantAttributesToCapture.Add(MythicDamageCalcStatics().ApplyFreezeOnHitChance);
-    RelevantAttributesToCapture.Add(MythicDamageCalcStatics().ApplyStunOnHitChance);
-    RelevantAttributesToCapture.Add(MythicDamageCalcStatics().ApplyWeakenOnHitChance);
-    RelevantAttributesToCapture.Add(MythicDamageCalcStatics().ApplyTerrifyOnHitChance);
+    RelevantAttributesToCapture.Add(CriticalCapture());
+    UMythicStatusRegistry::AppendCaptures(RelevantAttributesToCapture, EGameplayEffectAttributeCaptureSource::Source);
 }
 
 bool UMythicDamageCalculation::IsSourceAttribute(const FGameplayAttribute& Attribute) const {
@@ -114,87 +99,36 @@ void UMythicDamageCalculation::ResolveIntents(const FGameplayEffectCustomExecuti
         return;
     }
 
+    auto *Source = ExecutionParams.GetSourceAbilitySystemComponent();
+    const auto Procs = UMythicStatusRegistry::OnHitFor(Source);
     if (MythicContext->ActionSnapshot) {
-        ResolveActionIntents(*MythicContext,nullptr); return;
+        ResolveActionIntents(*MythicContext, nullptr, Procs);
+        return;
     }
-    const FGameplayTagContainer *SourceTags = Spec->CapturedSourceTags.GetAggregatedTags();
-
-    FAggregatorEvaluateParameters EvaluateParameters;
-    EvaluateParameters.SourceTags = SourceTags;
-    EvaluateParameters.TargetTags = TargetTags;
-    const auto CaptureMagnitude=[&](const FGameplayEffectAttributeCaptureDefinition& Capture,const FAggregatorEvaluateParameters& Evaluation,float& Out) {
-        return ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(Capture,Evaluation,Out);
-    };
-
-    float CriticalHitChance = 0.0f;
-    CaptureMagnitude(MythicDamageCalcStatics().CriticalHitChance, EvaluateParameters, CriticalHitChance);
-    float ApplyBurnOnHitChance = 0.0f;
-    CaptureMagnitude(MythicDamageCalcStatics().ApplyBurnOnHitChance, EvaluateParameters, ApplyBurnOnHitChance);
-    float ApplyBleedOnHitChance = 0.0f;
-    CaptureMagnitude(MythicDamageCalcStatics().ApplyBleedOnHitChance, EvaluateParameters, ApplyBleedOnHitChance);
-    float ApplyPoisonOnHitChance = 0.0f;
-    CaptureMagnitude(MythicDamageCalcStatics().ApplyPoisonOnHitChance, EvaluateParameters, ApplyPoisonOnHitChance);
-    float ApplySlowOnHitChance = 0.0f;
-    CaptureMagnitude(MythicDamageCalcStatics().ApplySlowOnHitChance, EvaluateParameters, ApplySlowOnHitChance);
-    float ApplyFreezeOnHitChance = 0.0f;
-    CaptureMagnitude(MythicDamageCalcStatics().ApplyFreezeOnHitChance, EvaluateParameters, ApplyFreezeOnHitChance);
-    float ApplyStunOnHitChance = 0.0f;
-    CaptureMagnitude(MythicDamageCalcStatics().ApplyStunOnHitChance, EvaluateParameters, ApplyStunOnHitChance);
-    float ApplyWeakenOnHitChance = 0.0f;
-    CaptureMagnitude(MythicDamageCalcStatics().ApplyWeakenOnHitChance, EvaluateParameters, ApplyWeakenOnHitChance);
-    float ApplyTerrifyOnHitChance = 0.0f;
-    CaptureMagnitude(MythicDamageCalcStatics().ApplyTerrifyOnHitChance, EvaluateParameters, ApplyTerrifyOnHitChance);
-
-    /**
-     * On-hit chances stack from gear, so they are bent toward certainty rather than clamped at it. Past the soft
-     * cap each further point buys less than the last and the curve never reaches 1, which keeps stacking worth
-     * something without ever removing the roll.
-     */
-    const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
-    using MythicCombat::ERollLane;
-    // A calculation GE can run on its own before the recipient is known.
     if (!MythicContext->SourceRolls.IsValid()) {
-        auto *Source = ExecutionParams.GetSourceAbilitySystemComponent();
         MythicContext->SourceRolls = MythicCombat::ReserveHit(Source ? Source->GetAvatarActor() : nullptr, nullptr);
     }
-    const MythicCombat::FHitRolls Rolls(MythicContext->SourceRolls);
-    const auto ProcRoll = [&](float Chance, ERollLane Lane) {
-        return Chance > 0.0f && MythicCombat::RollSucceeds(MythicCombat::DiminishProbability(Chance, SoftCap), Rolls.Roll(Lane));
-    };
-
-    MythicContext->SetCalculatedCriticalHit(ProcRoll(CriticalHitChance, ERollLane::CriticalHit));
-    MythicContext->SetCalculatedBurn(MythicContext->IsBurn() || ProcRoll(ApplyBurnOnHitChance, ERollLane::Burn));
-    MythicContext->SetCalculatedBleed(MythicContext->IsBleed() || ProcRoll(ApplyBleedOnHitChance, ERollLane::Bleed));
-    MythicContext->SetCalculatedPoison(MythicContext->IsPoison() || ProcRoll(ApplyPoisonOnHitChance, ERollLane::Poison));
-    MythicContext->SetCalculatedSlow(MythicContext->IsSlow() || ProcRoll(ApplySlowOnHitChance, ERollLane::Slow));
-    MythicContext->SetCalculatedFreeze(MythicContext->IsFreeze() || ProcRoll(ApplyFreezeOnHitChance, ERollLane::Freeze));
-    MythicContext->SetCalculatedStun(MythicContext->IsStun() || ProcRoll(ApplyStunOnHitChance, ERollLane::Stun));
-    MythicContext->SetCalculatedWeaken(MythicContext->IsWeaken() || ProcRoll(ApplyWeakenOnHitChance, ERollLane::Weaken));
-    MythicContext->SetCalculatedTerrify(MythicContext->IsTerrify() || ProcRoll(ApplyTerrifyOnHitChance, ERollLane::Terrify));
+    FAggregatorEvaluateParameters Evaluation;
+    Evaluation.SourceTags = Spec->CapturedSourceTags.GetAggregatedTags();
+    Evaluation.TargetTags = TargetTags;
+    ResolveRolls(*MythicContext, Procs, [&](const auto &Capture) {
+        float Chance = 0.f;
+        ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(Capture, Evaluation, Chance);
+        return Chance;
+    });
 }
 
-
-void UMythicDamageCalculation::ResolveActionIntents(FMythicGameplayEffectContext& Context,const FGameplayTagContainer* TargetTags) {
+void UMythicDamageCalculation::ResolveActionIntents(FMythicGameplayEffectContext &Context, const FGameplayTagContainer *TargetTags,
+                                                    TConstArrayView<FMythicStatusProc> Procs) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ActionIntents);
     if (!Context.ActionSnapshot || !Context.ActionSnapshot->Source) return;
     const auto &Snapshot = *Context.ActionSnapshot;
     const auto &Source = *Snapshot.Source;
     FGameplayTagContainer Scratch;
     const auto &Tags = Source.GetEvaluationTags(Snapshot.Facets, Scratch);
-    const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
-    const auto &Defs = MythicDamageCalcStatics();
-    const auto Roll = [&](int32 Index, const FGameplayEffectAttributeCaptureDefinition &Capture) {
-        float Chance = 0.0f;
+    ResolveRolls(Context, Procs, [&](const auto &Capture) {
+        float Chance = 0.f;
         Source.EvaluateStat(Capture.AttributeToCapture, Tags, TargetTags, Chance);
-        return MythicCombat::RollSucceeds(MythicCombat::DiminishProbability(Chance, SoftCap), Snapshot.IntentRolls[Index]);
-    };
-    if (!Context.HasIntentOverride(0)) Context.SetCalculatedCriticalHit(Roll(0, Defs.CriticalHitChance));
-    if (!Context.HasIntentOverride(1)) Context.SetCalculatedBurn(Roll(1, Defs.ApplyBurnOnHitChance));
-    if (!Context.HasIntentOverride(2)) Context.SetCalculatedBleed(Roll(2, Defs.ApplyBleedOnHitChance));
-    if (!Context.HasIntentOverride(3)) Context.SetCalculatedPoison(Roll(3, Defs.ApplyPoisonOnHitChance));
-    if (!Context.HasIntentOverride(4)) Context.SetCalculatedSlow(Roll(4, Defs.ApplySlowOnHitChance));
-    if (!Context.HasIntentOverride(5)) Context.SetCalculatedFreeze(Roll(5, Defs.ApplyFreezeOnHitChance));
-    if (!Context.HasIntentOverride(6)) Context.SetCalculatedStun(Roll(6, Defs.ApplyStunOnHitChance));
-    if (!Context.HasIntentOverride(7)) Context.SetCalculatedWeaken(Roll(7, Defs.ApplyWeakenOnHitChance));
-    if (!Context.HasIntentOverride(8)) Context.SetCalculatedTerrify(Roll(8, Defs.ApplyTerrifyOnHitChance));
+        return Chance;
+    });
 }

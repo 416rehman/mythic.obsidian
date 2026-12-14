@@ -66,6 +66,7 @@ struct FMythicStatusSpill {
     uint8 Generation = 0;
     int32 Stacks = 0;
     int32 PulseOrder = INDEX_NONE;
+    float Level = 1.f;
     float Damage = 0.f;
     float Incoming = 1.f;
     float ArmorMitigation = 0.f;
@@ -79,7 +80,7 @@ struct FMythicStatusSpill {
 
 /** Values on the authority at a single Clock instant. Only the bodiless Mass row owns this state. */
 struct MYTHIC_API FMythicConditionValues {
-    enum class EBuildup : uint8 { Burn, Bleed, Poison, Slow, Freeze, Stun, Weaken, Terrify, Count };
+    enum class EBuildup : uint8 { Burn, Bleed, Poison, Slow, Freeze, Stun, Weaken, Terrify, Stagger, Count };
     double WrittenAt = 0.;
     FMythicEntityId Subject;
     FMythicRateAttribute Health;
@@ -88,6 +89,7 @@ struct MYTHIC_API FMythicConditionValues {
     FMythicRateAttribute Shield;
     float MaxShield = 0.f;
     FMythicRateAttribute Stamina;
+    float MaxStamina = 0.f;
     FMythicMetabolism Needs;
     float Strain = 0.f;
     float Buildups[static_cast<uint8>(EBuildup::Count)] = {};

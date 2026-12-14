@@ -8,31 +8,30 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Player/MythicCharacter.h"
+#include "GameModes/GameState/MythicGameState.h"
+#include "Engine/World.h"
 #include "MythicFallDamageTestTypes.generated.h"
 
-/** The shape GE_FallDamage has: Instant, Life.Damage += SetByCaller.Generic. Test-only. */
 UCLASS(NotBlueprintable, Hidden)
-class UMythicFallDamageTestEffect : public UGameplayEffect {
+class AMythicFallDamageTestGameState final : public AMythicGameState {
     GENERATED_BODY()
-
-public:
-    UMythicFallDamageTestEffect() {
-        DurationPolicy = EGameplayEffectDurationType::Instant;
-
-        FGameplayModifierInfo Mod;
-        Mod.Attribute = UMythicAttributeSet_Life::GetDamageAttribute();
-        Mod.ModifierOp = EGameplayModOp::Additive;
-        FSetByCallerFloat SetByCaller;
-        SetByCaller.DataTag = GAS_SETBYCALLER_GENERIC;
-        Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(SetByCaller);
-        Modifiers.Add(Mod);
-    }
 };
 
-/**
- * A character that owns its ability system, Life and Defense sets, with fall damage on at the authored defaults and
- * the SetByCaller fall effect above. Records what the Blueprint-facing hook was handed. Test-only.
- */
+inline bool InitializeLandingWorld(UWorld *World) {
+    if (!World) return false;
+    auto *State = World->GetGameState<AMythicGameState>();
+    if (!State) {
+        State = World->SpawnActor<AMythicFallDamageTestGameState>();
+        if (!State) return false;
+        World->SetGameState(State);
+    }
+    auto *ASC = State->GetAbilitySystemComponent();
+    if (!ASC) return false;
+    ASC->InitAbilityActorInfo(State, nullptr);
+    return true;
+}
+
+/** Records the amount presented to the Blueprint landing hook. */
 UCLASS(NotBlueprintable, Hidden)
 class AMythicFallDamageTestCharacter : public AMythicCharacter {
     GENERATED_BODY()
@@ -46,15 +45,9 @@ public:
         // PostInitializeComponents fills these in a live world; the standalone test world never runs it.
         CachedASC = AbilitySystem;
         CachedLife = Life;
-        bEnableFallDamage = true;
-        FallDamageEffect = UMythicFallDamageTestEffect::StaticClass();
     }
 
     virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override { return AbilitySystem; }
-
-    float GetSafeFallSpeed() const { return SafeFallSpeed; }
-    float GetFallDamagePerSpeed() const { return FallDamagePerSpeed; }
-    float GetMaxFallDamage() const { return MaxFallDamage; }
 
     int32 ComputedHookCalls = 0;
     float LastHookDamage = 0.0f;

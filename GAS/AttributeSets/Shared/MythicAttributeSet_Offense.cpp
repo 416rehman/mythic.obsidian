@@ -1,6 +1,7 @@
 
 
 #include "MythicAttributeSet_Offense.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
 
 #include "Net/UnrealNetwork.h"
 
@@ -18,29 +19,12 @@ UMythicAttributeSet_Offense::UMythicAttributeSet_Offense() {
 }
 
 bool UMythicAttributeSet_Offense::IsStatusScalingAttribute(const FGameplayAttribute &Attribute) {
-    return Attribute == GetBurnBonusDamageAttribute()
-        || Attribute == GetBleedBonusDamageAttribute()
-        || Attribute == GetPoisonBonusDamageAttribute()
-        || Attribute == GetBurnDurationMultiplierAttribute()
-        || Attribute == GetBleedDurationMultiplierAttribute()
-        || Attribute == GetPoisonDurationMultiplierAttribute()
-        || Attribute == GetSlowDurationMultiplierAttribute()
-        || Attribute == GetFreezeDurationMultiplierAttribute()
-        || Attribute == GetStunDurationMultiplierAttribute()
-        || Attribute == GetWeakenDurationMultiplierAttribute()
-        || Attribute == GetTerrifyDurationMultiplierAttribute();
+    return UMythicStatusRegistry::ScalingAttributes().Contains(Attribute);
 }
 
 bool UMythicAttributeSet_Offense::IsProbabilityAttribute(const FGameplayAttribute &Attribute) {
     return Attribute == GetCriticalHitChanceAttribute()
-        || Attribute == GetApplyBurnOnHitChanceAttribute()
-        || Attribute == GetApplyBleedOnHitChanceAttribute()
-        || Attribute == GetApplyPoisonOnHitChanceAttribute()
-        || Attribute == GetApplySlowOnHitChanceAttribute()
-        || Attribute == GetApplyFreezeOnHitChanceAttribute()
-        || Attribute == GetApplyStunOnHitChanceAttribute()
-        || Attribute == GetApplyWeakenOnHitChanceAttribute()
-        || Attribute == GetApplyTerrifyOnHitChanceAttribute();
+        || UMythicStatusRegistry::ProcAttributes(EGameplayEffectAttributeCaptureSource::Source).Contains(Attribute);
 }
 
 float UMythicAttributeSet_Offense::ClampCurrentValue(const FGameplayAttribute &Attribute, const float Evaluated,

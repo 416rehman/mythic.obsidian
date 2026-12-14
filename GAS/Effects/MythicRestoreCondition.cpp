@@ -116,6 +116,9 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
         // Death owns the respawn gauges. A disconnect must not refill food or water.
         if (Subject.GetDomain() != EMythicEntityDomain::PlayerCharacter) return Reject(TEXT("DeadNpcBody"));
         Health = {};
+        Shield = {};
+        Stamina = {};
+        MaxHealth = MaxShield = MaxStamina = 0.f;
         Statuses.Reset();
         Recovery.Changes.Reset();
         return true;
@@ -129,6 +132,7 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
     // Temporary shield grants leave with their effects. They cannot become permanent points on another body.
     MaxShield = FMath::Max(0.f, Defense->GetMaxShield());
     Shield = {FMath::Max(0.f, Defense->GetShield() - ASC.GetTotalOwnedShield()), FMath::Max(0.f, Defense->GetShieldRegenRate())};
+    MaxStamina = FMath::Max(0.f, Utility->GetMaxStamina());
     Stamina = {Utility->GetCurrentStamina(), FMath::Max(0.f, Utility->GetStaminaRegenRate())};
     Strain = Life->ReadEncounterStrain(WrittenAt);
     const auto Attributes = UMythicAttributeSet_Defense::GetBuildupAttributes();
@@ -138,16 +142,16 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
     if (!UMythicStatusRegistry::CaptureGroups(ASC, WrittenAt, Statuses)) return Reject(TEXT("StatusPhaseUnavailable"));
     Recovery.Changes.Reset();
     // A full gauge with no future damage stays full regardless of its regeneration rate.
-    if (Health.Value >= MaxHealth && Stamina.Value >= Utility->GetMaxStamina() && Statuses.IsEmpty()) return true;
+    if (Health.Value >= MaxHealth && Stamina.Value >= MaxStamina && Statuses.IsEmpty()) return true;
     if (Statuses.IsEmpty()) {
         const auto FullAt = [](const FMythicRateAttribute &Gauge, float Cap) {
             if (Gauge.Value >= Cap) return 0.;
             return Gauge.PerSecond > 0.f ? (static_cast<double>(Cap) - Gauge.Value) / Gauge.PerSecond : MAX_dbl;
         };
-        const double Full = FMath::Max(FullAt(Health, MaxHealth), FullAt(Stamina, Utility->GetMaxStamina()));
+        const double Full = FMath::Max(FullAt(Health, MaxHealth), FullAt(Stamina, MaxStamina));
         return ASC.PlanRecovery(Recovery, WrittenAt, WrittenAt + Full) || Reject(TEXT("InvalidRecovery"));
     }
-    return ASC.PlanRecovery(Recovery, WrittenAt, MAX_dbl) || Reject(TEXT("InvalidRecovery"));
+    return ASC.PlanRecovery(Recovery, WrittenAt, MAX_dbl, Statuses) || Reject(TEXT("InvalidRecovery"));
 }
 
 bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
@@ -190,8 +194,9 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     if (IsSet()) {
         SetGauge(Life->GetHealthAttribute(), FMath::Min(Projection.Health, Life->GetMaxHealth()));
         SetGauge(Defense->GetShieldAttribute(), FMath::Min(Projection.Shield, Defense->GetMaxShield()));
-        SetGauge(Utility->GetCurrentStaminaAttribute(), Recovery.Read(Stamina, Elapsed, Utility->GetMaxStamina(),
-            &FMythicRecovery::FChange::Stamina));
+        // Gear equipped on return cannot raise the recovery ceiling for time already spent away.
+        const float Recovered = Recovery.Read(Stamina, Elapsed, MaxStamina, &FMythicRecovery::FChange::Stamina);
+        SetGauge(Utility->GetCurrentStaminaAttribute(), FMath::Min(Recovered, Utility->GetMaxStamina()));
         SetGauge(Life->GetEncounterStrainAttribute(), MythicEncounter::DecayStrain(Strain, Elapsed, MythicEncounter::GetTuning()));
         const auto Attributes = Defense->GetBuildupAttributes();
         const float Decay = GetDefault<UMythicCombatSettings>()->StatusBuildupDecayPerSecond;
@@ -205,6 +210,7 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
             ? ESSB_WellFed : ESSB_None);
     if (!ASC.RefreshSurvivalStates(PreviousMask) || ConditionSubject(ASC) != Subject) return false;
     if (auto *Body = UMythicLifeComponent::FindHealthComponent(ASC.GetAvatarActor())) {
+        Body->LastStrike = {};
         Body->StrikesTaken = IsSet() ? StrikesTaken : 0;
     }
     if (Statuses.IsEmpty()) return true;

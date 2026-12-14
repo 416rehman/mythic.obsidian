@@ -199,15 +199,7 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         REP_Actors,
         REP_HitResult,
         REP_WorldOrigin,
-        REP_IsCriticalHit,
-        REP_IsBleed,
-        REP_IsBurn,
-        REP_IsPoison,
-        REP_IsStun,
-        REP_IsSlow,
-        REP_IsWeaken,
-        REP_IsFreeze,
-        REP_IsTerrify,
+        REP_HitIntents,
         REP_IsDodged,
         REP_ShieldAbsorbed,
         REP_RuneHit,
@@ -247,33 +239,7 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         if (bHasWorldOrigin) {
             RepBits |= 1 << REP_WorldOrigin;
         }
-        if (bCriticalHit) {
-            RepBits |= 1 << REP_IsCriticalHit;
-        }
-        if (bBleed) {
-            RepBits |= 1 << REP_IsBleed;
-        }
-        if (bBurn) {
-            RepBits |= 1 << REP_IsBurn;
-        }
-        if (bPoison) {
-            RepBits |= 1 << REP_IsPoison;
-        }
-        if (bStun) {
-            RepBits |= 1 << REP_IsStun;
-        }
-        if (bSlow) {
-            RepBits |= 1 << REP_IsSlow;
-        }
-        if (bWeaken) {
-            RepBits |= 1 << REP_IsWeaken;
-        }
-        if (bFreeze) {
-            RepBits |= 1 << REP_IsFreeze;
-        }
-        if (bTerrify) {
-            RepBits |= 1 << REP_IsTerrify;
-        }
+        if (!HitIntents.IsEmpty()) RepBits |= 1 << REP_HitIntents;
         if (bDodged) {
             RepBits |= 1 << REP_IsDodged;
         }
@@ -296,15 +262,8 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         HitResult.Reset();
         WorldOrigin = FVector::ZeroVector;
         bHasWorldOrigin = false;
-        bCriticalHit = false;
-        bBleed = false;
-        bBurn = false;
-        bPoison = false;
-        bStun = false;
-        bSlow = false;
-        bWeaken = false;
-        bFreeze = false;
-        bTerrify = false;
+        HitIntents.Reset();
+        IntentOverrides.Reset();
         bDodged = false;
         ShieldAbsorbed = 0.0f;
         BonusDamageMultiplier = 1.0f;
@@ -346,32 +305,10 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
     else {
         bHasWorldOrigin = false;
     }
-    if (RepBits & (1 << REP_IsCriticalHit)) {
-        Ar << bCriticalHit;
-    }
-    if (RepBits & (1 << REP_IsBleed)) {
-        Ar << bBleed;
-    }
-    if (RepBits & (1 << REP_IsBurn)) {
-        Ar << bBurn;
-    }
-    if (RepBits & (1 << REP_IsPoison)) {
-        Ar << bPoison;
-    }
-    if (RepBits & (1 << REP_IsStun)) {
-        Ar << bStun;
-    }
-    if (RepBits & (1 << REP_IsSlow)) {
-        Ar << bSlow;
-    }
-    if (RepBits & (1 << REP_IsWeaken)) {
-        Ar << bWeaken;
-    }
-    if (RepBits & (1 << REP_IsFreeze)) {
-        Ar << bFreeze;
-    }
-    if (RepBits & (1 << REP_IsTerrify)) {
-        Ar << bTerrify;
+    if (RepBits & (1 << REP_HitIntents)) {
+        bool bIntentSuccess = true;
+        HitIntents.NetSerialize(Ar, Map, bIntentSuccess);
+        bSuccess &= bIntentSuccess;
     }
     if (RepBits & (1 << REP_IsDodged)) {
         Ar << bDodged;
@@ -462,7 +399,7 @@ bool FMythicGameplayEffectContext::NetSerialize(FArchive &Ar, UPackageMap *Map, 
         TerminalKill = nullptr;
         TerminalKillEvent = nullptr;
         bDamagePreDispatched = false;
-        ActionSnapshot.Reset(); ActionShare=1; ResolvedDamage={}; IntentOverrideMask=0;
+        ActionSnapshot.Reset(); ActionShare=1; ResolvedDamage={};
         OwnedShieldAbsorption.Reset(); ResolvedHealing={};
         AddInstigator(Instigator.Get(), EffectCauser.Get());
     }

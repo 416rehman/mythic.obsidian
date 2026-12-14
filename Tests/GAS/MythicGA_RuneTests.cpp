@@ -12,6 +12,10 @@
 #include "TimerManager.h"
 
 #include "GAS/Abilities/MythicGA_Rune.h"
+#include "GAS/Abilities/MythicAbilityCost_Health.h"
+#include "GAS/Executions/MythicDamageApplication.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "Tests/GAS/MythicFallDamageTestTypes.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
@@ -364,7 +368,9 @@ bool FMythicRuneFallDamageImmunityTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("the immune pawn spawned"), Immune) || !TestNotNull(TEXT("the control pawn spawned"), Control)) {
         return false;
     }
-    const float LethalImpact = Immune->GetSafeFallSpeed() + 2000.0f;
+    const auto &Curve = GetDefault<UMythicCombatSettings>()->FallCurve;
+    if (Curve.IsEmpty() || !InitializeLandingWorld(Fixture.World)) return false;
+    const float LethalImpact = Curve.Last().Speed;
 
     FGameplayAbilitySpecHandle Handle;
     UMythicRuneTestSeamAbility *Rune = Cast<UMythicRuneTestSeamAbility>(
@@ -599,11 +605,9 @@ bool FMythicRuneSelfDamageAndHealTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    UMythicCombatSettings *Settings = GetMutableDefault<UMythicCombatSettings>();
-    TGuardValue<TSoftClassPtr<UGameplayEffect>> SelfDamage(Settings->RuneSelfDamageEffect,
-                                                           TSoftClassPtr<UGameplayEffect>(UMythicRuneTestDamageMetaEffect::StaticClass()));
-    TGuardValue<TSoftClassPtr<UGameplayEffect>> Heal(Settings->RuneHealEffect,
-                                                     TSoftClassPtr<UGameplayEffect>(UMythicRuneTestHealMetaEffect::StaticClass()));
+    const auto *Settings = GetDefault<UMythicCombatSettings>();
+    if (!TestNotNull(TEXT("startup retained the shipped self effect"), Settings->HealthPaymentEffect())
+        || !TestNotNull(TEXT("startup retained the shipped healing effect"), Settings->RuneHealEffect.Get())) return false;
 
     AMythicRuneTestCharacter *Pawn = SpawnRuneAbilityTestPawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
@@ -620,8 +624,11 @@ bool FMythicRuneSelfDamageAndHealTest::RunTest(const FString &Parameters) {
     float ReceivedMagnitude = 0.0f;
     bool bReceivedHitTag = false;
     bool bReceivedOwnHit = false;
+    bool bSelf = false;
     ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
-        [&Received, &ReceivedMagnitude, &bReceivedHitTag, &bReceivedOwnHit, Rune](const FGameplayEventData *Payload) {
+        [&Received, &ReceivedMagnitude, &bReceivedHitTag, &bReceivedOwnHit, &bSelf, Rune](const FGameplayEventData *Payload) {
+            const auto *Context = Payload ? FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle) : nullptr;
+            bSelf = Context && Context->DamageOrigin == GAS_HIT_SELF;
             ++Received;
             ReceivedMagnitude = Payload ? Payload->EventMagnitude : 0.0f;
             bReceivedHitTag = Payload && Payload->InstigatorTags.HasTag(GAS_HIT_RUNE_DEBT);
@@ -634,6 +641,7 @@ bool FMythicRuneSelfDamageAndHealTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("with the amount dealt"), ReceivedMagnitude, 30.0f);
     TestTrue(TEXT("with the hit tag on the payload"), bReceivedHitTag);
     TestTrue(TEXT("and the rune's own definition as the hit's source"), bReceivedOwnHit);
+    TestTrue(TEXT("a debt hit tag keeps the Self origin"), bSelf);
 
     Rune->DealRuneSelfDamage(0.0f, GAS_HIT_RUNE_DEBT);
     Rune->DealRuneSelfDamage(-5.0f, GAS_HIT_RUNE_DEBT);
@@ -651,6 +659,43 @@ bool FMythicRuneSelfDamageAndHealTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("a plain context is not the rune's own hit"), Rune->IsOwnHit(ASC->MakeEffectContext()));
     TestFalse(TEXT("an empty context is not the rune's own hit"), Rune->IsOwnHit(FGameplayEffectContextHandle()));
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHealthPaymentTest, "Mythic.Combat.Origins.HealthPayment",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicHealthPaymentTest::RunTest(const FString &) {
+    FMythicRuneAbilityTestFixture Fixture;
+    if (!BuildRuneAbilityTestWorld(*this, Fixture)) return false;
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Fixture.GameInstance); };
+    const auto *Settings = GetDefault<UMythicCombatSettings>();
+    UClass *Class = Settings->HealthPaymentEffect();
+    const auto *Effect = Class ? Class->GetDefaultObject<UGameplayEffect>() : nullptr;
+    if (!TestTrue(TEXT("one shipped instant recipient execution, with no raw modifiers"),
+        Effect && Effect->DurationPolicy == EGameplayEffectDurationType::Instant && Effect->Modifiers.IsEmpty()
+        && Effect->Executions.Num() == 1 && Effect->Executions[0].CalculationClass == UMythicFixedDamage::StaticClass())) return false;
+    auto *Pawn = SpawnRuneAbilityTestPawn(Fixture.World, 100.f);
+    if (!Pawn) return false;
+    auto *ASC = Pawn->AbilitySystem.Get();
+    FGameplayAbilityActorInfo Info;
+    Info.InitFromActor(Pawn, Pawn, ASC);
+    auto *Payment = NewObject<UMythicAbilityCost_Health>(ASC);
+    const float Maximum = RuneAbilityTestHealthOf(ASC);
+    const float Cost = Maximum * Settings->DefaultHealthCostFraction;
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), Maximum);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), Maximum);
+    ASC->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
+    if (!TestTrue(TEXT("the current balance covers the price"), Payment->CheckCost(nullptr, {}, &Info, nullptr))) return false;
+    const int32 Strikes = Pawn->Life->GetStrikeCount();
+    Payment->ApplyCost(nullptr, {}, &Info, {});
+    TestEqual(TEXT("an invincible caster still pays once"), RuneAbilityTestHealthOf(ASC), Maximum - Cost);
+    TestEqual(TEXT("shield cannot pay a health cost"), RuneAbilityTestShield(ASC), Maximum);
+    TestEqual(TEXT("a payment does not count as a strike"), Pawn->Life->GetStrikeCount(), Strikes);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), Cost);
+    TestFalse(TEXT("the last health cannot be spent"), Payment->CheckCost(nullptr, {}, &Info, nullptr));
+    Payment->ApplyCost(nullptr, {}, &Info, {});
+    TestEqual(TEXT("a stale activation cannot kill its caster"), RuneAbilityTestHealthOf(ASC), Cost);
     return true;
 }
 

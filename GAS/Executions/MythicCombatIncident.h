@@ -31,7 +31,10 @@ struct FIncidentOutcome {
 class MYTHIC_API FIncidents {
 public:
     FHitRollKey Reserve(AActor *Source, AActor &Target);
-    void Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal);
+    void Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal,
+                FStrikeReceipt *Strike = nullptr);
+    AActor *FallSource(AActor &Victim, const FStrikeReceipt &Strike) const;
+    static AActor *ResolveSource(const UWorld &World, const FMythicEntityId &Id);
     FIncidentOutcome CloseDeath(AActor *Killer, AActor &Victim);
     void Flush();
     static FMythicEntityId Identify(AActor &Actor) { return Participant(&Actor).Id; }

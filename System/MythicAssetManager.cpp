@@ -42,7 +42,7 @@ void UMythicAssetManager::StartInitialLoading() {
                 }
                 UE_LOG(Myth, Log, TEXT("PreloadStartupAssets: Loaded %d/%d"), SuccessCount, LoadedAssets.Num());
             },
-            FStreamableManager::AsyncLoadHighPriority);
+            FStreamableManager::AsyncLoadHighPriority, true);
     }
 }
 
@@ -102,7 +102,7 @@ void UMythicAssetManager::LoadAssetInternal(
 void UMythicAssetManager::LoadAssetsInternal(
     const TArray<FSoftObjectPath> &AssetPaths,
     TFunction<void(const TArray<UObject *> &)> OnLoaded,
-    TAsyncLoadPriority Priority) {
+    TAsyncLoadPriority Priority, bool bKeepResident) {
     if (AssetPaths.IsEmpty()) {
         OnLoaded(TArray<UObject *>());
         return;
@@ -112,7 +112,8 @@ void UMythicAssetManager::LoadAssetsInternal(
     TArray<FSoftObjectPath> AllPaths = AssetPaths;
 
     for (const FSoftObjectPath &Path : AssetPaths) {
-        if (Path.IsValid() && !Path.ResolveObject()) {
+        // A startup asset may already be loaded by a transient map. The batch must retain it across travel.
+        if (Path.IsValid() && (bKeepResident || !Path.ResolveObject())) {
             PathsToLoad.Add(Path);
         }
     }

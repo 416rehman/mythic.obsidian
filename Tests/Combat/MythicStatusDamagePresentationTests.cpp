@@ -12,6 +12,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -356,12 +357,7 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
     if (TestNotNull(TEXT("the status spec uses a Mythic gameplay-effect context"), MythicContext)) {
         TestFalse(TEXT("a fresh status context does not inherit critical-hit state"),
                   MythicContext->IsCriticalHit());
-        TestFalse(TEXT("a fresh status context does not reuse Burn proc-intent as damage identity"),
-                  MythicContext->IsBurn());
-        TestFalse(TEXT("a fresh status context does not reuse Bleed proc-intent"),
-                  MythicContext->IsBleed());
-        TestFalse(TEXT("a fresh status context does not reuse Poison proc-intent"),
-                  MythicContext->IsPoison());
+        TestTrue(TEXT("a fresh status context inherits no proc intent"), MythicContext->HitIntents.IsEmpty());
     }
 
     const float FirstAggregate = ActiveBurn->Spec.GetSetByCallerMagnitude(
@@ -569,6 +565,24 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
         TestTrue(TEXT("the second hazard retains its own source ASC"),
                  SecondHazardBurn->Spec.GetEffectContext().GetOriginalInstigatorAbilitySystemComponent() != HazardASC);
     }
+
+    if (!Registry->ClearCapturedGroups(*TargetASC)
+        || !Registry->ApplyStatusEffect(TargetASC, Burn, nullptr, nullptr)) return false;
+    TArray<FMythicStatusSpill> Groups;
+    if (!Registry->CaptureGroups(*TargetASC, UMythicClockSubsystem::Now(*World), Groups)
+        || !TestEqual(TEXT("one actorless group captured"), Groups.Num(), 1)) return false;
+    const auto &Group = Groups[0];
+    if (!TestTrue(TEXT("the world owns the burn"), Group.bWorldSource && !Group.Source.IsValid())
+        || !Registry->ClearCapturedGroups(*TargetASC)
+        || !Registry->ResumeGroup(*TargetASC, Group, Group.Remaining, Group.FirstPulse)) return false;
+    const auto Restored = TargetASC->GetActiveEffects(Query);
+    if (!TestEqual(TEXT("one actorless group resumed"), Restored.Num(), 1)) return false;
+    const auto *Effect = TargetASC->GetActiveGameplayEffect(Restored[0]);
+    if (!Effect) return false;
+    const auto &RestoredContext = Effect->Spec.GetEffectContext();
+    TestTrue(TEXT("world source uses the same GameState ASC"),
+             RestoredContext.GetOriginalInstigatorAbilitySystemComponent() == EnvironmentASC);
+    TestNull(TEXT("the world is never presented as a physical causer"), RestoredContext.GetEffectCauser());
     return true;
 }
 

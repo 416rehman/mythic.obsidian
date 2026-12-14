@@ -5,6 +5,8 @@
 #include "Settings/MythicCombatSettings.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
+#include "Tests/Combat/MythicAbilityCombatFixture.h"
 
 namespace {
 FMythicWeatherDamageMod MakeMod(FGameplayTag Weather, FGameplayTag DamageType, float Mult, FGameplayTag AddStatus = FGameplayTag()) {
@@ -166,29 +168,21 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWeatherIntentParity, "Mythic.Arch.Combat
 bool FMythicWeatherIntentParity::RunTest(const FString &) {
     const auto &Mods = GetDefault<UMythicCombatSettings>()->WeatherCombat.Mods;
     if (!TestFalse(TEXT("the shipped weather table has rows"), Mods.IsEmpty())) return false;
-    struct FIntent {
-        FGameplayTag Tag;
-        void (FMythicGameplayEffectContext::*Set)(bool);
-    };
-    const FIntent Intents[] = {
-        {GAS_DEBUFF_BURNING, &FMythicGameplayEffectContext::SetBurn},
-        {GAS_DEBUFF_BLEEDING, &FMythicGameplayEffectContext::SetBleed},
-        {GAS_DEBUFF_POISONED, &FMythicGameplayEffectContext::SetPoison},
-        {GAS_DEBUFF_FROZEN, &FMythicGameplayEffectContext::SetFreeze},
-        {GAS_DEBUFF_STUNNED, &FMythicGameplayEffectContext::SetStun},
-        {GAS_DEBUFF_SLOWED, &FMythicGameplayEffectContext::SetSlow}
-    };
-    const FGameplayTagContainer Facets(GAS_DEBUFF_BLEEDING);
-    const FGameplayTag Parent = Intents[0].Tag.RequestDirectParent();
-    const FMythicWeatherDamageMod Broad = MakeMod(Environment_Weather, Parent, Mods[0].Multiplier, GAS_DEBUFF_SLOWED);
-    constexpr uint32 IntentCount = UE_ARRAY_COUNT(Intents);
+    FAbilityCombatFixture Fixture;
+    const auto Intents = UMythicStatusRegistry::OnHitFor(Fixture.Combatant());
+    const uint32 IntentCount = Intents.Num();
+    if (!TestTrue(TEXT("the shipped intents support an exhaustive subset check"),
+                  IntentCount > 0 && IntentCount < sizeof(uint32) * 8)) return false;
+    const FGameplayTagContainer Facets(GAS_ABILITY_TYPE_SKILL);
+    const FGameplayTag Parent = Intents[0].Type.RequestDirectParent();
+    const FMythicWeatherDamageMod Broad = MakeMod(Environment_Weather, Parent, Mods[0].Multiplier, Intents[0].Type);
     for (uint32 Mask = 0; Mask < (1u << IntentCount); ++Mask) {
         FMythicGameplayEffectContext Hit;
         FGameplayTagContainer Combined = Facets;
         for (uint32 Index = 0; Index < IntentCount; ++Index) {
             if (!(Mask & (1u << Index))) continue;
-            (Hit.*Intents[Index].Set)(true);
-            Combined.AddTag(Intents[Index].Tag);
+            Hit.SetIntent(Intents[Index].Type, true);
+            Combined.AddTag(Intents[Index].Type);
         }
         const auto Group = FMythicWeatherCombatRules::Resolve(MakeArrayView(&Broad, 1), Environment_Weather_Rain, nullptr, &Hit);
         if (!TestEqual(TEXT("an intent matches its parent without any source tags"), Group.StatusBonus.IsValid(), Mask != 0)) return false;

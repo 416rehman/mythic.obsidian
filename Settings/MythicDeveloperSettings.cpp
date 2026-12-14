@@ -2,6 +2,7 @@
 
 #include "GAS/MythicAbilityTagRelationshipMapping.h"
 #include "Itemization/MythicLootSettings.h"
+#include "Settings/MythicCombatSettings.h"
 
 UMythicDeveloperSettings::UMythicDeveloperSettings() {
     // A rank costs roughly twice the practice the one before it did, so the first rank arrives in a fight or two
@@ -52,4 +53,5 @@ void UMythicDeveloperSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Out
         OutPaths.Add(ActiveItemizationRuleset.ToSoftObjectPath());
     }
     GetDefault<UMythicLootSettings>()->GetStartupAssetPaths(OutPaths);
+    GetDefault<UMythicCombatSettings>()->GetStartupAssetPaths(OutPaths);
 }

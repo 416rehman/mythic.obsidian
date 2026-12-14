@@ -6,9 +6,8 @@
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemBlueprintLibrary.h"
-#include "GameplayEffect.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
 
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
@@ -21,41 +20,6 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMythCorpseHazard, Log, All);
-
-UMythicGE_CorpseDisease::UMythicGE_CorpseDisease() {
-    const auto &Keys = GetDefault<UMythicWorldSimulationSettings>()->CorpseHazards;
-    DurationPolicy = EGameplayEffectDurationType::HasDuration;
-    {
-        FSetByCallerFloat DurSBC;
-        DurSBC.DataName = Keys.DurationMagnitude;
-        DurationMagnitude = FGameplayEffectModifierMagnitude(DurSBC);
-    }
-
-    PRAGMA_DISABLE_DEPRECATION_WARNINGS
-    StackingType = EGameplayEffectStackingType::AggregateByTarget;
-    PRAGMA_ENABLE_DEPRECATION_WARNINGS
-    StackLimitCount = 1;
-    StackDurationRefreshPolicy = EGameplayEffectStackingDurationPolicy::RefreshOnSuccessfulApplication;
-
-    {
-        FGameplayModifierInfo Mod;
-        Mod.Attribute = UMythicAttributeSet_Offense::GetPowerAttribute();
-        Mod.ModifierOp = EGameplayModOp::Additive;
-        FSetByCallerFloat SBC;
-        SBC.DataName = Keys.PowerMagnitude;
-        Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(SBC);
-        Modifiers.Add(Mod);
-    }
-    {
-        FGameplayModifierInfo Mod;
-        Mod.Attribute = UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
-        Mod.ModifierOp = EGameplayModOp::Additive;
-        FSetByCallerFloat SBC;
-        SBC.DataName = Keys.RegenMagnitude;
-        Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(SBC);
-        Modifiers.Add(Mod);
-    }
-}
 
 bool UMythicCorpseHazardSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     const UWorld *World = Cast<UWorld>(Outer);
@@ -75,20 +39,21 @@ void UMythicCorpseHazardSubsystem::Initialize(FSubsystemCollectionBase &Collecti
     const int32 Index = Time->FindCadence(CadenceId);
     if (!Time->Cadences.IsValidIndex(Index) || Time->Cadences[Index].IntervalSeconds <= 0.
         || Config.DiseaseDurationIntervals <= 0.f || Config.MaxDiseaseCorpsesPerTick <= 0
-        || Config.MaxDiseaseTargetsPerCorpse <= 0 || !Settings->DiseaseEffectClass
-        || Settings->DiseaseEffectClass->HasAnyClassFlags(CLASS_Abstract)
-        || Config.PowerMagnitude.IsNone() || Config.RegenMagnitude.IsNone() || Config.DurationMagnitude.IsNone()
-        || Config.PowerMagnitude == Config.RegenMagnitude || Config.DurationMagnitude == Config.PowerMagnitude
-        || Config.DurationMagnitude == Config.RegenMagnitude) {
-        UE_LOG(LogMythCorpseHazard, Error, TEXT("World Simulation requires a valid corpse cadence, effect, magnitude names and budgets."));
+        || Config.MaxDiseaseTargetsPerCorpse <= 0 || !Settings->DiseaseStatus.IsValid()) {
+        UE_LOG(LogMythCorpseHazard, Error, TEXT("World Simulation requires a corpse cadence, disease status and sampling budgets."));
         return;
     }
     DiseaseDurationSeconds = static_cast<float>(Time->Cadences[Index].IntervalSeconds * Config.DiseaseDurationIntervals);
-    ResolvedDiseaseClass = Settings->DiseaseEffectClass;
 }
 
 void UMythicCorpseHazardSubsystem::RefreshCadence() {
-    const bool bActive = !Corpses.IsEmpty() && ResolvedDiseaseClass && Config.DiseaseRadius > 0.f
+    if (!Corpses.IsEmpty() && !Disease && DiseaseDurationSeconds > 0.f) {
+        const auto *Game = GetWorld()->GetGameInstance();
+        const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
+        Disease = Registry ? Registry->FindStatus(GetDefault<UMythicWorldSimulationSettings>()->DiseaseStatus) : nullptr;
+        if (!ensure(Disease && Disease->bWorldExposure)) Disease = nullptr;
+    }
+    const bool bActive = !Corpses.IsEmpty() && Disease && Config.DiseaseRadius > 0.f
         && Config.DiseaseSeverityPerStage > 0.f;
     if (bActive == (HazardCadence != 0)) {
         return;
@@ -218,9 +183,6 @@ void UMythicCorpseHazardSubsystem::ApplyDiseaseFromCorpse(AMythicCorpse *Corpse,
         return;
     }
 
-    const float PowerMalus = Severity * Config.DiseasePowerMalusPerSeverity;
-    const float RegenMalus = Severity * Config.DiseaseHealthRegenMalusPerSeverity;
-
     Seen.Reset();
     int32 Applied = 0;
     for (const FOverlapResult &O : Overlaps) {
@@ -241,17 +203,8 @@ void UMythicCorpseHazardSubsystem::ApplyDiseaseFromCorpse(AMythicCorpse *Corpse,
             continue;
         }
 
-        FGameplayEffectContextHandle Ctx = ASC->MakeEffectContext();
-        Ctx.AddSourceObject(Corpse);
-        const FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(ResolvedDiseaseClass, 1.0f, Ctx);
-        if (!Spec.IsValid()) {
-            continue;
-        }
-        Spec.Data->SetSetByCallerMagnitude(Config.PowerMagnitude, -PowerMalus);
-        Spec.Data->SetSetByCallerMagnitude(Config.RegenMagnitude, -RegenMalus);
-        Spec.Data->SetSetByCallerMagnitude(Config.DurationMagnitude, DiseaseDurationSeconds);
-        ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
         ++Applied;
+        UMythicStatusRegistry::ApplyWorldExposure(*ASC, Disease, *Corpse, Severity, DiseaseDurationSeconds);
     }
 }
 

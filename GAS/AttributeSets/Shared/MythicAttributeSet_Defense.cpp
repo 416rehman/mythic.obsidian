@@ -13,6 +13,9 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicDecisionSettings.h"
+#include "GAS/MythicTags_GAS.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Effects/MythicCrowdControl.h"
@@ -49,6 +52,7 @@ UE_DEFINE_GAMEPLAY_TAG(TAG_Reaction_ExplosiveToxin, "Reaction.ExplosiveToxin");
 UMythicAttributeSet_Defense::UMythicAttributeSet_Defense() {
     InitIncomingDamageMultiplier(1.0f);
     InitFallDamageTaken(1.0f);
+    InitPoise(GetDefault<UMythicCombatSettings>()->BasePoise);
 }
 
 TConstArrayView<FMythicBoundedAttributePair>
@@ -62,13 +66,7 @@ UMythicAttributeSet_Defense::GetBoundedAttributePairs() const {
 
 TConstArrayView<FGameplayAttribute>
 UMythicAttributeSet_Defense::GetBuildupAttributes() {
-    static const FGameplayAttribute Attributes[] = {
-        GetBurnBuildupAttribute(), GetBleedBuildupAttribute(), GetPoisonBuildupAttribute(),
-        GetSlowBuildupAttribute(), GetFreezeBuildupAttribute(), GetStunBuildupAttribute(),
-        GetWeakenBuildupAttribute(), GetTerrifyBuildupAttribute()
-    };
-    static_assert(UE_ARRAY_COUNT(Attributes) == static_cast<uint8>(FMythicCondition::EBuildup::Count));
-    return Attributes;
+    return UMythicStatusRegistry::BuildupAttributes();
 }
 
 void UMythicAttributeSet_Defense::PreAttributeChange(const FGameplayAttribute &Attribute, float &NewValue) {
@@ -81,21 +79,16 @@ void UMythicAttributeSet_Defense::PreAttributeChange(const FGameplayAttribute &A
 
 float UMythicAttributeSet_Defense::ClampCurrentValue(const FGameplayAttribute &Attribute, const float Evaluated,
                                                      FName *OutReason) const {
-    static const FGameplayAttribute Fractions[] = {
-        GetBurnResistanceAttribute(), GetBleedResistanceAttribute(), GetPoisonResistanceAttribute(),
-        GetSlowResistanceAttribute(), GetFreezeResistanceAttribute(), GetStunResistanceAttribute(),
-        GetWeakenResistanceAttribute(), GetTerrifyResistanceAttribute(),
-        GetDecreasedDamageFromEnemiesUnderStatusEffectsAttribute()
-    };
     const float Value = Super::ClampCurrentValue(Attribute, Evaluated, OutReason);
 
     if (Attribute == GetDodgeChanceAttribute()) {
         return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("probability"), OutReason);
     }
-    if (MakeConstArrayView(Fractions).Contains(Attribute)) {
+    if (Attribute == GetDecreasedDamageFromEnemiesUnderStatusEffectsAttribute()
+        || UMythicStatusRegistry::ProcAttributes(EGameplayEffectAttributeCaptureSource::Target).Contains(Attribute)) {
         return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("fraction"), OutReason);
     }
-    if (GetBuildupAttributes().Contains(Attribute) || Attribute == GetArmorAttribute()
+    if (GetBuildupAttributes().Contains(Attribute) || Attribute == GetArmorAttribute() || Attribute == GetPoiseAttribute()
         || Attribute == GetIncomingDamageMultiplierAttribute() || Attribute == GetFallDamageTakenAttribute()) {
         return ApplyClampRule(Value, FMath::Max(0.0f, Value), TEXT("non-negative"), OutReason);
     }
@@ -116,6 +109,14 @@ bool UMythicAttributeSet_Defense::PreGameplayEffectExecute(FGameplayEffectModCal
         return false;
     }
     auto &Modifier = Data.EvaluatedData;
+    if (Modifier.Attribute == GetStaggerBuildupAttribute() && Modifier.ModifierOp == EGameplayModOp::Additive
+        && Modifier.Magnitude > 0.f && !UMythicGE_RestoreCondition::IsNeutralWrite(Data)) {
+        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Data.EffectSpec.GetContext());
+        // Life can down, kill or recycle a body while settling the preceding damage modifier.
+        if (!Context || !Context->ResolvedDamage.bCanStagger || Context->ResolvedDamage.bKilled
+            || bBreakingPoise || Data.Target.HasMatchingGameplayTag(GAS_BUFF_POISE_GRACE)
+            || Data.Target.HasMatchingGameplayTag(GAS_STATE_DOWNED) || Data.Target.HasMatchingGameplayTag(GAS_STATE_DEAD)) return false;
+    }
     if (BuildupHandle && Modifier.ModifierOp == EGameplayModOp::Additive && Modifier.Attribute != GetShieldAttribute()) {
         const int32 Index = GetBuildupAttributes().IndexOfByKey(Modifier.Attribute);
         if (Index != INDEX_NONE && BuildupEndsAt[Index] > 0.) {
@@ -182,43 +183,40 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
         return;
     }
 
-    // The threshold answers to the attacker, not the defender. A defender's resistance already gates every proc
-    // through 1 - Resist, so at full resistance nothing accrues to cross a threshold at all.
-    float ThresholdReduction = 0.0f;
-    const FGameplayEffectContextHandle &Handle = Data.EffectSpec.GetContext();
+    const auto &Handle = Data.EffectSpec.GetContext();
     const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
-    if (Context && Context->ActionSnapshot && Context->ActionSnapshot->Source) {
-        UMythicStatusRegistry::TryReadApplierStat(Handle.GetOriginalInstigator(),
-            UMythicAttributeSet_Offense::GetStatusThresholdReductionAttribute(), ThresholdReduction, Handle);
-    } else if (const UAbilitySystemComponent *SourceASC = Handle.GetInstigatorAbilitySystemComponent()) {
-        if (const UMythicAttributeSet_Offense *Offense = SourceASC->GetSet<UMythicAttributeSet_Offense>()) {
-            ThresholdReduction = Offense->GetStatusThresholdReduction();
+    const bool bPoise = Data.EvaluatedData.Attribute == GetStaggerBuildupAttribute();
+    const auto *Settings = GetDefault<UMythicCombatSettings>();
+    const auto &Rules = Settings->Poise;
+    float Threshold;
+    if (bPoise) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ResolvePoise);
+        Threshold = GetPoise() + GetStrength() * Rules.PerStrength + GetArmor() * Rules.PerArmor;
+        if (const auto *Life = TargetASC->GetSet<UMythicAttributeSet_Life>()) {
+            Threshold *= 1.f - Life->ReadEncounterStrain(UMythicClockSubsystem::Now(*World)) * Rules.StrainWeight;
         }
+        for (const auto &Tag : TargetASC->GetOwnedGameplayTags()) {
+            if (const float *Scale = Rules.StanceScale.Find(Tag)) Threshold *= *Scale;
+        }
+    } else {
+        // Resistance already gates the proc. Only the attacker's threshold bonus applies here.
+        float Reduction = 0.f;
+        if (Context && Context->ActionSnapshot && Context->ActionSnapshot->Source) {
+            UMythicStatusRegistry::TryReadApplierStat(Handle.GetOriginalInstigator(),
+                UMythicAttributeSet_Offense::GetStatusThresholdReductionAttribute(), Reduction, Handle);
+        } else if (const auto *Source = Handle.GetInstigatorAbilitySystemComponent()) {
+            if (const auto *Offense = Source->GetSet<UMythicAttributeSet_Offense>()) Reduction = Offense->GetStatusThresholdReduction();
+        }
+        Threshold = ComputeBuildupThreshold(Reduction);
     }
-    const float Threshold = ComputeBuildupThreshold(ThresholdReduction);
     const bool bHardCC = Definition->bHardCrowdControl;
-
-    if (bHardCC && TargetASC->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC)) {
-        if (CurrentBuildup >= Threshold) {
-            TrackBuildup(Index, CurrentBuildup - Threshold);
-            TargetASC->SetNumericAttributeBase(Data.EvaluatedData.Attribute, CurrentBuildup - Threshold);
-            UMythicStatusRegistry::PlayStatusCue(TargetASC, TAG_GameplayCue_Combat_Immune);
-        } else {
-            TrackBuildup(Index, CurrentBuildup);
-        }
-        return;
-    }
-
+    const bool bImmune = bHardCC && TargetASC->HasMatchingGameplayTag(GAS_IMMUNE_HARDCC);
     float EffectiveThreshold = Threshold;
-    FMythicCcEscalationConfig CcCfg;
-    FMythicCcResolution CcRes;
-    if (bHardCC) {
-        const UMythicCombatSettings *CcSettings = GetDefault<UMythicCombatSettings>();
-        CcCfg = FMythicCrowdControlRules::ConfigForTier(
-            CcSettings->CcEscalationByTier, ResolveTargetTierInt(TargetASC));
-        const float Now = World ? World->GetTimeSeconds() : 0.0f;
-        CcRes = FMythicCrowdControlRules::ResolveCcTrigger(CcHardTrackStates.FindRef(Definition->StatusType), CcCfg, Now);
-        EffectiveThreshold = Threshold * CcRes.EffectiveThresholdMultiplier;
+    if (bHardCC && !bImmune) {
+        const auto Tier = FMythicCrowdControlRules::ConfigForTier(Settings->CcEscalationByTier, ResolveTargetTierInt(TargetASC));
+        const auto Trigger = FMythicCrowdControlRules::ResolveCcTrigger(
+            CcHardTrackStates.FindRef(Definition->StatusType), Tier, World->GetTimeSeconds());
+        EffectiveThreshold *= Trigger.EffectiveThresholdMultiplier;
     }
 
     if (CurrentBuildup < EffectiveThreshold) {
@@ -226,12 +224,35 @@ void UMythicAttributeSet_Defense::PostGameplayEffectExecute(const FGameplayEffec
         return;
     }
 
-    TrackBuildup(Index, CurrentBuildup - EffectiveThreshold);
-    TargetASC->SetNumericAttributeBase(Data.EvaluatedData.Attribute, CurrentBuildup - EffectiveThreshold);
+    // Resolving a break can synchronously fire another hit from the same target's passives.
+    TGuardValue<bool> Breaking(bBreakingPoise, bBreakingPoise || bPoise);
+    const float Remaining = bPoise ? 0.f : CurrentBuildup - EffectiveThreshold;
+    TrackBuildup(Index, Remaining);
+    TargetASC->SetNumericAttributeBase(Data.EvaluatedData.Attribute, Remaining);
+    if (bImmune) {
+        UMythicStatusRegistry::PlayStatusCue(TargetASC, TAG_GameplayCue_Combat_Immune);
+        return;
+    }
 
-    AActor* EffectInstigator=Data.EffectSpec.GetContext().GetInstigator();
-    AActor* EffectCauser=Data.EffectSpec.GetContext().GetEffectCauser();
-    UMythicStatusRegistry::ApplyStatusEffect(TargetASC,Definition,EffectInstigator,EffectCauser,0,Data.EffectSpec.GetContext());
+    AActor *Instigator = Handle.GetInstigator();
+    AActor *Causer = Handle.GetEffectCauser();
+    float Duration = 0.f;
+    if (bPoise) {
+        const auto *Grace = Registry->FindStatus(GAS_STATUS_POISE_GRACE);
+        if (!Grace || !Definition->bHardCrowdControl || !Context) return;
+        const auto *Pawn = Cast<APawn>(TargetASC->GetAvatarActor());
+        const bool bBuckle = GetDefault<UMythicDecisionSettings>()->Utility.BucklesOnBreak(
+            Pawn && !Pawn->IsPlayerControlled(), TargetASC->HasMatchingGameplayTag(GAS_STATE_EXHAUSTED),
+            Context->ResolvedDamage.Force, EffectiveThreshold, Rules.HeavyBand);
+        Duration = bBuckle ? Rules.HeavySeconds : Rules.BriefSeconds;
+        // Admit recovery first. A full spill budget must never leave an unprotected break.
+        if (!UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Grace, Instigator, Causer,
+                                                      Duration + Rules.GraceSeconds, Handle)) return;
+    }
+    const bool bApplied = UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Definition, Instigator, Causer, Duration, Handle);
+    if (bPoise && bApplied) {
+        UMythicAttributeSet_Life::AddEncounterStrain(*TargetASC, Rules.BreakStrain, UMythicClockSubsystem::Now(*World));
+    }
 }
 
 bool UMythicAttributeSet_Defense::TryAdmitHardCrowdControl(FGameplayTag Status,AActor* Instigator,AActor* Causer) {
@@ -294,6 +315,10 @@ void UMythicAttributeSet_Defense::OnRep_TerrifyResistance(const FGameplayAttribu
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, TerrifyResistance, OldTerrifyResistance);
 }
 
+void UMythicAttributeSet_Defense::OnRep_Poise(const FGameplayAttributeData &OldPoise) {
+    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, Poise, OldPoise);
+}
+
 void UMythicAttributeSet_Defense::OnRep_BurnBuildup(const FGameplayAttributeData &OldBurnBuildup) {
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, BurnBuildup, OldBurnBuildup);
 }
@@ -324,6 +349,10 @@ void UMythicAttributeSet_Defense::OnRep_WeakenBuildup(const FGameplayAttributeDa
 
 void UMythicAttributeSet_Defense::OnRep_TerrifyBuildup(const FGameplayAttributeData &OldTerrifyBuildup) {
     GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, TerrifyBuildup, OldTerrifyBuildup);
+}
+
+void UMythicAttributeSet_Defense::OnRep_StaggerBuildup(const FGameplayAttributeData &OldStaggerBuildup) {
+    GAMEPLAYATTRIBUTE_REPNOTIFY(UMythicAttributeSet_Defense, StaggerBuildup, OldStaggerBuildup);
 }
 
 void UMythicAttributeSet_Defense::OnRep_DecreasedDamageFromEnemiesUnderStatusEffects(
@@ -378,6 +407,7 @@ void UMythicAttributeSet_Defense::GetLifetimeReplicatedProps(TArray<FLifetimePro
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, StunResistance, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, WeakenResistance, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, TerrifyResistance, COND_OwnerOnly, REPNOTIFY_Always);
+    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, Poise, COND_OwnerOnly, REPNOTIFY_Always);
 
     DOREPLIFETIME_CONDITION(UMythicAttributeSet_Defense, BuildupEndsAt, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, BurnBuildup, COND_OwnerOnly, REPNOTIFY_Always);
@@ -388,6 +418,7 @@ void UMythicAttributeSet_Defense::GetLifetimeReplicatedProps(TArray<FLifetimePro
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, StunBuildup, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, WeakenBuildup, COND_OwnerOnly, REPNOTIFY_Always);
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, TerrifyBuildup, COND_OwnerOnly, REPNOTIFY_Always);
+    DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, StaggerBuildup, COND_OwnerOnly, REPNOTIFY_Always);
 
     DOREPLIFETIME_CONDITION_NOTIFY(UMythicAttributeSet_Defense, DecreasedDamageFromEnemiesUnderStatusEffects, COND_OwnerOnly,
                                    REPNOTIFY_Always);

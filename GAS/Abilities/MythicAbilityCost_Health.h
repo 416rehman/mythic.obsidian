@@ -7,8 +7,15 @@ UCLASS(EditInlineNew)
 class MYTHIC_API UMythicAbilityCost_Health : public UMythicAbilityCost {
     GENERATED_BODY()
 public:
-    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Cost",meta=(ClampMin="0",ClampMax="0.95")) float MaxHealthFraction = 0.15f;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Cost") FGameplayTag FractionParameter;
+    UMythicAbilityCost_Health();
+
+    /** Fraction of maximum health spent, from zero to one. Higher values leave less health. Mythic Combat caps every cost. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cost", meta = (ClampMin = "0", ClampMax = "1"))
+    float MaxHealthFraction;
+
+    /** Optional ability parameter that replaces the fraction. A larger fraction makes the ability more expensive. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cost")
+    FGameplayTag FractionParameter;
     virtual bool CheckCost(const UMythicGameplayAbility* Ability,FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,FGameplayTagContainer* OptionalRelevantTags) const override;
     virtual double SecondsUntilCostChanges(const UMythicGameplayAbility *Ability, FGameplayAbilitySpecHandle Handle,
                                            const FGameplayAbilityActorInfo *ActorInfo) const override;

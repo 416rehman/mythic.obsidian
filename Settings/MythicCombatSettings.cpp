@@ -270,9 +270,30 @@ UMythicCombatSettings::UMythicCombatSettings() {
         FSoftObjectPath(TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_Guard_MaxShield.GE_Rune_Guard_MaxShield_C")));
     RuneGuardShieldEffect = TSoftClassPtr<UGameplayEffect>(
         FSoftObjectPath(TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_Guard_Shield.GE_Rune_Guard_Shield_C")));
-    RuneSelfDamageEffect = TSoftClassPtr<UGameplayEffect>(
-        FSoftObjectPath(TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_SelfDamage.GE_Rune_SelfDamage_C")));
-    RuneHealEffect = TSoftClassPtr<UGameplayEffect>(FSoftObjectPath(TEXT("/Game/Mythic/GAS/Effects/GE_InstantHeal.GE_InstantHeal_C")));
+}
+
+void UMythicCombatSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {
+    if (!RuneSelfDamageEffect.IsNull()) OutPaths.Add(RuneSelfDamageEffect.ToSoftObjectPath());
+    if (!RuneHealEffect.IsNull()) OutPaths.Add(RuneHealEffect.ToSoftObjectPath());
+    if (!FallDamageEffect.IsNull()) OutPaths.Add(FallDamageEffect.ToSoftObjectPath());
+}
+
+float UMythicCombatSettings::LandingDamage(float Speed) const {
+    if (!FMath::IsFinite(Speed) || FallCurve.IsEmpty() || Speed <= FallCurve[0].Speed) return 0.f;
+    for (int32 Index = 1; Index < FallCurve.Num(); ++Index) {
+        const auto &End = FallCurve[Index];
+        if (Speed > End.Speed) continue;
+        const auto &Start = FallCurve[Index - 1];
+        return FMath::Lerp(Start.Damage, End.Damage, (Speed - Start.Speed) / (End.Speed - Start.Speed));
+    }
+    return FallCurve.Last().Damage;
+}
+
+UClass *UMythicCombatSettings::HealthPaymentEffect() const {
+    // A health price cannot be waived by invincibility, paid from shield or amplified into a lethal wound.
+    const auto *Row = DamageOrigins.Find(GAS_HIT_SELF);
+    if (!Row || Row->bInvincibility || Row->bTargetModifiers || Row->bShield || Row->bArmor || Row->bChip) return nullptr;
+    return RuneSelfDamageEffect.Get();
 }
 
 namespace MythicCombat {

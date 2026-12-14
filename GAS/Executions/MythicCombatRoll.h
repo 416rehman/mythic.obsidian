@@ -2,16 +2,19 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Containers/StaticArray.h"
 #include "Math/RandomStream.h"
 
 namespace MythicCombat {
-// Source intents share the snapshot order. A forced proc or skipped resistance never consumes another roll.
+// A status branches by its stable tag hash. Registry order and skipped procs cannot change another roll.
 enum class ERollLane : uint8 {
-    CriticalHit, Burn, Bleed, Poison, Slow, Freeze, Stun, Weaken, Terrify,
-    Damage, Dodge,
-    ResistBurn, ResistBleed, ResistPoison, ResistSlow, ResistFreeze, ResistStun, ResistWeaken, ResistTerrify,
+    CriticalHit, Damage, Dodge, StatusProc, ResistStatus,
     SkillStatus, ResistSkillStatus, Trigger, ResistTrigger, TickDamage, Duration, Control
+};
+
+/** Only a settled external strike leaves a receipt on this life. The incident owns both identities. */
+struct FStrikeReceipt {
+    FGuid Incident;
+    double AcceptedAt = 0.;
 };
 
 struct FHitRollKey {
@@ -37,13 +40,6 @@ public:
 
     float Damage(float Min, float Max) const {
         return Min + (Max - Min) * Roll(ERollLane::Damage);
-    }
-
-    void FillIntents(TStaticArray<float, static_cast<uint32>(ERollLane::Damage)> &Out) const {
-        uint32 Index = 0;
-        for (float &Value : Out) {
-            Value = Roll(static_cast<ERollLane>(Index++));
-        }
     }
 
 private:

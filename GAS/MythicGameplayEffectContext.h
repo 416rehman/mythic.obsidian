@@ -3,6 +3,7 @@
 #pragma once
 
 #include "GameplayEffectTypes.h"
+#include "GAS/MythicTags_GAS.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "MythicAbilitySourceInterface.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
@@ -45,15 +46,6 @@ struct FMythicTerminalKill {
     bool Is##PropertyName() const { return b##PropertyName; } \
     void Set##PropertyName(bool bIn##PropertyName) { b##PropertyName = bIn##PropertyName; }
 
-// Explicit overrides (for example a guaranteed next crit) remain distinct from the group's random rolls.
-#define MYTHIC_CONTEXT_PROC_PROPERTY(PropertyName,Index) \
-    protected: \
-    UPROPERTY() bool b##PropertyName = false; \
-    public: \
-    bool Is##PropertyName() const { return b##PropertyName; } \
-    void Set##PropertyName(bool Value) { b##PropertyName=Value; IntentOverrideMask |= (1u << Index); } \
-    void SetCalculated##PropertyName(bool Value) { b##PropertyName=Value; }
-
 USTRUCT(BlueprintType, Blueprintable)
 struct FMythicGameplayEffectContext : public FGameplayEffectContext {
     GENERATED_BODY()
@@ -79,23 +71,23 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
     const IMythicAbilitySourceInterface *GetAbilitySource() const;
     const UPhysicalMaterial *GetPhysicalMaterial() const;
 
-    MYTHIC_CONTEXT_PROC_PROPERTY(CriticalHit,0)
+    UPROPERTY() FGameplayTagContainer HitIntents;
+    FGameplayTagContainer IntentOverrides;
 
-    MYTHIC_CONTEXT_PROC_PROPERTY(Bleed,2)
+    bool HasIntent(FGameplayTag Type) const { return HitIntents.HasTagExact(Type); }
 
-    MYTHIC_CONTEXT_PROC_PROPERTY(Burn,1)
+    void SetCalculatedIntent(FGameplayTag Type, bool bEnabled) {
+        if (bEnabled) HitIntents.AddTag(Type);
+        else HitIntents.RemoveTag(Type);
+    }
 
-    MYTHIC_CONTEXT_PROC_PROPERTY(Poison,3)
+    void SetIntent(FGameplayTag Type, bool bEnabled) {
+        IntentOverrides.AddTag(Type);
+        SetCalculatedIntent(Type, bEnabled);
+    }
 
-    MYTHIC_CONTEXT_PROC_PROPERTY(Stun,6)
-
-    MYTHIC_CONTEXT_PROC_PROPERTY(Slow,4)
-
-    MYTHIC_CONTEXT_PROC_PROPERTY(Weaken,7)
-
-    MYTHIC_CONTEXT_PROC_PROPERTY(Freeze,5)
-
-    MYTHIC_CONTEXT_PROC_PROPERTY(Terrify,8)
+    bool IsCriticalHit() const { return HasIntent(GAS_HIT_CRITICAL); }
+    void SetCriticalHit(bool bEnabled) { SetIntent(GAS_HIT_CRITICAL, bEnabled); }
 
     MYTHIC_CONTEXT_BOOL_PROPERTY(Dodged)
 
@@ -117,8 +109,6 @@ struct FMythicGameplayEffectContext : public FGameplayEffectContext {
     const MythicCombat::FHitRollKey &EventRolls() const { return HitRolls.IsValid() ? HitRolls : SourceRolls; }
     float ActionShare = 1;
     FMythicAbilityDamageResult ResolvedDamage;
-    uint16 IntentOverrideMask=0;
-    bool HasIntentOverride(int32 Index) const { return (IntentOverrideMask & (1u << Index))!=0; }
     FMythicAbilityHealResult ResolvedHealing;
     TArray<FMythicOwnedShieldAbsorption> OwnedShieldAbsorption;
     bool bDamagePreDispatched = false;
@@ -273,91 +263,12 @@ public:
         }
     }
 
-    /** Marks the effect context as applying bleed. */
+    /** Set or veto the status on this hit. Explicit choices survive target-specific recalculation. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static void SetBleed(UPARAM(ref) FGameplayEffectContextHandle &ContextHandle, bool bInIsBleed) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                MythicContext->SetBleed(bInIsBleed);
-            }
-        }
-    }
-
-    /** Marks the effect context as applying burn. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static void SetBurn(UPARAM(ref) FGameplayEffectContextHandle &ContextHandle, bool bInIsBurn) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                MythicContext->SetBurn(bInIsBurn);
-            }
-        }
-    }
-
-    /** Marks the effect context as applying poison. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static void SetPoison(UPARAM(ref) FGameplayEffectContextHandle &ContextHandle, bool bInIsPoison) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                MythicContext->SetPoison(bInIsPoison);
-            }
-        }
-    }
-
-    /** Marks the effect context as applying stun. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static void SetStun(UPARAM(ref) FGameplayEffectContextHandle &ContextHandle, bool bInIsStun) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                MythicContext->SetStun(bInIsStun);
-            }
-        }
-    }
-
-    /** Marks the effect context as applying slow. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static void SetSlow(UPARAM(ref) FGameplayEffectContextHandle &ContextHandle, bool bInIsSlow) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                MythicContext->SetSlow(bInIsSlow);
-            }
-        }
-    }
-
-    /** Marks the effect context as applying weaken. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static void SetWeaken(UPARAM(ref) FGameplayEffectContextHandle &ContextHandle, bool bInIsWeaken) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                MythicContext->SetWeaken(bInIsWeaken);
-            }
-        }
-    }
-
-    /** Marks the effect context as applying freeze. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static void SetFreeze(UPARAM(ref) FGameplayEffectContextHandle &ContextHandle, bool bInIsFreeze) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                MythicContext->SetFreeze(bInIsFreeze);
-            }
-        }
-    }
-
-    /** Marks the effect context as applying terrify. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static void SetTerrify(UPARAM(ref) FGameplayEffectContextHandle &ContextHandle, bool bInIsTerrify) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                MythicContext->SetTerrify(bInIsTerrify);
-            }
+    static void SetStatusIntent(UPARAM(ref) FGameplayEffectContextHandle &ContextHandle,
+                                UPARAM(meta = (Categories = "Status.Type")) FGameplayTag StatusType, bool bEnabled) {
+        if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContextHandle)) {
+            Context->SetIntent(StatusType, bEnabled);
         }
     }
 
@@ -373,100 +284,11 @@ public:
         return false;
     }
 
-    /** Returns whether the effect context applies bleed. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static bool GetBleed(const FGameplayEffectContextHandle &ContextHandle) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<const FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                return MythicContext->IsBleed();
-            }
-        }
-        return false;
-    }
-
-    /** Returns whether the effect context applies burn. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static bool GetBurn(const FGameplayEffectContextHandle &ContextHandle) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<const FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                return MythicContext->IsBurn();
-            }
-        }
-        return false;
-    }
-
-    /** Returns whether the effect context applies poison. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static bool GetPoison(const FGameplayEffectContextHandle &ContextHandle) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<const FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                return MythicContext->IsPoison();
-            }
-        }
-        return false;
-    }
-
-    /** Returns whether the effect context applies stun. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static bool GetStun(const FGameplayEffectContextHandle &ContextHandle) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<const FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                return MythicContext->IsStun();
-            }
-        }
-        return false;
-    }
-
-    /** Returns whether the effect context applies slow. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static bool GetSlow(const FGameplayEffectContextHandle &ContextHandle) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<const FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                return MythicContext->IsSlow();
-            }
-        }
-        return false;
-    }
-
-    /** Returns whether the effect context applies weaken. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static bool GetWeaken(const FGameplayEffectContextHandle &ContextHandle) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<const FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                return MythicContext->IsWeaken();
-            }
-        }
-        return false;
-    }
-
-    /** Returns whether the effect context applies freeze. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static bool GetFreeze(const FGameplayEffectContextHandle &ContextHandle) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<const FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                return MythicContext->IsFreeze();
-            }
-        }
-        return false;
-    }
-
-    /** Returns whether the effect context applies terrify. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|GAS|GameplayEffectContext")
-    static bool GetTerrify(const FGameplayEffectContextHandle &ContextHandle) {
-        if (ContextHandle.IsValid()) {
-            auto MythicContext = static_cast<const FMythicGameplayEffectContext *>(ContextHandle.Get());
-            if (MythicContext) {
-                return MythicContext->IsTerrify();
-            }
-        }
-        return false;
+    /** Does this hit carry a particular status intent? */
+    UFUNCTION(BlueprintPure, Category = "Mythic|GAS|GameplayEffectContext")
+    static bool HasStatusIntent(const FGameplayEffectContextHandle &ContextHandle, FGameplayTag StatusType) {
+        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContextHandle);
+        return Context && Context->HasIntent(StatusType);
     }
 
     /** Marks the effect context as a dodged hit. */
@@ -520,4 +342,3 @@ public:
 
 #undef MYTHIC_CONTEXT_BOOL_SETTER
 #undef MYTHIC_CONTEXT_BOOL_PROPERTY
-#undef MYTHIC_CONTEXT_PROC_PROPERTY

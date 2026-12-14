@@ -2,9 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
-#include "GameplayEffect.h"
 #include "Engine/OverlapResult.h"
-#include "Templates/SubclassOf.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicCorpseHazard.h"
 #include "MythicCorpseHazardSubsystem.generated.h"
@@ -13,13 +11,7 @@ class AMythicCorpse;
 class UMythicLivingWorldSubsystem;
 class UAbilitySystemComponent;
 
-UCLASS()
-class MYTHIC_API UMythicGE_CorpseDisease : public UGameplayEffect {
-    GENERATED_BODY()
-
-public:
-    UMythicGE_CorpseDisease();
-};
+class UMythicStatusEffectDefinition;
 
 struct FMythicCarrionPoint {
     FVector Location = FVector::ZeroVector;
@@ -71,7 +63,7 @@ private:
     int32 DiseaseCursor = 0;
 
     UPROPERTY()
-    TSubclassOf<UGameplayEffect> ResolvedDiseaseClass;
+    TObjectPtr<UMythicStatusEffectDefinition> Disease;
 
     FMythicCorpseHazardConfig Config;
     FName CadenceId;

@@ -108,11 +108,10 @@ public:
     virtual UMythicLifeComponent* GetCachedLife() const override;
 
     virtual void Landed(const FHitResult &Hit) override;
+    virtual void FellOutOfWorld(const UDamageType &) override;
 
-    // Server only, once per landing, after the fall damage is decided and before it is applied.
+    // Server only, once per landing. Runes hear the attempted amount even when immunity blocked it.
     FOnMythicFallDamageResolved OnFallDamageResolved;
-
-    static float ComputeFallDamage(float ImpactSpeed, float SafeSpeed, float DamagePerSpeed, float MaxDamage);
 
     bool GetPendingSpawnGroundingAnchor(FVector &OutAnchor) const;
 
@@ -177,26 +176,6 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Stealth", meta = (ClampMin = "0.01", ClampMax = "1.0"))
     float StealthPerceptionScale = 0.4f;
 
-    // Fall-damage tuning (per character class). Disabled by default — gameplay-affecting.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Fall Damage")
-    bool bEnableFallDamage = false;
-
-    // Impact speed (cm/s) at or below which a landing is harmless.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Fall Damage", meta = (ClampMin = "0.0", EditCondition = "bEnableFallDamage"))
-    float SafeFallSpeed = 1200.0f;
-
-    // Damage per cm/s of impact speed above SafeFallSpeed.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Fall Damage", meta = (ClampMin = "0.0", EditCondition = "bEnableFallDamage"))
-    float FallDamagePerSpeed = 0.05f;
-
-    // Maximum fall damage from a single landing (<= 0 = uncapped).
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Fall Damage", meta = (EditCondition = "bEnableFallDamage"))
-    float MaxFallDamage = 100.0f;
-
-    // Applied to self on a damaging landing. Instant, Life.Damage += SetByCaller.Generic: Landed sets that magnitude
-    // to the resolved damage, so the landing runs the whole damage pipeline instead of writing Health directly.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Fall Damage", meta = (EditCondition = "bEnableFallDamage"))
-    TSubclassOf<UGameplayEffect> FallDamageEffect;
 
 public:
     // spawn attachment mesh locally and register with leader component or attach to socket
@@ -246,6 +225,7 @@ private:
     void ServerReportSpawnGrounding(uint32 Revision, EMythicArrivalProbe Result);
 
     friend class UMythicPlayerRegistrySubsystem;
+    friend class UMythicDamageApplication;
     void BeginSpawnGrounding();
     void WaitForSpawnGrounding();
     void TickSpawnGrounding(double Now);

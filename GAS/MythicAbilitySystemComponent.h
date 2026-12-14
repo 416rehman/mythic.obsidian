@@ -169,7 +169,8 @@ private:
     bool RefreshSurvivalStates(TOptional<uint8> Previous = {});
     void ClearSurvivalStates();
     double NextNeedBoundary() const;
-    bool PlanRecovery(FMythicRecovery &Out, double From, double Until);
+    bool PlanRecovery(FMythicRecovery &Out, double From, double Until,
+                      TConstArrayView<FMythicStatusSpill> TimedStatuses = {});
     void AdjustRecovery(FGameplayEffectSpec &Spec, double From, double Until);
 
     bool bMovingForSprint = false;

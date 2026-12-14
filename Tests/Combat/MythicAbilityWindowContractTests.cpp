@@ -201,13 +201,12 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
     TestNull(TEXT("an unrelated attribute has no status"),
              Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetArmorAttribute()));
     TestNull(TEXT("an unset attribute has no status"), Registry->FindStatusByBuildupAttribute({}));
-    TestNull(TEXT("an unset state has no buildup"), Registry->FindBuildupByState({}));
+    TestNull(TEXT("an unset type has no definition"), Registry->FindStatus({}));
     for (const auto &Mod : GetDefault<UMythicCombatSettings>()->WeatherCombat.Mods) {
         if (!Mod.AddStatusTag.IsValid()) continue;
-        const auto *Attribute = Registry->FindBuildupByState(Mod.AddStatusTag);
-        const auto *Owner = Attribute ? Registry->FindStatusByBuildupAttribute(*Attribute) : nullptr;
-        TestTrue(TEXT("every weather bonus borrows its own status gauge"),
-                 Owner && Owner->GrantedStateTag == Mod.AddStatusTag && Attribute == &Owner->BuildupAttribute);
+        const auto *Owner = Registry->FindStatus(Mod.AddStatusTag);
+        TestTrue(TEXT("every weather bonus borrows its own status gauge"), Owner && Owner->OnHitChanceAttribute.IsValid()
+            && Registry->FindStatusByBuildupAttribute(Owner->BuildupAttribute) == Owner);
     }
     for (const auto *Status : Registry->GetAllStatuses()) {
         const FGameplayAttribute &Buildup = Status->BuildupAttribute;
@@ -216,11 +215,15 @@ bool FMythicStatusAttributeTest::RunTest(const FString &) {
         }
         TestTrue(*Buildup.GetName(), Defense->IsStateAttribute(Buildup));
         TestTrue(TEXT("lookup returns the exact shipped definition"), Registry->FindStatusByBuildupAttribute(Buildup) == Status);
-        if (Status->GrantedStateTag.IsValid()) {
-            TestTrue(TEXT("the granted state routes back to this definition's attribute"),
-                     Registry->FindBuildupByState(Status->GrantedStateTag) == &Buildup);
-        }
+        TestTrue(TEXT("status type routes back to the exact definition"), Registry->FindStatus(Status->StatusType) == Status);
         TestEqual(TEXT("buildup cannot be negative"), Defense->ClampCurrentValue(Buildup, -Amount, nullptr), 0.0f);
+        if (Buildup == UMythicAttributeSet_Defense::GetStaggerBuildupAttribute()) {
+            TestTrue(TEXT("Poise is measured in force points"), Defense->ClampCurrentValue(
+                Status->ResistanceAttribute, Amount, nullptr) == Amount);
+            ASC->ApplyGameplayEffectToSelf(AttributeEffect(Buildup, Amount), 1.f, ASC->MakeEffectContext());
+            TestEqual(TEXT("an unpriced modifier cannot break a stance"), ASC->GetNumericAttribute(Buildup), 0.f);
+            continue;
+        }
         TestEqual(TEXT("resistance is capped"),
                   Defense->ClampCurrentValue(Status->ResistanceAttribute, 1.0f + Amount, nullptr), 1.0f);
         ASC->ApplyGameplayEffectToSelf(AttributeEffect(Buildup, Amount), 1.0f, ASC->MakeEffectContext());
@@ -401,10 +404,15 @@ bool FMythicLiveIntentTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("the shipped soft cap permits procs"), Chance > 0.f)) {
         return false;
     }
+    const auto Procs = UMythicStatusRegistry::OnHitFor(Source);
+    const auto *BurnProc = Procs.FindByPredicate([](const auto &Row) {
+        return Row.Buildup == UMythicAttributeSet_Defense::GetBurnBuildupAttribute();
+    });
+    if (!TestNotNull(TEXT("the library owns the Burn roll"), BurnProc)) return false;
     auto Key = MythicCombat::ReserveHit(Source->GetAvatarActor(), nullptr);
     const auto Qualifies = [&]() {
         return MythicCombat::RollSucceeds(MythicCombat::DiminishProbability(Chance, Chance),
-                                          MythicCombat::FHitRolls(Key).Roll(MythicCombat::ERollLane::Burn));
+                                          MythicCombat::FHitRolls(Key).Branch(BurnProc->RollId).Roll(MythicCombat::ERollLane::StatusProc));
     };
     while (!Qualifies() && Key.HitIndex < MAX_uint8) {
         ++Key.HitIndex;
@@ -420,12 +428,12 @@ bool FMythicLiveIntentTest::RunTest(const FString &) {
     const auto Handle = Source->ApplyGameplayEffectToSelf(Talent, 1, Source->MakeEffectContext());
     const auto Compare = [&](const TCHAR *Label, bool bExpected) {
         Result->SourceRolls = Reference->SourceRolls = Key;
-        Result->SetCalculatedBurn(false);
-        Reference->SetCalculatedBurn(false);
+        Result->SetCalculatedIntent(BurnProc->Type, false);
+        Reference->SetCalculatedIntent(BurnProc->Type, false);
         TestTrue(TEXT("pure source pass uses the existing captures"), UMythicDamageCalculation::TryResolveSource(*Source, Direct));
         TestTrue(TEXT("instant reference calculation executes"), Source->ApplyGameplayEffectSpecToSelf(*Applied.Data).WasSuccessfullyApplied());
-        TestEqual(Label, Result->IsBurn(), bExpected);
-        TestEqual(TEXT("source roll agrees with full GAS application"), Result->IsBurn(), Reference->IsBurn());
+        TestEqual(Label, Result->HasIntent(BurnProc->Type), bExpected);
+        TestEqual(TEXT("source roll agrees with full GAS application"), Result->HasIntent(BurnProc->Type), Reference->HasIntent(BurnProc->Type));
         TestTrue(TEXT("neither path redraws the reserved roll"), Result->SourceRolls == Key && Reference->SourceRolls == Key);
     };
     Source->AddLooseGameplayTag(GAS_STATE_HEALTH_CRITICAL);
@@ -860,7 +868,22 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     GetDefault<UMythicDamageApplication>()->CaptureActionAttributes(Source,*Sealed);
     GetDefault<UMythicDamageCalculation>()->CaptureActionAttributes(Source,*Sealed);
     auto Snapshot=MakeShared<FMythicAbilityActionSnapshot>(); Snapshot->Source=Sealed; Snapshot->RolledDamage=100;
-    Snapshot->Facets.AddTag(Ranged); for (float& Roll:Snapshot->IntentRolls) Roll=.4f;
+    Snapshot->Facets.AddTag(Ranged);
+    const auto Procs = UMythicStatusRegistry::OnHitFor(Source);
+    const auto *BurnProc = Procs.FindByPredicate([&](const auto &Row) {
+        return Row.Chance.AttributeToCapture == Burn.Attribute;
+    });
+    if (!TestNotNull(TEXT("the sealed Burn roll is registered"), BurnProc)) return false;
+    auto Key = MythicCombat::ReserveHit(Source->GetAvatarActor(), nullptr);
+    const float Cap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
+    const float Bound = MythicCombat::DiminishProbability(.75f, Cap);
+    const auto Qualifies = [&] {
+        const MythicCombat::FHitRolls Rolls(Key);
+        return MythicCombat::RollSucceeds(Bound, Rolls.Roll(MythicCombat::ERollLane::CriticalHit))
+            && MythicCombat::RollSucceeds(Bound, Rolls.Branch(BurnProc->RollId).Roll(MythicCombat::ERollLane::StatusProc));
+    };
+    while (!Qualifies() && Key.HitIndex < MAX_uint8) ++Key.HitIndex;
+    if (!TestTrue(TEXT("the reserved group can qualify both conditional modifiers"), Qualifies())) return false;
     // Changing the caster after commitment cannot change the saved cast, including its conditional modifiers.
     Source->RemoveActiveGameplayEffect(TalentHandle); Source->RemoveActiveGameplayEffect(ProcHandle);
     Source->SetNumericAttributeBase(Outgoing,50);
@@ -876,7 +899,7 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     const auto Strike=[&]() {
         auto Context=Source->MakeEffectContext(); auto* C=FMythicGameplayEffectContext::ExtractEffectContext(Context);
         C->ActionSnapshot=Snapshot; C->ActionFacets=Snapshot->Facets; C->DamageOrigin=GAS_HIT_SKILL;
-        C->SetCriticalHit(false); C->SetBurn(false); // Isolate the target-qualified outgoing modifier below.
+        C->SetCriticalHit(false); C->SetIntent(BurnProc->Type, false); // Isolate the target-qualified outgoing modifier below.
         Source->ApplyGameplayEffectToTarget(Hit,Target,1,Context);
         return C->ResolvedDamage.HealthLost;
     };
@@ -885,20 +908,20 @@ bool FAbilityActionRecipientConditionsTest::RunTest(const FString&) {
     TestEqual(TEXT("current recipient tags qualify the talent removed from the caster after capture"),Strike(),175.0f);
     Target->RemoveLooseGameplayTag(GAS_STATE_HEALTH_CRITICAL);
     TestEqual(TEXT("another healthy impact does not inherit previous recipient qualification"),Strike(),100.0f);
-    FMythicGameplayEffectContext Intents; Intents.ActionSnapshot=Snapshot;
+    FMythicGameplayEffectContext Intents; Intents.ActionSnapshot=Snapshot; Intents.SourceRolls=Key;
     FGameplayTagContainer Healthy,Critical(GAS_STATE_HEALTH_CRITICAL);
-    UMythicDamageCalculation::ResolveActionIntents(Intents,&Healthy);
+    UMythicDamageCalculation::ResolveActionIntents(Intents, &Healthy, Procs);
     TestFalse(TEXT("healthy recipient does not qualify the saved critical chance"),Intents.IsCriticalHit());
-    TestFalse(TEXT("healthy recipient does not qualify the saved burn chance"),Intents.IsBurn());
-    UMythicDamageCalculation::ResolveActionIntents(Intents,&Critical);
-    TestTrue(TEXT("the fixed group roll qualifies against a critical recipient"),Intents.IsCriticalHit() && Intents.IsBurn());
-    UMythicDamageCalculation::ResolveActionIntents(Intents,&Healthy);
-    TestFalse(TEXT("calculated proc decisions do not become overrides for the next recipient"),Intents.IsCriticalHit() || Intents.IsBurn());
-    Intents.SetCriticalHit(true); Intents.SetBurn(false);
-    UMythicDamageCalculation::ResolveActionIntents(Intents,&Critical);
+    TestFalse(TEXT("healthy recipient does not qualify the saved burn chance"),Intents.HasIntent(BurnProc->Type));
+    UMythicDamageCalculation::ResolveActionIntents(Intents, &Critical, Procs);
+    TestTrue(TEXT("the fixed group roll qualifies against a critical recipient"),Intents.IsCriticalHit() && Intents.HasIntent(BurnProc->Type));
+    UMythicDamageCalculation::ResolveActionIntents(Intents, &Healthy, Procs);
+    TestFalse(TEXT("calculated proc decisions do not become overrides for the next recipient"),Intents.IsCriticalHit() || Intents.HasIntent(BurnProc->Type));
+    Intents.SetCriticalHit(true); Intents.SetIntent(BurnProc->Type, false);
+    UMythicDamageCalculation::ResolveActionIntents(Intents, &Critical, Procs);
     TestTrue(TEXT("a rune's explicit critical override is preserved"),Intents.IsCriticalHit());
-    TestFalse(TEXT("an explicit proc veto is preserved"),Intents.IsBurn());
-    UMythicDamageCalculation::ResolveActionIntents(Intents,&Healthy);
+    TestFalse(TEXT("an explicit proc veto is preserved"),Intents.HasIntent(BurnProc->Type));
+    UMythicDamageCalculation::ResolveActionIntents(Intents, &Healthy, Procs);
     TestTrue(TEXT("guaranteed critical hit is independent of target-conditioned random chance"),Intents.IsCriticalHit());
     return true;
 }

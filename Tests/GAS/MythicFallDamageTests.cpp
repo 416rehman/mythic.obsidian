@@ -15,6 +15,8 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Tests/GAS/MythicFallDamageTestTypes.h"
+#include "Settings/MythicCombatSettings.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 
 namespace {
 
@@ -30,7 +32,8 @@ bool BuildFallDamageWorld(FAutomationTestBase &Test, FMythicFallDamageWorldFixtu
     Out.GameInstance = NewObject<UGameInstance>(GEngine);
     Out.GameInstance->InitializeStandalone();
     Out.World = Out.GameInstance->GetWorld();
-    return Test.TestNotNull(TEXT("standalone world exists"), Out.World);
+    return Test.TestTrue(TEXT("the standalone world has a GAS source"), InitializeLandingWorld(Out.World))
+        && Test.TestTrue(TEXT("landing has at least one damage segment"), GetDefault<UMythicCombatSettings>()->FallCurve.Num() >= 2);
 }
 
 constexpr float FallDamagePawnMaxHealth = 1000.0f;
@@ -69,10 +72,9 @@ void SetFallDamageTaken(AMythicFallDamageTestCharacter *Pawn, const float Multip
     Pawn->AbilitySystem->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetFallDamageTakenAttribute(), Multiplier);
 }
 
-// The plain number a landing at ImpactSpeed costs this pawn, straight from the authored curve.
-float PlainFallDamageFor(const AMythicFallDamageTestCharacter *Pawn, const float ImpactSpeed) {
-    return AMythicCharacter::ComputeFallDamage(ImpactSpeed, Pawn->GetSafeFallSpeed(), Pawn->GetFallDamagePerSpeed(),
-                                               Pawn->GetMaxFallDamage());
+float DamagingLandingSpeed() {
+    const auto &Points = GetDefault<UMythicCombatSettings>()->FallCurve;
+    return FMath::Lerp(Points[0].Speed, Points[1].Speed, 0.5f);
 }
 
 void LandFallDamagePawn(AMythicFallDamageTestCharacter *Pawn, const float ImpactSpeed) {
@@ -134,7 +136,7 @@ bool FMythicFallDamageTakenZeroPreventsTest::RunTest(const FString &Parameters) 
     const bool bReady = BuildFallDamageWorld(*this, Fixture);
     ON_SCOPE_EXIT {
         if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
+            DestroyOwnedAbilityTestWorld(Fixture.GameInstance);
         }
     };
     if (!bReady) {
@@ -148,8 +150,8 @@ bool FMythicFallDamageTakenZeroPreventsTest::RunTest(const FString &Parameters) 
     }
     TestEqual(TEXT("FallDamageTaken starts at the plain baseline"), FallDamageTakenOf(Feathered), 1.0f);
 
-    const float Impact = Feathered->GetSafeFallSpeed() + 1000.0f;
-    const float Expected = PlainFallDamageFor(Feathered, Impact);
+    const float Impact = DamagingLandingSpeed();
+    const float Expected = GetDefault<UMythicCombatSettings>()->LandingDamage(Impact);
     if (!TestTrue(TEXT("the landing under test would hurt a plain pawn"), Expected > 0.0f && Expected < FallDamagePawnMaxHealth)) {
         return false;
     }
@@ -202,7 +204,7 @@ bool FMythicFallDamageTakenHalvesDamageTest::RunTest(const FString &Parameters) 
     const bool bReady = BuildFallDamageWorld(*this, Fixture);
     ON_SCOPE_EXIT {
         if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
+            DestroyOwnedAbilityTestWorld(Fixture.GameInstance);
         }
     };
     if (!bReady) {
@@ -215,8 +217,8 @@ bool FMythicFallDamageTakenHalvesDamageTest::RunTest(const FString &Parameters) 
         return false;
     }
 
-    const float Impact = Halved->GetSafeFallSpeed() + 1000.0f;
-    const float Expected = PlainFallDamageFor(Halved, Impact);
+    const float Impact = DamagingLandingSpeed();
+    const float Expected = GetDefault<UMythicCombatSettings>()->LandingDamage(Impact);
     if (!TestTrue(TEXT("the landing under test would hurt a plain pawn"), Expected > 0.0f && Expected < FallDamagePawnMaxHealth)) {
         return false;
     }
@@ -265,7 +267,7 @@ bool FMythicFallDamageImmuneTagReportsComputedTest::RunTest(const FString &Param
     const bool bReady = BuildFallDamageWorld(*this, Fixture);
     ON_SCOPE_EXIT {
         if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
+            DestroyOwnedAbilityTestWorld(Fixture.GameInstance);
         }
     };
     if (!bReady) {
@@ -277,8 +279,8 @@ bool FMythicFallDamageImmuneTagReportsComputedTest::RunTest(const FString &Param
         return false;
     }
 
-    const float Impact = Pawn->GetSafeFallSpeed() + 1000.0f;
-    const float Expected = PlainFallDamageFor(Pawn, Impact);
+    const float Impact = DamagingLandingSpeed();
+    const float Expected = GetDefault<UMythicCombatSettings>()->LandingDamage(Impact);
     if (!TestTrue(TEXT("the landing under test would hurt a plain pawn"), Expected > 0.0f && Expected < FallDamagePawnMaxHealth)) {
         return false;
     }
@@ -327,7 +329,7 @@ bool FMythicFallDamagePlainLandingDamageMetaTest::RunTest(const FString &Paramet
     const bool bReady = BuildFallDamageWorld(*this, Fixture);
     ON_SCOPE_EXIT {
         if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
+            DestroyOwnedAbilityTestWorld(Fixture.GameInstance);
         }
     };
     if (!bReady) {
@@ -345,7 +347,7 @@ bool FMythicFallDamagePlainLandingDamageMetaTest::RunTest(const FString &Paramet
     BindFallDamageReceived(Pawn, Received);
 
     // A harmless hop still reports, so a rune can read every landing; it just has nothing to apply.
-    const float SoftImpact = Pawn->GetSafeFallSpeed() - 100.0f;
+    const float SoftImpact = GetDefault<UMythicCombatSettings>()->FallCurve[0].Speed;
     LandFallDamagePawn(Pawn, SoftImpact);
     TestEqual(TEXT("a harmless landing still resolved"), Resolved.Count, 1);
     TestTrue(TEXT("and was reported as prevented"), Resolved.bPrevented);
@@ -355,8 +357,8 @@ bool FMythicFallDamagePlainLandingDamageMetaTest::RunTest(const FString &Paramet
     TestEqual(TEXT("and raises no Dmg.Received"), Received.Count, 0);
     TestEqual(TEXT("and runs no fall hook"), Pawn->ComputedHookCalls, 0);
 
-    const float Impact = Pawn->GetSafeFallSpeed() + 1000.0f;
-    const float Expected = PlainFallDamageFor(Pawn, Impact);
+    const float Impact = DamagingLandingSpeed();
+    const float Expected = GetDefault<UMythicCombatSettings>()->LandingDamage(Impact);
     if (!TestTrue(TEXT("the landing under test would hurt a plain pawn"), Expected > 0.0f && Expected < FallDamagePawnMaxHealth)) {
         return false;
     }
@@ -373,16 +375,16 @@ bool FMythicFallDamagePlainLandingDamageMetaTest::RunTest(const FString &Paramet
     if (!TestEqual(TEXT("Dmg.Received fired once"), Received.Count, 1)) {
         return false;
     }
-    TestEqual(TEXT("with the SetByCaller magnitude Landed wrote"), Received.Magnitude, Expected, 0.01f);
+    TestEqual(TEXT("with the price of the landing"), Received.Magnitude, Expected, 0.01f);
     TestTrue(TEXT("the payload's instigator tags carry GAS.Hit.Fall"), Received.InstigatorTags.HasTagExact(GAS_HIT_FALL));
-    TestTrue(TEXT("the landing is self-inflicted"), Received.Instigator.Get() == Pawn);
+    TestTrue(TEXT("a neutral landing is attributed to the world"), Received.Instigator.Get() == Fixture.World->GetGameState());
     TestTrue(TEXT("the vehicle was the authored fall effect"),
-             Received.Effect.IsValid() && Received.Effect->IsA(UMythicFallDamageTestEffect::StaticClass()));
+             Received.Effect.IsValid() && Received.Effect->GetClass() == GetDefault<UMythicCombatSettings>()->FallDamageEffect.Get());
 
     const FMythicGameplayEffectContext *Context = FMythicGameplayEffectContext::ExtractEffectContext(Received.Context);
     if (TestNotNull(TEXT("the fall context is a Mythic context"), Context)) {
-        TestTrue(TEXT("stamped with GAS.Hit.Fall"), Context->GetHitTags().HasTagExact(GAS_HIT_FALL));
-        TestEqual(TEXT("and with no other hit tag"), Context->GetHitTags().Num(), 1);
+        TestTrue(TEXT("stamped with GAS.Hit.Fall"), Context->DamageOrigin == GAS_HIT_FALL);
+        TestTrue(TEXT("no redundant hit tag"), Context->GetHitTags().IsEmpty());
     }
 
     AddInfo(FString::Printf(TEXT("soft impact %.0f cm/s reported %.2f; hard impact %.0f cm/s applied %.2f through Dmg.Received %.2f"),

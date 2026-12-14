@@ -20,6 +20,10 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_BLEEDING, "GAS.Debuff.Bleeding", "The 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_BURNING, "GAS.Debuff.Burning", "The entity is burning and taking damage over time");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_POISONED, "GAS.Debuff.Poisoned", "The entity is poisoned and taking damage over time");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_STUNNED, "GAS.Debuff.Stunned", "The entity is stunned and cannot act");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_STAGGER, "GAS.Debuff.Stunned.Stagger", "A broken stance prevents acting until the stagger ends.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_POISE_GRACE, "GAS.Buff.PoiseGrace", "A recovered stance resists another break.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_STAGGER, "Status.Type.Stagger", "Blows that break poise apply Stagger.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_POISE_GRACE, "Status.Type.PoiseGrace", "Breaking poise starts the recovery window.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_SLOWED, "GAS.Debuff.Slowed", "The entity is slowed and moves at a reduced speed");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_WEAKENED, "GAS.Debuff.Weakened", "The entity is weakened and deals reduced damage");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_FROZEN, "GAS.Debuff.Frozen", "The entity is frozen and cannot act");
@@ -62,6 +66,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_SKILL, "GAS.Hit.Skill", "Damage from a co
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_TALENT, "GAS.Hit.Talent", "Damage from a talent granted by equipment.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_PERIODIC, "GAS.Hit.Periodic", "Tick from a status owned by the target ASC.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_ENVIRONMENT, "GAS.Hit.Environment", "Damage from a world source.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_ENVIRONMENT_KILLZ, "GAS.Hit.Environment.KillZ", "A body crossed the world's lower boundary.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_SELF, "GAS.Hit.Self", "Damage the actor spends on its own action.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_CRITICAL, "GAS.Hit.Critical",
                                "Rides on a damage event when the hit was critical, so a talent can gate on one");

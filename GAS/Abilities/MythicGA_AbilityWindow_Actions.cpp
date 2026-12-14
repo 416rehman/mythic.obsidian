@@ -121,7 +121,6 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
     Group->bStatusIntent = MythicCombat::RollSucceeds(Profile->StatusChance, Rolls.Roll(MythicCombat::ERollLane::SkillStatus));
     Snapshot->RolledDamage = Rolls.Damage(Profile->MinimumDamage, Profile->MaximumDamage);
     Snapshot->bScaleWithPrimaryStats = Profile->bScaleWithPrimaryStats;
-    Rolls.FillIntents(Snapshot->IntentRolls);
     if (!FMath::IsFinite(Snapshot->RolledDamage) || Snapshot->RolledDamage<0) return {};
     FGameplayTagContainer WorkTags=Snapshot->Facets; WorkTags.AddTag(GAS_ABILITY_TYPE_SKILL);
     auto MakeWork=[&](TSubclassOf<UGameplayEffect> Effect) {
@@ -133,7 +132,7 @@ FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
     if (!Group->Application.IsValid()) return {};
     const auto CalculationEffect = Profile->Damage.DamageCalculationEffect;
     if (UMythicDamageCalculation::CanResolveSourceDirectly(*ASC, CalculationEffect.GetDefaultObject())) {
-        UMythicDamageCalculation::ResolveActionIntents(*Context, nullptr);
+        UMythicDamageCalculation::ResolveActionIntents(*Context, nullptr, UMythicStatusRegistry::OnHitFor(ASC));
     } else {
         const auto Calculation = MakeWork(CalculationEffect);
         if (!Calculation.IsValid() || !ASC->ApplyGameplayEffectSpecToSelf(*Calculation.Data).WasSuccessfullyApplied()) {

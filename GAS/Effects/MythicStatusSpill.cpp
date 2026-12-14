@@ -12,7 +12,6 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
-#include "World/Entity/MythicEntityPresentationRegistry.h"
 
 namespace {
 bool IsCapturedStatus(const FActiveGameplayEffect &Effect) {
@@ -22,14 +21,6 @@ bool IsCapturedStatus(const FActiveGameplayEffect &Effect) {
     const auto *Definition = Context ? Context->GetStatusDefinition() : nullptr;
     return Definition && Context->DamageOrigin == GAS_HIT_PERIODIC && Context->GetSourceObject() == Definition
         && Spec.Def && Definition->EffectToApply.GetDefaultObject() == Spec.Def;
-}
-
-AActor *FindStatusSource(const UWorld &World, const FMythicEntityId &Id) {
-    const auto *Registry = World.GetSubsystem<UMythicEntityPresentationRegistry>();
-    FMythicEntityPresentationInstance Instance;
-    if (!Registry || !Registry->FindAuthorityInstance(Id, Instance)) return nullptr;
-    const auto *Component = Registry->ResolvePresentationComponent(Instance);
-    return Component ? Component->GetOwner() : nullptr;
 }
 }
 
@@ -47,7 +38,7 @@ void UMythicStatusRegistry::RefreshSource(const FGameplayEffectSpec &Spec, const
         }
     }
     // A missing ASC cannot match another GAS source group. Keep the typed source for its next incarnation.
-    auto *Resolved = FindStatusSource(World, Context->StatusSource);
+    auto *Resolved = MythicCombat::FIncidents::ResolveSource(World, Context->StatusSource);
     Context->AddInstigator(Resolved, Resolved);
 }
 
@@ -93,6 +84,7 @@ bool UMythicStatusRegistry::CaptureGroups(const UMythicAbilitySystemComponent &A
         Group.Generation = Context->ReactionGeneration;
         Group.Activation = Context->SourceActivationId;
         Group.Stacks = Spec.GetStackCount();
+        Group.Level = Spec.GetLevel();
         Group.Damage = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
         if (const auto *Control = Spec.SetByCallerTagMagnitudes.Find(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE)) Group.Control = *Control;
         Group.bInhibited = Effect.bIsInhibited;
@@ -122,7 +114,7 @@ bool UMythicStatusRegistry::ResumeGroup(UMythicAbilitySystemComponent &ASC, cons
     // The target can be its own source before its prepared body publishes a new presentation.
     AActor *Target = ASC.GetAvatarActor();
     const bool bSelf = Group.Source.IsValid() && Target && MythicCombat::FIncidents::Identify(*Target) == Group.Source;
-    AActor *Source = bSelf ? Target : Group.Source.IsValid() ? FindStatusSource(*World, Group.Source)
+    AActor *Source = bSelf ? Target : Group.Source.IsValid() ? MythicCombat::FIncidents::ResolveSource(*World, Group.Source)
         : Group.bWorldSource ? World->GetGameState() : Cast<AActor>(Group.LocalSource.ResolveObjectPtr());
     if (Source && Source->GetWorld() != World) Source = nullptr;
     auto *SourceASC = Source ? ResolveStatusEffectSourceASC(Source, &ASC) : nullptr;
@@ -130,7 +122,7 @@ bool UMythicStatusRegistry::ResumeGroup(UMythicAbilitySystemComponent &ASC, cons
         : FGameplayEffectContextHandle(UAbilitySystemGlobals::Get().AllocGameplayEffectContext());
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
     if (!Context) return false;
-    Handle.AddInstigator(Source, Source);
+    Handle.AddInstigator(Source, Group.bWorldSource ? nullptr : Source);
     Context->SetInstigatorAbilitySystemComponentForStacking(SourceASC);
     Handle.AddSourceObject(Definition);
     Context->SetStatusDefinition(Definition);
@@ -141,7 +133,7 @@ bool UMythicStatusRegistry::ResumeGroup(UMythicAbilitySystemComponent &ASC, cons
     Context->SourceActivationId = Group.Activation;
     Context->ReactionGeneration = Group.Generation;
 
-    FGameplayEffectSpec Spec(Effect, Handle, 1.f);
+    FGameplayEffectSpec Spec(Effect, Handle, Group.Level);
     float Period = 0.f;
     if (!PrepareStatusPeriod(Spec, ASC, Period) || Period != Group.Period || Delay > Period) return false;
     Spec.CapturedSourceTags.GetActorTags() = Group.SourceTags;

@@ -315,7 +315,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
             if (Victim && Source != Victim) {
                 if (auto *Actions = Victim->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>()) {
                     Actions->GetCombatIncidents().Accept(Source, *Victim, Context && !bPeriodic ? Context->HitRolls : MythicCombat::FHitRollKey{},
-                        HealthLost, bLethal);
+                        HealthLost, bLethal, bCountStrike && Source && !bLethal ? &VictimLife->LastStrike : nullptr);
                 }
                 if (Source && InstigatorASC && !bPeriodic) {
                     if (auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Victim->GetWorld())) {

@@ -30,6 +30,10 @@
 #include "Curves/RealCurve.h"
 #include "Engine/World.h"
 #include "Player/MythicPlayerController.h"
+#include "Player/MythicCharacter.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "AbilitySystemGlobals.h"
+#include "GAS/Effects/MythicCrowdControl.h"
 #include "GameFramework/Pawn.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Settings/MythicCombatSettings.h"
@@ -118,14 +122,6 @@ struct FDamageApplicationStatics {
     FGameplayEffectAttributeCaptureDefinition Shield;
     FGameplayEffectAttributeCaptureDefinition DecreasedDamageFromEnemiesUnderStatusEffects;
     FGameplayEffectAttributeCaptureDefinition DodgeChance;
-    FGameplayEffectAttributeCaptureDefinition BurnResistance;
-    FGameplayEffectAttributeCaptureDefinition BleedResistance;
-    FGameplayEffectAttributeCaptureDefinition PoisonResistance;
-    FGameplayEffectAttributeCaptureDefinition SlowResistance;
-    FGameplayEffectAttributeCaptureDefinition FreezeResistance;
-    FGameplayEffectAttributeCaptureDefinition StunResistance;
-    FGameplayEffectAttributeCaptureDefinition WeakenResistance;
-    FGameplayEffectAttributeCaptureDefinition TerrifyResistance;
     FGameplayEffectAttributeCaptureDefinition IncomingDamageMultiplier;
 
     FDamageApplicationStatics() {
@@ -166,22 +162,6 @@ struct FDamageApplicationStatics {
             UMythicAttributeSet_Defense::GetDecreasedDamageFromEnemiesUnderStatusEffectsAttribute(), EGameplayEffectAttributeCaptureSource::Target, false);
         DodgeChance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(),
                                                                 EGameplayEffectAttributeCaptureSource::Target, false);
-        BurnResistance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetBurnResistanceAttribute(),
-                                                                   EGameplayEffectAttributeCaptureSource::Target, false);
-        BleedResistance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetBleedResistanceAttribute(),
-                                                                    EGameplayEffectAttributeCaptureSource::Target, false);
-        PoisonResistance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetPoisonResistanceAttribute(),
-                                                                     EGameplayEffectAttributeCaptureSource::Target, false);
-        SlowResistance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetSlowResistanceAttribute(),
-                                                                   EGameplayEffectAttributeCaptureSource::Target, false);
-        FreezeResistance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetFreezeResistanceAttribute(),
-                                                                     EGameplayEffectAttributeCaptureSource::Target, false);
-        StunResistance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetStunResistanceAttribute(),
-                                                                   EGameplayEffectAttributeCaptureSource::Target, false);
-        WeakenResistance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetWeakenResistanceAttribute(),
-                                                                     EGameplayEffectAttributeCaptureSource::Target, false);
-        TerrifyResistance = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetTerrifyResistanceAttribute(),
-                                                                      EGameplayEffectAttributeCaptureSource::Target, false);
         IncomingDamageMultiplier = FGameplayEffectAttributeCaptureDefinition(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(),
                                                                              EGameplayEffectAttributeCaptureSource::Target, false);
     }
@@ -214,8 +194,36 @@ float TargetShield(const UAbilitySystemComponent &Target, float Captured) {
     return Captured;
 }
 
+float ResolveBlow(const FMythicPoiseRules &Rules, UAbilitySystemComponent &Target,
+                  FMythicGameplayEffectContext &Context, float Paid, FGameplayTag Weapon, bool bSecondary) {
+    float Force = Paid * Rules.ForcePerPoint;
+    if (const float *Scale = Rules.ForceScale.Find(Weapon)) Force *= *Scale;
+    if (bSecondary) Force *= Rules.SecondaryScale;
+    for (const FGameplayTag &Facet : Context.ActionFacets) {
+        if (Facet != Weapon) {
+            if (const float *Scale = Rules.ForceScale.Find(Facet)) Force *= *Scale;
+        }
+    }
+
+    // Use the traced impact when present so a projectile still arrives from the side it struck.
+    const AActor *Body = Target.GetAvatarActor();
+    const FHitResult *Hit = Context.GetHitResult();
+    FVector Direction = Hit ? (Hit->ImpactPoint - Hit->TraceStart).GetSafeNormal() : FVector::ZeroVector;
+    if (Direction.IsZero() && Body && Context.GetInstigator()) {
+        Direction = (Body->GetActorLocation() - Context.GetInstigator()->GetActorLocation()).GetSafeNormal();
+    }
+    Context.ResolvedDamage.Direction = Direction;
+    if (Body && !Direction.IsZero()) {
+        const float Facing = static_cast<float>(FVector::DotProduct(-Direction, Body->GetActorForwardVector()));
+        Force *= Rules.DirectionScale(FMath::Clamp(Facing, -1.f, 1.f));
+    }
+    return FMath::IsFinite(Force) ? FMath::Max(Force, 0.f) : 0.f;
+}
+
 void EmitPaidDamage(UAbilitySystemComponent &Target, FMythicGameplayEffectContext &Context,
-                    float ToShield, float ToHealth, FGameplayEffectCustomExecutionOutput &Output) {
+                    float ToShield, float ToHealth, FGameplayEffectCustomExecutionOutput &Output,
+                    const FMythicDamageOriginRules &Origin, const FMythicPoiseRules &Poise,
+                    FGameplayTag Weapon = {}, bool bSecondary = false) {
     Context.OwnedShieldAbsorption.Reset();
     Context.SetShieldAbsorbed(ToShield);
     if (ToShield > 0.f) {
@@ -227,30 +235,48 @@ void EmitPaidDamage(UAbilitySystemComponent &Target, FMythicGameplayEffectContex
     if (ToShield > 0.f || ToHealth > 0.f) {
         Output.AddOutputModifier(FGameplayModifierEvaluatedData(
             UMythicAttributeSet_Life::GetDamageAttribute(), EGameplayModOp::Additive, ToHealth));
+        if (Origin.bCanStagger && Target.IsOwnerActorAuthoritative()
+            && !Target.HasMatchingGameplayTag(GAS_BUFF_POISE_GRACE)) {
+            const float Force = ResolveBlow(Poise, Target, Context, ToShield + ToHealth, Weapon, bSecondary);
+            Context.ResolvedDamage.Force = Force;
+            if (Force > 0.f) {
+                Output.AddOutputModifier(FGameplayModifierEvaluatedData(
+                    UMythicAttributeSet_Defense::GetStaggerBuildupAttribute(), EGameplayModOp::Additive, Force));
+            }
+        }
     }
 }
 }
 
-UMythicStatusDamage::UMythicStatusDamage() {
+UMythicFixedDamage::UMythicFixedDamage() {
     const auto &Stats = MythicDamageApplicationStatics();
     RelevantAttributesToCapture.Add(Stats.IncomingDamageMultiplier);
     RelevantAttributesToCapture.Add(Stats.Armor);
     RelevantAttributesToCapture.Add(Stats.Shield);
 }
 
+void UMythicFixedDamage::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
+                                               FGameplayEffectCustomExecutionOutput &Output) const {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicDamageApplication_Fixed);
+    if (!UMythicDamageApplication::ExecuteTargetDamage(Params, Output, GAS_SETBYCALLER_GENERIC)) {
+        UMythicDamageApplication::MarkDamageExecutionAborted(Output);
+    }
+}
+
 void UMythicStatusDamage::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &Params,
                                                 FGameplayEffectCustomExecutionOutput &Output) const {
-    UMythicDamageApplication::ExecuteStatusTick(Params, Output);
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicDamageApplication_StatusTick);
+    UMythicDamageApplication::ExecuteTargetDamage(Params, Output, GAS_SETBYCALLER_STATUS_DAMAGE);
 }
 
 namespace {
-struct FStatusDefense {
+struct FRecipientDefense {
     float Incoming = 1.f;
     float ArmorMitigation = 0.f;
     float Shield = 0.f;
 };
 
-FStatusDefense EvaluateStatusDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,
+FRecipientDefense EvaluateRecipientDefense(const FGameplayEffectSpec &Spec, const UAbilitySystemComponent &Target,
                                      const FMythicDamageOriginRules &Origin, bool bIncludeShield) {
     const auto &Stats = MythicDamageApplicationStatics();
     FAggregatorEvaluateParameters Tags;
@@ -261,7 +287,7 @@ FStatusDefense EvaluateStatusDefense(const FGameplayEffectSpec &Spec, const UAbi
         float Value = Fallback;
         return Capture && Capture->AttemptCalculateAttributeMagnitude(Tags, Value) ? Value : Fallback;
     };
-    FStatusDefense Out;
+    FRecipientDefense Out;
     if (Origin.bTargetModifiers) Out.Incoming = FMath::Max(0.f, Read(Stats.IncomingDamageMultiplier, 1.f));
     if (Origin.bArmor) Out.ArmorMitigation = TargetArmorMitigation(Target, Read(Stats.Armor, 0.f));
     if (bIncludeShield && Origin.bShield) Out.Shield = TargetShield(Target, Read(Stats.Shield, 0.f));
@@ -273,45 +299,103 @@ bool UMythicDamageApplication::CaptureStatusDefense(const FGameplayEffectSpec &S
                                                     FMythicStatusSpill &Group) {
     const auto *Origin = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(GAS_HIT_PERIODIC);
     if (!Origin) return false;
-    const auto Defense = EvaluateStatusDefense(Spec, Target, *Origin, false);
+    const auto Defense = EvaluateRecipientDefense(Spec, Target, *Origin, false);
     Group.Incoming = Defense.Incoming;
     Group.ArmorMitigation = Defense.ArmorMitigation;
     return FMath::IsFinite(Group.Incoming) && FMath::IsWithinInclusive(Group.ArmorMitigation, 0.f, 1.f);
 }
 
-void UMythicDamageApplication::ExecuteStatusTick(const FGameplayEffectCustomExecutionParameters &Params,
-                                                 FGameplayEffectCustomExecutionOutput &Output) {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicDamageApplication_StatusTick);
+namespace {
+FGameplayEffectContextHandle ApplyImpact(AMythicCharacter &Body, FGameplayTag Origin, float Input) {
+    auto *Target = Body.GetAbilitySystemComponent();
+    const auto *World = Body.GetWorld();
+    if (!Target || !World || !Body.HasAuthority() || !FMath::IsFinite(Input) || Input <= 0.f) return {};
+    const auto *Life = UMythicLifeComponent::FindHealthComponent(&Body);
+    auto *Attacker = Life ? Life->ResolveFallSource() : nullptr;
+    AActor *Source = Attacker ? Attacker : World->GetGameState();
+    auto *Sender = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Source);
+    auto *Effect = GetDefault<UMythicCombatSettings>()->FallDamageEffect.Get();
+    if (!Sender || !Effect) return {};
+    auto Handle = Sender->MakeEffectContext();
+    Handle.AddInstigator(Source, nullptr);
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+    if (!Context) return {};
+    Context->DamageOrigin = Origin;
+    const auto Spec = Sender->MakeOutgoingSpec(Effect, 1.f, Handle);
+    if (!Spec.IsValid()) return {};
+    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Input);
+    Sender->ApplyGameplayEffectSpecToTarget(*Spec.Data, Target);
+    return Handle;
+}
+}
+
+void UMythicDamageApplication::ApplyLanding(AMythicCharacter &Body, float Speed) {
+    if (!Body.HasAuthority()) return;
+    const auto &Curve = GetDefault<UMythicCombatSettings>()->FallCurve;
+    const auto Handle = !Curve.IsEmpty() && Speed > Curve[0].Speed ? ApplyImpact(Body, GAS_HIT_FALL, Speed)
+                                                                  : FGameplayEffectContextHandle();
+    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+    Body.OnFallDamageResolved.Broadcast(Speed, Context ? Context->ResolvedDamage.Attempted : 0.f,
+                                        !Context || !Context->ResolvedDamage.bAccepted);
+}
+
+void UMythicDamageApplication::ApplyWorldBoundary(AMythicCharacter &Body, float Health) {
+    ApplyImpact(Body, GAS_HIT_ENVIRONMENT_KILLZ, Health);
+}
+
+bool UMythicDamageApplication::ExecuteTargetDamage(const FGameplayEffectCustomExecutionParameters &Params,
+                                                   FGameplayEffectCustomExecutionOutput &Output, const FGameplayTag &Magnitude) {
     const auto &Spec = Params.GetOwningSpec();
     auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
-    const auto *Definition = Context ? Context->GetStatusDefinition() : nullptr;
     auto *Target = Params.GetTargetAbilitySystemComponent();
-    if (!Target || !Target->IsOwnerActorAuthoritative() || !Definition || Context->DamageOrigin != GAS_HIT_PERIODIC
-        || Spec.GetContext().GetSourceObject() != Definition || !Spec.Def || Spec.Def->GetClass() != Definition->EffectToApply.Get()) return;
+    if (!Target || !Target->IsOwnerActorAuthoritative() || !Spec.Def || !Context) return false;
+
+    const auto *Definition = Context->GetStatusDefinition();
+    if (Magnitude == GAS_SETBYCALLER_STATUS_DAMAGE) {
+        if (!Definition || Context->DamageOrigin != GAS_HIT_PERIODIC || Spec.GetContext().GetSourceObject() != Definition
+            || Spec.Def->GetClass() != Definition->EffectToApply.Get()) return false;
+    } else {
+        if (Definition || Context->DamageOrigin == GAS_HIT_PERIODIC || Spec.Def->DurationPolicy != EGameplayEffectDurationType::Instant
+            || (Context->DamageOrigin == GAS_HIT_SELF && Spec.GetContext().GetOriginalInstigatorAbilitySystemComponent() != Target)) return false;
+    }
 
     // The persistent spec owns many pulses. A rejected pulse cannot retain a previous payment.
     Context->ResolvedDamage = {};
     Context->SetShieldAbsorbed(0.f);
     Context->OwnedShieldAbsorption.Reset();
-    if (!FMythicHarmScope::Allows(Spec, Context->GetOriginalInstigator(), Target->GetAvatarActor())) return;
+    if (!FMythicHarmScope::Allows(Spec, Context->GetOriginalInstigator(), Target->GetAvatarActor())) return false;
 
     const auto &Settings = *GetDefault<UMythicCombatSettings>();
     const auto *Origin = Settings.DamageOrigins.Find(Context->DamageOrigin);
-    if (!Origin) return;
+    if (!Origin) return false;
     const FMythicTargetDamageRules Recipient{*Origin};
     const auto &Tags = Target->GetOwnedGameplayTags();
-    if (Recipient.Blocks(Tags.HasTag(GAS_BUFF_INVINCIBLE))) return;
-    const auto Defense = EvaluateStatusDefense(Spec, *Target, *Origin, true);
-    const float Aggregate = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
+    float Aggregate = Spec.GetSetByCallerMagnitude(Magnitude, false, 0.f);
+    if (Context->DamageOrigin == GAS_HIT_FALL) {
+        auto *Body = Cast<AMythicCharacter>(Target->GetAvatarActor());
+        if (!Body || Spec.Def->GetClass() != Settings.FallDamageEffect.Get()) return false;
+        const auto *Attributes = Target->GetSet<UMythicAttributeSet_Defense>();
+        const float Factor = Attributes ? Attributes->GetFallDamageTaken() : 1.f;
+        const float Speed = Aggregate;
+        const float Price = Recipient.Scale(Settings.LandingDamage(Speed), Factor, 1.f);
+        if (!FMath::IsFinite(Price) || Price <= 0.f) return false;
+        Aggregate = Body->OnFallDamageComputed(Speed, Body->ModifyFallDamage(Speed, Price));
+        if (!FMath::IsFinite(Aggregate) || Aggregate <= 0.f || Target->GetAvatarActor() != Body) return false;
+        Context->ResolvedDamage.Attempted = Aggregate;
+        if (Tags.HasTag(GAS_IMMUNE_FALLDAMAGE)) return false;
+    }
+    if (Recipient.Blocks(Tags.HasTag(GAS_BUFF_INVINCIBLE))) return false;
+    const auto Defense = EvaluateRecipientDefense(Spec, *Target, *Origin, true);
     const float Control = Origin->bTargetModifiers ? TargetControl(*Target, &Tags, Settings) : 1.f;
     const float Attempted = Recipient.Scale(Aggregate, Defense.Incoming, Control);
     const float Damage = Recipient.Mitigate(Attempted, Defense.ArmorMitigation, Settings.MinChipDamage);
-    if (Damage <= 0.f) return;
+    if (Damage <= 0.f) return false;
     const float Paid = Recipient.Absorb(Damage, Defense.Shield);
     Context->ResolvedDamage.bAccepted = true;
     Context->ResolvedDamage.Attempted = Attempted;
     Output.MarkStackCountHandledManually();
-    EmitPaidDamage(*Target, *Context, Paid, Damage - Paid, Output);
+    EmitPaidDamage(*Target, *Context, Paid, Damage - Paid, Output, *Origin, Settings.Poise);
+    return true;
 }
 
 UMythicDamageApplication::UMythicDamageApplication() {
@@ -333,14 +417,7 @@ UMythicDamageApplication::UMythicDamageApplication() {
     RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().Shield);
     RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().DecreasedDamageFromEnemiesUnderStatusEffects);
     RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().DodgeChance);
-    RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().BurnResistance);
-    RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().BleedResistance);
-    RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().PoisonResistance);
-    RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().SlowResistance);
-    RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().FreezeResistance);
-    RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().StunResistance);
-    RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().WeakenResistance);
-    RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().TerrifyResistance);
+    UMythicStatusRegistry::AppendCaptures(RelevantAttributesToCapture, EGameplayEffectAttributeCaptureSource::Target);
     RelevantAttributesToCapture.Add(MythicDamageApplicationStatics().IncomingDamageMultiplier);
 
     if (const UMythicCombatSettings *CombatSettings = GetDefault<UMythicCombatSettings>()) {
@@ -417,7 +494,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     const FGameplayTagContainer *SourceTags = ActionSource
         ? &ActionSource->GetEvaluationTags(MythicContext->ActionFacets, ActionEvaluationTags) : SourceStateTags;
     const FGameplayTagContainer *TargetTags = Spec->CapturedTargetTags.GetAggregatedTags();
-    if (MythicContext->ActionSnapshot) UMythicDamageCalculation::ResolveActionIntents(*MythicContext,TargetTags);
+    const auto Procs = UMythicStatusRegistry::OnHitFor(TargetASC);
+    if (MythicContext->ActionSnapshot) UMythicDamageCalculation::ResolveActionIntents(*MythicContext, TargetTags, Procs);
 
     FAggregatorEvaluateParameters EvaluateParameters;
     EvaluateParameters.SourceTags = SourceTags;
@@ -461,6 +539,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
      * that assumption. The coefficient is not a literal here, and it passes the same diminishing curve as every
      * other stacked stat.
     */
+    FGameplayTag ForceWeapon;
+    bool bSecondary = false;
     float FinalDamage=0;
     if (MythicContext->ActionSnapshot) {
         FinalDamage=MythicContext->ActionSnapshot->RolledDamage;
@@ -531,6 +611,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
                TEXT("DamageApplication:: invalid DamagePerHit, primary-stat contribution, or weapon damage range configuration"));
         return;
     }
+    ForceWeapon = WeaponDamage.WeaponClassTag;
+    bSecondary = ExactAttackSource && ExactAttackSource->IsSecondaryAttack();
     FinalDamage = Rolls.Damage(
         WeaponDamage.EffectiveMinimumDamage,
         WeaponDamage.EffectiveMaximumDamage);
@@ -642,7 +724,6 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     }
 
     FMythicWeatherCombatRules::FResult Weather;
-    const auto *Game = World ? World->GetGameInstance() : nullptr;
     if (World && Settings->WeatherCombat.IsConfigured()) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_Weather);
         if (const auto *Environment = World->GetSubsystem<UMythicEnvironmentSubsystem>()) {
@@ -719,43 +800,6 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         }
     }
 
-    bool bAnyStatusResisted = false;
-    auto GateStatus = [&](const FGameplayEffectAttributeCaptureDefinition &ResistDef, bool bSourceIntent, ERollLane Lane) -> bool {
-        if (!bSourceIntent) {
-            return false;
-        }
-        float Resist = 0.0f;
-        CaptureMagnitude(ResistDef, EvaluateParameters, Resist);
-        // Total resistance would make the status structurally impossible - no proc lands and no buildup accrues -
-        // so the authored ceiling keeps a stacked resist build very strong rather than absolutely immune.
-        Resist = MythicCombat::ClampProbability(Resist, Settings->MaxStatusResistance);
-        const float SurviveChance = FMath::Clamp(1.0f - Resist, 0.0f, 1.0f);
-        const bool bSurvived = MythicCombat::RollSucceeds(SurviveChance, Rolls.Roll(Lane));
-        if (!bSurvived) {
-            bAnyStatusResisted = true;
-        }
-        return bSurvived;
-    };
-    MythicContext->SetBleed(GateStatus(Statics.BleedResistance, MythicContext->IsBleed(), ERollLane::ResistBleed));
-    MythicContext->SetBurn(GateStatus(Statics.BurnResistance, MythicContext->IsBurn(), ERollLane::ResistBurn));
-    MythicContext->SetPoison(GateStatus(Statics.PoisonResistance, MythicContext->IsPoison(), ERollLane::ResistPoison));
-    MythicContext->SetSlow(GateStatus(Statics.SlowResistance, MythicContext->IsSlow(), ERollLane::ResistSlow));
-    MythicContext->SetFreeze(GateStatus(Statics.FreezeResistance, MythicContext->IsFreeze(), ERollLane::ResistFreeze));
-    MythicContext->SetStun(GateStatus(Statics.StunResistance, MythicContext->IsStun(), ERollLane::ResistStun));
-    MythicContext->SetWeaken(GateStatus(Statics.WeakenResistance, MythicContext->IsWeaken(), ERollLane::ResistWeaken));
-    MythicContext->SetTerrify(GateStatus(Statics.TerrifyResistance, MythicContext->IsTerrify(), ERollLane::ResistTerrify));
-
-    if (bAnyStatusResisted) {
-        if (UMythicAbilitySystemComponent *TargetMythicASC = Cast<UMythicAbilitySystemComponent>(TargetASC)) {
-            FGameplayCueParameters CueParams;
-            if (const AActor *TargetActor = TargetASC->GetAvatarActor()) {
-                CueParams.Location = TargetActor->GetActorLocation();
-            }
-            TargetMythicASC->ExecuteGameplayCueMulticast(TAG_GameplayCue_Combat_Resisted, CueParams);
-        }
-    }
-
-
     float Armor = 0.f;
     if (Origin->bArmor) CaptureMagnitude(Statics.Armor, EvaluateParameters, Armor);
     const float MitigationFraction = Origin->bArmor ? TargetArmorMitigation(*TargetASC, Armor) : 0.f;
@@ -792,32 +836,39 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
     UE_LOG(Myth, Verbose, TEXT("DamageApplication:: ArmorMit=%.2f Armor=%.1f -> ToShield=%.1f ToHealth=%.1f"),
            MitigationFraction, Armor, ToShield, ToHealth);
 
-    EmitPaidDamage(*TargetASC, *MythicContext, ToShield, ToHealth, OutExecutionOutput);
+    EmitPaidDamage(*TargetASC, *MythicContext, ToShield, ToHealth, OutExecutionOutput,
+                   *Origin, Settings->Poise, ForceWeapon, bSecondary);
 
-    float BuildupMultiplier = 1.0f;
+    // Most blows carry no proc. Skip the multiplier capture and the whole resistance pass in that case.
+    const bool bHasStatus = MythicContext->HitIntents.Num() > (MythicContext->IsCriticalHit() ? 1 : 0);
+    if (!bHasStatus && !Weather.StatusBonus.IsValid()) return;
+
+    bool bAnyStatusResisted = false;
+    float BuildupMultiplier = 1.f;
     CaptureMagnitude(Statics.StatusBuildupMultiplier, EvaluateParameters, BuildupMultiplier);
-    const float StatusBuildupPerProc = ComputeBuildupPerProc(Settings->StatusBuildupPerProc, BuildupMultiplier) * (MythicContext->ActionSnapshot ? MythicContext->ActionShare : 1.0f);
-    auto AddBuildup = [&](bool bProcSurvived, const FGameplayAttribute &BuildupAttr) {
-        if (bProcSurvived) {
-            OutExecutionOutput.AddOutputModifier(FGameplayModifierEvaluatedData(
-                BuildupAttr, EGameplayModOp::Additive, StatusBuildupPerProc));
+    const float PerProc = ComputeBuildupPerProc(Settings->StatusBuildupPerProc, BuildupMultiplier) * Share;
+    for (const auto &Proc : Procs) {
+        const bool bSource = MythicContext->HasIntent(Proc.Type);
+        const bool bWeather = Weather.StatusBonus == Proc.Type;
+        if (!bSource && !bWeather) continue;
+        float Resistance = 0.f;
+        CaptureMagnitude(Proc.Resistance, EvaluateParameters, Resistance);
+        const float Chance = 1.f - MythicCombat::ClampProbability(Resistance, Settings->MaxStatusResistance);
+        if (!MythicCombat::RollSucceeds(Chance, Rolls.Branch(Proc.RollId).Roll(ERollLane::ResistStatus))) {
+            if (bSource) MythicContext->SetCalculatedIntent(Proc.Type, false);
+            bAnyStatusResisted = true;
+            continue;
         }
-    };
-    AddBuildup(MythicContext->IsBurn(), UMythicAttributeSet_Defense::GetBurnBuildupAttribute());
-    AddBuildup(MythicContext->IsBleed(), UMythicAttributeSet_Defense::GetBleedBuildupAttribute());
-    AddBuildup(MythicContext->IsPoison(), UMythicAttributeSet_Defense::GetPoisonBuildupAttribute());
-    AddBuildup(MythicContext->IsSlow(), UMythicAttributeSet_Defense::GetSlowBuildupAttribute());
-    AddBuildup(MythicContext->IsFreeze(), UMythicAttributeSet_Defense::GetFreezeBuildupAttribute());
-    AddBuildup(MythicContext->IsStun(), UMythicAttributeSet_Defense::GetStunBuildupAttribute());
-    AddBuildup(MythicContext->IsWeaken(), UMythicAttributeSet_Defense::GetWeakenBuildupAttribute());
-    AddBuildup(MythicContext->IsTerrify(), UMythicAttributeSet_Defense::GetTerrifyBuildupAttribute());
-
-    if (Game && Weather.StatusBonus.IsValid()) {
-        const auto *Registry = Game->GetSubsystem<UMythicStatusRegistry>();
-        if (const auto *Attribute = Registry ? Registry->FindBuildupByState(Weather.StatusBonus) : nullptr) {
-            AddBuildup(true, *Attribute);
-            UE_LOG(Myth, Verbose, TEXT("DamageApplication:: weather bonus buildup %s (+%.0f)"),
-                   *Weather.StatusBonus.ToString(), StatusBuildupPerProc);
+        const float Amount = bSource && bWeather ? PerProc + PerProc : PerProc;
+        OutExecutionOutput.AddOutputModifier(FGameplayModifierEvaluatedData(Proc.Buildup, EGameplayModOp::Additive, Amount));
+    }
+    if (bAnyStatusResisted) {
+        if (UMythicAbilitySystemComponent *TargetMythicASC = Cast<UMythicAbilitySystemComponent>(TargetASC)) {
+            FGameplayCueParameters CueParams;
+            if (const AActor *TargetActor = TargetASC->GetAvatarActor()) {
+                CueParams.Location = TargetActor->GetActorLocation();
+            }
+            TargetMythicASC->ExecuteGameplayCueMulticast(TAG_GameplayCue_Combat_Resisted, CueParams);
         }
     }
 }

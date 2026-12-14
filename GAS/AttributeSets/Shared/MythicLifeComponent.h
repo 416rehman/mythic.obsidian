@@ -7,6 +7,7 @@
 #include "MythicAttributeSet_Life.h"
 #include "Components/GameFrameworkComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/Executions/MythicCombatRoll.h"
 #include "GameplayEffectTypes.h"
 #include "Rewards/LootReward.h"
 #include "World/Entity/MythicEntityId.h"
@@ -79,6 +80,9 @@ public:
 
     /** Accepted strikes against this life, used when grading its remains. */
     int32 GetStrikeCount() const { return StrikesTaken; }
+    AActor *ResolveFallSource() const;
+    void RememberGround(const FVector &Location);
+    void HandleWorldBoundary(class AMythicCharacter &Body);
 
     // Returns the current maximum health value.
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
@@ -196,7 +200,7 @@ public:
 
     /**
      * SERVER: sets or clears one of the owner state tags a client reads — dead, dying, downed, exhausted,
-     * staggered, in combat. Every such write goes through here because the engine default for a loose tag is
+     * in combat. Every such write goes through here because the engine default for a loose tag is
      * "do not replicate", so a call site that spells the write out by hand leaves every client blind.
      */
     static void SetReplicatedStateTag(UAbilitySystemComponent *ASC, const FGameplayTag &Tag, bool bActive);
@@ -284,17 +288,6 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|CrowdControl", meta = (ClampMin = "1.0"))
     float HasteMultiplier = 1.5f;
 
-    // Stagger/hitstun: a received hit dealing >= this FRACTION of MaxHealth briefly applies STUNNED (a halt), with
-    // an immunity window to prevent stun-lock. Scales with the entity (a chip hit never staggers). Designer-tunable.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|CrowdControl", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float HeavyHitHealthFraction = 0.15f;
-
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|CrowdControl", meta = (ClampMin = "0.0"))
-    float StaggerDuration = 0.5f;
-
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|CrowdControl", meta = (ClampMin = "0.0"))
-    float StaggerImmunityWindow = 1.5f;
-
     // ---- Combat state ----
     // SERVER: put the owner in combat and keep them there for CombatTagDuration, refreshing on every fresh hit.
     //
@@ -330,17 +323,11 @@ public:
 
     static float EffectiveStaminaCost(float RawCost, float StaminaCostReduction);
 
-    static bool IsHeavyHit(float EventMagnitude, float MaxHealth, float HeavyHitHealthFraction);
-
-    static bool IsStaggerImmune(double Now, double LastStaggerTime, float ImmunityWindow);
-
     static float ComputeRegenTarget(float Cur, float Max, float Rate, float DeltaSeconds);
 
     static float ComputeStaminaAfterSprintTick(float Cur, float DrainPerSecond, float DeltaSeconds);
 
     static bool ShouldRecoverFromExhaustion(float CurrentStamina, float MaxStamina, float RecoverFraction);
-
-    void ClearStagger();
 
     // If set, gameplay event with this tag will be triggered on the Instigator AbilitySystemComponent when the health value goes down (if currently: 0 < health)
     // To disable this, unset the tag (HealthChangeDelegate_Internal can be used to trigger similar GameplayEvents).
@@ -360,13 +347,6 @@ public:
     // Use Case: Healing others restores your health for X amount
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GAS|Instigator")
     FGameplayTag OnDeliveredHealGameplayEventTag = GAS_EVENT_HEAL_DELIVERED;
-
-    // If set, gameplay event with this tag will be triggered on the owning AbilitySystemComponent when the health value goes down (if currently: health > 0)
-    // To disable this, unset the tag (OnReceivedHit can be used to trigger similar GameplayEvents).
-    // Abilities activated by this event have magnitude set to the amount of damage dealt, and OptionalObject2 set to a UDamageResult object.
-    // Use Case: When health below threshold, +30% crit chance.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GAS")
-    FGameplayTag OnReceivedHitGameplayEventTag = GAS_EVENT_DMG_RECEIVED;
 
     // If set, gameplay event with this tag will be triggered on the owning AbilitySystemComponent when the health value goes up (if currently: 0 < health <= MaxHealth)
     // To disable this, unset the tag (HealthChangeDelegate_Internal can be used to trigger similar GameplayEvents).
@@ -404,8 +384,6 @@ protected:
     void BindEncumbranceInventoryDelegates();
     void UnbindEncumbranceInventoryDelegates();
 
-    void HandleReceivedHit(const struct FGameplayEventData *Payload);
-
     void HandleDamageDelivered(const struct FGameplayEventData *Payload);
 
     void HandleKill(const struct FGameplayEventData *Payload);
@@ -424,6 +402,7 @@ protected:
 
     void EnterDownedState(AActor *Killer);
     void LeaveDownedState();
+    void FinishDownedDeath();
 
     bool IsOwnerRevivablePlayer() const;
 
@@ -465,10 +444,6 @@ protected:
 
     float BaseWalkSpeed = 0.0f;
 
-    FTimerHandle StaggerTimerHandle;
-    bool bStaggered = false;
-    double LastStaggerTime = 0.0;
-
     FTimerHandle CombatTagTimerHandle;
 
     bool bIsDowned = false;
@@ -483,6 +458,9 @@ protected:
     void CaptureLethalKillContext(const FGameplayEffectSpec *DamageEffectSpec, float DamageMagnitude, float OldValue, bool bCanTransferImpact);
     FMythicLethalBodyImpact LethalBodyImpact;
     int32 StrikesTaken = 0;
+    MythicCombat::FStrikeReceipt LastStrike;
+    TOptional<FVector> LastGround;
+    bool bResolvingBoundary = false;
     bool bLethalCritical = false;
     void ResetLethalCause();
     float LethalOverkillFraction = 0.0f;

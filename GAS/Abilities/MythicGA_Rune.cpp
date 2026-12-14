@@ -478,7 +478,7 @@ void UMythicGA_Rune::SetRuneHudState(EMythicRuneHudState State, float DurationSe
 
 FActiveGameplayEffectHandle UMythicGA_Rune::ApplyRuneEffect(const TSoftClassPtr<UGameplayEffect> &EffectClass, float Magnitude,
                                                             float DurationSeconds, FGameplayTag HitTag) {
-    UClass *Loaded = EffectClass.LoadSynchronous();
+    UClass *Loaded = EffectClass.Get();
     if (!Loaded) {
         UE_LOG(Myth, Warning, TEXT("Runes: %s needs a rune effect that Mythic Combat settings do not name (%s)"), *GetName(),
                *EffectClass.ToString());
@@ -492,11 +492,12 @@ FActiveGameplayEffectHandle UMythicGA_Rune::ApplyRuneEffect(const TSoftClassPtr<
     if (DurationSeconds > 0.0f) {
         Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION, DurationSeconds);
     }
-    if (HitTag.IsValid()) {
-        if (FMythicGameplayEffectContext *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.Data->GetContext())) {
-            Context->AddHitTag(HitTag);
-        }
+    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.Data->GetContext());
+    if (EffectClass == GetDefault<UMythicCombatSettings>()->RuneSelfDamageEffect) {
+        if (!Context) return FActiveGameplayEffectHandle();
+        Context->DamageOrigin = GAS_HIT_SELF;
     }
+    if (Context && HitTag.IsValid()) Context->AddHitTag(HitTag);
     return ApplyGameplayEffectSpecToOwner(GetCurrentAbilitySpecHandle(), GetCurrentActorInfo(), GetCurrentActivationInfo(), Spec);
 }
 

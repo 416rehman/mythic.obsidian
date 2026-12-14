@@ -2,6 +2,7 @@
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AbilitySystemComponent.h"
 #include "Engine/World.h"
@@ -12,6 +13,7 @@
 #include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -135,7 +137,35 @@ FHitRollKey FIncidents::Reserve(AActor *Source, AActor &Target) {
     return {Id, Active.FindChecked(Id).Attempts++};
 }
 
-void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal) {
+AActor *FIncidents::ResolveSource(const UWorld &World, const FMythicEntityId &Id) {
+    const auto *Registry = World.GetSubsystem<UMythicEntityPresentationRegistry>();
+    FMythicEntityPresentationInstance Instance;
+    if (!Registry || !Registry->FindAuthorityInstance(Id, Instance)) return nullptr;
+    const auto *Component = Registry->ResolvePresentationComponent(Instance);
+    if (!Component || Component->GetAuthorityEntityId() != Id) return nullptr;
+    auto *Actor = Component->GetOwner();
+    if (!IsValid(Actor) || Actor->GetWorld() != &World || Actor->IsActorBeingDestroyed()) return nullptr;
+    if (const auto *NPC = Cast<AMythicNPCCharacter>(Actor)) {
+        if (NPC->IsParkedInPool() || NPC->GetNPCDataRef().EntityId != Id) return nullptr;
+    }
+    return Actor;
+}
+
+AActor *FIncidents::FallSource(AActor &Victim, const FStrikeReceipt &Strike) const {
+    const auto *Time = Clock.Get();
+    if (!Time || !Victim.HasAuthority() || Victim.GetWorld() != Time->GetWorld()) return nullptr;
+    const double Age = Time->GetWorldTime() - Strike.AcceptedAt;
+    if (!FMath::IsWithin(Age, 0., FMath::Min(Window, GetDefault<UMythicCombatSettings>()->FallCreditSeconds))) return nullptr;
+    const auto *Row = Active.Find(Strike.Incident);
+    if (!Row || !Row->Hits || !Row->Key.Source.Id.IsValid()) return nullptr;
+    auto *Source = ResolveSource(*Victim.GetWorld(), Row->Key.Source.Id);
+    if (!Source || Source == &Victim || UMythicCombatRelationshipLibrary::IsAbilityPartyMember(Source, &Victim)
+        || !UMythicCombatRelationshipLibrary::CanHarm(Source, &Victim)) return nullptr;
+    return Source;
+}
+
+void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal,
+                       FStrikeReceipt *Strike) {
     if (Source == &Victim || !Victim.HasAuthority() || !(HealthLost > 0.f)) return;
     UWorld &World = *Victim.GetWorld();
     FGuid Id = Roll.IncidentId;
@@ -153,7 +183,9 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     Row->TargetFaction = VictimBrain ? VictimBrain->GetFaction() : FMythicFactionId{};
     ++Row->Hits;
     Row->Damage += HealthLost;
-    Refresh(Id, *Row, Clock->GetWorldTime());
+    const double Now = Clock->GetWorldTime();
+    if (Strike) *Strike = {Id, Now};
+    Refresh(Id, *Row, Now);
 
     auto *Npc = Cast<AMythicNPCCharacter>(&Victim);
     auto *Threats = World.GetSubsystem<UMythicPublicThreatSubsystem>();

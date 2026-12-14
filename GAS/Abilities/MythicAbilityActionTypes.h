@@ -60,6 +60,8 @@ struct FMythicAbilityDamageResult {
     UPROPERTY(BlueprintReadOnly) FGameplayTag Status;
     UPROPERTY(BlueprintReadOnly) bool bPeriodic = false;
     UPROPERTY(BlueprintReadOnly) bool bCanStagger = false;
+    UPROPERTY(BlueprintReadOnly) float Force = 0.f;
+    UPROPERTY(BlueprintReadOnly) FVector Direction = FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly) bool bAccepted=false;
     UPROPERTY(BlueprintReadOnly) bool bDodged=false;
     UPROPERTY(BlueprintReadOnly) bool bKilled=false;
@@ -117,5 +119,4 @@ struct FMythicAbilityActionSnapshot {
     FGameplayTagContainer Facets;
     float RolledDamage=0;
     bool bScaleWithPrimaryStats=false;
-    TStaticArray<float,9> IntentRolls{};
 };

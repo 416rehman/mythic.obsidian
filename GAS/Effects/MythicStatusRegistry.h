@@ -5,6 +5,7 @@
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "AttributeSet.h"
 #include "GameplayEffectTypes.h"
+#include "GameplayEffectAttributeCaptureDefinition.h"
 #include "GameplayTagContainer.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Itemization/MythicDataAsset.h"
@@ -25,6 +26,15 @@ class UMythicGameplayAbility;
 class UMythicStatusEffectDefinition;
 struct FStreamableHandle;
 enum class EMythicStatusControlOperation : uint8;
+
+/** The registry resolves each on-hit definition once. Both executions walk these same rows. */
+struct FMythicStatusProc {
+    FGameplayTag Type;
+    FGameplayAttribute Buildup;
+    FGameplayEffectAttributeCaptureDefinition Chance;
+    FGameplayEffectAttributeCaptureDefinition Resistance;
+    uint32 RollId = 0;
+};
 
 UCLASS(BlueprintType)
 class MYTHIC_API UMythicStatusEffectLibrary : public UMythicDataAsset {
@@ -59,6 +69,13 @@ public:
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     virtual void Deinitialize() override;
     TConstArrayView<FMythicMappedSurvivalStatus> GetSurvivalEffects() const { return SurvivalEffects; }
+    TConstArrayView<FMythicStatusProc> GetOnHit() const { EnsureIndexed(); return OnHit; }
+    static TConstArrayView<FMythicStatusProc> OnHitFor(const UAbilitySystemComponent *ASC);
+    static void AppendCaptures(TArray<FGameplayEffectAttributeCaptureDefinition> &Out,
+                               EGameplayEffectAttributeCaptureSource Side);
+    static TConstArrayView<FGameplayAttribute> ProcAttributes(EGameplayEffectAttributeCaptureSource Side);
+    static TConstArrayView<FGameplayAttribute> ScalingAttributes();
+    static TConstArrayView<FGameplayAttribute> BuildupAttributes();
 
     /** Returns the canonical definition for a Status.Type.* tag, or null when the tag is not authored. */
     UFUNCTION(BlueprintPure, Category = "Status")
@@ -66,7 +83,6 @@ public:
 
     // Definition whose buildup attribute matches, used to turn a buildup change back into its status.
     UMythicStatusEffectDefinition *FindStatusByBuildupAttribute(const FGameplayAttribute &BuildupAttribute) const;
-    const FGameplayAttribute *FindBuildupByState(FGameplayTag State) const;
 
     /** Returns every canonical authored status for deterministic UI and tooling enumeration. */
     UFUNCTION(BlueprintPure, Category = "Status")
@@ -92,7 +108,10 @@ public:
     static bool ApplyStatusEffect(UAbilitySystemComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
                                   AActor *Causer, float DurationOverride = 0, const FGameplayEffectContextHandle &SourceContext = {},
                                   const UMythicGameplayAbility *Ability = nullptr,
-                                  const MythicCombat::FHitRollKey &RollKey = {});
+                                  const MythicCombat::FHitRollKey &RollKey = {}, float ExposureLevel = 0.f);
+
+    static bool ApplyWorldExposure(UAbilitySystemComponent &Target, const UMythicStatusEffectDefinition *Definition,
+                                   AActor &Causer, float Severity, float Duration);
 
     static bool ClearCapturedGroups(UMythicAbilitySystemComponent &ASC);
     static bool CaptureGroups(const UMythicAbilitySystemComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups);
@@ -171,6 +190,7 @@ private:
 
     UPROPERTY(Transient)
     TArray<FMythicMappedSurvivalStatus> SurvivalEffects;
+    TArray<FMythicStatusProc> OnHit;
 
     static bool PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbilitySystemComponent &Target, float &Period);
 
@@ -184,9 +204,6 @@ private:
 
     UPROPERTY(Transient)
     TMap<FGameplayAttribute, TObjectPtr<UMythicStatusEffectDefinition>> StatusByBuildup;
-
-    UPROPERTY(Transient)
-    TMap<FGameplayTag, TObjectPtr<UMythicStatusEffectDefinition>> BuildupByState;
 
     /** Bounded game-instance residency handle for the canonical status icon set used by all HUD surfaces. */
     TSharedPtr<FStreamableHandle> StatusIconResidency;

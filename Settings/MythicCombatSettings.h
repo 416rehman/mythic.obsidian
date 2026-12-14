@@ -42,6 +42,71 @@ struct MYTHIC_API FMythicResolveStaminaConfig {
 };
 
 USTRUCT(BlueprintType)
+struct FMythicPoiseRules {
+    GENERATED_BODY()
+
+    /** Force points per paid Health or Shield point, zero or higher. Raise for earlier breaks or lower for more glancing blows. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
+    float ForcePerPoint = 0.f;
+
+    /** Secondary attack force multiplier, zero or higher. Raise to reward committed swings or lower to favour quick attacks. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
+    float SecondaryScale = 0.f;
+
+    /** Force multiplier at right angles to the target, zero or higher. Raise for stronger side hits or lower to soften them. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
+    float FlankScale = 0.f;
+
+    /** Force multiplier directly behind the target, zero or higher. Raise to reward flanking or lower to reduce ambush pressure. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
+    float RearScale = 0.f;
+
+    /** Poise points per GAS Strength point, zero or higher. Raise to steady strong builds or lower to weaken their advantage. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
+    float PerStrength = 0.f;
+
+    /** Poise points per GAS Armor point, zero or higher. Raise to steady armoured targets or lower to soften the gear advantage. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
+    float PerArmor = 0.f;
+
+    /** Poise fraction lost at full encounter strain, zero to one. Raise to stagger tired targets sooner or lower to resist pressure. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0", ClampMax = "1"))
+    float StrainWeight = 0.f;
+
+    /** Multiple of effective poise for a heavy break, one or higher. Raise to require heavier impacts or lower to prolong more reactions. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "1"))
+    float HeavyBand = 0.f;
+
+    /** Base stagger duration in positive seconds. Raise to extend the opening for a follow-up hit or lower to recover sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
+    float BriefSeconds = 0.f;
+
+    /** Heavy stagger duration in positive seconds. Raise to keep a buckled target down longer or lower to shorten that opening. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
+    float HeavySeconds = 0.f;
+
+    /** Positive recovery seconds after control ends. Raise to space breaks farther apart or lower to let attackers renew pressure sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
+    float GraceSeconds = 0.f;
+
+    /** Encounter strain added per break, zero to one. Raise to undermine readiness or lower to sustain a longer engagement. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0", ClampMax = "1"))
+    float BreakStrain = 0.f;
+
+    /** Multipliers by exact weapon class or skill facet, zero or higher. Raise to break a stance sooner or lower for lighter blows. Missing tags give unchanged force. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise")
+    TMap<FGameplayTag, float> ForceScale;
+
+    /** Multipliers by the target's GAS state, kind, role or tier, zero or higher. Raise to resist more force or lower to break sooner. Missing tags leave stance unchanged. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise")
+    TMap<FGameplayTag, float> StanceScale;
+
+    float DirectionScale(float Facing) const {
+        return Facing < 0.f ? FMath::Lerp(FlankScale, RearScale, -Facing) : FMath::Lerp(FlankScale, 1.f, Facing);
+    }
+};
+
+USTRUCT(BlueprintType)
 struct FMythicDamageOriginRules {
     GENERATED_BODY()
 
@@ -77,6 +142,10 @@ struct FMythicDamageOriginRules {
     /** On admits this source to the heavy hit reaction. Off still delivers damage and threat. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
     bool bCanStagger = false;
+
+    /** On lets a lethal hit enter the cooperative downed state when enabled. Off sends a lethal hit directly to death, including a fall outside the world. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
+    bool bAllowDown = true;
 };
 
 USTRUCT(BlueprintType)
@@ -107,6 +176,19 @@ struct FMythicAbilityQueryBounds {
     bool InReach(const FVector &Origin, const FVector &Point) const {
         return FVector::DistSquared(Origin, Point) <= FMath::Square(Reach);
     }
+};
+
+USTRUCT(BlueprintType)
+struct FMythicFallPoint {
+    GENERATED_BODY()
+
+    /** Downward speed of this landing in cm/s, at least zero. Higher speeds move the damage threshold to harder landings for players and NPCs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Landing", meta = (ClampMin = "0"))
+    float Speed = 0.f;
+
+    /** Unmodified damage at this speed in health points, zero or more. Larger values make falls more costly before GAS defenses and rune hooks. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Landing", meta = (ClampMin = "0"))
+    float Damage = 0.f;
 };
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Combat"))
@@ -142,6 +224,14 @@ public:
     /** Threat units per point of damage, from zero up. Raise to give damage more weight in NPC targeting or lower to favour other sources of threat. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Threat", meta = (ClampMin = "0.0"))
     float ThreatPerDamage;
+
+    /** Starting GAS Poise in points above zero. Raise it to withstand stronger blows before stagger or lower it to break a stance sooner. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0", UIMin = "1"))
+    float BasePoise;
+
+    /** Reads GAS and Itemization to weigh blows and feeds Decision, status duration and recovery. Larger force breaks earlier, larger stance raises resistance. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Poise")
+    FMythicPoiseRules Poise;
 
     /** Buildup points lost per world second by each status, from zero up. Raise to require closer hits to trigger a status or lower to let buildup persist. Zero prevents decay. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Status", meta = (ClampMin = "0.0"))
@@ -242,6 +332,20 @@ public:
      * review. Lowering it settles damage in the World Record sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Incidents", meta = (ClampMin = "0", UIMin = "0", Units = "s"))
     double DisengageSeconds;
+
+    /** World seconds from a paid external strike to a credited fall, from zero to DisengageSeconds. A larger window includes later landings. Zero disables shove credit. */
+    UPROPERTY(Config, EditAnywhere, Category = "Incidents", meta = (ClampMin = "0", Units = "s"))
+    double FallCreditSeconds;
+
+    /** Landing damage for all bodies, ordered by increasing downward speed in cm/s. The first point is safe and the last caps damage. Raise a point to make falls harder between neighbouring speeds. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Landing")
+    TArray<FMythicFallPoint> FallCurve;
+
+    /** Instant MythicFixedDamage class for all players and NPCs. It reads downward speed through SetByCaller.Generic. Changing the class changes which effects run when a landing hurts. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Landing")
+    TSoftClassPtr<UGameplayEffect> FallDamageEffect;
+
+    float LandingDamage(float Speed) const;
 
     /** Shortest scaled override for a GAS status, in seconds above zero up to MaxStatusDurationSeconds. Raise it to keep brief effects active longer or lower it for shorter effects. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Status Baseline", meta = (ClampMin = "0", Units = "s"))
@@ -417,9 +521,20 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes")
     TSoftClassPtr<UGameplayEffect> RuneGuardShieldEffect;
 
-    /** Instant effect that adds SetByCaller.Generic to the Damage meta attribute, so a rune's self-wound runs the pipeline. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes")
+    /** Instant MythicFixedDamage effect for runes and ability costs. It spends a positive number of health points through GAS.Hit.Self. Changing the effect changes both forms of payment. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Health Costs")
     TSoftClassPtr<UGameplayEffect> RuneSelfDamageEffect;
+
+    /** Fraction of maximum health spent by a new health cost, from zero to one. Higher values leave less health after a cast. Ability parameters may override this value. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Health Costs", meta = (ClampMin = "0", ClampMax = "1"))
+    float DefaultHealthCostFraction;
+
+    /** Highest fraction of maximum health an ability may spend, from zero to one. Lower values reduce costly casts. A payment must always leave the caster alive. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Health Costs", meta = (ClampMin = "0", ClampMax = "1"))
+    float MaxHealthCostFraction;
+
+    void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
+    UClass *HealthPaymentEffect() const;
 
     /** Instant effect that adds SetByCaller.Generic to the Healing meta attribute. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes")

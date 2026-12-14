@@ -8,6 +8,7 @@
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicTags_GAS.h"
 #include "World/Survival/MythicSurvivalComponent.h"
 #include "Settings/MythicValuesSettings.h"
@@ -96,34 +97,56 @@ double UMythicAbilitySystemComponent::NextNeedBoundary() const {
     return FMath::Min(At(EMythicVital::Nourishment), At(EMythicVital::Hydration));
 }
 
-bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double From, double Until) {
+bool UMythicAbilitySystemComponent::PlanRecovery(FMythicRecovery &Out, double From, double Until,
+                                               TConstArrayView<FMythicStatusSpill> TimedStatuses) {
     Out.Changes.Reset();
-    if (!bSurvivalBound || (!bCommittingVitals && NextNeedBoundary() >= Until)) return true;
+    const bool bNeedsChange = bSurvivalBound && (bCommittingVitals || NextNeedBoundary() < Until);
+    if (!bNeedsChange && TimedStatuses.IsEmpty()) return true;
     const auto *Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     const auto *Registry = Game ? Game->GetSubsystem<UMythicStatusRegistry>() : nullptr;
     if (!Registry) return false;
-    const auto Food = ReadVital(EMythicVital::Nourishment);
-    const auto Water = ReadVital(EMythicVital::Hydration);
-    const FSurvivalThresholds Thresholds;
-    for (const auto &Row : Registry->GetSurvivalEffects()) {
-        if (Row.HealthRegen == 0.f && Row.StaminaRegen == 0.f) continue;
-        const bool bLeaving = Row.Bit == ESSB_WellFed;
-        if (((ActiveSurvivalMask & Row.Bit) != 0) != bLeaving) continue;
-        const auto &Gauge = Row.Bit == ESSB_Dehydrated ? Water : Food;
-        if (!Gauge.Stamp || Gauge.Maximum <= 0.f || Gauge.Stamp->PerSecond >= 0.f) continue;
-        const float Enter = Row.Bit == ESSB_Dehydrated ? Thresholds.DehydratedEnter : Thresholds.StarvingEnter;
-        if (!bLeaving && (Enter <= 0.f || (Row.Bit != ESSB_Dehydrated && Row.Bit != ESSB_Starving))) continue;
-        const float Boundary = bLeaving ? Thresholds.WellFedEnd(Gauge.Maximum) : Thresholds.LowEntry(Enter, Gauge.Maximum);
-        const double At = Gauge.Stamp->WrittenAt + (static_cast<double>(Boundary) - Gauge.Sample) / Gauge.Stamp->PerSecond;
-        if (bCommittingVitals && At >= Until) continue;
-        if (bLeaving) {
-            const auto &Handle = SurvivalHandles[FMath::CountTrailingZeros(static_cast<uint32>(Row.Bit))];
-            if (!Handle.IsValid() || !GetActiveGameplayEffect(Handle)) continue;
-        } else if (HasSurvivalEffect(*this, Row.Effect.GetDefaultObject())) {
-            continue;
+    // The live rate includes disease. Remove its additive contribution only when the saved status ends,
+    // then let the same GAS aggregate apply equipment and perk multipliers to the new base.
+    for (const auto &Group : TimedStatuses) {
+        if (!Group.bWorldSource || Group.bInhibited || Group.Remaining >= Until - From) continue;
+        const auto *Status = Registry->FindStatus(Group.Status);
+        if (!Status || !Status->bWorldExposure) continue;
+        const auto *Effect = Status->EffectToApply.GetDefaultObject();
+        if (!Effect) return false;
+        for (const auto &Modifier : Effect->Modifiers) {
+            const bool bHealth = Modifier.Attribute == UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
+            if (!bHealth && Modifier.Attribute != UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute()) continue;
+            float Change;
+            if (Modifier.ModifierOp != EGameplayModOp::Additive
+                || !Modifier.ModifierMagnitude.GetStaticMagnitudeIfPossible(Group.Level, Change)
+                || !FMath::IsFinite(Change)) return false;
+            Out.Changes.Add({Group.Remaining, bHealth ? -Change : 0.f, bHealth ? 0.f : -Change});
         }
-        const float Sign = bLeaving ? -1.f : 1.f;
-        Out.Changes.Add({FMath::Max(0., At - From), Sign * Row.HealthRegen, Sign * Row.StaminaRegen});
+    }
+    if (bNeedsChange) {
+        const auto Food = ReadVital(EMythicVital::Nourishment);
+        const auto Water = ReadVital(EMythicVital::Hydration);
+        const FSurvivalThresholds Thresholds;
+        for (const auto &Row : Registry->GetSurvivalEffects()) {
+            if (Row.HealthRegen == 0.f && Row.StaminaRegen == 0.f) continue;
+            const bool bLeaving = Row.Bit == ESSB_WellFed;
+            if (((ActiveSurvivalMask & Row.Bit) != 0) != bLeaving) continue;
+            const auto &Gauge = Row.Bit == ESSB_Dehydrated ? Water : Food;
+            if (!Gauge.Stamp || Gauge.Maximum <= 0.f || Gauge.Stamp->PerSecond >= 0.f) continue;
+            const float Enter = Row.Bit == ESSB_Dehydrated ? Thresholds.DehydratedEnter : Thresholds.StarvingEnter;
+            if (!bLeaving && (Enter <= 0.f || (Row.Bit != ESSB_Dehydrated && Row.Bit != ESSB_Starving))) continue;
+            const float Boundary = bLeaving ? Thresholds.WellFedEnd(Gauge.Maximum) : Thresholds.LowEntry(Enter, Gauge.Maximum);
+            const double At = Gauge.Stamp->WrittenAt + (static_cast<double>(Boundary) - Gauge.Sample) / Gauge.Stamp->PerSecond;
+            if (bCommittingVitals && At >= Until) continue;
+            if (bLeaving) {
+                const auto &Handle = SurvivalHandles[FMath::CountTrailingZeros(static_cast<uint32>(Row.Bit))];
+                if (!Handle.IsValid() || !GetActiveGameplayEffect(Handle)) continue;
+            } else if (HasSurvivalEffect(*this, Row.Effect.GetDefaultObject())) {
+                continue;
+            }
+            const float Sign = bLeaving ? -1.f : 1.f;
+            Out.Changes.Add({FMath::Max(0., At - From), Sign * Row.HealthRegen, Sign * Row.StaminaRegen});
+        }
     }
     if (Out.Changes.IsEmpty()) return true;
     Out.Changes.Sort([](const auto &A, const auto &B) { return A.At < B.At; });

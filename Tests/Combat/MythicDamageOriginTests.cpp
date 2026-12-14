@@ -11,7 +11,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDamageOriginTest, "Mythic.Combat.Origins
 bool FMythicDamageOriginTest::RunTest(const FString &) {
     const auto &Rows = GetDefault<UMythicCombatSettings>()->DamageOrigins;
     const FGameplayTag Shipped[] = {GAS_HIT_DIRECTWEAPON, GAS_HIT_NATURALATTACK, GAS_HIT_SKILL, GAS_HIT_RUNE,
-        GAS_HIT_TALENT, GAS_HIT_PERIODIC, GAS_HIT_FALL, GAS_HIT_ENVIRONMENT, GAS_HIT_SELF};
+        GAS_HIT_TALENT, GAS_HIT_PERIODIC, GAS_HIT_FALL, GAS_HIT_ENVIRONMENT, GAS_HIT_ENVIRONMENT_KILLZ, GAS_HIT_SELF};
     for (const auto Tag : Shipped) {
         TestTrue(*Tag.ToString(), Rows.Contains(Tag));
     }
