@@ -1,6 +1,7 @@
 
 #include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
 #include "Replication/MythicMassViewers.h"
+#include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
@@ -32,16 +33,9 @@ UMythicTerritoryPatrolSpawnerProcessor::UMythicTerritoryPatrolSpawnerProcessor()
     QueryBasedPruning = EMassQueryBasedPruning::Never;
 
     ExecutionOrder.ExecuteAfter.Add(UMythicPopulationSpawnerProcessor::StaticClass()->GetFName());
-
-    ExistingNPCQuery.RegisterWithProcessor(*this);
 }
 
 void UMythicTerritoryPatrolSpawnerProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
-    ExistingNPCQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
-    ExistingNPCQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-    ExistingNPCQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
-    ExistingNPCQuery.AddTagRequirement<FMythicNPCTag>(EMassFragmentPresence::All);
-    ExistingNPCQuery.AddTagRequirement<FMythicEncounterEntityTag>(EMassFragmentPresence::None);
 }
 
 bool UMythicTerritoryPatrolSpawnerProcessor::IsTravelerCell(int32 FactionIndex, const FMythicCellCoord& Cell, float Chance) {
@@ -89,14 +83,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
         return;
     }
 
-    TMap<FMythicCellCoord, int32> CellEntityCounts;
-    ExistingNPCQuery.ForEachEntityChunk(Context, [&CellEntityCounts](FMassExecutionContext &ChunkContext) {
-        const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-        for (int32 i = 0; i < NumEntities; ++i) {
-            CellEntityCounts.FindOrAdd(IdentityView[i].Cell)++;
-        }
-    });
+    const UMythicPopulationCensusSubsystem *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
 
     const float SpawnRadius = Settings->TerritoryPatrolSpawnRadius;
     const float SpawnRadiusSq = FMath::Square(SpawnRadius);
@@ -162,7 +149,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                     SoldierTarget, Grid->IsContestedBorder(CandidateCell), Settings->ContestedBorderSoldierMultiplier,
                     Settings->MaxSoldiersPerControlledCell, Settings->MaxEntitiesPerCell);
 
-                const int32 CurrentCount = CellEntityCounts.FindRef(CandidateCell);
+                const int32 CurrentCount = Census ? Census->GetNpcCountAtCell(CandidateCell) : 0;
                 const int32 SoldierDeficit = SoldierTarget - CurrentCount;
                 const int32 SoldiersToSpawn = (SoldierDeficit > 0) ? FMath::Min(SoldierDeficit, SpawnBudget) : 0;
 
@@ -234,13 +221,15 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                 FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
 
                 TArray<FMassEntityHandle> Spawned;
-                Manager.BatchCreateEntities(Archetype, SoldierSpawnData.Num(), Spawned);
-                for (int32 i = 0; i < SoldierSpawnData.Num(); ++i) {
-                    const FMythicTerritorySpawnData &D = SoldierSpawnData[i];
-                    const FMassEntityHandle E = Spawned[i];
-                    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E) = D.Identity;
-                    Manager.GetFragmentDataChecked<FMythicScheduleFragment>(E) = D.Schedule;
-                    Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E) = D.Significance;
+                {
+                    const auto Creation = Manager.BatchCreateEntities(Archetype, SoldierSpawnData.Num(), Spawned);
+                    for (int32 i = 0; i < SoldierSpawnData.Num(); ++i) {
+                        const FMythicTerritorySpawnData &D = SoldierSpawnData[i];
+                        const FMassEntityHandle E = Spawned[i];
+                        Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E) = D.Identity;
+                        Manager.GetFragmentDataChecked<FMythicScheduleFragment>(E) = D.Schedule;
+                        Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E) = D.Significance;
+                    }
                 }
             });
     }
@@ -260,13 +249,15 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                 FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
 
                 TArray<FMassEntityHandle> Spawned;
-                Manager.BatchCreateEntities(Archetype, TravelerSpawnData.Num(), Spawned);
-                for (int32 i = 0; i < TravelerSpawnData.Num(); ++i) {
-                    const FMythicTerritorySpawnData &D = TravelerSpawnData[i];
-                    const FMassEntityHandle E = Spawned[i];
-                    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E) = D.Identity;
-                    Manager.GetFragmentDataChecked<FMythicScheduleFragment>(E) = D.Schedule;
-                    Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E) = D.Significance;
+                {
+                    const auto Creation = Manager.BatchCreateEntities(Archetype, TravelerSpawnData.Num(), Spawned);
+                    for (int32 i = 0; i < TravelerSpawnData.Num(); ++i) {
+                        const FMythicTerritorySpawnData &D = TravelerSpawnData[i];
+                        const FMassEntityHandle E = Spawned[i];
+                        Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E) = D.Identity;
+                        Manager.GetFragmentDataChecked<FMythicScheduleFragment>(E) = D.Schedule;
+                        Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E) = D.Significance;
+                    }
                 }
             });
     }

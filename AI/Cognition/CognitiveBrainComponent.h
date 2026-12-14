@@ -12,6 +12,7 @@
 #include "CognitiveBrainComponent.generated.h"
 
 struct FMythicCellRecordRead;
+class AMythicAIController;
 class UMythicFactionDatabase;
 class UMythicSocialGraph;
 class UMythicLivingWorldSettings;
@@ -46,8 +47,12 @@ public:
 
     static void CheckPlayerThreats(UWorld &World, TArrayView<FPlayerThreat> Players);
 
+    int32 GetScheduledIdleControllerCount() const { return IdleControllers.Num(); }
+    int32 GetScheduledBehaviorControllerCount() const { return ScheduledControllers.Num(); }
+
 private:
     friend class UMythicCognitiveBrainComponent;
+    friend class AMythicAIController;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FMythicCognitiveBatchTest;
     friend class FMythicPlayerDeathClosesTest;
@@ -64,9 +69,31 @@ private:
     void Remove(int32 Index);
     void RunDue(float DeltaSeconds);
 
+    struct FIdleControllerSlot {
+        TWeakObjectPtr<AMythicAIController> Controller;
+        double Next = 0.0;
+        float Interval = 0.0f;
+    };
+    struct FScheduledControllerSlot {
+        TWeakObjectPtr<AMythicAIController> Controller;
+        double Next = 0.0;
+    };
+
+    void RegisterIdleController(AMythicAIController &Controller, float Interval);
+    void UnregisterIdleController(AMythicAIController &Controller);
+    void ScheduleControllerBehavior(AMythicAIController &Controller, float Delay);
+    void UnregisterScheduledController(AMythicAIController &Controller);
+    void RunDueControllers(UWorld &World);
+    void RemoveIdleControllerSlot(int32 Index);
+    void RemoveScheduledControllerSlot(int32 Index);
+
     TPimplPtr<FMythicBrainBatch> Batch;
     TArray<FSlot> Slots;
+    TArray<FIdleControllerSlot> IdleControllers;
+    TArray<FScheduledControllerSlot> ScheduledControllers;
     double Earliest = 0.0;
+    double EarliestIdle = 0.0;
+    double EarliestScheduled = 0.0;
     double LastTime = 0.0;
     int32 Cursor = 0;
 };

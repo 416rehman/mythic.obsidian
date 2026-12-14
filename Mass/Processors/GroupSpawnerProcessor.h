@@ -34,8 +34,6 @@ protected:
     virtual void Execute(FMassEntityManager &EntityManager, FMassExecutionContext &Context) override;
 
 private:
-    FMassEntityQuery ExistingNPCQuery;
-
     FMassEntityQuery ExistingGroupQuery;
 
     double LastRunTime = -1.0;

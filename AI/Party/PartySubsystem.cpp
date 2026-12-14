@@ -20,6 +20,7 @@
 #include "MassCommandBuffer.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
+#include "Mass/MythicPopulationCensusSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
@@ -1164,6 +1165,9 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
     TSharedPtr<FMassCommandBuffer> SpawnCmd = MakeShared<FMassCommandBuffer>();
     SpawnCmd->AddTag<FMythicActorSpawnRequestTag>(Entity);
     EntityManager.FlushCommands(SpawnCmd);
+    if (auto *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>()) {
+        Census->SyncEntity(EntityManager, Entity);
+    }
 
     UE_LOG(LogMythParty, Log,
            TEXT("Companion rebuild: re-created entity (%s) at cell (%d,%d), Tier2 + spawn-request tagged."),

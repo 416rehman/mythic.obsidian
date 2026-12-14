@@ -122,6 +122,8 @@ public:
     void RegisterEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
     void UnregisterEmbodiedActor(FMassEntityHandle Entity);
     AMythicNPCCharacter *FindEmbodiedActor(FMassEntityHandle Entity) const;
+    const TMap<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>> &GetEmbodiedActors() const { return EmbodiedActors; }
+    const TMap<uint8, TObjectPtr<UClass>> &GetCreatureEmbodimentClasses() const { return CreatureEmbodimentClasses; }
     const TMap<uint8, const FMythicCreatureSpeciesRow *> &GetCreatureSpeciesRows() const { return CreatureSpeciesRows; }
     const MythicPedFactory::FRoleCatalog& GetRoleCatalog() const { return Roles; }
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(uint8 SpeciesId) const;

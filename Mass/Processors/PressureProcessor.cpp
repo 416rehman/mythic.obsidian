@@ -12,6 +12,7 @@
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "Engine/World.h"
 
 UMythicPressureProcessor::UMythicPressureProcessor() {
@@ -35,7 +36,11 @@ void UMythicPressureProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 }
 
 bool UMythicPressureProcessor::ComputeDespairState(float TotalPressure, float DespairThreshold, bool bWasDespaired) {
-    constexpr float RecoveryFraction = 0.75f;
+    const float RecoveryFraction = GetDefault<UMythicDecisionSettings>()->Pressure.DespairRecoveryFraction;
+    return ComputeDespairState(TotalPressure, DespairThreshold, bWasDespaired, RecoveryFraction);
+}
+
+bool UMythicPressureProcessor::ComputeDespairState(float TotalPressure, float DespairThreshold, bool bWasDespaired, float RecoveryFraction) {
     if (!bWasDespaired) {
         return TotalPressure >= DespairThreshold;
     }
@@ -82,6 +87,7 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
     const float EmotionalContagionRadius = Settings->EmotionalContagionRadius;
     const int32 MobFormationThreshold = Settings->MobFormationThreshold;
     int32 PressureBudget = Settings->MaxPressureEvalsPerFrame;
+    const FMythicPressureTuning &PressureTuning = GetDefault<UMythicDecisionSettings>()->Pressure;
     const double CurrentWorldTime = UMythicClockSubsystem::Now(*World);
 
     const int32 ThreatIdx = static_cast<int32>(EMythicPressureChannel::Threat);
@@ -111,7 +117,7 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
         int32 Radius;
     };
     TArray<FDeferredPressureBoost> DeferredBoosts;
-    DeferredBoosts.Reserve(16);
+    DeferredBoosts.Reserve(FMath::Max(1, PressureTuning.MaxDeferredBoostsPerFrame));
 
     TMap<FMassEntityHandle, int32> FightTargetCounts;
 
@@ -152,13 +158,13 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
                 float SeverityMagnitude = 0.0f;
                 switch (Result->Severity) {
                 case EMythicMoralSeverity::Disapprove:
-                    SeverityMagnitude = 0.3f * Result->EventSignificance;
+                    SeverityMagnitude = PressureTuning.DisapproveSeverityScale * Result->EventSignificance;
                     break;
                 case EMythicMoralSeverity::Condemn:
-                    SeverityMagnitude = 0.7f * Result->EventSignificance;
+                    SeverityMagnitude = PressureTuning.CondemnSeverityScale * Result->EventSignificance;
                     break;
                 case EMythicMoralSeverity::Hostile:
-                    SeverityMagnitude = 1.0f * Result->EventSignificance;
+                    SeverityMagnitude = PressureTuning.HostileSeverityScale * Result->EventSignificance;
                     break;
                 default:
                     continue;
@@ -172,22 +178,22 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
 
                 if (bIsCombat) {
                     Psycho.Pressure[ThreatIdx] += SeverityMagnitude;
-                    Psycho.Pressure[WrathIdx] += SeverityMagnitude * 0.5f;
+                    Psycho.Pressure[WrathIdx] += SeverityMagnitude * PressureTuning.CombatWrathScale;
                 }
                 if (bIsCrime) {
                     Psycho.Pressure[InjusticeIdx] += SeverityMagnitude;
                 }
                 if (bIsDeath) {
-                    Psycho.Pressure[GriefIdx] += SeverityMagnitude * 0.8f;
+                    Psycho.Pressure[GriefIdx] += SeverityMagnitude * PressureTuning.DeathGriefScale;
                 }
                 if (bIsMagic) {
-                    Psycho.Pressure[ThreatIdx] += SeverityMagnitude * 0.6f;
+                    Psycho.Pressure[ThreatIdx] += SeverityMagnitude * PressureTuning.MagicThreatScale;
                 }
                 if (bIsEnvironment) {
-                    Psycho.Pressure[ThreatIdx] += SeverityMagnitude * 0.7f;
+                    Psycho.Pressure[ThreatIdx] += SeverityMagnitude * PressureTuning.EnvironmentThreatScale;
                 }
                 if (!bIsCombat && !bIsCrime && !bIsDeath && !bIsMagic && !bIsEnvironment) {
-                    Psycho.Pressure[ThreatIdx] += SeverityMagnitude * 0.5f;
+                    Psycho.Pressure[ThreatIdx] += SeverityMagnitude * PressureTuning.DefaultThreatScale;
                 }
             }
 
@@ -197,10 +203,10 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
             for (int32 c = 0; c < PressureChannelCount; ++c) {
                 TotalPressure += Psycho.Pressure[c];
             }
-            const bool bNowDespaired = ComputeDespairState(TotalPressure, DespairThreshold, Psycho.bDespaired);
+            const bool bNowDespaired = ComputeDespairState(TotalPressure, DespairThreshold, Psycho.bDespaired, PressureTuning.DespairRecoveryFraction);
             if (bNowDespaired != Psycho.bDespaired) {
                 Psycho.bDespaired = bNowDespaired;
-                UE_LOG(LogMythLivingWorld, Log, TEXT("Despair: Entity in cell %s %s (total=%.2f, threshold=%.2f)"),
+                UE_LOG(LogMythLivingWorld, Verbose, TEXT("Despair: Entity in cell %s %s (total=%.2f, threshold=%.2f)"),
                        *Identity.Cell.ToString(),
                        bNowDespaired ? TEXT("reached despair") : TEXT("recovered from despair"),
                        TotalPressure, DespairThreshold);
@@ -230,7 +236,7 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
                     Boost.Cell = Identity.Cell;
                     Boost.Faction = Identity.Faction;
                     Boost.PressureChannel = InjusticeIdx;
-                    Boost.Amount = MaxPressure * 0.3f;
+                    Boost.Amount = MaxPressure * PressureTuning.GuardAssistShare;
                     Boost.Radius = FMath::RoundToInt(GuardAssistRadius);
                     DeferredBoosts.Add(Boost);
                 }
@@ -240,7 +246,7 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
                     Boost.Cell = Identity.Cell;
                     Boost.Faction = FMythicFactionId();
                     Boost.PressureChannel = ThreatIdx;
-                    Boost.Amount = MaxPressure * 0.2f;
+                    Boost.Amount = MaxPressure * PressureTuning.FleeContagionShare;
                     Boost.Radius = FMath::RoundToInt(EmotionalContagionRadius);
                     DeferredBoosts.Add(Boost);
                 }
@@ -249,7 +255,7 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
                     FightTargetCounts.FindOrAdd(Psycho.FightTargetEntity)++;
                 }
 
-                Psycho.Pressure[MaxPressureChannel] *= 0.5f;
+                Psycho.Pressure[MaxPressureChannel] *= PressureTuning.PostVentRetainFraction;
 
                 UE_LOG(LogMythLivingWorld, Verbose, TEXT("Pressure vent: Entity vented via channel %d (pressure=%.2f, threshold=%.2f)"),
                        BestVentChannel, MaxPressure, VentThreshold);
@@ -272,15 +278,15 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
 
                 const int32 *Count = FightTargetCounts.Find(Psycho.FightTargetEntity);
                 if (Count && *Count >= MobFormationThreshold) {
-                    Psycho.Pressure[WrathIdx] += 0.3f;
-                    Psycho.Pressure[ThreatIdx] *= 0.7f;
+                    Psycho.Pressure[WrathIdx] += PressureTuning.MobWrathBoost;
+                    Psycho.Pressure[ThreatIdx] *= PressureTuning.MobThreatRetainFraction;
                 }
             }
         });
     }
 
     if (DeferredBoosts.Num() > 0) {
-        int32 DeferredBudget = 16;
+        int32 DeferredBudget = PressureTuning.MaxDeferredBoostsPerFrame;
         HydratedEntityQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
             if (DeferredBudget <= 0) {
                 return;

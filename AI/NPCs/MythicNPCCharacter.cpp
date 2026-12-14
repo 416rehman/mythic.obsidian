@@ -35,6 +35,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/MythicMassHumanoidView.h"
+#include "Mass/MythicPopulationCensusSubsystem.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCAIController.h"
@@ -1028,6 +1029,9 @@ bool AMythicNPCCharacter::ActivateLinkedBody(const FMythicIdentityFragment &Iden
     const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
     BodyLink = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
     Manager.GetFragmentDataChecked<FMythicIdentityFragment>(BodyLink) = Identity;
+    if (auto *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>()) {
+        Census->SyncEntity(Manager, BodyLink);
+    }
     CognitiveBrain->BindSourceEntity(BodyLink);
     if (Living->ActivateEmbodiedActor(BodyLink, this)) return true;
     ReleaseLinkedBody(true);

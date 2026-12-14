@@ -127,28 +127,31 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
         }
     });
 
-    CreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
-        const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-        auto CreatureView = ChunkContext.GetMutableFragmentView<FMythicCreatureFragment>();
+    {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCreatureEcology_EvaluateParallel);
+        CreatureQuery.ParallelForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
+            const int32 NumEntities = ChunkContext.GetNumEntities();
+            const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
+            auto CreatureView = ChunkContext.GetMutableFragmentView<FMythicCreatureFragment>();
 
-        for (int32 i = 0; i < NumEntities; ++i) {
-            FMythicCreatureFragment &Creature = CreatureView[i];
-            const FMythicCellCoord &Cell = IdentityView[i].Cell;
-            Creature.CurrentAggression = Creature.IsDomestic() ? 0.0f
-                : ComputeTerritorialAggression(Creature.BaseAggression, IsNearDen(Creature, Cell), TerritorialBoost);
-            Creature.EcologicalPressure = 0.0f;
-            Creature.HerdThreat = FMath::Max(0.0f, Creature.HerdThreat - HerdThreatDecay);
+            for (int32 i = 0; i < NumEntities; ++i) {
+                FMythicCreatureFragment &Creature = CreatureView[i];
+                const FMythicCellCoord &Cell = IdentityView[i].Cell;
+                Creature.CurrentAggression = Creature.IsDomestic() ? 0.0f
+                    : ComputeTerritorialAggression(Creature.BaseAggression, IsNearDen(Creature, Cell), TerritorialBoost);
+                Creature.EcologicalPressure = 0.0f;
+                Creature.HerdThreat = FMath::Max(0.0f, Creature.HerdThreat - HerdThreatDecay);
 
-            const auto Kind = Relations.FromSource(Creature.SpeciesId);
-            if (const auto *Here = Pressure.Find(Cell, Kind)) {
-                Creature.EcologicalPressure = Here->Threat;
-                if (!Creature.IsDomestic()) {
-                    Creature.CurrentAggression = FMath::Max(Creature.CurrentAggression, Here->Competition);
+                const auto Kind = Relations.FromSource(Creature.SpeciesId);
+                if (const auto *Here = Pressure.Find(Cell, Kind)) {
+                    Creature.EcologicalPressure = Here->Threat;
+                    if (!Creature.IsDomestic()) {
+                        Creature.CurrentAggression = FMath::Max(Creature.CurrentAggression, Here->Competition);
+                    }
                 }
             }
-        }
-    });
+        });
+    }
 
 
     if (ContagionBudget <= 0) {

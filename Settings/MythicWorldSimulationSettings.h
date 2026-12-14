@@ -40,6 +40,52 @@ struct FMythicSeasonalWeather {
     float Weight(ESeason Season) const;
 };
 
+/** Faction production, military index, raiding, and inter-faction trade tuning read on the world simulation thread. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicEconomyTuning {
+    GENERATED_BODY()
+
+    /** Minimum supply divisor floor used when computing prices and arm materials ratios, above zero. Raise to damp extreme price spikes during zero-supply shortages. Read by FMythicWorldSimThread::TickEconomy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0001"))
+    float SupplyFloor = 0.f;
+
+    /** Multiplier mapping MilitaryStrength * TaxRate to mercenary wealth supply when a faction meets contract thresholds, zero or more. Raise to make martial minor factions richer from stipends. Read by FMythicWorldSimThread::TickEconomy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
+    float ContractWealthMultiplier = 0.f;
+
+    /** Share of raided trade volume converted into Wealth supply for raider factions, zero or more. Raise to make raiding pay more coin; combine with RaidMaterialsShare. Read by FMythicWorldSimThread::TickEconomy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
+    float RaidWealthShare = 0.f;
+
+    /** Share of raided trade volume converted into Materials supply for raider factions, zero or more. Raise to fuel raider arms production from plunder. Read by FMythicWorldSimThread::TickEconomy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
+    float RaidMaterialsShare = 0.f;
+
+    /** Weight of non-negative Arms reserves in normalized faction MilitaryStrength, zero or more. Combined with MilitaryWealthWeight before dividing by MaxReserve. Read by FMythicWorldSimThread::TickEconomy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
+    float MilitaryArmsWeight = 0.f;
+
+    /** Weight of non-negative Wealth reserves in normalized faction MilitaryStrength, zero or more. Raise to let rich factions project higher military capability. Read by FMythicWorldSimThread::TickEconomy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
+    float MilitaryWealthWeight = 0.f;
+
+    /** Per-tick retention multiplier applied to pairwise TradeVolume history, from zero to one. Lower to forget past trade sooner or raise for longer trade inertia. Read by FMythicWorldSimThread::TickEconomy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float TradeVolumeDecay = 0.f;
+
+    /** Trade price multiplier charged between Allied factions, zero or more. Lower than 1.0 discounts allied exchanges. Read by FMythicWorldSimThread::TickEconomy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
+    float AlliedTradePriceModifier = 0.f;
+
+    /** Trade price multiplier charged between Friendly factions, zero or more. Sits between AlliedTradePriceModifier and neutral 1.0 pricing. Read by FMythicWorldSimThread::TickEconomy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
+    float FriendlyTradePriceModifier = 0.f;
+
+    /** Fraction of the min(surplus, deficit) gap cleared per bilateral trade step, from zero to one. Raise to equilibrate faction reserves faster each sim tick. Read by FMythicWorldSimThread::TickEconomy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float TradeTransferFraction = 0.f;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic World Simulation"))
 class MYTHIC_API UMythicWorldSimulationSettings : public UDeveloperSettings {
     GENERATED_BODY()
@@ -48,6 +94,10 @@ public:
     /** Food reserves in supply units below which a faction enters famine, zero or less. Raise to warn sooner or lower to tolerate a deeper shortage before World Record informs local NPCs. */
     UPROPERTY(Config, EditAnywhere, Category = "Economy", meta = (ClampMax = "0"))
     float FamineFoodThreshold;
+
+    /** Faction production, military rating, raiding, and inter-faction trade parameters read by world simulation. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Economy")
+    FMythicEconomyTuning Economy;
 
     /** Maximum nominations, settlement transfers and permanent deaths applied per simulation step, at least one. Raise it for faster succession or lower it to spread large battles across more steps. */
     UPROPERTY(Config, EditAnywhere, Category = "Population", meta = (ClampMin = "1"))

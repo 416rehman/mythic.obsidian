@@ -18,6 +18,7 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Mass/MythicMassHumanoidView.h"
+#include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Engine/World.h"
 
 UMythicTravelerRouteProcessor::UMythicTravelerRouteProcessor() {
@@ -76,6 +77,7 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
 
     const auto* Party = World->GetSubsystem<UMythicPartySubsystem>();
     auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
+    auto* Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
     TravelerQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         const int32 NumEntities = ChunkContext.GetNumEntities();
         const auto IdentityView = ChunkContext.GetMutableFragmentView<FMythicIdentityFragment>();
@@ -146,6 +148,9 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
                 Identity.Cell = NextCell;
                 Identity.bHasSpawnOverride = false;
                 SignificanceView[i].bDirty = true;
+                if (Census) {
+                    Census->NotifyEntityMoved(Entity, NextCell);
+                }
                 if (Interest) {
                     Interest->Forget(Entity);
                 }

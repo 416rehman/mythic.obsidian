@@ -497,6 +497,34 @@ struct MYTHIC_API FMythicEncounterUtilityTuning {
     /** Escape-route weight of a threat at the edge of awareness, before its proximity is added. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0"))
     float SteerProximityBase = 0.0f;
+
+    /**
+     * Seconds between a struck or ordered creature noticing a blow or order and running its next encounter
+     * assessment, 0 or more. Keeping this short lets threats trigger quick reactions without evaluating every frame.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", Units = "s"))
+    float StruckReactionDelay = 0.0f;
+
+    /**
+     * Seconds between spotting a newly perceived target and running the next encounter assessment, 0 or more. A
+     * small delay batches concurrent sight events instead of spiking the frame when several creatures spot a player.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", Units = "s"))
+    float SightReactionDelay = 0.0f;
+
+    /**
+     * Earliest delay, in seconds, before a newly embodied creature picks its first idle roam destination, 0 or more.
+     * Combined with InitialRoamDelayMax using a deterministic seed so herds start roaming asynchronously.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", Units = "s"))
+    float InitialRoamDelayMin = 0.0f;
+
+    /**
+     * Latest delay, in seconds, before a newly embodied creature picks its first idle roam destination,
+     * InitialRoamDelayMin or more. Spreads initial pathing queries across frames when creatures spawn together.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", Units = "s"))
+    float InitialRoamDelayMax = 0.0f;
 };
 
 /** How an armed NPC reads the fight it is in and when it presses, holds or breaks off. */

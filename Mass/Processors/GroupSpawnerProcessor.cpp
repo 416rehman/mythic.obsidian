@@ -1,6 +1,7 @@
 
 #include "Mass/Processors/GroupSpawnerProcessor.h"
 #include "Replication/MythicMassViewers.h"
+#include "Mass/MythicPopulationCensusSubsystem.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -42,17 +43,10 @@ UMythicGroupSpawnerProcessor::UMythicGroupSpawnerProcessor() {
 
     ExecutionOrder.ExecuteAfter.Add(UMythicPopulationSpawnerProcessor::StaticClass()->GetFName());
 
-    ExistingNPCQuery.RegisterWithProcessor(*this);
     ExistingGroupQuery.RegisterWithProcessor(*this);
 }
 
 void UMythicGroupSpawnerProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
-    ExistingNPCQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
-    ExistingNPCQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-    ExistingNPCQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
-    ExistingNPCQuery.AddTagRequirement<FMythicNPCTag>(EMassFragmentPresence::All);
-    ExistingNPCQuery.AddTagRequirement<FMythicEncounterEntityTag>(EMassFragmentPresence::None);
-
     ExistingGroupQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     ExistingGroupQuery.AddRequirement<FMythicGroupFragment>(EMassFragmentAccess::ReadOnly);
     ExistingGroupQuery.AddTagRequirement<FMythicGroupMemberTag>(EMassFragmentPresence::All);
@@ -113,14 +107,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
         return;
     }
 
-    TMap<FMythicCellCoord, int32> CellEntityCounts;
-    ExistingNPCQuery.ForEachEntityChunk(Context, [&CellEntityCounts](FMassExecutionContext &ChunkContext) {
-        const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-        for (int32 i = 0; i < NumEntities; ++i) {
-            CellEntityCounts.FindOrAdd(IdentityView[i].Cell)++;
-        }
-    });
+    const UMythicPopulationCensusSubsystem *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
 
     TSet<uint32> ActiveGroupIds;
     ExistingGroupQuery.ForEachEntityChunk(Context, [&ActiveGroupIds](FMassExecutionContext &ChunkContext) {
@@ -210,7 +197,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 }
                 const FMythicGroupTemplate &Template = TemplatesArr[TemplateIndex];
 
-                const int32 CurrentCount = CellEntityCounts.FindRef(CandidateCell);
+                const int32 CurrentCount = Census ? Census->GetNpcCountAtCell(CandidateCell) : 0;
                 const int32 CellHeadroom = FMath::Max(0, PerCellCap - CurrentCount);
                 int32 RemainingGroupSlots = FMath::Min(MaxGroupMembers, FMath::Min(CellHeadroom, MemberBudget));
                 if (RemainingGroupSlots <= 0) {
@@ -316,7 +303,6 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 Span.EdgeStrength = FMath::Clamp(Template.IntraEdgeStrength, 0.0f, 1.0f);
                 GroupSpans.Add(Span);
 
-                CellEntityCounts.FindOrAdd(CandidateCell) += SpawnedThisGroup;
                 MemberBudget -= SpawnedThisGroup;
                 --GroupBudget;
                 ++ActiveGroupCount;
@@ -344,18 +330,20 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
             FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
 
             TArray<FMassEntityHandle> Spawned;
-            Manager.BatchCreateEntities(Archetype, SpawnData.Num(), Spawned);
-            for (int32 i = 0; i < SpawnData.Num(); ++i) {
-                const FMythicGroupMemberSpawnData &D = SpawnData[i];
-                const FMassEntityHandle E = Spawned[i];
-                Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E) = D.Identity;
-                Manager.GetFragmentDataChecked<FMythicScheduleFragment>(E) = D.Schedule;
-                Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E) = D.Significance;
+            {
+                const auto Creation = Manager.BatchCreateEntities(Archetype, SpawnData.Num(), Spawned);
+                for (int32 i = 0; i < SpawnData.Num(); ++i) {
+                    const FMythicGroupMemberSpawnData &D = SpawnData[i];
+                    const FMassEntityHandle E = Spawned[i];
+                    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E) = D.Identity;
+                    Manager.GetFragmentDataChecked<FMythicScheduleFragment>(E) = D.Schedule;
+                    Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E) = D.Significance;
 
-                FMythicGroupFragment &GroupFrag = Manager.GetFragmentDataChecked<FMythicGroupFragment>(E);
-                GroupFrag.GroupId = D.GroupId;
-                GroupFrag.ActivityTag = D.ActivityTag;
-                GroupFrag.bIsLeader = D.bIsLeader ? 1 : 0;
+                    FMythicGroupFragment &GroupFrag = Manager.GetFragmentDataChecked<FMythicGroupFragment>(E);
+                    GroupFrag.GroupId = D.GroupId;
+                    GroupFrag.ActivityTag = D.ActivityTag;
+                    GroupFrag.bIsLeader = D.bIsLeader ? 1 : 0;
+                }
             }
 
             UMythicSocialGraph *SocialGraph = LWS ? LWS->GetSocialGraph() : nullptr;

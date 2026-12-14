@@ -123,8 +123,8 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
 
     const auto& Roles = LWS->GetRoleCatalog();
     MythicPedFactory::FRoleBatch Draw;
-    TSet<FMythicEntityId> ActiveIdentities;
-    ExistingNPCQuery.ForEachEntityChunk(Context, [&ActiveIdentities](FMassExecutionContext &Chunk) {
+    ActiveIdentities.Reset();
+    ExistingNPCQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext &Chunk) {
         for (const FMythicIdentityFragment &Identity : Chunk.GetFragmentView<FMythicIdentityFragment>()) {
             ActiveIdentities.Add(Identity.EntityId);
         }

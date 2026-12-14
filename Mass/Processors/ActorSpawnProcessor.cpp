@@ -204,7 +204,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             if (!bDead && Release && !Retirement) {
                 const auto& Sig = EntityManager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
                 const bool bNear = Settings->bProximityForcesEmbodiment &&
-                    Observers.NearestSquared(Actor->GetActorLocation(), 2.0f * Grid->GetCellSize()) < TNumericLimits<double>::Max();
+                    Observers.NearestSquared(Actor->GetActorLocation(), PopulationPolicy.BodyRetentionMarginCells * Grid->GetCellSize()) < TNumericLimits<double>::Max();
                 const bool bDemand = bNear || !UMythicSignificanceProcessor::QualifiesForDemotion(
                     Sig.Score, Settings->DemotionThreshold, Settings->SignificanceHysteresisMargin)
                     || UMythicSignificanceProcessor::HasActiveBodyUse(Actor)
@@ -402,7 +402,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 continue;
             }
             int32 Viewer;
-            const double Distance = Observers.NearestSquared(Actor->GetActorLocation(), 2. * Grid->GetCellSize(), &Viewer);
+            const double Distance = Observers.NearestSquared(Actor->GetActorLocation(), PopulationPolicy.BodyRetentionMarginCells * Grid->GetCellSize(), &Viewer);
             Admission.Occupy(Viewer, bCreature);
             if (!bCreature) {
                 ++ActiveHumanoids;

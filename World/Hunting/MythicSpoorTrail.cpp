@@ -81,7 +81,7 @@ EMythicSpoorReadResult AMythicSpoorTrail::ServerHandleRead() {
         if (StepsRemaining <= 0 || FMythicSpoorRules::IsFinalStep(GetActorLocation(), AnchorLocation, Config.StepDistanceCm)) {
             Result = EMythicSpoorReadResult::TrailEnd;
         }
-        else if (CountNodesNear(World, GetActorLocation(), 15000.0f) >= FMath::Max(1, Config.MaxNodesPerRegion)) {
+        else if (CountNodesNear(World, GetActorLocation(), Config.RegionCheckRadiusCm) >= FMath::Max(1, Config.MaxNodesPerRegion)) {
             Result = EMythicSpoorReadResult::Capped;
             UE_LOG(Myth, Verbose, TEXT("SpoorTrail: region node cap reached — reveal suppressed at %s"), *GetActorLocation().ToCompactString());
         }

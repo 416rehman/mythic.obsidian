@@ -59,9 +59,6 @@ TRACE_DECLARE_INT_COUNTER(MythicMassDrawn, TEXT("Mythic/MassWildlife/SubmittedIn
 TRACE_DECLARE_INT_COUNTER(MythicMassReplaced, TEXT("Mythic/MassWildlife/ReplacedSkeletalMeshes"));
 
 namespace {
-constexpr float RefreshSeconds = .5f;
-constexpr double ProviderRetrySeconds = 30.;
-constexpr int32 MaxProviderRequestsPerRefresh = 2;
 
 void SelectWildlifeCandidates(int32 Count, int32 Limit, int32& Overflow, TFunctionRef<bool(int32)> IsVisible,
     TFunctionRef<bool(int32)> Admit) {
@@ -210,6 +207,7 @@ void UMythicMassWildlifeSubsystem::OnWorldBeginPlay(UWorld& InWorld) {
         FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &ThisClass::FinishWithdrawals);
     }
     if (InWorld.GetNetMode() != NM_Client) {
+        const float RefreshSeconds = UMythicPopulationSettings::Get().SpeciesPresentation.RefreshIntervalSeconds;
         InWorld.GetTimerManager().SetTimer(RefreshTimer, this, &ThisClass::RefreshAuthority, RefreshSeconds, true);
     }
 }
@@ -356,7 +354,7 @@ bool UMythicMassWildlifeSubsystem::GetRestingPlacement(FMassEntityHandle Entity,
 void UMythicMassWildlifeSubsystem::RefreshLocal(float) {
     UWorld& World = *GetWorld();
     if (World.GetTimeSeconds() < NextLocalRefresh) return;
-    NextLocalRefresh = World.GetTimeSeconds() + RefreshSeconds;
+    NextLocalRefresh = World.GetTimeSeconds() + UMythicPopulationSettings::Get().SpeciesPresentation.RefreshIntervalSeconds;
     if (FApp::CanEverRender() && IsGPUSkinSceneExtensionEnabled() && World.GetFeatureLevel() >= ERHIFeatureLevel::SM6)
         RefreshPresentation();
 }
@@ -417,7 +415,7 @@ void UMythicMassWildlifeSubsystem::FProviderLoad::Request(double Now, bool bLoad
         return;
     }
     --Remaining;
-    RetryAfter = Now + ProviderRetrySeconds;
+    RetryAfter = Now + UMythicPopulationSettings::Get().SpeciesPresentation.ProviderRetrySeconds;
     Handle = Start();
 }
 
@@ -608,7 +606,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
     });
     auto& Manager = Mass->GetMutableEntityManager();
     Keep.Reset();
-    int32 RemainingLoads = MaxProviderRequestsPerRefresh;
+    int32 RemainingLoads = UMythicPopulationSettings::Get().SpeciesPresentation.MaxProviderRequestsPerRefresh;
     SelectWildlifeCandidates(Sorted.Num(), Policy.Limit, OverflowCandidate,
         [&](int32 Index) { return Visible.Contains(Sorted[Index]->Sample.Instance); }, [&](int32 Index) {
         const auto& Sample = Sorted[Index]->Sample;
@@ -861,6 +859,7 @@ bool FMythicWildlifeAdmissionTest::RunTest(const FString&) {
     }
     TestTrue(TEXT("Unavailable nearer species cannot permanently prevent admission"), bVisible);
 
+    const double ProviderRetrySeconds = UMythicPopulationSettings::Get().SpeciesPresentation.ProviderRetrySeconds;
     UMythicMassWildlifeSubsystem::FProviderLoad Load;
     int32 Requests = 0;
     int32 Remaining = 1;

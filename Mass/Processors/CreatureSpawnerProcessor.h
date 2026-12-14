@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Mass/MythicPopulationCensusSubsystem.h"
 #include "MassProcessor.h"
 #include "MassEntityQuery.h"
 #include "CreatureSpawnerProcessor.generated.h"
@@ -11,11 +12,6 @@ class UMythicTerritoryGrid;
 struct FMythicCellCoord;
 struct FMythicCreatureSpeciesRow;
 struct FMythicSpawnPoint;
-
-struct FMythicWildSpeciesCount {
-    uint8 SpeciesId = 0;
-    int32 Count = 0;
-};
 
 UCLASS()
 class MYTHIC_API UMythicCreatureSpawnerProcessor : public UMassProcessor {

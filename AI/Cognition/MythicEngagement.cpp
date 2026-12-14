@@ -2,6 +2,7 @@
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "Engine/World.h"
+#include "MassSimulationSubsystem.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 
@@ -68,6 +69,7 @@ void FMythicEngagementSlots::Retire(const FMythicEntityId &Entity) {
 void UMythicCognitiveBrainSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
     if (GetWorld()->GetNetMode() == NM_Client) return;
+    Collection.InitializeDependency<UMassSimulationSubsystem>();
     if (auto *Registry = Collection.InitializeDependency<UMythicEntityPresentationRegistry>()) {
         // Resetting the world clears the authority index before the callbacks run.
         RetiredHandle = Registry->OnPresentationUnregistered.AddWeakLambda(this,

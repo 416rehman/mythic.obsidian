@@ -254,7 +254,7 @@ void UMythicApexHuntSubsystem::SpawnTrailStart(const FVector &HunterLocation, co
     if (!World) {
         return;
     }
-    if (AMythicSpoorTrail::CountNodesNear(World, HunterLocation, 15000.0f) >= FMath::Max(1, SpoorConfig.MaxNodesPerRegion)) {
+    if (AMythicSpoorTrail::CountNodesNear(World, HunterLocation, SpoorConfig.RegionCheckRadiusCm) >= FMath::Max(1, SpoorConfig.MaxNodesPerRegion)) {
         return;
     }
     const FVector FirstLoc = FMythicSpoorRules::NextStepLocation(HunterLocation, HuntSite, FMath::Max(600.0f, SpoorConfig.StepDistanceCm * 0.5f),

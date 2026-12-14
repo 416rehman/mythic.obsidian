@@ -257,15 +257,16 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
             FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
 
             TArray<FMassEntityHandle> SpawnedEntities;
-            Manager.BatchCreateEntities(Archetype, SpawnDataArray.Num(), SpawnedEntities);
-
-            for (int32 i = 0; i < SpawnDataArray.Num(); ++i) {
-                const FMythicTravelerSpawnData &Data = SpawnDataArray[i];
-                const FMassEntityHandle Entity = SpawnedEntities[i];
-                Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity) = Data.Identity;
-                Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity) = Data.Schedule;
-                Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity) = Data.Significance;
-                Manager.GetFragmentDataChecked<FMythicTravelerFragment>(Entity) = Data.Traveler;
+            {
+                const auto Creation = Manager.BatchCreateEntities(Archetype, SpawnDataArray.Num(), SpawnedEntities);
+                for (int32 i = 0; i < SpawnDataArray.Num(); ++i) {
+                    const FMythicTravelerSpawnData &Data = SpawnDataArray[i];
+                    const FMassEntityHandle Entity = SpawnedEntities[i];
+                    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity) = Data.Identity;
+                    Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity) = Data.Schedule;
+                    Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity) = Data.Significance;
+                    Manager.GetFragmentDataChecked<FMythicTravelerFragment>(Entity) = Data.Traveler;
+                }
             }
         });
 

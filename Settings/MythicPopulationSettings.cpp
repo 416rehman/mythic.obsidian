@@ -17,7 +17,9 @@ bool UMythicPopulationSettings::HasValidAdmission() const {
         && FMath::IsFinite(BodyPreparationTimeout) && BodyPreparationTimeout > 0.
         && FMath::IsFinite(BodyVisibilityCheckInterval) && BodyVisibilityCheckInterval > 0.
         && FMath::IsFinite(ResidentExchangeInterval) && ResidentExchangeInterval > 0.
+        && FMath::IsFinite(BodyRetentionMarginCells) && BodyRetentionMarginCells >= 0.f
         && MaxResidentVisibilityChecks > 0
+        && ModularPresentation.IsValid() && SpeciesPresentation.IsValid()
         && ModularBodiesPerPlayer > 0 && SpeciesBodiesPerPlayer >= 0 && MindsPerPlayer > 0
         && PendingPerPlayer > 0 && PromotionsPerPlayer > 0 && RescoresPerPlayer > 0
         && MaxBodyWorkPerTick > 0 && MaxBodyWorkPerTick <= PendingPerPlayer && PendingPerPlayer <= Single

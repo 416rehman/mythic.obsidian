@@ -52,6 +52,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassWildlife.h"
+#include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "Mass/Processors/CreatureEcologyProcessor.h"
@@ -863,6 +864,9 @@ void UMythicLivingWorldSubsystem::ResolveConditionDeadline(FMythicEntityId Id, u
         const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
         Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
         Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity) = Identity;
+        if (auto *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>()) {
+            Census->SyncEntity(Manager, Entity);
+        }
         AttachBodyCondition(Entity, Id, Manager.GetFragmentDataChecked<FMythicConditionFragment>(Entity));
     }
     bool bKeepLink = false;

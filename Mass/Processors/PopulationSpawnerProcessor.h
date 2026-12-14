@@ -5,6 +5,7 @@
 #include "GameplayTagContainer.h"
 #include "MassProcessor.h"
 #include "MassEntityQuery.h"
+#include "World/Entity/MythicEntityId.h"
 #include "PopulationSpawnerProcessor.generated.h"
 
 UCLASS()
@@ -22,6 +23,7 @@ protected:
 
 private:
     FMassEntityQuery ExistingNPCQuery;
+    TSet<FMythicEntityId> ActiveIdentities;
 
     double LastRunTime = -1.0;
     int32 NextSettlementOffset = 0;

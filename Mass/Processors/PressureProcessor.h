@@ -16,6 +16,7 @@ public:
     UMythicPressureProcessor();
 
     static bool ComputeDespairState(float TotalPressure, float DespairThreshold, bool bWasDespaired);
+    static bool ComputeDespairState(float TotalPressure, float DespairThreshold, bool bWasDespaired, float RecoveryFraction);
 
 protected:
     virtual void ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) override;

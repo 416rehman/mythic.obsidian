@@ -476,6 +476,10 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic NPC | Trade")
     bool IsMerchant() const { return MerchantOffers.Num() > 0; }
 
+#if WITH_DEV_AUTOMATION_TESTS
+    void AddMerchantOfferForTest() { MerchantOffers.AddDefaulted(); }
+#endif
+
     const TArray<FMythicMerchantOffer> &GetMerchantOffers() const { return MerchantOffers; }
 
     bool IsActorInTradeRange(const AActor *Actor) const;

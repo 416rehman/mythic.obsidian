@@ -208,6 +208,10 @@ UMythicCombatSettings::UMythicCombatSettings() {
     Utility.SteerAwayProximity = 0.30f;
     Utility.SteerRetreatWeight = 0.25f;
     Utility.SteerProximityBase = 0.25f;
+    Utility.StruckReactionDelay = 0.05f;
+    Utility.SightReactionDelay = 0.12f;
+    Utility.InitialRoamDelayMin = 1.0f;
+    Utility.InitialRoamDelayMax = 4.0f;
 
     FMythicArmedResponseTuning &ArmedResponse = Encounter.ArmedResponse;
     // A tenfold gap in power reads as about one and a half times the strength.

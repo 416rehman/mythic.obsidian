@@ -58,6 +58,7 @@ void FMythicWorldSimThread::Setup(
     const auto *Simulation = GetDefault<UMythicWorldSimulationSettings>();
     MaxPopulationCommandsPerTick = FMath::Max(1, Simulation->MaxPopulationCommandsPerTick);
     FamineFoodThreshold = Simulation->FamineFoodThreshold;
+    EconomyTuning = Simulation->Economy;
     ArmedRoles = Simulation->ArmedRoles;
     KillPopulationLoss = Settings ? FMath::Max(0, Settings->KillPopulationLoss) : 0;
     KillMilitaryArmsLoss = Settings ? FMath::Max(0.f, Settings->KillMilitaryArmsLoss) : 0.f;
@@ -399,7 +400,7 @@ void FMythicWorldSimThread::TickEconomy() {
 
     const int32 FactionCount = FactionDB->GetRegisteredCount();
     const float RefCells = static_cast<float>(Settings->ReferenceCellCount);
-    constexpr float Epsilon = 0.001f;
+    const float Epsilon = FMath::Max(UE_SMALL_NUMBER, EconomyTuning.SupplyFloor);
 
     for (int32 i = 0; i < FactionCount; ++i) {
         FMythicFactionData *F = FactionDB->GetFactionMutableByIndex(i);
@@ -429,7 +430,7 @@ void FMythicWorldSimThread::TickEconomy() {
 
         if (F->MilitaryStrength > Settings->ContractMilitaryThreshold &&
             F->Population < Settings->ContractPopulationCeiling) {
-            NewSupply.Wealth += F->MilitaryStrength * Settings->TaxRate * 10.0f;
+            NewSupply.Wealth += F->MilitaryStrength * Settings->TaxRate * EconomyTuning.ContractWealthMultiplier;
         }
 
         const bool bIsRaider = F->Ideology.Theft > Settings->RaidIdeologyThreshold ||
@@ -443,8 +444,8 @@ void FMythicWorldSimThread::TickEconomy() {
                 NearbyTradeVolume += TradeVolume[i * MaxFactions + j];
             }
             const float RaidGain = NearbyTradeVolume * Settings->RaidFraction;
-            NewSupply.Wealth += RaidGain * 0.7f;
-            NewSupply.Materials += RaidGain * 0.3f;
+            NewSupply.Wealth += RaidGain * EconomyTuning.RaidWealthShare;
+            NewSupply.Materials += RaidGain * EconomyTuning.RaidMaterialsShare;
         }
 
         const float ArmsProducible = FMath::Min(
@@ -478,13 +479,13 @@ void FMythicWorldSimThread::TickEconomy() {
         const float ArmsReserve = FMath::Max(F->Reserves.Arms, 0.0f);
         const float WealthForMil = FMath::Max(F->Reserves.Wealth, 0.0f);
         F->MilitaryStrength = FMath::Clamp(
-            (ArmsReserve * 0.6f + WealthForMil * 0.4f) / FMath::Max(Settings->MaxReserve, 1.0f),
+            (ArmsReserve * EconomyTuning.MilitaryArmsWeight + WealthForMil * EconomyTuning.MilitaryWealthWeight) / FMath::Max(Settings->MaxReserve, 1.0f),
             0.0f, 1.0f
             );
     }
 
     for (int32 k = 0; k < TradeVolume.Num(); ++k) {
-        TradeVolume[k] *= 0.95f;
+        TradeVolume[k] *= EconomyTuning.TradeVolumeDecay;
     }
 
     for (int32 i = 0; i < FactionCount; ++i) {
@@ -511,9 +512,9 @@ void FMythicWorldSimThread::TickEconomy() {
             }
 
             float RelMod = 1.0f;
-            if (Rel == EMythicFactionRelation::Allied) { RelMod = 0.7f; }
+            if (Rel == EMythicFactionRelation::Allied) { RelMod = EconomyTuning.AlliedTradePriceModifier; }
             else
-                if (Rel == EMythicFactionRelation::Friendly) { RelMod = 0.85f; }
+                if (Rel == EMythicFactionRelation::Friendly) { RelMod = EconomyTuning.FriendlyTradePriceModifier; }
 
             for (int32 r = 0; r < ResourceTypeCount; ++r) {
                 const EMythicResourceType Type = static_cast<EMythicResourceType>(r);
@@ -523,7 +524,7 @@ void FMythicWorldSimThread::TickEconomy() {
                 const float DeficitA = Settings->TradeDeficitThreshold - A->Reserves.GetResource(Type);
 
                 if (SurplusA > 0.0f && DeficitB > 0.0f) {
-                    const float TradeAmount = FMath::Min(SurplusA, DeficitB) * 0.5f;
+                    const float TradeAmount = FMath::Min(SurplusA, DeficitB) * EconomyTuning.TradeTransferFraction;
                     A->Reserves.GetResourceMutable(Type) -= TradeAmount;
                     B->Reserves.GetResourceMutable(Type) += TradeAmount;
                     const float Cost = TradeAmount * A->Prices.GetResource(Type) * RelMod;
@@ -534,7 +535,7 @@ void FMythicWorldSimThread::TickEconomy() {
                 }
 
                 if (SurplusB > 0.0f && DeficitA > 0.0f) {
-                    const float TradeAmount = FMath::Min(SurplusB, DeficitA) * 0.5f;
+                    const float TradeAmount = FMath::Min(SurplusB, DeficitA) * EconomyTuning.TradeTransferFraction;
                     B->Reserves.GetResourceMutable(Type) -= TradeAmount;
                     A->Reserves.GetResourceMutable(Type) += TradeAmount;
                     const float Cost = TradeAmount * B->Prices.GetResource(Type) * RelMod;
@@ -798,11 +799,14 @@ void FMythicWorldSimThread::TickTerritoryPropagation() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_Territory);
 
     if (TerritoryGrid) {
-        TerritoryGrid->PropagateInfluence();
+        {
+            TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_Territory_Propagate);
+            TerritoryGrid->PropagateInfluence();
+        }
 
         if (FactionDB) {
-            TArray<int32> CellCounts;
-            TerritoryGrid->GetWriteCellCounts(CellCounts);
+            TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_Territory_SyncCounts);
+            const TConstArrayView<int32> CellCounts = TerritoryGrid->GetWriteCellCountsView();
             const int32 FactionCount = FactionDB->GetRegisteredCount();
             for (int32 i = 0; i < FactionCount && i < CellCounts.Num(); ++i) {
                 if (FMythicFactionData *F = FactionDB->GetFactionMutableByIndex(i)) {

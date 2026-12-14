@@ -31,6 +31,10 @@ struct MYTHIC_API FMythicSpoorConfig {
     /** ANTI-LITTER: hard cap on live spoor nodes per pressure cell-cluster region. Reads at the cap reveal nothing new. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Spoor", meta = (ClampMin = "1"))
     int32 MaxNodesPerRegion = 12;
+
+    /** Search radius in centimetres around an active spoor node or hunt start used when enforcing MaxNodesPerRegion, at least 100 cm. Raise to space trails farther apart across the world or lower to allow denser regional trails. Read by AMythicSpoorTrail and UMythicApexHuntSubsystem. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Spoor", meta = (ClampMin = "100.0", Units = "cm"))
+    float RegionCheckRadiusCm = 15000.0f;
 };
 
 struct FMythicSpoorRules {

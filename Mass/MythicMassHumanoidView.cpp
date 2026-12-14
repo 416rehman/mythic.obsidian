@@ -40,10 +40,6 @@ TRACE_DECLARE_INT_COUNTER(MythicHumanoidResting, TEXT("Mythic/MassHumanoids/Reta
 TRACE_DECLARE_INT_COUNTER(MythicHumanoidRows, TEXT("Mythic/MassHumanoids/OwnerOnlyRows"));
 
 namespace {
-constexpr float SampleInterval = .25f;
-constexpr double HeartbeatSeconds = 2.;
-constexpr double LeaseSeconds = 4.5;
-constexpr double TeleportDistance = 800.;
 
 bool CanReplaceBody(const AMythicNPCCharacter& Body) {
     const auto* AI = Cast<AMythicAIController>(Body.GetController());
@@ -209,9 +205,10 @@ void UMythicMassHumanoidView::SubmitRendered(TConstArrayView<FMythicMassHumanoid
     const auto* PC = Cast<APlayerController>(GetOwner());
     if (!PC || !PC->IsLocalController() || !UMythicPopulationSettings::Get().AcceptsViewRows(Rendered.Num())) return;
     const double Now = GetWorld()->GetTimeSeconds();
+    const FMythicModularPresentationTuning& Tuning = UMythicPopulationSettings::Get().ModularPresentation;
     if (!bResendRendered && LastSubmitted.Num() == Rendered.Num() && Algo::Compare(LastSubmitted, Rendered)) {
-        if (Rendered.IsEmpty() || Now - LastSubmitTime < HeartbeatSeconds) return;
-        if (Now - LastSubmitTime < LeaseSeconds) {
+        if (Rendered.IsEmpty() || Now - LastSubmitTime < Tuning.HeartbeatSeconds) return;
+        if (Now - LastSubmitTime < Tuning.LeaseSeconds) {
             LastSubmitTime = Now;
             ServerRenewRendered();
             return;
@@ -238,7 +235,7 @@ void UMythicMassHumanoidView::ServerSubmitRendered_Implementation(const TArray<F
         }
     }
     for (const auto& Pair : Previous) WakeBody(*GetWorld(), Pair.Key);
-    LeaseUntil = GetWorld()->GetTimeSeconds() + LeaseSeconds;
+    LeaseUntil = GetWorld()->GetTimeSeconds() + UMythicPopulationSettings::Get().ModularPresentation.LeaseSeconds;
 }
 
 void UMythicMassHumanoidView::ServerRenewRendered_Implementation() {
@@ -247,7 +244,7 @@ void UMythicMassHumanoidView::ServerRenewRendered_Implementation() {
         ClientRequestRendered();
         return;
     }
-    LeaseUntil = Now + LeaseSeconds;
+    LeaseUntil = Now + UMythicPopulationSettings::Get().ModularPresentation.LeaseSeconds;
 }
 
 void UMythicMassHumanoidView::ClientRequestRendered_Implementation() {
@@ -285,7 +282,7 @@ bool UMythicMassHumanoidView::ShouldSuppress(const AMythicNPCCharacter& Body, co
     const auto* Appearance = Body.GetAmbientAppearanceRenderer();
     if (!Row.bEmbodied || Row.bNeedsBody || !Appearance || RangeSq < Policy.ExitSquared
         || RangeSq > Policy.MaxSquared
-        || FVector::DistSquaredXY(Body.GetActorLocation(), Row.Location) > FMath::Square(TeleportDistance)
+        || FVector::DistSquaredXY(Body.GetActorLocation(), Row.Location) > FMath::Square(UMythicPopulationSettings::Get().ModularPresentation.TeleportDistanceCm)
         || Row.Outfit.Incarnation != Appearance->GetPublicState().Incarnation || Row.Outfit.Revision != Appearance->GetPublicState().Revision) return false;
     return CanReplaceBody(Body);
 }
@@ -294,7 +291,7 @@ void UMythicMassHumanoidView::LinkReplacement(const FMythicEntityPresentationIns
     const int32* Index = RowIndices.Find(Previous);
     if (!Index) return;
     auto& Row = Humanoids.Items[*Index];
-    if (IsConfirmed(Previous)) PendingMappings.Add(Replacement, {Previous, GetWorld()->GetTimeSeconds() + LeaseSeconds});
+    if (IsConfirmed(Previous)) PendingMappings.Add(Replacement, {Previous, GetWorld()->GetTimeSeconds() + UMythicPopulationSettings::Get().ModularPresentation.LeaseSeconds});
     Row.ReplacementInstance = Replacement;
     Row.bNeedsBody = true;
     Humanoids.MarkItemDirty(Row);
@@ -366,6 +363,7 @@ void UMythicMassHumanoidInterestSubsystem::Initialize(FSubsystemCollectionBase& 
 void UMythicMassHumanoidInterestSubsystem::OnWorldBeginPlay(UWorld& World) {
     Super::OnWorldBeginPlay(World);
     if (World.GetNetMode() != NM_Client) {
+        const float SampleInterval = UMythicPopulationSettings::Get().ModularPresentation.RefreshIntervalSeconds;
         World.GetTimerManager().SetTimer(RefreshTimer, this, &ThisClass::Refresh, SampleInterval, true);
     }
 }
@@ -512,7 +510,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                 continue;
             }
             const uint16 Speed = static_cast<uint16>(FMath::Clamp(FMath::RoundToInt32(Body->GetVelocity().Size2D()), 0, 65535));
-            if (Entry.bSampled && FVector::DistSquared(Sample.Location, Transform.GetLocation()) > FMath::Square(TeleportDistance)) {
+            if (Entry.bSampled && FVector::DistSquared(Sample.Location, Transform.GetLocation()) > FMath::Square(UMythicPopulationSettings::Get().ModularPresentation.TeleportDistanceCm)) {
                 Sample.MotionEpoch = NextMotionEpoch++;
                 Sample.LastBraceServerTime = -1.f;
                 Entry.RegisteredAt = Now;
@@ -564,6 +562,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                 }
                 const double DistSq = FVector::DistSquared(Observer, Sample.Location);
                 if (Sample.ReplacementInstance.IsValid()) {
+                    const double LeaseSeconds = UMythicPopulationSettings::Get().ModularPresentation.LeaseSeconds;
                     if (DistSq <= Policy.MaxSquared && View->RowIndices.Contains(Sample.Instance) && !View->IsConfirmed(Sample.ReplacementInstance)
                         && (View->IsConfirmed(Sample.Instance) || Now - Pair.Value.ReplacementStarted < LeaseSeconds)) {
                         Ranked.Add({&Sample, DistSq, true});

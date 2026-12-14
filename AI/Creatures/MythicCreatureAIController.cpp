@@ -9,7 +9,7 @@
 #include "Perception/AIPerceptionComponent.h"
 #include "Perception/AISenseConfig_Sight.h"
 #include "Perception/AISense_Damage.h"
-#include "TimerManager.h"
+#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -169,18 +169,18 @@ void AMythicCreatureAIController::OnPossess(APawn *InPawn) {
     if (!HasAuthority() || !Creature) {
         return;
     }
-    GetWorldTimerManager().ClearTimer(IdleTimerHandle);
-    RoamOrigin = Creature->GetActorLocation();
-    NextRoamAt = GetWorld()->GetTimeSeconds() + FMath::FRandRange(1.0f, 4.0f);
-    OrientForMovement(*Creature);
     const FMythicEntityId Id = GetTargetEntityId(Creature);
     BehaviorRandom.Initialize(Id.IsValid() ? GetTypeHash(Id) : GetUniqueID());
     const FMythicEncounterUtilityTuning &Rules = MythicEncounter::GetTuning().Utility;
+    RoamOrigin = Creature->GetActorLocation();
+    const float RoamMax = FMath::Max(Rules.InitialRoamDelayMin, Rules.InitialRoamDelayMax);
+    NextRoamAt = GetWorld()->GetTimeSeconds() + BehaviorRandom.FRandRange(Rules.InitialRoamDelayMin, RoamMax);
+    OrientForMovement(*Creature);
     ScheduleBehavior(BehaviorRandom.FRandRange(Rules.FirstAwarenessDelay, Rules.AwarenessInterval));
 }
 
 void AMythicCreatureAIController::OnUnPossess() {
-    GetWorldTimerManager().ClearTimer(BehaviorTimer);
+    UnregisterScheduledDecisionBehavior();
     if (auto *Creature = Cast<AMythicCreatureCharacter>(GetPawn())) {
         CommitBehavior(*Creature, EMythicEncounterMode::Idle, nullptr, 0.0f);
         OrientForMovement(*Creature);
@@ -203,18 +203,12 @@ void AMythicCreatureAIController::OnUnPossess() {
 }
 
 void AMythicCreatureAIController::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(BehaviorTimer);
-    }
+    UnregisterScheduledDecisionBehavior();
     Super::EndPlay(EndPlayReason);
 }
 
 void AMythicCreatureAIController::ScheduleBehavior(float Delay) {
-    FTimerManager &Timers = GetWorldTimerManager();
-    const float Remaining = Timers.GetTimerRemaining(BehaviorTimer);
-    if (Remaining < 0.0f || Remaining > Delay) {
-        Timers.SetTimer(BehaviorTimer, this, &ThisClass::EvaluateBehavior, Delay);
-    }
+    ScheduleDecisionBehavior(Delay);
 }
 
 void AMythicCreatureAIController::ReleasePlayerTarget(APawn &Player) {
@@ -240,16 +234,17 @@ void AMythicCreatureAIController::ReleasePlayerTarget(APawn &Player) {
 
 void AMythicCreatureAIController::HandlePerceivedActor(AActor &Actor, const FAIStimulus &Stimulus) {
     APawn *Perceived = GetTargetPawn(&Actor);
+    const FMythicEncounterTuning &Tuning = MythicEncounter::GetTuning();
     if (Perceived && Stimulus.WasSuccessfullySensed() && Stimulus.Type == UAISense::GetSenseID<UAISense_Damage>()) {
         RecentAggressor = Perceived;
         RecentAggressorId = GetTargetEntityId(Perceived);
         RecentAggressorLocation = Perceived->GetActorLocation();
-        AggressorUntil = GetWorld()->GetTimeSeconds() + MythicEncounter::GetTuning().Assessment.StruckMemorySeconds;
-        ScheduleBehavior(0.05f);
+        AggressorUntil = GetWorld()->GetTimeSeconds() + Tuning.Assessment.StruckMemorySeconds;
+        ScheduleBehavior(Tuning.Utility.StruckReactionDelay);
         return;
     }
     if (&Actor == BehaviorTarget.Get() || (Stimulus.WasSuccessfullySensed() && GetAvailableTargetPresentation(Perceived))) {
-        ScheduleBehavior(0.12f);
+        ScheduleBehavior(Tuning.Utility.SightReactionDelay);
     }
 }
 
@@ -258,11 +253,12 @@ void AMythicCreatureAIController::ForceEngageTarget(AActor *Target) {
     if (!HasAuthority() || bEncounterCombatEnded || TargetPawn == GetPawn() || !GetAvailableTargetPresentation(TargetPawn)) {
         return;
     }
+    const FMythicEncounterUtilityTuning &Rules = MythicEncounter::GetTuning().Utility;
     OrderedTarget = TargetPawn;
     OrderedTargetId = GetTargetEntityId(TargetPawn);
     OrderLocation = TargetPawn->GetActorLocation();
-    OrderUntil = GetWorld()->GetTimeSeconds() + MythicEncounter::GetTuning().Utility.OrderMemorySeconds;
-    ScheduleBehavior(0.05f);
+    OrderUntil = GetWorld()->GetTimeSeconds() + Rules.OrderMemorySeconds;
+    ScheduleBehavior(Rules.StruckReactionDelay);
 }
 
 void AMythicCreatureAIController::EvaluateBehavior() {
@@ -273,8 +269,7 @@ void AMythicCreatureAIController::EvaluateBehavior() {
     }
     const FMythicEncounterTuning &Tuning = MythicEncounter::GetTuning();
     const FMythicEncounterUtilityTuning &Rules = Tuning.Utility;
-    // The firing timer reports 0 remaining, so ScheduleBehavior would keep it and schedule nothing.
-    GetWorldTimerManager().ClearTimer(BehaviorTimer);
+    UnregisterScheduledDecisionBehavior();
     ScheduleBehavior(Rules.AwarenessInterval + BehaviorRandom.FRandRange(-Rules.AwarenessJitter, Rules.AwarenessJitter));
     if (Creature->IsHidden() || !Creature->GetActorEnableCollision() || Creature->IsConfined()) {
         const auto Mode = Creature->IsConfined() ? EMythicEncounterMode::Confined : EMythicEncounterMode::Idle;

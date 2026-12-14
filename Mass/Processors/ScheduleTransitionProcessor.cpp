@@ -8,6 +8,7 @@
 #include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/MythicMassHumanoidView.h"
+#include "Mass/MythicPopulationCensusSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -111,6 +112,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
     const auto* Grid = LWS->GetTerritoryGrid();
     const auto* Party = World->GetSubsystem<UMythicPartySubsystem>();
     auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
+    auto* Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
     FMassMovementParameters Walk;
     Walk.DefaultDesiredSpeed = Settings->ResidentWalkSpeed;
     Walk.DefaultDesiredSpeedVariance = Settings->ResidentWalkSpeedVariance;
@@ -159,6 +161,9 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
                 Identity.Cell = Next;
                 Identity.bHasSpawnOverride = false;
                 SignificanceView[i].bDirty = true;
+                if (Census) {
+                    Census->NotifyEntityMoved(Entity, Next);
+                }
                 Registry->UpdateResidentCell(Identity.EntityId, Next);
                 if (Interest) {
                     Interest->Forget(Entity);

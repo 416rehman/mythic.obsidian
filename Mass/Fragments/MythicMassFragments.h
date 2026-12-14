@@ -23,20 +23,22 @@ USTRUCT()
 struct MYTHIC_API FMythicIdentityFragment : public FMassFragment {
     GENERATED_BODY()
 
+    FVector SpawnOverridePos = FVector::ZeroVector;
+
     /** Private persistent identity allocated once by the authority LivingWorld identity registry. */
     FMythicEntityId EntityId;
-
-    FMythicFactionId Faction;
-
-    FMythicFactionId TrueFaction;
-
-    FMythicCellCoord Cell;
 
     FGameplayTag KindTag;
     FGameplayTag RoleTag;
 
+    FMythicCellCoord Cell;
+
     /** Deterministic input for generated name, appearance, schedule, and demographic rolls; never a person key. */
     uint32 NameSeed = 0;
+
+    FMythicFactionId Faction;
+
+    FMythicFactionId TrueFaction;
 
     uint8 VisualArchetype = 0;
 
@@ -45,8 +47,6 @@ struct MYTHIC_API FMythicIdentityFragment : public FMassFragment {
     uint8 VisibilityGroup = 0;
 
     uint8 ActionCategory = 0;
-
-    FVector SpawnOverridePos = FVector::ZeroVector;
 
     bool bHasSpawnOverride = false;
 

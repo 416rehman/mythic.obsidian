@@ -184,6 +184,72 @@ struct FMythicEngagementLimits {
     int32 Flank = 0;
 };
 
+/** Pressure accumulation, venting, mob rally, and despair hysteresis rules for witness processing. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicPressureTuning {
+    GENERATED_BODY()
+
+    /** Fraction of DespairThreshold below which total pressure must fall before a despaired NPC recovers, from zero to one. Lower widens hysteresis so despaired NPCs stay broken longer. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float DespairRecoveryFraction = 0.f;
+
+    /** Base severity multiplier applied to witnessed Disapprove events before channel routing, zero or more. Raise to make minor offenses push NPCs faster. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
+    float DisapproveSeverityScale = 0.f;
+
+    /** Base severity multiplier applied to witnessed Condemn events before channel routing, zero or more. Raise to heighten pressure spikes from condemned acts. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
+    float CondemnSeverityScale = 0.f;
+
+    /** Base severity multiplier applied to witnessed Hostile events before channel routing, zero or more. Raise to amplify pressure from hostile actions. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
+    float HostileSeverityScale = 0.f;
+
+    /** Share of Combat severity added to Wrath alongside full Threat gain, zero or more. Raise to provoke angry retaliation from combat witnesses. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
+    float CombatWrathScale = 0.f;
+
+    /** Multiplier on Death severity added to Grief, zero or more. Raise to deepen bereavement pressure when nearby deaths are witnessed. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
+    float DeathGriefScale = 0.f;
+
+    /** Multiplier on Magic severity added to Threat, zero or more. Raise to make NPCs more fearful of witnessed sorcery. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
+    float MagicThreatScale = 0.f;
+
+    /** Multiplier on Environment severity added to Threat, zero or more. Raise to make hazards drive stronger flight or alarm. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
+    float EnvironmentThreatScale = 0.f;
+
+    /** Fallback multiplier on uncategorized event severity added to Threat, zero or more. Raise to heighten reactions to miscellaneous alarms. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
+    float DefaultThreatScale = 0.f;
+
+    /** Fraction of peak pressure broadcast as Injustice boost to same-faction neighbors when Enforce venting triggers, zero or more. Raise to rally guards farther and harder. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
+    float GuardAssistShare = 0.f;
+
+    /** Fraction of peak pressure broadcast as Threat contagion to nearby NPCs when Flee venting triggers, zero or more. Raise to spread panic through crowds. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
+    float FleeContagionShare = 0.f;
+
+    /** Fraction of the peak pressure channel retained after venting triggers, from zero to one. Lower drains vented emotion faster. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float PostVentRetainFraction = 0.f;
+
+    /** Flat Wrath pressure added per frame to fighters attacking a shared target at or above MobFormationThreshold, zero or more. Raise to embolden mob attacks. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
+    float MobWrathBoost = 0.f;
+
+    /** Fraction of Threat retained when rallying in a mob at or above MobFormationThreshold, from zero to one. Lower calms fear faster inside a crowd. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float MobThreatRetainFraction = 0.f;
+
+    /** Maximum deferred neighbor pressure boost writes applied per frame across hydrated entities, at least one. Raise to propagate large riots faster or lower to bound tick work. Read by UMythicPressureProcessor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "1"))
+    int32 MaxDeferredBoostsPerFrame = 0;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Decision"))
 class MYTHIC_API UMythicDecisionSettings : public UDeveloperSettings {
     GENERATED_BODY()
@@ -281,6 +347,10 @@ public:
     /** Fraction of flight score kept when protecting a close contact, from 0 to 1. Raise to favour escape or lower to favour protection. */
     UPROPERTY(Config, EditAnywhere, Category = "Flight", meta = (ClampMin = "0", ClampMax = "1"))
     float ProtectFlightScale;
+
+    /** Emotional pressure accumulation, venting contagion, mob rally, and despair hysteresis rules read by witness pressure processing. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Pressure")
+    FMythicPressureTuning Pressure;
 
     virtual FName GetCategoryName() const override { return FName("Game"); }
 };

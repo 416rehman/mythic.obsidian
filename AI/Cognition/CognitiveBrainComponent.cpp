@@ -210,6 +210,20 @@ void UMythicCognitiveBrainSubsystem::OnWorldEndPlay(UWorld &World) {
         }
     }
     Slots.Reset();
+    for (const FIdleControllerSlot &Entry : IdleControllers) {
+        if (AMythicAIController *Controller = Entry.Controller.Get()) {
+            Controller->IdleDecisionSlot = INDEX_NONE;
+        }
+    }
+    IdleControllers.Reset();
+    EarliestIdle = 0.0;
+    for (const FScheduledControllerSlot &Entry : ScheduledControllers) {
+        if (AMythicAIController *Controller = Entry.Controller.Get()) {
+            Controller->BehaviorDecisionSlot = INDEX_NONE;
+        }
+    }
+    ScheduledControllers.Reset();
+    EarliestScheduled = 0.0;
     Super::OnWorldEndPlay(World);
 }
 
@@ -318,14 +332,165 @@ void UMythicCognitiveBrainSubsystem::Remove(int32 Index) {
     }
 }
 
+void UMythicCognitiveBrainSubsystem::RemoveIdleControllerSlot(int32 Index) {
+    if (!IdleControllers.IsValidIndex(Index)) {
+        return;
+    }
+    if (AMythicAIController *Controller = IdleControllers[Index].Controller.Get()) {
+        Controller->IdleDecisionSlot = INDEX_NONE;
+    }
+    IdleControllers.RemoveAtSwap(Index, 1, EAllowShrinking::No);
+    if (IdleControllers.IsValidIndex(Index)) {
+        if (AMythicAIController *Moved = IdleControllers[Index].Controller.Get()) {
+            Moved->IdleDecisionSlot = Index;
+        }
+    }
+}
+
+void UMythicCognitiveBrainSubsystem::RemoveScheduledControllerSlot(int32 Index) {
+    if (!ScheduledControllers.IsValidIndex(Index)) {
+        return;
+    }
+    if (AMythicAIController *Controller = ScheduledControllers[Index].Controller.Get()) {
+        Controller->BehaviorDecisionSlot = INDEX_NONE;
+    }
+    ScheduledControllers.RemoveAtSwap(Index, 1, EAllowShrinking::No);
+    if (ScheduledControllers.IsValidIndex(Index)) {
+        if (AMythicAIController *Moved = ScheduledControllers[Index].Controller.Get()) {
+            Moved->BehaviorDecisionSlot = Index;
+        }
+    }
+}
+
+void UMythicCognitiveBrainSubsystem::RegisterIdleController(AMythicAIController &Controller, float Interval) {
+    check(IsInGameThread());
+    UWorld *World = GetWorld();
+    if (!World || World->GetNetMode() == NM_Client || Interval <= 0.0f) {
+        return;
+    }
+    const double Next = World->GetTimeSeconds() + Interval;
+    if (IdleControllers.IsValidIndex(Controller.IdleDecisionSlot) && IdleControllers[Controller.IdleDecisionSlot].Controller.Get() == &Controller) {
+        FIdleControllerSlot &Existing = IdleControllers[Controller.IdleDecisionSlot];
+        Existing.Interval = Interval;
+        Existing.Next = Next;
+        EarliestIdle = FMath::Min(EarliestIdle, Next);
+        return;
+    }
+    EarliestIdle = IdleControllers.IsEmpty() ? Next : FMath::Min(EarliestIdle, Next);
+    Controller.IdleDecisionSlot = IdleControllers.Add({&Controller, Next, Interval});
+}
+
+void UMythicCognitiveBrainSubsystem::UnregisterIdleController(AMythicAIController &Controller) {
+    check(IsInGameThread());
+    const int32 Index = Controller.IdleDecisionSlot;
+    if (IdleControllers.IsValidIndex(Index) && IdleControllers[Index].Controller.Get() == &Controller) {
+        RemoveIdleControllerSlot(Index);
+        return;
+    }
+    Controller.IdleDecisionSlot = INDEX_NONE;
+}
+
+void UMythicCognitiveBrainSubsystem::ScheduleControllerBehavior(AMythicAIController &Controller, float Delay) {
+    check(IsInGameThread());
+    UWorld *World = GetWorld();
+    if (!World || World->GetNetMode() == NM_Client) {
+        return;
+    }
+    const double Candidate = World->GetTimeSeconds() + FMath::Max(0.0, static_cast<double>(Delay));
+    if (ScheduledControllers.IsValidIndex(Controller.BehaviorDecisionSlot) && ScheduledControllers[Controller.BehaviorDecisionSlot].Controller.Get() == &Controller) {
+        FScheduledControllerSlot &Existing = ScheduledControllers[Controller.BehaviorDecisionSlot];
+        if (Existing.Next > Candidate) {
+            Existing.Next = Candidate;
+            EarliestScheduled = FMath::Min(EarliestScheduled, Candidate);
+        }
+        return;
+    }
+    EarliestScheduled = ScheduledControllers.IsEmpty() ? Candidate : FMath::Min(EarliestScheduled, Candidate);
+    Controller.BehaviorDecisionSlot = ScheduledControllers.Add({&Controller, Candidate});
+}
+
+void UMythicCognitiveBrainSubsystem::UnregisterScheduledController(AMythicAIController &Controller) {
+    check(IsInGameThread());
+    const int32 Index = Controller.BehaviorDecisionSlot;
+    if (ScheduledControllers.IsValidIndex(Index) && ScheduledControllers[Index].Controller.Get() == &Controller) {
+        RemoveScheduledControllerSlot(Index);
+        return;
+    }
+    Controller.BehaviorDecisionSlot = INDEX_NONE;
+}
+
+void UMythicCognitiveBrainSubsystem::RunDueControllers(UWorld &World) {
+    if (World.GetNetMode() == NM_Client || World.IsPaused()) {
+        return;
+    }
+    if (IdleControllers.IsEmpty() && ScheduledControllers.IsEmpty()) {
+        return;
+    }
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicDecision_Controllers);
+    const double Now = World.GetTimeSeconds();
+
+    if (!IdleControllers.IsEmpty() && Now >= EarliestIdle) {
+        TArray<TWeakObjectPtr<AMythicAIController>, TInlineAllocator<64>> DueIdle;
+        double NextEarliest = MAX_dbl;
+        for (int32 i = IdleControllers.Num() - 1; i >= 0; --i) {
+            FIdleControllerSlot &Entry = IdleControllers[i];
+            AMythicAIController *Controller = Entry.Controller.Get();
+            if (!IsValid(Controller) || Entry.Interval <= 0.0f) {
+                RemoveIdleControllerSlot(i);
+                continue;
+            }
+            if (Entry.Next <= Now) {
+                DueIdle.Add(Controller);
+                Entry.Next = Now + Entry.Interval;
+            }
+            NextEarliest = FMath::Min(NextEarliest, Entry.Next);
+        }
+        EarliestIdle = IdleControllers.IsEmpty() ? 0.0 : NextEarliest;
+        for (const TWeakObjectPtr<AMythicAIController> &WeakController : DueIdle) {
+            if (AMythicAIController *Controller = WeakController.Get()) {
+                Controller->TickIdleBehavior();
+            }
+        }
+    }
+
+    if (!ScheduledControllers.IsEmpty() && Now >= EarliestScheduled) {
+        TArray<TWeakObjectPtr<AMythicAIController>, TInlineAllocator<64>> DueScheduled;
+        double NextEarliest = MAX_dbl;
+        for (int32 i = ScheduledControllers.Num() - 1; i >= 0; --i) {
+            FScheduledControllerSlot &Entry = ScheduledControllers[i];
+            AMythicAIController *Controller = Entry.Controller.Get();
+            if (!IsValid(Controller)) {
+                RemoveScheduledControllerSlot(i);
+                continue;
+            }
+            if (Entry.Next <= Now) {
+                DueScheduled.Add(Controller);
+                RemoveScheduledControllerSlot(i);
+                continue;
+            }
+            NextEarliest = FMath::Min(NextEarliest, Entry.Next);
+        }
+        EarliestScheduled = ScheduledControllers.IsEmpty() ? 0.0 : NextEarliest;
+        for (const TWeakObjectPtr<AMythicAIController> &WeakController : DueScheduled) {
+            if (AMythicAIController *Controller = WeakController.Get()) {
+                Controller->RunScheduledBehavior();
+            }
+        }
+    }
+}
+
 void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     check(IsInGameThread());
+    UWorld *World = GetWorld();
+    if (!World || World->GetNetMode() == NM_Client) {
+        return;
+    }
+    RunDueControllers(*World);
     if (Slots.IsEmpty()) {
         return;
     }
-    UWorld *World = GetWorld();
     const auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
-    if (!Clock || Clock->IsPaused() || World->GetNetMode() == NM_Client) {
+    if (!Clock || Clock->IsPaused()) {
         return;
     }
     const double Now = Clock->GetWorldTime();

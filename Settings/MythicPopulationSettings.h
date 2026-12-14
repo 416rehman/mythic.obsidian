@@ -67,6 +67,127 @@ struct FMythicPopulationView {
     }
 };
 
+/** Timing, batching and locomotion blending parameters for modular Mass crowd presentation. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicModularPresentationTuning {
+    GENERATED_BODY()
+
+    /** Seconds between viewer interest refreshes and Mass presentation passes, above zero. Lower to track fast movement sooner or raise to cut tick overhead. Affects UMythicMassHumanoidInterestSubsystem and Mass presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.01", Units = "s"))
+    float RefreshIntervalSeconds = 0.f;
+
+    /** Seconds a client waits before renewing an unchanged visible acknowledgement heartbeat, above zero. Raise to send fewer server RPCs or lower to tighten idle validation. Read by UMythicMassHumanoidView on owning clients. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.1", Units = "s"))
+    double HeartbeatSeconds = 0.;
+
+    /** Seconds the server keeps a client visibility acknowledgement lease alive without renewal, at least HeartbeatSeconds. Raising tolerates hitching connections longer; lowering restores real bodies faster on drop. Read by UMythicMassHumanoidView. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.1", Units = "s"))
+    double LeaseSeconds = 0.;
+
+    /** Planar distance in centimetres beyond which a replicated movement or body-to-proxy drift counts as a teleport, above zero. Raising allows noisier smoothing; lowering forces immediate snaps. Read by UMythicMassHumanoidView. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1.0", Units = "cm"))
+    double TeleportDistanceCm = 0.;
+
+    /** Maximum modular mesh asset load requests started per presentation refresh, at least one. Raise to populate new outfits faster or lower to bound streaming spikes. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1"))
+    int32 MaxPartLoadsPerRefresh = 0;
+
+    /** Maximum newly admitted modular Mass presentation batches created per refresh, at least one. Raise to reveal dense crowds faster or lower to smooth draw-batch creation cost. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1"))
+    int32 MaxNewBatchesPerRefresh = 0;
+
+    /** Window size of overflow candidates inspected past the visible cap per refresh, at least one. Raise to swap queued candidates sooner or lower to cap per-frame work. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1"))
+    int32 MaxCandidateAttempts = 0;
+
+    /** Sampling interval in seconds for Mass trajectory stride prediction, above zero. Lower for finer path prediction or raise to thin trajectory samples. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.01", Units = "s"))
+    float StridePredictionSeconds = 0.f;
+
+    /** Duration in seconds to cross-fade skeletal poses when swapping between real body and Mass proxy, above zero. Raise for softer visual handoffs or lower for tighter pose locking. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.01", Units = "s"))
+    float PoseHandoffSeconds = 0.f;
+
+    /** Maximum seconds to keep an active proxy alive while waiting for a returning body pose match, above zero. Lower to snap faster; raise to preserve smooth return blends under load. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.05", Units = "s"))
+    float MaxBodyReturnSeconds = 0.f;
+
+    /** Minimum vertical settle speed in cm/s while returning pelvis offsets during handoff, above zero. Raise to correct vertical pop quickly or lower for gentler settles. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1.0"))
+    float MinReturnHeightSpeedCmS = 0.f;
+
+    /** Initial playback offset in seconds for landing/hard-stop brace overlays, zero or more. Shift forward to skip windup frames or lower toward zero for full reaction. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0", Units = "s"))
+    float BraceStartSeconds = 0.f;
+
+    /** Total playback duration in seconds before a landing brace overlay ends, above zero. Raise for longer settle reactions or lower to return to locomotion sooner. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.05", Units = "s"))
+    float BraceLengthSeconds = 0.f;
+
+    /** Tail window in seconds over which the brace overlay fades back to zero weight, above zero. Raise for smoother fade-outs or lower for crisper cutoffs. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.01", Units = "s"))
+    float BraceBlendOutSeconds = 0.f;
+
+    /** Speed in cm/s above which Mass proxies blend from idle to locomotion, zero or more. Raise to ignore tiny drift or lower to animate slow creeps. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0"))
+    float IdleSpeedThresholdCmS = 0.f;
+
+    /** Reference movement speed in cm/s mapping to normalized 1.0 locomotion blend-space speed and base play rate, above zero. Adjust to match authored walk/run blend space scale. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1.0"))
+    float BlendSpaceMaxSpeedCmS = 0.f;
+
+    /** Maximum locomotion play-rate multiplier when ground speed exceeds BlendSpaceMaxSpeedCmS, at least 1.0. Raise to avoid foot-sliding on sprints or lower to avoid manic animation speed. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1.0"))
+    float MaxPlayRate = 0.f;
+
+    /** Sequence/blend-space cross-fade time in seconds during steady modular Mass playback, zero or more. Raise to damp frame-to-frame changes or lower for snappy transitions. Read by Mass modular presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0", Units = "s"))
+    float LocomotionBlendSeconds = 0.f;
+
+    bool IsValid() const {
+        return FMath::IsFinite(RefreshIntervalSeconds) && RefreshIntervalSeconds > 0.f
+            && FMath::IsFinite(HeartbeatSeconds) && HeartbeatSeconds > 0.
+            && FMath::IsFinite(LeaseSeconds) && LeaseSeconds > 0.
+            && FMath::IsFinite(TeleportDistanceCm) && TeleportDistanceCm > 0.
+            && MaxPartLoadsPerRefresh > 0 && MaxNewBatchesPerRefresh > 0 && MaxCandidateAttempts > 0
+            && FMath::IsFinite(StridePredictionSeconds) && StridePredictionSeconds > 0.f
+            && FMath::IsFinite(PoseHandoffSeconds) && PoseHandoffSeconds > 0.f
+            && FMath::IsFinite(MaxBodyReturnSeconds) && MaxBodyReturnSeconds > 0.f
+            && FMath::IsFinite(MinReturnHeightSpeedCmS) && MinReturnHeightSpeedCmS > 0.f
+            && FMath::IsFinite(BraceStartSeconds) && BraceStartSeconds >= 0.f
+            && FMath::IsFinite(BraceLengthSeconds) && BraceLengthSeconds > 0.f
+            && FMath::IsFinite(BraceBlendOutSeconds) && BraceBlendOutSeconds > 0.f
+            && FMath::IsFinite(IdleSpeedThresholdCmS) && IdleSpeedThresholdCmS >= 0.f
+            && FMath::IsFinite(BlendSpaceMaxSpeedCmS) && BlendSpaceMaxSpeedCmS > 0.f
+            && FMath::IsFinite(MaxPlayRate) && MaxPlayRate >= 1.f
+            && FMath::IsFinite(LocomotionBlendSeconds) && LocomotionBlendSeconds >= 0.f;
+    }
+};
+
+/** Refresh cadence and asset streaming limits for non-modular species Mass presentation. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicSpeciesPresentationTuning {
+    GENERATED_BODY()
+
+    /** Seconds between server interest sweeps and local Mass presentation refreshes for species proxies, above zero. Lower for more responsive swaps or raise to reduce CPU cost. Read by species Mass presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.01", Units = "s"))
+    float RefreshIntervalSeconds = 0.f;
+
+    /** Cooldown in seconds before retrying a species transform provider asset load after failure or miss, above zero. Raise to reduce repeated async load checks on missing assets. Read by species Mass presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.1", Units = "s"))
+    double ProviderRetrySeconds = 0.;
+
+    /** Maximum species transform provider async loads started during one presentation refresh, at least one. Raise to load varied herds faster or lower to smooth IO spikes. Read by species Mass presentation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1"))
+    int32 MaxProviderRequestsPerRefresh = 0;
+
+    bool IsValid() const {
+        return FMath::IsFinite(RefreshIntervalSeconds) && RefreshIntervalSeconds > 0.f
+            && FMath::IsFinite(ProviderRetrySeconds) && ProviderRetrySeconds > 0.
+            && MaxProviderRequestsPerRefresh > 0;
+    }
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Population"))
 class MYTHIC_API UMythicPopulationSettings : public UDeveloperSettings {
     GENERATED_BODY()
@@ -178,6 +299,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
     int32 RescoresPerPlayer;
 
+    /** Extra retention radius in territory cells added around active observers before an embodied or releasing NPC body is demoted. Raise to prevent border thrashing or lower to reclaim bodies sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0"))
+    float BodyRetentionMarginCells;
+
     static int32 CrowdLimit();
     bool HasValidAdmission() const;
 
@@ -196,6 +321,14 @@ public:
     /** NPC floor queries. Enable continuous checks for immediate stationary updates or disable to save idle sweeps. Player movement is independent. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Movement")
     FMythicAgentFloorConfig NPCFloor;
+
+    /** Timing, streaming budgets, and locomotion blending rules for modular crowd Mass proxies and client acknowledgement views. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FMythicModularPresentationTuning ModularPresentation;
+
+    /** Refresh cadence and asset streaming budgets for species Mass proxies. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FMythicSpeciesPresentationTuning SpeciesPresentation;
 
     FMythicPopulationPreparation Preparation() const {
         return { MinPreparationDistance, PreparationLookaheadSeconds, MaxPreparationDistance };

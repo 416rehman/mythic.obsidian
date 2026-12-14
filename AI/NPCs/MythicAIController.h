@@ -167,9 +167,16 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic AI|Idle")
     float FollowAcceptanceRadius = 250.0f;
 
-    FTimerHandle IdleTimerHandle;
-
-    void TickIdleBehavior();
+    virtual void TickIdleBehavior();
+    virtual bool ShouldRunIdleDispatch() const { return true; }
+    virtual void RunScheduledBehavior() {
+#if WITH_DEV_AUTOMATION_TESTS
+        ++TestScheduledBehaviorCount;
+#endif
+    }
+    void ScheduleDecisionBehavior(float Delay);
+    void UnregisterScheduledDecisionBehavior();
+    void UnregisterIdleBehavior();
 
     bool TickActivityBehavior(class UMythicCognitiveBrainComponent *Brain, class UMythicLivingWorldSubsystem *LW,
                               const class UMythicTerritoryGrid *Grid, FMythicCellCoord LiveCell);
@@ -217,7 +224,15 @@ protected:
 
 private:
     friend class UMythicCognitiveBrainSubsystem;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicUnifiedDecisionSchedulerTest;
+    friend class FMythicScanNearbyMerchantTest;
+    int32 TestIdleDispatchCount = 0;
+    int32 TestScheduledBehaviorCount = 0;
+#endif
     static constexpr int32 MaxEncounterSightPawns = 12;
+    int32 IdleDecisionSlot = INDEX_NONE;
+    int32 BehaviorDecisionSlot = INDEX_NONE;
 
     void BeginHostileResponse(AActor *Target, bool bOrdered);
     void TrackEncounterSight(APawn &Other, bool bSensed);

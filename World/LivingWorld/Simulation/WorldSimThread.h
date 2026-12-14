@@ -7,6 +7,7 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 
 class UMythicFactionDatabase;
 class UMythicTerritoryGrid;
@@ -173,6 +174,7 @@ private:
     };
     TArray<FTradeLatch> TradeLatches;
     float FamineFoodThreshold = 0.f;
+    FMythicEconomyTuning EconomyTuning;
     float DeficitThreshold = 0.f;
     float RearmThreshold = 0.f;
 

@@ -26,29 +26,6 @@ TRACE_DECLARE_INT_COUNTER(MythicWildlifeScheduled, TEXT("Mythic/Creatures/Wildli
 TRACE_DECLARE_INT_COUNTER(MythicLivestockAnchors, TEXT("Mythic/Creatures/LivestockAnchors"));
 TRACE_DECLARE_INT_COUNTER(MythicLivestockScheduled, TEXT("Mythic/Creatures/LivestockScheduled"));
 
-namespace {
-struct FMythicLivestockCount {
-    int32 Count = 0;
-    uint16 PackId = 0;
-};
-
-struct FMythicWildCellPopulation {
-    int32 Count = 0;
-    TArray<FMythicWildSpeciesCount, TInlineAllocator<4>> Species;
-
-    void Add(uint8 SpeciesId) {
-        ++Count;
-        if (FMythicWildSpeciesCount *Entry = Species.FindByPredicate([SpeciesId](const FMythicWildSpeciesCount &Value) {
-                return Value.SpeciesId == SpeciesId;
-            })) {
-            ++Entry->Count;
-        } else {
-            Species.Add({SpeciesId, 1});
-        }
-    }
-};
-}
-
 UMythicCreatureSpawnerProcessor::UMythicCreatureSpawnerProcessor() {
     ProcessingPhase = EMassProcessingPhase::PrePhysics;
     ExecutionFlags = static_cast<uint8>(EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone);
@@ -156,26 +133,8 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         return;
     }
 
-    TMap<FMythicCellCoord, FMythicWildCellPopulation> WildPopulations;
-    TMap<FVector, TMap<uint8, FMythicLivestockCount>> LivestockCounts;
-    ExistingCreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
-        if (ChunkContext.DoesArchetypeHaveTag<FMythicDebugPedTag>()) {
-            return;
-        }
-        const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-        const auto Creatures = ChunkContext.GetFragmentView<FMythicCreatureFragment>();
-        for (int32 i = 0; i < NumEntities; ++i) {
-            const FMythicCreatureFragment &Creature = Creatures[i];
-            if (Creature.IsDomestic()) {
-                FMythicLivestockCount &Stock = LivestockCounts.FindOrAdd(IdentityView[i].SpawnOverridePos).FindOrAdd(Creature.SpeciesId);
-                ++Stock.Count;
-                Stock.PackId = Creature.PackId;
-            } else {
-                WildPopulations.FindOrAdd(IdentityView[i].Cell).Add(Creature.SpeciesId);
-            }
-        }
-    });
+    const UMythicPopulationCensusSubsystem *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
+    TMap<FVector, TMap<uint8, FMythicLivestockCount>> PendingLivestockCounts;
 
     const float SpawnRadius = Settings->CreatureSpawnRadius;
     const float SpawnRadiusSq = FMath::Square(SpawnRadius);
@@ -220,10 +179,17 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         int32 LivestockBudget = PlayerCells.IsEmpty() ? SpawnBudget : FMath::DivideAndRoundUp(SpawnBudget, 2);
         for (int32 Offset = 0; Offset < Anchors.Num() && LivestockBudget > 0; ++Offset) {
             const FMythicSpawnPoint &Anchor = Anchors[(Start + Offset) % Anchors.Num()];
-            auto &Counts = LivestockCounts.FindOrAdd(Anchor.WorldLocation);
+            const TMap<uint8, FMythicLivestockCount> *CensusCounts = Census
+                ? Census->FindLivestockAnchorCounts(Anchor.WorldLocation) : nullptr;
+            TMap<uint8, FMythicLivestockCount> &PendingCounts = PendingLivestockCounts.FindOrAdd(Anchor.WorldLocation);
             int32 RemainingCapacity = Settings->MaxEntitiesPerCell;
-            for (const auto &SpeciesCount : Counts) {
-                RemainingCapacity -= SpeciesCount.Value.Count;
+            if (CensusCounts) {
+                for (const auto &SpeciesCount : *CensusCounts) {
+                    RemainingCapacity -= SpeciesCount.Value.Count;
+                }
+            }
+            for (const auto &PendingCount : PendingCounts) {
+                RemainingCapacity -= PendingCount.Value.Count;
             }
 
             const uint32 UnspecifiedChoice = GetTypeHash(Anchor.WorldLocation) % DomesticSpecies.Num();
@@ -234,17 +200,21 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
                     || (Anchor.LivestockSpecies.IsEmpty() && SpeciesIndex != static_cast<int32>(UnspecifiedChoice))) {
                     continue;
                 }
-                FMythicLivestockCount &Stock = Counts.FindOrAdd(Species.SpeciesId);
-                const int32 Requested = FMath::Min3(static_cast<int32>(Species.DomesticAnimalsPerAnchor) - Stock.Count,
+                const FMythicLivestockCount *CensusStock = CensusCounts ? CensusCounts->Find(Species.SpeciesId) : nullptr;
+                FMythicLivestockCount &PendingStock = PendingCounts.FindOrAdd(Species.SpeciesId);
+                const int32 ExistingCount = (CensusStock ? CensusStock->Count : 0) + PendingStock.Count;
+                uint16 PackId = (CensusStock && CensusStock->PackId != 0) ? CensusStock->PackId : PendingStock.PackId;
+                const int32 Requested = FMath::Min3(static_cast<int32>(Species.DomesticAnimalsPerAnchor) - ExistingCount,
                     LivestockBudget, RemainingCapacity);
-                if (Requested > 0 && Stock.PackId == 0 && Species.bIsPackAnimal) {
-                    Stock.PackId = LWS->AllocateCreaturePackId();
+                if (Requested > 0 && PackId == 0 && Species.bIsPackAnimal) {
+                    PackId = LWS->AllocateCreaturePackId();
+                    PendingStock.PackId = PackId;
                 }
                 for (int32 Index = 0; Index < Requested; ++Index) {
                     --LivestockBudget;
                     --SpawnBudget;
-                    if (QueueCreature(Species, Anchor.Cell, Stock.PackId, &Anchor)) {
-                        ++Stock.Count;
+                    if (QueueCreature(Species, Anchor.Cell, PackId, &Anchor)) {
+                        ++PendingStock.Count;
                         --RemainingCapacity;
                     }
                 }
@@ -302,7 +272,7 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
 
                 const int32 TargetCount = ComputeCreatureTargetDensity(
                     Settings->MaxCreaturesPerBiomeCell, Settings->CreatureSpawnDensityScale, Settings->MaxEntitiesPerCell);
-                const FMythicWildCellPopulation *Population = WildPopulations.Find(Cell);
+                const FMythicWildCellPopulation *Population = Census ? Census->FindWildCellPopulation(Cell) : nullptr;
                 const int32 CurrentCount = Population ? Population->Count : 0;
 
                 float Carrion = 0.0f;

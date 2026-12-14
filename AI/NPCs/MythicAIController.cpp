@@ -103,8 +103,12 @@ void AMythicAIController::OnPossess(APawn *InPawn) {
     bEncounterCombatEnded = false;
     Super::OnPossess(InPawn);
 
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().SetTimer(IdleTimerHandle, this, &ThisClass::TickIdleBehavior, IdleDispatchInterval, true);
+    if (ShouldRunIdleDispatch()) {
+        if (UWorld *World = GetWorld()) {
+            if (auto *BrainSub = World->GetSubsystem<UMythicCognitiveBrainSubsystem>()) {
+                BrainSub->RegisterIdleController(*this, IdleDispatchInterval);
+            }
+        }
     }
 
     UnbindThreatEvent();
@@ -582,15 +586,22 @@ void AMythicAIController::TryAttackCurrentTarget() {
     }
 }
 
+namespace {
+const FMythicCellCoord PatrolRing[] = {
+    FMythicCellCoord(1, 0), FMythicCellCoord(0, 1), FMythicCellCoord(-1, 0), FMythicCellCoord(0, -1)
+};
+}
+
 FMythicCellCoord AMythicAIController::GetPatrolCell(FMythicCellCoord Anchor, int32 LegIndex) {
-    static const FMythicCellCoord Ring[4] = {
-        FMythicCellCoord(1, 0), FMythicCellCoord(0, 1), FMythicCellCoord(-1, 0), FMythicCellCoord(0, -1)
-    };
-    const FMythicCellCoord &Off = Ring[((LegIndex % 4) + 4) % 4];
+    const int32 RingCount = static_cast<int32>(UE_ARRAY_COUNT(PatrolRing));
+    const FMythicCellCoord &Off = PatrolRing[((LegIndex % RingCount) + RingCount) % RingCount];
     return FMythicCellCoord(Anchor.X + Off.X, Anchor.Y + Off.Y);
 }
 
 void AMythicAIController::TickIdleBehavior() {
+#if WITH_DEV_AUTOMATION_TESTS
+    ++TestIdleDispatchCount;
+#endif
     if (IsValid(CurrentHostileTarget)) {
         return;
     }
@@ -645,16 +656,16 @@ void AMythicAIController::TickIdleBehavior() {
     }
 
     if (DesireType == EMythicDesireType::Patrol) {
-        constexpr int32 NumLegs = 4;
+        const int32 LegCount = static_cast<int32>(UE_ARRAY_COUNT(PatrolRing));
         const FMythicCellCoord &Anchor = Intention.Desire.TargetCell;
         const FMythicCellCoord PatrolCell = GetPatrolCell(Anchor, PatrolLegIndex);
         if (!Grid->IsValidCoord(PatrolCell)) {
-            PatrolLegIndex = (PatrolLegIndex + 1) % NumLegs;
+            PatrolLegIndex = (PatrolLegIndex + 1) % LegCount;
             return;
         }
         const FVector PatrolLoc = Grid->CellToWorld(PatrolCell);
         if (FVector::DistSquared2D(MyPawn->GetActorLocation(), PatrolLoc) <= FMath::Square(IdleMoveAcceptanceRadius)) {
-            PatrolLegIndex = (PatrolLegIndex + 1) % NumLegs;
+            PatrolLegIndex = (PatrolLegIndex + 1) % LegCount;
         }
         else if (GetMoveStatus() != EPathFollowingStatus::Moving) {
             MoveToLocation(PatrolLoc, IdleMoveAcceptanceRadius);
@@ -695,24 +706,25 @@ AActor *AMythicAIController::ScanNearbyMerchant(float Radius, bool &bOutFound) c
     const float RadiusSq = FMath::Square(Radius);
     AActor *BestMerchant = nullptr;
     float BestDistSq = TNumericLimits<float>::Max();
-    constexpr int32 ScanCap = 12;
-    int32 Examined = 0;
-    for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
-        if (Examined >= ScanCap) {
-            break;
+    auto ConsiderMerchant = [&](AMythicNPCCharacter *NPC) {
+        if (!IsValid(NPC) || NPC == MyPawn || NPC->IsHidden() || !NPC->IsMerchant()) {
+            return;
         }
-        AMythicNPCCharacter *NPC = *It;
-        if (!IsValid(NPC) || NPC == MyPawn) {
-            continue;
-        }
-        if (!NPC->IsMerchant()) {
-            continue;
-        }
-        ++Examined;
         const float DistSq = FVector::DistSquared(MyLoc, NPC->GetActorLocation());
         if (DistSq <= RadiusSq && DistSq < BestDistSq) {
             BestDistSq = DistSq;
             BestMerchant = NPC;
+        }
+    };
+    const UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
+    if (LivingWorld && LivingWorld->IsSystemActive() && !LivingWorld->GetEmbodiedActors().IsEmpty()) {
+        for (const auto &Pair : LivingWorld->GetEmbodiedActors()) {
+            ConsiderMerchant(Pair.Value.Get());
+        }
+    }
+    else {
+        for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
+            ConsiderMerchant(*It);
         }
     }
     bOutFound = (BestMerchant != nullptr);
@@ -927,6 +939,40 @@ void AMythicAIController::RefreshLiveCell() {
     }
 }
 
+void AMythicAIController::ScheduleDecisionBehavior(float Delay) {
+    if (UWorld *World = GetWorld()) {
+        if (auto *BrainSub = World->GetSubsystem<UMythicCognitiveBrainSubsystem>()) {
+            BrainSub->ScheduleControllerBehavior(*this, Delay);
+        }
+    }
+}
+
+void AMythicAIController::UnregisterScheduledDecisionBehavior() {
+    if (BehaviorDecisionSlot == INDEX_NONE) {
+        return;
+    }
+    if (UWorld *World = GetWorld()) {
+        if (auto *BrainSub = World->GetSubsystem<UMythicCognitiveBrainSubsystem>()) {
+            BrainSub->UnregisterScheduledController(*this);
+            return;
+        }
+    }
+    BehaviorDecisionSlot = INDEX_NONE;
+}
+
+void AMythicAIController::UnregisterIdleBehavior() {
+    if (IdleDecisionSlot == INDEX_NONE) {
+        return;
+    }
+    if (UWorld *World = GetWorld()) {
+        if (auto *BrainSub = World->GetSubsystem<UMythicCognitiveBrainSubsystem>()) {
+            BrainSub->UnregisterIdleController(*this);
+            return;
+        }
+    }
+    IdleDecisionSlot = INDEX_NONE;
+}
+
 void AMythicAIController::OnUnPossess() {
     UnbindThreatEvent();
     ReleaseHostileTarget();
@@ -935,9 +981,8 @@ void AMythicAIController::OnUnPossess() {
     }
     EncounterSightPawns.Reset();
     SetCompanionFollow(false, FString());
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(IdleTimerHandle);
-    }
+    UnregisterIdleBehavior();
+    UnregisterScheduledDecisionBehavior();
     if (UStateTreeComponent *Tree = Cast<UStateTreeComponent>(GetBrainComponent());
         bStopAILogicOnUnposses && Tree && Tree->IsRunning()) {
         // StateTree exit tasks need the pawn that AAIController releases before cleaning up its brain.
@@ -951,9 +996,10 @@ void AMythicAIController::OnUnPossess() {
 
 void AMythicAIController::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     UnbindThreatEvent();
+    UnregisterIdleBehavior();
+    UnregisterScheduledDecisionBehavior();
     if (UWorld *World = GetWorld()) {
         World->GetTimerManager().ClearTimer(AttackTimerHandle);
-        World->GetTimerManager().ClearTimer(IdleTimerHandle);
         World->GetTimerManager().ClearTimer(FollowTimerHandle);
     }
     Super::EndPlay(EndPlayReason);

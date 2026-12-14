@@ -143,6 +143,7 @@ public:
     void CommitWrites();
 
     void GetWriteCellCounts(TArray<int32> &OutCountsByFactionIndex) const;
+    TConstArrayView<int32> GetWriteCellCountsView() const { return MakeArrayView(CellCounts, UE_ARRAY_COUNT(CellCounts)); }
 
 
     FMythicTerritoryCell GetCell(const FMythicCellCoord &Coord) const;

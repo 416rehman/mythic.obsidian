@@ -80,6 +80,8 @@ public:
     float GetLastBehaviorOpposingStrength() const { return LastBehaviorOpposingStrength; }
 
 private:
+    virtual bool ShouldRunIdleDispatch() const override { return false; }
+    virtual void RunScheduledBehavior() override { EvaluateBehavior(); }
     virtual void ReleasePlayerTarget(APawn &Player) override;
     virtual void HandlePerceivedActor(AActor &Actor, const FAIStimulus &Stimulus) override;
 
@@ -120,7 +122,6 @@ private:
     float LastBehaviorOpposingStrength = 0.0f;
     int32 BehaviorCandidateCount = 0;
     bool bMoveRequested = false;
-    FTimerHandle BehaviorTimer;
     // Seeded from the NPC's entity id, so its thinking rhythm is its own and repeats across runs.
     FRandomStream BehaviorRandom;
 };

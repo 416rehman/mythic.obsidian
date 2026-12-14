@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/StaticBitArray.h"
 #include "World/Entity/MythicEntityId.h"
 #include "Mass/MythicPopulationAdmission.h"
 #include "MassProcessor.h"
@@ -66,6 +67,8 @@ protected:
 
 private:
     FMassEntityQuery AllSignificanceQuery;
+    FMassEntityQuery HydratedCountQuery;
+    FMassEntityQuery DomesticFallbackQuery;
     int32 NextRescoreIndex = 0;
 
     struct FPromotion {
@@ -80,12 +83,29 @@ private:
         bool bLivestock;
         bool bLocalLivestock;
     };
+    struct FDemotionCandidate {
+        FMassEntityHandle Entity;
+        FMythicEntityId Identity;
+        int32 Viewer = INDEX_NONE;
+        float Score = 0.0f;
+        bool bChunkIsCreature = false;
+        bool bDebugPed = false;
+        bool bLivestock = false;
+        bool bLocalLivestock = false;
+        bool bTier2 = false;
+    };
+    struct FEmbodiedDecisionSnapshot {
+        FVector Location = FVector::ZeroVector;
+        bool bActiveBodyUse = false;
+    };
     struct FPlayerDemand {
         int32 Modular = 0;
         int32 Species = 0;
         int32 Promotions = 0;
     };
     TArray<FPromotion> Promotions;
+    TArray<FDemotionCandidate> DemotionCandidates;
+    TMap<FMassEntityHandle, FEmbodiedDecisionSnapshot> EmbodiedSnapshot;
     TArray<FPlayerDemand> Demand;
     double NextCensus = 0.;
     double LastTime = 0.;

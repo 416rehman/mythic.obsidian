@@ -25,6 +25,7 @@
 #include "Engine/World.h"
 #include "MassEntitySubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicPopulationCensusSubsystem.h"
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
@@ -147,6 +148,9 @@ void AMythicDesignerSpawner::SnapshotLivingPlacements() const {
             if (Mass && Grid && Link.IsSet() && Mass->GetEntityManager().IsEntityValid(Link)) {
                 auto& Identity = Mass->GetMutableEntityManager().GetFragmentDataChecked<FMythicIdentityFragment>(Link);
                 Identity.Cell = Grid->WorldToCell(NPC->GetActorLocation());
+                if (auto* Census = GetWorld()->GetSubsystem<UMythicPopulationCensusSubsystem>()) {
+                    Census->NotifyEntityMoved(Link, Identity.Cell);
+                }
             }
         }
     }

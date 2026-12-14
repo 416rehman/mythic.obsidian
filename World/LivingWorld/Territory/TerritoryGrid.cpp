@@ -258,11 +258,16 @@ void UMythicTerritoryGrid::GetWriteCellCounts(TArray<int32> &OutCountsByFactionI
 
 void UMythicTerritoryGrid::CommitWrites() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicTerritoryGrid_CommitWrites);
-    const bool bAnchorsChanged = RefreshDangerAnchors();
+    bool bAnchorsChanged = false;
+    {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicTerritoryGrid_RefreshDangerAnchors);
+        bAnchorsChanged = RefreshDangerAnchors();
+    }
     if (LastPublished && !bAnchorsChanged && !DirtyCells.Contains(true)) {
         return;
     }
 
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicTerritoryGrid_PublishSnapshot);
     FMythicTerritorySnapshot &Snapshot = Published.GetWriteBuffer();
     Snapshot.Cells.SetNum(WriteBuffer.Num());
     Snapshot.Factions.SetNum(ChangedAt.Num());
