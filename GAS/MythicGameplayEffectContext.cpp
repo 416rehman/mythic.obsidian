@@ -18,19 +18,6 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerState.h"
 
-#if UE_WITH_IRIS
-#include "Iris/ReplicationState/PropertyNetSerializerInfoRegistry.h"
-#include "Serialization/GameplayEffectContextNetSerializer.h"
-#endif
-
-#if UE_WITH_IRIS
-namespace UE::Net {
-    // FGameplayEffectContextNetSerializer only quantizes the engine base fields. Forward this derived context through
-    // its legacy NetSerialize implementation so Iris also carries Mythic hit metadata.
-    UE_NET_IMPLEMENT_NAMED_STRUCT_LASTRESORT_NETSERIALIZER_AND_REGISTRY_DELEGATES(MythicGameplayEffectContext);
-}
-#endif
-
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicGameplayEffectContext)
 
 FMythicTerminalKill FMythicTerminalKill::Capture(AActor *Source, AActor *Victim) {

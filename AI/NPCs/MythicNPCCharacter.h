@@ -615,6 +615,8 @@ public:
     virtual void Landed(const FHitResult& Hit) override;
     double GetLastLandedTime() const { return LastLandedTime; }
     virtual bool IsNetRelevantFor(const AActor* RealViewer, const AActor* ViewTarget, const FVector& SrcLocation) const override;
+    virtual void OnReplicationStartedForIris(const FOnReplicationStartedParams& Params) override;
+    void SyncIrisPoolExclusion() const;
 
     friend class UMythicNPCManager;
     friend class AMythicDesignerSpawner;

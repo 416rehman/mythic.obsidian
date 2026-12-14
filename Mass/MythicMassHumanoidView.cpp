@@ -85,10 +85,15 @@ bool ViewerAllowsMass(const APlayerController& Viewer, const AActor* ViewTarget,
     return Team != BodyTeam;
 }
 
-void WakeBody(UWorld& World, const FMythicEntityPresentationInstance& Instance) {
+void WakeBody(UWorld& World, const FMythicEntityPresentationInstance& Instance, FMythicIrisViewerExclusion* IrisExclusion = nullptr) {
     const auto* Registry = World.GetSubsystem<UMythicEntityPresentationRegistry>();
     if (const auto* Component = Registry ? Registry->ResolvePresentationComponent(Instance) : nullptr) {
-        if (AActor* Actor = Component->GetOwner()) Actor->ForceNetUpdate();
+        if (AActor* Actor = Component->GetOwner()) {
+            if (IrisExclusion) {
+                IrisExclusion->Unsuppress(*Actor);
+            }
+            Actor->ForceNetUpdate();
+        }
     }
 }
 
@@ -122,6 +127,7 @@ void UMythicMassHumanoidView::OnRegister() {
 }
 
 void UMythicMassHumanoidView::OnUnregister() {
+    IrisExclusion.Reset();
     auto* PC = GetOwner<APlayerController>();
     auto* Registry = UWorld::GetSubsystem<UMythicMassHumanoidInterestSubsystem>(GetWorld());
     if (PC && Registry && Registry->Views.FindRef(PC).HasSameIndexAndSerialNumber(this)) Registry->Views.Remove(PC);
@@ -149,7 +155,7 @@ void UMythicMassHumanoidView::GetLifetimeReplicatedProps(TArray<FLifetimePropert
 
 void UMythicMassHumanoidView::SetVisible(TConstArrayView<const FMythicMassHumanoidSample*> Selected, const TSet<FMythicEntityPresentationInstance>& NeedsBody) {
     if (!Confirmed.IsEmpty() && GetWorld()->GetTimeSeconds() > LeaseUntil) {
-        for (const auto& Pair : Confirmed) WakeBody(*GetWorld(), Pair.Key);
+        for (const auto& Pair : Confirmed) WakeBody(*GetWorld(), Pair.Key, &IrisExclusion);
         Confirmed.Reset();
     }
     Desired.Reset();
@@ -158,7 +164,7 @@ void UMythicMassHumanoidView::SetVisible(TConstArrayView<const FMythicMassHumano
     }
     if (Humanoids.Items.RemoveAllSwap([&](const auto& Sample) {
             if (Desired.Contains(Sample.Instance)) return false;
-            if (Confirmed.Remove(Sample.Instance)) WakeBody(*GetWorld(), Sample.Instance);
+            if (Confirmed.Remove(Sample.Instance)) WakeBody(*GetWorld(), Sample.Instance, &IrisExclusion);
             return true;
         }, EAllowShrinking::No)) {
         Humanoids.MarkArrayDirty();
@@ -178,9 +184,9 @@ void UMythicMassHumanoidView::SetVisible(TConstArrayView<const FMythicMassHumano
         auto& Row = Humanoids.Items[*Found];
         const bool bNewLook = Row.Outfit.Revision != Sample->Outfit.Revision || Row.Outfit.Incarnation != Sample->Outfit.Incarnation;
         if (bNewLook || Row.MotionEpoch != Sample->MotionEpoch || Row.bEmbodied != Sample->bEmbodied) {
-            if (Confirmed.Remove(Row.Instance)) WakeBody(*GetWorld(), Row.Instance);
+            if (Confirmed.Remove(Row.Instance)) WakeBody(*GetWorld(), Row.Instance, &IrisExclusion);
         }
-        if (bNeeds && !Row.bNeedsBody) WakeBody(*GetWorld(), Sample->ReplacementInstance.IsValid() ? Sample->ReplacementInstance : Sample->Instance);
+        if (bNeeds && !Row.bNeedsBody) WakeBody(*GetWorld(), Sample->ReplacementInstance.IsValid() ? Sample->ReplacementInstance : Sample->Instance, &IrisExclusion);
         const bool bUnchanged = !bNewLook && Row.ReplacementInstance == Sample->ReplacementInstance && Row.MotionEpoch == Sample->MotionEpoch
             && Row.bNeedsBody == bNeeds && Row.bEmbodied == Sample->bEmbodied && Row.bEngaged == Sample->bEngaged
             && Row.Location.Equals(Sample->Location, 1.) && Row.Rotation.Equals(Sample->Rotation, 1.)
@@ -203,7 +209,7 @@ void UMythicMassHumanoidView::SetVisible(TConstArrayView<const FMythicMassHumano
     }
     for (auto It = PendingMappings.CreateIterator(); It; ++It) {
         if (!IsConfirmed(It.Value().Previous) || GetWorld()->GetTimeSeconds() >= It.Value().Expires) {
-            WakeBody(*GetWorld(), It.Key());
+            WakeBody(*GetWorld(), It.Key(), &IrisExclusion);
             It.RemoveCurrent();
         }
     }
@@ -237,22 +243,29 @@ void UMythicMassHumanoidView::ServerSubmitRendered_Implementation(const TArray<F
         if (Idx && FMythicMassHumanoidAck::FromSample(Humanoids.Items[*Idx]) == Ack) {
             Confirmed.Add(Ack.Instance, Ack);
             if (Ack.ReplacementInstance.IsValid() && PendingMappings.Remove(Ack.ReplacementInstance)) {
-                WakeBody(*GetWorld(), Ack.ReplacementInstance);
+                WakeBody(*GetWorld(), Ack.ReplacementInstance, &IrisExclusion);
             }
             Previous.Remove(Ack.Instance);
         }
     }
-    for (const auto& Pair : Previous) WakeBody(*GetWorld(), Pair.Key);
+    for (const auto& Pair : Previous) WakeBody(*GetWorld(), Pair.Key, &IrisExclusion);
     LeaseUntil = GetWorld()->GetTimeSeconds() + UMythicPopulationSettings::Get().ModularPresentation.LeaseSeconds;
+    if (const auto* Interest = GetWorld()->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()) {
+        Interest->SyncViewSuppression(*this);
+    }
 }
 
 void UMythicMassHumanoidView::ServerRenewRendered_Implementation() {
     const double Now = GetWorld()->GetTimeSeconds();
     if (Confirmed.IsEmpty() || Now > LeaseUntil) {
+        ClearIrisSuppression();
         ClientRequestRendered();
         return;
     }
     LeaseUntil = Now + UMythicPopulationSettings::Get().ModularPresentation.LeaseSeconds;
+    if (const auto* Interest = GetWorld()->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()) {
+        Interest->SyncViewSuppression(*this);
+    }
 }
 
 void UMythicMassHumanoidView::ClientRequestRendered_Implementation() {
@@ -320,6 +333,20 @@ bool UMythicMassHumanoidView::HasDistantVisibleRow(const FMythicEntityPresentati
     return Index && Humanoids.Items.IsValidIndex(*Index) && !Humanoids.Items[*Index].bNeedsBody;
 }
 
+void UMythicMassHumanoidView::SyncIrisSuppression(const TSet<const AActor*>& DesiredSuppressed) {
+    UWorld* World = GetWorld();
+    const APlayerController* PC = GetOwner<APlayerController>();
+    if (!World || !PC) {
+        IrisExclusion.Reset();
+        return;
+    }
+    IrisExclusion.Sync(*World, *PC, DesiredSuppressed);
+}
+
+void UMythicMassHumanoidView::ClearIrisSuppression() {
+    IrisExclusion.Reset();
+}
+
 void UMythicMassHumanoidView::PushRowEvent(
     const FMythicEntityPresentationInstance& Instance, const FMythicMassRowEvent& Event, int32 MaxEvents, bool bRevokeLease) {
     const int32* Index = RowIndices.Find(Instance);
@@ -373,6 +400,26 @@ void UMythicMassHumanoidInterestSubsystem::RegisterBody(FMassEntityHandle Entity
 
 void UMythicMassHumanoidInterestSubsystem::UnregisterBody(FMassEntityHandle Entity) {
     Active.Remove(Entity);
+}
+
+void UMythicMassHumanoidInterestSubsystem::SyncViewSuppression(UMythicMassHumanoidView& View) const {
+    const UWorld* World = GetWorld();
+    const auto* PC = View.GetOwner<APlayerController>();
+    const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+    if (!World || !PC || !Pawn || View.Confirmed.IsEmpty() || World->GetTimeSeconds() > View.LeaseUntil) {
+        View.ClearIrisSuppression();
+        return;
+    }
+    const AActor* ViewTarget = PC->GetViewTarget();
+    const FVector ViewLocation = Pawn->GetActorLocation();
+    TSet<const AActor*> SuppressedBodies;
+    for (const auto& Pair : Active) {
+        if (const AMythicNPCCharacter* Body = Pair.Value.Body.Get();
+            Body && View.ShouldSuppress(*Body, ViewTarget, ViewLocation)) {
+            SuppressedBodies.Add(Body);
+        }
+    }
+    View.SyncIrisSuppression(SuppressedBodies);
 }
 
 double UMythicMassHumanoidInterestSubsystem::CurrentServerTime() const {
@@ -720,11 +767,13 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
     TArray<FMassEntityHandle,TInlineAllocator<FMythicResidentAdmission::MaxReturningSlots>> NearReturning;
     PendingReplacements.Reset();
     OwnerOnlyRows = 0;
+    TSet<const AActor*> SuppressedBodies;
     for (const auto& Viewer : FMythicMassViewers::Read(World).All()) {
         const auto* PC = Viewer.Controller.Get();
         auto* View = Views.FindRef(PC).Get();
         if (!PC || !View) continue;
         NeedsBody.Reset();
+        SuppressedBodies.Reset();
         if (Viewer.bTracksBody) {
             const FVector Observer = Viewer.Location;
             for (const auto& Pair : Retained) {
@@ -783,8 +832,17 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
                 Selected.Add(Row.Sample);
                 if (Row.bNeedsBody) NeedsBody.Add(Row.Sample->Instance);
             }
+            if (!View->Confirmed.IsEmpty()) {
+                for (const auto& Pair : Active) {
+                    if (const AMythicNPCCharacter* Body = Pair.Value.Body.Get();
+                        Body && View->ShouldSuppress(*Body, ViewTarget, Observer)) {
+                        SuppressedBodies.Add(Body);
+                    }
+                }
+            }
         }
         View->SetVisible(Selected, NeedsBody);
+        View->SyncIrisSuppression(SuppressedBodies);
         OwnerOnlyRows += Selected.Num();
         Selected.Reset();
         Ranked.Reset();

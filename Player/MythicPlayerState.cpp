@@ -38,6 +38,7 @@
 #include "Net/UnrealNetwork.h"
 
 AMythicPlayerState::AMythicPlayerState() {
+    bReplicateUsingRegisteredSubObjectList = true;
     AppearanceComponent=CreateDefaultSubobject<UMythicAppearanceComponent>(TEXT("AppearanceComponent"));
     MythicAbilitySystemComponent = CreateDefaultSubobject<UMythicAbilitySystemComponent>(TEXT("MythicAbilitySystemComponent"));
     MythicAbilitySystemComponent->SetIsReplicated(true);

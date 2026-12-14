@@ -3,6 +3,7 @@
 #include "Components/SceneComponent.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
+#include "Replication/MythicIrisReplication.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicHarvestReplicationCell)
@@ -133,6 +134,7 @@ AMythicHarvestReplicationCell::AMythicHarvestReplicationCell(
     PrimaryActorTick.bStartWithTickEnabled = false;
 
     SetReplicates(true);
+    bReplicateUsingRegisteredSubObjectList = true;
     SetReplicateMovement(false);
     bAlwaysRelevant = false;
     bOnlyRelevantToOwner = false;
@@ -187,6 +189,13 @@ bool AMythicHarvestReplicationCell::IsNetRelevantFor(
         <= static_cast<double>(GetNetCullDistanceSquared());
 }
 
+void AMythicHarvestReplicationCell::OnReplicationStartedForIris(const FOnReplicationStartedParams &Params) {
+    Super::OnReplicationStartedForIris(Params);
+    if (bSpatialCellConfigured) {
+        MythicIris::SyncHarvestCellFilter(*this, GetActorLocation(), static_cast<double>(GetNetCullDistanceSquared()));
+    }
+}
+
 void AMythicHarvestReplicationCell::EndPlay(
     const EEndPlayReason::Type EndPlayReason) {
     if (UWorld *World = GetWorld()) {
@@ -225,7 +234,7 @@ bool AMythicHarvestReplicationCell::ConfigureSpatialCell(
         return false;
     }
 
-    // Configuration mutates replicated identity and the spatial location used by the NetDriver/Replication Graph.
+    // Configuration mutates replicated identity and the spatial location used by the NetDriver and Iris filter.
     // Flush first so a runtime-spawned dormant cell cannot silently retain an origin/default snapshot.
     WakeForReplicatedMutation();
     CellCoordinate = InCellCoordinate;
@@ -233,6 +242,7 @@ bool AMythicHarvestReplicationCell::ConfigureSpatialCell(
     SetNetCullDistanceSquared(static_cast<float>(CullDistanceSquared));
     ReplicatedPresentationStream = InPresentationStream;
     bSpatialCellConfigured = true;
+    MythicIris::SyncHarvestCellFilter(*this, InCellCenter, CullDistanceSquared);
     ForceNetUpdate();
     return true;
 }

@@ -29,6 +29,7 @@
 #include "GameModes/Attributes/WorldAttributes.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Net/UnrealNetwork.h"
+#include "Replication/MythicIrisReplication.h"
 #include "MassEntitySubsystem.h"
 #include "MassCommandBuffer.h"
 #include "MassEntityView.h"
@@ -913,6 +914,7 @@ void AMythicNPCCharacter::OnReturnedToPool() {
     HealthLevelPercentile = 0.5f;
     DamageLevelPercentile = 0.5f;
     NPCData.ClearAll();
+    SyncIrisPoolExclusion();
 }
 
 void AMythicNPCCharacter::SleepToPool() {
@@ -999,6 +1001,7 @@ void AMythicNPCCharacter::PrepareForEmbodiment() {
     SetActorHiddenInGame(true);
     SetActorEnableCollision(false);
     SetActorTickEnabled(false);
+    SyncIrisPoolExclusion();
 }
 
 FMassEntityHandle AMythicNPCCharacter::GetMassSource() const {
@@ -1108,6 +1111,7 @@ bool AMythicNPCCharacter::ActivatePreparedEmbodiment(const FMythicCondition *Con
     SetActorHiddenInGame(false);
     ApplyNetRate();
     ForceNetUpdate();
+    SyncIrisPoolExclusion();
     return true;
 }
 
@@ -1744,6 +1748,17 @@ bool AMythicNPCCharacter::IsNetRelevantFor(const AActor* RealViewer, const AActo
     return !MassView || !MassView->ShouldSuppress(*this, ViewTarget, SrcLocation);
 }
 
+void AMythicNPCCharacter::OnReplicationStartedForIris(const FOnReplicationStartedParams& Params) {
+    Super::OnReplicationStartedForIris(Params);
+    SyncIrisPoolExclusion();
+}
+
+void AMythicNPCCharacter::SyncIrisPoolExclusion() const {
+    if (HasAuthority()) {
+        MythicIris::SetActorReplicationExcluded(*this, IsParkedInPool() || (bMassEmbodimentSpawn && IsHidden()));
+    }
+}
+
 void AMythicNPCCharacter::BuildDirectPublicIdentity(
     FMythicPublicIdentitySnapshot &OutIdentity) const {
     OutIdentity.Reset();
@@ -1833,6 +1848,7 @@ void AMythicNPCCharacter::TryActivateDirectEntityPresentation() {
         return;
     }
     bDirectAuthoredBodyActive = Registry && bAuthoredWorldActor;
+    SyncIrisPoolExclusion();
 }
 
 void AMythicNPCCharacter::RefreshDirectAuthoredLivingWorldBody() {

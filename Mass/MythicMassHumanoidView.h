@@ -6,6 +6,7 @@
 #include "Mass/EntityHandle.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "Net/Serialization/FastArraySerializer.h"
+#include "Replication/MythicIrisReplication.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
@@ -90,12 +91,15 @@ private:
     void RemoveVisible(const FMythicEntityPresentationInstance& Instance);
     void PushRowEvent(const FMythicEntityPresentationInstance& Instance, const FMythicMassRowEvent& Event, int32 MaxEvents, bool bRevokeLease = false);
     bool HasDistantVisibleRow(const FMythicEntityPresentationInstance& Instance) const;
+    void SyncIrisSuppression(const TSet<const AActor*>& DesiredSuppressed);
+    void ClearIrisSuppression();
     void LinkReplacement(const FMythicEntityPresentationInstance& Previous, const FMythicEntityPresentationInstance& Replacement);
     bool HasAcknowledgedReplacement(const FMythicEntityPresentationInstance& Previous, const FMythicEntityPresentationInstance& Replacement) const;
     UPROPERTY(Replicated) FMythicMassHumanoidArray Humanoids;
     UFUNCTION(Server, Reliable) void ServerSubmitRendered(const TArray<FMythicMassHumanoidAck>& Rendered);
     UFUNCTION(Server, Reliable) void ServerRenewRendered();
     UFUNCTION(Client, Reliable) void ClientRequestRendered();
+    FMythicIrisViewerExclusion IrisExclusion;
     TMap<FMythicEntityPresentationInstance, FMythicMassHumanoidAck> Confirmed;
     struct FPendingMapping { FMythicEntityPresentationInstance Previous; double Expires; };
     TMap<FMythicEntityPresentationInstance, FPendingMapping> PendingMappings;
@@ -118,6 +122,7 @@ public:
     void Remember(FMassEntityHandle Entity, AMythicNPCCharacter& Body);
     void RegisterBody(FMassEntityHandle Entity, AMythicNPCCharacter& Body);
     void UnregisterBody(FMassEntityHandle Entity);
+    void SyncViewSuppression(UMythicMassHumanoidView& View) const;
     bool RecordRowEvent(FMassEntityHandle Entity, EMythicMassRowEventKind Kind, uint8 Variant = 0, float DurationSeconds = 0.f);
     bool RecordRowEventByInstance(const FMythicEntityPresentationInstance& Instance, EMythicMassRowEventKind Kind, uint8 Variant = 0, float DurationSeconds = 0.f);
     bool GetRestingPlacement(FMassEntityHandle Entity, const FMythicEntityId& Identity, FMythicCellCoord Cell, FTransform& Out) const;

@@ -219,6 +219,7 @@ protected:
 
 private:
     friend class UMythicAttributeSet_Life;
+    friend struct FMythicGameplayEffectContextIrisWire;
     const FMythicTerminalKill *TerminalKill = nullptr;
     const FGameplayEventData *TerminalKillEvent = nullptr;
 };

@@ -40,6 +40,7 @@ bool RejectedFloor(EArrival Result) {
 
 AMythicCharacter::AMythicCharacter(const FObjectInitializer &ObjectInitializer) : Super(ObjectInitializer) {
     bReplicates = true;
+    bReplicateUsingRegisteredSubObjectList = true;
 }
 
 void AMythicCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {

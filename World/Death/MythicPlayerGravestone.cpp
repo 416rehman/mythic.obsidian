@@ -14,6 +14,7 @@
 AMythicPlayerGravestone::AMythicPlayerGravestone() {
     PrimaryActorTick.bCanEverTick = false;
     bReplicates = true;
+    bReplicateUsingRegisteredSubObjectList = true;
     const auto &Stake = GetDefault<UMythicLootSettings>()->DeathStake;
     SetNetCullDistanceSquared(FMath::Square(Stake.ReplicationDistance));
 

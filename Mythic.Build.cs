@@ -39,7 +39,6 @@ public class Mythic : ModuleRules
 			"ModularGameplay",
 			"ModularGameplayActors",
 			"DataRegistry",
-			"ReplicationGraph",
 			"PCG",
 			"GameFeatures",
 			"SignificanceManager",
@@ -133,6 +132,6 @@ public class Mythic : ModuleRules
 		PublicDefinitions.Add("SHIPPING_DRAW_DEBUG_ERROR=1");
 
 		SetupGameplayDebuggerSupport(Target);
-		SetupIrisSupport(Target);
+		SetupIrisSupport(Target, true);
 	}
 }
