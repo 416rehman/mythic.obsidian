@@ -44,11 +44,13 @@ void AMythicStorageContainer::BeginPlay() {
         return;
     }
 
-    UItemizationSubsystem *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(GetGameInstance());
-    if (!StockTables.IsEmpty() && Items && !Items->AreItemCreationClosuresPrewarmed()) {
-        InitialStockReady = Items->OnItemCreationClosuresPrewarmed().AddUObject(this, &ThisClass::OnInitialStockReady);
-    } else {
-        ServerStock();
+    if (!bRestoredFromSave) {
+        UItemizationSubsystem *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(GetGameInstance());
+        if (!StockTables.IsEmpty() && Items && !Items->AreItemCreationClosuresPrewarmed()) {
+            InitialStockReady = Items->OnItemCreationClosuresPrewarmed().AddUObject(this, &ThisClass::OnInitialStockReady);
+        } else {
+            ServerStock();
+        }
     }
 
     if (RestockIntervalSeconds > 0.0f) {
@@ -283,6 +285,7 @@ void AMythicStorageContainer::DeserializeCustomData(const TArray<uint8> &InCusto
     if (Ar.IsError() || !FSerializedInventoryData::Deserialize(ContainerInventory, Data)) {
         UE_LOG(MythSaveLoad, Error, TEXT("Storage container inventory restore failed closed"));
     } else {
+        bRestoredFromSave = true;
         CancelPendingInitialStock();
     }
 }

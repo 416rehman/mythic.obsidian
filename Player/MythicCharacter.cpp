@@ -177,8 +177,9 @@ EMythicArrivalProbe AMythicCharacter::ProbeGrounding(const FVector &Anchor, FVec
 
 bool AMythicCharacter::OfferGroundingLocation(const FVector &Location) {
     const auto &Rules = UMythicIdentitySettings::Get();
+    const double MaxRadius = FMath::Max(double(Rules.LocalScatterRadius), double(Rules.ArrivalStreamingRadius));
     const FVector Offset = Location - Arrival->Origin;
-    if (Offset.SizeSquared2D() > FMath::Square(double(Rules.LocalScatterRadius)) + UE_KINDA_SMALL_NUMBER
+    if (Offset.SizeSquared2D() > FMath::Square(MaxRadius) + UE_KINDA_SMALL_NUMBER
         || Offset.Z < -Rules.ArrivalSearchDepth || Offset.Z > Rules.ArrivalSweepHeight + Rules.GroundClearance) return false;
     const uint32 Before = SpawnGrounding.Revision;
     SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);
@@ -207,6 +208,28 @@ FIntPoint FMythicArrivalProgress::SearchColumn(int32 Column, int32 Rings, int32 
     return FIntPoint(Ring, Edge * Directions / Sectors - 1);
 }
 
+FVector2D FMythicArrivalProgress::EscapeOffset(int32 Step, double LocalRadius, double MaxRadius, int32 Budget, int32 &OutCount) {
+    if (MaxRadius <= LocalRadius + UE_KINDA_SMALL_NUMBER) {
+        OutCount = 0;
+        return FVector2D::ZeroVector;
+    }
+    const double ShellStep = LocalRadius > UE_KINDA_SMALL_NUMBER ? LocalRadius : MaxRadius;
+    const int32 Shells = FMath::Max(1, FMath::CeilToInt((MaxRadius - LocalRadius) / ShellStep));
+    const int32 Sectors = FMath::Max(1, Budget);
+    const int32 PassSize = Shells * Sectors;
+    OutCount = PassSize * 2;
+    if (Step < 0 || Step >= OutCount) return FVector2D::ZeroVector;
+    const int32 Pass = Step / PassSize;
+    const int32 Rem = Step % PassSize;
+    const int32 Shell = Rem / Sectors;
+    const int32 Sector = Rem % Sectors;
+    const double Radius = FMath::Min(MaxRadius, LocalRadius + ShellStep * double(Shell + 1));
+    const double Angle = UE_DOUBLE_TWO_PI * (double(Sector) + 0.5 * double(Pass)) / double(Sectors);
+    double Sin, Cos;
+    FMath::SinCos(&Sin, &Cos, Angle);
+    return FVector2D(Cos * Radius, Sin * Radius);
+}
+
 void AMythicCharacter::TryAlternateSpawnGrounding(double Now, bool bPenetrating) {
     if (!HasAuthority() || !Arrival || Now < Arrival->NextAlternative) return;
     const auto &Rules = UMythicIdentitySettings::Get();
@@ -219,6 +242,9 @@ void AMythicCharacter::TryAlternateSpawnGrounding(double Now, bool bPenetrating)
     // The primary sweep already checked the origin. Keep its lower probe, then visit the surrounding columns.
     const int32 Count = 1 + Rings * Directions;
     const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+    const double MaxRadius = FMath::Max(double(Rules.LocalScatterRadius), double(Rules.ArrivalStreamingRadius));
+    int32 EscapeCount = 0;
+    FMythicArrivalProgress::EscapeOffset(0, Rules.LocalScatterRadius, MaxRadius, Rules.ArrivalProbeBudget, EscapeCount);
     for (int32 Check = 0; Check < Rules.ArrivalProbeBudget && Arrival; ++Check) {
         ++Arrival->AlternateProbes;
         FVector Ground;
@@ -230,12 +256,27 @@ void AMythicCharacter::TryAlternateSpawnGrounding(double Now, bool bPenetrating)
                 && OfferGroundingLocation(Ground)) return;
             continue;
         }
+        if (Arrival->bSearchingEscape) {
+            const FVector2D Offset = FMythicArrivalProgress::EscapeOffset(
+                Arrival->EscapeCandidate++, Rules.LocalScatterRadius, MaxRadius, Rules.ArrivalProbeBudget, EscapeCount);
+            if (Arrival->EscapeCandidate >= EscapeCount) {
+                Arrival->bSearchingEscape = false;
+                Arrival->bEscapeDone = true;
+                Arrival->EscapeCandidate = 0;
+            }
+            const FVector Candidate = Arrival->Origin + FVector(Offset.X, Offset.Y, 0.);
+            if (ProbeGrounding(Candidate, Ground) == EArrival::Ready
+                && !Ground.Equals(SpawnGrounding.Anchor, Rules.ArrivalFloorTolerance)
+                && OfferGroundingLocation(Ground)) return;
+            continue;
+        }
         const bool bDescending = Arrival->ProbeDepth > 0.;
         const int32 Index = bDescending ? Arrival->LowerColumns.Last() : Arrival->Candidate;
         FVector Candidate = Arrival->Origin;
         if (!Index) {
             // Preserve this ordering across offers and client rejections until the entire search wraps.
             Arrival->bOuterFirst = bPenetrating;
+            Arrival->bEscapeDone = false;
         } else {
             const FIntPoint Column = FMythicArrivalProgress::SearchColumn(Index - 1, Rings, Directions,
                 Rules.ArrivalProbeBudget, Arrival->bOuterFirst);
@@ -257,12 +298,20 @@ void AMythicCharacter::TryAlternateSpawnGrounding(double Now, bool bPenetrating)
             } else {
                 Arrival->LowerColumns.Pop(EAllowShrinking::No);
                 Arrival->ProbeDepth = Arrival->LowerColumns.IsEmpty() ? 0. : HalfHeight;
+                if (Arrival->LowerColumns.IsEmpty() && Result != EArrival::Ready
+                    && Arrival->bOuterFirst && !Arrival->bEscapeDone && EscapeCount > 0) {
+                    Arrival->bSearchingEscape = true;
+                    Arrival->EscapeCandidate = 0;
+                }
             }
         } else {
             if (bLower) Arrival->LowerColumns.Add(Index);
             Arrival->Candidate = (Index + 1) % Count;
             if (!Arrival->LowerColumns.IsEmpty() && (!Arrival->Candidate || Index % Rules.ArrivalProbeBudget == 0)) {
                 Arrival->ProbeDepth = HalfHeight;
+            } else if (Arrival->LowerColumns.IsEmpty() && !Arrival->Candidate && !Arrival->bEscapeDone && EscapeCount > 0) {
+                Arrival->bSearchingEscape = true;
+                Arrival->EscapeCandidate = 0;
             }
         }
         if (Result != EArrival::Ready || Ground.Equals(SpawnGrounding.Anchor, Rules.ArrivalFloorTolerance)) continue;

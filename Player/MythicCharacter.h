@@ -60,14 +60,21 @@ struct FMythicArrivalProgress {
     int32 Candidate = 0;
     double ProbeDepth = 0.;
     bool bOuterFirst = false;
+    int32 EscapeCandidate = 0;
+    bool bSearchingEscape = false;
+    bool bEscapeDone = false;
     TArray<int32> LowerColumns;
     uint64 AlternateProbes = 0;
     static FIntPoint SearchColumn(int32 Column, int32 Rings, int32 Directions, int32 Budget, bool bStartOutside);
+    static FVector2D EscapeOffset(int32 Step, double LocalRadius, double MaxRadius, int32 Budget, int32 &OutCount);
     TOptional<FVector> PendingFloor;
 
     void RestartSearch() {
         Candidate = 0;
         ProbeDepth = 0.;
+        EscapeCandidate = 0;
+        bSearchingEscape = false;
+        bEscapeDone = false;
         LowerColumns.Reset();
         PendingFloor.Reset();
     }

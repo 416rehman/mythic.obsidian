@@ -63,6 +63,7 @@ void AMythicCharacter_Player::PreInitializeComponents() {
 
 void AMythicCharacter_Player::PawnClientRestart() {
     Super::PawnClientRestart();
+    InitializeASC();
     auto *PC = Cast<APlayerController>(GetController());
     auto *Camera = PlayerCamera.Get();
     if (!Camera || !PC || !PC->GetLocalPlayer() || !Cast<UEnhancedInputComponent>(InputComponent)) {
@@ -88,14 +89,37 @@ void AMythicCharacter_Player::NotifyControllerChanged() {
 }
 
 void AMythicCharacter_Player::InitializeASC() {
+    if (bInitializingASC) return;
+    TGuardValue<bool> InitializingGuard(bInitializingASC, true);
     if (AppearanceRenderer) AppearanceRenderer->RefreshBinding();
     auto *State = GetPlayerState<AMythicPlayerState>();
-    auto *Interface = Cast<IAbilitySystemInterface>(GetController());
-    if (!Interface) Interface = Cast<IAbilitySystemInterface>(State);
-    if (!Interface) return;
-    ASC_Ref = Interface->GetAbilitySystemComponent();
-    if (!ASC_Ref || !ASC_Ref->HasBeenInitialized()) return;
-    ASC_Ref->InitAbilityActorInfo(State, this);
+    if (!State) {
+        if (const AController *Ctrl = GetController()) {
+            State = Ctrl->GetPlayerState<AMythicPlayerState>();
+        }
+    }
+    UAbilitySystemComponent *ResolvedASC = State ? State->GetAbilitySystemComponent() : nullptr;
+    if (!ResolvedASC) {
+        if (const auto *Interface = Cast<IAbilitySystemInterface>(GetController())) {
+            ResolvedASC = Interface->GetAbilitySystemComponent();
+        }
+    }
+    if (!ResolvedASC && ASC_Ref && ASC_Ref->GetAvatarActor() == this) {
+        ResolvedASC = ASC_Ref;
+    }
+    if (!State && ResolvedASC) {
+        State = Cast<AMythicPlayerState>(ResolvedASC->GetOwnerActor());
+    }
+    AActor *OwnerActor = State ? static_cast<AActor *>(State) : (ResolvedASC ? ResolvedASC->GetOwnerActor() : nullptr);
+    if (!OwnerActor || !ResolvedASC || !ResolvedASC->HasBeenInitialized()) return;
+    ASC_Ref = ResolvedASC;
+    const bool bMatchesActorInfo = ASC_Ref->AbilityActorInfo.IsValid()
+        && ASC_Ref->GetOwnerActor() == OwnerActor
+        && ASC_Ref->GetAvatarActor() == this
+        && ASC_Ref->AbilityActorInfo->PlayerController.Get() == Cast<APlayerController>(GetController());
+    if (HasAuthority() || !bMatchesActorInfo) {
+        ASC_Ref->InitAbilityActorInfo(OwnerActor, this);
+    }
     if (LifeComponent && !LifeComponent->IsInitialized()) LifeComponent->InitializeWithAbilitySystem(ASC_Ref);
     if (HasAuthority()) {
         auto *Game = GetGameInstance();
@@ -107,6 +131,12 @@ void AMythicCharacter_Player::InitializeASC() {
         if (EntityPresentationComponent) EntityPresentationComponent->AuthorityBindAbilitySystem(ASC_Ref);
     }
     if (TraversalComponent) TraversalComponent->InitializeAbilitySystem(Cast<UMythicAbilitySystemComponent>(ASC_Ref));
+}
+
+void AMythicCharacter_Player::NotifyAbilitySystemActorInfo(UAbilitySystemComponent *InASC) {
+    if (!InASC || InASC->GetAvatarActor() != this) return;
+    if (!ASC_Ref || ASC_Ref->GetAvatarActor() != this) ASC_Ref = InASC;
+    InitializeASC();
 }
 
 void AMythicCharacter_Player::BeginPlay() {

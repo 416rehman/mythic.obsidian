@@ -519,6 +519,9 @@ void AMythicPlayerController::PreClientTravel(
 
 void AMythicPlayerController::OnRep_PlayerState() {
     Super::OnRep_PlayerState();
+    if (AMythicCharacter *MythicPawn = Cast<AMythicCharacter>(GetPawn())) {
+        MythicPawn->InitializeASC();
+    }
 
     LastPresentedHarvestFeedbackSequence = 0;
     BindContextActionAttention();

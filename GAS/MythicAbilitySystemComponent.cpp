@@ -1,4 +1,5 @@
 #include "MythicAbilitySystemComponent.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 
 #include "Mythic.h"
@@ -97,6 +98,11 @@ void UMythicAbilitySystemComponent::InitAbilityActorInfo(AActor *InOwnerActor, A
     OnAbilityProjectionChanged.Broadcast();
 
     if (!InOwnerActor || !InOwnerActor->HasAuthority()) {
+        if (InOwnerActor && InOwnerActor != InAvatarActor) {
+            if (AMythicCharacter_Player *AvatarPlayer = Cast<AMythicCharacter_Player>(InAvatarActor)) {
+                AvatarPlayer->NotifyAbilitySystemActorInfo(this);
+            }
+        }
         return;
     }
     UMythicAffixApplicationComponent *Application =

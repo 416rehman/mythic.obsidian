@@ -288,6 +288,45 @@ bool FMythicSpawnGroundingTest::RunTest(const FString &) {
         }
         TestEqual(TEXT("one visit per lateral column before wrap"), Visited.Num(), Budget * Directions);
     }
+
+    // A solid obstruction wider than LocalScatterRadius escapes to a clear shell within ArrivalStreamingRadius.
+    const FVector WideSite = Site + FVector::ForwardVector * (Rules.ArrivalStreamingRadius * 2.5);
+    FloorCollision->SetBoxExtent(FVector(Rules.ArrivalStreamingRadius + HalfHeight, Rules.ArrivalStreamingRadius + HalfHeight, 10));
+    Floor->SetActorLocation(FVector(WideSite.X, WideSite.Y, Floor->GetActorLocation().Z));
+    OverhangCollision->SetBoxExtent(FVector(Radius + HalfHeight * 2., Radius + HalfHeight * 2., Rules.ArrivalSearchDepth + HalfHeight));
+    Overhang->SetActorLocation(WideSite);
+    auto *Buried = JoinAt(WideSite);
+    if (!TestTrue(TEXT("a buried arrival starts inside a solid wider than LocalScatterRadius"),
+        Buried && Buried->ProbeGrounding(WideSite, Candidate) == EProbe::Penetrating
+        && Buried->ProbeGrounding(WideSite + FVector::ForwardVector * Radius, Candidate) == EProbe::Penetrating)) return false;
+    const int32 EscapePassBudget = FMath::DivideAndRoundUp(1 + Budget + Budget * DepthSteps + Budget, Budget) + 1;
+    for (int32 Round = 0; Round < EscapePassBudget && Buried->Arrival && !Buried->SpawnGrounding.bOffered; ++Round) {
+        const uint64 Before = Buried->Arrival->AlternateProbes;
+        Now += Rules.ArrivalRetrySeconds;
+        Clock->OnGroundingDue.Broadcast(Now, Pass.HostBudget);
+        if (!TestTrue(TEXT("escape probing respects the alternate probe budget"),
+            Buried->Arrival && Buried->Arrival->AlternateProbes - Before <= Rules.ArrivalProbeBudget)) return false;
+    }
+    const double EscapeDist = FVector::DistXY(WideSite, Buried->GetActorLocation());
+    if (!TestTrue(TEXT("the escape search offers a clear spot inside ArrivalStreamingRadius without walking"),
+        Buried->SpawnGrounding.bOffered && EscapeDist > Radius && EscapeDist <= Rules.ArrivalStreamingRadius
+        && Buried->GetCharacterMovement()->MovementMode == MOVE_None)) return false;
+    Clock->OnGroundingDue.Broadcast(Now + Pass.IntervalSeconds, Pass.HostBudget);
+    TestTrue(TEXT("the escaped arrival still requires the ordinary independent grounding check"),
+        !Buried->Arrival && Buried->GetCharacterMovement()->MovementMode == MOVE_Walking);
+
+    int32 EscapeCount = 0;
+    FMythicArrivalProgress::EscapeOffset(0, Radius, Rules.ArrivalStreamingRadius, Budget, EscapeCount);
+    TSet<FIntVector> EscapePoints;
+    for (int32 Step = 0; Step < EscapeCount; ++Step) {
+        const FVector2D Offset = FMythicArrivalProgress::EscapeOffset(Step, Radius, Rules.ArrivalStreamingRadius, Budget, EscapeCount);
+        const double OffsetDist = Offset.Size();
+        if (!TestTrue(TEXT("each escape offset stays strictly outside LocalScatterRadius and inside ArrivalStreamingRadius"),
+            OffsetDist > Radius && OffsetDist <= Rules.ArrivalStreamingRadius + UE_KINDA_SMALL_NUMBER)) return false;
+        EscapePoints.Add(FIntVector(FMath::RoundToInt(Offset.X), FMath::RoundToInt(Offset.Y), 0));
+    }
+    TestTrue(TEXT("escape offsets produce a non-empty set of distinct candidates"), EscapeCount > 0 && EscapePoints.Num() == EscapeCount);
+
     return true;
 }
 

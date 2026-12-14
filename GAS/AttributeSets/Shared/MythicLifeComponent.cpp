@@ -111,18 +111,20 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         return;
     }
 
-    AbilitySystemComponent = InASC;
-    if (!AbilitySystemComponent) {
+    if (!InASC) {
         UE_LOG(Myth, Error, TEXT("MythicHealthComponent: Cannot initialize health component for owner [%s] with NULL ability system."), *GetNameSafe(Owner));
         return;
     }
 
-    LifeSet = AbilitySystemComponent->GetSet<UMythicAttributeSet_Life>();
-    if (!LifeSet) {
+    const UMythicAttributeSet_Life *ResolvedLifeSet = InASC->GetSet<UMythicAttributeSet_Life>();
+    if (!ResolvedLifeSet) {
         UE_LOG(Myth, Error, TEXT("MythicHealthComponent: Cannot initialize health component for owner [%s] with NULL health set on the ability system."),
                *GetNameSafe(Owner));
         return;
     }
+
+    AbilitySystemComponent = InASC;
+    LifeSet = ResolvedLifeSet;
 
     LifeSet->OnHealthChanged.AddUObject(this, &ThisClass::HandleHealthChanged);
     LifeSet->OnMaxHealthChanged.AddUObject(this, &ThisClass::HandleMaxHealthChanged);

@@ -123,6 +123,7 @@ private:
 
     FTimerHandle RestockTimer;
     FDelegateHandle InitialStockReady;
+    bool bRestoredFromSave = false;
 
     void CancelPendingInitialStock();
     void OnInitialStockReady(bool bSucceeded, int32 FailedDefinitions);

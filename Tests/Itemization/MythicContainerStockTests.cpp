@@ -3,6 +3,11 @@
 #include "Itemization/Storage/MythicContainerStock.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Itemization/ItemizationSubsystem.h"
+#include "Itemization/Inventory/InventoryProfile.h"
+#include "Itemization/Inventory/InventorySlotDefinition.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Storage/MythicStorageContainer.h"
 #include "Misc/ScopeExit.h"
 #include "Rewards/LootReward.h"
@@ -176,6 +181,69 @@ bool FMythicContainerStockPrewarmTest::RunTest(const FString&) {
     Ready.Broadcast(true, 0);
     TestFalse(TEXT("The live chest releases its stock callback during the broadcast"), Active->InitialStockReady.IsValid());
     TestFalse(TEXT("A second completion has no listener on the stocked chest"), Ready.IsBoundToObject(Active));
+
+    {
+        UGameInstance* RestoreGame = NewObject<UGameInstance>(GEngine);
+        RestoreGame->InitializeStandalone();
+        ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(RestoreGame); };
+        UWorld* RestoreWorld = RestoreGame->GetWorld();
+        auto* RestoreItems = RestoreGame->GetSubsystem<UItemizationSubsystem>();
+        auto* Profile = NewObject<UInventoryProfile>(RestoreGame);
+        auto* SlotDef = NewObject<UInventorySlotDefinition>(Profile);
+        FInventoryProfileEntry Entry;
+        Entry.SlotDefinition = SlotDef;
+        Entry.Count = 2;
+        FInventorySlotGroup Group;
+        Group.SlotDomain = EMythicInventorySlotDomain::Carried;
+        Group.bAppliesEquipmentEffects = false;
+        Group.Slots.Add(Entry);
+        Profile->SlotGroups.Add(FGameplayTag::RequestGameplayTag(TEXT("Inventory.Group.Inv.Equipment")), Group);
+
+        auto* Def = NewObject<UItemDefinition>(RestoreGame);
+        Def->ItemType = FGameplayTag::RequestGameplayTag(TEXT("Itemization.Type.Equipment.Gear.Head"));
+        Def->StackSizeMax = 10;
+
+        auto* Source = RestoreWorld->SpawnActor<AMythicStorageContainer>();
+        if (!TestNotNull(TEXT("Source container spawned"), Source)
+            || !TestNotNull(TEXT("Restore world has itemization"), RestoreItems)) return false;
+        Source->GetContainerInventory()->InventoryProfile = Profile;
+        Source->GetContainerInventory()->InitializeSlots();
+        auto* Item = NewObject<UMythicItemInstance>(Source);
+        Item->SetOwner(Source);
+        Item->InitializeFixtureForTests(Def, 3, 1);
+        const FGuid SavedGuid = Item->GetItemInstanceGuid();
+        if (!TestTrue(TEXT("Source container accepts fixture item"),
+            Source->GetContainerInventory()->SetItemInSlot(0, Item))) return false;
+        TArray<uint8> Payload;
+        Source->SerializeCustomData(Payload);
+        if (!TestTrue(TEXT("Serialized container payload is non-empty"), Payload.Num() > 0)) return false;
+
+        auto* Restored = RestoreWorld->SpawnActorDeferred<AMythicStorageContainer>(AMythicStorageContainer::StaticClass(), FTransform::Identity);
+        if (!TestNotNull(TEXT("Deferred restore container spawned"), Restored)) return false;
+        Restored->StockTables.Add(NewObject<UMythicLootTable>(Restored));
+        Restored->GetContainerInventory()->InventoryProfile = Profile;
+        Restored->FinishSpawning(FTransform::Identity);
+        TestFalse(TEXT("Container has not begun play before World::BeginPlay"), Restored->HasActorBegunPlay());
+        TestTrue(TEXT("Container inventory slots are empty prior to BeginPlay"),
+            Restored->GetContainerInventory()->GetAllSlots().IsEmpty());
+
+        Restored->DeserializeCustomData(Payload);
+        TestEqual(TEXT("Pre-BeginPlay restore initializes container slots"),
+            Restored->GetContainerInventory()->GetAllSlots().Num(), 2);
+        auto* RestoredItem = Restored->GetContainerInventory()->GetItem(0);
+        if (!TestNotNull(TEXT("Pre-BeginPlay restore populates slot 0 item"), RestoredItem)) return false;
+        TestTrue(TEXT("Restored item keeps definition, stack count, and GUID"),
+            RestoredItem->GetItemDefinition() == Def && RestoredItem->GetStacks() == 3
+            && RestoredItem->GetItemInstanceGuid() == SavedGuid);
+
+        RestoreWorld->InitializeActorsForPlay(FURL());
+        if (!Restored->HasActorBegunPlay()) Restored->DispatchBeginPlay();
+        TestTrue(TEXT("Container keeps restored item after BeginPlay"),
+            Restored->GetContainerInventory()->GetItem(0) == RestoredItem);
+        TestFalse(TEXT("Restored container suppresses initial stock prewarm listener"),
+            RestoreItems->OnItemCreationClosuresPrewarmed().IsBoundToObject(Restored)
+            || Restored->InitialStockReady.IsValid());
+    }
     return true;
 }
 #endif

@@ -252,6 +252,9 @@ bool FSerializedInventoryData::Deserialize(
         return false;
     }
 
+    if (Component->GetAllSlots().IsEmpty() && Component->InventoryProfile) {
+        Component->InitializeSlots();
+    }
     const auto &TargetSlots = Component->GetAllSlots();
     TArray<FSoftObjectPath> SavedDefs;
     SavedDefs.Reserve(InData.Slots.Num());

@@ -45,6 +45,7 @@ public:
 
     virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override;
     virtual void InitializeASC() override;
+    void NotifyAbilitySystemActorInfo(UAbilitySystemComponent *InASC);
     virtual void PreInitializeComponents() override;
     virtual void PawnClientRestart() override;
     virtual void NotifyControllerChanged() override;
@@ -114,4 +115,5 @@ private:
     FDelegateHandle PersistentEntityIdentityReadyHandle;
     uint32 ContextActionRevision = 1;
     bool bBoundLifePresentation = false;
+    bool bInitializingASC = false;
 };
