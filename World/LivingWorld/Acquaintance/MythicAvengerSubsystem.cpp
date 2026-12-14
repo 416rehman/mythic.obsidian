@@ -13,6 +13,7 @@
 #include "Objectives/ObjectiveTracker.h"
 #include "Rewards/LootReward.h"
 #include "GAS/MythicTags_GAS.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDirectorSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -25,7 +26,6 @@
 #include "AbilitySystemComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
-#include "TimerManager.h"
 
 
 bool UMythicAvengerSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
@@ -48,9 +48,13 @@ void UMythicAvengerSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
 
     LivingWorld = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>();
 
-    const float Interval = FMath::Max(5.0f, Config.CheckIntervalSeconds);
-    InWorld.GetTimerManager().SetTimer(CheckTimerHandle, this, &UMythicAvengerSubsystem::HandleAvengerCheck, Interval,
-true,Interval);
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    const double Interval = ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->AvengerPursuitCadenceId) : 0.0;
+    if (ClockSettings) {
+        CheckCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+            &InWorld, ClockSettings->AvengerPursuitCadenceId, TOptional<uint32>{},
+            FSimpleDelegate::CreateUObject(this, &UMythicAvengerSubsystem::HandleAvengerCheck));
+    }
 
     UE_LOG(LogMythLivingWorld, Log,
            TEXT("AvengerSubsystem: live (check=%.0fs, base chance=%.2f, cooldown=%.0fs, telegraph=%.0fs, cap=%d)"),
@@ -58,9 +62,7 @@ true,Interval);
 }
 
 void UMythicAvengerSubsystem::Deinitialize() {
-    if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(CheckTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), CheckCadenceHandle);
     PendingDispatches.Reset();
     LastDispatchTime.Reset();
     AvengersByPlayer.Reset();

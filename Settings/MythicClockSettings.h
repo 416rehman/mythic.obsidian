@@ -100,6 +100,22 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (Units = "s", ClampMin = "0"))
     double SleepSettleSeconds;
 
+    /** Maximum deviation before the client snaps its server time offset immediately instead of median filtering. Raise to ignore brief packet jitter or lower for faster recovery after a stall. */
+    UPROPERTY(Config, EditAnywhere, Category = "Network", meta = (Units = "s", ClampMin = "0"))
+    double ServerTimeSnapThresholdSeconds;
+
+    /** Number of recent server time samples kept for filtering on clients, from 1 to 32. Raise to reject longer jitter bursts or lower for faster adaptation. */
+    UPROPERTY(Config, EditAnywhere, Category = "Network", meta = (ClampMin = "1", ClampMax = "32"))
+    int32 ServerTimeFilterWindowSize;
+
+    /** Maximum one-way lag correction applied to replicated server time samples on clients, nonnegative. Raise on higher-latency networks or lower to cap latency extrapolation. */
+    UPROPERTY(Config, EditAnywhere, Category = "Network", meta = (Units = "s", ClampMin = "0"))
+    double ServerTimeMaxLagCompensationSeconds;
+
+    /** Consecutive out-of-band server-time samples required before snapping the client offset filter. */
+    UPROPERTY(Config, EditAnywhere, Category = "Network", meta = (ClampMin = "1", ClampMax = "16"))
+    int32 ServerTimeSnapConfirmSamples = 3;
+
     /** Name of the cadence used for weather transitions. Select a faster schedule for finer updates or a slower schedule to reduce simulation work. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName WeatherCadenceId;
@@ -117,6 +133,86 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName AdmissionCadenceId;
 
+    /** Cadence row naming the minimum rearm interval and per-frame budget for farm plots, hives and pens. Lower the interval for finer production updates or raise it to reduce farm scheduling work. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName FarmingCadenceId;
+
+    /** Cadence row scheduling authority avenger retaliation checks in world seconds. Lower for faster retaliation or raise to space out avenger evaluations. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName AvengerPursuitCadenceId;
+
+    /** Cadence row scheduling authority bounty hunter evaluations in world seconds. Lower for more responsive bounty dispatch or raise to throttle pursuit checks. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName BountyPursuitCadenceId;
+
+    /** Cadence row scheduling authority vendetta evaluations in world seconds. Lower for quicker vendetta progression or raise to lower evaluation overhead. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName VendettaPursuitCadenceId;
+
+    /** Cadence row scheduling authority apex hunt evaluations in world seconds. Lower to refresh hunt offers sooner or raise to check less frequently. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName ApexHuntCadenceId;
+
+    /** Cadence row scheduling authority regional pressure updates in world seconds. Lower for faster pressure response or raise to reduce periodic checks. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName RegionalPressureCadenceId;
+
+    /** Cadence row scheduling authority camp event checks in world seconds. Lower for more frequent camp checks or raise to reduce camp evaluations. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName CampEventsCadenceId;
+
+    /** Cadence row scheduling authority encounter director evaluations in world seconds. Lower for tighter encounter pacing or raise to lighten server ticks. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName EncounterEvaluationCadenceId;
+
+    /** Cadence row scheduling authority crime queue drains in world seconds. Lower to apply notoriety sooner or raise to batch more crimes per drain. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName CrimeDrainCadenceId;
+
+    /** Cadence row scheduling authority emergent quest expiration and cleanup in world seconds. Lower to retire stale quests faster or raise to run cleanup less often. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName EmergentQuestCleanupCadenceId;
+
+    /** Cadence row scheduling authority designer spawner condition checks in world seconds. Lower for quicker spawn reactions or raise to reduce spawner evaluations. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName DesignerSpawnerCadenceId;
+
+    /** Cadence row scheduling camaraderie and region danger player feedback sampling in world seconds. Lower for snappier HUD updates or raise to reduce server sampling. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName PlayerFeedbackCadenceId;
+
+    /** Cadence row gating the Mass NPC schedule transition processor in world seconds. Lower for finer schedule transitions or raise to save Mass CPU time. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName ScheduleTransitionCadenceId;
+
+    /** Cadence row gating the Mass creature ecology processor in world seconds. Lower for more frequent ecology updates or raise to reduce Mass work. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName CreatureEcologyCadenceId;
+
+    /** Cadence row gating the Mass population spawner processor in world seconds. Lower for faster NPC backfill or raise to reduce spawn evaluations. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName PopulationSpawnerCadenceId;
+
+    /** Cadence row gating the Mass territory patrol spawner processor in world seconds. Lower for quicker patrol replenishment or raise to reduce patrol checks. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName TerritoryPatrolSpawnerCadenceId;
+
+    /** Cadence row gating the Mass traveler route processor minimum step interval in world seconds. Lower for finer traveler movement or raise to batch longer steps. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName TravelerRouteCadenceId;
+
+    /** Cadence row gating the Mass creature spawner processor in world seconds. Lower for faster wildlife spawns or raise to reduce spawn passes. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName CreatureSpawnerCadenceId;
+
+    /** Cadence row gating the Mass group spawner processor in world seconds. Lower for quicker group spawns or raise to reduce spawn evaluations. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName GroupSpawnerCadenceId;
+
+    /** Cadence row gating the Mass traveler spawner processor in world seconds. Lower for faster traveler generation or raise to space out traveler spawns. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName TravelerSpawnerCadenceId;
+
     /** Recurring work. Each row sets the interval in world seconds and per-frame allowances by network role. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (TitleProperty = "Id"))
     TArray<FMythicCadence> Cadences;
@@ -127,6 +223,11 @@ public:
 
     int32 FindCadence(FName Id) const {
         return Cadences.IndexOfByPredicate([Id](const FMythicCadence &Row) { return Row.Id == Id; });
+    }
+
+    double CadenceInterval(FName Id) const {
+        const int32 Index = FindCadence(Id);
+        return Cadences.IsValidIndex(Index) ? Cadences[Index].IntervalSeconds : 0.0;
     }
 
     const FMythicCadence *AdmissionCadence() const {

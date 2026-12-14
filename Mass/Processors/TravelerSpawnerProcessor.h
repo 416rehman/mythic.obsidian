@@ -27,5 +27,5 @@ protected:
 private:
     FMassEntityQuery ActiveTravelerQuery;
 
-    float TimeSinceLastTick = 0.0f;
+    double LastRunTime = -1.0;
 };

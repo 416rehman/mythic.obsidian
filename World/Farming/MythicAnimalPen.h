@@ -87,6 +87,7 @@ public:
 
 protected:
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
     UFUNCTION()
@@ -128,7 +129,7 @@ private:
     UPROPERTY()
     TArray<FMythicLivestockRecord> Records;
 
-    FTimerHandle ProductionTimerHandle;
+    uint64 ProductionDeadlineHandle = 0;
 
     void SampleProduction(double Now);
 

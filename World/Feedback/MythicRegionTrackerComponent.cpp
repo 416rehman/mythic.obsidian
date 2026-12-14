@@ -3,7 +3,6 @@
 
 #include "Net/UnrealNetwork.h"
 #include "Engine/World.h"
-#include "TimerManager.h"
 #include "GameFramework/Pawn.h"
 #include "GameplayEffectTypes.h"
 
@@ -11,7 +10,9 @@
 #include "Player/MythicPlayerController.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -80,15 +81,15 @@ void UMythicRegionTrackerComponent::BeginPlay() {
     if (!Settings || !Settings->bRegionDangerTrackerEnabled) {
         return;
     }
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().SetTimer(SampleTimerHandle, this, &UMythicRegionTrackerComponent::Sample, 1.0f,true);
+    if (const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>()) {
+        SampleCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+            GetWorld(), ClockSettings->PlayerFeedbackCadenceId, TOptional<uint32>(GetTypeHash(GetOwner())),
+            FSimpleDelegate::CreateUObject(this, &UMythicRegionTrackerComponent::Sample));
     }
 }
 
 void UMythicRegionTrackerComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(SampleTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), SampleCadenceHandle);
     Super::EndPlay(EndPlayReason);
 }
 

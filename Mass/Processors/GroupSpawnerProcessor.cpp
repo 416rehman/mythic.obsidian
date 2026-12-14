@@ -10,6 +10,7 @@
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -73,11 +74,11 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
         return;
     }
 
-    TimeSinceLastTick += Context.GetDeltaTimeSeconds();
-    if (TimeSinceLastTick < Settings->GroupSpawnIntervalSeconds) {
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
+            World, ClockSettings->GroupSpawnerCadenceId, LastRunTime)) {
         return;
     }
-    TimeSinceLastTick = 0.0f;
 
     if (Settings->MaxGroupSpawnsPerTick <= 0 || Settings->MaxGroupMemberSpawnsPerTick <= 0) {
         return;

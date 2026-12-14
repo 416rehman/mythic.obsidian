@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
-#include "Engine/TimerHandle.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Acquaintance/MythicMourningRules.h"
@@ -62,7 +61,7 @@ private:
     TArray<TObjectPtr<UObjectiveDefinition>> ActiveAvengerObjectives;
 
 
-    FTimerHandle CheckTimerHandle;
+    uint64 CheckCadenceHandle = 0;
 
     int32 MaxRootedObjectives = 64;
     bool bWarnedMissingContent = false;

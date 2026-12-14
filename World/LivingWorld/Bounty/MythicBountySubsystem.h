@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
-#include "Engine/TimerHandle.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Bounty/MythicBountyRules.h"
 #include "MythicBountySubsystem.generated.h"
@@ -64,7 +63,7 @@ private:
     TArray<TObjectPtr<UObjectiveDefinition>> ActiveBountyObjectives;
 
 
-    FTimerHandle CheckTimerHandle;
+    uint64 CheckCadenceHandle = 0;
 
     int32 MaxRootedObjectives = 64;
     bool bWarnedMissingHunterContent = false;

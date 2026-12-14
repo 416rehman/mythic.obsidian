@@ -11,6 +11,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Engine/World.h"
 
 UMythicPressureProcessor::UMythicPressureProcessor() {
@@ -81,7 +82,7 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
     const float EmotionalContagionRadius = Settings->EmotionalContagionRadius;
     const int32 MobFormationThreshold = Settings->MobFormationThreshold;
     int32 PressureBudget = Settings->MaxPressureEvalsPerFrame;
-    const double CurrentWorldTime = World->GetTimeSeconds();
+    const double CurrentWorldTime = UMythicClockSubsystem::Now(*World);
 
     const int32 ThreatIdx = static_cast<int32>(EMythicPressureChannel::Threat);
     const int32 InjusticeIdx = static_cast<int32>(EMythicPressureChannel::Injustice);

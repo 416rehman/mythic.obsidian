@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
-#include "Engine/TimerHandle.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Vendetta/MythicVendettaTypes.h"
 #include "World/LivingWorld/Vendetta/MythicPlayerThreatLedger.h"
@@ -55,7 +54,7 @@ private:
 
     FMythicVendettaThresholds Thresholds;
 
-    FTimerHandle TickTimerHandle;
+    uint64 TickCadenceHandle = 0;
 
     float TickIntervalSeconds = 10.0f;
     float ThreatDecayRatePerSec = 0.5f;

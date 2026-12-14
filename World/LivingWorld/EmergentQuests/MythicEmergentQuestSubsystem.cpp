@@ -17,13 +17,13 @@
 #include "World/Trading/MythicTradeContractTypes.h"
 #include "World/Trading/MythicTags_Trading.h"
 #include "Itemization/MythicTags_Inventory.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
-#include "TimerManager.h"
 #include "NativeGameplayTags.h"
 #include "Mythic.h"
 
@@ -64,9 +64,10 @@ void UMythicEmergentQuestSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
         CommitHandle = LWS->OnWorldSimCommitted.AddUObject(this, &UMythicEmergentQuestSubsystem::HandleWorldSimCommitted);
     }
 
-    if (CleanupIntervalSeconds > 0.0f) {
-        InWorld.GetTimerManager().SetTimer(CleanupTimerHandle, this, &UMythicEmergentQuestSubsystem::HandleCleanupTimer,
-                                           CleanupIntervalSeconds, true);
+    if (const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>()) {
+        CleanupCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+            &InWorld, ClockSettings->EmergentQuestCleanupCadenceId, TOptional<uint32>{},
+            FSimpleDelegate::CreateUObject(this, &UMythicEmergentQuestSubsystem::HandleCleanupTimer));
     }
 
     UE_LOG(Myth, Log, TEXT("EmergentQuest: subsystem live (%d code-default rules)"), RulePool.Num());
@@ -79,9 +80,7 @@ void UMythicEmergentQuestSubsystem::Deinitialize() {
         }
     }
     CommitHandle.Reset();
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(CleanupTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), CleanupCadenceHandle);
     LivingWorld = nullptr;
     ActiveQuests.Reset();
     ActiveObjectiveRoots.Reset();

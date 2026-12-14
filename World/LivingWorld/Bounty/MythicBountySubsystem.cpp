@@ -13,6 +13,7 @@
 #include "Objectives/ObjectiveTracker.h"
 #include "Rewards/LootReward.h"
 #include "GAS/MythicTags_GAS.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDirectorSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -25,7 +26,6 @@
 #include "AbilitySystemComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
-#include "TimerManager.h"
 
 
 bool UMythicBountySubsystem::ShouldCreateSubsystem(UObject *Outer) const {
@@ -49,9 +49,13 @@ void UMythicBountySubsystem::OnWorldBeginPlay(UWorld &InWorld) {
 
     LivingWorld = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>();
 
-    const float Interval = FMath::Max(5.0f, Config.CheckIntervalSeconds);
-    InWorld.GetTimerManager().SetTimer(CheckTimerHandle, this, &UMythicBountySubsystem::HandleBountyCheck, Interval,
-true,Interval);
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    const double Interval = ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->BountyPursuitCadenceId) : 0.0;
+    if (ClockSettings) {
+        CheckCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+            &InWorld, ClockSettings->BountyPursuitCadenceId, TOptional<uint32>{},
+            FSimpleDelegate::CreateUObject(this, &UMythicBountySubsystem::HandleBountyCheck));
+    }
 
     UE_LOG(LogMythLivingWorld, Log,
            TEXT("BountySubsystem: live (check=%.0fs, tiers=%d, chance=%.2f, cooldown=%.0fs, telegraph=%.0fs, cap=%d)"),
@@ -60,9 +64,7 @@ true,Interval);
 }
 
 void UMythicBountySubsystem::Deinitialize() {
-    if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(CheckTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), CheckCadenceHandle);
     PendingDispatches.Reset();
     LastDispatchTime.Reset();
     HuntersByPlayer.Reset();

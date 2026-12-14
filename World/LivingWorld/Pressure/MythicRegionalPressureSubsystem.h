@@ -2,7 +2,6 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
-#include "Engine/TimerHandle.h"
 #include "GameplayTagContainer.h"
 #include "World/Farming/MythicFarmingRules.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureRules.h"
@@ -87,7 +86,7 @@ private:
     TMap<FIntPoint, FMythicPressureCellState> HabituationByCell;
     TArray<FPendingFarmRaid> PendingRaids;
     TMap<FIntPoint, double> LastRaidTimeByCell;
-    FTimerHandle CheckTimerHandle;
+    uint64 CheckCadenceHandle = 0;
 
     FMythicRegionalPressureConfig Config;
     FMythicFarmingConfig FarmingConfig;

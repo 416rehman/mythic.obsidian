@@ -9,6 +9,8 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
@@ -137,11 +139,11 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         return;
     }
 
-    TimeSinceLastTick += Context.GetDeltaTimeSeconds();
-    if (TimeSinceLastTick < Settings->CreatureSpawnIntervalSeconds) {
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
+            World, ClockSettings->CreatureSpawnerCadenceId, LastRunTime)) {
         return;
     }
-    TimeSinceLastTick = 0.0f;
 
     UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid();
     if (!Grid || !LWS->GetPersistentNPCRegistry()) {

@@ -4,12 +4,16 @@
 #include "GameModes/Attributes/WorldAttributes.h"
 #include "Net/UnrealNetwork.h"
 #include "Net/Core/PushModel/PushModel.h"
+#include "Engine/NetConnection.h"
+#include "Engine/NetDriver.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "GameFramework/Controller.h"
+#include "GameFramework/WorldSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicSessionPartySubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicSessionSettings.h"
 #include "UI/HUD/MythicHudNotice.h"
@@ -19,6 +23,7 @@
 AMythicGameState::AMythicGameState(const FObjectInitializer &ObjectInitializer) {
     PrimaryActorTick.bCanEverTick = true;
     PrimaryActorTick.bStartWithTickEnabled = true;
+    ServerWorldTimeSecondsUpdateFrequency = 0.0f;
 
     bReplicateUsingRegisteredSubObjectList = true;
 
@@ -54,6 +59,108 @@ void AMythicGameState::PublishClock(const FMythicClockAnchor &Anchor) {
 
 void AMythicGameState::OnRep_ClockAnchor() {
     GetWorld()->GetSubsystem<UMythicClockSubsystem>()->ReceiveAnchor(ClockAnchor);
+}
+
+double AMythicGameState::GetServerWorldTimeSeconds() const {
+    const UWorld *World = GetWorld();
+    if (World && !HasAuthority() && bHasPreciseServerTimeDelta && !World->IsPaused()) {
+        const AWorldSettings *WorldSettings = World->GetWorldSettings();
+        if (!WorldSettings || FMath::IsNearlyEqual(WorldSettings->GetEffectiveTimeDilation(), 1.0f)) {
+            return FPlatformTime::Seconds() + PreciseServerTimeDelta;
+        }
+    }
+    return Super::GetServerWorldTimeSeconds();
+}
+
+double AMythicGameState::GetServerTimeSampleAgeSeconds() const {
+    const UWorld *World = GetWorld();
+    if (!World || HasAuthority() || !bHasPreciseServerTimeDelta) {
+        return 0.0;
+    }
+    return FMath::Max(0.0, FPlatformTime::Seconds() - LastServerTimeSampleRealTime);
+}
+
+void AMythicGameState::RecordServerTimeSample(double ReplicatedSeconds, double LocalSeconds, double OneWayLagSeconds) {
+    if (!FMath::IsFinite(ReplicatedSeconds) || !FMath::IsFinite(LocalSeconds)) {
+        return;
+    }
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    const int32 WindowSize = ClockSettings ? FMath::Max(1, ClockSettings->ServerTimeFilterWindowSize) : 1;
+    const double SnapThreshold = ClockSettings ? FMath::Max(0.0, ClockSettings->ServerTimeSnapThresholdSeconds) : 0.0;
+    const double MaxLag = ClockSettings ? FMath::Max(0.0, ClockSettings->ServerTimeMaxLagCompensationSeconds) : 0.0;
+    const int32 SnapConfirm = ClockSettings ? FMath::Max(1, ClockSettings->ServerTimeSnapConfirmSamples) : 1;
+    const double OneWayLag = FMath::IsFinite(OneWayLagSeconds) ? FMath::Clamp(OneWayLagSeconds, 0.0, MaxLag) : 0.0;
+    const double RawDelta = ReplicatedSeconds - LocalSeconds;
+    const double SampleDelta = RawDelta + OneWayLag;
+
+    if (!bHasPreciseServerTimeDelta) {
+        ServerTimeSamples.Reset(WindowSize);
+        ServerTimeSamples.Add({RawDelta, OneWayLag});
+        ServerTimeSampleCursor = 0;
+        ConsecutiveSnapOutliers = 0;
+        PreciseServerTimeDelta = SampleDelta;
+        bHasPreciseServerTimeDelta = true;
+        return;
+    }
+
+    if (SnapThreshold > 0.0 && FMath::Abs(SampleDelta - PreciseServerTimeDelta) > SnapThreshold) {
+        if (ConsecutiveSnapOutliers == 0 || FMath::Abs(SampleDelta - PendingSnapDelta) > SnapThreshold) {
+            ConsecutiveSnapOutliers = 1;
+        } else {
+            ++ConsecutiveSnapOutliers;
+        }
+        PendingSnapDelta = SampleDelta;
+        if (ConsecutiveSnapOutliers < SnapConfirm) {
+            return;
+        }
+        ServerTimeSamples.Reset(WindowSize);
+        ServerTimeSamples.Add({RawDelta, OneWayLag});
+        ServerTimeSampleCursor = 0;
+        ConsecutiveSnapOutliers = 0;
+        PreciseServerTimeDelta = SampleDelta;
+        return;
+    }
+
+    ConsecutiveSnapOutliers = 0;
+    const FServerTimeSample Entry{RawDelta, OneWayLag};
+    if (ServerTimeSamples.Num() < WindowSize) {
+        ServerTimeSamples.Add(Entry);
+    } else {
+        ServerTimeSamples[ServerTimeSampleCursor % WindowSize] = Entry;
+        ++ServerTimeSampleCursor;
+    }
+
+    TArray<double, TInlineAllocator<32>> SortedRaw;
+    SortedRaw.Reserve(ServerTimeSamples.Num());
+    double MinLag = ServerTimeSamples[0].OneWayLag;
+    for (const FServerTimeSample &Sample : ServerTimeSamples) {
+        SortedRaw.Add(Sample.RawDelta);
+        MinLag = FMath::Min(MinLag, Sample.OneWayLag);
+    }
+    SortedRaw.Sort();
+    // Pair the median arrival offset with minimum RTT half-lag to reject both hitch delays and frame-rate peaks.
+    PreciseServerTimeDelta = SortedRaw[SortedRaw.Num() / 2] + MinLag;
+}
+
+void AMythicGameState::OnRep_ReplicatedWorldTimeSecondsDouble() {
+    const UWorld *World = GetWorld();
+    if (!World) {
+        return;
+    }
+    const double WallNow = FPlatformTime::Seconds();
+    LastServerTimeSampleRealTime = WallNow;
+    double OneWayLag = 0.0;
+    if (const UNetDriver *Driver = World->GetNetDriver()) {
+        if (const UNetConnection *ServerConnection = Driver->ServerConnection) {
+            if (ServerConnection->AvgLag > 0.0f) {
+                OneWayLag = static_cast<double>(ServerConnection->AvgLag) * 0.5;
+            }
+        }
+    }
+    RecordServerTimeSample(ReplicatedWorldTimeSecondsDouble, WallNow, OneWayLag);
+    if (bHasPreciseServerTimeDelta) {
+        ServerWorldTimeSecondsDelta = static_cast<float>((WallNow + PreciseServerTimeDelta) - World->GetTimeSeconds());
+    }
 }
 
 void AMythicGameState::SetWorldTier(uint8 NewWorldTier) {
@@ -112,6 +219,13 @@ void AMythicGameState::RemovePlayerState(APlayerState *PlayerState) {
         if (UMythicNPCManager *Mgr = UWorld::GetSubsystem<UMythicNPCManager>(GetWorld())) {
             Mgr->RefreshCombatScalingOnActive();
         }
+    }
+}
+
+void AMythicGameState::Tick(float DeltaSeconds) {
+    Super::Tick(DeltaSeconds);
+    if (HasAuthority()) {
+        UpdateServerTimeSeconds();
     }
 }
 

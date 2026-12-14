@@ -2,7 +2,6 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
-#include "Engine/TimerHandle.h"
 #include "UObject/ObjectKey.h"
 #include "World/Camping/MythicCampsiteCore.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -91,7 +90,7 @@ private:
 
     TArray<FPendingCampEvent> PendingEvents;
     TMap<FObjectKey, double> LastEventTimeByAnchor;
-    FTimerHandle EventTimerHandle;
+    uint64 EventCadenceHandle = 0;
 
     FMythicCampingConfig Config;
     bool bEventsEnabled = false;

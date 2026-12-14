@@ -202,6 +202,47 @@ void UMythicClockSubsystem::Cancel(uint64 Handle) {
     }
 }
 
+void UMythicClockSubsystem::CancelHandle(const UWorld *World, uint64 &Handle) {
+    if (Handle == 0) {
+        return;
+    }
+    if (UMythicClockSubsystem *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
+        Clock->Cancel(Handle);
+    }
+    Handle = 0;
+}
+
+uint64 UMythicClockSubsystem::RegisterWorldCadence(const UWorld *World, FName CadenceId, TOptional<uint32> Seed,
+                                                   FSimpleDelegate Callback) {
+    UMythicClockSubsystem *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    return Clock ? Clock->RegisterCadence(CadenceId, Seed, MoveTemp(Callback)) : 0;
+}
+
+bool UMythicClockSubsystem::TryStepCadence(const UWorld *World, FName CadenceId, double &InOutLastRunTime,
+                                           double *OutNow, float *OutElapsed, double MinInterval) {
+    const UMythicClockSubsystem *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    const double BaseInterval = ClockSettings ? ClockSettings->CadenceInterval(CadenceId) : 0.0;
+    if (!Clock || Clock->IsPaused() || BaseInterval <= 0.0) {
+        return false;
+    }
+    const double Interval = FMath::Max(BaseInterval, MinInterval);
+    const double Now = Clock->GetWorldTime();
+    if (InOutLastRunTime >= 0.0 && Now >= InOutLastRunTime && Now - InOutLastRunTime < Interval) {
+        return false;
+    }
+    if (OutElapsed) {
+        *OutElapsed = (InOutLastRunTime >= 0.0 && Now >= InOutLastRunTime)
+            ? static_cast<float>(Now - InOutLastRunTime)
+            : static_cast<float>(Interval);
+    }
+    if (OutNow) {
+        *OutNow = Now;
+    }
+    InOutLastRunTime = Now;
+    return true;
+}
+
 void UMythicClockSubsystem::RebaseCadences(double Previous, double Current) {
     if (Current >= Previous) {
         return;

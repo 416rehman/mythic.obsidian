@@ -49,6 +49,7 @@ public:
 
 protected:
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
     UFUNCTION()
@@ -116,7 +117,7 @@ protected:
 private:
     double LastSampleTime = 0.0;
     float CarryoverSeconds = 0.0f;
-    FTimerHandle ProductionTimerHandle;
+    uint64 ProductionDeadlineHandle = 0;
     bool bWarnedMissingVarietyContent = false;
 
     void SampleProduction(double Now);

@@ -18,8 +18,9 @@
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
-#include "TimerManager.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/Camping/MythicInfluenceSourceComponent.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "Progression/MythicStatLedgerComponent.h"
@@ -51,11 +52,16 @@ void AMythicBeeHive::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLi
 
 void AMythicBeeHive::BeginPlay() {
     Super::BeginPlay();
-    LastSampleTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    LastSampleTime = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
     if (HasAuthority()) {
         RearmProductionTimer();
     }
     OnHiveVisualChanged(StoredUnits, MaxStoredUnits);
+}
+
+void AMythicBeeHive::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    UMythicClockSubsystem::CancelHandle(GetWorld(), ProductionDeadlineHandle);
+    Super::EndPlay(EndPlayReason);
 }
 
 
@@ -85,23 +91,29 @@ void AMythicBeeHive::SampleProduction(double Now) {
 
 void AMythicBeeHive::RearmProductionTimer() {
     UWorld *World = GetWorld();
-    if (!World || !HasAuthority()) {
+    UMythicClockSubsystem *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    if (!World || !HasAuthority() || !Clock) {
         return;
     }
-    FTimerManager &Timers = World->GetTimerManager();
+    UMythicClockSubsystem::CancelHandle(World, ProductionDeadlineHandle);
     const float Next = FMythicApiaryRules::SecondsToNextUnit(CarryoverSeconds, SecondsPerHoneyUnit, StoredUnits, MaxStoredUnits);
     if (Next <= 0.0f) {
-        Timers.ClearTimer(ProductionTimerHandle);
         return;
     }
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    const double MinStep = FMath::Max(static_cast<double>(UE_KINDA_SMALL_NUMBER),
+                                      ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->FarmingCadenceId) : 0.0);
+    const double Due = Clock->GetWorldTime() + FMath::Max(MinStep, static_cast<double>(Next));
     TWeakObjectPtr<AMythicBeeHive> WeakThis(this);
-    Timers.SetTimer(ProductionTimerHandle, FTimerDelegate::CreateLambda([WeakThis]() {
-                        if (AMythicBeeHive *Hive = WeakThis.Get()) {
-                            Hive->SampleProduction(Hive->GetWorld()->GetTimeSeconds());
-                            Hive->RearmProductionTimer();
-                        }
-                    }),
-                    FMath::Max(1.0f, Next), false);
+    ProductionDeadlineHandle = Clock->ScheduleAt(Due, FSimpleDelegate::CreateLambda([WeakThis]() {
+        if (AMythicBeeHive *Hive = WeakThis.Get()) {
+            Hive->ProductionDeadlineHandle = 0;
+            if (const UWorld *HiveWorld = Hive->GetWorld()) {
+                Hive->SampleProduction(UMythicClockSubsystem::Now(*HiveWorld));
+                Hive->RearmProductionTimer();
+            }
+        }
+    }));
 }
 
 void AMythicBeeHive::SetStoredUnits(int32 NewUnits) {
@@ -142,7 +154,7 @@ void AMythicBeeHive::ServerHandleCollect(AActor *Interactor) {
     if (!HasAuthority() || !GetWorld()) {
         return;
     }
-    SampleProduction(GetWorld()->GetTimeSeconds());
+    SampleProduction(UMythicClockSubsystem::Now(*GetWorld()));
     if (StoredUnits <= 0) {
         return;
     }
@@ -234,7 +246,7 @@ void AMythicBeeHive::OnRep_StoredUnits() {
 
 
 void AMythicBeeHive::SerializeCustomData(TArray<uint8> &OutCustomData) {
-    SampleProduction(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    SampleProduction(GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0);
 
     FMemoryWriter Writer(OutCustomData);
     uint8 Version = HiveSaveVersion;
@@ -264,7 +276,7 @@ void AMythicBeeHive::DeserializeCustomData(const TArray<uint8> &InCustomData) {
     }
 
     CarryoverSeconds = FMath::Max(0.0f, Carry);
-    LastSampleTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    LastSampleTime = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
     SetStoredUnits(Units);
     if (HasAuthority()) {
         FlushNetDormancy();

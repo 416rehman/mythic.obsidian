@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDirectorSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
@@ -21,7 +22,6 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
-#include "TimerManager.h"
 #include "Mythic.h"
 
 
@@ -47,9 +47,7 @@ void UMythicRegionalPressureSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
 }
 
 void UMythicRegionalPressureSubsystem::Deinitialize() {
-    if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(CheckTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), CheckCadenceHandle);
     Sources.Reset();
     Cells.Reset();
     HabituationByCell.Reset();
@@ -217,19 +215,19 @@ int32 UMythicRegionalPressureSubsystem::GetLiveSourceCount() const {
 
 
 void UMythicRegionalPressureSubsystem::UpdateCheckTimer() {
-    UWorld *World = GetWorld();
+    const UWorld *World = GetWorld();
     if (!World) {
         return;
     }
     const bool bAnySource = GetLiveSourceCount() > 0;
-    FTimerManager &Timers = World->GetTimerManager();
-    if (bAnySource && !Timers.IsTimerActive(CheckTimerHandle)) {
-        const float Interval = FMath::Max(10.0f, Config.CheckIntervalSeconds);
-        Timers.SetTimer(CheckTimerHandle, this, &UMythicRegionalPressureSubsystem::HandleCheck, Interval, true,
- Interval);
-    }
-    else if (!bAnySource && Timers.IsTimerActive(CheckTimerHandle)) {
-        Timers.ClearTimer(CheckTimerHandle);
+    if (bAnySource && CheckCadenceHandle == 0) {
+        if (const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>()) {
+            CheckCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+                World, ClockSettings->RegionalPressureCadenceId, TOptional<uint32>{},
+                FSimpleDelegate::CreateUObject(this, &UMythicRegionalPressureSubsystem::HandleCheck));
+        }
+    } else if (!bAnySource && CheckCadenceHandle != 0) {
+        UMythicClockSubsystem::CancelHandle(World, CheckCadenceHandle);
         PendingRaids.Reset();
     }
 }

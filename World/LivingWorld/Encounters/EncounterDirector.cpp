@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Encounters/EncounterTemplateDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -70,15 +71,14 @@ void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
     }
 
     MaxActiveEncounters = Settings->MaxActiveEncounters;
-    EvaluationInterval = Settings->EncounterEvaluationInterval;
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    EvaluationInterval = static_cast<float>(ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->EncounterEvaluationCadenceId) : 0.0);
 
-    InWorld.GetTimerManager().SetTimer(
-        EvaluationTimerHandle,
-        this,
-        &UMythicEncounterDirector::EvaluationTick,
-        EvaluationInterval,
-        true,
-        EvaluationInterval);
+    if (ClockSettings) {
+        EvaluationCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+            &InWorld, ClockSettings->EncounterEvaluationCadenceId, TOptional<uint32>{},
+            FSimpleDelegate::CreateUObject(this, &UMythicEncounterDirector::EvaluationTick));
+    }
 
     ActiveEncounters.Reserve(MaxActiveEncounters);
 
@@ -110,9 +110,7 @@ void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
 }
 
 void UMythicEncounterDirector::Deinitialize() {
-    if (GetWorld()) {
-        GetWorld()->GetTimerManager().ClearTimer(EvaluationTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), EvaluationCadenceHandle);
 
     ActiveEncounters.Empty();
     Templates.Empty();

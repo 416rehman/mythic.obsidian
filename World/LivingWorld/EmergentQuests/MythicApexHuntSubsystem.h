@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
-#include "Engine/TimerHandle.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
 #include "World/Hunting/MythicSpoorRules.h"
@@ -54,7 +53,7 @@ private:
 
     TArray<FMythicActiveApexOffer> ActiveOffers;
     TMap<int32, double> LastOfferEndTimeBySpecies;
-    FTimerHandle CheckTimerHandle;
+    uint64 CheckCadenceHandle = 0;
 
     UPROPERTY()
     TArray<TObjectPtr<UObjectiveDefinition>> ActiveObjectiveRoots;

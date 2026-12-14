@@ -36,7 +36,7 @@ protected:
 private:
     FMassEntityQuery ExistingCreatureQuery;
 
-    float TimeSinceLastTick = 0.0f;
+    double LastRunTime = -1.0;
 
     uint32 SpawnCounter = 0;
     uint32 WildlifeRefillSequence = 0;

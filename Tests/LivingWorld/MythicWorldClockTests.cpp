@@ -43,6 +43,9 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "Tests/Combat/MythicSessionRulesTestGameState.h"
+#include "World/Farming/MythicCropDefinition.h"
+#include "World/Farming/MythicFarmPlot.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
@@ -1065,6 +1068,108 @@ bool FMythicClockTradeDeficits::RunTest(const FString &) {
         return Check(TAG_TRADING_EVENT_DEFICIT_MATERIALS, First, Last) && Check(TAG_TRADING_EVENT_DEFICIT_ARMS, First, Last);
     };
     return RunShortage() && RunShortage();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockServerTimeFilterTest, "Mythic.Clock.ServerTimeFilter",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicClockServerTimeFilterTest::RunTest(const FString &) {
+    FMythicWorldClockFixture Server;
+    if (!Server.Open(*this)) return false;
+    AMythicGameState *State = Server.World->GetGameState<AMythicGameState>();
+    if (!State) State = MythicSessionFixture::Install(Server.World);
+    if (!TestNotNull(TEXT("GameState installed for server-time filter test"), State)) return false;
+
+    const auto *Settings = Server.Time;
+    const double Snap = Settings->ServerTimeSnapThresholdSeconds;
+    const int32 Window = FMath::Max(1, Settings->ServerTimeFilterWindowSize);
+    const double MaxLag = Settings->ServerTimeMaxLagCompensationSeconds;
+    const int32 SnapConfirm = FMath::Max(1, Settings->ServerTimeSnapConfirmSamples);
+    if (!TestTrue(TEXT("network time filter settings authored"),
+                  Snap > 0. && Window >= 3 && MaxLag > 0. && SnapConfirm >= 2)) {
+        return false;
+    }
+
+    // Initial sample anchors offset, then a single large outlier is rejected before confirming a real shift.
+    State->RecordServerTimeSample(95.0, 90.0, 0.0);
+    TestEqual(TEXT("first sample anchors offset"), State->GetServerTimeOffsetSeconds(), 5.0);
+
+    State->RecordServerTimeSample(100.0, 90.0, 0.0);
+    TestEqual(TEXT("single large outlier does not snap immediately"), State->GetServerTimeOffsetSeconds(), 5.0);
+
+    for (int32 i = 1; i < SnapConfirm; ++i) {
+        State->RecordServerTimeSample(100.0 + i, 90.0 + i, 0.0);
+    }
+    TestEqual(TEXT("consecutive consistent samples confirm step jump"), State->GetServerTimeOffsetSeconds(), 10.0);
+
+    // Populate steady window at 10.0, then inject both a delayed packet and an AvgLag spike.
+    for (int32 i = 0; i < Window; ++i) {
+        State->RecordServerTimeSample(100.0 + i, 90.0 + i, 0.0);
+    }
+    State->RecordServerTimeSample(200.0 - 0.10, 190.0, 0.0);
+    TestEqual(TEXT("median filter rejects isolated server-time delay"), State->GetServerTimeOffsetSeconds(), 10.0);
+
+    State->RecordServerTimeSample(201.0, 191.0, MaxLag * 4.0);
+    TestEqual(TEXT("isolated AvgLag spike does not pull client clock ahead"), State->GetServerTimeOffsetSeconds(), 10.0);
+
+    for (int32 i = 0; i < Window; ++i) {
+        State->RecordServerTimeSample(100.0 + i, 90.0 + i, MaxLag * 4.0);
+    }
+    TestEqual(TEXT("sustained one-way lag compensation clamped by ServerTimeMaxLagCompensationSeconds"),
+              State->GetServerTimeOffsetSeconds(), 10.0 + MaxLag);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockFarmAndPursuitCadenceTest, "Mythic.Clock.FarmAndPursuitCadence",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicClockFarmAndPursuitCadenceTest::RunTest(const FString &) {
+    FMythicWorldClockFixture Server;
+    if (!Server.Open(*this)) return false;
+
+    const auto *ClockSettings = Server.Time;
+    const FName CadenceIds[] = {
+        ClockSettings->FarmingCadenceId, ClockSettings->AvengerPursuitCadenceId, ClockSettings->BountyPursuitCadenceId,
+        ClockSettings->VendettaPursuitCadenceId, ClockSettings->ApexHuntCadenceId, ClockSettings->RegionalPressureCadenceId,
+        ClockSettings->CampEventsCadenceId, ClockSettings->EncounterEvaluationCadenceId, ClockSettings->CrimeDrainCadenceId,
+        ClockSettings->EmergentQuestCleanupCadenceId, ClockSettings->DesignerSpawnerCadenceId, ClockSettings->PlayerFeedbackCadenceId,
+        ClockSettings->ScheduleTransitionCadenceId, ClockSettings->CreatureEcologyCadenceId, ClockSettings->PopulationSpawnerCadenceId,
+        ClockSettings->TerritoryPatrolSpawnerCadenceId, ClockSettings->TravelerRouteCadenceId, ClockSettings->CreatureSpawnerCadenceId,
+        ClockSettings->GroupSpawnerCadenceId, ClockSettings->TravelerSpawnerCadenceId
+    };
+    for (const FName Id : CadenceIds) {
+        const int32 Index = ClockSettings->FindCadence(Id);
+        const FMythicCadence *Row = ClockSettings->Cadences.IsValidIndex(Index) ? &ClockSettings->Cadences[Index] : nullptr;
+        if (!TestTrue(*FString::Printf(TEXT("cadence %s authored with positive budgets"), *Id.ToString()),
+                      Row && Row->IntervalSeconds > 0. && Row->HostBudget > 0 && Row->ServerBudget > 0 && Row->ClientBudget > 0)) {
+            return false;
+        }
+    }
+
+    auto *Crop = NewObject<UMythicCropDefinition>(GetTransientPackage());
+    Crop->StageDurations = {10.0f};
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    AMythicFarmPlot *Plot = Server.World->SpawnActor<AMythicFarmPlot>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
+    if (!TestNotNull(TEXT("farm plot spawns in authority test world"), Plot)) return false;
+
+    const double StartTime = Server.Clock->GetWorldTime();
+    Plot->MoistureSampleTime = StartTime;
+    Plot->PlotState.MoistureQ = 255;
+    Plot->PlotState.bWithered = false;
+    Plot->ApplyPlotState(Crop, 0);
+    Plot->ArmGrowthTimerForModelSeconds(Crop->StageDurations[0], Plot->CurrentGrowthSpeed());
+    if (!TestTrue(TEXT("planted crop starts immature with Clock deadline armed"),
+                  !Plot->IsEmpty() && !Plot->IsMature() && Plot->GetRemainingModelSeconds() > 0.f)) return false;
+
+    Server.Clock->Restore(StartTime + 10.5);
+    Server.AdvanceFrame();
+    TestTrue(TEXT("planted crop matures on Clock deadline without FTimerHandle"), Plot->IsMature());
+    TestEqual(TEXT("mature crop has zero remaining growth seconds"), Plot->GetRemainingModelSeconds(), 0.f);
+    if (Plot->FarmingConfig.MoistureDecayPerSecond > 0.f) {
+        TestTrue(TEXT("moisture decays against Clock elapsed time"), Plot->GetMoisture01() < 1.0f);
+    }
+    return true;
 }
 
 #endif

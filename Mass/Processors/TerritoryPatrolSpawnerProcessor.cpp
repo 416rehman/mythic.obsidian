@@ -11,6 +11,8 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
@@ -64,11 +66,11 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
         return;
     }
 
-    TimeSinceLastTick += Context.GetDeltaTimeSeconds();
-    if (TimeSinceLastTick < Settings->TerritoryPatrolSpawnIntervalSeconds) {
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
+            World, ClockSettings->TerritoryPatrolSpawnerCadenceId, LastRunTime)) {
         return;
     }
-    TimeSinceLastTick = 0.0f;
 
     UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid();
     UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase();

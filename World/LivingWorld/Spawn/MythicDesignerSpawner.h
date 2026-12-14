@@ -121,7 +121,7 @@ private:
 
     TMap<TWeakObjectPtr<AMythicNPCCharacter>, FMythicEntityId> LiveEntityIds;
 
-    FTimerHandle EvalTimerHandle;
+    uint64 EvalCadenceHandle = 0;
     int32 RestoreCursor = 0;
 
     int32 CachedSpawnsEver = 0;

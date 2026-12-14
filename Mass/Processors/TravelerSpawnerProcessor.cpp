@@ -11,6 +11,8 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -65,11 +67,12 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         return;
     }
 
-    TimeSinceLastTick += Context.GetDeltaTimeSeconds();
-    if (TimeSinceLastTick < Settings->TravelerSpawnIntervalSeconds) {
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    double WorldTime = 0.0;
+    if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
+            World, ClockSettings->TravelerSpawnerCadenceId, LastRunTime, &WorldTime)) {
         return;
     }
-    TimeSinceLastTick = 0.0f;
 
     UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid();
     UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase();
@@ -145,9 +148,8 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         return;
     }
 
-    const double WorldTime = World->GetTimeSeconds();
-    const float Interval = FMath::Max(Settings->TravelerSpawnIntervalSeconds, UE_KINDA_SMALL_NUMBER);
-    const uint32 WindowIndex = static_cast<uint32>(FMath::FloorToInt(static_cast<float>(WorldTime) / Interval));
+    const double Interval = ClockSettings->CadenceInterval(ClockSettings->TravelerSpawnerCadenceId);
+    const uint32 WindowIndex = static_cast<uint32>(FMath::FloorToInt(static_cast<float>(WorldTime / FMath::Max(Interval, static_cast<double>(UE_KINDA_SMALL_NUMBER)))));
 
     struct FMythicTravelerSpawnData {
         FMythicIdentityFragment Identity;

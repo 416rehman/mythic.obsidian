@@ -22,8 +22,9 @@
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
-#include "TimerManager.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Progression/MythicStatLedgerComponent.h"
 
 namespace {
@@ -51,6 +52,11 @@ void AMythicAnimalPen::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Out
 void AMythicAnimalPen::BeginPlay() {
     Super::BeginPlay();
     OnPenVisualChanged(PenState);
+}
+
+void AMythicAnimalPen::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    UMythicClockSubsystem::CancelHandle(GetWorld(), ProductionDeadlineHandle);
+    Super::EndPlay(EndPlayReason);
 }
 
 
@@ -85,11 +91,12 @@ void AMythicAnimalPen::SampleProduction(double Now) {
 
 void AMythicAnimalPen::RearmProductionTimer() {
     UWorld *World = GetWorld();
-    if (!World || !HasAuthority()) {
+    UMythicClockSubsystem *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    if (!World || !HasAuthority() || !Clock) {
         return;
     }
-    FTimerManager &Timers = World->GetTimerManager();
-    const double CurrentTime = World->GetTimeSeconds();
+    UMythicClockSubsystem::CancelHandle(World, ProductionDeadlineHandle);
+    const double CurrentTime = Clock->GetWorldTime();
 
     const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
     const bool bBreeding = Settings && Settings->bLivestockBreedingEnabled;
@@ -111,22 +118,27 @@ void AMythicAnimalPen::RearmProductionTimer() {
         }
     }
     if (Soonest <= 0.0f) {
-        Timers.ClearTimer(ProductionTimerHandle);
         return;
     }
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    const double MinStep = FMath::Max(static_cast<double>(UE_KINDA_SMALL_NUMBER),
+                                      ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->FarmingCadenceId) : 0.0);
+    const double Due = CurrentTime + FMath::Max(MinStep, static_cast<double>(Soonest));
     TWeakObjectPtr<AMythicAnimalPen> WeakThis(this);
-    Timers.SetTimer(ProductionTimerHandle, FTimerDelegate::CreateLambda([WeakThis]() {
-                        if (AMythicAnimalPen *Pen = WeakThis.Get()) {
-                            Pen->SampleProduction(Pen->GetWorld()->GetTimeSeconds());
-                            Pen->RearmProductionTimer();
-                        }
-                    }),
-                    FMath::Max(1.0f, Soonest), false);
+    ProductionDeadlineHandle = Clock->ScheduleAt(Due, FSimpleDelegate::CreateLambda([WeakThis]() {
+        if (AMythicAnimalPen *Pen = WeakThis.Get()) {
+            Pen->ProductionDeadlineHandle = 0;
+            if (const UWorld *PenWorld = Pen->GetWorld()) {
+                Pen->SampleProduction(UMythicClockSubsystem::Now(*PenWorld));
+                Pen->RearmProductionTimer();
+            }
+        }
+    }));
 }
 
 void AMythicAnimalPen::RefreshPenState() {
     FMythicPenState NewState;
-    const double CurrentTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    const double CurrentTime = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
     for (const FMythicLivestockRecord &Record : Records) {
         if (!Record.Def) {
             continue;
@@ -150,7 +162,7 @@ bool AMythicAnimalPen::ServerTryCollect(AActor *Interactor) {
     if (!HasAuthority() || !GetWorld()) {
         return false;
     }
-    SampleProduction(GetWorld()->GetTimeSeconds());
+    SampleProduction(UMythicClockSubsystem::Now(*GetWorld()));
     APlayerController *PC = Cast<APlayerController>(AMythicFarmPlot::ResolveController(Interactor));
     if (!PC) {
         return false;
@@ -235,7 +247,7 @@ bool AMythicAnimalPen::ServerTryAddLivestock(AActor *Interactor) {
     Record.Def = Def;
     Record.FeedTier = EMythicYieldQuality::Common;
     Record.FedUntilTime = 0.0;
-    Record.LastSampleTime = GetWorld()->GetTimeSeconds();
+    Record.LastSampleTime = UMythicClockSubsystem::Now(*GetWorld());
     Records.Add(Record);
 
     UE_LOG(Myth, Log, TEXT("AMythicAnimalPen: penned %s (%d/%d)"), *Def->DisplayName.ToString(), LiveCount + 1, MaxAnimals);
@@ -248,7 +260,7 @@ bool AMythicAnimalPen::ServerTryFeed(AActor *Interactor) {
     if (!HasAuthority() || !GetWorld()) {
         return false;
     }
-    const double CurrentTime = GetWorld()->GetTimeSeconds();
+    const double CurrentTime = UMythicClockSubsystem::Now(*GetWorld());
     SampleProduction(CurrentTime);
 
     FMythicLivestockRecord *Target = nullptr;
@@ -302,7 +314,7 @@ bool AMythicAnimalPen::ServerTryBreed(AActor *Interactor) {
         return false;
     }
 
-    const double CurrentTime = GetWorld()->GetTimeSeconds();
+    const double CurrentTime = UMythicClockSubsystem::Now(*GetWorld());
     SampleProduction(CurrentTime);
 
     FMythicLivestockRecord *ParentA = nullptr;
@@ -478,7 +490,7 @@ void AMythicAnimalPen::OnRep_PenState() {
 
 
 void AMythicAnimalPen::SerializeCustomData(TArray<uint8> &OutCustomData) {
-    const double CurrentTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    const double CurrentTime = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
     SampleProduction(CurrentTime);
 
     FMemoryWriter Writer(OutCustomData);
@@ -519,7 +531,7 @@ void AMythicAnimalPen::DeserializeCustomData(const TArray<uint8> &InCustomData) 
         OnPenVisualChanged(PenState);
         return;
     }
-    const double CurrentTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    const double CurrentTime = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
 
     FMemoryReader Reader(InCustomData);
     uint8 Version = 0;

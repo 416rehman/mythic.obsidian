@@ -8,6 +8,8 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "Engine/World.h"
 
@@ -103,12 +105,13 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
         return;
     }
 
-    TimeSinceLastTick += Context.GetDeltaTimeSeconds();
-    if (TimeSinceLastTick < Settings->CreatureEcologyIntervalSeconds) {
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    float Elapsed = 0.0f;
+    if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
+            World, ClockSettings->CreatureEcologyCadenceId, LastRunTime, nullptr, &Elapsed)) {
         return;
     }
-    const float HerdThreatDecay = TimeSinceLastTick / FMath::Max(1.0f, Settings->HerdThreatRecoverySeconds);
-    TimeSinceLastTick = 0.0f;
+    const float HerdThreatDecay = Elapsed / FMath::Max(1.0f, Settings->HerdThreatRecoverySeconds);
 
     const auto &Relations = LWS->GetKindRelations();
     const float PackRadiusSq = FMath::Square(Settings->PackPressureShareRadius);

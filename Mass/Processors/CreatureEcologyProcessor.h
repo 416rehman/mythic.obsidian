@@ -56,5 +56,5 @@ private:
 
     FMassEntityQuery HydratedCreatureQuery;
 
-    float TimeSinceLastTick = 0.0f;
+    double LastRunTime = -1.0;
 };

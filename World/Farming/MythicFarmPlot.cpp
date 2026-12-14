@@ -22,9 +22,10 @@
 #include "Player/MythicPlayerState.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
-#include "TimerManager.h"
 #include "World/Camping/MythicInfluenceSourceComponent.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpse.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
@@ -68,12 +69,13 @@ void AMythicFarmPlot::BeginPlay() {
     if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
         FarmingConfig = Settings->Farming;
     }
-    MoistureSampleTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    MoistureSampleTime = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
     OnCropVisualChanged(PlotState.Crop, PlotState.Stage);
     OnPlotConditionChanged(GetMoisture01(), PlotState.bWithered);
 }
 
 void AMythicFarmPlot::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    CancelGrowthDeadline();
     if (bPressureRegistered) {
         if (UWorld *World = GetWorld()) {
             if (UMythicRegionalPressureSubsystem *Pressure = World->GetSubsystem<UMythicRegionalPressureSubsystem>()) {
@@ -83,6 +85,11 @@ void AMythicFarmPlot::EndPlay(const EEndPlayReason::Type EndPlayReason) {
         bPressureRegistered = false;
     }
     Super::EndPlay(EndPlayReason);
+}
+
+void AMythicFarmPlot::CancelGrowthDeadline() {
+    UMythicClockSubsystem::CancelHandle(GetWorld(), GrowthDeadlineHandle);
+    GrowthDeadlineTime = 0.0;
 }
 
 bool AMythicFarmPlot::IsMature() const {
@@ -102,7 +109,7 @@ EMythicCropStage AMythicFarmPlot::GetCropLifecycle() const {
 float AMythicFarmPlot::GetMoisture01() const {
     const float Snapshot = static_cast<float>(PlotState.MoistureQ) / 255.0f;
     if (HasAuthority() && GetWorld()) {
-        return FMythicFarmingRules::MoistureAtTime(Snapshot, MoistureSampleTime, GetWorld()->GetTimeSeconds(),
+        return FMythicFarmingRules::MoistureAtTime(Snapshot, MoistureSampleTime, UMythicClockSubsystem::Now(*GetWorld()),
                                                    FarmingConfig.MoistureDecayPerSecond);
     }
     return Snapshot;
@@ -152,21 +159,26 @@ void AMythicFarmPlot::UpdatePressureRegistration() {
 }
 
 void AMythicFarmPlot::ArmGrowthTimerForModelSeconds(float ModelSeconds, float GrowthSpeed) {
-    if (!HasAuthority() || !GetWorld()) {
+    UWorld *World = GetWorld();
+    UMythicClockSubsystem *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
+    if (!HasAuthority() || !Clock) {
         return;
     }
+    CancelGrowthDeadline();
     ArmedGrowthSpeed = FMath::Max(FMythicFarmingRules::MinGrowthSpeed, GrowthSpeed);
-    const float RealSeconds = FMath::Max(0.0f, ModelSeconds) / ArmedGrowthSpeed;
-    GetWorld()->GetTimerManager().SetTimer(
-        GrowthTimerHandle, this, &AMythicFarmPlot::AdvanceStage, FMath::Max(0.01f, RealSeconds), false);
+    const double Delay = FMath::Max(static_cast<double>(UE_KINDA_SMALL_NUMBER),
+                                    static_cast<double>(FMath::Max(0.0f, ModelSeconds)) / ArmedGrowthSpeed);
+    GrowthDeadlineTime = Clock->GetWorldTime() + Delay;
+    GrowthDeadlineHandle = Clock->ScheduleAt(GrowthDeadlineTime, FSimpleDelegate::CreateUObject(this, &AMythicFarmPlot::AdvanceStage));
 }
 
 float AMythicFarmPlot::GetRemainingModelSeconds() const {
-    if (!GetWorld()) {
+    const UWorld *World = GetWorld();
+    if (!World || GrowthDeadlineHandle == 0) {
         return 0.0f;
     }
-    const float RemainingReal = GetWorld()->GetTimerManager().GetTimerRemaining(GrowthTimerHandle);
-    return (RemainingReal > 0.0f) ? RemainingReal * ArmedGrowthSpeed : 0.0f;
+    const double RemainingReal = FMath::Max(0.0, GrowthDeadlineTime - UMythicClockSubsystem::Now(*World));
+    return static_cast<float>(RemainingReal) * ArmedGrowthSpeed;
 }
 
 float AMythicFarmPlot::CurrentGrowthSpeed() const {
@@ -220,7 +232,7 @@ void AMythicFarmPlot::SampleMoisture(double Now) {
     PlotState.MoistureQ = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(NewMoisture * 255.0f), 0, 255));
 
     if (bGrowing && FMythicFarmingRules::WitherCheck(DryStreakSeconds, FarmingConfig.WitherAfterDrySeconds)) {
-        GetWorld()->GetTimerManager().ClearTimer(GrowthTimerHandle);
+        CancelGrowthDeadline();
         PlotState.bWithered = true;
         CommitPlotState();
         UE_LOG(Myth, Log, TEXT("AMythicFarmPlot: %s withered after %.0fs bone-dry"), *GetNameSafe(PlotState.Crop), DryStreakSeconds);
@@ -228,10 +240,12 @@ void AMythicFarmPlot::SampleMoisture(double Now) {
 }
 
 void AMythicFarmPlot::AdvanceStage() {
+    GrowthDeadlineHandle = 0;
+    GrowthDeadlineTime = 0.0;
     if (!HasAuthority() || IsEmpty()) {
         return;
     }
-    SampleMoisture(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    SampleMoisture(GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0);
     if (PlotState.bWithered) {
         return;
     }
@@ -271,7 +285,7 @@ bool AMythicFarmPlot::ServerTryPlant(AActor *Interactor) {
     WetUptimeSeconds = 0.0f;
     GrowTimeSeconds = 0.0f;
     DryStreakSeconds = 0.0f;
-    MoistureSampleTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    MoistureSampleTime = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
     PlotState.MoistureQ = 255;
     PlotState.bWithered = false;
 
@@ -289,7 +303,7 @@ bool AMythicFarmPlot::ServerTryHarvest(AActor *Interactor) {
     if (!Crop) {
         return false;
     }
-    SampleMoisture(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    SampleMoisture(GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0);
     if (PlotState.bWithered) {
         return ServerTryClearWithered(Interactor);
     }
@@ -374,9 +388,7 @@ bool AMythicFarmPlot::ServerTryHarvest(AActor *Interactor) {
         }
     }
     else {
-        if (GetWorld()) {
-            GetWorld()->GetTimerManager().ClearTimer(GrowthTimerHandle);
-        }
+        CancelGrowthDeadline();
         ApplyPlotState(nullptr, STAGE_EMPTY);
     }
     return true;
@@ -394,9 +406,7 @@ bool AMythicFarmPlot::ServerTryClearWithered(AActor *Interactor) {
     if (MythicFarmingRewards::HasAny(Crop->WitheredHarvestRewards)) {
         Crop->WitheredHarvestRewards.Give(PC, true, 0, GetActorLocation());
     }
-    if (GetWorld()) {
-        GetWorld()->GetTimerManager().ClearTimer(GrowthTimerHandle);
-    }
+    CancelGrowthDeadline();
     UE_LOG(Myth, Log, TEXT("AMythicFarmPlot: withered %s cleared for compost feedstock"), *GetNameSafe(Crop));
     ApplyPlotState(nullptr, STAGE_EMPTY);
     return true;
@@ -406,7 +416,7 @@ bool AMythicFarmPlot::ServerTryTend(AActor *Interactor) {
     if (!HasAuthority() || IsEmpty() || PlotState.bWithered || !GetWorld()) {
         return false;
     }
-    const double Now = GetWorld()->GetTimeSeconds();
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
     SampleMoisture(Now);
     if (PlotState.bWithered) {
         return false;
@@ -465,7 +475,7 @@ void AMythicFarmPlot::ServerApplyRaidStageRegression(int32 Stages) {
     if (NewStage == PlotState.Stage) {
         return;
     }
-    SampleMoisture(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    SampleMoisture(GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0);
     UMythicCropDefinition *Crop = PlotState.Crop;
     ApplyPlotState(Crop, NewStage);
     const int32 MatureStage = Crop->GetMatureStageIndex();
@@ -696,7 +706,7 @@ void AMythicFarmPlot::OnRep_PlotState() {
 
 
 void AMythicFarmPlot::SerializeCustomData(TArray<uint8> &OutCustomData) {
-    SampleMoisture(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    SampleMoisture(GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0);
 
     FMythicFarmPlotSaveData Data;
     Data.CropPath = PlotState.Crop ? PlotState.Crop->GetPathName() : FString();
@@ -758,7 +768,7 @@ void AMythicFarmPlot::DeserializeCustomData(const TArray<uint8> &InCustomData) {
         WetUptimeSeconds = Data.WetUptimeSeconds;
         GrowTimeSeconds = Data.GrowTimeSeconds;
         DryStreakSeconds = Data.DryStreakSeconds;
-        MoistureSampleTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+        MoistureSampleTime = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
 
         const int32 MatureStage = Crop->GetMatureStageIndex();
         if (HasAuthority() && !Data.bWithered && Data.Stage >= 0 && Data.Stage < MatureStage) {

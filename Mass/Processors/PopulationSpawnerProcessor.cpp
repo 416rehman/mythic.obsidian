@@ -10,6 +10,8 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
@@ -97,14 +99,14 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
 
     const UMythicPartySubsystem *PartySubsystem = World->GetSubsystem<UMythicPartySubsystem>();
 
-    TimeSinceLastTick += Context.GetDeltaTimeSeconds();
-    if (TimeSinceLastTick < Settings->PopulationSpawnIntervalSeconds) {
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
+            World, ClockSettings->PopulationSpawnerCadenceId, LastRunTime)) {
         return;
     }
-    TimeSinceLastTick = 0.0f;
 
     UE_LOG(LogMythLivingWorld, Verbose, TEXT("PopulationSpawner: tick fired (interval %.1fs)"),
-           Settings->PopulationSpawnIntervalSeconds);
+           ClockSettings->CadenceInterval(ClockSettings->PopulationSpawnerCadenceId));
 
     UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid();
     UMythicSettlementRegistry *Registry = LWS->GetSettlementRegistry();

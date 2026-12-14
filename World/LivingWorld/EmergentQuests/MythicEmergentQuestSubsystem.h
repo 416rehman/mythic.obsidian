@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
-#include "Engine/TimerHandle.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -49,7 +48,7 @@ private:
     TObjectPtr<UMythicLivingWorldSubsystem> LivingWorld = nullptr;
 
     FDelegateHandle CommitHandle;
-    FTimerHandle CleanupTimerHandle;
+    uint64 CleanupCadenceHandle = 0;
 
     TArray<FMythicWorldEvent> Fresh;
     TArray<FMythicWorldEventSummary> Missed;

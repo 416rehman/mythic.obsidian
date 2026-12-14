@@ -80,7 +80,7 @@ private:
 
     uint32 NextEncounterId = 1;
 
-    FTimerHandle EvaluationTimerHandle;
+    uint64 EvaluationCadenceHandle = 0;
 
 
     UPROPERTY()

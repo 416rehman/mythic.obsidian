@@ -17,6 +17,7 @@
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
 #include "AI/NPCs/MythicNPCManager.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -24,7 +25,6 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
-#include "TimerManager.h"
 #include "Mythic.h"
 
 
@@ -44,22 +44,20 @@ void UMythicVendettaSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
 
     LivingWorld = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>();
 
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
-    }
-
-    if (TickIntervalSeconds > 0.0f) {
-        InWorld.GetTimerManager().SetTimer(TickTimerHandle, this, &UMythicVendettaSubsystem::HandleVendettaTick,
-                                           TickIntervalSeconds,true,TickIntervalSeconds);
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    const double Interval = ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->VendettaPursuitCadenceId) : 0.0;
+    if (ClockSettings) {
+        TickCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+            &InWorld, ClockSettings->VendettaPursuitCadenceId, TOptional<uint32>{},
+            FSimpleDelegate::CreateUObject(this, &UMythicVendettaSubsystem::HandleVendettaTick));
     }
 
     UE_LOG(Myth, Log, TEXT("Vendetta: subsystem live (tick=%.1fs, bounty@%.0f assassin@%.0f raid@%.0f, cooldown=%.0fs)"),
-           TickIntervalSeconds, Thresholds.BountyAt, Thresholds.AssassinAt, Thresholds.RaidAt, Thresholds.CooldownSeconds);
+           Interval, Thresholds.BountyAt, Thresholds.AssassinAt, Thresholds.RaidAt, Thresholds.CooldownSeconds);
 }
 
 void UMythicVendettaSubsystem::Deinitialize() {
-    if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(TickTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), TickCadenceHandle);
     Ledger.Reset();
     StandingSnapshot.Reset();
     ActiveVendettaObjectives.Reset();

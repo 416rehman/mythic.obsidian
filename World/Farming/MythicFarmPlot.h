@@ -145,7 +145,11 @@ protected:
     FMythicInteractionAction ClearAction{NSLOCTEXT("MythicInteraction", "Clear", "Clear")};
 
 private:
-    FTimerHandle GrowthTimerHandle;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicClockFarmAndPursuitCadenceTest;
+#endif
+    uint64 GrowthDeadlineHandle = 0;
+    double GrowthDeadlineTime = 0.0;
 
     double MoistureSampleTime = 0.0;
     float WetUptimeSeconds = 0.0f;
@@ -155,6 +159,8 @@ private:
     bool bPressureRegistered = false;
 
     FMythicFarmingConfig FarmingConfig;
+
+    void CancelGrowthDeadline();
 
     bool ServerTryPlant(AActor *Interactor);
 

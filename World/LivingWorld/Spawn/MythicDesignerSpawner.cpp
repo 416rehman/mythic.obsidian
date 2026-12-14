@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
 
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -74,9 +75,7 @@ void AMythicDesignerSpawner::BeginPlay() {
 void AMythicDesignerSpawner::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     SnapshotLivingPlacements();
     WithdrawBodies(false);
-    if (GetWorld()) {
-        GetWorldTimerManager().ClearTimer(EvalTimerHandle);
-    }
+    StopEvaluation();
     Super::EndPlay(EndPlayReason);
 }
 
@@ -125,10 +124,13 @@ void AMythicDesignerSpawner::CompleteLivingWorldRestore() {
             bHasLiving = !State.Alive.IsEmpty();
         }
     }
+    StopEvaluation();
     if (bHasLiving || (!bCachedPermaDead && CachedSpawnsEver < MaxSpawnsEver)) {
-        GetWorldTimerManager().SetTimer(
-            EvalTimerHandle, this, &AMythicDesignerSpawner::TickEvaluate,
-            EvaluationIntervalSeconds, true);
+        if (const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>()) {
+            EvalCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+                GetWorld(), ClockSettings->DesignerSpawnerCadenceId, TOptional<uint32>(GetTypeHash(DesignerId)),
+                FSimpleDelegate::CreateUObject(this, &AMythicDesignerSpawner::TickEvaluate));
+        }
     }
 }
 
@@ -167,9 +169,7 @@ void AMythicDesignerSpawner::OnDesignerNPCEndPlay(AActor* Actor, EEndPlayReason:
 }
 
 void AMythicDesignerSpawner::StopEvaluation() {
-    if (GetWorld()) {
-        GetWorldTimerManager().ClearTimer(EvalTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), EvalCadenceHandle);
 }
 
 int32 AMythicDesignerSpawner::GetLiveCount() const {

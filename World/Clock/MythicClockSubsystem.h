@@ -81,6 +81,10 @@ public:
     DECLARE_DELEGATE_RetVal_OneParam(int32, FCountedSteps, int32);
     uint64 RegisterCadence(FName Id, double FirstDue, FCountedSteps Callback);
     void Cancel(uint64 Handle);
+    static void CancelHandle(const UWorld *World, uint64 &Handle);
+    static uint64 RegisterWorldCadence(const UWorld *World, FName CadenceId, TOptional<uint32> Seed, FSimpleDelegate Callback);
+    static bool TryStepCadence(const UWorld *World, FName CadenceId, double &InOutLastRunTime,
+                               double *OutNow = nullptr, float *OutElapsed = nullptr, double MinInterval = 0.0);
 
 private:
     double NextGroundingPass = 0.;

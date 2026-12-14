@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Crime/CrimeTypes.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
@@ -16,7 +17,6 @@
 #include "Engine/OverlapResult.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "EngineUtils.h"
-#include "TimerManager.h"
 
 bool UMythicCrimeConsequenceSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     const UWorld *World = Cast<UWorld>(Outer);
@@ -33,22 +33,20 @@ void UMythicCrimeConsequenceSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
         return;
     }
 
-    InWorld.GetTimerManager().SetTimer(
-        DrainTimerHandle,
-        this,
-        &UMythicCrimeConsequenceSubsystem::DrainCrimeQueue,
-        DrainIntervalSeconds,
-true,
-DrainIntervalSeconds);
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    const double Interval = ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->CrimeDrainCadenceId) : 0.0;
+    if (ClockSettings) {
+        DrainCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+            &InWorld, ClockSettings->CrimeDrainCadenceId, TOptional<uint32>{},
+            FSimpleDelegate::CreateUObject(this, &UMythicCrimeConsequenceSubsystem::DrainCrimeQueue));
+    }
 
-    UE_LOG(LogMythLivingWorld, Log, TEXT("CrimeConsequenceSubsystem: crime→notoriety drain armed (interval=%.1fs, cap=%d/drain)"),
-           DrainIntervalSeconds, MaxCrimesPerDrain);
+    UE_LOG(LogMythLivingWorld, Log, TEXT("CrimeConsequenceSubsystem: crime->notoriety drain armed (interval=%.1fs, cap=%d/drain)"),
+           Interval, MaxCrimesPerDrain);
 }
 
 void UMythicCrimeConsequenceSubsystem::Deinitialize() {
-    if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(DrainTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), DrainCadenceHandle);
     LastGuardDispatchTime.Empty();
     Super::Deinitialize();
 }

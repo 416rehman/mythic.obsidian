@@ -67,7 +67,7 @@ private:
     EMythicDangerTier LastDangerTier = EMythicDangerTier::COUNT;
     int32 LastSettlementId = INDEX_NONE;
 
-    FTimerHandle SampleTimerHandle;
+    uint64 SampleCadenceHandle = 0;
     bool bServerSeeded = false;
 
     bool bClientSeeded = false;

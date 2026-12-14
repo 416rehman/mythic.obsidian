@@ -10,6 +10,8 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
@@ -64,13 +66,13 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
         return;
     }
 
-    const float StepInterval = FMath::Max(Settings->TravelerStepIntervalSeconds,
-                                          Grid->GetCellSize() / FMath::Max(1.0f, Settings->TravelerSpeedCmPerSec));
-    TimeSinceLastTick += Context.GetDeltaTimeSeconds();
-    if (TimeSinceLastTick < StepInterval) {
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    const double MinStepInterval = static_cast<double>(
+        Grid->GetCellSize() / FMath::Max(1.0f, Settings->TravelerSpeedCmPerSec));
+    if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
+            World, ClockSettings->TravelerRouteCadenceId, LastRunTime, nullptr, nullptr, MinStepInterval)) {
         return;
     }
-    TimeSinceLastTick = 0.0f;
 
     const auto* Party = World->GetSubsystem<UMythicPartySubsystem>();
     auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();

@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDirectorSettings.h"
 
 #include "Objectives/ObjectiveDefinition.h"
@@ -51,17 +52,19 @@ void UMythicApexHuntSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     }
     bEnabled = UMythicDirectorSettings::Get().bEnableApexHunts;
     if (bEnabled && Config.Species.Num() > 0) {
-        const float Interval = FMath::Max(10.0f, Config.CheckIntervalSeconds);
-        InWorld.GetTimerManager().SetTimer(CheckTimerHandle, this, &UMythicApexHuntSubsystem::HandleCheck, Interval,
- true, Interval);
+        const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+        const double Interval = ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->ApexHuntCadenceId) : 0.0;
+        if (ClockSettings) {
+            CheckCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+                &InWorld, ClockSettings->ApexHuntCadenceId, TOptional<uint32>{},
+                FSimpleDelegate::CreateUObject(this, &UMythicApexHuntSubsystem::HandleCheck));
+        }
         UE_LOG(Myth, Log, TEXT("ApexHunt: live (%d species row(s), check every %.0fs)"), Config.Species.Num(), Interval);
     }
 }
 
 void UMythicApexHuntSubsystem::Deinitialize() {
-    if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(CheckTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), CheckCadenceHandle);
     ActiveOffers.Reset();
     ActiveObjectiveRoots.Reset();
     Super::Deinitialize();

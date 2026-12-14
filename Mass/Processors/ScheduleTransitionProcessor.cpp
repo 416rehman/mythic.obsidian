@@ -16,13 +16,10 @@
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "Engine/World.h"
 
 TRACE_DECLARE_INT_COUNTER(MythicResidentCellSteps, TEXT("Mythic/Population/ResidentScheduleSteps"));
-
-namespace {
-constexpr float ScheduleIntervalSeconds = .125f;
-}
 
 UMythicScheduleTransitionProcessor::UMythicScheduleTransitionProcessor() {
     ProcessingPhase = EMassProcessingPhase::PrePhysics;
@@ -100,14 +97,11 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
         return;
     }
 
-    TimeSinceLastTick += Context.GetDeltaTimeSeconds();
-    if (TimeSinceLastTick < ScheduleIntervalSeconds) {
-        return;
-    }
-    TimeSinceLastTick = 0.0f;
-
     const UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>();
-    if (!Clock || Clock->IsPaused()) {
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    double Now = 0.0;
+    if (!Clock || !ClockSettings || !UMythicClockSubsystem::TryStepCadence(
+            World, ClockSettings->ScheduleTransitionCadenceId, LastRunTime, &Now)) {
         return;
     }
     const float GameHour = Clock->GetGameHour();
@@ -117,7 +111,6 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
     const auto* Grid = LWS->GetTerritoryGrid();
     const auto* Party = World->GetSubsystem<UMythicPartySubsystem>();
     auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
-    const double Now = Clock->GetWorldTime();
     FMassMovementParameters Walk;
     Walk.DefaultDesiredSpeed = Settings->ResidentWalkSpeed;
     Walk.DefaultDesiredSpeedVariance = Settings->ResidentWalkSpeedVariance;

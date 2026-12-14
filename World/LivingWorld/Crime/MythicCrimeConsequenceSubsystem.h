@@ -40,7 +40,7 @@ private:
     TWeakObjectPtr<UMythicActionEventSubsystem> CachedActionSubsystem;
     TWeakObjectPtr<UMythicPlayerRegistrySubsystem> CachedPlayerRegistry;
 
-    FTimerHandle DrainTimerHandle;
+    uint64 DrainCadenceHandle = 0;
 
 
     float DrainIntervalSeconds = 2.0f;

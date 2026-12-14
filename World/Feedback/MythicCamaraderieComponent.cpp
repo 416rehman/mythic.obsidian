@@ -6,7 +6,6 @@
 
 #include "Net/UnrealNetwork.h"
 #include "Engine/World.h"
-#include "TimerManager.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/Pawn.h"
@@ -16,7 +15,9 @@
 #include "AbilitySystemComponent.h"
 #include "GameplayEffect.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDeveloperSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Buff_Camaraderie, "Buff.Camaraderie", "Owning player is fighting near allies (co-op proximity synergy buff active)");
 
@@ -72,15 +73,15 @@ void UMythicCamaraderieComponent::BeginPlay() {
         ResolvedEffectClass = UMythicGE_Camaraderie::StaticClass();
     }
 
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().SetTimer(SampleTimerHandle, this, &UMythicCamaraderieComponent::Sample, 1.0f,true);
+    if (const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>()) {
+        SampleCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+            GetWorld(), ClockSettings->PlayerFeedbackCadenceId, TOptional<uint32>(GetTypeHash(GetOwner())),
+            FSimpleDelegate::CreateUObject(this, &UMythicCamaraderieComponent::Sample));
     }
 }
 
 void UMythicCamaraderieComponent::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(SampleTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), SampleCadenceHandle);
     RemoveBuff();
     LastAppliedStacks = 0;
     HandleOwnerASC.Reset();

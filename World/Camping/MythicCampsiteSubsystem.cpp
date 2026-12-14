@@ -1,5 +1,6 @@
 
 #include "World/Camping/MythicCampsiteSubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDirectorSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
@@ -27,7 +28,6 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
-#include "TimerManager.h"
 #include "Mythic.h"
 
 
@@ -58,8 +58,8 @@ void UMythicCampsiteSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
 }
 
 void UMythicCampsiteSubsystem::Deinitialize() {
+    UMythicClockSubsystem::CancelHandle(GetWorld(), EventCadenceHandle);
     if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(EventTimerHandle);
         if (auto *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->OnBeforeSleepSkip.RemoveAll(this);
         }
@@ -307,14 +307,14 @@ void UMythicCampsiteSubsystem::UpdateEventTimer() {
         }
     }
 
-    FTimerManager &Timers = World->GetTimerManager();
-    if (bAnyAnchor && !Timers.IsTimerActive(EventTimerHandle)) {
-        const float Interval = FMath::Max(10.0f, Events.CheckIntervalSeconds);
-        Timers.SetTimer(EventTimerHandle, this, &UMythicCampsiteSubsystem::HandleEventCheck, Interval, true,
- Interval);
-    }
-    else if (!bAnyAnchor && Timers.IsTimerActive(EventTimerHandle)) {
-        Timers.ClearTimer(EventTimerHandle);
+    if (bAnyAnchor && EventCadenceHandle == 0) {
+        if (const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>()) {
+            EventCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
+                World, ClockSettings->CampEventsCadenceId, TOptional<uint32>{},
+                FSimpleDelegate::CreateUObject(this, &UMythicCampsiteSubsystem::HandleEventCheck));
+        }
+    } else if (!bAnyAnchor && EventCadenceHandle != 0) {
+        UMythicClockSubsystem::CancelHandle(World, EventCadenceHandle);
         PendingEvents.Reset();
     }
 }

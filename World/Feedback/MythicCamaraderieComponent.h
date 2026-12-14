@@ -51,7 +51,7 @@ private:
 
     void RemoveBuff();
 
-    FTimerHandle SampleTimerHandle;
+    uint64 SampleCadenceHandle = 0;
 
     FActiveGameplayEffectHandle ActiveBuffHandle;
     TWeakObjectPtr<UAbilitySystemComponent> HandleOwnerASC;
