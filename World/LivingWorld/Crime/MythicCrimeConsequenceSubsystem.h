@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicCrimeConsequenceSubsystem.generated.h"
 
@@ -13,11 +13,10 @@ class AMythicNPCCharacter;
 enum class EMythicCrimeKind : uint8;
 
 UCLASS()
-class MYTHIC_API UMythicCrimeConsequenceSubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicCrimeConsequenceSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Deinitialize() override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
 

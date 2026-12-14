@@ -25,6 +25,7 @@
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "World/Harvesting/MythicHarvestRewardPlanner.h"
 #include "Itemization/MythicLootSettings.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
@@ -100,7 +101,8 @@ bool BuildHarvestWorldSnapshotFingerprint(
 
 bool UMythicHarvestWorldSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     const UWorld *World = Cast<UWorld>(Outer);
-    return World && World->IsGameWorld();
+    return World && Super::ShouldCreateSubsystem(Outer) && World->IsGameWorld()
+        && UMythicAuthorityWorldSubsystem::IsPlayMap(*World);
 }
 
 void UMythicHarvestWorldSubsystem::Initialize(

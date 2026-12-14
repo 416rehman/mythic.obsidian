@@ -336,12 +336,6 @@ bool FMythicHarvestCharacterSaveCallbackPolicy::RequiresCorrectiveSave(
         && CallbackRestoreDomainEpoch < ActiveRestoreDomainEpoch;
 }
 
-bool UMythicHarvestRewardOutboxSubsystem::ShouldCreateSubsystem(
-    UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    return World && World->IsGameWorld() && World->GetNetMode() != NM_Client;
-}
-
 void UMythicHarvestRewardOutboxSubsystem::Initialize(
     FSubsystemCollectionBase &Collection) {
     Collection.InitializeDependency<UMythicPlayerRegistrySubsystem>();

@@ -194,11 +194,6 @@ void ApplyFactionRules(TConstArrayView<FMythicFactionLawRule> Rules, const UMyth
 }
 }
 
-bool UMythicFactionLawSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    return World && World->IsGameWorld() && World->GetNetMode() != NM_Client;
-}
-
 UMythicFactionLawSubsystem::FGrantCounts UMythicFactionLawSubsystem::PruneGrants(double Now) {
     FGrantCounts Counts;
     for (auto It = Grants.CreateIterator(); It; ++It) {

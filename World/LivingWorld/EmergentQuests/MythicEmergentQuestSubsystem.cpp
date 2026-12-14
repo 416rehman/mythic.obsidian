@@ -39,14 +39,6 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_QUEST_EMERGENT_DELIVERY_MATERIALS, "Quest.Emer
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_QUEST_EMERGENT_DELIVERY_ARMS, "Quest.Emergent.Delivery.Arms");
 
 
-bool UMythicEmergentQuestSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    if (!World || !World->IsGameWorld()) {
-        return false;
-    }
-    return World->GetNetMode() != NM_Client;
-}
-
 void UMythicEmergentQuestSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
 }

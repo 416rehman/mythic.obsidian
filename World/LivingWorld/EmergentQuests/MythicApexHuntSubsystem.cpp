@@ -33,14 +33,6 @@
 #include "Mythic.h"
 
 
-bool UMythicApexHuntSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    if (!World || !World->IsGameWorld()) {
-        return false;
-    }
-    return World->GetNetMode() != NM_Client;
-}
-
 void UMythicApexHuntSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     const auto &Config = UMythicDirectorSettings::Get().ApexHunts;
     Super::OnWorldBeginPlay(InWorld);

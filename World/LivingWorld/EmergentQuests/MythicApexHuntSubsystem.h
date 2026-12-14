@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
 #include "World/Hunting/MythicSpoorRules.h"
@@ -14,11 +14,10 @@ class AMythicNPCCharacter;
 class APawn;
 
 UCLASS()
-class MYTHIC_API UMythicApexHuntSubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicApexHuntSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
     virtual void Deinitialize() override;
 

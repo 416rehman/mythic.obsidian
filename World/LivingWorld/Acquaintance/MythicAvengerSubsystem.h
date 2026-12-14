@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Acquaintance/MythicMourningRules.h"
@@ -14,11 +14,10 @@ class AMythicNPCCharacter;
 class AMythicPlayerController;
 
 UCLASS()
-class MYTHIC_API UMythicAvengerSubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicAvengerSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
     virtual void Deinitialize() override;
 
@@ -27,6 +26,9 @@ public:
 
     int32 GetPendingAvengerCount() const { return PendingDispatches.Num(); }
     int32 GetTrackedAvengerCount() const;
+
+protected:
+    virtual bool ShouldCreateAuthoritySubsystem(const UWorld &World) const override;
 
 private:
     struct FPendingAvengerDispatch {

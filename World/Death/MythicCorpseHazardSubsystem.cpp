@@ -21,14 +21,6 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogMythCorpseHazard, Log, All);
 
-bool UMythicCorpseHazardSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    if (!World || !World->IsGameWorld()) {
-        return false;
-    }
-    return World->GetNetMode() != NM_Client;
-}
-
 void UMythicCorpseHazardSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
     Collection.InitializeDependency<UMythicClockSubsystem>();

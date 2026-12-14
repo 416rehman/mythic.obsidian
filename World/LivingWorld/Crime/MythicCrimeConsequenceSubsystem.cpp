@@ -18,14 +18,6 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "EngineUtils.h"
 
-bool UMythicCrimeConsequenceSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    if (!World || !World->IsGameWorld()) {
-        return false;
-    }
-    return World->GetNetMode() != NM_Client;
-}
-
 void UMythicCrimeConsequenceSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     Super::OnWorldBeginPlay(InWorld);
 

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "MythicSessionPartySubsystem.generated.h"
 
 class AMythicPlayerController;
@@ -9,10 +9,9 @@ class AMythicPlayerState;
 
 /** World-lifetime publisher for the explicitly cooperative gameplay mode. No saved/social identity is invented. */
 UCLASS()
-class MYTHIC_API UMythicSessionPartySubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicSessionPartySubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 public:
-    virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
     void RegisterController(AMythicPlayerController* Controller);

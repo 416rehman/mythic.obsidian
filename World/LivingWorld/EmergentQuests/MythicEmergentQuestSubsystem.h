@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -15,11 +15,10 @@ class UObjectiveTracker;
 class AMythicPlayerController;
 
 UCLASS()
-class MYTHIC_API UMythicEmergentQuestSubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicEmergentQuestSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
     virtual void Deinitialize() override;

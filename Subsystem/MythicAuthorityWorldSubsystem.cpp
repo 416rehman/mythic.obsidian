@@ -10,7 +10,8 @@ bool UMythicAuthorityWorldSubsystem::DoesSupportWorldType(EWorldType::Type World
 
 bool UMythicAuthorityWorldSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
     const UWorld *World = Cast<UWorld>(Outer);
-    return World && Super::ShouldCreateSubsystem(Outer) && World->GetNetMode() != NM_Client && IsPlayMap(*World);
+    return World && Super::ShouldCreateSubsystem(Outer) && World->GetNetMode() != NM_Client
+        && IsPlayMap(*World) && ShouldCreateAuthoritySubsystem(*World);
 }
 
 bool UMythicAuthorityWorldSubsystem::IsPlayMap(const UWorld &World) {

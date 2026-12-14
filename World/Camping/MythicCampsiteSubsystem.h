@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "UObject/ObjectKey.h"
 #include "World/Camping/MythicCampsiteCore.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -20,11 +20,10 @@ struct FMythicResolvedCamp {
 };
 
 UCLASS()
-class MYTHIC_API UMythicCampsiteSubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicCampsiteSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
     virtual void Deinitialize() override;
 

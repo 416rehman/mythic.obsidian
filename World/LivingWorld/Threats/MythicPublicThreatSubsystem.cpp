@@ -113,11 +113,6 @@ const FMythicFactionRecognitionRule *FindDefenseRule(const UMythicLivingWorldSub
 }
 }
 
-bool UMythicPublicThreatSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    return World && World->IsGameWorld() && World->GetNetMode() != NM_Client;
-}
-
 void UMythicPublicThreatSubsystem::RecordHarm(AMythicNPCCharacter &Threat, AMythicNPCCharacter &ProtectedVictim) {
     UWorld *World = GetWorld();
     UMythicLivingWorldSubsystem *LivingWorld = ResolveDefenseLivingWorld(World);

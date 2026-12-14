@@ -7,11 +7,6 @@
 #include "GameFramework/PlayerController.h"
 #include "Engine/World.h"
 
-bool UMythicCamaraderieAttachSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    return World && World->IsGameWorld();
-}
-
 void UMythicCamaraderieAttachSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
     PostLoginHandle = FGameModeEvents::OnGameModePostLoginEvent().AddUObject(this, &UMythicCamaraderieAttachSubsystem::HandlePostLogin);

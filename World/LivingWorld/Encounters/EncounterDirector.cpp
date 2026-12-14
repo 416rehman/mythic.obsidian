@@ -42,14 +42,6 @@
 
 DEFINE_LOG_CATEGORY(LogMythEncounter);
 
-
-bool UMythicEncounterDirector::ShouldCreateSubsystem(UObject *Outer) const {
-    if (const UWorld *World = Cast<UWorld>(Outer)) {
-        return World->IsGameWorld();
-    }
-    return false;
-}
-
 void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
     Super::OnWorldBeginPlay(InWorld);
     if (InWorld.GetNetMode() == NM_Client || !InWorld.GetAuthGameMode()) {

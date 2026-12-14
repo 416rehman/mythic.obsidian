@@ -28,14 +28,7 @@
 #include "Engine/World.h"
 
 
-bool UMythicBountySubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    if (!World || !World->IsGameWorld()) {
-        return false;
-    }
-    if (World->GetNetMode() == NM_Client) {
-        return false;
-    }
+bool UMythicBountySubsystem::ShouldCreateAuthoritySubsystem(const UWorld &World) const {
     return UMythicDirectorSettings::Get().bEnableBountyHunters;
 }
 

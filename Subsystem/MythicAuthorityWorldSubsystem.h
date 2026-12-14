@@ -15,4 +15,5 @@ public:
 
 protected:
     virtual bool DoesSupportWorldType(EWorldType::Type WorldType) const override final;
+    virtual bool ShouldCreateAuthoritySubsystem(const UWorld &World) const { return true; }
 };

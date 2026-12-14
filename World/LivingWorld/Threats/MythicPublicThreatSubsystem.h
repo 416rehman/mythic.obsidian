@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicPublicThreatSubsystem.generated.h"
@@ -47,12 +47,10 @@ struct FMythicPublicDefenseResolution {
 };
 
 UCLASS()
-class MYTHIC_API UMythicPublicThreatSubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicPublicThreatSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
-
     /** Records harm already accepted by the authority's damage pipeline. */
     void RecordHarm(AMythicNPCCharacter &Threat, AMythicNPCCharacter &ProtectedVictim);
 

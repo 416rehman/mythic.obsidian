@@ -46,6 +46,8 @@
 #include "Navigation/PathFollowingComponent.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
+#include "UObject/UObjectHash.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -839,6 +841,25 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
                 }
                 Out->SetArrayField(TEXT("designer_spawners"), Spawners);
             }
+        }
+        TArray<UClass *> AuthorityClasses;
+        GetDerivedClasses(UMythicAuthorityWorldSubsystem::StaticClass(), AuthorityClasses, true);
+        int32 AuthoritySubsystemCount = 0;
+        FArray AuthorityLeaks;
+        for (UClass *Class : AuthorityClasses) {
+            if (!Class || Class->HasAnyClassFlags(CLASS_Abstract)) {
+                continue;
+            }
+            if (World->GetSubsystemBase(Class) != nullptr) {
+                ++AuthoritySubsystemCount;
+                if (!bServer) {
+                    AuthorityLeaks.Add(MakeShared<FJsonValueString>(Class->GetName()));
+                }
+            }
+        }
+        Out->SetNumberField(TEXT("authority_subsystem_count"), AuthoritySubsystemCount);
+        if (!bServer) {
+            Out->SetArrayField(TEXT("authority_subsystem_leaks"), AuthorityLeaks);
         }
         FString Line;
         const auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Line);

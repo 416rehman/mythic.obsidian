@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Bounty/MythicBountyRules.h"
 #include "MythicBountySubsystem.generated.h"
@@ -13,16 +13,18 @@ class AMythicNPCCharacter;
 class APawn;
 
 UCLASS()
-class MYTHIC_API UMythicBountySubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicBountySubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
     virtual void Deinitialize() override;
 
     int32 GetPendingTelegraphCount() const { return PendingDispatches.Num(); }
     int32 GetTrackedHunterCount() const;
+
+protected:
+    virtual bool ShouldCreateAuthoritySubsystem(const UWorld &World) const override;
 
 private:
     struct FPendingBountyDispatch {

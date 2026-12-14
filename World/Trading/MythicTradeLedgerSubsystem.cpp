@@ -22,14 +22,7 @@
 #include "Engine/World.h"
 #include "Mythic.h"
 
-bool UMythicTradeLedgerSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    if (!World || !World->IsGameWorld()) {
-        return false;
-    }
-    if (World->GetNetMode() == NM_Client) {
-        return false;
-    }
+bool UMythicTradeLedgerSubsystem::ShouldCreateAuthoritySubsystem(const UWorld &World) const {
     const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
     return Dev && Dev->bEnableTrading;
 }

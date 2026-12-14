@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "World/Harvesting/MythicHarvestParticipantSnapshot.h"
 #include "World/Harvesting/MythicHarvestReceiptTypes.h"
 #include "World/Harvesting/MythicHarvestRewardPlanner.h"
@@ -597,11 +597,10 @@ struct MYTHIC_API FMythicHarvestEpochNodeKey {
  */
 UCLASS()
 class MYTHIC_API UMythicHarvestRewardOutboxSubsystem final
-    : public UWorldSubsystem {
+    : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
 
     FMythicHarvestRewardPrepareResult PrepareCompletion(

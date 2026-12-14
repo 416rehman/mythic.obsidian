@@ -7,11 +7,6 @@
 #include "GameFramework/PlayerController.h"
 #include "Engine/World.h"
 
-bool UMythicRegionTrackerAttachSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    return World && World->IsGameWorld();
-}
-
 void UMythicRegionTrackerAttachSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
     PostLoginHandle = FGameModeEvents::OnGameModePostLoginEvent().AddUObject(this, &UMythicRegionTrackerAttachSubsystem::HandlePostLogin);

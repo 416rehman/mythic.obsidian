@@ -25,14 +25,6 @@
 #include "Mythic.h"
 
 
-bool UMythicRegionalPressureSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    if (!World || !World->IsGameWorld()) {
-        return false;
-    }
-    return World->GetNetMode() != NM_Client;
-}
-
 void UMythicRegionalPressureSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     Super::OnWorldBeginPlay(InWorld);
     if (InWorld.GetNetMode() == NM_Client) {

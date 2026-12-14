@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "World/LivingWorld/Encounters/EncounterTemplate.h"
 #include "EncounterDirector.generated.h"
 
@@ -15,13 +15,12 @@ class UObjectiveDefinition;
 struct FMythicPartyReputation;
 
 UCLASS()
-class MYTHIC_API UMythicEncounterDirector : public UWorldSubsystem {
+class MYTHIC_API UMythicEncounterDirector : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
     virtual void Deinitialize() override;
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
 
 
     void RegisterTemplate(const FMythicEncounterTemplate &Template);

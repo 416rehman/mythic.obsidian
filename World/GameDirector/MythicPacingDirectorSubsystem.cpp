@@ -17,14 +17,6 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "GameFramework/Pawn.h"
 
-bool UMythicPacingDirectorSubsystem::ShouldCreateSubsystem(UObject* Outer) const {
-    const UWorld* World = Cast<UWorld>(Outer);
-    if (!World || !World->IsGameWorld()) {
-        return false;
-    }
-    return World->GetNetMode() < NM_Client;
-}
-
 void UMythicPacingDirectorSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
     Clock = Collection.InitializeDependency<UMythicClockSubsystem>();

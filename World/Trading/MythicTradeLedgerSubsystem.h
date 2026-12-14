@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Trading/MythicTradeLedger.h"
@@ -39,11 +39,10 @@ struct MYTHIC_API FMythicTradeLedgerView {
 };
 
 UCLASS()
-class MYTHIC_API UMythicTradeLedgerSubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicTradeLedgerSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
     virtual void Deinitialize() override;
 
@@ -84,6 +83,9 @@ public:
      *  ambush-weight one-liner consumes (0 with no players near / no valuable cargo / low danger). */
     UFUNCTION(BlueprintCallable, Category = "Trading")
     float GetMaxCargoHeatAt(const FVector &Location, float Radius = 30000.0f) const;
+
+protected:
+    virtual bool ShouldCreateAuthoritySubsystem(const UWorld &World) const override;
 
 private:
     void HandleWorldSimCommitted();

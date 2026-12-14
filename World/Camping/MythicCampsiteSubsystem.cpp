@@ -31,14 +31,6 @@
 #include "Mythic.h"
 
 
-bool UMythicCampsiteSubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    if (!World || !World->IsGameWorld()) {
-        return false;
-    }
-    return World->GetNetMode() != NM_Client;
-}
-
 const FMythicCampEventConfig &UMythicCampsiteSubsystem::GetEventConfig() const {
     return UMythicDirectorSettings::Get().CampEvents;
 }

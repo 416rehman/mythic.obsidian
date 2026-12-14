@@ -50,12 +50,6 @@ bool FMythicHarvestClaimIdentity::operator==(
     }
 }
 
-bool UMythicHarvestClaimMembershipSubsystem::ShouldCreateSubsystem(
-    UObject *Outer) const {
-    const UWorld *World = Cast<UWorld>(Outer);
-    return World && World->IsGameWorld() && World->GetNetMode() != NM_Client;
-}
-
 bool UMythicHarvestClaimMembershipSubsystem::IsPersistentPlayerKeyValid(
     const FString &PersistentPlayerKey) {
     return !PersistentPlayerKey.IsEmpty()

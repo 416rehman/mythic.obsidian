@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "AI/Party/MythicPartyTypes.h"
 #include "World/EnvironmentController/EnvironmentTypes.h"
 #include "Containers/Ticker.h"
@@ -23,12 +23,11 @@ struct FMythicBelief;
 class UMythicPersistentNPCRegistry;
 
 UCLASS()
-class MYTHIC_API UMythicPartySubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicPartySubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
     virtual void Deinitialize() override;
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
 
 

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 
 #include "MythicHarvestClaimMembershipSubsystem.generated.h"
 
@@ -34,11 +34,10 @@ struct MYTHIC_API FMythicHarvestClaimIdentity {
  */
 UCLASS()
 class MYTHIC_API UMythicHarvestClaimMembershipSubsystem final
-    : public UWorldSubsystem {
+    : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     /** Authority writers use one globally ordered revision stream; zero remains invalid. */
     uint64 GetLatestRosterRevision() const { return HighestAppliedRosterRevision; }
     /** Emitted only after a complete accepted roster replacement/tombstone is installed. */

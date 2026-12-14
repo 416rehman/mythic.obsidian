@@ -7,7 +7,7 @@
 #include "Mass/EntityHandle.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "AI/Cognition/CognitiveTypes.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "Templates/PimplPtr.h"
 #include "CognitiveBrainComponent.generated.h"
 
@@ -21,7 +21,7 @@ struct FMythicDecisionUtility;
 enum class EMythicSchedulePhase : uint8;
 
 UCLASS()
-class MYTHIC_API UMythicCognitiveBrainSubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicCognitiveBrainSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:

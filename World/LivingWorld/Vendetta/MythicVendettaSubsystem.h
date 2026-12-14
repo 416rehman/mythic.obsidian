@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Vendetta/MythicVendettaTypes.h"
 #include "World/LivingWorld/Vendetta/MythicPlayerThreatLedger.h"
@@ -12,11 +12,10 @@ class UMythicLivingWorldSubsystem;
 class UObjectiveDefinition;
 
 UCLASS()
-class MYTHIC_API UMythicVendettaSubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicVendettaSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void OnWorldBeginPlay(UWorld &InWorld) override;
     virtual void Deinitialize() override;
 

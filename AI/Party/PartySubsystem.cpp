@@ -47,27 +47,17 @@ void SerializePartyEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
 }
 
 
-bool UMythicPartySubsystem::ShouldCreateSubsystem(UObject *Outer) const {
-    if (const UWorld *World = Cast<UWorld>(Outer)) {
-        return World->IsGameWorld();
-    }
-    return false;
-}
-
 void UMythicPartySubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     Super::OnWorldBeginPlay(InWorld);
     if (InWorld.GetNetMode() == NM_Client || !InWorld.GetAuthGameMode()) {
         return;
     }
 
-    UGameInstance *GI = InWorld.GetGameInstance();
-    if (GI) {
-        if (UMythicLivingWorldSubsystem *LW = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>()) {
-            LivingWorld = LW;
-            CausalFabric = LW->GetCausalFabric();
-            SocialGraph = LW->GetSocialGraph();
-            Settings = LW->GetSettings();
-        }
+    if (UMythicLivingWorldSubsystem *LW = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>()) {
+        LivingWorld = LW;
+        CausalFabric = LW->GetCausalFabric();
+        SocialGraph = LW->GetSocialGraph();
+        Settings = LW->GetSettings();
     }
 
     if (!CausalFabric || !Settings) {

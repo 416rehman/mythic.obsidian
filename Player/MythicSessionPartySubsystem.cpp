@@ -10,10 +10,6 @@
 #include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 
-bool UMythicSessionPartySubsystem::ShouldCreateSubsystem(UObject* Outer) const {
-    const UWorld* World=Cast<UWorld>(Outer);
-    return World && World->IsGameWorld() && World->GetNetMode()!=NM_Client;
-}
 void UMythicSessionPartySubsystem::Initialize(FSubsystemCollectionBase& Collection) {
     Super::Initialize(Collection);
     Collection.InitializeDependency<UMythicPlayerRegistrySubsystem>();

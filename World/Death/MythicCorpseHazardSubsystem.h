@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "Engine/OverlapResult.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicCorpseHazard.h"
@@ -20,11 +20,10 @@ struct FMythicCarrionPoint {
 };
 
 UCLASS()
-class MYTHIC_API UMythicCorpseHazardSubsystem : public UWorldSubsystem {
+class MYTHIC_API UMythicCorpseHazardSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
 
 public:
-    virtual bool ShouldCreateSubsystem(UObject *Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     virtual void Deinitialize() override;
 
