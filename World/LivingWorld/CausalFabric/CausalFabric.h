@@ -211,6 +211,22 @@ public:
         TArray<FMythicWorldEvent> &OutEvents,
         int32 MaxResults) const;
 
+    /** Visits newest-first within a single pinned snapshot without copying filtered arrays. Return false to stop early. */
+    void VisitEventsByTag(const FGameplayTag &Tag, double MinWorldTime, double MaxWorldTime,
+                          int32 MaxResults, TFunctionRef<bool(const FMythicWorldEvent &)> Visitor) const;
+
+    void VisitEventsBySubject(const FMythicEntityId &Subject, double MinWorldTime, double MaxWorldTime,
+                              int32 MaxResults, TFunctionRef<bool(const FMythicWorldEvent &)> Visitor) const;
+
+    void VisitEventsByCell(const FMythicCellCoord &Cell, double MinWorldTime, double MaxWorldTime,
+                           int32 MaxResults, TFunctionRef<bool(const FMythicWorldEvent &)> Visitor) const;
+
+    void VisitEventsByCategory(uint16 CategoryMask, double MinWorldTime, double MaxWorldTime,
+                               int32 MaxResults, TFunctionRef<bool(const FMythicWorldEvent &)> Visitor) const;
+
+    void VisitEventsByFaction(const FMythicFactionId &Faction, int32 MaxResults,
+                              TFunctionRef<bool(const FMythicWorldEvent &)> Visitor) const;
+
     static constexpr int32 SaveVersion = 6;
     virtual void Serialize(FArchive &Ar) override;
 

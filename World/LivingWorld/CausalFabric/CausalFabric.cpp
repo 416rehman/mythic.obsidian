@@ -217,20 +217,27 @@ struct FSnapshot {
         Read.LastEventId = Newest;
     }
 
-    template <typename FPageMask, typename FMatches>
-    void Query(int32 Limit, TArray<FMythicWorldEvent> &Out, FPageMask Mask, FMatches Matches) const {
+    template <typename FPageMask, typename FMatches, typename FVisitor>
+    void Visit(int32 Limit, FPageMask Mask, FMatches Matches, FVisitor Visitor) const {
+        if (Limit <= 0) {
+            return;
+        }
+        int32 Visited = 0;
         const uint32 Base = Newest - Count();
-        for (uint32 End = Newest; End > Base && Out.Num() < Limit;) {
+        for (uint32 End = Newest; End > Base && Visited < Limit;) {
             const FPage &Page = PageAt(End - 1);
             const uint32 Last = (End - 1) % PageSize;
             const uint32 First = Last + 1 - FMath::Min(Last + 1, End - Base);
             // A writer may still extend the tail. Only a sealed page has an immutable index.
             uint64 Bits = Last + 1 == PageSize ? Mask(Page.Index) : (uint64(1) << (Last + 1)) - 1;
             Bits &= MAX_uint64 << First;
-            while (Bits && Out.Num() < Limit) {
+            while (Bits && Visited < Limit) {
                 const uint32 Offset = static_cast<uint32>(FMath::FloorLog2_64(Bits));
                 if (Matches(Page, Offset)) {
-                    Out.Add(Page.Events[Offset]);
+                    ++Visited;
+                    if (!Visitor(Page.Events[Offset])) {
+                        return;
+                    }
                 }
                 Bits ^= uint64(1) << Offset;
             }
@@ -238,16 +245,16 @@ struct FSnapshot {
         }
     }
 
-    template <typename FPageMask, typename FMatches>
-    void QueryTimeRange(double MinTime, double MaxTime, int32 Limit, TArray<FMythicWorldEvent> &Out,
-                        FPageMask Mask, FMatches Matches) const {
+    template <typename FPageMask, typename FMatches, typename FVisitor>
+    void VisitTimeRange(double MinTime, double MaxTime, int32 Limit, FPageMask Mask, FMatches Matches,
+                        FVisitor Visitor) const {
         auto InRange = [&](const FPageIndex &Index) {
             return Index.Latest < MinTime || Index.Earliest > MaxTime ? uint64(0) : Mask(Index);
         };
-        Query(Limit, Out, InRange, [&](const FPage &Page, uint32 Offset) {
+        Visit(Limit, InRange, [&](const FPage &Page, uint32 Offset) {
             const auto &Event = Page.Events[Offset];
             return Matches(Event) && Event.WorldTime >= MinTime && Event.WorldTime <= MaxTime;
-        });
+        }, Visitor);
     }
 };
 
@@ -605,86 +612,139 @@ TArray<FMythicWorldEvent> UMythicCausalFabric::GetRecentEvents(int32 MaxCount) c
 void UMythicCausalFabric::GetRecentPublicEvents(
     uint16 CategoryMask, float MinSignificance, int32 MaxResults, TArray<FMythicWorldEvent> &OutEvents) const {
     OutEvents.Reset();
-    if (!Publication || !CategoryMask) {
+    if (!Publication || !CategoryMask || MaxResults <= 0) {
         return;
     }
     const MythicWorldRecord::FReadView View(Publication->Published);
-    View->Query(MaxResults, OutEvents,
+    View->Visit(MaxResults,
         [&](const auto &Index) {
             return (Index.Categories & CategoryMask) && Index.MaxSignificance >= MinSignificance ? Index.Public : uint64(0);
         },
         [&](const auto &Page, uint32 Offset) {
             const auto &Filter = Page.Filters[Offset];
             return (Filter.Categories & CategoryMask) && Filter.Significance >= MinSignificance;
+        },
+        [&OutEvents](const FMythicWorldEvent &Event) {
+            OutEvents.Add(Event);
+            return true;
         });
+}
+
+void UMythicCausalFabric::VisitEventsByTag(
+    const FGameplayTag &Tag, double MinWorldTime, double MaxWorldTime,
+    int32 MaxResults, TFunctionRef<bool(const FMythicWorldEvent &)> Visitor) const {
+    if (!Publication || !Tag.IsValid() || MaxResults <= 0) {
+        return;
+    }
+    const uint32 Bucket = GetTypeHash(Tag) % MythicWorldRecord::PageSize;
+    const MythicWorldRecord::FReadView View(Publication->Published);
+    View->VisitTimeRange(MinWorldTime, MaxWorldTime, MaxResults,
+        [Bucket](const auto &Index) { return Index.Tags[Bucket]; },
+        [&](const auto &Event) { return Event.EventTag == Tag; },
+        Visitor);
 }
 
 void UMythicCausalFabric::QueryEventsByTag(
     const FGameplayTag &Tag, double MinWorldTime, double MaxWorldTime,
     int32 MaxResults, TArray<FMythicWorldEvent> &OutEvents) const {
     OutEvents.Reset();
-    if (!Publication || !Tag.IsValid()) {
+    VisitEventsByTag(Tag, MinWorldTime, MaxWorldTime, MaxResults, [&](const FMythicWorldEvent &Event) {
+        OutEvents.Add(Event);
+        return true;
+    });
+}
+
+void UMythicCausalFabric::VisitEventsBySubject(
+    const FMythicEntityId &Subject, double MinWorldTime, double MaxWorldTime,
+    int32 MaxResults, TFunctionRef<bool(const FMythicWorldEvent &)> Visitor) const {
+    if (!Publication || !Subject.IsValid() || MaxResults <= 0) {
         return;
     }
-    const uint32 Bucket = GetTypeHash(Tag) % MythicWorldRecord::PageSize;
+    const uint32 Bucket = GetTypeHash(Subject) % MythicWorldRecord::PageSize;
     const MythicWorldRecord::FReadView View(Publication->Published);
-    View->QueryTimeRange(MinWorldTime, MaxWorldTime, MaxResults, OutEvents,
-        [Bucket](const auto &Index) { return Index.Tags[Bucket]; },
-        [&](const auto &Event) { return Event.EventTag == Tag; });
+    View->VisitTimeRange(MinWorldTime, MaxWorldTime, MaxResults,
+        [Bucket](const auto &Index) { return Index.Subjects[Bucket]; },
+        [&](const auto &Event) { return Event.PerpEntityId == Subject || Event.VictimEntityId == Subject; },
+        Visitor);
 }
 
 void UMythicCausalFabric::QueryEventsBySubject(
     const FMythicEntityId &Subject, double MinWorldTime, double MaxWorldTime,
     int32 MaxResults, TArray<FMythicWorldEvent> &OutEvents) const {
     OutEvents.Reset();
-    if (!Publication || !Subject.IsValid()) {
+    VisitEventsBySubject(Subject, MinWorldTime, MaxWorldTime, MaxResults, [&](const FMythicWorldEvent &Event) {
+        OutEvents.Add(Event);
+        return true;
+    });
+}
+
+void UMythicCausalFabric::VisitEventsByCell(
+    const FMythicCellCoord &Cell, double MinWorldTime, double MaxWorldTime,
+    int32 MaxResults, TFunctionRef<bool(const FMythicWorldEvent &)> Visitor) const {
+    if (!Publication || MaxResults <= 0) {
         return;
     }
-    const uint32 Bucket = GetTypeHash(Subject) % MythicWorldRecord::PageSize;
+    const uint32 Bucket = GetTypeHash(Cell) % MythicWorldRecord::PageSize;
     const MythicWorldRecord::FReadView View(Publication->Published);
-    View->QueryTimeRange(MinWorldTime, MaxWorldTime, MaxResults, OutEvents,
-        [Bucket](const auto &Index) { return Index.Subjects[Bucket]; },
-        [&](const auto &Event) { return Event.PerpEntityId == Subject || Event.VictimEntityId == Subject; });
+    View->VisitTimeRange(MinWorldTime, MaxWorldTime, MaxResults,
+        [Bucket](const auto &Index) { return Index.Cells[Bucket]; },
+        [&](const auto &Event) { return Event.Cell == Cell; },
+        Visitor);
 }
 
 void UMythicCausalFabric::QueryEventsByCell(
     const FMythicCellCoord &Cell, double MinWorldTime, double MaxWorldTime,
     int32 MaxResults, TArray<FMythicWorldEvent> &OutEvents) const {
     OutEvents.Reset();
-    if (!Publication) {
+    VisitEventsByCell(Cell, MinWorldTime, MaxWorldTime, MaxResults, [&](const FMythicWorldEvent &Event) {
+        OutEvents.Add(Event);
+        return true;
+    });
+}
+
+void UMythicCausalFabric::VisitEventsByCategory(
+    uint16 CategoryMask, double MinWorldTime, double MaxWorldTime,
+    int32 MaxResults, TFunctionRef<bool(const FMythicWorldEvent &)> Visitor) const {
+    if (!Publication || !CategoryMask || MaxResults <= 0) {
         return;
     }
-    const uint32 Bucket = GetTypeHash(Cell) % MythicWorldRecord::PageSize;
     const MythicWorldRecord::FReadView View(Publication->Published);
-    View->QueryTimeRange(MinWorldTime, MaxWorldTime, MaxResults, OutEvents,
-        [Bucket](const auto &Index) { return Index.Cells[Bucket]; },
-        [&](const auto &Event) { return Event.Cell == Cell; });
+    View->VisitTimeRange(MinWorldTime, MaxWorldTime, MaxResults,
+        [CategoryMask](const auto &Index) { return (Index.Categories & CategoryMask) ? MAX_uint64 : uint64(0); },
+        [&](const auto &Event) { return (Event.CategoryFlags & CategoryMask) != 0; },
+        Visitor);
 }
 
 void UMythicCausalFabric::QueryEventsByCategory(
     uint16 CategoryMask, double MinWorldTime, double MaxWorldTime,
     int32 MaxResults, TArray<FMythicWorldEvent> &OutEvents) const {
     OutEvents.Reset();
-    if (!Publication || !CategoryMask) {
+    VisitEventsByCategory(CategoryMask, MinWorldTime, MaxWorldTime, MaxResults, [&](const FMythicWorldEvent &Event) {
+        OutEvents.Add(Event);
+        return true;
+    });
+}
+
+void UMythicCausalFabric::VisitEventsByFaction(
+    const FMythicFactionId &Faction, int32 MaxResults, TFunctionRef<bool(const FMythicWorldEvent &)> Visitor) const {
+    if (!Publication || !Faction.IsValid() || MaxResults <= 0) {
         return;
     }
+    const uint32 Bucket = Faction.Index % MythicWorldRecord::PageSize;
     const MythicWorldRecord::FReadView View(Publication->Published);
-    View->QueryTimeRange(MinWorldTime, MaxWorldTime, MaxResults, OutEvents,
-        [CategoryMask](const auto &Index) { return (Index.Categories & CategoryMask) ? MAX_uint64 : uint64(0); },
-        [&](const auto &Event) { return (Event.CategoryFlags & CategoryMask) != 0; });
+    View->Visit(MaxResults,
+        [Bucket](const auto &Index) { return Index.Factions[Bucket]; },
+        [&](const auto &Page, uint32 Offset) { return Page.Events[Offset].PrimaryFaction == Faction; },
+        Visitor);
 }
 
 void UMythicCausalFabric::QueryEventsByFaction(
     const FMythicFactionId &Faction, TArray<FMythicWorldEvent> &OutEvents, int32 MaxResults) const {
     OutEvents.Reset();
-    if (!Publication || !Faction.IsValid()) {
-        return;
-    }
-    const uint32 Bucket = Faction.Index % MythicWorldRecord::PageSize;
-    const MythicWorldRecord::FReadView View(Publication->Published);
-    View->Query(MaxResults, OutEvents,
-        [Bucket](const auto &Index) { return Index.Factions[Bucket]; },
-        [&](const auto &Page, uint32 Offset) { return Page.Events[Offset].PrimaryFaction == Faction; });
+    VisitEventsByFaction(Faction, MaxResults, [&](const FMythicWorldEvent &Event) {
+        OutEvents.Add(Event);
+        return true;
+    });
 }
 
 namespace {

@@ -721,17 +721,18 @@ void FMythicWorldSimThread::TickDiplomacy() {
     EventScores.AddZeroed(FactionCount * FactionCount);
     if (Fabric) {
         const double CurrentTime = Fabric->GetSimulationTime();
-        Fabric->QueryEventsByCategory(
+        Fabric->VisitEventsByCategory(
             EMythicEventCategory::Combat | EMythicEventCategory::Trade | EMythicEventCategory::Diplomacy,
-            CurrentTime - DiplomacyWindow, CurrentTime, Settings->DiplomacyEventScanCap, RecentEvents);
-        for (const FMythicWorldEvent &Event : RecentEvents) {
-            const int32 First = FMath::Min(Event.PrimaryFaction.Index, Event.SecondaryFaction.Index);
-            const int32 Second = FMath::Max(Event.PrimaryFaction.Index, Event.SecondaryFaction.Index);
-            if (First < Second && Second < FactionCount) {
-                EventScores[First * FactionCount + Second] += (Event.CategoryFlags & EMythicEventCategory::Combat)
-                    ? -Event.Significance : Event.Significance * 0.5f;
-            }
-        }
+            CurrentTime - DiplomacyWindow, CurrentTime, Settings->DiplomacyEventScanCap,
+            [&](const FMythicWorldEvent &Event) {
+                const int32 First = FMath::Min(Event.PrimaryFaction.Index, Event.SecondaryFaction.Index);
+                const int32 Second = FMath::Max(Event.PrimaryFaction.Index, Event.SecondaryFaction.Index);
+                if (First < Second && Second < FactionCount) {
+                    EventScores[First * FactionCount + Second] += (Event.CategoryFlags & EMythicEventCategory::Combat)
+                        ? -Event.Significance : Event.Significance * 0.5f;
+                }
+                return true;
+            });
     }
 
     for (int32 i = 0; i < FactionCount; ++i) {
@@ -823,20 +824,21 @@ void FMythicWorldSimThread::TickIdeologyMetabolism() {
 
     const int32 FactionCount = FactionDB->GetRegisteredCount();
     const double CurrentTime = Fabric->GetSimulationTime();
-    Fabric->QueryEventsByCategory(MAX_uint16, CurrentTime - IdeologyWindow, CurrentTime, Settings->IdeologyEventScanCap, RecentEvents);
     Ideology.Reset();
     Ideology.AddDefaulted(FactionCount);
-    for (const FMythicWorldEvent &Event : RecentEvents) {
-        if (Event.Significance < Settings->DriftMinSignificance || !Event.MoralVector.HasDirection()) {
-            continue;
-        }
-        if (Ideology.IsValidIndex(Event.PrimaryFaction.Index)) {
-            Ideology[Event.PrimaryFaction.Index].Add(Event, Event.Significance);
-        }
-        if (Event.SecondaryFaction != Event.PrimaryFaction && Ideology.IsValidIndex(Event.SecondaryFaction.Index)) {
-            Ideology[Event.SecondaryFaction.Index].Add(Event, Event.Significance);
-        }
-    }
+    Fabric->VisitEventsByCategory(MAX_uint16, CurrentTime - IdeologyWindow, CurrentTime, Settings->IdeologyEventScanCap,
+        [&](const FMythicWorldEvent &Event) {
+            if (Event.Significance < Settings->DriftMinSignificance || !Event.MoralVector.HasDirection()) {
+                return true;
+            }
+            if (Ideology.IsValidIndex(Event.PrimaryFaction.Index)) {
+                Ideology[Event.PrimaryFaction.Index].Add(Event, Event.Significance);
+            }
+            if (Event.SecondaryFaction != Event.PrimaryFaction && Ideology.IsValidIndex(Event.SecondaryFaction.Index)) {
+                Ideology[Event.SecondaryFaction.Index].Add(Event, Event.Significance);
+            }
+            return true;
+        });
 
     for (int32 i = 0; i < FactionCount; ++i) {
         FMythicFactionData *F = FactionDB->GetFactionMutableByIndex(i);
@@ -894,26 +896,27 @@ void FMythicWorldSimThread::TickFactionEvolution() {
     Ideology.AddDefaulted(FactionCount);
     if (Fabric) {
         const double Now = Fabric->GetSimulationTime();
-        Fabric->QueryEventsByCategory(MAX_uint16, Now - DiplomacyWindow, Now, Settings->IdeologyEventScanCap, RecentEvents);
-        // The record is newest first. A schism ends the evidence window for both factions.
-        for (const FMythicWorldEvent &Event : RecentEvents) {
-            if (Event.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_SCHISM) {
-                for (const FMythicFactionId Id : {Event.PrimaryFaction, Event.SecondaryFaction}) {
-                    if (Id.Index < FactionCount) {
-                        if (auto *Faction = FactionDB->GetFactionMutableByIndex(Id.Index)) {
-                            Faction->LastSchismEventId = FMath::Max(Faction->LastSchismEventId, Event.EventId);
+        Fabric->VisitEventsByCategory(MAX_uint16, Now - DiplomacyWindow, Now, Settings->IdeologyEventScanCap,
+            [&](const FMythicWorldEvent &Event) {
+                // The record is newest first. A schism ends the evidence window for both factions.
+                if (Event.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_SCHISM) {
+                    for (const FMythicFactionId Id : {Event.PrimaryFaction, Event.SecondaryFaction}) {
+                        if (Id.Index < FactionCount) {
+                            if (auto *Faction = FactionDB->GetFactionMutableByIndex(Id.Index)) {
+                                Faction->LastSchismEventId = FMath::Max(Faction->LastSchismEventId, Event.EventId);
+                            }
                         }
                     }
                 }
-            }
-            const int32 Index = Event.PrimaryFaction.Index;
-            if (Ideology.IsValidIndex(Index) && Event.MoralVector.HasDirection()) {
-                const auto *Faction = FactionDB->GetFactionMutableByIndex(Index);
-                if (Faction && Event.EventId > Faction->LastSchismEventId) {
-                    Ideology[Index].Add(Event, 1.0f);
+                const int32 Index = Event.PrimaryFaction.Index;
+                if (Ideology.IsValidIndex(Index) && Event.MoralVector.HasDirection()) {
+                    const auto *Faction = FactionDB->GetFactionMutableByIndex(Index);
+                    if (Faction && Event.EventId > Faction->LastSchismEventId) {
+                        Ideology[Index].Add(Event, 1.0f);
+                    }
                 }
-            }
-        }
+                return true;
+            });
     }
 
     for (int32 i = 0; i < FactionCount; ++i) {
@@ -1184,26 +1187,26 @@ void FMythicWorldSimThread::TickCrystallization() {
         FId.Index = static_cast<uint8>(i);
 
 
-        Fabric->QueryEventsByFaction(FId, RecentEvents, 64);
-
-        if (RecentEvents.Num() >= 8) {
-            int32 CombatCount = 0;
-            int32 EconomyCount = 0;
-            int32 DiplomacyCount = 0;
-
-            for (const FMythicWorldEvent &Event : RecentEvents) {
-                if ((Event.CategoryFlags & EMythicEventCategory::Combat) != 0) {
-                    ++CombatCount;
-                }
-                if ((Event.CategoryFlags & EMythicEventCategory::Trade) != 0) {
-                    ++EconomyCount;
-                }
-                if ((Event.CategoryFlags & EMythicEventCategory::Diplomacy) != 0) {
-                    ++DiplomacyCount;
-                }
+        int32 VisitedCount = 0;
+        int32 CombatCount = 0;
+        int32 EconomyCount = 0;
+        int32 DiplomacyCount = 0;
+        Fabric->VisitEventsByFaction(FId, 64, [&](const FMythicWorldEvent &Event) {
+            ++VisitedCount;
+            if ((Event.CategoryFlags & EMythicEventCategory::Combat) != 0) {
+                ++CombatCount;
             }
+            if ((Event.CategoryFlags & EMythicEventCategory::Trade) != 0) {
+                ++EconomyCount;
+            }
+            if ((Event.CategoryFlags & EMythicEventCategory::Diplomacy) != 0) {
+                ++DiplomacyCount;
+            }
+            return true;
+        });
 
-            const float TotalEvents = static_cast<float>(RecentEvents.Num());
+        if (VisitedCount >= 8) {
+            const float TotalEvents = static_cast<float>(VisitedCount);
             constexpr float CulturalThreshold = 0.5f;
             constexpr float CulturalDriftRate = 0.02f;
 
@@ -1214,7 +1217,7 @@ void FMythicWorldSimThread::TickCrystallization() {
                 F->bIdeologyDirty = true;
 
                 UE_LOG(LogMythWorldSim, Verbose, TEXT("Crystallization: Faction '%s' warrior culture drift (combat=%d/%d)"),
-                       *F->DisplayName.ToString(), CombatCount, RecentEvents.Num());
+                       *F->DisplayName.ToString(), CombatCount, VisitedCount);
             }
 
             if (static_cast<float>(EconomyCount) / TotalEvents > CulturalThreshold) {
@@ -1224,7 +1227,7 @@ void FMythicWorldSimThread::TickCrystallization() {
                 F->bIdeologyDirty = true;
 
                 UE_LOG(LogMythWorldSim, Verbose, TEXT("Crystallization: Faction '%s' merchant culture drift (economy=%d/%d)"),
-                       *F->DisplayName.ToString(), EconomyCount, RecentEvents.Num());
+                       *F->DisplayName.ToString(), EconomyCount, VisitedCount);
             }
 
             if (static_cast<float>(DiplomacyCount) / TotalEvents > CulturalThreshold) {

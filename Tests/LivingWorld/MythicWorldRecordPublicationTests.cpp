@@ -536,4 +536,164 @@ bool FMythicWorldRecordOneIntakeTest::RunTest(const FString &Parameters) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicWorldRecordVisitorQueriesTest,
+    "Mythic.WorldRecord.VisitorQueries",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicWorldRecordVisitorQueriesTest::RunTest(const FString &Parameters) {
+    using namespace MythicWorldRecordTests;
+    TStrongObjectPtr<UMythicCausalFabric> Fabric(NewObject<UMythicCausalFabric>());
+    Fabric->Initialize(256);
+
+    const FMythicEntityId PerpId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    const FMythicEntityId VictimId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+    const FMythicCellCoord TargetCell(2, 3);
+    FMythicFactionId TargetFaction;
+    TargetFaction.Index = 4;
+
+    // Seed 200 events across three sealed pages plus an open tail page with staggered simulation times.
+    for (uint32 Id = 1; Id <= 200; ++Id) {
+        const double Stamp = static_cast<double>(Id) * 2.0;
+        Fabric->BeginSimulationTick(Stamp);
+        FMythicWorldEvent Event = MakeEvent(Id);
+        if (Id % 5 == 0) {
+            Event.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_RESTORATION;
+            Event.CategoryFlags = EMythicEventCategory::Diplomacy | EMythicEventCategory::Trade;
+        } else if (Id % 3 == 0) {
+            Event.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_FAMINE;
+            Event.CategoryFlags = EMythicEventCategory::Trade;
+        }
+        if (Id % 4 == 0) {
+            Event.PerpEntityId = PerpId;
+        } else if (Id % 6 == 0) {
+            Event.VictimEntityId = VictimId;
+        }
+        if (Id % 7 == 0) {
+            Event.Cell = TargetCell;
+        }
+        if (Id % 9 == 0) {
+            Event.PrimaryFaction = TargetFaction;
+        }
+        Fabric->Submit(Event);
+    }
+    Fabric->CommitWrites();
+
+    TArray<FMythicWorldEvent> Queried;
+    TArray<uint32> VisitedIds;
+    auto CollectIds = [&](const FMythicWorldEvent &Event) {
+        VisitedIds.Add(Event.EventId);
+        return true;
+    };
+    auto AssertParity = [&](const TCHAR *Label) {
+        TArray<uint32> QueriedIds;
+        QueriedIds.Reserve(Queried.Num());
+        for (const auto &Row : Queried) QueriedIds.Add(Row.EventId);
+        TestTrue(Label, VisitedIds == QueriedIds && !QueriedIds.IsEmpty());
+    };
+
+    Fabric->QueryEventsByTag(TAG_LIVINGWORLD_EVENT_FACTION_RESTORATION, 0., 1000., MAX_int32, Queried);
+    VisitedIds.Reset();
+    Fabric->VisitEventsByTag(TAG_LIVINGWORLD_EVENT_FACTION_RESTORATION, 0., 1000., MAX_int32, CollectIds);
+    AssertParity(TEXT("tag visitor matches query order across pages"));
+
+    Fabric->QueryEventsBySubject(VictimId, 0., 1000., MAX_int32, Queried);
+    VisitedIds.Reset();
+    Fabric->VisitEventsBySubject(VictimId, 0., 1000., MAX_int32, CollectIds);
+    AssertParity(TEXT("victim subject visitor matches query order"));
+
+    Fabric->QueryEventsBySubject(PerpId, 0., 1000., MAX_int32, Queried);
+    VisitedIds.Reset();
+    Fabric->VisitEventsBySubject(PerpId, 0., 1000., MAX_int32, CollectIds);
+    AssertParity(TEXT("perp subject visitor matches query order"));
+
+    Fabric->QueryEventsByCell(TargetCell, 0., 1000., MAX_int32, Queried);
+    VisitedIds.Reset();
+    Fabric->VisitEventsByCell(TargetCell, 0., 1000., MAX_int32, CollectIds);
+    AssertParity(TEXT("cell visitor matches query order"));
+
+    Fabric->QueryEventsByCategory(EMythicEventCategory::Trade, 140., 240., MAX_int32, Queried);
+    VisitedIds.Reset();
+    Fabric->VisitEventsByCategory(EMythicEventCategory::Trade, 140., 240., MAX_int32, CollectIds);
+    AssertParity(TEXT("time-windowed category visitor excludes out-of-window sealed pages"));
+    for (const auto &Row : Queried) {
+        TestTrue(TEXT("windowed category hit respects bounds"), Row.WorldTime >= 140. && Row.WorldTime <= 240.);
+    }
+
+    Fabric->QueryEventsByFaction(TargetFaction, Queried, MAX_int32);
+    VisitedIds.Reset();
+    Fabric->VisitEventsByFaction(TargetFaction, MAX_int32, CollectIds);
+    AssertParity(TEXT("faction visitor matches query order"));
+
+    // Limit and early-stop contract.
+    VisitedIds.Reset();
+    Fabric->VisitEventsByCategory(EMythicEventCategory::Trade, 0., 1000., 0, CollectIds);
+    TestTrue(TEXT("MaxResults == 0 visits nothing"), VisitedIds.IsEmpty());
+
+    VisitedIds.Reset();
+    Fabric->VisitEventsByCategory(EMythicEventCategory::Trade, 0., 1000., 3, CollectIds);
+    TestEqual(TEXT("MaxResults == 3 stops after 3 hits"), VisitedIds.Num(), 3);
+
+    uint32 StopId = 0;
+    int32 EarlyVisits = 0;
+    Fabric->VisitEventsByCell(TargetCell, 0., 1000., MAX_int32, [&](const FMythicWorldEvent &Event) {
+        ++EarlyVisits;
+        if (EarlyVisits == 2) {
+            StopId = Event.EventId;
+            return false;
+        }
+        return true;
+    });
+    Fabric->QueryEventsByCell(TargetCell, 0., 1000., 2, Queried);
+    TestTrue(TEXT("returning false stops immediately on the second hit"),
+             EarlyVisits == 2 && Queried.Num() >= 2 && StopId == Queried[1].EventId);
+
+    // Concurrent publication with visitor traversal produces zero torn rows.
+    TStrongObjectPtr<UMythicCausalFabric> Stream(NewObject<UMythicCausalFabric>());
+    Stream->Initialize(Capacity);
+    FMythicWorldEvent SeedEvent = MakeEvent(1);
+    SeedEvent.WorldTime = 1.0;
+    Stream->Submit(SeedEvent);
+    Stream->CommitWrites();
+
+    std::atomic<bool> Done{false};
+    FEventRef ReaderReady(EEventMode::AutoReset);
+    auto Reader = Async(EAsyncExecution::Thread, [&]() {
+        bool bOK = true;
+        uint32 Passes = 0;
+        do {
+            uint32 PriorCat = MAX_uint32;
+            uint32 Count = 0;
+            Stream->VisitEventsByCategory(EMythicEventCategory::Diplomacy, 0., MAX_dbl, 64,
+                [&](const FMythicWorldEvent &Event) {
+                    bOK &= Event.EventId < PriorCat && Matches(Event, Event.EventId);
+                    PriorCat = Event.EventId;
+                    ++Count;
+                    return Count < 16;
+                });
+            bOK &= Count > 0;
+            const uint32 Newest = Stream->GetTotalEventCount();
+            const FMythicCellCoord Cell(Newest % 3, Newest % 5);
+            uint32 PriorCell = MAX_uint32;
+            Stream->VisitEventsByCell(Cell, 0., MAX_dbl, 32, [&](const FMythicWorldEvent &Event) {
+                bOK &= Event.Cell == Cell && Event.EventId < PriorCell && Matches(Event, Event.EventId);
+                PriorCell = Event.EventId;
+                return true;
+            });
+            if (++Passes == 1) ReaderReady->Trigger();
+        } while (!Done.load());
+        return bOK;
+    });
+    const bool bReaderStarted = ReaderReady->Wait(FTimespan::FromSeconds(5));
+    for (uint32 Id = 2; Id <= 1200; ++Id) {
+        FMythicWorldEvent Next = MakeEvent(Id);
+        Next.WorldTime = static_cast<double>(Id);
+        Stream->Submit(Next);
+        Stream->CommitWrites();
+    }
+    Done.store(true);
+    TestTrue(TEXT("concurrent visitor traversal never reads torn events"), bReaderStarted && Reader.Get());
+    return !HasAnyErrors();
+}
+
 #endif

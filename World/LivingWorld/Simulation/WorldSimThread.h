@@ -201,7 +201,6 @@ private:
 
     double DiplomacyWindow = 0.0;
     double IdeologyWindow = 0.0;
-    TArray<FMythicWorldEvent> RecentEvents;
     TArray<FIdeologyTotals> Ideology;
     TArray<float> EventScores;
     TArray<int32> AnnihilatedIndices;
