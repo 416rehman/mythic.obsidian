@@ -9,6 +9,8 @@
 
 class AMythicPlayerGravestone;
 class UItemDefinition;
+class UMaterialInterface;
+class UMythicContextActionDefinition;
 class UMythicDigSiteRegistry;
 class UMythicHarvestPromptWidget;
 
@@ -30,6 +32,18 @@ public:
      * window after disconnect or lower to make unclaimed goods available to everyone sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Drops", meta = (ClampMin = "1"))
     int32 PrivateDropSeconds;
+
+    /** Default pickup context action offered for live world drops without a per-actor override, preloaded at startup so interaction never stalls. Select another action definition to alter world-drop pickup behavior across all drops. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
+    TSoftObjectPtr<UMythicContextActionDefinition> WorldItemPickupAction;
+
+    /** Default dismantle context action offered for live world drops without a per-actor override, preloaded at startup so interaction never stalls. Select another action definition to alter world-drop dismantling across all drops. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
+    TSoftObjectPtr<UMythicContextActionDefinition> WorldItemDismantleAction;
+
+    /** Default highlight overlay material applied when a player focuses a world drop without a per-actor override, preloaded on clients at startup. Assign a lightweight overlay material to change drop focus outlines globally. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
+    TSoftObjectPtr<UMaterialInterface> WorldItemFocusOverlayMaterial;
 
     /** Sets how much carried gold a player risks by region danger and how long the party can recover it.
      * Raise the stake for more risk or lengthen the window to make recovery easier. */

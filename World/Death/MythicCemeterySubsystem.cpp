@@ -5,15 +5,11 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
-#include "Misc/FileHelper.h"
-#include "Misc/Paths.h"
-#include "Dom/JsonObject.h"
-#include "Serialization/JsonReader.h"
-#include "Serialization/JsonSerializer.h"
+#include "Settings/MythicClockSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMythCemetery, Log, All);
 
@@ -24,45 +20,12 @@ void UMythicCemeterySubsystem::Initialize(FSubsystemCollectionBase &Collection) 
 
     GraveClass = AMythicGrave::StaticClass();
 
-    Config.NotableRoleTags.AddTag(TAG_NPC_ROLE_NOBLE.GetTag());
-    Config.NotableRoleTags.AddTag(TAG_NPC_ROLE_MERCHANT.GetTag());
-    Config.NotableRoleTags.AddTag(TAG_NPC_ROLE_SOCIALITE.GetTag());
-
-    EpitaphTemplates.Reset();
-    {
-        FMythicEpitaphTemplate Wild;
-        Wild.BodyFormat = FText::FromString(TEXT("Here lies {name}. Fallen on day {day}, remembered still."));
-        EpitaphTemplates.Add(Wild);
-
-        FMythicEpitaphTemplate Noble;
-        Noble.RoleTag = TAG_NPC_ROLE_NOBLE.GetTag();
-        Noble.BodyFormat = FText::FromString(TEXT("Here lies {name}, noble of {faction}. Their line endures beyond day {day}."));
-        EpitaphTemplates.Add(Noble);
-
-        FMythicEpitaphTemplate Merchant;
-        Merchant.RoleTag = TAG_NPC_ROLE_MERCHANT.GetTag();
-        Merchant.BodyFormat = FText::FromString(TEXT("Here lies {name}, {role} of {faction}. The market is quieter since day {day}."));
-        EpitaphTemplates.Add(Merchant);
-
-        FMythicEpitaphTemplate Soldier;
-        Soldier.RoleTag = TAG_NPC_ROLE_SOLDIER.GetTag();
-        Soldier.BodyFormat = FText::FromString(TEXT("Here lies {name}, {role} of {faction}, fallen in the wars around day {day}."));
-        EpitaphTemplates.Add(Soldier);
-
-        FMythicEpitaphTemplate Guard;
-        Guard.RoleTag = TAG_NPC_ROLE_GUARD.GetTag();
-        Guard.BodyFormat = FText::FromString(TEXT("Here lies {name}, {role} of {faction}, who kept the watch until day {day}."));
-        EpitaphTemplates.Add(Guard);
-    }
-
-    const FString JsonPath = FPaths::ProjectContentDir() / TEXT("Mythic/Death/epitaph_templates.json");
-    if (FPaths::FileExists(JsonPath)) {
-        FString JsonText;
-        TArray<FMythicEpitaphTemplate> Authored;
-        if (FFileHelper::LoadFileToString(JsonText, *JsonPath) && ParseEpitaphTemplatesJson(JsonText, Authored)) {
-            EpitaphTemplates.Append(Authored);
-            UE_LOG(LogMythCemetery, Log, TEXT("Cemetery: loaded %d authored epitaph template(s) from %s"), Authored.Num(), *JsonPath);
-        }
+    if (const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>()) {
+        Config = Settings->Cemetery;
+        EpitaphTemplates = Settings->EpitaphTemplates;
+    } else {
+        Config = FMythicCemeteryConfig{};
+        EpitaphTemplates.Reset();
     }
 }
 
@@ -146,7 +109,9 @@ void UMythicCemeterySubsystem::ResolveCemeteryAnchor(const FMythicCemeteryDeathR
 }
 
 FText UMythicCemeterySubsystem::ComposeEpitaph(const FMythicCemeteryDeathRecord &Record) const {
-    const int32 Day = FMythicCemeteryRules::WorldDayForSeconds(Record.DeathTime, Config.SecondsPerWorldDay);
+    const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    const double SecondsPerDay = ClockSettings ? ClockSettings->DayLengthSeconds : 0.0;
+    const int32 Day = FMythicCemeteryRules::WorldDayForSeconds(Record.DeathTime, SecondsPerDay);
     const FName NameKey(*Record.DisplayName.ToString());
     const int32 Index = FMythicEpitaph::SelectEpitaphTemplate(Record.RoleTag, Record.Faction, EpitaphTemplates);
     if (EpitaphTemplates.IsValidIndex(Index)) {
@@ -175,39 +140,4 @@ void UMythicCemeterySubsystem::EnsureCountsSeeded() {
             ++GraveCounts.FindOrAdd(Key);
         }
     }
-}
-
-bool UMythicCemeterySubsystem::ParseEpitaphTemplatesJson(const FString &JsonText, TArray<FMythicEpitaphTemplate> &Out) {
-    Out.Reset();
-
-    TArray<TSharedPtr<FJsonValue>> Root;
-    const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonText);
-    if (!FJsonSerializer::Deserialize(Reader, Root)) {
-        return false;
-    }
-
-    for (const TSharedPtr<FJsonValue> &Value : Root) {
-        const TSharedPtr<FJsonObject> *ObjPtr = nullptr;
-        if (!Value.IsValid() || !Value->TryGetObject(ObjPtr) || !ObjPtr || !ObjPtr->IsValid()) {
-            continue;
-        }
-        const TSharedPtr<FJsonObject> &Obj = *ObjPtr;
-
-        FMythicEpitaphTemplate Template;
-        FString RoleStr;
-        if (Obj->TryGetStringField(TEXT("role"), RoleStr) && !RoleStr.IsEmpty()) {
-            Template.RoleTag = FGameplayTag::RequestGameplayTag(FName(*RoleStr), false);
-        }
-        FString FactionStr;
-        if (Obj->TryGetStringField(TEXT("faction"), FactionStr) && !FactionStr.IsEmpty()) {
-            Template.Faction = FGameplayTag::RequestGameplayTag(FName(*FactionStr), false);
-        }
-        FString Body;
-        Obj->TryGetStringField(TEXT("body"), Body);
-        Template.BodyFormat = FText::FromString(Body);
-
-        Out.Add(Template);
-    }
-
-    return Out.Num() > 0;
 }

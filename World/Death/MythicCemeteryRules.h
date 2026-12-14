@@ -9,37 +9,29 @@ USTRUCT(BlueprintType)
 struct FMythicCemeteryConfig {
     GENERATED_BODY()
 
-    // Roles that ALWAYS warrant a grave regardless of combat significance — leaders/named notables (nobles, the named
-    // shopkeepers a settlement remembers). Matched child-of-or-equal, so listing a parent (NPC.Role.Merchant) covers
-    // every merchant sub-role. Left empty, notability falls back purely to the significance gate below.
+    /** NPC roles that always receive a grave in the Cemetery regardless of combat significance, matched inclusively down the tag hierarchy. Adding a role commemorates more townsfolk while clearing it relies only on the significance gate below. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Notability", meta = (Categories = "NPC.Role"))
     FGameplayTagContainer NotableRoleTags;
 
-    // Significance at/above which a death warrants a grave irrespective of role (slain champions/bosses). Significance
-    // is sourced at the death site from the enemy combat tier (Normal=1..Boss=5). Default 3 → Champion-and-above.
+    /** Minimum combat significance tier at or above which an NPC death creates a grave in the Cemetery, nonnegative. Raise to reserve graves for bosses or lower to memorialize lesser champions and fighters. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Notability", meta = (ClampMin = "0.0"))
-    float NotabilityGate = 3.0f;
+    float NotabilityGate = 0.0f;
 
-    // Centre-to-centre spacing (cm) between adjacent grave slots in a cemetery's grid.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Layout", meta = (ClampMin = "1.0"))
-    float GraveSpacing = 150.0f;
+    /** Centre-to-centre spacing in centimetres between adjacent graves inside a settlement Cemetery grid, above zero. Raise to spread headstones further apart or lower to pack plots more tightly. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Layout", meta = (ClampMin = "1.0", Units = "cm"))
+    float GraveSpacing = 0.0f;
 
-    // Graves per row before the grid wraps to the next row — keeps a growing graveyard a compact rectangle.
+    /** Maximum grave columns per row before the Cemetery wraps to a new row, at least one. Raise for wider yards or lower to lay out narrower cemetery strips. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Layout", meta = (ClampMin = "1"))
-    int32 GravesPerRow = 5;
+    int32 GravesPerRow = 0;
 
-    // Hard cap on graves materialized per settlement cemetery (bounds save size + actor count over a long campaign).
+    /** Hard cap on materialized grave actors per settlement or wild Cemetery, at least one. Raise for longer campaign memorials or lower to bound save size and actor counts on the server. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Layout", meta = (ClampMin = "1"))
-    int32 MaxGravesPerCemetery = 64;
+    int32 MaxGravesPerCemetery = 0;
 
-    // World-seconds per in-world "day", used only to render the {day} number stamped into an epitaph. Flavour, not sim.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Epitaph", meta = (ClampMin = "1.0"))
-    float SecondsPerWorldDay = 1200.0f;
-
-    // Fixed offset (cm) from a settlement's origin at which its cemetery grid begins — places the graveyard beside the
-    // settlement rather than on top of it. A death with no owning settlement buries at the death location instead.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Layout")
-    FVector CemeteryAnchorOffset = FVector(2000.0f, 2000.0f, 0.0f);
+    /** World offset in centimetres from a settlement origin where its Cemetery grid starts, placed beside towns. Change any axis to shift headstones away from settlement buildings and paths; unaligned wild deaths bury locally. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Layout", meta = (Units = "cm"))
+    FVector CemeteryAnchorOffset = FVector::ZeroVector;
 };
 
 struct FMythicCemeteryRules {
@@ -63,11 +55,11 @@ struct FMythicCemeteryRules {
         return FVector(static_cast<float>(Row) * Spacing, static_cast<float>(Col) * Spacing, 0.0f);
     }
 
-    static int32 WorldDayForSeconds(double DeathTimeSeconds, float SecondsPerWorldDay) {
-        if (SecondsPerWorldDay <= 0.0f) {
+    static int32 WorldDayForSeconds(double DeathTimeSeconds, double SecondsPerWorldDay) {
+        if (SecondsPerWorldDay <= 0.0) {
             return 1;
         }
-        const double Days = DeathTimeSeconds / static_cast<double>(SecondsPerWorldDay);
-        return 1 + FMath::Max(0, FMath::FloorToInt(static_cast<float>(Days)));
+        const double Days = DeathTimeSeconds / SecondsPerWorldDay;
+        return 1 + FMath::Max(0, FMath::FloorToInt(Days));
     }
 };

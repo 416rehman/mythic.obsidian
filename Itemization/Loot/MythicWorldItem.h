@@ -129,9 +129,11 @@ private:
     UPROPERTY(VisibleAnywhere, Category = "Interaction")
     TObjectPtr<UMythicEntityPresentationComponent> EntityPresentation;
 
+    /** Optional per-actor context action override offered for picking up this world drop; leave empty to use the startup-preloaded Mythic Items default for drop interaction offers. */
     UPROPERTY(EditDefaultsOnly, Category = "Interaction")
     TSoftObjectPtr<UMythicContextActionDefinition> PickupAction;
 
+    /** Optional per-actor context action override offered for dismantling this world drop; leave empty to use the startup-preloaded Mythic Items default for drop dismantle offers. */
     UPROPERTY(EditDefaultsOnly, Category = "Interaction")
     TSoftObjectPtr<UMythicContextActionDefinition> DismantleAction;
 
@@ -143,8 +145,13 @@ private:
     UPROPERTY(EditDefaultsOnly, Category = "Interaction")
     TArray<TObjectPtr<USoundBase>> DismantleSounds;
 
+    /** Optional per-actor overlay material applied when focused; leave empty to use the startup-preloaded Mythic Items default overlay on the drop static mesh. */
     UPROPERTY(EditDefaultsOnly, Category = "Interaction")
     TSoftObjectPtr<UMaterialInterface> FocusOverlayMaterial;
+
+    UMythicContextActionDefinition *ResolvePickupAction() const;
+    UMythicContextActionDefinition *ResolveDismantleAction() const;
+    UMaterialInterface *ResolveFocusOverlayMaterial() const;
 
     void PublishInteractionTarget();
     bool CanInteractWithItem(const AController *Controller) const;

@@ -25,6 +25,7 @@
 #include "Itemization/MythicLootSettings.h"
 #include "Settings/MythicPersistenceSettings.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
+#include "System/MythicAssetManager.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -92,6 +93,16 @@ FMythicEntityId RecipientIdentity(const AController *Controller) {
 void AMythicWorldItem::BeginPlay() {
     Super::BeginPlay();
 
+    if (!PickupAction.IsNull() && !PickupAction.IsValid()) {
+        UMythicAssetManager::LoadAsync(this, PickupAction, [](UMythicContextActionDefinition *) {});
+    }
+    if (!DismantleAction.IsNull() && !DismantleAction.IsValid()) {
+        UMythicAssetManager::LoadAsync(this, DismantleAction, [](UMythicContextActionDefinition *) {});
+    }
+    if (!IsRunningDedicatedServer() && !FocusOverlayMaterial.IsNull() && !FocusOverlayMaterial.IsValid()) {
+        UMythicAssetManager::LoadAsync(this, FocusOverlayMaterial, [](UMaterialInterface *) {});
+    }
+
     PublishInteractionTarget();
 
     if (HasAuthority() && IsValid(StaticMesh)) {
@@ -150,12 +161,6 @@ AMythicWorldItem::AMythicWorldItem() {
     RootComponent = StaticMesh;
     EntityPresentation = CreateDefaultSubobject<UMythicEntityPresentationComponent>(TEXT("EntityPresentation"));
 
-    PickupAction = FSoftObjectPath(
-        TEXT("/Game/Mythic/Interaction/ContextActions/Definitions/DA_Action_WorldItemPickup.DA_Action_WorldItemPickup"));
-    DismantleAction = FSoftObjectPath(
-        TEXT("/Game/Mythic/Interaction/ContextActions/Definitions/DA_Action_WorldItemDismantle.DA_Action_WorldItemDismantle"));
-    FocusOverlayMaterial = FSoftObjectPath(TEXT("/Game/Corals/Materials/Corals4_M.Corals4_M"));
-
     this->SetActorEnableCollision(true);
     StaticMesh->SetSimulatePhysics(false);
     StaticMesh->SetCollisionProfileName(TEXT("OverlapAll"));
@@ -189,8 +194,33 @@ bool AMythicWorldItem::CanInteractWithItem(const AController *Controller) const 
         && UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *this);
 }
 
+UMythicContextActionDefinition *AMythicWorldItem::ResolvePickupAction() const {
+    if (!PickupAction.IsNull()) {
+        return PickupAction.Get();
+    }
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
+    return Settings ? Settings->WorldItemPickupAction.Get() : nullptr;
+}
+
+UMythicContextActionDefinition *AMythicWorldItem::ResolveDismantleAction() const {
+    if (!DismantleAction.IsNull()) {
+        return DismantleAction.Get();
+    }
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
+    return Settings ? Settings->WorldItemDismantleAction.Get() : nullptr;
+}
+
+UMaterialInterface *AMythicWorldItem::ResolveFocusOverlayMaterial() const {
+    if (!FocusOverlayMaterial.IsNull()) {
+        return FocusOverlayMaterial.Get();
+    }
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
+    return Settings ? Settings->WorldItemFocusOverlayMaterial.Get() : nullptr;
+}
+
 bool AMythicWorldItem::IsPickupBlockedByCapacity(const AController *Controller, const FGameplayTag Action) const {
-    if (!PickupAction.IsValid() || Action != PickupAction->ActionTag
+    const UMythicContextActionDefinition *Pickup = ResolvePickupAction();
+    if (!Pickup || Action != Pickup->ActionTag
         || !IsValid(ItemInstance) || !ItemInstance->GetItemDefinition()) {
         return false;
     }
@@ -205,12 +235,12 @@ void AMythicWorldItem::GatherContextActions_Implementation(
         return;
     }
     const IInventoryProviderInterface *InventoryProvider = Cast<IInventoryProviderInterface>(RequestingController);
-    if (UMythicContextActionDefinition *Pickup = PickupAction.LoadSynchronous();
+    if (UMythicContextActionDefinition *Pickup = ResolvePickupAction();
         Pickup && InventoryProvider && InventoryProvider->GetInventoryForWorldItem(this)) {
         OutOffers.Add({Pickup, EMythicContextActionAvailability::Available, {}, InteractionRevision});
     }
     if (IsPossessionProjection()) return;
-    if (UMythicContextActionDefinition *Dismantle = DismantleAction.LoadSynchronous()) {
+    if (UMythicContextActionDefinition *Dismantle = ResolveDismantleAction()) {
         OutOffers.Add({Dismantle, EMythicContextActionAvailability::Available, {}, InteractionRevision});
     }
 }
@@ -222,11 +252,12 @@ bool AMythicWorldItem::CanExecuteContextAction_Implementation(
     if (Subject != this || ObservedOfferRevision != InteractionRevision || !CanInteractWithItem(RequestingController)) {
         return false;
     }
-    if (PickupAction.IsValid() && ActionTag == PickupAction->ActionTag) {
+    if (const UMythicContextActionDefinition *Pickup = ResolvePickupAction(); Pickup && ActionTag == Pickup->ActionTag) {
         const IInventoryProviderInterface *InventoryProvider = Cast<IInventoryProviderInterface>(RequestingController);
         return InventoryProvider && InventoryProvider->GetInventoryForWorldItem(this);
     }
-    return !IsPossessionProjection() && DismantleAction.IsValid() && ActionTag == DismantleAction->ActionTag;
+    const UMythicContextActionDefinition *Dismantle = ResolveDismantleAction();
+    return !IsPossessionProjection() && Dismantle && ActionTag == Dismantle->ActionTag;
 }
 
 bool AMythicWorldItem::ExecuteContextAction_Implementation(
@@ -236,7 +267,7 @@ bool AMythicWorldItem::ExecuteContextAction_Implementation(
             RequestingController, Subject, ActionTag, ObservedOfferRevision, OutFailureReason)) {
         return false;
     }
-    if (PickupAction.IsValid() && ActionTag == PickupAction->ActionTag) {
+    if (const UMythicContextActionDefinition *Pickup = ResolvePickupAction(); Pickup && ActionTag == Pickup->ActionTag) {
         const IInventoryProviderInterface *InventoryProvider = CastChecked<IInventoryProviderInterface>(RequestingController);
         UMythicInventoryComponent *Inventory = InventoryProvider->GetInventoryForWorldItem(this);
         if (!Inventory) {
@@ -266,7 +297,7 @@ bool AMythicWorldItem::ExecuteContextAction_Implementation(
 }
 
 void AMythicWorldItem::OnFocused_Implementation(AActor *) {
-    StaticMesh->SetOverlayMaterial(FocusOverlayMaterial.LoadSynchronous());
+    StaticMesh->SetOverlayMaterial(ResolveFocusOverlayMaterial());
 }
 
 void AMythicWorldItem::OnUnfocused_Implementation(AActor *) {

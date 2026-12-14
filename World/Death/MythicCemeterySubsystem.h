@@ -58,14 +58,14 @@ public:
 
     const FMythicCemeteryConfig &GetConfig() const { return Config; }
 
-    int32 GetGraveCount(FName CemeteryKey) const { return GraveCounts.FindRef(CemeteryKey); }
+    const TArray<FMythicEpitaphTemplate> &GetEpitaphTemplates() const { return EpitaphTemplates; }
 
-    static bool ParseEpitaphTemplatesJson(const FString &JsonText, TArray<FMythicEpitaphTemplate> &Out);
+    FText ComposeEpitaph(const FMythicCemeteryDeathRecord &Record) const;
+
+    int32 GetGraveCount(FName CemeteryKey) const { return GraveCounts.FindRef(CemeteryKey); }
 
 private:
     void ResolveCemeteryAnchor(const FMythicCemeteryDeathRecord &Record, FName &OutKey, FVector &OutAnchor) const;
-
-    FText ComposeEpitaph(const FMythicCemeteryDeathRecord &Record) const;
 
     void EnsureCountsSeeded();
 

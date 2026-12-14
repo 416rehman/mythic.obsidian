@@ -12,7 +12,12 @@
 void UMythicLootSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {
     if (!CurrencyItemDefinition.IsNull()) OutPaths.Add(CurrencyItemDefinition.ToSoftObjectPath());
     if (!DigSiteRegistry.IsNull()) OutPaths.Add(DigSiteRegistry.ToSoftObjectPath());
-    if (!IsRunningDedicatedServer() && !PromptWidgetClass.IsNull()) OutPaths.Add(PromptWidgetClass.ToSoftObjectPath());
+    if (!WorldItemPickupAction.IsNull()) OutPaths.Add(WorldItemPickupAction.ToSoftObjectPath());
+    if (!WorldItemDismantleAction.IsNull()) OutPaths.Add(WorldItemDismantleAction.ToSoftObjectPath());
+    if (!IsRunningDedicatedServer()) {
+        if (!PromptWidgetClass.IsNull()) OutPaths.Add(PromptWidgetClass.ToSoftObjectPath());
+        if (!WorldItemFocusOverlayMaterial.IsNull()) OutPaths.Add(WorldItemFocusOverlayMaterial.ToSoftObjectPath());
+    }
 }
 
 UItemDefinition *UMythicLootSettings::GetCurrencyItemDefinition() const {

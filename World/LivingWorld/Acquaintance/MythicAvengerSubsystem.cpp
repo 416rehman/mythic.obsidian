@@ -9,6 +9,7 @@
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/Death/MythicCemeterySubsystem.h"
 #include "World/Death/MythicCemeteryRules.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
 #include "Rewards/LootReward.h"
@@ -100,8 +101,8 @@ void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(const FGuid &Incident, uin
     }
 
     const UMythicCemeterySubsystem *Cemetery = World->GetSubsystem<UMythicCemeterySubsystem>();
-    static const FMythicCemeteryConfig DefaultCemeteryConfig;
-    const FMythicCemeteryConfig &CemeteryConfig = Cemetery ? Cemetery->GetConfig() : DefaultCemeteryConfig;
+    const FMythicCemeteryConfig &CemeteryConfig =
+        Cemetery ? Cemetery->GetConfig() : GetDefault<UMythicWorldSimulationSettings>()->Cemetery;
     const bool bNotable = FMythicCemeteryRules::IsNotableDeath(VictimRole, Significance, CemeteryConfig);
 
     if (bNotable && !Config.AvengerNPCType.IsValid()) {

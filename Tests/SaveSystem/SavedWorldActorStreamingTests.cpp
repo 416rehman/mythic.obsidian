@@ -4,6 +4,8 @@
 
 #include "Engine/Level.h"
 #include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "Subsystem/SaveSystem/World/MythicSaveableActor.h"
 #include "Subsystem/SaveSystem/World/SavedWorldActor.h"
 #include "World/Interactables/MythicToggleable.h"
@@ -205,6 +207,55 @@ bool FSaveReconcileDecisionTest::RunTest(const FString &) {
     TestTrue(TEXT("only the original runtime orphan retires"), !IsValid(Orphan) || Orphan->IsActorBeingDestroyed());
     TestTrue(TEXT("new spawns are outside the captured batch"), IsValid(Late));
     TestFalse(TEXT("a consumed batch cannot be replayed"), Restore.DeserializeAll(Deferred));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FSaveableRegistryLifecycleTest,
+    "Mythic.SaveSystem.WorldActors.SaveableRegistryTracksLifecycle",
+    EAutomationTestFlags_ApplicationContextMask
+        | EAutomationTestFlags::ProductFilter)
+
+bool FSaveableRegistryLifecycleTest::RunTest(const FString &) {
+    FScopedSavedWorldActorWorld Fixture;
+    UWorld *World = Fixture.Get();
+    UMythicWorldSaveSubsystem *Registry = World ? World->GetSubsystem<UMythicWorldSaveSubsystem>() : nullptr;
+    if (!TestNotNull(TEXT("world and saveable registry exist"), Registry)) return false;
+
+    TArray<AActor *> LiveSaveables;
+    Registry->CollectLiveSaveableActors(LiveSaveables);
+    const int32 BaselineCount = LiveSaveables.Num();
+
+    AActor *NonSaveable = World->SpawnActor<AActor>();
+    if (!TestNotNull(TEXT("plain actor spawned"), NonSaveable)) return false;
+    TestEqual(TEXT("non-saveable actors do not join the registry"),
+              Registry->GetRegisteredSaveableActorCount(), BaselineCount);
+
+    AMythicToggleable *First = World->SpawnActor<AMythicToggleable>();
+    AMythicToggleable *Second = World->SpawnActor<AMythicToggleable>();
+    if (!TestNotNull(TEXT("saveable actors spawned"), First) || !TestNotNull(TEXT("second saveable spawned"), Second)) {
+        return false;
+    }
+    TestEqual(TEXT("spawned saveables register immediately"),
+              Registry->GetRegisteredSaveableActorCount(), BaselineCount + 2);
+
+    TArray<FSerializedWorldActorData> Captured;
+    if (!TestTrue(TEXT("capture uses live registered saveables"),
+                  FSerializedWorldActorHelper::SerializeAll(World, {}, Captured))) {
+        return false;
+    }
+    TestEqual(TEXT("serialized count matches registered saveable count"), Captured.Num(), BaselineCount + 2);
+
+    First->Destroy();
+    TestEqual(TEXT("destroyed saveable leaves the registry immediately"),
+              Registry->GetRegisteredSaveableActorCount(), BaselineCount + 1);
+
+    TArray<FSerializedWorldActorData> AfterDestroy;
+    if (!TestTrue(TEXT("capture after destroy succeeds"),
+                  FSerializedWorldActorHelper::SerializeAll(World, {}, AfterDestroy))) {
+        return false;
+    }
+    TestEqual(TEXT("serialized count drops after destroy"), AfterDestroy.Num(), BaselineCount + 1);
     return true;
 }
 #endif

@@ -9,16 +9,15 @@ USTRUCT(BlueprintType)
 struct FMythicEpitaphTemplate {
     GENERATED_BODY()
 
-    // Role this template speaks to (e.g. NPC.Role.Noble). Invalid = wildcard (matches any role). A template keyed on a
-    // PARENT role (NPC.Role.Merchant) also matches a more specific dead role (NPC.Role.Merchant.Blacksmith).
+    /** NPC role matched by this Cemetery epitaph template, where an empty tag acts as a wildcard for any role. Selecting a parent tag scores two specificity points across child roles while clearing it leaves a fallback line. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Epitaph", meta = (Categories = "NPC.Role"))
     FGameplayTag RoleTag;
 
-    // Affiliation/faction this template speaks to (e.g. AI.Affiliation.*). Invalid = wildcard (matches any faction).
+    /** Faction affiliation matched by this Cemetery epitaph template, where an empty tag acts as a wildcard for any faction. Adding a faction tag awards one extra match point to specialize inscriptions engraved on headstones. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Epitaph")
     FGameplayTag Faction;
 
-    // The epitaph body with {name}/{role}/{faction}/{day} tokens (see the struct note). FText so it is localizable.
+    /** Localizable inscription engraved onto Cemetery graves using optional {name}, {role}, {faction}, and {day} tokens supplied by the Clock. Editing the wording changes newly spawned headstones and persisted grave text without affecting simulation rules. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Epitaph")
     FText BodyFormat;
 };

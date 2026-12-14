@@ -4,7 +4,9 @@
 #include "Engine/DeveloperSettings.h"
 #include "GameplayTagContainer.h"
 #include "World/EnvironmentController/EnvironmentTypes.h"
+#include "World/Death/MythicCemeteryRules.h"
 #include "World/Death/MythicCorpseHazard.h"
+#include "World/Death/MythicEpitaph.h"
 #include "MythicWorldSimulationSettings.generated.h"
 
 USTRUCT()
@@ -96,6 +98,14 @@ public:
     /** Status applied to nearby bodies when a corpse becomes contagious. Select a world exposure whose GAS curves use disease severity as their input. */
     UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards", meta = (Categories = "Status.Type"))
     FGameplayTag DiseaseStatus;
+
+    /** Rules controlling which deaths warrant graves in settlement or wild Cemeteries and how grave yards are spaced and capped. Raise thresholds to reserve memorials for major figures or lower them to record more fallen townsfolk. */
+    UPROPERTY(Config, EditAnywhere, Category = "Cemetery")
+    FMythicCemeteryConfig Cemetery;
+
+    /** Authored epitaph templates matched by role and faction specificity whenever the Cemetery inscribes a new grave. Edit, add, or reorder entries to customize memorial lines stamped using Clock days and persisted grave identities. */
+    UPROPERTY(Config, EditAnywhere, Category = "Cemetery")
+    TArray<FMythicEpitaphTemplate> EpitaphTemplates;
 
     virtual FName GetCategoryName() const override { return FName("Game"); }
 

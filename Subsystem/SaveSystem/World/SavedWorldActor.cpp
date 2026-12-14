@@ -5,9 +5,9 @@
 #include "GameFramework/GameStateBase.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "WorldPartition/ActorInstanceGuids.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
-#include "EngineUtils.h"
 #include "Engine/Level.h"
 #include "Mythic/Mythic.h"
 #include "Serialization/MemoryReader.h"
@@ -109,13 +109,21 @@ bool FSerializedWorldActorHelper::SerializeAll(UWorld *World,
         return false;
     }
 
+    UMythicWorldSaveSubsystem *Registry = World->GetSubsystem<UMythicWorldSaveSubsystem>();
+    if (!Registry) {
+        UE_LOG(MythSaveLoad, Error, TEXT("SerializeAll: rejected because the saveable actor registry is unavailable"));
+        return false;
+    }
+
     const auto &Limits = UMythicPersistenceSettings::Get();
+    TArray<AActor *> LiveActors;
+    Registry->CollectLiveSaveableActors(LiveActors);
     TArray<FSerializedWorldActorData> CapturedActors;
+    CapturedActors.Reserve(LiveActors.Num());
     TSet<FMythicEntityId> CapturedIds;
     int64 TotalPayloadBytes = 0;
 
-    for (TActorIterator<AActor> It(World); It; ++It) {
-        AActor *Actor = *It;
+    for (AActor *Actor : LiveActors) {
         if (!Actor) {
             continue;
         }
@@ -213,16 +221,23 @@ bool FSerializedWorldActorHelper::PreflightDeserialize(UWorld *World, const TArr
         OutDiagnosticCode = TEXT("SavedWorldActorWorldUnavailable");
         return false;
     }
+    UMythicWorldSaveSubsystem *Registry = World->GetSubsystem<UMythicWorldSaveSubsystem>();
+    if (!Registry) {
+        OutDiagnosticCode = TEXT("SavedWorldActorRegistryUnavailable");
+        return false;
+    }
     const auto &Limits = UMythicPersistenceSettings::Get();
     if (InActors.Num() > Limits.MaxWorldActors) {
         OutDiagnosticCode = TEXT("SavedWorldActorCapacityExceeded");
         return false;
     }
 
+    TArray<AActor *> LiveActors;
+    Registry->CollectLiveSaveableActors(LiveActors);
     TMap<FMythicEntityId, AActor *> Live;
-    Live.Reserve(InActors.Num());
-    for (TActorIterator<AActor> It(World); It; ++It) {
-        auto *Saveable = Cast<IMythicSaveableActor>(*It);
+    Live.Reserve(LiveActors.Num());
+    for (AActor *Actor : LiveActors) {
+        auto *Saveable = Cast<IMythicSaveableActor>(Actor);
         if (!Saveable) continue;
         const FMythicEntityId Key = Saveable->GetSaveableActorId();
         if (!Key.IsValid() || Live.Contains(Key)) {
@@ -230,7 +245,7 @@ bool FSerializedWorldActorHelper::PreflightDeserialize(UWorld *World, const TArr
             return false;
         }
         // Reserve even a leased body's key so saved rows cannot adopt or replace its inventory.
-        Live.Add(Key, *It);
+        Live.Add(Key, Actor);
     }
 
     int32 Drops = 0;
