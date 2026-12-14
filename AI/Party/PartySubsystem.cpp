@@ -167,14 +167,7 @@ bool UMythicPartySubsystem::AddCompanion(const FString &PlayerKey, AMythicNPCCha
     if (!Party) {
         Party = &PlayerParties.Add(PlayerKey);
         // A map element id is only guaranteed until the next structural change.
-        CompanionBindings.Reset();
-        for (auto It = PlayerParties.CreateConstIterator(); It; ++It) {
-            for (const auto &Existing : It.Value()) {
-                if (Existing.NPCActor.IsValid()) {
-                    CompanionBindings.Add(Existing.NPCActor, FCompanionBinding{It.GetId(), Existing.PersistedEntityId});
-                }
-            }
-        }
+        RebuildCompanionIndices();
     }
     BindCompanion(PlayerKey, Party->Add_GetRef(MoveTemp(NewMember)), NPC);
     CompanionEntities.Add(SourceEntity);
@@ -217,8 +210,25 @@ bool UMythicPartySubsystem::RemoveCompanionFromAnyParty(AMythicNPCCharacter *NPC
 
 void UMythicPartySubsystem::ResetParties(int32 ExpectedParties) {
     CompanionBindings.Reset();
+    CompanionByEntityId.Reset();
     CompanionEntities.Reset();
     PlayerParties.Empty(ExpectedParties);
+    ++BindingRevision;
+}
+
+void UMythicPartySubsystem::RebuildCompanionIndices() {
+    CompanionBindings.Reset();
+    CompanionByEntityId.Reset();
+    for (auto It = PlayerParties.CreateConstIterator(); It; ++It) {
+        for (const auto &Existing : It.Value()) {
+            if (Existing.NPCActor.IsValid()) {
+                CompanionBindings.Add(Existing.NPCActor, FCompanionBinding{It.GetId(), Existing.PersistedEntityId});
+            }
+            if (Existing.PersistedEntityId.IsValid()) {
+                CompanionByEntityId.Add(Existing.PersistedEntityId, It.GetId());
+            }
+        }
+    }
     ++BindingRevision;
 }
 
@@ -226,8 +236,14 @@ void UMythicPartySubsystem::BindCompanion(const FString &PlayerKey, FMythicParty
     if (!Member.NPCActor.IsExplicitlyNull()) {
         CompanionBindings.Remove(Member.NPCActor);
     }
+    const FSetElementId PartyId = PlayerParties.FindId(PlayerKey);
     Member.NPCActor = NPC;
-    CompanionBindings.Add(NPC, FCompanionBinding{PlayerParties.FindId(PlayerKey), Member.PersistedEntityId});
+    if (NPC) {
+        CompanionBindings.Add(NPC, FCompanionBinding{PartyId, Member.PersistedEntityId});
+    }
+    if (Member.PersistedEntityId.IsValid() && PartyId.IsValidId()) {
+        CompanionByEntityId.Add(Member.PersistedEntityId, PartyId);
+    }
     ++BindingRevision;
 }
 
@@ -238,6 +254,15 @@ const FString *UMythicPartySubsystem::FindLeaderKey(const AMythicNPCCharacter *C
     const auto *Binding = CompanionBindings.Find(Companion);
     return Binding && Binding->Identity == Companion->GetNPCDataRef().EntityId
         ? &PlayerParties.Get(Binding->Party).Key : nullptr;
+}
+
+const FString *UMythicPartySubsystem::FindLeaderKey(const FMythicEntityId &CompanionEntityId) const {
+    if (!CompanionEntityId.IsValid()) {
+        return nullptr;
+    }
+    const FSetElementId *PartyId = CompanionByEntityId.Find(CompanionEntityId);
+    return PartyId && PlayerParties.IsValidId(*PartyId)
+        ? &PlayerParties.Get(*PartyId).Key : nullptr;
 }
 
 int32 UMythicPartySubsystem::GetPartyMembers(const FString &PlayerKey, TArray<FMythicPartyMember> &OutMembers) const {
@@ -297,6 +322,9 @@ void UMythicPartySubsystem::RemoveMemberAt(TArray<FMythicPartyMember> &Party, in
     AMythicNPCCharacter *NPC = Member.NPCActor.Get();
     CompanionEntities.Remove(Member.SourceEntity);
     CompanionBindings.Remove(Member.NPCActor);
+    if (Member.PersistedEntityId.IsValid()) {
+        CompanionByEntityId.Remove(Member.PersistedEntityId);
+    }
     Party.RemoveAtSwap(Index);
     ++BindingRevision;
     if (NPC) {
@@ -937,6 +965,7 @@ void UMythicPartySubsystem::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pendi
 void UMythicPartySubsystem::InstallCheckpoint(FCheckpoint &&Pending) {
     ResetParties();
     PlayerParties = MoveTemp(Pending);
+    RebuildCompanionIndices();
     RebindCompanionsAfterLoad();
 }
 

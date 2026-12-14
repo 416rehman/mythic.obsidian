@@ -1,32 +1,48 @@
 #include "MythicGA_AbilityWindow.h"
-#include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 
 bool UMythicGA_AbilityWindow::ResolveHostileIntent(float Range) {
     AActor* Avatar=WindowAvatar.Get();
-    if (!Avatar || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()) return false;
+    UWorld* World = GetWorld();
+    if (!World || !Avatar || !CurrentActorInfo || !CurrentActorInfo->IsNetAuthority()) return false;
     FVector Eye; FRotator Rotation; Avatar->GetActorEyesViewPoint(Eye,Rotation);
     const FVector Direction=GetAimDirection().GetSafeNormal();
     if (Eye.ContainsNaN() || Direction.ContainsNaN() || Direction.IsNearlyZero()) return false;
-    FCollisionQueryParams Params(SCENE_QUERY_STAT(AbilityHostileIntent),false,Avatar);
-    FHitResult RayHit;
-    const bool bHit=GetWorld()->LineTraceSingleByChannel(RayHit,Eye,Eye+Direction*Range,ECC_Visibility,Params);
+
+    FMythicCombatQueryFilter RayFilter;
+    RayFilter.SourceActor = Avatar;
+    RayFilter.SourceEntityId = UMythicCombatRelationshipLibrary::ResolveEntityId(Avatar);
+    RayFilter.ObjectQueryParams = FCollisionObjectQueryParams(ECC_Pawn);
+    RayFilter.bIncludeMassEntities = true;
+    RayFilter.bIncludeActors = true;
+    RayFilter.bExcludeSource = true;
+    RayFilter.bExcludeDead = true;
+    RayFilter.bExcludeDowned = true;
+
+    FMythicCombatQueryHit RayHit;
+    float BlockingDistance = Range;
+    const bool bHit = FMythicCombatQueryResolver::QueryRay(*World, Eye, Eye + Direction * Range, RayFilter, RayHit, &BlockingDistance);
     const auto Eligible=[&](AActor* Target) {
         return IsEligibleAbilityTarget(Target,false,false,false)
             && FVector::DistSquared(Avatar->GetActorLocation(),Target->GetActorLocation())<=FMath::Square(Range);
     };
-    if (bHit && Eligible(RayHit.GetActor()) && CheckTargetIncarnation(RayHit.GetActor())) {
-        IntentTarget=RayHit.GetActor(); return true;
+    if (bHit && Eligible(RayHit.Actor.Get()) && CheckTargetIncarnation(RayHit.Actor.Get())) {
+        IntentTarget=RayHit.Actor.Get(); return true;
     }
     if (!FMath::IsFinite(HostileAimAssistDegrees) || HostileAimAssistDegrees<=0) return false;
-    const double MaxDepth=bHit ? FVector::DotProduct(RayHit.ImpactPoint-Eye,Direction) : Range;
+    const double MaxDepth = bHit ? FVector::DotProduct(RayHit.ImpactPoint - Eye, Direction) : static_cast<double>(BlockingDistance);
     const double Cosine=FMath::Cos(FMath::DegreesToRadians(FMath::Clamp(HostileAimAssistDegrees,0.0f,12.0f)));
-    TArray<FOverlapResult> Candidates;
-    GetWorld()->OverlapMultiByObjectType(Candidates,Avatar->GetActorLocation(),FQuat::Identity,
-        FCollisionObjectQueryParams(ECC_Pawn),FCollisionShape::MakeSphere(Range),Params);
+
+    FMythicCombatQueryFilter AssistFilter = RayFilter;
+    AssistFilter.bUseCone = false;
+    TArray<FMythicCombatQueryHit> Candidates;
+    FMythicCombatQueryResolver::QuerySphere(*World, Avatar->GetActorLocation(), Range, AssistFilter, Candidates);
+
     AActor* Best=nullptr; double BestOffset=DBL_MAX,BestDepth=DBL_MAX;
     for (const auto& Candidate:Candidates) {
-        auto* Target=Candidate.GetActor();
+        auto* Target=Candidate.Actor.Get();
         if (Target==Best || !Eligible(Target)) continue;
         const FVector Point=Target->GetTargetLocation(Avatar);
         if (Point.ContainsNaN()) continue;
@@ -36,8 +52,7 @@ bool UMythicGA_AbilityWindow::ResolveHostileIntent(float Range) {
         const double Offset=(Delta-Direction*Depth).SizeSquared();
         if (Offset>BestOffset || (Offset==BestOffset && (Depth>BestDepth
             || (Depth==BestDepth && Best && !Target->GetFName().LexicalLess(Best->GetFName()))))) continue;
-        FHitResult Sight;
-        if (GetWorld()->LineTraceSingleByChannel(Sight,Eye,Point,ECC_Visibility,Params) && Sight.GetActor()!=Target) continue;
+        if (!FMythicCombatQueryResolver::HasLineOfSight(*World, Eye, Point, Avatar, Target, false)) continue;
         Best=Target; BestOffset=Offset; BestDepth=Depth;
     }
     if (!Best || !CheckTargetIncarnation(Best)) return false;

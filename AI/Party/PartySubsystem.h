@@ -48,6 +48,7 @@ public:
 
     /** Borrow the existing leader key until the next roster edit. A reused body must still represent the same person. */
     const FString *FindLeaderKey(const AMythicNPCCharacter *Companion) const;
+    const FString *FindLeaderKey(const FMythicEntityId &CompanionEntityId) const;
     uint64 GetBindingRevision() const { return BindingRevision; }
 
     int32 GetPartyMembers(const FString &PlayerKey, TArray<FMythicPartyMember> &OutMembers) const;
@@ -137,7 +138,10 @@ private:
         FMythicEntityId Identity;
     };
     TMap<TWeakObjectPtr<const AMythicNPCCharacter>, FCompanionBinding> CompanionBindings;
+    TMap<FMythicEntityId, FSetElementId> CompanionByEntityId;
     uint64 BindingRevision = 0;
+
+    void RebuildCompanionIndices();
     void BindCompanion(const FString &PlayerKey, FMythicPartyMember &Member, AMythicNPCCharacter *NPC);
     void ResetParties(int32 ExpectedParties = 0);
 

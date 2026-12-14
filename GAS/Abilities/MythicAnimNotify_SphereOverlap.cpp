@@ -9,6 +9,7 @@
 #include "GameFramework/Pawn.h"
 
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Resources/MythicResourceISM.h"
 
@@ -78,12 +79,32 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
             return;
         }
         const FVector Origin = Attacker->GetActorTransform().TransformPosition(HitboxLocationOffset);
-        FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicMeleeSweep), false, Attacker);
-        const FCollisionObjectQueryParams ObjectTypes = BuildRuntimeObjectQueryParams();
+        FMythicWeaponHitSample Sample;
+        Sample.AttackerTransform = Attacker->GetActorTransform();
+        Sample.LocalOffset = HitboxLocationOffset;
+        Sample.SweepEndLocalOffset = HitboxLocationOffset;
+        Sample.Radius = HitboxRadius;
+        Sample.SourceDomain = SourceDomain;
+
+        FMythicCombatQueryFilter Filter;
+        Filter.SourceActor = Attacker;
+        Filter.SourceEntityId = UMythicCombatRelationshipLibrary::ResolveEntityId(Attacker);
+        Filter.HarmScopeAbility = ActiveAttack;
+        Filter.ObjectQueryParams = BuildRuntimeObjectQueryParams();
+        Filter.bFilterByHarm = true;
+
+        TArray<FMythicCombatQueryHit> ResolvedCombatHits;
+        TArray<FMythicCombatQueryHit> ResolvedResourceHits;
+        FMythicCombatQueryResolver::QueryWeaponHitSample(*World, Sample, Filter, ResolvedCombatHits, ResolvedResourceHits);
+
         TArray<FHitResult> Valid;
-        World->SweepMultiByObjectType(Valid, Origin, Origin, FQuat::Identity,
-                                      ObjectTypes,
-                                      FCollisionShape::MakeSphere(HitboxRadius), Params);
+        Valid.Reserve(ResolvedCombatHits.Num() + ResolvedResourceHits.Num());
+        for (const FMythicCombatQueryHit &Hit : ResolvedCombatHits) {
+            Valid.Add(Hit.ToHitResult());
+        }
+        for (const FMythicCombatQueryHit &Hit : ResolvedResourceHits) {
+            Valid.Add(Hit.ToHitResult());
+        }
         UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(Valid, SourceDomain, Attacker);
         Valid.RemoveAll([&](const FHitResult &Hit) { return !FMythicHarmScope::Admit(*ActiveAttack, Attacker, Hit.GetActor()); });
         UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(Valid, Attacker, SourceDomain);

@@ -1,0 +1,140 @@
+#include "Mass/Processors/CombatContactProxyProcessor.h"
+
+#include "Engine/World.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicCombatContactProxySubsystem.h"
+#include "Mass/Tags/MythicMassTags.h"
+#include "MassCommonFragments.h"
+#include "MassCommonTypes.h"
+#include "MassExecutionContext.h"
+#include "MassMovementFragments.h"
+#include "Misc/MemStack.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Replication/MythicMassViewers.h"
+#include "Settings/MythicCombatSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/Events/ActionEventSubsystem.h"
+
+UMythicCombatContactProxyProcessor::UMythicCombatContactProxyProcessor()
+    : EntityQuery(*this) {
+    ProcessingPhase = EMassProcessingPhase::PrePhysics;
+    ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone);
+    bRequiresGameThreadExecution = true;
+    bAutoRegisterWithProcessingPhases = true;
+    QueryBasedPruning = EMassQueryBasedPruning::Never;
+
+    ExecutionOrder.ExecuteInGroup = UE::Mass::ProcessorGroupNames::UpdateWorldFromMass;
+}
+
+void UMythicCombatContactProxyProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
+    EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
+    EntityQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+    EntityQuery.AddRequirement<FMythicCombatCapsuleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    EntityQuery.AddRequirement<FAgentRadiusFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    EntityQuery.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    EntityQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    EntityQuery.AddTagRequirement<FMythicHydratedTag>(EMassFragmentPresence::None);
+    EntityQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
+}
+
+void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManager, FMassExecutionContext &Context) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ContactProxyProcessor);
+
+    UWorld *World = EntityManager.GetWorld();
+    if (!World || World->GetNetMode() == NM_Client) {
+        return;
+    }
+
+    UMythicCombatContactProxySubsystem *ProxySubsystem = World->GetSubsystem<UMythicCombatContactProxySubsystem>();
+    const UMythicCombatSettings *CombatSettings = GetDefault<UMythicCombatSettings>();
+    if (!ProxySubsystem || !CombatSettings) {
+        return;
+    }
+
+    const FMythicContactProxySettings &ProxySettings = CombatSettings->ContactProxy;
+    const FMythicCombatQuerySettings &QuerySettings = CombatSettings->CombatQuery;
+    const FMythicMassViewers &Viewers = FMythicMassViewers::Read(*World);
+    if (ProxySettings.MaxActiveProxies <= 0 || ProxySettings.ActivationDistanceCm <= 0.0f || Viewers.All().IsEmpty()) {
+        ProxySubsystem->SyncCandidates({}, ProxySettings);
+        return;
+    }
+
+    const float MaxRangeSq = FMath::Square(FMath::Max(ProxySettings.ActivationDistanceCm, ProxySettings.DeactivationDistanceCm));
+    const double Now = UMythicClockSubsystem::Now(*World);
+    const UMythicActionEventSubsystem *ActionEvents = World->GetSubsystem<UMythicActionEventSubsystem>();
+
+    FMemMark Mark(FMemStack::Get());
+    TArray<FMythicContactProxyCandidate, TMemStackAllocator<>> Candidates;
+
+    EntityQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
+        const TConstArrayView<FTransformFragment> Transforms = Chunk.GetFragmentView<FTransformFragment>();
+        const TConstArrayView<FMythicIdentityFragment> Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
+        const TConstArrayView<FMythicCombatCapsuleFragment> Capsules = Chunk.GetFragmentView<FMythicCombatCapsuleFragment>();
+        const TConstArrayView<FAgentRadiusFragment> Radii = Chunk.GetFragmentView<FAgentRadiusFragment>();
+        const TConstArrayView<FMassVelocityFragment> Velocities = Chunk.GetFragmentView<FMassVelocityFragment>();
+        const TConstArrayView<FMythicConditionFragment> Conditions = Chunk.GetFragmentView<FMythicConditionFragment>();
+        const TConstArrayView<FMythicPsychodynamicFragment> Psychodynamics = Chunk.GetFragmentView<FMythicPsychodynamicFragment>();
+
+        const bool bHasCapsules = !Capsules.IsEmpty();
+        const bool bHasRadii = !Radii.IsEmpty();
+        const bool bHasVelocities = !Velocities.IsEmpty();
+        const bool bHasConditions = !Conditions.IsEmpty();
+        const bool bHasPsychodynamics = !Psychodynamics.IsEmpty();
+
+        for (FMassExecutionContext::FEntityIterator EntityIt = Chunk.CreateEntityIterator(); EntityIt; ++EntityIt) {
+            const FMythicIdentityFragment &Identity = Identities[EntityIt];
+            if (!Identity.EntityId.IsValid() || Identity.EntityId.GetDomain() == EMythicEntityDomain::PlayerCharacter) {
+                continue;
+            }
+
+            const FVector EntityLocation = Transforms[EntityIt].GetTransform().GetLocation();
+            const double ViewerDistSq = Viewers.NearestSquared(EntityLocation, 0.0);
+            if (ViewerDistSq > static_cast<double>(MaxRangeSq)) {
+                continue;
+            }
+
+            const FMassEntityHandle MassEntity = Chunk.GetEntity(EntityIt);
+            const auto *LifeStoreEntry = ActionEvents
+                ? ActionEvents->GetCombatLifeStates().FindEntry(Identity.EntityId)
+                : nullptr;
+            const FMythicEntityLifeState *LifeStoreState = LifeStoreEntry ? &LifeStoreEntry->State : nullptr;
+            const bool bEmbodiedActor = LifeStoreEntry && LifeStoreEntry->BoundActor.IsValid();
+            const bool bDeadFromStore = LifeStoreState && LifeStoreState->IsDead();
+            const bool bDeadFromFrag = bHasConditions && Conditions[EntityIt].Values.Life.IsDead();
+            const bool bDead = bDeadFromStore || bDeadFromFrag;
+            if (bEmbodiedActor || bDead) {
+                continue;
+            }
+
+            const bool bEngaged = (bHasConditions && Conditions[EntityIt].Values.Life.InCombatUntil > Now)
+                || (LifeStoreState && LifeStoreState->InCombatUntil > Now)
+                || (bHasPsychodynamics && Psychodynamics[EntityIt].FightTargetEntity.IsSet());
+            const float SpeedSquared = bHasVelocities
+                ? static_cast<float>(Velocities[EntityIt].Value.SizeSquared())
+                : 0.0f;
+
+            const FMythicCombatCapsule Capsule = FMythicCombatCapsule::ResolveFromFragments(
+                EntityLocation,
+                bHasCapsules ? &Capsules[EntityIt] : nullptr,
+                bHasRadii ? &Radii[EntityIt] : nullptr,
+                QuerySettings);
+
+            FMythicContactProxyCandidate &Cand = Candidates.AddDefaulted_GetRef();
+            Cand.MassEntity = MassEntity;
+            Cand.EntityId = Identity.EntityId;
+            Cand.Center = Capsule.Center;
+            Cand.Radius = Capsule.Radius;
+            Cand.HalfHeight = Capsule.HalfHeight;
+            Cand.ViewerDistanceSq = static_cast<float>(ViewerDistSq);
+            Cand.bHydrated = false;
+            Cand.bDead = false;
+            Cand.bEngaged = bEngaged;
+            Cand.SpeedSquared = SpeedSquared;
+        }
+    });
+
+    ProxySubsystem->SyncCandidates(Candidates, ProxySettings);
+}

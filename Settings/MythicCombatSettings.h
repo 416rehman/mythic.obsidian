@@ -18,6 +18,65 @@
 #include "MythicCombatSettings.generated.h"
 
 class UGameplayEffect;
+class UStaticMesh;
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicCombatQuerySettings {
+    GENERATED_BODY()
+
+    /** Vertical offset in cm from actor or entity center when starting ability line-of-sight traces. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Combat Query", meta = (ClampMin = "0.0", Units = "cm"))
+    float LineOfSightHeightOffsetCm = 0.0f;
+
+    /** Fallback capsule radius in cm when a queried Mass entity lacks a combat capsule fragment and agent radius. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Combat Query", meta = (ClampMin = "1.0", Units = "cm"))
+    float DefaultCapsuleRadiusCm = 0.0f;
+
+    /** Fallback capsule half-height in cm when a queried Mass entity lacks an explicit combat capsule fragment. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Combat Query", meta = (ClampMin = "1.0", Units = "cm"))
+    float DefaultCapsuleHalfHeightCm = 0.0f;
+
+    /** Half-height multiplier applied to agent radius when a Mass entity provides radius without a combat capsule fragment. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Combat Query", meta = (ClampMin = "0.5"))
+    float CapsuleHalfHeightRadiusScale = 0.0f;
+
+    /** Minimum query extent or step size in cm so degenerate zero-radius queries still resolve safely. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Combat Query", meta = (ClampMin = "0.01", Units = "cm"))
+    float MinQueryExtentCm = 0.0f;
+};
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicContactProxySettings {
+    GENERATED_BODY()
+
+    /** Maximum pooled physics contact proxies synced around active viewers at once. Zero disables proxy syncing. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy", meta = (ClampMin = "0"))
+    int32 MaxActiveProxies = 0;
+
+    /** Distance in cm from a viewer within which an unembodied Mass combatant activates a pooled physics proxy. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy", meta = (ClampMin = "0.0", Units = "cm"))
+    float ActivationDistanceCm = 0.0f;
+
+    /** Distance in cm beyond which an active proxy is recycled. Keep above activation distance to avoid boundary churn. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy", meta = (ClampMin = "0.0", Units = "cm"))
+    float DeactivationDistanceCm = 0.0f;
+
+    /** Minimum world displacement in cm before an active proxy instance transform is updated in physics. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy", meta = (ClampMin = "0.0", Units = "cm"))
+    float TransformUpdateThresholdCm = 0.0f;
+
+    /** Maximum movement speed in cm per second at which an unengaged Mass agent still receives a contact proxy. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy", meta = (ClampMin = "0.0", Units = "cm/s"))
+    float StationarySpeedThresholdCmPerSec = 0.0f;
+
+    /** Static mesh used to back pooled Mass contact proxy instances. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy")
+    TSoftObjectPtr<UStaticMesh> ProxyMesh;
+
+    /** Collision profile applied to the pooled contact proxy component. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy")
+    FName CollisionProfileName;
+};
 
 /**
  * The whole Resolve to MaxStamina derivation, as three numbers instead of three literals buried in an attribute
@@ -688,6 +747,14 @@ public:
     /** Extra proficiency XP the Enlighten buff grants, as an additive fraction of the award. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "0.0"))
     float EnlightenProficiencyBonus;
+
+    /** Shared Mass and Chaos combat query tuning used by melee hitboxes, rays, and ability sweeps. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Combat Query")
+    FMythicCombatQuerySettings CombatQuery;
+
+    /** Viewer-driven pooled physics contact proxy settings for unembodied Mass combatants. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy")
+    FMythicContactProxySettings ContactProxy;
 };
 
 namespace MythicCombat {

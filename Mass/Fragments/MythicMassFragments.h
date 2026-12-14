@@ -251,3 +251,12 @@ struct MYTHIC_API FMythicSocialFragment : public FMassFragment {
     int32 NextContact = 0;
     uint16 ReportsInFlight = 0;
 };
+
+USTRUCT()
+struct MYTHIC_API FMythicCombatCapsuleFragment : public FMassFragment {
+    GENERATED_BODY()
+
+    float Radius = 0.0f;
+    float HalfHeight = 0.0f;
+    float CenterHeightOffset = 0.0f;
+};

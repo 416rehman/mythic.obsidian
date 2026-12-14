@@ -1,0 +1,222 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CollisionQueryParams.h"
+#include "Engine/HitResult.h"
+#include "GAS/Abilities/MythicWeaponAttackAbility.h"
+#include "Mass/EntityHandle.h"
+#include "Templates/UniquePtr.h"
+#include "World/Entity/MythicEntityId.h"
+
+class AActor;
+class UMassEntitySubsystem;
+class UMassNavigationSubsystem;
+class UMythicActionEventSubsystem;
+class UMythicEntityPresentationRegistry;
+class UMythicGameplayAbility;
+class UMythicPlayerRegistrySubsystem;
+class UPrimitiveComponent;
+class UWorld;
+struct FAgentRadiusFragment;
+struct FMassEntityManager;
+struct FMythicCombatCapsuleFragment;
+struct FMythicCombatQuerySettings;
+
+struct MYTHIC_API FMythicCombatCapsule {
+    FVector Center = FVector::ZeroVector;
+    float Radius = 0.0f;
+    float HalfHeight = 0.0f;
+
+    bool IsValid() const {
+        return FMath::IsFinite(Radius) && FMath::IsFinite(HalfHeight) && Radius > 0.0f && HalfHeight >= Radius
+            && !Center.ContainsNaN();
+    }
+
+    static bool IntersectSphere(const FVector &SphereCenter, float SphereRadius, const FMythicCombatCapsule &Capsule,
+                                FVector &OutImpactPoint, FVector &OutImpactNormal, float &OutDistance);
+
+    static bool IntersectRay(const FVector &RayStart, const FVector &RayDir, float RayLength,
+                             const FMythicCombatCapsule &Capsule, float ExtraRadius,
+                             float &OutT, FVector &OutImpactPoint, FVector &OutImpactNormal);
+
+    static FMythicCombatCapsule ResolveFromFragments(const FVector &EntityLocation,
+                                                     const FMythicCombatCapsuleFragment *Capsule,
+                                                     const FAgentRadiusFragment *AgentRadius,
+                                                     const FMythicCombatQuerySettings &Settings);
+
+    static FMythicCombatCapsule ResolveForMassEntity(const FMassEntityManager &Manager, FMassEntityHandle Entity,
+                                                     const FMythicCombatQuerySettings &Settings);
+};
+
+enum class EMythicCombatQueryHitKind : uint8 {
+    MassEntity,
+    Actor,
+    Resource
+};
+
+enum class EMythicCombatAgentFlags : uint8 {
+    None = 0,
+    DeadTag = 1 << 0,
+    ConditionDead = 1 << 1,
+    ConditionDowned = 1 << 2,
+    HasCondition = 1 << 3
+};
+ENUM_CLASS_FLAGS(EMythicCombatAgentFlags);
+
+struct MYTHIC_API FMythicCombatAgentSnapshot {
+    FMythicCombatCapsule Capsule;
+    FMythicEntityId EntityId;
+    uint32 Stamp = 0;
+    int32 SerialNumber = 0;
+    EMythicCombatAgentFlags Flags = EMythicCombatAgentFlags::None;
+
+    bool HasDeadTag() const { return EnumHasAnyFlags(Flags, EMythicCombatAgentFlags::DeadTag); }
+    bool IsConditionDead() const { return EnumHasAnyFlags(Flags, EMythicCombatAgentFlags::ConditionDead); }
+    bool IsConditionDowned() const { return EnumHasAnyFlags(Flags, EMythicCombatAgentFlags::ConditionDowned); }
+    bool HasConditionFragment() const { return EnumHasAnyFlags(Flags, EMythicCombatAgentFlags::HasCondition); }
+};
+
+struct MYTHIC_API FMythicCombatQueryHit {
+    EMythicCombatQueryHitKind Kind = EMythicCombatQueryHitKind::Actor;
+    FMythicEntityId EntityId;
+    FMassEntityHandle MassEntity;
+    TWeakObjectPtr<AActor> Actor;
+    TWeakObjectPtr<UPrimitiveComponent> Component;
+    int32 Item = INDEX_NONE;
+    int32 FaceIndex = INDEX_NONE;
+    FName BoneName = NAME_None;
+    FVector ImpactPoint = FVector::ZeroVector;
+    FVector ImpactNormal = FVector::UpVector;
+    float Distance = 0.0f;
+    bool bHasPhysicsHit = false;
+    bool bBlockingHit = true;
+
+    FHitResult ToHitResult() const;
+};
+
+struct MYTHIC_API FMythicCombatQueryFilter {
+    const AActor *SourceActor = nullptr;
+    FMythicEntityId SourceEntityId;
+    const UMythicGameplayAbility *HarmScopeAbility = nullptr;
+    FCollisionObjectQueryParams ObjectQueryParams = FCollisionObjectQueryParams(ECC_Pawn);
+    bool bIncludeMassEntities = true;
+    bool bIncludeActors = true;
+    bool bExcludeSource = true;
+    bool bExcludeDead = true;
+    bool bExcludeDowned = false;
+    bool bFilterByHarm = false;
+    bool bRequireLineOfSight = false;
+    bool bUseCone = false;
+    bool bHorizontalCone = false;
+    FVector ConeDirection = FVector::ZeroVector;
+    float ConeCosine = -1.0f;
+    int32 MaxResults = 0;
+};
+
+struct MYTHIC_API FMythicWeaponHitSample {
+    FTransform AttackerTransform = FTransform::Identity;
+    FVector LocalOffset = FVector::ZeroVector;
+    FVector SweepEndLocalOffset = FVector::ZeroVector;
+    float Radius = 0.0f;
+    int32 MaxTargets = 0;
+    EMythicAttackSourceDomain SourceDomain = EMythicAttackSourceDomain::Weapon;
+};
+
+/**
+ * Reusable per-frame combat query snapshot storing flat Mass capsule and life state for O(1) lookup across bursts of queries.
+ */
+struct MYTHIC_API FMythicCombatQueryContext {
+    struct FMassQueryRunner;
+
+    FMythicCombatQueryContext();
+    ~FMythicCombatQueryContext();
+    FMythicCombatQueryContext(FMythicCombatQueryContext &&) noexcept;
+    FMythicCombatQueryContext &operator=(FMythicCombatQueryContext &&) noexcept;
+    FMythicCombatQueryContext(const FMythicCombatQueryContext &) = delete;
+    FMythicCombatQueryContext &operator=(const FMythicCombatQueryContext &) = delete;
+
+    void Capture(const UWorld &InWorld);
+    void MarkEntityDead(FMassEntityHandle Entity);
+
+    bool IsValid() const { return World != nullptr; }
+    const UWorld *GetWorld() const { return World; }
+    const FMassEntityManager *GetEntityManager() const { return EntityManager; }
+    const UMassNavigationSubsystem *GetNavigationSubsystem() const { return Navigation; }
+    const UMythicPlayerRegistrySubsystem *GetPlayerRegistry() const { return Players; }
+    const UMythicActionEventSubsystem *GetActionEventSubsystem() const { return Events; }
+    const UMythicEntityPresentationRegistry *GetPresentationRegistry() const { return Presentation; }
+    const AActor *GetProxyActor() const { return ProxyActor; }
+    FMassQueryRunner *GetQueryRunner() const { return QueryRunner.Get(); }
+
+    const FMythicCombatAgentSnapshot *FindSnapshot(const FMassEntityHandle Entity) const {
+        if (!Entity.IsSet() || !Agents.IsValidIndex(Entity.Index)) {
+            return nullptr;
+        }
+        const FMythicCombatAgentSnapshot &Snap = Agents[Entity.Index];
+        return (Snap.Stamp == SnapshotStamp && Snap.SerialNumber == Entity.SerialNumber) ? &Snap : nullptr;
+    }
+
+private:
+    friend class FMythicCombatQueryResolver;
+
+    const UWorld *World = nullptr;
+    UMassEntitySubsystem *Mass = nullptr;
+    const FMassEntityManager *EntityManager = nullptr;
+    const UMassNavigationSubsystem *Navigation = nullptr;
+    const UMythicPlayerRegistrySubsystem *Players = nullptr;
+    const UMythicActionEventSubsystem *Events = nullptr;
+    const UMythicEntityPresentationRegistry *Presentation = nullptr;
+    const AActor *ProxyActor = nullptr;
+    uint32 SnapshotStamp = 0;
+    TArray<FMythicCombatAgentSnapshot> Agents;
+    TUniquePtr<FMassQueryRunner> QueryRunner;
+};
+
+class MYTHIC_API FMythicCombatQueryResolver {
+public:
+    static bool HasLineOfSight(const UWorld &World, const FVector &From, const FVector &To,
+                               const AActor *IgnoreSource = nullptr, const AActor *TargetActor = nullptr,
+                               bool bApplyHeightOffset = false);
+
+    static bool HasLineOfSight(const FMythicCombatQueryContext &Context, const FVector &From, const FVector &To,
+                               const AActor *IgnoreSource = nullptr, const AActor *TargetActor = nullptr,
+                               bool bApplyHeightOffset = false);
+
+    static void QuerySphere(const UWorld &World, const FVector &Center, float Radius,
+                            const FMythicCombatQueryFilter &Filter, TArray<FMythicCombatQueryHit> &OutHits);
+
+    static void QuerySphere(const FMythicCombatQueryContext &Context, const FVector &Center, float Radius,
+                            const FMythicCombatQueryFilter &Filter, TArray<FMythicCombatQueryHit> &OutHits);
+
+    static void QuerySweep(const UWorld &World, const FVector &Start, const FVector &End, float Radius,
+                           const FMythicCombatQueryFilter &Filter, TArray<FMythicCombatQueryHit> &OutHits);
+
+    static void QuerySweep(const FMythicCombatQueryContext &Context, const FVector &Start, const FVector &End, float Radius,
+                           const FMythicCombatQueryFilter &Filter, TArray<FMythicCombatQueryHit> &OutHits);
+
+    static bool QueryRay(const UWorld &World, const FVector &Start, const FVector &End,
+                         const FMythicCombatQueryFilter &Filter, FMythicCombatQueryHit &OutHit,
+                         float *OutBlockingDistance = nullptr);
+
+    static bool QueryRay(const FMythicCombatQueryContext &Context, const FVector &Start, const FVector &End,
+                         const FMythicCombatQueryFilter &Filter, FMythicCombatQueryHit &OutHit,
+                         float *OutBlockingDistance = nullptr);
+
+    static void QueryRayAll(const UWorld &World, const FVector &Start, const FVector &End,
+                            const FMythicCombatQueryFilter &Filter, TArray<FMythicCombatQueryHit> &OutHits,
+                            float *OutBlockingDistance = nullptr);
+
+    static void QueryRayAll(const FMythicCombatQueryContext &Context, const FVector &Start, const FVector &End,
+                            const FMythicCombatQueryFilter &Filter, TArray<FMythicCombatQueryHit> &OutHits,
+                            float *OutBlockingDistance = nullptr);
+
+    static void QueryWeaponHitSample(const UWorld &World, const FMythicWeaponHitSample &Sample,
+                                     const FMythicCombatQueryFilter &Filter,
+                                     TArray<FMythicCombatQueryHit> &OutCombatHits,
+                                     TArray<FMythicCombatQueryHit> &OutResourceHits);
+
+    static void QueryWeaponHitSample(const FMythicCombatQueryContext &Context, const FMythicWeaponHitSample &Sample,
+                                     const FMythicCombatQueryFilter &Filter,
+                                     TArray<FMythicCombatQueryHit> &OutCombatHits,
+                                     TArray<FMythicCombatQueryHit> &OutResourceHits);
+};

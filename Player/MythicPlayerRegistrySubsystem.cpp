@@ -154,7 +154,14 @@ void UMythicPlayerRegistrySubsystem::RegisterPlayerEntity(const FMythicEntityPre
     Identity.EntityId = Id;
     Identity.KindTag = Component->GetAuthorityKind();
     Builder.Add_GetRef<FCharacterMovementComponentWrapperFragment>().Component = Movement;
-    Builder.Add_GetRef<FAgentRadiusFragment>().Radius = Player->GetCapsuleComponent()->GetScaledCapsuleRadius();
+    const UCapsuleComponent *Capsule = Player->GetCapsuleComponent();
+    const float CapsuleRadius = Capsule ? Capsule->GetScaledCapsuleRadius() : 0.0f;
+    const float CapsuleHalfHeight = Capsule ? Capsule->GetScaledCapsuleHalfHeight() : 0.0f;
+    Builder.Add_GetRef<FAgentRadiusFragment>().Radius = CapsuleRadius;
+    auto &CombatCapsule = Builder.Add_GetRef<FMythicCombatCapsuleFragment>();
+    CombatCapsule.Radius = CapsuleRadius;
+    CombatCapsule.HalfHeight = CapsuleHalfHeight;
+    CombatCapsule.CenterHeightOffset = CapsuleHalfHeight;
     Builder.Add_GetRef<FTransformFragment>().GetMutableTransform() = FTransform(Player->GetActorQuat(), Movement->GetActorNavLocation());
     Builder.Add_GetRef<FMassVelocityFragment>().Value = Movement->Velocity;
     Builder.Add<FMassCharacterMovementCopyToMassTag>();

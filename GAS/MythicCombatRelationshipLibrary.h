@@ -13,6 +13,7 @@ class AMythicPlayerState;
 class UMythicGameplayAbility;
 class UMythicHarvestClaimMembershipSubsystem;
 class UMythicPartySubsystem;
+class UWorld;
 struct FGameplayEffectContextHandle;
 struct FGameplayEffectSpec;
 struct FHitResult;
@@ -27,8 +28,11 @@ public:
     static FMythicHarmScope *Find(const UMythicGameplayAbility &Ability);
     static void Bind(const UMythicGameplayAbility &Ability, const FGameplayEffectContextHandle &Context);
     static bool Admit(const UMythicGameplayAbility &Ability, const AActor *Source, const AActor *Target);
+    static bool Admit(const UMythicGameplayAbility &Ability, const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
     static bool Allows(const FGameplayEffectSpec &Spec, const AActor *Source, const AActor *Target);
+    static bool Allows(const FGameplayEffectSpec &Spec, const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
     static bool Allows(const FGameplayEffectContextHandle &Context, const AActor *Source, const AActor *Target);
+    static bool Allows(const FGameplayEffectContextHandle &Context, const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
     static MythicCombat::FHitRollKey ClaimHit(const FGameplayEffectContextHandle &Handle, AActor *Source, AActor *Target);
     static MythicCombat::FHitRollKey StatusHit(const UMythicGameplayAbility &Ability, AActor *Source, AActor *Target);
 
@@ -46,6 +50,7 @@ private:
         int32 SessionId = 0;
         bool bPlayerPawn = false;
         bool Read(const AActor *Actor);
+        bool Read(const UWorld *World, const FMythicEntityId &InIdentity);
         bool operator==(const FParticipant &Other) const;
     };
     struct FVerdict {
@@ -56,6 +61,7 @@ private:
 
     static FMythicHarmScope *Find(const FGameplayEffectContextHandle &Handle);
     bool Check(const AActor *Source, const AActor *Target);
+    bool Check(const UWorld *QueryWorld, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
     TWeakObjectPtr<const AActor> PendingTarget;
     const AActor *Attacker;
     const UWorld *World;
@@ -68,6 +74,7 @@ private:
     FParticipant Instigator;
     TGuardValue<FMythicHarmScope *> Binding;
     TMap<TWeakObjectPtr<const AActor>, FVerdict, TInlineSetAllocator<1, FConcurrentLinearSetAllocator>> Verdicts;
+    TMap<FMythicEntityId, FVerdict, TInlineSetAllocator<1, FConcurrentLinearSetAllocator>> EntityVerdicts;
 };
 
 /** The one door every damage, status and targeting path asks before touching another player's side. */
@@ -76,33 +83,43 @@ class MYTHIC_API UMythicCombatRelationshipLibrary : public UBlueprintFunctionLib
     GENERATED_BODY()
 
 public:
+    /** Resolves canonical FMythicEntityId for any player, companion, pawn, or presented actor. */
+    static FMythicEntityId ResolveEntityId(const AActor *Actor);
+
     /**
      * Canonical key of the player behind an actor: a PlayerState, a possessed pawn or controller, a ridden or
      * summoned mount, or a companion through its party leader. Empty when nobody owns it.
      */
     static FString ResolveOwnerKey(const AActor *Actor);
+    static FString ResolveOwnerKey(const UWorld *World, const FMythicEntityId &EntityId);
 
     /**
      * True for a PlayerState, a pawn a player stands in, or a pawn whose ability system a PlayerState owns; a mount is
      * never a player pawn.
      */
     static bool IsPlayerPawn(const AActor *Actor);
+    static bool IsPlayerEntity(const UWorld *World, const FMythicEntityId &EntityId);
 
     static EMythicCombatRelation Resolve(const AActor *Source, const AActor *Target);
+    static EMythicCombatRelation Resolve(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
 
     /** Whether Source may hurt Target under the live FriendlyFire and PvP rules. Self and unowned pairs always may. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Combat|Relationship")
     static bool CanHarm(const AActor *Source, const AActor *Target);
+    static bool CanHarm(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
 
     /** Whether Target is an enemy of Source under the live PvP rule; allies and unowned actors never are. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Combat|Relationship")
     static bool IsHostileTarget(const AActor *Source, const AActor *Target);
+    static bool IsHostileTarget(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
 
     /** True for Source itself, or when Source is a player and Target is in its party: a player or a companion NPC. */
     static bool IsAbilityPartyMember(const AActor *Source, const AActor *Target);
+    static bool IsAbilityPartyMember(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
 
-    /** IsHostileTarget, except a party member never counts and a pair with an unowned side asks the AI team attitude. */
+    /** IsHostileTarget, except a party member never counts and a pair with an unowned side asks AI/faction attitude. */
     static bool IsHostileForAbilityEffects(const AActor *Source, const AActor *Target);
+    static bool IsHostileForAbilityEffects(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
 
     /** Drops the targets Source may not harm, so targeting never names what application would refuse. */
     static void RemoveRefusedTargets(TArray<FHitResult> &Hits, const AActor *Source);

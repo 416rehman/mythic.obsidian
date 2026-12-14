@@ -16,8 +16,8 @@
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/MythicTags_AI.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "GameModes/MythicCheatManager.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -270,6 +270,23 @@ void UMythicStatusDamage::Execute_Implementation(const FGameplayEffectCustomExec
 }
 
 namespace {
+bool AllowsDamageScope(const FGameplayEffectSpec &Spec, const FMythicGameplayEffectContext *MythicContext,
+                       AActor *SourceActor, const UAbilitySystemComponent *SourceASC,
+                       AActor *TargetActor, const UAbilitySystemComponent *TargetASC) {
+    if (SourceActor && TargetActor) {
+        return FMythicHarmScope::Allows(Spec, SourceActor, TargetActor);
+    }
+    const UWorld *World = TargetASC ? TargetASC->GetWorld() : nullptr;
+    const FMythicEntityId SourceId = SourceActor
+        ? MythicCurrency::ResolveEntityId(SourceActor)
+        : (MythicContext && MythicContext->StatusSource.IsValid()
+               ? MythicContext->StatusSource
+               : (SourceASC ? MythicCurrency::ResolveEntityId(SourceASC->GetOwnerActor()) : FMythicEntityId()));
+    const FMythicEntityId TargetId = MythicCurrency::ResolveEntityId(
+        TargetActor ? TargetActor : (TargetASC ? TargetASC->GetOwnerActor() : nullptr));
+    return FMythicHarmScope::Allows(Spec, World, SourceId, TargetId);
+}
+
 struct FRecipientDefense {
     float Incoming = 1.f;
     float ArmorMitigation = 0.f;
@@ -363,7 +380,10 @@ bool UMythicDamageApplication::ExecuteTargetDamage(const FGameplayEffectCustomEx
     Context->ResolvedDamage = {};
     Context->SetShieldAbsorbed(0.f);
     Context->OwnedShieldAbsorption.Reset();
-    if (!FMythicHarmScope::Allows(Spec, Context->GetOriginalInstigator(), Target->GetAvatarActor())) return false;
+    const auto *SourceASC = Spec.GetContext().GetOriginalInstigatorAbilitySystemComponent();
+    if (!AllowsDamageScope(Spec, Context, Context->GetOriginalInstigator(), SourceASC, Target->GetAvatarActor(), Target)) {
+        return false;
+    }
 
     const auto &Settings = *GetDefault<UMythicCombatSettings>();
     const auto *Origin = Settings.DamageOrigins.Find(Context->DamageOrigin);
@@ -476,7 +496,8 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         return;
     }
 
-    if (!FMythicHarmScope::Allows(*Spec, SourceASC->GetAvatarActor(), TargetASC->GetAvatarActor())) {
+    if (!AllowsDamageScope(*Spec, MythicContext, SourceASC->GetAvatarActor(), SourceASC,
+                           TargetASC->GetAvatarActor(), TargetASC)) {
         TRACE_COUNTER_INCREMENT(MythicCombatRefused);
         MarkDamageExecutionAborted(OutExecutionOutput);
         UE_LOG(Myth, Verbose, TEXT("DamageApplication:: session rules refuse this source/target pair - hit negated"));
@@ -819,8 +840,13 @@ void UMythicDamageApplication::Execute_Implementation(const FGameplayEffectCusto
         const auto *Player = Attacker ? Cast<APlayerController>(Attacker->GetController()) : nullptr;
         const auto *Cheats = Player && Player->GetPawn() == Attacker ? Cast<UMythicCheatManager>(Player->CheatManager) : nullptr;
         if (Cheats && Cheats->IsOneShotEnabled()) {
-            const auto *Victim = Cast<AMythicNPCCharacter>(TargetASC->GetAvatarActor());
-            if (Victim && Victim->HasAuthority() && !Victim->IsPlayerControlled()) {
+            AActor *VictimActor = TargetASC->GetAvatarActor();
+            const FMythicEntityId VictimEntity = MythicCurrency::ResolveEntityId(VictimActor);
+            const APawn *VictimPawn = Cast<APawn>(VictimActor);
+            const bool bPlayerControlled = (VictimPawn && VictimPawn->IsPlayerControlled())
+                || UMythicCombatRelationshipLibrary::IsPlayerPawn(VictimActor)
+                || UMythicCombatRelationshipLibrary::IsPlayerEntity(TargetASC->GetWorld(), VictimEntity);
+            if (VictimActor && VictimActor->HasAuthority() && !bPlayerControlled) {
                 const auto *Life = TargetASC->GetSet<UMythicAttributeSet_Life>();
                 const float Health = Life ? Life->GetHealth() : 0.f;
                 if (Health > 0.0f && FMath::IsFinite(Health) && FMath::IsFinite(Shield + Health)) {

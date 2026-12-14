@@ -5,12 +5,11 @@
 #include "Abilities/Tasks/AbilityTask_WaitInputPress.h"
 #include "Abilities/Tasks/AbilityTask_ApplyRootMotionMoveToForce.h"
 #include "AIController.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
@@ -43,11 +42,7 @@ AMythicPlayerState* AbilityPlayer(AActor* Actor) {
     return Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
 }
 bool AbilityLOS(const UWorld* World,FVector From,AActor* Target,AActor* Ignore) {
-    if (!World || !Target) return false;
-    FHitResult Hit;
-    FCollisionQueryParams Params(SCENE_QUERY_STAT(AbilityLOS),false,Ignore);
-    const FVector Destination=Target->GetActorLocation()+FVector(0,0,40);
-    return !World->LineTraceSingleByChannel(Hit,From+FVector(0,0,40),Destination,ECC_Visibility,Params) || Hit.GetActor()==Target;
+    return World && Target && FMythicCombatQueryResolver::HasLineOfSight(*World, From, Target->GetActorLocation(), Ignore, Target, true);
 }
 UMythicStatusRegistry* AbilityStatuses(const UObject* Context) {
     const auto* GI=Context && Context->GetWorld() ? Context->GetWorld()->GetGameInstance() : nullptr;
@@ -405,10 +400,33 @@ TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery
     if (Bounds.MaxTargets <= 0 || !Bounds.InReach(Origin, QueryOrigin)) return Result;
     const float Radius = Bounds.ClampRadius(Query.Radius);
     const int32 Cap = FMath::Min(Query.MaxTargets, Bounds.MaxTargets);
-    TArray<FOverlapResult> Found;
     UWorld *World = GetWorld();
-    World->OverlapMultiByObjectType(Found, QueryOrigin, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn),
-                                    FCollisionShape::MakeSphere(Radius));
+    if (!World) return Result;
+
+    const float RadiusSquared = FMath::Square(Radius);
+    Direction = Direction.GetSafeNormal();
+    if (Query.bHorizontalArc) Direction = FVector(Direction.X, Direction.Y, 0).GetSafeNormal();
+    const bool bCone = Query.AngleDegrees < 360.f && !Direction.IsNearlyZero();
+    const float Cosine = bCone ? FMath::Cos(FMath::DegreesToRadians(FMath::Max(Query.AngleDegrees, 0.f) * 0.5f)) : 0.f;
+
+    FMythicCombatQueryFilter Filter;
+    Filter.SourceActor = Avatar;
+    Filter.SourceEntityId = UMythicCombatRelationshipLibrary::ResolveEntityId(Avatar);
+    Filter.ObjectQueryParams = FCollisionObjectQueryParams(ECC_Pawn);
+    Filter.bIncludeMassEntities = true;
+    Filter.bIncludeActors = true;
+    Filter.bExcludeSource = !Query.bPrioritizeSelf;
+    Filter.bExcludeDead = true;
+    Filter.bExcludeDowned = true;
+    Filter.bFilterByHarm = false;
+    Filter.bRequireLineOfSight = false;
+    Filter.bUseCone = bCone;
+    Filter.bHorizontalCone = Query.bHorizontalArc;
+    Filter.ConeDirection = Direction;
+    Filter.ConeCosine = Cosine;
+
+    TArray<FMythicCombatQueryHit> Found;
+    FMythicCombatQueryResolver::QuerySphere(*World, QueryOrigin, Radius, Filter, Found);
     if (Found.IsEmpty()) return Result;
 
     struct FCandidate {
@@ -425,16 +443,11 @@ TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery
         }
     };
 
-    const float RadiusSquared = FMath::Square(Radius);
-    Direction = Direction.GetSafeNormal();
-    if (Query.bHorizontalArc) Direction = FVector(Direction.X, Direction.Y, 0).GetSafeNormal();
-    const bool bCone = Query.AngleDegrees < 360.f && !Direction.IsNearlyZero();
-    const float Cosine = bCone ? FMath::Cos(FMath::DegreesToRadians(FMath::Max(Query.AngleDegrees, 0.f) * 0.5f)) : 0.f;
     FMemMark Mark(FMemStack::Get());
     TArray<FCandidate, TMemStackAllocator<>> Ranked;
     Ranked.Reserve(FMath::Min(Found.Num(), Cap));
     for (const auto &Hit : Found) {
-        AActor *Target = Hit.GetActor();
+        AActor *Target = Hit.Actor.Get();
         if (!IsValid(Target)) continue;
         const FVector Delta = Target->GetActorLocation() - QueryOrigin;
         FCandidate Candidate{Target, Delta.SizeSquared(), 1.f, Query.bPrioritizeSelf && Target == Avatar};

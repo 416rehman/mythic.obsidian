@@ -75,6 +75,8 @@ public:
     FMythicEntityLifeState *FindState(const FMythicEntityId &EntityId);
     const FEntry *FindEntry(const FMythicEntityId &EntityId) const { return Entries.Find(EntityId); }
     FEntry *FindEntry(const FMythicEntityId &EntityId) { return Entries.Find(EntityId); }
+    bool IsEmpty() const { return Entries.IsEmpty(); }
+    int32 Num() const { return Entries.Num(); }
 
     void SyncToMassFragment(UWorld &World, const FMythicEntityId &EntityId) const;
     void SyncFromMassFragment(UWorld &World, const FMythicEntityId &EntityId);
