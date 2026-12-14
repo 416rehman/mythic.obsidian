@@ -983,8 +983,13 @@ void AMythicAIController::HandleThreatFromHit(const FGameplayEventData *Payload)
     }
 
     const auto *Settings = GetDefault<UMythicCombatSettings>();
-    const float Delta = Settings->bThreatTargetingEnabled
-        ? ComputeThreatDelta(Payload->EventMagnitude, Settings->ThreatPerDamage, 0.0f) : 0.f;
+    const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
+    const bool bHasOrigin = Hit && Hit->ResolvedDamage.Origin.IsValid();
+    const auto *OriginRules = bHasOrigin ? Settings->DamageOrigins.Find(Hit->ResolvedDamage.Origin) : nullptr;
+    const float ThreatWeight = bHasOrigin ? (OriginRules ? OriginRules->ThreatWeight : 0.f) : 1.f;
+    const float SenseWeight = bHasOrigin ? (OriginRules ? OriginRules->DamageSenseWeight : 0.f) : 1.f;
+    const float Delta = Settings->bThreatTargetingEnabled && ThreatWeight > 0.f
+        ? ComputeThreatDelta(Payload->EventMagnitude * ThreatWeight, Settings->ThreatPerDamage, 0.0f) : 0.f;
     if (Delta > 0.f) {
         ThreatTable.FindOrAdd(Attacker) += Delta;
         PruneThreatTable();
@@ -992,12 +997,12 @@ void AMythicAIController::HandleThreatFromHit(const FGameplayEventData *Payload)
 
     const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetPawn());
     const UMythicLifeComponent *Life = NPC ? NPC->LifeComponent : nullptr;
-    const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
-    if (AttackerPawn && !AttackerPawn->IsHidden() && Hit && Hit->ResolvedDamage.HealthLost > 0.f
+    const float SenseStimulus = Hit && SenseWeight > 0.f ? Hit->ResolvedDamage.HealthLost * SenseWeight : 0.f;
+    if (AttackerPawn && !AttackerPawn->IsHidden() && SenseStimulus > 0.f
         && Life && !Life->IsDead() && !Life->IsDowned() && Life->GetHealth() > 0.f) {
         // A struck NPC knows where the blow came from, whichever way it was facing.
         const FHitResult *HitResult = Payload->ContextHandle.GetHitResult();
-        UAISense_Damage::ReportDamageEvent(this, GetPawn(), AttackerPawn, Hit->ResolvedDamage.HealthLost,
+        UAISense_Damage::ReportDamageEvent(this, GetPawn(), AttackerPawn, SenseStimulus,
             AttackerPawn->GetActorLocation(), HitResult && HitResult->bBlockingHit ? FVector(HitResult->ImpactPoint) : NPC->GetActorLocation());
     }
 }

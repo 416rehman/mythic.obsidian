@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Engine/CurveTable.h"
 #include "Engine/DeveloperSettings.h"
+#include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Territory/MythicDanger.h"
 #include "GAS/Executions/MythicDamageCompose.h"
 #include "GAS/MythicStatContribution.h"
@@ -146,6 +147,22 @@ struct FMythicDamageOriginRules {
     /** On lets a lethal hit enter the cooperative downed state when enabled. Off sends a lethal hit directly to death, including a fall outside the world. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
     bool bAllowDown = true;
+
+    /** Multiplier on health-loss share fed into LivingWorld encounter strain and creature herd threat, zero or higher. Zero skips LivingWorld strain, one feeds the full share, and raising it escalates encounters and herd alarm sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "0.0"))
+    float EncounterStrainWeight = 0.f;
+
+    /** Multiplier on paid health lost recorded into combat incidents and faction violence reviews, zero or higher. Zero skips violence reporting, one records full health lost, and raising it weights this origin heavier in assaults. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "0.0"))
+    float ViolenceWeight = 0.f;
+
+    /** Multiplier on delivered damage fed into AI threat tables, zero or higher. Zero adds no threat, one applies full ThreatPerDamage, and raising it draws NPC aggro faster from that source. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "0.0"))
+    float ThreatWeight = 0.f;
+
+    /** Multiplier on paid health lost reported to AI damage perception, zero or higher. Zero skips UAISense_Damage stimuli, one reports full health lost, and raising it extends damage-sense awareness. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (ClampMin = "0.0"))
+    float DamageSenseWeight = 0.f;
 };
 
 USTRUCT(BlueprintType)
@@ -172,6 +189,18 @@ struct FMythicAbilityQueryBounds {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0", ClampMax = "360", Units = "deg"))
     float PartyAngle = 0.f;
 
+    /** Maximum chained reaction generation allowed for recursive ability payloads, at least one. Raising it permits deeper trigger chains; lowering it stops runaway chained payloads earlier. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "1"))
+    int32 MaxReactionGeneration = 0;
+
+    /** Maximum multiplier applied by script-driven ability payloads, zero or higher. Raising it allows stronger payload scaling; lowering it caps accidental multipliers in MythicGA_AbilityWindow. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0.0"))
+    float MaxPayloadScalar = 0.f;
+
+    /** Maximum resource points a single ability window grant can restore, zero or higher. Raising it lifts per-cast stamina or resource restores; lowering it caps scripted grants. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0.0"))
+    float MaxResourceGrant = 0.f;
+
     float ClampRadius(float Requested) const { return FMath::Clamp(Requested, Radius.Min, Radius.Max); }
     bool InReach(const FVector &Origin, const FVector &Point) const {
         return FVector::DistSquared(Origin, Point) <= FMath::Square(Reach);
@@ -191,6 +220,19 @@ struct FMythicFallPoint {
     float Damage = 0.f;
 };
 
+USTRUCT(BlueprintType)
+struct FMythicActionCategoryRule {
+    GENERATED_BODY()
+
+    /** Tag prefix matched against settled origin, status, action facets, or source tags. Matches any descendant in the tag hierarchy, letting one parent row classify an entire family for LivingWorld witnesses. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Action Category")
+    FGameplayTag Tag;
+
+    /** LivingWorld action category emitted when Tag matches a settled hit or kill. Drives witness moral axis shifts without hardcoded switches. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Action Category")
+    EMythicActionCategory Category = EMythicActionCategory::Melee;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Combat"))
 class MYTHIC_API UMythicCombatSettings : public UDeveloperSettings {
     GENERATED_BODY()
@@ -202,6 +244,24 @@ public:
      * Removing it rejects that source in the damage execution. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Damage", meta = (Categories = "GAS.Hit"))
     TMap<FGameplayTag, FMythicDamageOriginRules> DamageOrigins;
+
+    /** Ordered tag rules that classify settled hits and kills into EMythicActionCategory for LivingWorld incidents and witnesses. First matching row wins; unmatched combat defaults to Melee. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Action Category", meta = (TitleProperty = "Tag"))
+    TArray<FMythicActionCategoryRule> ActionCategories;
+
+    /** Minimum 2D forward dot product from -1 to 1 required for an NPC creature melee strike to connect. Raising it narrows the frontal hit arc; lowering it widens flanking contact forgiveness. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "NPC Combat", meta = (ClampMin = "-1.0", ClampMax = "1.0"))
+    float CreatureStrikeMinFacingDot;
+
+    /** Shortest recovery duration in positive seconds after a creature strike windup finishes. Raising it slows rapid re-strikes; lowering it tightens creature attack cadence. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "NPC Combat", meta = (ClampMin = "0.01", Units = "s"))
+    float CreatureStrikeMinRecoverySeconds;
+
+    static EMythicActionCategory ResolveActionCategory(const FGameplayTag &Origin, const FGameplayTag &Status,
+                                                       const FGameplayTagContainer &ActionFacets,
+                                                       const FGameplayTagContainer *SourceTags = nullptr);
+    static EMythicActionCategory ResolveActionCategory(const struct FMythicGameplayEffectContext *Context,
+                                                       const FGameplayTagContainer *SourceTags = nullptr);
 
     /** Limits for aiming, damage, healing and chained effects. Positive distances in cm and recipient
      * counts set how far and how many targets each cast can reach. Smaller limits reduce server queries. */

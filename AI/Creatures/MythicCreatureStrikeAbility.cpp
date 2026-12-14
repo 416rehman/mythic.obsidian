@@ -8,6 +8,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "Settings/MythicCombatSettings.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 
 namespace {
@@ -24,7 +25,7 @@ bool CanStrike(const AMythicCreatureCharacter &Creature, AActor *Target) {
     }
     const FVector Offset = Target->GetActorLocation() - Creature.GetActorLocation();
     return Offset.SizeSquared() <= FMath::Square(Creature.GetStrikeReach())
-        && FVector::DotProduct(Creature.GetActorForwardVector(), Offset.GetSafeNormal2D()) > 0.2f
+        && FVector::DotProduct(Creature.GetActorForwardVector(), Offset.GetSafeNormal2D()) > GetDefault<UMythicCombatSettings>()->CreatureStrikeMinFacingDot
         && AI->LineOfSightTo(Target);
 }
 
@@ -92,7 +93,8 @@ void UMythicCreatureStrikeAbility::Strike() {
     if (!IsActive() || !IsValid(Creature) || Target.Instance != StrikeTarget.Instance) {
         return;
     }
-    const float Recovery = FMath::Max(0.05f, Creature->GetStrikeLength() - Creature->GetStrikeWindup());
+    const float Recovery = FMath::Max(GetDefault<UMythicCombatSettings>()->CreatureStrikeMinRecoverySeconds,
+                                    Creature->GetStrikeLength() - Creature->GetStrikeWindup());
     Creature->GetWorldTimerManager().SetTimer(StrikeTimer, this, &ThisClass::FinishStrike, Recovery);
 }
 

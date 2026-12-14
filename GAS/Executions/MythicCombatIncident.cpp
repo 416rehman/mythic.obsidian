@@ -165,7 +165,7 @@ AActor *FIncidents::FallSource(AActor &Victim, const FStrikeReceipt &Strike) con
 }
 
 void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal,
-                       FStrikeReceipt *Strike) {
+                       FStrikeReceipt *Strike, EMythicActionCategory ActionCategory) {
     if (Source == &Victim || !Victim.HasAuthority() || !(HealthLost > 0.f)) return;
     UWorld &World = *Victim.GetWorld();
     FGuid Id = Roll.IncidentId;
@@ -183,6 +183,7 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     Row->TargetFaction = VictimBrain ? VictimBrain->GetFaction() : FMythicFactionId{};
     ++Row->Hits;
     Row->Damage += HealthLost;
+    Row->ActionCategory = ActionCategory;
     const double Now = Clock->GetWorldTime();
     if (Strike) *Strike = {Id, Now};
     Refresh(Id, *Row, Now);
@@ -246,6 +247,7 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     Attack.ViolenceDisposition = Input.Disposition;
     Attack.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
     Attack.CategoryFlags = EMythicEventCategory::Combat;
+    Attack.ActionCategory = ActionCategory;
     Attack.CrimeKind = Crime;
     Attack.bFactionLawEvaluated = Law != nullptr;
     Attack.FactionLawDecision = MoveTemp(Decision);
@@ -285,6 +287,7 @@ void FIncidents::Settle(FGuid Id) {
     Event.SecondaryFaction = Row.TargetFaction;
     Event.CategoryFlags = EMythicEventCategory::Combat;
     Event.EventTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+    Event.ActionCategory = Row.ActionCategory;
     Event.Strikes = Row.Hits;
     Event.HealthLost = Row.Damage;
     Living->SubmitWorldEvent(Event, nullptr, nullptr, &Claim);

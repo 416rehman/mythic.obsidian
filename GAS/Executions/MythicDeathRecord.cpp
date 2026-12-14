@@ -27,6 +27,7 @@
 #include "Engine/World.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/MythicPlayerController.h"
+#include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDirectorSettings.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
@@ -342,6 +343,7 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     KillAction.PerpPlayerKey = KillerKey;
     KillAction.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL;
     KillAction.CategoryFlags = EMythicEventCategory::Combat | EMythicEventCategory::Death;
+    KillAction.ActionCategory = UMythicCombatSettings::ResolveActionCategory(Origin, Status, KillContext.CauseTags);
     if (bKilledByOther && VictimNpc) {
         if (!Outcome.Jurisdiction.IsValid()) {
             KillAction.CrimeJurisdictionOverride = ResolveViolenceJurisdiction(LivingWorld, Pose.GetLocation(), VictimFaction);

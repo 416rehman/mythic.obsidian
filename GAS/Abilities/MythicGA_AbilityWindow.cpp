@@ -463,12 +463,13 @@ TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery
 }
 void UMythicGA_AbilityWindow::ApplyAbilityPayload(AActor* Target,FName Row,float Scalar) {
     const auto* Payload=Payloads.Find(Row);
-    if (!IsWindowAuthority() || !Payload || !IsValidAbilityTarget(Target,false,false) || !FMath::IsFinite(Scalar) || Scalar<0 || CurrentGeneration>=4
-        || !GetDefault<UMythicCombatSettings>()->AbilityQueries.InReach(Origin, Target->GetActorLocation())) return;
+    const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
+    if (!IsWindowAuthority() || !Payload || !IsValidAbilityTarget(Target,false,false) || !FMath::IsFinite(Scalar) || Scalar<0 || CurrentGeneration>=Bounds.MaxReactionGeneration
+        || !Bounds.InReach(Origin, Target->GetActorLocation())) return;
     FMythicHarmScope Harm(*this, WindowAvatar.Get());
     if (Payload->Damage.DamageCalculationEffect && Payload->Damage.DamageApplicationEffect && Scalar>0) {
         auto Spec=MakeDamageContainerSpec(Payload->Damage); MarkSpecAsSkill(Spec);
-        if (auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Spec.EffectContextHandle)) { Context->SetBonusDamageMultiplier(FMath::Clamp(Scalar,0.0f,20.0f)); Context->ReactionGeneration=CurrentGeneration+1; }
+        if (auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Spec.EffectContextHandle)) { Context->SetBonusDamageMultiplier(FMath::Clamp(Scalar,0.0f,Bounds.MaxPayloadScalar)); Context->ReactionGeneration=CurrentGeneration+1; }
         AddTargetsToDamageContainerSpec(Spec,{},TArray<AActor*>{Target}); ApplyDamageContainerSpec(Spec);
     }
     if (Payload->Status.IsValid() && IsValidAbilityTarget(Target,false,false)) {
@@ -488,7 +489,7 @@ FMythicAbilityHealResult UMythicGA_AbilityWindow::ApplyAbilityHeal(AActor* Targe
 bool UMythicGA_AbilityWindow::ApplyAbilityResource(AActor* Target,float Amount) {
     if (!IsWindowAuthority() || !StaminaEffect || !IsValidAbilityTarget(Target,true,false) || !FMath::IsFinite(Amount) || Amount<=0) return false;
     auto Spec=MakeOutgoingGameplayEffectSpec(StaminaEffect,GetAbilityLevel()); if (!Spec.IsValid()) return false;
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC,FMath::Clamp(Amount,0.0f,1000.0f)); AbilityASC(Target)->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get()); return true;
+    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC,FMath::Clamp(Amount,0.0f,GetDefault<UMythicCombatSettings>()->AbilityQueries.MaxResourceGrant)); AbilityASC(Target)->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get()); return true;
 }
 FGuid UMythicGA_AbilityWindow::GrantOwnedShield(AActor* Target,FName Key,float Amount,float ShieldDuration) {
     if (!IsWindowAuthority() || !IsValidAbilityTarget(Target,true,false)) return {};

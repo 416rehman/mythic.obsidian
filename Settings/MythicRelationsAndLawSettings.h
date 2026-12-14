@@ -2,9 +2,27 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 #include "MythicRelationsAndLawSettings.generated.h"
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicWitnessCategoryMoralOffset {
+    GENERATED_BODY()
+
+    /** LivingWorld action category that triggers this moral shift for witnesses. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Witness")
+    EMythicActionCategory Category = EMythicActionCategory::Melee;
+
+    /** Moral axis adjusted when a bystander witnesses an action in Category. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Witness")
+    EMythicMoralAxis Axis = EMythicMoralAxis::Violence;
+
+    /** Signed shift added to the action's moral signature axis before evaluating faction severity, from -2 to 2. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Witness", meta = (ClampMin = "-2.0", ClampMax = "2.0"))
+    float Offset = 0.0f;
+};
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Relations and Law"))
 class MYTHIC_API UMythicRelationsAndLawSettings : public UDeveloperSettings {
@@ -21,6 +39,10 @@ public:
     /** Ordered verdicts for each faction and action. The first matching row wins within each authority. Move specific permissions above general crimes to exempt those acts from charges. */
     UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (TitleProperty = "Action"))
     TArray<FMythicFactionLawRule> FactionLawRules;
+
+    /** Moral signature offsets applied by witnesses per action category before scoring faction disapproval or crime severity. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Witness", meta = (TitleProperty = "Category"))
+    TArray<FMythicWitnessCategoryMoralOffset> WitnessActionCategoryOffsets;
 
     /** Active service orders across all players in one server world, at least one. Raise to enlist more players at once or lower to restrict new orders until earlier ones expire. */
     UPROPERTY(Config, EditAnywhere, Category = "Authorizations", meta = (ClampMin = "1"))

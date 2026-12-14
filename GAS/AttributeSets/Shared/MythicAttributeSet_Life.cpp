@@ -25,6 +25,7 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Engine/GameInstance.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "GAS/Effects/MythicRestoreCondition.h"
@@ -303,7 +304,8 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
     auto ASC = this->GetOwningAbilitySystemComponent();
     const auto RecordAcceptedDamage = [this, ASC, InstigatorASC, &Data](float PreviousHealth, float DamageMagnitude,
         float HealthLost, bool bLethal, bool bPeriodic, bool bDirectHealth, AActor *Source, AActor *Victim,
-        const FMythicGameplayEffectContext *Context, UMythicLifeComponent *VictimLife, bool bCountStrike) {
+        const FMythicGameplayEffectContext *Context, UMythicLifeComponent *VictimLife, bool bCountStrike,
+        float ViolenceWeight, float StrainWeight, EMythicActionCategory ActionCategory) {
         if (!ASC || !ASC->IsOwnerActorAuthoritative() || HealthLost <= 0.0f) {
             return;
         }
@@ -313,13 +315,17 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                 VictimLife->CaptureLethalKillContext(&Data.EffectSpec, DamageMagnitude, PreviousHealth, !bDirectHealth);
             }
             if (Victim && Source != Victim) {
-                if (auto *Actions = Victim->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>()) {
-                    Actions->GetCombatIncidents().Accept(Source, *Victim, Context && !bPeriodic ? Context->HitRolls : MythicCombat::FHitRollKey{},
-                        HealthLost, bLethal, bCountStrike && Source && !bLethal ? &VictimLife->LastStrike : nullptr);
+                if (ViolenceWeight > 0.f) {
+                    if (auto *Actions = Victim->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>()) {
+                        Actions->GetCombatIncidents().Accept(Source, *Victim, Context && !bPeriodic ? Context->HitRolls : MythicCombat::FHitRollKey{},
+                            HealthLost * ViolenceWeight, bLethal, bCountStrike && Source && !bLethal ? &VictimLife->LastStrike : nullptr,
+                            ActionCategory);
+                    }
                 }
-                if (Source && InstigatorASC && !bPeriodic) {
+                if (Source && InstigatorASC && StrainWeight > 0.f) {
                     if (auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Victim->GetWorld())) {
-                        LivingWorld->RecordEncounterDamage(*InstigatorASC, *ASC, HealthLost / FMath::Max(1.0f, GetMaxHealth()), bLethal);
+                        LivingWorld->RecordEncounterDamage(*InstigatorASC, *ASC,
+                            (HealthLost / FMath::Max(1.0f, GetMaxHealth())) * StrainWeight, bLethal);
                     }
                 }
             }
@@ -354,10 +360,17 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         const bool bPeriodic = Data.EffectSpec.GetPeriod() > 0.f || (MythicCtx && MythicCtx->DamageOrigin == GAS_HIT_PERIODIC);
         const bool bDirectExternalHit = bExternal && !bPeriodic;
         const FGameplayTag Origin = bPeriodic ? FGameplayTag(GAS_HIT_PERIODIC) : MythicCtx ? MythicCtx->DamageOrigin : FGameplayTag{};
-        const auto *Rules = bDirectHealth ? nullptr : GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(Origin);
+        const auto *OriginRules = Origin.IsValid() ? GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(Origin) : nullptr;
+        const auto *Rules = bDirectHealth ? nullptr : OriginRules;
+        const float ViolenceWeight = Origin.IsValid() ? (OriginRules ? OriginRules->ViolenceWeight : 0.f) : 1.f;
+        const float StrainWeight = Origin.IsValid() ? (OriginRules ? OriginRules->EncounterStrainWeight : 0.f) : 1.f;
         const bool bWearArmor = Rules && Rules->bWearArmor;
         const bool bCountStrike = Rules && Rules->bCountStrike;
         const auto *Status = bPeriodic ? ResolvePeriodicStatusDefinition(Data.EffectSpec.GetPeriod(), EffectContext) : nullptr;
+        const EMythicActionCategory ActionCategory = UMythicCombatSettings::ResolveActionCategory(
+            Origin, Status ? Status->StatusType : FGameplayTag{},
+            MythicCtx ? MythicCtx->ActionFacets : FGameplayTagContainer{},
+            Data.EffectSpec.CapturedSourceTags.GetAggregatedTags());
         const FMythicTerminalKill TerminalKill = bAuthoritative && bKilledThisApplication
             ? FMythicTerminalKill::Capture(Source, Victim) : FMythicTerminalKill();
         auto *Life = UMythicLifeComponent::FindHealthComponent(Victim);
@@ -384,7 +397,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                                    AppliedHealthDamage, ShieldAbsorbed, bKilledThisApplication, bDirectHealth);
 #endif
         RecordAcceptedDamage(HealthBeforeDamage, DamageDone, AppliedHealthDamage, bKilledThisApplication, bPeriodic,
-            bDirectHealth, Source, Victim, MythicCtx, Life, bCountStrike);
+            bDirectHealth, Source, Victim, MythicCtx, Life, bCountStrike, ViolenceWeight, StrainWeight, ActionCategory);
         if (!bDirectHealth) {
             if (auto* MythicASC = Cast<UMythicAbilitySystemComponent>(ASC)) MythicASC->PublishOwnedShieldDamage(EffectContext);
         }
@@ -508,6 +521,23 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         if (HealingDone > 0.0f) {
             SendEventToInstigator(Data, Instigator, InstigatorASC, ASC, GAS_EVENT_HEAL_DELIVERED, HealingDone);
             SendEventToOwner(Data, ASC, Instigator, GAS_EVENT_HEAL_RECEIVED, HealingDone);
+            if (ASC && ASC->IsOwnerActorAuthoritative()) {
+                AActor *Victim = ASC->GetAvatarActor();
+                AActor *Source = InstigatorASC && InstigatorASC->GetAvatarActor() ? InstigatorASC->GetAvatarActor() : Instigator;
+                const bool bExternalHeal = Instigator && Source && Victim && Source != Victim
+                    && Instigator != ASC->GetOwnerActor() && InstigatorASC != ASC;
+                if (bExternalHeal) {
+                    if (auto *Actions = ASC->GetWorld() ? ASC->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>() : nullptr) {
+                        FMythicActionEvent HealAction;
+                        HealAction.Perpetrator = Source;
+                        HealAction.Victim = Victim;
+                        HealAction.ActionTag = TAG_LIVINGWORLD_ACTION_MERCY_TEND;
+                        HealAction.CategoryFlags = EMythicEventCategory::Social;
+                        HealAction.ActionCategory = EMythicActionCategory::Magic_Healing;
+                        Actions->SubmitAction(HealAction);
+                    }
+                }
+            }
         }
     }
     else if (Data.EvaluatedData.Attribute == GetHealthAttribute()) {

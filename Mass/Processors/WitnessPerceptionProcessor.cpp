@@ -27,6 +27,7 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "Player/MythicPlayerState.h"
 
 namespace {
@@ -296,6 +297,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
     const int32 BaseHearingRadius = Settings->WitnessHearingRadius;
     const int32 EffectiveHearingRadius = FMath::Max(1, FMath::RoundToInt32(BaseHearingRadius * PerceptionMul));
     int32 WitnessBudget = Settings->MaxWitnessEvalsPerFrame;
+    const TArray<FMythicWitnessCategoryMoralOffset> &CategoryOffsets = UMythicRelationsAndLawSettings::Get().WitnessActionCategoryOffsets;
     TArray<FMythicWitnessResult> &WitnessResults = ActionSub->GetPendingWitnessResults();
 
     TArray<FMythicPendingActionEvent, TInlineAllocator<MaxDefenseWitnessPassesPerFrame>> DefenseEvents;
@@ -412,20 +414,10 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
 
                 FMythicMoralAction EvaluatedVector = Event.MoralVector;
 
-                switch (Event.ActionCategory) {
-                case EMythicActionCategory::Magic_Damage:
-                    EvaluatedVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Arcane)] += 0.5f;
-                    break;
-                case EMythicActionCategory::Magic_Healing:
-                    EvaluatedVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Arcane)] += 0.3f;
-                    EvaluatedVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Mercy)] += 0.5f;
-                    break;
-                case EMythicActionCategory::Magic_Forbidden:
-                    EvaluatedVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Sanctity)] -= 1.0f;
-                    EvaluatedVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Arcane)] += 0.8f;
-                    break;
-                default:
-                    break;
+                for (const FMythicWitnessCategoryMoralOffset &Shift : CategoryOffsets) {
+                    if (Shift.Category == Event.ActionCategory && Shift.Axis < EMythicMoralAxis::COUNT) {
+                        EvaluatedVector.AxisValues[static_cast<int32>(Shift.Axis)] += Shift.Offset;
+                    }
                 }
 
                 const EMythicMoralSeverity Severity = FMythicMoralSignature::EvaluateActionSeverity(

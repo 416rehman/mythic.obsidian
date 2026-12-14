@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "GameplayEffect.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/Attributes/WorldAttributes.h"
 #include "GameModes/GameState/MythicGameState.h"
@@ -270,6 +271,39 @@ UMythicCombatSettings::UMythicCombatSettings() {
         FSoftObjectPath(TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_Guard_MaxShield.GE_Rune_Guard_MaxShield_C")));
     RuneGuardShieldEffect = TSoftClassPtr<UGameplayEffect>(
         FSoftObjectPath(TEXT("/Game/Mythic/GAS/Effects/Runes/GE_Rune_Guard_Shield.GE_Rune_Guard_Shield_C")));
+
+    AbilityQueries.MaxReactionGeneration = 4;
+    AbilityQueries.MaxPayloadScalar = 20.0f;
+    AbilityQueries.MaxResourceGrant = 1000.0f;
+    CreatureStrikeMinFacingDot = 0.2f;
+    CreatureStrikeMinRecoverySeconds = 0.05f;
+}
+
+EMythicActionCategory UMythicCombatSettings::ResolveActionCategory(const FGameplayTag &Origin, const FGameplayTag &Status,
+                                                                   const FGameplayTagContainer &ActionFacets,
+                                                                   const FGameplayTagContainer *SourceTags) {
+    const auto &Rules = GetDefault<UMythicCombatSettings>()->ActionCategories;
+    for (const FMythicActionCategoryRule &Rule : Rules) {
+        if (!Rule.Tag.IsValid()) {
+            continue;
+        }
+        if (ActionFacets.HasTag(Rule.Tag)
+            || (Origin.IsValid() && Origin.MatchesTag(Rule.Tag))
+            || (Status.IsValid() && Status.MatchesTag(Rule.Tag))
+            || (SourceTags && SourceTags->HasTag(Rule.Tag))) {
+            return Rule.Category;
+        }
+    }
+    return EMythicActionCategory::Melee;
+}
+
+EMythicActionCategory UMythicCombatSettings::ResolveActionCategory(const FMythicGameplayEffectContext *Context,
+                                                                   const FGameplayTagContainer *SourceTags) {
+    if (!Context) {
+        return ResolveActionCategory(FGameplayTag{}, FGameplayTag{}, FGameplayTagContainer::EmptyContainer, SourceTags);
+    }
+    const FGameplayTag Origin = Context->ResolvedDamage.Origin.IsValid() ? Context->ResolvedDamage.Origin : Context->DamageOrigin;
+    return ResolveActionCategory(Origin, Context->ResolvedDamage.Status, Context->ActionFacets, SourceTags);
 }
 
 void UMythicCombatSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {

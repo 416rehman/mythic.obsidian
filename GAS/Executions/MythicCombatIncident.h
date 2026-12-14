@@ -32,7 +32,7 @@ class MYTHIC_API FIncidents {
 public:
     FHitRollKey Reserve(AActor *Source, AActor &Target);
     void Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal,
-                FStrikeReceipt *Strike = nullptr);
+                FStrikeReceipt *Strike = nullptr, EMythicActionCategory ActionCategory = EMythicActionCategory::Melee);
     AActor *FallSource(AActor &Victim, const FStrikeReceipt &Strike) const;
     static AActor *ResolveSource(const UWorld &World, const FMythicEntityId &Id);
     FIncidentOutcome CloseDeath(AActor *Killer, AActor &Victim);
@@ -74,6 +74,7 @@ private:
         double Damage = 0.;
         uint32 Attempts = 0;
         uint32 Hits = 0;
+        EMythicActionCategory ActionCategory = EMythicActionCategory::Melee;
     };
     struct FReview {
         FMythicWitnessClaim Claim;

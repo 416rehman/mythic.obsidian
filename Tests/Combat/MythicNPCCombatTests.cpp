@@ -505,6 +505,7 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
     auto *Vitals = UMythicLifeComponent::FindHealthComponent(Target);
     if (!Life || !Defense || !Utility || !Vitals || !Vitals->TrySpendStamina(Utility->GetCurrentStamina() / 2.f)) return false;
     auto Context = Attacker->MakeEffectContext();
+    FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
     const auto *Registry = Fixture.World->GetGameInstance()->GetSubsystem<UMythicStatusRegistry>();
     const auto *PoisonStatus = Registry ? Registry->FindStatusByBuildupAttribute(Defense->GetPoisonBuildupAttribute()) : nullptr;
     if (!TestNotNull(TEXT("the shipped poison buildup is bound"), PoisonStatus)) return false;
