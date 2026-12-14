@@ -15,6 +15,8 @@
 #include "Itemization/Storage/MythicStorageContainer.h"
 #include "Resources/MythicResourceISM.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/BlueprintGeneratedClass.h"
+#include "Settings/MythicCombatSettings.h"
 #include "Tests/Itemization/MythicWeaponAttackTestTypes.h"
 #include "UObject/UnrealType.h"
 
@@ -824,6 +826,74 @@ bool FMythicDamageContainerExactDestructibleRoutingTest::RunTest(
               ActorOnlySpec.DestructibleTargetsHandle.Num(), 0);
     TestEqual(TEXT("actor-only data retains its exact actor semantics"),
               ActorOnlySpec.TargetsHandle.Num(), 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicWeaponAttackCachedHookAndMeleeChannelsTest,
+    "Mythic.Itemization.WeaponAttackAbility.CachedHookAndMeleeChannels",
+    EAutomationTestFlags_ApplicationContextMask
+        | EAutomationTestFlags::ProductFilter)
+
+bool FMythicWeaponAttackCachedHookAndMeleeChannelsTest::RunTest(
+    const FString & /*Parameters*/) {
+    const FCollisionObjectQueryParams ObjectTypes =
+        UMythicAnimNotify_SphereOverlap::BuildRuntimeObjectQueryParams();
+    const int64 Mask = ObjectTypes.GetQueryBitfield64();
+    TestEqual(TEXT("melee overlap excludes ECC_WorldStatic"),
+              (Mask & static_cast<int64>(ECC_TO_BITFIELD(ECC_WorldStatic))), int64(0));
+    for (const ECollisionChannel Configured :
+         GetDefault<UMythicCombatSettings>()->CombatQuery.MeleeObjectTypes) {
+        TestTrue(TEXT("melee overlap enables configured object channel"),
+                 (Mask & static_cast<int64>(ECC_TO_BITFIELD(Configured))) != 0);
+    }
+
+    TestTrue(TEXT("base weapon attack uses native default target filter"),
+             UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(
+                 UMythicWeaponAttackAbility::StaticClass()));
+    TestFalse(TEXT("native C++ subclass fails closed and disables fast bypass"),
+              UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(
+                  UMythicWeaponAttackCustomFilterTestFixture::StaticClass()));
+
+    UBlueprintGeneratedClass *DefaultBpClass = NewObject<UBlueprintGeneratedClass>(
+        GetTransientPackage(),
+        MakeUniqueObjectName(GetTransientPackage(), UBlueprintGeneratedClass::StaticClass(),
+                             TEXT("MythicTestDefaultWeaponAttack_BP_C")));
+    DefaultBpClass->SetSuperStruct(UMythicWeaponAttackAbility::StaticClass());
+    DefaultBpClass->Bind();
+    DefaultBpClass->StaticLink(true);
+    TestTrue(TEXT("blueprint subclass without FilterWeaponAttackTargets override uses fast bypass"),
+             UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(DefaultBpClass));
+
+    UBlueprintGeneratedClass *OverrideBpClass = NewObject<UBlueprintGeneratedClass>(
+        GetTransientPackage(),
+        MakeUniqueObjectName(GetTransientPackage(), UBlueprintGeneratedClass::StaticClass(),
+                             TEXT("MythicTestOverrideWeaponAttack_BP_C")));
+    OverrideBpClass->SetSuperStruct(UMythicWeaponAttackAbility::StaticClass());
+    UFunction *OverrideFn = NewObject<UFunction>(
+        OverrideBpClass, FName(TEXT("FilterWeaponAttackTargets")), RF_Public);
+    OverrideFn->FunctionFlags = FUNC_Event | FUNC_BlueprintEvent;
+    OverrideFn->Next = OverrideBpClass->Children;
+    OverrideBpClass->Children = OverrideFn;
+    OverrideBpClass->Bind();
+    OverrideBpClass->StaticLink(true);
+    OverrideBpClass->AddFunctionToFunctionMap(OverrideFn, OverrideFn->GetFName());
+    TestFalse(TEXT("blueprint subclass overriding FilterWeaponAttackTargets disables fast bypass"),
+              UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(OverrideBpClass));
+
+    FName ForbiddenHook;
+    TestFalse(TEXT("native subclass has no forbidden blueprint hook override"),
+              UMythicWeaponAttackAbility::HasForbiddenBlueprintHookOverride(
+                  UMythicWeaponAttackDefaultFilterTestFixture::StaticClass(), &ForbiddenHook));
+    TestTrue(TEXT("no forbidden hook name reported"), ForbiddenHook.IsNone());
+
+    UMythicWeaponAttackAbility::InvalidateClassValidationCache(OverrideBpClass);
+    TestFalse(TEXT("cache invalidation preserves blueprint override detection"),
+              UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(OverrideBpClass));
+    UMythicWeaponAttackAbility::InvalidateClassValidationCache();
+    TestTrue(TEXT("full cache reset preserves default blueprint detection"),
+             UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(DefaultBpClass));
+    UMythicWeaponAttackAbility::InvalidateClassValidationCache();
     return true;
 }
 

@@ -11,6 +11,7 @@
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Rewards/LootReward.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
 #include "Settings/MythicDeveloperSettings.h"
@@ -18,13 +19,6 @@
 #include "GameFramework/PlayerController.h"
 #include "Sound/SoundBase.h"
 #include "TimerManager.h"
-
-namespace {
-constexpr float DismantleMinVolume = 0.66f;
-constexpr float DismantleMaxVolume = 0.73f;
-constexpr float DismantleMinPitch = 0.85f;
-constexpr float DismantleMaxPitch = 0.95f;
-}
 
 UMythicItemInstance *UMythicLootManagerSubsystem::Create(UItemDefinition *item_def, int32 quantity_if_stackable, AController *TargetRecipient, int32 level) {
     if (!item_def) {
@@ -430,8 +424,10 @@ void UMythicLootManagerSubsystem::PlayDismantleSound(
             }
         }
     }
+    const uint32 SoundSeed = HashCombine(Controller.GetUniqueID(), ++DismantleSoundSequence);
+    FRandomStream Stream(static_cast<int32>(SoundSeed));
     USoundBase *Sound = Alternatives.IsEmpty()
-        ? RepeatedSound : Alternatives[FMath::RandHelper(Alternatives.Num())];
+        ? RepeatedSound : Alternatives[Stream.RandHelper(Alternatives.Num())];
     if (!Sound) {
         return;
     }
@@ -444,6 +440,11 @@ void UMythicLootManagerSubsystem::PlayDismantleSound(
         }
     }
     LastDismantleSounds.Add(ControllerKey, Sound);
-    Controller.ClientPlaySound(Sound, FMath::FRandRange(DismantleMinVolume, DismantleMaxVolume),
-                               FMath::FRandRange(DismantleMinPitch, DismantleMaxPitch));
+    const UMythicLootSettings *LootSettings = GetDefault<UMythicLootSettings>();
+    const float VolumeMin = FMath::Max(0.01f, FMath::Min(LootSettings->DismantleSoundVolume.Min, LootSettings->DismantleSoundVolume.Max));
+    const float VolumeMax = FMath::Max(VolumeMin, FMath::Max(LootSettings->DismantleSoundVolume.Min, LootSettings->DismantleSoundVolume.Max));
+    const float PitchMin = FMath::Max(0.01f, FMath::Min(LootSettings->DismantleSoundPitch.Min, LootSettings->DismantleSoundPitch.Max));
+    const float PitchMax = FMath::Max(PitchMin, FMath::Max(LootSettings->DismantleSoundPitch.Min, LootSettings->DismantleSoundPitch.Max));
+    Controller.ClientPlaySound(Sound, Stream.FRandRange(VolumeMin, VolumeMax),
+                               Stream.FRandRange(PitchMin, PitchMax));
 }

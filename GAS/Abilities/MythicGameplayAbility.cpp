@@ -145,9 +145,16 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     }
 
     if (Container.DamageCalculationEffect) {
-        FGameplayEffectSpecHandle DamageCalculationSpecHandle = OwningASC->MakeOutgoingSpec(Container.DamageCalculationEffect, OverrideGameplayLevel,
-                                                                                            ReturnSpec.EffectContextHandle);
-        ReturnSpec.DamageCalculationEffectSpec = DamageCalculationSpecHandle;
+        if (bDeferPureCalculationSpec
+            && UMythicDamageCalculation::CanResolveSourceDirectly(*OwningASC, Container.DamageCalculationEffect.GetDefaultObject())) {
+            ReturnSpec.DeferredCalculationEffect = Container.DamageCalculationEffect.GetDefaultObject();
+            ReturnSpec.DeferredCalculationLevel = OverrideGameplayLevel;
+        }
+        else {
+            FGameplayEffectSpecHandle DamageCalculationSpecHandle = OwningASC->MakeOutgoingSpec(
+                Container.DamageCalculationEffect, OverrideGameplayLevel, ReturnSpec.EffectContextHandle);
+            ReturnSpec.DamageCalculationEffectSpec = DamageCalculationSpecHandle;
+        }
     }
     else {
         UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::MakeDamageContainerSpec: Container.DamageCalculationEffect is null"));
@@ -180,7 +187,8 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
         }
     }
 
-    const FGameplayTagContainer ContextTags=BuildAbilityContextTags();
+    FGameplayTagContainer ScratchContextTags;
+    const FGameplayTagContainer &ContextTags = GetCachedAbilityContextTags(ScratchContextTags);
     for (FGameplayEffectSpecHandle* Spec : {&ReturnSpec.DamageCalculationEffectSpec,&ReturnSpec.DamageApplicationEffectSpec}) {
         if (Spec->IsValid()) {
             Spec->Data->AppendDynamicAssetTags(ContextTags);
@@ -231,7 +239,9 @@ AActor *FirstDamageTarget(const FGameplayAbilityTargetDataHandle &TargetData) {
 }
 }
 
-void UMythicGameplayAbility::SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag) {
+void UMythicGameplayAbility::SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData,
+                                       FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag,
+                                       const FGameplayTagContainer *PrebuiltContextTags) {
     if (!EventTag.IsValid()) {
         UE_LOG(Myth, Warning, TEXT("UMythicGameplayAbility::SendEvent: EventTag is not valid"));
         return;
@@ -242,7 +252,13 @@ void UMythicGameplayAbility::SendEvent(AActor *PrimaryTarget, const FGameplayAbi
     EventData.Instigator = SourceASC->GetAvatarActor();
     EventData.TargetData = TargetData;
     EventData.ContextHandle = EffectContextHandle;
-    EventData.InstigatorTags = BuildAbilityContextTags();
+    if (PrebuiltContextTags) {
+        EventData.InstigatorTags = *PrebuiltContextTags;
+    }
+    else {
+        FGameplayTagContainer ScratchContextTags;
+        EventData.InstigatorTags = GetCachedAbilityContextTags(ScratchContextTags);
+    }
 
     EventData.Target = PrimaryTarget;
     auto activations = SourceASC->HandleGameplayEvent(EventTag, &EventData);
@@ -258,21 +274,56 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     }
 
     AllEffects.Reserve(1 + ContainerSpec.TargetsHandle.Num());
-    if (!ContainerSpec.DamageCalculationEffectSpec.IsValid()) {
+    if (!ContainerSpec.DamageCalculationEffectSpec.IsValid() && !ContainerSpec.DeferredCalculationEffect) {
         UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::ApplyDamageContainerSpec: ContainerSpec.DamageCalculationEffectSpec is null"));
         return AllEffects;
     }
+    FGameplayTagContainer ScratchContextTags;
+    const FGameplayTagContainer &ContextTags = GetCachedAbilityContextTags(ScratchContextTags);
+
     bool bCalculated = false;
     const auto Calculate = [&](AActor *Primary) {
-        if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle)) {
+        FMythicGameplayEffectContext *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle);
+        if (Context) {
             Context->SourceRolls = MythicCombat::ReserveHit(GetAvatarActorFromActorInfo(), Primary);
             Context->HitRolls = {};
         }
         auto *Source = GetAbilitySystemComponentFromActorInfo();
         const auto &Calculation = ContainerSpec.DamageCalculationEffectSpec;
-        AllEffects.Push(Source && UMythicDamageCalculation::TryResolveSource(*Source, Calculation)
-                            ? FActiveGameplayEffectHandle::GetInstantExecutedHandle()
-                            : K2_ApplyGameplayEffectSpecToOwner(Calculation));
+        if (Calculation.IsValid()) {
+            AllEffects.Push(Source && UMythicDamageCalculation::TryResolveSource(*Source, Calculation)
+                                ? FActiveGameplayEffectHandle::GetInstantExecutedHandle()
+                                : K2_ApplyGameplayEffectSpecToOwner(Calculation));
+        }
+        else {
+            const FGameplayTagContainer &SpecTags = ContainerSpec.DamageApplicationEffectSpec.IsValid()
+                ? ContainerSpec.DamageApplicationEffectSpec.Data->CapturedSourceTags.GetSpecTags()
+                : ContextTags;
+            if (Source && Context
+                && UMythicDamageCalculation::ResolveLiveSource(*Source, *Context, SpecTags, ContainerSpec.DeferredCalculationEffect)) {
+                AllEffects.Push(FActiveGameplayEffectHandle::GetInstantExecutedHandle());
+            }
+            else if (Source && ContainerSpec.DeferredCalculationEffect) {
+                const int32 Level = ContainerSpec.DeferredCalculationLevel == INDEX_NONE
+                    ? GetAbilityLevel()
+                    : ContainerSpec.DeferredCalculationLevel;
+                const FGameplayEffectSpecHandle FallbackSpec = Source->MakeOutgoingSpec(
+                    ContainerSpec.DeferredCalculationEffect->GetClass(), Level, ContainerSpec.EffectContextHandle);
+                if (FallbackSpec.IsValid()) {
+                    if (!SpecTags.IsEmpty()) {
+                        FallbackSpec.Data->AppendDynamicAssetTags(SpecTags);
+                        FallbackSpec.Data->CapturedSourceTags.GetSpecTags().AppendTags(SpecTags);
+                    }
+                    AllEffects.Push(K2_ApplyGameplayEffectSpecToOwner(FallbackSpec));
+                }
+                else {
+                    AllEffects.Push(FActiveGameplayEffectHandle());
+                }
+            }
+            else {
+                AllEffects.Push(FActiveGameplayEffectHandle());
+            }
+        }
         return AllEffects.Last().WasSuccessfullyApplied();
     };
 
@@ -322,14 +373,23 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
             if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ContainerSpec.EffectContextHandle)) {
                 Context->bDamagePreDispatched = true;
             }
-            SendEvent(Primary, *Targets, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE);
+            SendEvent(Primary, *Targets, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_PRE, &ContextTags);
         }
 
         if (!ContainerSpec.DamageApplicationEffectSpec.IsValid()) {
             UE_LOG(Myth, Error, TEXT("UMythicGameplayAbility::ApplyDamageContainerSpec: ContainerSpec.DamageApplicationEffectSpec is null"));
         }
+        else if (Targets->Data.Num() == 1) {
+            const auto &Target = Targets->Data[0];
+            if (Target.IsValid() && CanApplyDamageContainerTarget(*Target)) {
+                ContainerSpec.DamageApplicationEffectSpec.Data->RecaptureSourceActorTags();
+                AllEffects.Append(ApplyGameplayEffectSpecToTarget(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo,
+                                                                  ContainerSpec.DamageApplicationEffectSpec, *Targets));
+            }
+        }
         else {
             FGameplayAbilityTargetDataHandle SingleTarget;
+            SingleTarget.Data.Reserve(1);
             for (const auto &Target : Targets->Data) {
                 if (!Target.IsValid() || !CanApplyDamageContainerTarget(*Target)) {
                     continue;
@@ -349,7 +409,8 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
         if (!bCalculated && !Calculate(Primary)) {
             return AllEffects;
         }
-        SendEvent(Primary, ContainerSpec.DestructibleTargetsHandle, ContainerSpec.EffectContextHandle, GAS_EVENT_DMG_DESTRUCTIBLE);
+        SendEvent(Primary, ContainerSpec.DestructibleTargetsHandle, ContainerSpec.EffectContextHandle,
+                  GAS_EVENT_DMG_DESTRUCTIBLE, &ContextTags);
     }
 
     return AllEffects;
@@ -391,8 +452,9 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     // A hit result already identifies its actor. Requiring a duplicate ActorArray here made callers provide the same
     // target twice to FMythicDamageContainerSpec, which could apply damage twice. Either canonical representation is
     // sufficient to prove that this activation connected and should wear the weapon once.
+    const int32 WeaponWear = GetDefault<UMythicCombatSettings>()->WeaponWearPerHit;
     if ((!TargetActors.IsEmpty() || !HitResults.IsEmpty()) && bApplySourceWear
-        && !TryApplySourceDurabilityWear(1)) {
+        && !TryApplySourceDurabilityWear(WeaponWear)) {
         return AllEffects;
     }
 
@@ -400,7 +462,11 @@ TArray<FActiveGameplayEffectHandle> UMythicGameplayAbility::ApplyDamageContainer
     if (!ActiveHarmScope || ActiveHarmScope->bApplying) {
         LocalHarm.Emplace(*this, GetAvatarActorFromActorInfo());
     }
-    FMythicDamageContainerSpec Spec = MakeDamageContainerSpec(Container, OverrideGameplayLevel);
+    FMythicDamageContainerSpec Spec;
+    {
+        TGuardValue<bool> DeferCalc(bDeferPureCalculationSpec, true);
+        Spec = MakeDamageContainerSpec(Container, OverrideGameplayLevel);
+    }
     AddTargetsToDamageContainerSpec(Spec, HitResults, TargetActors);
     return ApplyDamageContainerSpec(Spec);
 }
@@ -524,7 +590,16 @@ void UMythicGameplayAbility::SetCanBeCanceled(bool bCanBeCanceled) {
     Super::SetCanBeCanceled(bCanBeCanceled);
 }
 
+void UMythicGameplayAbility::PreActivate(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
+                                         const FGameplayAbilityActivationInfo ActivationInfo,
+                                         FOnGameplayAbilityEnded::FDelegate *OnGameplayAbilityEndedDelegate,
+                                         const FGameplayEventData *TriggerEventData) {
+    InvalidateCachedContextTags();
+    Super::PreActivate(Handle, ActorInfo, ActivationInfo, OnGameplayAbilityEndedDelegate, TriggerEventData);
+}
+
 void UMythicGameplayAbility::OnGiveAbility(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) {
+    InvalidateCachedContextTags();
     Super::OnGiveAbility(ActorInfo, Spec);
 
     InitializeCharges();
@@ -535,6 +610,7 @@ void UMythicGameplayAbility::OnGiveAbility(const FGameplayAbilityActorInfo *Acto
 }
 
 void UMythicGameplayAbility::OnRemoveAbility(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) {
+    InvalidateCachedContextTags();
     if (UWorld *World = GetWorld()) {
         World->GetTimerManager().ClearTimer(ChargeRechargeTimer);
     }
@@ -926,6 +1002,22 @@ float UMythicGameplayAbility::ComputeAttackSpeedPlayRate(float AttackSpeedBonus,
     // Exactly zero is the authored "no ceiling". Any other non-positive value is corrupt rather than deliberate,
     // and still repairs to the floor the way an inverted band always has.
     return MaxRate == 0.0f ? Rate : FMath::Min(Rate, FMath::Max(Floor, MaxRate));
+}
+
+const FGameplayTagContainer &UMythicGameplayAbility::GetCachedAbilityContextTags(
+    FGameplayTagContainer &FallbackScratch) const {
+    if (!IsInstantiated()) {
+        FallbackScratch = BuildAbilityContextTags();
+        return FallbackScratch;
+    }
+    const FObjectKey CurrentSource(GetCurrentSourceObject());
+    if (!bCachedContextTagsValid || CachedContextSpecHandle != CurrentSpecHandle || CachedContextSourceObject != CurrentSource) {
+        CachedContextTags = BuildAbilityContextTags();
+        CachedContextSpecHandle = CurrentSpecHandle;
+        CachedContextSourceObject = CurrentSource;
+        bCachedContextTagsValid = true;
+    }
+    return CachedContextTags;
 }
 
 FGameplayTagContainer UMythicGameplayAbility::BuildAbilityContextTags() const {

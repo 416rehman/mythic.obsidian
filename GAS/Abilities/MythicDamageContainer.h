@@ -82,6 +82,10 @@ struct FMythicDamageContainerSpec {
               meta = (ToolTip = "Per-target spec that consumes the calculated damage and emits target-side hit feedback."))
     FGameplayEffectSpecHandle DamageApplicationEffectSpec;
 
+    /** Deferred pure source-intent effect used when native hit dispatch resolves intents without allocating a spec. */
+    const UGameplayEffect *DeferredCalculationEffect = nullptr;
+    int32 DeferredCalculationLevel = INDEX_NONE;
+
     /**
      * Adds exact hit data and actor-only data without inferring destructible sibling components. Component-backed
      * destructibles must arrive as FHitResult entries so their component, instance Item, and geometry survive.

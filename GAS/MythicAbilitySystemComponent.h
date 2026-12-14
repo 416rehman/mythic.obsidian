@@ -4,8 +4,12 @@
 #include "Abilities/MythicGameplayAbility.h"
 #include "AttributeSets/MythicAttributeSet.h"
 #include "Abilities/MythicAbilityWindowTypes.h"
+#include "Combat/MythicCombatPresentationProjection.h"
 #include "Cues/MythicAbilityPoseRemnant.h"
 #include "MythicAbilitySystemComponent.generated.h"
+
+class AGameStateBase;
+class UWorld;
 
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicOwnedShieldAbsorbed, FGuid, float, const FGameplayEffectContextHandle&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicOwnedShieldRemoved, FGuid);
@@ -97,6 +101,24 @@ public:
      * attribute but no aggregator exists yet, GAS creates one to capture it.
      */
     bool ReadAttribute(const FGameplayAttribute &Attribute, FMythicAttributeBreakdown &OutBreakdown);
+
+    /** Returns the cached authority combat pressure snapshot, refreshing only when combat-relevant inputs change. */
+    FMythicCombatPressureSnapshot GetCachedAuthorityPressureSnapshot(
+        const UObject *WorldContext, const AActor *Actor) const;
+
+    /** Returns cached effective pressure derived from the cached authority pressure snapshot. */
+    double GetCachedEffectivePressure(const UObject *WorldContext, const AActor *Actor) const;
+
+    /** Invalidates the cached authority pressure snapshot and effective pressure. */
+    void InvalidatePressureSnapshot() const;
+
+    /** Invalidates the cached pressure snapshot when a combat-relevant attribute changes. */
+    void NotifyAttributeChangedForPressure(const FGameplayAttribute &Attribute) const;
+
+#if WITH_DEV_AUTOMATION_TESTS
+    /** Automation-only cache state inspection helper for pressure snapshot invalidation tests. */
+    bool IsPressureSnapshotCacheValid() const { return CachedPressureSnapshot.bValid; }
+#endif
 
     /** Reads every attribute with a modifier, a clamp, or a base nothing explains, from one pass over the effects. */
     void ReadModifiedAttributes(TArray<FMythicAttributeBreakdown> &OutBreakdowns);
@@ -235,6 +257,29 @@ protected:
     uint32 InputClearEpoch = 0;
     TMap<FGameplayTag,TArray<FGameplayAbilitySpecHandle>> PressedInputOwners;
     TArray<FGameplayAbilitySpecHandle> InputHeldSpecHandles;
+    struct FMythicCachedPressureSnapshot {
+        FMythicCombatPressureSnapshot Snapshot;
+        double EffectivePressure = 0.0;
+        TWeakObjectPtr<const AActor> Actor;
+        TWeakObjectPtr<const UWorld> World;
+        TWeakObjectPtr<const AGameStateBase> GameState;
+        const UClass *NpcAttackAbilityClass = nullptr;
+        int32 SpawnedAttributeCount = INDEX_NONE;
+        float WeaponDamageMaximumMultiplier = 0.0f;
+        float CombatRatingFallbackAttacksPerSecond = 0.0f;
+        float MinAttackSpeedPlayRate = 0.0f;
+        float MaxAttackSpeedPlayRate = 0.0f;
+        float ProbabilitySoftCap = 0.0f;
+        float MaxDodgeChance = 0.0f;
+        float MaxArmorMitigation = 0.0f;
+        bool bHasActor = false;
+        bool bHasWorld = false;
+        bool bHasGameState = false;
+        bool bIsPlayerControlled = false;
+        bool bValid = false;
+    };
+    mutable FMythicCachedPressureSnapshot CachedPressureSnapshot;
+
     bool bAbilityInputSuppressed = false;
     bool bProcessingAbilityInput = false;
     bool bClearingAbilityInput = false;

@@ -43,8 +43,15 @@ class MYTHIC_API UMythicGameplayAbility : public UGameplayAbility {
     mutable FMythicHarmScope *ActiveHarmScope = nullptr;
     mutable TOptional<bool> bHasGrantHooks;
     mutable uint64 HarmSequence = 0;
+    mutable FGameplayTagContainer CachedContextTags;
+    mutable FGameplayAbilitySpecHandle CachedContextSpecHandle;
+    mutable FObjectKey CachedContextSourceObject;
+    mutable bool bCachedContextTagsValid = false;
+    bool bDeferPureCalculationSpec = false;
 
-    void SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle, FGameplayTag EventTag);
+    void SendEvent(AActor *PrimaryTarget, const FGameplayAbilityTargetDataHandle &TargetData, FGameplayEffectContextHandle EffectContextHandle,
+                   FGameplayTag EventTag, const FGameplayTagContainer *PrebuiltContextTags = nullptr);
+    const FGameplayTagContainer &GetCachedAbilityContextTags(FGameplayTagContainer &FallbackScratch) const;
 
 public:
     /**
@@ -125,6 +132,10 @@ public:
                                     const FGameplayTagContainer *SourceTags, const FGameplayTagContainer *TargetTags,
                                     FGameplayTagContainer *OptionalRelevantTags) const override;
     virtual void SetCanBeCanceled(bool bCanBeCanceled) override;
+    virtual void PreActivate(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
+                             const FGameplayAbilityActivationInfo ActivationInfo,
+                             FOnGameplayAbilityEnded::FDelegate *OnGameplayAbilityEndedDelegate,
+                             const FGameplayEventData *TriggerEventData = nullptr) override;
     virtual void OnGiveAbility(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) override;
     virtual void OnRemoveAbility(const FGameplayAbilityActorInfo *ActorInfo, const FGameplayAbilitySpec &Spec) override;
     virtual bool CheckCost(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
@@ -142,6 +153,7 @@ public:
 
 protected:
     FGameplayTagContainer BuildAbilityContextTags() const;
+    void InvalidateCachedContextTags() const { bCachedContextTagsValid = false; }
 
 public:
     virtual bool DoesAbilitySatisfyTagRequirements(const UAbilitySystemComponent &AbilitySystemComponent, const FGameplayTagContainer *SourceTags = nullptr,

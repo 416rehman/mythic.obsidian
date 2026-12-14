@@ -887,8 +887,6 @@ private:
 
     FTimerHandle ResolvedCombatTextFlushTimer;
 
-    static constexpr int32 MaxResolvedCombatTextBatchSize = 32;
-
     bool CanPlayerAccessInventory(UMythicInventoryComponent *Inventory) const;
 
     TWeakObjectPtr<UMythicCorpseLootWidget> CorpseLootWidget;

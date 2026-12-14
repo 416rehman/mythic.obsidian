@@ -13,8 +13,12 @@
 #include "GAS/MythicTags_GAS.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Internationalization/StringTableRegistry.h"
+#include "GameplayTagsManager.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
+#include "Itemization/Affixes/MythicAffixCompiler.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
+#include "Itemization/Affixes/MythicAffixGeneration.h"
+#include "Itemization/Affixes/MythicAffixRng.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Affixes/MythicTags_Affixes.h"
 #include "Misc/ScopeExit.h"
@@ -416,6 +420,158 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     TestTrue(TEXT("power feeds authored action damage"),FMythicAbilityActionSource::IsSupportedStat(Power));
     TestFalse(TEXT("health/armor-only strength is not an action source stat"),FMythicAbilityActionSource::IsSupportedStat(UMythicAttributeSet_Defense::GetStrengthAttribute()));
     TestFalse(TEXT("weapon rolls cannot replace ability action damage"),FMythicAbilityActionSource::IsSupportedStat(UMythicAttributeSet_Offense::GetDamagePerHitAttribute()));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicAffixCanonicalPreEncodingParityTest,
+    "Mythic.Itemization.Affixes.CanonicalPreEncodingParity",
+    EAutomationTestFlags_ApplicationContextMask
+        | EAutomationTestFlags::ProductFilter)
+
+bool FMythicAffixCanonicalPreEncodingParityTest::RunTest(const FString & /*Parameters*/) {
+    const FPrimaryAssetId ProfileId(FPrimaryAssetType(TEXT("AffixProfile")), TEXT("Mixed\\Case_Weapon_Profile"));
+    const FPrimaryAssetId DefinitionId(FPrimaryAssetType(TEXT("AffixDefinition")), TEXT("Sword/Tier\\Power_Strike"));
+
+    TArray<uint8> CanonicalProfileBytes;
+    TArray<uint8> CanonicalDefinitionBytes;
+    if (!TestTrue(TEXT("canonical profile bytes encode"),
+                  FMythicAffixRngFactory::EncodeCanonicalPrimaryAssetId(ProfileId, CanonicalProfileBytes))
+        || !TestTrue(TEXT("canonical definition bytes encode"),
+                     FMythicAffixRngFactory::EncodeCanonicalPrimaryAssetId(DefinitionId, CanonicalDefinitionBytes))) {
+        return false;
+    }
+
+    const FGuid OriginGuid(0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u);
+    const FGuid PoolRowGuid(0x55555555u, 0x66666666u, 0x77777777u, 0x88888888u);
+    for (const EMythicAffixRngPurpose Purpose : {
+             EMythicAffixRngPurpose::SliceSelection,
+             EMythicAffixRngPurpose::RowSelection,
+             EMythicAffixRngPurpose::TierSelection,
+             EMythicAffixRngPurpose::Magnitude}) {
+        FMythicAffixRngV1 LegacyRng(0, 0);
+        FMythicAffixRngV1 CanonicalRng(0, 0);
+        TestTrue(TEXT("legacy substream builds"),
+                 FMythicAffixRngFactory::BuildSubstream(
+                     0x9ABCDEF012345678ULL, 1, ProfileId, OriginGuid, PoolRowGuid, DefinitionId, 2, 3, Purpose,
+                     LegacyRng));
+        TestTrue(TEXT("canonical substream builds"),
+                 FMythicAffixRngFactory::BuildSubstreamCanonical(
+                     0x9ABCDEF012345678ULL, 1, ProfileId, CanonicalProfileBytes, OriginGuid, PoolRowGuid, DefinitionId,
+                     CanonicalDefinitionBytes, 2, 3, Purpose, CanonicalRng));
+        for (int32 DrawIndex = 0; DrawIndex < 4; ++DrawIndex) {
+            TestEqual(TEXT("canonical pre-encoded substream produces identical draws"),
+                      CanonicalRng.NextUInt32(), LegacyRng.NextUInt32());
+        }
+    }
+
+    UMythicAffixDefinition *DefObj0 = NewObject<UMythicAffixDefinition>(GetTransientPackage());
+    UMythicAffixDefinition *DefObj1 = NewObject<UMythicAffixDefinition>(GetTransientPackage());
+    UMythicAffixDefinition *DefObj2 = NewObject<UMythicAffixDefinition>(GetTransientPackage());
+    DefObj0->AffixTag = UGameplayTagsManager::Get().RequestGameplayTag(TEXT("Itemization.Affix.Power"), true);
+    DefObj1->AffixTag = UGameplayTagsManager::Get().RequestGameplayTag(TEXT("Itemization.Affix.Strength"), true);
+    DefObj2->AffixTag = AFFIX_SOURCE_SIGNATURE;
+    UMythicAffixDefinition *DefObjects[3] = {DefObj0, DefObj1, DefObj2};
+
+    auto MakeProfile = [&](const bool bPopulateCanonicalBytes) {
+        FCompiledAffixProfile Profile;
+        Profile.ProfileId = ProfileId;
+        if (bPopulateCanonicalBytes) {
+            Profile.CanonicalProfileIdBytes = CanonicalProfileBytes;
+        }
+        Profile.ProfileRevision = 1;
+        Profile.GameplayContentHash.Word0 = 1;
+        Profile.Policy.PolicyId = FPrimaryAssetId(FPrimaryAssetType(TEXT("AffixRollPolicy")), TEXT("Default"));
+        Profile.Policy.Revision = 1;
+        Profile.Policy.AlgorithmVersion = 1;
+        Profile.Policy.bDisallowDuplicateTargetStat = false;
+        Profile.Policy.ShortfallMode = EMythicAffixShortfallMode::AllowPartial;
+
+        FCompiledAffixRarityBudget &Budget = Profile.Policy.Budgets.Add(EItemRarity::Rare);
+        Budget.Rarity = EItemRarity::Rare;
+        Budget.RandomRollCount = 2;
+        Budget.bUnlimitedMagnitudeBudget = true;
+        const FGameplayTag RollGroup = AFFIX_ROLL_GROUP_PREFIX;
+        Budget.RollGroupCaps.Add(RollGroup, 4);
+
+        FCompiledAffixSlice &Slice = Profile.RandomSlices.AddDefaulted_GetRef();
+        Slice.SliceGuid = OriginGuid;
+        Slice.PoolId = FPrimaryAssetId(FPrimaryAssetType(TEXT("AffixPool")), TEXT("PrimaryPool"));
+        Slice.PoolRevision = 1;
+        Slice.SourceKind = AFFIX_SOURCE_EXPLICIT;
+        Slice.Priority = 1;
+        Slice.SliceWeight = 100;
+
+        for (int32 RowIndex = 0; RowIndex < 3; ++RowIndex) {
+            FCompiledAffixPoolRow &Row = Slice.Rows.AddDefaulted_GetRef();
+            Row.PoolRowGuid = FGuid(0xA0000000u + RowIndex, 1u, 2u, 3u);
+            Row.RowRevision = 1;
+            Row.RollGroup = RollGroup;
+            Row.SelectionWeight = 100 + RowIndex * 50;
+
+            FCompiledAffixDefinition &Def = Row.Affix.Definition;
+            Def.Definition.SetAsset(DefObjects[RowIndex]);
+            Def.DefinitionId = DefObjects[RowIndex]->GetPrimaryAssetId();
+            if (bPopulateCanonicalBytes) {
+                FMythicAffixRngFactory::EncodeCanonicalPrimaryAssetId(
+                    Def.DefinitionId, Def.CanonicalDefinitionIdBytes);
+            }
+            Def.TargetStatTag = FGameplayTag::RequestGameplayTag(FName(TEXT("Stat.Attribute.Armor")), true);
+            Def.TargetAttribute = UMythicAttributeSet_Defense::GetArmorAttribute();
+            Def.ModifierOp = EGameplayModOp::AddBase;
+            Def.Application.Scope = EMythicAffixApplicationScope::Permanent;
+            Def.Quantization.Mode = EMythicAffixQuantizationMode::Step;
+            Def.Quantization.Step = 0.01f;
+
+            FCompiledAffixTierProgression &Prog = Row.Affix.Progressions.AddDefaulted_GetRef();
+            Prog.DeveloperName = TEXT("Core");
+            Prog.SelectionPriority = 1;
+            FCompiledAffixTier &Tier = Prog.Tiers.AddDefaulted_GetRef();
+            Tier.TierRank = 1;
+            Tier.TierWeight = FMythicAffixCompiler::FixedPointScale;
+            Tier.MinItemLevel = 1;
+            Tier.Magnitude.ScaleMode = EMythicAffixScaleMode::None;
+            Tier.Magnitude.Min = 5.0f + RowIndex;
+            Tier.Magnitude.Max = 15.0f + RowIndex;
+        }
+        return Profile;
+    };
+
+    const FCompiledAffixProfile PreEncodedProfile = MakeProfile(true);
+    const FCompiledAffixProfile FallbackProfile = MakeProfile(false);
+    FMythicAffixRollRequest Request;
+    Request.ItemInstanceGuid = FGuid(0xCAFEBABEu, 0x1111u, 0x2222u, 0x3333u);
+    Request.ProfileId = ProfileId;
+    Request.ItemLevel = 10;
+    Request.Rarity = EItemRarity::Rare;
+    Request.Seed = 0x13579BDF2468ACE0ULL;
+    Request.AlgorithmVersion = 1;
+
+    TArray<FRolledAffix> OutPreEncodedNoTrace;
+    TArray<FRolledAffix> OutPreEncodedTrace;
+    TArray<FRolledAffix> OutFallbackNoTrace;
+    FMythicAffixRollTrace RollTrace;
+    TestTrue(TEXT("generate succeeds with canonical cache and no trace"),
+             FMythicAffixGenerator::Generate(Request, PreEncodedProfile, OutPreEncodedNoTrace, nullptr));
+    TestTrue(TEXT("generate succeeds with canonical cache and trace"),
+             FMythicAffixGenerator::Generate(Request, PreEncodedProfile, OutPreEncodedTrace, &RollTrace));
+    TestTrue(TEXT("generate succeeds without canonical cache"),
+             FMythicAffixGenerator::Generate(Request, FallbackProfile, OutFallbackNoTrace, nullptr));
+    TestEqual(TEXT("traced and untraced roll counts match"),
+              OutPreEncodedNoTrace.Num(), OutPreEncodedTrace.Num());
+    TestEqual(TEXT("pre-encoded and fallback roll counts match"),
+              OutPreEncodedNoTrace.Num(), OutFallbackNoTrace.Num());
+    TestEqual(TEXT("rare budget rolled 2 affixes"), OutPreEncodedNoTrace.Num(), 2);
+    for (int32 Index = 0; Index < OutPreEncodedNoTrace.Num(); ++Index) {
+        TestEqual(TEXT("trace vs no-trace RollGuid identical"),
+                  OutPreEncodedNoTrace[Index].RollGuid, OutPreEncodedTrace[Index].RollGuid);
+        TestEqual(TEXT("trace vs no-trace Magnitude identical"),
+                  OutPreEncodedNoTrace[Index].Magnitude, OutPreEncodedTrace[Index].Magnitude);
+        TestEqual(TEXT("pre-encoded vs fallback RollGuid identical"),
+                  OutPreEncodedNoTrace[Index].RollGuid, OutFallbackNoTrace[Index].RollGuid);
+        TestEqual(TEXT("pre-encoded vs fallback Magnitude identical"),
+                  OutPreEncodedNoTrace[Index].Magnitude, OutFallbackNoTrace[Index].Magnitude);
+    }
     return true;
 }
 #endif

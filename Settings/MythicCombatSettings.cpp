@@ -275,6 +275,14 @@ UMythicCombatSettings::UMythicCombatSettings() {
     AbilityQueries.MaxReactionGeneration = 4;
     AbilityQueries.MaxPayloadScalar = 20.0f;
     AbilityQueries.MaxResourceGrant = 1000.0f;
+    AbilityQueries.MaxActionGroups = 64;
+    AbilityQueries.MaxVisitedKeys = 16;
+    AbilityQueries.MaxRetainedActors = 256;
+    ArmorWearPerHit = 1;
+    WeaponWearPerHit = 1;
+    MaxOwnedShieldCount = 32;
+    MaxOwnedShieldDurationSeconds = 120.0f;
+    CombatQuery.MeleeObjectTypes = {ECC_Pawn, ECC_WorldDynamic, ECC_Destructible};
     CreatureStrikeMinFacingDot = 0.2f;
     CreatureStrikeMinRecoverySeconds = 0.05f;
 }

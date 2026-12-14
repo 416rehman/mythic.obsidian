@@ -26,6 +26,21 @@ uint64 ReadUInt64LE(const uint8 *Bytes) {
     return static_cast<uint64>(ReadUInt32LE(Bytes)) | (static_cast<uint64>(ReadUInt32LE(Bytes + 4)) << 32);
 }
 
+bool AppendCanonicalString(const FString &Value, TArray<uint8> &OutBytes) {
+    FString Canonical = Value;
+    Canonical.ReplaceInline(TEXT("\\"), TEXT("/"), ESearchCase::CaseSensitive);
+    Canonical.ToLowerInline();
+    const FTCHARToUTF8 Utf8(*Canonical);
+    if (Utf8.Length() < 0 || static_cast<uint64>(Utf8.Length()) > MAX_uint32) {
+        return false;
+    }
+    AppendUInt32LE(OutBytes, static_cast<uint32>(Utf8.Length()));
+    if (Utf8.Length() > 0) {
+        OutBytes.Append(reinterpret_cast<const uint8 *>(Utf8.Get()), Utf8.Length());
+    }
+    return true;
+}
+
 }
 
 FMythicAffixCanonicalWriter::FMythicAffixCanonicalWriter(const ANSICHAR *DomainWithNull) {
@@ -53,17 +68,17 @@ void FMythicAffixCanonicalWriter::AddBytes(TConstArrayView<uint8> Value) {
     Bytes.Append(Value.GetData(), Value.Num());
 }
 
+void FMythicAffixCanonicalWriter::AddRawBytes(TConstArrayView<uint8> Value) {
+    if (Value.Num() > 0) {
+        Bytes.Append(Value.GetData(), Value.Num());
+    }
+}
+
 bool FMythicAffixCanonicalWriter::AddString(const FString &Value) {
-    FString Canonical = Value;
-    Canonical.ReplaceInline(TEXT("\\"), TEXT("/"), ESearchCase::CaseSensitive);
-    Canonical.ToLowerInline();
-    const FTCHARToUTF8 Utf8(*Canonical);
-    if (Utf8.Length() < 0 || static_cast<uint64>(Utf8.Length()) > MAX_uint32) {
+    if (!AppendCanonicalString(Value, Bytes)) {
         bValid = false;
         return false;
     }
-    AddUInt32(static_cast<uint32>(Utf8.Length()));
-    Bytes.Append(reinterpret_cast<const uint8 *>(Utf8.Get()), Utf8.Length());
     return true;
 }
 
@@ -120,6 +135,20 @@ bool FMythicAffixRngV1::PickWeightedIndex(TConstArrayView<int64> Weights, int32 
     return false;
 }
 
+bool FMythicAffixRngFactory::EncodeCanonicalPrimaryAssetId(const FPrimaryAssetId &Value,
+                                                            TArray<uint8> &OutBytes) {
+    OutBytes.Reset();
+    if (!Value.IsValid()) {
+        return false;
+    }
+    if (!AppendCanonicalString(Value.PrimaryAssetType.GetName().ToString(), OutBytes)
+        || !AppendCanonicalString(Value.PrimaryAssetName.ToString(), OutBytes)) {
+        OutBytes.Reset();
+        return false;
+    }
+    return true;
+}
+
 bool FMythicAffixRngFactory::DeriveItemSeed(const FGuid &ItemInstanceGuid,
                                             const FPrimaryAssetId &ProfileId,
                                             uint64 &OutSeed) {
@@ -141,6 +170,42 @@ bool FMythicAffixRngFactory::FromCanonicalBytes(TConstArrayView<uint8> Bytes, FM
     return true;
 }
 
+bool FMythicAffixRngFactory::BuildSubstreamCanonical(
+    uint64 ServerSeed, int32 AlgorithmVersion,
+    const FPrimaryAssetId &StreamOwnerId,
+    TConstArrayView<uint8> StreamOwnerCanonicalBytes,
+    const FGuid &OriginGuid, const FGuid &PoolRowGuid,
+    const FPrimaryAssetId &AffixDefinitionId,
+    TConstArrayView<uint8> AffixDefinitionCanonicalBytes,
+    int32 TierRank, int32 RollOrdinal,
+    EMythicAffixRngPurpose Purpose,
+    FMythicAffixRngV1 &OutRng) {
+    if (AlgorithmVersion != 1 || !StreamOwnerId.IsValid() || !AffixDefinitionId.IsValid()
+        || RollOrdinal < 0 || TierRank < 0) return false;
+    FMythicAffixCanonicalWriter Writer("MYTHIC_AFFIX_RNG_V2");
+    Writer.Reserve(160);
+    Writer.AddUInt64(ServerSeed);
+    Writer.AddInt32(AlgorithmVersion);
+    if (!StreamOwnerCanonicalBytes.IsEmpty()) {
+        Writer.AddRawBytes(StreamOwnerCanonicalBytes);
+    }
+    else {
+        Writer.AddPrimaryAssetId(StreamOwnerId);
+    }
+    Writer.AddGuid(OriginGuid);
+    Writer.AddGuid(PoolRowGuid);
+    if (!AffixDefinitionCanonicalBytes.IsEmpty()) {
+        Writer.AddRawBytes(AffixDefinitionCanonicalBytes);
+    }
+    else {
+        Writer.AddPrimaryAssetId(AffixDefinitionId);
+    }
+    Writer.AddInt32(TierRank);
+    Writer.AddInt32(RollOrdinal);
+    Writer.AddUInt8(static_cast<uint8>(Purpose));
+    return Writer.IsValid() && FromCanonicalBytes(Writer.GetBytes(), OutRng);
+}
+
 bool FMythicAffixRngFactory::BuildSubstream(uint64 ServerSeed, int32 AlgorithmVersion,
                                             const FPrimaryAssetId &StreamOwnerId,
                                             const FGuid &OriginGuid, const FGuid &PoolRowGuid,
@@ -148,19 +213,8 @@ bool FMythicAffixRngFactory::BuildSubstream(uint64 ServerSeed, int32 AlgorithmVe
                                             int32 TierRank, int32 RollOrdinal,
                                             EMythicAffixRngPurpose Purpose,
                                             FMythicAffixRngV1 &OutRng) {
-    if (AlgorithmVersion != 1 || !StreamOwnerId.IsValid() || !AffixDefinitionId.IsValid()
-        || RollOrdinal < 0 || TierRank < 0) return false;
-    FMythicAffixCanonicalWriter Writer("MYTHIC_AFFIX_RNG_V2");
-    Writer.AddUInt64(ServerSeed);
-    Writer.AddInt32(AlgorithmVersion);
-    Writer.AddPrimaryAssetId(StreamOwnerId);
-    Writer.AddGuid(OriginGuid);
-    Writer.AddGuid(PoolRowGuid);
-    Writer.AddPrimaryAssetId(AffixDefinitionId);
-    Writer.AddInt32(TierRank);
-    Writer.AddInt32(RollOrdinal);
-    Writer.AddUInt8(static_cast<uint8>(Purpose));
-    return Writer.IsValid() && FromCanonicalBytes(Writer.GetBytes(), OutRng);
+    return BuildSubstreamCanonical(ServerSeed, AlgorithmVersion, StreamOwnerId, {}, OriginGuid, PoolRowGuid,
+                                   AffixDefinitionId, {}, TierRank, RollOrdinal, Purpose, OutRng);
 }
 
 FGuid FMythicAffixRngFactory::GuidFromCanonicalBytes(const ANSICHAR *DomainWithNull,

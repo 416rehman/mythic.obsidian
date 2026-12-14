@@ -92,7 +92,8 @@ bool UMythicGA_AbilityWindow::CaptureActionSource() {
 }
 
 FGuid UMythicGA_AbilityWindow::BeginAbilityAction(FName ActionId) {
-    if (!IsWindowAuthority() || ActionGroups.Num()>=64 || !bHasReactionLineage || (bInsideReaction && CurrentGeneration>=4)) return {};
+    const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
+    if (!IsWindowAuthority() || ActionGroups.Num()>=Bounds.MaxActionGroups || !bHasReactionLineage || (bInsideReaction && CurrentGeneration>=Bounds.MaxReactionGeneration)) return {};
     const auto* Profile=ActionProfiles.Find(ActionId);
     const auto* PerActionSource=ActionSources.Find(ActionId);
     TArray<FText> Errors;

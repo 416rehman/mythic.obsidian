@@ -12,6 +12,7 @@
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Resources/MythicResourceISM.h"
+#include "Settings/MythicCombatSettings.h"
 
 bool UMythicAnimNotify_SphereOverlap::IsRuntimeQueryConfigurationValid(
     const float Radius, const FVector &LocationOffset,
@@ -23,12 +24,19 @@ bool UMythicAnimNotify_SphereOverlap::IsRuntimeQueryConfigurationValid(
 FCollisionObjectQueryParams
 UMythicAnimNotify_SphereOverlap::BuildRuntimeObjectQueryParams() {
     FCollisionObjectQueryParams ObjectTypes;
-    ObjectTypes.AddObjectTypesToQuery(ECC_Pawn);
-    ObjectTypes.AddObjectTypesToQuery(ECC_WorldStatic);
-    ObjectTypes.AddObjectTypesToQuery(ECC_WorldDynamic);
-    // Resource ISMs intentionally use the Destructible object channel. Omitting it prevents the physics query from
-    // ever producing a typed resource contact, so neither combat filtering nor harvesting authorization can run.
-    ObjectTypes.AddObjectTypesToQuery(ECC_Destructible);
+    const TArray<TEnumAsByte<ECollisionChannel>> &Configured =
+        GetDefault<UMythicCombatSettings>()->CombatQuery.MeleeObjectTypes;
+    if (Configured.IsEmpty()) {
+        ObjectTypes.AddObjectTypesToQuery(ECC_Pawn);
+        ObjectTypes.AddObjectTypesToQuery(ECC_WorldDynamic);
+        // Resource ISMs intentionally use the Destructible object channel. Omitting it prevents the physics query from
+        // ever producing a typed resource contact, so neither combat filtering nor harvesting authorization can run.
+        ObjectTypes.AddObjectTypesToQuery(ECC_Destructible);
+        return ObjectTypes;
+    }
+    for (const ECollisionChannel Channel : Configured) {
+        ObjectTypes.AddObjectTypesToQuery(Channel);
+    }
     return ObjectTypes;
 }
 
@@ -97,35 +105,37 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
         TArray<FMythicCombatQueryHit> ResolvedResourceHits;
         FMythicCombatQueryResolver::QueryWeaponHitSample(*World, Sample, Filter, ResolvedCombatHits, ResolvedResourceHits);
 
-        TArray<FHitResult> Valid;
-        Valid.Reserve(ResolvedCombatHits.Num() + ResolvedResourceHits.Num());
-        for (const FMythicCombatQueryHit &Hit : ResolvedCombatHits) {
-            Valid.Add(Hit.ToHitResult());
-        }
-        for (const FMythicCombatQueryHit &Hit : ResolvedResourceHits) {
-            Valid.Add(Hit.ToHitResult());
-        }
-        UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(Valid, SourceDomain, Attacker);
-        Valid.RemoveAll([&](const FHitResult &Hit) { return !FMythicHarmScope::Admit(*ActiveAttack, Attacker, Hit.GetActor()); });
-        UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(Valid, Attacker, SourceDomain);
-        if (Valid.IsEmpty()) {
+        auto ConvertAndFilter = [&](const TArray<FMythicCombatQueryHit> &Source, TArray<FHitResult> &OutHits) {
+            if (Source.IsEmpty()) {
+                return;
+            }
+            OutHits.Reserve(Source.Num());
+            for (const FMythicCombatQueryHit &Hit : Source) {
+                OutHits.Add(Hit.ToHitResult());
+            }
+            UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(OutHits, SourceDomain, Attacker);
+            UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(OutHits, Attacker, SourceDomain);
+            OrderAndCapHits(OutHits, Origin, MaxTargets);
+        };
+
+        // Nearby resources and combat targets have separate budgets so one group cannot crowd out the other.
+        TArray<FHitResult> CombatOrDestructibleHits;
+        TArray<FHitResult> ResourceHits;
+        ConvertAndFilter(ResolvedCombatHits, CombatOrDestructibleHits);
+        ConvertAndFilter(ResolvedResourceHits, ResourceHits);
+        if (CombatOrDestructibleHits.IsEmpty() && ResourceHits.IsEmpty()) {
             return;
         }
 
-        // Nearby resources and combat targets have separate budgets so one group cannot crowd out the other.
-        TArray<FHitResult> ResourceHits;
-        TArray<FHitResult> CombatOrDestructibleHits;
-        for (const FHitResult &Hit : Valid) {
-            (Cast<UMythicResourceISM>(Hit.GetComponent()) ? ResourceHits : CombatOrDestructibleHits).Add(Hit);
-        }
-        OrderAndCapHits(CombatOrDestructibleHits, Origin, MaxTargets);
-        OrderAndCapHits(ResourceHits, Origin, MaxTargets);
-        CombatOrDestructibleHits.Append(ResourceHits);
-        for (const FHitResult &Hit : CombatOrDestructibleHits) {
-            auto *Entry = new FGameplayAbilityTargetData_SingleTargetHit();
-            Entry->HitResult = Hit;
-            TargetData.Add(Entry);
-        }
+        auto AppendTargetData = [&](const TArray<FHitResult> &Hits) {
+            for (const FHitResult &Hit : Hits) {
+                auto *Entry = new FGameplayAbilityTargetData_SingleTargetHit();
+                Entry->HitResult = Hit;
+                TargetData.Add(Entry);
+            }
+        };
+        AppendTargetData(CombatOrDestructibleHits);
+        AppendTargetData(ResourceHits);
     }
 
     FGameplayEventData Payload;

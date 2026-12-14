@@ -13,6 +13,8 @@ public:
     UMythicDamageCalculation();
     static bool CanResolveSourceDirectly(const UAbilitySystemComponent &Source, const UGameplayEffect *Calculation);
     static bool TryResolveSource(UAbilitySystemComponent &Source, const FGameplayEffectSpecHandle &Calculation);
+    static bool ResolveLiveSource(UAbilitySystemComponent &Source, struct FMythicGameplayEffectContext &Context,
+                                  const FGameplayTagContainer &SpecSourceTags, const UGameplayEffect *Calculation);
     static void ResolveActionIntents(struct FMythicGameplayEffectContext &Context, const FGameplayTagContainer *TargetTags,
                                      TConstArrayView<struct FMythicStatusProc> Procs);
     void CaptureActionAttributes(const UAbilitySystemComponent* ASC,struct FMythicAbilityActionSource& Out) const;

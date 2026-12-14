@@ -26,4 +26,8 @@ public:
     /** Highest width to height ratio, at least the minimum. Raise for wider screens or lower for more conservative vertical visibility at the edge of a view. */
     UPROPERTY(Config, EditAnywhere, Category = "Viewers", meta = (ClampMin = "0"))
     float MaximumViewAspect;
+
+    /** Maximum resolved combat-text events queued per player controller before flushing immediately over the unreliable client RPC, at least one. Raise to fold larger area hits into one RPC or lower to flush feedback earlier. */
+    UPROPERTY(Config, EditAnywhere, Category = "Combat Feedback", meta = (ClampMin = "1"))
+    int32 MaxResolvedCombatTextBatchSize = 32;
 };

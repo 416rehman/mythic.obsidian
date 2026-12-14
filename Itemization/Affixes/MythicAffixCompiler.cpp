@@ -189,6 +189,12 @@ bool CompileDefinitionInternal(const FMythicAffixDefinitionHandle &Handle,
     FCompiledAffixDefinition &CompiledDefinition = Out.Definition;
     CompiledDefinition.Definition = Handle;
     CompiledDefinition.DefinitionId = DefinitionId;
+    if (!FMythicAffixRngFactory::EncodeCanonicalPrimaryAssetId(
+            DefinitionId, CompiledDefinition.CanonicalDefinitionIdBytes)) {
+        AddError(Errors, FString::Printf(TEXT("Affix Definition %s has a non-canonical primary asset id."),
+                                         *DefinitionId.ToString()));
+        return false;
+    }
     CompiledDefinition.AffixTag = Definition->AffixTag;
     CompiledDefinition.Revision = Definition->Revision;
     CompiledDefinition.PresentationRevision = Definition->PresentationRevision;
@@ -768,6 +774,10 @@ bool FMythicAffixCompiler::Compile(
     TSharedRef<FCompiledAffixProfile> Built = MakeShared<FCompiledAffixProfile>();
     Built->ProfileId = Profile.GetPrimaryAssetId();
     Built->ProfileRevision = Profile.Revision;
+    if (!FMythicAffixRngFactory::EncodeCanonicalPrimaryAssetId(Built->ProfileId, Built->CanonicalProfileIdBytes)) {
+        AddError(OutErrors, TEXT("Profile has a non-canonical primary asset id."));
+        return false;
+    }
     const UMythicAffixRollPolicy *Policy = Registry.FindPolicy(Profile.RollPolicy.GetPrimaryAssetId());
     if (!Built->ProfileId.IsValid() || Profile.DeveloperName.IsNone()
         || Profile.DesignerPurpose.TrimStartAndEnd().IsEmpty() || Profile.Revision < 1

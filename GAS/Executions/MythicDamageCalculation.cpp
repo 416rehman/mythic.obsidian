@@ -81,6 +81,45 @@ bool UMythicDamageCalculation::TryResolveSource(UAbilitySystemComponent &Source,
     return true;
 }
 
+bool UMythicDamageCalculation::ResolveLiveSource(UAbilitySystemComponent &Source,
+                                                 FMythicGameplayEffectContext &Context,
+                                                 const FGameplayTagContainer &SpecSourceTags,
+                                                 const UGameplayEffect *Calculation) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DamageCalculation);
+    if (!CanResolveSourceDirectly(Source, Calculation)) {
+        return false;
+    }
+    if (!Context.SourceRolls.IsValid()) {
+        Context.SourceRolls = MythicCombat::ReserveHit(Source.GetAvatarActor(), nullptr);
+    }
+
+    const FGameplayTagContainer &OwnedTags = Source.GetOwnedGameplayTags();
+    FGameplayTagContainer CombinedSourceTags;
+    FAggregatorEvaluateParameters Evaluation;
+    if (SpecSourceTags.IsEmpty()) {
+        Evaluation.SourceTags = &OwnedTags;
+    }
+    else {
+        CombinedSourceTags = OwnedTags;
+        CombinedSourceTags.AppendTags(SpecSourceTags);
+        Evaluation.SourceTags = &CombinedSourceTags;
+    }
+    Evaluation.TargetTags = &OwnedTags;
+
+    const auto Procs = UMythicStatusRegistry::OnHitFor(&Source);
+    ResolveRolls(Context, Procs, [&](const FGameplayEffectAttributeCaptureDefinition &Capture) {
+        if (!Capture.AttributeToCapture.IsValid() || !Source.HasAttributeSetForAttribute(Capture.AttributeToCapture)) {
+            return 0.0f;
+        }
+        FGameplayEffectAttributeCaptureSpec CaptureSpec(Capture);
+        Source.CaptureAttributeForGameplayEffect(CaptureSpec);
+        float Chance = 0.0f;
+        CaptureSpec.AttemptCalculateAttributeMagnitude(Evaluation, Chance);
+        return Chance;
+    });
+    return true;
+}
+
 void UMythicDamageCalculation::Execute_Implementation(const FGameplayEffectCustomExecutionParameters &ExecutionParams,
                                                       FGameplayEffectCustomExecutionOutput &OutExecutionOutput) const {
     Super::Execute_Implementation(ExecutionParams, OutExecutionOutput);

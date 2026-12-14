@@ -6,12 +6,18 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GAS/Abilities/MythicDamageContainer.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTags_GAS.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Misc/ScopeExit.h"
 
@@ -213,5 +219,132 @@ bool FMythicWeaponDamageSourceProvenanceTest::RunTest(
     }
 
     ASC->ClearAbility(Handle);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicWeaponDamageDirectTargetDispatchTest,
+    "Mythic.Combat.WeaponDamage.DirectTargetDispatch",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicWeaponDamageDirectTargetDispatchTest::RunTest(
+    const FString & /*Parameters*/) {
+    if (!TestNotNull(TEXT("engine is available"), GEngine)) {
+        return false;
+    }
+
+    UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
+    GameInstance->InitializeStandalone();
+    ON_SCOPE_EXIT {
+        GameInstance->Shutdown();
+    };
+    UWorld *World = GameInstance->GetWorld();
+    if (!TestNotNull(TEXT("standalone world exists"), World)) {
+        return false;
+    }
+
+    auto SpawnCombatActor = [&](const float DamagePerHit, const float MaxHealth) {
+        AActor *Actor = World->SpawnActor<AActor>();
+        UMythicAbilitySystemComponent *ASC = NewObject<UMythicAbilitySystemComponent>(Actor);
+        Actor->AddInstanceComponent(ASC);
+        ASC->RegisterComponent();
+        ASC->InitAbilityActorInfo(Actor, Actor);
+        ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Actor));
+        ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Actor));
+        ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Actor));
+        ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
+        ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), MaxHealth);
+        ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), DamagePerHit);
+        ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(), 1.0f);
+        ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.0f);
+        return TPair<AActor *, UMythicAbilitySystemComponent *>(Actor, ASC);
+    };
+
+    const auto [Attacker, AttackerASC] = SpawnCombatActor(40.0f, 100.0f);
+    const auto [VictimA, VictimAASC] = SpawnCombatActor(0.0f, 200.0f);
+    const auto [VictimB, VictimBASC] = SpawnCombatActor(0.0f, 200.0f);
+
+    const FGameplayAbilitySpecHandle Handle = AttackerASC->GiveAbility(
+        FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE, nullptr));
+    if (!TestTrue(TEXT("dispatch ability granted"), Handle.IsValid())
+        || !TestTrue(TEXT("dispatch ability activated"), AttackerASC->TryActivateAbility(Handle))) {
+        return false;
+    }
+    FGameplayAbilitySpec *Granted = AttackerASC->FindAbilitySpecFromHandle(Handle);
+    UMythicGameplayAbility *Ability = Granted ? Cast<UMythicGameplayAbility>(Granted->GetPrimaryInstance()) : nullptr;
+    if (!TestNotNull(TEXT("dispatch ability instance resolves"), Ability)) {
+        return false;
+    }
+
+    int32 DeliveredCount = 0;
+    float DeliveredMagnitudeSum = 0.0f;
+    AttackerASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).AddLambda(
+        [&](const FGameplayEventData *Payload) {
+            if (Payload) {
+                ++DeliveredCount;
+                DeliveredMagnitudeSum += Payload->EventMagnitude;
+            }
+        });
+
+    int32 ReceivedACount = 0;
+    int32 ReceivedAItem = INDEX_NONE;
+    float ReceivedAMagnitude = 0.0f;
+    VictimAASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
+        [&](const FGameplayEventData *Payload) {
+            if (Payload) {
+                ++ReceivedACount;
+                ReceivedAMagnitude = Payload->EventMagnitude;
+                if (const FHitResult *Hit = Payload->ContextHandle.GetHitResult()) {
+                    ReceivedAItem = Hit->Item;
+                }
+            }
+        });
+
+    int32 ReceivedBCount = 0;
+    int32 ReceivedBItem = INDEX_NONE;
+    float ReceivedBMagnitude = 0.0f;
+    VictimBASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddLambda(
+        [&](const FGameplayEventData *Payload) {
+            if (Payload) {
+                ++ReceivedBCount;
+                ReceivedBMagnitude = Payload->EventMagnitude;
+                if (const FHitResult *Hit = Payload->ContextHandle.GetHitResult()) {
+                    ReceivedBItem = Hit->Item;
+                }
+            }
+        });
+
+    FHitResult HitA(VictimA, nullptr, FVector(10.0, 0.0, 0.0), FVector::BackwardVector);
+    HitA.Item = 7;
+    FHitResult HitB(VictimB, nullptr, FVector(20.0, 0.0, 0.0), FVector::BackwardVector);
+    HitB.Item = 11;
+
+    struct FMythicGameplayAbilityDispatchAccessor final : public UMythicGameplayAbility {
+        using UMythicGameplayAbility::ApplyDamageContainerNative;
+    };
+    (Ability->*(&FMythicGameplayAbilityDispatchAccessor::ApplyDamageContainerNative))(
+        MythicWeaponDamage::MakeDamageContainer(),
+        TArray<FHitResult>{HitA, HitB},
+        TArray<AActor *>(),
+        -1,
+        false);
+
+    const float DealtA = 200.0f - VictimAASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+    const float DealtB = 200.0f - VictimBASC->GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+    TestTrue(TEXT("first target takes positive damage"), DealtA > 0.0f);
+    TestTrue(TEXT("second target takes positive damage"), DealtB > 0.0f);
+    TestEqual(TEXT("both targets deliver one DMG_DELIVERED event each"), DeliveredCount, 2);
+    TestEqual(TEXT("target A receives one DMG_RECEIVED event"), ReceivedACount, 1);
+    TestEqual(TEXT("target B receives one DMG_RECEIVED event"), ReceivedBCount, 1);
+    TestEqual(TEXT("target A DMG_RECEIVED keeps its per-target HitResult Item"), ReceivedAItem, 7);
+    TestEqual(TEXT("target B DMG_RECEIVED keeps its per-target HitResult Item"), ReceivedBItem, 11);
+    TestTrue(TEXT("DMG_RECEIVED magnitude matches health lost on A"),
+             FMath::IsNearlyEqual(ReceivedAMagnitude, DealtA, 0.01f));
+    TestTrue(TEXT("DMG_RECEIVED magnitude matches health lost on B"),
+             FMath::IsNearlyEqual(ReceivedBMagnitude, DealtB, 0.01f));
+    TestTrue(TEXT("DMG_DELIVERED magnitudes match shared hit payload sum"),
+             FMath::IsNearlyEqual(DeliveredMagnitudeSum, ReceivedAMagnitude + ReceivedBMagnitude, 0.01f));
+
+    AttackerASC->ClearAbility(Handle);
     return true;
 }

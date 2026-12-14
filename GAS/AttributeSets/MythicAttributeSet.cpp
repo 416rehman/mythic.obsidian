@@ -324,5 +324,10 @@ void UMythicAttributeSet::PostAttributeChange(const FGameplayAttribute &Attribut
         }
     }
 
+    if (const UMythicAbilitySystemComponent *MythicASC =
+            Cast<UMythicAbilitySystemComponent>(GetOwningAbilitySystemComponent())) {
+        MythicASC->NotifyAttributeChangedForPressure(Attribute);
+    }
+
     this->OnAttributeChanged.Broadcast(Attribute, OldValue, NewValue);
 }

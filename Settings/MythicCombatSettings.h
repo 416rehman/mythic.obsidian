@@ -43,6 +43,10 @@ struct MYTHIC_API FMythicCombatQuerySettings {
     /** Minimum query extent or step size in cm so degenerate zero-radius queries still resolve safely. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Combat Query", meta = (ClampMin = "0.01", Units = "cm"))
     float MinQueryExtentCm = 0.0f;
+
+    /** Collision object channels queried by melee weapon hitboxes. Narrowing this list avoids unnecessary static-geometry narrow phase while keeping living pawns, dynamic actors, and harvestable destructibles reachable. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Combat Query")
+    TArray<TEnumAsByte<ECollisionChannel>> MeleeObjectTypes;
 };
 
 USTRUCT(BlueprintType)
@@ -260,6 +264,18 @@ struct FMythicAbilityQueryBounds {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "0.0"))
     float MaxResourceGrant = 0.f;
 
+    /** Maximum simultaneous ability action groups open within one ability window activation, at least one. Raise it for multi-stage skills or lower it to bound per-cast action bookkeeping. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "1"))
+    int32 MaxActionGroups = 0;
+
+    /** Maximum distinct visited-target tracking keys per ability window activation, at least one. Raise it when one skill tracks many independent target sets or lower it to cap window state. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "1"))
+    int32 MaxVisitedKeys = 0;
+
+    /** Maximum actor incarnation records retained per ability window activation, at least one. Raise it for large multi-target abilities or lower it to limit per-window incarnation tracking. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ability Queries", meta = (ClampMin = "1"))
+    int32 MaxRetainedActors = 0;
+
     float ClampRadius(float Requested) const { return FMath::Clamp(Requested, Radius.Min, Radius.Max); }
     bool InReach(const FVector &Origin, const FVector &Point) const {
         return FVector::DistSquared(Origin, Point) <= FMath::Square(Reach);
@@ -446,6 +462,18 @@ public:
     /** Durability points lost by each worn non-weapon on a settled damage hit. Higher values break gear and suppress its GAS bonuses sooner. Lower values delay repairs. Zero disables hit wear. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Equipment Wear", meta = (ClampMin = "0"))
     int32 ArmorWearPerHit;
+
+    /** Durability points spent by the equipped weapon on a settled attack hit, zero or higher. Raise to wear weapons out faster in combat or set to zero to disable hit wear while keeping broken-item checks active. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Equipment Wear", meta = (ClampMin = "0"))
+    int32 WeaponWearPerHit;
+
+    /** Maximum concurrent owned shield entries allowed on one Ability System Component, at least one. Raise to permit more simultaneous shield sources or lower to bound per-hit shield consumption cost. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Shields", meta = (ClampMin = "1"))
+    int32 MaxOwnedShieldCount;
+
+    /** Longest lifetime in seconds accepted and authored for any single owned shield grant, at least one second. Raise to allow longer barrier durations or lower to cap temporary shield effects. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Shields", meta = (ClampMin = "1.0", Units = "s"))
+    float MaxOwnedShieldDurationSeconds;
 
     /** Positive world seconds without contact before an incident closes. Raising this joins more blows under one law
      * review. Lowering it settles damage in the World Record sooner. */

@@ -5,6 +5,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
@@ -38,8 +39,13 @@ FMythicEncounterCondition MythicEncounter::ReadCondition(const AActor &Actor, co
     Vitals.HealthFraction = Life->GetHealthNormalized();
     Vitals.StaminaFraction = Utility && Utility->GetMaxStamina() > 0.0f ? Utility->GetCurrentStamina() / Utility->GetMaxStamina() : 1.0f;
     Vitals.Strain = LivingWorld ? LivingWorld->ReadRecentEncounterStrain(Actor, ASC) : 0.0f;
-    Vitals.EffectivePressure = FMythicCombatPresentationProjectionRules::ComputeEffectivePressure(
-        FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(&Actor, &Actor, ASC));
+    if (const UMythicAbilitySystemComponent *MythicASC = Cast<UMythicAbilitySystemComponent>(ASC)) {
+        Vitals.EffectivePressure = MythicASC->GetCachedEffectivePressure(&Actor, &Actor);
+    }
+    else {
+        Vitals.EffectivePressure = FMythicCombatPresentationProjectionRules::ComputeEffectivePressure(
+            FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(&Actor, &Actor, ASC));
+    }
     return MakeCondition(Vitals, CapabilityExponent, Tuning);
 }
 

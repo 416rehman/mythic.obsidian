@@ -19,6 +19,7 @@
 #include "GameModes/MythicCheatManager.h"
 #include "GameModes/MythicTags_Session.h"
 #include "GameModes/GameState/MythicGameState.h"
+#include "Settings/MythicReplicationSettings.h"
 #include "Settings/MythicSessionSettings.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -3419,7 +3420,8 @@ void AMythicPlayerController::QueueResolvedCombatText(const FMythicResolvedComba
     }
 
     PendingResolvedCombatText.Add(Event);
-    if (PendingResolvedCombatText.Num() >= MaxResolvedCombatTextBatchSize) {
+    const int32 MaxBatchSize = FMath::Max(1, UMythicReplicationSettings::Get().MaxResolvedCombatTextBatchSize);
+    if (PendingResolvedCombatText.Num() >= MaxBatchSize) {
         FlushResolvedCombatTextQueue();
         return;
     }

@@ -164,13 +164,18 @@ bool ResolveWeaponTypeTags(
 
 bool ResolveActiveWeaponTypeTags(
     const UAbilitySystemComponent *AbilitySystem,
-    FGameplayTagContainer &OutWeaponTypeTags) {
+    FGameplayTagContainer &OutWeaponTypeTags,
+    float *OutBestCanonicalWeaponCadence) {
     OutWeaponTypeTags.Reset();
+    if (OutBestCanonicalWeaponCadence) {
+        *OutBestCanonicalWeaponCadence = 0.0f;
+    }
     if (!AbilitySystem) {
         return false;
     }
 
     const UAttackFragment *ResolvedWeapon = nullptr;
+    bool bAmbiguousWeapon = false;
     for (const FGameplayAbilitySpec &Spec : AbilitySystem->GetActivatableAbilities()) {
         if (Spec.PendingRemove || !Cast<UMythicWeaponAttackAbility>(Spec.Ability)) {
             continue;
@@ -181,13 +186,25 @@ bool ResolveActiveWeaponTypeTags(
                 != EMythicAttackSourceDomain::Weapon) {
             continue;
         }
-        if (ResolvedWeapon && ResolvedWeapon != AttackFragment) {
-            OutWeaponTypeTags.Reset();
-            return false;
+        if (OutBestCanonicalWeaponCadence) {
+            const float CycleSeconds = AttackFragment->GetRuntimeNominalAttackCycleDuration();
+            if (FMath::IsFinite(CycleSeconds) && CycleSeconds > UE_SMALL_NUMBER) {
+                *OutBestCanonicalWeaponCadence = FMath::Max(
+                    *OutBestCanonicalWeaponCadence, 1.0f / CycleSeconds);
+            }
         }
-        ResolvedWeapon = AttackFragment;
+        if (ResolvedWeapon && ResolvedWeapon != AttackFragment) {
+            bAmbiguousWeapon = true;
+        }
+        else {
+            ResolvedWeapon = AttackFragment;
+        }
     }
 
+    if (bAmbiguousWeapon) {
+        OutWeaponTypeTags.Reset();
+        return false;
+    }
     return ResolveWeaponTypeTags(ResolvedWeapon, OutWeaponTypeTags);
 }
 

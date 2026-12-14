@@ -93,23 +93,24 @@ bool UMythicAbilitySystemComponent::RemoveAbilityGameplayCue(int32 ReplicationId
     ForceReplication(); return true;
 }
 FGuid UMythicAbilitySystemComponent::GrantOwnedShield(UObject* Source,FGuid ActivationId,FName Key,float Amount,float Duration) {
+    const auto *Settings = GetDefault<UMythicCombatSettings>();
+    const float MaxDuration = Settings->MaxOwnedShieldDurationSeconds;
     if (!IsOwnerActorAuthoritative() || !IsValid(Source) || !ActivationId.IsValid() || Key.IsNone()
-        || !FMath::IsFinite(Amount) || Amount < 0 || !FMath::IsFinite(Duration) || Duration <= 0 || Duration > 120
+        || !FMath::IsFinite(Amount) || Amount < 0 || !FMath::IsFinite(Duration) || Duration <= 0 || Duration > MaxDuration
         || !HasAttributeSetForAttribute(UMythicAttributeSet_Defense::GetShieldAttribute())) return {};
     ExpireOwnedShields();
     FGuid Replaced;
     for (const auto& Entry : OwnedShields) if (Entry.Source == Source && Entry.ActivationId == ActivationId && Entry.LocalKey == Key) { Replaced = Entry.Handle; break; }
     if (Replaced.IsValid()) RemoveOwnedShield(Replaced);
     if (Amount == 0) return {};
-    if (OwnedShields.Num() >= 32) return {};
-    const auto* Settings = GetDefault<UMythicCombatSettings>();
+    if (OwnedShields.Num() >= Settings->MaxOwnedShieldCount) return {};
     UClass* MaximumClass = Settings->RuneGuardMaxShieldEffect.Get();
     if (!MaximumClass) MaximumClass = Settings->RuneGuardMaxShieldEffect.LoadSynchronous();
     if (!MaximumClass) return {};
     auto Spec = MakeOutgoingSpec(MaximumClass,1,MakeEffectContext());
     if (!Spec.IsValid()) return {};
     Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC,Amount);
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION,120);
+    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_DURATION,MaxDuration);
     // The ledger owns expiry; a second GE expiry could clamp somebody else's residual first.
     Spec.Data->SetDuration(UGameplayEffect::INFINITE_DURATION,true);
     const auto Maximum = ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());

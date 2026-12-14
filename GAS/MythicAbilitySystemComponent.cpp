@@ -13,6 +13,13 @@
 #include "Input/MythicTags_Input.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
+#include "Engine/Engine.h"
+#include "GameFramework/Pawn.h"
+#include "GameModes/GameState/MythicGameState.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Settings/MythicCombatSettings.h"
 #include "TimerManager.h"
@@ -95,6 +102,7 @@ void UMythicAbilitySystemComponent::InitAbilityActorInfo(AActor *InOwnerActor, A
     Super::InitAbilityActorInfo(InOwnerActor, InAvatarActor);
 
     ReconcileAllBoundedAttributes();
+    InvalidatePressureSnapshot();
     OnAbilityProjectionChanged.Broadcast();
 
     if (!InOwnerActor || !InOwnerActor->HasAuthority()) {
@@ -310,6 +318,7 @@ void UMythicAbilitySystemComponent::ClearAbilityInput() {
 
 void UMythicAbilitySystemComponent::OnGiveAbility(FGameplayAbilitySpec& Spec) {
     Super::OnGiveAbility(Spec);
+    InvalidatePressureSnapshot();
     OnAbilityProjectionChanged.Broadcast();
 }
 
@@ -320,7 +329,98 @@ void UMythicAbilitySystemComponent::OnRemoveAbility(FGameplayAbilitySpec& Spec) 
     for (auto& Pair:PressedInputOwners) Pair.Value.Remove(Spec.Handle);
     Spec.InputPressed=false;
     Super::OnRemoveAbility(Spec);
+    InvalidatePressureSnapshot();
     OnAbilityProjectionChanged.Broadcast();
+}
+
+FMythicCombatPressureSnapshot UMythicAbilitySystemComponent::GetCachedAuthorityPressureSnapshot(
+    const UObject *WorldContext, const AActor *Actor) const {
+    const UWorld *World = GEngine
+        ? GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull)
+        : nullptr;
+    const AGameStateBase *GameState = World ? World->GetGameState<AMythicGameState>() : nullptr;
+    const APawn *Pawn = Cast<APawn>(Actor);
+    const bool bIsPlayerControlled = Pawn && Pawn->IsPlayerControlled();
+    const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Actor);
+    const UClass *NpcAttackClass = NPC ? NPC->GetAttackAbility().Get() : nullptr;
+    const int32 AttributeCount = GetSpawnedAttributes().Num();
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
+    const auto PtrMatches = [](const auto *Current, const bool bHad, const auto &CachedWeak) {
+        return Current ? (bHad && CachedWeak.Get() == Current) : !bHad;
+    };
+
+    if (CachedPressureSnapshot.bValid
+        && PtrMatches(Actor, CachedPressureSnapshot.bHasActor, CachedPressureSnapshot.Actor)
+        && PtrMatches(World, CachedPressureSnapshot.bHasWorld, CachedPressureSnapshot.World)
+        && PtrMatches(GameState, CachedPressureSnapshot.bHasGameState, CachedPressureSnapshot.GameState)
+        && CachedPressureSnapshot.bIsPlayerControlled == bIsPlayerControlled
+        && CachedPressureSnapshot.NpcAttackAbilityClass == NpcAttackClass
+        && CachedPressureSnapshot.SpawnedAttributeCount == AttributeCount
+        && CachedPressureSnapshot.WeaponDamageMaximumMultiplier == Settings->WeaponDamageMaximumMultiplier
+        && CachedPressureSnapshot.CombatRatingFallbackAttacksPerSecond == Settings->CombatRatingFallbackAttacksPerSecond
+        && CachedPressureSnapshot.MinAttackSpeedPlayRate == Settings->MinAttackSpeedPlayRate
+        && CachedPressureSnapshot.MaxAttackSpeedPlayRate == Settings->MaxAttackSpeedPlayRate
+        && CachedPressureSnapshot.ProbabilitySoftCap == Settings->ProbabilitySoftCap
+        && CachedPressureSnapshot.MaxDodgeChance == Settings->MaxDodgeChance
+        && CachedPressureSnapshot.MaxArmorMitigation == Settings->MaxArmorMitigation) {
+        return CachedPressureSnapshot.Snapshot;
+    }
+
+    FMythicCombatPressureSnapshot Computed =
+        FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshotUncached(
+            WorldContext, Actor, this);
+    CachedPressureSnapshot.Snapshot = Computed;
+    CachedPressureSnapshot.EffectivePressure =
+        FMythicCombatPresentationProjectionRules::ComputeEffectivePressure(Computed);
+    CachedPressureSnapshot.Actor = Actor;
+    CachedPressureSnapshot.bHasActor = Actor != nullptr;
+    CachedPressureSnapshot.World = World;
+    CachedPressureSnapshot.bHasWorld = World != nullptr;
+    CachedPressureSnapshot.GameState = GameState;
+    CachedPressureSnapshot.bHasGameState = GameState != nullptr;
+    CachedPressureSnapshot.NpcAttackAbilityClass = NpcAttackClass;
+    CachedPressureSnapshot.SpawnedAttributeCount = AttributeCount;
+    CachedPressureSnapshot.bIsPlayerControlled = bIsPlayerControlled;
+    CachedPressureSnapshot.WeaponDamageMaximumMultiplier = Settings->WeaponDamageMaximumMultiplier;
+    CachedPressureSnapshot.CombatRatingFallbackAttacksPerSecond = Settings->CombatRatingFallbackAttacksPerSecond;
+    CachedPressureSnapshot.MinAttackSpeedPlayRate = Settings->MinAttackSpeedPlayRate;
+    CachedPressureSnapshot.MaxAttackSpeedPlayRate = Settings->MaxAttackSpeedPlayRate;
+    CachedPressureSnapshot.ProbabilitySoftCap = Settings->ProbabilitySoftCap;
+    CachedPressureSnapshot.MaxDodgeChance = Settings->MaxDodgeChance;
+    CachedPressureSnapshot.MaxArmorMitigation = Settings->MaxArmorMitigation;
+    CachedPressureSnapshot.bValid = true;
+    return Computed;
+}
+
+double UMythicAbilitySystemComponent::GetCachedEffectivePressure(
+    const UObject *WorldContext, const AActor *Actor) const {
+    GetCachedAuthorityPressureSnapshot(WorldContext, Actor);
+    return CachedPressureSnapshot.EffectivePressure;
+}
+
+void UMythicAbilitySystemComponent::InvalidatePressureSnapshot() const {
+    CachedPressureSnapshot.bValid = false;
+}
+
+void UMythicAbilitySystemComponent::NotifyAttributeChangedForPressure(
+    const FGameplayAttribute &Attribute) const {
+    if (!CachedPressureSnapshot.bValid) {
+        return;
+    }
+    if (Attribute == UMythicAttributeSet_Life::GetHealthAttribute()
+        || Attribute == UMythicAttributeSet_Life::GetDamageAttribute()
+        || Attribute == UMythicAttributeSet_Life::GetHealingAttribute()
+        || Attribute == UMythicAttributeSet_Life::GetEncounterStrainAttribute()
+        || Attribute == UMythicAttributeSet_Defense::GetShieldAttribute()
+        || Attribute == UMythicAttributeSet_Utility::GetCurrentStaminaAttribute()
+        || Attribute == UMythicAttributeSet_Survival::GetNourishmentAttribute()
+        || Attribute == UMythicAttributeSet_Survival::GetHydrationAttribute()
+        || Attribute == UMythicAttributeSet_Survival::GetWarmthAttribute()
+        || Attribute == UMythicAttributeSet_Survival::GetWetnessAttribute()
+        || UMythicAttributeSet_Defense::GetBuildupAttributes().Contains(Attribute)) {
+        return;
+    }
+    CachedPressureSnapshot.bValid = false;
 }
 
 const TArray<UMythicAttributeSet *> &UMythicAbilitySystemComponent::GetAttributeSets() const {

@@ -242,6 +242,25 @@ FGameplayTag ResolveRunePresentationTag(const FMythicGameplayEffectContext *Myth
     }
     return FGameplayTag();
 }
+void BuildDamageEventPayload(const FGameplayEffectModCallbackData &Data, AActor *Instigator, AActor *Target,
+                             const FGameplayTag EventTag, const float Magnitude, FGameplayEventData &OutPayload) {
+    OutPayload.EventTag = EventTag;
+    OutPayload.Instigator = Instigator;
+    OutPayload.Target = Target;
+    OutPayload.OptionalObject = Data.EffectSpec.Def;
+    OutPayload.ContextHandle = Data.EffectSpec.GetContext();
+    if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(OutPayload.ContextHandle);
+        Context && Context->ActionGroupId.IsValid()) {
+        OutPayload.InstigatorTags = Context->ActionFacets;
+        OutPayload.InstigatorTags.AddTag(GAS_ABILITY_TYPE_SKILL);
+    }
+    else {
+        OutPayload.InstigatorTags = *Data.EffectSpec.CapturedSourceTags.GetAggregatedTags();
+    }
+    UMythicAttributeSet_Life::AppendHitTags(Data.EffectSpec.GetContext(), OutPayload.InstigatorTags);
+    OutPayload.TargetTags = *Data.EffectSpec.CapturedTargetTags.GetAggregatedTags();
+    OutPayload.EventMagnitude = Magnitude;
+}
 }
 
 void UMythicAttributeSet_Life::SendEventToInstigator(const FGameplayEffectModCallbackData &Data, AActor *Instigator, UAbilitySystemComponent *InstigatorASC,
@@ -249,17 +268,8 @@ void UMythicAttributeSet_Life::SendEventToInstigator(const FGameplayEffectModCal
                                                      const FMythicTerminalKill *TerminalKill) {
     if (InstigatorASC && OwnerASC) {
         FGameplayEventData Payload;
-        Payload.EventTag = EventTag;
-        Payload.Instigator = Instigator;
-        Payload.Target = TerminalKill ? TerminalKill->Victim.Get() : OwnerASC->GetAvatarActor();
-        Payload.OptionalObject = Data.EffectSpec.Def;
-        Payload.ContextHandle = Data.EffectSpec.GetContext();
-        if (const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Payload.ContextHandle); Context && Context->ActionGroupId.IsValid()) {
-            Payload.InstigatorTags=Context->ActionFacets; Payload.InstigatorTags.AddTag(GAS_ABILITY_TYPE_SKILL);
-        } else Payload.InstigatorTags = *Data.EffectSpec.CapturedSourceTags.GetAggregatedTags();
-        AppendHitTags(Data.EffectSpec.GetContext(), Payload.InstigatorTags);
-        Payload.TargetTags = *Data.EffectSpec.CapturedTargetTags.GetAggregatedTags();
-        Payload.EventMagnitude = Magnitude;
+        BuildDamageEventPayload(Data, Instigator, TerminalKill ? TerminalKill->Victim.Get() : OwnerASC->GetAvatarActor(),
+                                EventTag, Magnitude, Payload);
         if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Payload.ContextHandle); TerminalKill && Context) {
             TGuardValue<const FMythicTerminalKill *> KillScope(Context->TerminalKill, TerminalKill);
             TGuardValue<const FGameplayEventData *> EventScope(Context->TerminalKillEvent, &Payload);
@@ -274,17 +284,7 @@ void UMythicAttributeSet_Life::SendEventToOwner(const FGameplayEffectModCallback
                                                 FGameplayTag EventTag, float Magnitude) {
     if (OwnerASC) {
         FGameplayEventData Payload;
-        Payload.EventTag = EventTag;
-        Payload.Instigator = Instigator;
-        Payload.Target = Instigator;
-        Payload.OptionalObject = Data.EffectSpec.Def;
-        Payload.ContextHandle = Data.EffectSpec.GetContext();
-        if (const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Payload.ContextHandle); Context && Context->ActionGroupId.IsValid()) {
-            Payload.InstigatorTags=Context->ActionFacets; Payload.InstigatorTags.AddTag(GAS_ABILITY_TYPE_SKILL);
-        } else Payload.InstigatorTags = *Data.EffectSpec.CapturedSourceTags.GetAggregatedTags();
-        AppendHitTags(Data.EffectSpec.GetContext(), Payload.InstigatorTags);
-        Payload.TargetTags = *Data.EffectSpec.CapturedTargetTags.GetAggregatedTags();
-        Payload.EventMagnitude = Magnitude;
+        BuildDamageEventPayload(Data, Instigator, Instigator, EventTag, Magnitude, Payload);
         OwnerASC->HandleGameplayEvent(EventTag, &Payload);
     }
 }
@@ -445,10 +445,17 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                 RouteResolvedCombatText(ShieldText, InstigatorASC, ASC);
             }
 
-            if (bDirectExternalHit) {
-                SendEventToInstigator(Data, Instigator, InstigatorASC, ASC, GAS_EVENT_DMG_DELIVERED, TotalDealt);
+            if (ASC) {
+                FGameplayEventData HitEventPayload;
+                BuildDamageEventPayload(Data, Instigator, ASC->GetAvatarActor(), GAS_EVENT_DMG_DELIVERED, TotalDealt,
+                                        HitEventPayload);
+                if (bDirectExternalHit && InstigatorASC) {
+                    InstigatorASC->HandleGameplayEvent(GAS_EVENT_DMG_DELIVERED, &HitEventPayload);
+                }
+                HitEventPayload.EventTag = GAS_EVENT_DMG_RECEIVED;
+                HitEventPayload.Target = Instigator;
+                ASC->HandleGameplayEvent(GAS_EVENT_DMG_RECEIVED, &HitEventPayload);
             }
-            SendEventToOwner(Data, ASC, Instigator, GAS_EVENT_DMG_RECEIVED, TotalDealt);
 
             if (bAuthoritative && (!bDirectHealth || bExternal)) {
                 if (IsValid(Life) && ASC->GetAvatarActor() == Victim) Life->MarkInCombat();

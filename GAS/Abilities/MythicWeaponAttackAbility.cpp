@@ -55,6 +55,39 @@ struct FWeaponAttackMontageInstanceKey {
     }
 };
 
+struct FWeaponAttackClassCacheEntry {
+    bool bHasForbiddenHook = false;
+    FName ForbiddenHookName = NAME_None;
+    bool bUsesDefaultTargetFilter = false;
+};
+
+TMap<TWeakObjectPtr<const UClass>, FWeaponAttackClassCacheEntry> &
+WeaponAttackClassCache() {
+    static TMap<TWeakObjectPtr<const UClass>, FWeaponAttackClassCacheEntry> Cache;
+    return Cache;
+}
+
+const FWeaponAttackClassCacheEntry *FindOrBuildWeaponAttackClassCacheEntry(
+    const UClass *AbilityClass,
+    FWeaponAttackClassCacheEntry &StackFallback,
+    void (*ComputeFn)(const UClass *, bool &, FName &, bool &)) {
+    if (!AbilityClass || !AbilityClass->IsChildOf(UMythicWeaponAttackAbility::StaticClass())) {
+        return nullptr;
+    }
+    if (!IsInGameThread()) {
+        ComputeFn(AbilityClass, StackFallback.bHasForbiddenHook, StackFallback.ForbiddenHookName,
+                  StackFallback.bUsesDefaultTargetFilter);
+        return &StackFallback;
+    }
+    TMap<TWeakObjectPtr<const UClass>, FWeaponAttackClassCacheEntry> &Cache = WeaponAttackClassCache();
+    if (const FWeaponAttackClassCacheEntry *Found = Cache.Find(AbilityClass)) {
+        return Found;
+    }
+    FWeaponAttackClassCacheEntry Built;
+    ComputeFn(AbilityClass, Built.bHasForbiddenHook, Built.ForbiddenHookName, Built.bUsesDefaultTargetFilter);
+    return &Cache.Add(AbilityClass, Built);
+}
+
 TMap<FWeaponAttackMontageInstanceKey,
      TWeakObjectPtr<UMythicWeaponAttackAbility>> &
 WeaponAttackMontageRegistry() {
@@ -295,6 +328,7 @@ void UMythicWeaponAttackAbility::PostLoad() {
     // Blueprint class-default serialization can otherwise restore unsafe inherited GAS policy overrides after the
     // native constructor has run. Packaged content therefore receives the same sealed policy as fresh instances.
     ApplyCanonicalExecutionPolicy();
+    InvalidateClassValidationCache(GetClass());
 }
 
 bool UMythicWeaponAttackAbility::IsCanonicalWeaponAttackConfiguration(
@@ -336,14 +370,16 @@ bool UMythicWeaponAttackAbility::IsCanonicalWeaponAttackConfiguration(
     return true;
 }
 
-bool UMythicWeaponAttackAbility::HasForbiddenBlueprintHookOverride(
-    const UClass *AbilityClass, FName *OutFunctionName) {
-    if (OutFunctionName) {
-        *OutFunctionName = NAME_None;
-    }
-    if (!AbilityClass
-        || !AbilityClass->IsChildOf(UMythicWeaponAttackAbility::StaticClass())) {
-        return false;
+void UMythicWeaponAttackAbility::ComputeClassValidationUncached(
+    const UClass *AbilityClass,
+    bool &OutHasForbiddenHook,
+    FName &OutForbiddenHookName,
+    bool &OutUsesDefaultTargetFilter) {
+    OutHasForbiddenHook = false;
+    OutForbiddenHookName = NAME_None;
+    OutUsesDefaultTargetFilter = false;
+    if (!AbilityClass || !AbilityClass->IsChildOf(UMythicWeaponAttackAbility::StaticClass())) {
+        return;
     }
 
     struct FForbiddenBlueprintHook {
@@ -351,16 +387,13 @@ bool UMythicWeaponAttackAbility::HasForbiddenBlueprintHookOverride(
         const UClass *DeclaringClass;
     };
     static const FForbiddenBlueprintHook ForbiddenHooks[] = {
-        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility,
-                                   K2_ShouldAbilityRespondToEvent),
+        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, K2_ShouldAbilityRespondToEvent),
          UGameplayAbility::StaticClass()},
-        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility,
-                                   K2_CanActivateAbility),
+        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, K2_CanActivateAbility),
          UGameplayAbility::StaticClass()},
         {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, K2_ActivateAbility),
          UGameplayAbility::StaticClass()},
-        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility,
-                                   K2_ActivateAbilityFromEvent),
+        {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, K2_ActivateAbilityFromEvent),
          UGameplayAbility::StaticClass()},
         {GET_FUNCTION_NAME_CHECKED(UGameplayAbility, K2_CommitExecute),
          UGameplayAbility::StaticClass()},
@@ -375,20 +408,65 @@ bool UMythicWeaponAttackAbility::HasForbiddenBlueprintHookOverride(
         {GET_FUNCTION_NAME_CHECKED(UMythicGameplayAbility, K2_OnAvatarSet),
          UMythicGameplayAbility::StaticClass()}};
     for (const FForbiddenBlueprintHook &Hook : ForbiddenHooks) {
-        const UFunction *Function =
-            AbilityClass->FindFunctionByName(Hook.FunctionName);
-        const UClass *FunctionOwner = Function
-            ? Function->GetOuterUClass()
-            : nullptr;
-        if (FunctionOwner
-            && FunctionOwner != Hook.DeclaringClass) {
-            if (OutFunctionName) {
-                *OutFunctionName = Hook.FunctionName;
-            }
-            return true;
+        const UFunction *Function = AbilityClass->FindFunctionByName(Hook.FunctionName);
+        const UClass *FunctionOwner = Function ? Function->GetOuterUClass() : nullptr;
+        if (FunctionOwner && FunctionOwner != Hook.DeclaringClass) {
+            OutHasForbiddenHook = true;
+            OutForbiddenHookName = Hook.FunctionName;
+            break;
         }
     }
-    return false;
+
+    const UClass *NativeAncestor = AbilityClass;
+    while (NativeAncestor && !NativeAncestor->HasAnyClassFlags(CLASS_Native)) {
+        NativeAncestor = NativeAncestor->GetSuperClass();
+    }
+    const UFunction *FilterFunction = AbilityClass->FindFunctionByName(
+        GET_FUNCTION_NAME_CHECKED(UMythicWeaponAttackAbility, FilterWeaponAttackTargets));
+    const UClass *FilterOwner = FilterFunction ? FilterFunction->GetOuterUClass() : nullptr;
+    OutUsesDefaultTargetFilter = NativeAncestor == UMythicWeaponAttackAbility::StaticClass()
+        && FilterOwner == UMythicWeaponAttackAbility::StaticClass();
+}
+
+bool UMythicWeaponAttackAbility::HasForbiddenBlueprintHookOverride(
+    const UClass *AbilityClass, FName *OutFunctionName) {
+    if (OutFunctionName) {
+        *OutFunctionName = NAME_None;
+    }
+    FWeaponAttackClassCacheEntry StackFallback;
+    const FWeaponAttackClassCacheEntry *Entry = FindOrBuildWeaponAttackClassCacheEntry(
+        AbilityClass, StackFallback, &UMythicWeaponAttackAbility::ComputeClassValidationUncached);
+    if (!Entry || !Entry->bHasForbiddenHook) {
+        return false;
+    }
+    if (OutFunctionName) {
+        *OutFunctionName = Entry->ForbiddenHookName;
+    }
+    return true;
+}
+
+bool UMythicWeaponAttackAbility::UsesDefaultWeaponAttackTargetFilter(const UClass *AbilityClass) {
+    FWeaponAttackClassCacheEntry StackFallback;
+    const FWeaponAttackClassCacheEntry *Entry = FindOrBuildWeaponAttackClassCacheEntry(
+        AbilityClass, StackFallback, &UMythicWeaponAttackAbility::ComputeClassValidationUncached);
+    return Entry && Entry->bUsesDefaultTargetFilter;
+}
+
+void UMythicWeaponAttackAbility::InvalidateClassValidationCache(const UClass *AbilityClass) {
+    if (!IsInGameThread()) {
+        return;
+    }
+    TMap<TWeakObjectPtr<const UClass>, FWeaponAttackClassCacheEntry> &Cache = WeaponAttackClassCache();
+    if (!AbilityClass) {
+        Cache.Reset();
+        return;
+    }
+    for (auto It = Cache.CreateIterator(); It; ++It) {
+        const UClass *Cached = It.Key().Get();
+        if (!Cached || Cached->IsChildOf(AbilityClass)) {
+            It.RemoveCurrent();
+        }
+    }
 }
 
 bool UMythicWeaponAttackAbility::CommitAbility(
@@ -486,6 +564,7 @@ bool UMythicWeaponAttackAbility::ShouldAbilityRespondToEvent(
 void UMythicWeaponAttackAbility::OnGiveAbility(
     const FGameplayAbilityActorInfo *ActorInfo,
     const FGameplayAbilitySpec &Spec) {
+    InvalidateCachedContextTags();
     // The engine implementation establishes CurrentActorInfo and routes an existing avatar through this class's
     // final OnAvatarSet. Calling the Mythic override would add Blueprint grant behavior and an OnSpawn policy that
     // are deliberately outside the weapon-attack contract.
@@ -495,6 +574,7 @@ void UMythicWeaponAttackAbility::OnGiveAbility(
 void UMythicWeaponAttackAbility::OnRemoveAbility(
     const FGameplayAbilityActorInfo *ActorInfo,
     const FGameplayAbilitySpec &Spec) {
+    InvalidateCachedContextTags();
     // Charges and shared cooldown categories are sealed off, so the Mythic override has no native cleanup to retain.
     UGameplayAbility::OnRemoveAbility(ActorInfo, Spec);
 }
@@ -1205,6 +1285,11 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
         }
         Hits.Add(Contact);
     }
+    else if (UsesDefaultWeaponAttackTargetFilter(GetClass())) {
+        ResolveCanonicalEventHits(HitEvent, Hits);
+        FilterTargetHitsForSourceDomain(Hits, ActiveSourceDomain, GetAvatarActorFromActorInfo());
+        NormalizeUniqueTargetHits(Hits, GetAvatarActorFromActorInfo(), ActiveSourceDomain);
+    }
     else {
         TArray<FHitResult> CanonicalHits;
         ResolveCanonicalEventHits(HitEvent, CanonicalHits);
@@ -1215,6 +1300,19 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
                                          GetAvatarActorFromActorInfo(), ActiveSourceDomain);
     }
     if (Hits.IsEmpty()) {
+        return;
+    }
+
+    bool bHasResourceHit = false;
+    for (const FHitResult &Hit : Hits) {
+        if (Cast<UMythicResourceISM>(Hit.GetComponent())) {
+            bHasResourceHit = true;
+            break;
+        }
+    }
+    if (!bHasResourceHit) {
+        ApplyDamageContainerNative(MythicWeaponDamage::MakeDamageContainer(),
+                                   Hits, TArray<AActor *>(), -1, true);
         return;
     }
 
@@ -1337,6 +1435,7 @@ void UMythicWeaponAttackAbility::EndAbility(
 #if WITH_EDITOR
 EDataValidationResult UMythicWeaponAttackAbility::IsDataValid(
     FDataValidationContext &Context) const {
+    InvalidateClassValidationCache(GetClass());
     EDataValidationResult Result = Super::IsDataValid(Context);
     FText Error;
     if (!IsCanonicalWeaponAttackConfiguration(&Error)) {
@@ -1380,5 +1479,6 @@ void UMythicWeaponAttackAbility::PostEditChangeProperty(
     FPropertyChangedEvent &PropertyChangedEvent) {
     Super::PostEditChangeProperty(PropertyChangedEvent);
     ApplyCanonicalExecutionPolicy();
+    InvalidateClassValidationCache(GetClass());
 }
 #endif

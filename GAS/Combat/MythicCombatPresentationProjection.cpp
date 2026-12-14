@@ -6,6 +6,7 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -48,43 +49,6 @@ bool IsCombatCapable(const AActor *Actor,
         && ReadCombatAttribute(
             AbilitySystem,
             UMythicAttributeSet_Offense::GetDamagePerHitAttribute()) > 0.0f;
-}
-
-float ResolveBasicAttacksPerSecond(
-    const UAbilitySystemComponent *AbilitySystem,
-    const UMythicCombatSettings *Settings) {
-    const float Fallback = Settings
-        && FMath::IsFinite(Settings->CombatRatingFallbackAttacksPerSecond)
-        ? FMath::Clamp(Settings->CombatRatingFallbackAttacksPerSecond,
-                       0.01f, 20.0f)
-        : 1.0f;
-    if (!AbilitySystem) {
-        return Fallback;
-    }
-
-    float BestCanonicalWeaponCadence = 0.0f;
-    for (const FGameplayAbilitySpec &Spec :
-         AbilitySystem->GetActivatableAbilities()) {
-        if (!Cast<UMythicWeaponAttackAbility>(Spec.Ability)) {
-            continue;
-        }
-        const UAttackFragment *AttackFragment =
-            Cast<UAttackFragment>(Spec.SourceObject.Get());
-        if (!AttackFragment
-            || UMythicWeaponAttackAbility::ResolveAttackSourceDomain(
-                   AttackFragment) != EMythicAttackSourceDomain::Weapon) {
-            continue;
-        }
-        const float CycleSeconds =
-            AttackFragment->GetRuntimeNominalAttackCycleDuration();
-        if (FMath::IsFinite(CycleSeconds)
-            && CycleSeconds > UE_SMALL_NUMBER) {
-            BestCanonicalWeaponCadence = FMath::Max(
-                BestCanonicalWeaponCadence, 1.0f / CycleSeconds);
-        }
-    }
-    return BestCanonicalWeaponCadence > 0.0f
-        ? BestCanonicalWeaponCadence : Fallback;
 }
 }
 
@@ -142,6 +106,17 @@ FMythicCombatPressureSnapshot
 FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(
     const UObject *WorldContext, const AActor *Actor,
     const UAbilitySystemComponent *AbilitySystem) {
+    if (const UMythicAbilitySystemComponent *MythicASC =
+            Cast<UMythicAbilitySystemComponent>(AbilitySystem)) {
+        return MythicASC->GetCachedAuthorityPressureSnapshot(WorldContext, Actor);
+    }
+    return BuildAuthorityPressureSnapshotUncached(WorldContext, Actor, AbilitySystem);
+}
+
+FMythicCombatPressureSnapshot
+FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshotUncached(
+    const UObject *WorldContext, const AActor *Actor,
+    const UAbilitySystemComponent *AbilitySystem) {
     FMythicCombatPressureSnapshot Snapshot;
     Snapshot.bCombatCapable = IsCombatCapable(Actor, AbilitySystem);
     if (!AbilitySystem) {
@@ -153,9 +128,11 @@ FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(
         AbilitySystem,
         UMythicAttributeSet_Offense::GetDamagePerHitAttribute());
     FGameplayTagContainer WeaponTypeTags;
+    float BestCanonicalWeaponCadence = 0.0f;
+    const bool bHasActiveWeapon = MythicCombat::ResolveActiveWeaponTypeTags(
+        AbilitySystem, WeaponTypeTags, &BestCanonicalWeaponCadence);
     const bool bCanProjectWeaponDamage = Cast<AMythicNPCCharacter>(Actor)
-        || MythicCombat::ResolveActiveWeaponTypeTags(
-            AbilitySystem, WeaponTypeTags);
+        || bHasActiveWeapon;
     FMythicWeaponDamageProjection WeaponDamage;
     if (bCanProjectWeaponDamage
         && MythicCombat::ResolveWeaponDamageProjection(
@@ -175,26 +152,29 @@ FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(
     // swing the player actually gets.
     const float PlayRate = UMythicGameplayAbility::ComputeAttackSpeedPlayRate(
         AttackSpeedBonus,
-        Settings ? Settings->MinAttackSpeedPlayRate : 0.80f,
-        Settings ? Settings->MaxAttackSpeedPlayRate : 0.0f);
-    Snapshot.AttacksPerSecond =
-        ResolveBasicAttacksPerSecond(AbilitySystem, Settings) * PlayRate;
+        Settings->MinAttackSpeedPlayRate,
+        Settings->MaxAttackSpeedPlayRate);
+    const float FallbackAttacksPerSecond = FMath::IsFinite(Settings->CombatRatingFallbackAttacksPerSecond)
+        ? FMath::Clamp(Settings->CombatRatingFallbackAttacksPerSecond, 0.01f, 20.0f)
+        : 1.0f;
+    const float BaseAttacksPerSecond = BestCanonicalWeaponCadence > 0.0f
+        ? BestCanonicalWeaponCadence
+        : FallbackAttacksPerSecond;
+    Snapshot.AttacksPerSecond = BaseAttacksPerSecond * PlayRate;
     const float RawCriticalHitChance = ReadCombatAttribute(
         AbilitySystem,
         UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute());
-    Snapshot.CriticalHitChance = Settings
-        ? MythicCombat::DiminishProbability(
-              RawCriticalHitChance, Settings->ProbabilitySoftCap)
-        : FMath::Clamp(RawCriticalHitChance, 0.0f, 1.0f);
+    Snapshot.CriticalHitChance = MythicCombat::DiminishProbability(
+        RawCriticalHitChance, Settings->ProbabilitySoftCap);
     const float RawCriticalMultiplier = ReadCombatAttribute(
         AbilitySystem,
         UMythicAttributeSet_Offense::GetCriticalHitDamageAttribute(), 1.0f);
-    Snapshot.CriticalDamageMultiplier = Settings
-        ? FMath::Max(1.0f, FMythicStatDiminishingRules::ApplyToBonus(
-              Settings->StatDiminishing,
-              UMythicAttributeSet_Offense::GetCriticalHitDamageAttribute(),
-              RawCriticalMultiplier))
-        : FMath::Max(1.0f, RawCriticalMultiplier);
+    Snapshot.CriticalDamageMultiplier = FMath::Max(
+        1.0f,
+        FMythicStatDiminishingRules::ApplyToBonus(
+            Settings->StatDiminishing,
+            UMythicAttributeSet_Offense::GetCriticalHitDamageAttribute(),
+            RawCriticalMultiplier));
     Snapshot.OutgoingDamageMultiplier = FMath::Max(
         0.0f, ReadCombatAttribute(
             AbilitySystem,
@@ -211,14 +191,11 @@ FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(
             WorldContext, ReadCombatAttribute(
                 AbilitySystem,
                 UMythicAttributeSet_Defense::GetArmorAttribute()));
-    Snapshot.DodgeChance = ReadCombatAttribute(
-        AbilitySystem,
-        UMythicAttributeSet_Defense::GetDodgeChanceAttribute());
-    if (Settings) {
-        Snapshot.DodgeChance = FMath::Clamp(
-            Snapshot.DodgeChance, 0.0f,
-            FMath::Clamp(Settings->MaxDodgeChance, 0.0f, 0.95f));
-    }
+    Snapshot.DodgeChance = FMath::Clamp(
+        ReadCombatAttribute(
+            AbilitySystem,
+            UMythicAttributeSet_Defense::GetDodgeChanceAttribute()),
+        0.0f, FMath::Max(0.0f, Settings->MaxDodgeChance));
     return Snapshot;
 }
 

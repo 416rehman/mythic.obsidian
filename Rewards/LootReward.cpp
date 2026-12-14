@@ -69,7 +69,7 @@ bool ULootReward::Give(FRewardContext &Context) const {
         PlayerLevel = 1;
     }
 
-    UE_LOG(Myth, Warning, TEXT("LootReward::Give - Current Player Level: %d"), PlayerLevel);
+    UE_LOG(Myth, Verbose, TEXT("LootReward::Give - Current Player Level: %d"), PlayerLevel);
 
     const UMythicDeveloperSettings *DropSettings = GetDefault<UMythicDeveloperSettings>();
     const float GlobalDropMult = DropSettings ? FMath::Max(0.0f, DropSettings->DropRateMultiplier) : 1.0f;

@@ -68,6 +68,8 @@ struct MYTHIC_API FCompiledAffixTierProgression {
 struct MYTHIC_API FCompiledAffixDefinition {
     FMythicAffixDefinitionHandle Definition;
     FPrimaryAssetId DefinitionId;
+    /** Pre-encoded canonical DefinitionId bytes reused across roll substreams (content hashes exclude this field). */
+    TArray<uint8> CanonicalDefinitionIdBytes;
     FGameplayTag AffixTag;
     int32 Revision = 1;
     int32 PresentationRevision = 1;
@@ -161,6 +163,8 @@ struct MYTHIC_API FCompiledAffixPolicy {
 /** Immutable generation closure for one concrete profile asset. */
 struct MYTHIC_API FCompiledAffixProfile {
     FPrimaryAssetId ProfileId;
+    /** Pre-encoded canonical ProfileId bytes reused across roll substreams (content hashes exclude this field). */
+    TArray<uint8> CanonicalProfileIdBytes;
     int32 ProfileRevision = 1;
     FCompiledAffixPolicy Policy;
     TArray<FCompiledAffixGrant> GuaranteedGrants;

@@ -14,6 +14,7 @@
 
 #include "GAS/Abilities/MythicGA_Triggered.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
@@ -346,28 +347,35 @@ void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVect
         return;
     }
 
-    TArray<FHitResult> Found;
-    FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicSkillShape), false, Owner);
-    World->SweepMultiByChannel(Found, Origin, Origin, FQuat::Identity, ECC_Pawn,
-                               FCollisionShape::MakeSphere(Scaled.Radius), Params);
+    FMythicCombatQueryFilter Filter;
+    Filter.SourceActor = Owner;
+    Filter.SourceEntityId = UMythicCombatRelationshipLibrary::ResolveEntityId(Owner);
+    Filter.HarmScopeAbility = this;
+    Filter.ObjectQueryParams = FCollisionObjectQueryParams(ECC_Pawn);
+    Filter.bIncludeMassEntities = true;
+    Filter.bIncludeActors = true;
+    Filter.bExcludeSource = true;
+    Filter.bExcludeDead = true;
+    Filter.bFilterByHarm = true;
+
+    TArray<FMythicCombatQueryHit> Found;
+    FMythicCombatQueryResolver::QuerySphere(*World, Origin, Scaled.Radius, Filter, Found);
 
     TSet<const AActor *> Seen;
     TArray<FHitResult> Candidates;
     TArray<FVector> Points;
-    for (const FHitResult &Hit : Found) {
-        const AActor *Victim = Hit.GetActor();
+    Candidates.Reserve(Found.Num());
+    Points.Reserve(Found.Num());
+    for (const FMythicCombatQueryHit &QueryHit : Found) {
+        const AActor *Victim = QueryHit.Actor.Get();
         if (!Victim || Victim == Owner || Seen.Contains(Victim)) {
             continue;
         }
         if (!UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Victim)) {
             continue;
         }
-        // The same rule the damage execution applies, so a skill cannot reach what a hit would be refused.
-        if (!FMythicHarmScope::Admit(*this, Owner, Victim)) {
-            continue;
-        }
         Seen.Add(Victim);
-        Candidates.Add(Hit);
+        Candidates.Add(QueryHit.ToHitResult());
         Points.Add(Victim->GetActorLocation());
     }
 

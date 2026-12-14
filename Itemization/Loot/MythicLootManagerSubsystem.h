@@ -70,6 +70,7 @@ private:
     TArray<TWeakObjectPtr<AMythicWorldItem>> LiveWorldItems;
 
     TMap<TWeakObjectPtr<APlayerController>, TWeakObjectPtr<USoundBase>> LastDismantleSounds;
+    uint32 DismantleSoundSequence = 0;
     FTimerHandle WorldItemFXTimer;
 
     void EnforceWorldItemBudget();

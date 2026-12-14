@@ -56,10 +56,12 @@ MYTHIC_API bool ResolveWeaponTypeTags(
 /**
  * Resolves the single active canonical weapon source owned by an ASC and returns its live item-type tags. Missing or
  * ambiguous weapon grants fail closed instead of guessing which class bonus should be displayed.
+ * When OutBestCanonicalWeaponCadence is provided, also reports the fastest active weapon cadence in attacks/sec.
  */
 MYTHIC_API bool ResolveActiveWeaponTypeTags(
     const UAbilitySystemComponent *AbilitySystem,
-    FGameplayTagContainer &OutWeaponTypeTags);
+    FGameplayTagContainer &OutWeaponTypeTags,
+    float *OutBestCanonicalWeaponCadence = nullptr);
 
 /** Builds the complete character-effective white-hit projection from one live ASC and its active weapon source. */
 MYTHIC_API bool BuildWeaponDamageProjection(

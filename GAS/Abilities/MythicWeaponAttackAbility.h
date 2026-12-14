@@ -50,6 +50,12 @@ public:
     static bool HasForbiddenBlueprintHookOverride(
         const UClass *AbilityClass, FName *OutFunctionName = nullptr);
 
+    /** Returns true when AbilityClass inherits the native default FilterWeaponAttackTargets without overrides. */
+    static bool UsesDefaultWeaponAttackTargetFilter(const UClass *AbilityClass);
+
+    /** Clears cached Blueprint-hook / target-filter reflection results (or all entries when AbilityClass is null). */
+    static void InvalidateClassValidationCache(const UClass *AbilityClass = nullptr);
+
     /** Claims the first impact occurrence and rejects every later occurrence from the same selected section. */
     static bool TryConsumeHitEvent(bool &bInOutConsumed);
 
@@ -246,6 +252,11 @@ protected:
         const TArray<FHitResult> &CanonicalHits) const;
 
 private:
+    static void ComputeClassValidationUncached(
+        const UClass *AbilityClass,
+        bool &OutHasForbiddenHook,
+        FName &OutForbiddenHookName,
+        bool &OutUsesDefaultTargetFilter);
     void ApplyCanonicalExecutionPolicy();
     const UAttackFragment *ResolveAttackFragment(
         const FGameplayAbilitySpecHandle Handle,

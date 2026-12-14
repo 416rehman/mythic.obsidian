@@ -113,6 +113,11 @@ struct MYTHIC_API FMythicCombatPresentationProjectionRules {
         const UObject *WorldContext, const AActor *Actor,
         const UAbilitySystemComponent *AbilitySystem);
 
+    /** Uncached snapshot evaluation used when no Mythic ASC owns the target or after cache invalidation. */
+    static FMythicCombatPressureSnapshot BuildAuthorityPressureSnapshotUncached(
+        const UObject *WorldContext, const AActor *Actor,
+        const UAbilitySystemComponent *AbilitySystem);
+
     /** Samples the authority combat level for an exact actor; disclosure remains a separate caller permission. */
     static int32 ResolveAuthorityCombatLevel(
         const AActor *Actor, const UAbilitySystemComponent *AbilitySystem);

@@ -5,12 +5,22 @@
 #include "AI/MythicTags_AI.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AbilitySystemComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
+#include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
+#include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicCombatSettings.h"
 #include "UObject/UnrealType.h"
@@ -510,6 +520,118 @@ bool FMythicCombatPresentationDeactivationRevocationTest::RunTest(
              Combat->FindCurrentCombatPresentation(Subject));
     TestEqual(TEXT("no stale combat rows survive pool return"),
               Combat->GetActiveCombatPresentationCount(), 0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicPressureSnapshotCacheInvalidationTest,
+    "Mythic.Combat.PressureSnapshot.CacheAndInvalidation",
+    EAutomationTestFlags_ApplicationContextMask
+        | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
+    const FString & /*Parameters*/) {
+    if (!TestNotNull(TEXT("engine is available"), GEngine)) {
+        return false;
+    }
+
+    UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
+    GameInstance->InitializeStandalone();
+    ON_SCOPE_EXIT {
+        GameInstance->Shutdown();
+    };
+    UWorld *World = GameInstance->GetWorld();
+    AActor *Combatant = World ? World->SpawnActor<AActor>() : nullptr;
+    UMythicAbilitySystemComponent *ASC = Combatant
+        ? NewObject<UMythicAbilitySystemComponent>(Combatant)
+        : nullptr;
+    if (!World || !Combatant || !ASC) {
+        AddError(TEXT("pressure cache fixture failed to allocate"));
+        return false;
+    }
+
+    Combatant->AddInstanceComponent(ASC);
+    ASC->RegisterComponent();
+    ASC->InitAbilityActorInfo(Combatant, Combatant);
+    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Combatant));
+    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Combatant));
+    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Combatant));
+    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Utility>(Combatant));
+    ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Survival>(Combatant));
+
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 500.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 500.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 40.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 100.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 100.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(), 100.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), 100.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetMaxNourishmentAttribute(), 100.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetNourishmentAttribute(), 100.0f);
+
+    TestFalse(TEXT("pressure cache starts cold before first query"),
+              ASC->IsPressureSnapshotCacheValid());
+
+    auto AssertMatchesUncached = [&](const TCHAR *Label) {
+        const FMythicCombatPressureSnapshot Cached =
+            FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(World, Combatant, ASC);
+        const FMythicCombatPressureSnapshot Uncached =
+            FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshotUncached(World, Combatant, ASC);
+        TestTrue(*FString::Printf(TEXT("%s populates pressure cache"), Label),
+                 ASC->IsPressureSnapshotCacheValid());
+        TestEqual(*FString::Printf(TEXT("%s bCombatCapable parity"), Label),
+                  Cached.bCombatCapable, Uncached.bCombatCapable);
+        TestEqual(*FString::Printf(TEXT("%s AttacksPerSecond parity"), Label),
+                  Cached.AttacksPerSecond, Uncached.AttacksPerSecond);
+        TestEqual(*FString::Printf(TEXT("%s MaximumHealth parity"), Label),
+                  Cached.MaximumHealth, Uncached.MaximumHealth);
+        TestEqual(*FString::Printf(TEXT("%s MaximumShield parity"), Label),
+                  Cached.MaximumShield, Uncached.MaximumShield);
+        TestEqual(*FString::Printf(TEXT("%s DodgeChance parity"), Label),
+                  Cached.DodgeChance, Uncached.DodgeChance);
+        TestEqual(*FString::Printf(TEXT("%s ArmorMitigationFraction parity"), Label),
+                  Cached.ArmorMitigationFraction, Uncached.ArmorMitigationFraction);
+        TestEqual(*FString::Printf(TEXT("%s EffectivePressure parity"), Label),
+                  ASC->GetCachedEffectivePressure(World, Combatant),
+                  FMythicCombatPresentationProjectionRules::ComputeEffectivePressure(Uncached));
+    };
+
+    AssertMatchesUncached(TEXT("initial populate"));
+
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), 250.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 25.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCurrentStaminaAttribute(), 40.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetEncounterStrainAttribute(), 0.4f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetNourishmentAttribute(), 60.0f);
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetBurnBuildupAttribute(), 15.0f);
+    TestTrue(TEXT("volatile vital and buildup updates preserve the pressure cache"),
+             ASC->IsPressureSnapshotCacheValid());
+
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 900.0f);
+    TestFalse(TEXT("MaxHealth change invalidates the pressure cache"),
+              ASC->IsPressureSnapshotCacheValid());
+    AssertMatchesUncached(TEXT("after MaxHealth change"));
+
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 95.0f);
+    TestFalse(TEXT("DamagePerHit change invalidates the pressure cache"),
+              ASC->IsPressureSnapshotCacheValid());
+    AssertMatchesUncached(TEXT("after DamagePerHit change"));
+
+    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.25f);
+    TestFalse(TEXT("DodgeChance change invalidates the pressure cache"),
+              ASC->IsPressureSnapshotCacheValid());
+    AssertMatchesUncached(TEXT("after DodgeChance change"));
+
+    const FGameplayAbilitySpecHandle AbilityHandle = ASC->GiveAbility(
+        FGameplayAbilitySpec(UMythicGameplayAbility::StaticClass(), 1, INDEX_NONE, Combatant));
+    TestFalse(TEXT("granting an ability invalidates the pressure cache"),
+              ASC->IsPressureSnapshotCacheValid());
+    AssertMatchesUncached(TEXT("after GiveAbility"));
+
+    ASC->ClearAbility(AbilityHandle);
+    TestFalse(TEXT("clearing an ability invalidates the pressure cache"),
+              ASC->IsPressureSnapshotCacheValid());
+    AssertMatchesUncached(TEXT("after ClearAbility"));
     return true;
 }
 

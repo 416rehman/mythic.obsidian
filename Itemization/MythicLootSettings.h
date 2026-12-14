@@ -45,6 +45,14 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
     TSoftObjectPtr<UMaterialInterface> WorldItemFocusOverlayMaterial;
 
+    /** Linear volume multiplier range played on item dismantle feedback sounds, ordered positive interval. Raise both bounds for louder dismantle feedback or narrow them for consistent audio output. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
+    FFloatInterval DismantleSoundVolume = FFloatInterval(0.66f, 0.73f);
+
+    /** Pitch multiplier range played on item dismantle feedback sounds, ordered positive interval. Widen the band for more variation between dismantles or set both bounds equal for uniform pitch. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
+    FFloatInterval DismantleSoundPitch = FFloatInterval(0.85f, 0.95f);
+
     /** Sets how much carried gold a player risks by region danger and how long the party can recover it.
      * Raise the stake for more risk or lengthen the window to make recovery easier. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Death Stake")

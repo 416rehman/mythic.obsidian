@@ -67,7 +67,7 @@ bool UMythicGA_AbilityWindow::CheckTargetIncarnation(AActor* Actor,bool bRetain)
     if (!Presentation) return true;
     const auto Instance=Presentation->GetPresentationInstance(); if (!Instance.IsValid()) return false;
     if (!bRetain) return true;
-    if (RetainedActors.Num()>=256) return false;
+    if (RetainedActors.Num()>=GetDefault<UMythicCombatSettings>()->AbilityQueries.MaxRetainedActors) return false;
     FRetainedActor Record; Record.Presentation=Presentation; Record.Instance=Instance;
     auto* Mutable=const_cast<UMythicGA_AbilityWindow*>(this);
     Record.Deactivated=Presentation->OnPresentationDeactivated.AddWeakLambda(Mutable,[Mutable,Target=TWeakObjectPtr<AActor>(Actor)](UMythicEntityPresentationComponent&,const FMythicEntityPresentationInstance&) {
@@ -78,6 +78,7 @@ bool UMythicGA_AbilityWindow::CheckTargetIncarnation(AActor* Actor,bool bRetain)
     RetainedActors.Add(Actor,Record); return true;
 }
 void UMythicGA_AbilityWindow::ResolveSnapshot() {
+    InvalidateCachedContextTags();
     Numbers.Reset(); Parameters.Reset(); ActionProfiles.Reset(); ActionGroups.Reset(); ActionSources.Reset(); Flags.Reset(); Classification.Reset();
     const auto* Definition=GetSkillDefinition(); const auto* Skills=GetSkillComponent();
     if (!Definition || !Skills) return;
@@ -353,14 +354,15 @@ bool UMythicGA_AbilityWindow::TrySpendAbilityBudget(FName Key,int32 Count) {
     *Remaining-=Count; return true;
 }
 bool UMythicGA_AbilityWindow::TryVisitAbilityTarget(FName Key,AActor* Target,int32 Maximum) {
-    if (!IsWindowAuthority() || Key.IsNone() || (Visited.Num()>=16 && !Visited.Contains(Key))) return false;
+    const auto &Bounds = GetDefault<UMythicCombatSettings>()->AbilityQueries;
+    if (!IsWindowAuthority() || Key.IsNone() || (Visited.Num()>=Bounds.MaxVisitedKeys && !Visited.Contains(Key))) return false;
     const bool bTerminalVisit = CurrentTerminalKill && CurrentTerminalKill->IsSameVictim(Target);
     if (!bTerminalVisit && !CheckTargetIncarnation(Target)) return false;
     const FRetainedActor* Retained = RetainedActors.Find(Target);
     const FVisitedTarget Visit{Target, bTerminalVisit ? CurrentTerminalKill->Instance
         : Retained ? Retained->Instance : FMythicEntityPresentationInstance()};
     auto& Set=Visited.FindOrAdd(Key);
-    if (Set.Contains(Visit) || Set.Num()>=FMath::Clamp(Maximum,1,32)) return false;
+    if (Set.Contains(Visit) || Set.Num()>=FMath::Clamp(Maximum,1,FMath::Max(1,Bounds.MaxTargets))) return false;
     Set.Add(Visit); return true;
 }
 void UMythicGA_AbilityWindow::ClearAbilityVisitedSet(FName Key) { if (IsWindowAuthority()) Visited.Remove(Key); }
