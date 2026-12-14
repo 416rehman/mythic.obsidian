@@ -1477,4 +1477,71 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     TestEqual(TEXT("a repeated possession cannot duplicate the group"), After.Statuses.Num(), 1);
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCombatTagDeadlineTest, "Mythic.Population.Handoff.CombatTagDeadline",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCombatTagDeadlineTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Living = Fixture.Living;
+    if (!TestNotNull(TEXT("clock and living world exist"), Clock) || !Living) return false;
+
+    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Other = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    auto *Target = Fixture.Acquire(Fighter);
+    if (!Target || !Living->ActivateEmbodiedActor(Fighter, Target)) return false;
+
+    auto *Life = UMythicLifeComponent::FindHealthComponent(Target);
+    auto *ASC = Target->GetAbilitySystemComponent();
+    if (!TestTrue(TEXT("embodied body has life component and ASC"), Life && ASC && Life->CombatTagDuration > 0.f)) {
+        return false;
+    }
+
+    const double Duration = static_cast<double>(Life->CombatTagDuration);
+    Life->MarkInCombat();
+    TestTrue(TEXT("MarkInCombat sets GAS.State.InCombat"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+
+    Clock->SetPaused(true);
+    const double PausedStart = Clock->GetWorldTime();
+    Clock->Restore(PausedStart + Duration + 1.0, true);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    TestTrue(TEXT("paused Clock keeps GAS.State.InCombat active"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+
+    Clock->SetPaused(false);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    TestFalse(TEXT("unpausing past the Clock deadline clears GAS.State.InCombat"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+
+    Clock->SetPaused(true);
+    const double T0 = Clock->GetWorldTime();
+    Life->MarkInCombat();
+    TestTrue(TEXT("re-entering combat restores GAS.State.InCombat"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+
+    if (!TestTrue(TEXT("fighter releases back to pool"), Living->ReleaseEmbodiedActor(Fighter, Target))) return false;
+    TestFalse(TEXT("pool release clears GAS.State.InCombat immediately"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+
+    const double T1 = T0 + Duration * 0.5;
+    Clock->Restore(T1, true);
+    auto *Borrower = Fixture.Acquire(Other);
+    if (!TestTrue(TEXT("pool reuses the same body for the matching archetype"),
+                  Borrower == Target && Living->ActivateEmbodiedActor(Other, Borrower))) {
+        return false;
+    }
+    auto *BorrowerLife = UMythicLifeComponent::FindHealthComponent(Borrower);
+    if (!TestNotNull(TEXT("reused body keeps its life component"), BorrowerLife)) return false;
+    BorrowerLife->MarkInCombat();
+    TestTrue(TEXT("new occupant enters combat cleanly"), ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+
+    Clock->Restore(T0 + Duration + 0.5, false);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    TestTrue(TEXT("previous occupant's cancelled deadline cannot clear the borrower's combat state"),
+             ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+
+    Clock->Restore(T1 + Duration + 0.5, false);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    TestFalse(TEXT("borrower leaves combat once its own Clock deadline elapses"),
+              ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT));
+    return true;
+}
 #endif

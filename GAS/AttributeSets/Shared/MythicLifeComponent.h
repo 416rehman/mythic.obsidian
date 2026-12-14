@@ -444,7 +444,7 @@ protected:
 
     float BaseWalkSpeed = 0.0f;
 
-    FTimerHandle CombatTagTimerHandle;
+    uint64 CombatTagDeadlineHandle = 0;
 
     bool bIsDowned = false;
     FTimerHandle BleedOutTimerHandle;

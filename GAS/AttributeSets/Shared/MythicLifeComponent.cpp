@@ -47,6 +47,7 @@
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/MythicGameplayEffectContext.h"
+#include "World/Clock/MythicClockSubsystem.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "Tests/Combat/MythicCombatAttribution.h"
@@ -201,6 +202,7 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
 
     UnbindEncumbranceInventoryDelegates();
 
+    UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
     if (GetWorld()) {
         GetWorld()->GetTimerManager().ClearTimer(BleedOutTimerHandle);
         GetWorld()->GetTimerManager().ClearTimer(MovementSampleTimerHandle);
@@ -597,6 +599,7 @@ void UMythicLifeComponent::CommitDeathState(AActor *Owner) {
 
     bIsDowned = false;
     CancelReviveChannel();
+    ClearInCombat();
 
     if (ACharacter *Char = Cast<ACharacter>(Owner)) {
         if (UCharacterMovementComponent *Move = Char->GetCharacterMovement()) {
@@ -1178,16 +1181,19 @@ void UMythicLifeComponent::MarkInCombat() {
     if (!AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_INCOMBAT)) {
         SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_INCOMBAT, true);
     }
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().SetTimer(CombatTagTimerHandle, this, &UMythicLifeComponent::ClearInCombat,
-                                          FMath::Max(CombatTagDuration, 0.1f), false);
+    UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
+    const double Duration = static_cast<double>(CombatTagDuration);
+    if (Duration > 0.0) {
+        if (UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr) {
+            CombatTagDeadlineHandle = Clock->ScheduleAt(
+                Clock->GetWorldTime() + Duration,
+                FSimpleDelegate::CreateUObject(this, &ThisClass::ClearInCombat));
+        }
     }
 }
 
 void UMythicLifeComponent::ClearInCombat() {
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(CombatTagTimerHandle);
-    }
+    UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
     if (AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
         SetReplicatedStateTag(AbilitySystemComponent, GAS_STATE_INCOMBAT, false);
     }
