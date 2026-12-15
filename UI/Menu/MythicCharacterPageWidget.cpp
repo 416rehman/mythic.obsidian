@@ -49,6 +49,7 @@
 #include "Itemization/Inventory/ViewModels/ItemSlotVM.h"
 #include "Itemization/Inventory/MythicInventoryActionTypes.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/InventoryProfile.h"
@@ -71,6 +72,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Input/MythicControlsComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "UObject/UObjectIterator.h"
@@ -1501,6 +1503,11 @@ void UMythicCharacterPageWidget::RefreshInventoryActionBar() {
                 bRelevant = true;
                 bEnabled = ActiveTargetSlotIndex != INDEX_NONE && !bPending;
             }
+            else if (Item->GetFragment<UPlaceableFragment>()) {
+                Label = NSLOCTEXT("MythicInventory", "PlaceAction", "Place");
+                bRelevant = true;
+                bEnabled = bCanMove && !bPending;
+            }
             else if (Inventory && Inventory->CanUseItemInSlot(SlotVM->GetAbsoluteIndex())) {
                 Label = NSLOCTEXT("MythicInventory", "UseAction", "Use");
                 bRelevant = true;
@@ -1605,6 +1612,13 @@ void UMythicCharacterPageWidget::HandlePrimaryInventoryAction() {
         Target = Target ? Target : &Targets[0];
         StickyEquipmentTargetKeys.Add(Item->GetItemDefinition()->ItemType, Target->Key);
         SubmitMoveToSlot(Target->SlotIndex);
+        return;
+    }
+    if (Item->GetFragment<UPlaceableFragment>()) {
+        auto* Player = Cast<AMythicPlayerController>(GetOwningPlayer());
+        if (!Player || !Player->ControlsComponent->BeginPlacement(*Inventory, SlotVM->GetAbsoluteIndex())) {
+            SetFeedback(NSLOCTEXT("MythicInventory", "CannotPlace", "You cannot place this item here."), true);
+        }
         return;
     }
     if (Inventory->CanUseItemInSlot(SlotVM->GetAbsoluteIndex())) {

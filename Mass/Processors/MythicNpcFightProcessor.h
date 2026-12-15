@@ -16,7 +16,7 @@ private:
     struct FContender {
         FMassEntityHandle Entity;
         double DistanceSquared;
-        int32 Player;
+        int32 Target;
         bool bStriking;
         bool bReserved;
         bool bRecent;
@@ -28,6 +28,7 @@ private:
     virtual void Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) override;
 
     FMassEntityQuery Agents;
+    FMassEntityQuery Livestock;
     TArray<FContender> Contenders;
     double LastDecision = -1.;
 };

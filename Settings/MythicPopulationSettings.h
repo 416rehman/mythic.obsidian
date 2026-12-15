@@ -14,6 +14,8 @@ class UAnimSequenceTransformProviderData;
 class UDataTable;
 class UMaterialInterface;
 class UMassEntityConfigAsset;
+class UMythicContextActionDefinition;
+class UMythicEntityIdentityDefinition;
 class USkeletalMesh;
 
 USTRUCT(BlueprintType)
@@ -746,6 +748,46 @@ public:
     /** Replicated activity, swing, flinch, stagger, and death layer playback configuration for species Mass viewer rows. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
     FMythicMassRowEventTuning SpeciesRowEvents;
+
+    /** Grazing radius measured forward from the gate. Match the authored footprint. Allow room for the largest animal and a route to the centre. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Husbandry", meta = (ClampMin = "1", Units = "cm"))
+    float PenRadius = 0.f;
+
+    /** Ground checks in centimetres from the gate, forward and right. Include each fence post and the pasture centre. Extra samples catch smaller ledges and cost one trace each. */
+    UPROPERTY(Config, EditAnywhere, Category = "Husbandry")
+    TArray<FVector2D> PenSupports;
+
+    /** Vertical ground allowance above and below the gate. Keep it within the buried length of a fence post. */
+    UPROPERTY(Config, EditAnywhere, Category = "Husbandry", meta = (ClampMin = "1", Units = "cm"))
+    float PenGroundTolerance = 0.f;
+
+    /** Maximum stock per paddock. Leave room for each species to turn and for newborns to arrive. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Husbandry", meta = (ClampMin = "1"))
+    int32 PenCapacity = 0;
+
+    /** Gate label and instanced mesh. The public identity contains no keeper or production data. */
+    UPROPERTY(Config, EditAnywhere, Category = "Husbandry")
+    TSoftObjectPtr<UMythicEntityIdentityDefinition> PenIdentity;
+
+    /** Interaction height at the gate in centimetres. Place the prompt over the painted board. */
+    UPROPERTY(Config, EditAnywhere, Category = "Husbandry", meta = (ClampMin = "0", Units = "cm"))
+    uint16 GateHeight = 0;
+
+    /** Accept a stock item when there is a free place. */
+    UPROPERTY(Config, EditAnywhere, Category = "Husbandry")
+    TSoftObjectPtr<UMythicContextActionDefinition> StockAction;
+
+    /** Add one feed serving to the least-fed member. */
+    UPROPERTY(Config, EditAnywhere, Category = "Husbandry")
+    TSoftObjectPtr<UMythicContextActionDefinition> FeedAction;
+
+    /** Breed a pair of the same kind. Both must still be fed. */
+    UPROPERTY(Config, EditAnywhere, Category = "Husbandry")
+    TSoftObjectPtr<UMythicContextActionDefinition> BreedAction;
+
+    /** Collect the stored produce that fits in the keeper’s inventory. */
+    UPROPERTY(Config, EditAnywhere, Category = "Husbandry")
+    TSoftObjectPtr<UMythicContextActionDefinition> CollectAction;
 
     /** Default mount actor class spawned by whistle-summon when no player roster override is set. Unset disables live mount actor spawning while keeping roster state. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Mounts")

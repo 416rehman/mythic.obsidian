@@ -146,7 +146,9 @@ int32 AMythicStorageContainer::ServerStock() {
                 UE_LOG(Myth, Warning, TEXT("%s cannot stock item type %s"), *GetName(), *Def->ItemType.ToString());
                 continue;
             }
-            UMythicItemInstance *Item = LootManager->Create(Def, Roll.Quantity, nullptr, FMath::Max(1, StockItemLevel));
+            const int32 Missing = bRestockOnlyWhenEmpty ? Roll.Quantity : Roll.Quantity - Inventory->GetItemCount(Def);
+            if (Missing <= 0) continue;
+            UMythicItemInstance *Item = LootManager->Create(Def, Missing, nullptr, FMath::Max(1, StockItemLevel));
             if (!Item) {
                 continue;
             }

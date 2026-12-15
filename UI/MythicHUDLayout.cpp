@@ -462,6 +462,15 @@ void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
     }
 }
 
+void UMythicHUDLayout::PresentInteractionMenu(UMythicActivatableWidget *Menu) {
+    APlayerController *PC = Menu ? Menu->GetOwningPlayer() : nullptr;
+    UPrimaryGameLayout *Layout = PC ? UPrimaryGameLayout::GetPrimaryGameLayout(PC) : nullptr;
+    if (UCommonActivatableWidgetContainerBase *Layer = Layout ? Layout->GetLayerWidget(TAG_UI_LAYER_MENU) : nullptr) {
+        Menu->ConfigureMenuDismissAction();
+        Layer->AddWidgetInstance(*Menu);
+    }
+}
+
 void UMythicHUDLayout::HandleMenuAction() {
     if (UMythicMenuShell *Existing = ActiveMenuShell.Get(); Existing && Existing->IsActivated()) {
         Existing->DeactivateWidget();

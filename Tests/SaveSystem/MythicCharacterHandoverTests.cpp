@@ -293,6 +293,8 @@ bool FMythicCharacterQueuedSaveOutlivesPlayerTest::RunTest(const FString &Parame
         const UMythicSaveGame *OnDisk = FMythicSlotFrameFixture::Read(Slot);
         TestTrue(TEXT("the disk holds what the player had when it asked"),
                  OnDisk && OnDisk->CharacterData.CharacterName == TEXT("Queued Name"));
+        TestTrue(TEXT("saving a player without an inventory keeps the starting grant pending"),
+                 OnDisk && OnDisk->CharacterData.bStartingLoadoutPending && OnDisk->CharacterData.Inventories.IsEmpty());
     }));
     ADD_LATENT_AUTOMATION_COMMAND(FEndCharacterTest(Game, {Slot}));
     return true;

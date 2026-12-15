@@ -64,6 +64,7 @@ void UMythicControlsComponent::BeginPlay() {
     InitializeLocalInput();
 }
 void UMythicControlsComponent::EndPlay(const EEndPlayReason::Type Reason) {
+    Placement.Cancel();
     CancelHeldInput(); CloseWheel(false);
     if (UEnhancedInputComponent *Component = InteractionInputComponent.Get()) {
         Component->ClearBindingsForObject(this);
@@ -74,7 +75,7 @@ void UMythicControlsComponent::EndPlay(const EEndPlayReason::Type Reason) {
     if (UserSettings.IsValid() && MappingContext) UserSettings->UnregisterInputMappingContext(MappingContext);
     Super::EndPlay(Reason);
 }
-void UMythicControlsComponent::HandlePawnChanged(APawn*,APawn*) { CancelHeldInput(); CloseWheel(false); InitializeLocalInput(); }
+void UMythicControlsComponent::HandlePawnChanged(APawn*,APawn*) { Placement.Cancel(); CancelHeldInput(); CloseWheel(false); InitializeLocalInput(); }
 void UMythicControlsComponent::InitializeLocalInput() {
     auto* PC=Player(); if (!PC || !PC->IsLocalController() || !PC->GetLocalPlayer()) return;
     if (bInitialized) { BindInteractionInput(); return; }
@@ -212,6 +213,15 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
     if (Wheel && Wheel->HandlePageKey(Key)) { SuppressedKeys.Add(Key); return true; }
     const auto Control=ResolvePress(EffectiveBindings,Key,IsAbilityLayerHeld()); if (Control==EMythicControl::Count || Control==EMythicControl::Interact) return false;
     auto* PC=Player(); if (!PC) return false;
+    if (Placement.IsActive() && !IsMovement(Control)) {
+        const bool bConfirm = Control == EMythicControl::Primary;
+        if (bConfirm && !PC->IsGameplayAbilityInputBlocked()) Placement.Update(*PC, true);
+        else Placement.Cancel();
+        if (bConfirm || Control == EMythicControl::Secondary || Control == EMythicControl::SystemMenu) {
+            SuppressedKeys.Add(Key);
+            return true;
+        }
+    }
     if ((bCameraAdjustment || IsGameplayWheelOpen()) && (Control==EMythicControl::Jump || Control==EMythicControl::Dash)) {
         if (!CloseOverlayForTraversal(Key)) return true;
         // Continue into the ordinary physical-key owner below. Release only on the real edge.
@@ -396,9 +406,11 @@ void UMythicControlsComponent::AdvanceInput(float DeltaSeconds) {
     auto* PC=Player(); if (!PC) return;
     auto* ASC=AbilitySystem();
     if (!PC->GetPawn() || (ASC && (ASC->HasMatchingGameplayTag(GAS_STATE_DEAD) || ASC->HasMatchingGameplayTag(GAS_STATE_DOWNED)))) {
+        Placement.Cancel();
         if (!Presses.IsEmpty() || IsGameplayWheelOpen() || bCameraAdjustment || InteractionHoldSeconds > 0.0f) { CancelHeldInput(); CloseWheel(false); }
         return;
     }
+    if (Placement.IsActive()) Placement.Update(*PC);
     if (ASC && PC->HarvestFocusComponent) {
         const FGameplayAbilitySpecHandle Harvest = PC->HarvestFocusComponent->TakeAutoEquippedHarvestAttack(*ASC);
         if (Harvest.IsValid()) {
@@ -548,12 +560,25 @@ UMythicNameplateDirector *UMythicControlsComponent::GetNameplateDirector() const
     return LocalPlayer ? LocalPlayer->GetSubsystem<UMythicNameplateDirector>() : nullptr;
 }
 
+bool UMythicControlsComponent::BeginPlacement(UMythicInventoryComponent& From, int32 Slot) {
+    auto* PC = Player();
+    auto* Layout = PC ? PC->FindLocalHUDLayout() : nullptr;
+    if (!Layout || !Placement.Begin(*PC, From, Slot)) return false;
+    Layout->HandleMenuAction();
+    return true;
+}
+
 void UMythicControlsComponent::BeginInteraction(const FInputActionInstance &Instance) {
     const float ElapsedAtStart = Instance.GetElapsedTime();
     const float FirstFrameHoldSeconds = ElapsedAtStart - InteractionTapReleaseElapsedTime.Get(0.0f);
     CancelInteraction();
     AMythicPlayerController *PC = Player();
     if (!PC || bCancelingInput || PC->IsGameplayAbilityInputBlocked()) {
+        return;
+    }
+
+    if (Placement.IsActive()) {
+        Placement.Update(*PC, true);
         return;
     }
 

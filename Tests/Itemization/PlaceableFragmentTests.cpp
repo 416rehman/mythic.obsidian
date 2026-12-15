@@ -13,7 +13,6 @@
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
-#include "Itemization/Placeable/MythicPlacementModeComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerController.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -81,6 +80,11 @@ bool FMythicDeployedNavigationTest::RunTest(const FString &) {
         auto *Item = Cast<UItemDefinition>(Assets.GetPrimaryAssetPath(Id).TryLoad());
         const auto *Placeable = Item ? UItemDefinition::GetFragment<UPlaceableFragment>(Item) : nullptr;
         if (!Placeable) continue;
+        if (!TestTrue(*Id.ToString(), Placeable->HasDeployment())) return false;
+        if (Placeable->bLivestockPen) {
+            TestTrue(TEXT("An open paddock has no blocking actor"), Placeable->DeployedActorClass.IsNull());
+            continue;
+        }
         auto *Class = Cast<UClass>(Placeable->DeployedActorClass.ToSoftObjectPath().TryLoad());
         if (!TestNotNull(*Id.ToString(), Class)) return false;
         AActor *Deployed = World->SpawnActor<AActor>(Class, FTransform::Identity);
@@ -257,30 +261,6 @@ bool FPlaceableFragmentInstanceRulesTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("Surface past authored slope is too steep"),
               Fragment->EvaluatePlacement(MakeQuery(true, 0.4f, 100.0f, false)),
               EPlaceablePlacementResult::SurfaceTooSteep);
-
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FPlaceableSessionActionTest,
-    "Mythic.Itemization.Placement.SessionAction",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FPlaceableSessionActionTest::RunTest(const FString &Parameters) {
-    using EAct = EMythicPlacementAction;
-    auto Decide = &UMythicPlacementModeComponent::DecidePlacementAction;
-
-    TestEqual(TEXT("cancel exits (masks a valid confirm)"), Decide(true, true, true, true), EAct::Exit);
-
-    TestEqual(TEXT("source item gone exits"), Decide(false, false, true, true), EAct::Exit);
-
-    TestEqual(TEXT("valid confirm + stock → deploy"), Decide(false, true, true, true), EAct::Deploy);
-
-    TestEqual(TEXT("confirm on invalid spot → update ghost"), Decide(false, true, true, false), EAct::UpdateGhost);
-
-    TestEqual(TEXT("no confirm → update ghost"), Decide(false, true, false, true), EAct::UpdateGhost);
-
-    TestEqual(TEXT("cancel beats everything"), Decide(true, false, true, true), EAct::Exit);
 
     return true;
 }

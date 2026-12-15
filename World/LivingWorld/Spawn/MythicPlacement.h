@@ -68,7 +68,7 @@ namespace MythicPlacement {
     MYTHIC_API FVector ScatterOffset(uint32 Seed, float Radius);
     MYTHIC_API float GetPreparationDistance(const APawn& Pawn);
     MYTHIC_API EPlaceablePlacementResult FindDeployablePlacement(const UPlaceableFragment& Placeable, const APawn& Placer,
-        const FVector& AimOrigin, const FVector& AimDirection, FTransform& OutTransform, const AActor* PreviewActor = nullptr);
+        const FVector& AimOrigin, const FVector& AimDirection, FTransform& OutTransform);
     MYTHIC_API void RegisterDeployedFootprint(AActor& Structure);
     MYTHIC_API bool IsObserved(const UWorld* World, const FVector& CapsuleCenter, float CapsuleRadius,
                                float CapsuleHalfHeight, const AActor* IgnoredActor = nullptr, const FHasRenderedBody& HasRenderedBody = {});

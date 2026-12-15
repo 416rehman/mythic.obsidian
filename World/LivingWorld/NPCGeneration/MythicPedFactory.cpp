@@ -200,12 +200,13 @@ bool MythicPedFactory::Resolve(const UMythicLivingWorldSubsystem& Living, const 
     if (Request.Count != 1 || Request.AuthoredGuid.IsValid() || Request.NamedType.IsValid() || Request.Role.IsValid() || Request.Faction.IsValid()
         || Request.SourceFaction.IsValid() || !Request.Species.IsValid()
         || (Request.Purpose != EMythicPedPurpose::Ambient && Request.Purpose != EMythicPedPurpose::Ecology
-            && Request.Purpose != EMythicPedPurpose::Encounter && Request.Purpose != EMythicPedPurpose::Dispatch)) return false;
+            && Request.Purpose != EMythicPedPurpose::Pen && Request.Purpose != EMythicPedPurpose::Encounter && Request.Purpose != EMythicPedPurpose::Dispatch)) return false;
     const auto* Grid = Living.GetTerritoryGrid();
     const auto* Kind = Living.FindCreatureSpecies(Request.Species);
     if (!Kind || !Grid || !Grid->IsValidCoord(Request.Cell)) return false;
 
     const bool bDomestic = Kind->Habitat == EMythicCreatureHabitat::Domestic;
+    if (Request.Purpose == EMythicPedPurpose::Pen && !bDomestic) return false;
     const bool bFixed = bDomestic || Request.Purpose == EMythicPedPurpose::Ambient || Request.Purpose == EMythicPedPurpose::Dispatch;
     if (bFixed && Request.Location.ContainsNaN()) return false;
     if (!FMath::IsFinite(Request.LivestockRadius) || Request.LivestockRadius < 0.f
@@ -221,6 +222,7 @@ bool MythicPedFactory::Resolve(const UMythicLivingWorldSubsystem& Living, const 
     Out.Creature.DenCell = Request.Cell;
     if (bDomestic) {
         Out.Creature.LivestockRadius = Request.LivestockRadius;
+        Out.Creature.bPlayerOwned = Request.Purpose == EMythicPedPurpose::Pen;
     } else {
         Out.Creature.BaseAggression = Out.Creature.CurrentAggression = Kind->BaseAggression;
         Out.Creature.TerritorialRadius = Kind->DefaultTerritorialRadius;
@@ -234,8 +236,10 @@ bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
     auto* Registry = Living.GetPersistentNPCRegistry();
     if (!Registry || !Living.IsSystemActive() || !Resolve(Living, Request, Out)) return false;
     const bool bEncounter = Request.Purpose == EMythicPedPurpose::Dispatch || Request.Purpose == EMythicPedPurpose::Encounter;
-    return CreateGeneratedIdentity(*Registry, bEncounter ? EMythicEntityIdentityProvenance::Encounter : EMythicEntityIdentityProvenance::CreatureEcology,
-        Out.Identity, false, SeedForPed(Request.Seed, 0)) && CommitOrigin(Living, Out.Identity);
+    const auto Source = Out.Creature.bPlayerOwned ? EMythicEntityIdentityProvenance::Domestic :
+        bEncounter ? EMythicEntityIdentityProvenance::Encounter : EMythicEntityIdentityProvenance::CreatureEcology;
+    return CreateGeneratedIdentity(*Registry, Source, Out.Identity, false, SeedForPed(Request.Seed, 0))
+        && CommitOrigin(Living, Out.Identity);
 }
 
 FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FMythicPedSpawnRequest &Request) {

@@ -45,6 +45,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
@@ -892,7 +893,7 @@ void UMythicLivingWorldSubsystem::ParkEmbodiedActor(FMassEntityHandle Entity, AM
 bool UMythicLivingWorldSubsystem::IsRestorableSubject(const FMythicEntityId &Id) const {
     const auto *Record = PersistentNPCRegistry ? PersistentNPCRegistry->FindIdentityRecord(Id) : nullptr;
     if (!Record || Record->IsPermaDead()) return false;
-    if (PersistentNPCRegistry->FindResident(Id) || (DesignerSpawnerRegistry && DesignerSpawnerRegistry->Owns(Id))
+    if (PersistentNPCRegistry->FindResident(Id) || (DomesticPopulation && DomesticPopulation->Owns(Id))
         || Record->Provenance == EMythicEntityIdentityProvenance::AuthoredNPC) return true;
     const auto *Party = UWorld::GetSubsystem<UMythicPartySubsystem>(GetWorld());
     return Party && Party->ReferencesEntityIdentity(Id);
@@ -1475,7 +1476,7 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
     }
 
     if (PersistentNPCRegistry->FindResident(EntityId)
-        || (DesignerSpawnerRegistry && DesignerSpawnerRegistry->Owns(EntityId))
+        || (DomesticPopulation && DomesticPopulation->Owns(EntityId))
         || PersistentNPCRegistry->FindIdentityRecord(EntityId)->Provenance == EMythicEntityIdentityProvenance::AuthoredNPC
         || PersistentNPCRegistry->IsRetainedByLearnedDossier(EntityId) || IsLeaderOrShopOwner(EntityId)) {
         return EMythicEntityRetirementResult::RetainedByDurableReference;
@@ -1719,6 +1720,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
 
     DesignerSpawnerRegistry = NewObject<UMythicDesignerSpawnerRegistry>(this);
     DesignerSpawnerRegistry->Initialize(*this);
+    DomesticPopulation = NewObject<UMythicDomesticPopulation>(this);
+    DomesticPopulation->Initialize(*this);
 
     SocialGraph = NewObject<UMythicSocialGraph>(this);
     const auto *Knowledge = GetDefault<UMythicKnowledgeSettings>();
@@ -1929,6 +1932,7 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
             World->GetSubsystem<UMassEntitySubsystem>()) {
         FMassEntityManager &EntityManager =
             MassSubsystem->GetMutableEntityManager();
+        if (DomesticPopulation) DomesticPopulation->ReleaseSites(EntityManager);
         TSharedPtr<FMassEntityManager> EntityManagerView(
             &EntityManager, [](FMassEntityManager *) {});
         FMassEntityQuery IdentityQuery(EntityManagerView);
@@ -1972,6 +1976,7 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
         return true;
     }
     if (DesignerSpawnerRegistry && !DesignerSpawnerRegistry->Restore()) return false;
+    if (DomesticPopulation && !DomesticPopulation->Restore()) return false;
 
     // Keep offices and shops attached to people with a saved reconstruction source.
     TSet<FMythicEntityId> RestorableLogicalIdentities;
@@ -1982,7 +1987,7 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
             PersistentNPCRegistry->GetIdentityCount());
         for (const FMythicPersistentEntityIdentityRecord &Record :
              PersistentNPCRegistry->GetIdentityRecords()) {
-            if (PersistentNPCRegistry->FindResident(Record.EntityId) || (DesignerSpawnerRegistry && DesignerSpawnerRegistry->Owns(Record.EntityId))
+            if (PersistentNPCRegistry->FindResident(Record.EntityId) || (DomesticPopulation && DomesticPopulation->Owns(Record.EntityId))
                 || Record.Provenance == EMythicEntityIdentityProvenance::AuthoredNPC
                 || (Party && Party->ReferencesEntityIdentity(Record.EntityId))) {
                 RestorableLogicalIdentities.Add(Record.EntityId);
@@ -2062,6 +2067,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::Settlements, Living.SettlementRegistry.Get(), Settlements)
             && Visit(EId::Party, World->GetSubsystem<UMythicPartySubsystem>(), Party)
             && Visit(EId::Placements, Living.DesignerSpawnerRegistry.Get(), Placements)
+            && Visit(EId::Domestic, Living.DomesticPopulation.Get(), Domestic)
             && Visit(EId::PlayerEconomy, &PlayerEconomy, PlayerEconomy)
             && Visit(EId::Conditions, &Conditions, Conditions);
     }
@@ -2089,7 +2095,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     }
 
     bool ValidateReferences() {
-        if (!Identity.IsValid()) return false;
+        if (!Identity.IsValid() || !Living.DomesticPopulation->Prepare(Domestic, *Identity.Get(), Epoch.WorldTime)) return false;
         for (const auto &Balance : PlayerEconomy.Balances) {
             // A later conquest can allocate an unused index. Only the saved faction owns this balance.
             const auto Index = Balance.Faction.Index;
@@ -2105,7 +2111,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             if (Row.Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter) continue;
             const auto *SubjectRecord = Identity->FindIdentityRecord(Row.Subject);
             if (!SubjectRecord || SubjectRecord->IsPermaDead()
-                || (!Identity->FindResident(Row.Subject) && !Placements.ByEntity.Contains(Row.Subject)
+                || (!Identity->FindResident(Row.Subject) && !Domestic.Subjects.Contains(Row.Subject)
                     && !Companions.Contains(Row.Subject) && SubjectRecord->Provenance != EMythicEntityIdentityProvenance::AuthoredNPC)) return false;
         }
         for (const auto &Entry : Placements.ByEntity) {
@@ -2268,6 +2274,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicSettlementRegistry::FCheckpoint Settlements;
     UMythicPartySubsystem::FCheckpoint Party;
     UMythicDesignerSpawnerRegistry::FCheckpoint Placements;
+    UMythicDomesticPopulation::FCheckpoint Domestic;
     const UMythicLivingWorldSubsystem &Living;
     const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;

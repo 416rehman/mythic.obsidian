@@ -7,8 +7,8 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Farming_Stage_Withered, "Farming.Stage.Wither
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Item_Seed, "Item.Seed", "Root tag for plantable seed items (leaves e.g. Item.Seed.Wheat)");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Item_Fertilizer, "Item.Fertilizer", "Root tag for fertilizer items (leaves e.g. Item.Fertilizer.Compost / .Bonemeal) — applied by the plot tend verb");
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Item_Livestock, "Item.Livestock", "Root tag for livestock items (leaves e.g. Item.Livestock.Chicken) — vendor-bought starter stock consumed by the animal pen");
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Item_Feed, "Item.Feed", "Root tag for animal feed items (leaves e.g. Item.Feed.Grain) — consumed by the pen feed verb; def-level quality tag drives produce tier");
+
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Item_Feed, "Itemization.Type.Farming.Feed", "A serving of livestock feed. Its quality contributes to produce quality.");
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Crop_Type, "Crop.Type", "Root tag for crop identity (leaves e.g. Crop.Type.Wheat) — pollination-diversity honey counts distinct leaves");
 

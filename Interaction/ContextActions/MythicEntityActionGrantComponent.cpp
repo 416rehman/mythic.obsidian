@@ -10,6 +10,8 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMythicContextActions, Log, All);
@@ -556,7 +558,14 @@ UObject *UMythicEntityActionGrantComponent::ResolveSubjectOwner(
     }
     const auto *Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
     FMythicEntityId Id;
-    if (!Views || !Views->Resolve(Subject).IsSet() || !Registry->ResolveAuthorityEntity(Subject, Id)) return nullptr;
+    if (!Views || !Registry->ResolveAuthorityEntity(Subject, Id)) return nullptr;
+    const auto Entity = Views->Resolve(Subject);
+    if (!Entity.IsSet()) return nullptr;
+    if (Id.GetDomain() == EMythicEntityDomain::Runtime) {
+        auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto* Population = Living ? Living->GetDomesticPopulation() : nullptr;
+        if (Population && Population->Presentation(Id) == Entity) return Population;
+    }
     return World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
 }
 

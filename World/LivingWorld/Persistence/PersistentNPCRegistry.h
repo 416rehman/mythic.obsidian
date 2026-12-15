@@ -24,6 +24,7 @@ enum class EMythicEntityIdentityProvenance : uint8 {
     Invalid = 0,
     Encounter,
     CreatureEcology,
+    Domestic,
     SettlementPopulation,
     DynamicGroup,
     TerritoryPatrol,
@@ -133,7 +134,7 @@ class MYTHIC_API UMythicPersistentNPCRegistry : public UObject {
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 7;
+    static constexpr int32 SaveVersion = 8;
 
     /** Allocates and records a fresh canonical LivingWorld identity; invalid provenance fails closed. */
     FMythicEntityId AllocateEntityIdentity(

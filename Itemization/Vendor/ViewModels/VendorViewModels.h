@@ -45,12 +45,14 @@ class MYTHIC_API UVendorStockLineVM : public UMVVMViewModelBase {
     /** The vendor stock slot this line came from — pass straight to ServerVendorBuy. */
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     int32 SlotIndex = INDEX_NONE;
-    /** "All (44)" for the whole-stack button. */
+    /** Whole-stack price, including the merchant\’s rounding. */
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     FText BuyAllLabel;
     /** False for a single item, so the row can hide a stack button that would do nothing different. */
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     bool BuyHasStack = false;
+    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
+    bool CanBuyAll = false;
 
 public:
     void SetStockIcon(UTexture2D *In);
@@ -75,6 +77,8 @@ public:
     int32 GetSlotIndex() const { return SlotIndex; }
     void SetBuyAllLabel(FText In);
     FText GetBuyAllLabel() const { return BuyAllLabel; }
+    void SetCanBuyAll(bool In);
+    bool GetCanBuyAll() const { return CanBuyAll; }
     void SetBuyHasStack(bool In);
     bool GetBuyHasStack() const { return BuyHasStack; }
 
@@ -120,11 +124,13 @@ class MYTHIC_API UVendorSellLineVM : public UMVVMViewModelBase {
     bool Sellable = false;
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     FLinearColor SellRarityColor = FLinearColor::White;
-    /** "All (44)" for the whole-stack button. Without it a stack of 44 wood is 44 clicks. */
+    /** Whole-stack price, including the merchant\’s rounding. */
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     FText SellAllLabel;
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     bool SellHasStack = false;
+    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
+    bool CanSellAll = false;
 
 public:
     void SetSellIcon(UTexture2D *In);
@@ -141,6 +147,8 @@ public:
     FLinearColor GetSellRarityColor() const { return SellRarityColor; }
     void SetSellAllLabel(FText In);
     FText GetSellAllLabel() const { return SellAllLabel; }
+    void SetCanSellAll(bool In);
+    bool GetCanSellAll() const { return CanSellAll; }
     void SetSellHasStack(bool In);
     bool GetSellHasStack() const { return SellHasStack; }
 
@@ -226,9 +234,9 @@ public:
     void SetStockEmpty(bool In);
     bool GetStockEmpty() const { return StockEmpty; }
     void SetStockLines(TArray<TObjectPtr<UVendorStockLineVM>> In);
-    TArray<TObjectPtr<UVendorStockLineVM>> GetStockLines() const { return StockLines; }
+    const TArray<TObjectPtr<UVendorStockLineVM>> &GetStockLines() const { return StockLines; }
     void SetSellLines(TArray<TObjectPtr<UVendorSellLineVM>> In);
-    TArray<TObjectPtr<UVendorSellLineVM>> GetSellLines() const { return SellLines; }
+    const TArray<TObjectPtr<UVendorSellLineVM>> &GetSellLines() const { return SellLines; }
     void SetSellEmpty(bool In);
     bool GetSellEmpty() const { return SellEmpty; }
 

@@ -28,6 +28,7 @@
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
 #include "World/Harvesting/MythicHarvestReceiptLedgerComponent.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/MythicLootSettings.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
@@ -586,10 +587,23 @@ void UMythicSaveGameSubsystem::StartCharacterLoadWhenReady(const FString &SafeSl
 
 void UMythicSaveGameSubsystem::StartCharacterLoad(const FString &SafeSlotName) {
     PendingCharacterLoads.FindChecked(SafeSlotName).bReading = true;
-    FAsyncLoadGameFromSlotDelegate LoadedDelegate;
-    LoadedDelegate.BindUObject(this, &UMythicSaveGameSubsystem::HandleAsyncLoadFinished);
-
-    ReadSlotAsync(SafeSlotName, LoadedDelegate);
+    // The starter weapon needs the active affix rules even when login beats item prewarming.
+    auto* Registry = GetGameInstance()->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
+    if (!Registry) {
+        FinishCharacterLoad(SafeSlotName, EMythicCharacterLoadResult::Failed);
+        return;
+    }
+    Registry->RequestActiveRulesetAsync(FOnMythicItemizationDataReady::CreateWeakLambda(this,
+        [this, SafeSlotName](bool bReady) {
+            const auto* Pending = PendingCharacterLoads.Find(SafeSlotName);
+            if (bShuttingDown || !Pending) return;
+            if (!bReady || !Pending->TargetActor.IsValid()) {
+                FinishCharacterLoad(SafeSlotName, EMythicCharacterLoadResult::Failed);
+                return;
+            }
+            ReadSlotAsync(SafeSlotName, FAsyncLoadGameFromSlotDelegate::CreateUObject(
+                this, &UMythicSaveGameSubsystem::HandleAsyncLoadFinished));
+        }));
 }
 
 void UMythicSaveGameSubsystem::FinishCharacterLoad(const FString &SlotName, const EMythicCharacterLoadResult Result) {
@@ -777,8 +791,18 @@ void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, 
         return;
     }
 
+    // Commit the actual stacks and the receipt together before anyone can sell or transfer a first-login item.
+    auto *Player = FSerializedCharacterData::ResolveCharacterPlayer(TargetActor);
+    if (SaveObj->CharacterData.bStartingLoadoutPending && Player && Player->GetEquipmentInventory()) {
+        if (!SaveObj->CharacterData.CaptureInventories(Player) ||
+            SaveObj->CharacterData.Inventories.IsEmpty() || !WriteSlot(*SaveObj, SlotName)) {
+            FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
+            return;
+        }
+    }
+
     // Character grants, gear and identity must exist before GAS can resume this world's stamped gauges and effects.
-    if (auto *Player = FSerializedCharacterData::ResolveCharacterPlayer(TargetActor)) {
+    if (Player) {
         auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Player->GetWorld());
         if (Living && !Living->RestorePlayerCondition(*Player)) {
             FinishCharacterLoad(SlotName, EMythicCharacterLoadResult::Failed);
@@ -789,9 +813,7 @@ void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, 
     // Persistence readiness below can ask for a durable save of this character straight away.
     CharacterSlotClaims.EndLoad(SlotName, true);
 
-    if (AMythicPlayerState *MythPS = FSerializedCharacterData::ResolveCharacterPlayer(TargetActor)) {
-        MythPS->SetPersistentCharacterId(SlotName);
-    }
+    if (Player) Player->SetPersistentCharacterId(SlotName);
     if (ActiveHarvestOutbox
         && !ActiveHarvestOutbox->ObserveDurableCharacterReceiptSnapshot(
             SlotName, SaveObj->CharacterData.HarvestReceiptLedger,
@@ -1684,6 +1706,7 @@ UMythicSaveGame *UMythicSaveGameSubsystem::MakeNewCharacter(const FString &SafeS
         NewSave->SaveSlotName = SafeSlotName;
         NewSave->CreationTime = OutCharacter.LastPlayed;
         NewSave->CharacterData.CharacterID = SafeSlotName;
+        NewSave->CharacterData.bStartingLoadoutPending = true;
         NewSave->CharacterData.CharacterName = OutCharacter.DisplayName;
         NewSave->CharacterData.DataVersion = CurrentCharacterSaveVersion;
         do {

@@ -58,6 +58,9 @@ class MYTHIC_API UMythicHUDLayout : public UMythicActivatableWidget {
 public:
     UMythicHUDLayout(const FObjectInitializer &ObjectInitializer);
 
+    /** Push a station or trader screen after its owning player and inventory have been assigned. */
+    UFUNCTION(BlueprintCallable, Category = "Mythic|Interaction")
+    static void PresentInteractionMenu(UMythicActivatableWidget *Menu);
 
     void NativeOnInitialized() override;
     virtual void NativeDestruct() override;

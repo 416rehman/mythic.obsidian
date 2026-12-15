@@ -15,6 +15,9 @@
 #define LOCTEXT_NAMESPACE "MythicLootSettings"
 
 void UMythicLootSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {
+    for (const auto &Entry : StartingLoadout) {
+        if (!Entry.Definition.IsNull()) OutPaths.Add(Entry.Definition.ToSoftObjectPath());
+    }
     if (!DefaultItemInputAbility.IsNull()) OutPaths.Add(DefaultItemInputAbility.ToSoftObjectPath());
     if (!ActiveItemizationRuleset.IsNull()) OutPaths.Add(ActiveItemizationRuleset.ToSoftObjectPath());
     if (!CurrencyItemDefinition.IsNull()) OutPaths.Add(CurrencyItemDefinition.ToSoftObjectPath());
@@ -23,6 +26,7 @@ void UMythicLootSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths
     if (!WorldItemDismantleAction.IsNull()) OutPaths.Add(WorldItemDismantleAction.ToSoftObjectPath());
     if (!IsRunningDedicatedServer()) {
         if (!PromptWidgetClass.IsNull()) OutPaths.Add(PromptWidgetClass.ToSoftObjectPath());
+        if (!BlockedPlacementMaterial.IsNull()) OutPaths.Add(BlockedPlacementMaterial.ToSoftObjectPath());
         if (!WorldItemFocusOverlayMaterial.IsNull()) OutPaths.Add(WorldItemFocusOverlayMaterial.ToSoftObjectPath());
     }
 }
@@ -218,6 +222,12 @@ EDataValidationResult UMythicLootSettings::IsDataValid(FDataValidationContext &C
     const EDataValidationResult ParentResult = Super::IsDataValid(Context);
     TArray<FText> Errors;
     ValidateHarvest(Errors);
+    for (const auto &Entry : StartingLoadout) {
+        const auto *Item = Entry.Definition.LoadSynchronous();
+        if (!Item || Entry.Quantity <= 0 || Entry.Quantity > Item->StackSizeMax) {
+            Errors.Add(LOCTEXT("BadLoadout", "Every starting item must resolve and fit in one stack."));
+        }
+    }
     for (const FText &Error : Errors) {
         Context.AddError(Error);
     }

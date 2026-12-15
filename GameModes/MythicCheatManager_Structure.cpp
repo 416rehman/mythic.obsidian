@@ -43,7 +43,7 @@ void UMythicCheatManager::MythSpawnStructure(const FString &ItemId) {
 
         auto *Definition = Cast<UItemDefinition>(DefinitionPath.ResolveObject());
         const auto *Placeable = Definition ? UItemDefinition::GetFragment<UPlaceableFragment>(Definition) : nullptr;
-        if (!Placeable || Placeable->DeployedActorClass.IsNull()) {
+        if (!Placeable || !Placeable->HasDeployment()) {
             UE_LOG(Myth, Warning, TEXT(">>> Item '%s' does not define a placeable structure"), *Name);
             return;
         }
@@ -58,7 +58,7 @@ void UMythicCheatManager::MythSpawnStructure(const FString &ItemId) {
             }
 
             auto *DeployedClass = Cast<UClass>(ClassPath.ResolveObject());
-            if (!DeployedClass) {
+            if (!DeployedClass && !ClassPath.IsNull()) {
                 UE_LOG(Myth, Warning, TEXT(">>> Could not load the deployed actor for '%s'"), *Name);
                 return;
             }
@@ -76,12 +76,16 @@ void UMythicCheatManager::MythSpawnStructure(const FString &ItemId) {
                 return;
             }
 
+            if (Fragment->bLivestockPen) {
+                if (Owner->DeployPen(Transform)) UE_LOG(Myth, Display, TEXT(">>> Placed %s at %s"), *Name, *Transform.GetLocation().ToCompactString());
+                return;
+            }
             if (const AActor *Deployed = Owner->SpawnDeployedPlaceable(DeployedClass, Transform)) {
                 UE_LOG(Myth, Warning, TEXT(">>> Deployed %s at %s"), *Name, *Deployed->GetActorLocation().ToCompactString());
             }
         };
 
-        if (Placeable->DeployedActorClass.IsValid()) {
+        if (Placeable->bLivestockPen || Placeable->DeployedActorClass.IsValid()) {
             Spawn();
         } else {
             UAssetManager::GetStreamableManager().RequestAsyncLoad(ClassPath, FStreamableDelegate::CreateLambda(MoveTemp(Spawn)));

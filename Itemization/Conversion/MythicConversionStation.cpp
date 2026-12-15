@@ -30,26 +30,6 @@ AMythicConversionStation::AMythicConversionStation() {
     StationInventory->SetIsReplicated(true);
 }
 
-void AMythicConversionStation::SetupLocalViewModel() {
-    auto World = GetWorld();
-    if (World && World->GetNetMode() == NM_DedicatedServer) {
-        return;
-    }
-
-    if (!IsValid(StationViewModel)) {
-        StationViewModel = NewObject<UConversionStationVM>(this);
-    }
-}
-
-void AMythicConversionStation::BeginPlay() {
-    Super::BeginPlay();
-
-    SetupLocalViewModel();
-    if (StationViewModel) {
-        StationViewModel->InitializeForStation(ConversionComponent, nullptr);
-    }
-}
-
 AController *AMythicConversionStation::ResolveController(AActor *Interactor) {
     if (AController *C = Cast<AController>(Interactor)) {
         return C;
@@ -77,8 +57,11 @@ void AMythicConversionStation::OnPrimaryInteract_Implementation(AActor *Interact
 
     if (PC->IsLocalController()) {
         PC->ServerOpenConversionStation(this);
-        this->StationViewModel->RefreshForInteractor(PC);
+        // Each local viewer owns a separate session. An idle station holds no UI or progress ticker.
+        StationViewModel = NewObject<UConversionStationVM>(PC);
+        StationViewModel->InitializeForStation(ConversionComponent, PC);
         OnStationOpened(PC);
+        StationViewModel = nullptr;
     }
 }
 

@@ -65,7 +65,7 @@ FMythicPublicIdentitySnapshot FMythicEntityPresentationView::GetPublicIdentitySn
         Identity.Instance = Npc->Frame.Instance;
         Identity.bActive = true;
         Identity.PublicIdentityDefinitionId = Npc->Frame.Cover();
-        Identity.PublicKindTag = Npc->Frame.bStationaryMesh ? EntityKindConstruct :
+        Identity.PublicKindTag = Npc->Frame.IsStationary() ? EntityKindConstruct :
             Npc->Frame.IsCreature() ? EntityKindCreature : EntityKindHumanoid;
     }
     return Identity;
@@ -74,7 +74,7 @@ FMythicPublicIdentitySnapshot FMythicEntityPresentationView::GetPublicIdentitySn
 FMythicPublicVitalitySnapshot FMythicEntityPresentationView::GetPublicVitalitySnapshot() const {
     if (Component) return Component->GetPublicVitalitySnapshot();
     FMythicPublicVitalitySnapshot State;
-    if (Npc) {
+    if (Npc && !Npc->Frame.IsSite()) {
         State.Instance = Npc->Frame.Instance;
         State.Revision = Npc->VitalityRevision;
         State.HealthFractionQuantized = Npc->Frame.Vitality;
@@ -85,7 +85,7 @@ FMythicPublicVitalitySnapshot FMythicEntityPresentationView::GetPublicVitalitySn
 
 float FMythicEntityPresentationView::GetPublicHealthFraction() const {
     if (Component) return Component->GetPublicHealthFraction();
-    return Npc ? UMythicEntityPresentationComponent::DequantizePublicHealthFraction(Npc->Frame.Vitality) : 0.f;
+    return Npc && !Npc->Frame.IsSite() ? UMythicEntityPresentationComponent::DequantizePublicHealthFraction(Npc->Frame.Vitality) : 0.f;
 }
 
 TConstArrayView<FMythicObservableFactItem> FMythicEntityPresentationView::GetObservableFactsView() const {

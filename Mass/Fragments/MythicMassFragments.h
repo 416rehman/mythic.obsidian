@@ -208,6 +208,7 @@ struct MYTHIC_API FMythicCreatureFragment : public FMassFragment {
     GENERATED_BODY()
 
     uint8 SpeciesId = 0;
+    bool bPlayerOwned = false;
 
     uint16 PackId = 0;
 

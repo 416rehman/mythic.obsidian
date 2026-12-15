@@ -8,7 +8,7 @@
 #include "Itemization/Inventory/MythicNpcEquipment.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Mass/EntityHandle.h"
-#include "World/Entity/MythicEntityPresentationTypes.h"
+#include "GAS/Combat/MythicStrikeTarget.h"
 #include "MythicNpcHusk.generated.h"
 
 class AMythicNPCCharacter;
@@ -41,12 +41,13 @@ public:
     uint8 GetKindIndex() const { return KindIndex; }
     uint64 GetActivation() const { return Combat.bReady ? Activation : 0; }
     const AMythicNPCCharacter *GetProfile() const { return Profile; }
-    const FMythicEntityInstanceHandle &GetStrikeTarget() const { return Target; }
+    const FMythicStrikeTarget &GetStrikeTarget() const { return Target; }
     UClass *GetAttackClass() const;
     bool CanRelease() const;
+    bool HasStrikeSlot(const FMythicEntityId& Victim) const;
     bool HasStrikeSlot(const AActor *Victim) const;
     bool AllowsAbility(FGameplayAbilitySpecHandle Handle) const;
-    bool TryStrike(const FMythicEntityInstanceHandle &Victim);
+    bool TryStrike(const FMythicStrikeTarget &Victim);
     void RefreshCombatScaling();
 
 private:
@@ -79,7 +80,7 @@ private:
     FMythicNpcEquipment Equipment;
 
     FMythicNpcCombat Combat;
-    FMythicEntityInstanceHandle Target;
+    FMythicStrikeTarget Target;
     FMassEntityHandle Source;
     FGameplayTag Kind;
     float CenterHeight = 0.f;

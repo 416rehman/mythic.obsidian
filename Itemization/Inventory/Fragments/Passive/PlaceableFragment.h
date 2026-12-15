@@ -70,6 +70,12 @@ class MYTHIC_API UPlaceableFragment : public UItemFragment {
 public:
     DECLARE_FRAGMENT(Placeable)
 
+    /** Deploy a grazing site through Population. Leave DeployedActorClass empty. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Placeable")
+    bool bLivestockPen = false;
+
+    bool HasDeployment() const { return bLivestockPen == DeployedActorClass.IsNull(); }
+
     // The actor deployed into the world when this item is placed. Soft so the (potentially heavy) deployable
     // blueprint isn't pulled into memory merely by holding the item; the deploy action resolves it on use.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Placeable")

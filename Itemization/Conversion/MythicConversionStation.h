@@ -20,10 +20,6 @@ class MYTHIC_API AMythicConversionStation : public AActor, public IMythicInterac
 
 public:
     AMythicConversionStation();
-    void SetupLocalViewModel();
-
-    virtual void BeginPlay() override;
-
     virtual TConstArrayView<UMythicInventoryComponent *> GetInventoryView() const override;
     virtual UAbilitySystemComponent *GetSchematicsASC() const override;
 
@@ -41,7 +37,7 @@ public:
     UMythicInventoryComponent *GetStationInventory() const { return StationInventory; }
 
 protected:
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ViweModel")
+    UPROPERTY(Transient, BlueprintReadOnly, Category = "ViewModel")
     UConversionStationVM *StationViewModel;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Station")
@@ -61,7 +57,7 @@ protected:
     FMythicInteractionAction InteractionAction{NSLOCTEXT("MythicInteraction", "Use", "Use")};
 
     // Fired on the local interacting client so the Blueprint can push the station WBP onto the CommonUI layer,
-    // binding GetStationInventory()->GetViewModel() and a UConversionStationVM. (Editor handoff.)
+    // binding GetStationInventory()->GetViewModel() and a UConversionStationVM.
     UFUNCTION(BlueprintImplementableEvent, Category = "Conversion")
     void OnStationOpened(APlayerController *Interactor);
 

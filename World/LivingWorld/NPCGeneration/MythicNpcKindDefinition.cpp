@@ -1,5 +1,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 
+#include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/MythicLootSettings.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -18,6 +19,19 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
         Reject(TEXT("Select a registered kind and a localized name."));
     }
     if ((Profile.SpeciesId == 0) != bRoles) Reject(TEXT("Only the scheduled role kind uses index zero."));
+    const auto& Pen = Husbandry;
+    if (!FMath::IsFinite(Pen.FeedSecondsPerUnit) || !FMath::IsFinite(Pen.MaxFeedBankSeconds)
+        || !FMath::IsFinite(Pen.ProduceIntervalSeconds) || !FMath::IsFinite(Pen.FarmingXPPerUnit)
+        || Pen.FeedSecondsPerUnit < 0.f || Pen.MaxFeedBankSeconds < Pen.FeedSecondsPerUnit
+        || Pen.MaxStoredUnitsPerAnimal <= 0 || Pen.ProduceIntervalSeconds < 0.f || Pen.FarmingXPPerUnit < 0.f
+        || (Pen.FarmingXPPerUnit > 0.f && !Pen.Farming) || (Pen.ProduceIntervalSeconds > 0 && Pen.FeedSecondsPerUnit <= 0)
+        || (Profile.Habitat != EMythicCreatureHabitat::Domestic && (!Pen.StockItem.IsNull() || Pen.FeedSecondsPerUnit > 0.f))) {
+        Reject(TEXT("Use a domestic kind with finite production, a full feed serving and a Farming track for XP."));
+    }
+    if (Pen.ProduceIntervalSeconds > 0.f && (!Pen.Produce || Pen.Produce->StackSizeMax < Pen.MaxStoredUnitsPerAnimal
+        || !UItemDefinition::GetFragment<UYieldQualityFragment>(Pen.Produce))) {
+        Reject(TEXT("Choose graded produce with room in one stack for a full harvest."));
+    }
     if (!Levels.IsValid()) Reject(TEXT("Choose a positive combat level range with minimum no higher than maximum."));
     if (bRoles && Profile.EmbodimentClass.IsNull()) Reject(TEXT("The role kind requires a body."));
     if ((bRoles || Profile.EmbodimentClass.IsNull()) && !Presentation.Provider.IsNull()) {

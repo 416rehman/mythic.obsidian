@@ -311,6 +311,9 @@ public:
     UFUNCTION(Server, Reliable, WithValidation, Category = "Conversion")
     void ServerConversionSetAutoRepeat(AMythicConversionStation *Station, bool bRepeat);
 
+    UFUNCTION(Server, Reliable, Category = "Storage")
+    void ServerCloseContainer(AMythicStorageContainer *Container);
+
     UFUNCTION(Server, Reliable, WithValidation, Category = "Storage")
     void ServerMoveItemBetweenInventories(UMythicInventoryComponent *Source, int32 SourceSlot, UMythicInventoryComponent *Target, int32 TargetSlot);
 
@@ -533,14 +536,10 @@ public:
     void ClientNotifyGiftResult(const FText &Message, FLinearColor Color);
 
     UFUNCTION(Server, Reliable, WithValidation, Category = "Placeable")
-    void ServerDeployPlaceable(UMythicInventoryComponent *Inventory, int32 SlotIndex, FVector AimOrigin, FVector AimDirection);
+    void ServerDeployPlaceable(UMythicInventoryComponent *Inventory, int32 SlotIndex, FGuid ItemId, FVector_NetQuantizeNormal AimDirection);
 
     UFUNCTION(Client, Reliable, Category = "Placeable")
     void ClientNotifyDeployRejected(const FText &Reason);
-
-    /** Blueprint event raised on the owning client when a placeable deployment is rejected. */
-    UFUNCTION(BlueprintImplementableEvent, Category = "Placeable")
-    void OnDeployRejected(const FText &Reason);
 
     UFUNCTION(Server, Reliable, Category = "Interaction")
     void ServerInteractPrimary(AActor *Interactable);
@@ -888,6 +887,7 @@ private:
 
     FTimerHandle ResolvedCombatTextFlushTimer;
 
+    bool CanUseOpenContainer(const AMythicStorageContainer *Container) const;
     bool CanPlayerAccessInventory(UMythicInventoryComponent *Inventory) const;
 
     TWeakObjectPtr<UMythicCorpseLootWidget> CorpseLootWidget;
@@ -953,6 +953,8 @@ private:
     void HandleDeployClassLoaded(FSoftObjectPath ClassPath, FMythicPendingDeploy Pending);
 
     void FinishDeployPlaceable(UClass *DeployedClass, const FMythicPendingDeploy &Pending);
+    bool HasDeploymentRoom();
+    bool DeployPen(const FTransform& Gate);
     AActor *SpawnDeployedPlaceable(UClass *DeployedClass, const FTransform &Transform);
 
     friend class UMythicCheatManager;

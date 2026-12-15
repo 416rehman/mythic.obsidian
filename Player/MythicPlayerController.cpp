@@ -94,6 +94,7 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
 #include "World/LivingWorld/Chronicle/MythicChronicleRelayComponent.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/POI/MythicPOIDiscoverySubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -108,12 +109,32 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
+#include "MassCommandBuffer.h"
+#include "MassCommands.h"
+#include "MassEntitySubsystem.h"
 #include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "UI/MythicUIStyle.h"
 #include "UObject/ObjectKey.h"
 
 namespace {
+// Local input on a listen host can overlap a Mass phase. Validate the whole request at flush.
+template <typename Request>
+bool DeferDuringSimulation(AMythicPlayerController& Controller, Request Submit) {
+    auto* Mass = UWorld::GetSubsystem<UMassEntitySubsystem>(Controller.GetWorld());
+    if (!Mass || !Mass->GetEntityManager().RequiresDeferredCommands()) return false;
+    Mass->GetMutableEntityManager().Defer().PushCommand<FMassDeferredCreateCommand>(
+        [Owner = MakeWeakObjectPtr(&Controller), Body = MakeWeakObjectPtr(Controller.GetPawn()), Submit](FMassEntityManager& Manager) {
+            auto* Player = Owner.Get();
+            const auto* World = Manager.GetWorld();
+            if (World && Player && Body.IsValid() && Player->GetPawn() == Body.Get()
+                && World == Player->GetWorld() && !World->bIsTearingDown) {
+                Submit(*Player);
+            }
+        });
+    return true;
+}
+
 FName MythicRarityTagName(EItemRarity Rarity) {
     switch (Rarity) {
     case EItemRarity::Rare:      return FName(TEXT("Itemization.Rarity.Rare"));
@@ -1341,17 +1362,19 @@ bool AMythicPlayerController::ServerMoveItemBetweenInventories_Validate(UMythicI
     return Source != nullptr && Target != nullptr && SourceSlot >= 0 && TargetSlot >= -1;
 }
 
+bool AMythicPlayerController::CanUseOpenContainer(const AMythicStorageContainer *Container) const {
+    return IsValid(Container) && Container->Server_IsOpener(this) && Container->IsActorInRange(GetPawn());
+}
+
 bool AMythicPlayerController::CanPlayerAccessInventory(UMythicInventoryComponent *Inventory) const {
-    if (!Inventory) {
-        return false;
-    }
-    if (GetInventoryView().Contains(Inventory)) {
-        return true;
-    }
-    if (AMythicStorageContainer *Container = Cast<AMythicStorageContainer>(Inventory->GetOwner())) {
-        return Container->Server_IsOpener(this) && Container->IsActorInRange(GetPawn());
-    }
-    return false;
+    if (!IsValid(Inventory)) return false;
+    if (IsPlayerOwnedInventory(Inventory)) return true;
+    const auto *Container = Cast<AMythicStorageContainer>(Inventory->GetOwner());
+    if (!CanUseOpenContainer(Container) || Container->GetContainerInventory() != Inventory) return false;
+    // Buyers can inspect stock, but only a trade can transfer it.
+    if (Container->IsA<AMythicVendor>()) return false;
+    const auto *Stall = Cast<AMythicPlayerStall>(Container);
+    return !Stall || Stall->IsStallOwner(this);
 }
 
 bool AMythicPlayerController::IsPlayerOwnedInventory(
@@ -1935,7 +1958,7 @@ void AMythicPlayerController::ServerVendorBuy_Implementation(AMythicVendor *Vend
     if (!HasAuthority() || !Vendor) {
         return;
     }
-    if (!CanPlayerAccessInventory(Vendor->GetContainerInventory())) {
+    if (!CanUseOpenContainer(Vendor)) {
         return;
     }
     const FMythicTradePlan Plan = Vendor->Server_ExecuteBuy(this, StockSlotIndex, Quantity);
@@ -1955,7 +1978,7 @@ void AMythicPlayerController::ServerVendorSell_Implementation(AMythicVendor *Ven
     if (!HasAuthority() || !Vendor || !PlayerInventory) {
         return;
     }
-    if (!CanPlayerAccessInventory(Vendor->GetContainerInventory())) {
+    if (!CanUseOpenContainer(Vendor)) {
         return;
     }
     if (!GetInventoryView().Contains(PlayerInventory)) {
@@ -1976,7 +1999,7 @@ void AMythicPlayerController::ServerStallBuy_Implementation(AMythicPlayerStall *
     if (!HasAuthority() || !Stall) {
         return;
     }
-    if (!CanPlayerAccessInventory(Stall->GetContainerInventory())) {
+    if (!CanUseOpenContainer(Stall)) {
         return;
     }
     const FMythicTradePlan Plan = Stall->Server_ExecuteStallPurchase(this, StallSlotIndex, Quantity);
@@ -2008,7 +2031,7 @@ void AMythicPlayerController::ServerVendorRepair_Implementation(AMythicVendor *V
     if (!HasAuthority() || !Vendor || !PlayerInventory) {
         return;
     }
-    if (!CanPlayerAccessInventory(Vendor->GetContainerInventory())) {
+    if (!CanUseOpenContainer(Vendor)) {
         return;
     }
     if (!GetInventoryView().Contains(PlayerInventory)) {
@@ -2035,7 +2058,7 @@ void AMythicPlayerController::ServerVendorRepairAll_Implementation(AMythicVendor
     if (!HasAuthority() || !Vendor || !PlayerInventory) {
         return;
     }
-    if (!CanPlayerAccessInventory(Vendor->GetContainerInventory())) {
+    if (!CanUseOpenContainer(Vendor)) {
         return;
     }
     if (!GetInventoryView().Contains(PlayerInventory)) {
@@ -2058,7 +2081,7 @@ void AMythicPlayerController::ServerBuyback_Implementation(AMythicVendor *Vendor
     if (!HasAuthority() || !Vendor) {
         return;
     }
-    if (!CanPlayerAccessInventory(Vendor->GetContainerInventory())) {
+    if (!CanUseOpenContainer(Vendor)) {
         return;
     }
     const FMythicTradePlan Plan = Vendor->Server_ExecuteBuyback(this, BuybackIndex);
@@ -2097,7 +2120,7 @@ void AMythicPlayerController::ServerSellAllJunk_Implementation(AMythicVendor *Ve
     if (!HasAuthority() || !Vendor) {
         return;
     }
-    if (!CanPlayerAccessInventory(Vendor->GetContainerInventory())) {
+    if (!CanUseOpenContainer(Vendor)) {
         return;
     }
 
@@ -2306,12 +2329,12 @@ void AMythicPlayerController::ClientNotifyGiftResult_Implementation(const FText 
 }
 
 bool AMythicPlayerController::ServerDeployPlaceable_Validate(UMythicInventoryComponent *Inventory, int32 SlotIndex,
-                                                            FVector AimOrigin, FVector AimDirection) {
-    return Inventory != nullptr && SlotIndex >= 0 && !AimDirection.IsNearlyZero();
+                                                            FGuid ItemId, FVector_NetQuantizeNormal AimDirection) {
+    return Inventory && SlotIndex >= 0 && ItemId.IsValid() && !AimDirection.ContainsNaN() && !AimDirection.IsNearlyZero();
 }
 
 void AMythicPlayerController::ServerDeployPlaceable_Implementation(UMythicInventoryComponent *Inventory, int32 SlotIndex,
-                                                                  FVector AimOrigin, FVector AimDirection) {
+                                                                  FGuid ItemId, FVector_NetQuantizeNormal AimDirection) {
     if (!HasAuthority() || !Inventory) {
         return;
     }
@@ -2321,23 +2344,36 @@ void AMythicPlayerController::ServerDeployPlaceable_Implementation(UMythicInvent
         return;
     }
 
+    if (DeferDuringSimulation(*this, [Bag = MakeWeakObjectPtr(Inventory), SlotIndex, ItemId, AimDirection](AMythicPlayerController& PC) {
+        PC.ServerDeployPlaceable_Implementation(Bag.Get(), SlotIndex, ItemId, AimDirection);
+    })) return;
+
     const bool bAuthorized = CanPlayerAccessInventory(Inventory);
     UMythicItemInstance *Item = Inventory->GetItem(SlotIndex);
     const UPlaceableFragment *Placeable = Item ? Item->GetFragment<UPlaceableFragment>() : nullptr;
-    const bool bHasPlaceableItem = (Item != nullptr) && (Placeable != nullptr) && Inventory->CanPlayerTakeFromSlot(SlotIndex);
-    const bool bHasDeployedClass = (Placeable != nullptr) && !Placeable->DeployedActorClass.IsNull();
+    FVector AimOrigin;
+    FRotator Eyes;
+    MyPawn->GetActorEyesViewPoint(AimOrigin, Eyes);
+    const bool bHasPlaceableItem = Placeable && Item->GetItemInstanceGuid() == ItemId && Item->GetStacks() > 0 && Inventory->CanPlayerTakeFromSlot(SlotIndex)
+        && !UMythicInventoryComponent::IsItemMutationFrozen(Item);
+    const bool bHasDeployment = Placeable && Placeable->HasDeployment();
 
     FMythicPendingDeploy Pending;
-    const EPlaceablePlacementResult Placement = Placeable
+    const EPlaceablePlacementResult Placement = bAuthorized && bHasPlaceableItem && bHasDeployment
         ? MythicPlacement::FindDeployablePlacement(*Placeable, *MyPawn, AimOrigin, AimDirection, Pending.SpawnTransform)
         : EPlaceablePlacementResult::NoSurface;
 
-    const EPlaceableDeployResult Decision = UPlaceableFragment::PlanDeploy(bAuthorized, bHasPlaceableItem, bHasDeployedClass, Placement);
+    const EPlaceableDeployResult Decision = UPlaceableFragment::PlanDeploy(bAuthorized, bHasPlaceableItem, bHasDeployment, Placement);
     if (Decision != EPlaceableDeployResult::Deployed) {
         const FText Reason = UPlaceableFragment::DescribeDeployFailure(Decision, Placement);
         if (!Reason.IsEmpty()) {
             ClientNotifyDeployRejected(Reason);
         }
+        return;
+    }
+
+    if (Placeable->bLivestockPen) {
+        if (DeployPen(Pending.SpawnTransform)) Item->ConsumeItem(1);
         return;
     }
 
@@ -2371,6 +2407,7 @@ void AMythicPlayerController::FinishDeployPlaceable(UClass *DeployedClass, const
     }
 
     if (Inventory->GetItem(Pending.SlotIndex) != Item || !Inventory->CanPlayerTakeFromSlot(Pending.SlotIndex) ||
+        UMythicInventoryComponent::IsItemMutationFrozen(Item) ||
         !CanPlayerAccessInventory(Inventory)) {
         return;
     }
@@ -2380,6 +2417,28 @@ void AMythicPlayerController::FinishDeployPlaceable(UClass *DeployedClass, const
     }
 }
 
+bool AMythicPlayerController::HasDeploymentRoom() {
+    if (MaxDeployedPlaceables <= 0) return true;
+    DeployedPlaceables.RemoveAll([](const TWeakObjectPtr<AActor>& P) { return !P.IsValid(); });
+    const auto* Keeper = GetPlayerState<AMythicPlayerState>();
+    const auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* Population = Living ? Living->GetDomesticPopulation() : nullptr;
+    const int32 Sites = Population && Keeper ? Population->CountSites(Keeper->GetPersistentEntityId()) : 0;
+    if (CanDeployMore(DeployedPlaceables.Num() + Sites, MaxDeployedPlaceables)) return true;
+    ClientNotifyDeployRejected(NSLOCTEXT("Placeable", "DeployAtCap", "Build limit reached"));
+    return false;
+}
+
+bool AMythicPlayerController::DeployPen(const FTransform& Gate) {
+    const auto* Keeper = GetPlayerState<AMythicPlayerState>();
+    if (!HasAuthority() || !Keeper || !GetPawn() || !HasDeploymentRoom()) return false;
+    auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Population = Living ? Living->GetDomesticPopulation() : nullptr;
+    if (Population && Population->Deploy(Keeper->GetPersistentEntityId(), Gate).IsValid()) return true;
+    ClientNotifyDeployRejected(NSLOCTEXT("Placeable", "NoPasture", "Find clear, level ground for the paddock."));
+    return false;
+}
+
 AActor *AMythicPlayerController::SpawnDeployedPlaceable(UClass *DeployedClass, const FTransform &Transform) {
     UWorld *World = GetWorld();
     APawn *MyPawn = GetPawn();
@@ -2387,14 +2446,7 @@ AActor *AMythicPlayerController::SpawnDeployedPlaceable(UClass *DeployedClass, c
         return nullptr;
     }
 
-    const bool bCapped = MaxDeployedPlaceables > 0;
-    if (bCapped) {
-        DeployedPlaceables.RemoveAll([](const TWeakObjectPtr<AActor> &P) { return !P.IsValid(); });
-        if (!CanDeployMore(DeployedPlaceables.Num(), MaxDeployedPlaceables)) {
-            ClientNotifyDeployRejected(NSLOCTEXT("Placeable", "DeployAtCap", "Build limit reached"));
-            return nullptr;
-        }
-    }
+    if (!HasDeploymentRoom()) return nullptr;
 
     AActor *Deployed = World->SpawnActorDeferred<AActor>(DeployedClass, Transform, this, MyPawn,
                                                          ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
@@ -2407,7 +2459,7 @@ AActor *AMythicPlayerController::SpawnDeployedPlaceable(UClass *DeployedClass, c
     }
     MythicPlacement::RegisterDeployedFootprint(*Deployed);
 
-    if (bCapped) {
+    if (MaxDeployedPlaceables > 0) {
         DeployedPlaceables.Add(Deployed);
     }
     return Deployed;
@@ -2418,7 +2470,16 @@ bool AMythicPlayerController::CanDeployMore(int32 CurrentValidCount, int32 MaxAl
 }
 
 void AMythicPlayerController::ClientNotifyDeployRejected_Implementation(const FText &Reason) {
-    OnDeployRejected(Reason);
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Warning;
+    Notice.Text = Reason;
+    RaiseHudNotice(Notice);
+}
+
+void AMythicPlayerController::ServerCloseContainer_Implementation(AMythicStorageContainer *Container) {
+    if (IsValid(Container)) {
+        Container->Server_RemoveOpener(this);
+    }
 }
 
 void AMythicPlayerController::ServerInteractPrimary_Implementation(AActor *Interactable) {
@@ -2714,6 +2775,10 @@ void AMythicPlayerController::ServerExecuteContextAction_Implementation(
         Reject(CONTEXT_ACTION_REASON_INVALID_TARGET);
         return;
     }
+
+    if (DeferDuringSimulation(*this, [Subject, ActionTag, ObservedOfferRevision](AMythicPlayerController& PC) {
+        PC.ServerExecuteContextAction_Implementation(Subject, ActionTag, ObservedOfferRevision);
+    })) return;
 
     const uint32 CompactRevision =
         static_cast<uint32>(ObservedOfferRevision);

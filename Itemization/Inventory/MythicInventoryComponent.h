@@ -256,6 +256,9 @@ public:
     bool TryRestoreSlots(TConstArrayView<FMythicInventoryRestoreSlot> Restored);
 
     int32 CountEmptyPickupSlots(int32 Needed) const;
+    /** Fill a new character's inventory in one authority transaction. No world drops on failure. */
+    bool TryGrantStartingLoadout(uint32 CharacterSeed);
+
     bool TryInsertItemsIntoEmptyCarriedSlots(TConstArrayView<UMythicItemInstance *> Items, bool bMoveFromSourceSlots = false);
 
     bool SetItemInSlot(int32 SlotIndex, UMythicItemInstance *ItemInstance);
@@ -480,6 +483,7 @@ protected:
     void HandleSlotsRemoved(const TArrayView<int32> &RemovedIndices, int32 FinalSize);
 
 private:
+    bool TryFillEmptySlots(TConstArrayView<UMythicItemInstance *> Items, TConstArrayView<FGameplayTag> Equipment, bool bMoveFromSourceSlots);
     bool CommitRetiringItems(TConstArrayView<FStagedSlotMutation> Mutations, bool bRemoveSlots = false);
     static bool CommitValidatedSlots(TConstArrayView<FStagedSlotMutation> Mutations);
 

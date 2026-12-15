@@ -418,6 +418,9 @@ public:
     virtual UMythicInventoryComponent *GetInventoryForItemType(const FGameplayTag &ItemType) const override;
 
 private:
+    friend struct FSerializedCharacterData;
+    // A character may be loaded and saved between connections without ever having an inventory.
+    bool bAwaitingStarterInventory = false;
     TUniquePtr<FTransform> LoginTransform;
     FOnMythicPlayerEntityIdentityReady PersistentEntityIdentityReady;
 };

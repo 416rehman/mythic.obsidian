@@ -70,6 +70,17 @@ bool FMythicContainerStockTest::RunTest(const FString &Parameters) {
     }
 
     {
+        const TArray<MythicContainerStock::FStockEntry> Shelf = {
+            MakeStockEntry(.9f), MakeStockEntry(1.f), MakeStockEntry(.5f), MakeStockEntry(1.f)};
+        for (int32 Seed = 1; Seed <= 50; ++Seed) {
+            FRandomStream Stream(Seed);
+            MythicContainerStock::RollStock(Shelf, 1.f, 3, .5f, Stream, Rolls);
+            TestTrue(TEXT("Both staples survive every draw within the shelf limit"),
+                Rolls.Num() >= 2 && Rolls.Num() <= 3 && Rolls[0].EntryIndex == 1 && Rolls[1].EntryIndex == 3);
+        }
+    }
+
+    {
         TArray<MythicContainerStock::FStockEntry> Two = {MakeStockEntry(1.0f), MakeStockEntry(1.0f)};
         for (int32 Seed = 1; Seed <= 25; ++Seed) {
             FRandomStream S(Seed);

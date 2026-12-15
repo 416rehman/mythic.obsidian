@@ -56,6 +56,39 @@ namespace {
     }
 }
 
+bool FSerializedCharacterData::CaptureInventories(AActor *InventoryOwner) {
+    Inventories.Reset();
+    if (IInventoryProviderInterface *InvProvider = Cast<IInventoryProviderInterface>(InventoryOwner)) {
+        const auto InventoryComponents = InvProvider->GetInventorySnapshot();
+        UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Found %d inventory components"), InventoryComponents.Num());
+
+        const FGuid InventorySaveGuid = FGuid::NewGuid();
+        for (int32 InventoryIndex = 0; InventoryIndex < InventoryComponents.Num(); ++InventoryIndex) {
+            UMythicInventoryComponent *InventoryComp = InventoryComponents[InventoryIndex];
+            if (IsValid(InventoryComp)) {
+                FSerializedInventoryData InvData;
+                FMythicInventoryRestoreContext SaveContext;
+                SaveContext.SaveGameGuid = InventorySaveGuid;
+                SaveContext.StableContainerId = FString::Printf(
+                    TEXT("character/inventory/%d"), InventoryIndex);
+                if (!FSerializedInventoryData::Serialize(InventoryComp, InvData, SaveContext)) {
+                    UE_LOG(MythSaveLoad, Error,
+                           TEXT("SerializedCharacterData::Serialize: inventory %d failed atomically"),
+                           InventoryIndex);
+                    return false;
+                }
+                Inventories.Add(MoveTemp(InvData));
+            }
+        }
+    }
+    else {
+        UE_LOG(MythSaveLoad, Warning, TEXT("SerializedCharacterData::Serialize: SourceActor does not implement IInventoryProviderInterface!"));
+    }
+
+    bStartingLoadoutPending = false;
+    return true;
+}
+
 bool FSerializedCharacterData::Serialize(AActor *SourceActor, FSerializedCharacterData &OutData) {
     if (!SourceActor) {
         UE_LOG(MythSaveLoad, Error, TEXT("SerializedCharacterData::Serialize: Invalid SourceActor"));
@@ -250,32 +283,10 @@ bool FSerializedCharacterData::Serialize(AActor *SourceActor, FSerializedCharact
         }
     }
 
-    if (IInventoryProviderInterface *InvProvider = Cast<IInventoryProviderInterface>(InvHost)) {
-        const auto InventoryComponents = InvProvider->GetInventorySnapshot();
-        UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Found %d inventory components"), InventoryComponents.Num());
-
-        const FGuid InventorySaveGuid = FGuid::NewGuid();
-        for (int32 InventoryIndex = 0; InventoryIndex < InventoryComponents.Num(); ++InventoryIndex) {
-            UMythicInventoryComponent *InventoryComp = InventoryComponents[InventoryIndex];
-            if (IsValid(InventoryComp)) {
-                FSerializedInventoryData InvData;
-                FMythicInventoryRestoreContext SaveContext;
-                SaveContext.SaveGameGuid = InventorySaveGuid;
-                SaveContext.StableContainerId = FString::Printf(
-                    TEXT("character/inventory/%d"), InventoryIndex);
-                if (!FSerializedInventoryData::Serialize(InventoryComp, InvData, SaveContext)) {
-                    UE_LOG(MythSaveLoad, Error,
-                           TEXT("SerializedCharacterData::Serialize: inventory %d failed atomically"),
-                           InventoryIndex);
-                    return false;
-                }
-                OutData.Inventories.Add(InvData);
-                UE_LOG(MythSaveLoad, Log, TEXT("  - Serialized inventory '%s' with %d slots"), *InventoryComp->GetName(), InvData.Slots.Num());
-            }
-        }
-    }
-    else {
-        UE_LOG(MythSaveLoad, Warning, TEXT("SerializedCharacterData::Serialize: SourceActor does not implement IInventoryProviderInterface!"));
+    if (!OutData.CaptureInventories(InvHost)) return false;
+    if (const auto *Player = Cast<AMythicPlayerState>(PS); Player && Player->bAwaitingStarterInventory) {
+        if (!OutData.Inventories.IsEmpty()) return false;
+        OutData.bStartingLoadoutPending = true;
     }
 
     if (const AMythicPlayerState *MythPS =
@@ -584,7 +595,13 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
     }
 
     bool bInventoriesRestored = true;
-    if (IInventoryProviderInterface *InvProvider = Cast<IInventoryProviderInterface>(InvHost)) {
+    auto *Player = CastChecked<AMythicPlayerState>(PS);
+    auto *Inventory = Player->GetEquipmentInventory();
+    Player->bAwaitingStarterInventory = InData.bStartingLoadoutPending && !Inventory;
+    if (InData.bStartingLoadoutPending) {
+        bInventoriesRestored = InData.Inventories.IsEmpty()
+            && (!Inventory || Inventory->TryGrantStartingLoadout(GetTypeHash(InData.PlayerEntityId)));
+    } else if (IInventoryProviderInterface *InvProvider = Cast<IInventoryProviderInterface>(InvHost)) {
         const auto InventoryComponents = InvProvider->GetInventorySnapshot();
         for (int32 i = 0; i < InventoryComponents.Num() && i < InData.Inventories.Num(); ++i) {
             if (IsValid(InventoryComponents[i])) {
@@ -601,7 +618,7 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
 
     if (!bInventoriesRestored) {
         UE_LOG(MythSaveLoad, Error,
-               TEXT("SerializedCharacterData::Deserialize: one or more corrupt inventory slots were quarantined"));
+               TEXT("Could not restore the saved inventory or issue the starting loadout"));
         return false;
     }
 

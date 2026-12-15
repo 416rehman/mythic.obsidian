@@ -9,6 +9,7 @@
 #include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/MythicMassHumanoids.h"
 #include "Mass/MythicMassWildlife.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCharacterTrajectoryFragments.h"
@@ -38,6 +39,11 @@ bool SupportsPurpose(const FMassArchetypeCompositionDescriptor& Row, EPurpose Pu
     const bool bModular = Purpose == EPurpose::ModularVisual;
     const bool bSingle = Purpose == EPurpose::SingleVisual;
     if (Row.Contains<FMythicMassHumanoidVisual>() != bModular || Row.Contains<FMythicMassAnimalVisual>() != bSingle) return false;
+    if (Purpose == EPurpose::Site) {
+        return Row.Contains<FTransformFragment>() && !Row.Contains<FMythicIdentityFragment>()
+            && !Row.Contains<FMythicNpcAgentFragment>() && !Row.Contains<FMassVelocityFragment>()
+            && !Row.Contains<FMythicConditionFragment>();
+    }
     const bool bRecord = !bModular && !bSingle;
     if (Row.Contains<FMythicIdentityFragment>() != bRecord || Row.Contains<FMythicConditionFragment>() != bRecord) return false;
     if (!bRecord) {
@@ -75,6 +81,7 @@ bool MythicPedFactory::PrepareTemplates(UWorld& World) {
     }
     const auto& Templates = Settings.NpcTemplates;
     TSet<FGuid> Seen;
+    Seen.Add(Template->GetConfig().GetGuid());
     for (uint8 Index = 0; Index < static_cast<uint8>(EPurpose::Count); ++Index) {
         const auto Purpose = static_cast<EPurpose>(Index);
         const auto* Path = Templates.Find(Purpose);
@@ -83,6 +90,11 @@ bool MythicPedFactory::PrepareTemplates(UWorld& World) {
             || !SupportsPurpose(Config->GetOrCreateEntityTemplate(World).GetCompositionDescriptor(), Purpose)) {
             UE_LOG(LogMass, Error, TEXT("Invalid or duplicate NPC template for %s in Mythic Population: %s"),
                 *UEnum::GetValueAsString(Purpose), *GetPathNameSafe(Config));
+            return false;
+        }
+        if (Purpose == EPurpose::Site && !World.IsNetMode(NM_Standalone) && !World.IsNetMode(NM_Client)
+            && !Config->GetOrCreateEntityTemplate(World).GetCompositionDescriptor().Contains<FMassReplicationLODFragment>()) {
+            UE_LOG(LogMass, Error, TEXT("The site template needs Mass Replication on the server."));
             return false;
         }
         Seen.Add(Config->GetConfig().GetGuid());
@@ -222,6 +234,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Target.CreateNewAction(EMassMovementAction::Stand, *World);
         Agent.Anchor = Site.Position;
         if (Creature && Creature->IsDomestic()) {
+            if (const auto* Home = Manager.GetFragmentDataPtr<FMythicDomesticFragment>(Entity)) Agent.Anchor = Home->Center;
             Agent.RoamRadius = FMath::Min(Agent.RoamRadius, Creature->LivestockRadius);
             continue;
         }
@@ -262,7 +275,7 @@ void ReleaseAgents(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandl
         Active.Add(Entity);
         if (Brain) Brain->ReleaseStrike(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId());
         const auto* Kind = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
-        if (Kind && Kind->IsDomestic()) continue;
+        if (Kind && Kind->IsDomestic() && !Kind->bPlayerOwned) continue;
         auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         const auto& Transform = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform();
         Identity.SpawnOverridePos = Transform.GetLocation();

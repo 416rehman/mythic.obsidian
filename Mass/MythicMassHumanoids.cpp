@@ -645,7 +645,7 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
         for (const FVector& Camera : Cameras) Distance = FMath::Min(Distance, FVector::DistSquared(Camera, Candidate.Transform.GetLocation()));
         const float MinimumSquared = Policy.NearestSquared(Visible.Contains(Candidate.Instance));
         const bool bWaitingForPawn = !Candidate.Body && Candidate.Sample && (!Candidate.Sample->bEmbodied || (Candidate.Sample->bNeedsBody && Visible.Contains(Candidate.Instance)));
-        const bool bStationary = Candidate.Live && Candidate.Live->Frame.bStationaryMesh;
+        const bool bStationary = Candidate.Live && Candidate.Live->Frame.IsStationary();
         if ((bStationary || !Candidate.Outfit->Parts.IsEmpty()) && Candidate.Outfit->Parts.Num() <= MythicAppearanceLimits::Parts
             && (Candidate.Live || bWaitingForPawn || Distance >= MinimumSquared) && Distance < Policy.MaxSquared
             && !(Candidate.Body && Candidate.Sample && Candidate.Sample->bNeedsBody)) {
@@ -687,7 +687,7 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
         const auto& Candidate = *Sorted[Index];
         const auto* Existing = Visible.Find(Candidate.Instance);
         if (Index >= Prefix && (Index - Prefix + Tail - Start) % Tail >= Window && !Existing && !Stationary.Contains(Candidate.Instance)) continue;
-        if (Candidate.Live && Candidate.Live->Frame.bStationaryMesh) {
+        if (Candidate.Live && Candidate.Live->Frame.IsStationary()) {
             if (ShowStationary(Candidate, Loads, Batches)) Keep.Add(Candidate.Instance);
             continue;
         }

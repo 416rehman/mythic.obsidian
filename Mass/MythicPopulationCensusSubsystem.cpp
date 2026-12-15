@@ -131,7 +131,7 @@ void UMythicPopulationCensusSubsystem::SyncEntity(const FMassEntityManager &Enti
     Next.Cell = Identity->Cell;
     Next.bInSpatialGrid = true;
     Next.bCountedNpc = bHasSignificance && bHasNPCTag && !bHasEncounterTag;
-    if (!bHasDebugTag && bHasCreatureTag && Creature != nullptr) {
+    if (!bHasDebugTag && bHasCreatureTag && Creature && !Creature->bPlayerOwned) {
         Next.SpeciesId = Creature->SpeciesId;
         Next.PackId = Creature->PackId;
         if (Creature->IsDomestic()) {

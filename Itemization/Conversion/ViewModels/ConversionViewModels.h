@@ -9,7 +9,7 @@
 class UConversionStationComponent;
 class UConversionRecipe;
 class UConversionSubsystem;
-class UInventoryVM;
+class UMythicItemInstance;
 class UMythicInventoryComponent;
 class AController;
 class UTexture2D;
@@ -118,11 +118,16 @@ public:
     void SetTimePerBatchSeconds(float In);
     float GetTimePerBatchSeconds() const { return TimePerBatchSeconds; }
     void SetIngredients(TArray<TObjectPtr<UConversionIngredientVM>> In);
-    TArray<TObjectPtr<UConversionIngredientVM>> GetIngredients() const { return Ingredients; }
+    const TArray<TObjectPtr<UConversionIngredientVM>> &GetIngredients() const { return Ingredients; }
     void SetOutputs(TArray<TObjectPtr<UConversionOutputVM>> In);
     TArray<TObjectPtr<UConversionOutputVM>> GetOutputs() const { return Outputs; }
 
-    void RefreshFor(UConversionRecipe *Recipe, UConversionStationComponent *Component, AActor *Interactor);
+    void Initialize(UConversionRecipe &Recipe, UConversionStationComponent &Component, AActor *Interactor);
+    void RefreshCounts(TConstArrayView<UMythicItemInstance *> Owned);
+
+private:
+    UPROPERTY(Transient)
+    TObjectPtr<UConversionRecipe> Source;
 };
 
 UCLASS(BlueprintType)
@@ -210,6 +215,7 @@ class MYTHIC_API UConversionStationVM : public UMVVMViewModelBase {
     TWeakObjectPtr<UConversionSubsystem> Subsystem;
 
     FTSTicker::FDelegateHandle TickerHandle;
+    FTimerHandle PendingCounts;
 
 public:
     void SetStationName(FText In);
@@ -227,15 +233,15 @@ public:
     void SetSelectedBatchCount(int32 In);
     int32 GetSelectedBatchCount() const { return SelectedBatchCount; }
     void SetRecipes(TArray<TObjectPtr<UConversionRecipeVM>> In);
-    TArray<TObjectPtr<UConversionRecipeVM>> GetRecipes() const { return Recipes; }
+    const TArray<TObjectPtr<UConversionRecipeVM>> &GetRecipes() const { return Recipes; }
     void SetJobs(TArray<TObjectPtr<UConversionJobVM>> In);
     TArray<TObjectPtr<UConversionJobVM>> GetJobs() const { return Jobs; }
 
     UFUNCTION(BlueprintCallable, Category="Conversion")
     void InitializeForStation(UConversionStationComponent *Component, AController *Interactor);
 
-    UFUNCTION(BlueprintCallable, Category="Conversion")
-    void RefreshForInteractor(AController *Interactor);
+    FSimpleDelegate OnSelectionChanged;
+    void Close();
 
     UFUNCTION(BlueprintCallable, Category="Conversion")
     void SelectRecipe(FGameplayTag RecipeId);
@@ -260,6 +266,9 @@ protected:
     UFUNCTION()
     void HandleFuelChanged();
     void HandleRecipesReady();
+    UFUNCTION()
+    void HandleSlotUpdated(int32 Index);
+    void RefreshCounts();
 
     void RebuildRecipes();
     void RebuildJobs();

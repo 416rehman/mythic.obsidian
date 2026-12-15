@@ -22,12 +22,33 @@ class UMythicHarvestPromptWidget;
 class UMythicItemizationRuleset;
 class UMythicLootTable;
 
+USTRUCT()
+struct FMythicLoadoutStack {
+    GENERATED_BODY()
+
+    /** The item received on first login. Use a common template with no unlock requirement. */
+    UPROPERTY(EditAnywhere)
+    TSoftObjectPtr<UItemDefinition> Definition;
+
+    /** Units in this stack, from one to the template's limit. A larger purse buys more supplies on arrival. */
+    UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+    int32 Quantity = 1;
+
+    /** Leave empty to carry the item. A gear group equips it in its first compatible slot before possession. */
+    UPROPERTY(EditAnywhere, meta = (Categories = "Inventory.Group.Equipment"))
+    FGameplayTag Equipment;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Items"))
 class MYTHIC_API UMythicLootSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
     static const UMythicLootSettings &Get() { return *GetDefault<UMythicLootSettings>(); }
+
+    /** One stack per entry, granted together when a new character first arrives. Adding entries needs more free slots. */
+    UPROPERTY(Config, EditAnywhere, Category = "Inventory", meta = (TitleProperty = "Definition"))
+    TArray<FMythicLoadoutStack> StartingLoadout;
 
     /** NPC equipment applies effects and carried slots hold loot. More slots cost memory per active fighter. */
     UPROPERTY(Config, EditAnywhere, Category = "Inventory")
@@ -142,6 +163,10 @@ public:
     /** Default highlight overlay material applied when a player focuses a world drop without a per-actor override, preloaded on clients at startup. Assign a lightweight overlay material to change drop focus outlines globally. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
     TSoftObjectPtr<UMaterialInterface> WorldItemFocusOverlayMaterial;
+
+    /** Translucent material shown on a local kit preview where the full footprint cannot fit. Leave empty to hide blocked previews. */
+    UPROPERTY(Config, EditAnywhere, Category = "Placement")
+    TSoftObjectPtr<UMaterialInterface> BlockedPlacementMaterial;
 
     /** Linear volume multiplier range played on item dismantle feedback sounds, ordered positive interval. Raise both bounds for louder dismantle feedback or narrow them for consistent audio output. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")

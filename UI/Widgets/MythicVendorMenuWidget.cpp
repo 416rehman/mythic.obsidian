@@ -9,173 +9,95 @@
 #include "Itemization/Vendor/ViewModels/VendorViewModels.h"
 #include "Player/MythicPlayerController.h"
 
-void UMythicVendorMenuWidget::NativeConstruct() {
-    Super::NativeConstruct();
-    OpenForActiveVendor();
-}
-
-bool UMythicVendorMenuWidget::OpenForActiveVendor() {
-    AMythicPlayerController *PC = GetOwningPlayer<AMythicPlayerController>();
-    if (!PC) {
-        return false;
-    }
-    AMythicVendor *Vendor = Cast<AMythicVendor>(PC->ActiveContainer.Get());
+void UMythicVendorMenuWidget::NativeOnActivated() {
+    Super::NativeOnActivated();
+    AMythicPlayerController *Patron = GetOwningPlayer<AMythicPlayerController>();
+    AMythicVendor *Vendor = Patron ? Cast<AMythicVendor>(Patron->ActiveContainer.Get()) : nullptr;
     if (!Vendor) {
-        return false;
-    }
-    OpenForVendor(Vendor, PC);
-    return true;
-}
-
-void UMythicVendorMenuWidget::OpenForVendor(AMythicVendor *Vendor, AMythicPlayerController *Patron) {
-    if (!Vendor || !Patron) {
+        DeactivateWidget();
         return;
     }
-    UnbindInventories();
     BoundVendor = Vendor;
     BoundPatron = Patron;
-
     if (!ViewModel) {
         ViewModel = UVendorMenuVM::CreateVendorMenuVM(this);
-
-        const INotifyFieldValueChanged::FFieldValueChangedDelegate Delegate =
-            INotifyFieldValueChanged::FFieldValueChangedDelegate::CreateUObject(this, &UMythicVendorMenuWidget::HandleFieldChanged);
-
-        using FDesc = UVendorMenuVM::FFieldNotificationClassDescriptor;
-        ViewModel->AddFieldValueChangedDelegate(FDesc::VendorName, Delegate);
-        ViewModel->AddFieldValueChangedDelegate(FDesc::WalletText, Delegate);
-        ViewModel->AddFieldValueChangedDelegate(FDesc::StandingText, Delegate);
-        ViewModel->AddFieldValueChangedDelegate(FDesc::StockLines, Delegate);
-        ViewModel->AddFieldValueChangedDelegate(FDesc::SellLines, Delegate);
-        ViewModel->AddFieldValueChangedDelegate(FDesc::StockEmpty, Delegate);
-        ViewModel->AddFieldValueChangedDelegate(FDesc::SellEmpty, Delegate);
     }
 
-    BindInventories();
-    RefreshFromServer();
-}
-
-void UMythicVendorMenuWidget::BindInventories() {
-    auto Watch = [this](UMythicInventoryComponent *Inv) {
-        if (!Inv || WatchedInventories.Contains(Inv)) {
-            return;
-        }
-        Inv->OnSlotUpdated.AddDynamic(this, &UMythicVendorMenuWidget::HandleSlotUpdated);
-        WatchedInventories.Add(Inv);
-    };
-
-    if (BoundVendor.IsValid()) {
-        Watch(BoundVendor->GetContainerInventory());
+    Watch(Vendor->GetContainerInventory());
+    for (UMythicInventoryComponent *Inventory : Patron->GetInventoryView()) {
+        Watch(Inventory);
     }
-    if (BoundPatron.IsValid()) {
-        for (UMythicInventoryComponent *Inv : BoundPatron->GetInventoryView()) {
-            Watch(Inv);
-        }
-    }
-}
-
-void UMythicVendorMenuWidget::UnbindInventories() {
-    for (const TWeakObjectPtr<UMythicInventoryComponent> &Weak : WatchedInventories) {
-        if (UMythicInventoryComponent *Inv = Weak.Get()) {
-            Inv->OnSlotUpdated.RemoveDynamic(this, &UMythicVendorMenuWidget::HandleSlotUpdated);
-        }
-    }
-    WatchedInventories.Reset();
-}
-
-void UMythicVendorMenuWidget::HandleSlotUpdated(int32 UpdatedSlotIndex) {
-    RequestRefresh();
-}
-
-void UMythicVendorMenuWidget::RequestRefresh() {
-    UWorld *World = GetWorld();
-    if (!World || bRefreshArmed) {
-        return;
-    }
-    bRefreshArmed = true;
-    World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]() {
-        bRefreshArmed = false;
-        RefreshFromServer();
-    }));
-}
-
-void UMythicVendorMenuWidget::RefreshFromServer() {
-    if (ViewModel && BoundVendor.IsValid() && BoundPatron.IsValid()) {
-        ViewModel->RefreshFromVendor(BoundVendor.Get(), BoundPatron.Get());
-    }
-}
-
-void UMythicVendorMenuWidget::NativeDestruct() {
-    Unbind();
-    Super::NativeDestruct();
-}
-
-void UMythicVendorMenuWidget::Unbind() {
-    if (ViewModel) {
-        ViewModel->RemoveAllFieldValueChangedDelegates(this);
-    }
-    UnbindInventories();
-    bRefreshArmed = false;
-    BoundVendor.Reset();
-    BoundPatron.Reset();
-}
-
-void UMythicVendorMenuWidget::HandleFieldChanged(UObject *Object, UE::FieldNotification::FFieldId FieldId) {
     Refresh();
 }
 
+void UMythicVendorMenuWidget::Watch(UMythicInventoryComponent *Inventory) {
+    if (Inventory && !WatchedInventories.Contains(Inventory)) {
+        Inventory->OnSlotUpdated.AddDynamic(this, &UMythicVendorMenuWidget::HandleSlotUpdated);
+        WatchedInventories.Add(Inventory);
+    }
+}
+
+void UMythicVendorMenuWidget::NativeOnDeactivated() {
+    if (UWorld *World = GetWorld()) {
+        World->GetTimerManager().ClearTimer(PendingRefresh);
+    }
+    for (const auto &Weak : WatchedInventories) {
+        if (UMythicInventoryComponent *Inventory = Weak.Get()) {
+            Inventory->OnSlotUpdated.RemoveDynamic(this, &UMythicVendorMenuWidget::HandleSlotUpdated);
+        }
+    }
+    WatchedInventories.Reset();
+    if (AMythicPlayerController *Patron = BoundPatron.Get()) {
+        if (BoundVendor.IsValid() && Patron->ActiveContainer.Get() == BoundVendor.Get()) {
+            Patron->ServerCloseContainer(BoundVendor.Get());
+            Patron->ActiveContainer.Reset();
+        }
+    }
+    BoundVendor.Reset();
+    BoundPatron.Reset();
+    Super::NativeOnDeactivated();
+}
+
+UWidget *UMythicVendorMenuWidget::NativeGetDesiredFocusTarget() const {
+    return StockList && StockList->GetNumItems() ? StockList.Get() : SellList.Get();
+}
+
+void UMythicVendorMenuWidget::HandleSlotUpdated(int32 UpdatedSlotIndex) {
+    // A purchase updates the stock, bag and purse together. Requote once after the last slot change.
+    if (!PendingRefresh.IsValid()) {
+        PendingRefresh = GetWorld()->GetTimerManager().SetTimerForNextTick(this, &UMythicVendorMenuWidget::Refresh);
+    }
+}
+
 void UMythicVendorMenuWidget::Refresh() {
-    if (!ViewModel) {
+    PendingRefresh.Invalidate();
+    if (!BoundVendor.IsValid() || !BoundPatron.IsValid()) {
+        DeactivateWidget();
         return;
     }
+    ViewModel->RefreshFromVendor(BoundVendor.Get(), BoundPatron.Get());
+    Txt_VendorName->SetText(ViewModel->GetVendorName());
+    Txt_Wallet->SetText(ViewModel->GetWalletText());
+    Txt_Standing->SetText(ViewModel->GetStandingText());
+    Txt_Standing->SetColorAndOpacity(ViewModel->GetStandingColor());
 
-    if (Txt_VendorName) {
-        Txt_VendorName->SetText(ViewModel->GetVendorName());
-    }
-    if (Txt_Wallet) {
-        Txt_Wallet->SetText(ViewModel->GetWalletText());
-    }
-    if (Txt_Standing) {
-        Txt_Standing->SetText(ViewModel->GetStandingText());
-    }
+    auto Present = [](UListView &List, UTextBlock &Empty, const auto &Lines) {
+        List.SetListItems(Lines);
+        List.SetVisibility(Lines.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+        Empty.SetVisibility(Lines.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    };
+    Present(*StockList, *Txt_StockEmpty, ViewModel->GetStockLines());
+    Present(*SellList, *Txt_SellEmpty, ViewModel->GetSellLines());
 
-    if (StockList) {
-        TArray<UObject *> Items;
-        const TArray<TObjectPtr<UVendorStockLineVM>> &Lines = ViewModel->GetStockLines();
-        Items.Reserve(Lines.Num());
-        for (const TObjectPtr<UVendorStockLineVM> &Line : Lines) {
-            if (Line) {
-                Items.Add(Line);
-            }
+    // The VM reuses lines. Slate only assigns new objects, so update retained visible rows in place.
+    for (UUserWidget *Entry : StockList->GetDisplayedEntryWidgets()) {
+        if (auto *Row = Cast<UMythicVendorStockRowBase>(Entry)) {
+            Row->OnLineAssigned(Row->Line);
         }
-        StockList->SetListItems(Items);
     }
-
-    if (SellList) {
-        TArray<UObject *> Items;
-        const TArray<TObjectPtr<UVendorSellLineVM>> &Lines = ViewModel->GetSellLines();
-        Items.Reserve(Lines.Num());
-        for (const TObjectPtr<UVendorSellLineVM> &Line : Lines) {
-            if (Line) {
-                Items.Add(Line);
-            }
+    for (UUserWidget *Entry : SellList->GetDisplayedEntryWidgets()) {
+        if (auto *Row = Cast<UMythicVendorSellRowBase>(Entry)) {
+            Row->OnSellLineAssigned(Row->SellLine);
         }
-        SellList->SetListItems(Items);
-    }
-
-    const bool bStockEmpty = ViewModel->GetStockEmpty();
-    if (Txt_StockEmpty) {
-        Txt_StockEmpty->SetVisibility(bStockEmpty ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    }
-    if (StockList) {
-        StockList->SetVisibility(bStockEmpty ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
-    }
-
-    const bool bSellEmpty = ViewModel->GetSellEmpty();
-    if (Txt_SellEmpty) {
-        Txt_SellEmpty->SetVisibility(bSellEmpty ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    }
-    if (SellList) {
-        SellList->SetVisibility(bSellEmpty ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
     }
 }

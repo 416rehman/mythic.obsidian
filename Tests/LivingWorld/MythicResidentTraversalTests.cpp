@@ -4,6 +4,8 @@
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
 #include "Misc/ScopeExit.h"
+#include "Mass/Processors/MythicNpcFightProcessor.h"
+#include "Mass/Processors/MythicHusbandryProcessor.h"
 #include "Mass/Processors/ScheduleTransitionProcessor.h"
 #include "Mass/Processors/ActorSpawnProcessor.h"
 #include "MassEntityView.h"
@@ -45,7 +47,9 @@
 #include "Components/StaticMeshComponent.h"
 #include "MassCommonFragments.h"
 #include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Settings/MythicIdentitySettings.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AbilitySystemComponent.h"
@@ -578,6 +582,222 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPenRestoreTest, "Mythic.LivingWorld.Husbandry.GateAndHerd",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPenRestoreTest::RunTest(const FString&) {
+    FResidentViewWorld Fixture;
+    auto* World = Fixture.Start();
+    if (!World) return false;
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Stock = Living->GetDomesticPopulation();
+    const auto* Identities = Living->GetPersistentNPCRegistry();
+    const auto& Policy = UMythicPopulationSettings::Get();
+    const auto* Kind = Living->FindKind(FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Sheep")));
+    const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    if (!TestTrue(TEXT("A keeper can trade for sheep and shear graded fleece"), Kind && Kind->Husbandry.Produce
+        && !Kind->Husbandry.StockItem.IsNull() && Kind->Husbandry.Farming && Policy.PenCapacity > 1)) return false;
+    const auto Keeper = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
+    const auto Stranger = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
+    const FTransform Gate(FRotator(0., 90., 0.), FVector(35000., 42000., 15000.));
+    TestFalse(TEXT("Anonymous construction is rejected"), Stock->Deploy({}, Gate).IsValid());
+    const auto Site = Stock->Deploy(Keeper, Gate);
+    const auto Empty = Stock->Deploy(Keeper, FTransform(Gate.GetLocation() + FVector::ForwardVector * Policy.PenRadius * 4.));
+    if (!TestTrue(TEXT("Empty sites occupy land and count against their owner's allowance"),
+        Site.IsValid() && Empty.IsValid() && Stock->CountSites(Keeper) == 2 && Stock->CountSites(Stranger) == 0
+        && !Stock->Deploy(Stranger, Gate).IsValid())) return false;
+    const auto* First = Views->Find(Stock->Presentation(Site));
+    if (!TestTrue(TEXT("A gate is stationary and has neither an NPC brain nor an actor"), First && First->Frame.IsSite()
+        && !Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Stock->Presentation(Site))
+        && !Manager.DoesEntityHaveElement<FMythicIdentityFragment>(Stock->Presentation(Site)))) return false;
+    const auto Initial = First->Frame.Instance;
+    const FMythicEntityPresentationView GateView(World, Initial);
+    TestTrue(TEXT("The gate has a public label and no health or owner exposure"), GateView.GetPublicIdentitySnapshot().IsActive()
+        && !GateView.GetPublicVitalitySnapshot().bValid && !GateView.GetOwner()
+        && UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Initial) == Stock);
+    const auto Center = Stock->FindPen(Site)->Center();
+    FMythicPedSpawnRequest Request;
+    Request.Purpose = EMythicPedPurpose::Pen;
+    Request.Species = Kind->Profile.SpeciesTag;
+    Request.Location = Center;
+    Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Center);
+    Request.LivestockRadius = Policy.PenRadius;
+    UMythicDomesticPopulation::FEntry Admission;
+    Admission.Pose = FTransform(Center);
+    Admission.Home.Owner = Stranger;
+    Admission.Home.Site = Site;
+    Admission.Home.Center = Center;
+    const int32 Before = Identities->GetIdentityCount();
+    TestTrue(TEXT("No keeper substitution before the first admission"), !Stock->Add(Request, Admission).IsSet()
+        && Before == Identities->GetIdentityCount());
+    Admission.Home.Owner = Keeper;
+    const double Now = UMythicClockSubsystem::Now(*World);
+    auto& Production = Admission.Production;
+    Production.LastSampleTime = Now;
+    Production.FedUntilTime = Now + Kind->Husbandry.FeedSecondsPerUnit;
+    Production.FeedTier = EMythicYieldQuality::Fine;
+    Production.Genome.Yield = .75f;
+    Production.Genome.Quality = .25f;
+    Production.CarryoverSeconds = Kind->Husbandry.ProduceIntervalSeconds * .25f;
+    Production.Stored[1] = 1;
+    const auto Sheep = Stock->Add(Request, Admission);
+    if (!TestTrue(TEXT("One stock addition creates one permanent NPC"), Sheep.IsSet() && Stock->Members(Site).Num() == 1
+        && Identities->GetIdentityCount() == Before + 1)) return false;
+    const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Sheep).GetEntityId();
+    const auto& Animal = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Sheep);
+    TestTrue(TEXT("An owned sheep has a distinct pasture and provenance"),
+        Animal.bPlayerOwned && Animal.LivestockRadius == Policy.PenRadius
+        && Identities->FindIdentityRecord(Id)->Provenance == EMythicEntityIdentityProvenance::Domestic);
+    MythicPedFactory::ActivateAgents(Manager, *Living, {{Sheep, Center}});
+    const auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Sheep);
+    TestTrue(TEXT("The sheep shares normal navigation and presentation without a pawn"),
+        Agent.Anchor.Equals(Center) && Agent.RoamRadius <= Policy.PenRadius && Views->Find(Sheep) && !Living->FindEmbodiedActor(Sheep));
+    const FVector Moved = Center + FVector::RightVector * Policy.PenRadius * .5;
+    Manager.GetFragmentDataChecked<FTransformFragment>(Sheep).GetMutableTransform().SetLocation(Moved);
+    Stock->UpdateSites(Manager, {});
+    TestTrue(TEXT("Leaving retires views and grants while the herd survives"), !Views->Resolve(Initial).IsSet()
+        && !Stock->Presentation(Site).IsSet() && !UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Initial)
+        && Stock->Find(Id) == Sheep);
+    const FVector Near[] = {Center, Center};
+    Stock->UpdateSites(Manager, Near);
+    const auto Visible = Stock->Presentation(Site);
+    if (!TestTrue(TEXT("Nearby viewers share one replacement"), Visible.IsSet() && Views->Find(Visible)
+        && Views->Find(Visible)->Frame.Instance != Initial)) return false;
+    Stock->UpdateSites(Manager, Near);
+    TestTrue(TEXT("A stationary viewer does not churn the gate"), Visible == Stock->Presentation(Site));
+
+    UMythicDomesticPopulation::FCheckpoint Broken;
+    if (!Stock->CaptureCheckpoint(Broken)) return false;
+    Broken.Sites[0].Owner = Id;
+    TestTrue(TEXT("A malformed keeper cannot replace a live site"), !Stock->Prepare(Broken, *Identities, Now)
+        && Stock->Presentation(Site) == Visible && Manager.IsEntityActive(Sheep));
+    Broken.Sites[0].Owner = Keeper;
+    Broken.Rows[0].Production.Stored[1] = -1;
+    TestFalse(TEXT("Negative produce is rejected before installation"), Stock->Prepare(Broken, *Identities, Now));
+    TArray<uint8> Bytes;
+    FMemoryWriter Writer(Bytes);
+    Living->SaveLivingWorld(Writer);
+    if (!TestFalse(TEXT("Save occupied and empty sites together"), Writer.IsError())) return false;
+    FMemoryReader Reader(Bytes);
+    Living->LoadLivingWorld(Reader);
+    const auto Restored = Stock->Find(Id);
+    if (!TestTrue(TEXT("Both sites and one living identity return with fresh handles"), !Reader.IsError()
+        && !Manager.IsEntityValid(Sheep) && !Manager.IsEntityValid(Visible) && !Views->Find(Visible)
+        && Manager.IsEntityActive(Restored) && Stock->Members(Site).Num() == 1 && Stock->Members(Empty).IsEmpty()
+        && Stock->CountSites(Keeper) == 2 && Stock->FindPen(Empty))) return false;
+    const auto& Home = Manager.GetFragmentDataChecked<FMythicDomesticFragment>(Restored);
+    const auto& Feed = Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Restored);
+    const auto& Record = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Restored);
+    TestTrue(TEXT("The moving sheep keeps its position and original anchor"), Home.Owner == Keeper && Home.Site == Site
+        && Home.Center.Equals(Center) && Record.SpawnOverridePos.Equals(Moved) && Record.GetEntityId() == Id);
+    TestTrue(TEXT("The checkpoint preserves the feed bank, accumulated time, grade and genome"),
+        Feed.FedUntilTime == Production.FedUntilTime && Feed.LastSampleTime == Now && Feed.FeedTier == Production.FeedTier
+        && Feed.Stored[1] == 1 && Feed.Total() == 1 && Feed.CarryoverSeconds == Production.CarryoverSeconds
+        && Feed.Genome.Yield == Production.Genome.Yield && Feed.Genome.Quality == Production.Genome.Quality);
+    auto Elapsed = Feed;
+    const auto& Breeding = GetDefault<UMythicWorldSimulationSettings>()->Breeding;
+    UMythicHusbandryProcessor::Accrue(Elapsed, Kind->Husbandry, Feed.FedUntilTime + 1., Breeding);
+    TestTrue(TEXT("Sleep earns only fed time and never exceeds storage"), Elapsed.Total() == Kind->Husbandry.MaxStoredUnitsPerAnimal
+        && !UMythicHusbandryProcessor::Accrue(Elapsed, Kind->Husbandry, Feed.FedUntilTime + 2., Breeding));
+    Stock->UpdateSites(Manager, Near);
+    TestTrue(TEXT("Both sites become available after the restore"), Stock->Presentation(Site).IsSet() && Stock->Presentation(Empty).IsSet());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPenPredationTest, "Mythic.LivingWorld.Husbandry.Predation",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPenPredationTest::RunTest(const FString&) {
+    auto Fixture = MakeShared<FResidentViewWorld>();
+    auto* World = Fixture->Start();
+    if (!World) return false;
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    auto* Stock = Living->GetDomesticPopulation();
+    auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const auto Keeper = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
+    const FTransform Gate(FVector(35000., 42000., 15000.));
+    const auto Site = Stock->Deploy(Keeper, Gate);
+    if (!Site.IsValid()) return false;
+    const auto Center = Stock->FindPen(Site)->Center();
+    FMythicPedSpawnRequest Request;
+    Request.Purpose = EMythicPedPurpose::Pen;
+    Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Sheep"));
+    Request.Location = Center;
+    Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Center);
+    Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
+    UMythicDomesticPopulation::FEntry Admission;
+    Admission.Pose = FTransform(Center);
+    Admission.Home.Owner = Keeper;
+    Admission.Home.Site = Site;
+    Admission.Home.Center = Center;
+    Admission.Production.LastSampleTime = Clock->GetWorldTime();
+    const auto Sheep = Stock->Add(Request, Admission);
+    if (!Sheep.IsSet()) return false;
+    Request.Purpose = EMythicPedPurpose::Ecology;
+    Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Wolf"));
+    Request.LivestockRadius = 0.f;
+    FMythicCreaturePedData Ped;
+    if (!MythicPedFactory::PrepareSpawn(*Living, Request, Ped)) return false;
+    const auto Pack = MythicPedFactory::CreateCreatureEntities(Manager, {Ped});
+    if (Pack.Num() != 1) return false;
+    const auto Wolf = Pack[0];
+    MythicPedFactory::ActivateAgents(Manager, *Living, {{Sheep, Center}, {Wolf, Center - FVector::ForwardVector * 85.}});
+    const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Sheep).GetEntityId();
+    const auto Hunter = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Wolf).GetEntityId();
+    float Hunger = 0.f;
+    float Thirst = 0.f;
+    if (!TestTrue(TEXT("Stock has metabolism without a GAS lease"), !Living->FindHusk(Sheep)
+        && Living->ReadNpcNeeds(Sheep, Id, Hunger, Thirst))) return false;
+    auto* Host = Living->ClaimHit(Wolf, Hunter);
+    if (!Host) return false;
+    FMythicCondition Meals;
+    if (!Meals.Capture(Host->Abilities())) return false;
+    Meals.Needs.Nourishment.Value = Meals.Needs.MaxNourishment * .01f;
+    if (!Meals.Restore(Host->Abilities()) || !Living->ReadNpcNeeds(Wolf, Hunter, Hunger, Thirst) || Hunger < .95f) return false;
+    TStrongObjectPtr<UMythicNpcFightProcessor> Processor(NewObject<UMythicNpcFightProcessor>(World));
+    Processor->CallInitialize(World, Manager.AsShared());
+    // The simulation thread must be able to accept the clock steps between swings.
+    const auto Decide = [Processor, &Manager] {
+        UE::Mass::FProcessingContext Context(Manager.AsShared(), .25f);
+        UE::Mass::Executor::Run(*Processor, Context);
+    };
+    Decide();
+    if (!TestTrue(TEXT("Hunger selects the pen sheep without borrowing its GAS host at windup"),
+        Host->HasStrikeSlot(Id) && !Living->FindHusk(Sheep))) return false;
+
+    // The last hit can release the victim's host before the next frame.
+    auto Damage = MakeShared<float>(0.f);
+    const auto Receipt = Host->Abilities().GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED)
+        .AddLambda([Damage, Id](const FGameplayEventData* Hit) {
+            const auto* Victim = Hit ? Cast<AMythicNpcHusk>(Hit->Target.Get()) : nullptr;
+            if (Victim && Victim->GetEntityId() == Id) *Damage += Hit->EventMagnitude;
+        });
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, World, Living, Clock, Stock, Site, Wolf, Sheep,
+        Host, Id, Decide, Receipt, Damage, &Manager, Until = Clock->GetWorldTime() + 64.] {
+        Clock->Restore(Clock->GetWorldTime() + .25);
+        FWorldDelegates::OnWorldPreActorTick.Broadcast(World, LEVELTICK_All, 0.f);
+        Manager.FlushCommands();
+        if (!Stock->Members(Site).IsEmpty() && Clock->GetWorldTime() < Until) {
+            Decide();
+            return false;
+        }
+        Host->Abilities().GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).Remove(Receipt);
+        if (const auto* Victim = Living->FindHusk(Sheep)) {
+            AddInfo(FString::Printf(TEXT("Wolf level %d, sheep level %d, health %.1f of %.1f, damage %.1f"),
+                Host->GetCombatLevel(), Victim->GetCombatLevel(), Victim->Health().GetHealth(),
+                Victim->Health().GetMaxHealth(), *Damage));
+        }
+        TestTrue(TEXT("The wolf delivered damage to the admitted sheep"), *Damage > 0.f);
+        TestTrue(TEXT("Predation retires the identity and frees its space without an NPC pawn"),
+            Stock->Members(Site).IsEmpty() && !Stock->Find(Id).IsSet() && Living->GetPersistentNPCRegistry()->IsPermaDead(Id)
+            && !Living->FindEmbodiedActor(Wolf));
+        return true;
+    }));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPracticeTargetTest, "Mythic.LivingWorld.DesignerSpawner.PracticeTarget",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -607,7 +827,7 @@ bool FMythicPracticeTargetTest::RunTest(const FString&) {
         && Target->Possessions.IsEmpty() && Practice.bStationary && Practice.NamedType == Post->NamedType);
     MythicPedFactory::ActivateAgents(Manager, *Living, {{Practice.Entity, Practice.Placement.GetLocation()}});
     const auto* Shown = Views->Find(Practice.Entity);
-    if (!TestTrue(TEXT("A mounted post needs no outfit or skeletal draw"), Shown && Shown->Frame.bStationaryMesh
+    if (!TestTrue(TEXT("A mounted post needs no outfit or skeletal draw"), Shown && Shown->Frame.IsStationary()
         && Shown->Frame.Outfit.Parts.IsEmpty() && Shown->Frame.Cover().IsValid())) return false;
     const auto Instance = Shown->Frame.Instance;
     const FMythicEntityPresentationView Projection(World, Instance);

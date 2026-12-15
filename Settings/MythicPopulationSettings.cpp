@@ -17,6 +17,10 @@ void UMythicPopulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Ou
     };
     AddIfSet(DefaultMountClass.ToSoftObjectPath());
     AddIfSet(Agents.Template.ToSoftObjectPath());
+    AddIfSet(StockAction.ToSoftObjectPath());
+    AddIfSet(FeedAction.ToSoftObjectPath());
+    AddIfSet(BreedAction.ToSoftObjectPath());
+    AddIfSet(CollectAction.ToSoftObjectPath());
     for (const auto& Pair : NpcTemplates) AddIfSet(Pair.Value.ToSoftObjectPath());
 }
 
@@ -31,6 +35,13 @@ EDataValidationResult UMythicPopulationSettings::IsDataValid(FDataValidationCont
     if (!Catalog.Errors.IsEmpty()) Result = EDataValidationResult::Invalid;
     if (!Agents.IsValid()) {
         Context.AddError(LOCTEXT("AgentLimits", "Set the NPC agent template, projection and route budgets, walk radius and retry delay."));
+        Result = EDataValidationResult::Invalid;
+    }
+    if (!FMath::IsFinite(PenRadius) || PenRadius <= 0.f || PenRadius >= MaxDistance || PenCapacity <= 0
+        || !FMath::IsFinite(PenGroundTolerance) || PenGroundTolerance <= 0.f || GateHeight == 0
+        || PenSupports.IsEmpty() || PenSupports.ContainsByPredicate([](const FVector2D& Point) { return Point.ContainsNaN(); })
+        || PenIdentity.IsNull() || StockAction.IsNull() || FeedAction.IsNull() || BreedAction.IsNull() || CollectAction.IsNull()) {
+        Context.AddError(LOCTEXT("Pen", "Set gate identity and height, a footprint with ground samples and tolerance, capacity and the four husbandry actions."));
         Result = EDataValidationResult::Invalid;
     }
     if (!HasValidAdmission()) {

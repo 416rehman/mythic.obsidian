@@ -41,6 +41,7 @@ UMythicCreatureSpawnerProcessor::UMythicCreatureSpawnerProcessor() {
 
 void UMythicCreatureSpawnerProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
     ExistingCreatureQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
+    ExistingCreatureQuery.AddRequirement<FMythicPlacementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     ExistingCreatureQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     ExistingCreatureQuery.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly);
     ExistingCreatureQuery.AddRequirement<FMythicBodyReleaseFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);

@@ -12,7 +12,7 @@ enum class EMythicNpcTemplate : uint8 {
     Scheduled, DebugScheduled, EncounterScheduled,
     Ecology, DebugEcology, EncounterEcology,
     Group, Patrol, Passerby, Traveler,
-    BodyLink, ModularVisual, SingleVisual,
+    BodyLink, ModularVisual, SingleVisual, Site,
     Count UMETA(Hidden)
 };
 

@@ -15,6 +15,7 @@
 #include "Containers/MpscQueue.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -67,6 +68,7 @@ void UMythicSignificanceProcessor::ConfigureQueries(const TSharedRef<FMassEntity
     DomesticFallbackQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     DomesticFallbackQuery.AddTagRequirement<FMythicDebugPedTag>(EMassFragmentPresence::None);
     DomesticFallbackQuery.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
+    DomesticFallbackQuery.AddRequirement<FMythicPlacementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     DomesticFallbackQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     DomesticFallbackQuery.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly);
 }
@@ -115,6 +117,15 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
 #endif
     if (bGather) {
         NextCensus = Now + Limits.IntervalSeconds;
+        if (auto* Population = LWS->GetDomesticPopulation(); Population && Population->HasSites()) {
+            Context.Defer().PushCommand<FMassDeferredCreateCommand>([Weak = MakeWeakObjectPtr(Population)](FMassEntityManager& Manager) {
+                if (auto* Active = Weak.Get()) {
+                    TArray<FVector, TInlineAllocator<4>> Eyes;
+                    for (const auto& Viewer : FMythicMassViewers::Read(*Manager.GetWorld()).All()) Eyes.Add(Viewer.Eye);
+                    Active->UpdateSites(Manager, Eyes);
+                }
+            });
+        }
         Demand.Reset();
         Demand.AddDefaulted(Observers.All().Num() + 1);
         Promotions.Reset();

@@ -1792,8 +1792,9 @@ void UMythicCheatManager::MythDeployPlaceable(int32 SlotIndex) {
     FRotator AimRot;
     Pawn->GetActorEyesViewPoint(AimOrigin, AimRot);
 
-    PC->ServerDeployPlaceable(Inventories[0], SlotIndex, AimOrigin, AimRot.Vector());
-    UE_LOG(Myth, Warning, TEXT(">>> DeployPlaceable: requested deploy of inventory slot %d (server validates; check the world for the spawned actor)"), SlotIndex);
+    if (const auto* Item = Inventories[0]->GetItem(SlotIndex)) {
+        PC->ServerDeployPlaceable(Inventories[0], SlotIndex, Item->GetItemInstanceGuid(), AimRot.Vector());
+    }
 }
 
 void UMythicCheatManager::MythToggleCoopDown() {

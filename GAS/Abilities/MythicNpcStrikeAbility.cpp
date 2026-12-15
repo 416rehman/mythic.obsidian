@@ -25,8 +25,8 @@ FTransform StrikeFrame(const AActor &Source) {
     return Frame;
 }
 
-bool InReach(const FTransform &Frame, const AActor &Victim, float Reach) {
-    const FVector Offset = Victim.GetActorLocation() - Frame.GetLocation();
+bool InReach(const FTransform &Frame, const FVector &Victim, float Reach) {
+    const FVector Offset = Victim - Frame.GetLocation();
     return Offset.SizeSquared() <= FMath::Square(Reach)
         && FVector::DotProduct(Frame.GetRotation().GetForwardVector(), Offset.GetSafeNormal2D())
             > GetDefault<UMythicCombatSettings>()->CreatureStrikeMinFacingDot;
@@ -38,19 +38,16 @@ UMythicNpcStrikeAbility::UMythicNpcStrikeAbility() {
     NetExecutionPolicy = EGameplayAbilityNetExecutionPolicy::ServerOnly;
 }
 
-AActor *UMythicNpcStrikeAbility::ResolveVictim() const {
-    if (!IsActive() || !Target.IsValid()) return nullptr;
-    auto *Victim = Target.Component->GetOwner();
-    const auto *Life = UMythicLifeComponent::FindHealthComponent(Victim);
-    if (!Life || Life->IsDead() || !Victim->GetActorEnableCollision()) return nullptr;
-    const auto *Source = GetAvatarActorFromActorInfo();
-    if (const auto *Husk = Cast<AMythicNpcHusk>(Source)) {
-        return Lease && Lease == Husk->GetActivation() && Husk->HasStrikeSlot(Victim) ? Victim : nullptr;
+bool UMythicNpcStrikeAbility::ResolveVictim(FMythicCombatCapsule& Capsule) const {
+    if (!IsActive() || !Target.Resolve(*GetWorld(), Capsule)) return false;
+    const auto* Source = GetAvatarActorFromActorInfo();
+    if (const auto* Husk = Cast<AMythicNpcHusk>(Source)) {
+        return Lease && Lease == Husk->GetActivation() && Husk->HasStrikeSlot(Target.Id);
     }
-    const auto *Npc = Cast<AMythicNPCCharacter>(Source);
-    const auto *Natural = Cast<AMythicCreatureCharacter>(Npc);
+    const auto* Npc = Cast<AMythicNPCCharacter>(Source);
+    const auto* Natural = Cast<AMythicCreatureCharacter>(Npc);
     return Npc && (!Natural || !Natural->IsConfined()) && Npc->LifeComponent && !Npc->LifeComponent->IsDead()
-        && Npc->HasStrikeSlot(Victim) ? Victim : nullptr;
+        && Npc->HasStrikeSlot(Target.GetActor());
 }
 
 void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
@@ -66,8 +63,8 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
     }
     Lease = Husk ? Husk->GetActivation() : 0;
     Target = Husk ? Husk->GetStrikeTarget() : Npc->GetStrikeTarget();
-    AActor *Victim = ResolveVictim();
-    if (!Victim) {
+    FMythicCombatCapsule Victim;
+    if (!ResolveVictim(Victim)) {
         FinishStrike(true);
         return;
     }
@@ -80,7 +77,7 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
         Reach = Natural->GetStrikeReach() * (Husk ? Husk->GetBodyScale() : 1.f);
         Duration = Natural->GetStrikeLength();
         const float Windup = Natural->GetStrikeWindup();
-        if (Reach <= 0.f || Windup <= 0.f || Duration < Windup || !InReach(StrikeFrame(*Source), *Victim, Reach)) {
+        if (Reach <= 0.f || Windup <= 0.f || Duration < Windup || !InReach(StrikeFrame(*Source), Victim.Center, Reach)) {
             FinishStrike(true);
             return;
         }
@@ -100,7 +97,7 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
         Samples.Append(Section->AuthorizedHitSamples);
         for (auto &Sample : Samples) Sample.OffsetSeconds /= Rate;
     }
-    if (!CommitAbility(Handle, ActorInfo, ActivationInfo) || !ResolveVictim()) {
+    if (!CommitAbility(Handle, ActorInfo, ActivationInfo) || !ResolveVictim(Victim)) {
         FinishStrike(true);
         return;
     }
@@ -110,23 +107,36 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
 }
 
 bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample) {
-    auto *Victim = ResolveVictim();
-    if (!Victim) return true;
+    FMythicCombatCapsule Bounds;
+    if (!ResolveVictim(Bounds)) return true;
+    auto* Victim = Target.GetActor();
     auto *Source = GetAvatarActorFromActorInfo();
     const FTransform Frame = StrikeFrame(*Source);
     const FVector Start = Frame.GetLocation();
-    const FVector End = Victim->GetActorLocation();
+    const FVector End = Bounds.Center;
     if (!FMythicCombatQueryResolver::HasLineOfSight(*Source->GetWorld(), Start, End, Source, Victim)) return false;
 
     FHitResult Hit;
     FMythicHarmScope Harm(*this, Source);
     if (Reach > 0.f) {
-        const auto *Character = Cast<ACharacter>(Victim);
-        auto *Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
-        if (!Capsule || !Capsule->IsQueryCollisionEnabled() || !InReach(Frame, *Victim, Reach)) return false;
-        FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicNpcStrikeContact), false, Source);
-        Query.bReturnPhysicalMaterial = true;
-        if (!Capsule->LineTraceComponent(Hit, Start, End, Query) || Hit.GetActor() != Victim) return false;
+        if (!InReach(Frame, End, Reach)) return false;
+        if (Target.Entity.IsSet()) {
+            FMythicCombatQueryHit Contact;
+            Contact.Kind = EMythicCombatQueryHitKind::MassEntity;
+            Contact.EntityId = Target.Id;
+            Contact.MassEntity = Target.Entity;
+            const FVector Ray = End - Start;
+            if (!FMythicCombatCapsule::IntersectRay(Start, Ray.GetSafeNormal(), Ray.Size(), Bounds, 0.f,
+                Contact.Distance, Contact.ImpactPoint, Contact.ImpactNormal) || !Contact.ClaimTarget(*Source->GetWorld())) return false;
+            Hit = Contact.ToHitResult();
+        } else {
+            const auto* Character = Cast<ACharacter>(Victim);
+            auto* Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
+            if (!Capsule || !Capsule->IsQueryCollisionEnabled()) return false;
+            FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicNpcStrikeContact), false, Source);
+            Query.bReturnPhysicalMaterial = true;
+            if (!Capsule->LineTraceComponent(Hit, Start, End, Query) || Hit.GetActor() != Victim) return false;
+        }
         Hit.TraceStart = Start;
         Hit.TraceEnd = End;
     } else {
@@ -141,11 +151,14 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample) {
         Filter.SourceActor = Source;
         Filter.HarmScopeAbility = this;
         Filter.bFilterByHarm = true;
-        Filter.bIncludeMassEntities = !Victim->IsA<ACharacter>();
+        Filter.bIncludeMassEntities = Target.Entity.IsSet() || !Victim->IsA<ACharacter>();
         TArray<FMythicCombatQueryHit> Hits, Resources;
         FMythicCombatQueryResolver::QueryWeaponHitSample(*Source->GetWorld(), Shape, Filter, Hits, Resources);
-        const auto *Found = Hits.FindByPredicate([Victim](const auto &Candidate) { return Candidate.Actor.Get() == Victim; });
-        if (!Found) return false;
+        auto* Found = Hits.FindByPredicate([&](const auto& Candidate) {
+            return Target.Entity.IsSet() ? Candidate.MassEntity == Target.Entity && Candidate.EntityId == Target.Id
+                : Candidate.Actor.Get() == Victim;
+        });
+        if (!Found || !Found->ClaimTarget(*Source->GetWorld())) return false;
         Hit = Found->ToHitResult();
     }
     TGuardValue<bool> Dispatch(bResolving, true);
@@ -155,7 +168,8 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample) {
 
 bool UMythicNpcStrikeAbility::CanApplyDamageContainerTarget(const FGameplayAbilityTargetData &Data) const {
     const FHitResult *Hit = Data.GetHitResult();
-    return bResolving && Hit && Hit->GetActor() && Hit->GetActor() == ResolveVictim();
+    FMythicCombatCapsule Bounds;
+    return bResolving && Hit && Target.Matches(Hit->GetActor()) && ResolveVictim(Bounds);
 }
 
 FGameplayEffectContextHandle UMythicNpcStrikeAbility::MakeEffectContext(FGameplayAbilitySpecHandle Handle,
@@ -175,7 +189,7 @@ void UMythicNpcStrikeAbility::FinishStrike(bool bCancelled) {
 
 void UMythicNpcStrikeAbility::EndAbility(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *ActorInfo,
                                         FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled) {
-    Target.Reset();
+    Target = {};
     Weapon.Reset();
     Lease = 0;
     Reach = 0.f;

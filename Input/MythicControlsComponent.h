@@ -6,6 +6,7 @@
 #include "MythicControlsSettings.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "World/Harvesting/MythicHarvestTypes.h"
+#include "Itemization/Placeable/MythicPlacementPreview.h"
 #include "MythicControlsComponent.generated.h"
 
 class UInputAction;
@@ -64,6 +65,7 @@ public:
     const FMythicHarvestNodeId &GetPrimaryHarvestNode() const { return PrimaryHarvestNode; }
     bool HasExplicitPrimaryHarvestAim() const { return bExplicitPrimaryHarvestAim; }
     static bool ShouldRoutePrimaryToHarvest(bool bCombatTarget, bool bRecentCombat, bool bExactResource, bool bFocusedResource);
+    bool BeginPlacement(UMythicInventoryComponent& From, int32 Slot);
     FKey GetEffectiveKey(EMythicControl Control, bool bGamepad) const;
     FText GetBindingLabel(EMythicControl Control, bool bGamepad) const;
     const UInputAction* GetInputAction(EMythicControl Control) const;
@@ -100,6 +102,7 @@ private:
     friend struct FMythicControlsWheelMappingTestAccess;
 #endif
     bool CloseOverlayForTraversal(FKey Key);
+    FMythicPlacementPreview Placement;
     AMythicPlayerController* Player() const;
     UMythicAbilitySystemComponent* AbilitySystem() const;
     void DispatchPress(EMythicControl Control);

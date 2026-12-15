@@ -6,34 +6,26 @@ namespace MythicContainerStock {
                    float DefaultChance, FRandomStream &Stream, TArray<FStockRoll> &OutRolls) {
         OutRolls.Reset();
 
-        if (Entries.Num() == 0 || MaxItems <= 0) {
-            return;
-        }
+        if (Entries.IsEmpty() || MaxItems <= 0 || Stream.FRand() >= TableDropChance) return;
 
-        if (Stream.FRand() > TableDropChance) {
-            return;
-        }
-
-        TArray<int32> Winners;
+        TArray<int32, TInlineAllocator<16>> Winners;
         Winners.Reserve(Entries.Num());
+        int32 Staples = 0;
         for (int32 i = 0; i < Entries.Num(); ++i) {
-            const FStockEntry &Entry = Entries[i];
-            const float Chance = Entry.OverrideDropChance > 0.0f ? Entry.OverrideDropChance : DefaultChance;
-            if (Stream.FRand() <= Chance) {
-                Winners.Add(i);
-            }
+            const float Override = Entries[i].OverrideDropChance;
+            const float Chance = Override > 0.f ? Override : DefaultChance;
+            if (Stream.FRand() >= Chance) continue;
+            Winners.Add(i);
+            // A guaranteed offer must survive the random selection of the remaining goods.
+            if (Override >= 1.f) Winners.Swap(Staples++, Winners.Num() - 1);
         }
+        if (Winners.IsEmpty()) return;
 
-        if (Winners.Num() == 0) {
-            return;
-        }
-
-        const int32 Count = Stream.RandRange(1, FMath::Min(MaxItems, Winners.Num()));
+        const int32 Limit = FMath::Min(MaxItems, Winners.Num());
+        const int32 Count = Staples < Limit ? Stream.RandRange(FMath::Max(1, Staples), Limit) : Limit;
         OutRolls.Reserve(Count);
-
         for (int32 Picked = 0; Picked < Count; ++Picked) {
-            const int32 Swap = Stream.RandRange(Picked, Winners.Num() - 1);
-            Winners.Swap(Picked, Swap);
+            if (Picked >= Staples) Winners.Swap(Picked, Stream.RandRange(Picked, Winners.Num() - 1));
 
             const FStockEntry &Entry = Entries[Winners[Picked]];
 

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
+#include "World/Farming/MythicHusbandryProfile.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcLevelBand.h"
@@ -17,6 +18,10 @@ public:
     /** The permanent kind tag, public identity, body and habitat. Population draws from these weights and ranges. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity", meta = (ShowOnlyInnerProperties))
     FMythicCreatureSpeciesRow Profile;
+
+    /** Goods, feeding times and Farming rewards for this kind at a player pen. Wild spawns use none of these. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Husbandry", meta = (ShowOnlyInnerProperties))
+    FMythicHusbandryProfile Husbandry;
 
     /** Conversation action for this kind. Leave empty for NPCs that cannot talk. Combat suspends conversation. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")

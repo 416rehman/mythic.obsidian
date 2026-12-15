@@ -25,6 +25,9 @@ struct FMythicNpcMotion {
     bool operator==(const FMythicNpcMotion& Other) const = default;
 };
 
+UENUM()
+enum class EMythicMassPresentation : uint8 { Animated, Target, Site };
+
 USTRUCT()
 struct FMythicNpcFrame {
     GENERATED_BODY()
@@ -36,7 +39,7 @@ struct FMythicNpcFrame {
     UPROPERTY() FName PublicIdentity;
     UPROPERTY() uint16 AnchorHeight = 0;
     UPROPERTY() uint8 Vitality = MAX_uint8;
-    UPROPERTY() bool bStationaryMesh = false;
+    UPROPERTY() EMythicMassPresentation Presentation = EMythicMassPresentation::Animated;
     UPROPERTY() FVector3f Scale = FVector3f::OneVector;
     UPROPERTY() uint16 Walk = 0;
     UPROPERTY() uint16 Run = 0;
@@ -46,7 +49,9 @@ struct FMythicNpcFrame {
 
     FTransform Pose() const;
     FPrimaryAssetId Cover() const;
-    bool IsCreature() const { return !bStationaryMesh && Outfit.Parts.IsEmpty(); }
+    bool IsStationary() const { return Presentation != EMythicMassPresentation::Animated; }
+    bool IsSite() const { return Presentation == EMythicMassPresentation::Site; }
+    bool IsCreature() const { return !IsStationary() && Outfit.Parts.IsEmpty(); }
 };
 
 USTRUCT()
@@ -145,6 +150,8 @@ public:
     void HideCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Remove(Instance); }
     bool HasCorpse(FMythicEntityPresentationInstance Instance) const { return Corpses.Contains(Instance); }
     void Receive(FMassEntityHandle Entity, const FMythicNpcFrame& Frame);
+    bool PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FTransform& Gate,
+        const FPrimaryAssetId& Identity, uint16 AnchorHeight);
     void Publish(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity);
     void Update(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living);
     bool Record(FMassEntityHandle Entity, EMythicMassRowEventKind Kind, uint8 Variant, float Duration);

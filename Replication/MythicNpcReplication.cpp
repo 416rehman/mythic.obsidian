@@ -123,7 +123,7 @@ void FMythicNpcBubbleHandler::PostReplicatedChange(TArrayView<int32> Indices, in
 #endif
 
 void UMythicNpcReplicator::AddRequirements(FMassEntityQuery& Query) {
-    Query.AddRequirement<FMythicNpcAnimationFragment>(EMassFragmentAccess::ReadOnly);
+    Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 }
 
 void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Context, FMassReplicationContext& Replication) {
@@ -155,6 +155,7 @@ void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Conte
         auto& Prior = Item.Agent.Frame;
         const auto& Frame = Views->Find(Chunk.GetEntity(Index))->Frame;
         const bool bNewInstance = Prior.Instance != Frame.Instance;
+        if (!bNewInstance && Frame.IsSite()) return;
         const bool bEvents = Frame.Events.LatestSequence() != Prior.Events.LatestSequence();
         const bool bOutfit = Prior.Outfit.Revision != Frame.Outfit.Revision;
         const bool bChangedVitality = Prior.Vitality != Frame.Vitality;
@@ -269,6 +270,21 @@ void UMythicNpcReplicationSubsystem::Receive(FMassEntityHandle Entity, const FMy
     if (View.Slot == INDEX_NONE) Index(Entity, View);
 }
 
+bool UMythicNpcReplicationSubsystem::PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance,
+    const FTransform& Gate, const FPrimaryAssetId& Identity, uint16 AnchorHeight) {
+    if (!Instance.IsValid() || !Identity.IsValid() || !Entity.IsSet() || Views.Contains(Entity)) return false;
+    FMythicNpcView View;
+    auto& Frame = View.Frame;
+    Frame.Instance = Instance;
+    Frame.Presentation = EMythicMassPresentation::Site;
+    Frame.PublicIdentity = Identity.PrimaryAssetName;
+    Frame.Motion.Location = Gate.GetLocation().GridSnap(0.1);
+    Frame.Motion.Yaw = FRotator::CompressAxisToShort(Gate.Rotator().Yaw);
+    Frame.AnchorHeight = AnchorHeight;
+    Index(Entity, Views.Add(Entity, MoveTemp(View)));
+    return true;
+}
+
 void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity) {
     if (!Manager.IsEntityActive(Entity)) return;
     const auto* Body = Living.FindHusk(Entity);
@@ -305,7 +321,7 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
         const auto& Cover = Named ? Named->PublicIdentityDefinition : Definition->Profile.PublicIdentityDefinition;
         Frame.PublicIdentity = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Cover).PrimaryAssetName;
     }
-    Frame.bStationaryMesh = Named && Named->bPracticeTarget;
+    if (Named && Named->bPracticeTarget) Frame.Presentation = EMythicMassPresentation::Target;
     View.MeshOffset = Defaults->GetMesh()->GetRelativeTransform();
     Frame.Phase = static_cast<uint8>(Animation.Seed);
     if (Kind) {
@@ -314,12 +330,12 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
         View.MeshOffset = FMythicCreatureVariationProfile::MeshOffset(View.MeshOffset, Look->MeshForwardYaw, Animation.Scale);
         Frame.KindIndex = Kind->SpeciesId;
         Frame.Coat = Animation.Coat;
-    } else if (Frame.bStationaryMesh) {
+    } else if (Frame.IsStationary()) {
         View.MeshOffset = FTransform::Identity;
     } else if (!ResolveOutfit(Body, Manager, Entity, Frame.Outfit)) {
         return;
     }
-    if (!Frame.bStationaryMesh) View.MeshOffset.AddToTranslation(FVector::UpVector * Shape.CenterHeightOffset);
+    if (!Frame.IsStationary()) View.MeshOffset.AddToTranslation(FVector::UpVector * Shape.CenterHeightOffset);
     Frame.AnchorHeight = static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(
         Shape.CenterHeightOffset + Shape.HalfHeight - View.MeshOffset.GetLocation().Z), 0, int32(MAX_uint16)));
     Frame.Scale = FVector3f(View.MeshOffset.GetScale3D());
@@ -350,6 +366,7 @@ void UMythicNpcReplicationSubsystem::Update(FMassEntityManager& Manager, UMythic
         const auto Entity = Pair.Key;
         auto& View = Pair.Value;
         auto& Frame = View.Frame;
+        if (Frame.IsSite()) continue;
         const auto* Agent = Manager.IsEntityActive(Entity) ? Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity) : nullptr;
         if (!Agent || Living.FindEmbodiedActor(Entity)) {
             Expired.Add(Entity);

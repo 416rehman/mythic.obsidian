@@ -475,11 +475,15 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
     UMythicSaveGameSubsystem *Saves = Game->GetSubsystem<UMythicSaveGameSubsystem>();
     const auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
     AMythicGameMode *Mode = World->GetAuthGameMode<AMythicGameMode>();
-    AMythicPlayerController *Player = World->SpawnActor<AMythicPlayerController>();
-    AMythicPlayerController *Refused = World->SpawnActor<AMythicPlayerController>();
+    if (!TestNotNull(TEXT("shipped game mode"), Mode)) {
+        DestroyOwnedAbilityTestWorld(Game);
+        return false;
+    }
+    auto *Player = World->SpawnActor<AMythicPlayerController>(Mode->PlayerControllerClass);
+    auto *Refused = World->SpawnActor<AMythicPlayerController>(Mode->PlayerControllerClass);
     AMythicPlayerState *State = World->SpawnActor<AMythicPlayerState>();
     AMythicPlayerState *RefusedState = World->SpawnActor<AMythicPlayerState>();
-    if (!TestNotNull(TEXT("save system"), Saves) || !TestNotNull(TEXT("game mode"), Mode)
+    if (!TestNotNull(TEXT("save system"), Saves)
         || !TestNotNull(TEXT("itemization data registry"), Registry)
         || !TestNotNull(TEXT("player start"), World->SpawnActor<APlayerStart>())
         || !TestNotNull(TEXT("player controller"), Player) || !TestNotNull(TEXT("player state"), State)
@@ -528,6 +532,9 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         FGameModeEvents::OnGameModePostLoginEvent().Remove(LoginHandle);
         TestEqual(TEXT("only the accepted login fires the spawn event, once"), *Logins, 1);
         TestTrue(TEXT("the player owns its character"), Saves->IsCharacterLoadedBy(Slot, State));
+        const auto *OnDisk = FMythicSlotFrameFixture::Read(Slot);
+        TestTrue(TEXT("the first playable login commits its inventory and receipt before possession"),
+                 OnDisk && !OnDisk->CharacterData.bStartingLoadoutPending && !OnDisk->CharacterData.Inventories.IsEmpty());
         TestTrue(TEXT("a failed local login stays out of play"), RefusedState->IsOnlyASpectator());
         Mode->RestartPlayer(Refused);
         TestNull(TEXT("restart cannot bypass the refusal"), Refused->GetPawn());

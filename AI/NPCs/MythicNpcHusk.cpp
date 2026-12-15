@@ -112,26 +112,30 @@ void AMythicNpcHusk::RefreshCombatScaling() {
 }
 
 bool AMythicNpcHusk::HasStrikeSlot(const AActor *Victim) const {
-    if (!Combat.bReady || !Target.IsValid() || Target.Component->GetOwner() != Victim || Life->IsDead() || Life->IsDowned()) return false;
-    const auto *Brain = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
-    return Brain && Brain->GetEngagements().Holds(Data.EntityId, Target.Component->GetAuthorityEntityId());
+    return Target.Matches(Victim) && HasStrikeSlot(Target.Id);
+}
+
+bool AMythicNpcHusk::HasStrikeSlot(const FMythicEntityId& Victim) const {
+    if (!Combat.bReady || Target.Id != Victim || !Target.IsSet() || Life->IsDead() || Life->IsDowned()) return false;
+    const auto* Brain = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    return Brain && Brain->GetEngagements().Holds(Data.EntityId, Victim);
 }
 
 bool AMythicNpcHusk::AllowsAbility(FGameplayAbilitySpecHandle Handle) const {
-    return Handle != Combat.Attack || (Target.IsValid() && HasStrikeSlot(Target.Component->GetOwner()));
+    return Handle != Combat.Attack || HasStrikeSlot(Target.Id);
 }
 
-bool AMythicNpcHusk::TryStrike(const FMythicEntityInstanceHandle &Victim) {
-    if (!Combat.Attack.IsValid() || !Victim.IsValid() || Target.IsValid()) return false;
+bool AMythicNpcHusk::TryStrike(const FMythicStrikeTarget& Victim) {
+    if (!Combat.Attack.IsValid() || !Victim.IsSet() || Target.IsSet()) return false;
     Target = Victim;
-    if (HasStrikeSlot(Victim.Component->GetOwner()) && ASC->TryActivateAbility(Combat.Attack)) return true;
+    if (HasStrikeSlot(Victim.Id) && ASC->TryActivateAbility(Combat.Attack)) return true;
     ReleaseStrike();
     return false;
 }
 
 void AMythicNpcHusk::ReleaseStrike() {
     if (auto *Brain = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>()) Brain->ReleaseStrike(Data.EntityId);
-    Target.Reset();
+    Target = {};
 }
 
 UClass *AMythicNpcHusk::GetAttackClass() const {

@@ -12,6 +12,7 @@
 #include "MythicItemInstance.h"
 #include "MythicItemFactorySubsystem.h"
 #include "Misc/ScopeExit.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Itemization/MythicDataAsset.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Interaction/MythicInteractionComponent.h"
@@ -488,14 +489,56 @@ int32 UMythicInventoryComponent::CountEmptyPickupSlots(int32 Needed) const {
     return Free;
 }
 
+bool UMythicInventoryComponent::TryGrantStartingLoadout(uint32 CharacterSeed) {
+    const auto &Loadout = UMythicLootSettings::Get().StartingLoadout;
+    if (!GetOwner() || !GetOwner()->HasAuthority() || Loadout.IsEmpty() ||
+        Slots.Items.ContainsByPredicate([](const auto &Slot) { return Slot.SlottedItemInstance != nullptr; })) {
+        return false;
+    }
+    // Login can finish before the controller receives BeginPlay.
+    if (Slots.Num() == 0) InitializeSlots();
+    if (Slots.Num() < Loadout.Num()) return false;
+    auto *Game = GetOwner()->GetGameInstance();
+    auto *Factory = Game ? Game->GetSubsystem<UMythicItemFactorySubsystem>() : nullptr;
+    if (!Factory) return false;
+
+    TArray<UMythicItemInstance *> Items;
+    TArray<FGameplayTag> Equipment;
+    Items.Reserve(Loadout.Num());
+    Equipment.Reserve(Loadout.Num());
+    for (const auto &Stack : Loadout) {
+        FMythicCreateItemRequest Request;
+        Request.OwningActor = GetOwner();
+        Request.ItemDefinition = Stack.Definition.Get();
+        Request.Quantity = Stack.Quantity;
+        Request.ServerSeed = HashCombine(CharacterSeed, Items.Num());
+        const auto Result = Factory->CreateItemReady(Request);
+        if (!Result.IsSuccess() || Result.Item->GetStacks() != Request.Quantity) {
+            UE_LOG(Myth, Error, TEXT("Starting loadout could not create %s (%s)"),
+                   *Stack.Definition.ToString(), *Result.DiagnosticCode.ToString());
+            return false;
+        }
+        Items.Add(Result.Item.Get());
+        Equipment.Add(Stack.Equipment);
+    }
+    return TryFillEmptySlots(Items, Equipment, false);
+}
+
 bool UMythicInventoryComponent::TryInsertItemsIntoEmptyCarriedSlots(TConstArrayView<UMythicItemInstance *> Items, bool bMoveFromSourceSlots) {
+    return TryFillEmptySlots(Items, {}, bMoveFromSourceSlots);
+}
+
+bool UMythicInventoryComponent::TryFillEmptySlots(TConstArrayView<UMythicItemInstance *> Items,
+                                                 TConstArrayView<FGameplayTag> Equipment, bool bMoveFromSourceSlots) {
     if (!GetOwner() || !GetOwner()->HasAuthority() || Items.IsEmpty() || Items.Num() > Slots.Num()) {
         return false;
     }
     TArray<FStagedSlotMutation, TInlineAllocator<2>> Plan;
     Plan.Reserve(bMoveFromSourceSlots ? Items.Num() * 2 : Items.Num());
     TBitArray<> Reserved(false, Slots.Num());
-    for (UMythicItemInstance *Item : Items) {
+    for (int32 ItemIndex = 0; ItemIndex < Items.Num(); ++ItemIndex) {
+        UMythicItemInstance *Item = Items[ItemIndex];
+        const FGameplayTag Group = Equipment.IsValidIndex(ItemIndex) ? Equipment[ItemIndex] : FGameplayTag();
         if (!IsValid(Item)) {
             return false;
         }
@@ -508,7 +551,10 @@ bool UMythicInventoryComponent::TryInsertItemsIntoEmptyCarriedSlots(TConstArrayV
         int32 TargetSlot = INDEX_NONE;
         for (int32 Index = 0; Index < Slots.Num(); ++Index) {
             const FMythicInventorySlotEntry &Slot = Slots.Items[Index];
-            if (!Reserved[Index] && Slot.IsEmptyPickupSlot() && CanSlotAcceptItem(Index, Item)) {
+            const bool bFits = Group.IsValid()
+                ? Slot.GroupTag == Group && Slot.IsGearSlot() && !Slot.SlottedItemInstance
+                : Slot.IsEmptyPickupSlot();
+            if (!Reserved[Index] && bFits && CanSlotAcceptItem(Index, Item)) {
                 TargetSlot = Index;
                 break;
             }

@@ -14,22 +14,6 @@ constexpr int64 SerializedIdentityRowBytes = sizeof(uint8) + sizeof(FGuid) + siz
     + sizeof(uint64) + sizeof(uint8);
 constexpr int32 MaxSerializedIdentityRecords = 1'000'000;
 
-void SerializeEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
-    uint8 Domain = static_cast<uint8>(EntityId.GetDomain());
-    FGuid Guid = EntityId.GetAuthorityGuid();
-
-    Ar << Domain;
-    Ar << Guid.A;
-    Ar << Guid.B;
-    Ar << Guid.C;
-    Ar << Guid.D;
-
-    if (Ar.IsLoading()) {
-        EntityId = FMythicEntityId::FromAuthorityGuid(
-            static_cast<EMythicEntityDomain>(Domain), Guid);
-    }
-}
-
 void SerializeResident(FArchive &Ar, FMythicResidentRecord &Resident) {
     const auto &Limits = UMythicPersistenceSettings::Get();
     Ar << Resident.Faction.Index;
@@ -405,7 +389,7 @@ bool UMythicPersistentNPCRegistry::SerializePossessions(FArchive &Ar) {
     for (int32 Index = 0; Index < Count; ++Index) {
         FMythicEntityId Id;
         if (Ar.IsSaving()) Id = PossessionOrder[Index];
-        SerializeEntityId(Ar, Id);
+        Id.SerializeAuthority(Ar);
         if (!IsPermaDead(Id) || (Ar.IsLoading() && PendingPossessions.Contains(Id))) return false;
         auto &Pending = Ar.IsLoading() ? AddPossessions(Id) : *FindPossessions(Id);
         if (Pending.Source.IsValid()) return false;
@@ -482,7 +466,7 @@ void SerializeIdentityTable(FArchive &Ar, uint32 &NextNameSeedSerial, uint64 &Ne
         IdentityRecords.SetNum(IdentityCount);
     }
     for (FMythicPersistentEntityIdentityRecord &Record : IdentityRecords) {
-        SerializeEntityId(Ar, Record.EntityId);
+        Record.EntityId.SerializeAuthority(Ar);
         Ar << Record.NameSeed;
         Ar << Record.Origin.CombatLevel;
         if (Record.Origin.IsSet()) {
@@ -629,7 +613,7 @@ void UMythicPersistentNPCRegistry::SerializeDetails(FArchive &Ar) {
     if (Ar.IsSaving()) {
         for (FMythicPersistentEntityIdentityRecord &Identity : IdentityRecords) {
             if (FMythicResidentRecord *Resident = Residents.Find(Identity.EntityId)) {
-                SerializeEntityId(Ar, Identity.EntityId);
+                Identity.EntityId.SerializeAuthority(Ar);
                 SerializeResident(Ar, *Resident);
             }
         }
@@ -640,7 +624,7 @@ void UMythicPersistentNPCRegistry::SerializeDetails(FArchive &Ar) {
     for (int32 Index = 0; Index < ResidentCount; ++Index) {
         FMythicEntityId Id;
         FMythicResidentRecord Resident;
-        SerializeEntityId(Ar, Id);
+        Id.SerializeAuthority(Ar);
         SerializeResident(Ar, Resident);
         FSerializedInventoryData Inventory;
         if (Ar.IsError() || (!Resident.InventorySnapshot.IsEmpty() && !Inventory.ReadResident(Resident.InventorySnapshot, Id))

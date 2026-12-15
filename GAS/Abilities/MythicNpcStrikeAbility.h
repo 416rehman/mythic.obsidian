@@ -3,7 +3,7 @@
 #include "Abilities/Tasks/AbilityTask.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
-#include "World/Entity/MythicEntityPresentationTypes.h"
+#include "GAS/Combat/MythicStrikeTarget.h"
 #include "MythicNpcStrikeAbility.generated.h"
 
 UCLASS()
@@ -23,11 +23,11 @@ private:
                                                    const FGameplayAbilityActorInfo *ActorInfo) const override;
     bool CanApplyDamageContainerTarget(const FGameplayAbilityTargetData &TargetData) const override;
 
-    AActor *ResolveVictim() const;
+    bool ResolveVictim(FMythicCombatCapsule& Capsule) const;
     bool Contact(const FAttackHitSample &Sample);
     void FinishStrike(bool bCancelled);
 
-    FMythicEntityInstanceHandle Target;
+    FMythicStrikeTarget Target;
     TWeakObjectPtr<const UAttackFragment> Weapon;
     uint64 Lease = 0;
     float Reach = 0.f;

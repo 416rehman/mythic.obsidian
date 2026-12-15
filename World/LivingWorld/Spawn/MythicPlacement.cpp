@@ -10,6 +10,7 @@
 #include "Player/MythicSessionPartySubsystem.h"
 #include "World/Camping/MythicCampComponent.h"
 #include "World/Camping/MythicCampsiteSubsystem.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
@@ -181,7 +182,7 @@ float GetPreparationDistance(const APawn& Pawn) {
 }
 
 EPlaceablePlacementResult FindDeployablePlacement(const UPlaceableFragment& Placeable, const APawn& Placer,
-    const FVector& AimOrigin, const FVector& AimDirection, FTransform& OutTransform, const AActor* PreviewActor) {
+    const FVector& AimOrigin, const FVector& AimDirection, FTransform& OutTransform) {
     const UWorld* World = Placer.GetWorld();
     if (!World) {
         return EPlaceablePlacementResult::NoSurface;
@@ -189,9 +190,6 @@ EPlaceablePlacementResult FindDeployablePlacement(const UPlaceableFragment& Plac
 
     const FVector TraceEnd = AimOrigin + AimDirection.GetSafeNormal() * Placeable.MaxPlacementReach;
     FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicDeployPlaceable), false, &Placer);
-    if (PreviewActor) {
-        Params.AddIgnoredActor(PreviewActor);
-    }
     FHitResult Hit;
     const bool bHit = World->LineTraceSingleByChannel(Hit, AimOrigin, TraceEnd, ECC_Visibility, Params);
     const FVector Point = bHit ? Hit.ImpactPoint : TraceEnd;
@@ -199,9 +197,33 @@ EPlaceablePlacementResult FindDeployablePlacement(const UPlaceableFragment& Plac
     const FVector ClearanceCenter = bHit ? Point + Hit.ImpactNormal * (Clearance + UMythicIdentitySettings::Get().GroundClearance) : Point;
     const bool bBlocked = Clearance > 0.0f && World->OverlapBlockingTestByChannel(ClearanceCenter,
         FQuat::Identity, ECC_Pawn, FCollisionShape::MakeSphere(Clearance), Params);
-    OutTransform = FTransform(FRotator(0.0f, Placer.GetActorRotation().Yaw, 0.0f), Point);
-    return Placeable.EvaluatePlacement(UPlaceableFragment::BuildPlacementQuery(bHit, Hit.ImpactPoint, Hit.ImpactNormal,
+    OutTransform = FTransform(FRotator(0., AimDirection.Rotation().Yaw, 0.), Point);
+    const auto Result = Placeable.EvaluatePlacement(UPlaceableFragment::BuildPlacementQuery(bHit, Hit.ImpactPoint, Hit.ImpactNormal,
         TraceEnd, Placer.GetActorLocation(), bBlocked));
+    if (Result != EPlaceablePlacementResult::Valid) return Result;
+    const auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* Population = Living ? Living->GetDomesticPopulation() : nullptr;
+    if (!Placeable.bLivestockPen) {
+        return Population && Population->Overlaps(Point, Clearance) ? EPlaceablePlacementResult::Obstructed : Result;
+    }
+
+    const auto& Settings = UMythicPopulationSettings::Get();
+    const float Radius = Settings.PenRadius;
+    const auto Facing = OutTransform.GetRotation();
+    const FVector Center = Point + Facing.GetForwardVector() * Radius;
+    if (!(Radius > 0.f) || (Population && Population->Overlaps(Center, Radius))) return EPlaceablePlacementResult::Obstructed;
+    const FVector Up = FVector::UpVector * Settings.PenGroundTolerance;
+    // A hit at the gate alone would allow placement over a cliff or through a building.
+    if (Settings.PenSupports.IsEmpty()) return EPlaceablePlacementResult::NoSurface;
+    for (const auto& Offset : Settings.PenSupports) {
+        const FVector Foot = Point + Facing.RotateVector(FVector(Offset, 0.));
+        FHitResult Support;
+        if (!World->LineTraceSingleByChannel(Support, Foot + Up, Foot - Up, ECC_Visibility, Params)) return EPlaceablePlacementResult::NoSurface;
+        if (Support.ImpactNormal.Z < Placeable.GetMinSurfaceNormalZ()) return EPlaceablePlacementResult::SurfaceTooSteep;
+    }
+    const FVector Extent(Radius, Radius, Settings.GateHeight);
+    return World->OverlapBlockingTestByChannel(Center + Up + FVector::UpVector * Extent.Z, Facing, ECC_Pawn,
+        FCollisionShape::MakeBox(Extent), Params) ? EPlaceablePlacementResult::Obstructed : Result;
 }
 
 void RegisterDeployedFootprint(AActor& Structure) {

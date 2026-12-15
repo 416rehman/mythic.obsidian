@@ -69,6 +69,13 @@ public:
                                *Value.ToString(EGuidFormats::DigitsWithHyphens));
     }
 
+    /** Use the complete typed key for world checkpoints. Player-facing rows use the opaque presentation handle. */
+    void SerializeAuthority(FArchive &Ar) {
+        uint8 Type = static_cast<uint8>(Domain);
+        Ar << Type << Value;
+        if (Ar.IsLoading()) *this = FromAuthorityGuid(static_cast<EMythicEntityDomain>(Type), Value);
+    }
+
     /** Serializes an explicit validity bit, typed domain, and GUID; malformed input is cleared and rejected. */
     bool NetSerialize(FArchive &Ar, UPackageMap *Map, bool &bOutSuccess) {
         (void)Map;

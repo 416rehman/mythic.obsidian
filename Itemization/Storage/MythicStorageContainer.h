@@ -60,10 +60,7 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 
-    /**
-     * Loot tables rolled into this container on the server when play begins. Empty = the container starts empty
-     * and stays that way (what every placement did before this existed).
-     */
+    /** Tables drawn when stocking. Rows with a 100% override fill the table limit first, in order. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Storage|Stock")
     TArray<TObjectPtr<UMythicLootTable>> StockTables;
 
@@ -87,7 +84,7 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Storage|Stock", meta = (ClampMin = "0.0"))
     float RestockIntervalSeconds = 0.0f;
 
-    /** Restock only when the container is completely empty, rather than topping it up on every tick of the timer. */
+    /** Wait until the container is empty. Clear to refill each selected item up to its rolled quantity at the restock interval. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Storage|Stock")
     bool bRestockOnlyWhenEmpty = true;
 

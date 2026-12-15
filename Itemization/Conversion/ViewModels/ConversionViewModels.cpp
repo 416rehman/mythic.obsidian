@@ -1,5 +1,6 @@
 #include "ConversionViewModels.h"
 
+#include "TimerManager.h"
 #include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
@@ -140,59 +141,35 @@ void UConversionRecipeVM::SetOutputs(TArray<TObjectPtr<UConversionOutputVM>> In)
     if (UE_MVVM_SET_PROPERTY_VALUE(Outputs, In)) { UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(Outputs); }
 }
 
-void UConversionRecipeVM::RefreshFor(UConversionRecipe *Recipe, UConversionStationComponent *Component, AActor *Interactor) {
-    if (!Recipe) {
-        SetDisplayName(NSLOCTEXT("Conversion", "Loading", "Loading..."));
-        return;
-    }
-
-    SetRecipeId(Recipe->RecipeId);
-    SetDisplayName(Recipe->DisplayName);
-    SetResultIcon(FirstProductIcon(Recipe));
-    SetTimePerBatchSeconds(Recipe->Process.Duration);
+void UConversionRecipeVM::Initialize(UConversionRecipe &Recipe, UConversionStationComponent &Component, AActor *Interactor) {
+    Source = &Recipe;
+    SetRecipeId(Recipe.RecipeId);
+    SetDisplayName(Recipe.DisplayName);
+    SetResultIcon(FirstProductIcon(&Recipe));
+    SetTimePerBatchSeconds(Recipe.Process.Duration);
 
     FText Reason;
-    const bool bEligible = Component ? Component->EvaluateEligibility(Recipe, Interactor, Reason) : true;
+    const bool bEligible = Component.EvaluateEligibility(&Recipe, Interactor, Reason);
     SetIsLockedByTag(!bEligible);
     SetReasonItCant(Reason);
 
-    TArray<UMythicItemInstance *> Owned;
-    GatherProviderInstances(Interactor, Owned);
-
     TArray<TObjectPtr<UConversionIngredientVM>> IngVMs;
-    bool bAllSufficient = true;
-    for (const FConversionIngredient &Ing : Recipe->Inputs) {
+    for (const FConversionIngredient &Ing : Recipe.Inputs) {
         UConversionIngredientVM *VM = NewObject<UConversionIngredientVM>(this);
-        int32 Have = 0;
-        for (UMythicItemInstance *I : Owned) {
-            if (I && Ing.MatchesInstance(I)) {
-                Have += I->GetStacks();
-            }
-        }
         VM->SetNeedCount(Ing.RequiredAmount);
-        VM->SetHaveCount(Have);
         VM->SetConsumed(Ing.bConsumed);
-        VM->SetSufficient(Have >= Ing.RequiredAmount);
-
-        FString ColorTag = (Have >= Ing.RequiredAmount) ? TEXT("Pos") : TEXT("Neg");
-        FText RichText = FText::FromString(FString::Printf(TEXT("<%s>%d</> / %d"), *ColorTag, Have, Ing.RequiredAmount));
-        VM->SetHaveNeedRichText(RichText);
-
         if (Ing.MatchMode == EConversionMatchMode::ExactItem && !Ing.ExactItem.IsNull()) {
             if (UItemDefinition *Def = Ing.ExactItem.LoadSynchronous()) {
                 VM->SetIcon(LoadIcon(Def->Icon2d));
                 VM->SetTooltipName(Def->Name);
             }
         }
-        if (Have < Ing.RequiredAmount) {
-            bAllSufficient = false;
-        }
         IngVMs.Add(VM);
     }
-    SetIngredients(IngVMs);
+    SetIngredients(MoveTemp(IngVMs));
 
     TArray<TObjectPtr<UConversionOutputVM>> OutVMs;
-    for (const FConversionProduct &P : Recipe->Products) {
+    for (const FConversionProduct &P : Recipe.Products) {
         UConversionOutputVM *VM = NewObject<UConversionOutputVM>(this);
         VM->SetQuantity(P.Mode == EConversionProductMode::Create ? P.Quantity : 1);
         VM->SetPreservesAffixes(P.Mode == EConversionProductMode::Transform);
@@ -207,9 +184,30 @@ void UConversionRecipeVM::RefreshFor(UConversionRecipe *Recipe, UConversionStati
         }
         OutVMs.Add(VM);
     }
-    SetOutputs(OutVMs);
+    SetOutputs(MoveTemp(OutVMs));
+}
 
-    SetCanCraft(bEligible && bAllSufficient);
+void UConversionRecipeVM::RefreshCounts(TConstArrayView<UMythicItemInstance *> Owned) {
+    bool bAllSufficient = true;
+    for (int32 Index = 0; Index < Ingredients.Num(); ++Index) {
+        const auto &Ing = Source->Inputs[Index];
+        auto *VM = Ingredients[Index].Get();
+        int32 Have = 0;
+        for (UMythicItemInstance *I : Owned) {
+            if (I && Ing.MatchesInstance(I)) {
+                Have += I->GetStacks();
+            }
+        }
+        bAllSufficient &= Have >= Ing.RequiredAmount;
+        if (Have == VM->GetHaveCount() && !VM->GetHaveNeedRichText().IsEmpty()) continue;
+        VM->SetHaveCount(Have);
+        VM->SetSufficient(Have >= Ing.RequiredAmount);
+
+        FString ColorTag = (Have >= Ing.RequiredAmount) ? TEXT("Pos") : TEXT("Neg");
+        FText RichText = FText::FromString(FString::Printf(TEXT("<%s>%d</> / %d"), *ColorTag, Have, Ing.RequiredAmount));
+        VM->SetHaveNeedRichText(RichText);
+    }
+    SetCanCraft(!GetIsLockedByTag() && bAllSufficient);
 }
 
 void UConversionJobVM::SetJobId(int32 In) { if (UE_MVVM_SET_PROPERTY_VALUE(JobId, In)) { UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(JobId); } }
@@ -297,8 +295,14 @@ void UConversionStationVM::SetJobs(TArray<TObjectPtr<UConversionJobVM>> In) {
 }
 
 void UConversionStationVM::InitializeForStation(UConversionStationComponent *Component, AController *Interactor) {
+    Close();
     StationComponent = Component;
     InteractorController = Interactor;
+    if (auto *Provider = Cast<IInventoryProviderInterface>(Interactor)) {
+        for (auto *Inventory : Provider->GetInventoryView()) {
+            if (Inventory) Inventory->OnSlotUpdated.AddUniqueDynamic(this, &ThisClass::HandleSlotUpdated);
+        }
+    }
 
     if (Component && Component->GetWorld() && Component->GetWorld()->GetGameInstance()) {
         Subsystem = Component->GetWorld()->GetGameInstance()->GetSubsystem<UConversionSubsystem>();
@@ -327,16 +331,22 @@ void UConversionStationVM::InitializeForStation(UConversionStationComponent *Com
 
     RebuildJobs();
     HandleFuelChanged();
+}
 
-    if (!TickerHandle.IsValid()) {
-        TickerHandle = FTSTicker::GetCoreTicker().AddTicker(
-            FTickerDelegate::CreateUObject(this, &UConversionStationVM::TickProgress), 0.0f);
+void UConversionStationVM::HandleSlotUpdated(int32 Index) {
+    if (StationComponent.IsValid() && !PendingCounts.IsValid()) {
+        PendingCounts = StationComponent->GetWorld()->GetTimerManager().SetTimerForNextTick(this, &ThisClass::RefreshCounts);
     }
 }
 
-void UConversionStationVM::RefreshForInteractor(AController *Interactor) {
-    InteractorController = Interactor;
-    RebuildRecipes();
+void UConversionStationVM::RefreshCounts() {
+    PendingCounts.Invalidate();
+    TArray<UMythicItemInstance *> Owned;
+    GatherProviderInstances(InteractorController.Get(), Owned);
+    for (auto &Recipe : Recipes) {
+        Recipe->RefreshCounts(Owned);
+    }
+    OnSelectionChanged.ExecuteIfBound();
 }
 
 void UConversionStationVM::HandleRecipesReady() {
@@ -363,7 +373,10 @@ void UConversionStationVM::RebuildRecipes() {
     }
 
     bool bAnyFuel = false;
+    TArray<UMythicItemInstance *> Owned;
+    GatherProviderInstances(InteractorController.Get(), Owned);
     TArray<TObjectPtr<UConversionRecipeVM>> VMs;
+    VMs.Reserve(Found.Num());
     for (UConversionRecipe *R : Found) {
         if (!R) {
             continue;
@@ -372,12 +385,20 @@ void UConversionStationVM::RebuildRecipes() {
             continue;
         }
         UConversionRecipeVM *VM = NewObject<UConversionRecipeVM>(this);
-        VM->RefreshFor(R, Component, InteractorController.Get());
+        VM->Initialize(*R, *Component, InteractorController.Get());
+        VM->RefreshCounts(Owned);
         VMs.Add(VM);
         bAnyFuel |= R->Process.bRequiresFuel;
     }
-    SetRecipes(VMs);
+    // Sort once on opening. Spending materials must not move the row out from under the player.
+    VMs.Sort([](const UConversionRecipeVM &A, const UConversionRecipeVM &B) {
+        if (A.GetCanCraft() != B.GetCanCraft()) return A.GetCanCraft();
+        if (A.GetIsLockedByTag() != B.GetIsLockedByTag()) return !A.GetIsLockedByTag();
+        return A.GetDisplayName().CompareTo(B.GetDisplayName()) < 0;
+    });
+    SetRecipes(MoveTemp(VMs));
     SetUsesFuel(bAnyFuel);
+    OnSelectionChanged.ExecuteIfBound();
 }
 
 void UConversionStationVM::RebuildJobs() {
@@ -392,7 +413,14 @@ void UConversionStationVM::RebuildJobs() {
         VM->RefreshFromEntry(Entry, Subsystem.Get(), Entry.Quantity != 0);
         VMs.Add(VM);
     }
-    SetJobs(VMs);
+    SetJobs(MoveTemp(VMs));
+    const bool bRunning = Jobs.ContainsByPredicate([](const auto &Job) { return Job->GetIsActive(); });
+    if (bRunning && !TickerHandle.IsValid()) {
+        TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &ThisClass::TickProgress));
+    } else if (!bRunning && TickerHandle.IsValid()) {
+        FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+        TickerHandle.Reset();
+    }
 
     const TArray<FConversionJobEntry> &Items = Component->GetJobs().GetItems();
     SetAutoRepeat(Items.Num() > 0 && Items[0].Quantity == 0);
@@ -432,6 +460,7 @@ bool UConversionStationVM::TickProgress(float DeltaTime) {
 
 void UConversionStationVM::SelectRecipe(FGameplayTag RecipeId) {
     SetSelectedRecipeId(RecipeId);
+    OnSelectionChanged.ExecuteIfBound();
 }
 
 void UConversionStationVM::SetBatchCount(int32 Count) {
@@ -472,17 +501,31 @@ void UConversionStationVM::RequestSetAutoRepeat(bool bRepeat) {
     }
 }
 
-void UConversionStationVM::BeginDestroy() {
+void UConversionStationVM::Close() {
+    OnSelectionChanged.Unbind();
+    if (auto *Provider = Cast<IInventoryProviderInterface>(InteractorController.Get())) {
+        for (auto *Inventory : Provider->GetInventoryView()) {
+            if (Inventory) Inventory->OnSlotUpdated.RemoveDynamic(this, &ThisClass::HandleSlotUpdated);
+        }
+    }
+    InteractorController.Reset();
     if (TickerHandle.IsValid()) {
         FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
         TickerHandle.Reset();
     }
     if (UConversionStationComponent *Component = StationComponent.Get()) {
+        if (UWorld *World = Component->GetWorld()) World->GetTimerManager().ClearTimer(PendingCounts);
         Component->OnJobsChanged.RemoveDynamic(this, &UConversionStationVM::HandleJobsChanged);
         Component->OnFuelChanged.RemoveDynamic(this, &UConversionStationVM::HandleFuelChanged);
     }
     if (Subsystem.IsValid()) {
         Subsystem->OnRecipesReady.RemoveAll(this);
     }
+    StationComponent.Reset();
+    Subsystem.Reset();
+}
+
+void UConversionStationVM::BeginDestroy() {
+    Close();
     Super::BeginDestroy();
 }

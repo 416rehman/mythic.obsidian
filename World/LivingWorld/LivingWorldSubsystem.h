@@ -49,6 +49,7 @@ struct FMythicSettlementData;
 class AMythicSettlement;
 class UMythicPersistentNPCRegistry;
 class UMythicDesignerSpawnerRegistry;
+class UMythicDomesticPopulation;
 class UMythicFactionDatabaseSettings;
 class UMythicTerritoryGridSettings;
 class UMythicSocialGraph;
@@ -105,6 +106,7 @@ public:
     /** Get the designer-spawner registry (per-DesignerId SpawnsEver / perma-death counters). Server-mutated only. */
     UFUNCTION(BlueprintCallable, Category = "Living World")
     UMythicDesignerSpawnerRegistry *GetDesignerSpawnerRegistry() const { return DesignerSpawnerRegistry; }
+    UMythicDomesticPopulation *GetDomesticPopulation() const { return DomesticPopulation; }
 
     UMythicSocialGraph *GetSocialGraph() const { return SocialGraph; }
 
@@ -420,6 +422,9 @@ private:
 
     UPROPERTY()
     TObjectPtr<UMythicDesignerSpawnerRegistry> DesignerSpawnerRegistry;
+
+    UPROPERTY()
+    TObjectPtr<UMythicDomesticPopulation> DomesticPopulation;
 
     UPROPERTY()
     TObjectPtr<UMythicSocialGraph> SocialGraph;

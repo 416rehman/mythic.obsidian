@@ -51,6 +51,10 @@ struct FSerializedCharacterData {
     UPROPERTY()
     FMythicEntityId PlayerEntityId;
 
+    /** Only the first save has an outstanding grant. An empty bag is never a reason to reissue it. */
+    UPROPERTY()
+    bool bStartingLoadoutPending = false;
+
     UPROPERTY(BlueprintReadWrite)
     TArray<FSerializedInventoryData> Inventories;
     UPROPERTY(BlueprintReadWrite) FMythicAppearanceRecipe AppearanceRecipe;
@@ -248,6 +252,8 @@ struct FSerializedCharacterData {
     static AMythicPlayerState *ResolveCharacterPlayer(AActor *Actor);
 
     static const AMythicPlayerState *ResolveCharacterPlayer(const AActor *Actor);
+
+    bool CaptureInventories(AActor *InventoryOwner);
 
     /** Fails without writing OutData when SourceActor resolves to no player. */
     static bool Serialize(AActor *SourceActor, FSerializedCharacterData &OutData);
