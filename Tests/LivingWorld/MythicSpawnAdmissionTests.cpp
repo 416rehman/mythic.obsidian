@@ -1,8 +1,16 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
-#include "Tests/LivingWorld/MythicTestIdentity.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
-#include "AI/Cognition/MythicEngagement.h"
+#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "Mass/MythicNpcAgent.h"
+#include "Mass/Processors/MythicNpcFightProcessor.h"
+#include "MassExecutor.h"
+#include "MassProcessingContext.h"
+#include "Settings/MythicClockSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "MassEntitySubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicPopulationAdmission.h"
@@ -17,8 +25,10 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameModeBase.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/ScopeExit.h"
+#include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Mass/Processors/ActorSpawnProcessor.h"
 #include "Mass/Processors/CreatureSpawnerProcessor.h"
@@ -54,9 +64,13 @@ bool FMythicResidentReturnAdmissionTest::RunTest(const FString&) {
 }
 
 namespace {
+constexpr int32 AttackersPerViewer = 60;
+
 struct FViewerWorld {
     TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
     TArray<APlayerController*> Viewers;
+    TArray<FMassEntityHandle> Agents;
+    double Deadline = 0.;
     bool Start(FAutomationTestBase& Test, int32 Count, double Separation);
     const uint64 Created = GFrameCounter;
 
@@ -109,6 +123,13 @@ bool FCheckMassViewers::Update() {
     Test->TestTrue(TEXT("an acknowledged draw still respects physical clearance"),
         MythicPlacement::IsObserved(World, Viewers[0]->GetPawn()->GetActorLocation(), CapsuleRadius, CapsuleHalfHeight, nullptr,
             [](const APlayerController&) { return true; }));
+    for (const auto* Controller : Viewers) {
+        const auto* Row = Projection.Find(*Controller);
+        Test->TestTrue(TEXT("Body searches and local effects include every viewer"),
+            Projection.NearestPawn(Row->Location, 0.) == Controller->GetPawn() && Projection.LocalEyeDistanceSquared(Row->Eye) == 0.);
+    }
+    Test->TestNull(TEXT("A close horizontal projection cannot reach another floor"),
+        Projection.NearestPawn(Viewers[0]->GetPawn()->GetActorLocation() + FVector::UpVector * CapsuleHalfHeight, CapsuleRadius));
     Test->TestTrue(TEXT("all consumers borrow the same frame of stock viewers"), Captures > 0
         && FMythicMassViewers::Read(*World).CaptureCount() == Captures);
     return true;
@@ -129,13 +150,18 @@ bool FViewerWorld::Start(FAutomationTestBase& Test, int32 Count, double Separati
     UWorld* World = Game->GetWorld();
     if (!World || !World->SetGameMode(FURL())) return false;
     World->InitializeActorsForPlay(FURL());
+    auto* Mode = World->GetAuthGameMode();
+    if (!Test.TestTrue(TEXT("The game mode supplies the player Blueprint"),
+        Mode && Mode->DefaultPawnClass && Mode->DefaultPawnClass->IsChildOf(AMythicCharacter_Player::StaticClass()))) return false;
     Viewers.SetNumZeroed(Count);
     for (int32 Index = 0; Index < Viewers.Num(); ++Index) {
-        auto* PC = World->SpawnActor<APlayerController>();
-        auto* Pawn = World->SpawnActor<ACharacter>(ACharacter::StaticClass(), FVector(0., Index * Separation, 200.), FRotator::ZeroRotator);
-        if (!PC || !Pawn) return false;
-        PC->Possess(Pawn);
-        if (!Test.TestTrue(TEXT("The observer possesses the actual pawn"), PC->GetPawn() == Pawn)) return false;
+        auto* State = World->SpawnActor<AMythicPlayerState>();
+        if (!Test.TestNotNull(TEXT("Player state"), State)) return false;
+        InitializeAbilityTestPlayer(State, false);
+        auto* Pawn = InitializeAbilityTestAvatar(State, Mode->DefaultPawnClass.Get());
+        auto* PC = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
+        if (!Test.TestTrue(TEXT("The observer possesses the actual pawn"), PC && PC->GetPawn() == Pawn)) return false;
+        Pawn->SetActorLocation(FVector(0., Index * Separation, 200.), false, nullptr, ETeleportType::TeleportPhysics);
         PC->SetViewTarget(Pawn);
         PC->SetControlRotation(FRotator::ZeroRotator);
         Viewers[Index] = PC;
@@ -154,69 +180,125 @@ bool FCheckPlayerAdmission::Update() {
     if (!Test->TestTrue(TEXT("Real player views and shipped authority limits"),
         Policy.HasValidAdmission() && Mass && Viewers.NumPlayers() == Fixture->Viewers.Num())) return true;
     auto& Manager = Mass->GetMutableEntityManager();
-    const UScriptStruct* Types[] = {FMythicIdentityFragment::StaticStruct()};
-    const auto Archetype = Manager.CreateArchetype(MakeArrayView(Types));
-    auto* Registry = NewObject<UMythicPersistentNPCRegistry>();
-    const auto Allocate = [Registry] {
-        return Registry->AllocateEntityIdentity(Registry->AllocateNameSeedSerial(),
-            EMythicEntityIdentityProvenance::SettlementPopulation);
-    };
-    Test->TestEqual(TEXT("Separated players keep independent preparation areas"), Viewers.PreparationCoverage(), double(Viewers.NumPlayers()));
-    const auto& Slots = GetDefault<UMythicDecisionSettings>()->PlayerSlots;
-    FMythicEngagementSlots Strikes;
-    TArray<FMythicAdmissionRank> Requests;
-    constexpr int32 Attackers = 60;
-    int32 Holders = 0;
-    for (auto* Controller : Fixture->Viewers) {
-        const auto Subject = Allocate();
-        const auto Center = Controller->GetPawn()->GetActorLocation();
-        for (int32 Index = 0; Index < Attackers; ++Index) {
-            const auto Entity = Manager.CreateEntity(Archetype);
-            auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-            MythicTestIdentity::Edit(Identity).EntityId = Allocate();
-            if (Strikes.Request(Identity.GetEntityId(), Subject, EMythicStrikeRole::Melee, Slots) == EMythicEngagementAction::Strike) ++Holders;
-            int32 Viewer;
-            // Place the slot holders farthest away so a distance-only sort fails.
-            const double Distance = Viewers.NearestSquared(Center + FVector(Attackers - Index, 0., 0.), 0., &Viewer);
-            if (!Test->TestTrue(TEXT("Each Mass request belongs to the nearest player"),
-                Viewer != INDEX_NONE && Viewers.All()[Viewer].Controller.Get() == Controller)) return true;
-            Requests.Add({Distance, Viewer, Strikes.Holds(Identity.GetEntityId())});
-        }
-    }
-    Requests.Sort();
-    Test->TestEqual(TEXT("The four encounters reserve independently"), Holders, Slots.Melee * Viewers.NumPlayers());
-    Test->TestEqual(TEXT("No client authority"), FMythicAdmissionLimits::Resolve(NM_Client, Viewers).Modular, 0);
-    for (const auto Mode : {NM_ListenServer, NM_DedicatedServer}) {
-        const auto Limits = FMythicAdmissionLimits::Resolve(Mode, Viewers);
-        Test->TestEqual(TEXT("Separated views can use the full capacity"), Limits.Modular, Limits.ModularCeiling);
-        Test->TestTrue(TEXT("Admission stays inside both server and navigation ceilings"),
-            Limits.Microseconds > 0 && Limits.Modular + Limits.Species <= Policy.CrowdLimit()
-            && Limits.Modular + Limits.Species <= (Mode == NM_ListenServer ? Policy.HostBodyLimit : Policy.ServerBodyLimit));
-        FMythicPopulationAdmission Frame;
-        Frame.Begin(Limits, Viewers.All().Num());
-        Frame.StartWork();
-        TArray<int32> Counts;
-        Counts.SetNumZeroed(Viewers.All().Num());
-        int32 Total = 0;
-        for (const auto& Rank : Requests) {
-            if (Frame.Full(Rank.Viewer, false, Total)) continue;
-            Test->TestTrue(TEXT("Every slot holder precedes nearer supporters"), Rank.bEngaged == (Total < Holders));
-            Frame.Occupy(Rank.Viewer, false);
-            ++Counts[Rank.Viewer];
-            ++Total;
-        }
-        Test->TestEqual(TEXT("Mode ceiling is filled without overshoot"), Total, Limits.Modular);
-        for (const auto& Request : Requests) {
-            const int32 Count = Counts[Request.Viewer];
-            if (Count < Slots.Melee || Count > Policy.ModularBodiesPerPlayer) {
-                Test->AddError(TEXT("A player's attack slots or body ceiling were violated"));
-                return true;
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* Brain = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    const auto* Cadence = GetDefault<UMythicClockSettings>()->HuskCadence();
+    if (!Test->TestTrue(TEXT("A live authority owns the encounter"), Living && Living->IsSystemActive() && Brain && Cadence)) return true;
+    const int32 Players = Viewers.NumPlayers();
+    const auto& Slots = Brain->GetEngagements();
+    const double Now = UMythicClockSubsystem::Now(*World);
+    if (Fixture->Agents.IsEmpty()) {
+        Test->TestEqual(TEXT("Independent preparation areas"), Viewers.PreparationCoverage(), double(Players));
+        FMythicPedSpawnRequest Request;
+        for (const auto& [Id, Kind] : Living->GetCreatureSpeciesRows()) {
+            if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetKindRelations().Hunts(Living->GetKindRelations().FromSource(Id))) {
+                Request.Species = Kind->SpeciesTag;
+                break;
             }
         }
-        const int32 Viewer = Requests[0].Viewer;
-        for (int32 Index = 0; Index < Policy.PendingPerPlayer; ++Index) Frame.AddPending(Viewer);
-        Test->TestTrue(TEXT("A single player cannot fill the pending queue for another"),
-            Frame.PendingFull(Viewer) && Requests.ContainsByPredicate([&](const auto& Row) { return Row.Viewer != Viewer && !Frame.PendingFull(Row.Viewer); }));
+        const auto& Rules = MythicEncounter::GetTuning().Utility;
+        TArray<FMythicCreaturePedData> Peds;
+        TArray<MythicPedFactory::FAgentSite> Sites;
+        for (const auto* Controller : Fixture->Viewers) {
+            const auto Center = Controller->GetPawn()->GetActorLocation();
+            for (int32 Index = 0; Index < AttackersPerViewer; ++Index) {
+                const double Angle = UE_DOUBLE_TWO_PI * Index / AttackersPerViewer;
+                Request.Location = Center + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * Rules.MinimumAwarenessRange;
+                Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
+                Request.Seed = Peds.Num();
+                if (!Test->TestTrue(TEXT("Shipped hunter"), MythicPedFactory::PrepareSpawn(*Living, Request, Peds.AddDefaulted_GetRef()))) return true;
+                Sites.Add({{}, Request.Location});
+            }
+        }
+        auto& Entities = Fixture->Agents;
+        Entities = MythicPedFactory::CreateCreatureEntities(Manager, Peds, EMythicPedProjection::Debug);
+        if (!Test->TestEqual(TEXT("All hunters have real population records"), Entities.Num(), Sites.Num())) return true;
+        for (int32 i = 0; i < Entities.Num(); ++i) Sites[i].Entity = Entities[i];
+        MythicPedFactory::ActivateAgents(Manager, *Living, Sites);
+        for (int32 i = 0; i < Entities.Num(); ++i) {
+            const auto* Controller = Fixture->Viewers[i / AttackersPerViewer];
+            const auto& Id = Controller->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId();
+            auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entities[i]);
+            if (!Test->TestTrue(TEXT("The agent can strike"), Fight && Fight->Reach > 0.f)) return true;
+            Fight->Remember(Id, Now, true);
+        }
+        auto* Processor = NewObject<UMythicNpcFightProcessor>(World);
+        Processor->CallInitialize(World, Manager.AsShared());
+        UE::Mass::FProcessingContext Context(Manager.AsShared(), Cadence->IntervalSeconds);
+        UE::Mass::Executor::Run(*Processor, Context);
+        Fixture->Deadline = FPlatformTime::Seconds() + Rules.OrderMemorySeconds;
+    } else {
+        Living->ServiceHusks(Manager, Now);
+    }
+
+    int32 Support = 0, Waiting = 0;
+    TArray<int32> Active;
+    Active.SetNumZeroed(Players);
+    for (int32 i = 0; i < Fixture->Agents.Num(); ++i) {
+        const int32 Player = i / AttackersPerViewer;
+        const auto Entity = Fixture->Agents[i];
+        const auto& Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
+        const auto* Controller = Fixture->Viewers[Player];
+        const auto& Target = Controller->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId();
+        const bool bHolder = Slots.Holds(Id, Target);
+        const auto* Body = Living->FindHusk(Entity);
+        if (Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity).Opponent != Target || Living->FindEmbodiedActor(Entity)) {
+            Test->AddError(TEXT("A fighter lost its player or acquired a pawn"));
+            return true;
+        }
+        if (!Body) {
+            if (bHolder) ++Waiting;
+            continue;
+        }
+        if (!Test->TestTrue(TEXT("Each lease belongs to its living agent"), Body->GetEntityId() == Id && Body->GetMassSource() == Entity)) return true;
+        ++Active[Player];
+        if (!bHolder) ++Support;
+    }
+    if (Waiting && Support) {
+        Test->AddError(TEXT("A supporter was admitted before a slot holder"));
+        return true;
+    }
+    const auto& Pool = Policy.EmbodimentPool;
+    const int32 Limit = Pool.HuskLimit(World->GetNetMode());
+    const int32 Share = FMath::Min3(AttackersPerViewer, Pool.HusksPerPlayer, Limit / Players);
+    const int32 MaxShare = FMath::Min(Pool.HusksPerPlayer, FMath::DivideAndRoundUp(Limit, Players));
+    bool bReady = true;
+    for (const int32 Count : Active) {
+        if (!Test->TestTrue(TEXT("No viewer can borrow another player's places"), Count <= MaxShare)) return true;
+        bReady &= Count >= Share;
+    }
+    if (!bReady && FPlatformTime::Seconds() < Fixture->Deadline) return false;
+    Test->TestTrue(TEXT("Every player reaches their share within one order"), bReady && !Waiting && Support);
+    Test->TestTrue(TEXT("The host cap includes idle leases"), Living->NumHusks() <= Limit);
+    for (const auto* Controller : Fixture->Viewers) {
+        const auto& Target = Controller->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId();
+        const auto Counts = Slots.Occupied(Target);
+        const auto& Caps = UMythicDecisionSettings::Get().PlayerSlots;
+        Test->TestTrue(TEXT("Each front and rear rank is occupied independently"),
+            Counts.Melee == Caps.Melee && Counts.Flank == Caps.Flank && !Counts.Ranged);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHuskShareTest, "Mythic.Population.Admission.HuskShares",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicHuskShareTest::RunTest(const FString&) {
+    const auto& Pool = UMythicPopulationSettings::Get().EmbodimentPool;
+    const int32 Max = Pool.HusksPerPlayer;
+    for (const auto Mode : {NM_Standalone, NM_ListenServer, NM_DedicatedServer, NM_Client}) {
+        for (int32 Small = 0; Small <= Max; ++Small) {
+            int32 Demand[] = {Max + 1, Small, Max, 0};
+            FMythicPopulationAdmission::ShareHusks(Mode, Demand);
+            const int32 Available = FMath::Min(Pool.HuskLimit(Mode), Max * 2 + Small);
+            const int32 Used = Demand[0] + Demand[1] + Demand[2] + Demand[3];
+            if (Used != Available || Demand[3] != 0 || Demand[0] > Max || Demand[2] > Max
+                || FMath::Abs(Demand[0] - Demand[2]) > 1 || Demand[1] > Small
+                || (Demand[1] < Small && FMath::Abs(Demand[1] - Demand[0]) > 1)) {
+                AddError(FString::Printf(TEXT("Unfair split at demand %d in mode %d"), Small, int32(Mode)));
+                return false;
+            }
+        }
     }
     return true;
 }

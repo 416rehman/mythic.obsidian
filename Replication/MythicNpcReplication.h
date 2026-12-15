@@ -20,6 +20,7 @@ struct FMythicNpcMotion {
     UPROPERTY() uint16 Yaw = 0;
     UPROPERTY() uint16 Speed = 0;
     UPROPERTY() bool bEngaged = false;
+    UPROPERTY() bool bHasSlot = false;
 
     bool operator==(const FMythicNpcMotion& Other) const = default;
 };
@@ -113,7 +114,7 @@ struct FMythicNpcView {
     FTransform Previous;
     double ReceivedAt = 0.;
     double Interval = 0.;
-    double Expires = 0.;
+    double DeathExpires = 0.;
 
     FTransform Sample(double Now) const;
 };

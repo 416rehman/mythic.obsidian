@@ -23,6 +23,7 @@
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntitySubsystem.h"
+#include "MassCommonFragments.h"
 #include "MassMovementFragments.h"
 #include "Mythic.h"
 #include "Player/MythicCharacter.h"
@@ -168,6 +169,8 @@ bool FMythicHordeProbe::Place(UWorld& World, UMythicLivingWorldSubsystem& Living
         return true;
     };
     FRandomStream Random(Seed);
+    TArray<FVector> Centers;
+    const double Separation = Leash * 2.;
     for (auto* Controller : Players) {
         auto* Player = CastChecked<AMythicCharacter>(Controller->GetPawn());
         const auto& State = *Controller->GetPlayerState<AMythicPlayerState>();
@@ -186,13 +189,24 @@ bool FMythicHordeProbe::Place(UWorld& World, UMythicLivingWorldSubsystem& Living
         for (int32 Attempt = 0; Attempt <= Rules.SpawnRetryBudget; ++Attempt) {
             Sites.SetNum(Base, EAllowShrinking::No);
             FVector Center = Origin;
-            if (Attempt) {
-                const FVector Probe = Origin + MythicPlacement::ScatterOffset(Random.GetUnsignedInt(), Leash);
+            const bool bSeparateCenter = bSeparate && !Centers.IsEmpty();
+            const bool bMove = Attempt || bSeparateCenter;
+            if (bMove) {
+                FVector Probe;
+                if (bSeparateCenter) {
+                    const double Angle = UE_DOUBLE_TWO_PI * (Centers.Num() + Random.GetFraction()) / Players.Num();
+                    Probe = Centers[0] + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * (Separation + Leash * Random.GetFraction());
+                } else {
+                    Probe = Origin + MythicPlacement::ScatterOffset(Random.GetUnsignedInt(), Leash);
+                }
                 if (!Project(PlayerShape, Probe, Center) || Sites.ContainsByPredicate([&](const FVector& Other) {
                     return FVector::DistSquaredXY(Other, Center) < FMath::Square(Inner);
                 })) continue;
             }
             int32 Blocked = 0, NoSight = 0, Overlap = 0;
+            if (bSeparate && Centers.ContainsByPredicate([&](const FVector& Other) {
+                return FVector::DistSquaredXY(Other, Center) < FMath::Square(Separation);
+            })) continue;
             for (double Radius = Inner; Sites.Num() < Goal && Radius < Leash; Radius += Spacing) {
                 const int32 Count = FMath::FloorToInt(UE_DOUBLE_PI / FMath::Asin(Spacing / (2. * Radius)));
                 const double Phase = Random.GetFraction() * UE_DOUBLE_TWO_PI;
@@ -204,11 +218,15 @@ bool FMythicHordeProbe::Place(UWorld& World, UMythicLivingWorldSubsystem& Living
                         ++Blocked;
                         continue;
                     }
-                    if (!FMythicCombatQueryResolver::HasLineOfSight(World, Point, Center, nullptr, Player)) {
+                    const FVector Ground = Point - FVector::UpVector * Height;
+                    // Placement lifts the capsule off the ground. A smaller individual can start below that sightline.
+                    const FVector Low = Ground + FVector::UpVector * Shape.CapsuleRadius;
+                    const FVector High = Ground + FVector::UpVector * (2. * Shape.CapsuleHalfHeight - Shape.CapsuleRadius);
+                    if (!FMythicCombatQueryResolver::HasLineOfSight(World, Low, Center, nullptr, Player)
+                        || !FMythicCombatQueryResolver::HasLineOfSight(World, High, Center, nullptr, Player)) {
                         ++NoSight;
                         continue;
                     }
-                    const FVector Ground = Point - FVector::UpVector * Height;
                     if (!Sites.ContainsByPredicate([&](const FVector& Other) {
                         return FVector::DistSquaredXY(Other, Ground) < FMath::Square(2.f * Shape.CapsuleRadius);
                     })) Sites.Add(Ground);
@@ -218,7 +236,14 @@ bool FMythicHordeProbe::Place(UWorld& World, UMythicLivingWorldSubsystem& Living
             UE_LOG(Myth, Display, TEXT("MythicHordeQA player=%d attempt=%d sites=%d blocked=%d no_sight=%d overlap=%d"),
                 Group.PlayerId, Attempt, Sites.Num() - Base, Blocked, NoSight, Overlap);
             if (Sites.Num() != Goal) continue;
-            if (Attempt && !Player->TeleportTo(Center, Player->GetActorRotation())) return false;
+            if (bMove && !Player->TeleportTo(Center, Player->GetActorRotation())) return false;
+            const FVector Actual = Player->GetActorLocation();
+            double Nearest = TNumericLimits<double>::Max();
+            for (const auto& Other : Centers) Nearest = FMath::Min(Nearest, FVector::DistXY(Actual, Other));
+            if (bSeparate && Nearest < Separation) return false;
+            UE_LOG(Myth, Display, TEXT("MythicHordeQA center player=%d nearest=%d required=%d"),
+                Group.PlayerId, Centers.IsEmpty() ? 0 : FMath::RoundToInt32(Nearest), bSeparate ? FMath::RoundToInt32(Separation) : 0);
+            Centers.Add(Actual);
             break;
         }
         if (Sites.Num() != Goal) return false;
@@ -296,6 +321,7 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
         auto* Pawn = Group.Player.Get();
         const bool bAlive = Group.KeepAlive();
         int32 Engaged = 0, Moving = 0, Leases = 0, FullBodies = 0, Held = 0, Striking = 0;
+        int32 Close = 0, Waiting = 0;
         for (const auto Entity : Group.Attackers) {
             if (!Manager.IsEntityActive(Entity) || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
             auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entity);
@@ -306,21 +332,29 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
             if (Agent->bEngaged && Fight->Opponent == Group.Target) ++Engaged;
             if (!Manager.GetFragmentDataChecked<FMassVelocityFragment>(Entity).Value.IsNearlyZero()) ++Moving;
             const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-            if (Slots.Holds(Identity.GetEntityId(), Group.Target)) ++Held;
+            const bool bReserved = Slots.Holds(Identity.GetEntityId(), Group.Target);
+            if (bReserved) ++Held;
+            const auto& Location = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
+            if (Pawn && FVector::DistSquaredXY(Location, Pawn->GetActorLocation()) <= FMath::Square(Fight->Reach)) ++Close;
             if (const auto* Body = Living.FindHusk(Entity)) {
                 ++Leases;
                 if (Body->HasStrikeSlot(Pawn)) ++Striking;
+            } else if (bReserved) {
+                ++Waiting;
             }
         }
         const auto* Presentation = Pawn ? Pawn->FindComponentByClass<UMythicEntityPresentationComponent>() : nullptr;
         const auto& Limits = UMythicDecisionSettings::Get().SlotsFor(Presentation
             ? Presentation->GetPublicIdentitySnapshot().PublicIdentityDefinitionId : FPrimaryAssetId(), true);
         const int32 Cap = Limits.Melee + Limits.Flank + Limits.Ranged;
+        const auto Counts = Slots.Occupied(Group.Target);
+        const bool bWithin = Counts.Melee <= Limits.Melee && Counts.Flank <= Limits.Flank && Counts.Ranged <= Limits.Ranged;
         bReady &= Engaged == PerPlayer && bAlive && FullBodies == 0;
         UE_LOG(Myth, Display, TEXT("MythicHordeQA sample=%d player=%d alive=%d engaged=%d moving=%d pawns=%d ")
-            TEXT("leases=%d budget=%d held=%d cap=%d strikes=%d pool=%d limit=%d restores=%d"),
+            TEXT("leases=%d budget=%d held=%d cap=%d strikes=%d pool=%d limit=%d restores=%d ")
+            TEXT("roles=%d waiting=%d close=%d"),
             bMeasuring, Group.PlayerId, bAlive, Engaged, Moving, FullBodies, Leases, Pool.HusksPerPlayer, Held, Cap,
-            Striking, Living.NumHusks(), Pool.HuskLimit(World.GetNetMode()), Group.Heals);
+            Striking, Living.NumHusks(), Pool.HuskLimit(World.GetNetMode()), Group.Heals, bWithin, Waiting, Close);
     }
     return bReady;
 }
@@ -331,12 +365,13 @@ void FMythicHordeProbe::Observe(UWorld& World) {
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     if (!Views || !Wildlife || !Mass) return;
     const auto& Manager = Mass->GetEntityManager();
-    int32 Engaged = 0, Moving = 0, Drawn = 0;
+    int32 Engaged = 0, Moving = 0, Drawn = 0, Slots = 0;
     for (const auto& Pair : Views->GetViews()) {
         const auto& Frame = Pair.Value.Frame;
         if (Frame.Motion.bEngaged) {
             ++Engaged;
             if (Frame.Motion.Speed) ++Moving;
+            if (Frame.Motion.bHasSlot) ++Slots;
         }
         const auto& Events = Frame.Events;
         if (Events.HasKind(EMythicMassRowEventKind::Swing)) Swings.Add(Frame.Instance);
@@ -363,6 +398,7 @@ void FMythicHordeProbe::Observe(UWorld& World) {
     }
     PeakEngaged = FMath::Max(PeakEngaged, Engaged);
     PeakMoving = FMath::Max(PeakMoving, Moving);
+    PeakSlots = FMath::Max(PeakSlots, Slots);
     PeakInstances = FMath::Max(PeakInstances, Drawn);
 #if !UE_SERVER
     if (!bCounter || Deaths.IsEmpty() || LootButtons || !World.IsNetMode(NM_Client)) return;
@@ -394,8 +430,8 @@ void FMythicHordeProbe::Observe(UWorld& World) {
 
 void FMythicHordeProbe::Report() const {
     UE_LOG(Myth, Display, TEXT("MythicHordeQA views=%d moving=%d instances=%d swung=%d reacted=%d died=%d interacted=%d "
-        "playing=%d flinched=%d loot_buttons=%d"), PeakEngaged, PeakMoving, PeakInstances, Swings.Num(), Reactions.Num(),
-        Deaths.Num(), OpenedCorpse.IsValid(), PlayedSwings.Num(), PlayedHits.Num(), LootButtons);
+        "playing=%d flinched=%d loot_buttons=%d slots=%d"), PeakEngaged, PeakMoving, PeakInstances, Swings.Num(), Reactions.Num(),
+        Deaths.Num(), OpenedCorpse.IsValid(), PlayedSwings.Num(), PlayedHits.Num(), LootButtons, PeakSlots);
 }
 
 bool FMythicHordeProbe::Equip(APlayerController& Player) {

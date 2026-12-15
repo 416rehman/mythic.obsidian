@@ -313,7 +313,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             const auto *Fight = Fights.IsEmpty() ? nullptr : &Fights[Index];
             const bool bMassCombat = !Fight || (Fight->Reach > 0.f && !Fight->bAssessed)
                 || Fight->bHostile || Fight->Opponent.IsValid() || Now < Fight->RememberUntil;
-            if (!bKnown || LivingWorld->FindEmbodiedActor(Entity) || LivingWorld->HasHuskDemand(Entity) || bReleasing
+            if (!bKnown || LivingWorld->FindEmbodiedActor(Entity) || LivingWorld->HasAgentBody(Entity) || bReleasing
                 || bMassCombat) {
 #if WITH_GAMEPLAY_DEBUGGER
                 if (Decision.History) {

@@ -166,15 +166,19 @@ void RestoreBodyParts(FMythicMassHumanoidVisual& Visual) {
     }
 }
 
-bool HideSubmittedParts(UWorld& World, const FMythicMassHumanoidVisual& Visual, FMassEntityHandle Entity) {
-    auto* Representation = World.GetSubsystem<UMassRepresentationSubsystem>();
-    if (!Representation) return false;
+bool HideSubmittedParts(FMassInstancedSkinnedMeshInfoArrayView& Infos, const FMythicMassHumanoidVisual& Visual, FMassEntityHandle Entity) {
     bool bUpdateQueued = false;
-    auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
     for (const auto& Mesh : Visual.Meshes) {
         if (Infos.IsValidIndex(Mesh.ToIndex())) bUpdateQueued |= MythicMassVisualHandoff::HidePrimitive(Infos[Mesh.ToIndex()], Entity);
     }
     return bUpdateQueued;
+}
+
+bool HideSubmittedParts(UWorld& World, const FMythicMassHumanoidVisual& Visual, FMassEntityHandle Entity) {
+    auto* Representation = World.GetSubsystem<UMassRepresentationSubsystem>();
+    if (!Representation) return false;
+    auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
+    return HideSubmittedParts(Infos, Visual, Entity);
 }
 
 bool IsCellReady(UWorld& World, const FVector& Location) {
@@ -463,7 +467,7 @@ void UMythicMassHumanoidSubsystem::QueueReplicatedRowEvents(const FMythicMassHum
 }
 
 bool UMythicMassHumanoidSubsystem::FCandidate::IsEngaged() const {
-    return Live ? Live->Frame.Motion.bEngaged : Sample && Sample->bEngaged;
+    return Live ? Live->Frame.Motion.bHasSlot : Sample && Sample->bEngaged;
 }
 
 void UMythicMassHumanoidSubsystem::Refresh(float) {
@@ -809,7 +813,9 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
             auto* Body = Visual.Body.Get();
             const auto* Row = Live && Motion.Agent.IsSet() ? Live->Find(Motion.Agent) : nullptr;
             if (Motion.Agent.IsSet() && (!Row || Row->Frame.Instance != Visual.Instance || Live->HasCorpse(Visual.Instance))) {
-                HideSubmittedParts(*GetWorld(), Visual, Chunk.GetEntity(Index));
+                HideSubmittedParts(Infos, Visual, Chunk.GetEntity(Index));
+                Visual.bTracksReady = Visual.bPaletteSubmitted = false;
+                RestoreBodyParts(Visual);
                 continue;
             }
             auto* Renderer = Visual.Renderer.Get();
@@ -1246,6 +1252,14 @@ bool FMythicNativeGroundMotionTest::RunTest(const FString&) {
     TestTrue(TEXT("A ready matching outfit keeps the same native entity across the two public generations"),
         TransferGroundedVisual(Manager, Visible, Old, New) && Visible.Num() == 1 && !Visible.Contains(Old.Instance)
         && Visible.FindRef(New.Instance) == Entity && Resident.bTracksReady && Resident.MotionEpoch == New.MotionEpoch && Motion.Phase == .32f);
+    // A bubble can retire its agent after selection but before the next animation pass.
+    Motion.Agent = Manager.ReserveEntity();
+    Manager.ReleaseReservedEntity(Motion.Agent);
+    auto* Animation = NewObject<UMythicMassHumanoidProcessor>(World);
+    Animation->CallInitialize(World, Manager.AsShared());
+    UE::Mass::FProcessingContext Context(Manager.AsShared(), 1.f / 60.f);
+    UE::Mass::Executor::Run(*Animation, Context);
+    TestFalse(TEXT("A retired agent cannot keep its previous draw ready"), Resident.bTracksReady);
     Manager.DestroyEntity(Entity);
     return true;
 }

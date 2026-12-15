@@ -25,7 +25,7 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicAIController.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "GameFramework/PlayerController.h"
+#include "Replication/MythicMassViewers.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 #include "Mythic.h"
@@ -344,7 +344,7 @@ void UMythicCampsiteSubsystem::EvaluateCampForEvents(const FMythicResolvedCamp &
         }
     }
 
-    const bool bPlayerNear = AnyPlayerNear(Camp.Center, Events.PlayerNearRadius);
+    const bool bPlayerNear = FMythicMassViewers::Read(*GetWorld()).NearestPawn(Camp.Center, Events.PlayerNearRadius) != nullptr;
     const int32 DangerTier = DangerTierAt(Camp.Center);
 
     const bool bNightOk = !Events.bAmbushNightOnly || IsNight();
@@ -404,7 +404,7 @@ void UMythicCampsiteSubsystem::LimitSleepToAmbush(UMythicClockSubsystem::FSleepW
         const auto *Anchor = Pending.Anchor.Get();
         FMythicResolvedCamp Camp;
         if (!Anchor || !Anchor->GetOwner() || !GetCampAt(Anchor->GetOwner()->GetActorLocation(), Camp)) continue;
-        const auto *Pawn = NearestPlayerPawn(Camp.Center, Events.PlayerNearRadius);
+        const auto *Pawn = FMythicMassViewers::Read(*GetWorld()).NearestPawn(Camp.Center, Events.PlayerNearRadius);
         auto *Player = Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
         if (Player) {
             const double Due = FMath::Max(Now(), Pending.DueTime);
@@ -432,7 +432,7 @@ void UMythicCampsiteSubsystem::ProcessDueEvents(double CurrentTime) {
         const UMythicCampComponent *Anchor = Pending.Anchor.Get();
         FMythicResolvedCamp Camp;
         const bool bCampAlive = Anchor && Anchor->GetOwner() && GetCampAt(Anchor->GetOwner()->GetActorLocation(), Camp);
-        if (bCampAlive && AnyPlayerNear(Camp.Center, Events.PlayerNearRadius)) {
+        if (bCampAlive && FMythicMassViewers::Read(*GetWorld()).NearestPawn(Camp.Center, Events.PlayerNearRadius)) {
             LastEventTimeByAnchor.Add(FObjectKey(Anchor), CurrentTime);
             if (Pending.bHostile) {
                 if (DispatchAmbush(Camp, Pending.DangerTier) > 0) {
@@ -458,7 +458,7 @@ int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, 
     if (!World || !NPCManager || !Events.AmbushNPCType.IsValid()) {
         return 0;
     }
-    APawn *TargetPawn = NearestPlayerPawn(Camp.Center, Events.PlayerNearRadius);
+    APawn *TargetPawn = FMythicMassViewers::Read(*GetWorld()).NearestPawn(Camp.Center, Events.PlayerNearRadius);
     if (!TargetPawn) {
         return 0;
     }
@@ -577,30 +577,4 @@ int32 UMythicCampsiteSubsystem::DangerTierAt(const FVector &Location) const {
         }
     }
     return 0;
-}
-
-APawn *UMythicCampsiteSubsystem::NearestPlayerPawn(const FVector &Location, float MaxRadius) const {
-    const UWorld *World = GetWorld();
-    if (!World) {
-        return nullptr;
-    }
-    APawn *Best = nullptr;
-    float BestDistSq = FMath::Square(MaxRadius);
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        const APlayerController *PC = It->Get();
-        APawn *Pawn = PC ? PC->GetPawn() : nullptr;
-        if (!Pawn) {
-            continue;
-        }
-        const float DistSq = FVector::DistSquared(Location, Pawn->GetActorLocation());
-        if (DistSq <= BestDistSq) {
-            BestDistSq = DistSq;
-            Best = Pawn;
-        }
-    }
-    return Best;
-}
-
-bool UMythicCampsiteSubsystem::AnyPlayerNear(const FVector &Location, float Radius) const {
-    return NearestPlayerPawn(Location, Radius) != nullptr;
 }

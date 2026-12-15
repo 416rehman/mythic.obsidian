@@ -8,6 +8,7 @@
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/MythicTags_GAS.h"
+#include "Replication/MythicMassViewers.h"
 #include "GameFramework/Pawn.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
@@ -2458,18 +2459,12 @@ bool UMythicHarvestWorldSubsystem::IsRespawnVisibleToLivingPlayer(
     }
     const double RadiusSquared = FMath::Square(
         static_cast<double>(Settings->RespawnVisibilityRadiusCentimeters));
-    for (FConstPlayerControllerIterator It =
-             World->GetPlayerControllerIterator(); It; ++It) {
-        const APlayerController *Controller = It->Get();
-        const APawn *Pawn = Controller ? Controller->GetPawn() : nullptr;
-        const UAbilitySystemComponent *ASC = Pawn
-            ? UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Pawn)
-            : nullptr;
-        if (Pawn && (!ASC || !ASC->HasMatchingGameplayTag(GAS_STATE_DEAD))
-            && FVector::DistSquared(Pawn->GetActorLocation(), NodeLocation)
-                <= RadiusSquared) {
-            return true;
-        }
+    for (const auto &Viewer : FMythicMassViewers::Read(*World).All()) {
+        if (FVector::DistSquared(Viewer.Location, NodeLocation) > RadiusSquared) continue;
+        const auto *Pawn = Viewer.Pawn.Get();
+        if (!Pawn) continue;
+        const auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Pawn);
+        if (!ASC || !ASC->HasMatchingGameplayTag(GAS_STATE_DEAD)) return true;
     }
     return false;
 }

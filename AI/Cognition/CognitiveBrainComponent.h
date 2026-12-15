@@ -30,7 +30,7 @@ public:
 
     const FMythicEngagementSlots &GetEngagements() const { return Engagements; }
     EMythicEngagementAction RequestStrike(const FMythicEntityId &Attacker, const FMythicEntityId &Target,
-                                         EMythicStrikeRole Role, const FPrimaryAssetId &Definition);
+                                         EMythicStrikeRole Role, const FPrimaryAssetId &Definition, bool bCanReserve = true);
     void ReleaseStrike(const FMythicEntityId &Attacker) { Engagements.Release(Attacker); }
 
     virtual void OnWorldBeginPlay(UWorld &World) override;

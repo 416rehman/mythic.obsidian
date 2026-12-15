@@ -1,5 +1,6 @@
 #include "Replication/MythicNpcReplication.h"
 
+#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -117,7 +118,7 @@ void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Conte
     bool bDirty = false;
     const auto Filter = [&](FMassExecutionContext& Chunk) {
         for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
-            if (!Views || !Views->Find(Chunk.GetEntity(i))) Levels[i].LOD = EMassLOD::Off;
+            if (Levels[i].LOD < EMassLOD::Off && (!Views || !Views->Find(Chunk.GetEntity(i)))) Levels[i].LOD = EMassLOD::Off;
         }
     };
     const auto Add = [&](FMassExecutionContext& Chunk, int32 Index, FMythicNpcNetAgent& Agent, FMassClientHandle) {
@@ -134,7 +135,8 @@ void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Conte
         const auto& Frame = Views->Find(Chunk.GetEntity(Index))->Frame;
         const bool bNewInstance = Prior.Instance != Frame.Instance;
         const bool bEvents = Frame.Events.LatestSequence() != Prior.Events.LatestSequence();
-        if (!bNewInstance && !bEvents && Time >= Last && Time - Last < Params.UpdateInterval[LOD]) return;
+        if (!bNewInstance && !bEvents && Prior.Motion.bHasSlot == Frame.Motion.bHasSlot
+            && Time >= Last && Time - Last < Params.UpdateInterval[LOD]) return;
         Last = Time;
         if (bNewInstance) {
             Prior = Frame;
@@ -240,6 +242,7 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
 void UMythicNpcReplicationSubsystem::Update(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcPublicFrames);
     const double Now = GetWorld()->GetTimeSeconds();
+    const auto* Brain = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     Expired.Reset();
     for (auto& Pair : Views) {
         const auto Entity = Pair.Key;
@@ -251,14 +254,12 @@ void UMythicNpcReplicationSubsystem::Update(FMassEntityManager& Manager, UMythic
             continue;
         }
         if (Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) {
-            if (Now >= View.Expires) Expired.Add(Entity);
-            continue;
-        }
-        if (!Agent->bEngaged && !Living.HasHuskDemand(Entity) && Now >= View.Expires) {
-            Expired.Add(Entity);
+            if (Now >= View.DeathExpires) Expired.Add(Entity);
             continue;
         }
         ReadMotion(View, Manager, Entity, Agent->bEngaged);
+        Frame.Motion.bHasSlot = Agent->bEngaged && Brain
+            && Brain->GetEngagements().Holds(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId());
         const auto& Tuning = EventTuning(Frame);
         Frame.Events.PruneExpired(static_cast<float>(Now), Tuning.EventRetentionSeconds, Tuning.DeathLingerSeconds);
     }
@@ -273,16 +274,15 @@ bool UMythicNpcReplicationSubsystem::Record(FMassEntityHandle Entity, EMythicMas
     if (!View->Frame.Events.Push({NextSequence++, static_cast<float>(Now), FMath::Max(0.f, Duration), Kind, Variant}, Tuning.MaxEventsPerRow)) return false;
     if (Kind == EMythicMassRowEventKind::Death) {
         View->Frame.Motion.Speed = 0;
-        View->Expires = Now + Tuning.DeathLingerSeconds;
-    } else {
-        View->Expires = Now + Tuning.EventRetentionSeconds;
+        View->Frame.Motion.bHasSlot = false;
+        View->DeathExpires = Now + Tuning.DeathLingerSeconds;
     }
     return true;
 }
 
 bool UMythicNpcReplicationSubsystem::Lingers(FMassEntityHandle Entity) const {
     const auto* View = Views.Find(Entity);
-    return View && View->Frame.Events.HasKind(EMythicMassRowEventKind::Death) && View->Expires > GetWorld()->GetTimeSeconds();
+    return View && View->Frame.Events.HasKind(EMythicMassRowEventKind::Death) && View->DeathExpires > GetWorld()->GetTimeSeconds();
 }
 
 void UMythicNpcReplicationSubsystem::Forget(TConstArrayView<FMassEntityHandle> Entities) {

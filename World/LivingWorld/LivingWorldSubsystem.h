@@ -159,8 +159,13 @@ public:
     AMythicNpcHusk *ClaimHit(FMassEntityHandle Entity, const FMythicEntityId &Expected);
     bool RequestHusk(FMassEntityHandle Entity, const FMythicEntityId &Expected, EMythicHuskDemand Priority,
                      FMassViewerHandle Viewer, double DistanceSquared, double Until);
-    void CancelHuskRequest(FMassEntityHandle Entity) { PendingHusks.Remove(Entity); }
+    void CancelHuskRequest(FMassEntityHandle Entity) {
+        PendingHusks.Remove(Entity);
+        // A place filled midway through the last interval must be reclaimable on the next decision.
+        if (auto *Lease = ActiveHusks.Find(Entity)) Lease->Until = -1.;
+    }
     void ServiceHusks(FMassEntityManager &Manager, double Now);
+    bool HasAgentBody(FMassEntityHandle Entity) const;
     bool HasHuskDemand(FMassEntityHandle Entity) const { return ActiveHusks.Contains(Entity) || PendingHusks.Contains(Entity); }
     int32 NumActiveHusks() const { return ActiveHusks.Num(); }
     int32 NumHusks() const { return ActiveHusks.Num() + IdleHusks.Num(); }

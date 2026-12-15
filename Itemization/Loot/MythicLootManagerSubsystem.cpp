@@ -15,6 +15,7 @@
 #include "Rewards/LootReward.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
 #include "NiagaraComponent.h"
+#include "Replication/MythicMassViewers.h"
 #include "GameFramework/PlayerController.h"
 #include "Sound/SoundBase.h"
 #include "TimerManager.h"
@@ -323,18 +324,7 @@ void UMythicLootManagerSubsystem::RunWorldItemFXPass() {
         return;
     }
 
-    TArray<FVector, TInlineAllocator<4>> ViewPoints;
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        const APlayerController *PC = It->Get();
-        if (!PC || !PC->IsLocalController()) {
-            continue;
-        }
-        FVector ViewLocation;
-        FRotator ViewRotation;
-        PC->GetPlayerViewPoint(ViewLocation, ViewRotation);
-        ViewPoints.Add(ViewLocation);
-    }
-
+    const auto &Views = FMythicMassViewers::Read(*World);
     const float FXDistance = UMythicLootSettings::Get().WorldItemFXDistance;
     const float CullSq = FXDistance * FXDistance;
     for (const TWeakObjectPtr<AMythicWorldItem> &WeakItem : LiveWorldItems) {
@@ -347,15 +337,7 @@ void UMythicLootManagerSubsystem::RunWorldItemFXPass() {
             continue;
         }
 
-        const FVector ItemLocation = Item->GetActorLocation();
-        bool bNear = false;
-        for (const FVector &View : ViewPoints) {
-            if (FVector::DistSquared(View, ItemLocation) <= CullSq) {
-                bNear = true;
-                break;
-            }
-        }
-
+        const bool bNear = Views.LocalEyeDistanceSquared(Item->GetActorLocation()) <= CullSq;
         if (bNear && !FX->IsActive()) {
             FX->Activate();
         }

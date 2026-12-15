@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AI/Cognition/MythicEngagement.h"
 #include "MassEntityQuery.h"
 #include "MassProcessor.h"
 #include "MythicNpcFightProcessor.generated.h"
@@ -15,8 +16,12 @@ private:
     struct FContender {
         FMassEntityHandle Entity;
         double DistanceSquared;
-        double LastStrike;
         int32 Player;
+        bool bStriking;
+        bool bReserved;
+        bool bRecent;
+        EMythicStrikeRole Role;
+        EMythicEngagementAction Action = EMythicEngagementAction::Wait;
     };
 
     virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) override;

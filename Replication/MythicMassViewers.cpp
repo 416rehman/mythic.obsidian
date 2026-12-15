@@ -84,7 +84,7 @@ void FMythicMassViewers::Capture(const UWorld &World, const UMythicPlayerRegistr
             && !Source.Location.ContainsNaN() && !Source.Rotation.ContainsNaN();
         Row.Eye = !bCameraReady && Pawn ? Pawn->GetPawnViewLocation() : Source.Location;
         Row.Orientation = (!bCameraReady && Pawn ? Controller->GetControlRotation() : Source.Rotation).Quaternion();
-        if (Row.bLocal && Pawn) Eyes.Add(Row.Eye);
+        if (Row.bLocal && (Pawn || bCameraReady)) Eyes.Add(Row.Eye);
         const auto *View = bCameraReady ? &Camera->GetCameraCacheView() : nullptr;
         Row.bPerspective = !View || View->ProjectionMode == ECameraProjectionMode::Perspective;
         if (!Row.bPerspective) continue;
@@ -143,6 +143,25 @@ bool FMythicMassViewers::WithinRange(const FVector &Point, double Radius) const 
         if (Row.bTracksBody && FVector::DistSquaredXY(Row.Location, Point) <= RadiusSquared) return true;
     }
     return false;
+}
+
+APawn *FMythicMassViewers::NearestPawn(const FVector &Location, double Radius) const {
+    APawn *Best = nullptr;
+    double Limit = FMath::Square(Radius);
+    for (const auto &Row : Rows) {
+        const double Distance = FVector::DistSquared(Location, Row.Location);
+        if (Distance <= Limit && Row.Pawn.IsValid()) {
+            Limit = Distance;
+            Best = Row.Pawn.Get();
+        }
+    }
+    return Best;
+}
+
+double FMythicMassViewers::LocalEyeDistanceSquared(const FVector &Location) const {
+    double Nearest = TNumericLimits<double>::Max();
+    for (const auto &Eye : Eyes) Nearest = FMath::Min(Nearest, FVector::DistSquared(Eye, Location));
+    return Nearest;
 }
 
 double FMythicMassViewers::NearestSquared(const FVector &Position, double ExtraRange, int32 *OutIndex) const {

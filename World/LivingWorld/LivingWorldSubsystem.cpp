@@ -789,9 +789,16 @@ static AMythicNPCCharacter *SpawnMassBody(UWorld &World, UClass *ActorClass, con
     return World.SpawnActor<AMythicNPCCharacter>(ActorClass, Loc, Rot, SpawnInfo);
 }
 
+bool UMythicLivingWorldSubsystem::HasAgentBody(FMassEntityHandle Entity) const {
+    if (HasHuskDemand(Entity)) return true;
+    // The same body stays on screen when a fight ends and its GAS host returns to the pool.
+    const auto *Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    return Views && Views->Find(Entity);
+}
+
 AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(
     FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot) {
-    if (HasHuskDemand(Entity)) return nullptr;
+    if (HasAgentBody(Entity)) return nullptr;
     UWorld *World = GetWorld();
     if (!World || World->GetNetMode() == NM_Client || !ActorClass || !ActorClass->IsChildOf(AMythicNPCCharacter::StaticClass())) {
         return nullptr;
@@ -1223,7 +1230,7 @@ bool UMythicLivingWorldSubsystem::ReadBodyCondition(FMassEntityHandle Entity, co
 }
 
 bool UMythicLivingWorldSubsystem::ActivateEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor) {
-    if (HasHuskDemand(Entity)) return false;
+    if (HasAgentBody(Entity)) return false;
     UWorld *World = GetWorld();
     if (!World || !IsValid(Actor) || !Actor->HasAuthority() || Actor->GetWorld() != World
         || Actor->GetMassSource() != Entity || FindEmbodiedActor(Entity)) return false;

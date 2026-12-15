@@ -85,8 +85,6 @@ private:
     bool IsPacingRestPhase() const;
     bool IsNight() const;
     int32 DangerTierAt(const FVector &Location) const;
-    APawn *NearestPlayerPawn(const FVector &Location, float MaxRadius) const;
-    bool AnyPlayerNear(const FVector &Location, float Radius) const;
 
     TArray<TWeakObjectPtr<UMythicCampComponent>> Pieces;
     TArray<FMythicResolvedCamp> ResolvedCamps;

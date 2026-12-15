@@ -12,7 +12,7 @@
 
 #include "Engine/World.h"
 #include "Engine/Engine.h"
-#include "GameFramework/PlayerController.h"
+#include "Replication/MythicMassViewers.h"
 
 namespace {
     const FName NDC_Position(TEXT("Position"));
@@ -66,24 +66,7 @@ bool UMythicFXChannelSubsystem::IsWorthShowing(const FVector &Location) const {
         return true;
     }
     const UWorld *World = GetWorld();
-    if (!World) {
-        return false;
-    }
-
-    const float CullSq = CullDistance * CullDistance;
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        const APlayerController *PC = It->Get();
-        if (!PC || !PC->IsLocalController()) {
-            continue;
-        }
-        FVector ViewLocation;
-        FRotator ViewRotation;
-        PC->GetPlayerViewPoint(ViewLocation, ViewRotation);
-        if (FVector::DistSquared(ViewLocation, Location) <= CullSq) {
-            return true;
-        }
-    }
-    return false;
+    return World && FMythicMassViewers::Read(*World).LocalEyeDistanceSquared(Location) <= FMath::Square(CullDistance);
 }
 
 bool UMythicFXChannelSubsystem::PushFX(EMythicFXKind Kind, const FVector &Location, const FVector &Direction,

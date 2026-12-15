@@ -360,6 +360,14 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Combat", meta = (ClampMin = "0.0", Units = "cm"))
     float PursueAcceptanceRadius = 0.f;
 
+    /** Extra space between waiting attackers in cm, zero or more. Increase to open paths for the next strikers or lower for tighter crowds. */
+    UPROPERTY(Config, EditAnywhere, Category = "Combat", meta = (ClampMin = "0", Units = "cm"))
+    float SupportSpacing = 0.f;
+
+    /** World seconds to yield after a strike or stalled approach, zero or more. Increase to let more NPCs take a turn or reduce for quicker repeats. */
+    UPROPERTY(Config, EditAnywhere, Category = "Combat", meta = (ClampMin = "0", Units = "s"))
+    float StrikeRotationSeconds = 0.f;
+
     /** Concurrent attack slots per player, in attackers per role. Raising limits increases incoming pressure and replicated attacks. */
     UPROPERTY(Config, EditAnywhere, Category = "Combat")
     FMythicEngagementLimits PlayerSlots;

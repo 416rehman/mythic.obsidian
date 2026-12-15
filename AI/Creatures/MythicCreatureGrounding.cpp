@@ -7,7 +7,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
-#include "GameFramework/PlayerController.h"
+#include "Replication/MythicMassViewers.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -120,14 +120,9 @@ void FMythicCreatureGrounding::Sample(const AMythicCreatureCharacter &Creature, 
     if (World->GetNetMode() != NM_DedicatedServer && Mesh.GetPredictedLODLevel() <= 1 && Mesh.WasRecentlyRendered(0.15f)
         && !Creature.IsHidden() && Creature.GetActorEnableCollision() && Creature.GetCharacterMovement()->IsMovingOnGround()
         && (!Life || !Life->IsDead()) && StrikeWeight < 1.0f) {
-        if (const APlayerController *Viewer = World->GetFirstPlayerController()) {
-            FVector ViewLocation;
-            FRotator ViewRotation;
-            Viewer->GetPlayerViewPoint(ViewLocation, ViewRotation);
-            const double DistanceSq = FVector::DistSquared(ViewLocation, Location);
-            GroundWeight = static_cast<float>(1.0 - FMath::SmoothStep(FMath::Square(static_cast<double>(FullDistance)),
-                FMath::Square(static_cast<double>(FadeDistance)), DistanceSq)) * (1.0f - StrikeWeight);
-        }
+        const double DistanceSq = FMythicMassViewers::Read(*World).LocalEyeDistanceSquared(Location);
+        GroundWeight = static_cast<float>(1.0 - FMath::SmoothStep(FMath::Square(static_cast<double>(FullDistance)),
+            FMath::Square(static_cast<double>(FadeDistance)), DistanceSq)) * (1.0f - StrikeWeight);
     }
 
     if (GroundWeight > MinWeight && Time >= NextTraceTime && ConsumeGroundTrace()) {

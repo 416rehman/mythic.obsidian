@@ -10,7 +10,6 @@
 #include "MythicRegionalPressureSubsystem.generated.h"
 
 class AMythicFarmPlot;
-class APawn;
 
 UCLASS()
 class MYTHIC_API UMythicRegionalPressureSubsystem : public UMythicAuthorityWorldSubsystem {
@@ -78,7 +77,6 @@ private:
     double Now() const;
     bool IsPacingRestPhase() const;
     FMythicCellCoord CellOf(const FVector &Location) const;
-    APawn *NearestPlayerPawn(const FVector &Location, float MaxRadius) const;
 
     TArray<FRatedSource> Sources;
     TMap<FMythicPressureKey, FMythicPressureCellState> Cells;

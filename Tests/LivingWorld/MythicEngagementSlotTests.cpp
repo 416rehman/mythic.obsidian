@@ -63,6 +63,12 @@ bool FMythicEngagementSlotTest::RunTest(const FString &) {
         const auto Replacement = Allocate();
         TestTrue(TEXT("The released slot is immediately reusable"),
             Slots.Request(Replacement, Target, EMythicStrikeRole::Melee, Limits) == EMythicEngagementAction::Strike);
+        const auto SupportAction = Slots.Request(Replacement, Target, EMythicStrikeRole::Melee, Limits, false);
+        TestTrue(TEXT("Losing a place before the swing releases the reservation and keeps the same support action"),
+            SupportAction != EMythicEngagementAction::Strike && !Slots.Holds(Replacement)
+            && Slots.Request(Replacement, Target, EMythicStrikeRole::Melee, Limits, false) == SupportAction);
+        TestTrue(TEXT("A freed place admits the attacker again"),
+            Slots.Request(Replacement, Target, EMythicStrikeRole::Melee, Limits) == EMythicEngagementAction::Strike);
         Slots.Release(Replacement);
         Slots.Release(Replacement);
         Slots.Retire(Target);

@@ -30,6 +30,7 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
     FMythicEntityId Focus;
     double RememberUntil = 0.;
     double LastStrike = 0.;
+    double ApproachUntil = 0.;
     float Awareness = 0.f;
     float Pursuit = 0.f;
     float Reach = 0.f;

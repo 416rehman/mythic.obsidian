@@ -30,7 +30,7 @@
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
-#include "GameFramework/PlayerController.h"
+#include "Replication/MythicMassViewers.h"
 #include "GameFramework/Pawn.h"
 #include "TimerManager.h"
 
@@ -266,31 +266,14 @@ bool AMythicDesignerSpawner::AnyPlayerSatisfiesPlayerGate() const {
     const float RangeSq = Conditions.PlayerRangeCm * Conditions.PlayerRangeCm;
     const FVector MyLoc = GetActorLocation();
 
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        APlayerController *PC = It->Get();
-        if (!PC) {
-            continue;
-        }
-        APawn *Pawn = PC->GetPawn();
-
-        if (bRangeGate || bTagGate) {
-            if (!Pawn) {
-                continue;
-            }
-            const float DistSq = FVector::DistSquared(Pawn->GetActorLocation(), MyLoc);
-            if ((bRangeGate || bTagGate) && DistSq > RangeSq) {
-                continue;
-            }
-        }
-
+    for (const auto &Viewer : FMythicMassViewers::Read(*World).All()) {
+        if (!bTagGate && !bRangeGate) return true;
+        auto *Pawn = Viewer.Pawn.Get();
+        if (!Pawn || FVector::DistSquared(Viewer.Location, MyLoc) > RangeSq) continue;
         if (bTagGate) {
-            AActor *TagActor = Pawn ? static_cast<AActor *>(Pawn) : static_cast<AActor *>(PC);
-            UAbilitySystemComponent *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(TagActor);
-            if (!ASC || !ASC->HasAllMatchingGameplayTags(Conditions.RequiredPlayerTags)) {
-                continue;
-            }
+            const auto *ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Pawn);
+            if (!ASC || !ASC->HasAllMatchingGameplayTags(Conditions.RequiredPlayerTags)) continue;
         }
-
         return true;
     }
 

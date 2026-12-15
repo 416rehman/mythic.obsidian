@@ -425,6 +425,7 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
         Horde.Kind = FGameplayTag::RequestGameplayTag(FName(*Kind), false);
         Workload->bRecord = Workload->ExpectedPlayers == 0 && FParse::Param(Args, TEXT("MythicHordeQARecord"));
         Horde.PerPlayer = Count;
+        Horde.bSeparate = FParse::Param(Args, TEXT("MythicHordeQASeparate"));
         Horde.bCounter = FParse::Param(Args, TEXT("MythicHordeQACounter"));
         if (!Horde.Kind.IsValid() || !Workload->IsCombat() || !Workload->Spawn.IsEmpty()
             || Count <= 0 || Count > UMythicPopulationSettings::Get().EmbodimentPool.HusksPerPlayer

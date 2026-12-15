@@ -780,7 +780,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
             Sample.Instance = Frame.Instance;
             Sample.Location = Frame.Motion.Location;
             Sample.Rotation = Frame.Pose().Rotator();
-            Sample.bEngaged = Frame.Motion.bEngaged;
+            Sample.bEngaged = Frame.Motion.bHasSlot;
             Sample.Species = Frame.KindIndex;
             Sample.Scale = Frame.Scale;
             Sample.Phase = Frame.Phase;

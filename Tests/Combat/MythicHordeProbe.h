@@ -18,6 +18,7 @@ struct FMythicHordeProbe {
     int32 Seed = 0;
     FGameplayTag Kind;
     bool bCounter = false;
+    bool bSeparate = false;
 
 #if !UE_SERVER
     void Record(const FString& StopFile);
@@ -61,6 +62,7 @@ private:
     int32 LootButtons = 0;
     int32 PeakEngaged = 0;
     int32 PeakMoving = 0;
+    int32 PeakSlots = 0;
     int32 PeakInstances = 0;
     double LootVisibleUntil = 0.;
 

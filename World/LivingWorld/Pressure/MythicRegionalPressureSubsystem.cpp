@@ -19,7 +19,7 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicAIController.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "GameFramework/PlayerController.h"
+#include "Replication/MythicMassViewers.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 #include "Mythic.h"
@@ -317,7 +317,7 @@ void UMythicRegionalPressureSubsystem::EvaluateFarmCell(const FMythicCellCoord &
     if (IsPacingRestPhase()) {
         return;
     }
-    if (!NearestPlayerPawn(Center, RaidPolicy.PlayerNearRadius)) {
+    if (!FMythicMassViewers::Read(*GetWorld()).NearestPawn(Center, RaidPolicy.PlayerNearRadius)) {
         return;
     }
     if (!RaidPolicy.RaidNPCType.IsValid()) {
@@ -350,7 +350,7 @@ void UMythicRegionalPressureSubsystem::ProcessDueRaids(double CurrentTime) {
         if (IsPacingRestPhase()) {
             continue;
         }
-        if (NearestPlayerPawn(Pending.Center, RaidPolicy.PlayerNearRadius)) {
+        if (FMythicMassViewers::Read(*GetWorld()).NearestPawn(Pending.Center, RaidPolicy.PlayerNearRadius)) {
             LastRaidTimeByCell.Add(Pending.Cell, CurrentTime);
             if (DispatchFarmRaid(Pending)) {
                 SubmitFarmChronicle(Pending.Center, true);
@@ -370,7 +370,7 @@ bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &
     if (!World || !NPCManager || !RaidPolicy.RaidNPCType.IsValid()) {
         return false;
     }
-    APawn *TargetPawn = NearestPlayerPawn(Raid.Center, RaidPolicy.PlayerNearRadius);
+    APawn *TargetPawn = FMythicMassViewers::Read(*GetWorld()).NearestPawn(Raid.Center, RaidPolicy.PlayerNearRadius);
     if (!TargetPawn) {
         return false;
     }
@@ -462,26 +462,4 @@ bool UMythicRegionalPressureSubsystem::IsPacingRestPhase() const {
         }
     }
     return false;
-}
-
-APawn *UMythicRegionalPressureSubsystem::NearestPlayerPawn(const FVector &Location, float MaxRadius) const {
-    const UWorld *World = GetWorld();
-    if (!World) {
-        return nullptr;
-    }
-    APawn *Best = nullptr;
-    float BestDistSq = FMath::Square(MaxRadius);
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        const APlayerController *PC = It->Get();
-        APawn *Pawn = PC ? PC->GetPawn() : nullptr;
-        if (!Pawn) {
-            continue;
-        }
-        const float DistSq = FVector::DistSquared(Location, Pawn->GetActorLocation());
-        if (DistSq <= BestDistSq) {
-            BestDistSq = DistSq;
-            Best = Pawn;
-        }
-    }
-    return Best;
 }

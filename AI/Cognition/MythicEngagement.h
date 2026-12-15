@@ -16,9 +16,10 @@ public:
     }
 
     EMythicEngagementAction Request(const FMythicEntityId &Attacker, const FMythicEntityId &Target,
-                                    EMythicStrikeRole Role, const FMythicEngagementLimits &Limits);
+                                    EMythicStrikeRole Role, const FMythicEngagementLimits &Limits, bool bCanReserve = true);
     void Release(const FMythicEntityId &Attacker);
     void Retire(const FMythicEntityId &Entity);
+    FMythicEngagementLimits Occupied(const FMythicEntityId &Target) const { return Counts.FindRef(Target); }
     bool Holds(const FMythicEntityId &Attacker) const { return Strikes.Contains(Attacker); }
     bool Holds(const FMythicEntityId &Attacker, const FMythicEntityId &Target) const;
 

@@ -33,6 +33,7 @@
 #include "Settings/MythicDirectorSettings.h"
 #include "World/Trading/MythicTradeLedgerSubsystem.h"
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
+#include "Replication/MythicMassViewers.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
@@ -471,19 +472,10 @@ void UMythicEncounterDirector::MaybeOfferClearObjectives() {
         return;
     }
 
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        AMythicPlayerController *PC = Cast<AMythicPlayerController>(It->Get());
-        if (!PC || !PC->HasAuthority()) {
-            continue;
-        }
-        const APawn *Pawn = PC->GetPawn();
-        if (!Pawn) {
-            continue;
-        }
-        const FMythicCellCoord PawnCell = TerritoryGrid->WorldToCell(Pawn->GetActorLocation());
-        if (!HasEncounterInCell(PawnCell)) {
-            continue;
-        }
+    for (const auto &Viewer : FMythicMassViewers::Read(*World).All()) {
+        auto *PC = Cast<AMythicPlayerController>(Viewer.Controller.Get());
+        if (!PC || !PC->HasAuthority() || !Viewer.Pawn.IsValid()) continue;
+        if (!HasEncounterInCell(TerritoryGrid->WorldToCell(Viewer.Location))) continue;
         if (UObjectiveTracker *Tracker = PC->GetObjectiveTracker()) {
             Tracker->ServerAddObjective(ClearObjective);
         }

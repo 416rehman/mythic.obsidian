@@ -41,6 +41,8 @@ public:
     TConstArrayView<FMythicCellCoord> Cells(const UMythicTerritoryGrid &Grid, bool bDistinct = false) const;
     bool WithinRange(const FVector &Point, double Radius) const;
     double NearestSquared(const FVector &Position, double ExtraRange, int32 *OutIndex = nullptr) const;
+    APawn *NearestPawn(const FVector &Location, double Radius) const;
+    double LocalEyeDistanceSquared(const FVector &Location) const;
     TConstArrayView<FVector> LocalEyes() const { return Eyes; }
     int32 NumPlayers() const { return PlayerCount; }
     double PreparationCoverage() const { return Coverage; }

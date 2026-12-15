@@ -8,6 +8,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/GameStateBase.h"
 #include "Player/MythicPlayerController.h"
+#include "Replication/MythicMassViewers.h"
 #include "Settings/MythicClockSettings.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -37,16 +38,19 @@ struct FMythicSleepFixture {
     }
 
     AMythicPlayerState *Join() const {
-        auto *Controller = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
+        const auto *Mode = World->GetAuthGameMode();
+        TSubclassOf<AMythicCharacter_Player> AvatarClass = Mode->DefaultPawnClass.Get();
+        if (!AvatarClass) return nullptr;
+        auto *Controller = World->SpawnActor<AMythicPlayerController>(Mode->PlayerControllerClass);
         auto *Player = Controller ? Controller->GetPlayerState<AMythicPlayerState>() : nullptr;
         if (!Player) return nullptr;
         Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
         InitializeAbilityTestPlayer(Player, false);
         FActorSpawnParameters Spawn;
         Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-        const double Separation = GetDefault<AMythicCharacter_Player>()->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+        const double Separation = 2. * AvatarClass.GetDefaultObject()->GetCapsuleComponent()->GetScaledCapsuleRadius();
         const FVector Position(Separation * World->GetNumPlayerControllers(), 0., 0.);
-        auto *Avatar = World->SpawnActor<AMythicCharacter_Player>(Position, FRotator::ZeroRotator, Spawn);
+        auto *Avatar = World->SpawnActor<AMythicCharacter_Player>(AvatarClass, Position, FRotator::ZeroRotator, Spawn);
         if (!Avatar) return nullptr;
         Controller->Possess(Avatar);
         Avatar->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
@@ -159,7 +163,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockSleepAmbush, "Mythic.Clock.SleepAmb
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicClockSleepAmbush::RunTest(const FString &) {
-    FMythicSleepFixture Server;
+    auto Fixture = MakeShared<FMythicSleepFixture>();
+    auto &Server = *Fixture;
     if (!Server.Open(*this)) return false;
     auto *Player = Server.Join();
     auto *Companion = Server.Join();
@@ -180,13 +185,19 @@ bool FMythicClockSleepAmbush::RunTest(const FString &) {
     Camps->TelegraphEvent(Camp, Camps->DangerTierAt(Camp.Center), true, Now);
     Player->ServerSleepUntil(Server.Clock->NextLightHour());
     Companion->ServerSleepUntil(Server.Clock->NextLightHour());
-    Server.Settle();
-    TestTrue(TEXT("the camp alarm interrupts the shared skip at its actual due time"),
-        FMath::IsNearlyEqual(Server.Clock->GetWorldTime(), Due));
-    TestTrue(TEXT("the nearest player wakes and the other still dozes"),
-        !Server.Sleeping(*Player) && Server.Sleeping(*Companion));
-    TestTrue(TEXT("the arrival consumes the original telegraph exactly once"), Camps->PendingEvents.IsEmpty());
-    Camps->UnregisterPiece(Piece);
+    // Advancing the Clock in the login frame would skip the first Mass capture of both players.
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Player, Companion, Camps, Piece, Due, Joined = GFrameCounter] {
+        if (Joined == GFrameCounter) return false;
+        Fixture->Settle();
+        TestEqual(TEXT("Both resting players are present in the shared view"), FMythicMassViewers::Read(*Fixture->World).NumPlayers(), 2);
+        TestTrue(TEXT("the camp alarm interrupts the shared skip at its actual due time"),
+            FMath::IsNearlyEqual(Fixture->Clock->GetWorldTime(), Due));
+        TestTrue(TEXT("the nearest player wakes and the other still dozes"),
+            !Fixture->Sleeping(*Player) && Fixture->Sleeping(*Companion));
+        TestTrue(TEXT("the arrival consumes the original telegraph exactly once"), Camps->PendingEvents.IsEmpty());
+        Camps->UnregisterPiece(Piece);
+        return true;
+    }));
     return true;
 }
 

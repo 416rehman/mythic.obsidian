@@ -285,7 +285,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHuskLeaseTest, "Mythic.Population.Husks.
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicHuskLeaseTest::RunTest(const FString &) {
-    FMythicPoolTestWorld Fixture;
+    auto Session = MakeShared<FMythicPoolTestWorld>();
+    auto &Fixture = *Session;
     if (!Fixture.Open(*this)) return false;
     auto &Living = *Fixture.Living;
     auto &Manager = *Fixture.Manager;
@@ -325,12 +326,34 @@ bool FMythicHuskLeaseTest::RunTest(const FString &) {
     Transform.AddToTranslation(FVector::ForwardVector * Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity).Radius);
     Living.ServiceHusks(Manager, Now);
     TestTrue(TEXT("the host follows the authoritative transform"), Husk->GetActorTransform().Equals(Transform));
-    MythicPedFactory::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
-    Manager.DestroyEntity(Entity);
-    TestNull(TEXT("retiring the agent unbinds its lease"), Living.FindHusk(Entity));
-    TestTrue(TEXT("parked GAS has no avatar identity"), !Husk->GetActivation() && !Husk->GetEntityId().IsValid()
-        && !Husk->Health().GetBoundEntityId().IsValid() && !Husk->GetMassSource().IsSet());
-    TestNull(TEXT("an old hit cannot target a recycled lease"), Hit.ClaimTarget(*Fixture.World));
+    auto *Views = Fixture.World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    const auto *View = Views ? Views->Find(Entity) : nullptr;
+    if (!TestNotNull(TEXT("the active agent has a public frame"), View)) return false;
+    Living.CancelHuskRequest(Entity);
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Session, Entity, Hit, Husk, Views, Instance = View->Frame.Instance,
+                                                       Claimed = GFrameCounter]() mutable {
+        if (GFrameCounter == Claimed) return false;
+        auto &World = *Session->World;
+        auto &Entities = *Session->Manager;
+        World.TimeSeconds += UMythicPopulationSettings::Get().RowEvents.EventRetentionSeconds;
+        Session->Living->ServiceHusks(Entities, UMythicClockSubsystem::Now(World));
+        TestNull(TEXT("disengagement releases the idle lease"), Session->Living->FindHusk(Entity));
+        TestTrue(TEXT("parked GAS has no avatar identity"), !Husk->GetActivation() && !Husk->GetEntityId().IsValid()
+            && !Husk->Health().GetBoundEntityId().IsValid() && !Husk->GetMassSource().IsSet());
+        Views->Update(Entities, *Session->Living);
+        const auto *Idle = Views->Find(Entity);
+        TestTrue(TEXT("the same body remains after its combat events expire"), Idle && Idle->Frame.Instance == Instance);
+        TestNull(TEXT("a visible idle agent cannot also become a pawn"), Session->Acquire(Entity));
+        TestNotNull(TEXT("a later hit can reclaim GAS"), Hit.ClaimTarget(World));
+        const auto *Rejoined = Views->Find(Entity);
+        TestTrue(TEXT("a later hit still names the original body"), Rejoined && Rejoined->Frame.Instance == Instance);
+        MythicPedFactory::ReleaseAgents(Entities, MakeArrayView(&Entity, 1));
+        TestNull(TEXT("leaving the activation area retires the frame"), Views->Find(Entity));
+        Entities.DestroyEntity(Entity);
+        TestNull(TEXT("retiring the agent unbinds its lease"), Session->Living->FindHusk(Entity));
+        TestNull(TEXT("an old hit cannot target a recycled lease"), Hit.ClaimTarget(World));
+        return true;
+    }));
     return true;
 }
 

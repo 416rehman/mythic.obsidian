@@ -27,15 +27,15 @@ EMythicEngagementAction SupportAction(const FMythicEntityId &Attacker, const FMy
 }
 
 EMythicEngagementAction FMythicEngagementSlots::Request(const FMythicEntityId &Attacker,
-    const FMythicEntityId &Target, EMythicStrikeRole Role, const FMythicEngagementLimits &Limits) {
+    const FMythicEntityId &Target, EMythicStrikeRole Role, const FMythicEngagementLimits &Limits, bool bCanReserve) {
     if (!Attacker.IsValid() || !Target.IsValid() || Attacker == Target) return EMythicEngagementAction::Wait;
     if (const auto *Strike = Strikes.Find(Attacker)) {
-        if (Strike->Target == Target && Strike->Role == Role) return EMythicEngagementAction::Strike;
+        if (bCanReserve && Strike->Target == Target && Strike->Role == Role) return EMythicEngagementAction::Strike;
         Release(Attacker);
     }
 
     const int32 Limit = RoleCount(Limits, Role);
-    if (Limit <= 0) return SupportAction(Attacker, Target);
+    if (!bCanReserve || Limit <= 0) return SupportAction(Attacker, Target);
     int32 &Count = RoleCount(Counts.FindOrAdd(Target), Role);
     if (Count >= Limit) return SupportAction(Attacker, Target);
 
@@ -91,12 +91,13 @@ void UMythicCognitiveBrainSubsystem::Deinitialize() {
 }
 
 EMythicEngagementAction UMythicCognitiveBrainSubsystem::RequestStrike(const FMythicEntityId &Attacker,
-    const FMythicEntityId &Target, EMythicStrikeRole Role, const FPrimaryAssetId &Definition) {
+    const FMythicEntityId &Target, EMythicStrikeRole Role, const FPrimaryAssetId &Definition, bool bCanReserve) {
     check(IsInGameThread());
     if (!RetiredHandle.IsValid() || GetWorld()->GetNetMode() == NM_Client) return EMythicEngagementAction::Wait;
     const bool bPlayer = Target.GetDomain() == EMythicEntityDomain::PlayerCharacter;
     TRACE_COUNTER_INCREMENT(MythicStrikeDemand);
-    const auto Action = Engagements.Request(Attacker, Target, Role, GetDefault<UMythicDecisionSettings>()->SlotsFor(Definition, bPlayer));
+    const auto &Limits = UMythicDecisionSettings::Get().SlotsFor(Definition, bPlayer);
+    const auto Action = Engagements.Request(Attacker, Target, Role, Limits, bCanReserve);
     if (Action != EMythicEngagementAction::Strike) TRACE_COUNTER_INCREMENT(MythicStrikeOverflow);
     return Action;
 }
