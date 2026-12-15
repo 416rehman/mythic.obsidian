@@ -181,7 +181,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                         }
                     });
                 if (Spawned.IsEmpty()) {
-                    for (const auto &Ped : Rows) LWS->TryRetireEntityIdentity(Ped.Identity.EntityId);
+                    for (const auto &Ped : Rows) LWS->TryRetireEntityIdentity(Ped.Identity.GetEntityId());
                 }
             };
             if (!Soldiers.IsEmpty()) {

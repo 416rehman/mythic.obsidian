@@ -12,7 +12,6 @@
 #include "Settings/MythicClockSettings.h"
 #include "MythicDirectorSettings.generated.h"
 
-class UMythicEncounterTemplateDatabase;
 class UObjectiveDefinition;
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Director"))
@@ -95,10 +94,6 @@ public:
     /** Maximum concurrent world encounters overseen by EncounterDirector at once, 1 to 20. Raise for denser world crises or lower to cap concurrent scripted beats. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters", meta = (ClampMin = "1", ClampMax = "20"))
     int32 MaxActiveEncounters = 10;
-
-    /** Authored encounter template database consulted by EncounterDirector on evaluation beats. Unset leaves only built-in code encounter definitions active. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters")
-    TSoftObjectPtr<UMythicEncounterTemplateDatabase> EncounterTemplateDatabase;
 
     /** Optional quest objective offered when a player clears an encounter. Clear to disable post-encounter objective prompts. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters")

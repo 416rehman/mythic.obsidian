@@ -769,7 +769,7 @@ bool EvaluateMassGridItem(const UWorld &World, const FQueryServices &Services, c
             return false;
         }
         const FMythicIdentityFragment *Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
-        Resolved.EntityId = Identity ? Identity->EntityId : FMythicEntityId();
+        Resolved.EntityId = Identity ? Identity->GetEntityId() : FMythicEntityId();
         if (Filter.bExcludeSource && SourceId.IsValid() && Resolved.EntityId.IsValid() && SourceId == Resolved.EntityId) {
             return false;
         }
@@ -1391,7 +1391,7 @@ void FMythicCombatQueryContext::Capture(const UWorld &InWorld) {
             AgentEnvelope += Dst.Capsule.Center + CapsuleExtent;
             AgentEnvelope += Dst.Capsule.Center - CapsuleExtent;
             MaxExtraPad = FMath::Max(MaxExtraPad, FMath::Max(0.0f, Dst.Capsule.Radius - HalfCellSize0));
-            Dst.EntityId = bHasIdentities ? Identities[LocalIndex].EntityId : FMythicEntityId();
+            Dst.EntityId = bHasIdentities ? Identities[LocalIndex].GetEntityId() : FMythicEntityId();
             Dst.Stamp = ActiveStamp;
             Dst.SerialNumber = Entity.SerialNumber;
 

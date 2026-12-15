@@ -86,7 +86,7 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
 
         for (FMassExecutionContext::FEntityIterator EntityIt = Chunk.CreateEntityIterator(); EntityIt; ++EntityIt) {
             const FMythicIdentityFragment &Identity = Identities[EntityIt];
-            if (!Identity.EntityId.IsValid() || Identity.EntityId.GetDomain() == EMythicEntityDomain::PlayerCharacter) {
+            if (!Identity.GetEntityId().IsValid() || Identity.GetEntityId().GetDomain() == EMythicEntityDomain::PlayerCharacter) {
                 continue;
             }
 
@@ -98,7 +98,7 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
 
             const FMassEntityHandle MassEntity = Chunk.GetEntity(EntityIt);
             const auto *LifeStoreEntry = ActionEvents
-                ? ActionEvents->GetCombatLifeStates().FindEntry(Identity.EntityId)
+                ? ActionEvents->GetCombatLifeStates().FindEntry(Identity.GetEntityId())
                 : nullptr;
             const FMythicEntityLifeState *LifeStoreState = LifeStoreEntry ? &LifeStoreEntry->State : nullptr;
             const bool bEmbodiedActor = LifeStoreEntry && LifeStoreEntry->BoundActor.IsValid();
@@ -124,7 +124,7 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
 
             FMythicContactProxyCandidate &Cand = Candidates.AddDefaulted_GetRef();
             Cand.MassEntity = MassEntity;
-            Cand.EntityId = Identity.EntityId;
+            Cand.EntityId = Identity.GetEntityId();
             Cand.Center = Capsule.Center;
             Cand.Radius = Capsule.Radius;
             Cand.HalfHeight = Capsule.HalfHeight;

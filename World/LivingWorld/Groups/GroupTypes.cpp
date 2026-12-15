@@ -1,15 +1,11 @@
 #include "World/LivingWorld/Groups/GroupTypes.h"
 
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcCatalog.h"
 #include "Engine/AssetManager.h"
 #include "GameplayTagsManager.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
-#if WITH_EDITOR
-#include "Misc/DataValidation.h"
-#include "Settings/MythicWorldSimulationSettings.h"
-#include "World/LivingWorld/Factions/FactionDatabase.h"
-#endif
+
 
 const FPrimaryAssetType UMythicNpcGroupDefinition::PrimaryAssetType(TEXT("MythicNpcGroup"));
 
@@ -65,20 +61,12 @@ void FMythicGroupTemplate::Validate(const MythicPedFactory::FRoleCatalog& Catalo
 }
 
 void MythicPedFactory::LoadGroups(FRoleCatalog& Catalog, EAudit Audit) {
-    auto& Manager = UAssetManager::Get();
-    const auto& Type = UMythicNpcGroupDefinition::PrimaryAssetType;
-    TArray<FPrimaryAssetId> Keys;
-    Manager.GetPrimaryAssetIdList(Type, Keys);
-    Catalog.GroupDefinitions = Keys.Num();
-    Catalog.Groups.Reset(Keys.Num());
-    auto Missing = UGameplayTagsManager::Get().RequestGameplayTagChildrenInDictionary(TAG_NPC_GROUP);
-    for (const auto& Key : Keys) {
-        const auto Path = Manager.GetPrimaryAssetPath(Key);
-        const auto* Asset = Cast<UMythicNpcGroupDefinition>(Path.TryLoad());
-        if (!Asset || Asset->GetPrimaryAssetId() != Key || FSoftObjectPath(Asset) != Path) {
-            Catalog.Errors.Add(FString::Printf(TEXT("%s has no matching group at %s."), *Key.ToString(), *Path.ToString()));
-            continue;
-        }
+    const auto Groups = LoadDefinitions<UMythicNpcGroupDefinition>(Audit == EAudit::LoadAssets, Catalog.Errors);
+    Catalog.GroupDefinitions = Groups.Num();
+    Catalog.Groups.Reset(Groups.Num());
+    auto Missing = UGameplayTagsManager::Get().RequestGameplayTagChildren(TAG_NPC_GROUP);
+    for (const auto* Asset : Groups) {
+        const auto Key = Asset->GetPrimaryAssetId();
         const int32 Before = Catalog.Errors.Num();
         Asset->Group.Validate(Catalog, Catalog.Errors);
         if (Catalog.Errors.Num() != Before) continue;
@@ -98,35 +86,5 @@ void MythicPedFactory::LoadGroups(FRoleCatalog& Catalog, EAudit Audit) {
     Catalog.Groups.Sort([](const auto& A, const auto& B) {
         return A.DrawOrder != B.DrawOrder ? A.DrawOrder < B.DrawOrder : A.GroupTag.GetTagName().LexicalLess(B.GroupTag.GetTagName());
     });
-    if (Audit == EAudit::LoadAssets) {
-        TArray<FAssetData> Authored;
-        auto& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
-        Registry.GetAssetsByClass(UMythicNpcGroupDefinition::StaticClass()->GetClassPathName(), Authored, true);
-        for (const auto& Data : Authored) {
-            const auto Path = Data.GetSoftObjectPath();
-            const auto Key = Manager.GetPrimaryAssetIdForPath(Path);
-            if (Key.PrimaryAssetType != Type || Manager.GetPrimaryAssetPath(Key) != Path) {
-                Catalog.Errors.Add(FString::Printf(TEXT("Unreachable or duplicate group asset %s."), *Path.ToString()));
-            }
-        }
-        if (Authored.Num() != Keys.Num()) Catalog.Errors.Add(TEXT("Registered and authored group counts differ."));
-        Catalog.GroupDefinitions = Authored.Num();
-    }
-}
 
-#if WITH_EDITOR
-EDataValidationResult UMythicNpcGroupDefinition::IsDataValid(FDataValidationContext& Context) const {
-    const auto Result = Super::IsDataValid(Context);
-    const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
-    const auto Catalog = MythicPedFactory::LoadRoles(Factions, MythicPedFactory::EAudit::References);
-    TArray<FString> Errors;
-    Group.Validate(Catalog, Errors);
-    const auto* Manager = UAssetManager::GetIfInitialized();
-    if (!Manager || Manager->GetPrimaryAssetPath(GetPrimaryAssetId()) != FSoftObjectPath(this)) {
-        Errors.Add(TEXT("This group must be the unique primary asset registered for its tag."));
-    }
-    for (const auto& Error : Errors) Context.AddError(FText::FromString(Error));
-    return Errors.IsEmpty() && Result != EDataValidationResult::Invalid
-        ? EDataValidationResult::Valid : EDataValidationResult::Invalid;
 }
-#endif

@@ -60,10 +60,6 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System|Affixes")
     TObjectPtr<UMythicAffixApplicationComponent> AffixApplicationComponent;
 
-    // Default Ability Set
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Abilities")
-    TArray<TSubclassOf<UMythicGameplayAbility>> DefaultAbilities;
-
     // Default Gameplay Effects - Can also be used to initialize attributes.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Effects")
     TArray<TSubclassOf<UGameplayEffect>> DefaultGameplayEffects;
@@ -379,7 +375,10 @@ public:
      * Installs the save-backed canonical PlayerCharacter identity on authority. Conflicting replacements fail closed;
      * the value is never derived from CharacterID, player index, display name, or an actor/object name.
      */
-    bool AuthoritySetPersistentEntityId(const FMythicEntityId &InEntityId);
+    bool AuthoritySetPersistentEntityId(const FMythicEntityId &InEntityId, const FTransform *SavedLocation = nullptr);
+
+    const FTransform *GetLoginTransform() const { return LoginTransform.Get(); }
+    void FinishArrival() { LoginTransform.Reset(); }
 
     /** Returns the private typed player identity to native authority systems; invalid means character load is pending. */
     const FMythicEntityId &GetPersistentEntityId() const {
@@ -419,5 +418,6 @@ public:
     virtual UMythicInventoryComponent *GetInventoryForItemType(const FGameplayTag &ItemType) const override;
 
 private:
+    TUniquePtr<FTransform> LoginTransform;
     FOnMythicPlayerEntityIdentityReady PersistentEntityIdentityReady;
 };

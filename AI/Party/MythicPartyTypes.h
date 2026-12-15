@@ -43,7 +43,6 @@ struct FMythicPartyMember {
     FText CachedDisplayName;
 
     FMythicEntityId PersistedEntityId;
-    uint32 PersistedNameSeed = 0;
     FMythicFactionId PersistedTrueFaction;
     FMythicCellCoord PersistedSpawnCell;
     FGameplayTag PersistedRoleTag;

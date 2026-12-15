@@ -71,10 +71,6 @@ private:
         bool bRequireOutdoorSpace = false;
     };
 
-    UPROPERTY(Transient)
-    TSubclassOf<AMythicNPCCharacter> HumanoidClass;
-
-    bool bClassesResolved = false;
     FMassEntityQuery SpawnRequests;
     FMassEntityQuery DespawnRequests;
     FMassEntityQuery ActiveBodies;

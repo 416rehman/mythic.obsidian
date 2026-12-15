@@ -22,9 +22,6 @@ public:
     virtual void Deinitialize() override;
 
 
-    void RegisterTemplate(const FMythicEncounterTemplate &Template);
-
-
     const TArray<FMythicActiveEncounter> &GetActiveEncounters() const { return ActiveEncounters; }
 
     int32 GetActiveEncounterCount() const { return ActiveEncounters.Num(); }
@@ -35,8 +32,6 @@ public:
 
 
     bool ForceCompleteEncounter(uint32 EncounterId);
-
-    UObjectiveDefinition *GetEncounterClearObjective() const;
 
     /** Clears runtime encounter handles and cooldowns after the LivingWorld restore barrier destroys old Mass state. */
     void ResetForLivingWorldRestore();
@@ -68,8 +63,6 @@ private:
     int32 CountActiveInstances(const FGameplayTag &TemplateTag) const;
 
 
-    TArray<FMythicEncounterTemplate> Templates;
-
     TArray<FMythicActiveEncounter> ActiveEncounters;
 
     int32 MaxActiveEncounters = 10;
@@ -91,7 +84,7 @@ private:
     TObjectPtr<UMythicTerritoryGrid> TerritoryGrid;
 
     UPROPERTY()
-    TObjectPtr<UObjectiveDefinition> DefaultClearObjective;
+    TObjectPtr<UObjectiveDefinition> ClearObjective;
 
     UPROPERTY()
     TObjectPtr<UMythicLivingWorldSubsystem> LivingWorld;

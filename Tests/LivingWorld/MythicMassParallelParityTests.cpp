@@ -200,7 +200,7 @@ bool FMythicMassParallelSignificanceTest::RunTest(const FString&) {
         Sig.Tier = EMythicSignificanceTier::Tier1_Reactive;
         Sig.Score = 0.0f;
         Sig.bDirty = false;
-        SortedFarIds.Add(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E).EntityId);
+        SortedFarIds.Add(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E).GetEntityId());
 
         Manager.AddFragmentToEntity(E, FMythicPsychodynamicFragment::StaticStruct());
         Manager.AddFragmentToEntity(E, FMythicPersonalityFragment::StaticStruct());
@@ -240,7 +240,7 @@ bool FMythicMassParallelSignificanceTest::RunTest(const FString&) {
     int32 DemotedCount = 0;
     for (FMassEntityHandle E : FarEntities) {
         const FMythicSignificanceFragment &Sig = Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E);
-        const FMythicEntityId &EntityId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E).EntityId;
+        const FMythicEntityId &EntityId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E).GetEntityId();
         const int32 OrderIndex = SortedFarIds.Find(EntityId);
         const bool bExpectedDemoted = OrderIndex != INDEX_NONE && OrderIndex < ExpectedBudget;
         if (Sig.Tier == EMythicSignificanceTier::Tier0_Ambient) {

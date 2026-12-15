@@ -1,3 +1,5 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
 
@@ -61,15 +63,14 @@ struct FAssaultLawFixture {
             FMythicPersonalityFragment::StaticStruct()};
         const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Fragments)));
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.Faction = Identity.TrueFaction = Faction;
-        Identity.RoleTag = Role;
-        if (!FMythicNPCGenerator::CreateGeneratedIdentity(*People, EMythicEntityIdentityProvenance::SettlementPopulation,
+        MythicTestIdentity::SetRole(Identity, Role, Faction);
+        if (!MythicPedFactory::CreateGeneratedIdentity(*People, EMythicEntityIdentityProvenance::SettlementPopulation,
                                                          Identity, false)) {
             Manager.DestroyEntity(Entity);
             return {};
         }
         Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entity) =
-            FMythicNPCGenerator::GeneratePersonality(Identity.NameSeed, Data.Ideology, Role);
+            FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(), Data.Ideology, Living->GetRoleCatalog().Find(Role));
         return Entity;
     }
 
@@ -86,12 +87,12 @@ struct FAssaultLawFixture {
         const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
         const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         const auto &Personality = Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entity);
-        NPC->BindDesignerIdentity(Identity.EntityId);
+        NPC->BindDesignerIdentity(Identity.GetEntityId());
         NPC->InitializeASC();
         auto *ASC = NPC->GetAbilitySystemComponent();
         ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),
                                      ASC->GetNumericAttribute(UMythicAttributeSet_Life::GetMaxHealthAttribute()));
-        NPC->CognitiveBrain->InitializeBrain(Identity.Faction, Identity.Cell, Personality, Entity, Identity.TrueFaction, Identity.RoleTag);
+        NPC->CognitiveBrain->InitializeBrain(Identity.GetFaction(), Identity.Cell, Personality, Entity, Identity.GetTrueFaction(), Identity.GetRoleTag());
         return NPC;
     }
 
@@ -130,7 +131,7 @@ struct FAssaultLawFixture {
         Factions = Living->GetFactionDatabase();
         Command = Factions->FindFactionId(Patrol->FactionAuthorization.IssuerFaction);
         Opponent = Factions->FindFactionId(Patrol->FactionAuthorization.TargetFaction);
-        Issuer = Embodiment(Resident(Command, TAG_NPC_ROLE_GUARD));
+        Issuer = Embodiment(Resident(Command, MythicTestIdentity::GuardRole()));
         return Test.TestTrue(TEXT("patrol links its authority and opponent to the faction database"),
                              Issuer && Command.IsValid() && Opponent.IsValid());
     }
@@ -163,7 +164,7 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
         return false;
     }
     const auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
-    const auto OtherId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Other).EntityId;
+    const auto OtherId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Other).GetEntityId();
     const auto NamedId = Named->GetNPCDataRef().EntityId;
     FMythicAssaultLawInput Input{NamedId, Server.Opponent, Duty.TargetRole, Server.Command, {},
                                 EMythicViolenceDisposition::Unlawful, EMythicCrimeKind::Assault};
@@ -180,7 +181,7 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
     TestEqual(TEXT("the local charge is assault"), Decision.Territory.CrimeKind, EMythicCrimeKind::Assault);
     ++Input.Cell.X;
     TestTrue(TEXT("crossing a cell reopens the legal scope once"), Judge() && Decision.Cell == Input.Cell && !Judge());
-    Input.TargetRole = TAG_NPC_ROLE_GUARD;
+    Input.TargetRole = MythicTestIdentity::GuardRole();
     TestTrue(TEXT("a role change is judged"), Judge());
     Input.TargetRole = Duty.TargetRole;
     TestTrue(TEXT("the soldier role returns"), Judge());
@@ -192,9 +193,9 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
              Judge() && Decision.Territory.CrimeKind == EMythicCrimeKind::Assault);
 
     auto *ASC = Server.Player->GetAbilitySystemComponent();
-    ASC->AddLooseGameplayTag(TAG_NPC_ROLE_GUARD);
+    ASC->AddLooseGameplayTag(MythicTestIdentity::GuardRole());
     TestFalse(TEXT("an unrelated GAS tag is not a law input"), Judge());
-    ASC->RemoveLooseGameplayTag(TAG_NPC_ROLE_GUARD);
+    ASC->RemoveLooseGameplayTag(MythicTestIdentity::GuardRole());
     const auto Role = FGameplayTag::RequestGameplayTag(TEXT("Law.Actor.Role"));
     ASC->AddLooseGameplayTag(Role);
     TestTrue(TEXT("a role granted by GAS reaches law"), Judge() && Decision.Territory.Facts.HasTagExact(Role) && !Judge());

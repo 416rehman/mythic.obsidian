@@ -188,7 +188,9 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         const int32 Start = Items->DeathStake.MinStake;
         if (!Test.TestTrue(TEXT("the factory supplies a real purse"), Escrow && Start > 0 && Change(Start))) return;
         const int32 Initial = Balance();
-        if (!Test.TestTrue(TEXT("a death reserves carried gold"), Escrow->ReserveDeathStake(FTransform::Identity))) return;
+        FMythicEntityId Receipt;
+        if (!Test.TestTrue(TEXT("a death reserves carried gold"), Escrow->ReserveDeathStake(FTransform::Identity, &Receipt)
+                          && Receipt.IsValid())) return;
         auto *Stone = Marker(World);
         const int32 Amount = Initial - Balance();
         if (!Test.TestTrue(TEXT("the stone covers exactly the debit"), Stone && Amount > 0 && Amount < Gold->StackSizeMax)) return;
@@ -214,6 +216,14 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         if (!Test.TestTrue(TEXT("room becomes available"), Change(BeforeFill - Full))) return;
 
         Clock->Restore(Lifetime / 2., true);
+        const FVector Approach = FVector::ForwardVector * Items->DeathStake.InteractionRadius;
+        Escrow->MoveDeathStake(Owner->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId(), Approach);
+        if (!Test.TestTrue(TEXT("only the exact receipt can move the marker"), IsValid(Stone) && Stone->GetActorLocation().IsZero())) return;
+        Escrow->MoveDeathStake(Receipt, Approach);
+        if (!Test.TestFalse(TEXT("the unreachable marker retired"), IsValid(Stone))) return;
+        Stone = Marker(World);
+        if (!Test.TestTrue(TEXT("moving the stone keeps the original debit"),
+                Stone && Stone->GetActorLocation().Equals(Approach) && Balance() == Initial - Amount)) return;
         Party->UnregisterController(Owner);
         if (!Test.TestFalse(TEXT("a departed owner has no live marker"), IsValid(Stone))) return;
         auto *Save = NewObject<UMythicSaveGame>();
@@ -224,6 +234,8 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         auto *Loaded = UMythicSaveGame::ReadFrame(Bytes);
         if (!Test.TestTrue(TEXT("the real archive carries the entire stake"), Loaded
             && Loaded->CharacterData.HarvestItemEscrow.Stakes.Num() == 1
+            && Loaded->CharacterData.HarvestItemEscrow.Stakes[0].Receipt == Receipt
+            && Loaded->CharacterData.HarvestItemEscrow.Stakes[0].Site.GetLocation().Equals(Approach)
             && Loaded->CharacterData.HarvestItemEscrow.Stakes[0].Amount == Amount
             && Loaded->CharacterData.HarvestItemEscrow.Stakes[0].Remaining == Lifetime / 2.)) return;
         FName Diagnostic;

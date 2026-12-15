@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_GAMEPLAY_DEBUGGER
 #include "Debug/MythicLivingWorldDecisionHistory.h"
@@ -49,7 +50,7 @@ bool FMythicLivingWorldDecisionHistoryTest::RunTest(const FString&) {
     Manager->Initialize(Params);
     const UScriptStruct* Composition[] = {FMythicIdentityFragment::StaticStruct()};
     const auto Entity = Manager->CreateEntity(Manager->CreateArchetype(MakeArrayView(Composition)));
-    Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId = Id;
+    MythicTestIdentity::Edit(Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity)).EntityId = Id;
     auto Commands = MakeShared<FMassCommandBuffer>();
     Commands->AddTag<FMythicHydratedTag>(Entity);
     Second->VerifyHydration(*Commands, Entity, true);

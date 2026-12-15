@@ -40,7 +40,11 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicActivityDef {
     GENERATED_BODY()
 
-    /** Identifies this activity (e.g. "NPC.Activity.Fish"). Also handed to the cosmetic OnPerformActivity BP hook. */
+    /** Order of this entry in the deterministic draw. Lower numbers take the earlier part of the weighted range. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Activity", meta = (ClampMin = "0"))
+    int32 DrawOrder = 0;
+
+    /** The unique activity key passed to the cosmetic OnPerformActivity event. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Activity", meta = (Categories = "NPC.Activity"))
     FGameplayTag ActivityTag;
 
@@ -52,7 +56,7 @@ struct MYTHIC_API FMythicActivityDef {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Activity")
     TArray<EMythicBiome> EligibleBiomes;
 
-    /** Require the NPC's current biome to be water-adjacent (v1 honest stub: Biome == Wetland). For fishing. */
+    /** Restrict this activity to wetland cells, where the simulation permits fishing. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Activity")
     uint8 bRequiresWaterAdjacent : 1;
 
@@ -103,29 +107,24 @@ struct FMythicActivityResult {
 };
 
 
-UCLASS(BlueprintType)
-class MYTHIC_API UMythicActivityCatalog : public UDataAsset {
+UCLASS(BlueprintType, Const)
+class MYTHIC_API UMythicNpcActivityDefinition : public UPrimaryDataAsset {
     GENERATED_BODY()
 
 public:
-    /** All activity defs in this catalog. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Activities")
-    TArray<FMythicActivityDef> Activities;
+    /** Eligibility and selection weight for an idle decision. Registered once per activity tag. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Activity", meta = (ShowOnlyInnerProperties))
+    FMythicActivityDef Activity;
 
-    const FMythicActivityDef *FindByTag(const FGameplayTag &ActivityTag) const {
-        for (const FMythicActivityDef &A : Activities) {
-            if (A.ActivityTag.MatchesTagExact(ActivityTag)) {
-                return &A;
-            }
-        }
-        return nullptr;
-    }
+    static const FPrimaryAssetType PrimaryAssetType;
+    virtual FPrimaryAssetId GetPrimaryAssetId() const override;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
 };
 
-
-namespace MythicActivityDefaults {
-    MYTHIC_API void BuildDefaultActivities(TArray<FMythicActivityDef> &Out);
-
+namespace MythicActivities {
     MYTHIC_API bool ActivityEligible(const FMythicActivityDef &Def, const FMythicActivityContext &Ctx);
 
     MYTHIC_API int32 PickActivityIndex(TConstArrayView<FMythicActivityDef> Activities, const FMythicActivityContext &Ctx);

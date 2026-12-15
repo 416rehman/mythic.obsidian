@@ -196,26 +196,26 @@ bool MassPopulation(FJsonObject& Out, UWorld& World, UMythicLivingWorldSubsystem
         const auto Significance = Chunk.GetFragmentView<FMythicSignificanceFragment>();
         for (int32 I = 0; I < Chunk.GetNumEntities(); ++I) {
             const auto& Identity = Identities[I];
-            const auto* Record = Registry.FindIdentityRecord(Identity.EntityId);
+            const auto* Record = Registry.FindIdentityRecord(Identity.GetEntityId());
             const FString Origin = Record ? StaticEnum<EMythicEntityIdentityProvenance>()->GetNameStringByValue(
                 static_cast<int64>(Record->Provenance)) : TEXT("Unregistered");
             ++Origins.FindOrAdd(Origin);
-            ++Roles.FindOrAdd(Identity.RoleTag.ToString());
+            ++Roles.FindOrAdd(Identity.GetRoleTag().ToString());
             ++SignificanceCounts.FindOrAdd(StaticEnum<EMythicSignificanceTier>()->GetNameStringByValue(static_cast<int64>(Significance[I].Tier)));
             const AMythicNPCCharacter* Actor = LivingWorld.FindEmbodiedActor(Chunk.GetEntity(I));
             if (Actor && !Actor->IsHidden()) {
                 ++Active;
                 ++Embodied.FindOrAdd(Origin);
-            } else if (const auto* Resident = Registry.FindResident(Identity.EntityId)) {
+            } else if (const auto* Resident = Registry.FindResident(Identity.GetEntityId())) {
                 ++DormantResidents;
                 CellMismatches += Resident->LastCell != Identity.Cell;
             }
-            if (Target.IsValid() && Identity.EntityId == Target) {
+            if (Target.IsValid() && Identity.GetEntityId() == Target) {
                 VectorField(Out, TEXT("target_cell"), FVector(Identity.Cell.X, Identity.Cell.Y, 0));
                 Out.SetNumberField(TEXT("target_tier"), static_cast<int32>(Significance[I].Tier));
                 Out.SetNumberField(TEXT("target_admission_stage"), static_cast<int32>(Significance[I].BodyAdmissionStage));
                 Out.SetNumberField(TEXT("target_admission_blocker"), static_cast<int32>(Significance[I].BodyAdmissionBlocker));
-                Out.SetStringField(TEXT("target_role"), Identity.RoleTag.ToString());
+                Out.SetStringField(TEXT("target_role"), Identity.GetRoleTag().ToString());
             }
         }
     });
@@ -879,7 +879,7 @@ static TWeakPtr<FProbe> ResidentReturnProbe;
 void RecordResidentPlacement(UWorld& World, const FMassEntityHandle& Entity, const FMythicIdentityFragment& Identity,
         const FMythicPlacementParams& Params, const FVector& Center, const AMythicNPCCharacter* Body, EMythicSpawnPlacementResult Result) {
     const auto Probe = ResidentReturnProbe.Pin();
-    if (!Probe || Probe->Route.Target != Identity.EntityId) return;
+    if (!Probe || Probe->Route.Target != Identity.GetEntityId()) return;
     auto* Interest = World.GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
     if (!Interest) return;
     FObject Event = MakeShared<FJsonObject>();
@@ -889,7 +889,7 @@ void RecordResidentPlacement(UWorld& World, const FMassEntityHandle& Entity, con
     Event->SetNumberField(TEXT("placement"), static_cast<int32>(Result));
     VectorField(*Event, TEXT("checked_center"), Center);
     FTransform Resting;
-    if (Interest->GetRestingPlacement(Entity, Identity.EntityId, Identity.Cell, Resting)) {
+    if (Interest->GetRestingPlacement(Entity, Identity.GetEntityId(), Identity.Cell, Resting)) {
         VectorField(*Event, TEXT("resting_capsule"), Resting.GetLocation());
     }
     FArray Observers;
@@ -907,7 +907,7 @@ void RecordResidentPlacement(UWorld& World, const FMassEntityHandle& Entity, con
             Evidence->SetBoolField(TEXT("lease"), Row && View->IsConfirmed(Row->Instance));
             if (Row) VectorField(*Evidence, TEXT("owner_mesh"), Row->Location);
         }
-        const bool bVerified = Interest->IsRestingRepresentationConfirmed(Entity, Identity.EntityId, Identity.Cell, Center, *Viewer, Body);
+        const bool bVerified = Interest->IsRestingRepresentationConfirmed(Entity, Identity.GetEntityId(), Identity.Cell, Center, *Viewer, Body);
         Evidence->SetBoolField(TEXT("rendered_proof"), bVerified);
         if (Body) Evidence->SetBoolField(TEXT("prepared_relevant"), Body->IsNetRelevantFor(Viewer, Viewer->GetViewTarget(), Viewer->GetPawn()->GetActorLocation()));
         Evidence->SetNumberField(TEXT("distance_cm"), FVector::Dist(Center, Viewer->GetPawn()->GetActorLocation()));

@@ -32,6 +32,11 @@ public:
 
     void NotifyCampStateChanged() { bClustersDirty = true; }
 
+    TConstArrayView<FMythicResolvedCamp> GetResolvedCamps() {
+        ResolveClustersIfDirty();
+        return ResolvedCamps;
+    }
+
     bool GetCampAt(const FVector &Location, FMythicResolvedCamp &OutCamp);
 
     int32 GetComfortTierAt(const FVector &Location);

@@ -1,4 +1,5 @@
 
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -60,12 +61,12 @@ bool FMythicDesignerSpawnerEvalBaselineTest::RunTest(const FString& Parameters) 
 
     FMythicDesignerConditionSet C;
     C.TimeWindow = MakeWindow(8, 18);
-    C.RequiredPlayerTags.AddTag(TAG_NPC_ROLE_CIVILIAN);
+    C.RequiredPlayerTags.AddTag(MythicTestIdentity::CivilianRole());
     C.bRequireAnyPlayerInRange = true;
-    C.GatingFactionTag = TAG_NPC_ROLE_SOLDIER;
+    C.GatingFactionTag = MythicTestIdentity::SoldierRole();
     C.FactionState = EMythicDesignerFactionStatePredicate::Alive;
-    C.RelationFactionA = TAG_NPC_ROLE_SOLDIER;
-    C.RelationFactionB = TAG_NPC_ROLE_SOLDIER;
+    C.RelationFactionA = MythicTestIdentity::SoldierRole();
+    C.RelationFactionB = MythicTestIdentity::SoldierRole();
     C.Relation = EMythicDesignerRelationPredicate::AtWar;
 
     FMythicDesignerConditionInputs Pass;
@@ -89,8 +90,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicDesignerSpawnerEvalGatesTest::RunTest(const FString& Parameters) {
     using namespace MythicDesignerSpawner;
 
-    const FGameplayTag FactionTag = TAG_NPC_ROLE_SOLDIER;
-    const FGameplayTag PlayerTag = TAG_NPC_ROLE_CIVILIAN;
+    const FGameplayTag FactionTag = MythicTestIdentity::SoldierRole();
+    const FGameplayTag PlayerTag = MythicTestIdentity::CivilianRole();
 
     auto MakePassingSet = [&]() {
         FMythicDesignerConditionSet C;
@@ -210,7 +211,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicDesignerSpawnerEvalFailSafeTest::RunTest(const FString& Parameters) {
     using namespace MythicDesignerSpawner;
 
-    const FGameplayTag FactionTag = TAG_NPC_ROLE_SOLDIER;
+    const FGameplayTag FactionTag = MythicTestIdentity::SoldierRole();
 
     {
         FMythicDesignerConditionSet C;

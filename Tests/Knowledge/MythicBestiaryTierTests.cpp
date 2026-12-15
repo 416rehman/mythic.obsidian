@@ -1,4 +1,5 @@
 
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 #include "Knowledge/MythicCodexTypes.h"
 #include "Knowledge/MythicTags_Knowledge.h"
@@ -49,7 +50,7 @@ bool FMythicBestiaryTierTest::RunTest(const FString &Parameters) {
         const FGameplayTag CreatureGeneric = CODEX_BESTIARY_CREATURE_GENERIC;
         const FGameplayTag HumanoidGeneric = CODEX_BESTIARY_HUMANOID_GENERIC;
         const FGameplayTag HumanoidBandit = CODEX_BESTIARY_HUMANOID_BANDIT;
-        const FGameplayTag NpcTypeBandit = NPC_TYPE_BANDIT;
+        const FGameplayTag NpcTypeBandit = MythicTestIdentity::BanditType();
 
         {
             FGameplayTagContainer Owned;

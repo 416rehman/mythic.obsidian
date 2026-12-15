@@ -1,5 +1,3 @@
-
-
 #include "MythicGameMode.h"
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "Player/MythicSessionPartySubsystem.h"
@@ -15,18 +13,18 @@
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/Pawn.h"
 #include "TimerManager.h"
-#include "AbilitySystemInterface.h"
-#include "AbilitySystemComponent.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
-#include "Components/SkeletalMeshComponent.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "PhysicsEngine/PhysicalAnimationComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
+#include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicSessionSettings.h"
+#include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -45,27 +43,37 @@ namespace {
 }
 
 void AMythicGameMode::RequestRespawn(AController *Controller) {
-    if (!IsValid(Controller) || !HasAuthority() || Controller->GetWorld() != GetWorld()) {
-        return;
+    auto *Player = Cast<APlayerController>(Controller);
+    if (!HasAuthority() || !IsValid(Player) || Player->GetWorld() != GetWorld() || PendingPlacements.Contains(Player)) return;
+    APawn *Corpse = Player->GetPawn();
+    auto *State = Player->GetPlayerState<AMythicPlayerState>();
+    const auto *Life = IsValid(Corpse) ? UMythicLifeComponent::FindHealthComponent(Corpse) : nullptr;
+    if (!State || !Life || !Life->IsDead()) return;
+    FPlayerPlacement Request;
+    Request.Player = Player;
+    Request.Corpse = Corpse;
+    Request.Death = Corpse->GetActorLocation();
+    if (auto *Escrow = State->GetHarvestRewardEscrow()) {
+        Escrow->ReserveDeathStake(Corpse->GetActorTransform(), &Request.Stake);
     }
-    CancelRespawn(Controller);
-    const TWeakObjectPtr<AController> Player(Controller);
-    const TWeakObjectPtr<APawn> Corpse(Controller->GetPawn().Get());
-    const double Delay = GetDefault<UMythicCombatSettings>()->RespawnDelay;
+    SchedulePlacement(Request, GetDefault<UMythicCombatSettings>()->RespawnDelay);
+}
+
+void AMythicGameMode::SchedulePlacement(const FPlayerPlacement &Request, double Delay) {
     if (Delay <= 0.) {
-        HandleRespawn(Player, Corpse);
+        PlacePlayer(Request);
         return;
     }
     auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
     if (ensure(Clock)) {
-        PendingRespawns.Add(Player, Clock->ScheduleAt(Clock->GetWorldTime() + Delay,
-            FSimpleDelegate::CreateUObject(this, &ThisClass::HandleRespawn, Player, Corpse)));
+        PendingPlacements.Add(Request.Player.Get(), Clock->ScheduleAt(Clock->GetWorldTime() + Delay,
+            FSimpleDelegate::CreateUObject(this, &ThisClass::PlacePlayer, Request)));
     }
 }
 
-void AMythicGameMode::CancelRespawn(AController *Controller) {
+void AMythicGameMode::CancelPlacement(AController *Controller) {
     uint64 Handle;
-    if (PendingRespawns.RemoveAndCopyValue(Controller, Handle)) {
+    if (PendingPlacements.RemoveAndCopyValue(Controller, Handle)) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->Cancel(Handle);
         }
@@ -77,45 +85,45 @@ float AMythicGameMode::GetAutosaveTimeRemaining() const {
     return Saves ? Saves->GetAutosaveTimeRemaining() : -1.0f;
 }
 
-void AMythicGameMode::HandleRespawn(TWeakObjectPtr<AController> Player, TWeakObjectPtr<APawn> Corpse) {
-    PendingRespawns.Remove(Player);
-    AController *Controller = Player.Get();
-    if (!Controller || !HasAuthority()) {
-        return;
-    }
+void AMythicGameMode::PlacePlayer(FPlayerPlacement Request) {
+    auto *Player = Request.Player.Get();
+    PendingPlacements.Remove(Request.Player);
+    auto *State = Player ? Player->GetPlayerState<AMythicPlayerState>() : nullptr;
+    if (!HasAuthority() || !State || MustSpectate(Player) || !State->GetPersistentEntityId().IsValid()
+        || (Player->GetPawn() && Player->GetPawn() != Request.Corpse.Get())) return;
 
-    APawn *OldPawn = Controller->GetPawn();
-    if (OldPawn && OldPawn != Corpse.Get()) {
-        return;
-    }
-    if (OldPawn) {
-        Controller->UnPossess();
-    }
-
-    RestartPlayer(Controller);
-
-    APawn *NewPawn = Controller->GetPawn();
-    if (NewPawn && NewPawn != OldPawn) {
-        if (IsValid(OldPawn)) {
-            OldPawn->Destroy();
-        }
-        return;
-    }
-
-    UE_LOG(Myth, Error, TEXT("MythicGameMode: respawn for %s produced no pawn (missing PlayerStart?); reviving old pawn."),
-           *GetNameSafe(Controller));
-    if (IsValid(OldPawn)) {
-        if (Controller->GetPawn() != OldPawn) {
-            Controller->Possess(OldPawn);
-        }
-        if (IAbilitySystemInterface *ASI = Cast<IAbilitySystemInterface>(OldPawn)) {
-            if (UAbilitySystemComponent *ASC = ASI->GetAbilitySystemComponent()) {
-                if (const UMythicAttributeSet_Life *Life = ASC->GetSet<UMythicAttributeSet_Life>()) {
-                    const_cast<UMythicAttributeSet_Life *>(Life)->ResetForRespawn();
+    FMythicPlayerSite Site;
+    const bool bFound = MythicPlacement::FindPlayerSite(*Player, GetDefaultPawnClassForController(Player),
+        Request.Death, Request.Attempt, Site);
+    // Keep the corpse possessed if the site becomes occupied between the query and the spawn.
+    APawn *NewPawn = bFound ? SpawnDefaultPawnAtTransform(Player, Site.Transform) : nullptr;
+    if (IsValid(NewPawn)) {
+        if (Player->GetPawn()) Player->UnPossess();
+        Player->SetPawn(NewPawn);
+        FinishRestartPlayer(Player, Site.Transform.Rotator());
+        if (Player->GetPawn() == NewPawn) {
+            if (auto *Character = Cast<AMythicCharacter>(NewPawn)) Character->SetArrivalBounds(Site, Request.Corpse.Get());
+            else if (auto *Previous = Request.Corpse.Get()) Previous->Destroy();
+            if (Site.Recovery && Request.Stake.IsValid()) {
+                if (auto *Escrow = State->GetHarvestRewardEscrow()) {
+                    Escrow->MoveDeathStake(Request.Stake, *Site.Recovery);
                 }
             }
+            State->FinishArrival();
+            UE_LOG(Myth, Log, TEXT("Placement %s for %s at %s, anchor distance %.1f cm, attempt %u"),
+                Request.Death ? TEXT("rise") : Site.MaxDistanceSq > 0. ? TEXT("join") : TEXT("arrival"),
+                *GetNameSafe(Player), *Site.Transform.GetLocation().ToCompactString(),
+                Site.MaxDistanceSq > 0. ? FVector::Dist2D(Site.Origin, NewPawn->GetActorLocation()) : 0., Request.Attempt + 1);
+            return;
         }
+        if (auto *Previous = Request.Corpse.Get()) Previous->Destroy();
     }
+
+    if (Request.Attempt == 0) {
+        UE_LOG(Myth, Log, TEXT("Placement for %s waiting for a reachable site"), *GetNameSafe(Player));
+    }
+    ++Request.Attempt;
+    SchedulePlacement(Request, UMythicIdentitySettings::Get().ArrivalRetrySeconds);
 }
 
 void AMythicGameMode::Logout(AController *Exiting) {
@@ -124,14 +132,13 @@ void AMythicGameMode::Logout(AController *Exiting) {
         Parties->UnregisterController(Cast<AMythicPlayerController>(Exiting));
     if (HasAuthority() && Exiting) {
         if (auto *PS = Exiting->GetPlayerState<AMythicPlayerState>()) {
-            PS->OnPersistentEntityIdentityReady().RemoveAll(this);
             if (auto *ASC = Cast<UMythicAbilitySystemComponent>(PS->GetAbilitySystemComponent())) {
                 ASC->CancelAbilityWindows();
             }
         }
     }
     ConsumeGuestChallenge(Exiting);
-    CancelRespawn(Exiting);
+    CancelPlacement(Exiting);
 
     if (HasAuthority() && Exiting && GetGameInstance()) {
         if (auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld())) {
@@ -299,25 +306,6 @@ void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &
             SaveSys->CreateNewCharacter(FString(), FString(), false, Slot);
         }
 
-        // The authored PostLogin event can possess a pawn before the engine calls RestartPlayer.
-        AMythicPlayerState *State = NewPlayer->GetPlayerState<AMythicPlayerState>();
-        if (State && !State->GetPersistentEntityId().IsValid()) {
-            State->OnPersistentEntityIdentityReady().AddWeakLambda(this,
-                [this, State, Player = TWeakObjectPtr<AController>(NewPlayer)](const FMythicEntityId &) {
-                    State->OnPersistentEntityIdentityReady().RemoveAll(this);
-                    AController *Controller = Player.Get();
-                    if (!Controller || Controller->PlayerState != State || State->IsOnlyASpectator()) {
-                        return;
-                    }
-                    Super::OnPostLogin(Controller);
-                    APlayerController *PC = Cast<APlayerController>(Player.Get());
-                    if (PC && PC->PlayerState == State && !PC->GetPawn()) {
-                        Super::HandleStartingNewPlayer_Implementation(PC);
-                    }
-                });
-        } else if (State) {
-            Super::OnPostLogin(NewPlayer);
-        }
         SaveSys->RequestCharacterLoad(NewPlayer->PlayerState, Slot, FMythicCharacterLoadComplete::CreateWeakLambda(
             this, [this, Player = TWeakObjectPtr<APlayerController>(Cast<APlayerController>(NewPlayer)),
                    State = TWeakObjectPtr<APlayerState>(NewPlayer->PlayerState)](
@@ -325,9 +313,15 @@ void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &
                 if (!Player.IsValid() || !State.IsValid() || Player->PlayerState != State.Get()) return;
                 if (Result != EMythicCharacterLoadResult::Loaded) {
                     FailCharacterLogin(Player.Get(), CharacterLoginFailureReason(Result));
-                } else if (auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld())) {
+                    return;
+                }
+                // Identity arrives during deserialization. Possession must wait for inventory, grants and condition too.
+                Super::OnPostLogin(Player.Get());
+                if (!Player.IsValid() || !State.IsValid() || Player->PlayerState != State.Get() || State->IsOnlyASpectator()) return;
+                if (auto *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld())) {
                     Loot->UpdateRecipient(*Player.Get(), true);
                 }
+                if (!Player->GetPawn()) Super::HandleStartingNewPlayer_Implementation(Player.Get());
             }));
     } else {
         FailCharacterLogin(Cast<APlayerController>(NewPlayer), CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
@@ -337,11 +331,15 @@ void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &
 void AMythicGameMode::RestartPlayer(AController *NewPlayer) {
     if (const auto *Save = GetWorld()->GetSubsystem<UMythicWorldSaveSubsystem>(); Save && !Save->IsReady()) return;
     APlayerController *Player = Cast<APlayerController>(NewPlayer);
-    AMythicPlayerState *State = Player ? Player->GetPlayerState<AMythicPlayerState>() : nullptr;
-    if (Player && (!State || State->IsOnlyASpectator() || !State->GetPersistentEntityId().IsValid())) {
+    if (!Player) {
+        Super::RestartPlayer(NewPlayer);
         return;
     }
-    Super::RestartPlayer(NewPlayer);
+    const auto *State = Player->GetPlayerState<AMythicPlayerState>();
+    if (!State || State->GetPersistentCharacterId().IsEmpty() || Player->GetPawn() || PendingPlacements.Contains(Player)) return;
+    FPlayerPlacement Request;
+    Request.Player = Player;
+    PlacePlayer(Request);
 }
 
 void AMythicGameMode::PreLogin(const FString &Options, const FString &Address, const FUniqueNetIdRepl &UniqueId,
@@ -361,11 +359,7 @@ void AMythicGameMode::FailCharacterLogin(APlayerController *Player, const FText 
     UE_LOG(MythSaveLoad, Error, TEXT("MythicGameMode: login refused for %s. %s"), *GetNameSafe(Player), *Reason.ToString());
     if (APlayerState *State = Player->PlayerState) {
         State->SetIsOnlyASpectator(true);
-        if (AMythicPlayerState *MythicState = Cast<AMythicPlayerState>(State)) {
-            MythicState->OnPersistentEntityIdentityReady().RemoveAll(this);
-        }
     }
-    // A later part of the restore, such as inventory, can fail after possession.
     if (APawn *Pawn = Player->GetPawn()) {
         Player->UnPossess();
         Pawn->Destroy();
@@ -431,7 +425,7 @@ void AMythicGameMode::BeginPlay() {
 
 void AMythicGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
-        for (const auto &Pending : PendingRespawns) {
+        for (const auto &Pending : PendingPlacements) {
             Clock->Cancel(Pending.Value);
         }
         for (const auto &Pending : GuestChallenges) {
@@ -439,7 +433,7 @@ void AMythicGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason) {
         }
     }
     GuestChallenges.Reset();
-    PendingRespawns.Reset();
+    PendingPlacements.Reset();
     WaitingForWorld.Reset();
     Super::EndPlay(EndPlayReason);
 }

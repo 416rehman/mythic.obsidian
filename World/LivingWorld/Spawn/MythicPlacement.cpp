@@ -1,4 +1,20 @@
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "AI/NPCs/MythicAIController.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "GameFramework/GameModeBase.h"
+#include "Player/MythicFactionStandingComponent.h"
+#include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
+#include "Player/MythicSessionPartySubsystem.h"
+#include "World/Camping/MythicCampComponent.h"
+#include "World/Camping/MythicCampsiteSubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "World/LivingWorld/Settlements/SettlementRegistry.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "ZoneGraphSubsystem.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicIdentitySettings.h"
@@ -278,7 +294,8 @@ EMythicSpawnPlacementResult CheckSpawn(const UWorld* World, const FMythicPlaceme
             continue;
         }
 
-        if (Component->IsA<UMythicSpawnProtectionComponent>() || Component->IsA<UMythicShelterAuraComponent>()) {
+        if (Params.bRespectSpawnProtection
+            && (Component->IsA<UMythicSpawnProtectionComponent>() || Component->IsA<UMythicShelterAuraComponent>())) {
             return EMythicSpawnPlacementResult::Protected;
         }
         if (!Params.bWaterCapable && Component->GetCollisionProfileName() == WaterCollisionProfile) {
@@ -314,6 +331,224 @@ EMythicSpawnPlacementResult CheckPreparedSpawn(UWorld* World, const FMythicPlace
         return EMythicSpawnPlacementResult::NavigationUnavailable;
     }
     return CheckSpawn(World, Params, CapsuleCenter, IgnoredActor, HasRenderedBody);
+}
+
+namespace {
+struct FPlayerCandidate {
+    FNavLocation Floor;
+    double Score;
+    bool bPartyCamp;
+};
+
+struct FPlacementThreat {
+    FVector Eye;
+    const AActor* Actor;
+};
+
+bool IsReachable(UWorld& World, const UNavigationSystemV1& Nav, const FNavLocation& From, const FNavLocation& To) {
+    if (From.NodeRef == To.NodeRef) return true;
+    const ANavigationData* Data = Nav.GetDefaultNavDataInstance();
+    if (!Data) return false;
+    FPathFindingQuery Query(&World, *Data, From.Location, To.Location);
+    Query.SetAllowPartialPaths(false);
+    return Nav.TestPathSync(Query);
+}
+
+// A roof can have its own nav polygon with no path to the rest of the island.
+bool FindApproach(UWorld& World, UNavigationSystemV1& Nav, const FNavLocation& From, const FNavLocation& Anchor,
+                  const FMythicPlacementParams& Params, const AActor* Ignore, FMythicPlayerSite& Site) {
+    const auto* Data = Nav.GetDefaultNavDataInstance();
+    if (!Data) return false;
+    FPathFindingQuery Query(&World, *Data, From.Location, Anchor.Location);
+    Query.SetRequireNavigableEndLocation(false);
+    const auto Result = Nav.FindPathSync(Query);
+    if (!Result.IsSuccessful() || !Result.Path || Result.Path->GetPathPoints().IsEmpty()) return false;
+    if (Anchor.NodeRef && !Result.IsPartial()) return true;
+
+    const auto& Settings = UMythicIdentitySettings::Get();
+    const auto& Foot = Result.Path->GetPathPoints().Last().Location;
+    if (FVector::DistSquaredXY(Foot, Site.Origin) > FMath::Square(Settings.LocalScatterRadius)) return false;
+    const auto Center = Foot + FVector::UpVector * (Params.CapsuleHalfHeight + Settings.GroundClearance);
+    if (CheckPreparedSpawn(&World, Params, Center, Ignore, {}) != EMythicSpawnPlacementResult::Ready) return false;
+    Site.Recovery = Center;
+    return true;
+}
+
+void CollectAllies(APlayerController& Player, TArray<APawn*>& Allies) {
+    const auto* Party = Player.GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>();
+    if (!Party || !Party->IsCooperative()) return;
+    TArray<AMythicPlayerController*> Controllers;
+    Party->GetReadyControllers(Controllers);
+    for (auto* Controller : Controllers) {
+        if (Controller == &Player) continue;
+        auto* Pawn = Controller->GetPawn().Get();
+        const auto* Life = UMythicLifeComponent::FindHealthComponent(Pawn);
+        if (Life && Life->IsInitialized() && !Life->IsDead() && !Life->IsDowned()) Allies.Add(Pawn);
+    }
+}
+
+void CollectThreats(const UMythicLivingWorldSubsystem& Living, const APlayerController& Player,
+                    TConstArrayView<APawn*> Allies, const FVector& Origin, double Radius, TArray<FPlacementThreat>& Threats) {
+    const AActor* Subject = Player.GetPawn() ? static_cast<const AActor*>(Player.GetPawn().Get()) : Player.PlayerState.Get();
+    for (const auto& Entry : Living.GetEmbodiedActors()) {
+        const auto* NPC = Entry.Value.Get();
+        if (!NPC || NPC->IsHidden() || FVector::DistSquaredXY(Origin, NPC->GetActorLocation()) > FMath::Square(Radius)) continue;
+        const auto* AI = Cast<AMythicAIController>(NPC->GetController());
+        const auto* Target = AI ? AI->GetCurrentHostileTarget() : nullptr;
+        if (!Target) Target = NPC->GetEngagedTarget();
+        if ((Target && (Target == Subject || Allies.Contains(Target)))
+            || (Subject && UMythicCombatRelationshipLibrary::IsHostileTarget(NPC, Subject))) {
+            Threats.Add({NPC->GetPawnViewLocation(), NPC});
+        }
+    }
+}
+
+void CollectCamps(UWorld& World, const AMythicPlayerState& State, TConstArrayView<APawn*> Allies,
+                  const FMythicPlayerSite& Site, TArray<FVector>& Camps) {
+    auto* Camping = World.GetSubsystem<UMythicCampsiteSubsystem>();
+    if (!Camping) return;
+    const auto Key = State.GetCanonicalPlayerKey();
+    for (const auto& Camp : Camping->GetResolvedCamps()) {
+        const auto* Anchor = Camp.Anchor.Get();
+        if (!Anchor || !Site.InRange(Camp.Center)) continue;
+        const auto& Owner = Anchor->GetOwnerPlayerKey();
+        if (Owner.IsEmpty()) continue;
+        if (Owner == Key || Allies.ContainsByPredicate([&Owner](const APawn* Pawn) {
+            const auto* Member = Pawn->GetPlayerState<AMythicPlayerState>();
+            return Member && Member->GetCanonicalPlayerKey() == Owner;
+        })) Camps.Add(Camp.Center);
+    }
+}
+}
+
+bool FindPlayerSite(APlayerController& Player, const UClass* PawnClass, TOptional<FVector> Death,
+                    uint32 Attempt, FMythicPlayerSite& Site) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicIdentity_PlayerPlacement);
+    Site = {};
+    auto* World = Player.GetWorld();
+    const auto* State = Player.GetPlayerState<AMythicPlayerState>();
+    if (!World || !State || !Player.HasAuthority() || !PawnClass) return false;
+    if (!Death && State->GetLoginTransform()) {
+        Site.Transform = *State->GetLoginTransform();
+        return !Site.Transform.ContainsNaN();
+    }
+    TArray<APawn*> Allies;
+    CollectAllies(Player, Allies);
+    if (!Death && Allies.IsEmpty()) {
+        auto* Mode = World->GetAuthGameMode();
+        const AActor* First = Mode ? Mode->FindPlayerStart(&Player) : nullptr;
+        if (!First) return false;
+        Site.Transform = FTransform(First->GetActorRotation(), First->GetActorLocation());
+        return true;
+    }
+
+    const auto& Settings = UMythicIdentitySettings::Get();
+    const auto& Policy = Settings.PlayerPlacement;
+    const auto& Band = Death ? Policy.Rise : Policy.Join;
+    Site.Origin = Death ? Death.GetValue() : Allies[0]->GetActorLocation();
+    Site.MinDistanceSq = FMath::Square(double(Band.Minimum));
+    Site.MaxDistanceSq = FMath::Square(double(Band.Maximum));
+    auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+    if (!Nav || !Policy.IsValid() || Site.Origin.ContainsNaN()) return false;
+    FMythicPlacementParams Params(Settings);
+    SetCapsuleDimensions(PawnClass, Params);
+    Params.bRespectSpawnProtection = false;
+    Params.bRequireOutdoorSpace = false;
+    Params.bRequireConcealment = false;
+    const FVector Lift = FVector::UpVector * (Params.CapsuleHalfHeight + Settings.GroundClearance);
+    const FVector Foot = Site.Origin - Lift;
+    FNavLocation Anchor;
+    if (!TryProjectPlacementAnchor(*World, *Nav, Params, Foot, Anchor)) {
+        if (Attempt == 0) return false;
+        Anchor = FNavLocation(Foot);
+    }
+    Params.bFindOutdoorGround = true;
+    Params.NavExtent = Settings.NavProjectionExtent;
+
+    const auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* Grid = Living ? Living->GetTerritoryGrid() : nullptr;
+    const auto* Towns = Living ? Living->GetSettlementRegistry() : nullptr;
+    const auto* Standing = State->GetFactionStanding();
+    const auto* Roads = World->GetSubsystem<UZoneGraphSubsystem>();
+    FZoneGraphTagFilter Routes;
+    if (Roads) {
+        for (const auto Name : Policy.RouteTags) Routes.AnyTags.Add(Roads->GetTagByName(Name));
+    }
+    const double ThreatRadiusSq = FMath::Square(double(Policy.ThreatRadius));
+    TArray<FPlacementThreat> Threats;
+    TArray<FVector> Camps;
+    if (Living) CollectThreats(*Living, Player, Allies, Site.Origin, Band.Maximum + Policy.ThreatRadius, Threats);
+    CollectCamps(*World, *State, Allies, Site, Camps);
+    const auto& Viewers = FMythicMassViewers::Read(*World);
+    TArray<FPlayerCandidate, TInlineAllocator<32>> Candidates;
+    const auto Hostile = [Standing](FMythicFactionId Faction) {
+        return Standing && Faction.IsValid() && Standing->GetStanding(Faction) <= Standing->GetHostileThreshold();
+    };
+    const auto Consider = [&](FVector Probe, bool bPartyCamp) {
+        FNavLocation Floor;
+        if (!TryProjectPlacementAnchor(*World, *Nav, Params, Probe, Floor)) return;
+        const FVector Center = Floor.Location + Lift;
+        if (!Site.InRange(Center)) return;
+        const auto Cell = Grid ? Grid->WorldToCell(Center) : FMythicCellCoord();
+        if (Grid && !Grid->IsValidCoord(Cell)) return;
+        const auto* Town = Towns ? Towns->GetSettlementAtCell(Cell) : nullptr;
+        const bool bHostile = (Town && (Town->bIsHostileCamp || Hostile(Town->GoverningFaction)))
+            || (Grid && Hostile(Grid->GetDominantFaction(Cell)));
+        if (CheckSpawn(World, Params, Center, Player.GetPawn()) != EMythicSpawnPlacementResult::Ready) return;
+        for (const auto& Viewer : Viewers.All()) {
+            if (Viewer.Controller.Get() == &Player) continue;
+            const auto Seen = Observe(Viewer, Center, Params.CapsuleRadius, Params.CapsuleHalfHeight, nullptr, {});
+            if (Seen == EObservation::Clearance || (!Death && Seen == EObservation::Visible)) return;
+        }
+
+        double NearestThreatSq = ThreatRadiusSq;
+        for (const auto& Threat : Threats) {
+            const double DistSq = FVector::DistSquared(Threat.Eye, Center);
+            if (DistSq > ThreatRadiusSq) continue;
+            if (!IsOccluded(*World, Threat.Eye, Center, Threat.Actor, Player.GetPawn())) return;
+            NearestThreatSq = FMath::Min(NearestThreatSq, DistSq);
+        }
+        double Score = -Policy.Awareness * (1. - NearestThreatSq / ThreatRadiusSq);
+        if (Grid) Score -= static_cast<int32>(Grid->GetCellDangerTier(Cell)) * Policy.Danger;
+        if (bHostile) Score -= Policy.HostileLand;
+        if (Town && !bHostile) Score += Policy.Refuge;
+        if (IsOccluded(*World, Site.Origin, Center, Player.GetPawn(), nullptr)) Score += Policy.Cover;
+        if (Roads && Routes.AnyTags != FZoneGraphTagMask::None) {
+            FZoneGraphLaneLocation Lane;
+            float DistanceSq;
+            if (Roads->FindNearestLane(FBox::BuildAABB(Floor.Location, FVector(Policy.RouteRadius)), Routes, Lane, DistanceSq)
+                && DistanceSq <= FMath::Square(Policy.RouteRadius)) Score += Policy.Route;
+        }
+        double Nearest = Band.Maximum;
+        for (const auto* Ally : Allies) Nearest = FMath::Min(Nearest, FVector::Dist2D(Center, Ally->GetActorLocation()));
+        Score += Policy.Party * (1. - Nearest / Band.Maximum);
+        Candidates.Add({Floor, Score, bPartyCamp && !bHostile});
+    };
+
+    for (const auto& Camp : Camps) Consider(Camp, true);
+    const uint32 Seed = HashCombineFast(GetTypeHash(State->GetPersistentEntityId()), Attempt);
+    const float Angle = FRandomStream(Seed).FRandRange(0.f, UE_TWO_PI);
+    for (int32 Index = 0; Index < Policy.Samples; ++Index) {
+        const float Theta = Angle + GoldenAngleRadians * Index;
+        const double Fraction = (Index + 0.5) / Policy.Samples;
+        const double Distance = FMath::Sqrt(FMath::Lerp(Site.MinDistanceSq, Site.MaxDistanceSq, Fraction));
+        Consider(Site.Origin + FVector(FMath::Cos(Theta), FMath::Sin(Theta), 0.) * Distance, false);
+    }
+    // Test reachability in preference order to avoid a path search for every sample.
+    Candidates.StableSort([](const FPlayerCandidate& A, const FPlayerCandidate& B) {
+        if (A.bPartyCamp != B.bPartyCamp) return A.bPartyCamp;
+        return A.Score > B.Score;
+    });
+    for (const auto& Candidate : Candidates) {
+        const bool bReachable = Attempt == 0
+            ? IsReachable(*World, *Nav, Candidate.Floor, Anchor)
+            : FindApproach(*World, *Nav, Candidate.Floor, Anchor, Params, Player.GetPawn(), Site);
+        if (!bReachable) continue;
+        const auto Center = Candidate.Floor.Location + Lift;
+        Site.Transform = FTransform(FRotator(0., (Site.Origin - Center).Rotation().Yaw, 0.), Center);
+        return true;
+    }
+    return false;
 }
 
 bool FindValidSpawn(UWorld* World, const FMythicPlacementParams& Params, FTransform& OutTransform,
@@ -361,18 +596,9 @@ bool FindValidSpawn(UWorld* World, const FMythicPlacementParams& Params, FTransf
             *OutResult = Result;
         }
         if (Result == EMythicSpawnPlacementResult::Ready) {
-            if (bHasAnchor && Params.bRequireReachability && Site.NodeRef != Anchor.NodeRef) {
-                const ANavigationData* Data = Nav->GetDefaultNavDataInstance(FNavigationSystem::DontCreate);
-                if (!Data) {
-                    if (OutResult) *OutResult = EMythicSpawnPlacementResult::NavigationUnavailable;
-                    return false;
-                }
-                FPathFindingQuery Query(World, *Data, Anchor.Location, Site.Location);
-                Query.SetAllowPartialPaths(false);
-                if (!Nav->TestPathSync(Query)) {
-                    if (OutResult) *OutResult = EMythicSpawnPlacementResult::NavigationUnavailable;
-                    continue;
-                }
+            if (bHasAnchor && Params.bRequireReachability && !IsReachable(*World, *Nav, Anchor, Site)) {
+                if (OutResult) *OutResult = EMythicSpawnPlacementResult::NavigationUnavailable;
+                continue;
             }
             OutTransform = FTransform(FRotator(0.0f, Stream.FRandRange(0.0f, 360.0f), 0.0f), Center);
             return true;

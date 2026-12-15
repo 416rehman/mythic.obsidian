@@ -88,7 +88,7 @@ void FMythicLivingWorldDecisionHistory::VerifyHydration(FMassCommandBuffer& Comm
         if (!Watch || !Manager.IsEntityValid(Entity)) return;
         const FMassEntityView View(Manager, Entity);
         const auto* Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
-        if (!Identity || Identity->EntityId != Watch->Subject) return;
+        if (!Identity || Identity->GetEntityId() != Watch->Subject) return;
         const bool bHydrated = View.HasTag<FMythicHydratedTag>();
         Watch->Record(TEXT("Mass composition"), bRequested == bHydrated
             ? (bHydrated ? TEXT("Hydrated tag attached") : TEXT("Hydrated tag removed"))

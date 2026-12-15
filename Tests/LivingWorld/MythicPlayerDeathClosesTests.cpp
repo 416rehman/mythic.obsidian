@@ -1,3 +1,6 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
 
@@ -147,7 +150,7 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
     });
     FMythicFactionData Data;
     auto *People = Living->GetPersistentNPCRegistry();
-    UClass *GuardClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
+    UClass *GuardClass = MythicPedFactory::GetKinds().LoadRoleBody();
     if (!TestTrue(TEXT("the shipped population has guards"), People && GuardClass && Factions->GetFaction(S.Faction, Data))) return false;
     S.Player = World->SpawnActor<AMythicPlayerState>();
     if (!TestNotNull(TEXT("the player has a character"), S.Player)) return false;
@@ -176,16 +179,15 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
     for (auto &Guard : S.Guards) {
         const auto Entity = Manager.CreateEntity(Archetype);
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.Faction = Identity.TrueFaction = S.Faction;
-        Identity.RoleTag = TAG_NPC_ROLE_GUARD;
-        if (!FMythicNPCGenerator::CreateGeneratedIdentity(*People,
+        MythicTestIdentity::SetRole(Identity, MythicTestIdentity::GuardRole(), S.Faction);
+        if (!MythicPedFactory::CreateGeneratedIdentity(*People,
             EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true)) return false;
         auto &Personality = Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entity);
-        Personality = FMythicNPCGenerator::GeneratePersonality(Identity.NameSeed, Data.Ideology, Identity.RoleTag);
-        Guard.NameSeed = Identity.NameSeed;
+        Personality = FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(), Data.Ideology, Living->GetRoleCatalog().Find(Identity.GetRoleTag()));
+        Guard.NameSeed = Identity.GetNameSeed();
         Guard.Body = World->SpawnActor<AMythicNPCCharacter>(GuardClass, FTransform::Identity, Spawn);
         if (!TestTrue(TEXT("the guard has a body and brain"), Guard.Body && Guard.Body->CognitiveBrain)) return false;
-        Guard.Body->BindDesignerIdentity(Identity.EntityId);
+        Guard.Body->BindDesignerIdentity(Identity.GetEntityId());
         Guard.Body->InitializeASC();
         auto *ASC = Guard.Body->GetAbilitySystemComponent();
         ASC->SetNumericAttributeBase(MaxHealth, Full);
@@ -196,7 +198,7 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
             Brain->RegisterAllComponentTickFunctions(true);
             Brain->BeginPlay();
         }
-        Brain->InitializeBrain(S.Faction, Identity.Cell, Personality, Entity, S.Faction, Identity.RoleTag);
+        Brain->InitializeBrain(S.Faction, Identity.Cell, Personality, Entity, S.Faction, Identity.GetRoleTag());
         Guard.AI = Cast<AMythicAIController>(Guard.Body->GetController());
         if (!Guard.AI) {
             Guard.AI = World->SpawnActor<AMythicNPCAIController>();

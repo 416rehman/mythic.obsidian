@@ -102,18 +102,19 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
                     continue;
                 }
                 const EMythicEntityRetirementResult Retirement =
-                    LWS->TryRetireEntityIdentity(Identity.EntityId);
+                    LWS->TryRetireEntityIdentity(Identity.GetEntityId());
                 if (Retirement
                     == EMythicEntityRetirementResult::RetainedByDurableReference) {
-                    if (!PersistentRegistry->FindResident(Identity.EntityId)) {
+                    if (!PersistentRegistry->FindResident(Identity.GetEntityId())) {
                         FMythicResidentRecord Resident;
-                        Resident.Faction = Identity.Faction;
-                        Resident.RoleTag = Identity.RoleTag;
+                        Resident.Faction = Identity.GetFaction();
+                        Resident.RoleTag = Identity.GetRoleTag();
                         Resident.LastCell = Resident.HomeCell = Resident.WorkCell = Identity.Cell;
-                        Resident.Name = FMythicNPCGenerator::ReconstructNameFromHash(Identity.NameSeed, Identity.Faction.Index).ToString();
-                        Resident.VisualArchetype = Identity.VisualArchetype;
-                        Resident.DemographicFlags = Identity.DemographicFlags;
-                        if (!PersistentRegistry->AddResident(Identity.EntityId, Resident)) continue;
+                        Resident.Name = FMythicNPCGenerator::ResolveName(
+                            PersistentRegistry, Identity.GetEntityId(), Identity.GetNameSeed(), Identity.GetFaction());
+                        Resident.VisualArchetype = Identity.GetVisualArchetype();
+                        Resident.DemographicFlags = Identity.GetDemographicFlags();
+                        if (!PersistentRegistry->AddResident(Identity.GetEntityId(), Resident)) continue;
                     }
                     Schedule.Phase = EMythicSchedulePhase::Idle;
                     Schedule.HomeCell = Identity.Cell;

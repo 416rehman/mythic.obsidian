@@ -1,3 +1,4 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
@@ -63,7 +64,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("real Mass, living world and presentation registries are available"),LWS && Mass && PresentationRegistry && LWS->GetFactionDatabase() && LWS->GetTerritoryGrid() && LWS->GetPersistentNPCRegistry())) return false;
     const auto& Pop=UMythicPopulationSettings::Get(); auto* Identities=LWS->GetPersistentNPCRegistry();
     if (!TestTrue(TEXT("production embodiment pooling is enabled"),Pop.EmbodimentPool.bEnableEmbodimentPooling && Pop.EmbodimentPool.EmbodimentPoolMaxPerClass>0)) return false;
-    UClass* ActorClass=Pop.EmbodiedNPCClass.IsNull() ? AMythicNPCCharacter::StaticClass() : Pop.EmbodiedNPCClass.LoadSynchronous();
+    UClass* ActorClass=LWS->GetRoleBodyClass();
     if (!TestNotNull(TEXT("configured production NPC class resolves"),ActorClass)) return false;
     FMythicFactionId Faction; FMythicFactionData FactionData;
     LWS->GetFactionDatabase()->ForEachAliveFaction([&](FMythicFactionId Id,const FMythicFactionData& Data) {
@@ -93,11 +94,15 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         {
             auto Creation=Manager.BatchCreateEntities(Archetype,1,Entities);
             auto& Identity=Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entities[0]);
-            Identity.NameSeed=Seed; Identity.EntityId=Identities->AllocateEntityIdentity(Seed,EMythicEntityIdentityProvenance::Runtime);
-            Identity.Faction=Identity.TrueFaction=Faction; Identity.Cell=LWS->GetTerritoryGrid()->WorldToCell(Position); Identity.RoleTag=TAG_NPC_ROLE_BANDIT;
+            auto& Data = MythicTestIdentity::Edit(Identity);
+            Data.NameSeed = Seed;
+            Data.EntityId = Identities->AllocateEntityIdentity(Seed, EMythicEntityIdentityProvenance::Runtime);
+            Identity.Cell = LWS->GetTerritoryGrid()->WorldToCell(Position);
+            MythicTestIdentity::SetRole(Identity, MythicTestIdentity::BanditRole(), Faction);
             auto& Schedule=Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entities[0]); Schedule.HomeCell=Schedule.WorkCell=Identity.Cell; Schedule.Phase=EMythicSchedulePhase::Idle;
             Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entities[0]).Tier=EMythicSignificanceTier::Tier2_Cognitive;
-            Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entities[0])=FMythicNPCGenerator::GeneratePersonality(Seed,FactionData.Ideology,Identity.RoleTag);
+            Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entities[0]) = FMythicNPCGenerator::GeneratePersonality(
+                Seed, FactionData.Ideology, LWS->GetRoleCatalog().Find(Data.RoleTag));
         }
         return Entities[0];
     };
@@ -116,8 +121,9 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         if (!TestNull(TEXT("the prepared Mass body has no premature controller"), Recipient->GetController())) return false;
         if (!LWS->ActivateEmbodiedActor(Entity, Recipient.Get())) return false;
         if (!TestNotNull(TEXT("the committed Mass body has an authority controller"), Recipient->GetController())) return false;
-        if (Recipient->AIControllerClass && Recipient->AIControllerClass->GetName() == TEXT("NPC_Dummy_C")
-            && !TestTrue(TEXT("the legacy dummy template uses the native ambient controller"), Recipient->GetController()->IsA<AMythicNPCAIController>())) return false;
+        if (!TestTrue(TEXT("the production role body starts its authored NPC controller"),
+                Recipient->GetController()->IsA<AMythicNPCAIController>()
+                && Recipient->GetController()->GetClass() == Recipient->AIControllerClass.Get())) return false;
         Manager.AddTagToEntity(Entity,FMythicCognitiveTag::StaticStruct());
         return true;
     };
@@ -129,7 +135,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     const auto Record=[&](const TSharedPtr<FJsonObject>& Object,const TCHAR* Key,bool Value) { Object->SetBoolField(Key,Value); bProof &= TestTrue(Key,Value); };
     const auto Describe=[&](FMassEntityHandle Entity,AMythicNPCCharacter* Actor) {
         auto Object=MakeShared<FJsonObject>(); auto* Brain=Actor->FindComponentByClass<UMythicCognitiveBrainComponent>(); auto* Presentation=Actor->GetEntityPresentationComponent_Implementation();
-        const auto Identity=Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId; const auto Instance=Presentation->GetPresentationInstance();
+        const auto Identity=Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId(); const auto Instance=Presentation->GetPresentationInstance();
         Object->SetStringField(TEXT("actor_pointer"),FString::Printf(TEXT("%p"),Actor)); Object->SetStringField(TEXT("actor_object_key"),FString::Printf(TEXT("%u"),GetTypeHash(FObjectKey(Actor))));
         Object->SetStringField(TEXT("canonical_id"),Identity.ToDebugString()); Object->SetStringField(TEXT("presentation_instance"),Instance.ToDebugString());
         auto Handle=MakeShared<FJsonObject>(); Handle->SetNumberField(TEXT("index"),Entity.Index); Handle->SetNumberField(TEXT("serial"),Entity.SerialNumber); Object->SetObjectField(TEXT("mass_handle"),Handle);
@@ -156,7 +162,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     EA=CreateEntity(137); if (!TestTrue(TEXT("first real Mass entity hydrates through production pooling"),Embody(EA))) return false;
     auto* OriginalActor=Recipient.Get(); const TWeakObjectPtr<AMythicNPCCharacter> OriginalWeak=OriginalActor; const FObjectKey OriginalKey(OriginalActor);
     const auto OldInstance=OriginalActor->GetEntityPresentationComponent_Implementation()->GetPresentationInstance();
-    const auto OldIdentity=Manager.GetFragmentDataChecked<FMythicIdentityFragment>(EA).EntityId;
+    const auto OldIdentity=Manager.GetFragmentDataChecked<FMythicIdentityFragment>(EA).GetEntityId();
     Evidence->SetObjectField(TEXT("before"),Describe(EA,OriginalActor));
     if (!TestTrue(TEXT("first action activates through real GAS"),ASC->TryActivateAbility(SpecA->Handle) && WindowA->IsWindowAuthority())) return false;
     auto Actions=MakeShared<FJsonObject>(); Record(Actions,TEXT("old_recipient_retained_before_release"),WindowA->TryVisitAbilityTarget(TEXT("RecycleProbe"),OriginalActor,1));
@@ -190,7 +196,9 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     TestEqual(TEXT("body reuse costs one required re-resolution"), Harm->ResolutionCount, BeforeReuse + 1);
     Harm.Reset();
     const auto NewInstance=Reused->GetEntityPresentationComponent_Implementation()->GetPresentationInstance();
-    bProof &= TestTrue(TEXT("reused body has new Mass identity and public incarnation"),EA!=EB && OldIdentity!=Manager.GetFragmentDataChecked<FMythicIdentityFragment>(EB).EntityId && NewInstance!=OldInstance);
+    bProof &= TestTrue(TEXT("reused body has new Mass identity and public incarnation"),
+        EA != EB && OldIdentity != Manager.GetFragmentDataChecked<FMythicIdentityFragment>(EB).GetEntityId()
+        && NewInstance != OldInstance);
     Evidence->SetObjectField(TEXT("after"),Describe(EB,Reused));
     if (!TestTrue(TEXT("fresh action activates with its own cooldown identity"),ASC->TryActivateAbility(SpecB->Handle) && WindowB->IsWindowAuthority())) return false;
     const FGuid H2=WindowB->BeginAbilityAction(TEXT("Probe")); if (!TestTrue(TEXT("fresh unspent action exists"),H2.IsValid())) return false;

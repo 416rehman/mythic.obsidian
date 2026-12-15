@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Mass/Processors/GroupSpawnerProcessor.h"
 #include "Misc/AutomationTest.h"
 #include "Settings/MythicWorldSimulationSettings.h"
@@ -66,7 +67,7 @@ bool FMythicGroupTemplateEligibilityTest::RunTest(const FString&) {
     const auto Catalog = LoadShippedGroups(*this);
     if (!Catalog.Errors.IsEmpty()) return false;
     const auto* Retinue = Catalog.Groups.FindByPredicate([](const auto& Group) {
-        return Group.GroupTag == TAG_NPC_GROUP_RETINUE;
+        return Group.GroupTag == MythicTestIdentity::RetinueGroup();
     });
     if (!TestNotNull(TEXT("The retinue is authored"), Retinue)) return false;
     FMythicFactionData Faction;
@@ -131,9 +132,9 @@ bool FMythicGroupPickTemplateTest::RunTest(const FString&) {
         TestTrue(TEXT("A seed picks the same group and member seed index"), A == B && Catalog.Groups[A].GroupTag == Runtime.Groups[B].GroupTag);
         Selected.Add(Catalog.Groups[A].GroupTag);
     }
-    TestTrue(TEXT("The weighted draw reaches the retinue"), Selected.Contains(TAG_NPC_GROUP_RETINUE));
-    TestTrue(TEXT("The weighted draw reaches the barter party"), Selected.Contains(TAG_NPC_GROUP_BARTER));
-    TestTrue(TEXT("The weighted draw reaches friends"), Selected.Contains(TAG_NPC_GROUP_SOCIAL));
+    TestTrue(TEXT("The weighted draw reaches the retinue"), Selected.Contains(MythicTestIdentity::RetinueGroup()));
+    TestTrue(TEXT("The weighted draw reaches the barter party"), Selected.Contains(MythicTestIdentity::BarterGroup()));
+    TestTrue(TEXT("The weighted draw reaches friends"), Selected.Contains(MythicTestIdentity::SocialGroup()));
 
     FMythicFactionData Destitute;
     Destitute.MilitaryStrength = 0.f;
@@ -143,7 +144,7 @@ bool FMythicGroupPickTemplateTest::RunTest(const FString&) {
         int32 Index = INDEX_NONE;
         TestTrue(TEXT("A destitute faction can only field friends"),
             UMythicGroupSpawnerProcessor::PickTemplateIndex(Catalog.Groups, EMythicSettlementEconomy::Generic, Destitute, Seed, Index)
-            && Catalog.Groups.IsValidIndex(Index) && Catalog.Groups[Index].GroupTag == TAG_NPC_GROUP_SOCIAL);
+            && Catalog.Groups.IsValidIndex(Index) && Catalog.Groups[Index].GroupTag == MythicTestIdentity::SocialGroup());
     }
     return true;
 }

@@ -1638,7 +1638,7 @@ void UMythicCheatManager::MythLivingWorldForcePromote() {
             SigView[i].Score = 1.0f;
             SigView[i].bDirty = false;
 #if WITH_GAMEPLAY_DEBUGGER
-            if (auto Watch = FMythicLivingWorldDecisionHistory::Find(*World, IdentityView[i].EntityId)) {
+            if (auto Watch = FMythicLivingWorldDecisionHistory::Find(*World, IdentityView[i].GetEntityId())) {
                 Watch->Record(TEXT("Developer command"), TEXT("Force Promote requested hydration | T0 -> T1"));
                 Watch->VerifyHydration(Commands, Entity, true);
             }

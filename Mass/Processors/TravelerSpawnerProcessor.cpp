@@ -250,7 +250,7 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
                     }
                 });
             if (Spawned.IsEmpty()) {
-                for (const auto &Data : Rows) LWS->TryRetireEntityIdentity(Data.Ped.Identity.EntityId);
+                for (const auto &Data : Rows) LWS->TryRetireEntityIdentity(Data.Ped.Identity.GetEntityId());
                 return;
             }
             UE_LOG(LogMythLivingWorld, Verbose, TEXT("TravelerSpawner: spawned %d traveler(s) (active was %d / cap %d)."),

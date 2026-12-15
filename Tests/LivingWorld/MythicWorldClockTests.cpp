@@ -1,3 +1,5 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -180,15 +182,14 @@ struct FMythicWorldClockFixture {
         };
         const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.Faction = Identity.TrueFaction = Faction;
-        Identity.RoleTag = Role;
-        if (!FMythicNPCGenerator::CreateGeneratedIdentity(*Registry,
+        MythicTestIdentity::SetRole(Identity, Role, Faction);
+        if (!MythicPedFactory::CreateGeneratedIdentity(*Registry,
                 EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true)) {
             Manager.DestroyEntity(Entity);
             return {};
         }
         Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entity) =
-            FMythicNPCGenerator::GeneratePersonality(Identity.NameSeed, Data.Ideology, Role);
+            FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(), Data.Ideology, Living->GetRoleCatalog().Find(Role));
         return Entity;
     }
 };
@@ -224,7 +225,7 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
     InitializeAbilityTestPlayer(Player);
     auto *Avatar = InitializeAbilityTestAvatar<AMythicPlayerController>(Player);
     auto *Source = Player->GetMythicAbilitySystemComponent();
-    const auto Resident = Server.SpawnResident(TAG_NPC_ROLE_GUARD, Server.Target);
+    const auto Resident = Server.SpawnResident(MythicTestIdentity::GuardRole(), Server.Target);
     auto *Mass = Server.World->GetSubsystem<UMassEntitySubsystem>();
     if (!Test.TestTrue(TEXT("player and Mass resident are ready"), Avatar && Source && Mass && Resident.IsSet())) return false;
     auto &Manager = Mass->GetMutableEntityManager();
@@ -235,14 +236,14 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
     Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto *Npc = Server.World->SpawnActor<AMythicNPCCharacter>(Location, FRotator::ZeroRotator, Spawn);
     if (!Test.TestNotNull(TEXT("Mass resident has an embodiment"), Npc)) return false;
-    Npc->BindDesignerIdentity(Identity.EntityId);
+    Npc->BindDesignerIdentity(Identity.GetEntityId());
     Npc->InitializeASC();
     auto *Brain = Npc->FindComponentByClass<UMythicCognitiveBrainComponent>();
     auto *Life = UMythicLifeComponent::FindHealthComponent(Npc);
     auto *Target = Npc->GetAbilitySystemComponent();
     if (!Test.TestTrue(TEXT("life and cognition are active"), Life && Target && Brain)) return false;
-    Brain->InitializeBrain(Identity.Faction, Cell, Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Resident),
-                           Resident, Identity.Faction, Identity.RoleTag);
+    Brain->InitializeBrain(Identity.GetFaction(), Cell, Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Resident),
+                           Resident, Identity.GetFaction(), Identity.GetRoleTag());
     const float Full = 1000.f;
     const auto Health = UMythicAttributeSet_Life::GetHealthAttribute();
     Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), Full);
@@ -274,7 +275,7 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
         PublishCombat();
         Rows.Reset();
         Server.Fabric->ReadSince(Cursor, Rows);
-        Rows.RemoveAll([&](const auto &Row) { return Row.VictimEntityId != Identity.EntityId; });
+        Rows.RemoveAll([&](const auto &Row) { return Row.VictimEntityId != Identity.GetEntityId(); });
     };
     Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 10.f);
     for (int32 Index = 1; Index < Hits; ++Index) {
@@ -293,7 +294,7 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
         ++Deliveries;
         IncidentId = Death.IncidentId;
         Test.TestTrue(TEXT("the terminal snapshot names both participants and the same Mass body"),
-            Death.VictimId == Identity.EntityId && Death.Entity == Resident && Death.KillerId == Player->GetPersistentEntityId());
+            Death.VictimId == Identity.GetEntityId() && Death.Entity == Resident && Death.KillerId == Player->GetPersistentEntityId());
         Test.TestTrue(TEXT("the snapshot uses the final location"), Death.Pose.GetLocation().Equals(Location));
         Test.TestEqual(TEXT("the event uses Clock time"), Death.WorldTime, Now);
         Test.TestTrue(TEXT("the item source reaches the terminal record"), Death.Origin == GAS_HIT_DIRECTWEAPON
@@ -312,11 +313,11 @@ bool ExerciseCombatIncident(FAutomationTestBase &Test, FMythicWorldClockFixture 
         && Death.IncidentId == IncidentId && Death.ParentEventId == Fight.EventId && Fight.EventTag == TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK
         && Death.EventTag == TAG_WORLD_EVENT_DEATH_PERMANENT);
     Test.TestTrue(TEXT("both entries name the attacker"), Fight.PerpEntityId == Player->GetPersistentEntityId()
-        && Death.PerpEntityId == Fight.PerpEntityId && Death.PerpEntityId != Identity.EntityId);
+        && Death.PerpEntityId == Fight.PerpEntityId && Death.PerpEntityId != Identity.GetEntityId());
     Test.TestEqual(TEXT("no strike was lost"), Fight.Strikes, static_cast<uint32>(Hits));
     Test.TestTrue(TEXT("aggregate excludes overkill"), FMath::IsNearlyEqual(Fight.HealthLost, double(Full), .01));
     Test.TestEqual(TEXT("Clock stamps the terminal entry"), Death.WorldTime, Now);
-    Test.TestTrue(TEXT("the resident is terminal"), Server.Living->GetPersistentNPCRegistry()->IsPermaDead(Identity.EntityId));
+    Test.TestTrue(TEXT("the resident is terminal"), Server.Living->GetPersistentNPCRegistry()->IsPermaDead(Identity.GetEntityId()));
     return true;
 }
 
@@ -361,7 +362,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicOneDayBand, "Mythic.Environment.Clock.On
 bool FMythicOneDayBand::RunTest(const FString &) {
     FMythicWorldClockFixture Server;
     if (!Server.Open(*this)) return false;
-    const auto Resident = Server.SpawnResident(TAG_NPC_ROLE_GUARD, Server.Target);
+    const auto Resident = Server.SpawnResident(MythicTestIdentity::GuardRole(), Server.Target);
     auto *Mass = Server.World->GetSubsystem<UMassEntitySubsystem>();
     auto *Actions = Server.World->GetSubsystem<UMythicActionEventSubsystem>();
     const auto *Grid = Server.Living->GetTerritoryGrid();
@@ -395,8 +396,8 @@ bool FMythicOneDayBand::RunTest(const FString &) {
         Run(*Schedule);
         const auto Phase = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Resident).Phase;
         const float Staggered = UMythicScheduleTransitionProcessor::ComputeStaggeredHour(
-            Hour, Guard.NameSeed, ScheduleConfig.ScheduleStaggerHours);
-        const auto Activity = AMythicAIController::MakeActivityContext(*Server.Clock, Guard.RoleTag,
+            Hour, Guard.GetNameSeed(), ScheduleConfig.ScheduleStaggerHours);
+        const auto Activity = AMythicAIController::MakeActivityContext(*Server.Clock, Guard.GetRoleTag(),
                                                                        Grid->GetBiomeAtCell(Guard.Cell), Phase);
         const bool bDay = Expected != EDayTime::Night;
         TestEqual(TEXT("Clock resolves the requested day band"), Server.Clock->GetDayPhase(), Expected);
@@ -481,7 +482,7 @@ bool FMythicClockSimEventReachesBeliefTest::RunTest(const FString &Parameters) {
     Server.Clock->Restore(Server.Time->DayLengthSeconds);
     Server.PublishFrame();
     auto *Engine = Server.Living->GetSchemeEngine();
-    const auto Resident = Server.SpawnResident(TAG_NPC_ROLE_GUARD, Server.Target);
+    const auto Resident = Server.SpawnResident(MythicTestIdentity::GuardRole(), Server.Target);
     if (!TestTrue(TEXT("the world has a scheme engine and a Mass guard"), Engine && Resident.IsSet())) {
         return false;
     }
@@ -511,14 +512,14 @@ bool FMythicClockSimEventReachesBeliefTest::RunTest(const FString &Parameters) {
         Brain->RegisterAllComponentTickFunctions(true);
         Brain->BeginPlay();
     }
-    Brain->InitializeBrain(Identity.Faction, Identity.Cell, Personality, Resident, Identity.TrueFaction, Identity.RoleTag);
+    Brain->InitializeBrain(Identity.GetFaction(), Identity.Cell, Personality, Resident, Identity.GetTrueFaction(), Identity.GetRoleTag());
     FMythicCellRecordRead Read;
     Read.Cell = Identity.Cell;
     const double Now = Server.Clock->GetWorldTime();
     Server.Fabric->ReadCellsSince(MakeArrayView(&Read, 1), Now - Server.Time->BeliefWindowSeconds,
         Now, UMythicKnowledgeSettings::Get().BeliefMemory.MaxFabricQueriesPerThink);
     float Hunger, Thirst;
-    if (!Server.Living->ReadNpcNeeds(Resident, Identity.EntityId, Hunger, Thirst)) return false;
+    if (!Server.Living->ReadNpcNeeds(Resident, Identity.GetEntityId(), Hunger, Thirst)) return false;
     Brain->UpdateBeliefs(Now, Read, Hunger);
     TestTrue(TEXT("the guard remembers the scheme by its record id"),
              Brain->GetBeliefs().ContainsByPredicate([SchemeId](const FMythicBelief &Belief) {
@@ -545,7 +546,7 @@ bool FMythicClockShopSuccessionWaitsTest::RunTest(const FString &Parameters) {
     }
     Town->SettlementTag = FGameplayTag::RequestGameplayTag(TEXT("Settlement.IronHill"));
     const int32 Shop = Town->AuthoredShops.AddDefaulted();
-    Town->AuthoredShops[Shop].RequiredRole = TAG_NPC_ROLE_MERCHANT;
+    Town->AuthoredShops[Shop].RequiredRole = MythicTestIdentity::MerchantRole();
     Town->DispatchBeginPlay();
     TArray<int32> Ids;
     Registry->GetAllSettlementIds(Ids);
@@ -553,31 +554,31 @@ bool FMythicClockShopSuccessionWaitsTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("the town registered its shops"), Id)) {
         return false;
     }
-    const auto Merchant = Server.SpawnResident(TAG_NPC_ROLE_MERCHANT, Server.Origin);
-    const auto Successor = Server.SpawnResident(TAG_NPC_ROLE_MERCHANT, Server.Origin);
+    const auto Merchant = Server.SpawnResident(MythicTestIdentity::MerchantRole(), Server.Origin);
+    const auto Successor = Server.SpawnResident(MythicTestIdentity::MerchantRole(), Server.Origin);
     if (!TestTrue(TEXT("two merchants enter Mass"), Merchant.IsSet() && Successor.IsSet())) {
         return false;
     }
     const auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
-    const auto OwnerId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Merchant).EntityId;
-    const auto NextId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Successor).EntityId;
-    TestEqual(TEXT("the first merchant claims the shop"), Registry->ClaimVacantShop(*Id, OwnerId, TAG_NPC_ROLE_MERCHANT), Shop);
+    const auto OwnerId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Merchant).GetEntityId();
+    const auto NextId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Successor).GetEntityId();
+    TestEqual(TEXT("the first merchant claims the shop"), Registry->ClaimVacantShop(*Id, OwnerId, MythicTestIdentity::MerchantRole()), Shop);
     Server.Clock->Restore(Server.Time->DayLengthSeconds);
     const double Death = Server.Clock->GetWorldTime();
     const double Delay = UMythicWorldSimulationSettings::Get().Evolution.ShopSuccessionDelaySeconds;
     if (!TestTrue(TEXT("the authority accepts the merchant's death"), FMythicDeathRecord(
-            OwnerId, Server.Origin, TAG_NPC_ROLE_MERCHANT, {}).Publish(*Server.Living))) {
+            OwnerId, Server.Origin, MythicTestIdentity::MerchantRole(), {}).Publish(*Server.Living))) {
         return false;
     }
     Server.StopAutomaticTicks();
     Server.Clock->Restore(Death + Delay * .5);
     Server.Step();
     TestEqual(TEXT("the vacancy stays reserved during the delay"),
-              Registry->ClaimVacantShop(*Id, NextId, TAG_NPC_ROLE_MERCHANT), INDEX_NONE);
+              Registry->ClaimVacantShop(*Id, NextId, MythicTestIdentity::MerchantRole()), INDEX_NONE);
     Server.Clock->Restore(Death + Delay);
     Server.Step();
     TestEqual(TEXT("the successor can claim at the deadline"),
-              Registry->ClaimVacantShop(*Id, NextId, TAG_NPC_ROLE_MERCHANT), Shop);
+              Registry->ClaimVacantShop(*Id, NextId, MythicTestIdentity::MerchantRole()), Shop);
     return true;
 }
 
@@ -604,13 +605,13 @@ bool FMythicClockSaveRoundTripTest::RunTest(const FString &Parameters) {
         Event.PrimaryFaction = Server.Origin;
         Server.Living->SubmitWorldEvent(Event);
         Server.StopAutomaticTicks();
-        const auto Guard = Server.SpawnResident(TAG_NPC_ROLE_GUARD, Server.Origin);
+        const auto Guard = Server.SpawnResident(MythicTestIdentity::GuardRole(), Server.Origin);
         if (!TestTrue(TEXT("the guard enters Mass"), Guard.IsSet())) return false;
         const auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
-        GuardId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Guard).EntityId;
+        GuardId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Guard).GetEntityId();
         FMythicResidentRecord Resident;
         Resident.Faction = Server.Origin;
-        Resident.RoleTag = TAG_NPC_ROLE_GUARD;
+        Resident.RoleTag = MythicTestIdentity::GuardRole();
         if (!TestTrue(TEXT("the guard joins the resident roster"), Server.Living->RegisterResident(GuardId, Resident))) return false;
         Kit = Server.Living->GetPersistentNPCRegistry()->FindResident(GuardId)->Possessions;
         if (!TestFalse(TEXT("the shipped guard has an authored kit"), Kit.IsEmpty())) return false;

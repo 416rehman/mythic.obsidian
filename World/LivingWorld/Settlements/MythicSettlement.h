@@ -24,7 +24,7 @@ struct MYTHIC_API FMythicShopSlot {
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FString ShopName;
 
-    /** Role required to run this shop (e.g., "NPC.Role.Merchant.Blacksmith") */
+    /** A worker must have this authored role to run the shop. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FGameplayTag RequiredRole;
 

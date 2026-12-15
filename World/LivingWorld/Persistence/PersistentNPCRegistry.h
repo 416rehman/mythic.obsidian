@@ -34,6 +34,16 @@ enum class EMythicEntityIdentityProvenance : uint8 {
     Runtime,
 };
 
+// Current territory, employment and allegiance can change. The first successful spawn fixes these facts.
+struct MYTHIC_API FMythicNpcOrigin {
+    FGameplayTag Kind;
+    FGameplayTag Role;
+    FMythicFactionId Faction;
+    int32 CombatLevel = 0;
+
+    bool IsSet() const { return CombatLevel > 0; }
+};
+
 /** Serialized authority record for one logical LivingWorld entity; NameSeed is generation data, never its key. */
 USTRUCT()
 struct MYTHIC_API FMythicPersistentEntityIdentityRecord {
@@ -44,6 +54,8 @@ struct MYTHIC_API FMythicPersistentEntityIdentityRecord {
     uint32 NameSeed = 0;
 
     EMythicEntityIdentityProvenance Provenance = EMythicEntityIdentityProvenance::Invalid;
+
+    FMythicNpcOrigin Origin;
 
     uint64 AllocationSequence = 0;
     EMythicEntityIdentityRetention Retention = EMythicEntityIdentityRetention::None;
@@ -118,7 +130,7 @@ class MYTHIC_API UMythicPersistentNPCRegistry : public UObject {
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 6;
+    static constexpr int32 SaveVersion = 7;
 
     /** Allocates and records a fresh canonical LivingWorld identity; invalid provenance fails closed. */
     FMythicEntityId AllocateEntityIdentity(
@@ -126,6 +138,7 @@ public:
         EMythicEntityIdentityProvenance Provenance);
 
     FMythicEntityId GetOrCreateAuthoredIdentity(const FGuid &DefinitionId);
+    bool SetOrigin(const FMythicEntityId& EntityId, const FMythicNpcOrigin& Origin);
     bool AddResident(const FMythicEntityId &EntityId, const FMythicResidentRecord &Resident);
     const FMythicResidentRecord *FindResident(const FMythicEntityId &EntityId) const;
     const FMythicResidentRecord *FindNpcInventory(const FMythicEntityId &EntityId) const;

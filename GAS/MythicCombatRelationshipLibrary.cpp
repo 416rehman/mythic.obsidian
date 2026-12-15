@@ -3,7 +3,6 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "AIController.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
@@ -12,25 +11,17 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GameplayEffect.h"
 #include "GAS/Mounts/MythicMount.h"
-#include "Mass/Fragments/MythicMassFragments.h"
-#include "MassEntityManager.h"
-#include "MassEntitySubsystem.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "World/Entity/MythicCurrencyResolver.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
-#include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
-#include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 namespace {
 /**
@@ -62,69 +53,6 @@ const AMythicPlayerState *ResolvePlayerForEntity(const UWorld *World, const FMyt
     return Players ? Players->GetPlayerStateForEntity(EntityId) : nullptr;
 }
 
-const AActor *ResolveActorForEntity(const UWorld *World, const FMythicEntityId &EntityId) {
-    if (!World || !EntityId.IsValid()) {
-        return nullptr;
-    }
-    if (const auto *Players = World->GetSubsystem<UMythicPlayerRegistrySubsystem>()) {
-        if (const APawn *Pawn = Players->GetPawnForEntity(EntityId)) {
-            return Pawn;
-        }
-    }
-    if (const auto *Events = World->GetSubsystem<UMythicActionEventSubsystem>()) {
-        if (const auto *Entry = Events->GetCombatLifeStates().FindEntry(EntityId); Entry && Entry->BoundActor.IsValid()) {
-            return Entry->BoundActor.Get();
-        }
-    }
-    if (const auto *Presentation = World->GetSubsystem<UMythicEntityPresentationRegistry>()) {
-        FMythicEntityPresentationInstance Instance;
-        if (Presentation->FindAuthorityInstance(EntityId, Instance)) {
-            if (const auto *Comp = Presentation->ResolvePresentationComponent(Instance)) {
-                return Comp->GetOwner();
-            }
-        }
-    }
-    return nullptr;
-}
-
-bool ResolveFactionForEntity(const UWorld &World, const FMythicEntityId &EntityId, FMythicFactionId &OutFaction) {
-    OutFaction = {};
-    if (!EntityId.IsValid()) {
-        return false;
-    }
-    FMassEntityHandle MassEntity;
-    if (const auto *Events = World.GetSubsystem<UMythicActionEventSubsystem>()) {
-        if (const auto *Entry = Events->GetCombatLifeStates().FindEntry(EntityId)) {
-            MassEntity = FMythicLifeRules::ResolveMassEntity(&World, Entry->BoundActor.Get(), Entry->MassEntity);
-        }
-    }
-    if (!MassEntity.IsSet()) {
-        if (const AActor *Actor = ResolveActorForEntity(&World, EntityId)) {
-            MassEntity = FMythicLifeRules::ResolveMassEntity(&World, Actor);
-        }
-    }
-    if (MassEntity.IsSet()) {
-        if (const auto *Mass = World.GetSubsystem<UMassEntitySubsystem>()) {
-            const FMassEntityManager &Manager = Mass->GetEntityManager();
-            if (Manager.IsEntityValid(MassEntity)) {
-                if (const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(MassEntity)) {
-                    OutFaction = Identity->Faction;
-                    return OutFaction.IsValid();
-                }
-            }
-        }
-    }
-    if (const auto *LivingWorld = World.GetSubsystem<UMythicLivingWorldSubsystem>()) {
-        if (const auto *Registry = LivingWorld->GetPersistentNPCRegistry()) {
-            if (const FMythicResidentRecord *Resident = Registry->FindResident(EntityId)) {
-                OutFaction = Resident->Faction;
-                return OutFaction.IsValid();
-            }
-        }
-    }
-    return false;
-}
-
 ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEntityId &ObserverId, const FMythicEntityId &OtherId) {
     const auto *LivingWorld = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto *FactionDB = LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr;
@@ -145,8 +73,8 @@ ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEn
     if (bObserverPlayer != bOtherPlayer) {
         const AMythicPlayerState *PlayerPS = bObserverPlayer ? ObserverPS : OtherPS;
         const FMythicEntityId &NpcId = bObserverPlayer ? OtherId : ObserverId;
-        FMythicFactionId NpcFaction;
-        if (!ResolveFactionForEntity(World, NpcId, NpcFaction)) {
+        const auto NpcFaction = MythicCurrency::ResolveNpcFaction(World, NpcId);
+        if (!NpcFaction.IsValid()) {
             return ETeamAttitude::Neutral;
         }
         FMythicFactionData FactionData;
@@ -160,8 +88,9 @@ ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEn
         return ETeamAttitude::Neutral;
     }
 
-    FMythicFactionId SourceFaction, TargetFaction;
-    if (!ResolveFactionForEntity(World, ObserverId, SourceFaction) || !ResolveFactionForEntity(World, OtherId, TargetFaction)) {
+    const auto SourceFaction = MythicCurrency::ResolveNpcFaction(World, ObserverId);
+    const auto TargetFaction = MythicCurrency::ResolveNpcFaction(World, OtherId);
+    if (!SourceFaction.IsValid() || !TargetFaction.IsValid()) {
         return ETeamAttitude::Neutral;
     }
     if (SourceFaction == TargetFaction) {
@@ -662,8 +591,8 @@ bool UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(const UWorld *
         return FMythicCombatRelationshipRules::IsTargetHostile(Relation,
             AMythicGameState::ResolveSessionRuleBool(World, SESSION_RULE_PVP));
     }
-    const AActor *SourceActor = ResolveActorForEntity(World, SourceEntityId);
-    const AActor *TargetActor = ResolveActorForEntity(World, TargetEntityId);
+    const AActor *SourceActor = MythicCurrency::ResolveActorForEntity(World, SourceEntityId);
+    const AActor *TargetActor = MythicCurrency::ResolveActorForEntity(World, TargetEntityId);
     if (SourceActor && TargetActor) {
         if (const auto *TargetPawn = Cast<APawn>(TargetActor)) {
             if (const auto *AI = Cast<AAIController>(TargetPawn->GetController())) {

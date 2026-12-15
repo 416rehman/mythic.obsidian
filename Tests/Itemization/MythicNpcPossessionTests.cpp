@@ -1,3 +1,5 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "Engine/World.h"
@@ -126,12 +128,12 @@ struct FGuard {
 
     UMythicInventoryComponent *Admit(UMythicLivingWorldSubsystem &Living, const FVector &Location) {
         auto *Mass = Living.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-        auto *Class = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
+        auto *Class = MythicPedFactory::GetKinds().LoadRoleBody();
         if (!Mass || !Class) return nullptr;
         FMythicPedSpawnRequest Request;
         Request.Location = Location;
         Request.Cell = Living.GetTerritoryGrid()->WorldToCell(Location);
-        Request.Role = TAG_NPC_ROLE_GUARD;
+        Request.Role = MythicTestIdentity::GuardRole();
         MythicPedFactory::FRoleBatch Batch;
         if (!MythicPedFactory::Resolve(Living, Request, Batch)
             || !MythicPedFactory::PrepareSpawn(Living, Request, Batch, Ped)) return nullptr;
@@ -148,9 +150,9 @@ struct FGuard {
 
     bool Die(UMythicLivingWorldSubsystem &Living, FGuid Incident) const {
         const auto &Identity = Ped.Identity;
-        FMythicDeathRecord Death(Identity.EntityId, Identity.Faction, Identity.RoleTag, Identity.Cell, false);
+        FMythicDeathRecord Death(Identity.GetEntityId(), Identity.GetFaction(), Identity.GetRoleTag(), Identity.Cell, false);
         Death.IncidentId = Incident;
-        return Death.Publish(Living) && MythicMass::MarkDead(*Living.GetWorld(), Entity, Identity.EntityId);
+        return Death.Publish(Living) && MythicMass::MarkDead(*Living.GetWorld(), Entity, Identity.GetEntityId());
     }
 };
 
@@ -255,7 +257,7 @@ bool RunAuthority(UWorld &World, APlayerController &Observer) {
     if (!Gift || !Source->TryInsertItemsIntoEmptyCarriedSlots(Batch)) return false;
     const FGuid ItemId = Gift->GetItemInstanceGuid();
     const FString Expected = Proof(*Gift);
-    const auto Id = Guard.Ped.Identity.EntityId;
+    const auto Id = Guard.Ped.Identity.GetEntityId();
     const FGuid Incident = FGuid::NewGuid();
     if (Expected.IsEmpty() || !Guard.Die(*Living, Incident)) return false;
 
@@ -266,7 +268,7 @@ bool RunAuthority(UWorld &World, APlayerController &Observer) {
     FMythicCorpseIdentity Identity;
     Identity.SourceEntityId = Id;
     Identity.DeathIncidentId = Incident;
-    Identity.RoleTag = Guard.Ped.Identity.RoleTag;
+    Identity.RoleTag = Guard.Ped.Identity.GetRoleTag();
     Body->ServerInitializeFromDeath(Identity, Identity.SourceTier, Guard.Actor->GetActorTransform());
     const bool bCaptured = Body->ServerCaptureBody(*Guard.Actor);
     if (!Body->GetContainerInventory()->TryResetSlots()) return false;
@@ -348,7 +350,7 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     Test.TestTrue(TEXT("the item paid real wear"), Wear < Durability->GetMaxDurability());
 
     const FGuid Incident = FGuid::NewGuid();
-    const auto Victim = First.Ped.Identity.EntityId;
+    const auto Victim = First.Ped.Identity.GetEntityId();
     if (!Test.TestTrue(TEXT("the same guard has a terminal identity and Mass tag"), First.Die(*Living, Incident))) return;
     Registry->DiscardTemporaryNpcInventory(Victim);
     Test.TestFalse(TEXT("a different inventory cannot claim this death"),
@@ -417,7 +419,7 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     if (Pool.bEnableEmbodimentPooling && Pool.EmbodimentPoolMaxPerClass > 0) {
         Test.TestTrue(TEXT("the same GAS husk is reused"), Second.Actor == First.Actor);
     }
-    const auto Other = Second.Ped.Identity.EntityId;
+    const auto Other = Second.Ped.Identity.GetEntityId();
     Source->InitializeSlots();
     UMythicItemInstance *Transferred[] = {Recovered};
     if (!Test.TestTrue(TEXT("the next resident now owns the same physical gift"),

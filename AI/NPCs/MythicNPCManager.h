@@ -28,14 +28,6 @@ struct FMythicCachedNPCData {
 };
 
 USTRUCT()
-struct FMythicNPCDefinitionBucket {
-    GENERATED_BODY()
-
-    UPROPERTY()
-    TArray<TObjectPtr<UNPCDefinition>> Defs;
-};
-
-USTRUCT()
 struct FMythicNPCPoolBucket {
     GENERATED_BODY()
 
@@ -60,10 +52,6 @@ class MYTHIC_API UMythicNPCManager : public UMythicAuthorityWorldSubsystem {
     UPROPERTY()
     TMap<FGuid, FFamilySpec> CachedFamilies;
 
-    // This Data Table holds the NPC Data for each NPC Type
-    UPROPERTY(EditAnywhere, Category = "NPC Manager", meta = (RowType = "/Script/Mythic.FNPCTypeDefinition"))
-    TSoftObjectPtr<UDataTable> NPCTypeDataTable;
-
     UPROPERTY()
     TMap<FGuid, AMythicNPCCharacter *> ActiveNPCs;
 
@@ -80,17 +68,6 @@ protected:
 
     AMythicNPCCharacter *AcquireNPC(UClass *NPCClass, const FVector &SpawnLocation, const FRotator &SpawnRotation);
 
-    /**
-     * Definitions bucketed by NPCType, built lazily from the asset registry on the first random spawn.
-     * One scan for the world's lifetime, so emergent spawns cost a map lookup and never a registry walk.
-     */
-    UPROPERTY()
-    TMap<FGameplayTag, FMythicNPCDefinitionBucket> DefinitionsByType;
-
-    bool bDefinitionIndexBuilt = false;
-
-    void BuildDefinitionIndex();
-
 public:
     /** Spawns one authored NPC definition through the canonical pooled preparation and combat-commit path. */
     UFUNCTION(BlueprintCallable, Category = "NPC Manager|Spawning")
@@ -103,13 +80,6 @@ public:
     /** Re-embodies one cached logical NPC by stable ID, preserving its persisted identity and authored state. */
     UFUNCTION(BlueprintCallable, Category = "NPC Manager|Spawning")
     AMythicNPCCharacter *SpawnCachedNPC(FGuid NPCId, FVector SpawnLocation, FRotator SpawnRotation);
-
-    /**
-     * The combat level an enemy spawning here should carry: the authored level for the territory danger tier at
-     * this position, lifted by the world tier's ItemLevelBase. The one place spawn danger becomes a number.
-     */
-    UFUNCTION(BlueprintCallable, Category = "NPC Manager|Spawning")
-    int32 ResolveCombatLevelAt(const FVector &SpawnLocation) const;
 
     /**
      * Take a finished NPC back into the pool instead of destroying it. True when this manager owned the

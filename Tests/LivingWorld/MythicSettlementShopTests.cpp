@@ -1,3 +1,4 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
 
@@ -110,7 +111,7 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
     auto *Registry = Living->GetSettlementRegistry();
     auto *People = Living->GetPersistentNPCRegistry();
     FMythicShopSlot Vendor;
-    Vendor.RequiredRole = TAG_NPC_ROLE_MERCHANT;
+    Vendor.RequiredRole = MythicTestIdentity::MerchantRole();
     auto Stall = Vendor;
     Stall.bPlayerOwned = true;
     auto *Hill = Server.SpawnTown(FGameplayTag::RequestGameplayTag(TEXT("Settlement.IronHill")), {Vendor, Vendor, Stall});
@@ -133,7 +134,7 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
     const auto Second = People->GetOrCreateAuthoredIdentity(FGuid::NewGuid());
     const auto Survivor = People->GetOrCreateAuthoredIdentity(FGuid::NewGuid());
     const auto Successor = People->GetOrCreateAuthoredIdentity(FGuid::NewGuid());
-    const FGameplayTag Role = TAG_NPC_ROLE_MERCHANT;
+    const FGameplayTag Role = MythicTestIdentity::MerchantRole();
     const int32 EpochShop = Registry->ClaimVacantShop(HillId, First, Role);
     const int32 LaterShop = Registry->ClaimVacantShop(HillId, Second, Role);
     const int32 OpenShop = Registry->ClaimVacantShop(VillageId, Survivor, Role);

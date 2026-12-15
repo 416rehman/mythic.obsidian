@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -223,11 +225,11 @@ bool FMythicRowEventProducersTest::RunTest(const FString&) {
     const UScriptStruct* Types[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
     const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Types)));
     auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-    Identity.EntityId = Id;
+    MythicTestIdentity::Edit(Identity).EntityId = Id;
     Identity.Cell = Cell;
 
-    UClass* BodyClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
-    if (!TestNotNull(TEXT("EmbodiedNPCClass"), BodyClass)) {
+    UClass* BodyClass = MythicPedFactory::GetKinds().LoadRoleBody();
+    if (!TestNotNull(TEXT("Role kind body"), BodyClass)) {
         return false;
     }
     const FVector Center(12000.0, 12000.0, 500.0);

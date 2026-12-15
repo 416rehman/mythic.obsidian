@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -50,7 +51,7 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
         const auto Creation = Manager.GetOrMakeCreationContext();
         const FMassEntityHandle Entity = Manager.CreateEntity(Manager.CreateArchetype(Desc));
         FMythicIdentityFragment &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.EntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+        MythicTestIdentity::Edit(Identity).EntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
         Identity.Cell = Cell;
         return Entity;
     };
@@ -70,7 +71,7 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
         const auto Creation = Manager.GetOrMakeCreationContext();
         const FMassEntityHandle Entity = Manager.CreateEntity(Manager.CreateArchetype(Desc));
         FMythicIdentityFragment &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.EntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
+        MythicTestIdentity::Edit(Identity).EntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
         Identity.Cell = Cell;
         Identity.SpawnOverridePos = Anchor;
         FMythicCreatureFragment &Fauna = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Entity);

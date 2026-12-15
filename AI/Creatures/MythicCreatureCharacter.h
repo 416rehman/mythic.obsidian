@@ -23,12 +23,12 @@ public:
     virtual void BeginPlay() override;
     virtual EMythicNPCBodyStatus GetPreparedBodyStatus() const override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Out) const override;
-    virtual void InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole) override;
+    virtual void InitializeEmbodiment(const FMassEntityView &Entity, const FMythicEmbodimentRole &InRole) override;
 
     virtual bool OnSpawnedFromPool(const FMythicNPCData &InNPCData) override;
     virtual void OnReturnedToPool() override;
 
-    /** Runtime species id this creature was embodied as (0 until InitializeFromMassEntity runs). */
+    /** Runtime species id this creature was embodied as (zero before embodiment). */
     UFUNCTION(BlueprintPure, Category = "Mythic Creature")
     uint8 GetSpeciesId() const { return SpeciesId; }
 
@@ -118,13 +118,8 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Creature|Animation")
     TObjectPtr<UAnimSequenceBase> DeathAnimation;
 
-    UPROPERTY(EditDefaultsOnly, Category = "Creature|Animation", meta = (ClampMin = "1.0"))
-    float AnimationWalkSpeed = 140.0f;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Creature|Animation", meta = (ClampMin = "1.0"))
-    float AnimationRunSpeed = 320.0f;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Creature|Animation")
+    float AnimationWalkSpeed = 0.0f;
+    float AnimationRunSpeed = 0.0f;
     float MeshForwardYawOffset = 0.0f;
 
     UPROPERTY(EditDefaultsOnly, Category = "Creature|Combat", meta = (ClampMin = "10.0"))

@@ -9,7 +9,7 @@
 
 class UMythicEntityIdentityDefinition;
 class UItemDefinition;
-class AMythicCreatureCharacter;
+class AMythicNPCCharacter;
 
 UENUM(BlueprintType)
 enum class EMythicCreatureHabitat : uint8 {
@@ -32,7 +32,7 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicCreatureSpeciesRow : public FTableRowBase {
     GENERATED_BODY()
 
-    /** Stable runtime species identifier written into FMythicCreatureFragment.SpeciesId. Keep unique per species. */
+    /** Unique compact index for ecology and network rows. Zero is reserved for the kind used by roles. Saves use the tag. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature")
     uint8 SpeciesId = 0;
 
@@ -53,7 +53,7 @@ struct MYTHIC_API FMythicCreatureSpeciesRow : public FTableRowBase {
 
     /** Actor class used when this species is embodied. A species without one stays Mass-only. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Presentation")
-    TSoftClassPtr<AMythicCreatureCharacter> EmbodimentClass;
+    TSoftClassPtr<AMythicNPCCharacter> EmbodimentClass;
 
     /** Domestic species stock settlement livestock anchors instead of spawning by Biome. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Habitat")

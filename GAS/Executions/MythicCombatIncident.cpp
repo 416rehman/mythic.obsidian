@@ -19,6 +19,7 @@
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -33,7 +34,7 @@ const AMythicPlayerState *CombatPlayer(const AActor *Actor) {
 }
 
 bool IsOutlawTarget(const FMythicFactionId &FactionId, FGameplayTag Role, const UMythicLivingWorldSubsystem *LivingWorld) {
-    if (Role.MatchesTag(TAG_NPC_ROLE_BANDIT)) {
+    if (const auto* Definition = MythicPedFactory::GetRoles().Find(Role); Definition && Definition->IsHostile()) {
         return true;
     }
     const UMythicFactionDatabase *FactionDb = LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr;

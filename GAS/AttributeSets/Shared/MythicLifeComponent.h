@@ -405,8 +405,6 @@ protected:
     FGameplayTag LethalStatus;
     FGameplayTagContainer LethalCauseTags;
 
-    void SpawnDeathStakeGravestone(class AController *PlayerController, AActor *DeadActor);
-
     void EnterDownedState(AActor *Killer);
     void LeaveDownedState();
     void FinishDownedDeath();

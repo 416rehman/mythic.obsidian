@@ -7,6 +7,8 @@ public class Mythic : ModuleRules
 	public Mythic(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+		// Development games and servers call the same combat probes as the editor.
+		bForceIncludeTestsFolder = Target.WithAutomationTests;
 
 		// Will use the Mythic folder as the root for includes
 		PublicIncludePaths.AddRange(
@@ -66,7 +68,7 @@ public class Mythic : ModuleRules
 			"MassRepresentation"
 		});
 		AddEngineThirdPartyPrivateStaticDependencies(Target, "OpenSSL");
-		PrivateDependencyModuleNames.AddRange(new[] { "MassActors", "MassCharacterTrajectory", "MassMovement", "MassNavigation" });
+		PrivateDependencyModuleNames.AddRange(new[] { "MassActors", "MassCharacterTrajectory", "MassMovement", "MassNavigation", "ZoneGraph" });
 
 		// NVIDIA DLSS is an optional, separately-licensed plugin. Depend on it only when it is actually
 		// present, so the game still builds for anyone who has not installed it, and gate the code on the

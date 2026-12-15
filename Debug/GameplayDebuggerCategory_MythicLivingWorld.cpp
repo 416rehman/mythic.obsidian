@@ -66,7 +66,6 @@
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "AI/NPCs/MythicSocialVerbs.h"
 #include "World/LivingWorld/Activities/ActivityTypes.h"
-#include "World/LivingWorld/Appearance/AppearanceTypes.h"
 #include "World/LivingWorld/Factions/FactionColor.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Cognition/CognitiveTypes.h"
@@ -851,7 +850,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::UpdateFocusFilters(const FMass
         return;
     }
     const auto* Identity = Mass.IsEntityValid(LastTarget.Mass) ? Mass.GetFragmentDataPtr<FMythicIdentityFragment>(LastTarget.Mass) : nullptr;
-    const bool bMatchesFocus = Identity && Identity->EntityId == LastTarget.Id;
+    const bool bMatchesFocus = Identity && Identity->GetEntityId() == LastTarget.Id;
     if (bMatchFocusedProfile) {
         const bool bClear = MarkerFilter.Species != INDEX_NONE || !MarkerFilter.Role.IsNone();
         MarkerFilter.Species = INDEX_NONE;
@@ -862,13 +861,13 @@ void FGameplayDebuggerCategory_MythicLivingWorld::UpdateFocusFilters(const FMass
                 MarkerFilter.Species = Creature->SpeciesId;
                 ProfileLabel = SpeciesIdToName(LW, Creature->SpeciesId);
             } else {
-                MarkerFilter.Role = Identity->RoleTag.GetTagName();
+                MarkerFilter.Role = Identity->GetRoleTag().GetTagName();
                 ProfileLabel = TagNameLeaf(MarkerFilter.Role);
             }
         }
     }
     if (bMatchFocusedFaction) {
-        MarkerFilter.Faction = !MarkerFilter.Faction.IsValid() && bMatchesFocus ? Identity->Faction : FMythicFactionId{};
+        MarkerFilter.Faction = !MarkerFilter.Faction.IsValid() && bMatchesFocus ? Identity->GetFaction() : FMythicFactionId{};
         FilterFactionName.Reset();
         const auto* Factions = LW.GetFactionDatabase();
         FMythicFactionData Faction;
@@ -934,7 +933,7 @@ FString FGameplayDebuggerCategory_MythicLivingWorld::ControlsSummary() const {
 void FGameplayDebuggerCategory_MythicLivingWorld::ObserveTier(const FMythicDebugEntity& Target, const APlayerController& Observer,
     const FMassEntityManager& Mass, const UMythicLivingWorldSubsystem& LW, FString* DistanceLabel) {
     const auto* Identity = Mass.IsEntityValid(Target.Mass) ? Mass.GetFragmentDataPtr<FMythicIdentityFragment>(Target.Mass) : nullptr;
-    const bool bMassSubject = Identity && Identity->EntityId == Target.Id;
+    const bool bMassSubject = Identity && Identity->GetEntityId() == Target.Id;
     const AActor* Body = Target.Actor.Get();
     const auto* Grid = LW.GetTerritoryGrid();
     const auto* Status = bMassSubject ? Mass.GetFragmentDataPtr<FMythicSignificanceFragment>(Target.Mass) : nullptr;
@@ -1302,7 +1301,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             AdmissionStageName(View.Stage));
     };
     const auto IsInspectedEntity = [&](const FMythicIdentityFragment &Identity) {
-        return InspectedId.IsValid() && Identity.EntityId == InspectedId;
+        return InspectedId.IsValid() && Identity.GetEntityId() == InspectedId;
     };
     const auto CollectRepresentation = [&](FRepresentationTotals &Totals, FMassEntityHandle Entity,
         const FMythicIdentityFragment &Identity, const FMythicSignificanceFragment &Sig, bool bHydrated) {
@@ -1377,19 +1376,19 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 const EMythicSchedulePhase SchedulePhase = Schedules[Index].Phase;
                 ++Phase[FMath::Clamp(static_cast<int32>(SchedulePhase), 0, 4)];
                 if (bDebugPeds) {
-                    RecordDebugPed(View, Identity.SpawnOverridePos, *Identity.RoleTag.ToString());
+                    RecordDebugPed(View, Identity.SpawnOverridePos, *Identity.GetRoleTag().ToString());
                 }
                 if (IsInspectedEntity(Identity)) {
                     AppendInspectedRepresentation(View, FString::Printf(TEXT("%s faction %d %s"),
-                        *Identity.RoleTag.ToString(), Identity.Faction.Index, PhaseToString(SchedulePhase)));
+                        *Identity.GetRoleTag().ToString(), Identity.GetFaction().Index, PhaseToString(SchedulePhase)));
                 }
                 SpyCount += Identity.IsSpy();
                 VisGroupCount += Identity.VisibilityGroup != 0;
-                if (Identity.RoleTag.IsValid()) {
-                    ++RoleCounts.FindOrAdd(Identity.RoleTag.GetTagName());
+                if (Identity.GetRoleTag().IsValid()) {
+                    ++RoleCounts.FindOrAdd(Identity.GetRoleTag().GetTagName());
                 }
-                if (MarkerBudget && MarkerFilter.MatchesProfile(Identity.RoleTag.GetTagName(), INDEX_NONE, Identity.Faction)) {
-                    QueueEntityMarker({View, Identity.RoleTag.GetTagName()});
+                if (MarkerBudget && MarkerFilter.MatchesProfile(Identity.GetRoleTag().GetTagName(), INDEX_NONE, Identity.GetFaction())) {
+                    QueueEntityMarker({View, Identity.GetRoleTag().GetTagName()});
                 }
             }
         });
@@ -1421,7 +1420,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                         *SpeciesIdToName(*LW, Creature.SpeciesId), Creature.PackId, Creature.EcologicalPressure, Creature.HerdThreat));
                 }
                 const bool bCreatureMatches = MarkerFilter.MatchesKind(true) && MarkerFilter.MatchesTier(View.Tier)
-                    && MarkerFilter.MatchesBody(View.bActiveBody) && MarkerFilter.MatchesProfile(NAME_None, Creature.SpeciesId, Identity.Faction);
+                    && MarkerFilter.MatchesBody(View.bActiveBody) && MarkerFilter.MatchesProfile(NAME_None, Creature.SpeciesId, Identity.GetFaction());
                 if (!bShowInspector && ActiveDetail == 8 && bCreatureMatches && MarkerFilter.MatchesDistance(View.DistanceSquared)) {
                     const FNearbyCreature Candidate{Identity.Cell, Creature, View.DistanceSquared, View.bActiveBody, View.Stage};
                     if (NearbyCreatures.Num() < MaxCreatureDetailRows) {
@@ -1444,7 +1443,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                         SelectedDens.Add(Creature.DenCell);
                     }
                 }
-                if (MarkerBudget && MarkerFilter.MatchesProfile(NAME_None, Creature.SpeciesId, Identity.Faction)) {
+                if (MarkerBudget && MarkerFilter.MatchesProfile(NAME_None, Creature.SpeciesId, Identity.GetFaction())) {
                     QueueEntityMarker({View, NAME_None, Creature.SpeciesId, Creature.PackId, true});
                 }
             }
@@ -1478,7 +1477,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         ++Group.Count;
         auto& Pick = PickMarkers.AddDefaulted_GetRef();
         Pick.Position = MarkerPosition;
-        Pick.Entity.Id = EM.GetFragmentDataChecked<FMythicIdentityFragment>(View.Entity).EntityId;
+        Pick.Entity.Id = EM.GetFragmentDataChecked<FMythicIdentityFragment>(View.Entity).GetEntityId();
         Pick.Entity.Mass = View.Entity;
     }
     for (const auto& Pair : EntityGroups) {
@@ -1518,8 +1517,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             const TConstArrayView<FMythicIdentityFragment> IdView = C.GetFragmentView<FMythicIdentityFragment>();
             for (int32 i = 0; i < N; ++i) {
                 ++SoldierCount;
-                if (IdView[i].Faction.IsValid()) {
-                    ++SoldiersByFaction.FindOrAdd(IdView[i].Faction.Index);
+                if (IdView[i].GetFaction().IsValid()) {
+                    ++SoldiersByFaction.FindOrAdd(IdView[i].GetFaction().Index);
                 }
             }
         });
@@ -1643,7 +1642,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 const bool bPressureCandidate = bShowPressure && ShapesDrawn < GMaxShapes && PressureMarkers < MarkerFilter.GetBudget() && Sum > .05f;
                 if ((!bPressureCandidate && !bReadHydrated) || !MarkerFilter.MatchesKind(false)
                     || !MarkerFilter.MatchesTier(SigView[i].Tier)
-                    || !MarkerFilter.MatchesProfile(IdView[i].RoleTag.GetTagName(), INDEX_NONE, IdView[i].Faction)) {
+                    || !MarkerFilter.MatchesProfile(IdView[i].GetRoleTag().GetTagName(), INDEX_NONE, IdView[i].GetFaction())) {
                     continue;
                 }
                 const AMythicNPCCharacter* Body = LW->FindEmbodiedActor(C.GetEntity(i));
@@ -1657,7 +1656,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 }
                 if (bPressureCandidate) {
                     const FVector WorldLoc = (Body || bUsesAnchor ? Location : GroundCell(IdView[i].Cell)) + FVector(0., 0., 160.);
-                    PickMarkers.Add({WorldLoc, {IdView[i].EntityId, C.GetEntity(i), nullptr}});
+                    PickMarkers.Add({WorldLoc, {IdView[i].GetEntityId(), C.GetEntity(i), nullptr}});
                     AddWorldLabel(WorldLoc, PsyView[i].bDespaired ? FColor::Red : FColor::Orange, bShowEntityLabels ? FString::Printf(TEXT("Pressure | %s %.2f"), PressureChannelName(Dom), PsyView[i].Pressure[Dom]) : FString(), true);
                     ++ShapesDrawn;
                     ++PressureMarkers;
@@ -1671,7 +1670,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     NH.DistanceSquared = DistanceSquared;
                     NH.Tier = SigView[i].Tier;
                     NH.Score = SigView[i].Score;
-                    NH.Role = IdView[i].RoleTag.GetTagName().ToString();
+                    NH.Role = IdView[i].GetRoleTag().GetTagName().ToString();
                     NH.DomChannel = Dom;
                     NH.DomValue = PsyView[i].Pressure[Dom];
                     NH.bDespaired = PsyView[i].bDespaired;
@@ -2706,7 +2705,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 Detail += FString::Printf(TEXT("    activity %s  lastReact %s\n"), *ActStr, *ReactStr);
             }
             {
-                const FMythicAppearance &App = NPC->Appearance;
                 const FMythicFactionId Fac = B->GetFaction();
                 FColor FacCol = MythicFactionColor::DeterministicColorForId(Fac.IsValid() ? Fac.Index : 0);
                 if (FDB && Fac.IsValid()) {
@@ -2715,11 +2713,10 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                         FacCol = MythicFactionColor::GetFactionColor(FData, Fac.Index);
                     }
                 }
+                const auto& Look = NPC->GetAmbientAppearanceRenderer()->GetPublicState();
                 Detail += FString::Printf(
-                    TEXT("    look outfit {yellow}%d{white} body %d age %d %s skin %d hair %d parts[H%d/T%d/L%d/F%d] facCol #%02X%02X%02X prim #%02X%02X%02X\n"),
-                    App.OutfitSetId, App.BodyType, App.AgeBracket, App.bIsFemale ? TEXT("F") : TEXT("M"),
-                    App.SkinTone, App.HairTone, App.HeadPart, App.TorsoPart, App.LegsPart, App.FeetPart,
-                    FacCol.R, FacCol.G, FacCol.B, App.PrimaryColor.R, App.PrimaryColor.G, App.PrimaryColor.B);
+                    TEXT("    frame {yellow}%s{white} parts %d revision %d  faction #%02X%02X%02X\n"),
+                    *Look.Frame.ToString(), Look.Parts.Num(), Look.Revision, FacCol.R, FacCol.G, FacCol.B);
             }
         }
         if (Shown == 0) {
@@ -2899,10 +2896,11 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         if (const AMythicGameMode *GM = World->GetAuthGameMode<AMythicGameMode>()) {
             const float Remain = GM->GetAutosaveTimeRemaining();
             if (Remain >= 0.0f) {
-                Detail += FString::Printf(TEXT("{white}Autosave in {yellow}%.0fs{white}  pending respawns {yellow}%d{white}\n"), Remain, GM->GetPendingRespawnCount());
+                Detail.Appendf(TEXT("{white}Autosave in {yellow}%.0fs"), Remain);
             } else {
-                Detail += FString::Printf(TEXT("{white}Autosave {grey}(inactive){white}  pending respawns {yellow}%d{white}\n"), GM->GetPendingRespawnCount());
+                Detail += TEXT("{white}Autosave {grey}(inactive)");
             }
+            Detail.Appendf(TEXT("{white}  pending placements {yellow}%d{white}\n"), GM->GetPendingPlacementCount());
         } else {
             Detail += TEXT("{grey}(autosave/respawn - client, N/A)\n");
         }

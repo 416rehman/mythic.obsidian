@@ -1,5 +1,6 @@
 #if WITH_AUTOMATION_WORKER
 
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 #include "Narrative/MythicQuestDefinition.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
@@ -28,7 +29,7 @@ bool FMythicFactionLawRulingsTest::RunTest(const FString &Parameters) {
     Context.SubjectEntityId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
     Context.TerritorialFaction = Blackrose;
     Context.TargetFaction = Blackrose;
-    Context.TargetRole = TAG_NPC_ROLE_SOLDIER;
+    Context.TargetRole = MythicTestIdentity::SoldierRole();
     Context.DefaultCrimeKind = EMythicCrimeKind::Murder;
 
     FMythicFactionLawRule CommandRule;
@@ -55,10 +56,10 @@ bool FMythicFactionLawRulingsTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("Attachment is recorded as formal service"), Decision.ServiceKind, EMythicFactionServiceKind::Attached);
     TestTrue(TEXT("The opposing military target is in the order's scope"), Decision.bServiceTargetInScope);
 
-    Order.TargetRole = TAG_NPC_ROLE_SOLDIER;
-    Context.TargetRole = TAG_NPC_ROLE_GUARD;
+    Order.TargetRole = MythicTestIdentity::SoldierRole();
+    Context.TargetRole = MythicTestIdentity::GuardRole();
     TestFalse(TEXT("An order limited to soldiers excludes the same faction's guards"), Evaluate(&Order).bServiceTargetInScope);
-    Context.TargetRole = TAG_NPC_ROLE_SOLDIER;
+    Context.TargetRole = MythicTestIdentity::SoldierRole();
     Order.TargetRole = FGameplayTag();
 
     Factions->SetRelationship(Azrian, Blackrose, EMythicFactionRelation::Hostile);
@@ -84,7 +85,7 @@ bool FMythicFactionLawRulingsTest::RunTest(const FString &Parameters) {
     Rules.Pop();
 
     Context.TargetFaction = Blackrose;
-    Context.TargetRole = TAG_NPC_ROLE_CIVILIAN;
+    Context.TargetRole = MythicTestIdentity::CivilianRole();
     TestEqual(TEXT("Ordinary service grants no permission to kill a civilian"), Evaluate(&Order).Command.Verdict,
         EMythicFactionLawVerdict::NotApplicable);
 
@@ -92,7 +93,7 @@ bool FMythicFactionLawRulingsTest::RunTest(const FString &Parameters) {
     FMythicFactionLawRule NamedRule = CommandRule;
     NamedRule.ServiceCombatant = EMythicFactionLawServiceCombatant::Excluded;
     NamedRule.bRequiresDesignatedTarget = true;
-    NamedRule.TargetRole = TAG_NPC_ROLE_CIVILIAN;
+    NamedRule.TargetRole = MythicTestIdentity::CivilianRole();
     Rules.Add(NamedRule);
     TestEqual(TEXT("A separate explicit rule can permit the one named target"), Evaluate(&Order).Command.Verdict,
         EMythicFactionLawVerdict::Allow);

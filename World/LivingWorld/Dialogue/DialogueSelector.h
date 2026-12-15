@@ -5,7 +5,6 @@
 #include "World/LivingWorld/Dialogue/MythicDialogueTypes.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 
-class UMythicDialogueDatabase;
 struct FMythicPersonalityFragment;
 struct FMythicPsychodynamicFragment;
 
@@ -47,7 +46,7 @@ struct FMythicDialogueVariables {
 
 struct MYTHIC_API FMythicDialogueSelector {
     static FMythicDialogueResult SelectTemplate(
-        const UMythicDialogueDatabase* Database,
+        TConstArrayView<FMythicDialogueTemplate> Templates,
         const FMythicDialogueContext& Context);
 
     static FText ResolveVariables(

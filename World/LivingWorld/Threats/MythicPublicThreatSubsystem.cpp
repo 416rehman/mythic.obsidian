@@ -17,6 +17,7 @@
 #include "UI/HUD/MythicHudNotice.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -72,12 +73,8 @@ bool IsProtectedResident(const AMythicNPCCharacter &NPC, FMythicFactionId Factio
         return false;
     }
 
-    const FGameplayTag Role = Brain->GetRole();
-    return Role.MatchesTag(TAG_NPC_ROLE_CIVILIAN) || Role.MatchesTag(TAG_NPC_ROLE_FARMER)
-        || Role.MatchesTag(TAG_NPC_ROLE_MERCHANT) || Role.MatchesTag(TAG_NPC_ROLE_LABORER)
-        || Role.MatchesTag(TAG_NPC_ROLE_FISHER) || Role.MatchesTag(TAG_NPC_ROLE_SOCIALITE)
-        || Role.MatchesTag(TAG_NPC_ROLE_NOBLE) || Role.MatchesTag(TAG_NPC_ROLE_GUARD)
-        || Role.MatchesTag(TAG_NPC_ROLE_SOLDIER) || Role.MatchesTag(TAG_NPC_ROLE_BEGGAR);
+    const auto* Role = MythicPedFactory::GetRoles().Find(Brain->GetRole());
+    return Role && Role->bProtectedResident;
 }
 
 const AMythicPlayerState *GetResponsiblePlayer(AActor *Actor) {

@@ -602,7 +602,7 @@ void UMythicMassHumanoidInterestSubsystem::Remember(FMassEntityHandle Entity, AM
     const auto* Movement = Body.GetCharacterMovement();
     auto* Floor = Cast<UPrimitiveComponent>(Body.GetMovementBaseObject());
     if (!Identity || !Grid || !Presentation || !Presentation->GetPublicIdentitySnapshot().IsActive()
-        || Presentation->GetAuthorityEntityId() != Identity->EntityId || Mass->GetEntityManager().DoesEntityHaveElement<FMythicDeadTag>(Entity)
+        || Presentation->GetAuthorityEntityId() != Identity->GetEntityId() || Mass->GetEntityManager().DoesEntityHaveElement<FMythicDeadTag>(Entity)
         || !Appearance || !Appearance->GetPublicState().Incarnation.IsValid() || Appearance->GetPublicState().Frame.IsNone()
         || !Floor || Floor->Mobility != EComponentMobility::Static || !Movement || !Movement->IsMovingOnGround()
         || !Body.GetMesh() || Body.GetMesh()->IsSimulatingPhysics() || Grid->WorldToCell(Body.GetActorLocation()) != Identity->Cell) {
@@ -619,7 +619,7 @@ void UMythicMassHumanoidInterestSubsystem::Remember(FMassEntityHandle Entity, AM
         Forget(Evicted);
     }
     FRetained& Entry = Retained.Add(Entity);
-    Entry.Identity = Identity->EntityId;
+    Entry.Identity = Identity->GetEntityId();
     Entry.Cell = Identity->Cell;
     Entry.Floor = Floor;
     Entry.FloorTransform = Floor->GetComponentTransform();
@@ -660,7 +660,7 @@ bool UMythicMassHumanoidInterestSubsystem::IsRestingRepresentationConfirmed(FMas
     const auto* Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
     const auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
     const auto* Identity = Mass && Mass->GetEntityManager().IsEntityValid(Entity) ? Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity) : nullptr;
-    if (!Identity || Identity->EntityId != Id || Identity->Cell != Cell || !Registry || !Registry->ContainsEntityIdentity(Id)) return false;
+    if (!Identity || Identity->GetEntityId() != Id || Identity->Cell != Cell || !Registry || !Registry->ContainsEntityIdentity(Id)) return false;
     if (!PreparedBody) return true;
     const auto* Renderer = PreparedBody->GetAmbientAppearanceRenderer();
     return Renderer && Renderer->GetPublicState().Incarnation.IsValid() && Sample.Outfit.SameLook(Renderer->GetPublicState());
@@ -701,7 +701,7 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
             auto* Body = Entry.Body.Get();
             const auto* Identity = Manager.IsEntityValid(It.Key()) ? Manager.GetFragmentDataPtr<FMythicIdentityFragment>(It.Key()) : nullptr;
             const auto* Presentation = Body ? Body->GetEntityPresentationComponent_Implementation() : nullptr;
-            if (!Identity || !Presentation || Living->FindEmbodiedActor(It.Key()) != Body || Presentation->GetAuthorityEntityId() != Identity->EntityId
+            if (!Identity || !Presentation || Living->FindEmbodiedActor(It.Key()) != Body || Presentation->GetAuthorityEntityId() != Identity->GetEntityId()
                 || Presentation->GetPublicIdentitySnapshot().Instance != Entry.Sample.Instance) {
                 It.RemoveCurrent();
                 continue;
@@ -737,18 +737,18 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
             Sample.Rotation = Transform.Rotator();
             Sample.Scale = FVector3f(Transform.GetScale3D());
             Sample.SpeedCmS = Speed;
-            Sample.bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity->EntityId);
+            Sample.bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity->GetEntityId());
             const auto& Outfit = Appearance->GetPublicState();
             if (Outfit.Revision != Sample.Outfit.Revision || Outfit.Incarnation != Sample.Outfit.Incarnation) Sample.Outfit = Outfit;
         }
         for (auto It = Retained.CreateIterator(); It; ++It) {
             const auto* Identity = Manager.IsEntityValid(It.Key()) ? Manager.GetFragmentDataPtr<FMythicIdentityFragment>(It.Key()) : nullptr;
             FTransform Placement;
-            if (!Identity || !GetRestingPlacement(It.Key(), Identity->EntityId, Identity->Cell, Placement)
+            if (!Identity || !GetRestingPlacement(It.Key(), Identity->GetEntityId(), Identity->Cell, Placement)
                 || (Living->FindEmbodiedActor(It.Key()) && !It.Value().Sample.ReplacementInstance.IsValid())) {
                 It.RemoveCurrent();
             } else {
-                It.Value().Sample.bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity->EntityId);
+                It.Value().Sample.bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity->GetEntityId());
                 It.Value().Sample.RowEvents.PruneExpired(ServerNow, RowEventTuning.EventRetentionSeconds, RowEventTuning.DeathLingerSeconds);
             }
         }

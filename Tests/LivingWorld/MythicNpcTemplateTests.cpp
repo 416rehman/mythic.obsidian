@@ -103,8 +103,8 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
         TestFalse(TEXT("Dropping the source cannot reuse the batch"), MythicPedFactory::PrepareSpawn(*Living, Invalid, Roles, Member));
         TestEqual(TEXT("Rejected requests leave no identities"), Registry->GetIdentityCount(), Records);
         if (!TestTrue(TEXT("Issue the resolved identity"), MythicPedFactory::PrepareSpawn(*Living, Request, Roles, Member))) return false;
-        const auto* Record = Registry->FindIdentityRecord(Member.Identity.EntityId);
-        TestTrue(TEXT("Source role and faction survive"), Member.Identity.RoleTag == Case.Role && Member.Identity.Faction == Request.SourceFaction);
+        const auto* Record = Registry->FindIdentityRecord(Member.Identity.GetEntityId());
+        TestTrue(TEXT("Source role and faction survive"), Member.Identity.GetRoleTag() == Case.Role && Member.Identity.GetFaction() == Request.SourceFaction);
         TestTrue(TEXT("Purpose selects the starting phase and registry origin"), Member.Schedule.Phase == Case.Phase
             && Record && Record->Provenance == Case.Origin);
         if (Case.Purpose == ESpawn::Patrol) {
@@ -139,7 +139,7 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
     for (int32 Index = 0; Index < Count; ++Index) {
         TestTrue(TEXT("Patrol member has the soldier tag"), Manager.DoesEntityHaveElement<FMythicSoldierTag>(Patrol[Index]));
         const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Patrol[Index]);
-        TestTrue(TEXT("Returned handles preserve input order"), Identity.EntityId == Members[Index].Identity.EntityId);
+        TestTrue(TEXT("Returned handles preserve input order"), Identity.GetEntityId() == Members[Index].Identity.GetEntityId());
     }
     TestEqual(TEXT("Census counts the initialized cell"), Census->GetNpcCountAtCell(Request.Cell), Before + Count);
     Manager.BatchDestroyEntities(Patrol);

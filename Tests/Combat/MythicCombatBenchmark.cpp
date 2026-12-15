@@ -9,10 +9,14 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "GameModes/GameState/MythicGameState.h"
+#include "GameModes/MythicTags_Session.h"
 #include "GameModes/MythicCheatManager.h"
 #include "GameplayEffectExtension.h"
 #include "HAL/FileManager.h"
@@ -27,6 +31,8 @@
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicIdentitySettings.h"
 #include "Tests/Combat/MythicCombatAttribution.h"
 #include "Tests/Death/MythicStakeProbe.h"
 #include "Tests/Itemization/MythicNpcPossessionProbe.h"
@@ -83,6 +89,74 @@ struct FReceipts {
     double ShieldAbsorbed = 0;
 };
 
+struct FPlacementProbe {
+    FMythicEntityId Subject;
+    FVector Origin = FVector::ZeroVector;
+    TOptional<FObjectKey> FirstBody;
+    bool bCooperative = false;
+    bool bRoseFromBoundary = false;
+
+    void Configure(UWorld& World) {
+        auto* State = World.GetGameState<AMythicGameState>();
+        if (bCooperative || !State) return;
+        State->AuthoritySetSessionRule(SESSION_RULE_PVP, 0.f, nullptr);
+        State->AuthoritySetSessionRule(SESSION_RULE_SHAREDPARTY, 1.f, nullptr);
+        bCooperative = true;
+    }
+
+    bool Observe(const AMythicPlayerState& State, const APawn& Pawn, const UAbilitySystemComponent& ASC) {
+        if (!FirstBody) {
+            FirstBody = FObjectKey(&Pawn);
+            UE_LOG(Myth, Display, TEXT("MythicCombatQA ready player=%d"), State.GetPlayerId());
+            return false;
+        }
+        if (*FirstBody == FObjectKey(&Pawn) || ASC.HasMatchingGameplayTag(GAS_STATE_DEAD)
+            || ASC.GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute()) <= 0.f) return false;
+        UE_LOG(Myth, Display, TEXT("MythicPlacementQA owner player=%d alive"), State.GetPlayerId());
+        FirstBody = FObjectKey(&Pawn);
+        if (bRoseFromBoundary) return true;
+        bRoseFromBoundary = true;
+        return false;
+    }
+
+    bool Poll(UWorld& World, APlayerController& Player) {
+        auto& State = *Player.GetPlayerState<AMythicPlayerState>();
+        auto& Body = *CastChecked<AMythicCharacter>(Player.GetPawn());
+        auto& ASC = *State.GetAbilitySystemComponent();
+        const float Health = ASC.GetNumericAttribute(UMythicAttributeSet_Life::GetHealthAttribute());
+        if (!FirstBody) {
+            if (Health <= 0.f || ASC.HasMatchingGameplayTag(GAS_BUFF_INVINCIBLE)) return false;
+            FirstBody = FObjectKey(&Body);
+            Origin = Body.GetActorLocation();
+            if (!bRoseFromBoundary) {
+                Subject = State.GetPersistentEntityId();
+                UMythicDamageApplication::ApplyWorldBoundary(Body, Health);
+            } else {
+                const auto& Curve = GetDefault<UMythicCombatSettings>()->FallCurve;
+                auto* Life = UMythicLifeComponent::FindHealthComponent(&Body);
+                if (!Life || Curve.IsEmpty() || Life->GetMaxHealth() <= 0.f) return true;
+                Life->ServerSetHealthFraction(1.f / Life->GetMaxHealth());
+                UMythicDamageApplication::ApplyLanding(Body, Curve.Last().Speed);
+                if (!Life->IsDowned()) return true;
+            }
+            return false;
+        }
+        if (*FirstBody == FObjectKey(&Body)) return false;
+        const auto& Band = UMythicIdentitySettings::Get().PlayerPlacement.Rise;
+        const double Distance = FVector::Dist2D(Origin, Body.GetActorLocation());
+        const bool bPassed = !IsValid(FirstBody->ResolveObjectPtr())
+            && State.GetPersistentEntityId() == Subject && Subject.IsValid()
+            && Health > 0.f && !ASC.HasMatchingGameplayTag(GAS_STATE_DEAD) && !ASC.HasMatchingGameplayTag(GAS_STATE_DOWNED)
+            && Distance >= Band.Minimum && Distance <= Band.Maximum;
+        UE_LOG(Myth, Display, TEXT("MythicPlacementQA dedicated=%d player=%d distance=%.3f passed=%d"),
+            World.IsNetMode(NM_DedicatedServer), State.GetPlayerId(), Distance, bPassed);
+        if (!bPassed || bRoseFromBoundary) return true;
+        bRoseFromBoundary = true;
+        FirstBody.Reset();
+        return false;
+    }
+};
+
 struct FWorkload : TSharedFromThis<FWorkload> {
     FString StopFile;
     FString Spawn;
@@ -95,8 +169,9 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     bool bPossessions = false;
     bool bReserves = false;
     bool bStakes = false;
+    TOptional<FPlacementProbe> Placement;
     FMythicStakeProbe Stakes;
-    int32 ProbeCount() const { return int32(bPossessions) + int32(bReserves) + int32(bStakes); }
+    int32 ProbeCount() const { return int32(bPossessions) + int32(bReserves) + int32(bStakes) + int32(Placement.IsSet()); }
     bool IsCombat() const { return ProbeCount() == 0; }
     bool bReady = false;
     TSet<FString> Observed;
@@ -134,6 +209,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     }
 
     void Prepare(UWorld &World, double Now) {
+        if (Placement && !World.IsNetMode(NM_Client)) Placement->Configure(World);
         TArray<APlayerController *> Players;
         APlayerController *Observer = nullptr;
         for (auto It = World.GetPlayerControllerIterator(); It; ++It) {
@@ -146,6 +222,10 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                 continue;
             }
             if (World.IsNetMode(NM_Client)) {
+                if (Placement) {
+                    bComplete = Placement->Observe(*State, *Pawn, *ASC);
+                    return;
+                }
                 if (bPossessions || bStakes) {
                     if (!bReady) {
                         UE_LOG(Myth, Display, TEXT("MythicCombatQA ready player=%d"), State->GetPlayerId());
@@ -184,6 +264,11 @@ struct FWorkload : TSharedFromThis<FWorkload> {
             ReadyAt = Now + Warmup;
         }
         if (Now < ReadyAt) {
+            return;
+        }
+        if (Placement) {
+            if (Placement->Poll(World, *Observer)) FinishAt = Now + Duration;
+            else if (!Placement->FirstBody) ReadyAt = Now + Warmup;
             return;
         }
         if (bPossessions) {
@@ -264,6 +349,7 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
         return;
     }
     auto Workload = MakeShared<FWorkload>();
+    if (FParse::Param(Args, TEXT("MythicPlacementQA"))) Workload->Placement.Emplace();
     Workload->bPossessions = FParse::Param(Args, TEXT("MythicNpcPossessionsQA"));
     Workload->bReserves = FParse::Param(Args, TEXT("MythicReserveCarryQA"));
     Workload->bStakes = FParse::Param(Args, TEXT("MythicDeathStakesQA"));

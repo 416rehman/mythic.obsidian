@@ -33,16 +33,35 @@ struct MYTHIC_API FMythicPlacementParams {
     bool bWaterCapable = false;
     bool bRequireReachability;
     bool bRequireConcealment = true;
+    bool bRespectSpawnProtection = true;
     bool bRequireOutdoorSpace = true;
     bool bFindOutdoorGround = false;
     bool bAllowAlternateAnchor = true;
     int32 RetryBudget;
 };
 
+struct MYTHIC_API FMythicArrivalBounds {
+    FVector Origin = FVector::ZeroVector;
+    double MinDistanceSq = 0.;
+    double MaxDistanceSq = 0.;
+
+    bool InRange(const FVector& Location) const {
+        const double DistanceSq = FVector::DistSquaredXY(Location, Origin);
+        return MaxDistanceSq == 0. || (DistanceSq >= MinDistanceSq && DistanceSq <= MaxDistanceSq);
+    }
+};
+
+struct MYTHIC_API FMythicPlayerSite : FMythicArrivalBounds {
+    FTransform Transform = FTransform::Identity;
+    TOptional<FVector> Recovery;
+};
+
 namespace MythicPlacement {
     using FHasRenderedBody = TFunction<bool(const APlayerController&)>;
     enum class EObservation : uint8 { None, Clearance, Loading, Visible };
 
+    MYTHIC_API bool FindPlayerSite(APlayerController& Player, const UClass* PawnClass,
+        TOptional<FVector> Death, uint32 Attempt, FMythicPlayerSite& Site);
     MYTHIC_API void SetCapsuleDimensions(const UClass* Class, FMythicPlacementParams& Params);
     MYTHIC_API FMythicPlacementParams MakeFixedAnchorParams(FMythicPlacementParams Params, const FVector& Anchor);
     MYTHIC_API float GetPreparationDistance(const APawn& Pawn);

@@ -29,6 +29,7 @@
 #include "AbilitySystemInterface.h"
 #include "AbilitySystemComponent.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Dialogue/DialogueSelector.h"
 #include "World/LivingWorld/Dialogue/MythicDialogueTypes.h"
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
@@ -306,7 +307,7 @@ void UMythicCognitiveBrainSubsystem::Register(UMythicCognitiveBrainComponent &Br
         const auto &Manager = Mass->GetEntityManager();
         if (Manager.IsEntityValid(Brain.SourceEntity)) {
             if (const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Brain.SourceEntity)) {
-                Seed = Identity->NameSeed;
+                Seed = Identity->GetNameSeed();
             }
         }
     }
@@ -558,7 +559,7 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
             }
             const FMassEntityView View(Manager, Entity);
             const auto *Identity = View.GetFragmentDataPtr<FMythicIdentityFragment>();
-            if (!Identity || !Living->ReadNpcNeeds(View, Identity->EntityId, Now, Hunger, Thirst)) continue;
+            if (!Identity || !Living->ReadNpcNeeds(View, Identity->GetEntityId(), Now, Hunger, Thirst)) continue;
             if (const auto *Psyche = View.GetFragmentDataPtr<FMythicPsychodynamicFragment>()) {
                 FMemory::Memcpy(Brain->PressureChannels, Psyche->Pressure, sizeof(Brain->PressureChannels));
             } else {
@@ -755,10 +756,7 @@ FText UMythicCognitiveBrainComponent::GetDisplayName() const {
                 if (const FMythicIdentityFragment *Id = Ess->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(SourceEntity)) {
                     const UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
                     const UMythicPersistentNPCRegistry *Registry = LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
-                    if (const FMythicResidentRecord *Resident = Registry ? Registry->FindResident(Id->EntityId) : nullptr) {
-                        return FText::FromString(Resident->Name);
-                    }
-                    return FText::FromName(FMythicNPCGenerator::ReconstructNameFromHash(Id->NameSeed, Faction.Index));
+                    return FText::FromString(FMythicNPCGenerator::ResolveName(Registry, Id->GetEntityId(), Id->GetNameSeed(), Faction));
                 }
             }
         }
@@ -767,18 +765,8 @@ FText UMythicCognitiveBrainComponent::GetDisplayName() const {
 }
 
 FText UMythicCognitiveBrainComponent::SelectDialogue(AActor *InteractingPlayer, bool bCompanionCommentary, float PlayerActionMoralScore) const {
-    if (!bInitialized) {
-        return FText::FromString(TEXT("..."));
-    }
-    const auto &DialogueDatabase = UMythicDecisionSettings::Get().DialogueDatabase;
-    if (DialogueDatabase.IsNull()) {
-        return FText::FromString(TEXT("..."));
-    }
-
-    UMythicDialogueDatabase *Database = DialogueDatabase.LoadSynchronous();
-    if (!Database) {
-        return FText::FromString(TEXT("..."));
-    }
+    const auto* Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
+    if (!bInitialized || !Living) return FText::GetEmpty();
 
     FMythicDialogueContext Context;
     Context.RoleTag = Role;
@@ -802,9 +790,9 @@ FText UMythicCognitiveBrainComponent::SelectDialogue(AActor *InteractingPlayer, 
     Context.PressureChannels = PressureChannels;
     Context.PressureChannelCount = PressureChannelCount;
 
-    FMythicDialogueResult Result = FMythicDialogueSelector::SelectTemplate(Database, Context);
+    FMythicDialogueResult Result = FMythicDialogueSelector::SelectTemplate(Living->GetRoleCatalog().Dialogue, Context);
     if (!Result.IsValid()) {
-        return bCompanionCommentary ? FText::GetEmpty() : FText::FromString(TEXT("Hello."));
+        return FText::GetEmpty();
     }
 
     FMythicDialogueVariables Vars;

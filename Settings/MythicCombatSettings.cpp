@@ -102,16 +102,6 @@ UMythicCombatSettings::UMythicCombatSettings() {
         MakeCcTier(5, 1.0f, 2, 12.0f, 8.0f),
     };
 
-    // Safe stays a tutorial-grade threat; each danger band opens a clear gap over the last so walking toward the
-    // frontier reads as walking into a harder world.
-    CombatantLevelByDangerTier = {
-        {EMythicDangerTier::Safe, 1},
-        {EMythicDangerTier::Low, 5},
-        {EMythicDangerTier::Moderate, 12},
-        {EMythicDangerTier::High, 20},
-        {EMythicDangerTier::Extreme, 30},
-    };
-
     FMythicEncounterAssessmentTuning &Assessment = Encounter.Assessment;
     Assessment.HealthReadinessFloor = 0.20f;
     Assessment.StaminaReadinessFloor = 0.35f;

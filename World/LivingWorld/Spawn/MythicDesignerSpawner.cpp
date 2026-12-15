@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
 
@@ -391,30 +392,17 @@ void AMythicDesignerSpawner::SpawnNPC(const FMythicDesignerLiveNPC* Saved) {
     NPC->SetActorEnableCollision(false);
     NPC->SetActorTickEnabled(false);
 
-    uint8 FactionIndex = 0;
-    if (LWS) {
-        if (UMythicFactionDatabase *DB = LWS->GetFactionDatabase()) {
-            if (Conditions.GatingFactionTag.IsValid()) {
-                const FMythicFactionId Id = DB->FindFactionId(Conditions.GatingFactionTag);
-                if (Id.IsValid()) {
-                    FactionIndex = Id.Index;
-                }
-            }
-        }
-    }
-
-    FMythicCellCoord Cell;
-    if (LWS) {
-        if (UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid()) {
-            Cell = Grid->WorldToCell(SpawnTransform.GetLocation());
-        }
-    }
+    const auto* DB = LWS->GetFactionDatabase();
+    const FMythicFactionId Faction = DB && Conditions.GatingFactionTag.IsValid()
+        ? DB->FindFactionId(Conditions.GatingFactionTag) : FMythicFactionId{};
+    const auto* Grid = LWS->GetTerritoryGrid();
+    const FMythicCellCoord Cell = Grid ? Grid->WorldToCell(SpawnTransform.GetLocation()) : FMythicCellCoord{};
 
     const int32 SpawnIndex = static_cast<int32>(
         GetTypeHash(DesignerId) ^ (static_cast<uint32>(Cell.X) << 8)
         ^ static_cast<uint32>(Cell.Y) ^ static_cast<uint32>(CachedSpawnsEver));
     const uint32 NameSeed = Saved ? IdentityRegistry->FindIdentityRecord(Saved->EntityId)->NameSeed
-        : FMythicNPCGenerator::GenerateNameHash(FactionIndex, Cell, SpawnIndex);
+        : FMythicNPCGenerator::GenerateNameHash(Faction.Index, Cell, SpawnIndex);
     const FMythicEntityId EntityId = Saved ? Saved->EntityId : IdentityRegistry->AllocateEntityIdentity(
         NameSeed, EMythicEntityIdentityProvenance::DesignerSpawner);
     if (!EntityId.IsValid()) {
@@ -424,7 +412,6 @@ void AMythicDesignerSpawner::SpawnNPC(const FMythicDesignerLiveNPC* Saved) {
 
     NPC->BindDesignerIdentity(EntityId);
     NPC->FinishSpawning(SpawnTransform);
-    NPC->StampCombatLevel(MythicCombat::ResolveCombatLevelAt(World, SpawnTransform.GetLocation()));
 
     UMythicEntityPresentationComponent *Presentation =
         IMythicPresentableEntity::Execute_GetEntityPresentationComponent(NPC);
@@ -442,13 +429,9 @@ void AMythicDesignerSpawner::SpawnNPC(const FMythicDesignerLiveNPC* Saved) {
         if (!Saved) LWS->TryRetireEntityIdentity(EntityId);
         return;
     }
-    FMythicIdentityFragment Identity;
-    Identity.EntityId = EntityId;
-    Identity.KindTag = Presentation->GetAuthorityKind();
-    Identity.NameSeed = NameSeed;
-    Identity.Faction.Index = FactionIndex;
-    Identity.Cell = Cell;
-    if (!NPC->ActivateLinkedBody(Identity)) {
+    const auto* Record = IdentityRegistry->FindIdentityRecord(EntityId);
+    if (!Record || !NPC->ActivateLinkedBody(MythicPedFactory::ProjectNpc(
+            *Record, Cell, Presentation->GetAuthorityKind(), {}, Faction))) {
         if (IsValid(NPC)) NPC->Destroy();
         if (!Saved) LWS->TryRetireEntityIdentity(EntityId);
         return;

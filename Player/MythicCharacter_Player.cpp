@@ -181,6 +181,18 @@ void AMythicCharacter_Player::PossessedBy(AController *NewController) {
     TryActivateEntityPresentation();
 }
 
+void AMythicCharacter_Player::UnPossessed() {
+    if (HasAuthority() && LifeComponent && LifeComponent->IsDead()) {
+        UnbindPersistentEntityIdentity();
+        if (EntityPresentationComponent) EntityPresentationComponent->AuthorityDeactivateEmbodiment();
+        LifeComponent->UninitializeFromAbilitySystem();
+        ASC_Ref = nullptr;
+        SetActorHiddenInGame(true);
+        SetActorEnableCollision(false);
+    }
+    Super::UnPossessed();
+}
+
 void AMythicCharacter_Player::OnRep_PlayerState() {
     Super::OnRep_PlayerState();
     if (EntityPresentationComponent) {

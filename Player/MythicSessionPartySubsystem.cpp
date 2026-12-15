@@ -75,6 +75,11 @@ void UMythicSessionPartySubsystem::GetReadyControllers(TArray<AMythicPlayerContr
     Controllers.Reset();
     for (const auto& Entry:Joined) if (auto* PC=Entry.Controller.Get(); IsReadyController(PC)) Controllers.Add(PC);
 }
+bool UMythicSessionPartySubsystem::IsCooperative() const {
+    return ShouldFormCoopParty(AMythicGameState::ResolveSessionRuleBool(GetWorld(), SESSION_RULE_SHAREDPARTY),
+                               AMythicGameState::ResolveSessionRuleBool(GetWorld(), SESSION_RULE_PVP));
+}
+
 void UMythicSessionPartySubsystem::Reconcile() {
     if (bShuttingDown || !SessionParty.IsValid()) return;
     if (bReconciling) {
@@ -93,8 +98,7 @@ void UMythicSessionPartySubsystem::Reconcile() {
         if (Escrow && Escrow->HasPendingStakes()) Escrow->SetStakesOnline(IsReadyController(Entry.Controller.Get()));
     }
     TArray<FString> Next;
-    if (ShouldFormCoopParty(AMythicGameState::ResolveSessionRuleBool(GetWorld(),SESSION_RULE_SHAREDPARTY),
-                            AMythicGameState::ResolveSessionRuleBool(GetWorld(),SESSION_RULE_PVP))) {
+    if (IsCooperative()) {
         for (const auto& Entry:Joined) if (IsReadyController(Entry.Controller.Get())) Next.Add(Entry.Player->GetPersistentCharacterId());
         Next.Sort();
     }

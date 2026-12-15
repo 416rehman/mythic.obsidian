@@ -1,5 +1,6 @@
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "AI/Creatures/MythicCreatureAnimInstance.h"
 #include "AI/Creatures/MythicCreatureMovementComponent.h"
 #include "Animation/AnimSequenceBase.h"
@@ -116,8 +117,7 @@ void AMythicCreatureCharacter::OnRep_CreatureIdentity() {
 }
 
 void AMythicCreatureCharacter::ResolveSpeciesPresentation(bool bUseBaseAggression) {
-    const auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
-    const FMythicCreatureSpeciesRow *Species = LivingWorld ? LivingWorld->FindCreatureSpecies(SpeciesId) : nullptr;
+    const auto* Species = MythicPedFactory::GetKinds().Species.FindRef(SpeciesId);
     if (Species) {
         if (bUseBaseAggression) {
             CurrentAggression = Species->BaseAggression;
@@ -130,32 +130,17 @@ void AMythicCreatureCharacter::ResolveSpeciesPresentation(bool bUseBaseAggressio
     }
 }
 
-void AMythicCreatureCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole) {
-    if (!HasAuthority()) {
-        return;
-    }
-
-    UWorld *World = GetWorld();
-    if (!World) {
-        return;
-    }
-
-    UMassEntitySubsystem *EntitySubsystem = UWorld::GetSubsystem<UMassEntitySubsystem>(World);
-    if (!EntitySubsystem || !EntitySubsystem->GetEntityManager().IsEntityValid(InEntityHandle)) {
-        return;
-    }
-
-    const FMassEntityManager &EntityManager = EntitySubsystem->GetEntityManager();
-
-    const FMythicCreatureFragment *CreatureFrag = EntityManager.GetFragmentDataPtr<FMythicCreatureFragment>(InEntityHandle);
+void AMythicCreatureCharacter::InitializeEmbodiment(const FMassEntityView &Entity, const FMythicEmbodimentRole &InRole) {
+    if (!HasAuthority()) return;
+    const auto* CreatureFrag = Entity.GetFragmentDataPtr<FMythicCreatureFragment>();
     if (CreatureFrag) {
         SpeciesId = CreatureFrag->SpeciesId;
         PackId = static_cast<int32>(CreatureFrag->PackId);
         LivestockRadius = CreatureFrag->LivestockRadius;
         CurrentAggression = CreatureFrag->IsDomestic() ? 0.0f : CreatureFrag->CurrentAggression;
-        const auto *Identity = EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(InEntityHandle);
+        const auto& Identity = Entity.GetFragmentData<FMythicIdentityFragment>();
         if (CreatureFrag->IsDomestic()) {
-            LivestockAnchor = Identity && Identity->bHasSpawnOverride ? Identity->SpawnOverridePos : GetActorLocation();
+            LivestockAnchor = Identity.bHasSpawnOverride ? Identity.SpawnOverridePos : GetActorLocation();
         } else if (TerritorialDefenseDistance > 0.0f) {
             const auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
             const auto *Grid = LivingWorld ? LivingWorld->GetTerritoryGrid() : nullptr;
@@ -164,15 +149,11 @@ void AMythicCreatureCharacter::InitializeFromMassEntity(const FMassEntityHandle 
             }
         }
         ResolveSpeciesPresentation();
-        if (Identity) {
-            const bool bDebugPed = FMassEntityView(EntityManager, InEntityHandle).HasTag<FMythicDebugPedTag>();
-            InitializeIndividual(Identity->EntityId, bDebugPed ? TOptional<uint32>(Identity->NameSeed) : TOptional<uint32>());
-        }
+        const bool bDebugPed = Entity.HasTag<FMythicDebugPedTag>();
+        InitializeIndividual(Identity.GetEntityId(), bDebugPed ? TOptional<uint32>(Identity.GetNameSeed()) : TOptional<uint32>());
     }
-
-    // Common identity, brain, appearance, status, and combat initialization must execute exactly once for creatures.
-    Super::InitializeFromMassEntity(InEntityHandle, InRole);
-
+    Super::InitializeEmbodiment(Entity, InRole);
+    if (!CreatureFrag) return;
     OnCreatureInitialized(SpeciesId, PackId);
 }
 
@@ -247,8 +228,7 @@ void AMythicCreatureCharacter::ApplyIndividualVariation(bool bKeepGroundContact)
 }
 
 const FMythicCreaturePresentationRow *AMythicCreatureCharacter::FindPresentation(uint8 Id) const {
-    const auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
-    return LivingWorld ? LivingWorld->FindCreaturePresentation(Id) : nullptr;
+    return MythicPedFactory::GetKinds().Presentation.FindRef(Id);
 }
 
 FMythicNpcEcologyState AMythicCreatureCharacter::GetCreatureEcologyState() const {

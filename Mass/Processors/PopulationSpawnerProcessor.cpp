@@ -122,7 +122,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     ActiveIdentities.Reset();
     ExistingNPCQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext &Chunk) {
         for (const FMythicIdentityFragment &Identity : Chunk.GetFragmentView<FMythicIdentityFragment>()) {
-            ActiveIdentities.Add(Identity.EntityId);
+            ActiveIdentities.Add(Identity.GetEntityId());
         }
     });
 
@@ -182,10 +182,10 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                 FMythicHumanoidPedData Ped;
                 if (!MythicPedFactory::PrepareSpawn(*LWS, Request, Draw, Ped)) continue;
                 const auto& Identity = Ped.Identity;
-                const uint32 Seed = Identity.NameSeed;
+                const uint32 Seed = Identity.GetNameSeed();
                 FMythicResidentRecord Resident;
-                Resident.Faction = Identity.Faction;
-                Resident.RoleTag = Identity.RoleTag;
+                Resident.Faction = Identity.GetFaction();
+                Resident.RoleTag = Identity.GetRoleTag();
                 Resident.HomeCell = Cell;
                 Resident.LastCell = Cell;
                 const FMythicCellCoord NearbyWork(
@@ -193,10 +193,10 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                     Cell.Y + static_cast<int32>((Seed >> 8) % 3) - 1);
                 Resident.WorkCell = Settlement.RasterizedCells.Contains(NearbyWork) ? NearbyWork : Cell;
                 Resident.Name = FMythicNPCGenerator::ReconstructNameFromHash(Seed, Resident.Faction.Index).ToString();
-                Resident.VisualArchetype = Identity.VisualArchetype;
-                Resident.DemographicFlags = Identity.DemographicFlags;
-                if (!LWS->RegisterResident(Identity.EntityId, MoveTemp(Resident))) {
-                    LWS->TryRetireEntityIdentity(Identity.EntityId);
+                Resident.VisualArchetype = Identity.GetVisualArchetype();
+                Resident.DemographicFlags = Identity.GetDemographicFlags();
+                if (!LWS->RegisterResident(Identity.GetEntityId(), MoveTemp(Resident))) {
+                    LWS->TryRetireEntityIdentity(Identity.GetEntityId());
                 }
             }
 
@@ -215,13 +215,8 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                 }
 
                 FMythicHumanoidPedData &Spawn = Projections.AddDefaulted_GetRef();
-                Spawn.Identity.EntityId = Id;
-                Spawn.Identity.NameSeed = Record->NameSeed;
-                Spawn.Identity.Cell = Grid->IsValidCoord(Resident->LastCell) ? Resident->LastCell : Cell;
-                Spawn.Identity.Faction = Resident->Faction;
-                Roles.Assign(Spawn.Identity, Resident->RoleTag);
-                Spawn.Identity.VisualArchetype = Resident->VisualArchetype;
-                Spawn.Identity.DemographicFlags = Resident->DemographicFlags;
+                const FMythicCellCoord CurrentCell = Grid->IsValidCoord(Resident->LastCell) ? Resident->LastCell : Cell;
+                Spawn.Identity = MythicPedFactory::ProjectResident(*Record, *Resident, CurrentCell, Roles.Kind);
                 Spawn.Schedule.HomeCell = Resident->HomeCell;
                 Spawn.Schedule.WorkCell = Resident->WorkCell;
                 if (const FMythicSpawnPoint *Point = PickPointForCell(
@@ -250,7 +245,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
         const auto Significance = Chunk.GetFragmentView<FMythicSignificanceFragment>();
         for (int32 Index = 0; Index < Identities.Num() && RemovalBudget > 0; ++Index) {
             const FMythicIdentityFragment &Identity = Identities[Index];
-            const FMythicEntityId &Id = Identity.EntityId;
+            const FMythicEntityId &Id = Identity.GetEntityId();
             if (PersistentRegistry->FindResident(Id) || Significance[Index].Tier != EMythicSignificanceTier::Tier0_Ambient) {
                 continue;
             }

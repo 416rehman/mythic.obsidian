@@ -197,7 +197,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 const auto &Identity = Identities[i];
                 const bool bLivestock = bCreatureChunk && Creatures.IsValidIndex(i) && Creatures[i].IsDomestic();
                 const bool bLocalLivestock = bLivestock && Identity.bHasSpawnOverride && CreatureRegistry
-                    && CreatureRegistry->ContainsEntityIdentity(Identity.EntityId)
+                    && CreatureRegistry->ContainsEntityIdentity(Identity.GetEntityId())
                     && SpeciesHasBodyClass[Creatures[i].SpeciesId]
                     && IsInPreparationRange(Identity.SpawnOverridePos, Observers, 0.0f);
                 const FVector Home = Identity.bHasSpawnOverride ? Identity.SpawnOverridePos : Grid->CellToWorld(Identity.Cell);
@@ -223,7 +223,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
 
         auto CountDomesticLivestock = [&](const FMythicIdentityFragment &Identity, const FMythicCreatureFragment &Creature) {
             if (Creature.IsDomestic() && Identity.bHasSpawnOverride && CreatureRegistry
-                && CreatureRegistry->ContainsEntityIdentity(Identity.EntityId)
+                && CreatureRegistry->ContainsEntityIdentity(Identity.GetEntityId())
                 && SpeciesHasBodyClass[Creature.SpeciesId]
                 && IsInPreparationRange(Identity.SpawnOverridePos, Observers, 0.0f)) {
                 ++LocalLivestockDemand;
@@ -254,7 +254,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
 
         const int32 MaxCognitiveActors = Limits.Minds;
         const int32 MaxEmbodiedActors = Limits.Modular;
-        const bool bHumanoidClassConfigured = !Policy.EmbodiedNPCClass.IsNull();
+        const bool bHumanoidClassConfigured = LWS->GetRoleBodyClass() != nullptr;
         const int32 MaxCreatureActors = Limits.Species;
         const int32 LivestockReserve = FMythicCreatureBodyBudget::ComputeLivestockReserve(
             MaxCreatureActors, LocalLivestockDemand, LocalLivestockAnchors.Num());
@@ -317,20 +317,20 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 }
             }
             if (bMayHydrate || bMayRequestBody) {
-                const bool bSlot = Decisions && Decisions->GetEngagements().Holds(Identity.EntityId);
-                OutPromotions.Add({Entity, Identity.EntityId, {Distance, Viewer, bSlot}, bMayHydrate,
+                const bool bSlot = Decisions && Decisions->GetEngagements().Holds(Identity.GetEntityId());
+                OutPromotions.Add({Entity, Identity.GetEntityId(), {Distance, Viewer, bSlot}, bMayHydrate,
                     bBodyDemand && !bBodyRequested, bSpatialDemand, bChunkIsCreature, bDebugPed,
                     bLivestock, bLocalLivestock});
             }
             else if (Sig.Tier == EMythicSignificanceTier::Tier1_Reactive
                 && QualifiesForDemotion(Score, DemotionThreshold, Hysteresis)
                 && !bBodyRequested && !bDespawnRequested) {
-                OutDemotions.Add({Entity, Identity.EntityId, Viewer, Score, bChunkIsCreature, bDebugPed, bLivestock, bLocalLivestock, false});
+                OutDemotions.Add({Entity, Identity.GetEntityId(), Viewer, Score, bChunkIsCreature, bDebugPed, bLivestock, bLocalLivestock, false});
             }
             else if (Sig.Tier == EMythicSignificanceTier::Tier2_Cognitive
                 && QualifiesForDemotion(Score, DemotionThreshold, Hysteresis)
                 && !bDespawnRequested && !(BodySnap && BodySnap->bActiveBodyUse)) {
-                OutDemotions.Add({Entity, Identity.EntityId, Viewer, Score, bChunkIsCreature, bDebugPed, bLivestock, bLocalLivestock, true});
+                OutDemotions.Add({Entity, Identity.GetEntityId(), Viewer, Score, bChunkIsCreature, bDebugPed, bLivestock, bLocalLivestock, true});
             }
 #if WITH_GAMEPLAY_DEBUGGER
             else if (Decision && Decision->History && Sig.Tier == EMythicSignificanceTier::Tier2_Cognitive) {
@@ -400,7 +400,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 const auto Creatures = ChunkContext.GetFragmentView<FMythicCreatureFragment>();
                 for (int32 i = 0; i < NumEntities; ++i) {
                     FMythicSignificanceFragment &Sig = SignificanceView[i];
-                    FMythicWatchedDecision Decision(FMythicLivingWorldDecisionHistory::Find(*World, Identities[i].EntityId),
+                    FMythicWatchedDecision Decision(FMythicLivingWorldDecisionHistory::Find(*World, Identities[i].GetEntityId()),
                         FMythicWatchedDecision::ESystem::Significance, Sig, TEXT("Evaluated tier and body demand"));
                     const FMythicCreatureFragment *Creature = Creatures.IsValidIndex(i) ? &Creatures[i] : nullptr;
                     EvaluateEntity(ChunkContext.GetEntity(i), Sig, Identities[i], Creature,
@@ -546,7 +546,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
             || EntityManager.DoesEntityHaveElement<FMythicActorSpawnRequestTag>(Entity)) continue;
         const auto *Id = EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
         auto *State = EntityManager.GetFragmentDataPtr<FMythicSignificanceFragment>(Entity);
-        if (!Id || Id->EntityId != Op.Identity || !State || State->Tier != (Op.bHydrate
+        if (!Id || Id->GetEntityId() != Op.Identity || !State || State->Tier != (Op.bHydrate
             ? EMythicSignificanceTier::Tier0_Ambient : EMythicSignificanceTier::Tier1_Reactive)) continue;
         const auto &Identity = *Id;
         auto &Sig = *State;
@@ -561,16 +561,16 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
         ++Used;
         Sig.BodyPromotionBlocker = EMythicBodyAdmissionBlocker::None;
 #if WITH_GAMEPLAY_DEBUGGER
-        FMythicWatchedDecision Decision(bHasWatches ? FMythicLivingWorldDecisionHistory::Find(*World, Identity.EntityId) : nullptr,
+        FMythicWatchedDecision Decision(bHasWatches ? FMythicLivingWorldDecisionHistory::Find(*World, Identity.GetEntityId()) : nullptr,
             FMythicWatchedDecision::ESystem::Significance, Sig, TEXT("Admitted ranked promotion"));
 #endif
         if (Op.bHydrate) {
             if (!Op.bSpecies) {
                 UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase();
                 FMythicFactionData FData;
-                const bool bHasFaction = FactionDB && Identity.Faction.IsValid() && FactionDB->GetFaction(Identity.Faction, FData);
+                const bool bHasFaction = FactionDB && Identity.GetFaction().IsValid() && FactionDB->GetFaction(Identity.GetFaction(), FData);
                 const FMythicPersonalityFragment GenPersonality = (bHasFaction || Op.bDebug)
-                    ? FMythicNPCGenerator::GeneratePersonality(Identity.NameSeed, FData.Ideology, Identity.RoleTag)
+                    ? FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(), FData.Ideology, LWS->GetRoleCatalog().Find(Identity.GetRoleTag()))
                     : FMythicPersonalityFragment();
 
                 Context.Defer().PushCommand<FMassCommandAddFragmentInstances<
@@ -583,8 +583,8 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
 
                 if (bHasFaction && !Op.bDebug) {
                     LWS->ReportLeaderCandidate(
-                        Identity.Faction,
-                        Identity.EntityId,
+                        Identity.GetFaction(),
+                        Identity.GetEntityId(),
                         Sig.Score);
                 }
             } else {

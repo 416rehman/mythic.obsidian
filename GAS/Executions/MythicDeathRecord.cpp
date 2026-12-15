@@ -138,9 +138,9 @@ void FMythicDeathRecord::FindVictim(UMythicLifeComponent &Life, AActor &Owner, c
             const FMassEntityView View(Mass->GetEntityManager(), Entity);
             bAffectsFaction = !View.HasTag<FMythicDebugPedTag>();
             if (const auto *Id = View.GetFragmentDataPtr<FMythicIdentityFragment>()) {
-                VictimId = Id->EntityId;
-                if (Id->Faction.IsValid()) VictimFaction = Id->Faction;
-                if (Id->RoleTag.IsValid()) VictimRole = Id->RoleTag;
+                VictimId = Id->GetEntityId();
+                if (Id->GetFaction().IsValid()) VictimFaction = Id->GetFaction();
+                if (Id->GetRoleTag().IsValid()) VictimRole = Id->GetRoleTag();
             }
         }
     }

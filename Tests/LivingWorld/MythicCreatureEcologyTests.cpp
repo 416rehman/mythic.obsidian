@@ -122,10 +122,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicKindRelationsTest, "Mythic.LivingWorld.R
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicKindRelationsTest::RunTest(const FString &) {
-    const auto &Pop = UMythicPopulationSettings::Get();
     using namespace MythicPedFactory;
-    const auto Catalog = CompileSpawnCatalog(Pop.CreatureSpeciesTable.LoadSynchronous(),
-        Pop.CreaturePresentationTable.LoadSynchronous(), EAudit::References);
+    const auto Catalog = LoadKinds(EAudit::References);
     AddInfo(Catalog.Report());
     for (const auto &Error : Catalog.Errors) AddError(Error);
     if (!Catalog.Errors.IsEmpty()) return false;

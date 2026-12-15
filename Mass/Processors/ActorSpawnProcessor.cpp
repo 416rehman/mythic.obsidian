@@ -141,10 +141,6 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
     }
 
     const auto& PopulationPolicy = UMythicPopulationSettings::Get();
-    if (!bClassesResolved) {
-        bClassesResolved = true;
-        HumanoidClass = PopulationPolicy.EmbodiedNPCClass.LoadSynchronous();
-    }
 
     const UMythicPartySubsystem* Party = World->GetSubsystem<UMythicPartySubsystem>();
     const auto& Observers = FMythicMassViewers::Read(*World);
@@ -155,7 +151,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
     const bool bHasWatches = FMythicLivingWorldDecisionHistory::HasWatches(*World);
     const auto FindWatch = [&](FMassEntityHandle Entity) -> TSharedPtr<FMythicLivingWorldDecisionHistory> {
         const auto* Identity = bHasWatches ? EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity) : nullptr;
-        return Identity ? FMythicLivingWorldDecisionHistory::Find(*World, Identity->EntityId) : nullptr;
+        return Identity ? FMythicLivingWorldDecisionHistory::Find(*World, Identity->GetEntityId()) : nullptr;
     };
 #endif
     const auto ReleaseBody = [&](FMassEntityHandle Entity, AMythicNPCCharacter* Actor) {
@@ -236,7 +232,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         if (bDead) {
             int32& Remaining = EntityManager.DoesEntityHaveElement<FMythicCreatureTag>(Entity) ? RemainingCreatures : RemainingPeople;
             if (Remaining <= 0 || PendingBodies.Contains(Entity) || (Party && Party->IsCompanionEntity(Entity))
-                || LivingWorld->TryRetireEntityIdentity(Identity->EntityId) != EMythicEntityRetirementResult::Tombstoned
+                || LivingWorld->TryRetireEntityIdentity(Identity->GetEntityId()) != EMythicEntityRetirementResult::Tombstoned
                 || !LivingWorld->ReleaseEmbodiedActor(Entity, Actor)) {
                 continue;
             }
@@ -251,7 +247,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         }
 
         if (Retirement) {
-            const EMythicEntityRetirementResult Result = Identity ? LivingWorld->TryRetireEntityIdentity(Identity->EntityId)
+            const EMythicEntityRetirementResult Result = Identity ? LivingWorld->TryRetireEntityIdentity(Identity->GetEntityId())
                 : EMythicEntityRetirementResult::RejectedInvalid;
             if (Result != EMythicEntityRetirementResult::RetainedByDurableReference) {
                 if (Actor) {
@@ -290,11 +286,11 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             const FMythicIdentityFragment& Identity = Identities[Index];
             FMythicSignificanceFragment& Sig = Significance[Index];
 #if WITH_GAMEPLAY_DEBUGGER
-            FMythicWatchedDecision Decision(bHasWatches ? FMythicLivingWorldDecisionHistory::Find(*World, Identity.EntityId) : nullptr,
+            FMythicWatchedDecision Decision(bHasWatches ? FMythicLivingWorldDecisionHistory::Find(*World, Identity.GetEntityId()) : nullptr,
                 FMythicWatchedDecision::ESystem::Admission, Sig, TEXT("Checked pending spawn request"));
 #endif
             Sig.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::None;
-            const bool bKnown = Registry->ContainsEntityIdentity(Identity.EntityId);
+            const bool bKnown = Registry->ContainsEntityIdentity(Identity.GetEntityId());
             if (!bKnown || LivingWorld->FindEmbodiedActor(Entity) || bReleasing) {
 #if WITH_GAMEPLAY_DEBUGGER
                 if (Decision.History) {
@@ -310,7 +306,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
 
             UClass* Class = bCreature
                 ? LivingWorld->FindCreatureEmbodimentClass(Creatures.IsValidIndex(Index) ? Creatures[Index].SpeciesId : 0)
-                : HumanoidClass.Get();
+                : LivingWorld->GetRoleBodyClass();
             if (!Class || (bDebugPed && !Identity.bHasSpawnOverride)) {
                 Sig.BodyAdmissionStage = bCreature && !Class ? EMythicBodyAdmissionStage::NoSpeciesBody
                                                               : EMythicBodyAdmissionStage::InvalidBody;
@@ -325,7 +321,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             const bool bLivestock = LivestockRadius > 0.0f && Identity.bHasSpawnOverride;
             FTransform Resting;
             const bool bHasResting = !bDebugPed && !bCreature && HumanoidInterest &&
-                HumanoidInterest->GetRestingPlacement(Entity, Identity.EntityId, Identity.Cell, Resting);
+                HumanoidInterest->GetRestingPlacement(Entity, Identity.GetEntityId(), Identity.Cell, Resting);
             const bool bUseAnchor = bLivestock || bDebugPed || (!bCreature && Identity.bHasSpawnOverride &&
                 Grid->WorldToCell(Identity.SpawnOverridePos) == Identity.Cell);
             const FVector Home = bHasResting ? Resting.GetLocation() :
@@ -351,7 +347,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                     PendingLivestockAnchors.Add(Home);
                 }
             }
-            const bool bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity.EntityId);
+            const bool bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity.GetEntityId());
             Requests.Add({Entity, Identity, Class, bCreature, bDebugPed, bHasPendingBody, LivestockRadius, {Nearest, Viewer, bEngaged}});
         }
     });
@@ -405,7 +401,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             if (!bCreature) {
                 ++ActiveHumanoids;
                 if (bHasNearHumanoidRequest && Identities.IsValidIndex(Index) && !bReleasing) {
-                    const auto& Id = Identities[Index].EntityId;
+                    const auto& Id = Identities[Index].GetEntityId();
                     const auto* Record = Registry->FindIdentityRecord(Id);
                     if (Record && Record->Provenance == EMythicEntityIdentityProvenance::SettlementPopulation
                         && Record->Retention == EMythicEntityIdentityRetention::None
@@ -468,7 +464,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         }
         if (A.UnfilledPlaces != B.UnfilledPlaces) return A.UnfilledPlaces > B.UnfilledPlaces;
         if (A.Rank.DistanceSquared != B.Rank.DistanceSquared) return A.Rank < B.Rank;
-        return A.Identity.EntityId.GetAuthorityGuid() < B.Identity.EntityId.GetAuthorityGuid();
+        return A.Identity.GetEntityId().GetAuthorityGuid() < B.Identity.GetEntityId().GetAuthorityGuid();
     });
     CreatureCandidates.Sort([](const FCreatureBodyCandidate& A, const FCreatureBodyCandidate& B) {
         return A.ViewerDistanceSquared < B.ViewerDistanceSquared;
@@ -553,7 +549,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         const FMythicIdentityFragment& Identity = Request.Identity;
         FMythicSignificanceFragment& Significance = EntityManager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
 #if WITH_GAMEPLAY_DEBUGGER
-        FMythicWatchedDecision Decision(bHasWatches ? FMythicLivingWorldDecisionHistory::Find(*World, Identity.EntityId) : nullptr,
+        FMythicWatchedDecision Decision(bHasWatches ? FMythicLivingWorldDecisionHistory::Find(*World, Identity.GetEntityId()) : nullptr,
             FMythicWatchedDecision::ESystem::Admission, Significance, TEXT("Evaluated ranked body request"));
 #endif
         const bool bLivestock = Request.LivestockRadius > 0.0f;
@@ -588,7 +584,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
 
         UClass* Class = Request.Class;
         FMythicPlacementParams Params = MakePlacementParams(PlacementPolicy, Class);
-        Params.IdentitySeed = GetTypeHash(Identity.EntityId);
+        Params.IdentitySeed = GetTypeHash(Identity.GetEntityId());
         AMythicNPCCharacter* Actor = Pending ? Pending->Actor.Get() : nullptr;
         if (Pending && (!Actor || Pending->Cell != Identity.Cell || Now - Pending->PreparedAt >= PopulationPolicy.BodyPreparationTimeout)) {
 #if WITH_GAMEPLAY_DEBUGGER
@@ -621,7 +617,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         const bool bNeedsPreparation = !Actor;
         const auto AlreadyRendered = [&](const APlayerController& Viewer, const FVector& Center) {
             return !Request.bCreature && !Request.bDebugPed && HumanoidInterest
-                && HumanoidInterest->IsRestingRepresentationConfirmed(Entity, Identity.EntityId, Identity.Cell, Center, Viewer, Actor);
+                && HumanoidInterest->IsRestingRepresentationConfirmed(Entity, Identity.GetEntityId(), Identity.Cell, Center, Viewer, Actor);
         };
         if (bNeedsPreparation) {
             if (ValidationsRemaining <= 0 || PendingBodies.Num() >= Limits.Pending || Admission.PendingFull(OwnerIndex)
@@ -644,7 +640,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             bool bPlaced = false;
             const bool bHasRestingPlacement = !Request.bDebugPed && (Request.bCreature
                 ? World->GetSubsystem<UMythicMassWildlifeSubsystem>()->GetRestingPlacement(Entity, Identity.Cell, SpawnTransform)
-                : World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()->GetRestingPlacement(Entity, Identity.EntityId, Identity.Cell, SpawnTransform));
+                : World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()->GetRestingPlacement(Entity, Identity.GetEntityId(), Identity.Cell, SpawnTransform));
             if (bHasRestingPlacement) {
                 Params.bRequireOutdoorSpace = !bLivestock;
                 Placement = MythicPlacement::CheckPreparedSpawn(World, Params, SpawnTransform.GetLocation(), nullptr,

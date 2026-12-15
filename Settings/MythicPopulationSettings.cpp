@@ -14,9 +14,6 @@ void UMythicPopulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Ou
     auto AddIfSet = [&OutPaths](const FSoftObjectPath &Path) {
         if (Path.IsValid()) OutPaths.Add(Path);
     };
-    AddIfSet(CreatureSpeciesTable.ToSoftObjectPath());
-    AddIfSet(CreaturePresentationTable.ToSoftObjectPath());
-    AddIfSet(EmbodiedNPCClass.ToSoftObjectPath());
     AddIfSet(DefaultMountClass.ToSoftObjectPath());
     for (const auto& Pair : NpcTemplates) AddIfSet(Pair.Value.ToSoftObjectPath());
 }
@@ -26,10 +23,7 @@ void UMythicPopulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Ou
 
 EDataValidationResult UMythicPopulationSettings::IsDataValid(FDataValidationContext &Context) const {
     EDataValidationResult Result = Super::IsDataValid(Context);
-    const auto Catalog = MythicPedFactory::CompileSpawnCatalog(
-        CreatureSpeciesTable.LoadSynchronous(),
-        CreaturePresentationTable.LoadSynchronous(),
-        MythicPedFactory::EAudit::LoadAssets);
+    const auto Catalog = MythicPedFactory::LoadKinds(MythicPedFactory::EAudit::LoadAssets);
     Context.AddMessage(EMessageSeverity::Info, FText::FromString(Catalog.Report()));
     for (const auto &Error : Catalog.Errors) Context.AddError(FText::FromString(Error));
     if (!Catalog.Errors.IsEmpty()) Result = EDataValidationResult::Invalid;

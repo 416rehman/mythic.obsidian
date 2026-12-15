@@ -1,3 +1,4 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -132,7 +133,7 @@ bool FMythicPersistentResidentRoundTripTest::RunTest(const FString &Parameters) 
 
     FMythicResidentRecord Resident;
     Resident.Faction.Index = 0;
-    Resident.RoleTag = TAG_NPC_ROLE_GUARD;
+    Resident.RoleTag = MythicTestIdentity::GuardRole();
     Resident.HomeCell = FMythicCellCoord(9, 4);
     Resident.WorkCell = FMythicCellCoord(10, 4);
     Resident.LastCell = Resident.WorkCell;

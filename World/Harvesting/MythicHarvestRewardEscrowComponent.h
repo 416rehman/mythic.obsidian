@@ -49,7 +49,8 @@ class MYTHIC_API UMythicHarvestRewardEscrowComponent final
 public:
     UMythicHarvestRewardEscrowComponent();
 
-    bool ReserveDeathStake(const FTransform &Site);
+    bool ReserveDeathStake(const FTransform &Site, FMythicEntityId *Receipt = nullptr);
+    void MoveDeathStake(const FMythicEntityId &Receipt, const FVector &Location);
     bool TryRecoverStake(AMythicPlayerGravestone &Stone, AMythicPlayerController &Opener);
     void SetStakesOnline(bool bOnline);
     bool HasPendingStakes() const { return !Stakes.IsEmpty(); }

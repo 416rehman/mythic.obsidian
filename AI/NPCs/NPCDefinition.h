@@ -11,11 +11,17 @@ class UFamilyDefinition;
 class AMythicNPCCharacter;
 class UMythicEntityIdentityDefinition;
 UCLASS(Blueprintable, BlueprintType)
-class MYTHIC_API UNPCDefinition : public UDataAsset {
+class MYTHIC_API UNPCDefinition : public UPrimaryDataAsset {
     GENERATED_BODY()
 
 public:
-    // When the NPC is spawned, this ID is used to track them throughout the game's systems
+    static const FPrimaryAssetType PrimaryAssetType;
+    virtual FPrimaryAssetId GetPrimaryAssetId() const override;
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
+
+    /** Stable identity for a named character. A repeatable request creates a fresh entity for each cast. */
     UPROPERTY(BlueprintReadOnly, Category = "Basic")
     FGuid NPCId = FGuid::NewGuid();
 
@@ -23,9 +29,13 @@ public:
     UPROPERTY(EditAnywhere, Category = "Basic")
     FString Name;
 
-    // NPC Type
+    /** Unique key for this cast. The Director can request an exact match or any member of a parent tag. */
     UPROPERTY(EditAnywhere, Category = "Basic", meta=(Categories = "NPC.Type"))
     FGameplayTag NPCType;
+
+    /** Role that supplies combat limits, personality and possessions when this named NPC enters the world. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity", meta = (Categories = "NPC.Role"))
+    FGameplayTag Role;
 
     /**
      * Explicit public cover/role identity used by contextual presentation. This is independent of NPCType and true

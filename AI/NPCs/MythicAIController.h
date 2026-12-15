@@ -16,7 +16,6 @@ class UAIPerceptionComponent;
 class UAISenseConfig_Damage;
 class UAISenseConfig_Sight;
 struct FActorPerceptionInfo;
-class UMythicActivityCatalog;
 class UMythicClockSubsystem;
 
 enum class EMythicArmedResponse : uint8 {
@@ -186,12 +185,6 @@ protected:
     // Radius (cm) within which a context activity's nearby-merchant gate searches. Designer-tunable.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic AI|Idle", meta = (ClampMin = "0.0"))
     float MerchantScanRadius = 1500.0f;
-
-    TWeakObjectPtr<UMythicActivityCatalog> CachedActivityCatalog;
-
-    TArray<FMythicActivityDef> DefaultActivities;
-
-    bool bActivitySourceResolved = false;
 
     float CompanionFollowInterval = 0.3f;
     bool bCompanionFollowActive = false;

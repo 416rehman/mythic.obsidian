@@ -13,7 +13,6 @@
 #include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "World/Entity/IMythicPresentableEntity.h"
 #include "AI/NPCs/MythicSocialVerbs.h"
-#include "World/LivingWorld/Appearance/AppearanceTypes.h"
 #include "AI/MonsterAffixes/MonsterAffixGranter.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "MythicNPCCharacter.generated.h"
@@ -45,11 +44,11 @@ class UMythicLivingWorldSubsystem;
 
 struct FMythicEmbodimentRole {
     FMythicEmbodimentRole(UMythicLivingWorldSubsystem &Living, const FMassEntityView &Entity,
-                          const FMythicIdentityFragment &Identity);
+                          const FMythicIdentityFragment &Identity, int32 InCombatLevel);
 
     UMythicLivingWorldSubsystem &LivingWorld;
+    int32 CombatLevel;
     bool bDebugHumanoid;
-    bool bAmbient;
     bool bGeneratedPerson;
     bool bUnarmedCivilian;
     bool bConditionOnly = false;
@@ -174,32 +173,10 @@ protected:
     double LastSocialReactionTime = 0.0;
     bool bHasSocialReaction = false;
 
-public:
-    // The fully-resolved, replicated per-NPC look (which modular part fills each slot, skin/hair tone, faction tint).
-    // Resolved server-side ONCE per embodiment from the stable Identity seed (ApplyAppearanceFromIdentity) and replicated
-    // to clients via OnRep_Appearance → OnApplyAppearance. Clients NEVER re-resolve — they receive this descriptor — so
-    // the look is byte-identical on every machine and stable across pool reuse / re-embody / save-load (Step 1 guarantee).
-    // BlueprintReadOnly so an art Blueprint can read it from OnApplyAppearance to drive the skeletal-mesh merge.
-    UPROPERTY(ReplicatedUsing = OnRep_Appearance, BlueprintReadOnly, Category = "Mythic NPC | Appearance")
-    FMythicAppearance Appearance;
-
 protected:
-    UFUNCTION()
-    void OnRep_Appearance();
-
-    // Fired (via OnRep_Appearance on clients, and directly on server/listen-host) when this NPC's resolved look is ready,
-    // so the Blueprint/art can build the modular skeletal-mesh merge + apply the part indices, skin/hair tones, and the
-    // faction tint. Editor/art handoff (mirrors OnNpcBark / OnPerformActivity) — NO mesh or skeletal-merge invented in
-    // C++ (that stays BP/art, keeping the C++ module free of an art dependency). If unbound, the descriptor is still
-    // resolved + replicated but plays no visible wardrobe (honest art boundary).
-    UFUNCTION(BlueprintImplementableEvent, Category = "Mythic NPC | Appearance")
-    void OnApplyAppearance(const FMythicAppearance &Desc);
-
-    virtual void ApplyAppearanceFromIdentity(const FMythicIdentityFragment &Id);
     virtual bool UsesAmbientAppearance() const { return bUseAmbientAppearance; }
     virtual FGameplayTag GetKindTag() const;
 
-protected:
     // Fired (via FireReaction, from the PC's ClientReceiveSocialReaction — which also runs locally on a listen-host)
     // with the NPC's reaction to a social verb, so the Blueprint can play the matching face/anim/bark UI. Editor
     // handoff (mirrors OnNpcBark) — no dedicated reaction widget invented in C++. If unbound, the reaction is still
@@ -370,7 +347,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Combat | Scaling", meta = (ClampMin = "0.0"))
     float PerExtraMemberDamage = 0.10f;
 
-    void ApplyCombatScaling(bool bPreserveHealthRatio = true);
+    void ApplyCombatScaling(bool bPreserveHealthRatio);
 
     float BaseXPReward = 0.0f;
     bool bBaseXPRewardCaptured = false;
@@ -514,12 +491,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic NPC | Data")
     const FMythicNPCData GetNPCData() const;
 
-    /**
-     * Write the combat level and re-apply the scaling effect with it. Every spawn path that does not run
-     * through OnSpawnedFromPool (Mass embodiment, creatures, designer spawns) stamps through this one door,
-     * so the level a fight carries can never depend on which system placed the entity.
-     */
-    void StampCombatLevel(int32 Level);
+    void RefreshCombatScaling();
 
     // Authority-only combat-domain query. UI consumes public/owner-sanitized DTOs instead of this raw actor pointer.
     AActor *GetEngagedTarget() const { return EngagedTarget; }
@@ -590,7 +562,7 @@ public:
         return Handle != AttackAbilityHandle || (bCombatInitialized && HasStrikeSlot(EngagedTarget));
     }
 
-    virtual void InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole);
+    virtual void InitializeEmbodiment(const FMassEntityView &Entity, const FMythicEmbodimentRole &InRole);
 
     AMythicNPCCharacter(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
 
@@ -630,7 +602,6 @@ private:
     EPresentationLifecycle PresentationLifecycle = EPresentationLifecycle::AwaitingDirectFallback;
 
     bool bMassEmbodimentSpawn = false;
-    bool bAmbientMassController = false;
     double LastLandedTime = -1.;
 
     /** Use the fitted Polyart catalog on generated Mass bodies. Disable for an authored class with its own rig and mesh. */

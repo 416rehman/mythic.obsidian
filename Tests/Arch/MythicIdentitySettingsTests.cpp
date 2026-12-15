@@ -1,4 +1,6 @@
 #include "Misc/AutomationTest.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -74,16 +76,16 @@ bool FMythicIdentityGenerationTest::RunTest(const FString &) {
         const auto &Culture = Settings.NameCultures[Index];
         for (int32 Start = 0; Start < Culture.Starts.Num(); ++Start) {
             auto &Person = Generated.AddDefaulted_GetRef();
-            Person.Faction.Index = static_cast<uint8>(Index);
+            MythicTestIdentity::Edit(Person).Faction.Index = static_cast<uint8>(Index);
             const uint32 Seed = static_cast<uint32>(Start);
             if (!TestTrue(TEXT("server generation gives each NPC a distinct id"),
-                FMythicNPCGenerator::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::SettlementPopulation,
+                MythicPedFactory::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::SettlementPopulation,
                     Person, true, Seed) && Registry->GetIdentityCount() == Generated.Num())) return false;
-            const FString Name = FMythicNPCGenerator::ReconstructNameFromHash(Person.NameSeed, Person.Faction.Index).ToString();
+            const FString Name = FMythicNPCGenerator::ReconstructNameFromHash(Person.GetNameSeed(), Person.GetFaction().Index).ToString();
             const uint32 Ending = FMythicNPCGenerator::HashStep(Seed) % Culture.Ends.Num();
-            TestTrue(*Culture.Label.ToString(), Person.NameSeed == Seed && Name.StartsWith(Culture.Starts[Start])
-                && Name.EndsWith(Culture.Ends[Ending]) && Person.VisualArchetype < Settings.VisualArchetypeCount
-                && (Person.DemographicFlags >> 5) < Settings.CivilianAgeBounds.Num());
+            TestTrue(*Culture.Label.ToString(), Person.GetNameSeed() == Seed && Name.StartsWith(Culture.Starts[Start])
+                && Name.EndsWith(Culture.Ends[Ending]) && Person.GetVisualArchetype() < Settings.VisualArchetypeCount
+                && (Person.GetDemographicFlags() >> 5) < Settings.CivilianAgeBounds.Num());
             const uint8 ServiceAge = FMythicNPCGenerator::GenerateDemographicFlags(Seed, false) >> 5;
             TestTrue(TEXT("service generation excludes children"), ServiceAge > 0 && ServiceAge < Settings.ServiceAgeBounds.Num());
         }
@@ -97,13 +99,13 @@ bool FMythicIdentityGenerationTest::RunTest(const FString &) {
     Restored->Serialize(Reader);
     if (!TestFalse(TEXT("generated roster restores"), Reader.IsError())) return false;
     for (const auto &Person : Generated) {
-        const auto *Record = Restored->FindIdentityRecord(Person.EntityId);
+        const auto *Record = Restored->FindIdentityRecord(Person.GetEntityId());
         if (!TestNotNull(TEXT("each identity survived save and load"), Record)) return false;
         TestTrue(TEXT("reload reconstructs the same name, age and variant"),
-            FMythicNPCGenerator::ReconstructNameFromHash(Record->NameSeed, Person.Faction.Index)
-                == FMythicNPCGenerator::ReconstructNameFromHash(Person.NameSeed, Person.Faction.Index)
-            && FMythicNPCGenerator::GenerateDemographicFlags(Record->NameSeed, true) == Person.DemographicFlags
-            && FMythicNPCGenerator::GenerateVisualArchetype(Record->NameSeed) == Person.VisualArchetype);
+            FMythicNPCGenerator::ReconstructNameFromHash(Record->NameSeed, Person.GetFaction().Index)
+                == FMythicNPCGenerator::ReconstructNameFromHash(Person.GetNameSeed(), Person.GetFaction().Index)
+            && FMythicNPCGenerator::GenerateDemographicFlags(Record->NameSeed, true) == Person.GetDemographicFlags()
+            && FMythicNPCGenerator::GenerateVisualArchetype(Record->NameSeed) == Person.GetVisualArchetype());
     }
     return true;
 }

@@ -11,6 +11,7 @@
 #include "MythicRegistryInterface.h"
 #include "Itemization/Inventory/InventorySlotDefinition.h"
 #include "GAS/Cues/MythicAbilityPoseRemnant.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "MythicCharacter.generated.h"
 
 class AMythicCharacter;
@@ -51,6 +52,8 @@ struct FMythicSpawnGrounding {
 /** Only allocated while a player is waiting for streamed collision. */
 struct FMythicArrivalProgress {
     TWeakObjectPtr<APlayerController> Owner;
+    TWeakObjectPtr<APawn> PreviousBody;
+    FMythicArrivalBounds Bounds;
     FVector Origin = FVector::ZeroVector;
     EMythicArrivalProbe OwnerReport = EMythicArrivalProbe::NoReport;
     EMythicArrivalProbe Stage = EMythicArrivalProbe::NoReport;
@@ -112,6 +115,8 @@ public:
 
     // Server only, once per landing. Runes hear the attempted amount even when immunity blocked it.
     FOnMythicFallDamageResolved OnFallDamageResolved;
+
+    void SetArrivalBounds(const FMythicArrivalBounds &Bounds, APawn *PreviousBody = nullptr);
 
     bool GetPendingSpawnGroundingAnchor(FVector &OutAnchor) const;
 

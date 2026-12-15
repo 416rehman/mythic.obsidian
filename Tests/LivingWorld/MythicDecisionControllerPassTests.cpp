@@ -1,3 +1,4 @@
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -37,8 +38,8 @@ bool FMythicUnifiedDecisionSchedulerTest::RunTest(const FString&) {
 
     auto *BrainSub = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     auto *Simulation = World->GetSubsystem<UMassSimulationSubsystem>();
-    UClass *BodyClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
-    if (!TestNotNull(TEXT("CognitiveBrainSubsystem"), BrainSub) || !TestNotNull(TEXT("EmbodiedNPCClass"), BodyClass)) {
+    UClass *BodyClass = MythicPedFactory::GetKinds().LoadRoleBody();
+    if (!TestNotNull(TEXT("CognitiveBrainSubsystem"), BrainSub) || !TestNotNull(TEXT("Role kind body"), BodyClass)) {
         return false;
     }
     TestTrue(TEXT("MassSimulation started and unpaused"), Simulation && Simulation->IsSimulationStarted() && !Simulation->IsSimulationPaused());
@@ -126,8 +127,8 @@ bool FMythicScanNearbyMerchantTest::RunTest(const FString&) {
     }
     World->InitializeActorsForPlay(FURL());
 
-    UClass *BodyClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
-    if (!TestNotNull(TEXT("EmbodiedNPCClass"), BodyClass)) {
+    UClass *BodyClass = MythicPedFactory::GetKinds().LoadRoleBody();
+    if (!TestNotNull(TEXT("Role kind body"), BodyClass)) {
         return false;
     }
 

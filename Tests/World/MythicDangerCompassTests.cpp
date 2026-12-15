@@ -12,13 +12,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicDangerCompassTest::RunTest(const FString& Parameters) {
     TestEqual(TEXT("Safe tier adds 0 members"),
-              MythicEncounterDefaults::DangerScaledEntityCount(3, EMythicDangerTier::Safe), 3);
+              MythicEncounters::DangerScaledEntityCount(3, EMythicDangerTier::Safe), 3);
     TestEqual(TEXT("Extreme tier adds 4 members"),
-              MythicEncounterDefaults::DangerScaledEntityCount(3, EMythicDangerTier::Extreme), 7);
+              MythicEncounters::DangerScaledEntityCount(3, EMythicDangerTier::Extreme), 7);
     TestEqual(TEXT("Danger bump clamps to MaxEntityCount"),
-              MythicEncounterDefaults::DangerScaledEntityCount(19, EMythicDangerTier::Extreme, 20), 20);
+              MythicEncounters::DangerScaledEntityCount(19, EMythicDangerTier::Extreme, 20), 20);
     TestEqual(TEXT("Result is never below 1"),
-              MythicEncounterDefaults::DangerScaledEntityCount(0, EMythicDangerTier::Safe), 1);
+              MythicEncounters::DangerScaledEntityCount(0, EMythicDangerTier::Safe), 1);
 
     const FVector Eye(0.0f, 0.0f, 0.0f);
     TestTrue(TEXT("Target dead ahead ~ 0 deg"),

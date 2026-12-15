@@ -338,12 +338,6 @@ void UProficiencyComponent::ReapplyRewardsForLevel(FProficiency &Proficiency, in
            *Proficiency.Definition->Name.ToString(), ReappliedCount, TargetLevel);
 }
 
-void UProficiencyComponent::BeginPlay() {
-    Super::BeginPlay();
-
-    ApplyLoadedProficiencies();
-}
-
 void UProficiencyComponent::ApplyLoadedProficiencies() {
     auto Owner = GetOwner();
     if (!Owner->HasAuthority()) {

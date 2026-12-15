@@ -30,6 +30,9 @@ struct FMythicNPCData {
     UPROPERTY(BlueprintReadOnly, Category = "NPC Data", meta = (Categories = "NPC.Type"))
     FGameplayTag NPCType;
 
+    UPROPERTY(BlueprintReadOnly, Category = "NPC Data")
+    FGameplayTag Role;
+
     /** Authored public cover identity; it is independent from private NPCType and may intentionally be empty. */
     UPROPERTY(BlueprintReadOnly, Category = "NPC Data")
     TSoftObjectPtr<UMythicEntityIdentityDefinition> PublicIdentityDefinition;
@@ -65,8 +68,7 @@ struct FMythicNPCData {
     UPROPERTY(BlueprintReadOnly)
     FGuid NPCFamilyId = FGuid();
 
-    // Combat level, stamped at spawn from the territory danger at the spawn site plus the world tier.
-    // Drives the level half of ApplyCombatScaling and, downstream, the item level of anything it drops.
+    /** The first spawn fixes this level for scaling and loot. Releasing a pooled body never rerolls it. */
     UPROPERTY(BlueprintReadOnly, Category = "NPC Data")
     int32 CombatLevel = 1;
 
@@ -95,6 +97,7 @@ struct FMythicNPCData {
         EntityId.Reset();
         NPCName.Empty();
         NPCType = FGameplayTag();
+        Role = FGameplayTag();
         PublicIdentityDefinition.Reset();
         NPCClass = nullptr;
         Faction = FGameplayTag();
@@ -118,6 +121,7 @@ struct FMythicNPCData {
         this->NPCId = NPCDef->NPCId;
         this->NPCName = NPCDef->Name;
         this->NPCType = NPCDef->NPCType;
+        Role = NPCDef->Role;
         this->PublicIdentityDefinition = NPCDef->PublicIdentityDefinition;
         this->NPCClass = NPCDef->NPCClass;
         this->Faction = NPCDef->Faction;

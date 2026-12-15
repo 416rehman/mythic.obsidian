@@ -230,7 +230,7 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
                 if (BestVentChannel == EnforceVent) {
                     FDeferredPressureBoost Boost;
                     Boost.Cell = Identity.Cell;
-                    Boost.Faction = Identity.Faction;
+                    Boost.Faction = Identity.GetFaction();
                     Boost.PressureChannel = InjusticeIdx;
                     Boost.Amount = MaxPressure * PressureTuning.GuardAssistShare;
                     Boost.Radius = FMath::RoundToInt(GuardAssistRadius);
@@ -299,7 +299,7 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
                     if (Dist > Boost.Radius) {
                         continue;
                     }
-                    if (Boost.Faction.IsValid() && Identity.Faction.Index != Boost.Faction.Index) {
+                    if (Boost.Faction.IsValid() && Identity.GetFaction().Index != Boost.Faction.Index) {
                         continue;
                     }
                     PsychoView[i].Pressure[Boost.PressureChannel] += Boost.Amount;

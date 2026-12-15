@@ -181,8 +181,8 @@ FText UMythicWorldChronicleSubsystem::FormatEvent(const FMythicWorldEvent &Event
     FString SubjectName;
     if ((Event.CategoryFlags & EMythicEventCategory::Death) != 0
         && Event.VictimEntityId.IsValid() && Event.VictimNameSeed) {
-        SubjectName = FMythicNPCGenerator::ReconstructNameFromHash(
-            Event.VictimNameSeed, Event.PrimaryFaction.Index).ToString();
+        SubjectName = FMythicNPCGenerator::ResolveName(LWS ? LWS->GetPersistentNPCRegistry() : nullptr,
+            Event.VictimEntityId, Event.VictimNameSeed, Event.PrimaryFaction);
     }
 
     auto FactionName = [LWS](const FMythicFactionId &Id) -> FString {

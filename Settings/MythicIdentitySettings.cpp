@@ -63,10 +63,21 @@ bool UMythicIdentitySettings::HasValidGeneration() const {
     return true;
 }
 
+bool FMythicPlayerPlacementPolicy::IsValid() const {
+    if (!Join.IsValid() || !Rise.IsValid() || Samples < 1 || Samples > 64
+        || !FMath::IsFinite(ThreatRadius) || ThreatRadius <= 0.f
+        || !FMath::IsFinite(RouteRadius) || RouteRadius <= 0.f
+        || (Route > 0.f && RouteTags.IsEmpty()) || RouteTags.Contains(NAME_None)) return false;
+    for (float Weight : {Danger, Awareness, HostileLand, Cover, Route, Refuge, Party}) {
+        if (!FMath::IsFinite(Weight) || Weight < 0.f) return false;
+    }
+    return true;
+}
+
 bool UMythicIdentitySettings::HasValidPlacement() const {
     const auto Positive = [](float V) { return FMath::IsFinite(V) && V > 0.f; };
     const auto Nonnegative = [](float V) { return FMath::IsFinite(V) && V >= 0.f; };
-    return Nonnegative(SpawnScatterRadius) && Nonnegative(LocalScatterRadius)
+    return PlayerPlacement.IsValid() && Nonnegative(SpawnScatterRadius) && Nonnegative(LocalScatterRadius)
         && Nonnegative(MaxScatterCells) && SpawnRetryBudget > 0 && Positive(SpawnDeferCooldownSeconds)
         && !NavProjectionExtent.ContainsNaN() && NavProjectionExtent.GetMin() > 0.
         && Positive(PlacementCapsuleRadius) && Positive(PlacementCapsuleHalfHeight)

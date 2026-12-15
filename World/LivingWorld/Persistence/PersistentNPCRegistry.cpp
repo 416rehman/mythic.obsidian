@@ -135,6 +135,16 @@ FMythicEntityId UMythicPersistentNPCRegistry::GetOrCreateAuthoredIdentity(const 
         ? Id : FMythicEntityId();
 }
 
+bool UMythicPersistentNPCRegistry::SetOrigin(const FMythicEntityId& EntityId, const FMythicNpcOrigin& Origin) {
+    check(IsInGameThread());
+    const int32* Index = IdentityRecordIndex.Find(EntityId);
+    if (!Index || !Origin.IsSet() || !Origin.Kind.IsValid()) return false;
+    auto& Record = IdentityRecords[*Index];
+    if (Record.IsPermaDead() || Record.Origin.IsSet()) return false;
+    Record.Origin = Origin;
+    return true;
+}
+
 bool UMythicPersistentNPCRegistry::AddResident(
     const FMythicEntityId &EntityId, const FMythicResidentRecord &Resident) {
     const auto &Limits = UMythicPersistenceSettings::Get();
@@ -489,6 +499,14 @@ void SerializeIdentityTable(FArchive &Ar, uint32 &NextNameSeedSerial, uint64 &Ne
     for (FMythicPersistentEntityIdentityRecord &Record : IdentityRecords) {
         SerializeEntityId(Ar, Record.EntityId);
         Ar << Record.NameSeed;
+        Ar << Record.Origin.CombatLevel;
+        if (Record.Origin.IsSet()) {
+            Ar << Record.Origin.Kind << Record.Origin.Role << Record.Origin.Faction.Index;
+            if (!Record.Origin.Kind.IsValid()) Ar.SetError();
+        } else if (Record.Origin.CombatLevel < 0) {
+            Ar.SetError();
+        }
+        if (Ar.IsError()) return;
 
         uint8 Provenance = static_cast<uint8>(Record.Provenance);
         Ar << Provenance;

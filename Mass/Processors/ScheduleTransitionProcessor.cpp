@@ -118,7 +118,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
             || ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
 
         for (int32 i = 0; i < NumEntities; ++i) {
-            const float StaggeredHour = ComputeStaggeredHour(GameHour, IdentityView[i].NameSeed, StaggerHours);
+            const float StaggeredHour = ComputeStaggeredHour(GameHour, IdentityView[i].GetNameSeed(), StaggerHours);
             const EMythicSchedulePhase TargetPhase = GetPhaseForHour(StaggeredHour, ScheduleConfig);
             FMythicScheduleFragment &Schedule = ScheduleView[i];
             const bool bPhaseChanged = Schedule.Phase != TargetPhase;
@@ -131,7 +131,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
             if (!bPhaseChanged && Schedule.TravelOrigin == Identity.Cell && Now < Schedule.TravelArrivalTime) {
                 continue;
             }
-            const auto* Resident = Registry->FindResident(Identity.EntityId);
+            const auto* Resident = Registry->FindResident(Identity.GetEntityId());
             const auto Entity = ChunkContext.GetEntity(i);
             if (!Resident || LWS->FindEmbodiedActor(Entity)
                 || (Party && Party->IsCompanionEntity(Entity))) {
@@ -148,7 +148,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
                 Schedule.TravelArrivalTime = 0.;
                 continue;
             }
-            const float Speed = Walk.GenerateDesiredSpeed(FMassMovementStyleRef(), static_cast<int32>(Identity.NameSeed));
+            const float Speed = Walk.GenerateDesiredSpeed(FMassMovementStyleRef(), static_cast<int32>(Identity.GetNameSeed()));
             const float Distance = Grid->GetCellSize() * (Identity.Cell.X != Next.X && Identity.Cell.Y != Next.Y ? UE_SQRT_2 : 1.f);
             if (Schedule.CompleteTravelStep(Identity.Cell, Next, Now, Distance / FMath::Max(1.f, Speed))) {
                 Identity.Cell = Next;
@@ -157,7 +157,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
                 if (Census) {
                     Census->NotifyEntityMoved(Entity, Next);
                 }
-                Registry->UpdateResidentCell(Identity.EntityId, Next);
+                Registry->UpdateResidentCell(Identity.GetEntityId(), Next);
                 if (Interest) {
                     Interest->Forget(Entity);
                 }

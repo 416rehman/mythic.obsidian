@@ -1,5 +1,6 @@
 
 #include "AI/Party/PartySubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
@@ -146,19 +147,18 @@ bool UMythicPartySubsystem::AddCompanion(const FString &PlayerKey, AMythicNPCCha
     const auto &Manager = Entities->GetEntityManager();
     const auto *Identity = Manager.IsEntityValid(SourceEntity)
         ? Manager.GetFragmentDataPtr<FMythicIdentityFragment>(SourceEntity) : nullptr;
-    if (!Identity || !Identity->EntityId.IsValid() || Identity->EntityId != NPC->GetNPCDataRef().EntityId
-        || AnyPartyContainsEntityIdentity(PlayerParties, Identity->EntityId)) {
+    if (!Identity || !Identity->GetEntityId().IsValid() || Identity->GetEntityId() != NPC->GetNPCDataRef().EntityId
+        || AnyPartyContainsEntityIdentity(PlayerParties, Identity->GetEntityId())) {
         return false;
     }
 
     FMythicPartyMember NewMember;
     NewMember.SourceEntity = SourceEntity;
     NewMember.JoinTime = UMythicClockSubsystem::Now(*GetWorld());
-    NewMember.PersistedEntityId = Identity->EntityId;
-    NewMember.PersistedNameSeed = Identity->NameSeed;
-    NewMember.OriginalFaction = Identity->Faction;
-    NewMember.PersistedTrueFaction = Identity->TrueFaction;
-    NewMember.PersistedRoleTag = Identity->RoleTag;
+    NewMember.PersistedEntityId = Identity->GetEntityId();
+    NewMember.OriginalFaction = Identity->GetFaction();
+    NewMember.PersistedTrueFaction = Identity->GetTrueFaction();
+    NewMember.PersistedRoleTag = Identity->GetRoleTag();
     const auto *Schedule = Manager.GetFragmentDataPtr<FMythicScheduleFragment>(SourceEntity);
     NewMember.PersistedSpawnCell = Schedule ? Schedule->HomeCell : Identity->Cell;
     if (const auto *Brain = NPC->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
@@ -878,7 +878,6 @@ void UMythicPartySubsystem::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pendi
                 Ar << Member.CachedDisplayName;
 
                 SerializePartyEntityId(Ar, Member.PersistedEntityId);
-                Ar << Member.PersistedNameSeed;
                 Ar << Member.PersistedTrueFaction.Index;
                 Ar << Member.PersistedSpawnCell.X;
                 Ar << Member.PersistedSpawnCell.Y;
@@ -939,7 +938,6 @@ void UMythicPartySubsystem::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pendi
                     return;
                 }
                 RestoredEntityIds.Add(Member.PersistedEntityId);
-                Ar << Member.PersistedNameSeed;
                 Ar << Member.PersistedTrueFaction.Index;
                 Ar << Member.PersistedSpawnCell.X;
                 Ar << Member.PersistedSpawnCell.Y;
@@ -1091,22 +1089,16 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
     if (!MassSubsystem || !LWS) { return FMassEntityHandle(); }
 
     UMythicPersistentNPCRegistry *Registry = LWS->GetPersistentNPCRegistry();
-    if (!Registry || !Registry->ContainsEntityIdentity(Member.PersistedEntityId)
-        || Registry->IsPermaDead(Member.PersistedEntityId)) {
+    const auto* Record = Registry ? Registry->FindIdentityRecord(Member.PersistedEntityId) : nullptr;
+    if (!Record || Record->IsPermaDead()) {
         return FMassEntityHandle();
     }
 
     FMassEntityManager &EntityManager = MassSubsystem->GetMutableEntityManager();
 
     // Hydration moves the row. Keep a value for personality generation after the command buffer flush.
-    FMythicIdentityFragment Identity;
-    Identity.EntityId = Member.PersistedEntityId;
-    Identity.NameSeed = Member.PersistedNameSeed;
-    Identity.Faction = Member.OriginalFaction;
-    Identity.TrueFaction = Member.PersistedTrueFaction;
-    Identity.Cell = Member.PersistedSpawnCell;
-    LWS->GetRoleCatalog().Assign(Identity, Member.PersistedRoleTag);
-    Identity.VisualArchetype = FMythicNPCGenerator::GenerateVisualArchetype(Member.PersistedNameSeed);
+    const auto Identity = MythicPedFactory::ProjectNpc(*Record, Member.PersistedSpawnCell, LWS->GetRoleCatalog().Kind,
+        Member.PersistedRoleTag, Member.OriginalFaction, Member.PersistedTrueFaction);
 
     const auto Spawned = MythicPedFactory::CreateEntities(EntityManager, EMythicNpcTemplate::Scheduled, 1,
         [&](TConstArrayView<FMassEntityHandle> Entities) {
@@ -1138,11 +1130,11 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
 
     UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase();
     FMythicPersonalityFragment *Personality = EntityManager.GetFragmentDataPtr<FMythicPersonalityFragment>(Entity);
-    if (Personality && FactionDB && Identity.Faction.IsValid()) {
+    if (Personality && FactionDB && Identity.GetFaction().IsValid()) {
         FMythicFactionData FData;
-        if (FactionDB->GetFaction(Identity.Faction, FData)) {
+        if (FactionDB->GetFaction(Identity.GetFaction(), FData)) {
             *Personality = FMythicNPCGenerator::GeneratePersonality(
-                Identity.NameSeed, FData.Ideology, Identity.RoleTag);
+                Identity.GetNameSeed(), FData.Ideology, LWS->GetRoleCatalog().Find(Identity.GetRoleTag()));
         }
     }
 

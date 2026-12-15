@@ -1,3 +1,4 @@
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
@@ -6,6 +7,7 @@
 #include "AIController.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StateTreeComponent.h"
+#include "AI/NPCs/NPCDefinition.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Engine/World.h"
@@ -19,6 +21,7 @@
 #include "GameFramework/WorldSettings.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Serialization/MemoryReader.h"
@@ -274,8 +277,11 @@ bool FMythicPoolStartupPresentationTest::RunTest(const FString&) {
     Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto* WarmNPC = World->SpawnActor<AMythicNPCCharacter>(FVector(1000, 0, 500), FRotator::ZeroRotator, Spawn);
     auto* WarmCreature = World->SpawnActor<AMythicCreatureCharacter>(FVector(2000, 0, 500), FRotator::ZeroRotator, Spawn);
-    UClass* DirectClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
-    if (!DirectClass) DirectClass = AMythicNPCCharacter::StaticClass();
+    // The training controller owns a StateTree whose schema requires the training body.
+    const auto* Training = MythicPedFactory::GetRoles().Named.FindByPredicate([](const auto& Definition) {
+        return Definition->NPCType == MythicTestIdentity::TrainingTargetType();
+    });
+    UClass* DirectClass = Training ? (*Training)->NPCClass.Get() : nullptr;
     auto* Direct = DirectClass
         ? World->SpawnActor<AMythicNPCCharacter>(DirectClass, FVector(3000, 0, 500), FRotator::ZeroRotator, Spawn)
         : nullptr;
@@ -329,7 +335,7 @@ bool FMythicDirectEntityPresentationTest::RunTest(
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!TestTrue(TEXT("the game owns the authority registry and Mass"),
             Living && Living->CanBindIdentity(World) && Mass)) return false;
-    UClass *NPCClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
+    UClass *NPCClass = MythicPedFactory::GetKinds().LoadRoleBody();
     FActorSpawnParameters Spawn;
     Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto *NPC = NPCClass ? World->SpawnActor<AMythicNPCCharacter>(NPCClass, FTransform::Identity, Spawn) : nullptr;
@@ -354,7 +360,7 @@ bool FMythicDirectEntityPresentationTest::RunTest(
             EntityId.IsValid() && Record
             && Entity.IsSet() && Entity == NPC->GetBodyLink() && Manager.IsEntityValid(Entity)
             && Living->FindEmbodiedActor(Entity) == NPC
-            && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId == EntityId
+            && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == EntityId
             && Manager.GetFragmentDataPtr<FMythicConditionFragment>(Entity))) return false;
     TestEqual(TEXT("placed NPCs stay in the LivingWorld save domain"),
               EntityId.GetDomain(), EMythicEntityDomain::LivingWorld);

@@ -5,25 +5,7 @@
 #include "GameplayTagContainer.h"
 #include "MythicIdentitySettings.generated.h"
 
-class UMythicAppearanceLibrary;
 class UMythicTitleRegistry;
-
-USTRUCT(BlueprintType)
-struct MYTHIC_API FMythicNpcAppearanceConfig {
-    GENERATED_BODY()
-
-    /** Authored wardrobe outfit set library indexed by AMythicNPCCharacter appearance resolution by role and wealth tier. Unset falls back to code-default outfit combinations. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Appearance")
-    TSoftObjectPtr<UMythicAppearanceLibrary> AppearanceLibrary;
-
-    /** Ordered sRGB skin-tone palette deterministically indexed by NPC identity seeds. Leave empty to use built-in fallback skin tones in MythicAppearanceDefaults. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Appearance")
-    TArray<FColor> DefaultSkinTonePalette;
-
-    /** Ordered sRGB hair-tone palette deterministically indexed by NPC identity seeds. Leave empty to use built-in fallback hair tones in MythicAppearanceDefaults. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Appearance")
-    TArray<FColor> DefaultHairTonePalette;
-};
 
 USTRUCT()
 struct MYTHIC_API FMythicNameCulture {
@@ -40,6 +22,80 @@ struct MYTHIC_API FMythicNameCulture {
     /** Endings for this culture and middle syllables for the previous culture, at least one. Repeating an ending makes it more common. */
     UPROPERTY(EditAnywhere, Category = "Names")
     TArray<FString> Ends;
+};
+
+USTRUCT()
+struct MYTHIC_API FMythicArrivalBand {
+    GENERATED_BODY()
+
+    /** Minimum horizontal distance in cm, above zero. Raise it to separate the player from the anchor. */
+    UPROPERTY(EditAnywhere, Category = "Placement", meta = (ClampMin = "1", Units = "cm"))
+    float Minimum = 0.f;
+
+    /** Maximum horizontal distance in cm, above Minimum. Raise it to allow a longer walk back. */
+    UPROPERTY(EditAnywhere, Category = "Placement", meta = (ClampMin = "1", Units = "cm"))
+    float Maximum = 0.f;
+
+    bool IsValid() const { return Minimum > 0.f && Maximum > Minimum && FMath::IsFinite(Maximum); }
+};
+
+USTRUCT()
+struct MYTHIC_API FMythicPlayerPlacementPolicy {
+    GENERATED_BODY()
+
+    /** Distance from a living party member on a first visit. A shorter band brings friends together sooner. */
+    UPROPERTY(EditAnywhere, Category = "Placement")
+    FMythicArrivalBand Join;
+
+    /** Distance from the death location. Raising the minimum takes the player farther from the fight and their gold. */
+    UPROPERTY(EditAnywhere, Category = "Placement")
+    FMythicArrivalBand Rise;
+
+    /** Samples per search, 1 to 64. More samples improve the choice at the cost of extra navigation and visibility queries. */
+    UPROPERTY(EditAnywhere, Category = "Placement", meta = (ClampMin = "1", ClampMax = "64"))
+    int32 Samples = 0;
+
+    /** Radius in cm around a hostile who has acquired the player or a party member. Increase to leave more space around a fight. */
+    UPROPERTY(EditAnywhere, Category = "Placement", meta = (ClampMin = "1", Units = "cm"))
+    float ThreatRadius = 0.f;
+
+    /** Maximum offset in cm to a road or trail. Larger values draw arrivals from farther away onto paths. */
+    UPROPERTY(EditAnywhere, Category = "Placement", meta = (ClampMin = "1", Units = "cm"))
+    float RouteRadius = 0.f;
+
+    /** ZoneGraph tags that count as walkable roads or trails. Missing lanes give no route bonus. */
+    UPROPERTY(EditAnywhere, Category = "Placement")
+    TArray<FName> RouteTags;
+
+    /** Points lost per danger tier above Safe. Increase to prefer a safer part of the region. */
+    UPROPERTY(EditAnywhere, Category = "Safety", meta = (ClampMin = "0"))
+    float Danger = 0.f;
+
+    /** Maximum points lost near a hidden threat. Raise to prefer more distance. A hostile with a clear view always rules a site out. */
+    UPROPERTY(EditAnywhere, Category = "Safety", meta = (ClampMin = "0"))
+    float Awareness = 0.f;
+
+    /** Points lost on hostile land. Raise to favor neutral or friendly territory. */
+    UPROPERTY(EditAnywhere, Category = "Safety", meta = (ClampMin = "0"))
+    float HostileLand = 0.f;
+
+    /** Points gained for solid cover toward the anchor. Raise to favor arrivals behind terrain or buildings. */
+    UPROPERTY(EditAnywhere, Category = "Safety", meta = (ClampMin = "0"))
+    float Cover = 0.f;
+
+    /** Points gained for a nearby travel lane. Raise to favor access to a road over open ground. */
+    UPROPERTY(EditAnywhere, Category = "Safety", meta = (ClampMin = "0"))
+    float Route = 0.f;
+
+    /** Points gained inside a friendly settlement. Raise to favor shelter. A safe party camp has first priority. */
+    UPROPERTY(EditAnywhere, Category = "Safety", meta = (ClampMin = "0"))
+    float Refuge = 0.f;
+
+    /** Maximum points for proximity to a living ally. Raise to shorten the walk back to the party. */
+    UPROPERTY(EditAnywhere, Category = "Safety", meta = (ClampMin = "0"))
+    float Party = 0.f;
+
+    bool IsValid() const;
 };
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Identity"))
@@ -165,6 +221,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Placement")
     FName WaterCollisionProfile;
 
+    /** Server search limits and scores used for both a party arrival and a rise after death. */
+    UPROPERTY(Config, EditAnywhere, Category = "Player Arrival")
+    FMythicPlayerPlacementPolicy PlayerPlacement;
+
     /** Radius in cm of the streamed region around a joining player, above zero. Raise to wait for a wider area before testing the floor. */
     UPROPERTY(Config, EditAnywhere, Category = "Player Arrival", meta = (Units = "cm", ClampMin = "0"))
     float ArrivalStreamingRadius;
@@ -196,10 +256,6 @@ public:
     /** Default title display registry mapping Title.* tags to localized nameplate strings in UMythicTitleRegistry. Preloaded at startup; unset displays the tag leaf text. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Titles")
     TSoftObjectPtr<UMythicTitleRegistry> DefaultTitleRegistry;
-
-    /** Modular NPC wardrobe library and deterministic skin and hair tone palettes read during embodied appearance application. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Appearance")
-    FMythicNpcAppearanceConfig NpcAppearance;
 
     void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
 

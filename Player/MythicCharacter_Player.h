@@ -52,6 +52,7 @@ public:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void PossessedBy(AController *NewController) override;
+    virtual void UnPossessed() override;
     virtual void OnRep_PlayerState() override;
 
     virtual void GetLifetimeReplicatedProps(TArray<class FLifetimeProperty> &OutLifetimeProps) const override;

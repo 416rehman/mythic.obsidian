@@ -59,13 +59,13 @@ bool ProfileDeathFilters(FAutomationTestBase& Test, UWorld& World, UMythicLiving
             for (const auto& Identity : Chunk.GetFragmentView<FMythicIdentityFragment>()) {
                 if (Include(Identity)) {
                     ++Result.Key;
-                    Result.Value += Identity.NameSeed;
+                    Result.Value += Identity.GetNameSeed();
                 }
             }
         });
         return Result;
     };
-    const auto Poll = [&] { return Scan(All, [&](const auto& Identity) { return !Registry->IsPermaDead(Identity.EntityId); }); };
+    const auto Poll = [&] { return Scan(All, [&](const auto& Identity) { return !Registry->IsPermaDead(Identity.GetEntityId()); }); };
     const auto Filter = [&] { return Scan(Alive, [](const auto&) { return true; }); };
     const auto Measure = [&](int32 Deaths) {
         const auto Expected = Poll();
@@ -99,7 +99,7 @@ bool ProfileDeathFilters(FAutomationTestBase& Test, UWorld& World, UMythicLiving
     const int32 Deaths = Population / 2;
     for (int32 Index = 0; Index < Deaths; ++Index) {
         const auto Entity = Entities[Index * 2];
-        const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId;
+        const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
         if (!Registry->RegisterDeath(Id, {}, {}, Request.Cell, Now)) return false;
         const uint64 Start = FPlatformTime::Cycles64();
         if (!MythicMass::MarkDead(World, Entity, Id)) return false;
@@ -156,14 +156,14 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
         Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
             const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
             for (int32 Index = 0; Index < Identities.Num(); ++Index) {
-                if (Identities[Index].EntityId == Victim.Identity.EntityId) Dead = Chunk.GetEntity(Index);
-                if (Identities[Index].EntityId == Survivor.Identity.EntityId) Live = Chunk.GetEntity(Index);
+                if (Identities[Index].GetEntityId() == Victim.Identity.GetEntityId()) Dead = Chunk.GetEntity(Index);
+                if (Identities[Index].GetEntityId() == Survivor.Identity.GetEntityId()) Live = Chunk.GetEntity(Index);
             }
         });
     }
     if (!TestTrue(TEXT("Both authoritative handles resolved"), Dead.IsSet() && Live.IsSet() && Dead != Live)) return false;
     Manager.AddTagToEntity(Dead, FMythicActorSpawnRequestTag::StaticStruct());
-    const auto VictimId = Victim.Identity.EntityId;
+    const auto VictimId = Victim.Identity.GetEntityId();
     if (!TestTrue(TEXT("Identity retains the death"), Registry->RegisterDeath(VictimId, {}, {}, Request.Cell, UMythicClockSubsystem::Now(*World)))) return false;
     int32 Notifications = 0;
     const auto Subscription = Signals->GetSignalDelegateByName(MythicMass::Died()).AddLambda(
@@ -172,7 +172,7 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
                 ++Notifications;
                 TestTrue(TEXT("The signal targets only the committed identity and follows its tag"),
                     Entity == Dead && Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)
-                    && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId == VictimId);
+                    && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == VictimId);
             }
         });
     ON_SCOPE_EXIT { Signals->GetSignalDelegateByName(MythicMass::Died()).Remove(Subscription); };
@@ -207,7 +207,7 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
     TestFalse(TEXT("A dead identity cannot supply a need"), Living->ReadNpcNeeds(Dead, VictimId, Hunger, Thirst));
     TestFalse(TEXT("A stale identity cannot read a live handle"), Living->ReadNpcNeeds(Live, VictimId, Hunger, Thirst));
     TestTrue(TEXT("The survivor can still make a hunting decision"),
-        Living->ReadNpcNeeds(Live, Survivor.Identity.EntityId, Hunger, Thirst) && Hunger > 0.f);
+        Living->ReadNpcNeeds(Live, Survivor.Identity.GetEntityId(), Hunger, Thirst) && Hunger > 0.f);
     Run(*NewObject<UMythicActorSpawnProcessor>(World));
     Manager.FlushCommands();
     TestTrue(TEXT("A pending admission cannot bring back the victim"), !Manager.IsEntityValid(Dead) && Registry->IsPermaDead(VictimId));

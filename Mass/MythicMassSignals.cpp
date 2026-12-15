@@ -24,7 +24,7 @@ bool PublishDeath(FMassEntityManager& Manager, FMassEntityHandle Entity, const F
     }
     const auto* Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
     auto* Signals = World->GetSubsystem<UMassSignalSubsystem>();
-    if (!Identity || Identity->EntityId != Victim || !Signals) return false;
+    if (!Identity || Identity->GetEntityId() != Victim || !Signals) return false;
     if (bDeferred) {
         // A restore can replace the identity ledger before Mass flushes the command.
         const auto* Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);

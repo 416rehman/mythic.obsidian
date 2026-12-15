@@ -179,6 +179,5 @@ protected:
 
     void ReapplyRewardsForLevel(FProficiency &Proficiency, int32 TargetLevel);
 
-    virtual void BeginPlay() override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 };

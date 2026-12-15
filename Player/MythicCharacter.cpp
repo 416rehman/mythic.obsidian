@@ -59,6 +59,16 @@ void AMythicCharacter::BeginSpawnGrounding() {
     PublishGroundingAnchor(false);
 }
 
+void AMythicCharacter::SetArrivalBounds(const FMythicArrivalBounds &Bounds, APawn *PreviousBody) {
+    if (Arrival) {
+        Arrival->Bounds = Bounds;
+        // The owner's last moves can still reach Iris until it reports the new body.
+        Arrival->PreviousBody = PreviousBody;
+    } else if (PreviousBody) {
+        PreviousBody->Destroy();
+    }
+}
+
 void AMythicCharacter::PublishGroundingAnchor(bool bOffered) {
     SpawnGrounding.Anchor = GetActorLocation();
     SpawnGrounding.bPending = true;
@@ -117,7 +127,9 @@ void AMythicCharacter::WaitForSpawnGrounding() {
 
 void AMythicCharacter::StopWaitingForSpawnGrounding() {
     if (Arrival) {
+        APawn *Previous = Arrival->PreviousBody.Get();
         Arrival.Reset();
+        if (Previous) Previous->Destroy();
         if (UWorld *World = GetWorld()) {
             if (auto *Players = World->GetSubsystem<UMythicPlayerRegistrySubsystem>()) Players->StopGrounding(*this);
         }
@@ -174,7 +186,7 @@ bool AMythicCharacter::OfferGroundingLocation(const FVector &Location) {
     const auto &Rules = UMythicIdentitySettings::Get();
     const double MaxRadius = FMath::Max(double(Rules.LocalScatterRadius), double(Rules.ArrivalStreamingRadius));
     const FVector Offset = Location - Arrival->Origin;
-    if (Offset.SizeSquared2D() > FMath::Square(MaxRadius) + UE_KINDA_SMALL_NUMBER
+    if (!Arrival->Bounds.InRange(Location) || Offset.SizeSquared2D() > FMath::Square(MaxRadius) + UE_KINDA_SMALL_NUMBER
         || Offset.Z < -Rules.ArrivalSearchDepth || Offset.Z > Rules.ArrivalSweepHeight + Rules.GroundClearance) return false;
     const uint32 Before = SpawnGrounding.Revision;
     SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);

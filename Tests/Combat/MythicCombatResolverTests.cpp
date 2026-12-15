@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 
 #include "AI/Party/PartySubsystem.h"
@@ -65,14 +66,15 @@ FMassEntityHandle CreateResolverAgent(FMassEntityManager &Manager, UMythicPersis
     const FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
     const FMassEntityHandle Entity = Manager.CreateEntity(Archetype);
     FMythicIdentityFragment &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-    Identity.RoleTag = TAG_NPC_ROLE_BANDIT;
-    Identity.Faction = Faction;
-    Identity.TrueFaction = Faction;
-    Identity.NameSeed = GetTypeHash(FeetLocation);
-    Identity.EntityId = People
-        ? People->AllocateEntityIdentity(Identity.NameSeed, EMythicEntityIdentityProvenance::Runtime)
+    auto& Inputs = MythicTestIdentity::Edit(Identity);
+    Inputs.RoleTag = MythicTestIdentity::BanditRole();
+    Inputs.Faction = Faction;
+    Inputs.TrueFaction = Faction;
+    Inputs.NameSeed = GetTypeHash(FeetLocation);
+    Inputs.EntityId = People
+        ? People->AllocateEntityIdentity(Identity.GetNameSeed(), EMythicEntityIdentityProvenance::Runtime)
         : FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
-    OutEntityId = Identity.EntityId;
+    OutEntityId = Identity.GetEntityId();
 
     Manager.GetFragmentDataChecked<FTransformFragment>(Entity).SetTransform(FTransform(FeetLocation));
     Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius = Radius;

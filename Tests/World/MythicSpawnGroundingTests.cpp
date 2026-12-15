@@ -13,6 +13,59 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Misc/ScopeExit.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPlayerPlacementTest, "Mythic.World.PlayerPlacement",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPlayerPlacementTest::RunTest(const FString &) {
+    const auto &Policy = UMythicIdentitySettings::Get().PlayerPlacement;
+    if (!TestTrue(TEXT("The shipped join and rise policy validates"), Policy.IsValid())) return false;
+    auto Broken = Policy;
+    Broken.Rise.Minimum = Broken.Rise.Maximum;
+    TestFalse(TEXT("A zero-width rise is rejected"), Broken.IsValid());
+    Broken = Policy;
+    Broken.Samples = 0;
+    TestFalse(TEXT("A search must have a positive budget"), Broken.IsValid());
+    Broken = Policy;
+    Broken.HostileLand = -1.f;
+    TestFalse(TEXT("Hostile ground cannot earn a bonus"), Broken.IsValid());
+
+    for (const auto &Band : {Policy.Join, Policy.Rise}) {
+        FMythicArrivalBounds Bounds;
+        Bounds.Origin = FVector(1200, -700, 300);
+        Bounds.MinDistanceSq = FMath::Square(double(Band.Minimum));
+        Bounds.MaxDistanceSq = FMath::Square(double(Band.Maximum));
+        TestTrue(TEXT("The inner edge and changes of floor height are legal"),
+            Bounds.InRange(Bounds.Origin + FVector(Band.Minimum, 0., Band.Maximum)));
+        TestTrue(TEXT("The outer edge is legal"), Bounds.InRange(Bounds.Origin - FVector(0., Band.Maximum, 0.)));
+        TestFalse(TEXT("Grounding cannot collapse the walk back"), Bounds.InRange(Bounds.Origin));
+        TestFalse(TEXT("Grounding cannot move beyond the outer edge"),
+            Bounds.InRange(Bounds.Origin - FVector(0., Band.Maximum + 1., 0.)));
+    }
+
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    UWorld *World = Game->GetWorld();
+    World->InitializeActorsForPlay(FURL());
+    auto *Controller = World->SpawnActor<APlayerController>();
+    auto *State = World->SpawnActor<AMythicPlayerState>();
+    if (!Controller || !State) return false;
+    Controller->PlayerState = State;
+    State->SetOwner(Controller);
+    const auto Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
+    const FTransform Saved(FRotator(0., 75., 0.), FVector(-7000, 2900, 810));
+    if (!TestTrue(TEXT("A return loads canonical identity"), State->AuthoritySetPersistentEntityId(Id, &Saved))) return false;
+    FMythicPlayerSite Site;
+    const auto *Class = AMythicCharacter_Player::StaticClass();
+    TestTrue(TEXT("A returning player keeps their site and facing without a start actor"),
+        MythicPlacement::FindPlayerSite(*Controller, Class, {}, 0, Site) && Site.Transform.Equals(Saved));
+    TestFalse(TEXT("A rise cannot use a login transform when navigation is absent"),
+        MythicPlacement::FindPlayerSite(*Controller, Class, Saved.GetLocation(), 0, Site));
+    State->FinishArrival();
+    TestNull(TEXT("Login placement is consumed exactly once"), State->GetLoginTransform());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSpawnGroundingTest, "Mythic.World.SpawnGrounding",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -52,6 +105,16 @@ bool FMythicSpawnGroundingTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("A paused calendar still advances arrival while absent collision holds the player"),
         Pawn->Arrival && Pawn->Arrival->Stage == EProbe::NoFloor && Pawn->GetPendingSpawnGroundingAnchor(Anchor)
         && Anchor.Equals(Start) && Pawn->GetActorLocation().Equals(Start) && Pawn->GetCharacterMovement()->MovementMode == MOVE_None)) return false;
+
+    FMythicArrivalBounds Rise;
+    Rise.Origin = Start - FVector::ForwardVector * Rules.PlayerPlacement.Rise.Minimum;
+    Rise.MinDistanceSq = FMath::Square(double(Rules.PlayerPlacement.Rise.Minimum));
+    Rise.MaxDistanceSq = FMath::Square(double(Rules.PlayerPlacement.Rise.Maximum));
+    Pawn->SetArrivalBounds(Rise);
+    TestFalse(TEXT("A grounding retry cannot move a rise across the inner boundary"),
+        Pawn->OfferGroundingLocation(Start - FVector::ForwardVector));
+    TestTrue(TEXT("Rejecting the floor leaves the character in place"), Pawn->GetActorLocation().Equals(Start));
+    Pawn->SetArrivalBounds({});
 
     double Now = World->GetRealTimeSeconds();
     const uint32 Initial = Pawn->SpawnGrounding.Revision;

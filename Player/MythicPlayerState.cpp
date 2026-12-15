@@ -158,7 +158,7 @@ void AMythicPlayerState::SetPersistentCharacterId(const FString &InCharacterId) 
 }
 
 bool AMythicPlayerState::AuthoritySetPersistentEntityId(
-    const FMythicEntityId &InEntityId) {
+    const FMythicEntityId &InEntityId, const FTransform *SavedLocation) {
     if (!HasAuthority() || !InEntityId.IsValid()
         || InEntityId.GetDomain()
                != EMythicEntityDomain::PlayerCharacter) {
@@ -168,6 +168,10 @@ bool AMythicPlayerState::AuthoritySetPersistentEntityId(
         return PersistentEntityId == InEntityId;
     }
 
+    if (SavedLocation) {
+        if (!SavedLocation->IsValid()) return false;
+        LoginTransform = MakeUnique<FTransform>(*SavedLocation);
+    }
     PersistentEntityId = InEntityId;
     if (UWorld *World = GetWorld()) {
         if (UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>()) {
@@ -230,28 +234,6 @@ void AMythicPlayerState::BeginPlay() {
                 UE_LOG(LogTemp, Warning, TEXT("Default gameplay effect is null"));
             }
         }
-
-        for (TSubclassOf<UMythicGameplayAbility> Ability : DefaultAbilities) {
-            if (Ability) {
-                if (this->MythicAbilitySystemComponent->FindAbilitySpecFromClass(Ability)) {
-                    UE_LOG(LogTemp, Verbose, TEXT("Default ability %s already granted to %s; skipping duplicate"), *Ability->GetName(),
-                           *GetOwner()->GetName());
-                    continue;
-                }
-                if (this->MythicAbilitySystemComponent->GiveAbility(FGameplayAbilitySpec(Ability.GetDefaultObject(), 1, INDEX_NONE, this)).IsValid()) {
-                    UE_LOG(LogTemp, Verbose, TEXT("Gave default ability %s to %s"), *Ability->GetName(), *GetOwner()->GetName());
-                }
-                else {
-                    UE_LOG(LogTemp, Warning, TEXT("Failed to give default ability %s to %s"), *Ability->GetName(), *GetOwner()->GetName());
-                }
-            }
-            else {
-                UE_LOG(LogTemp, Warning, TEXT("Default ability is null"));
-            }
-        }
-    }
-    else {
-        UE_LOG(LogTemp, Verbose, TEXT("Not server, not initializing default abilities and effects"));
     }
 }
 

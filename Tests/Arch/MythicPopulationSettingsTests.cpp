@@ -67,15 +67,10 @@ bool FMythicPopulationSettingsTest::RunTest(const FString &) {
         && !Population.NPCFloor.bAlwaysCheckFloor);
 
     if (!TestTrue(TEXT("each shipped presentation map is populated"), !Population.PartProviders.IsEmpty()
-        && !Population.SpeciesProviders.IsEmpty() && !Population.PaletteMaterials.IsEmpty())) return false;
+        && !Population.PaletteMaterials.IsEmpty())) return false;
     for (const auto &[Mesh, Asset] : Population.PartProviders) {
         auto *Provider = Asset.LoadSynchronous();
         TestTrue(*Mesh.ToString(), Provider && Provider->GetSkinnedAsset() && Provider->GetSkinnedAsset() == Mesh.LoadSynchronous());
-    }
-    for (const auto &[Id, Asset] : Population.SpeciesProviders) {
-        auto *Provider = Asset.LoadSynchronous();
-        TestTrue(*FString::Printf(TEXT("species %u has a skinned provider"), static_cast<uint32>(Id)),
-            Provider && Provider->GetSkinnedAsset());
     }
     for (const auto &[Base, Variant] : Population.PaletteMaterials) {
         TestTrue(*Base.ToString(), Base.LoadSynchronous() && Variant.LoadSynchronous() && Base != Variant);

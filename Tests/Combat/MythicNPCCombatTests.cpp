@@ -1,3 +1,5 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 
 #include "AbilitySystemComponent.h"
@@ -245,9 +247,11 @@ struct FMythicPoolTestWorld {
         const auto Entity = Created[0];
         Entities.Add(Entity);
         auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.RoleTag = Tag;
-        Identity.NameSeed = GetTypeHash(Tag);
-        Identity.EntityId = Existing.IsValid() ? Existing : Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(Identity.NameSeed, Provenance);
+        auto& Inputs = MythicTestIdentity::Edit(Identity);
+        Inputs.RoleTag = Tag;
+        Inputs.NameSeed = GetTypeHash(Tag);
+        Inputs.EntityId = Existing.IsValid() ? Existing
+            : Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(Inputs.NameSeed, Provenance);
         return Entity;
     }
 
@@ -258,7 +262,7 @@ struct FMythicPoolTestWorld {
     FMythicCondition Read(FMassEntityHandle Entity) const {
         FMythicCondition Result;
         const auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Living->ReadBodyCondition(Entity, Identity.EntityId, Result);
+        Living->ReadBodyCondition(Entity, Identity.GetEntityId(), Result);
         return Result;
     }
 };
@@ -273,10 +277,10 @@ bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
     FMythicPoolTestWorld Fixture;
     if (!Fixture.Open(*this)) return false;
     auto *Living = Fixture.Living;
-    auto *PawnClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
+    auto *PawnClass = MythicPedFactory::GetKinds().LoadRoleBody();
     if (!TestNotNull(TEXT("Population resolves the authored body"), PawnClass)) return false;
 
-    const auto Entity = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Entity = Fixture.Create(MythicTestIdentity::GuardRole());
     auto *NPC = Living->AcquireEmbodiedActor(Entity, PawnClass, FVector::ZeroVector, FRotator::ZeroRotator);
     if (!TestTrue(TEXT("the complete combat transaction activates the NPC"),
             NPC && Living->ActivateEmbodiedActor(Entity, NPC))) return false;
@@ -286,7 +290,7 @@ bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
             ASC && Presentation && Presentation->GetPresentationInstance().IsValid()
             && NPC->GetMassSource() == Entity && Living->FindEmbodiedActor(Entity) == NPC
             && Presentation->GetAuthorityEntityId()
-                == Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId)) return false;
+                == Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId())) return false;
 
     const float MaximumHealth = ASC->GetNumericAttribute(
         UMythicAttributeSet_Life::GetMaxHealthAttribute());
@@ -295,8 +299,16 @@ bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
     const float Armor = ASC->GetNumericAttribute(
         UMythicAttributeSet_Defense::GetArmorAttribute());
 
-    TestTrue(TEXT("the authored 500 baseline and 10 Strength resolve to 650 MaxHealth"),
-             FMath::IsNearlyEqual(MaximumHealth, 650.0f, 0.01f));
+    FGameplayEffectQuery Scaling;
+    Scaling.EffectDefinition = UMythicGE_CombatScaling::StaticClass();
+    const auto Handles = ASC->GetActiveEffects(Scaling);
+    if (!TestEqual(TEXT("a guard receives exactly one combat scaling effect"), Handles.Num(), 1)) return false;
+    const auto* Effect = ASC->GetActiveGameplayEffect(Handles[0]);
+    if (!TestNotNull(TEXT("the scaling effect remains on the active body"), Effect)) return false;
+    const float HealthScale = Effect->Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_SCALING_HEALTH);
+    TestTrue(TEXT("the guard has an attack and a positive scaling factor"), NPC->GetAttackAbility() && HealthScale > 0.f);
+    TestEqual(TEXT("the combat multiplier compounds with the 650 health derived from 500 and 10 Strength"),
+              MaximumHealth, 650.f * HealthScale, 0.01f);
     TestTrue(TEXT("a new embodiment starts at its resolved maximum"),
              FMath::IsNearlyEqual(Health, MaximumHealth, 0.01f));
     TestTrue(TEXT("the same derivation layer resolves 10 Armor to 11.5"),
@@ -316,7 +328,7 @@ bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
              LifeComponents.Num() == 1
                  && LifeComponents[0]->OnDeathNative.IsBound());
 
-    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Source = Fixture.Acquire(Rival);
     if (!TestTrue(TEXT("a second Mass combatant commits"), Source && Living->ActivateEmbodiedActor(Rival, Source))) return false;
     auto *Attacker = Source->GetAbilitySystemComponent();
@@ -343,9 +355,9 @@ bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
     if (!Fixture.Open(*this)) return false;
     auto *Living = Fixture.Living;
     const auto *Tier = Fixture.Tier;
-    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
-    const auto Civilian = Fixture.Create(TAG_NPC_ROLE_CIVILIAN, EMythicEntityIdentityProvenance::Encounter);
-    const auto Other = Fixture.Create(TAG_NPC_ROLE_SOLDIER);
+    const auto Fighter = Fixture.Create(MythicTestIdentity::GuardRole());
+    const auto Civilian = Fixture.Create(MythicTestIdentity::CivilianRole(), EMythicEntityIdentityProvenance::Encounter);
+    const auto Other = Fixture.Create(MythicTestIdentity::SoldierRole());
 
     auto *Body = Fixture.Acquire(Fighter);
     if (!TestTrue(TEXT("the armed body commits through GAS"), Body && Living->ActivateEmbodiedActor(Fighter, Body))) return false;
@@ -399,14 +411,14 @@ bool FMythicWorldBoundaryDeathTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("the boundary spends health through an unavoidable environmental hit"),
             Rules && !Rules->bInvincibility && !Rules->bTargetModifiers && !Rules->bArmor && !Rules->bShield
             && !Rules->bCountStrike && !Rules->bWearArmor && !Rules->bAllowDown)) return false;
-    const auto Guard = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Guard = Fixture.Create(MythicTestIdentity::GuardRole());
     auto *Target = Fixture.Acquire(Guard);
     if (!Fixture.Living->ActivateEmbodiedActor(Guard, Target)) return false;
     TWeakObjectPtr<UMythicLifeComponent> Life = UMythicLifeComponent::FindHealthComponent(Target);
     auto *Movement = Target->GetCharacterMovement();
     auto *ASC = Target->GetAbilitySystemComponent();
     if (!Life.IsValid() || !Movement || !ASC) return false;
-    const auto Subject = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Guard).EntityId;
+    const auto Subject = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Guard).GetEntityId();
     const FVector Ground = Target->GetActorLocation();
     Movement->StopMovementImmediately();
     Target->Landed(FHitResult());
@@ -443,8 +455,8 @@ bool FMythicFallCreditsShoverTest::RunTest(const FString &) {
             && Effect->DurationPolicy == EGameplayEffectDurationType::Instant && Effect->Executions.Num() == 1
             && Effect->Executions[0].CalculationClass == UMythicFixedDamage::StaticClass())
         || Settings.FallCurve.Num() < 2) return false;
-    const auto Guard = Fixture.Create(TAG_NPC_ROLE_GUARD);
-    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Guard = Fixture.Create(MythicTestIdentity::GuardRole());
+    const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Target = Fixture.Acquire(Guard);
     auto *Source = Fixture.Acquire(Rival);
     if (!Fixture.Living->ActivateEmbodiedActor(Guard, Target) || !Fixture.Living->ActivateEmbodiedActor(Rival, Source)) return false;
@@ -493,8 +505,8 @@ bool FMythicConditionHandoffTest::RunTest(const FString &) {
     if (!TestNotNull(TEXT("the authority owns a world clock"), Clock)) return false;
     Clock->SetPaused(true);
 
-    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
-    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Fighter = Fixture.Create(MythicTestIdentity::GuardRole());
+    const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Target = Fixture.Acquire(Fighter);
     auto *Source = Fixture.Acquire(Rival);
     if (!TestTrue(TEXT("both combatants commit"), Living->ActivateEmbodiedActor(Fighter, Target)
@@ -573,7 +585,7 @@ bool FMythicActiveVitalTest::RunTest(const FString &) {
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     if (!Clock) return false;
     Clock->SetPaused(true);
-    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Fighter = Fixture.Create(MythicTestIdentity::GuardRole());
     auto *Target = Fixture.Acquire(Fighter);
     if (!Fixture.Living->ActivateEmbodiedActor(Fighter, Target)) return false;
     auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Target->GetAbilitySystemComponent());
@@ -647,7 +659,7 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
     const FSurvivalThresholds Thresholds(Values);
     if (!Clock || !Values.bSurvivalNeedsEnabled) return false;
     Clock->SetPaused(true);
-    const auto Entity = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Entity = Fixture.Create(MythicTestIdentity::GuardRole());
     auto *Body = Fixture.Acquire(Entity);
     auto *Living = Fixture.Living;
     if (!Living->ActivateEmbodiedActor(Entity, Body)) return false;
@@ -753,7 +765,7 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
     FMythicCreaturePedData Hunter;
     if (!TestTrue(TEXT("a shipped hunting species is eligible for embodiment"),
                   MythicPedFactory::PrepareSpawn(*Living, Request, Hunter))) return false;
-    const auto Id = Hunter.Identity.EntityId;
+    const auto Id = Hunter.Identity.GetEntityId();
     MythicPedFactory::CreateCreatureEntities(*Fixture.Manager, MakeArrayView(&Hunter, 1));
     FMassEntityHandle Entity;
     {
@@ -764,7 +776,7 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
         Query.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
             const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
             for (int32 Index = 0; Index < Identities.Num(); ++Index) {
-                if (Identities[Index].EntityId == Id) Entity = Chunk.GetEntity(Index);
+                if (Identities[Index].GetEntityId() == Id) Entity = Chunk.GetEntity(Index);
             }
         });
     }
@@ -780,8 +792,8 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
     if (!Living->ActivateEmbodiedActor(Entity, Body) || !Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
     TestTrue(TEXT("ecology reads the same Mass source as combat"), Body->GetMassSource() == Entity);
     TestEqual(TEXT("appetite accrues before the first borrow"), Hunger, Initial.Hunger(Interval), UE_KINDA_SMALL_NUMBER);
-    const auto Other = Fixture.Create(TAG_NPC_ROLE_GUARD);
-    const auto WrongId = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Other).EntityId;
+    const auto Other = Fixture.Create(MythicTestIdentity::GuardRole());
+    const auto WrongId = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Other).GetEntityId();
     TestFalse(TEXT("a different killer gets no meal"), Living->RecordCreaturePredation(*Body, WrongId));
     TestEqual(TEXT("hunt decisions read the same appetite"), Living->ReadCreatureEcology(*Body).Hunger, Hunger, UE_KINDA_SMALL_NUMBER);
     Clock->Restore(Clock->GetWorldTime() + Interval, true);
@@ -832,8 +844,8 @@ bool FMythicStatusClockTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("the shipped poison can stack before its first tick"), Period > 0. && Effect->StackLimitCount > 1)) return false;
     Clock->SetPaused(true);
     const double Start = Clock->GetWorldTime();
-    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
-    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Fighter = Fixture.Create(MythicTestIdentity::GuardRole());
+    const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Target = Fixture.Acquire(Fighter);
     auto *Source = Fixture.Acquire(Rival);
     if (!Fixture.Living->ActivateEmbodiedActor(Fighter, Target) || !Fixture.Living->ActivateEmbodiedActor(Rival, Source)) return false;
@@ -905,8 +917,8 @@ bool FMythicStatusCheckpointBoundaryTest::RunTest(const FString &) {
     const double Period = Poison->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f);
     if (!TestTrue(TEXT("shipped poison has a scheduled pulse"), Period > 0.)) return false;
     Clock->SetPaused(true);
-    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD, EMythicEntityIdentityProvenance::AuthoredNPC);
-    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Fighter = Fixture.Create(MythicTestIdentity::GuardRole(), EMythicEntityIdentityProvenance::AuthoredNPC);
+    const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Target = Fixture.Acquire(Fighter);
     auto *Source = Fixture.Acquire(Rival);
     if (!Living->ActivateEmbodiedActor(Fighter, Target) || !Living->ActivateEmbodiedActor(Rival, Source)) return false;
@@ -965,9 +977,9 @@ bool FMythicStatusHandoffTest::RunTest(const FString &) {
     const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
     if (!Clock || !Poison || !Poison->EffectToApply) return false;
     Clock->SetPaused(true);
-    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
-    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
-    const auto Other = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Fighter = Fixture.Create(MythicTestIdentity::GuardRole());
+    const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
+    const auto Other = Fixture.Create(MythicTestIdentity::GuardRole());
     auto *Target = Fixture.Acquire(Fighter);
     auto *Source = Fixture.Acquire(Rival);
     auto *Living = Fixture.Living;
@@ -996,7 +1008,7 @@ bool FMythicStatusHandoffTest::RunTest(const FString &) {
             && Saved.Health.Value < Saved.MaxHealth && Row && Row->Stacks == Stacks && Row->Damage == Damage
             && Row->Source == Source->GetNPCDataRef().EntityId && Row->Rolls.IsValid())) return false;
     if (!TestTrue(TEXT("release carries the individual's appetite"), Saved.Needs.Hunger(0.) > 0.f
-            && Saved.Needs.Thirst(0.) > 0.f && Saved.Subject == Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Fighter).EntityId)) return false;
+            && Saved.Needs.Thirst(0.) > 0.f && Saved.Subject == Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Fighter).GetEntityId())) return false;
     TestEqual(TEXT("half a period remains"), Row->FirstPulse, Period / 2., UE_DOUBLE_KINDA_SMALL_NUMBER);
     auto *Borrower = Fixture.Acquire(Other);
     if (!Living->ActivateEmbodiedActor(Other, Borrower)) return false;
@@ -1076,8 +1088,8 @@ bool FMythicStatusShieldTest::RunTest(const FString &) {
     const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
     if (!Clock || !Poison || !Poison->EffectToApply) return false;
     Clock->SetPaused(true);
-    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
-    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Fighter = Fixture.Create(MythicTestIdentity::GuardRole());
+    const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Target = Fixture.Acquire(Fighter);
     auto *Source = Fixture.Acquire(Rival);
     if (!Fixture.Living->ActivateEmbodiedActor(Fighter, Target) || !Fixture.Living->ActivateEmbodiedActor(Rival, Source)) return false;
@@ -1154,8 +1166,8 @@ bool FMythicStatusLinkTest::RunTest(const FString &) {
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
     auto *Living = Fixture.Living;
-    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
-    const auto Other = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
+    const auto Other = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Caster = Fixture.Acquire(Rival);
     if (!Poison || !Living->ActivateEmbodiedActor(Rival, Caster)) return false;
     const auto SourceId = Caster->GetNPCDataRef().EntityId;
@@ -1164,7 +1176,7 @@ bool FMythicStatusLinkTest::RunTest(const FString &) {
     auto *Body = Fixture.World->SpawnActor<AMythicNPCCharacter>(Fixture.Tier->GetClass(), FTransform::Identity, Params);
     if (!Body) return false;
     FMythicNPCData Data;
-    Data.NPCType = TAG_NPC_ROLE_GUARD;
+    Data.NPCType = MythicTestIdentity::GuardRole();
     Data.EntityId = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(GetTypeHash(Data.NPCType),
         EMythicEntityIdentityProvenance::AuthoredNPC);
     if (!Body->OnSpawnedFromPool(Data)) return false;
@@ -1205,9 +1217,9 @@ bool FMythicStatusSourcePoolTest::RunTest(const FString &) {
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
     if (!Poison || !Poison->EffectToApply || Poison->EffectToApply.GetDefaultObject()->StackLimitCount < 2) return false;
-    const auto Guard = Fixture.Create(TAG_NPC_ROLE_GUARD);
-    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
-    const auto Other = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Guard = Fixture.Create(MythicTestIdentity::GuardRole());
+    const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
+    const auto Other = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Target = Fixture.Acquire(Guard);
     auto *Source = Fixture.Acquire(Rival);
     auto *Living = Fixture.Living;
@@ -1253,8 +1265,8 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
     if (!Clock || !Status || !Status->EffectToApply) return false;
     Clock->SetPaused(true);
     const auto Provenance = EMythicEntityIdentityProvenance::AuthoredNPC;
-    auto Guard = Fixture.Create(TAG_NPC_ROLE_GUARD, Provenance);
-    auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT, Provenance);
+    auto Guard = Fixture.Create(MythicTestIdentity::GuardRole(), Provenance);
+    auto Rival = Fixture.Create(MythicTestIdentity::BanditRole(), Provenance);
     auto *Target = Fixture.Acquire(Guard);
     auto *Source = Fixture.Acquire(Rival);
     auto *Living = Fixture.Living;
@@ -1295,8 +1307,8 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
                 && Frame.IsValid() && Living->InstallLivingWorld(*Frame))) return false;
         Fixture.Entities.Reset();
         Test.TestEqual(TEXT("restore replaces the old timer"), Living->GetConditionDeadlineCount(), 1);
-        Guard = Fixture.Create(TAG_NPC_ROLE_GUARD, Provenance, Saved.Subject);
-        Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT, Provenance, SourceId);
+        Guard = Fixture.Create(MythicTestIdentity::GuardRole(), Provenance, Saved.Subject);
+        Rival = Fixture.Create(MythicTestIdentity::BanditRole(), Provenance, SourceId);
         Source = Fixture.Acquire(Rival);
         if (!Living->ActivateEmbodiedActor(Rival, Source)) return false;
         const auto Rebound = Fixture.Read(Guard);
@@ -1434,7 +1446,7 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     Wound.Needs.Nourishment.Value /= 2.f;
     Wound.Needs.Hydration.Value /= 2.f;
     const auto *Poison = Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute());
-    const auto Rival = Fixture.Create(TAG_NPC_ROLE_BANDIT);
+    const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
     auto *Source = Fixture.Acquire(Rival);
     if (!Poison || !Living->ActivateEmbodiedActor(Rival, Source) || !Wound.Restore(*ASC)
         || !Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
@@ -1447,7 +1459,13 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     if (Writer.IsError() || !Fresh.Restore(*ASC)) return false;
     FName Diagnostic;
     auto Frame = Living->PrepareLivingWorld(Bytes, Diagnostic);
-    if (!Frame || !Living->InstallLivingWorld(*Frame) || !Living->RestorePlayerCondition(*Player)) return false;
+    if (!Frame || !Living->InstallLivingWorld(*Frame)) return false;
+    Controller->UnPossess();
+    ASC->InitAbilityActorInfo(Player, Player);
+    if (!TestTrue(TEXT("login accepts the initial PlayerState avatar"), Living->RestorePlayerCondition(*Player))
+        || !TestEqual(TEXT("the saved wound waits for possession"), Life->GetHealth(), Fresh.Health.Value)) return false;
+    Controller->Possess(Pawn);
+    if (!Living->RestorePlayerCondition(*Player)) return false;
     FMythicCondition After;
     if (!After.Capture(*ASC) || !TestEqual(TEXT("one status survived a world reload"), After.Statuses.Num(), 1)) return false;
     TestEqual(TEXT("the world kept health"), After.Health.Value, Before.Health.Value);
@@ -1506,8 +1524,8 @@ bool FMythicCombatTagDeadlineTest::RunTest(const FString &) {
         }
     };
 
-    const auto Fighter = Fixture.Create(TAG_NPC_ROLE_GUARD);
-    const auto Other = Fixture.Create(TAG_NPC_ROLE_GUARD);
+    const auto Fighter = Fixture.Create(MythicTestIdentity::GuardRole());
+    const auto Other = Fixture.Create(MythicTestIdentity::GuardRole());
     auto *Target = Fixture.Acquire(Fighter);
     if (!Target || !Living->ActivateEmbodiedActor(Fighter, Target)) return false;
 

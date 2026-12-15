@@ -119,12 +119,14 @@ public:
     AMythicNPCCharacter *FindEmbodiedActor(FMassEntityHandle Entity) const;
     const TMap<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>> &GetEmbodiedActors() const { return EmbodiedActors; }
     const TMap<uint8, TObjectPtr<UClass>> &GetCreatureEmbodimentClasses() const { return CreatureEmbodimentClasses; }
-    const TMap<uint8, const FMythicCreatureSpeciesRow *> &GetCreatureSpeciesRows() const { return CreatureSpeciesRows; }
-    const MythicPedFactory::FRoleCatalog& GetRoleCatalog() const { return Roles; }
+    const TMap<uint8, const FMythicCreatureSpeciesRow *> &GetCreatureSpeciesRows() const { return Kinds->Species; }
+    UClass* GetRoleBodyClass() const { return RoleBodyClass.Get(); }
+    const UMythicNpcKindDefinition* FindKind(FGameplayTag Kind) const { return Kinds->ByTag.FindRef(Kind); }
+    const MythicPedFactory::FRoleCatalog& GetRoleCatalog() const { return MythicPedFactory::GetRoles(); }
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(uint8 SpeciesId) const;
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(FGameplayTag SpeciesTag) const;
     const FMythicCreaturePresentationRow *FindCreaturePresentation(uint8 SpeciesId) const;
-    const FMythicKindRelations &GetKindRelations() const { return KindRelations; }
+    const FMythicKindRelations &GetKindRelations() const { return Kinds->KindRelations; }
     FMythicNpcEcologyState ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const;
     bool RecordCreaturePredation(AMythicCreatureCharacter &Predator, const FMythicEntityId &Expected);
     bool ReadNpcNeeds(FMassEntityHandle Entity, const FMythicEntityId &Expected, float &Hunger, float &Thirst) const;
@@ -133,7 +135,7 @@ public:
                                float HealthLostFraction, bool bLethal);
     float ReadRecentEncounterStrain(const AActor &Actor, const UAbilitySystemComponent *ASC = nullptr) const;
     TConstArrayView<const FMythicCreatureSpeciesRow *> FindWildCreatureSpecies(EMythicBiome Biome) const;
-    TConstArrayView<const FMythicCreatureSpeciesRow *> GetDomesticCreatureSpecies() const { return DomesticCreatureSpecies; }
+    TConstArrayView<const FMythicCreatureSpeciesRow *> GetDomesticCreatureSpecies() const { return Kinds->Domestic; }
     UClass *FindCreatureEmbodimentClass(uint8 SpeciesId) const;
     UClass *FindCreatureEmbodimentClass(FGameplayTag SpeciesTag) const;
     uint16 AllocateCreaturePackId();
@@ -332,19 +334,9 @@ private:
     TMap<uint8, TObjectPtr<UClass>> CreatureEmbodimentClasses;
 
     UPROPERTY(Transient)
-    TObjectPtr<UDataTable> LoadedCreatureSpeciesTable;
+    TObjectPtr<UClass> RoleBodyClass;
 
-    UPROPERTY(Transient)
-    TObjectPtr<UDataTable> LoadedCreaturePresentationTable;
-
-    MythicPedFactory::FRoleCatalog Roles;
-    TMap<uint8, const FMythicCreatureSpeciesRow *> CreatureSpeciesRows;
-    TMap<uint8, const FMythicCreaturePresentationRow *> CreaturePresentationRows;
-
-    FMythicKindRelations KindRelations;
-    TMap<EMythicBiome, TArray<const FMythicCreatureSpeciesRow *>> WildCreatureSpecies;
-    TArray<const FMythicCreatureSpeciesRow *> DomesticCreatureSpecies;
-    TMap<FGameplayTag, uint8> CreatureSpeciesIds;
+    const MythicPedFactory::FSpawnCatalog* Kinds = nullptr;
     uint16 NextCreaturePackId = 1;
 
     UPROPERTY()

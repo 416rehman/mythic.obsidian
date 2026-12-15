@@ -19,6 +19,12 @@ namespace MythicCurrency {
 /** Resolves an actor's typed FMythicEntityId; never hashes actor FNames or path names. */
 MYTHIC_API FMythicEntityId ResolveEntityId(const AActor *Actor);
 
+/** The active body, if any. NPCs retain their identity between bodies. */
+MYTHIC_API const AActor *ResolveActorForEntity(const UWorld *World, const FMythicEntityId &EntityId);
+
+/** Current allegiance by stable id, including NPCs without a visible body. */
+MYTHIC_API FMythicFactionId ResolveNpcFaction(const UWorld &World, const FMythicEntityId &EntityId);
+
 /** Derives a non-zero compact uint32 key from a typed FMythicEntityId for hashed relation/dossier/corpse fields. */
 MYTHIC_API uint32 EntityKeyHash(const FMythicEntityId &EntityId);
 

@@ -84,7 +84,7 @@ public:
     void ExitRestPhase(const FString &PlayerKey);
 
 
-    static constexpr int32 SaveVersion = 5;
+    static constexpr int32 SaveVersion = 6;
     virtual void Serialize(FArchive &Ar) override;
 
     using FCheckpoint = TMap<FString, TArray<FMythicPartyMember>>;

@@ -376,7 +376,7 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
                     continue;
                 }
                 const EMythicEntityRetirementResult Retirement =
-                    LWS->TryRetireEntityIdentity(IdentityView[i].EntityId);
+                    LWS->TryRetireEntityIdentity(IdentityView[i].GetEntityId());
                 if (!UMythicLivingWorldSubsystem::AuthorizesLogicalEntityDestruction(
                         Retirement)) {
                     continue;

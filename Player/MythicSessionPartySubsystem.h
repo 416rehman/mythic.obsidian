@@ -20,6 +20,7 @@ public:
     void Reconcile();
     /** PvP on dissolves the shared party even when SharedParty is on, so one switch makes players attackable. */
     static bool ShouldFormCoopParty(bool bSharedParty, bool bPvP) { return bSharedParty && !bPvP; }
+    bool IsCooperative() const;
     bool IsReadyController(const AMythicPlayerController* Controller) const;
     void GetReadyControllers(TArray<AMythicPlayerController*>& Controllers) const;
 private:

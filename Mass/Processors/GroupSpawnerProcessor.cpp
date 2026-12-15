@@ -246,7 +246,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 const int32 SpawnedThisGroup = SpawnData.Num() - SpanStart;
                 if (SpawnedThisGroup != Members.Num()) {
                     for (int32 Index = SpanStart; Index < SpawnData.Num(); ++Index) {
-                        LWS->TryRetireEntityIdentity(SpawnData[Index].Ped.Identity.EntityId);
+                        LWS->TryRetireEntityIdentity(SpawnData[Index].Ped.Identity.GetEntityId());
                     }
                     SpawnData.SetNum(SpanStart, EAllowShrinking::No);
                     continue;
@@ -280,7 +280,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                     }
                 });
             if (Spawned.IsEmpty()) {
-                for (const auto &Data : SpawnData) LWS->TryRetireEntityIdentity(Data.Ped.Identity.EntityId);
+                for (const auto &Data : SpawnData) LWS->TryRetireEntityIdentity(Data.Ped.Identity.GetEntityId());
                 return;
             }
             UMythicSocialGraph *SocialGraph = LWS->GetSocialGraph();
@@ -297,7 +297,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                             continue;
                         }
                         SocialGraph->AddOrStrengthenEdge(Spawned[From], Spawned[To], Span.Relation,
-                            Span.EdgeStrength, WorldTime, SpawnData[To].Ped.Identity.Faction);
+                            Span.EdgeStrength, WorldTime, SpawnData[To].Ped.Identity.GetFaction());
                     }
                 }
             }

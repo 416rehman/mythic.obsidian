@@ -3,18 +3,14 @@
 #include "World/LivingWorld/Dialogue/MythicDialogueTypes.h"
 
 FMythicDialogueResult FMythicDialogueSelector::SelectTemplate(
-    const UMythicDialogueDatabase* Database,
+    TConstArrayView<FMythicDialogueTemplate> Templates,
     const FMythicDialogueContext& Context)
 {
     FMythicDialogueResult Result;
-    if (!Database || Database->Templates.Num() == 0) {
-        return Result;
-    }
-
     int32 BestScore = -1;
     const FMythicDialogueTemplate* BestTemplate = nullptr;
 
-    for (const FMythicDialogueTemplate& Template : Database->Templates) {
+    for (const FMythicDialogueTemplate& Template : Templates) {
         int32 Score = 0;
 
         if (Context.bIsCompanionCommentary != Template.bIsCompanionCommentary) {

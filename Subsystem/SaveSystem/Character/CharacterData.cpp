@@ -397,7 +397,8 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
     AActor *InvHost = PC ? static_cast<AActor *>(PC) : TargetActor;
 
     if (AMythicPlayerState *MythPS = Cast<AMythicPlayerState>(PS)) {
-        if (!MythPS->AuthoritySetPersistentEntityId(InData.PlayerEntityId)) {
+        const FTransform *Login = InData.bHasSavedTransform && !bHadRestorePawn && PC ? &InData.SavedTransform : nullptr;
+        if (!MythPS->AuthoritySetPersistentEntityId(InData.PlayerEntityId, Login)) {
             UE_LOG(MythSaveLoad, Error,
                    TEXT("SerializedCharacterData::Deserialize: invalid or conflicting canonical player entity identity"));
             return false;
@@ -409,10 +410,8 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
         PS->SetPlayerName(InData.CharacterName);
     }
 
-    if (InData.bHasSavedTransform && PC) {
-        if (APawn *Pawn = PC->GetPawn()) {
-            Pawn->SetActorTransform(InData.SavedTransform,false,nullptr, ETeleportType::TeleportPhysics);
-        }
+    if (InData.bHasSavedTransform && RestorePawn.IsValid() && PC->GetPawn() == RestorePawn.Get()) {
+        RestorePawn->SetActorTransform(InData.SavedTransform, false, nullptr, ETeleportType::TeleportPhysics);
     }
 
     UProficiencyComponent *ProfComp = nullptr;

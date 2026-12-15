@@ -19,39 +19,45 @@ struct MYTHIC_API FMythicConditionFragment : public FMassFragment {
 };
 static_assert(std::is_trivially_copyable_v<FMythicConditionFragment>);
 
+namespace MythicPedFactory { struct FIdentityWriter; }
+
+struct FMythicIdentityData {
+    FMythicEntityId EntityId;
+    FGameplayTag KindTag;
+    FGameplayTag RoleTag;
+    // Generation input only. Different people can share a seed.
+    uint32 NameSeed = 0;
+    FMythicFactionId Faction;
+    FMythicFactionId TrueFaction;
+    uint8 VisualArchetype = 0;
+    uint8 DemographicFlags = 0;
+};
+
 USTRUCT()
 struct MYTHIC_API FMythicIdentityFragment : public FMassFragment {
     GENERATED_BODY()
 
+    const FMythicEntityId& GetEntityId() const { return Data.EntityId; }
+    FGameplayTag GetKindTag() const { return Data.KindTag; }
+    FGameplayTag GetRoleTag() const { return Data.RoleTag; }
+    uint32 GetNameSeed() const { return Data.NameSeed; }
+    FMythicFactionId GetFaction() const { return Data.Faction; }
+    FMythicFactionId GetTrueFaction() const { return Data.TrueFaction; }
+    uint8 GetVisualArchetype() const { return Data.VisualArchetype; }
+    uint8 GetDemographicFlags() const { return Data.DemographicFlags; }
+    bool IsSpy() const { return Data.Faction.Index != Data.TrueFaction.Index && Data.TrueFaction.IsValid(); }
+
     FVector SpawnOverridePos = FVector::ZeroVector;
-
-    /** Private persistent identity allocated once by the authority LivingWorld identity registry. */
-    FMythicEntityId EntityId;
-
-    FGameplayTag KindTag;
-    FGameplayTag RoleTag;
-
     FMythicCellCoord Cell;
-
-    /** Deterministic input for generated name, appearance, schedule, and demographic rolls; never a person key. */
-    uint32 NameSeed = 0;
-
-    FMythicFactionId Faction;
-
-    FMythicFactionId TrueFaction;
-
-    uint8 VisualArchetype = 0;
-
-    uint8 DemographicFlags = 0;
-
     uint8 VisibilityGroup = 0;
-
     uint8 ActionCategory = 0;
-
     bool bHasSpawnOverride = false;
 
-    bool IsSpy() const { return Faction.Index != TrueFaction.Index && TrueFaction.IsValid(); }
+private:
+    friend struct MythicPedFactory::FIdentityWriter;
+    FMythicIdentityData Data;
 };
+static_assert(std::is_trivially_copyable_v<FMythicIdentityFragment>);
 
 
 USTRUCT()

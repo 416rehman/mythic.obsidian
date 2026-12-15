@@ -1,4 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
 #include "Misc/ScopeExit.h"
@@ -62,10 +64,10 @@ bool FMythicBodyReleaseReturnTest::RunTest(const FString&) {
         FMythicBodyReleaseFragment::StaticStruct(), FMythicActorDespawnRequestTag::StaticStruct(), FMythicCognitiveTag::StaticStruct()};
     const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
     const auto Id = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(47, EMythicEntityIdentityProvenance::Runtime);
-    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId = Id;
+    MythicTestIdentity::Edit(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity)).EntityId = Id;
     Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity).Tier = EMythicSignificanceTier::Tier2_Cognitive;
     Manager.GetFragmentDataChecked<FMythicBodyReleaseFragment>(Entity).NextObserverCheck = World->GetTimeSeconds() + 60.;
-    auto* Body = Living->AcquireEmbodiedActor(Entity, UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous(),
+    auto* Body = Living->AcquireEmbodiedActor(Entity, MythicPedFactory::GetKinds().LoadRoleBody(),
                                              FVector(1000,0,1000), FRotator::ZeroRotator);
     auto* PC = World->SpawnActor<APlayerController>();
     auto* Player = World->SpawnActor<ACharacter>(FVector(2500,0,1000), FRotator::ZeroRotator);
@@ -86,7 +88,8 @@ bool FMythicBodyReleaseReturnTest::RunTest(const FString&) {
         Entities.FlushCommands();
         TestFalse(TEXT("Returning viewer cancels the tagged release before the sight deadline"), FMassEntityView(Entities, Entity).HasTag<FMythicActorDespawnRequestTag>());
         TestNull(TEXT("The old retry no longer belongs to this body"), Entities.GetFragmentDataPtr<FMythicBodyReleaseFragment>(Entity));
-        TestTrue(TEXT("Same live identity and actor survive"), Living->FindEmbodiedActor(Entity)==Body && Entities.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId==Id);
+        TestTrue(TEXT("Same live identity and actor survive"), Living->FindEmbodiedActor(Entity) == Body
+            && Entities.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == Id);
         return true;
     }));
     return true;
@@ -113,7 +116,7 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
     const auto Id = Registry->AllocateEntityIdentity(19, EMythicEntityIdentityProvenance::SettlementPopulation);
     FMythicResidentRecord Resident;
     Resident.Faction.Index = 0;
-    Resident.RoleTag = TAG_NPC_ROLE_GUARD;
+    Resident.RoleTag = MythicTestIdentity::GuardRole();
     Resident.HomeCell = FMythicCellCoord(3, 3);
     Resident.WorkCell = Resident.LastCell = FMythicCellCoord(4, 4);
     if (!TestTrue(TEXT("Registered durable resident"), Registry->AddResident(Id, Resident))) {
@@ -125,9 +128,10 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
     const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
     {
         auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.EntityId = Id;
-        Identity.NameSeed = 19;
-        Identity.Faction = Resident.Faction;
+        auto& Inputs = MythicTestIdentity::Edit(Identity);
+        Inputs.EntityId = Id;
+        Inputs.NameSeed = 19;
+        Inputs.Faction = Resident.Faction;
         Identity.Cell = Resident.WorkCell;
         Identity.bHasSpawnOverride = true;
         auto& Schedule = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity);
@@ -160,7 +164,7 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
     TestTrue(TEXT("Actual Mass processing moved the same resident home"), Cell() == Resident.HomeCell);
     TestTrue(TEXT("The authority registry agrees immediately"), Registry->FindResident(Id)->LastCell == Cell());
     const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-    TestTrue(TEXT("Prior placement was discarded, identity stayed stable"), !Identity.bHasSpawnOverride && Identity.EntityId == Id);
+    TestTrue(TEXT("Prior placement was discarded, identity stayed stable"), !Identity.bHasSpawnOverride && Identity.GetEntityId() == Id);
     TArray<uint8> Bytes;
     FMemoryWriter Writer(Bytes);
     Registry->Serialize(Writer);
@@ -291,7 +295,7 @@ bool FMythicRetainedHumanoidTest::RunTest(const FString&) {
     const UScriptStruct* Types[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
     const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Types)));
     auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-    Identity.EntityId = Id;
+    MythicTestIdentity::Edit(Identity).EntityId = Id;
     Identity.Cell = Cell;
     auto* Base = World->SpawnActor<AActor>();
     auto* Floor = NewObject<UBoxComponent>(Base);
@@ -349,7 +353,7 @@ bool FMythicRetainedHumanoidTest::RunTest(const FString&) {
         NearView->ServerSubmitRendered_Implementation({Ack});
         TestTrue(TEXT("A complete new close draw can confirm the identical grounded location"), Proven(Entering, Center));
         TestFalse(TEXT("The same outfit cannot authorize a different capsule placement"), Proven(Entering, Center + FVector(5,0,0)));
-        auto* Prepared = Living->AcquireEmbodiedActor(Entity, UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous(), Center, FRotator::ZeroRotator);
+        auto* Prepared = Living->AcquireEmbodiedActor(Entity, MythicPedFactory::GetKinds().LoadRoleBody(), Center, FRotator::ZeroRotator);
         if (!TestNotNull(TEXT("A prepared body exists"), Prepared)) return true;
         auto* Appearance = Prepared->FindComponentByClass<UMythicAppearanceRenderer>();
         if (!TestNotNull(TEXT("The body has its appearance renderer"), Appearance)) return true;
@@ -392,12 +396,13 @@ bool FMythicTravelerArrivalTest::RunTest(const FString&) {
     const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
     auto& Source = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
     const auto Id = Registry->AllocateEntityIdentity(19, EMythicEntityIdentityProvenance::RouteTraveler);
-    Source.NameSeed = 19;
-    Source.EntityId = Id;
-    Source.RoleTag = TAG_NPC_ROLE_GUARD;
-    Source.Faction.Index = 0;
-    Source.VisualArchetype = 3;
-    Source.DemographicFlags = 2;
+    auto& Inputs = MythicTestIdentity::Edit(Source);
+    Inputs.NameSeed = 19;
+    Inputs.EntityId = Id;
+    Inputs.RoleTag = MythicTestIdentity::GuardRole();
+    Inputs.Faction.Index = 0;
+    Inputs.VisualArchetype = 3;
+    Inputs.DemographicFlags = 2;
     const FMythicCellCoord Destination(4, 7);
     Source.Cell = Destination;
     Manager.GetFragmentDataChecked<FMythicTravelerFragment>(Entity).DestinationCell = Destination;
@@ -410,7 +415,7 @@ bool FMythicTravelerArrivalTest::RunTest(const FString&) {
     }
     Manager.FlushCommands();
     TestTrue(TEXT("A durable arrival keeps its Mass identity and releases route ownership"), Manager.IsEntityValid(Entity)
-        && !Manager.GetFragmentDataPtr<FMythicTravelerFragment>(Entity) && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId == Id);
+        && !Manager.GetFragmentDataPtr<FMythicTravelerFragment>(Entity) && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == Id);
     TArray<uint8> Bytes;
     FMemoryWriter Writer(Bytes);
     Registry->Serialize(Writer);
@@ -421,7 +426,7 @@ bool FMythicTravelerArrivalTest::RunTest(const FString&) {
     const auto* Identity = Loaded->FindIdentityRecord(Id);
     TestTrue(TEXT("The destination roster can project the same known traveler after a reload"),
         Row && Identity && !Reader.IsError() && Row->LastCell == Destination && Row->WorkCell == Destination && Row->HomeCell == Destination
-        && Row->RoleTag == TAG_NPC_ROLE_GUARD && Row->VisualArchetype == 3 && Row->DemographicFlags == 2
+        && Row->RoleTag == MythicTestIdentity::GuardRole() && Row->VisualArchetype == 3 && Row->DemographicFlags == 2
         && Identity->Provenance == EMythicEntityIdentityProvenance::RouteTraveler && Identity->NameSeed == 19
         && Loaded->IsRetainedByLearnedDossier(Id) && Loaded->FindResidentsAtHome(Destination).Contains(Id));
     return true;
@@ -453,7 +458,7 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     const FTransform Spawn(FVector(35000., 42000., 15000.));
     auto* Spawner = World->SpawnActorDeferred<AMythicDesignerSpawner>(AMythicDesignerSpawner::StaticClass(), Spawn);
     Spawner->DesignerId = Key;
-    Spawner->NPCClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
+    Spawner->NPCClass = MythicPedFactory::GetKinds().LoadRoleBody();
     Spawner->FinishSpawning(Spawn);
     TestTrue(TEXT("A native exact-transform spawner can be placed away from world origin"), Spawner->GetActorTransform().Equals(Spawn));
     auto* AuthoredRoot = Spawner->GetRootComponent();
@@ -472,7 +477,7 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     Wound.Needs.Hydration.Value /= 2.f;
     if (!Wound.Restore(*FirstASC)) return false;
     TestTrue(TEXT("Designer body and Mass source refer to the same canonical identity"),
-        Manager.IsEntityValid(FirstLink) && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(FirstLink).EntityId == Id
+        Manager.IsEntityValid(FirstLink) && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(FirstLink).GetEntityId() == Id
         && Living->FindEmbodiedActor(FirstLink) == Spawner->LiveNPCs[0].Get());
     const FVector Moved = Spawn.GetLocation() + FVector(320., -144., 0.);
     Spawner->LiveNPCs[0]->SetActorLocation(Moved);

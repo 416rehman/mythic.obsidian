@@ -1,3 +1,4 @@
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -168,7 +169,7 @@ bool FMythicAttributeProvenanceReproducesTest::RunTest(const FString &Parameters
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(GameInstance); };
 
     UWorld *World = GameInstance->GetWorld();
-    UClass *PawnClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
+    UClass *PawnClass = MythicPedFactory::GetKinds().LoadRoleBody();
     UClass *BuffClass = LoadClass<UGameplayEffect>(nullptr, ProvenanceCritBuffPath);
     if (!TestNotNull(TEXT("standalone world exists"), World)
         || !TestNotNull(TEXT("the shipped NPC body class loads"), PawnClass)

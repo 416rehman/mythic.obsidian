@@ -41,7 +41,6 @@
 #include "Net/UnrealNetwork.h"
 #include "World/Death/MythicCorpse.h"
 #include "World/Entity/MythicCurrencyResolver.h"
-#include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -765,7 +764,6 @@ void UMythicLifeComponent::FinishDeath(AActor *Owner, AActor *Killer, UAbilitySy
                         }
                     }
                 }
-                SpawnDeathStakeGravestone(Controller, Owner);
                 if (AMythicGameMode *GM = GetWorld() ? GetWorld()->GetAuthGameMode<AMythicGameMode>() : nullptr) {
                     GM->RequestRespawn(Controller);
                 }
@@ -780,13 +778,6 @@ void UMythicLifeComponent::FinishDeath(AActor *Owner, AActor *Killer, UAbilitySy
         PostPayload.Target = Owner;
         ASC->HandleGameplayEvent(GAS_EVENT_DEATH_POST, &PostPayload);
     }
-}
-
-void UMythicLifeComponent::SpawnDeathStakeGravestone(AController *PlayerController, AActor *DeadActor) {
-    if (!PlayerController || !PlayerController->HasAuthority() || !DeadActor) return;
-    auto *Player = PlayerController->GetPlayerState<AMythicPlayerState>();
-    auto *Escrow = Player ? Player->GetHarvestRewardEscrow() : nullptr;
-    if (Escrow) Escrow->ReserveDeathStake(DeadActor->GetActorTransform());
 }
 
 void UMythicLifeComponent::RestoreAfterDeath() {

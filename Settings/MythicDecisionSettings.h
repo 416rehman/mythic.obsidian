@@ -6,8 +6,6 @@
 #include "UObject/SoftObjectPtr.h"
 #include "MythicDecisionSettings.generated.h"
 
-class UMythicActivityCatalog;
-class UMythicDialogueDatabase;
 
 USTRUCT()
 struct FMythicDecisionUtility {
@@ -450,14 +448,6 @@ public:
     /** Emotional pressure accumulation, venting contagion, mob rally, and despair hysteresis rules read by witness pressure processing. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Pressure")
     FMythicPressureTuning Pressure;
-
-    /** Context-driven weighted activity catalog read by embodied NPCs when idle between intentions. Unset falls back to built-in default activities. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Behavior")
-    TSoftObjectPtr<UMythicActivityCatalog> ActivityCatalog;
-
-    /** Dynamic dialogue template database consulted by NPCs and settlement chatter. Leave unset when no external dialogue asset is authored yet. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Dialogue")
-    TSoftObjectPtr<UMythicDialogueDatabase> DialogueDatabase;
 
     /** Witness hearing radius, pressure decay, venting contagion, and mob rally thresholds read by witness and emotional processing. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Behavior")

@@ -1,3 +1,5 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -63,10 +65,9 @@ struct FMythicDeathFixture {
         const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct()};
         const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.Faction = Identity.TrueFaction = Faction;
-        Identity.RoleTag = Role;
-        FMythicNPCGenerator::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true);
-        return Identity.EntityId;
+        MythicTestIdentity::SetRole(Identity, Role, Faction);
+        MythicPedFactory::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true);
+        return Identity.GetEntityId();
     }
 
     bool Kill(const FMythicEntityId &Id, FGameplayTag Role, bool bAffectsFaction = true) const {
@@ -155,9 +156,9 @@ bool FMythicPermanentDeathHandoff::RunTest(const FString &Parameters) {
     const auto &Demographics = UMythicWorldSimulationSettings::Get().Demographics;
     const auto Armed = Server.Simulation->ArmedRoles[0];
     const auto Leader = Server.Spawn(Armed);
-    const auto Successor = Server.Spawn(TAG_NPC_ROLE_CIVILIAN);
+    const auto Successor = Server.Spawn(MythicTestIdentity::CivilianRole());
     const auto Preview = Server.Spawn(Armed);
-    const auto Civilian = Server.Spawn(TAG_NPC_ROLE_CIVILIAN);
+    const auto Civilian = Server.Spawn(MythicTestIdentity::CivilianRole());
     if (!TestTrue(TEXT("the registry assigned four Mass identities"),
                   Leader.IsValid() && Successor.IsValid() && Preview.IsValid() && Civilian.IsValid())) {
         return false;
@@ -177,7 +178,7 @@ bool FMythicPermanentDeathHandoff::RunTest(const FString &Parameters) {
         TestFalse(TEXT("duplicate reports are rejected before publication"), Server.Kill(Leader, Armed));
         Server.Living->ReportLeaderCandidate(Server.Faction, Successor, .5f);
         Server.Living->ReportLeaderCandidate(Server.Faction, Leader, 1.f);
-        TestTrue(TEXT("the civilian death is accepted"), Server.Kill(Civilian, TAG_NPC_ROLE_CIVILIAN));
+        TestTrue(TEXT("the civilian death is accepted"), Server.Kill(Civilian, MythicTestIdentity::CivilianRole()));
         TestTrue(TEXT("a preview still retires its identity"), Server.Kill(Preview, Armed, false));
     });
     if (!TestTrue(TEXT("the game thread submits every command while the real worker is still committing"), Accepted)) {
@@ -219,7 +220,7 @@ bool FMythicPermanentDeathCheckpoint::RunTest(const FString &Parameters) {
         if (!Server.Open(*this)) {
             return false;
         }
-        Victim = Server.Spawn(TAG_NPC_ROLE_CIVILIAN);
+        Victim = Server.Spawn(MythicTestIdentity::CivilianRole());
         Faction = Server.Faction;
         if (!TestTrue(TEXT("the faction and living candidate exist"), Victim.IsValid() && Server.Factions->GetFaction(Faction, Before))) {
             return false;
@@ -227,7 +228,7 @@ bool FMythicPermanentDeathCheckpoint::RunTest(const FString &Parameters) {
         for (int32 Index = 0; Index < Server.Simulation->MaxPopulationCommandsPerTick; ++Index) {
             Server.Living->ReportLeaderCandidate(Faction, Victim, 1.f);
         }
-        TestTrue(TEXT("the death follows a full budget"), Server.Kill(Victim, TAG_NPC_ROLE_CIVILIAN));
+        TestTrue(TEXT("the death follows a full budget"), Server.Kill(Victim, MythicTestIdentity::CivilianRole()));
         Server.Step();
         FMythicFactionData Interim;
         TestTrue(TEXT("the paused step carries excess commands"), Server.Factions->GetFaction(Faction, Interim)
@@ -249,7 +250,7 @@ bool FMythicPermanentDeathCheckpoint::RunTest(const FString &Parameters) {
         return false;
     }
     TestTrue(TEXT("the restored identity is terminal"), Loaded.Registry->IsPermaDead(Victim));
-    TestFalse(TEXT("restore cannot accept another death"), Loaded.Kill(Victim, TAG_NPC_ROLE_CIVILIAN));
+    TestFalse(TEXT("restore cannot accept another death"), Loaded.Kill(Victim, MythicTestIdentity::CivilianRole()));
     Loaded.Step();
     FMythicFactionData After;
     TestTrue(TEXT("the dead leader stays cleared"), Loaded.Factions->GetFaction(Faction, After) && !After.LeaderEntityId.IsValid());
@@ -270,18 +271,18 @@ bool FMythicPermanentDeathTravel::RunTest(const FString &Parameters) {
     }
     Server.World->BeginPlay();
     if (!TestTrue(TEXT("the play world entered gameplay"), Server.World->HasBegunPlay())) return false;
-    const auto Victim = Server.Spawn(TAG_NPC_ROLE_CIVILIAN);
-    const auto Survivor = Server.Spawn(TAG_NPC_ROLE_CIVILIAN);
+    const auto Victim = Server.Spawn(MythicTestIdentity::CivilianRole());
+    const auto Survivor = Server.Spawn(MythicTestIdentity::CivilianRole());
     FMythicFactionData Before;
     if (!TestTrue(TEXT("the last game frame has an accepted death"), Victim.IsValid() && Survivor.IsValid()
-            && Server.Factions->GetFaction(Server.Faction, Before) && Server.Kill(Victim, TAG_NPC_ROLE_CIVILIAN))) {
+            && Server.Factions->GetFaction(Server.Faction, Before) && Server.Kill(Victim, MythicTestIdentity::CivilianRole()))) {
         return false;
     }
     const auto Last = Server.Fabric->GetTotalEventCount();
     if (!TestTrue(TEXT("travel ends play for the world and its subsystems"),
                   Server.World->EndPlay(EEndPlayReason::LevelTransition))) return false;
     TestFalse(TEXT("the worker stopped before detachment"), Server.Living->IsSystemActive());
-    TestFalse(TEXT("the detached world cannot accept further deaths"), Server.Kill(Survivor, TAG_NPC_ROLE_CIVILIAN));
+    TestFalse(TEXT("the detached world cannot accept further deaths"), Server.Kill(Survivor, MythicTestIdentity::CivilianRole()));
     TestFalse(TEXT("a rejected post-travel death leaves the survivor alive"), Server.Registry->IsPermaDead(Survivor));
     FMythicFactionData After;
     TestTrue(TEXT("the final unpublished death reached the faction"), Server.Factions->GetFaction(Server.Faction, After)

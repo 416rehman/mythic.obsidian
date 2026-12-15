@@ -35,7 +35,7 @@ void UMythicConditionObserver::Execute(FMassEntityManager &EntityManager, FMassE
                 auto &Row = Rows[Index];
                 if (!Row.Values.IsSet()) Row.Values.WrittenAt = Birth;
                 if (Living && !Identities.IsEmpty() && !Living->DetachedConditions.Rows.IsEmpty()) {
-                    Living->AttachBodyCondition(Chunk.GetEntity(Index), Identities[Index].EntityId, Row);
+                    Living->AttachBodyCondition(Chunk.GetEntity(Index), Identities[Index].GetEntityId(), Row);
                 }
             }
         });

@@ -469,7 +469,7 @@ int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, 
         }
     }
 
-    const int32 PackCount = MythicEncounterDefaults::DangerScaledEntityCount(
+    const int32 PackCount = MythicEncounters::DangerScaledEntityCount(
         FMath::Max(1, Events.AmbushBaseCount), static_cast<EMythicDangerTier>(FMath::Clamp(DangerTier, 0, 4)),
         FMath::Max(1, Events.AmbushMaxCount));
 

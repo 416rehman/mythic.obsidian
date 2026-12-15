@@ -1,3 +1,6 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Engine/World.h"
@@ -58,7 +61,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
         }
     });
     auto *People = Living->GetPersistentNPCRegistry();
-    UClass *BodyClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
+    UClass *BodyClass = MythicPedFactory::GetKinds().LoadRoleBody();
     if (!TestTrue(TEXT("the shipped decision weights and human population are available"),
         Rules.MinParallelDecisions > 0 && Rules.IntentionSeconds > 0 && UMythicPopulationSettings::Get().MindsPerPlayer > 0
         && People && BodyClass && Factions->GetFaction(Faction, Data))) {
@@ -83,14 +86,13 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     for (int32 Index = 0; Index <= Budget; ++Index) {
         const auto Entity = Manager.CreateEntity(Archetype);
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.Faction = Identity.TrueFaction = Faction;
-        Identity.RoleTag = TAG_NPC_ROLE_GUARD;
-        if (!FMythicNPCGenerator::CreateGeneratedIdentity(*People,
+        MythicTestIdentity::SetRole(Identity, MythicTestIdentity::GuardRole(), Faction);
+        if (!MythicPedFactory::CreateGeneratedIdentity(*People,
             EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true)) {
             return false;
         }
         auto &Personality = Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entity);
-        Personality = FMythicNPCGenerator::GeneratePersonality(Identity.NameSeed, Data.Ideology, Identity.RoleTag);
+        Personality = FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(), Data.Ideology, Living->GetRoleCatalog().Find(Identity.GetRoleTag()));
         auto &Psyche = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(Entity);
         Psyche.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = Decision.Behavior.DespairThreshold + Rules.FearThreshold;
         Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity).Phase = EMythicSchedulePhase::Work;
@@ -106,7 +108,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
             Brain->RegisterAllComponentTickFunctions(true);
             Brain->BeginPlay();
         }
-        Brain->InitializeBrain(Faction, Identity.Cell, Personality, Entity, Faction, Identity.RoleTag);
+        Brain->InitializeBrain(Faction, Identity.Cell, Personality, Entity, Faction, Identity.GetRoleTag());
         Brain->StartThinking();
         Brains.Add(Brain);
     }
@@ -253,7 +255,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     Clock->Restore(Birth.WrittenAt + Values.NourishmentCapacity / Values.NourishmentDecayPerSecond + Decision.Cognition.CognitiveThinkIntervalMin);
     float Hunger, Thirst;
     if (!TestTrue(TEXT("a bodiless guard has consumed its initial food"),
-        Living->ReadNpcNeeds(Entity, Identity.EntityId, Hunger, Thirst) && Hunger == 1.f)) return false;
+        Living->ReadNpcNeeds(Entity, Identity.GetEntityId(), Hunger, Thirst) && Hunger == 1.f)) return false;
     auto &Guard = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(Entity);
     Guard.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = 0.f;
     FMythicWorldEvent Famine;

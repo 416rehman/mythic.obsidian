@@ -12,7 +12,7 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "NPCDefinition.h"
 
 namespace {
@@ -37,13 +37,9 @@ bool AllocateManagerIdentity(
         return false;
     }
 
-    Data.EntityId = Registry->AllocateEntityIdentity(0u, Provenance);
+    Data.EntityId = Registry->AllocateEntityIdentity(GetTypeHash(Data.NPCId), Provenance);
     return Data.EntityId.IsValid();
 }
-}
-
-int32 UMythicNPCManager::ResolveCombatLevelAt(const FVector &SpawnLocation) const {
-    return MythicCombat::ResolveCombatLevelAt(GetWorld(), SpawnLocation);
 }
 
 AMythicNPCCharacter *UMythicNPCManager::GetFromPool(UClass *NPCClass) {
@@ -90,7 +86,7 @@ AMythicNPCCharacter *UMythicNPCManager::AcquireNPC(UClass *NPCClass, const FVect
 void UMythicNPCManager::RefreshCombatScalingOnActive() {
     for (const TPair<FGuid, AMythicNPCCharacter *> &Pair : ActiveNPCs) {
         if (AMythicNPCCharacter *NPC = Pair.Value) {
-            NPC->StampCombatLevel(NPC->GetNPCDataRef().CombatLevel);
+            NPC->RefreshCombatScaling();
         }
     }
 }
@@ -137,38 +133,8 @@ void UMythicNPCManager::ReturnToPool(AMythicNPCCharacter *NPC, bool bShouldCache
     UE_LOG(Myth, Verbose, TEXT("NPC returned to pool (ID: %s)"), *NPCId.ToString());
 }
 
-void UMythicNPCManager::BuildDefinitionIndex() {
-    if (bDefinitionIndexBuilt) {
-        return;
-    }
-    bDefinitionIndexBuilt = true;
-
-    const FAssetRegistryModule &Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
-    TArray<FAssetData> Assets;
-    Registry.Get().GetAssetsByClass(UNPCDefinition::StaticClass()->GetClassPathName(), Assets, true);
-
-    int32 Indexed = 0;
-    for (const FAssetData &Asset : Assets) {
-        UNPCDefinition *Def = Cast<UNPCDefinition>(Asset.GetAsset());
-        if (!Def || !Def->NPCType.IsValid()) {
-            continue;
-        }
-        DefinitionsByType.FindOrAdd(Def->NPCType).Defs.Add(Def);
-        ++Indexed;
-    }
-    UE_LOG(Myth, Log, TEXT("NPCManager: definition index built - %d definitions across %d types."),
-           Indexed, DefinitionsByType.Num());
-}
-
 int32 UMythicNPCManager::CountDefinitionsForType(const FGameplayTag NPCType) {
-    BuildDefinitionIndex();
-    int32 Count = 0;
-    for (const TPair<FGameplayTag, FMythicNPCDefinitionBucket> &Bucket : DefinitionsByType) {
-        if (Bucket.Key.MatchesTag(NPCType)) {
-            Count += Bucket.Value.Defs.Num();
-        }
-    }
-    return Count;
+    return MythicPedFactory::GetRoles().FindCandidates(NPCType).Num();
 }
 
 bool UMythicNPCManager::ReclaimNPC(AMythicNPCCharacter *NPC) {
@@ -209,18 +175,14 @@ AMythicNPCCharacter *UMythicNPCManager::SpawnPredefinedNPC(UNPCDefinition *NPCDe
     }
 
     FMythicNPCData Data(NPCDef);
-    Data.CombatLevel = ResolveCombatLevelAt(SpawnLocation);
     UMythicPersistentNPCRegistry *IdentityRegistry = ResolveIdentityRegistry(GetWorld());
     Data.EntityId = IdentityRegistry ? IdentityRegistry->GetOrCreateAuthoredIdentity(Data.NPCId) : FMythicEntityId();
     if (!Data.EntityId.IsValid() || IdentityRegistry->IsPermaDead(Data.EntityId)) {
         return nullptr;
     }
 
-    if (!NPCDef->NPCClass) {
-        UE_LOG(Myth, Warning, TEXT("SpawnPredefinedNPC: %s has no NPCClass; the raw base class has no mesh, attack or stats."),
-               *NPCDef->GetName());
-    }
-    UClass *ClassToSpawn = NPCDef->NPCClass ? NPCDef->NPCClass.Get() : AMythicNPCCharacter::StaticClass();
+    UClass *ClassToSpawn = NPCDef->NPCClass.Get();
+    if (!ClassToSpawn) return nullptr;
     AMythicNPCCharacter *SpawnedNPC = AcquireNPC(ClassToSpawn, SpawnLocation, SpawnRotation);
     if (!SpawnedNPC) {
         UE_LOG(Myth, Error, TEXT("UMythicNPCManager::SpawnPredefinedNPC: Failed to spawn new actor for NPC ID %s, Type %s."), *NPCDef->NPCId.ToString(),
@@ -254,17 +216,7 @@ AMythicNPCCharacter *UMythicNPCManager::SpawnRandomNPC(FGameplayTag NPCType, FVe
     }
 
 
-    // A random spawn is a fresh individual of the requested type: pick among every authored definition
-    // whose type sits under the request, so asking for NPC.Type.Bandit can produce any bandit variant.
-    BuildDefinitionIndex();
-    TArray<UNPCDefinition *> Candidates;
-    for (const TPair<FGameplayTag, FMythicNPCDefinitionBucket> &Bucket : DefinitionsByType) {
-        if (Bucket.Key.MatchesTag(NPCType)) {
-            for (const TObjectPtr<UNPCDefinition> &Def : Bucket.Value.Defs) {
-                Candidates.Add(Def);
-            }
-        }
-    }
+    const auto Candidates = MythicPedFactory::GetRoles().FindCandidates(NPCType);
     if (Candidates.Num() == 0) {
         UE_LOG(Myth, Error, TEXT("UMythicNPCManager::SpawnRandomNPC: no NPCDefinition authored for type %s."),
                *NPCType.ToString());
@@ -272,17 +224,11 @@ AMythicNPCCharacter *UMythicNPCManager::SpawnRandomNPC(FGameplayTag NPCType, FVe
     }
     UNPCDefinition *Chosen = Candidates[FMath::RandRange(0, Candidates.Num() - 1)];
 
-    if (!Chosen->NPCClass) {
-        UE_LOG(Myth, Warning, TEXT("SpawnRandomNPC: %s has no NPCClass; the raw base class has no mesh, attack or stats."),
-               *Chosen->GetName());
-    }
-    UClass *ClassToSpawn = Chosen->NPCClass ? Chosen->NPCClass.Get() : AMythicNPCCharacter::StaticClass();
-
-    // The definition is the template, not the individual: a fresh id per spawn so two bandits from one
-    // definition never collide in the active map, and the ambush in Extreme territory fights at its level.
+    UClass *ClassToSpawn = Chosen->NPCClass.Get();
+    if (!ClassToSpawn) return nullptr;
+    // Two spawns of the same definition need distinct slots in the active map.
     FMythicNPCData Data(Chosen);
     Data.NPCId = FGuid::NewGuid();
-    Data.CombatLevel = ResolveCombatLevelAt(SpawnLocation);
     if (!AllocateManagerIdentity(GetWorld(), Data,
                                  EMythicEntityIdentityProvenance::Runtime)) {
         return nullptr;
@@ -341,7 +287,8 @@ AMythicNPCCharacter *UMythicNPCManager::SpawnCachedNPC(FGuid NPCId, FVector Spaw
         return nullptr;
     }
 
-    UClass *ClassToSpawn = CachedData->NPCData.NPCClass ? CachedData->NPCData.NPCClass.Get() : AMythicNPCCharacter::StaticClass();
+    UClass *ClassToSpawn = CachedData->NPCData.NPCClass.Get();
+    if (!ClassToSpawn) return nullptr;
     AMythicNPCCharacter *SpawnedNPC = AcquireNPC(ClassToSpawn, SpawnLocation, SpawnRotation);
     if (!SpawnedNPC) {
         UE_LOG(Myth, Error, TEXT("UMythicNPCManager::SpawnCachedNPC: Failed to spawn new actor for NPC ID %s, Type %s."), *NPCId.ToString(),
@@ -351,7 +298,6 @@ AMythicNPCCharacter *UMythicNPCManager::SpawnCachedNPC(FGuid NPCId, FVector Spaw
 
     // Level reflects where the NPC stands NOW, not where it was cached.
     FMythicNPCData Data = CachedData->NPCData;
-    Data.CombatLevel = ResolveCombatLevelAt(SpawnLocation);
     if (!SpawnedNPC->OnSpawnedFromPool(Data)) {
         SpawnedNPC->OnReturnedToPool();
         NPCCharacterPool.FindOrAdd(SpawnedNPC->GetClass()).NPCs.Add(SpawnedNPC);

@@ -1,4 +1,8 @@
 
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "Settings/MythicWorldSimulationSettings.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Settings/MythicClockSettings.h"
 #include "Misc/AutomationTest.h"
 #include "World/LivingWorld/Activities/ActivityTypes.h"
@@ -22,15 +26,16 @@ namespace {
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicActivityDefaultsWellFormedTest,
-    "Mythic.LivingWorld.Activities.Defaults.WellFormed",
+    FMythicActivityCatalogWellFormedTest,
+    "Mythic.LivingWorld.Activities.Catalog.WellFormed",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicActivityDefaultsWellFormedTest::RunTest(const FString &Parameters) {
-    TArray<FMythicActivityDef> Activities;
-    MythicActivityDefaults::BuildDefaultActivities(Activities);
+bool FMythicActivityCatalogWellFormedTest::RunTest(const FString &Parameters) {
+    const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
+    const auto Catalog = MythicPedFactory::LoadRoles(Factions, MythicPedFactory::EAudit::References);
+    const auto& Activities = Catalog.Activities;
 
-    TestTrue(TEXT("Code defaults produce at least one activity"), Activities.Num() > 0);
+    TestTrue(TEXT("The shipped catalog has activities"), Activities.Num() > 0);
 
     for (const FMythicActivityDef &A : Activities) {
         TestTrue(TEXT("Activity has a valid tag"), A.ActivityTag.IsValid());
@@ -38,7 +43,7 @@ bool FMythicActivityDefaultsWellFormedTest::RunTest(const FString &Parameters) {
     }
 
     FMythicActivityContext Hostile;
-    Hostile.Role = TAG_NPC_ROLE_BEGGAR;
+    Hostile.Role = MythicTestIdentity::BeggarRole();
     Hostile.Biome = EMythicBiome::Desert;
     Hostile.bIsDay = false;
     Hostile.Phase = EMythicSchedulePhase::Travel;
@@ -47,13 +52,13 @@ bool FMythicActivityDefaultsWellFormedTest::RunTest(const FString &Parameters) {
 
     int32 EligibleCount = 0;
     for (const FMythicActivityDef &A : Activities) {
-        if (MythicActivityDefaults::ActivityEligible(A, Hostile)) {
+        if (MythicActivities::ActivityEligible(A, Hostile)) {
             ++EligibleCount;
         }
     }
     TestTrue(TEXT("At least one always-eligible activity survives a maximally restrictive context"), EligibleCount >= 1);
 
-    const int32 Picked = MythicActivityDefaults::PickActivityIndex(Activities, Hostile);
+    const int32 Picked = MythicActivities::PickActivityIndex(Activities, Hostile);
     TestTrue(TEXT("PickActivityIndex succeeds even in a maximally restrictive context"), Activities.IsValidIndex(Picked));
     return true;
 }
@@ -67,105 +72,105 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicActivityEligibilityTest::RunTest(const FString &Parameters) {
     {
         FMythicActivityDef GuardOnly;
-        GuardOnly.ActivityTag = TAG_NPC_ACTIVITY_PATROL;
-        GuardOnly.EligibleRoles.AddTag(TAG_NPC_ROLE_GUARD);
+        GuardOnly.ActivityTag = MythicTestIdentity::PatrolActivity();
+        GuardOnly.EligibleRoles.AddTag(MythicTestIdentity::GuardRole());
 
         FMythicActivityContext Ctx = MakeBaseContext();
-        Ctx.Role = TAG_NPC_ROLE_GUARD;
-        TestTrue(TEXT("Guard role passes a guard-only activity"), MythicActivityDefaults::ActivityEligible(GuardOnly, Ctx));
+        Ctx.Role = MythicTestIdentity::GuardRole();
+        TestTrue(TEXT("Guard role passes a guard-only activity"), MythicActivities::ActivityEligible(GuardOnly, Ctx));
 
-        Ctx.Role = TAG_NPC_ROLE_FARMER;
-        TestFalse(TEXT("Farmer role fails a guard-only activity"), MythicActivityDefaults::ActivityEligible(GuardOnly, Ctx));
+        Ctx.Role = MythicTestIdentity::FarmerRole();
+        TestFalse(TEXT("Farmer role fails a guard-only activity"), MythicActivities::ActivityEligible(GuardOnly, Ctx));
 
         FMythicActivityDef AnyRole;
-        AnyRole.ActivityTag = TAG_NPC_ACTIVITY_WANDER;
-        Ctx.Role = TAG_NPC_ROLE_FARMER;
-        TestTrue(TEXT("Empty EligibleRoles accepts any role"), MythicActivityDefaults::ActivityEligible(AnyRole, Ctx));
+        AnyRole.ActivityTag = MythicTestIdentity::WanderActivity();
+        Ctx.Role = MythicTestIdentity::FarmerRole();
+        TestTrue(TEXT("Empty EligibleRoles accepts any role"), MythicActivities::ActivityEligible(AnyRole, Ctx));
     }
 
     {
         FMythicActivityDef ForestOnly;
-        ForestOnly.ActivityTag = TAG_NPC_ACTIVITY_WANDER;
+        ForestOnly.ActivityTag = MythicTestIdentity::WanderActivity();
         ForestOnly.EligibleBiomes.Add(EMythicBiome::Forest);
 
         FMythicActivityContext Ctx = MakeBaseContext();
         Ctx.Biome = EMythicBiome::Forest;
-        TestTrue(TEXT("Forest biome passes a forest-only activity"), MythicActivityDefaults::ActivityEligible(ForestOnly, Ctx));
+        TestTrue(TEXT("Forest biome passes a forest-only activity"), MythicActivities::ActivityEligible(ForestOnly, Ctx));
         Ctx.Biome = EMythicBiome::Plains;
-        TestFalse(TEXT("Plains biome fails a forest-only activity"), MythicActivityDefaults::ActivityEligible(ForestOnly, Ctx));
+        TestFalse(TEXT("Plains biome fails a forest-only activity"), MythicActivities::ActivityEligible(ForestOnly, Ctx));
     }
 
     {
         FMythicActivityDef Fish;
-        Fish.ActivityTag = TAG_NPC_ACTIVITY_FISH;
+        Fish.ActivityTag = MythicTestIdentity::FishActivity();
         Fish.bRequiresWaterAdjacent = 1;
 
         FMythicActivityContext Ctx = MakeBaseContext();
         Ctx.Biome = EMythicBiome::Wetland;
-        TestTrue(TEXT("Wetland satisfies water-adjacency"), MythicActivityDefaults::ActivityEligible(Fish, Ctx));
+        TestTrue(TEXT("Wetland satisfies water-adjacency"), MythicActivities::ActivityEligible(Fish, Ctx));
         Ctx.Biome = EMythicBiome::Plains;
-        TestFalse(TEXT("Plains fails water-adjacency"), MythicActivityDefaults::ActivityEligible(Fish, Ctx));
+        TestFalse(TEXT("Plains fails water-adjacency"), MythicActivities::ActivityEligible(Fish, Ctx));
     }
 
     {
         FMythicActivityDef DayOnly;
-        DayOnly.ActivityTag = TAG_NPC_ACTIVITY_WORK;
+        DayOnly.ActivityTag = MythicTestIdentity::WorkActivity();
         DayOnly.TimeWindow = EMythicActivityTimeWindow::Day;
 
         FMythicActivityContext Ctx = MakeBaseContext();
         Ctx.bIsDay = true;
-        TestTrue(TEXT("Day passes a day-only activity"), MythicActivityDefaults::ActivityEligible(DayOnly, Ctx));
+        TestTrue(TEXT("Day passes a day-only activity"), MythicActivities::ActivityEligible(DayOnly, Ctx));
         Ctx.bIsDay = false;
-        TestFalse(TEXT("Night fails a day-only activity"), MythicActivityDefaults::ActivityEligible(DayOnly, Ctx));
+        TestFalse(TEXT("Night fails a day-only activity"), MythicActivities::ActivityEligible(DayOnly, Ctx));
 
         FMythicActivityDef NightOnly;
-        NightOnly.ActivityTag = TAG_NPC_ACTIVITY_REST;
+        NightOnly.ActivityTag = MythicTestIdentity::RestActivity();
         NightOnly.TimeWindow = EMythicActivityTimeWindow::Night;
         Ctx.bIsDay = false;
-        TestTrue(TEXT("Night passes a night-only activity"), MythicActivityDefaults::ActivityEligible(NightOnly, Ctx));
+        TestTrue(TEXT("Night passes a night-only activity"), MythicActivities::ActivityEligible(NightOnly, Ctx));
         Ctx.bIsDay = true;
-        TestFalse(TEXT("Day fails a night-only activity"), MythicActivityDefaults::ActivityEligible(NightOnly, Ctx));
+        TestFalse(TEXT("Day fails a night-only activity"), MythicActivities::ActivityEligible(NightOnly, Ctx));
     }
 
     {
         FMythicActivityDef WorkPhase;
-        WorkPhase.ActivityTag = TAG_NPC_ACTIVITY_WORK;
+        WorkPhase.ActivityTag = MythicTestIdentity::WorkActivity();
         WorkPhase.RequiredPhase = EMythicActivitySchedulePhase::Work;
 
         FMythicActivityContext Ctx = MakeBaseContext();
         Ctx.Phase = EMythicSchedulePhase::Work;
-        TestTrue(TEXT("Work phase passes a Work-gated activity"), MythicActivityDefaults::ActivityEligible(WorkPhase, Ctx));
+        TestTrue(TEXT("Work phase passes a Work-gated activity"), MythicActivities::ActivityEligible(WorkPhase, Ctx));
         Ctx.Phase = EMythicSchedulePhase::Rest;
-        TestFalse(TEXT("Rest phase fails a Work-gated activity"), MythicActivityDefaults::ActivityEligible(WorkPhase, Ctx));
+        TestFalse(TEXT("Rest phase fails a Work-gated activity"), MythicActivities::ActivityEligible(WorkPhase, Ctx));
         Ctx.Phase = EMythicSchedulePhase::Travel;
-        TestFalse(TEXT("Travel phase fails a Work-gated activity"), MythicActivityDefaults::ActivityEligible(WorkPhase, Ctx));
+        TestFalse(TEXT("Travel phase fails a Work-gated activity"), MythicActivities::ActivityEligible(WorkPhase, Ctx));
 
         FMythicActivityDef AnyPhase;
-        AnyPhase.ActivityTag = TAG_NPC_ACTIVITY_WANDER;
+        AnyPhase.ActivityTag = MythicTestIdentity::WanderActivity();
         Ctx.Phase = EMythicSchedulePhase::Travel;
-        TestTrue(TEXT("Any phase accepts Travel"), MythicActivityDefaults::ActivityEligible(AnyPhase, Ctx));
+        TestTrue(TEXT("Any phase accepts Travel"), MythicActivities::ActivityEligible(AnyPhase, Ctx));
         Ctx.Phase = EMythicSchedulePhase::Idle;
-        TestTrue(TEXT("Any phase accepts Idle"), MythicActivityDefaults::ActivityEligible(AnyPhase, Ctx));
+        TestTrue(TEXT("Any phase accepts Idle"), MythicActivities::ActivityEligible(AnyPhase, Ctx));
     }
 
     {
         FMythicActivityDef Barter;
-        Barter.ActivityTag = TAG_NPC_ACTIVITY_BARTER;
+        Barter.ActivityTag = MythicTestIdentity::BarterActivity();
         Barter.bRequiresNearbyMerchant = 1;
 
         FMythicActivityContext Ctx = MakeBaseContext();
         Ctx.bHasNearbyMerchant = true;
-        TestTrue(TEXT("Nearby merchant passes a barter activity"), MythicActivityDefaults::ActivityEligible(Barter, Ctx));
+        TestTrue(TEXT("Nearby merchant passes a barter activity"), MythicActivities::ActivityEligible(Barter, Ctx));
         Ctx.bHasNearbyMerchant = false;
-        TestFalse(TEXT("No merchant fails a barter activity"), MythicActivityDefaults::ActivityEligible(Barter, Ctx));
+        TestFalse(TEXT("No merchant fails a barter activity"), MythicActivities::ActivityEligible(Barter, Ctx));
     }
 
     {
         FMythicActivityDef Disabled;
-        Disabled.ActivityTag = TAG_NPC_ACTIVITY_WANDER;
+        Disabled.ActivityTag = MythicTestIdentity::WanderActivity();
         Disabled.RelativeWeight = 0.0f;
         TestFalse(TEXT("Zero-weight activity is ineligible"),
-                  MythicActivityDefaults::ActivityEligible(Disabled, MakeBaseContext()));
+                  MythicActivities::ActivityEligible(Disabled, MakeBaseContext()));
     }
     return true;
 }
@@ -177,19 +182,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicActivityPickTest::RunTest(const FString &Parameters) {
-    TArray<FMythicActivityDef> Activities;
-    MythicActivityDefaults::BuildDefaultActivities(Activities);
+    const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
+    const auto Catalog = MythicPedFactory::LoadRoles(Factions, MythicPedFactory::EAudit::References);
+    const auto& Activities = Catalog.Activities;
 
     {
         FMythicActivityContext Ctx = MakeBaseContext();
-        const int32 A = MythicActivityDefaults::PickActivityIndex(Activities, Ctx);
-        const int32 B = MythicActivityDefaults::PickActivityIndex(Activities, Ctx);
+        const int32 A = MythicActivities::PickActivityIndex(Activities, Ctx);
+        const int32 B = MythicActivities::PickActivityIndex(Activities, Ctx);
         TestEqual(TEXT("PickActivityIndex is deterministic for a fixed context"), A, B);
     }
 
     {
         FMythicActivityContext Ctx;
-        Ctx.Role = TAG_NPC_ROLE_FISHER;
+        Ctx.Role = MythicTestIdentity::FisherRole();
         Ctx.Biome = EMythicBiome::Wetland;
         Ctx.bIsDay = true;
         Ctx.Phase = EMythicSchedulePhase::Work;
@@ -199,13 +205,13 @@ bool FMythicActivityPickTest::RunTest(const FString &Parameters) {
         bool bSawWander = false;
         for (uint32 i = 0; i < 256; ++i) {
             Ctx.NameHash = (i + 1) * 2654435761u;
-            const int32 Idx = MythicActivityDefaults::PickActivityIndex(Activities, Ctx);
+            const int32 Idx = MythicActivities::PickActivityIndex(Activities, Ctx);
             TestTrue(TEXT("Picked index is valid"), Activities.IsValidIndex(Idx));
             if (Activities.IsValidIndex(Idx)) {
                 TestTrue(TEXT("Picked activity is eligible"),
-                         MythicActivityDefaults::ActivityEligible(Activities[Idx], Ctx));
-                bSawFish |= (Activities[Idx].ActivityTag == TAG_NPC_ACTIVITY_FISH);
-                bSawWander |= (Activities[Idx].ActivityTag == TAG_NPC_ACTIVITY_WANDER);
+                         MythicActivities::ActivityEligible(Activities[Idx], Ctx));
+                bSawFish |= (Activities[Idx].ActivityTag == MythicTestIdentity::FishActivity());
+                bSawWander |= (Activities[Idx].ActivityTag == MythicTestIdentity::WanderActivity());
             }
         }
         TestTrue(TEXT("Weighted pick reaches Fish over the seed sweep"), bSawFish);
@@ -214,20 +220,20 @@ bool FMythicActivityPickTest::RunTest(const FString &Parameters) {
 
     {
         TArray<FMythicActivityDef> Empty;
-        const int32 Idx = MythicActivityDefaults::PickActivityIndex(Empty, MakeBaseContext());
+        const int32 Idx = MythicActivities::PickActivityIndex(Empty, MakeBaseContext());
         TestEqual(TEXT("Empty activity array yields INDEX_NONE"), Idx, (int32)INDEX_NONE);
     }
 
     {
         TArray<FMythicActivityDef> OneGated;
         FMythicActivityDef GuardOnly;
-        GuardOnly.ActivityTag = TAG_NPC_ACTIVITY_PATROL;
-        GuardOnly.EligibleRoles.AddTag(TAG_NPC_ROLE_GUARD);
+        GuardOnly.ActivityTag = MythicTestIdentity::PatrolActivity();
+        GuardOnly.EligibleRoles.AddTag(MythicTestIdentity::GuardRole());
         OneGated.Add(GuardOnly);
 
         FMythicActivityContext Ctx = MakeBaseContext();
-        Ctx.Role = TAG_NPC_ROLE_FARMER;
-        const int32 Idx = MythicActivityDefaults::PickActivityIndex(OneGated, Ctx);
+        Ctx.Role = MythicTestIdentity::FarmerRole();
+        const int32 Idx = MythicActivities::PickActivityIndex(OneGated, Ctx);
         TestEqual(TEXT("No-eligible-activity context yields INDEX_NONE"), Idx, (int32)INDEX_NONE);
     }
     return true;

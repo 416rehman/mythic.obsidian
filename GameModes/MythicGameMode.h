@@ -2,12 +2,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AbilitySystemInterface.h"
 #include "Containers/ArrayView.h"
 #include "GameFramework/GameModeBase.h"
+#include "World/Entity/MythicEntityId.h"
 #include "MythicGameMode.generated.h"
 
-class UMythicAbilitySystemComponent;
 class UMythicSaveGameSubsystem;
 class AMythicPlayerController;
 struct FMythicGuestProof;
@@ -17,7 +16,7 @@ class MYTHIC_API AMythicGameMode : public AGameModeBase {
     GENERATED_BODY()
 
 public:
-    /** The latest request replaces the player's pending respawn on the authority Clock. */
+    /** Schedule one rise around the player's death location on the authority Clock. */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic")
     void RequestRespawn(AController *Controller);
 
@@ -49,7 +48,7 @@ public:
 
     float GetAutosaveTimeRemaining() const;
 
-    int32 GetPendingRespawnCount() const { return PendingRespawns.Num(); }
+    int32 GetPendingPlacementCount() const { return PendingPlacements.Num(); }
 
 private:
     struct FGuestChallenge {
@@ -67,12 +66,20 @@ private:
     TArray<TWeakObjectPtr<AController>> WaitingForWorld;
     bool bStartPlayDeferred = false;
 
+    struct FPlayerPlacement {
+        TWeakObjectPtr<APlayerController> Player;
+        TWeakObjectPtr<APawn> Corpse;
+        TOptional<FVector> Death;
+        FMythicEntityId Stake;
+        uint32 Attempt = 0;
+    };
+
+    void SchedulePlacement(const FPlayerPlacement &Request, double Delay);
+    void CancelPlacement(AController *Controller);
+    void PlacePlayer(FPlayerPlacement Request);
+    TMap<TWeakObjectPtr<AController>, uint64> PendingPlacements;
+
 protected:
-    void CancelRespawn(AController *Controller);
-    void HandleRespawn(TWeakObjectPtr<AController> Player, TWeakObjectPtr<APawn> Corpse);
-
-    TMap<TWeakObjectPtr<AController>, uint64> PendingRespawns;
-
     UMythicSaveGameSubsystem *GetSaveSubsystem() const;
 
     /** Failed local logins stay out of play without closing the session for other players. */

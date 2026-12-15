@@ -11,7 +11,7 @@ struct MYTHIC_API FMythicDialogueTemplate {
     GENERATED_BODY()
 
     /** Unique tag identifying this template for cross-referencing */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (Categories = "Dialogue"))
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (Categories = "NPC.Dialogue"))
     FGameplayTag TemplateTag;
 
     /** NPC role required to use this template (empty = any role) */
@@ -62,12 +62,19 @@ struct MYTHIC_API FMythicDialogueTemplate {
     float CommentaryMoralThreshold = 0.5f;
 };
 
-UCLASS(BlueprintType)
-class MYTHIC_API UMythicDialogueDatabase : public UDataAsset {
+UCLASS(BlueprintType, Const)
+class MYTHIC_API UMythicNpcDialogueDefinition : public UPrimaryDataAsset {
     GENERATED_BODY()
 
 public:
-    /** All dialogue templates in this database */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue")
-    TArray<FMythicDialogueTemplate> Templates;
+    /** Line and eligibility rules used when choosing a greeting or reacting to a companion's actions. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue", meta = (ShowOnlyInnerProperties))
+    FMythicDialogueTemplate Dialogue;
+
+    static const FPrimaryAssetType PrimaryAssetType;
+    virtual FPrimaryAssetId GetPrimaryAssetId() const override;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
 };

@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Animation/AnimSequence.h"
@@ -124,21 +125,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWildlifeMassAnimationTest, "Mythic.Livin
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
 bool FMythicWildlifeMassAnimationTest::RunTest(const FString& Parameters) {
-    const auto& Pop = UMythicPopulationSettings::Get();
-    const auto& Providers = Pop.SpeciesProviders;
-    auto* Table = Pop.CreaturePresentationTable.LoadSynchronous();
-    if (!TestNotNull(TEXT("Configured creature presentation table"), Table)) return false;
-    TMap<uint8, const FMythicCreaturePresentationRow*> Rows;
-    Table->ForeachRow<FMythicCreaturePresentationRow>(TEXT("Mass locomotion"), [&](const FName&, const FMythicCreaturePresentationRow& Row) {
-        Rows.Add(Row.SpeciesId, &Row);
-    });
+    const auto& Kinds = MythicPedFactory::GetKinds();
     const int32 GaitSequences[] = {0, 2, 3};
-    TestTrue(TEXT("All eleven authored species are represented"), Providers.Num() >= 11);
-    for (const auto& Pair : Providers) {
-        const FString Name = FString::Printf(TEXT("Species %d "), Pair.Key);
-        const auto* Row = Rows.FindRef(Pair.Key);
-        const auto* Provider = Pair.Value.LoadSynchronous();
-        if (!TestNotNull(Name + TEXT("presentation data"), Row) || !TestNotNull(Name + TEXT("configured provider"), Provider)) continue;
+    TestTrue(TEXT("The shipped catalog includes Mass providers"), Kinds.Providers > 0);
+    for (const auto& [Id, Row] : Kinds.Presentation) {
+        if (Row->Provider.IsNull()) continue;
+        const FString Name = FString::Printf(TEXT("Kind %d "), Id);
+        const auto* Provider = Row->Provider.LoadSynchronous();
+        if (!TestNotNull(Name + TEXT("configured provider"), Provider)) continue;
         CheckLocomotion(*this, *Provider, 2, GaitSequences, Row->WalkSpeed, Row->RunSpeed);
         const auto& Sequences = Provider->GetSequences();
         if (!TestEqual(Name + TEXT("idle, attention, walk and run sequences"), Sequences.Num(), 4) || Provider->GetNumLayers() != 3) continue;

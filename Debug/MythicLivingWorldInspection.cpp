@@ -149,7 +149,7 @@ void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handl
     const UMythicLivingWorldSubsystem& LW) {
     float Hunger, Thirst;
     const auto* Identity = Fragment<FMythicIdentityFragment>(Mass, Handle);
-    if (Identity && LW.ReadNpcNeeds(Handle, Identity->EntityId, Hunger, Thirst)) {
+    if (Identity && LW.ReadNpcNeeds(Handle, Identity->GetEntityId(), Hunger, Thirst)) {
         AddLine(Text, FString::Printf(TEXT("Needs | hunger %.2f | thirst %.2f"), Hunger, Thirst));
     }
     if (const auto* Creature = Fragment<FMythicCreatureFragment>(Mass, Handle)) {
@@ -435,7 +435,7 @@ FMythicDebugEntity MythicLivingWorldInspection::FromActor(AActor* Actor, const F
     Result.Id = ReadId(*Actor);
     if (const auto* NPC = Cast<AMythicNPCCharacter>(Actor)) Result.Mass = NPC->GetMassSource();
     const auto* Identity = Fragment<FMythicIdentityFragment>(Mass, Result.Mass);
-    if (!Identity || !Result.Id.IsValid() || Identity->EntityId != Result.Id) {
+    if (!Identity || !Result.Id.IsValid() || Identity->GetEntityId() != Result.Id) {
         Result.Mass.Reset();
     }
     return Result;
@@ -445,7 +445,7 @@ FMythicDebugEntity MythicLivingWorldInspection::Resolve(const FMythicDebugEntity
     const UMythicLivingWorldSubsystem& LW) {
     FMythicDebugEntity Result = Target;
     const auto* Identity = Fragment<FMythicIdentityFragment>(Mass, Target.Mass);
-    if (Identity && Identity->EntityId == Target.Id) {
+    if (Identity && Identity->GetEntityId() == Target.Id) {
         Result.Actor = LW.FindEmbodiedActor(Target.Mass);
     } else {
         Result.Mass.Reset();
@@ -564,8 +564,8 @@ TArray<FMythicDebugEntity> MythicLivingWorldInspection::FindNearby(const FVector
         const bool bCreature = !Creatures.IsEmpty();
         for (int32 Index = 0; Index < Chunk.GetNumEntities(); ++Index) {
             const auto& Identity = Identities[Index];
-            if (!Identity.EntityId.IsValid() || !Filter.MatchesProfile(Identity.RoleTag.GetTagName(),
-                bCreature ? Creatures[Index].SpeciesId : INDEX_NONE, Identity.Faction)) {
+            if (!Identity.GetEntityId().IsValid() || !Filter.MatchesProfile(Identity.GetRoleTag().GetTagName(),
+                bCreature ? Creatures[Index].SpeciesId : INDEX_NONE, Identity.GetFaction())) {
                 continue;
             }
             const FMassEntityHandle Handle = Chunk.GetEntity(Index);
@@ -576,7 +576,7 @@ TArray<FMythicDebugEntity> MythicLivingWorldInspection::FindNearby(const FVector
             if (!Filter.Matches(bCreature, Significance[Index].Tier, Distance, bActiveBody)) {
                 continue;
             }
-            Nearby.Add({Identity.EntityId, Handle, Actor}, Distance, Handle.Index, bCreature,
+            Nearby.Add({Identity.GetEntityId(), Handle, Actor}, Distance, Handle.Index, bCreature,
                 static_cast<uint8>(Significance[Index].Tier), bActiveBody);
         }
     });
@@ -605,7 +605,7 @@ FString MythicLivingWorldInspection::Describe(const FMythicDebugEntity& Target, 
         }
     }
     if (Name.IsEmpty()) {
-        Name = Actor ? Actor->GetName() : Identity ? Identity->RoleTag.ToString() : Target.Id.ToDebugString();
+        Name = Actor ? Actor->GetName() : Identity ? Identity->GetRoleTag().ToString() : Target.Id.ToDebugString();
     }
     if (const auto* Creature = Fragment<FMythicCreatureFragment>(Mass, Target.Mass)) {
         if (const auto* Species = LW.FindCreatureSpecies(Creature->SpeciesId)) {
@@ -674,7 +674,7 @@ FString MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic Topic, con
         if (Identity && Sig) {
             AddLine(Text, FString::Printf(TEXT("Mass %d/%d | cell (%d,%d) | role %s | faction %d | seed %u"),
                 Target.Mass.Index, Target.Mass.SerialNumber, Identity->Cell.X, Identity->Cell.Y,
-                *Identity->RoleTag.ToString(), Identity->Faction.Index, Identity->NameSeed));
+                *Identity->GetRoleTag().ToString(), Identity->GetFaction().Index, Identity->GetNameSeed()));
             AddLine(Text, FString::Printf(TEXT("T%d %s | significance %.2f | %u relevant events | refresh queued %s"),
                 static_cast<int32>(Sig->Tier), *EnumLabel(Sig->Tier), Sig->Score, Sig->RelevantEventCount, YesNo(Sig->bDirty)));
             AddLine(Text, FString::Printf(TEXT("Admission %s | explicit anchor %s"),

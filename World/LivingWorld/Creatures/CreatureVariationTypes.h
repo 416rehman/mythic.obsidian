@@ -5,6 +5,7 @@
 #include "CreatureVariationTypes.generated.h"
 
 class UAnimSequenceBase;
+class UAnimSequenceTransformProviderData;
 class UMaterialInterface;
 class USkinnedMeshComponent;
 
@@ -76,8 +77,9 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicCreaturePresentationRow : public FTableRowBase {
     GENERATED_BODY()
 
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature")
-    uint8 SpeciesId = 0;
+    /** Shared Mass animation tracks for this body's mesh. Leave empty for a kind without a single-mesh view. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    TSoftObjectPtr<UAnimSequenceTransformProviderData> Provider;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Movement", meta = (ClampMin = "1.0"))
     float WalkSpeed = 140.0f;

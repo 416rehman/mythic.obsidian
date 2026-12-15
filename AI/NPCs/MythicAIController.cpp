@@ -749,25 +749,10 @@ bool AMythicAIController::TickActivityBehavior(UMythicCognitiveBrainComponent *B
         return false;
     }
 
-    if (!bActivitySourceResolved) {
-        bActivitySourceResolved = true;
-        if (UMythicActivityCatalog *Catalog = UMythicDecisionSettings::Get().ActivityCatalog.LoadSynchronous()) {
-            CachedActivityCatalog = Catalog;
-        }
-        if (!CachedActivityCatalog.IsValid()) {
-            MythicActivityDefaults::BuildDefaultActivities(DefaultActivities);
-        }
-    }
-
-    TConstArrayView<FMythicActivityDef> Activities;
-    if (const UMythicActivityCatalog *Catalog = CachedActivityCatalog.Get()) {
-        Activities = Catalog->Activities;
-    } else {
-        Activities = DefaultActivities;
-    }
-    if (Activities.Num() == 0) {
-        return false;
-    }
+    if (!LW) return false;
+    const auto& Catalog = LW->GetRoleCatalog();
+    const auto& Activities = Catalog.Activities;
+    if (Activities.IsEmpty()) return false;
 
     const UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
     if (!Clock) {
@@ -779,26 +764,19 @@ bool AMythicAIController::TickActivityBehavior(UMythicCognitiveBrainComponent *B
         FMassEntityManager &EntityManager = EntitySubsystem->GetMutableEntityManager();
         if (SourceEntity.IsValid() && EntityManager.IsEntityValid(SourceEntity)) {
             if (const FMythicIdentityFragment *Identity = EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(SourceEntity)) {
-                Ctx.NameHash = Identity->NameSeed;
+                Ctx.NameHash = Identity->GetNameSeed();
             }
         }
     }
 
-    bool bAnyNeedsMerchant = false;
-    for (const FMythicActivityDef &A : Activities) {
-        if (A.bRequiresNearbyMerchant) {
-            bAnyNeedsMerchant = true;
-            break;
-        }
-    }
     AActor *NearbyMerchant = nullptr;
-    if (bAnyNeedsMerchant) {
+    if (Catalog.bNeedsMerchant) {
         bool bFound = false;
         NearbyMerchant = ScanNearbyMerchant(MerchantScanRadius, bFound);
         Ctx.bHasNearbyMerchant = bFound;
     }
 
-    const int32 ChosenIdx = MythicActivityDefaults::PickActivityIndex(Activities, Ctx);
+    const int32 ChosenIdx = MythicActivities::PickActivityIndex(Activities, Ctx);
     if (!Activities.IsValidIndex(ChosenIdx)) {
         return false;
     }
@@ -927,7 +905,7 @@ void AMythicAIController::RefreshLiveCell() {
     }
     const FMythicCellCoord NewCell = Grid->WorldToCell(NPC->GetActorLocation());
     auto *Identity = EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(SourceEntity);
-    if (Identity && Identity->EntityId == NPC->GetNPCDataRef().EntityId && Identity->Cell != NewCell) {
+    if (Identity && Identity->GetEntityId() == NPC->GetNPCDataRef().EntityId && Identity->Cell != NewCell) {
         Identity->Cell = NewCell;
         if (FMythicSignificanceFragment *Sig = EntityManager.GetFragmentDataPtr<FMythicSignificanceFragment>(SourceEntity)) {
             Sig->bDirty = true;

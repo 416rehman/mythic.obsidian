@@ -559,7 +559,7 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
             return;
         }
         TestTrue(TEXT("the Mass obstacle has the saved identity"),
-                 Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId == State->GetPersistentEntityId());
+                 Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == State->GetPersistentEntityId());
         const float Radius = Pawn->GetCapsuleComponent()->GetScaledCapsuleRadius();
         TestEqual(TEXT("the obstacle fits the player's capsule"),
                   Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius, Radius);

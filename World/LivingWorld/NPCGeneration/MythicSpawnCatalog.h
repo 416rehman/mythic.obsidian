@@ -4,13 +4,16 @@
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/Groups/GroupTypes.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
+#include "World/LivingWorld/Activities/ActivityTypes.h"
+#include "World/LivingWorld/Dialogue/MythicDialogueTypes.h"
+#include "World/LivingWorld/Encounters/EncounterTemplate.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "UObject/StrongObjectPtr.h"
 
 #include "World/LivingWorld/Roles/MythicNpcRoleDefinition.h"
 
+class UNPCDefinition;
 class UMythicFactionDatabaseSettings;
-struct FMythicIdentityFragment;
 
 namespace MythicPedFactory {
 // Only validation loads optional visual assets. A server must not stream the client mesh
@@ -19,14 +22,30 @@ enum class EAudit : uint8 { References, LoadAssets };
 
 struct FRole {
     FMythicArchetypeRow Archetype;
+    FMythicNpcLevelBand Levels;
+    TArray<TPair<EMythicVentChannel, float>> Responses;
     EMythicSpawnPointPurpose Anchor = EMythicSpawnPointPurpose::Any;
+    bool bProtectedResident = false;
     TArray<FMythicResidentPossessionRule> Possessions;
+
+    bool IsMilitary() const { return Anchor == EMythicSpawnPointPurpose::Guard; }
+    bool IsHostile() const { return Anchor == EMythicSpawnPointPurpose::Enemy; }
 };
 
 struct FRoleCatalog {
     FGameplayTag Kind;
     TArray<FRole> Rows;
     TArray<FMythicGroupTemplate> Groups;
+    TArray<FMythicActivityDef> Activities;
+    TArray<FMythicEncounterTemplate> Encounters;
+    TArray<FMythicDialogueTemplate> Dialogue;
+    TArray<TStrongObjectPtr<UNPCDefinition>> Named;
+    TMap<FGameplayTag, TArray<UNPCDefinition*>> Candidates;
+    int32 NamedKeys = 0;
+    int32 ActivityKeys = 0;
+    int32 DialogueKeys = 0;
+    int32 EncounterKeys = 0;
+    bool bNeedsMerchant = false;
     TMap<FGameplayTag, int32> ByTag;
     TArray<FSoftObjectPath> ItemAssets;
     FGameplayTag EnemyFaction;
@@ -36,7 +55,12 @@ struct FRoleCatalog {
     int32 RoleKeys = 0;
     int32 Possessions = 0;
 
-    void Assign(FMythicIdentityFragment& Identity, FGameplayTag Role) const;
+    TConstArrayView<UNPCDefinition*> FindCandidates(FGameplayTag Request) const {
+        const auto* Matches = Candidates.Find(Request);
+        if (Matches) return *Matches;
+        return {};
+    }
+
     const FRole* Find(FGameplayTag Key) const {
         const int32* Index = ByTag.Find(Key);
         return Index ? &Rows[*Index] : nullptr;
@@ -44,9 +68,15 @@ struct FRoleCatalog {
     FString Report() const;
 };
 
+const FRoleCatalog& GetRoles();
+FRoleCatalog CompileRoleCatalog(const UMythicFactionDatabaseSettings* Factions,
+    TConstArrayView<UMythicNpcRoleDefinition*> Definitions, TConstArrayView<UNPCDefinition*> Named, EAudit Audit);
 FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, EAudit Audit);
 
 struct FSpawnCatalog {
+    TArray<TStrongObjectPtr<UMythicNpcKindDefinition>> Definitions;
+    const UMythicNpcKindDefinition* RoleKind = nullptr;
+    TMap<FGameplayTag, const UMythicNpcKindDefinition*> ByTag;
     TMap<uint8, const FMythicCreatureSpeciesRow*> Species;
     TMap<FGameplayTag, uint8> SpeciesIds;
     TMap<uint8, const FMythicCreaturePresentationRow*> Presentation;
@@ -54,6 +84,12 @@ struct FSpawnCatalog {
     TArray<const FMythicCreatureSpeciesRow*> Domestic;
     TArray<FString> Errors;
     FMythicKindRelations KindRelations;
+    UClass* LoadRoleBody() const;
+    const TSoftObjectPtr<UAnimSequenceTransformProviderData>* FindProvider(uint8 Kind) const {
+        const auto* Row = Presentation.FindRef(Kind);
+        return Row && !Row->Provider.IsNull() ? &Row->Provider : nullptr;
+    }
+
     int32 RelationRules = 0;
     int32 SpeciesRows = 0;
     int32 PresentationRows = 0;
@@ -63,6 +99,7 @@ struct FSpawnCatalog {
     FString Report() const;
 };
 
-// Returned views borrow the supplied data tables. LivingWorld retains them for the session.
-MYTHIC_API FSpawnCatalog CompileSpawnCatalog(const UDataTable* SpeciesTable, const UDataTable* PresentationTable, EAudit Audit);
+const FSpawnCatalog& GetKinds();
+MYTHIC_API FSpawnCatalog LoadKinds(EAudit Audit);
+FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Definitions, EAudit Audit);
 }

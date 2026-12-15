@@ -43,7 +43,7 @@ void FMythicKindRelations::Compile(const TMap<FGameplayTag, uint8>& Sources, FGa
             BySource[*Source] = Id;
         }
     }
-    const auto Registered = UGameplayTagsManager::Get().RequestGameplayTagChildrenInDictionary(TAG_NPC_KIND);
+    const auto Registered = UGameplayTagsManager::Get().RequestGameplayTagChildren(TAG_NPC_KIND);
     for (const FGameplayTag Tag : Registered) {
         if (!Available.HasTag(Tag)) Errors.Add(FString::Printf(TEXT("Registered kind %s has no spawn source."), *Tag.ToString()));
     }

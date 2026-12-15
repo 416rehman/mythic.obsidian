@@ -394,11 +394,11 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
                     continue;
                 }
 
-                if (!Identity.Faction.IsValid()) {
+                if (!Identity.GetFaction().IsValid()) {
                     continue;
                 }
                 FMythicFactionMoralProfile FactionProfile;
-                if (!FactionDB->GetFactionMoralProfile(Identity.Faction, FactionProfile)) {
+                if (!FactionDB->GetFactionMoralProfile(Identity.GetFaction(), FactionProfile)) {
                     continue;
                 }
 

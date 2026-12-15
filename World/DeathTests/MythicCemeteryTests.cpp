@@ -1,4 +1,5 @@
 
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 #include "World/Death/MythicCemeteryRules.h"
 #include "World/Death/MythicEpitaph.h"
@@ -10,10 +11,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicCemeteryTest::RunTest(const FString &Parameters) {
-    const FGameplayTag NobleRole = TAG_NPC_ROLE_NOBLE.GetTag();
-    const FGameplayTag MerchantRole = TAG_NPC_ROLE_MERCHANT.GetTag();
-    const FGameplayTag FarmerRole = TAG_NPC_ROLE_FARMER.GetTag();
-    const FGameplayTag GuardRole = TAG_NPC_ROLE_GUARD.GetTag();
+    const FGameplayTag NobleRole = MythicTestIdentity::NobleRole();
+    const FGameplayTag MerchantRole = MythicTestIdentity::MerchantRole();
+    const FGameplayTag FarmerRole = MythicTestIdentity::FarmerRole();
+    const FGameplayTag GuardRole = MythicTestIdentity::GuardRole();
 
     {
         FMythicCemeteryConfig Cfg;

@@ -561,10 +561,6 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Presentation")
     TMap<TSoftObjectPtr<UMaterialInterface>, TSoftObjectPtr<UMaterialInterface>> PaletteMaterials;
 
-    /** One animation provider per authored species id. Add a compatible track for Mass presentation or remove it to exclude that id from the view. The spawn catalog checks each id. */
-    UPROPERTY(Config, EditAnywhere, Category = "Presentation")
-    TMap<uint8, TSoftObjectPtr<UAnimSequenceTransformProviderData>> SpeciesProviders;
-
     /** Camera distance in cm at which Mass can take over a new body, between exit and maximum distance. Raise to keep detailed bodies longer or lower to batch sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Distance", meta = (Units = "cm", ClampMin = "0"))
     float EnterDistance;
@@ -695,18 +691,6 @@ public:
     /** Replicated activity, swing, flinch, stagger, and death layer playback configuration for species Mass viewer rows. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
     FMythicMassRowEventTuning SpeciesRowEvents;
-
-    /** Species ecology definitions data table keyed by unique id and tag. Required for wilderness spawn catalogs and validated on save. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Ecology")
-    TSoftObjectPtr<UDataTable> CreatureSpeciesTable;
-
-    /** Species presentation data table specifying movement speeds, run animations, and visual variation per species row. Required for valid embodied species. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
-    TSoftObjectPtr<UDataTable> CreaturePresentationTable;
-
-    /** Default embodied NPC Blueprint or native actor class spawned at Tier 2 promotion. Unset falls back to bare AMythicNPCCharacter without a mesh. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Embodiment")
-    TSoftClassPtr<AMythicNPCCharacter> EmbodiedNPCClass;
 
     /** Default mount actor class spawned by whistle-summon when no player roster override is set. Unset disables live mount actor spawning while keeping roster state. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Mounts")

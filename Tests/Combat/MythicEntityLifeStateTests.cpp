@@ -1,3 +1,4 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -125,10 +126,11 @@ bool BuildHuskAgent(UWorld *World, FMassEntityManager &Manager, UMythicPersisten
     Manager.BatchCreateEntities(Manager.CreateArchetype(MakeArrayView(Composition)), 1, Created);
     Out.Entity = Created[0];
     FMythicIdentityFragment &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Out.Entity);
-    Identity.RoleTag = TAG_NPC_ROLE_GUARD;
-    Identity.NameSeed = GetTypeHash(Identity.RoleTag);
-    Identity.EntityId = People->AllocateEntityIdentity(Identity.NameSeed, EMythicEntityIdentityProvenance::Runtime);
-    Out.EntityId = Identity.EntityId;
+    auto& Inputs = MythicTestIdentity::Edit(Identity);
+    Inputs.RoleTag = MythicTestIdentity::GuardRole();
+    Inputs.NameSeed = GetTypeHash(Inputs.RoleTag);
+    Inputs.EntityId = People->AllocateEntityIdentity(Inputs.NameSeed, EMythicEntityIdentityProvenance::Runtime);
+    Out.EntityId = Identity.GetEntityId();
     Manager.GetFragmentDataChecked<FTransformFragment>(Out.Entity).GetMutableTransform() = FTransform(Location);
     Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Out.Entity).Radius = 34.0f;
 

@@ -1,3 +1,4 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -35,9 +36,9 @@ bool FMythicCemeteryAuthoredSettingsTest::RunTest(const FString &) {
     TestEqual(TEXT("authored MaxGravesPerCemetery"), Authored.MaxGravesPerCemetery, 64);
     TestEqual(TEXT("authored CemeteryAnchorOffset"), Authored.CemeteryAnchorOffset, FVector(2000.0, 2000.0, 0.0));
     TestTrue(TEXT("authored NotableRoleTags include Noble, Merchant, Socialite"),
-             Authored.NotableRoleTags.HasTagExact(TAG_NPC_ROLE_NOBLE.GetTag())
-             && Authored.NotableRoleTags.HasTagExact(TAG_NPC_ROLE_MERCHANT.GetTag())
-             && Authored.NotableRoleTags.HasTagExact(TAG_NPC_ROLE_SOCIALITE.GetTag()));
+             Authored.NotableRoleTags.HasTagExact(MythicTestIdentity::NobleRole())
+             && Authored.NotableRoleTags.HasTagExact(MythicTestIdentity::MerchantRole())
+             && Authored.NotableRoleTags.HasTagExact(MythicTestIdentity::SocialiteRole()));
 
     TestEqual(TEXT("authored EpitaphTemplates count"), SimSettings->EpitaphTemplates.Num(), 5);
     for (int32 Index = 0; Index < SimSettings->EpitaphTemplates.Num(); ++Index) {
@@ -64,8 +65,8 @@ bool FMythicCemeteryAuthoredSettingsTest::RunTest(const FString &) {
 
     FMythicCemeteryDeathRecord Record;
     Record.DisplayName = FText::FromString(TEXT("Aldric"));
-    Record.RoleTag = TAG_NPC_ROLE_NOBLE.GetTag();
-    Record.Faction = TAG_NPC_ROLE_GUARD.GetTag();
+    Record.RoleTag = MythicTestIdentity::NobleRole();
+    Record.Faction = MythicTestIdentity::GuardRole();
 
     const double DayLength = ClockSettings->DayLengthSeconds;
     TestTrue(TEXT("clock DayLengthSeconds is positive"), DayLength > 0.0);

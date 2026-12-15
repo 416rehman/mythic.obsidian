@@ -51,6 +51,7 @@
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Roles/MythicNpcRoleDefinition.h"
 
 #define LOCTEXT_NAMESPACE "MythicNameplateDirector"
@@ -2676,17 +2677,15 @@ void UMythicNameplateDirector::EnsureSemanticDatabasesRequested() {
 void UMythicNameplateDirector::LoadSemanticTables() {
     SemanticDatabaseLoad.Reset();
     auto &Assets = UAssetManager::Get();
-    TArray<FPrimaryAssetId> Roles;
-    Assets.GetPrimaryAssetIdList(UMythicNpcRoleDefinition::PrimaryAssetType, Roles);
     TArray<FSoftObjectPath> Paths;
-    Paths.Reserve(Roles.Num() + 1);
-    for (const auto &Role : Roles) {
-        const FSoftObjectPath Path = Assets.GetPrimaryAssetPath(Role);
-        if (Path.IsValid()) Paths.Add(Path);
-    }
-    const auto &SpeciesTable = UMythicPopulationSettings::Get().CreatureSpeciesTable;
-    if (!SpeciesTable.IsNull()) {
-        Paths.Add(SpeciesTable.ToSoftObjectPath());
+    for (const auto& Type : {UMythicNpcRoleDefinition::PrimaryAssetType, UMythicNpcKindDefinition::PrimaryAssetType}) {
+        TArray<FPrimaryAssetId> Keys;
+        Assets.GetPrimaryAssetIdList(Type, Keys);
+        Paths.Reserve(Paths.Num() + Keys.Num());
+        for (const auto& Key : Keys) {
+            const FSoftObjectPath Path = Assets.GetPrimaryAssetPath(Key);
+            if (Path.IsValid()) Paths.Add(Path);
+        }
     }
     if (Paths.IsEmpty()) {
         HandleSemanticDatabasesLoaded();
@@ -2699,20 +2698,15 @@ void UMythicNameplateDirector::LoadSemanticTables() {
 void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
     ArchetypeLabels.Reset();
     if (SemanticDatabaseLoad) {
-        TArray<UMythicNpcRoleDefinition *> Roles;
-        SemanticDatabaseLoad->GetLoadedAssets(Roles);
-        for (const auto *Role : Roles) {
-            if (Role && Role->Archetype.RoleTag.IsValid() && !Role->Archetype.DisplayName.IsNone()) {
+        TArray<UObject*> Assets;
+        SemanticDatabaseLoad->GetLoadedAssets(Assets);
+        for (const auto* Asset : Assets) {
+            if (const auto* Role = Cast<UMythicNpcRoleDefinition>(Asset)) {
                 ArchetypeLabels.Add(Role->Archetype.RoleTag, FText::FromName(Role->Archetype.DisplayName));
+            } else if (const auto* Kind = Cast<UMythicNpcKindDefinition>(Asset)) {
+                ArchetypeLabels.Add(Kind->Profile.SpeciesTag, Kind->Profile.DisplayName);
             }
         }
-    }
-    if (const UDataTable *Species = UMythicPopulationSettings::Get().CreatureSpeciesTable.Get()) {
-        Species->ForeachRow<FMythicCreatureSpeciesRow>(GetName(), [this](FName, const FMythicCreatureSpeciesRow &Row) {
-            if (Row.SpeciesTag.IsValid() && !Row.DisplayName.IsEmpty()) {
-                ArchetypeLabels.Add(Row.SpeciesTag, Row.DisplayName);
-            }
-        });
     }
     // Only localized labels stay with a local player. Creature placement and behavior stay with the server.
     SemanticDatabaseLoad.Reset();

@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "Algo/BinarySearch.h"
@@ -24,20 +25,16 @@ uint32 FMythicNPCGenerator::GenerateNameHash(uint8 FactionIndex, const FMythicCe
     return Hash;
 }
 
-bool FMythicNPCGenerator::CreateGeneratedIdentity(
-    UMythicPersistentNPCRegistry &Registry, EMythicEntityIdentityProvenance Provenance,
-    FMythicIdentityFragment &Identity, bool bCivilianDemographics, TOptional<uint32> SeedOverride) {
-    Identity.NameSeed = SeedOverride.IsSet() ? SeedOverride.GetValue()
-        : GenerateNameHash(Identity.Faction.Index, Identity.Cell, Registry.AllocateNameSeedSerial());
-    Identity.EntityId = Registry.AllocateEntityIdentity(Identity.NameSeed, Provenance);
-    if (!Identity.EntityId.IsValid()) {
-        return false;
+FString FMythicNPCGenerator::ResolveName(const UMythicPersistentNPCRegistry *Registry, const FMythicEntityId &Id,
+                                        uint32 NameSeed, FMythicFactionId Faction) {
+    if (Registry) {
+        if (const auto *Resident = Registry->FindResident(Id); Resident && !Resident->Name.IsEmpty()) return Resident->Name;
+        if (const auto *Record = Registry->FindIdentityRecord(Id); Record && Record->Origin.IsSet()) {
+            NameSeed = Record->NameSeed;
+            Faction = Record->Origin.Faction;
+        }
     }
-    Identity.VisualArchetype = GenerateVisualArchetype(Identity.NameSeed);
-    if (Provenance != EMythicEntityIdentityProvenance::CreatureEcology) {
-        Identity.DemographicFlags = GenerateDemographicFlags(Identity.NameSeed, bCivilianDemographics);
-    }
-    return true;
+    return ReconstructNameFromHash(NameSeed, Faction.Index).ToString();
 }
 
 FName FMythicNPCGenerator::ReconstructNameFromHash(uint32 NameHash, uint8 FactionIndex) {
@@ -82,7 +79,7 @@ uint8 FMythicNPCGenerator::GenerateVisualArchetype(uint32 NameHash) {
 FMythicPersonalityFragment FMythicNPCGenerator::GeneratePersonality(
     uint32 NameHash,
     const FMythicIdeologyProfile& Ideology,
-    const FGameplayTag& RoleTag) {
+    const MythicPedFactory::FRole* Role) {
     FMythicPersonalityFragment Personality;
     uint32 H = HashStep(NameHash ^ 0x12345678);
 
@@ -112,23 +109,9 @@ FMythicPersonalityFragment FMythicNPCGenerator::GeneratePersonality(
     Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Submit)] =
         BaseWeight + Ideology.Authority * 0.2f - Ideology.Violence * 0.1f;
 
-    if (RoleTag.IsValid()) {
-        const FString RoleName = RoleTag.ToString();
-        if (RoleName.Contains(TEXT("Guard")) || RoleName.Contains(TEXT("Soldier"))) {
-            Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Enforce)] += 0.2f;
-            Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Fight)] += 0.15f;
-            Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Flee)] -= 0.1f;
-        } else if (RoleName.Contains(TEXT("Merchant")) || RoleName.Contains(TEXT("Trader"))) {
-            Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Tend)] += 0.1f;
-            Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Exploit)] += 0.1f;
-            Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Fight)] -= 0.15f;
-        } else if (RoleName.Contains(TEXT("Priest")) || RoleName.Contains(TEXT("Healer"))) {
-            Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Tend)] += 0.25f;
-            Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Fight)] -= 0.2f;
-            Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Flee)] += 0.1f;
-        } else if (RoleName.Contains(TEXT("Leader")) || RoleName.Contains(TEXT("Captain"))) {
-            Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Rally)] += 0.25f;
-            Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Enforce)] += 0.1f;
+    if (Role) {
+        for (const auto& [Channel, Delta] : Role->Responses) {
+            Personality.VentWeights[static_cast<int32>(Channel)] += Delta;
         }
     }
 

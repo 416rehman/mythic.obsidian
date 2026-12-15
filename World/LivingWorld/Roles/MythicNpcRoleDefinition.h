@@ -4,6 +4,7 @@
 #include "Engine/DataAsset.h"
 #include "World/LivingWorld/Roles/ArchetypeTypes.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcLevelBand.h"
 #include "MythicNpcRoleDefinition.generated.h"
 
 class UItemDefinition;
@@ -42,6 +43,18 @@ public:
     /** Selects civilian, guard or enemy outdoor anchors for this role. A general anchor may serve any of these. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity")
     EMythicSpawnPointPurpose AnchorPurpose = EMythicSpawnPointPurpose::Any;
+
+    /** Settlement defenders intervene for members of this role on their own faction's land. Clear for visitors. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity")
+    bool bProtectedResident = false;
+
+    /** Bounds on this role's starting combat level. The kind supplies the outer limits for every role. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Combat")
+    FMythicNpcLevelBand Levels;
+
+    /** Signed changes to Decision's response weights, from -1 to 1. Positive values favor that reaction before individual variation. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Personality")
+    TMap<EMythicVentChannel, float> Responses;
 
     /** One independent roll per item on first creation. Extra entries add possible possessions to the permanent record. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity")

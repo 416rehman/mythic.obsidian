@@ -56,7 +56,8 @@ bool UMythicHarvestRewardEscrowComponent::PresentStake(FLiveStake &Stake, AMythi
     return Stake.Stone.IsValid();
 }
 
-bool UMythicHarvestRewardEscrowComponent::ReserveDeathStake(const FTransform &Site) {
+bool UMythicHarvestRewardEscrowComponent::ReserveDeathStake(const FTransform &Site, FMythicEntityId *Receipt) {
+    if (Receipt) Receipt->Reset();
     auto *Recipient = ReadyRecipient();
     if (!Recipient || HasOpenMutation() || !Site.IsValid() || EscrowRevision == MAX_uint64
         || Stakes.Num() >= GetConfiguredMaximumRows()) return false;
@@ -88,6 +89,7 @@ bool UMythicHarvestRewardEscrowComponent::ReserveDeathStake(const FTransform &Si
             if (auto *Marker = Stake.Stone.Get()) Marker->Destroy();
             return false;
         }
+        if (Receipt) *Receipt = Row.Receipt;
         Stakes.Add(MoveTemp(Stake));
         bStakesOnline = true;
         ++EscrowRevision;
@@ -95,6 +97,26 @@ bool UMythicHarvestRewardEscrowComponent::ReserveDeathStake(const FTransform &Si
     ScheduleStakes();
     WriteStakes();
     return true;
+}
+
+void UMythicHarvestRewardEscrowComponent::MoveDeathStake(const FMythicEntityId &Receipt, const FVector &Location) {
+    auto *Player = Cast<AMythicPlayerState>(GetOwner());
+    if (!Player || !Player->HasAuthority() || !bStakesOnline || HasOpenMutation() || EscrowRevision == MAX_uint64
+        || !Receipt.IsValid() || Location.ContainsNaN()) return;
+    auto *Stake = Stakes.FindByPredicate([&Receipt](const FLiveStake &Entry) { return Entry.Reservation.Receipt == Receipt; });
+    if (!Stake || Stake->Reservation.Site.GetLocation().Equals(Location)) return;
+
+    {
+        TGuardValue<bool> Changing(bChangingStake, true);
+        // The marker sleeps after its first update. Replace it without restarting expiry or charging again.
+        FLiveStake Moved = *Stake;
+        Moved.Reservation.Site.SetLocation(Location);
+        if (!PresentStake(Moved, *Player)) return;
+        if (auto *Old = Stake->Stone.Get()) Old->Destroy();
+        *Stake = MoveTemp(Moved);
+        ++EscrowRevision;
+    }
+    WriteStakes();
 }
 
 bool UMythicHarvestRewardEscrowComponent::TryRecoverStake(AMythicPlayerGravestone &Stone, AMythicPlayerController &Opener) {

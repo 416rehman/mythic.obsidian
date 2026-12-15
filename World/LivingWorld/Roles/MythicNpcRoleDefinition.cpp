@@ -1,7 +1,6 @@
 #include "World/LivingWorld/Roles/MythicNpcRoleDefinition.h"
 
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Misc/DataValidation.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
 
@@ -20,6 +19,12 @@ void UMythicNpcRoleDefinition::Validate(TArray<FString>& Errors, bool bLoadItems
     if (!Archetype.RoleTag.MatchesTag(TAG_NPC_ROLE) || Archetype.RoleTag == TAG_NPC_ROLE || Archetype.DisplayName.IsNone()) {
         Reject(TEXT("Choose a registered NPC.Role child tag and a display name."));
     }
+    for (const auto& [Channel, Weight] : Responses) {
+        if (Channel >= EMythicVentChannel::COUNT || !FMath::IsFinite(Weight) || FMath::Abs(Weight) > 1.f) {
+            Reject(TEXT("Choose a valid response and a weight between -1 and 1."));
+        }
+    }
+    if (!Levels.IsValid()) Reject(TEXT("Choose a positive combat level range with minimum no higher than maximum."));
     if (AnchorPurpose != EMythicSpawnPointPurpose::Civilian && AnchorPurpose != EMythicSpawnPointPurpose::Guard
         && AnchorPurpose != EMythicSpawnPointPurpose::Enemy) {
         Reject(TEXT("Choose a civilian, guard or enemy anchor for this role."));
@@ -54,14 +59,3 @@ void UMythicNpcRoleDefinition::Validate(TArray<FString>& Errors, bool bLoadItems
         Reject(TEXT("An enemy role needs exactly one host faction for camps and ambushes."));
     }
 }
-
-#if WITH_EDITOR
-EDataValidationResult UMythicNpcRoleDefinition::IsDataValid(FDataValidationContext& Context) const {
-    const auto Result = Super::IsDataValid(Context);
-    TArray<FString> Errors;
-    Validate(Errors, true);
-    for (const auto& Error : Errors) Context.AddError(FText::FromString(Error));
-    return Errors.IsEmpty() && Result != EDataValidationResult::Invalid
-        ? EDataValidationResult::Valid : EDataValidationResult::Invalid;
-}
-#endif

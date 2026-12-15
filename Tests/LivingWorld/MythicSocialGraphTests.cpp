@@ -1,4 +1,6 @@
 #include "Misc/AutomationTest.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -67,8 +69,8 @@ bool FMythicSocialGraphCaptureTest::RunTest(const FString &Parameters) {
     while (Group.Num() < Width + 3) {
         const auto Member = Manager.CreateEntity(Archetype);
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Member);
-        Identity.Faction = Faction;
-        if (!FMythicNPCGenerator::CreateGeneratedIdentity(
+        MythicTestIdentity::Edit(Identity).Faction = Faction;
+        if (!MythicPedFactory::CreateGeneratedIdentity(
                 *Registry, EMythicEntityIdentityProvenance::DynamicGroup, Identity, true)) {
             AddError(TEXT("group identity allocation failed"));
             return false;
@@ -182,8 +184,8 @@ bool FMythicSocialGraphReportsTest::RunTest(const FString &Parameters) {
     while (Witnesses.Num() < Budget + 3) {
         const auto Member = Manager.CreateEntity(Archetype);
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Member);
-        Identity.Faction = Faction;
-        if (!FMythicNPCGenerator::CreateGeneratedIdentity(*Living->GetPersistentNPCRegistry(),
+        MythicTestIdentity::Edit(Identity).Faction = Faction;
+        if (!MythicPedFactory::CreateGeneratedIdentity(*Living->GetPersistentNPCRegistry(),
                 EMythicEntityIdentityProvenance::DynamicGroup, Identity, true)) {
             AddError(TEXT("group identity allocation failed"));
             return false;

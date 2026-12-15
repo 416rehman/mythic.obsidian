@@ -2,7 +2,6 @@
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/Encounters/EncounterTemplateDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "AI/NPCs/MythicAIController.h"
 #include "Components/CapsuleComponent.h"
@@ -26,7 +25,6 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
-#include "World/LivingWorld/Encounters/MythicEncounterObjectiveDefaults.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "GAS/Progression/MythicRenownComponent.h"
@@ -73,52 +71,20 @@ void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
 
     ActiveEncounters.Reserve(MaxActiveEncounters);
 
-    if (!DirectorSettings.EncounterTemplateDatabase.IsNull()) {
-        if (UMythicEncounterTemplateDatabase *DB = DirectorSettings.EncounterTemplateDatabase.LoadSynchronous()) {
-            for (const FMythicEncounterTemplate &Template : DB->Templates) {
-                RegisterTemplate(Template);
-            }
-            UE_LOG(LogMythEncounter, Log,
-                   TEXT("EncounterDirector: Loaded %d templates from data asset"), DB->GetTemplateCount());
-        }
-    }
-
-    if (Templates.Num() == 0) {
-        TArray<FMythicEncounterTemplate> DefaultTemplates;
-        MythicEncounterDefaults::BuildDefaultTemplates(DefaultTemplates);
-        for (const FMythicEncounterTemplate &Template : DefaultTemplates) {
-            RegisterTemplate(Template);
-        }
-        UE_LOG(LogMythEncounter, Log,
-               TEXT("EncounterDirector: no authored templates — registered %d CODE-DEFAULT templates (assign an "
-                    "EncounterTemplateDatabase in UMythicDirectorSettings to override)."),
-               DefaultTemplates.Num());
-    }
-
+    ClearObjective = DirectorSettings.EncounterClearObjective.LoadSynchronous();
     UE_LOG(LogMythEncounter, Log,
            TEXT("EncounterDirector initialized: EvalInterval=%.1fs, MaxActive=%d, Templates=%d"),
-           EvaluationInterval, MaxActiveEncounters, Templates.Num());
+           EvaluationInterval, MaxActiveEncounters, LivingWorld->GetRoleCatalog().Encounters.Num());
 }
 
 void UMythicEncounterDirector::Deinitialize() {
     UMythicClockSubsystem::CancelHandle(GetWorld(), EvaluationCadenceHandle);
 
     ActiveEncounters.Empty();
-    Templates.Empty();
+    ClearObjective = nullptr;
     TemplateCooldowns.Empty();
 
     Super::Deinitialize();
-}
-
-
-void UMythicEncounterDirector::RegisterTemplate(const FMythicEncounterTemplate &Template) {
-    if (!Template.EncounterTag.IsValid()) {
-        UE_LOG(LogMythEncounter, Warning, TEXT("Attempted to register template with invalid tag"));
-        return;
-    }
-
-    Templates.Add(Template);
-    UE_LOG(LogMythEncounter, Log, TEXT("Registered encounter template: %s"), *Template.EncounterTag.ToString());
 }
 
 
@@ -150,24 +116,6 @@ void UMythicEncounterDirector::ResetForLivingWorldRestore() {
     NextEncounterId = 1;
 }
 
-UObjectiveDefinition *UMythicEncounterDirector::GetEncounterClearObjective() const {
-    const auto &DirectorSettings = UMythicDirectorSettings::Get();
-    if (!DirectorSettings.EncounterClearObjective.IsNull()) {
-        if (UObjectiveDefinition *Authored = DirectorSettings.EncounterClearObjective.LoadSynchronous()) {
-            return Authored;
-        }
-    }
-
-    if (!DefaultClearObjective) {
-        constexpr int32 DefaultClearKills = 3;
-        UMythicEncounterDirector *MutableThis = const_cast<UMythicEncounterDirector *>(this);
-        MutableThis->DefaultClearObjective =
-            MythicEncounterObjectiveDefaults::BuildDefaultEncounterClearObjective(MutableThis, DefaultClearKills);
-    }
-    return DefaultClearObjective;
-}
-
-
 void UMythicEncounterDirector::EvaluationTick() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicEncounterDirector_Eval);
 
@@ -185,7 +133,7 @@ void UMythicEncounterDirector::EvaluationTick() {
         return;
     }
 
-    for (const FMythicEncounterTemplate &Template : Templates) {
+    for (const auto& Template : LivingWorld->GetRoleCatalog().Encounters) {
         if (ActiveEncounters.Num() >= MaxActiveEncounters) {
             break;
         }
@@ -378,7 +326,7 @@ bool UMythicEncounterDirector::SpawnEncounter(
     auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
     if (!Mass || Mass->GetMutableEntityManager().IsProcessing()) return false;
 
-    const bool bWildlife = Template.EncounterTag.MatchesTag(TAG_LIVINGWORLD_ENCOUNTER_WILDLIFE);
+    const bool bWildlife = Template.Source == EMythicEncounterSource::Ecology;
     const FMythicCreatureSpeciesRow *Species = nullptr;
     if (bWildlife) {
         const EMythicBiome Biome = TerritoryGrid->GetBiomeAtCell(Cell);
@@ -403,7 +351,7 @@ bool UMythicEncounterDirector::SpawnEncounter(
 
     const EMythicDangerTier CellDanger =
         TerritoryGrid ? TerritoryGrid->GetCellDangerTier(Cell) : EMythicDangerTier::Safe;
-    NewEncounter.EntityCount = MythicEncounterDefaults::DangerScaledEntityCount(Template.EntityCount, CellDanger);
+    NewEncounter.EntityCount = MythicEncounters::DangerScaledEntityCount(Template.EntityCount, CellDanger);
 
     if (Template.RequiredReputationBand.IsValid()) {
         if (UMythicDirectorSettings::Get().bReputationEncountersEnabled) {
@@ -416,6 +364,7 @@ bool UMythicEncounterDirector::SpawnEncounter(
 
     FMythicPedSpawnRequest Request;
     Request.Cell = Cell;
+    Request.Role = Template.Role;
     auto& Manager = Mass->GetMutableEntityManager();
     if (Species) {
         Request.Purpose = EMythicPedPurpose::Ecology;
@@ -429,7 +378,7 @@ bool UMythicEncounterDirector::SpawnEncounter(
         NewEncounter.SpawnedEntities = MythicPedFactory::CreateCreatureEntities(Manager, Peds, EMythicPedProjection::Encounter);
     } else {
         // The encounter location belongs to the target territory. The ambush originates with the authored enemy host.
-        if (Template.EncounterTag.MatchesTag(TAG_LIVINGWORLD_ENCOUNTER_BANDIT_AMBUSH)) {
+        if (Template.Source == EMythicEncounterSource::Ambush) {
             Request.Purpose = EMythicPedPurpose::Ambush;
         } else {
             Request.Purpose = EMythicPedPurpose::Encounter;
@@ -514,7 +463,6 @@ void UMythicEncounterDirector::MaybeOfferClearObjectives() {
     if (ActiveEncounters.Num() == 0) {
         return;
     }
-    UObjectiveDefinition *ClearObjective = GetEncounterClearObjective();
     if (!ClearObjective) {
         return;
     }
@@ -582,7 +530,7 @@ void UMythicEncounterDirector::CleanupEncounter(int32 Index, bool bConcealExpire
                         if (const FMythicIdentityFragment *Identity =
                                 EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity)) {
                             Retirement = LivingWorld->TryRetireEntityIdentity(
-                                Identity->EntityId);
+                                Identity->GetEntityId());
                         }
                     }
 

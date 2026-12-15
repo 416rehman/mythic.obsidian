@@ -17,12 +17,14 @@
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 namespace {
 bool HasMilitaryRole(FGameplayTag Role) {
-    return Role.MatchesTag(TAG_NPC_ROLE_GUARD) || Role.MatchesTag(TAG_NPC_ROLE_SOLDIER);
+    const auto* Definition = MythicPedFactory::GetRoles().Find(Role);
+    return Definition && Definition->IsMilitary();
 }
 
 bool IsViolentAction(FGameplayTag Action) {

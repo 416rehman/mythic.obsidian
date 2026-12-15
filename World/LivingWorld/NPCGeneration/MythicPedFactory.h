@@ -3,10 +3,15 @@
 #include "CoreMinimal.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 
+class UMythicPersistentNPCRegistry;
+enum class EMythicEntityIdentityProvenance : uint8;
+struct FMythicPersistentEntityIdentityRecord;
+struct FMythicResidentRecord;
 class UMythicLivingWorldSubsystem;
 class UWorld;
 struct FMythicArchetypeContext;
 struct FMassEntityManager;
+struct FMythicNpcOrigin;
 struct FMythicResourceStock;
 enum class EMythicSettlementEconomy : uint8;
 
@@ -51,6 +56,15 @@ struct FMythicCreaturePedData {
 namespace MythicPedFactory {
     constexpr int32 MaxPedsPerRequest = 16;
     constexpr int32 MaxEmbodiedDebugPeds = MaxPedsPerRequest;
+
+    bool CreateGeneratedIdentity(UMythicPersistentNPCRegistry& Registry, EMythicEntityIdentityProvenance Provenance,
+        FMythicIdentityFragment& Row, bool bCivilianDemographics, TOptional<uint32> SeedOverride = {});
+    FMythicIdentityFragment LinkPlayer(const FMythicEntityId& Id, FGameplayTag Kind);
+    FMythicIdentityFragment ProjectNpc(const FMythicPersistentEntityIdentityRecord& Record, FMythicCellCoord Cell,
+        FGameplayTag Kind, FGameplayTag Role, FMythicFactionId Faction, FMythicFactionId TrueFaction = {});
+    FMythicIdentityFragment ProjectResident(const FMythicPersistentEntityIdentityRecord& Record,
+        const FMythicResidentRecord& Resident, FMythicCellCoord Cell, FGameplayTag Kind);
+    const FMythicNpcOrigin* ResolveOrigin(UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity);
 
     FMythicPedSpawnResult QueueAmbientPeds(UWorld &World, const FMythicPedSpawnRequest &Request);
 

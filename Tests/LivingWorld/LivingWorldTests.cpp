@@ -1,4 +1,5 @@
 
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Settings/MythicClockSettings.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
@@ -1768,23 +1769,21 @@ bool FMythicDialogueSelectTemplateTest::RunTest(const FString &Parameters) {
 
     {
         FMythicDialogueContext Ctx;
-        TestTrue(TEXT("null DB → no template"), DS::SelectTemplate(nullptr, Ctx).Template == nullptr);
-        UMythicDialogueDatabase *Empty = NewObject<UMythicDialogueDatabase>();
-        TestTrue(TEXT("empty DB → no template"), DS::SelectTemplate(Empty, Ctx).Template == nullptr);
+        TestTrue(TEXT("No lines means no dialogue"), !DS::SelectTemplate({}, Ctx).IsValid());
     }
 
     {
-        UMythicDialogueDatabase *DB = NewObject<UMythicDialogueDatabase>();
+        TArray<FMythicDialogueTemplate> Lines;
         FMythicDialogueTemplate Lo;
         Lo.Priority = 10;
         Lo.DialogueText = FText::FromString(TEXT("lo"));
         FMythicDialogueTemplate Hi;
         Hi.Priority = 90;
         Hi.DialogueText = FText::FromString(TEXT("hi"));
-        DB->Templates.Add(Lo);
-        DB->Templates.Add(Hi);
+        Lines.Add(Lo);
+        Lines.Add(Hi);
         FMythicDialogueContext Ctx;
-        const FMythicDialogueResult R = DS::SelectTemplate(DB, Ctx);
+        const FMythicDialogueResult R = DS::SelectTemplate(Lines, Ctx);
         TestTrue(TEXT("a template is selected"), R.Template != nullptr);
         TestEqual(TEXT("higher priority wins"), R.ResolvedText.ToString(), FString(TEXT("hi")));
     }
@@ -1794,18 +1793,18 @@ bool FMythicDialogueSelectTemplateTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("stand-in role tags resolve + differ"), RoleX.IsValid() && RoleY.IsValid() && RoleX != RoleY);
     if (RoleX.IsValid() && RoleY.IsValid() && RoleX != RoleY) {
         {
-            UMythicDialogueDatabase *DB = NewObject<UMythicDialogueDatabase>();
+            TArray<FMythicDialogueTemplate> Lines;
             FMythicDialogueTemplate Gated;
             Gated.RequiredRole = RoleX;
             Gated.Priority = 90;
             Gated.DialogueText = FText::FromString(TEXT("gated"));
-            DB->Templates.Add(Gated);
+            Lines.Add(Gated);
             FMythicDialogueContext Ctx;
             Ctx.RoleTag = RoleY;
-            TestTrue(TEXT("role mismatch → template skipped"), DS::SelectTemplate(DB, Ctx).Template == nullptr);
+            TestTrue(TEXT("role mismatch → template skipped"), DS::SelectTemplate(Lines, Ctx).Template == nullptr);
         }
         {
-            UMythicDialogueDatabase *DB = NewObject<UMythicDialogueDatabase>();
+            TArray<FMythicDialogueTemplate> Lines;
             FMythicDialogueTemplate Generic;
             Generic.Priority = 50;
             Generic.DialogueText = FText::FromString(TEXT("generic"));
@@ -1813,11 +1812,11 @@ bool FMythicDialogueSelectTemplateTest::RunTest(const FString &Parameters) {
             RoleMatch.RequiredRole = RoleX;
             RoleMatch.Priority = 50;
             RoleMatch.DialogueText = FText::FromString(TEXT("role"));
-            DB->Templates.Add(Generic);
-            DB->Templates.Add(RoleMatch);
+            Lines.Add(Generic);
+            Lines.Add(RoleMatch);
             FMythicDialogueContext Ctx;
             Ctx.RoleTag = RoleX;
-            const FMythicDialogueResult R = DS::SelectTemplate(DB, Ctx);
+            const FMythicDialogueResult R = DS::SelectTemplate(Lines, Ctx);
             TestEqual(TEXT("role-matched (+20) beats generic of equal priority"), R.ResolvedText.ToString(), FString(TEXT("role")));
         }
     }
@@ -1898,8 +1897,8 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
             int32 Farmers = 0; int32 Soldiers = 0; const int32 Samples = 2000;
             for (int32 i = 0; i < Samples; ++i) {
                 const FGameplayTag R = Draw.Select((uint32)(i + 1) * 2654435761u);
-                if (R == TAG_NPC_ROLE_FARMER) { ++Farmers; }
-                if (R == TAG_NPC_ROLE_SOLDIER || R == TAG_NPC_ROLE_GUARD) { ++Soldiers; }
+                if (R == MythicTestIdentity::FarmerRole()) { ++Farmers; }
+                if (R == MythicTestIdentity::SoldierRole() || R == MythicTestIdentity::GuardRole()) { ++Soldiers; }
             }
             TestTrue(TEXT("zero-military farming town → farmers are the plurality"), Farmers > Samples / 3);
             TestTrue(TEXT("zero-military town → near-zero armed share"), Soldiers < Samples / 20);
@@ -1911,7 +1910,7 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
             int32 Armed = 0; const int32 Samples = 2000;
             for (int32 i = 0; i < Samples; ++i) {
                 const FGameplayTag R = Draw.Select((uint32)(i + 1) * 2246822519u);
-                if (R == TAG_NPC_ROLE_SOLDIER || R == TAG_NPC_ROLE_GUARD) { ++Armed; }
+                if (R == MythicTestIdentity::SoldierRole() || R == MythicTestIdentity::GuardRole()) { ++Armed; }
             }
             TestTrue(TEXT("strong military fortress → armed majority"), Armed > Samples / 2);
         }
@@ -1925,8 +1924,8 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
             int32 PoorBeggars = 0; int32 RichBeggars = 0; const int32 Samples = 2000;
             for (int32 i = 0; i < Samples; ++i) {
                 const uint32 Seed = static_cast<uint32>(i + 1) * 0x9E3779B9u;
-                if (Draw.Select(Seed) == TAG_NPC_ROLE_BEGGAR) ++PoorBeggars;
-                if (RichDraw.Select(Seed) == TAG_NPC_ROLE_BEGGAR) ++RichBeggars;
+                if (Draw.Select(Seed) == MythicTestIdentity::BeggarRole()) ++PoorBeggars;
+                if (RichDraw.Select(Seed) == MythicTestIdentity::BeggarRole()) ++RichBeggars;
             }
             TestTrue(TEXT("poor town surfaces more beggars than a rich town"), PoorBeggars > RichBeggars);
         }
@@ -1938,7 +1937,7 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
             bool bNoSettlementOnly = true;
             for (int32 i = 0; i < 2000; ++i) {
                 const FGameplayTag R = Draw.Select((uint32)(i + 1) * 2654435761u);
-                if (R == TAG_NPC_ROLE_BEGGAR || R == TAG_NPC_ROLE_SOCIALITE || R == TAG_NPC_ROLE_NOBLE) {
+                if (R == MythicTestIdentity::BeggarRole() || R == MythicTestIdentity::SocialiteRole() || R == MythicTestIdentity::NobleRole()) {
                     bNoSettlementOnly = false; break;
                 }
             }

@@ -1,4 +1,5 @@
 #include "Mass/MythicMassWildlife.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -455,7 +456,7 @@ void UMythicMassWildlifeSubsystem::Remember(FMassEntityHandle Entity, AMythicCre
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity) || !Presentation || !Body.LifeComponent || Body.LifeComponent->IsDead()
         || !Presentation->GetPublicIdentitySnapshot().IsActive() || !Floor || !Movement->IsMovingOnGround()
-        || Floor->Mobility != EComponentMobility::Static || !Settings.SpeciesProviders.Contains(Body.GetSpeciesId())
+        || Floor->Mobility != EComponentMobility::Static || !MythicPedFactory::GetKinds().FindProvider(Body.GetSpeciesId())
         || Capacity <= 0 || World.bIsTearingDown) {
         return;
     }
@@ -556,7 +557,7 @@ void UMythicMassWildlifeSubsystem::RefreshAuthority() {
             || Living->FindEmbodiedActor(It.Key())) {
             It.RemoveCurrent();
         } else {
-            It.Value().Sample.bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity->EntityId);
+            It.Value().Sample.bEngaged = Decisions && Decisions->GetEngagements().Holds(Identity->GetEntityId());
             It.Value().Sample.RowEvents.PruneExpired(ServerNow, RowEventTuning.EventRetentionSeconds, RowEventTuning.DeathLingerSeconds);
         }
     }
@@ -621,8 +622,9 @@ FSkinnedMeshInstanceVisualizationDescHandle UMythicMassWildlifeSubsystem::Resolv
     if (const auto* Existing = Meshes.Find(Key)) {
         return *Existing;
     }
-    const auto* Soft = UMythicPopulationSettings::Get().SpeciesProviders.Find(Species);
-    if (!Soft || Soft->IsNull()) {
+    const auto& Kinds = MythicPedFactory::GetKinds();
+    const auto* Soft = Kinds.FindProvider(Species);
+    if (!Soft) {
         return {};
     }
     Loads.FindOrAdd(Species).Request(GetWorld()->GetTimeSeconds(), Soft->IsValid(), RemainingLoads, [&] {
@@ -645,8 +647,7 @@ FSkinnedMeshInstanceVisualizationDescHandle UMythicMassWildlifeSubsystem::Resolv
     auto& Mesh = Desc.Meshes.AddDefaulted_GetRef();
     Mesh.Asset = Provider->GetSkinnedAsset();
     Mesh.TransformProvider = Provider;
-    const auto* Living = GetLivingWorld(*GetWorld());
-    const auto* Row = Living ? Living->FindCreaturePresentation(Species) : nullptr;
+    const auto* Row = Kinds.Presentation.FindRef(Species);
     const auto* Materials = Row ? Row->Variation.FindCoat(Coat) : nullptr;
     if (Coat && !Materials) {
         return {};
@@ -770,9 +771,10 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
     }
     const auto& Settings = UMythicPopulationSettings::Get();
     const auto Policy = Settings.SpeciesView();
+    const auto& Kinds = MythicPedFactory::GetKinds();
     for (const auto& Entry : Bodies) {
         AMythicCreatureCharacter* Body = Entry.Value.Get();
-        if (!Body || !Settings.SpeciesProviders.Contains(Body->GetSpeciesId()) || !CanDrawBody(*Body, Entry.Key)) {
+        if (!Body || !Kinds.FindProvider(Body->GetSpeciesId()) || !CanDrawBody(*Body, Entry.Key)) {
             continue;
         }
         auto& Candidate = Candidates.FindOrAdd(Entry.Key);
@@ -817,7 +819,9 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
         if (!Mesh.IsValid()) {
             return false;
         }
-        auto* Provider = Settings.SpeciesProviders.FindChecked(Sample.Species).Get();
+        const auto* Reference = Kinds.FindProvider(Sample.Species);
+        auto* Provider = Reference ? Reference->Get() : nullptr;
+        if (!Provider) return false;
         if (Body && (Body->GetMesh()->GetSkinnedAsset() != Provider->GetSkinnedAsset()
             || !Cast<UMythicCreatureAnimInstance>(Body->GetMesh()->GetAnimInstance())
             || Body->GetIdleAnimation() != Provider->GetSequences()[0].Sequence.Get()

@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "AI/Cognition/MythicEngagement.h"
 #include "MassEntitySubsystem.h"
@@ -165,14 +166,14 @@ bool FCheckPlayerAdmission::Update() {
         for (int32 Index = 0; Index < Attackers; ++Index) {
             const auto Entity = Manager.CreateEntity(Archetype);
             auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-            Identity.EntityId = Allocate();
-            if (Strikes.Request(Identity.EntityId, Subject, EMythicStrikeRole::Melee, Slots) == EMythicEngagementAction::Strike) ++Holders;
+            MythicTestIdentity::Edit(Identity).EntityId = Allocate();
+            if (Strikes.Request(Identity.GetEntityId(), Subject, EMythicStrikeRole::Melee, Slots) == EMythicEngagementAction::Strike) ++Holders;
             int32 Viewer;
             // Place the slot holders farthest away so a distance-only sort fails.
             const double Distance = Viewers.NearestSquared(Center + FVector(Attackers - Index, 0., 0.), 0., &Viewer);
             if (!Test->TestTrue(TEXT("Each Mass request belongs to the nearest player"),
                 Viewer != INDEX_NONE && Viewers.All()[Viewer].Controller.Get() == Controller)) return true;
-            Requests.Add({Distance, Viewer, Strikes.Holds(Identity.EntityId)});
+            Requests.Add({Distance, Viewer, Strikes.Holds(Identity.GetEntityId())});
         }
     }
     Requests.Sort();

@@ -37,6 +37,9 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassRowEvents.h"
+#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
@@ -46,12 +49,10 @@
 #include "Settings/MythicReplicationSettings.h"
 #include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
-#include "World/LivingWorld/Appearance/AppearanceTypes.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/Factions/FactionColor.h"
 #include "TimerManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -65,6 +66,7 @@
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Objectives/ObjectiveTracker.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "AI/NPCs/MythicAIController.h"
 #include "AI/NPCs/MythicSocialVerbs.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -252,9 +254,12 @@ void AMythicNPCCharacter::InitializeBrainFromNPCData() {
         return;
     }
 
-    // The per-faction fight map collapses to scalar vent weights until a per-faction threat consumer
-    // exists; the full map stays authored on NPCData for that day.
-    FMythicPersonalityFragment Personality;
+    const auto *Registry = LWS->GetPersistentNPCRegistry();
+    const auto *Record = Registry ? Registry->FindIdentityRecord(NPCData.EntityId) : nullptr;
+    FMythicFactionData Faction;
+    if (!Record || !FactionDB->GetFaction(FactionId, Faction)) return;
+    auto Personality = FMythicNPCGenerator::GeneratePersonality(
+        Record->NameSeed, Faction.Ideology, LWS->GetRoleCatalog().Find(NPCData.Role));
     if (NPCData.FlightOrFightOverrides.Num() > 0) {
         float Sum = 0.0f;
         for (const TPair<FGameplayTag, float> &Pair : NPCData.FlightOrFightOverrides) {
@@ -270,7 +275,7 @@ void AMythicNPCCharacter::InitializeBrainFromNPCData() {
         HomeCell = Grid->WorldToCell(GetActorLocation());
     }
 
-    CognitiveBrain->InitializeBrain(FactionId, HomeCell, Personality, FMassEntityHandle());
+    CognitiveBrain->InitializeBrain(FactionId, HomeCell, Personality, FMassEntityHandle(), {}, NPCData.Role);
 }
 
 void AMythicNPCCharacter::GrantAttackAbility() {
@@ -878,7 +883,6 @@ void AMythicNPCCharacter::OnReturnedToPool() {
     EngagementTarget.Reset();
     EngagedTarget = nullptr;
     CurrentActivityTag = FGameplayTag();
-    Appearance = FMythicAppearance();
 
     if (LifeComponent) {
         LifeComponent->UninitializeFromAbilitySystem();
@@ -961,23 +965,17 @@ bool AMythicNPCCharacter::RestoreEmbodimentController() {
         return true;
     }
 
-    static const FTopLevelAssetPath LegacyDummyController(FName(TEXT("/Game/Mythic/AI/NPCs/Dummy/NPC_Dummy")), FName(TEXT("NPC_Dummy_C")));
-    TSubclassOf<AController> DesiredController = AIControllerClass;
-    if (bAmbientMassController && DesiredController && DesiredController->GetClassPathName() == LegacyDummyController) {
-        DesiredController = AMythicNPCAIController::StaticClass();
-    }
     AController *Retained = PooledController.Get();
     PooledController.Reset();
-    if (Retained && (!bMassEmbodimentSpawn || Retained->GetClass() == DesiredController.Get())) {
+    if (Retained && (!bMassEmbodimentSpawn || Retained->GetClass() == AIControllerClass.Get())) {
         Retained->Possess(this);
     } else {
         if (Retained) {
             Retained->Destroy();
         }
-        TGuardValue<TSubclassOf<AController>> ControllerClass(AIControllerClass, DesiredController);
         SpawnDefaultController();
     }
-    return !DesiredController || GetController();
+    return !AIControllerClass || GetController();
 }
 
 void AMythicNPCCharacter::PrepareForEmbodiment() {
@@ -996,7 +994,6 @@ void AMythicNPCCharacter::PrepareForEmbodiment() {
     EngagementTarget.Reset();
     EngagedTarget = nullptr;
     CurrentActivityTag = FGameplayTag();
-    Appearance = FMythicAppearance();
     WakeFromPool();
     SetActorHiddenInGame(true);
     SetActorEnableCollision(false);
@@ -1019,25 +1016,26 @@ bool AMythicNPCCharacter::ActivatePreparedEmbodiment() {
     const auto *Record = Registry ? Registry->FindIdentityRecord(NPCData.EntityId) : nullptr;
     const auto *Grid = Living->GetTerritoryGrid();
     if (!Record || Record->IsPermaDead() || !Grid) return false;
-    FMythicIdentityFragment Identity;
-    Identity.EntityId = NPCData.EntityId;
-    Identity.NameSeed = Record->NameSeed;
-    Identity.Cell = Grid->WorldToCell(GetActorLocation());
-    if (CognitiveBrain) Identity.Faction = CognitiveBrain->GetFaction();
+    const auto Identity = MythicPedFactory::ProjectNpc(*Record, Grid->WorldToCell(GetActorLocation()),
+        GetKindTag(), NPCData.Role, CognitiveBrain ? CognitiveBrain->GetFaction() : FMythicFactionId{});
     return ActivateLinkedBody(Identity);
 }
 
 bool AMythicNPCCharacter::ActivateLinkedBody(const FMythicIdentityFragment &Identity) {
-    if (!HasAuthority() || !CognitiveBrain || BodyLink.IsSet() || !Identity.EntityId.IsValid() || Identity.EntityId != NPCData.EntityId) return false;
+    if (!HasAuthority() || !CognitiveBrain || BodyLink.IsSet() || !Identity.GetEntityId().IsValid() || Identity.GetEntityId() != NPCData.EntityId) return false;
     auto *World = GetWorld();
     auto *Mass = UWorld::GetSubsystem<UMassEntitySubsystem>(World);
     auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
     if (!Mass || !Living || Living->GetWorld() != World) return false;
     auto &Manager = Mass->GetMutableEntityManager();
     if (Manager.RequiresDeferredCommands()) return false;
+    const auto* Origin = MythicPedFactory::ResolveOrigin(*Living, Identity);
+    if (!Origin) return false;
+    const int32 CombatLevel = Origin->CombatLevel;
     BodyLink = MythicPedFactory::CreateBodyLink(Manager, Identity);
     if (!BodyLink.IsSet()) return false;
-    CognitiveBrain->BindSourceEntity(BodyLink);
+    const FMassEntityView Entity(Manager, BodyLink);
+    InitializeEmbodiment(Entity, FMythicEmbodimentRole(*Living, Entity, Identity, CombatLevel));
     if (Living->ActivateEmbodiedActor(BodyLink, this)) return true;
     ReleaseLinkedBody(true);
     return false;
@@ -1657,7 +1655,6 @@ void AMythicNPCCharacter::GetLifetimeReplicatedProps(TArray<class FLifetimePrope
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
     DOREPLIFETIME(AMythicNPCCharacter, AbilitySystemComponent);
-    DOREPLIFETIME(AMythicNPCCharacter, Appearance);
     DOREPLIFETIME(AMythicNPCCharacter, bUsesPreparedAmbientBody);
     DOREPLIFETIME(AMythicNPCCharacter, bUnarmedCivilian);
 }
@@ -1902,14 +1899,12 @@ void AMythicNPCCharacter::PostEditImport() {
 #endif
 
 FMythicEmbodimentRole::FMythicEmbodimentRole(UMythicLivingWorldSubsystem &Living, const FMassEntityView &Entity,
-                                           const FMythicIdentityFragment &Identity)
-    : LivingWorld(Living) {
+                                           const FMythicIdentityFragment &Identity, int32 InCombatLevel)
+    : LivingWorld(Living), CombatLevel(InCombatLevel) {
     const auto *Registry = Living.GetPersistentNPCRegistry();
-    const auto *Record = Registry ? Registry->FindIdentityRecord(Identity.EntityId) : nullptr;
+    const auto *Record = Registry ? Registry->FindIdentityRecord(Identity.GetEntityId()) : nullptr;
     const auto Provenance = Record ? Record->Provenance : EMythicEntityIdentityProvenance::Invalid;
     bDebugHumanoid = Provenance == EMythicEntityIdentityProvenance::Runtime && Entity.HasTag<FMythicDebugPedTag>();
-    bAmbient = Provenance != EMythicEntityIdentityProvenance::Encounter
-        && Provenance != EMythicEntityIdentityProvenance::AuthoredNPC;
     bGeneratedPerson = bDebugHumanoid || Provenance == EMythicEntityIdentityProvenance::SettlementPopulation
         || Provenance == EMythicEntityIdentityProvenance::TerritoryPatrol
         || Provenance == EMythicEntityIdentityProvenance::TerritoryTraveler
@@ -1917,82 +1912,64 @@ FMythicEmbodimentRole::FMythicEmbodimentRole(UMythicLivingWorldSubsystem &Living
         || Provenance == EMythicEntityIdentityProvenance::DynamicGroup
         || Provenance == EMythicEntityIdentityProvenance::Encounter;
 
-    const auto *Resident = bGeneratedPerson && Registry ? Registry->FindNpcInventory(Identity.EntityId) : nullptr;
-    const FGameplayTag ResidentRole = Resident ? Resident->RoleTag : Identity.RoleTag;
+    const auto *Resident = bGeneratedPerson && Registry ? Registry->FindNpcInventory(Identity.GetEntityId()) : nullptr;
+    const FGameplayTag ResidentRole = Resident ? Resident->RoleTag : Identity.GetRoleTag();
     const auto *Definition = bGeneratedPerson ? Living.GetRoleCatalog().Find(ResidentRole) : nullptr;
-    bEquipResident = Definition && Definition->Anchor == EMythicSpawnPointPurpose::Guard;
+    bEquipResident = Definition && Definition->IsMilitary();
     bUnarmedCivilian = bGeneratedPerson && ResidentRole.IsValid() && !bEquipResident
-        && !(Definition && Definition->Anchor == EMythicSpawnPointPurpose::Enemy);
+        && !(Definition && Definition->IsHostile());
 }
 
-void AMythicNPCCharacter::InitializeFromMassEntity(const FMassEntityHandle &InEntityHandle, const FMythicEmbodimentRole &InRole) {
-    if (!HasAuthority()) {
-        return;
-    }
+void AMythicNPCCharacter::InitializeEmbodiment(const FMassEntityView &Entity, const FMythicEmbodimentRole &InRole) {
+    if (!HasAuthority()) return;
+    const auto& Identity = Entity.GetFragmentData<FMythicIdentityFragment>();
     PresentationLifecycle = EPresentationLifecycle::Managed;
+    NPCData.EntityId = Identity.GetEntityId();
+    NPCData.Role = Identity.GetRoleTag();
+    NPCData.CombatLevel = InRole.CombatLevel;
 
-    UMassEntitySubsystem *EntitySubsystem = UWorld::GetSubsystem<UMassEntitySubsystem>(GetWorld());
-    if (!EntitySubsystem || !EntitySubsystem->GetEntityManager().IsEntityValid(InEntityHandle)) {
-        return;
-    }
-
-    const FMassEntityManager &EntityManager = EntitySubsystem->GetEntityManager();
-
-    const FMythicIdentityFragment *IdentityFrag = EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(InEntityHandle);
-    const FMythicPersonalityFragment *PersonalityFrag = EntityManager.GetFragmentDataPtr<FMythicPersonalityFragment>(InEntityHandle);
-    const FMythicScheduleFragment *ScheduleFrag = EntityManager.GetFragmentDataPtr<FMythicScheduleFragment>(InEntityHandle);
-
-    if (CognitiveBrain && IdentityFrag && (InRole.bConditionOnly || !PersonalityFrag || !ScheduleFrag)) {
-        CognitiveBrain->BindSourceEntity(InEntityHandle);
-    } else if (CognitiveBrain && IdentityFrag && PersonalityFrag && ScheduleFrag) {
-        CognitiveBrain->InitializeBrain(
-            IdentityFrag->Faction,
-            ScheduleFrag->HomeCell,
-            *PersonalityFrag,
-            InEntityHandle,
-            IdentityFrag->TrueFaction,
-            IdentityFrag->RoleTag
-            );
-    }
-
-    // Mass embodiment never passes through the NPC manager, so its level comes from the local danger.
-    StampCombatLevel(MythicCombat::ResolveCombatLevelAt(GetWorld(), GetActorLocation()));
-
-    if (IdentityFrag) {
-        NPCData.EntityId = IdentityFrag->EntityId;
-        bAmbientMassController = bMassEmbodimentSpawn && !IsA<AMythicCreatureCharacter>() && InRole.bAmbient;
-        bUnarmedCivilian = InRole.bUnarmedCivilian;
-        if (InRole.bDebugHumanoid) {
-            InRole.LivingWorld.ResolveTemporaryPedInventory(IdentityFrag->EntityId, IdentityFrag->RoleTag);
+    if (CognitiveBrain) {
+        const auto* Personality = Entity.GetFragmentDataPtr<FMythicPersonalityFragment>();
+        const auto* Schedule = Entity.GetFragmentDataPtr<FMythicScheduleFragment>();
+        if (InRole.bConditionOnly || !Personality || !Schedule) {
+            CognitiveBrain->BindSourceEntity(Entity.GetEntity());
+        } else {
+            CognitiveBrain->InitializeBrain(Identity.GetFaction(), Schedule->HomeCell, *Personality,
+                Entity.GetEntity(), Identity.GetTrueFaction(), Identity.GetRoleTag());
         }
-        if (InRole.bEquipResident) {
-            const auto *Registry = InRole.LivingWorld.GetPersistentNPCRegistry();
-            const auto *Resident = Registry ? Registry->FindNpcInventory(NPCData.EntityId) : nullptr;
-            if (Resident && !Resident->bPossessionsClaimed
-                && (!Resident->Possessions.IsEmpty() || !Resident->InventorySnapshot.IsEmpty())
-                && CommitCombatInitializationForEmbodiment()) {
-                // GAS callbacks can reallocate the registry.
-                if (const auto *Current = Registry->FindNpcInventory(NPCData.EntityId); Current && !Current->bPossessionsClaimed) {
-                    PrepareResidentInventory(*Current);
-                }
+    }
+    // A linked placement already has its authored appearance and a prepared public identity.
+    if (BodyLink.IsSet()) return;
+    bUnarmedCivilian = InRole.bUnarmedCivilian;
+    if (InRole.bDebugHumanoid) {
+        InRole.LivingWorld.ResolveTemporaryPedInventory(Identity.GetEntityId(), Identity.GetRoleTag());
+    }
+    if (InRole.bEquipResident) {
+        const auto *Registry = InRole.LivingWorld.GetPersistentNPCRegistry();
+        const auto *Resident = Registry ? Registry->FindNpcInventory(NPCData.EntityId) : nullptr;
+        if (Resident && !Resident->bPossessionsClaimed
+            && (!Resident->Possessions.IsEmpty() || !Resident->InventorySnapshot.IsEmpty())
+            && CommitCombatInitializationForEmbodiment()) {
+            // GAS callbacks can reallocate the registry.
+            if (const auto *Current = Registry->FindNpcInventory(NPCData.EntityId); Current && !Current->bPossessionsClaimed) {
+                PrepareResidentInventory(*Current);
             }
         }
-        if (!InRole.bConditionOnly && InRole.bGeneratedPerson && UsesAmbientAppearance()) {
-            PrepareAmbientAppearance(*IdentityFrag, InRole.bEquipResident);
-        } else if (!InRole.bConditionOnly) {
-            ApplyAppearanceFromIdentity(*IdentityFrag);
-            USkeletalMeshComponent *BodyMesh = GetMesh();
-            bAmbientBodyRecipeInvalid = InRole.bGeneratedPerson
-                && (!BodyMesh || !BodyMesh->GetSkeletalMeshAsset() || !BodyMesh->GetAnimClass()
-                    || !BodyMesh->IsVisible() || BodyMesh->bHiddenInGame);
-        }
+    }
+    if (!InRole.bConditionOnly && InRole.bGeneratedPerson && UsesAmbientAppearance()) {
+        PrepareAmbientAppearance(Identity, InRole.bEquipResident);
+    } else if (!InRole.bConditionOnly) {
+        USkeletalMeshComponent *BodyMesh = GetMesh();
+        bAmbientBodyRecipeInvalid = InRole.bGeneratedPerson
+            && (!BodyMesh || !BodyMesh->GetSkeletalMeshAsset() || !BodyMesh->GetAnimClass()
+                || !BodyMesh->IsVisible() || BodyMesh->bHiddenInGame);
+    }
 
-        if (EntityPresentationComponent) {
-            FMythicPublicIdentitySnapshot SafeIdentity;
-            BuildMassPublicIdentity(*IdentityFrag, SafeIdentity);
-            EntityPresentationComponent->AuthorityPrepareEmbodiment(
-                IdentityFrag->EntityId, SafeIdentity, IdentityFrag->KindTag);
-        }
+    if (EntityPresentationComponent) {
+        FMythicPublicIdentitySnapshot SafeIdentity;
+        BuildMassPublicIdentity(Identity, SafeIdentity);
+        EntityPresentationComponent->AuthorityPrepareEmbodiment(
+            Identity.GetEntityId(), SafeIdentity, Identity.GetKindTag());
     }
 }
 
@@ -2142,17 +2119,17 @@ void AMythicNPCCharacter::PrepareAmbientAppearance(const FMythicIdentityFragment
             }
         }
     }
-    const bool bFemale = (Identity.DemographicFlags & (1u << 4)) != 0;
+    const bool bFemale = (Identity.GetDemographicFlags() & (1u << 4)) != 0;
     bAmbientBodyRecipeInvalid = !Catalog || !GetMesh() || !GetMesh()->GetSkeletalMeshAsset()
-        || !Catalog->ResolveAmbientOutfit(Identity.NameSeed, bFemale, bUniformed && !ResidentInventory, State, Equipment);
+        || !Catalog->ResolveAmbientOutfit(Identity.GetNameSeed(), bFemale, bUniformed && !ResidentInventory, State, Equipment);
     if (bAmbientBodyRecipeInvalid) {
         UE_LOG(Myth, Warning, TEXT("Cannot prepare a fitted appearance for %s (role %s, seed %u)."),
-               *GetNameSafe(this), *Identity.RoleTag.ToString(), Identity.NameSeed);
+               *GetNameSafe(this), *Identity.GetRoleTag().ToString(), Identity.GetNameSeed());
         return;
     }
     State.Incarnation = FGuid::NewGuid();
     State.Revision = 1;
-    State.AmbientAnimationPhase = static_cast<uint8>(Identity.NameSeed ^ (Identity.NameSeed >> 16));
+    State.AmbientAnimationPhase = static_cast<uint8>(Identity.GetNameSeed() ^ (Identity.GetNameSeed() >> 16));
     AmbientAppearanceRenderer->Publish(State);
 }
 
@@ -2236,81 +2213,6 @@ void AMythicNPCCharacter::BuildMassPublicIdentity(
     // absent that authoring, recognition grants are the only path to learned role and faction.
 }
 
-void AMythicNPCCharacter::StampCombatLevel(const int32 Level) {
-    if (!HasAuthority()) {
-        return;
-    }
-    NPCData.CombatLevel = FMath::Max(1, Level);
-    if (bCombatInitialized) {
-        ApplyCombatScaling(true);
-    }
-}
-
-void AMythicNPCCharacter::OnRep_Appearance() {
-    OnApplyAppearance(Appearance);
-}
-
-void AMythicNPCCharacter::ApplyAppearanceFromIdentity(const FMythicIdentityFragment &Id) {
-    if (!HasAuthority()) {
-        return;
-    }
-
-    FColor PrimaryColor = FColor::White;
-    const uint8 FactionIndex = Id.Faction.Index;
-
-    UMythicLivingWorldSubsystem *LWS = nullptr;
-    if (const UWorld *World = GetWorld()) {
-        LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
-    }
-
-    if (LWS) {
-        if (const UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase()) {
-            FMythicFactionData FactionData;
-            if (Id.Faction.IsValid() && FactionDB->GetFaction(Id.Faction, FactionData)) {
-                PrimaryColor = MythicFactionColor::GetFactionColor(FactionData, FactionIndex);
-            } else if (Id.Faction.IsValid()) {
-                PrimaryColor = MythicFactionColor::DeterministicColorForId(FactionIndex);
-            }
-        }
-    }
-
-    const FColor SecondaryColor = (FLinearColor(PrimaryColor) * 0.6f).ToFColor(true);
-
-    TConstArrayView<FMythicOutfitSet> OutfitSets = MythicAppearanceDefaults::GetCodeDefaultOutfitSets();
-    TConstArrayView<FColor> SkinPalette = MythicAppearanceDefaults::GetCodeDefaultSkinTonePalette();
-    TConstArrayView<FColor> HairPalette = MythicAppearanceDefaults::GetCodeDefaultHairTonePalette();
-
-    {
-        const auto &AppearanceConfig = UMythicIdentitySettings::Get().NpcAppearance;
-        if (!AppearanceConfig.AppearanceLibrary.IsNull()) {
-            if (const UMythicAppearanceLibrary *Library = AppearanceConfig.AppearanceLibrary.LoadSynchronous()) {
-                if (Library->OutfitSets.Num() > 0) {
-                    OutfitSets = Library->OutfitSets;
-                }
-            }
-        }
-        if (AppearanceConfig.DefaultSkinTonePalette.Num() > 0) {
-            SkinPalette = AppearanceConfig.DefaultSkinTonePalette;
-        }
-        if (AppearanceConfig.DefaultHairTonePalette.Num() > 0) {
-            HairPalette = AppearanceConfig.DefaultHairTonePalette;
-        }
-    }
-
-    const uint8 WealthTier = FMythicAppearanceResolver::WealthTierFromHash(Id.NameSeed);
-    const FMythicAppearance Resolved = FMythicAppearanceResolver::Resolve(
-        Id.NameSeed,
-        Id.DemographicFlags,
-        Id.RoleTag,
-        FactionIndex,
-        WealthTier,
-        PrimaryColor,
-        SecondaryColor,
-        OutfitSets,
-        SkinPalette,
-        HairPalette);
-
-    Appearance = Resolved;
-
-    OnApplyAppearance(Appearance);
+void AMythicNPCCharacter::RefreshCombatScaling() {
+    if (HasAuthority() && bCombatInitialized) ApplyCombatScaling(true);
 }

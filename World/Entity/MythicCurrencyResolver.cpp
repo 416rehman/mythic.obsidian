@@ -4,16 +4,22 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "Itemization/Vendor/MythicVendor.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
+#include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "Subsystem/SaveSystem/World/MythicSaveableActor.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
+#include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Ownership/MythicOwnership.h"
@@ -36,6 +42,25 @@ const AActor *UnwrapControllerPawn(const AActor *Actor) {
         }
     }
     return Actor;
+}
+
+const FMythicIdentityFragment *ResolveNpcIdentity(const UWorld *World, FMassEntityHandle Entity) {
+    const auto *Mass = World && Entity.IsSet() ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+    if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) return nullptr;
+    return Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
+}
+
+FMythicFactionId ReadNpcFaction(const UWorld &World, const FMythicEntityId &Id, FMassEntityHandle Entity) {
+    // A recycled body or handle must never lend its next occupant's allegiance to the old id.
+    if (const auto *Row = ResolveNpcIdentity(&World, Entity); Row && Row->GetEntityId() == Id) {
+        return Row->GetFaction();
+    }
+    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto *Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
+    if (!Registry) return {};
+    if (const auto *Resident = Registry->FindResident(Id)) return Resident->Faction;
+    const auto *Record = Registry->FindIdentityRecord(Id);
+    return Record ? Record->Origin.Faction : FMythicFactionId{};
 }
 
 FGameplayTag FindAuthoredFactionTag(const AActor *Actor) {
@@ -105,15 +130,8 @@ FMythicEntityId ResolveEntityId(const AActor *Actor) {
         }
     }
     if (const UMythicCognitiveBrainComponent *Brain = Actor->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-        const FMassEntityHandle Entity = Brain->GetSourceEntity();
-        const UWorld *World = Actor->GetWorld();
-        const UMassEntitySubsystem *Mass = (Entity.IsSet() && World) ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
-        if (Mass && Mass->GetEntityManager().IsEntityValid(Entity)) {
-            if (const FMythicIdentityFragment *Identity = Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity)) {
-                if (Identity->EntityId.IsValid()) {
-                    return Identity->EntityId;
-                }
-            }
+        if (const auto *Identity = ResolveNpcIdentity(Actor->GetWorld(), Brain->GetSourceEntity())) {
+            if (Identity->GetEntityId().IsValid()) return Identity->GetEntityId();
         }
     }
     if (const UMythicLifeComponent *Life = UMythicLifeComponent::FindHealthComponent(Actor)) {
@@ -129,6 +147,42 @@ FMythicEntityId ResolveEntityId(const AActor *Actor) {
         }
     }
     return {};
+}
+
+const AActor *ResolveActorForEntity(const UWorld *World, const FMythicEntityId &EntityId) {
+    if (!World || !EntityId.IsValid()) {
+        return nullptr;
+    }
+    if (const auto *Players = World->GetSubsystem<UMythicPlayerRegistrySubsystem>()) {
+        if (const APawn *Pawn = Players->GetPawnForEntity(EntityId)) {
+            return Pawn;
+        }
+    }
+    if (const auto *Events = World->GetSubsystem<UMythicActionEventSubsystem>()) {
+        if (const auto *Entry = Events->GetCombatLifeStates().FindEntry(EntityId); Entry && Entry->BoundActor.IsValid()) {
+            return Entry->BoundActor.Get();
+        }
+    }
+    if (const auto *Presentation = World->GetSubsystem<UMythicEntityPresentationRegistry>()) {
+        FMythicEntityPresentationInstance Instance;
+        if (Presentation->FindAuthorityInstance(EntityId, Instance)) {
+            if (const auto *Comp = Presentation->ResolvePresentationComponent(Instance)) {
+                return Comp->GetOwner();
+            }
+        }
+    }
+    return nullptr;
+}
+
+FMythicFactionId ResolveNpcFaction(const UWorld &World, const FMythicEntityId &EntityId) {
+    if (!EntityId.IsValid()) return {};
+    if (const auto *Events = World.GetSubsystem<UMythicActionEventSubsystem>()) {
+        if (const auto *Entry = Events->GetCombatLifeStates().FindEntry(EntityId); Entry && Entry->MassEntity.IsSet()) {
+            return ReadNpcFaction(World, EntityId, Entry->MassEntity);
+        }
+    }
+    const auto *Actor = ResolveActorForEntity(&World, EntityId);
+    return ReadNpcFaction(World, EntityId, FMythicLifeRules::ResolveMassEntity(&World, Actor));
 }
 
 uint32 EntityKeyHash(const FMythicEntityId &EntityId) {
@@ -151,15 +205,8 @@ FMythicFactionId ResolveActorFaction(const AActor *Actor, const UMythicFactionDa
 
     const UWorld *World = Actor->GetWorld();
     if (const UMythicCognitiveBrainComponent *Brain = Actor->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-        const FMassEntityHandle Entity = Brain->GetSourceEntity();
-        const UMassEntitySubsystem *Mass = (Entity.IsSet() && World) ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
-        if (Mass && Mass->GetEntityManager().IsEntityValid(Entity)) {
-            if (const FMythicIdentityFragment *Identity = Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity)) {
-                if (Identity->Faction.IsValid()) {
-                    return Identity->Faction;
-                }
-            }
-        }
+        const auto Entity = Brain->GetSourceEntity();
+        if (World && Entity.IsSet()) return ReadNpcFaction(*World, ResolveEntityId(Actor), Entity);
         if (Brain->GetFaction().IsValid()) {
             return Brain->GetFaction();
         }

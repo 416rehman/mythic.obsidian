@@ -6,6 +6,8 @@
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Input/MythicControlsSettings.h"
 #include "Itemization/MythicLootSettings.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicKnowledgeSettings.h"
@@ -72,6 +74,24 @@ void UMythicAssetManager::StartInitialLoading() {
             },
             FStreamableManager::AsyncLoadHighPriority, true);
     }
+}
+
+const MythicPedFactory::FSpawnCatalog& UMythicAssetManager::GetNpcKinds() {
+    // Client worlds have no authority simulation. Both sides need identical compact indices and animation providers.
+    if (!NpcKinds) {
+        check(IsInGameThread());
+        NpcKinds = MakeShared<MythicPedFactory::FSpawnCatalog>(MythicPedFactory::LoadKinds(MythicPedFactory::EAudit::References));
+    }
+    return *NpcKinds;
+}
+
+const MythicPedFactory::FRoleCatalog& UMythicAssetManager::GetNpcRoles() {
+    if (!NpcRoles) {
+        check(IsInGameThread());
+        const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
+        NpcRoles = MakeShared<MythicPedFactory::FRoleCatalog>(MythicPedFactory::LoadRoles(Factions, MythicPedFactory::EAudit::References));
+    }
+    return *NpcRoles;
 }
 
 UMythicAssetManager &UMythicAssetManager::Get() {

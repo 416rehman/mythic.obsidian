@@ -6,20 +6,17 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 
+namespace MythicPedFactory { struct FRole; }
 class UMythicPersistentNPCRegistry;
-enum class EMythicEntityIdentityProvenance : uint8;
 
 class MYTHIC_API FMythicNPCGenerator {
 public:
-    static bool CreateGeneratedIdentity(UMythicPersistentNPCRegistry &Registry,
-                                        EMythicEntityIdentityProvenance Provenance,
-                                        FMythicIdentityFragment &Identity,
-                                        bool bCivilianDemographics,
-                                        TOptional<uint32> SeedOverride = {});
-
     static uint32 HashStep(uint32 Seed);
 
     static uint32 GenerateNameHash(uint8 FactionIndex, const FMythicCellCoord& Cell, int32 SpawnIndex);
+
+    static FString ResolveName(const UMythicPersistentNPCRegistry *Registry, const FMythicEntityId &Id,
+                               uint32 NameSeed, FMythicFactionId Faction);
 
     static FName ReconstructNameFromHash(uint32 NameHash, uint8 FactionIndex);
 
@@ -30,5 +27,5 @@ public:
     static FMythicPersonalityFragment GeneratePersonality(
         uint32 NameHash,
         const FMythicIdeologyProfile& Ideology,
-        const FGameplayTag& RoleTag = FGameplayTag());
+        const MythicPedFactory::FRole* Role);
 };

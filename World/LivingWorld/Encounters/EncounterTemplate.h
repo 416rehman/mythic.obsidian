@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
 #include "Mass/EntityHandle.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -26,9 +27,28 @@ enum class EMythicEncounterState : uint8 {
 };
 
 
+UENUM(BlueprintType)
+enum class EMythicEncounterSource : uint8 {
+    Territory,
+    Ambush,
+    Ecology
+};
+
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicEncounterTemplate {
     GENERATED_BODY()
+
+    /** Evaluation priority when the world has only one encounter slot left. Lower numbers run first. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "0"))
+    int32 DrawOrder = 0;
+
+    /** Choose a local faction, the hostile faction or a kind living in the local biome. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
+    EMythicEncounterSource Source = EMythicEncounterSource::Territory;
+
+    /** Role for a faction encounter. Leave empty for biome selection or to let an ambush draw from all enemy roles. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (Categories = "NPC.Role"))
+    FGameplayTag Role;
 
     /** Unique tag identifying this encounter type */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
@@ -147,8 +167,23 @@ struct FMythicActiveEncounter {
 };
 
 
-namespace MythicEncounterDefaults {
-MYTHIC_API void BuildDefaultTemplates(TArray<FMythicEncounterTemplate>& Out);
+UCLASS(BlueprintType, Const)
+class MYTHIC_API UMythicNpcEncounterDefinition : public UPrimaryDataAsset {
+    GENERATED_BODY()
 
+public:
+    /** Director gates and the spawn request for this encounter. Each encounter tag needs exactly one definition. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Encounter", meta = (ShowOnlyInnerProperties))
+    FMythicEncounterTemplate Encounter;
+
+    static const FPrimaryAssetType PrimaryAssetType;
+    virtual FPrimaryAssetId GetPrimaryAssetId() const override;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
+};
+
+namespace MythicEncounters {
 MYTHIC_API int32 DangerScaledEntityCount(int32 BaseCount, EMythicDangerTier Tier, int32 MaxEntityCount = 20);
 }

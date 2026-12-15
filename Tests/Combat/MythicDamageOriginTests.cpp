@@ -1,3 +1,4 @@
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -111,17 +112,18 @@ bool FMythicDamageOriginConsumersTest::RunTest(const FString &) {
         const FMassEntityHandle Entity = Created[0];
         Entities.Add(Entity);
         auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.RoleTag = RoleTag;
-        Identity.NameSeed = Seed;
-        Identity.EntityId = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(Seed, EMythicEntityIdentityProvenance::Runtime);
+        auto& Inputs = MythicTestIdentity::Edit(Identity);
+        Inputs.RoleTag = RoleTag;
+        Inputs.NameSeed = Seed;
+        Inputs.EntityId = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(Seed, EMythicEntityIdentityProvenance::Runtime);
         AMythicNPCCharacter *Npc = Living->AcquireEmbodiedActor(Entity, PawnClass, FVector::ZeroVector, FRotator::ZeroRotator);
         return (Npc && Living->ActivateEmbodiedActor(Entity, Npc)) ? Npc : nullptr;
     };
 
-    AMythicNPCCharacter *Victim = SpawnNpc(TAG_NPC_ROLE_GUARD, 11u);
-    AMythicNPCCharacter *PeriodicAttacker = SpawnNpc(TAG_NPC_ROLE_BANDIT, 22u);
-    AMythicNPCCharacter *DirectAttacker = SpawnNpc(TAG_NPC_ROLE_BANDIT, 33u);
-    AMythicNPCCharacter *EnvAttacker = SpawnNpc(TAG_NPC_ROLE_BANDIT, 44u);
+    AMythicNPCCharacter *Victim = SpawnNpc(MythicTestIdentity::GuardRole(), 11u);
+    AMythicNPCCharacter *PeriodicAttacker = SpawnNpc(MythicTestIdentity::BanditRole(), 22u);
+    AMythicNPCCharacter *DirectAttacker = SpawnNpc(MythicTestIdentity::BanditRole(), 33u);
+    AMythicNPCCharacter *EnvAttacker = SpawnNpc(MythicTestIdentity::BanditRole(), 44u);
     if (!TestTrue(TEXT("embodied combatants spawned"),
             Victim && PeriodicAttacker && DirectAttacker && EnvAttacker)) return false;
 
