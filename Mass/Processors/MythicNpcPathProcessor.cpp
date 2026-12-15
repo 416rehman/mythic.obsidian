@@ -98,6 +98,10 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
             Point += MythicPlacement::ScatterOffset(Record.GetNameSeed(), Radius);
         }
         if (!Viewers.WithinRange(Point, Settings.MaxPreparationDistance)) continue;
+        if (bAtAnchor && Manager.DoesEntityHaveElement<FMythicPlacementFragment>(Entity)) {
+            Sites.Add({Entity, Point});
+            continue;
+        }
         FNavLocation Floor;
         if (Nav.ProjectPointToNavigation(Point, Floor, Placement.NavProjectionExtent)) Sites.Add({Entity, Floor.Location});
     }

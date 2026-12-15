@@ -7,6 +7,8 @@
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
+#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 
@@ -116,7 +118,7 @@ bool UMythicEntityActionGrantComponent::FindActionGrant(
 }
 
 bool UMythicEntityActionGrantComponent::AuthorityReplaceBoundContextActionOffers(
-    const FMythicEntityPresentationInstance Subject, AActor *SubjectActor,
+    const FMythicEntityPresentationInstance Subject, UObject *SubjectOwner,
     const TArray<FMythicAuthorityContextActionOffer> &Offers,
     const int32 MaximumOffers, const double ExpiryServerTimeSeconds) {
     struct FDesiredBoundGrant {
@@ -135,7 +137,7 @@ bool UMythicEntityActionGrantComponent::AuthorityReplaceBoundContextActionOffers
     if (!IsAuthority() || !Subject.IsValid()) {
         return false;
     }
-    if (!IsValid(SubjectActor) || SubjectActor->GetWorld() != GetWorld()
+    if (!IsValid(SubjectOwner) || SubjectOwner->GetWorld() != GetWorld()
         || !FMath::IsFinite(ExpiryServerTimeSeconds)
         || ExpiryServerTimeSeconds < 0.0 || MaximumOffers < 0) {
         AuthorityRevokeSubjectGrants(Subject);
@@ -143,11 +145,7 @@ bool UMythicEntityActionGrantComponent::AuthorityReplaceBoundContextActionOffers
     }
 
     EnsurePresentationRegistryBinding();
-    UMythicEntityPresentationRegistry *Registry =
-        BoundPresentationRegistry.Get();
-    UMythicEntityPresentationComponent *Presentation = Registry
-        ? Registry->ResolvePresentationComponent(Subject) : nullptr;
-    if (!Registry || !Presentation || Presentation->GetOwner() != SubjectActor) {
+    if (ResolveSubjectOwner(GetWorld(), Subject) != SubjectOwner) {
         AuthorityRevokeSubjectGrants(Subject);
         return false;
     }
@@ -186,7 +184,7 @@ bool UMythicEntityActionGrantComponent::AuthorityReplaceBoundContextActionOffers
             if (!IsValid(Provider) || !IsValid(Definition)
                 || !Provider->GetClass()->ImplementsInterface(
                     UMythicContextActionProvider::StaticClass())
-                || !DoesProviderBelongToSubject(Provider, SubjectActor)) {
+                || !DoesProviderBelongToSubject(Provider, SubjectOwner)) {
                 continue;
             }
 
@@ -327,7 +325,7 @@ bool UMythicEntityActionGrantComponent::AuthorityReplaceBoundContextActionOffers
             const FAuthorityGrantLedgerEntry *ExistingLedger =
                 AuthorityGrantLedger.Find(ExistingKey);
             if (ExistingLedger
-                && ExistingLedger->SubjectActor.Get() == SubjectActor
+                && ExistingLedger->SubjectOwner.Get() == SubjectOwner
                 && ExistingLedger->Provider == Entry.Provider
                 && ExistingLedger->Definition == Entry.Definition
                 && ExistingLedger->DefinitionSignature
@@ -373,7 +371,7 @@ bool UMythicEntityActionGrantComponent::AuthorityReplaceBoundContextActionOffers
         const FAuthorityGrantLedgerKey NewKey{
             Subject, Entry.ActionTag, GrantNonce};
         FAuthorityGrantLedgerEntry NewLedger;
-        NewLedger.SubjectActor = SubjectActor;
+        NewLedger.SubjectOwner = SubjectOwner;
         NewLedger.Provider = Entry.Provider;
         NewLedger.Definition = Entry.Definition;
         NewLedger.DefinitionSignature = Entry.DefinitionSignature;
@@ -549,17 +547,28 @@ uint32 UMythicEntityActionGrantComponent::AllocateAuthorityGrantNonce() {
     return static_cast<uint32>(NextAuthorityGrantNonce++);
 }
 
+UObject *UMythicEntityActionGrantComponent::ResolveSubjectOwner(
+    UWorld *World, FMythicEntityPresentationInstance Subject) {
+    const auto *Registry = UWorld::GetSubsystem<UMythicEntityPresentationRegistry>(World);
+    if (!Registry || !Subject.IsValid()) return nullptr;
+    if (const auto *Presentation = Registry->ResolvePresentationComponent(Subject)) {
+        return Presentation->GetOwner();
+    }
+    const auto *Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    FMythicEntityId Id;
+    if (!Views || !Views->Resolve(Subject).IsSet() || !Registry->ResolveAuthorityEntity(Subject, Id)) return nullptr;
+    return World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+}
+
 bool UMythicEntityActionGrantComponent::DoesProviderBelongToSubject(
-    UObject *Provider, AActor *SubjectActor) {
-    if (!IsValid(Provider) || !IsValid(SubjectActor)) {
+    UObject *Provider, UObject *SubjectOwner) {
+    if (!IsValid(Provider) || !IsValid(SubjectOwner)) {
         return false;
     }
-    if (const AActor *ProviderActor = Cast<AActor>(Provider)) {
-        return ProviderActor == SubjectActor;
-    }
+    if (Provider == SubjectOwner) return true;
     if (const UActorComponent *ProviderComponent =
             Cast<UActorComponent>(Provider)) {
-        return ProviderComponent->GetOwner() == SubjectActor;
+        return ProviderComponent->GetOwner() == SubjectOwner;
     }
     return false;
 }
@@ -623,21 +632,16 @@ bool UMythicEntityActionGrantComponent::ResolveAuthorityGrantBindingInternal(
     const FAuthorityGrantLedgerKey Key{Subject, ActionTag, GrantNonce};
     const FAuthorityGrantLedgerEntry *Ledger =
         AuthorityGrantLedger.Find(Key);
-    AActor *SubjectActor = Ledger ? Ledger->SubjectActor.Get() : nullptr;
+    UObject *SubjectOwner = Ledger ? Ledger->SubjectOwner.Get() : nullptr;
     UObject *Provider = Ledger ? Ledger->Provider.Get() : nullptr;
     UMythicContextActionDefinition *Definition =
         Ledger ? Ledger->Definition.Get() : nullptr;
 
     EnsurePresentationRegistryBinding();
-    UMythicEntityPresentationComponent *Presentation =
-        BoundPresentationRegistry.IsValid()
-            ? BoundPresentationRegistry->ResolvePresentationComponent(Subject)
-            : nullptr;
     const bool bBindingCurrent =
-        Ledger && IsValid(SubjectActor) && IsValid(Provider)
-        && IsValid(Definition) && Presentation
-        && Presentation->GetOwner() == SubjectActor
-        && DoesProviderBelongToSubject(Provider, SubjectActor)
+        Ledger && IsValid(SubjectOwner) && IsValid(Provider)
+        && IsValid(Definition) && ResolveSubjectOwner(GetWorld(), Subject) == SubjectOwner
+        && DoesProviderBelongToSubject(Provider, SubjectOwner)
         && Provider->GetClass()->ImplementsInterface(
             UMythicContextActionProvider::StaticClass())
         && Definition->ActionTag == ActionTag

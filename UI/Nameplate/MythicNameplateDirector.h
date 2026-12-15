@@ -19,6 +19,7 @@ class UMythicEntityIdentityDefinition;
 class UMythicEntityInspectPage;
 class UMythicEntityKnowledgeFactDefinition;
 class UMythicEntityPresentationComponent;
+class FMythicEntityPresentationView;
 class UMythicEntityViewerKnowledgeComponent;
 class UMythicNameplateLayer;
 class UMythicNameplatePolicy;
@@ -327,24 +328,24 @@ private:
         EMythicKnownRelationshipBand Band);
     static FText ResolveStandingBand(EMythicKnownStandingBand Band);
 
-    void GatherActions(const FMythicEntityPresentationInstance &Subject, AActor *SubjectActor,
+    void GatherActions(const FMythicEntityPresentationView &Subject,
                        TArray<FActionCandidate> &OutActions,
                        bool &OutPromotesContext,
                        bool &OutCanAssist);
     void GatherCueCandidates(
         const struct FMythicEntityAttentionObservation &Observation,
-        UMythicEntityPresentationComponent &Component,
+        const FMythicEntityPresentationView &Subject,
         TConstArrayView<FActionCandidate> Actions,
         TArray<EMythicNameplatePrimaryCue> &OutCues,
         FText &OutCueText,
         bool &OutDownedOrDying,
         bool &OutCombatRelevant) const;
-    void GatherStatuses(UMythicEntityPresentationComponent &Component,
+    void GatherStatuses(const FMythicEntityPresentationView &Subject,
                         EMythicNameplateDisclosureTier Tier,
                         TArray<FMythicNameplateStatusCandidate> &OutStatuses,
                         int32 &OutOverflowCount,
                         bool &OutSafetyCritical) const;
-    void ResolveHealth(UMythicEntityPresentationComponent &Component,
+    void ResolveHealth(const FMythicEntityPresentationView &Subject,
                        EMythicNameplateDisclosureTier Tier,
                        const struct FMythicEntityAttentionObservation &Observation,
                        bool bDownedOrDying,

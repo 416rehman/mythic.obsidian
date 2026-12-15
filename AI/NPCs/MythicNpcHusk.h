@@ -16,6 +16,7 @@ class UMythicAbilitySystemComponent;
 class UMythicAttributeSet_Defense;
 class UMythicLivingWorldSubsystem;
 struct FMythicCondition;
+struct FMythicIdentityFragment;
 
 UCLASS(Transient, NotPlaceable, NotBlueprintable)
 class MYTHIC_API AMythicNpcHusk final : public AActor, public IAbilitySystemInterface, public IInventoryProviderInterface {
@@ -51,8 +52,8 @@ public:
 private:
     friend class UMythicLivingWorldSubsystem;
     void Prepare(AMythicNPCCharacter &Defaults, bool bUnarmed);
-    bool Bind(FMassEntityHandle Entity, FGameplayTag KindTag, uint8 Index, FGameplayTag RoleTag, int32 Level,
-              const FTransform &Transform, const FMythicCondition &Condition, bool bEquip);
+    bool Bind(FMassEntityHandle Entity, const FMythicIdentityFragment &Identity, uint8 Index, int32 Level,
+              const FTransform &Transform, const FMythicCondition &Condition, bool bEquip, bool bPractice);
     void ReleaseStrike();
     void Park();
 

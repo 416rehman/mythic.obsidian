@@ -840,7 +840,7 @@ private:
         UMythicEntityActionGrantComponent *&OutGrantComponent,
         UObject *&OutProvider,
         UMythicContextActionDefinition *&OutDefinition,
-        AActor *&OutSubjectActor,
+        UObject *&OutSubjectOwner,
         uint32 &OutProviderSourceRevision,
         FGameplayTag &OutFailureReason);
     void ResetPendingContextActionHold();

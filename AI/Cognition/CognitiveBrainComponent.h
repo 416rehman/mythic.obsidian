@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "AI/Cognition/MythicEngagement.h"
 #include "Components/ActorComponent.h"
+#include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "Mass/EntityHandle.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "AI/Cognition/CognitiveTypes.h"
@@ -21,12 +22,19 @@ struct FMythicDecisionUtility;
 enum class EMythicSchedulePhase : uint8;
 
 UCLASS()
-class MYTHIC_API UMythicCognitiveBrainSubsystem : public UMythicAuthorityWorldSubsystem {
+class MYTHIC_API UMythicCognitiveBrainSubsystem : public UMythicAuthorityWorldSubsystem, public IMythicContextActionProvider {
     GENERATED_BODY()
 
 public:
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
     virtual void Deinitialize() override;
+
+    virtual void GatherContextActions_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
+        TArray<FMythicContextActionOffer> &OutOffers) const override;
+    virtual bool CanExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
+        FGameplayTag ActionTag, int64 Revision, FGameplayTag &Failure) const override;
+    virtual bool ExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
+        FGameplayTag ActionTag, int64 Revision, FGameplayTag &Failure) override;
 
     const FMythicEngagementSlots &GetEngagements() const { return Engagements; }
     EMythicEngagementAction RequestStrike(const FMythicEntityId &Attacker, const FMythicEntityId &Target,

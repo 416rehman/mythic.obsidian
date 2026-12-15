@@ -30,6 +30,13 @@
 #include "AbilitySystemComponent.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "AI/NPCs/NPCDefinition.h"
+#include "Mass/MythicNpcAgent.h"
+#include "Player/MythicPlayerController.h"
+#include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Replication/MythicNpcReplication.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Dialogue/DialogueSelector.h"
 #include "World/LivingWorld/Dialogue/MythicDialogueTypes.h"
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
@@ -764,10 +771,11 @@ FText UMythicCognitiveBrainComponent::GetDisplayName() const {
     return FText::GetEmpty();
 }
 
-FText UMythicCognitiveBrainComponent::SelectDialogue(AActor *InteractingPlayer, bool bCompanionCommentary, float PlayerActionMoralScore) const {
-    const auto* Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
-    if (!bInitialized || !Living) return FText::GetEmpty();
-
+namespace {
+FText SelectNpcLine(UMythicLivingWorldSubsystem &Living, FGameplayTag Role, FMythicFactionId Faction,
+                    FMythicCellCoord HomeCell, const float *PressureChannels, TConstArrayView<FMythicBelief> Beliefs,
+                    FString Name, AActor *InteractingPlayer, bool bCompanionCommentary = false, float PlayerActionMoralScore = 0.f) {
+    const auto* FactionDB = Living.GetFactionDatabase();
     FMythicDialogueContext Context;
     Context.RoleTag = Role;
 
@@ -781,16 +789,16 @@ FText UMythicCognitiveBrainComponent::SelectDialogue(AActor *InteractingPlayer, 
     }
 
     float MaxPressure = 0.0f;
-    for (int32 i = 0; i < PressureChannelCount; ++i) {
+    for (int32 i = 0; PressureChannels && i < PressureChannelCount; ++i) {
         if (PressureChannels[i] > MaxPressure) {
             MaxPressure = PressureChannels[i];
             Context.DominantPressureChannel = i;
         }
     }
     Context.PressureChannels = PressureChannels;
-    Context.PressureChannelCount = PressureChannelCount;
+    Context.PressureChannelCount = PressureChannels ? PressureChannelCount : 0;
 
-    FMythicDialogueResult Result = FMythicDialogueSelector::SelectTemplate(Living->GetRoleCatalog().Dialogue, Context);
+    FMythicDialogueResult Result = FMythicDialogueSelector::SelectTemplate(Living.GetRoleCatalog().Dialogue, Context);
     if (!Result.IsValid()) {
         return FText::GetEmpty();
     }
@@ -843,10 +851,10 @@ FText UMythicCognitiveBrainComponent::SelectDialogue(AActor *InteractingPlayer, 
         }
     }
 
-    Vars.NPCName = GetDisplayName().ToString();
+    Vars.NPCName = MoveTemp(Name);
 
     const FMythicBelief *Recent = nullptr;
-    for (const auto &Belief : GetBeliefs()) {
+    for (const auto &Belief : Beliefs) {
         if (Belief.EventTag.IsValid() && (!Recent || Belief.Confidence > Recent->Confidence)) {
             Recent = &Belief;
         }
@@ -855,14 +863,114 @@ FText UMythicCognitiveBrainComponent::SelectDialogue(AActor *InteractingPlayer, 
         Vars.RecentEvent = UMythicWorldChronicleSubsystem::EventTagToReadable(Recent->EventTag);
     }
 
-    if (UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
-        FMythicSettlementData HomeSettlement;
-        if (LW->CopySettlementAtCell(HomeCell, HomeSettlement)) {
-            Vars.SettlementName = HomeSettlement.DisplayName.ToString();
-        }
+    FMythicSettlementData HomeSettlement;
+    if (Living.CopySettlementAtCell(HomeCell, HomeSettlement)) {
+        Vars.SettlementName = HomeSettlement.DisplayName.ToString();
     }
 
     return FMythicDialogueSelector::ResolveVariables(Result.Template->DialogueText, Vars);
+}
+
+struct FNpcConversation {
+    UMythicContextActionDefinition *Action = nullptr;
+    const UNPCDefinition *Post = nullptr;
+    UMythicLivingWorldSubsystem *Living = nullptr;
+    FMassEntityHandle Entity;
+    uint32 Revision = 0;
+
+    bool Resolve(UWorld *World, AController *Viewer, FMythicEntityPresentationInstance Subject) {
+        if (!World || !IsValid(Viewer) || !Viewer->IsA<AMythicPlayerController>() || Viewer->GetWorld() != World || !Viewer->GetPawn()) return false;
+        const auto *Registry = World->GetSubsystem<UMythicEntityPresentationRegistry>();
+        const auto *Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+        const auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+        Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+        FMythicEntityId Id;
+        if (!Registry || !Views || !Mass || !Living || !Registry->ResolveAuthorityEntity(Subject, Id)) return false;
+        Entity = Views->Resolve(Subject);
+        const auto &Manager = Mass->GetEntityManager();
+        if (!Entity.IsSet() || !Manager.IsEntityActive(Entity)) return false;
+        const auto *Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
+        const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
+        if (!Agent || Agent->bEngaged || !Identity || Identity->GetEntityId() != Id) return false;
+        const auto *Placement = Manager.GetFragmentDataPtr<FMythicPlacementFragment>(Entity);
+        Post = Placement && Placement->NamedType.IsValid() ? Living->GetRoleCatalog().FindNamed(Placement->NamedType) : nullptr;
+        if (Post && Post->bPracticeTarget) {
+            if (Post->PracticeInstructions.IsEmpty()) return false;
+            Action = Post->ReadAction;
+        } else {
+            const auto *Kind = Living->FindKind(Identity->GetKindTag());
+            if (!Kind || !Identity->GetRoleTag().IsValid()) return false;
+            Action = Kind->TalkAction;
+        }
+        if (!IsValid(Action) || !Action->ActionTag.IsValid()) return false;
+        Revision = FMath::Max(1u, HashCombineFast(GetTypeHash(Subject), GetTypeHash(Action->ActionTag)));
+        return true;
+    }
+
+    bool Validate(UWorld *World, AController *Viewer, FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag,
+                  int64 ObservedRevision, FGameplayTag &Failure) {
+        if (!Resolve(World, Viewer, Subject) || Action->ActionTag != ActionTag) {
+            Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
+            return false;
+        }
+        if (ObservedRevision != Revision) {
+            Failure = CONTEXT_ACTION_REASON_STALE;
+            return false;
+        }
+        Failure = {};
+        return true;
+    }
+
+    FText Read(AController *Viewer) const {
+        if (Post && Post->bPracticeTarget) return Post->PracticeInstructions;
+        const auto &Manager = Living->GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+        const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        const auto *Schedule = Manager.GetFragmentDataPtr<FMythicScheduleFragment>(Entity);
+        const auto *Mind = Manager.GetFragmentDataPtr<FMythicPsychodynamicFragment>(Entity);
+        const auto Faction = Identity.GetFaction();
+        return SelectNpcLine(*Living, Identity.GetRoleTag(), Faction, Schedule ? Schedule->HomeCell : Identity.Cell,
+            Mind ? Mind->Pressure : nullptr, {}, FMythicNPCGenerator::ResolveName(Living->GetPersistentNPCRegistry(),
+            Identity.GetEntityId(), Identity.GetNameSeed(), Faction), Viewer);
+    }
+};
+}
+
+void UMythicCognitiveBrainSubsystem::GatherContextActions_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
+    TArray<FMythicContextActionOffer> &OutOffers) const {
+    FNpcConversation Speaker;
+    if (!Speaker.Resolve(GetWorld(), Viewer, Subject)) return;
+    auto &Offer = OutOffers.AddDefaulted_GetRef();
+    Offer.Definition = Speaker.Action;
+    Offer.Availability = EMythicContextActionAvailability::Available;
+    Offer.SourceRevision = Speaker.Revision;
+}
+
+bool UMythicCognitiveBrainSubsystem::CanExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
+    FGameplayTag ActionTag, int64 Revision, FGameplayTag &Failure) const {
+    return FNpcConversation().Validate(GetWorld(), Viewer, Subject, ActionTag, Revision, Failure);
+}
+
+bool UMythicCognitiveBrainSubsystem::ExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
+    FGameplayTag ActionTag, int64 Revision, FGameplayTag &Failure) {
+    FNpcConversation Speaker;
+    if (!Speaker.Validate(GetWorld(), Viewer, Subject, ActionTag, Revision, Failure)) return false;
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Dialogue;
+    Notice.Text = Speaker.Read(Viewer);
+    if (Notice.Text.IsEmpty()) {
+        Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
+        return false;
+    }
+    CastChecked<AMythicPlayerController>(Viewer)->ClientRaiseHudNotice(Notice);
+    return true;
+}
+
+FText UMythicCognitiveBrainComponent::SelectDialogue(AActor *InteractingPlayer, bool bCompanionCommentary, float PlayerActionMoralScore) const {
+    auto* Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
+    if (!bInitialized || !Living) return FText::GetEmpty();
+
+    return SelectNpcLine(*Living, Role, Faction, HomeCell, PressureChannels, GetBeliefs(), GetDisplayName().ToString(),
+        InteractingPlayer, bCompanionCommentary, PlayerActionMoralScore);
 }
 
 void UMythicCognitiveBrainComponent::InjectBelief(const FMythicBelief &Belief) {

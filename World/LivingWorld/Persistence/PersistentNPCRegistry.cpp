@@ -151,8 +151,8 @@ bool UMythicPersistentNPCRegistry::AddResident(
     check(IsInGameThread());
     const FMythicPersistentEntityIdentityRecord *Identity = FindIdentityRecord(EntityId);
     if (!Identity || (Identity->Provenance != EMythicEntityIdentityProvenance::SettlementPopulation
-        && Identity->Provenance != EMythicEntityIdentityProvenance::RouteTraveler)
-        || Residents.Contains(EntityId) || !Resident.Faction.IsValid() || !Resident.RoleTag.IsValid()
+        && Identity->Provenance != EMythicEntityIdentityProvenance::RouteTraveler && !Identity->IsPlaced())
+        || Residents.Contains(EntityId) || (!Resident.Faction.IsValid() && !Identity->IsPlaced()) || !Resident.RoleTag.IsValid()
         || Resident.Possessions.Num() > Limits.MaxResidentPossessions) {
         return false;
     }

@@ -63,7 +63,7 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     bool bQueued = false;
 
     bool WantsRoute(const FMythicNpcAnimationFragment& Animation) const {
-        return bEngaged ? !bHold : bTravel || Animation.Activity != EMythicSchedulePhase::Rest;
+        return bEngaged ? !bHold : bTravel || (RoamRadius > 0.f && Animation.Activity != EMythicSchedulePhase::Rest);
     }
 
     void Pursue(const FVector& Goal, float Radius, bool bStop) {

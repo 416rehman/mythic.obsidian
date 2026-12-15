@@ -5,35 +5,25 @@
 #include "World/LivingWorld/Spawn/DesignerSpawnerTypes.h"
 #include "DesignerSpawnerRegistry.generated.h"
 
+class UMythicLivingWorldSubsystem;
+struct FMythicPedSpawnRequest;
+
 UCLASS()
 class MYTHIC_API UMythicDesignerSpawnerRegistry : public UObject {
     GENERATED_BODY()
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 2;
+    static constexpr int32 SaveVersion = 3;
 
-    FMythicDesignerSpawnerState& FindOrAdd(FName DesignerId) {
-        return States.FindOrAdd(DesignerId);
-    }
-
-    const FMythicDesignerSpawnerState* Find(FName DesignerId) const {
-        return States.Find(DesignerId);
-    }
-
-    bool RecordSpawn(FName DesignerId, const FMythicEntityId& Id, const FTransform& Placement);
-    void RecordPlacement(FName DesignerId, const FMythicEntityId& Id, const FTransform& Placement);
-    void RemoveLive(FName DesignerId, const FMythicEntityId& Id);
+    void Initialize(UMythicLivingWorldSubsystem& Living);
+    bool Spawn(FName Source, const FMythicPedSpawnRequest& Request, const FTransform& Feet, bool bStationary, bool bFinalLife);
+    bool Restore();
     bool Owns(const FMythicEntityId& Id) const { return Owners.Contains(Id); }
 
-    void RecordDeath(FName DesignerId, double WorldTime, bool bPerma) {
-        FMythicDesignerSpawnerState& S = States.FindOrAdd(DesignerId);
-        S.LastDeathTime = WorldTime;
-        S.bPermaDead |= bPerma;
-    }
-
-    void GetAllDesignerIds(TArray<FName>& OutIds) const {
-        States.GetKeys(OutIds);
+    const auto& GetStates() const { return States; }
+    const FMythicDesignerSpawnerState* Find(FName DesignerId) const {
+        return States.Find(DesignerId);
     }
 
     virtual void Serialize(FArchive& Ar) override;
@@ -47,6 +37,11 @@ public:
     void InstallCheckpoint(FCheckpoint &&Pending);
 
 private:
+    void OnDeath(FName Signal, TConstArrayView<FMassEntityHandle> Entities);
+    void RemoveLive(const FMythicEntityId& Id);
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicLivingWorldSubsystem> WorldOwner;
     TMap<FMythicEntityId, TPair<FName, int32>> Owners;
     UPROPERTY()
     TMap<FName, FMythicDesignerSpawnerState> States;

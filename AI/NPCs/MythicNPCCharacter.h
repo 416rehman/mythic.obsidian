@@ -98,18 +98,18 @@ public:
 
     /** Gathers only current, viewer-specific talk, quest, and service offers on authority. */
     virtual void GatherContextActions_Implementation(
-        AController *RequestingController, AActor *Subject,
+        AController *RequestingController, FMythicEntityPresentationInstance Subject,
         TArray<FMythicContextActionOffer> &OutOffers) const override;
 
     /** Revalidates the exact NPC action and opaque revision immediately before server execution. */
     virtual bool CanExecuteContextAction_Implementation(
-        AController *RequestingController, AActor *Subject,
+        AController *RequestingController, FMythicEntityPresentationInstance Subject,
         FGameplayTag ActionTag, int64 ObservedOfferRevision,
         FGameplayTag &OutFailureReason) const override;
 
     /** Executes a revalidated NPC domain action without trusting client labels, quest state, or service state. */
     virtual bool ExecuteContextAction_Implementation(
-        AController *RequestingController, AActor *Subject,
+        AController *RequestingController, FMythicEntityPresentationInstance Subject,
         FGameplayTag ActionTag, int64 ObservedOfferRevision,
         FGameplayTag &OutFailureReason) override;
 
@@ -611,7 +611,7 @@ private:
     uint32 BuildContextActionRevision(
         const UMythicContextActionDefinition *Definition) const;
     bool ValidateContextAction(
-        AController *RequestingController, AActor *Subject,
+        AController *RequestingController, FMythicEntityPresentationInstance Subject,
         FGameplayTag ActionTag, int64 ObservedOfferRevision,
         FGameplayTag &OutFailureReason) const;
 };

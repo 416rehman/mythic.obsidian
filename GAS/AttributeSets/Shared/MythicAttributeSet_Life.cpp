@@ -340,9 +340,14 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         if (bDirectHealth && MythicCtx) {
             DirectOrigin.Emplace(MythicCtx->DamageOrigin, ResolveHealthLossOrigin(MythicCtx->DamageOrigin, Data.EffectSpec.GetPeriod()));
         }
+        AActor *Victim = ASC ? ASC->GetAvatarActor() : nullptr;
+        auto *Life = UMythicLifeComponent::FindHealthComponent(Victim);
+        const bool bPractice = Life && Life->IsPracticeTarget();
         const bool bLethalHit = ComputeOutOfHealthLatch(GetHealth()) && !bOutOfHealth;
         const float LethalMagnitude = bDirectHealth ? AppliedHealthDamage : DamageDone;
-        if (bLethalHit && !bInDeathPreHook && bAuthoritative) {
+        if (bLethalHit && bPractice && bAuthoritative) {
+            Life->ServerSetHealthFraction(1.f);
+        } else if (bLethalHit && !bInDeathPreHook && bAuthoritative) {
             TGuardValue<bool> ReentryGuard(bInDeathPreHook, true);
             SendEventToOwner(Data, ASC, Instigator, GAS_EVENT_DEATH_PRE, LethalMagnitude);
         }
@@ -354,7 +359,6 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         if (bKilledThisApplication) {
             bOutOfHealth = true;
         }
-        AActor *Victim = ASC ? ASC->GetAvatarActor() : nullptr;
         AActor *Source = InstigatorASC && InstigatorASC->GetAvatarActor() ? InstigatorASC->GetAvatarActor() : Instigator;
         const bool bExternal = Instigator && ASC && Source && Source != Victim && Instigator != ASC->GetOwnerActor() && InstigatorASC != ASC;
         const bool bPeriodic = Data.EffectSpec.GetPeriod() > 0.f || (MythicCtx && MythicCtx->DamageOrigin == GAS_HIT_PERIODIC);
@@ -373,7 +377,6 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
             Data.EffectSpec.CapturedSourceTags.GetAggregatedTags());
         const FMythicTerminalKill TerminalKill = bAuthoritative && bKilledThisApplication
             ? FMythicTerminalKill::Capture(Source, Victim) : FMythicTerminalKill();
-        auto *Life = UMythicLifeComponent::FindHealthComponent(Victim);
         const bool bVictimHasLife = Life && Life->IsInitialized();
         const float ShieldAbsorbed = !bDirectHealth && MythicCtx ? ResolveAppliedShieldDamage(MythicCtx->GetShieldAbsorbed()) : 0.f;
 
@@ -396,8 +399,10 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
         MythicCombatQA::RecordLife(ASC, TEXT("settled"), Source, &Data, HealthBeforeDamage,
                                    AppliedHealthDamage, ShieldAbsorbed, bKilledThisApplication, bDirectHealth);
 #endif
-        RecordAcceptedDamage(HealthBeforeDamage, DamageDone, AppliedHealthDamage, bKilledThisApplication, bPeriodic,
-            bDirectHealth, Source, Victim, MythicCtx, Life, bCountStrike, ViolenceWeight, StrainWeight, ActionCategory);
+        if (!bPractice) {
+            RecordAcceptedDamage(HealthBeforeDamage, DamageDone, AppliedHealthDamage, bKilledThisApplication, bPeriodic,
+                bDirectHealth, Source, Victim, MythicCtx, Life, bCountStrike, ViolenceWeight, StrainWeight, ActionCategory);
+        }
         if (!bDirectHealth) {
             if (auto* MythicASC = Cast<UMythicAbilitySystemComponent>(ASC)) MythicASC->PublishOwnedShieldDamage(EffectContext);
         }

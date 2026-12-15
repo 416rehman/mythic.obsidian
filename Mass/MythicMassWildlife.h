@@ -125,6 +125,7 @@ public:
     void QueueReplicatedRowEvents(const FMythicMassAnimal& Sample);
     UFUNCTION(BlueprintPure, Category="LivingWorld|Mass")
     FMythicMassWildlifeStats GetPresentationStats() const { return Stats; }
+    bool IsDrawn(const FMythicEntityPresentationInstance& Instance) const { return Visible.Contains(Instance); }
 private:
     friend class UMythicMassWildlifeProcessor;
     friend class FMythicWildlifeAdmissionTest;

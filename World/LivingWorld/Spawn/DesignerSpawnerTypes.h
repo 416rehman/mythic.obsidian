@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Mass/EntityHandle.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/Entity/MythicEntityId.h"
@@ -103,6 +104,9 @@ struct FMythicDesignerConditionInputs {
 struct FMythicDesignerLiveNPC {
     FMythicEntityId EntityId;
     FTransform Placement;
+    FMassEntityHandle Entity;
+    bool bStationary = false;
+    FGameplayTag NamedType;
 };
 
 USTRUCT()
@@ -118,6 +122,7 @@ struct FMythicDesignerSpawnerState {
     UPROPERTY()
     double LastDeathTime = 0.0;
 
+    bool bFinalLife = false;
     TArray<FMythicDesignerLiveNPC> Alive;
 };
 

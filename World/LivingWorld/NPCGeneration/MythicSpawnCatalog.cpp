@@ -7,6 +7,7 @@
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcCatalog.h"
 #include "Engine/AssetManager.h"
 #include "GameplayTagsManager.h"
@@ -29,6 +30,13 @@ const FPrimaryAssetType UNPCDefinition::PrimaryAssetType(TEXT("MythicNamedNpc"))
 const FPrimaryAssetType UMythicNpcDialogueDefinition::PrimaryAssetType(TEXT("MythicNpcDialogue"));
 
 namespace MythicPedFactory {
+const UNPCDefinition* FRoleCatalog::FindNamed(FGameplayTag Type) const {
+    for (const auto* Candidate : FindCandidates(Type)) {
+        if (Candidate->NPCType == Type) return Candidate;
+    }
+    return nullptr;
+}
+
 FString FRoleCatalog::Report() const {
     return FString::Printf(TEXT("Role catalog: %d/%d registered roles, %d definitions, %d/%d groups, ")
         TEXT("%d/%d activities, %d/%d encounters, %d/%d lines, %d/%d named NPCs, %d possessions, %d distinct items, %d errors."),
@@ -85,6 +93,7 @@ void CompileNamed(FRoleCatalog& Catalog, EAudit Audit, const TSet<FGameplayTag>&
     for (auto* Asset : Named) {
         const auto* Role = Catalog.Find(Asset->Role);
         if (!Missing.RemoveTag(Asset->NPCType) || !Role || !Asset->NPCId.IsValid() || Ids.Contains(Asset->NPCId)
+            || (Asset->bPracticeTarget && (Role->CanFight() || Asset->Faction.IsValid()))
             || !Asset->NPCClass || Asset->NPCClass->HasAnyClassFlags(CLASS_Abstract)
             || (Asset->Faction.IsValid() && !Factions.Contains(Asset->Faction))
             || (!Role->Archetype.RequiredFactionTags.IsEmpty() && !Role->Archetype.RequiredFactionTags.HasTagExact(Asset->Faction))
@@ -93,9 +102,13 @@ void CompileNamed(FRoleCatalog& Catalog, EAudit Audit, const TSet<FGameplayTag>&
                 *Asset->GetPathName()));
             continue;
         }
+        if (Asset->bPracticeTarget && (!Asset->ReadAction || !Asset->ReadAction->ActionTag.IsValid() || Asset->PracticeInstructions.IsEmpty())) {
+            Catalog.Errors.Add(FString::Printf(TEXT("%s needs a Read action and practice instructions."), *Asset->GetPathName()));
+        }
         if (Audit == EAudit::LoadAssets) {
             const auto* Public = Asset->PublicIdentityDefinition.LoadSynchronous();
-            if (!Public || UAssetManager::Get().GetPrimaryAssetPath(Public->GetPrimaryAssetId()) != Asset->PublicIdentityDefinition.ToSoftObjectPath()) {
+            if (!Public || (Asset->bPracticeTarget && !Public->StationaryMesh)
+                || UAssetManager::Get().GetPrimaryAssetPath(Public->GetPrimaryAssetId()) != Asset->PublicIdentityDefinition.ToSoftObjectPath()) {
                 Catalog.Errors.Add(FString::Printf(TEXT("Missing public identity on %s."), *Asset->GetPathName()));
             }
         }

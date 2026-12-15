@@ -38,6 +38,7 @@ void UMythicScheduleTransitionProcessor::ConfigureQueries(const TSharedRef<FMass
     ScheduleQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     ScheduleQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadWrite);
     ScheduleQuery.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+    ScheduleQuery.AddRequirement<FMythicPlacementFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     ScheduleQuery.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadWrite);
     ScheduleQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     ScheduleQuery.AddRequirement<FMythicTravelerFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
@@ -112,6 +113,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
     Walk.DefaultDesiredSpeedVariance = ScheduleConfig.ResidentWalkSpeedVariance;
     ScheduleQuery.ForEachEntityChunk(Context, ScheduleLimiter, [&](FMassExecutionContext &ChunkContext) {
         auto Agents = ChunkContext.GetMutableFragmentView<FMythicNpcAgentFragment>();
+        const auto Posts = ChunkContext.GetFragmentView<FMythicPlacementFragment>();
         const int32 NumEntities = ChunkContext.GetNumEntities();
         auto ScheduleView = ChunkContext.GetMutableFragmentView<FMythicScheduleFragment>();
         auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
@@ -125,7 +127,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
             FMythicScheduleFragment &Schedule = ScheduleView[i];
             const bool bPhaseChanged = Schedule.Phase != TargetPhase;
             Schedule.Phase = TargetPhase;
-            if (bHoldCell || !Registry || !Grid || SignificanceView[i].Tier == EMythicSignificanceTier::Tier2_Cognitive) {
+            if (bHoldCell || (!Posts.IsEmpty() && Posts[i].bStationary) || !Registry || !Grid || SignificanceView[i].Tier == EMythicSignificanceTier::Tier2_Cognitive) {
                 Schedule.TravelArrivalTime = 0.;
                 continue;
             }

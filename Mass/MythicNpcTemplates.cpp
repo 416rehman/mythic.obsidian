@@ -210,9 +210,14 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Shape.CenterHeightOffset = Shape.HalfHeight = Placement.CapsuleHalfHeight * Animation.Scale;
         Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius = Shape.Radius;
         Manager.GetFragmentDataChecked<FAgentHeightFragment>(Entity).Height = Shape.HalfHeight * 2.f;
-        Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform().SetLocation(Site.Position);
+        auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform();
+        Pose.SetLocation(Site.Position);
+        if (const auto* Post = Manager.GetFragmentDataPtr<FMythicPlacementFragment>(Entity)) {
+            Pose.SetRotation(FRotator(0., Post->Facing, 0.).Quaternion());
+            if (Post->bStationary) Agent.RoamRadius = 0.f;
+        }
         Target.Center = Site.Position;
-        Target.Forward = FVector::ForwardVector;
+        Target.Forward = Pose.GetRotation().GetForwardVector();
         Target.SlackRadius = Shape.Radius;
         Target.CreateNewAction(EMassMovementAction::Stand, *World);
         Agent.Anchor = Site.Position;
@@ -239,7 +244,8 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
     }
     if (Views) {
         for (const auto Entity : Entities) {
-            if (Manager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Entity)) Views->Publish(Manager, Living, Entity);
+            if (Manager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Entity)
+                || Manager.DoesEntityHaveElement<FMythicPlacementFragment>(Entity)) Views->Publish(Manager, Living, Entity);
         }
     }
 }
@@ -258,7 +264,9 @@ void ReleaseAgents(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandl
         const auto* Kind = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
         if (Kind && Kind->IsDomestic()) continue;
         auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        Identity.SpawnOverridePos = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
+        const auto& Transform = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform();
+        Identity.SpawnOverridePos = Transform.GetLocation();
+        if (auto* Post = Manager.GetFragmentDataPtr<FMythicPlacementFragment>(Entity)) Post->Facing = Transform.Rotator().Yaw;
         Identity.bHasSpawnOverride = true;
     }
     if (Views) Views->Forget(Active);

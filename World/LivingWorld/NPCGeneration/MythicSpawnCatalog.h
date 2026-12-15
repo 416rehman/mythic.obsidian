@@ -56,6 +56,8 @@ struct FRoleCatalog {
     int32 RoleKeys = 0;
     int32 Possessions = 0;
 
+    const UNPCDefinition* FindNamed(FGameplayTag Type) const;
+
     TConstArrayView<UNPCDefinition*> FindCandidates(FGameplayTag Request) const {
         const auto* Matches = Candidates.Find(Request);
         if (Matches) return *Matches;

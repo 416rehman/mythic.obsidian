@@ -746,13 +746,13 @@ uint32 AMythicNPCCharacter::BuildContextActionRevision(
 }
 
 bool AMythicNPCCharacter::ValidateContextAction(
-    AController *RequestingController, AActor *Subject,
+    AController *RequestingController, FMythicEntityPresentationInstance Subject,
     const FGameplayTag ActionTag, const int64 ObservedOfferRevision,
     FGameplayTag &OutFailureReason) const {
     OutFailureReason = FGameplayTag();
     const UMythicContextActionDefinition *Definition =
         ResolveContextActionDefinition(ActionTag);
-    if (!HasAuthority() || Subject != this || !Definition
+    if (!HasAuthority() || !EntityPresentationComponent->RepresentsInstance(Subject) || !Definition
         || !RequestingController
         || RequestingController->GetWorld() != GetWorld()) {
         OutFailureReason = CONTEXT_ACTION_REASON_INVALID_TARGET;
@@ -773,9 +773,9 @@ bool AMythicNPCCharacter::ValidateContextAction(
 }
 
 void AMythicNPCCharacter::GatherContextActions_Implementation(
-    AController *RequestingController, AActor *Subject,
+    AController *RequestingController, FMythicEntityPresentationInstance Subject,
     TArray<FMythicContextActionOffer> &OutOffers) const {
-    if (!HasAuthority() || Subject != this || !RequestingController) {
+    if (!HasAuthority() || !EntityPresentationComponent->RepresentsInstance(Subject) || !RequestingController) {
         return;
     }
 
@@ -803,7 +803,7 @@ void AMythicNPCCharacter::GatherContextActions_Implementation(
 }
 
 bool AMythicNPCCharacter::CanExecuteContextAction_Implementation(
-    AController *RequestingController, AActor *Subject,
+    AController *RequestingController, FMythicEntityPresentationInstance Subject,
     const FGameplayTag ActionTag, const int64 ObservedOfferRevision,
     FGameplayTag &OutFailureReason) const {
     return ValidateContextAction(RequestingController, Subject, ActionTag,
@@ -811,7 +811,7 @@ bool AMythicNPCCharacter::CanExecuteContextAction_Implementation(
 }
 
 bool AMythicNPCCharacter::ExecuteContextAction_Implementation(
-    AController *RequestingController, AActor *Subject,
+    AController *RequestingController, FMythicEntityPresentationInstance Subject,
     const FGameplayTag ActionTag, const int64 ObservedOfferRevision,
     FGameplayTag &OutFailureReason) {
     if (!ValidateContextAction(RequestingController, Subject, ActionTag,
@@ -1345,12 +1345,10 @@ FMythicEmbodimentRole::FMythicEmbodimentRole(UMythicLivingWorldSubsystem &Living
     const auto *Record = Registry ? Registry->FindIdentityRecord(Identity.GetEntityId()) : nullptr;
     const auto Provenance = Record ? Record->Provenance : EMythicEntityIdentityProvenance::Invalid;
     bDebugHumanoid = Provenance == EMythicEntityIdentityProvenance::Runtime && Entity.HasTag<FMythicDebugPedTag>();
-    bGeneratedPerson = bDebugHumanoid || Provenance == EMythicEntityIdentityProvenance::SettlementPopulation
-        || Provenance == EMythicEntityIdentityProvenance::TerritoryPatrol
-        || Provenance == EMythicEntityIdentityProvenance::TerritoryTraveler
-        || Provenance == EMythicEntityIdentityProvenance::RouteTraveler
-        || Provenance == EMythicEntityIdentityProvenance::DynamicGroup
-        || Provenance == EMythicEntityIdentityProvenance::Encounter;
+    const bool bUsesRoleOutfit = Record && (Record->IsPlaced()
+        ? Entity.GetFragmentDataPtr<FMythicPlacementFragment>() != nullptr
+        : Provenance != EMythicEntityIdentityProvenance::Runtime);
+    bGeneratedPerson = bDebugHumanoid || (bUsesRoleOutfit && Identity.GetRoleTag().IsValid());
 
     const auto *Resident = bGeneratedPerson && Registry ? Registry->FindNpcInventory(Identity.GetEntityId()) : nullptr;
     const FGameplayTag ResidentRole = Resident ? Resident->RoleTag : Identity.GetRoleTag();

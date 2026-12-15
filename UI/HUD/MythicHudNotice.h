@@ -16,6 +16,7 @@ enum class EMythicNoticeKind : uint8 {
     // First time a status is inflicted on the player. Read once, then never again — so it is the only kind whose
     // job is to be READ rather than glanced at.
     Status,
+    Dialogue,
 };
 
 USTRUCT(BlueprintType)
@@ -64,6 +65,7 @@ struct MYTHIC_API FMythicHudNotice {
 struct MYTHIC_API FMythicHudNoticeRules {
     static float LifetimeFor(EMythicNoticeKind Kind) {
         switch (Kind) {
+            case EMythicNoticeKind::Dialogue:
             case EMythicNoticeKind::Status:
                 // A sentence to read mid-fight, not a number to glance at.
                 return 6.0f;
@@ -98,7 +100,8 @@ struct MYTHIC_API FMythicHudNoticeRules {
     static bool GoesToBanner(EMythicNoticeKind Kind) {
         return Kind == EMythicNoticeKind::Progression
                || Kind == EMythicNoticeKind::Celebration
-               || Kind == EMythicNoticeKind::Status;
+               || Kind == EMythicNoticeKind::Status
+               || Kind == EMythicNoticeKind::Dialogue;
     }
 
     // The objective tracker is the persistent home for objective beats, so they take neither the feed nor the banner.

@@ -41,6 +41,7 @@
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
+#include "AI/NPCs/NPCDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
@@ -62,6 +63,7 @@
 #include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/MythicNpcTemplates.h"
+#include "MassSignalSubsystem.h"
 #include "MassSpawnerSubsystem.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
@@ -124,7 +126,7 @@ void UMythicLivingWorldSubsystem::Initialize(FSubsystemCollectionBase &Collectio
     }
 
     Collection.InitializeDependency<UMythicNpcReplicationSubsystem>();
-    if (!Collection.InitializeDependency<UMassSpawnerSubsystem>()) return;
+    if (!Collection.InitializeDependency<UMassSignalSubsystem>() || !Collection.InitializeDependency<UMassSpawnerSubsystem>()) return;
     if (!LoadSpawnCatalog()) return;
     InitializeSharedData();
 }
@@ -618,8 +620,6 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     if (!Position && !bDeadline) return nullptr;
     const FTransform Transform = Position ? Position->GetTransform() :
         FTransform(Identity.bHasSpawnOverride ? Identity.SpawnOverridePos : TerritoryGrid->CellToWorld(Identity.Cell));
-    const FGameplayTag Kind = Identity.GetKindTag();
-    const FGameplayTag Role = Identity.GetRoleTag();
     const FMythicEmbodimentRole Setup(*this, View, Identity, Origin->CombatLevel);
     if (Setup.bWaitingForItems) return nullptr;
     AttachBodyCondition(Entity, Request.Expected, *Row);
@@ -627,12 +627,15 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     if (!ReadBodyCondition(Entity, Request.Expected, Saved) || !MakeHuskRoom(Request)) return nullptr;
     auto *Body = TakeHusk(*Profile->GetDefaultObject<AMythicNPCCharacter>(), Setup.bUnarmedCivilian);
     if (!Body) return nullptr;
-    if (Setup.bDebugHumanoid) ResolveTemporaryPedInventory(Request.Expected, Role);
+    if (Setup.bDebugHumanoid) ResolveTemporaryPedInventory(Request.Expected, Identity.GetRoleTag());
     const auto *Capsule = View.GetFragmentDataPtr<FMythicCombatCapsuleFragment>();
     const auto *Look = View.GetFragmentDataPtr<FMythicNpcAnimationFragment>();
     Body->BodyScale = Look ? Look->Scale : 1.f;
     Body->CenterHeight = Capsule ? Capsule->CenterHeightOffset : 0.f;
-    const bool bBound = Body->Bind(Entity, Kind, Index, Role, Setup.CombatLevel, Transform, Saved, Setup.bEquipResident);
+    const auto *Post = View.GetFragmentDataPtr<FMythicPlacementFragment>();
+    const auto *Named = Post && Post->NamedType.IsValid() ? GetRoleCatalog().FindNamed(Post->NamedType) : nullptr;
+    const bool bBound = Body->Bind(Entity, Identity, Index, Setup.CombatLevel, Transform, Saved, Setup.bEquipResident,
+        Named && Named->bPracticeTarget);
     if (!bBound || (bDeadline && !Body->Abilities().IsStatusPulseDue()) || !CompleteConditionTransfer(Entity, Request.Expected)) {
         Body->Park();
         IdleHusks.Add(Body);
@@ -1514,7 +1517,8 @@ bool UMythicLivingWorldSubsystem::RegisterResident(const FMythicEntityId &Entity
         return false;
     }
 
-    if (PersistentNPCRegistry->FindResident(EntityId) || !RollNpcPossessions(GetRoleCatalog(), Identity->NameSeed, Resident)) return false;
+    if (PersistentNPCRegistry->FindResident(EntityId)
+        || (Resident.Faction.IsValid() && !RollNpcPossessions(GetRoleCatalog(), Identity->NameSeed, Resident))) return false;
     return PersistentNPCRegistry->AddResident(EntityId, Resident);
 }
 
@@ -1714,6 +1718,7 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     PersistentNPCRegistry = NewObject<UMythicPersistentNPCRegistry>(this);
 
     DesignerSpawnerRegistry = NewObject<UMythicDesignerSpawnerRegistry>(this);
+    DesignerSpawnerRegistry->Initialize(*this);
 
     SocialGraph = NewObject<UMythicSocialGraph>(this);
     const auto *Knowledge = GetDefault<UMythicKnowledgeSettings>();
@@ -1943,6 +1948,7 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
                     }
                 }
             });
+        if (auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) Views->Forget(OldLogicalEntities);
         for (const FMassEntityHandle Entity : OldLogicalEntities) {
             if (EntityManager.IsEntityValid(Entity)) {
                 EntityManager.DestroyEntity(Entity);
@@ -1965,19 +1971,7 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
     if (!World || World->GetNetMode() == NM_Client) {
         return true;
     }
-    if (DesignerSpawnerRegistry && PersistentNPCRegistry) {
-        TArray<FName> Spawners;
-        DesignerSpawnerRegistry->GetAllDesignerIds(Spawners);
-        for (FName Spawner : Spawners) {
-            const auto* State = DesignerSpawnerRegistry->Find(Spawner);
-            for (int32 i = State->Alive.Num() - 1; i >= 0; --i) {
-                const auto Id = State->Alive[i].EntityId;
-                const auto* Identity = PersistentNPCRegistry->FindIdentityRecord(Id);
-                if (!Identity || Identity->Provenance != EMythicEntityIdentityProvenance::DesignerSpawner) return false;
-                if (PersistentNPCRegistry->IsPermaDead(Id)) DesignerSpawnerRegistry->RemoveLive(Spawner, Id);
-            }
-        }
-    }
+    if (DesignerSpawnerRegistry && !DesignerSpawnerRegistry->Restore()) return false;
 
     // Keep offices and shops attached to people with a saved reconstruction source.
     TSet<FMythicEntityId> RestorableLogicalIdentities;
@@ -2116,7 +2110,19 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
         }
         for (const auto &Entry : Placements.ByEntity) {
             const auto *Row = Identity->FindIdentityRecord(Entry.Key);
-            if (!Row || Row->Provenance != EMythicEntityIdentityProvenance::DesignerSpawner) return false;
+            const auto *Resident = Identity->FindResident(Entry.Key);
+            const auto *Source = Placements.BySpawner.Find(Entry.Value.Key);
+            if (!Row || !Row->IsPlaced() || Row->IsPermaDead() || !Row->Origin.IsSet() || !Resident
+                || !Source || !Source->Alive.IsValidIndex(Entry.Value.Value)) return false;
+            const auto &Post = Source->Alive[Entry.Value.Value];
+            const auto *Grid = Living.GetTerritoryGrid();
+            const auto &Roles = Living.GetRoleCatalog();
+            if (Post.EntityId != Entry.Key || !Grid || !Grid->IsValidCoord(Grid->WorldToCell(Post.Placement.GetLocation()))
+                || !Roles.Find(Resident->RoleTag) || Row->Origin.Kind != Roles.Kind) return false;
+            const auto *Named = Post.NamedType.IsValid() ? Roles.FindNamed(Post.NamedType) : nullptr;
+            if (Post.NamedType.IsValid() && (!Named || Named->Role != Row->Origin.Role)) return false;
+            const bool bPractice = Named && Named->bPracticeTarget;
+            if (bPractice == Resident->Faction.IsValid() || (bPractice && !Post.bStationary)) return false;
         }
         // A joining controller may have received its character record before registering a pawn.
         PreparedWorld = Living.SimulationWorld;
@@ -2282,9 +2288,6 @@ TSharedPtr<FMythicLivingWorldCapture> UMythicLivingWorldSubsystem::CaptureLiving
     if (bReplacingCheckpoint || !Clock || !WeatherSimulation || World->GetNetMode() == NM_Client) {
         Failure = TEXT("Invalid authority, Clock or weather epoch");
         return nullptr;
-    }
-    for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
-        It->SnapshotLivingPlacements();
     }
     for (const auto &Entry : ActiveHusks) {
         const auto *Body = Entry.Value.Body.Get();

@@ -8,6 +8,7 @@
 #include "NPCDefinition.generated.h"
 
 class UFamilyDefinition;
+class UMythicContextActionDefinition;
 class AMythicNPCCharacter;
 class UMythicEntityIdentityDefinition;
 UCLASS(Blueprintable, BlueprintType)
@@ -32,6 +33,18 @@ public:
     /** Unique key for this cast. The Director can request an exact match or any member of a parent tag. */
     UPROPERTY(EditAnywhere, Category = "Basic", meta=(Categories = "NPC.Type"))
     FGameplayTag NPCType;
+
+    /** A stationary, unaffiliated target for combat practice. At zero health it refills without a death or reward. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity")
+    bool bPracticeTarget = false;
+
+    /** Read action for a posted practice target. Its range and focus angle apply to each viewer independently. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Practice", meta = (EditCondition = "bPracticeTarget"))
+    TObjectPtr<UMythicContextActionDefinition> ReadAction;
+
+    /** Localized instructions shown only to the player who chooses Read. Keep to one short line for the HUD. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Practice", meta = (EditCondition = "bPracticeTarget"))
+    FText PracticeInstructions;
 
     /** Role that supplies combat limits, personality and possessions when this named NPC enters the world. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity", meta = (Categories = "NPC.Role"))

@@ -6,6 +6,7 @@
 #include "MythicEntityIdentityDefinition.generated.h"
 
 class UTexture2D;
+class UStaticMesh;
 
 /**
  * Authored public presentation identity for a role/species/archetype, not a persistent record for one simulated
@@ -39,6 +40,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity",
               meta = (Categories = "Faction"))
     FGameplayTag PresentedFactionTag;
+
+    /** Foot-pivot mesh for a stationary construct. Mass batches one instance per visible post. Leave empty for animated NPCs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity")
+    TObjectPtr<UStaticMesh> StationaryMesh;
 
     /** Soft icon used by Focus/Inspect after policy permits it; overhead Whisper never renders this icon. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Identity")

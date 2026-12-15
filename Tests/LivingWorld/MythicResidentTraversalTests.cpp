@@ -21,10 +21,18 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
+#include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
+#include "Tests/Itemization/MythicCurrencyWalletTestTypes.h"
+#include "GameFramework/GameModeBase.h"
 #include "GameFramework/PlayerController.h"
 #include "Components/SceneComponent.h"
 #include "Components/BoxComponent.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
+#include "World/Entity/MythicEntityPresentationView.h"
+#include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -33,15 +41,31 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "Components/StaticMeshComponent.h"
+#include "MassCommonFragments.h"
+#include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicIdentitySettings.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AbilitySystemComponent.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 
 namespace {
 struct FResidentViewWorld {
     TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
+
+    UWorld* Start() {
+        Game->InitializeStandalone();
+        auto* World = Game->GetWorld();
+        if (!World || !World->SetGameMode(FURL())) return nullptr;
+        World->InitializeActorsForPlay(FURL());
+        return World;
+    }
 
     ~FResidentViewWorld() { DestroyOwnedAbilityTestWorld(Game.Get()); }
 };
@@ -454,87 +478,187 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
         NewObject<UMythicDesignerSpawnerRegistry>()->Serialize(Reader);
         TestTrue(TEXT("A designer spawner save of another version is refused"), Reader.IsError());
     }
-    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
-    Game->InitializeStandalone();
-    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
-    UWorld* World = Game->GetWorld();
-    if (!World || !World->SetGameMode(FURL())) return false;
-    World->InitializeActorsForPlay(FURL());
-    auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    FResidentViewWorld Fixture;
+    auto* World = Fixture.Start();
+    if (!World) return false;
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Registry = Living->GetDesignerSpawnerRegistry();
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     const FName Key(TEXT("RestoreTest"));
     const FTransform Spawn(FVector(35000., 42000., 15000.));
     auto* Spawner = World->SpawnActorDeferred<AMythicDesignerSpawner>(AMythicDesignerSpawner::StaticClass(), Spawn);
     Spawner->DesignerId = Key;
-    Spawner->NPCClass = MythicPedFactory::GetKinds().LoadRoleBody();
+    Spawner->ResidentRole = MythicTestIdentity::CivilianRole();
+    Spawner->Faction = FGameplayTag::RequestGameplayTag(TEXT("Faction.AzrianRepublic"));
     Spawner->FinishSpawning(Spawn);
-    TestTrue(TEXT("A native exact-transform spawner can be placed away from world origin"), Spawner->GetActorTransform().Equals(Spawn));
-    auto* AuthoredRoot = Spawner->GetRootComponent();
-    Spawner->OnConstruction(FTransform(FVector(1000., 2000., 3000.)));
-    TestTrue(TEXT("A previously constructed root keeps its transform and component identity"),
-        AuthoredRoot && Spawner->GetRootComponent() == AuthoredRoot && AuthoredRoot->GetComponentTransform().Equals(Spawn));
+    TestTrue(TEXT("The source keeps its authored capsule centre"), Spawner->GetActorTransform().Equals(Spawn));
     Spawner->TickEvaluate();
-    if (!TestEqual(TEXT("The authored spawner created one person"), Spawner->GetLiveCount(), 1)) return false;
-    TestTrue(TEXT("The authored body starts at the spawner's actual non-origin location"), Spawner->LiveNPCs[0]->GetActorLocation().Equals(Spawn.GetLocation(), 1.));
-    const auto Id = Registry->Find(Key)->Alive[0].EntityId;
-    const auto FirstLink = Spawner->LiveNPCs[0]->GetBodyLink();
-    auto *FirstASC = CastChecked<UMythicAbilitySystemComponent>(Spawner->LiveNPCs[0]->GetAbilitySystemComponent());
+    if (!TestEqual(TEXT("The source created one resident"), Spawner->GetLiveCount(), 1)) return false;
+    const auto First = Registry->Find(Key)->Alive[0];
+    const auto Id = First.EntityId;
+    auto* Records = Living->GetPersistentNPCRegistry();
+    const auto* Resident = Records->FindResident(Id);
+    const auto* Record = Records->FindIdentityRecord(Id);
+    const auto Cell = Living->GetTerritoryGrid()->WorldToCell(Spawn.GetLocation());
+    FMythicPlacementParams Placement;
+    MythicPlacement::SetCapsuleDimensions(Living->GetRoleBodyClass(), Placement);
+    const FVector Lift = FVector::UpVector * (Placement.CapsuleHalfHeight + UMythicIdentitySettings::Get().GroundClearance);
+    const FVector Feet = Spawn.GetLocation() - Lift;
+    TestTrue(TEXT("The designer's resident has a real schedule, a faction and a role"),
+        Resident && Record && Record->Provenance == EMythicEntityIdentityProvenance::DesignerSpawner
+        && Resident->RoleTag == Spawner->ResidentRole && Resident->Faction.IsValid() && Resident->HomeCell == Cell
+        && Manager.GetFragmentDataChecked<FMythicScheduleFragment>(First.Entity).HomeCell == Cell
+        && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(First.Entity).GetEntityId() == Id
+        && Manager.DoesEntityHaveElement<FMythicSignificanceFragment>(First.Entity)
+        && First.Placement.GetLocation().Equals(Feet, 1.));
+    MythicPedFactory::ActivateAgents(Manager, *Living, {{First.Entity, Feet}});
+    auto* Host = Living->ClaimHit(First.Entity, Id);
+    if (!TestNotNull(TEXT("A real hit leases GAS to the designer's resident"), Host)) return false;
+    auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    TestTrue(TEXT("Combat and presentation share the resident without an NPC pawn"),
+        Host->GetMassSource() == First.Entity && Host->GetEntityId() == Id && Views->Find(First.Entity)
+        && !Living->FindEmbodiedActor(First.Entity));
+    if (!Views->Find(First.Entity)) return false;
+    const auto PreviousInstance = Views->Find(First.Entity)->Frame.Instance;
+    TestTrue(TEXT("A public presentation resolves the active Mass entity"), Views->Resolve(PreviousInstance) == First.Entity);
     FMythicCondition Wound;
-    if (!Wound.Capture(*FirstASC)) return false;
+    if (!Wound.Capture(Host->Abilities())) return false;
     Wound.Health.Value /= 2.f;
     Wound.Needs.Hydration.Value /= 2.f;
-    if (!Wound.Restore(*FirstASC)) return false;
-    TestTrue(TEXT("Designer body and Mass source refer to the same canonical identity"),
-        Manager.IsEntityValid(FirstLink) && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(FirstLink).GetEntityId() == Id
-        && Living->FindEmbodiedActor(FirstLink) == Spawner->LiveNPCs[0].Get());
-    const FVector Moved = Spawn.GetLocation() + FVector(320., -144., 0.);
-    Spawner->LiveNPCs[0]->SetActorLocation(Moved);
+    if (!Wound.Restore(Host->Abilities())) return false;
+
+    const FVector Moved = Feet + FVector(320., -144., 0.);
+    Manager.GetFragmentDataChecked<FTransformFragment>(First.Entity).GetMutableTransform().SetLocation(Moved);
+    auto* Building = World->SpawnActor<AActor>();
+    auto* Roof = NewObject<UStaticMeshComponent>(Building);
+    Building->SetRootComponent(Roof);
+    Roof->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+    Roof->SetWorldLocation(Moved + Lift + FVector::UpVector * 400.);
+    Roof->SetWorldScale3D(FVector(6., 6., .2));
+    Roof->SetCollisionProfileName(TEXT("BlockAll"));
+    Roof->RegisterComponent();
+    Spawner->bUseExactPlacedTransform = false;
+    TestEqual(TEXT("The outdoor spawn search would reject the resident's new indoor location"),
+        MythicPlacement::CheckSpawn(World, Placement, Moved + Lift), EMythicSpawnPlacementResult::Protected);
+
     TArray<uint8> Bytes;
     FMemoryWriter Writer(Bytes);
     Living->SaveLivingWorld(Writer);
-    if (!TestFalse(TEXT("The actual full world save succeeded"), Writer.IsError())) return false;
+    if (!TestFalse(TEXT("The full world save succeeded"), Writer.IsError())) return false;
     FMemoryReader Reader(Bytes);
     Living->LoadLivingWorld(Reader);
-    TestTrue(TEXT("The restore barrier removed the prior body and its Mass source"), !Reader.IsError() && !Manager.IsEntityValid(FirstLink) && !Spawner->GetLiveCount());
+    if (!TestTrue(TEXT("The timeline change removed the old row and its public instance"),
+        !Reader.IsError() && !Manager.IsEntityValid(First.Entity) && !Views->Find(First.Entity)
+        && !Views->Resolve(PreviousInstance).IsSet() && !FMythicEntityPresentationView(World, PreviousInstance).IsValid())) return false;
     Spawner->TickEvaluate();
-    Spawner->TickEvaluate();
-    if (!TestEqual(TEXT("The max-once spawner restored exactly one body"), Spawner->GetLiveCount(), 1)) return false;
-    const auto SecondLink = Spawner->LiveNPCs[0]->GetBodyLink();
-    const auto* State = Registry->Find(Key);
-    if (!TestTrue(TEXT("The same person retained their actual placement and spawn count"),
-        State && State->SpawnsEver == 1 && State->Alive.Num() == 1 && State->Alive[0].EntityId == Id && Manager.IsEntityValid(SecondLink)
-        && Spawner->LiveNPCs[0]->GetActorLocation().Equals(Moved, 1.) && Spawner->LiveNPCs[0]->GetNPCDataRef().EntityId == Id)) return false;
-    auto* StreamedNPC = Spawner->LiveNPCs[0].Get();
-    FMythicCondition Reloaded;
-    if (!Reloaded.Capture(*CastChecked<UMythicAbilitySystemComponent>(StreamedNPC->GetAbilitySystemComponent()))) return false;
-    TestEqual(TEXT("the world restore kept the authored wound"), Reloaded.Health.Value, Wound.Health.Value, UE_KINDA_SMALL_NUMBER);
-    if (!StreamedNPC->HasActorBegunPlay()) StreamedNPC->DispatchBeginPlay();
-    StreamedNPC->RouteEndPlay(EEndPlayReason::RemovedFromWorld);
-    StreamedNPC->Destroy();
-    TestTrue(TEXT("A streaming level removal releases the body and keeps the durable reconstruction record"),
-        !Manager.IsEntityValid(SecondLink) && !Spawner->GetLiveCount() && Registry->Owns(Id)
-        && Living->TryRetireEntityIdentity(Id) == EMythicEntityRetirementResult::RetainedByDurableReference);
-    Spawner->TickEvaluate();
-    if (!TestEqual(TEXT("Materialization after partial unload reuses the single slot"), Spawner->GetLiveCount(), 1)) return false;
-    auto* NPC = Spawner->LiveNPCs[0].Get();
-    NPC->InitializeASC();
-    auto* AbilitySystem = NPC->GetAbilitySystemComponent();
-    FMythicCondition Rebound;
-    if (!Rebound.Capture(*CastChecked<UMythicAbilitySystemComponent>(AbilitySystem))) return false;
-    TestEqual(TEXT("streaming preserved the same wound"), Rebound.Health.Value, Reloaded.Health.Value, UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("streaming preserved hydration"), Rebound.Needs.Hydration.Value, Reloaded.Needs.Hydration.Value, UE_KINDA_SMALL_NUMBER);
-    if (!TestNotNull(TEXT("The restored NPC owns its ability system"), AbilitySystem)) return false;
+    if (!TestEqual(TEXT("The max-once spawner restored one resident"), Spawner->GetLiveCount(), 1)) return false;
+    const auto Second = Registry->Find(Key)->Alive[0];
+    if (!TestTrue(TEXT("An existing indoor resident keeps the same identity, location and spawn count"),
+        Registry->Find(Key)->SpawnsEver == 1 && Second.EntityId == Id && Manager.IsEntityValid(Second.Entity)
+        && Second.Placement.GetLocation().Equals(Moved, 1.) && Records->FindResident(Id))) return false;
+
+    MythicPedFactory::ActivateAgents(Manager, *Living, {{Second.Entity, Second.Placement.GetLocation()}});
+    auto* Rebound = Living->ClaimHit(Second.Entity, Id);
+    if (!TestNotNull(TEXT("The restored resident accepts a hit"), Rebound)) return false;
+    FMythicCondition Restored;
+    if (!Restored.Capture(Rebound->Abilities())) return false;
+    TestEqual(TEXT("The wound survived"), Restored.Health.Value, Wound.Health.Value, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("Hydration survived"), Restored.Needs.Hydration.Value, Wound.Needs.Hydration.Value, UE_KINDA_SMALL_NUMBER);
+    Spawner->Destroy();
+    TestTrue(TEXT("Unloading the source leaves the resident in the world"), Manager.IsEntityActive(Second.Entity)
+        && Registry->Owns(Id) && Living->TryRetireEntityIdentity(Id) == EMythicEntityRetirementResult::RetainedByDurableReference);
     FGameplayEventData Death;
     Death.EventTag = GAS_EVENT_DEATH;
-    Death.Target = NPC;
-    AbilitySystem->HandleGameplayEvent(Death.EventTag, &Death);
-    NPC->Destroy();
-    Spawner->CompleteLivingWorldRestore();
-    Spawner->TickEvaluate();
-    TestTrue(TEXT("Death removes the live slot and prevents a second max-once body"),
-        !Registry->Owns(Id) && Spawner->GetLiveCount() == 0 && Living->GetPersistentNPCRegistry()->IsPermaDead(Id)
-        && Registry->Find(Key)->bPermaDead && Registry->Find(Key)->SpawnsEver == 1);
+    Death.Target = Rebound;
+    Rebound->Abilities().HandleGameplayEvent(Death.EventTag, &Death);
+    Manager.FlushCommands();
+    const auto* State = Registry->Find(Key);
+    TestTrue(TEXT("Combat closes the final life even while the source is unloaded"),
+        !Registry->Owns(Id) && Records->IsPermaDead(Id) && State && State->Alive.IsEmpty() && State->bPermaDead && State->SpawnsEver == 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPracticeTargetTest, "Mythic.LivingWorld.DesignerSpawner.PracticeTarget",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPracticeTargetTest::RunTest(const FString&) {
+    FResidentViewWorld Fixture;
+    auto* World = Fixture.Start();
+    if (!World) return false;
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Registry = Living->GetDesignerSpawnerRegistry();
+    auto* Records = Living->GetPersistentNPCRegistry();
+    auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    FMythicPlacementParams Placement;
+    MythicPlacement::SetCapsuleDimensions(Living->GetRoleBodyClass(), Placement);
+    const FTransform Spawn(FVector(35000., 42000., 15000.));
+    const FName PracticeKey(TEXT("PracticeTest"));
+    auto* Post = World->SpawnActorDeferred<AMythicDesignerSpawner>(AMythicDesignerSpawner::StaticClass(), Spawn);
+    Post->DesignerId = PracticeKey;
+    Post->NamedType = MythicTestIdentity::TrainingTargetType();
+    Post->AuthoredWorldIdentityGuid = FGuid::NewGuid();
+    Post->FinishSpawning(Spawn);
+    Post->TickEvaluate();
+    if (!TestEqual(TEXT("An exact catalog placement supplies its own role"), Post->GetLiveCount(), 1)) return false;
+    const auto Practice = Registry->Find(PracticeKey)->Alive[0];
+    const auto* Target = Records->FindResident(Practice.EntityId);
+    TestTrue(TEXT("The training target has no employer or inventory"), Target && !Target->Faction.IsValid()
+        && Target->Possessions.IsEmpty() && Practice.bStationary && Practice.NamedType == Post->NamedType);
+    MythicPedFactory::ActivateAgents(Manager, *Living, {{Practice.Entity, Practice.Placement.GetLocation()}});
+    const auto* Shown = Views->Find(Practice.Entity);
+    if (!TestTrue(TEXT("A mounted post needs no outfit or skeletal draw"), Shown && Shown->Frame.bStationaryMesh
+        && Shown->Frame.Outfit.Parts.IsEmpty() && Shown->Frame.Cover().IsValid())) return false;
+    const auto Instance = Shown->Frame.Instance;
+    const FMythicEntityPresentationView Projection(World, Instance);
+    TestTrue(TEXT("A posted target publishes only its public cover and a head anchor"),
+        Projection.IsValid() && !Projection.GetOwner() && Projection.GetPublicIdentitySnapshot().IsActive()
+        && Projection.GetPublicIdentitySnapshot().PublicKindTag == MythicEntityPresentationTags::EntityKindConstruct
+        && Projection.GetPresentationAnchorWorldLocation().Z > Practice.Placement.GetLocation().Z);
+    auto* Viewer = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
+    auto* Pawn = World->SpawnActor<ACharacter>(Spawn.GetLocation() - FVector::ForwardVector * Placement.CapsuleHalfHeight * 2.,
+        FRotator::ZeroRotator);
+    if (!Viewer || !Pawn) return false;
+    Viewer->Possess(Pawn);
+    Viewer->SetControlRotation((Projection.GetPresentationAnchorWorldLocation() - Pawn->GetPawnViewLocation()).Rotation());
+    Viewer->SetViewTarget(Pawn);
+    if (Viewer->PlayerCameraManager) Viewer->PlayerCameraManager->UpdateCamera(0.f);
+    auto* Player = Viewer->GetPlayerState<AMythicPlayerState>();
+    auto* Grants = Player ? Player->GetEntityActionGrantComponent() : nullptr;
+    if (!TestNotNull(TEXT("The viewer owns an action ledger"), Grants)) return false;
+    const TStrongObjectPtr<UMythicCurrencyWalletNoticeListener> Notices(NewObject<UMythicCurrencyWalletNoticeListener>(Fixture.Game.Get()));
+    Notices->Bind(Viewer);
+    Viewer->ServerRequestContextActionOfferRefresh(Instance);
+    TArray<FMythicReplicatedContextActionGrant> Actions;
+    Grants->GatherCurrentActionGrantsForSubject(Instance, Actions);
+    if (!TestTrue(TEXT("A nearby player can read the post without borrowing a combat body"),
+        Actions.Num() == 1 && Actions[0].ActionTag == FGameplayTag::RequestGameplayTag(TEXT("Context.Action.NPC.Read"))
+        && !Living->FindHusk(Practice.Entity))) return false;
+    const auto& Action = Actions[0];
+    Viewer->ServerExecuteContextAction(Instance, Action.ActionTag, Action.OfferRevision);
+    if (!TestTrue(TEXT("The instructions reach the owner"), Notices->NoticeCount == 1
+        && Notices->LastNotice.Kind == EMythicNoticeKind::Dialogue && !Notices->LastNotice.Text.IsEmpty())) return false;
+    Viewer->ServerExecuteContextAction(Instance, Action.ActionTag, Action.OfferRevision);
+    TestTrue(TEXT("Replaying the same grant is rejected"), Notices->NoticeCount == 2 && Notices->LastNotice.Kind == EMythicNoticeKind::Warning);
+    Viewer->ServerRequestContextActionOfferRefresh({});
+    auto* Body = Living->ClaimHit(Practice.Entity, Practice.EntityId);
+    if (!TestNotNull(TEXT("Practice uses the same combat pool"), Body)) return false;
+    auto* Life = UMythicLifeComponent::FindHealthComponent(Body);
+    if (!TestTrue(TEXT("Practice is a property of the active lease"), Life && Life->IsPracticeTarget() && Life->GetMaxHealth() > 0.f)) return false;
+    UMythicDamageApplication::ApplyWorldBoundary(*Body, Life->GetMaxHealth() * .5f);
+    TestTrue(TEXT("Damage is visible before depletion"), Life->GetHealth() > 0.f && Life->GetHealth() < Life->GetMaxHealth());
+    const auto Wounded = FMythicEntityPresentationView(World, Instance).GetPublicVitalitySnapshot();
+    TestTrue(TEXT("Injury publishes fractional vitality tied to the same instance"), Wounded.IsCurrentFor(Instance)
+        && Wounded.HealthFractionQuantized > 0 && Wounded.HealthFractionQuantized < MAX_uint8);
+    for (int32 Attempt = 0; Attempt < 2; ++Attempt) {
+        UMythicDamageApplication::ApplyWorldBoundary(*Body, Life->GetMaxHealth());
+        Manager.FlushCommands();
+        if (!TestTrue(TEXT("A depleted target stays alive on the same lease and refills"),
+            Registry->Owns(Practice.EntityId) && !Records->IsPermaDead(Practice.EntityId)
+            && Manager.IsEntityActive(Practice.Entity) && !Life->IsDead() && Life->GetHealth() == Life->GetMaxHealth()
+            && Registry->Find(PracticeKey)->SpawnsEver == 1
+            && FMythicEntityPresentationView(World, Instance).GetPublicHealthFraction() == 1.f)) return false;
+    }
     return true;
 }
 #endif

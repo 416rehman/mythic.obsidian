@@ -7,10 +7,7 @@
 #include "World/LivingWorld/Spawn/DesignerSpawnerTypes.h"
 #include "MythicDesignerSpawner.generated.h"
 
-class AMythicNPCCharacter;
 class UMythicLivingWorldSubsystem;
-class UMythicDesignerSpawnerRegistry;
-class UMythicEntityIdentityDefinition;
 
 UCLASS(Blueprintable)
 class MYTHIC_API AMythicDesignerSpawner : public AActor {
@@ -19,25 +16,32 @@ class MYTHIC_API AMythicDesignerSpawner : public AActor {
 public:
     AMythicDesignerSpawner();
 
-    virtual void OnConstruction(const FTransform& Transform) override;
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
-
 
     /** Stable key for this spawner's counters and conditions; it is never used as the spawned NPC's identity. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner")
     FName DesignerId;
 
-    /** The NPC class to spawn. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner")
-    TSubclassOf<AMythicNPCCharacter> NPCClass;
+    /** Optional permanent identity for one placed NPC. A valid GUID limits this source to one life across saves. */
+    UPROPERTY(EditInstanceOnly, BlueprintReadOnly, NonPIEDuplicateTransient, Category = "Designer Spawner")
+    FGuid AuthoredWorldIdentityGuid;
 
-    /**
-     * Explicit public cover/role identity for spawned characters. It is independent of private NPC type and spawn
-     * gates; empty intentionally presents a generic stranger.
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner|Presentation")
-    TSoftObjectPtr<UMythicEntityIdentityDefinition> PublicIdentityDefinition;
+    /** Exact NPC type from the catalog. When set, its job, faction and public identity replace the defaults below. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner", meta = (Categories = "NPC.Type"))
+    FGameplayTag NamedType;
+
+    /** Job from the NPC catalog. It determines the resident's daily work, equipment and combat training. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner", meta = (Categories = "NPC.Role"))
+    FGameplayTag ResidentRole;
+
+    /** Faction that employs this resident. Its rules must allow the chosen job. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner", meta = (Categories = "Faction"))
+    FGameplayTag Faction;
+
+    /** Keep a training target or posted resident in place. Clear to allow roaming and travel on the work schedule. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner")
+    bool bStationary = false;
 
     /** The conditions that must all be met to spawn. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner")
@@ -55,11 +59,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner", meta = (ClampMin = "1"))
     int32 MaxConcurrent = 1;
 
-    /** How often (seconds) to re-evaluate conditions. Timer-throttled (no per-frame Tick). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner", meta = (ClampMin = "0.1"))
-    float EvaluationIntervalSeconds = 2.0f;
-
-    /** When true, spawn exactly at the placed actor transform; else navmesh-validate via MythicPlacement::FindValidSpawn. */
+    /** Use the placed capsule centre, including indoors. Clear to find a concealed outdoor arrival on navigation. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner")
     bool bUseExactPlacedTransform = true;
 
@@ -67,64 +67,35 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Designer Spawner")
     bool bMarkPermaDeadOnDeath = true;
 
-
     /** True if conditions currently evaluate to met (re-gathers inputs; server-only meaningful). */
     UFUNCTION(BlueprintPure, Category = "Designer Spawner")
     bool AreConditionsMet() const;
 
-    /** Total NPCs ever spawned by this DesignerId (mirror of the registry). */
+    /** Number of lives already used across world saves. */
     UFUNCTION(BlueprintPure, Category = "Designer Spawner")
-    int32 GetSpawnsEver() const { return CachedSpawnsEver; }
+    int32 GetSpawnsEver() const;
 
     /** True if this spawner has reached its terminal perma-death state. */
     UFUNCTION(BlueprintPure, Category = "Designer Spawner")
-    bool IsPermaDead() const { return bCachedPermaDead; }
+    bool IsPermaDead() const;
 
     /** Number of this spawner's NPCs currently alive. */
     UFUNCTION(BlueprintPure, Category = "Designer Spawner")
     int32 GetLiveCount() const;
 
-    /** Clears old live NPC handles before an in-place LivingWorld restore replaces canonical identity state. */
     void BeginLivingWorldRestore();
-
-    /** Reloads persisted counters and resumes evaluation after the LivingWorld restore transaction completes. */
     void CompleteLivingWorldRestore();
-
-    /** Records where each live NPC stands so a save or restore respawns it there. */
-    void SnapshotLivingPlacements() const;
 
 private:
     friend class FMythicDesignerRestoreTest;
-    void TickEvaluate();
+    friend class FMythicPracticeTargetTest;
 
-    void ReapLiveNPCs();
-
-    UMythicLivingWorldSubsystem *GetLWS() const;
-
-    bool GatherInputs(FMythicDesignerConditionInputs &OutInputs) const;
-
-
+    UMythicLivingWorldSubsystem* GetLWS() const;
+    const FMythicDesignerSpawnerState* GetState() const;
+    bool GatherInputs(FMythicDesignerConditionInputs& OutInputs) const;
     bool AnyPlayerSatisfiesPlayerGate() const;
-
-    void SpawnNPC(const FMythicDesignerLiveNPC* Saved = nullptr);
-    void WithdrawBodies(bool bDiscard);
-
-    UFUNCTION()
-    void OnDesignerNPCDeath(AActor *DeadActor);
-    UFUNCTION()
-    void OnDesignerNPCEndPlay(AActor* Actor, EEndPlayReason::Type Reason);
-
+    void TickEvaluate();
     void StopEvaluation();
 
-
-    TArray<TWeakObjectPtr<AMythicNPCCharacter>> LiveNPCs;
-
-    TMap<TWeakObjectPtr<AMythicNPCCharacter>, FMythicEntityId> LiveEntityIds;
-
     uint64 EvalCadenceHandle = 0;
-    int32 RestoreCursor = 0;
-
-    int32 CachedSpawnsEver = 0;
-    bool bCachedPermaDead = false;
-    double CachedLastDeathTime = 0.0;
 };

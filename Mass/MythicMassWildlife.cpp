@@ -773,7 +773,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
     if (const auto* Live = World.GetSubsystem<UMythicNpcReplicationSubsystem>()) {
         for (const auto& [Entity, View] : Live->GetViews()) {
             const auto& Frame = View.Frame;
-            if (!Frame.Outfit.Parts.IsEmpty() || Live->HasCorpse(Frame.Instance)) continue;
+            if (!Frame.IsCreature() || Live->HasCorpse(Frame.Instance)) continue;
             auto& Candidate = Candidates.FindOrAdd(Frame.Instance);
             Candidate.Agent = Entity;
             auto& Sample = Candidate.Sample;

@@ -227,6 +227,15 @@ struct MYTHIC_API FMythicCreatureFragment : public FMassFragment {
 };
 
 USTRUCT()
+struct MYTHIC_API FMythicPlacementFragment : public FMassFragment {
+    GENERATED_BODY()
+
+    float Facing = 0.f;
+    bool bStationary = false;
+    FGameplayTag NamedType;
+};
+
+USTRUCT()
 struct MYTHIC_API FMythicEncounterRetirementFragment : public FMassFragment {
     GENERATED_BODY()
 

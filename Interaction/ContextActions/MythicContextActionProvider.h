@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
 #include "UObject/Interface.h"
 #include "MythicContextActionProvider.generated.h"
 
@@ -54,7 +55,7 @@ class UMythicContextActionProvider : public UInterface {
     GENERATED_BODY()
 };
 
-/** Authority-side contract implemented by actors or components that own contextual action domain rules. */
+/** Authority providers act on one exact public instance. A shared provider can serve a population without creating actors. */
 class MYTHIC_API IMythicContextActionProvider {
     GENERATED_BODY()
 
@@ -64,7 +65,7 @@ public:
      * This is not an RPC, and callers must discard Hidden offers rather than serializing them.
      */
     UFUNCTION(BlueprintNativeEvent, BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Context Actions")
-    void GatherContextActions(AController *RequestingController, AActor *Subject,
+    void GatherContextActions(AController *RequestingController, FMythicEntityPresentationInstance Subject,
                               TArray<FMythicContextActionOffer> &OutOffers) const;
 
     /**
@@ -72,7 +73,7 @@ public:
      * ObservedOfferRevision is the owning client's 0..4294967295 revision; stale or out-of-range requests return false.
      */
     UFUNCTION(BlueprintNativeEvent, BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Context Actions")
-    bool CanExecuteContextAction(AController *RequestingController, AActor *Subject, FGameplayTag ActionTag,
+    bool CanExecuteContextAction(AController *RequestingController, FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag,
                                  int64 ObservedOfferRevision, FGameplayTag &OutFailureReason) const;
 
     /**
@@ -81,6 +82,6 @@ public:
      * return a safe optional failure reason.
      */
     UFUNCTION(BlueprintNativeEvent, BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Context Actions")
-    bool ExecuteContextAction(AController *RequestingController, AActor *Subject, FGameplayTag ActionTag,
+    bool ExecuteContextAction(AController *RequestingController, FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag,
                               int64 ObservedOfferRevision, FGameplayTag &OutFailureReason);
 };

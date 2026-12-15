@@ -20,12 +20,19 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
+#include "AI/NPCs/NPCDefinition.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/Entity/MythicEntityIdentityDefinition.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace {
 const FMythicMassRowEventTuning& EventTuning(const FMythicNpcFrame& Frame) {
     const auto& Settings = UMythicPopulationSettings::Get();
-    return Frame.Outfit.Parts.IsEmpty() ? Settings.SpeciesRowEvents : Settings.RowEvents;
+    return Frame.IsCreature() ? Settings.SpeciesRowEvents : Settings.RowEvents;
 }
 
 uint16 CentimetersPerSecond(double Speed) {
@@ -48,6 +55,11 @@ void ReadMotion(FMythicNpcView& View, const FMassEntityManager& Manager, FMassEn
     Motion.Speed = CentimetersPerSecond(Manager.GetFragmentDataChecked<FMassVelocityFragment>(Entity).Value.Size2D());
     Motion.bEngaged = bEngaged;
 }
+}
+
+FPrimaryAssetId FMythicNpcFrame::Cover() const {
+    return PublicIdentity.IsNone() ? FPrimaryAssetId{} :
+        FPrimaryAssetId(UMythicEntityIdentityDefinition::PrimaryAssetType, PublicIdentity);
 }
 
 FTransform FMythicNpcFrame::Pose() const {
@@ -145,13 +157,16 @@ void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Conte
         const bool bNewInstance = Prior.Instance != Frame.Instance;
         const bool bEvents = Frame.Events.LatestSequence() != Prior.Events.LatestSequence();
         const bool bOutfit = Prior.Outfit.Revision != Frame.Outfit.Revision;
-        if (!bNewInstance && !bEvents && !bOutfit && Prior.Motion.bHasSlot == Frame.Motion.bHasSlot
+        const bool bChangedVitality = Prior.Vitality != Frame.Vitality;
+        if (!bNewInstance && !bEvents && !bOutfit && !bChangedVitality && Prior.Motion.bHasSlot == Frame.Motion.bHasSlot
             && Time >= Last && Time - Last < Params.UpdateInterval[LOD]) return;
         Last = Time;
         if (bNewInstance) {
             Prior = Frame;
         } else {
-            if (!bEvents && !bOutfit && Prior.Motion == Frame.Motion && Prior.Events.Events.Num() == Frame.Events.Events.Num()) return;
+            if (!bEvents && !bOutfit && !bChangedVitality && Prior.Motion == Frame.Motion
+                && Prior.Events.Events.Num() == Frame.Events.Events.Num()) return;
+            Prior.Vitality = Frame.Vitality;
             if (bOutfit) Prior.Outfit = Frame.Outfit;
             Prior.Motion = Frame.Motion;
             if (bEvents || Prior.Events.Events.Num() != Frame.Events.Events.Num()) Prior.Events = Frame.Events;
@@ -181,7 +196,7 @@ void UMythicNpcReplicationSubsystem::Initialize(FSubsystemCollectionBase& Collec
     UWorld& World = *GetWorld();
     if (World.GetNetMode() == NM_Client) {
         Replication->GetOnRemovingMassAgent().AddWeakLambda(this, [this](FMassNetworkID, FMassEntityHandle Entity) {
-            Views.Remove(Entity);
+            Withdraw(Entity);
         });
         if (Collection.InitializeDependency<UMassSpawnerSubsystem>()) MythicPedFactory::PrepareTemplates(World);
     }
@@ -193,14 +208,55 @@ void UMythicNpcReplicationSubsystem::Deinitialize() {
     if (auto* Replication = GetWorld()->GetSubsystem<UMassReplicationSubsystem>()) Replication->GetOnRemovingMassAgent().RemoveAll(this);
 #endif
     Views.Reset();
+    Instances.Reset();
+    ByInstance.Reset();
     Corpses.Reset();
     Expired.Reset();
     Super::Deinitialize();
 }
 
+FMassEntityHandle UMythicNpcReplicationSubsystem::Resolve(FMythicEntityPresentationInstance Instance) const {
+    const auto* Handle = ByInstance.Find(Instance);
+    if (!Handle || HasCorpse(Instance)) return {};
+    const auto* View = Views.Find(*Handle);
+    return View && !View->Frame.Events.HasKind(EMythicMassRowEventKind::Death) ? *Handle : FMassEntityHandle{};
+}
+
+void UMythicNpcReplicationSubsystem::Index(FMassEntityHandle Entity, FMythicNpcView& View) {
+    View.Slot = Instances.Add(View.Frame.Instance);
+    ByInstance.Add(View.Frame.Instance, Entity);
+}
+
+void UMythicNpcReplicationSubsystem::Withdraw(FMassEntityHandle Entity) {
+    auto* View = Views.Find(Entity);
+    if (!View) return;
+    const int32 Slot = View->Slot;
+    ByInstance.Remove(View->Frame.Instance);
+    Instances.RemoveAtSwap(Slot, 1, EAllowShrinking::No);
+    if (Instances.IsValidIndex(Slot)) Views.FindChecked(ByInstance.FindChecked(Instances[Slot])).Slot = Slot;
+    Views.Remove(Entity);
+}
+
+void UMythicNpcReplicationSubsystem::SetVitality(FMassEntityHandle Entity, float Fraction) {
+    auto* View = Views.Find(Entity);
+    if (!View || !FMath::IsFinite(Fraction)) return;
+    const uint8 Value = UMythicEntityPresentationComponent::QuantizePublicHealthFraction(Fraction);
+    if (View->Frame.Vitality != Value) {
+        View->Frame.Vitality = Value;
+        ++View->VitalityRevision;
+    }
+}
+
 void UMythicNpcReplicationSubsystem::Receive(FMassEntityHandle Entity, const FMythicNpcFrame& Frame) {
     if (!Frame.Instance.IsValid() || !Entity.IsSet()) return;
-    auto& View = Views.FindOrAdd(Entity);
+    auto* Current = Views.Find(Entity);
+    if (!Current || Current->Frame.Instance != Frame.Instance) {
+        if (Current) Withdraw(Entity);
+        // A fresh bubble may arrive before the old agent is removed.
+        if (const auto* Old = ByInstance.Find(Frame.Instance)) Withdraw(*Old);
+        Current = &Views.Add(Entity);
+    }
+    auto& View = *Current;
     const double Now = GetWorld()->GetTimeSeconds();
     const auto& Tuning = UMythicPopulationSettings::Get().ModularPresentation;
     const bool bContinuous = View.Frame.Instance == Frame.Instance
@@ -208,7 +264,9 @@ void UMythicNpcReplicationSubsystem::Receive(FMassEntityHandle Entity, const FMy
     View.Previous = bContinuous ? View.Sample(Now) : Frame.Pose();
     View.Interval = bContinuous ? FMath::Clamp(Now - View.ReceivedAt, 0., static_cast<double>(Tuning.StridePredictionSeconds)) : 0.;
     View.ReceivedAt = Now;
+    if (View.Frame.Vitality != Frame.Vitality) ++View.VitalityRevision;
     View.Frame = Frame;
+    if (View.Slot == INDEX_NONE) Index(Entity, View);
 }
 
 void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity) {
@@ -240,6 +298,14 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
 
     FMythicNpcView View;
     auto& Frame = View.Frame;
+    const auto* Post = Manager.GetFragmentDataPtr<FMythicPlacementFragment>(Entity);
+    const auto* Named = Post && Post->NamedType.IsValid() ? Living.GetRoleCatalog().FindNamed(Post->NamedType) : nullptr;
+    const auto* Definition = Living.FindKind(Identity.GetKindTag());
+    if (Named || Definition) {
+        const auto& Cover = Named ? Named->PublicIdentityDefinition : Definition->Profile.PublicIdentityDefinition;
+        Frame.PublicIdentity = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Cover).PrimaryAssetName;
+    }
+    Frame.bStationaryMesh = Named && Named->bPracticeTarget;
     View.MeshOffset = Defaults->GetMesh()->GetRelativeTransform();
     Frame.Phase = static_cast<uint8>(Animation.Seed);
     if (Kind) {
@@ -248,10 +314,14 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
         View.MeshOffset = FMythicCreatureVariationProfile::MeshOffset(View.MeshOffset, Look->MeshForwardYaw, Animation.Scale);
         Frame.KindIndex = Kind->SpeciesId;
         Frame.Coat = Animation.Coat;
+    } else if (Frame.bStationaryMesh) {
+        View.MeshOffset = FTransform::Identity;
     } else if (!ResolveOutfit(Body, Manager, Entity, Frame.Outfit)) {
         return;
     }
-    View.MeshOffset.AddToTranslation(FVector::UpVector * Shape.CenterHeightOffset);
+    if (!Frame.bStationaryMesh) View.MeshOffset.AddToTranslation(FVector::UpVector * Shape.CenterHeightOffset);
+    Frame.AnchorHeight = static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(
+        Shape.CenterHeightOffset + Shape.HalfHeight - View.MeshOffset.GetLocation().Z), 0, int32(MAX_uint16)));
     Frame.Scale = FVector3f(View.MeshOffset.GetScale3D());
     Frame.Walk = CentimetersPerSecond(Agent->Speed);
     Frame.Run = CentimetersPerSecond(Agent->RunSpeed);
@@ -260,7 +330,15 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
     if (auto* Rows = GetWorld()->GetSubsystem<UMythicMassWildlifeSubsystem>()) Rows->Forget(Entity);
     if (auto* Rows = GetWorld()->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()) Rows->Forget(Entity);
     ReadMotion(View, Manager, Entity, Agent->bEngaged);
-    Views.Add(Entity, MoveTemp(View));
+    Index(Entity, Views.Add(Entity, MoveTemp(View)));
+    if (Body) {
+        SetVitality(Entity, Body->Health().GetHealthNormalized());
+    } else if (const auto* Row = Manager.GetFragmentDataPtr<FMythicConditionFragment>(Entity);
+        Row && Row->Values.MaxHealth > UE_SMALL_NUMBER && Row->Values.Subject == Identity.GetEntityId()) {
+        const auto& Values = Row->Values;
+        const double Elapsed = UMythicClockSubsystem::Now(*GetWorld()) - Values.WrittenAt;
+        SetVitality(Entity, Values.Health.Read(Elapsed, Values.MaxHealth) / Values.MaxHealth);
+    }
 }
 
 void UMythicNpcReplicationSubsystem::Update(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living) {
@@ -315,7 +393,7 @@ void UMythicNpcReplicationSubsystem::Forget(TConstArrayView<FMassEntityHandle> E
     for (const auto Entity : Entities) {
         if (auto* View = Views.Find(Entity)) {
             const auto Instance = View->Frame.Instance;
-            Views.Remove(Entity);
+            Withdraw(Entity);
             if (Registry) Registry->ReleaseAuthorityInstance(Instance);
         }
     }

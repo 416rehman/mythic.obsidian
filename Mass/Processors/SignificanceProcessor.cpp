@@ -51,6 +51,7 @@ UMythicSignificanceProcessor::UMythicSignificanceProcessor() {
 
 void UMythicSignificanceProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
     AllSignificanceQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
+    AllSignificanceQuery.AddRequirement<FMythicPlacementFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     AllSignificanceQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     AllSignificanceQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     AllSignificanceQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
@@ -365,7 +366,8 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
                 const bool bChunkIsCreature = ChunkContext.DoesArchetypeHaveTag<FMythicCreatureTag>();
                 const bool bDebugPed = ChunkContext.DoesArchetypeHaveTag<FMythicDebugPedTag>();
-                const bool bAgentOnly = ChunkContext.DoesArchetypeHaveTag<FMythicEncounterEntityTag>();
+                const bool bAgentOnly = ChunkContext.DoesArchetypeHaveTag<FMythicEncounterEntityTag>()
+                    || !ChunkContext.GetFragmentView<FMythicPlacementFragment>().IsEmpty();
                 const bool bBodyRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>();
                 const bool bDespawnRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
                 const auto Identities = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
@@ -395,7 +397,8 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
                 const bool bChunkIsCreature = ChunkContext.DoesArchetypeHaveTag<FMythicCreatureTag>();
                 const bool bDebugPed = ChunkContext.DoesArchetypeHaveTag<FMythicDebugPedTag>();
-                const bool bAgentOnly = ChunkContext.DoesArchetypeHaveTag<FMythicEncounterEntityTag>();
+                const bool bAgentOnly = ChunkContext.DoesArchetypeHaveTag<FMythicEncounterEntityTag>()
+                    || !ChunkContext.GetFragmentView<FMythicPlacementFragment>().IsEmpty();
                 const bool bBodyRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>();
                 const bool bDespawnRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
                 const auto Identities = ChunkContext.GetFragmentView<FMythicIdentityFragment>();

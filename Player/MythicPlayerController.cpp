@@ -90,6 +90,7 @@
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationView.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
 #include "World/LivingWorld/Chronicle/MythicChronicleRelayComponent.h"
@@ -164,23 +165,8 @@ FText MythicDescribeContextActionFailure(const FGameplayTag Reason) {
     return NSLOCTEXT("MythicContextActions", "Unavailable", "Action unavailable");
 }
 
-bool MythicDoesContextActionProviderBelongToSubject(UObject *Provider,
-                                                    AActor *Subject) {
-    if (!IsValid(Provider) || !IsValid(Subject)) {
-        return false;
-    }
-    if (const AActor *ProviderActor = Cast<AActor>(Provider)) {
-        return ProviderActor == Subject;
-    }
-    if (const UActorComponent *ProviderComponent =
-            Cast<UActorComponent>(Provider)) {
-        return ProviderComponent->GetOwner() == Subject;
-    }
-    return false;
-}
-
 bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller,
-                                             AActor *Subject,
+                                             UObject *Subject,
                                              const FVector SubjectLocation,
                                              const UMythicContextActionDefinition &Definition,
                                              const FMythicContextActionProjectionRuntimePolicy &Policy,
@@ -229,7 +215,7 @@ bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller
                                           Policy.bTraceComplex, ViewerPawn);
         QueryParams.AddIgnoredActor(ViewerPawn);
         QueryParams.AddIgnoredActor(Controller);
-        QueryParams.AddIgnoredActor(Subject);
+        if (const auto *Actor = Cast<AActor>(Subject)) QueryParams.AddIgnoredActor(Actor);
         const FVector TraceStart =
             Definition.LineOfSightPolicy
                     == EMythicContextActionLineOfSightPolicy::ViewerPawnToSubject
@@ -247,7 +233,7 @@ bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller
 }
 
 bool MythicValidateContextActionDiscovery(
-    AMythicPlayerController *Controller, AActor *Subject,
+    AMythicPlayerController *Controller, UObject *Subject,
     const FVector SubjectLocation,
     const FMythicContextActionProjectionRuntimePolicy &Policy,
     FVector &OutViewLocation, FVector &OutViewForward,
@@ -284,7 +270,7 @@ bool MythicValidateContextActionDiscovery(
         Policy.bTraceComplex, ViewerPawn);
     QueryParams.AddIgnoredActor(ViewerPawn);
     QueryParams.AddIgnoredActor(Controller);
-    QueryParams.AddIgnoredActor(Subject);
+    if (const auto *Actor = Cast<AActor>(Subject)) QueryParams.AddIgnoredActor(Actor);
     if (World->LineTraceTestByChannel(
             OutViewLocation, SubjectLocation,
             Policy.DiscoveryTraceChannel, QueryParams)) {
@@ -1043,14 +1029,10 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
         return;
     }
 
-    UMythicEntityPresentationRegistry *Registry =
-        World->GetSubsystem<UMythicEntityPresentationRegistry>();
-    UMythicEntityPresentationComponent *Presentation =
-        Registry ? Registry->ResolvePresentationComponent(Subject) : nullptr;
-    AActor *SubjectActor = Presentation ? Presentation->GetOwner() : nullptr;
-    if (!Presentation || !IsValid(SubjectActor)
-        || !FMythicContextActionProjectionRules::IsExactResolvedSubject(
-            Subject, Presentation->GetPresentationInstance())) {
+    const FMythicEntityPresentationView Presentation(World, Subject);
+    UObject *SubjectOwner = UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Subject);
+    if (!IsValid(SubjectOwner) || !FMythicContextActionProjectionRules::IsExactResolvedSubject(
+            Subject, Presentation.GetPresentationInstance())) {
         if (PendingContextActionHold.Subject == Subject) {
             ResetPendingContextActionHold();
         }
@@ -1062,13 +1044,13 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
     }
 
     const FVector SubjectLocation =
-        Presentation->GetPresentationAnchorWorldLocation();
+        Presentation.GetPresentationAnchorWorldLocation();
     FVector ViewLocation;
     FVector ViewForward;
     float SubjectDistanceSquared = 0.0f;
     FGameplayTag DiscoveryFailureReason;
     if (!MythicValidateContextActionDiscovery(
-            this, SubjectActor, SubjectLocation, Policy, ViewLocation,
+            this, SubjectOwner, SubjectLocation, Policy, ViewLocation,
             ViewForward, SubjectDistanceSquared,
             DiscoveryFailureReason)) {
         if (PendingContextActionHold.Subject == Subject) {
@@ -1076,7 +1058,7 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
         }
         const TArray<FMythicAuthorityContextActionOffer> NoOffers;
         Grants->AuthorityReplaceBoundContextActionOffers(
-            Subject, SubjectActor, NoOffers, Policy.MaximumProjectedOffers,
+            Subject, SubjectOwner, NoOffers, Policy.MaximumProjectedOffers,
             GetContextActionLeaseClockSeconds()
                 + static_cast<double>(Policy.OfferLeaseDurationSeconds));
         ScheduleContextActionOfferRefresh(
@@ -1093,7 +1075,7 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
         FMath::Min(Policy.MaximumOffersPerProvider, 8));
 
     const auto GatherProvider =
-        [this, SubjectActor, SubjectLocation, ViewLocation, ViewForward,
+        [this, Subject, SubjectLocation, ViewLocation, ViewForward,
          SubjectDistanceSquared, &Policy, &ProjectedOffers,
          &ProviderOffers](UObject *Provider) {
             if (!IsValid(Provider)
@@ -1103,7 +1085,7 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
             }
             ProviderOffers.Reset();
             IMythicContextActionProvider::Execute_GatherContextActions(
-                Provider, this, SubjectActor, ProviderOffers);
+                Provider, this, Subject, ProviderOffers);
             const int32 OfferCount = FMath::Min(
                 ProviderOffers.Num(), Policy.MaximumOffersPerProvider);
             for (int32 Index = 0; Index < OfferCount; ++Index) {
@@ -1117,10 +1099,10 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
             }
         };
 
-    GatherProvider(SubjectActor);
+    GatherProvider(SubjectOwner);
     TInlineComponentArray<UActorComponent *> Components;
-    if (IsValid(SubjectActor)) {
-        SubjectActor->GetComponents(Components);
+    if (const auto *Actor = Cast<AActor>(SubjectOwner)) {
+        Actor->GetComponents(Components);
     }
     int32 ProviderComponentCount = 0;
     for (UActorComponent *Component : Components) {
@@ -1136,25 +1118,24 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
     }
 
     // Provider code is a domain boundary: prove the same embodiment, geometry, bound, and LOS again before writing.
-    Presentation = Registry->ResolvePresentationComponent(Subject);
-    SubjectActor = Presentation ? Presentation->GetOwner() : nullptr;
+    const FMythicEntityPresentationView Current(World, Subject);
+    const bool bStillBound = IsValid(SubjectOwner)
+        && UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Subject) == SubjectOwner
+        && FMythicContextActionProjectionRules::IsExactResolvedSubject(Subject, Current.GetPresentationInstance());
     FVector RevalidatedViewLocation;
     FVector RevalidatedViewForward;
     float RevalidatedDistanceSquared = 0.0f;
     DiscoveryFailureReason = FGameplayTag();
-    if (!Presentation || !IsValid(SubjectActor)
-        || !FMythicContextActionProjectionRules::IsExactResolvedSubject(
-            Subject, Presentation->GetPresentationInstance())
-        || !MythicValidateContextActionDiscovery(
-            this, SubjectActor,
-            Presentation->GetPresentationAnchorWorldLocation(), Policy,
+    if (!bStillBound || !MythicValidateContextActionDiscovery(
+            this, SubjectOwner,
+            Current.GetPresentationAnchorWorldLocation(), Policy,
             RevalidatedViewLocation, RevalidatedViewForward,
              RevalidatedDistanceSquared, DiscoveryFailureReason)) {
         if (PendingContextActionHold.Subject == Subject) {
             ResetPendingContextActionHold();
         }
         Grants->AuthorityRevokeSubjectGrants(Subject);
-        if (!Presentation || !IsValid(SubjectActor)) {
+        if (!bStillBound) {
             AuthorityRequestedContextActionSubject.Reset();
             World->GetTimerManager().ClearTimer(
                 ContextActionOfferRefreshTimerHandle);
@@ -1167,8 +1148,7 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
 
     TArray<FMythicAuthorityContextActionOffer> RevalidatedOffers;
     RevalidatedOffers.Reserve(ProjectedOffers.Num());
-    const FVector RevalidatedSubjectLocation =
-        Presentation->GetPresentationAnchorWorldLocation();
+    const FVector RevalidatedSubjectLocation = Current.GetPresentationAnchorWorldLocation();
     for (const FMythicAuthorityContextActionOffer &BoundOffer :
          ProjectedOffers) {
         FMythicContextActionOffer PreparedOffer;
@@ -1183,7 +1163,7 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
     }
 
     Grants->AuthorityReplaceBoundContextActionOffers(
-        Subject, SubjectActor, RevalidatedOffers,
+        Subject, SubjectOwner, RevalidatedOffers,
         Policy.MaximumProjectedOffers,
         GetContextActionLeaseClockSeconds()
             + static_cast<double>(Policy.OfferLeaseDurationSeconds));
@@ -2558,13 +2538,13 @@ bool AMythicPlayerController::ResolveAndValidateContextActionRequest(
     UMythicEntityActionGrantComponent *&OutGrantComponent,
     UObject *&OutProvider,
     UMythicContextActionDefinition *&OutDefinition,
-    AActor *&OutSubjectActor,
+    UObject *&OutSubjectOwner,
     uint32 &OutProviderSourceRevision,
     FGameplayTag &OutFailureReason) {
     OutGrantComponent = nullptr;
     OutProvider = nullptr;
     OutDefinition = nullptr;
-    OutSubjectActor = nullptr;
+    OutSubjectOwner = nullptr;
     OutProviderSourceRevision = 0;
     OutFailureReason = CONTEXT_ACTION_REASON_INVALID_TARGET;
 
@@ -2584,26 +2564,19 @@ bool AMythicPlayerController::ResolveAndValidateContextActionRequest(
     }
 
     UWorld *World = GetWorld();
-    UMythicEntityPresentationRegistry *Registry =
-        World ? World->GetSubsystem<UMythicEntityPresentationRegistry>()
-              : nullptr;
-    UMythicEntityPresentationComponent *Presentation = Registry
-        ? Registry->ResolvePresentationComponent(Subject) : nullptr;
-    AActor *SubjectActor = Presentation ? Presentation->GetOwner() : nullptr;
-    if (!Presentation || !IsValid(SubjectActor)
-        || SubjectActor->GetWorld() != World
-        || !FMythicContextActionProjectionRules::IsExactResolvedSubject(
-            Subject, Presentation->GetPresentationInstance())) {
+    const FMythicEntityPresentationView Presentation(World, Subject);
+    UObject *SubjectOwner = UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Subject);
+    if (!IsValid(SubjectOwner) || SubjectOwner->GetWorld() != World
+        || !FMythicContextActionProjectionRules::IsExactResolvedSubject(Subject, Presentation.GetPresentationInstance())) {
         return false;
     }
 
-    const FVector SubjectLocation =
-        Presentation->GetPresentationAnchorWorldLocation();
+    const FVector SubjectLocation = Presentation.GetPresentationAnchorWorldLocation();
     FVector ViewLocation;
     FVector ViewForward;
     float SubjectDistanceSquared = 0.0f;
     if (!MythicValidateContextActionDiscovery(
-            this, SubjectActor, SubjectLocation, Policy, ViewLocation,
+            this, SubjectOwner, SubjectLocation, Policy, ViewLocation,
             ViewForward, SubjectDistanceSquared, OutFailureReason)) {
         return false;
     }
@@ -2633,7 +2606,7 @@ bool AMythicPlayerController::ResolveAndValidateContextActionRequest(
 
     OutFailureReason = FGameplayTag();
     if (!MythicValidateContextActionSpatialRules(
-            this, SubjectActor, SubjectLocation, *BoundDefinition,
+            this, SubjectOwner, SubjectLocation, *BoundDefinition,
             Policy, OutFailureReason)) {
         return false;
     }
@@ -2641,7 +2614,7 @@ bool AMythicPlayerController::ResolveAndValidateContextActionRequest(
     OutGrantComponent = GrantComponent;
     OutProvider = BoundProvider;
     OutDefinition = BoundDefinition;
-    OutSubjectActor = SubjectActor;
+    OutSubjectOwner = SubjectOwner;
     OutProviderSourceRevision = ProviderSourceRevision;
     return true;
 }
@@ -2663,14 +2636,14 @@ void AMythicPlayerController::ServerBeginContextActionHold_Implementation(
     UMythicEntityActionGrantComponent *GrantComponent = nullptr;
     UObject *Provider = nullptr;
     UMythicContextActionDefinition *Definition = nullptr;
-    AActor *SubjectActor = nullptr;
+    UObject *SubjectOwner = nullptr;
     uint32 ProviderSourceRevision = 0;
     FGameplayTag FailureReason;
     const uint32 CompactRevision =
         static_cast<uint32>(ObservedOfferRevision);
     if (!ResolveAndValidateContextActionRequest(
             Subject, ActionTag, CompactRevision, GrantComponent, Provider,
-            Definition, SubjectActor, ProviderSourceRevision, FailureReason)
+            Definition, SubjectOwner, ProviderSourceRevision, FailureReason)
         || !Definition
         || !FMythicContextActionProjectionRules::IsHoldDurationValid(
             Definition->HoldDurationSeconds)
@@ -2687,7 +2660,7 @@ void AMythicPlayerController::ServerBeginContextActionHold_Implementation(
 
     FailureReason = FGameplayTag();
     if (!IMythicContextActionProvider::Execute_CanExecuteContextAction(
-            Provider, this, SubjectActor, ActionTag,
+            Provider, this, Subject, ActionTag,
             static_cast<int64>(ProviderSourceRevision), FailureReason)) {
         GrantComponent->AuthorityRevokeActionGrant(Subject, ActionTag);
         Reject(FailureReason);
@@ -2749,15 +2722,15 @@ void AMythicPlayerController::ServerExecuteContextAction_Implementation(
     UMythicEntityActionGrantComponent *GrantComponent = nullptr;
     UObject *Provider = nullptr;
     UMythicContextActionDefinition *Definition = nullptr;
-    AActor *SubjectActor = nullptr;
+    UObject *SubjectOwner = nullptr;
     uint32 ResolvedProviderSourceRevision = 0;
     FGameplayTag FailureReason;
     if (!ResolveAndValidateContextActionRequest(
             Subject, ActionTag, CompactRevision, GrantComponent, Provider,
-            Definition, SubjectActor, ResolvedProviderSourceRevision,
+            Definition, SubjectOwner, ResolvedProviderSourceRevision,
             FailureReason)
         || !GrantComponent || !IsValid(Provider) || !IsValid(Definition)
-        || !IsValid(SubjectActor)) {
+        || !IsValid(SubjectOwner)) {
         if (bTargetsPendingHold) {
             ResetPendingContextActionHold();
         }
@@ -2818,7 +2791,7 @@ void AMythicPlayerController::ServerExecuteContextAction_Implementation(
             Subject, ActionTag, CompactRevision, ConsumedProvider,
             ConsumedDefinition, ConsumedProviderSourceRevision)
         || !IsValid(ConsumedProvider) || !IsValid(ConsumedDefinition)
-        || !IsValid(SubjectActor)
+        || !IsValid(SubjectOwner)
         || ConsumedProvider != Provider
         || ConsumedDefinition != Definition
         || ConsumedProviderSourceRevision
@@ -2831,7 +2804,7 @@ void AMythicPlayerController::ServerExecuteContextAction_Implementation(
     // The exact lease is gone before provider code runs, so Blueprint/native re-entry cannot replay the same issuance.
     FailureReason = FGameplayTag();
     if (!IMythicContextActionProvider::Execute_CanExecuteContextAction(
-            ConsumedProvider, this, SubjectActor, ActionTag,
+            ConsumedProvider, this, Subject, ActionTag,
             static_cast<int64>(ConsumedProviderSourceRevision),
             FailureReason)) {
         Reject(FailureReason);
@@ -2841,42 +2814,39 @@ void AMythicPlayerController::ServerExecuteContextAction_Implementation(
     // CanExecute is a Blueprint/native domain callback. Prove its retained issuer and exact embodiment are still live
     // before crossing the mutating callback, even though the one-shot lease has already been consumed.
     UWorld *World = GetWorld();
-    UMythicEntityPresentationRegistry *Registry = World
-        ? World->GetSubsystem<UMythicEntityPresentationRegistry>() : nullptr;
-    UMythicEntityPresentationComponent *CurrentPresentation = Registry
-        ? Registry->ResolvePresentationComponent(Subject) : nullptr;
+    const FMythicEntityPresentationView CurrentPresentation(World, Subject);
     if (!IsValid(ConsumedProvider) || !IsValid(ConsumedDefinition)
-        || !IsValid(SubjectActor) || !CurrentPresentation
-        || CurrentPresentation->GetOwner() != SubjectActor
+        || !IsValid(SubjectOwner) || !CurrentPresentation.IsValid()
+        || UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Subject) != SubjectOwner
         || AuthorityRequestedContextActionSubject != Subject
         || !ValidatedDefinitionSignature.Matches(*ConsumedDefinition)
         || !ConsumedProvider->GetClass()->ImplementsInterface(
             UMythicContextActionProvider::StaticClass())
-        || !MythicDoesContextActionProviderBelongToSubject(
-            ConsumedProvider, SubjectActor)) {
+        || !UMythicEntityActionGrantComponent::DoesProviderBelongToSubject(
+            ConsumedProvider, SubjectOwner)) {
         Reject(CONTEXT_ACTION_REASON_STALE);
         return;
     }
 
     const FVector CurrentSubjectLocation =
-        CurrentPresentation->GetPresentationAnchorWorldLocation();
+        CurrentPresentation.GetPresentationAnchorWorldLocation();
     FVector CurrentViewLocation;
     FVector CurrentViewForward;
     float CurrentSubjectDistanceSquared = 0.0f;
     FailureReason = FGameplayTag();
     if (!MythicValidateContextActionDiscovery(
-            this, SubjectActor, CurrentSubjectLocation, ValidatedPolicy,
+            this, SubjectOwner, CurrentSubjectLocation, ValidatedPolicy,
             CurrentViewLocation, CurrentViewForward,
             CurrentSubjectDistanceSquared, FailureReason)
         || !MythicValidateContextActionSpatialRules(
-            this, SubjectActor, CurrentSubjectLocation,
+            this, SubjectOwner, CurrentSubjectLocation,
             *ConsumedDefinition, ValidatedPolicy, FailureReason)) {
         Reject(FailureReason);
         return;
     }
     FailureReason = FGameplayTag();
     if (!IMythicContextActionProvider::Execute_ExecuteContextAction(
-            ConsumedProvider, this, SubjectActor, ActionTag,
+            ConsumedProvider, this, Subject, ActionTag,
             static_cast<int64>(ConsumedProviderSourceRevision),
             FailureReason)) {
         Reject(FailureReason);

@@ -15,6 +15,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/AssetManager.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameStateBase.h"
@@ -56,6 +57,7 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #endif
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
@@ -248,6 +250,9 @@ void UMythicMassHumanoidSubsystem::OnWorldEndPlay(UWorld& World) {
     PendingBraces.Reset();
     PendingRowEvents.Reset();
     PendingWithdrawals.Reset();
+    Keep.Reset();
+    WithdrawStationary();
+    StationaryResources.Reset();
     if (auto* Simulation = World.GetSubsystem<UMassSimulationSubsystem>()) {
         Simulation->GetOnProcessingPhaseStarted(EMassProcessingPhase::PrePhysics).RemoveAll(this);
     }
@@ -363,6 +368,57 @@ void UMythicMassHumanoidSubsystem::FinishWithdrawals(UWorld* World, ELevelTick, 
         }
     }
     PendingWithdrawals.Reset();
+}
+
+bool UMythicMassHumanoidSubsystem::ShowStationary(const FCandidate& Candidate, int32& Loads, int32& Batches) {
+    if (Stationary.Contains(Candidate.Instance)) return true;
+    const auto& Frame = Candidate.Live->Frame;
+    if (Frame.PublicIdentity.IsNone()) return false;
+    auto* Representation = GetWorld()->GetSubsystem<UMassRepresentationSubsystem>();
+    if (!Representation) return false;
+    auto& Resource = StationaryResources.FindOrAdd(Frame.PublicIdentity);
+    if (!Resource.Mesh.IsValid()) {
+        if (!Resource.Load) {
+            if (Loads <= 0) return false;
+            const auto Path = UAssetManager::Get().GetPrimaryAssetPath(Frame.Cover());
+            if (!Path.IsValid()) return false;
+            Resource.Load = UAssetManager::GetStreamableManager().RequestAsyncLoad(Path);
+            --Loads;
+            return false;
+        }
+        if (Batches <= 0 || !Resource.Load->HasLoadCompleted()) return false;
+        auto* Cover = Cast<UMythicEntityIdentityDefinition>(Resource.Load->GetLoadedAsset());
+        if (!Cover || !Cover->StationaryMesh || Cover->StationaryMesh->IsCompiling()) return false;
+        FStaticMeshInstanceVisualizationDesc Desc;
+        auto& Part = Desc.Meshes.AddDefaulted_GetRef();
+        Part.Mesh = Cover->StationaryMesh;
+        Part.bCastShadows = true;
+        Part.bRequiresExternalInstanceIDTracking = true;
+        Resource.Mesh = Representation->FindOrAddStaticMeshDesc(Desc);
+        --Batches;
+        return false;
+    }
+    auto Infos = Representation->GetMutableInstancedStaticMeshInfos();
+    const int32 Index = Resource.Mesh.ToIndex();
+    if (!Infos.IsValidIndex(Index)) return false;
+    auto* Range = Infos[Index].GetLODSignificanceRange(0.f);
+    if (!Range) return false;
+    Range->AddInstance(Candidate.Agent, Candidate.Transform);
+    Stationary.Add(Candidate.Instance, {Candidate.Agent, Resource.Mesh});
+    return true;
+}
+
+void UMythicMassHumanoidSubsystem::WithdrawStationary() {
+    if (Stationary.IsEmpty()) return;
+    auto* Representation = GetWorld()->GetSubsystem<UMassRepresentationSubsystem>();
+    if (!Representation) return;
+    auto Infos = Representation->GetMutableInstancedStaticMeshInfos();
+    for (auto It = Stationary.CreateIterator(); It; ++It) {
+        if (Keep.Contains(It.Key())) continue;
+        const int32 Index = It.Value().Mesh.ToIndex();
+        if (Infos.IsValidIndex(Index)) Infos[Index].RemoveInstance(It.Value().Agent, 0.f);
+        It.RemoveCurrent();
+    }
 }
 
 const UMythicMassHumanoidSubsystem::FPartResource* UMythicMassHumanoidSubsystem::ResolvePart(
@@ -514,7 +570,7 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
     if (const auto* Live = World.GetSubsystem<UMythicNpcReplicationSubsystem>()) {
         for (const auto& [Entity, View] : Live->GetViews()) {
             const auto& Frame = View.Frame;
-            if (Frame.Outfit.Parts.IsEmpty() || Live->HasCorpse(Frame.Instance)
+            if (Frame.IsCreature() || Live->HasCorpse(Frame.Instance)
                 || (!Visible.Contains(Frame.Instance) && !IsCellReady(World, Frame.Motion.Location))) continue;
             Candidates.Add(Frame.Instance, {Frame.Instance, nullptr, nullptr, &Frame.Outfit, View.Sample(Now), 0., nullptr, &View, Entity});
         }
@@ -589,7 +645,8 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
         for (const FVector& Camera : Cameras) Distance = FMath::Min(Distance, FVector::DistSquared(Camera, Candidate.Transform.GetLocation()));
         const float MinimumSquared = Policy.NearestSquared(Visible.Contains(Candidate.Instance));
         const bool bWaitingForPawn = !Candidate.Body && Candidate.Sample && (!Candidate.Sample->bEmbodied || (Candidate.Sample->bNeedsBody && Visible.Contains(Candidate.Instance)));
-        if (!Candidate.Outfit->Parts.IsEmpty() && Candidate.Outfit->Parts.Num() <= MythicAppearanceLimits::Parts
+        const bool bStationary = Candidate.Live && Candidate.Live->Frame.bStationaryMesh;
+        if ((bStationary || !Candidate.Outfit->Parts.IsEmpty()) && Candidate.Outfit->Parts.Num() <= MythicAppearanceLimits::Parts
             && (Candidate.Live || bWaitingForPawn || Distance >= MinimumSquared) && Distance < Policy.MaxSquared
             && !(Candidate.Body && Candidate.Sample && Candidate.Sample->bNeedsBody)) {
             Candidate.Distance = Distance;
@@ -629,7 +686,11 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
     for (int32 Index = 0; Index < Sorted.Num() && Keep.Num() + Pending.Num() < Limit; ++Index) {
         const auto& Candidate = *Sorted[Index];
         const auto* Existing = Visible.Find(Candidate.Instance);
-        if (Index >= Prefix && (Index - Prefix + Tail - Start) % Tail >= Window && !Existing) continue;
+        if (Index >= Prefix && (Index - Prefix + Tail - Start) % Tail >= Window && !Existing && !Stationary.Contains(Candidate.Instance)) continue;
+        if (Candidate.Live && Candidate.Live->Frame.bStationaryMesh) {
+            if (ShowStationary(Candidate, Loads, Batches)) Keep.Add(Candidate.Instance);
+            continue;
+        }
         auto* Prior = Existing ? &Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(*Existing) : nullptr;
         if (Prior && Prior->ReturnStart >= 0.) continue;
         const uint32 Epoch = Candidate.Sample ? Candidate.Sample->MotionEpoch : 0;
@@ -735,6 +796,7 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
     Sorted.Reset();
     Candidates.Reset();
     CandidateCursor = Tail ? (Start + Window) % Tail : 0;
+    WithdrawStationary();
     for (auto It = Visible.CreateIterator(); It; ++It) {
         if (!Keep.Contains(It.Key())) {
             auto& Visual = Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(It.Value());

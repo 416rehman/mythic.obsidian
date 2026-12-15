@@ -60,6 +60,9 @@ struct MYTHIC_API FMythicPersistentEntityIdentityRecord {
     uint64 AllocationSequence = 0;
     EMythicEntityIdentityRetention Retention = EMythicEntityIdentityRetention::None;
 
+    bool IsPlaced() const {
+        return Provenance == EMythicEntityIdentityProvenance::DesignerSpawner || Provenance == EMythicEntityIdentityProvenance::AuthoredNPC;
+    }
     bool IsPermaDead() const { return EnumHasAnyFlags(Retention, EMythicEntityIdentityRetention::PermanentDeath); }
 };
 

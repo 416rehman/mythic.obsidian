@@ -49,13 +49,13 @@ public:
     UStaticMeshComponent *StaticMesh;
 
     void GatherContextActions_Implementation(
-        AController *RequestingController, AActor *Subject,
+        AController *RequestingController, FMythicEntityPresentationInstance Subject,
         TArray<FMythicContextActionOffer> &OutOffers) const override;
     bool CanExecuteContextAction_Implementation(
-        AController *RequestingController, AActor *Subject, FGameplayTag ActionTag,
+        AController *RequestingController, FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag,
         int64 ObservedOfferRevision, FGameplayTag &OutFailureReason) const override;
     bool ExecuteContextAction_Implementation(
-        AController *RequestingController, AActor *Subject, FGameplayTag ActionTag,
+        AController *RequestingController, FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag,
         int64 ObservedOfferRevision, FGameplayTag &OutFailureReason) override;
     void OnFocused_Implementation(AActor *Interactor) override;
     void OnUnfocused_Implementation(AActor *Interactor) override;

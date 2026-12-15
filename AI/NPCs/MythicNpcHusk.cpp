@@ -16,6 +16,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassEntitySubsystem.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
@@ -48,8 +49,16 @@ void AMythicNpcHusk::Prepare(AMythicNPCCharacter &Defaults, bool bUnarmed) {
     check(!Source.IsSet() && !IsNetMode(NM_Client));
     if (!Profile) {
         ASC->InitAbilityActorInfo(this, this);
+        const auto UpdateVitality = [this](const FOnAttributeChangeData&) {
+            if (!Source.IsSet() || Vitals->GetMaxHealth() <= UE_SMALL_NUMBER) return;
+            if (auto* Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>()) {
+                Views->SetVitality(Source, Vitals->GetHealth() / Vitals->GetMaxHealth());
+            }
+        };
+        ASC->GetGameplayAttributeValueChangeDelegate(Vitals->GetHealthAttribute()).AddWeakLambda(this, UpdateVitality);
+        ASC->GetGameplayAttributeValueChangeDelegate(Vitals->GetMaxHealthAttribute()).AddWeakLambda(this, UpdateVitality);
         ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddWeakLambda(this, [this](const FGameplayEventData *Event) {
-            if (!Event || !Source.IsSet() || Life->IsDead()) return;
+            if (!Event || !Source.IsSet() || Life->IsDead() || Life->IsPracticeTarget()) return;
             const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
             if (!Hit || !Hit->ResolvedDamage.bAccepted || Hit->ResolvedDamage.bDodged) return;
             const auto *Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(Hit->ResolvedDamage.Origin);
@@ -74,18 +83,18 @@ void AMythicNpcHusk::Prepare(AMythicNPCCharacter &Defaults, bool bUnarmed) {
     Combat.PrepareAttack(*ASC, GetAttackClass());
 }
 
-bool AMythicNpcHusk::Bind(FMassEntityHandle Entity, FGameplayTag KindTag, uint8 Index, FGameplayTag RoleTag, int32 Level,
-                           const FTransform &Transform, const FMythicCondition &Condition, bool bEquip) {
+bool AMythicNpcHusk::Bind(FMassEntityHandle Entity, const FMythicIdentityFragment &Identity, uint8 Index, int32 Level,
+                           const FTransform &Transform, const FMythicCondition &Condition, bool bEquip, bool bPractice) {
     if (!Profile || !Condition.Subject.IsValid() || Source.IsSet() || !Entity.IsSet() || !Transform.IsValid()) return false;
     SetActorTransform(Transform);
     Source = Entity;
-    Kind = KindTag;
+    Kind = Identity.GetKindTag();
     KindIndex = Index;
     Data.EntityId = Condition.Subject;
-    Data.Role = RoleTag;
+    Data.Role = Identity.GetRoleTag();
     Data.CombatLevel = Level;
     ++Activation;
-    Life->BindEntityIdentity(Data.EntityId, Entity, Condition.Life.bRevivable);
+    Life->BindEntityIdentity(Data.EntityId, Entity, Condition.Life.bRevivable, bPractice);
     Life->InitializeWithAbilitySystem(ASC);
     if (!Life->IsInitialized() || !Combat.Initialize(*ASC, *Life, *Vitals, Profile->MakeCombatSpec(Data, Kind, bCivilian))) return false;
     if (bEquip) {
@@ -138,12 +147,12 @@ bool AMythicNpcHusk::CanRelease() const {
 
 void AMythicNpcHusk::Park() {
     ReleaseStrike();
+    Source.Reset();
     Equipment.Release(false);
     Life->UninitializeFromAbilitySystem();
     Defense->ClearBuildupDeadlines();
     Combat.Reset(*ASC, GetAttackClass());
     Life->ClearEntityBinding();
-    Source = {};
     Data.EntityId.Reset();
     Data.Role = {};
     Kind = {};

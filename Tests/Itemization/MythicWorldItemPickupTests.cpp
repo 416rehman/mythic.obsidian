@@ -11,6 +11,7 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
 #include "Itemization/Loot/MythicWorldItem.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerController.h"
@@ -85,6 +86,7 @@ bool FMythicWorldItemPickupAuthorityRangeTest::RunTest(const FString &) {
     Item->SetOwner(Drop);
     Item->InitializeFixtureForTests(Definition, 1, 1);
     Drop->SetItemInstance(Item);
+    const auto DropSubject = Drop->FindComponentByClass<UMythicEntityPresentationComponent>()->GetPresentationInstance();
 
     const UMythicInteractionComponent *Interaction =
         Controller->FindComponentByClass<UMythicInteractionComponent>();
@@ -93,7 +95,7 @@ bool FMythicWorldItemPickupAuthorityRangeTest::RunTest(const FString &) {
     const FVector PlayerLocation = Pawn->GetActorLocation();
     Drop->SetActorLocation(PlayerLocation + FVector(Reach + 100.0, 0.0, 0.0));
     TArray<FMythicContextActionOffer> Offers;
-    Drop->GatherContextActions_Implementation(Controller, Drop, Offers);
+    Drop->GatherContextActions_Implementation(Controller, DropSubject, Offers);
     TestTrue(TEXT("a distant drop grants neither world-item action"), Offers.IsEmpty());
     Inventory->PickupItem(Drop);
     if (!TestTrue(TEXT("a distant pickup keeps the drop and its original item"),
@@ -104,7 +106,7 @@ bool FMythicWorldItemPickupAuthorityRangeTest::RunTest(const FString &) {
 
     Drop->SetActorLocation(PlayerLocation + FVector(Reach * 0.5, 0.0, 0.0));
     TestTrue(TEXT("pickup preview recognizes a compatible empty slot"), Inventory->HasRoomForPickup(Item));
-    Drop->GatherContextActions_Implementation(Controller, Drop, Offers);
+    Drop->GatherContextActions_Implementation(Controller, DropSubject, Offers);
     if (TestEqual(TEXT("a reachable drop grants pickup and dismantle"), Offers.Num(), 2)) {
         const UMythicContextActionDefinition *Pickup = Offers[0].Definition;
         const UMythicContextActionDefinition *Dismantle = Offers[1].Definition;
@@ -114,7 +116,7 @@ bool FMythicWorldItemPickupAuthorityRangeTest::RunTest(const FString &) {
             && Pickup->CommonUIInputActionTag == Dismantle->CommonUIInputActionTag);
         FGameplayTag Failure;
         TestFalse(TEXT("a stale dismantle offer cannot execute"), Drop->CanExecuteContextAction_Implementation(
-            Controller, Drop, Dismantle->ActionTag, Offers[1].SourceRevision - 1, Failure));
+            Controller, DropSubject, Dismantle->ActionTag, Offers[1].SourceRevision - 1, Failure));
     }
     Inventory->PickupItem(Drop);
     TestTrue(TEXT("an in-range pickup transfers the exact item to the player inventory"),
@@ -129,6 +131,7 @@ bool FMythicWorldItemPickupAuthorityRangeTest::RunTest(const FString &) {
     OverflowItem->SetOwner(Overflow);
     OverflowItem->InitializeFixtureForTests(Definition, 1, 1);
     Overflow->SetItemInstance(OverflowItem);
+    const auto OverflowSubject = Overflow->FindComponentByClass<UMythicEntityPresentationComponent>()->GetPresentationInstance();
     TestFalse(TEXT("pickup preview recognizes exhausted capacity"), Inventory->HasRoomForPickup(OverflowItem));
     Definition->StackSizeMax = 2;
     TestTrue(TEXT("pickup preview recognizes room in a compatible stack"), Inventory->HasRoomForPickup(OverflowItem));
@@ -138,7 +141,7 @@ bool FMythicWorldItemPickupAuthorityRangeTest::RunTest(const FString &) {
         NewObject<UMythicCurrencyWalletNoticeListener>(Game));
     Notices->Bind(Controller);
     Offers.Reset();
-    Overflow->GatherContextActions_Implementation(Controller, Overflow, Offers);
+    Overflow->GatherContextActions_Implementation(Controller, OverflowSubject, Offers);
     if (TestEqual(TEXT("authority exposes both actions before the local capacity preview"), Offers.Num(), 2)) {
         FGameplayTag Failure;
         TestTrue(TEXT("world item identifies blocked pickup"),
@@ -146,7 +149,7 @@ bool FMythicWorldItemPickupAuthorityRangeTest::RunTest(const FString &) {
         TestFalse(TEXT("capacity does not block dismantle"),
                   Overflow->IsPickupBlockedByCapacity(Controller, Offers[1].Definition->ActionTag));
         TestFalse(TEXT("context pickup rejects a full inventory"), Overflow->ExecuteContextAction_Implementation(
-            Controller, Overflow, Offers[0].Definition->ActionTag, Offers[0].SourceRevision, Failure));
+            Controller, OverflowSubject, Offers[0].Definition->ActionTag, Offers[0].SourceRevision, Failure));
         TestEqual(TEXT("context pickup reports inventory full"), Failure, CONTEXT_ACTION_REASON_INVENTORY_FULL.GetTag());
         TestEqual(TEXT("context pickup leaves rejection feedback to its caller"), Notices->NoticeCount, 0);
     }

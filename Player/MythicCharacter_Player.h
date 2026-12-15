@@ -69,14 +69,14 @@ public:
         GetEntityPresentationComponent_Implementation() const override;
 
     virtual void GatherContextActions_Implementation(
-        AController *RequestingController, AActor *Subject,
+        AController *RequestingController, FMythicEntityPresentationInstance Subject,
         TArray<FMythicContextActionOffer> &OutOffers) const override;
     virtual bool CanExecuteContextAction_Implementation(
-        AController *RequestingController, AActor *Subject,
+        AController *RequestingController, FMythicEntityPresentationInstance Subject,
         FGameplayTag ActionTag, int64 ObservedOfferRevision,
         FGameplayTag &OutFailureReason) const override;
     virtual bool ExecuteContextAction_Implementation(
-        AController *RequestingController, AActor *Subject,
+        AController *RequestingController, FMythicEntityPresentationInstance Subject,
         FGameplayTag ActionTag, int64 ObservedOfferRevision,
         FGameplayTag &OutFailureReason) override;
 
@@ -96,7 +96,7 @@ private:
     void TryActivateEntityPresentation();
     void AdvanceContextActionRevision();
     bool ValidateReviveContextAction(
-        AController *RequestingController, AActor *Subject,
+        AController *RequestingController, FMythicEntityPresentationInstance Subject,
         FGameplayTag ActionTag, int64 ObservedOfferRevision,
         FGameplayTag &OutFailureReason) const;
 

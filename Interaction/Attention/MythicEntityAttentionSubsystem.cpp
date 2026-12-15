@@ -12,6 +12,8 @@
 #include "HAL/PlatformTime.h"
 #include "Interaction/Attention/MythicEntityAttentionRules.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationView.h"
+#include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 
@@ -624,10 +626,7 @@ void UMythicEntityAttentionSubsystem::GatherRecentGazeCandidates(
     const double NowSeconds) {
     for (auto It = RecentGazeResidencies.CreateIterator(); It; ++It) {
         const FMythicEntityPresentationInstance Instance = It.Key();
-        UMythicEntityPresentationComponent *Component =
-            It.Value().Component.Get();
-        if (!IsValid(Component) || !IsRegisteredInstance(Instance)
-            || !Component->RepresentsInstance(Instance)) {
+        if (!IsRegisteredInstance(Instance)) {
             It.RemoveCurrent();
             continue;
         }
@@ -636,7 +635,7 @@ void UMythicEntityAttentionSubsystem::GatherRecentGazeCandidates(
         }
 
         FCandidate Candidate;
-        if (!BuildCandidate(Instance, Component, ViewLocation, ViewForward,
+        if (!BuildCandidate(Instance, It.Value().Component.Get(), ViewLocation, ViewForward,
                             NowSeconds, Candidate)) {
             It.RemoveCurrent();
             continue;
@@ -723,7 +722,10 @@ void UMythicEntityAttentionSubsystem::GatherSpatialCandidates(
 void UMythicEntityAttentionSubsystem::GatherRegistryFallbackCandidates(
     const FVector &ViewLocation, const FVector &ViewForward,
     const double NowSeconds) {
-    const int32 SubjectCount = RegisteredSubjectOrder.Num();
+    const auto* Npcs = UWorld::GetSubsystem<UMythicNpcReplicationSubsystem>(GetTickableGameObjectWorld());
+    const auto Agents = Npcs ? Npcs->GetInstances() : TConstArrayView<FMythicEntityPresentationInstance>{};
+    const int32 Components = RegisteredSubjectOrder.Num();
+    const int32 SubjectCount = Components + Agents.Num();
     if (SubjectCount <= 0 || Config.MaxRegistryFallbackChecksPerPass <= 0) {
         RegistryFallbackCursor = 0;
         return;
@@ -735,14 +737,13 @@ void UMythicEntityAttentionSubsystem::GatherRegistryFallbackCandidates(
         if (RegistryFallbackCursor >= SubjectCount) {
             RegistryFallbackCursor = 0;
         }
-        const FMythicEntityPresentationInstance Instance =
-            RegisteredSubjectOrder[RegistryFallbackCursor++];
+        const int32 Index = RegistryFallbackCursor++;
+        const auto Instance = Index < Components ? RegisteredSubjectOrder[Index] : Agents[Index - Components];
         if (!Instance.IsValid() || FindCandidate(Instance)) {
             continue;
         }
 
-        UMythicEntityPresentationComponent *Component =
-            RegisteredSubjects.FindRef(Instance).Get();
+        auto* Component = Index < Components ? RegisteredSubjects.FindRef(Instance).Get() : nullptr;
         FCandidate Candidate;
         if (BuildCandidate(Instance, Component, ViewLocation, ViewForward,
                            NowSeconds, Candidate)) {
@@ -899,18 +900,9 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
     UMythicEntityPresentationComponent *Component,
     const FVector &ViewLocation, const FVector &ViewForward,
     const double NowSeconds, FCandidate &OutCandidate) {
-    if (!Instance.IsValid() || !IsValid(Component)
-        || !Component->RepresentsInstance(Instance)) {
-        return false;
-    }
-
-    AActor *Actor = Component->GetOwner();
-    if (!IsValid(Actor) || Actor->IsHidden()) {
-        return false;
-    }
-
-    const FVector AnchorLocation =
-        Component->GetPresentationAnchorWorldLocation();
+    const FMythicEntityPresentationView Subject(GetTickableGameObjectWorld(), Instance, Component);
+    if (!Subject.IsVisible()) return false;
+    const FVector AnchorLocation = Subject.GetPresentationAnchorWorldLocation();
     if (AnchorLocation.ContainsNaN()) {
         return false;
     }
@@ -931,8 +923,8 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
     }
 
     OutCandidate.Instance = Instance;
-    OutCandidate.Component = Component;
-    OutCandidate.Actor = Actor;
+    OutCandidate.Component = Subject.GetComponent();
+    OutCandidate.Actor = Subject.GetOwner();
     OutCandidate.AnchorWorldLocation = AnchorLocation;
     OutCandidate.DistanceCentimeters = Distance;
     OutCandidate.ViewAlignment = Distance > UE_SMALL_NUMBER
@@ -992,7 +984,7 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
     // Public facts are already executed, redacted, embodiment-stamped state. Reading them here only protects relevant
     // candidates from the bounded crowd cut; final nameplate policy still decides disclosure and headline precedence.
     for (const FMythicObservableFactItem &Fact :
-         Component->GetObservableFactsView()) {
+         Subject.GetObservableFactsView()) {
         const bool bCurrentRow = Fact.Subject == Instance.Handle
             && Fact.EmbodimentGeneration == Instance.EmbodimentGeneration
             && Fact.Revision != 0;
@@ -1017,7 +1009,7 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
     }
 
     for (const FMythicPublicStatusPresentationItem &Status :
-         Component->GetPublicStatusesView()) {
+         Subject.GetPublicStatusesView()) {
         const bool bCurrentRow = Status.Subject == Instance.Handle
             && Status.EmbodimentGeneration == Instance.EmbodimentGeneration
             && Status.Revision != 0;
@@ -1275,18 +1267,14 @@ void UMythicEntityAttentionSubsystem::UpdateGazeState(
 void UMythicEntityAttentionSubsystem::UpdateRecentGazeResidencies(
     const double NowSeconds) {
     for (const FCandidate &Candidate : CandidateScratch) {
-        if (Candidate.bGazeCandidate && Candidate.bOnScreen
-            && Candidate.Component.IsValid()) {
+        if (Candidate.bGazeCandidate && Candidate.bOnScreen) {
             RefreshRecentGazeResidency(Candidate, NowSeconds);
         }
     }
 
     for (auto It = RecentGazeResidencies.CreateIterator(); It; ++It) {
         const FMythicEntityPresentationInstance Instance = It.Key();
-        UMythicEntityPresentationComponent *Component =
-            It.Value().Component.Get();
-        if (!IsValid(Component) || !IsRegisteredInstance(Instance)
-            || !Component->RepresentsInstance(Instance)) {
+        if (!IsRegisteredInstance(Instance)) {
             It.RemoveCurrent();
             continue;
         }
@@ -1308,8 +1296,7 @@ void UMythicEntityAttentionSubsystem::UpdateRecentGazeResidencies(
 
 void UMythicEntityAttentionSubsystem::RefreshRecentGazeResidency(
     const FCandidate &Candidate, const double NowSeconds) {
-    if (!Candidate.Instance.IsValid() || !Candidate.Component.IsValid()
-        || !FMath::IsFinite(NowSeconds)) {
+    if (!Candidate.Instance.IsValid() || !FMath::IsFinite(NowSeconds)) {
         return;
     }
 
@@ -1507,9 +1494,7 @@ void UMythicEntityAttentionSubsystem::PublishObservations() {
 
     Observations.Reset();
     for (const FCandidate &Candidate : CandidateScratch) {
-        UMythicEntityPresentationComponent *Component =
-            Candidate.Component.Get();
-        if (!Component || !Component->RepresentsInstance(Candidate.Instance)) {
+        if (!IsRegisteredInstance(Candidate.Instance)) {
             continue;
         }
 
@@ -1588,10 +1573,7 @@ void UMythicEntityAttentionSubsystem::PurgeExpiredRuntimeState(
     }
 
     for (auto It = RecentGazeResidencies.CreateIterator(); It; ++It) {
-        UMythicEntityPresentationComponent *Component =
-            It.Value().Component.Get();
-        if (!IsValid(Component) || !IsRegisteredInstance(It.Key())
-            || !Component->RepresentsInstance(It.Key())) {
+        if (!IsRegisteredInstance(It.Key())) {
             It.RemoveCurrent();
         }
     }
@@ -1659,7 +1641,9 @@ bool UMythicEntityAttentionSubsystem::IsRegisteredInstance(
         RegisteredSubjects.Find(Instance);
     UMythicEntityPresentationComponent *Component =
         Found ? Found->Get() : nullptr;
-    return Component && Component->RepresentsInstance(Instance);
+    if (Component) return Component->RepresentsInstance(Instance);
+    const auto* Npcs = UWorld::GetSubsystem<UMythicNpcReplicationSubsystem>(GetTickableGameObjectWorld());
+    return Npcs && Npcs->Resolve(Instance).IsSet();
 }
 
 bool UMythicEntityAttentionSubsystem::IsSafetyCriticalStatus(

@@ -2971,10 +2971,9 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             }
 
             if (const UMythicDesignerSpawnerRegistry *Reg = LW->GetDesignerSpawnerRegistry()) {
-                TArray<FName> RegIds;
-                Reg->GetAllDesignerIds(RegIds);
+                const auto& States = Reg->GetStates();
                 int32 ShownReg = 0;
-                for (const FName &Id : RegIds) {
+                for (const auto& [Id, State] : States) {
                     if (ShownIds.Contains(Id)) {
                         continue;
                     }
@@ -2983,13 +2982,12 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                         break;
                     }
                     ++ShownReg;
-                    const FMythicDesignerSpawnerState *St = Reg->Find(Id);
                     Detail += FString::Printf(TEXT("  {grey}[persisted] %s spawnsEver {yellow}%d{white} perma %s{white}\n"),
-                                              *Id.ToString(), St ? St->SpawnsEver : 0,
-                                              (St && St->bPermaDead) ? TEXT("{red}Y") : TEXT("{grey}N"));
+                                              *Id.ToString(), State.SpawnsEver,
+                                              State.bPermaDead ? TEXT("{red}Y") : TEXT("{grey}N"));
                 }
                 Detail += FString::Printf(TEXT("  {white}Spawners loaded {yellow}%d{white}  registry entries {yellow}%d{white}\n"),
-                                          SpawnerN, RegIds.Num());
+                                          SpawnerN, States.Num());
             } else if (SpawnerN == 0) {
                 Detail += TEXT("  {grey}(no designer spawners placed){white}\n");
             }

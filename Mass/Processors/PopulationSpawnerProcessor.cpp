@@ -19,7 +19,6 @@
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
-#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -184,18 +183,11 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                 if (!MythicPedFactory::PrepareSpawn(*LWS, Request, Draw, Ped)) continue;
                 const auto& Identity = Ped.Identity;
                 const uint32 Seed = Identity.GetNameSeed();
-                FMythicResidentRecord Resident;
-                Resident.Faction = Identity.GetFaction();
-                Resident.RoleTag = Identity.GetRoleTag();
-                Resident.HomeCell = Cell;
-                Resident.LastCell = Cell;
+                auto Resident = Ped.MakeResident();
                 const FMythicCellCoord NearbyWork(
                     Cell.X + static_cast<int32>((Seed >> 4) % 3) - 1,
                     Cell.Y + static_cast<int32>((Seed >> 8) % 3) - 1);
                 Resident.WorkCell = Settlement.RasterizedCells.Contains(NearbyWork) ? NearbyWork : Cell;
-                Resident.Name = FMythicNPCGenerator::ReconstructNameFromHash(Seed, Resident.Faction.Index).ToString();
-                Resident.VisualArchetype = Identity.GetVisualArchetype();
-                Resident.DemographicFlags = Identity.GetDemographicFlags();
                 if (!LWS->RegisterResident(Identity.GetEntityId(), MoveTemp(Resident))) {
                     LWS->TryRetireEntityIdentity(Identity.GetEntityId());
                 }
@@ -211,7 +203,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                 const FMythicResidentRecord *Resident = PersistentRegistry->FindResident(Id);
                 const FMythicPersistentEntityIdentityRecord *Record = PersistentRegistry->FindIdentityRecord(Id);
                 const auto* Role = Resident ? Roles.Find(Resident->RoleTag) : nullptr;
-                if (!Role || !Record) {
+                if (!Role || !Record || Record->IsPlaced()) {
                     continue;
                 }
 

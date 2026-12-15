@@ -263,9 +263,9 @@ AMythicCharacter_Player::GetEntityPresentationComponent_Implementation() const {
 }
 
 void AMythicCharacter_Player::GatherContextActions_Implementation(
-    AController *RequestingController, AActor *Subject,
+    AController *RequestingController, FMythicEntityPresentationInstance Subject,
     TArray<FMythicContextActionOffer> &OutOffers) const {
-    if (!HasAuthority() || Subject != this || !ReviveContextActionDefinition
+    if (!HasAuthority() || !EntityPresentationComponent->RepresentsInstance(Subject) || !ReviveContextActionDefinition
         || !LifeComponent || !LifeComponent->IsDowned()) {
         return;
     }
@@ -285,7 +285,7 @@ void AMythicCharacter_Player::GatherContextActions_Implementation(
 }
 
 bool AMythicCharacter_Player::CanExecuteContextAction_Implementation(
-    AController *RequestingController, AActor *Subject,
+    AController *RequestingController, FMythicEntityPresentationInstance Subject,
     const FGameplayTag ActionTag, const int64 ObservedOfferRevision,
     FGameplayTag &OutFailureReason) const {
     return ValidateReviveContextAction(
@@ -294,7 +294,7 @@ bool AMythicCharacter_Player::CanExecuteContextAction_Implementation(
 }
 
 bool AMythicCharacter_Player::ExecuteContextAction_Implementation(
-    AController *RequestingController, AActor *Subject,
+    AController *RequestingController, FMythicEntityPresentationInstance Subject,
     const FGameplayTag ActionTag, const int64 ObservedOfferRevision,
     FGameplayTag &OutFailureReason) {
     if (!ValidateReviveContextAction(
@@ -410,11 +410,11 @@ void AMythicCharacter_Player::AdvanceContextActionRevision() {
 }
 
 bool AMythicCharacter_Player::ValidateReviveContextAction(
-    AController *RequestingController, AActor *Subject,
+    AController *RequestingController, FMythicEntityPresentationInstance Subject,
     const FGameplayTag ActionTag, const int64 ObservedOfferRevision,
     FGameplayTag &OutFailureReason) const {
     OutFailureReason = FGameplayTag();
-    if (!HasAuthority() || Subject != this || !ReviveContextActionDefinition
+    if (!HasAuthority() || !EntityPresentationComponent->RepresentsInstance(Subject) || !ReviveContextActionDefinition
         || !ReviveContextActionDefinition->ActionTag.IsValid()
         || ActionTag != ReviveContextActionDefinition->ActionTag) {
         OutFailureReason = CONTEXT_ACTION_REASON_INVALID_TARGET;

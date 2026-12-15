@@ -83,7 +83,9 @@ public:
     AActor *ResolveFallSource() const;
     void RememberGround(const FVector &Location);
     void HandleWorldBoundary(AActor &Body);
-    void BindEntityIdentity(const FMythicEntityId &InEntityId, FMassEntityHandle InMassEntity = {}, bool bInRevivable = false);
+    void BindEntityIdentity(const FMythicEntityId &InEntityId, FMassEntityHandle InMassEntity = {},
+                            bool bInRevivable = false, bool bInPracticeTarget = false);
+    bool IsPracticeTarget() const { return bPracticeTarget; }
     void ClearEntityBinding();
     void SetRevivable(bool bInRevivable);
     void SampleMovement(const FVector &Location, const FVector &Velocity, bool bFalling);
@@ -457,6 +459,7 @@ protected:
 
     FMythicEntityId BoundEntityId;
     FMassEntityHandle BoundMassEntity;
+    bool bPracticeTarget = false;
     FMythicEntityLifeState LifeState;
     TWeakObjectPtr<AActor> DownedKillerActor;
 

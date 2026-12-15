@@ -196,13 +196,17 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Context Actions")
     int32 GetLocalGrantRevision() const { return static_cast<int32>(LocalRevision); }
 
+    // Actor components can issue offers for their owner. Mass uses one authority provider for every visible NPC.
+    static UObject *ResolveSubjectOwner(UWorld *World, FMythicEntityPresentationInstance Subject);
+    static bool DoesProviderBelongToSubject(UObject *Provider, UObject *SubjectOwner);
+
     /**
      * Atomically replaces leases for one exact embodiment from authority-only provider-bound offers. Every accepted
      * action receives a nonzero opaque nonce backed by the exact provider, definition, source revision, and definition
      * signature. Duplicate same-tag rows fail closed regardless of provider order. Hidden or malformed rows are omitted.
      */
     bool AuthorityReplaceBoundContextActionOffers(
-        FMythicEntityPresentationInstance Subject, AActor *SubjectActor,
+        FMythicEntityPresentationInstance Subject, UObject *SubjectOwner,
         const TArray<FMythicAuthorityContextActionOffer> &Offers,
         int32 MaximumOffers, double ExpiryServerTimeSeconds = 0.0);
 
@@ -274,7 +278,7 @@ private:
     };
 
     struct FAuthorityGrantLedgerEntry {
-        TWeakObjectPtr<AActor> SubjectActor;
+        TWeakObjectPtr<UObject> SubjectOwner;
         TWeakObjectPtr<UObject> Provider;
         TWeakObjectPtr<UMythicContextActionDefinition> Definition;
         FMythicAuthorityContextActionDefinitionSignature DefinitionSignature;
@@ -293,8 +297,6 @@ private:
     bool IsAuthority() const;
     double GetSynchronizedServerTimeSeconds() const;
     uint32 AllocateAuthorityGrantNonce();
-    static bool DoesProviderBelongToSubject(UObject *Provider,
-                                            AActor *SubjectActor);
     bool ResolveAuthorityGrantBindingInternal(
         const FMythicEntityPresentationInstance &Subject,
         FGameplayTag ActionTag, uint32 GrantNonce, bool bConsume,

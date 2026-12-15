@@ -230,8 +230,8 @@ bool AMythicWorldItem::IsPickupBlockedByCapacity(const AController *Controller, 
 }
 
 void AMythicWorldItem::GatherContextActions_Implementation(
-    AController *RequestingController, AActor *Subject, TArray<FMythicContextActionOffer> &OutOffers) const {
-    if (Subject != this || !CanInteractWithItem(RequestingController)) {
+    AController *RequestingController, FMythicEntityPresentationInstance Subject, TArray<FMythicContextActionOffer> &OutOffers) const {
+    if (!EntityPresentation->RepresentsInstance(Subject) || !CanInteractWithItem(RequestingController)) {
         return;
     }
     const IInventoryProviderInterface *InventoryProvider = Cast<IInventoryProviderInterface>(RequestingController);
@@ -246,10 +246,10 @@ void AMythicWorldItem::GatherContextActions_Implementation(
 }
 
 bool AMythicWorldItem::CanExecuteContextAction_Implementation(
-    AController *RequestingController, AActor *Subject, FGameplayTag ActionTag,
+    AController *RequestingController, FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag,
     int64 ObservedOfferRevision, FGameplayTag &OutFailureReason) const {
     OutFailureReason = CONTEXT_ACTION_REASON_UNAVAILABLE;
-    if (Subject != this || ObservedOfferRevision != InteractionRevision || !CanInteractWithItem(RequestingController)) {
+    if (!EntityPresentation->RepresentsInstance(Subject) || ObservedOfferRevision != InteractionRevision || !CanInteractWithItem(RequestingController)) {
         return false;
     }
     if (const UMythicContextActionDefinition *Pickup = ResolvePickupAction(); Pickup && ActionTag == Pickup->ActionTag) {
@@ -261,7 +261,7 @@ bool AMythicWorldItem::CanExecuteContextAction_Implementation(
 }
 
 bool AMythicWorldItem::ExecuteContextAction_Implementation(
-    AController *RequestingController, AActor *Subject, FGameplayTag ActionTag,
+    AController *RequestingController, FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag,
     int64 ObservedOfferRevision, FGameplayTag &OutFailureReason) {
     if (!CanExecuteContextAction_Implementation(
             RequestingController, Subject, ActionTag, ObservedOfferRevision, OutFailureReason)) {

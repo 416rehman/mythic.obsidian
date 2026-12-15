@@ -33,6 +33,10 @@ struct FMythicNpcFrame {
     UPROPERTY() FMythicNpcMotion Motion;
     UPROPERTY() FMythicMassRowEventChannel Events;
     UPROPERTY() FMythicAppearancePublicState Outfit;
+    UPROPERTY() FName PublicIdentity;
+    UPROPERTY() uint16 AnchorHeight = 0;
+    UPROPERTY() uint8 Vitality = MAX_uint8;
+    UPROPERTY() bool bStationaryMesh = false;
     UPROPERTY() FVector3f Scale = FVector3f::OneVector;
     UPROPERTY() uint16 Walk = 0;
     UPROPERTY() uint16 Run = 0;
@@ -41,6 +45,8 @@ struct FMythicNpcFrame {
     UPROPERTY() uint8 Phase = 0;
 
     FTransform Pose() const;
+    FPrimaryAssetId Cover() const;
+    bool IsCreature() const { return !bStationaryMesh && Outfit.Parts.IsEmpty(); }
 };
 
 USTRUCT()
@@ -115,6 +121,8 @@ struct FMythicNpcView {
     double ReceivedAt = 0.;
     double Interval = 0.;
     double DeathExpires = 0.;
+    int32 Slot = INDEX_NONE;
+    uint32 VitalityRevision = 1;
 
     FTransform Sample(double Now) const;
 };
@@ -130,6 +138,9 @@ public:
 
     const auto& GetViews() const { return Views; }
     const FMythicNpcView* Find(FMassEntityHandle Entity) const { return Views.Find(Entity); }
+    TConstArrayView<FMythicEntityPresentationInstance> GetInstances() const { return Instances; }
+    FMassEntityHandle Resolve(FMythicEntityPresentationInstance Instance) const;
+    void SetVitality(FMassEntityHandle Entity, float Fraction);
     void ShowCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Add(Instance); }
     void HideCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Remove(Instance); }
     bool HasCorpse(FMythicEntityPresentationInstance Instance) const { return Corpses.Contains(Instance); }
@@ -141,6 +152,10 @@ public:
     void Forget(TConstArrayView<FMassEntityHandle> Entities);
 
 private:
+    void Index(FMassEntityHandle Entity, FMythicNpcView& View);
+    void Withdraw(FMassEntityHandle Entity);
+    TMap<FMythicEntityPresentationInstance, FMassEntityHandle> ByInstance;
+    TArray<FMythicEntityPresentationInstance> Instances;
     TMap<FMassEntityHandle, FMythicNpcView> Views;
     // Actor and bubble channels can arrive in either order.
     TSet<FMythicEntityPresentationInstance> Corpses;

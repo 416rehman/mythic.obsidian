@@ -42,6 +42,7 @@
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Entity/MythicEntityKnowledgeFactDefinition.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicEntityPresentationView.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/Entity/MythicEntityViewerKnowledgeComponent.h"
@@ -789,18 +790,17 @@ void UMythicNameplateDirector::RebuildProjectionSet() {
 bool UMythicNameplateDirector::BuildProjectionEntry(
     const FMythicEntityAttentionObservation &Observation,
     FProjectionEntry &OutEntry) {
-    UMythicEntityPresentationComponent *Component = Observation.Component.Get();
-    if (!Component || !Component->RepresentsInstance(Observation.Instance)
-        || !Observation.bOnScreen || Observation.bInspectTarget) {
+    const FMythicEntityPresentationView Subject(GetTickableGameObjectWorld(), Observation.Instance, Observation.Component.Get());
+    if (!Subject.IsVisible() || !Observation.bOnScreen || Observation.bInspectTarget) {
         return false;
     }
 
     const FMythicPublicIdentitySnapshot &Identity =
-        Component->GetPublicIdentitySnapshot();
+        Subject.GetPublicIdentitySnapshot();
     if (!Identity.IsActive() || Identity.Instance != Observation.Instance) {
         return false;
     }
-    if (const AMythicWorldItem *Item = Cast<AMythicWorldItem>(Component->GetOwner())) {
+    if (const AMythicWorldItem *Item = Cast<AMythicWorldItem>(Subject.GetOwner())) {
         const ULocalPlayer *LocalPlayer = GetLocalPlayer();
         const APlayerController *Controller = LocalPlayer
             ? LocalPlayer->GetPlayerController(GetTickableGameObjectWorld()) : nullptr;
@@ -823,7 +823,7 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
     Actions.Reserve(8);
     bool bActionPromotesContext = false;
     bool bCanAssist = false;
-    GatherActions(Observation.Instance, Component->GetOwner(), Actions, bActionPromotesContext,
+    GatherActions(Subject, Actions, bActionPromotesContext,
                   bCanAssist);
 
     TArray<EMythicNameplatePrimaryCue> CueCandidates;
@@ -831,7 +831,7 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
     FText UnusedCueText;
     bool bDownedOrDying = false;
     bool bCombatRelevant = false;
-    GatherCueCandidates(Observation, *Component, Actions, CueCandidates,
+    GatherCueCandidates(Observation, Subject, Actions, CueCandidates,
                         UnusedCueText, bDownedOrDying, bCombatRelevant);
     EMythicNameplatePrimaryCue PrimaryCue =
         FMythicNameplateRules::SelectPrimaryCue(CueCandidates);
@@ -982,7 +982,7 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
         Projection.DisclosureTier
             == EMythicNameplateDisclosureTier::Focus);
     Projection.ResolvedName = ResolveIdentity(Identity, KnowledgePtr,
-                                              Component);
+                                              Subject.GetComponent());
 
     const bool bDeliberateSurface =
         DirectorTierOrdinal(Projection.DisclosureTier)
@@ -1039,10 +1039,10 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
             : FText::GetEmpty();
     }
 
-    GatherStatuses(*Component, Projection.DisclosureTier,
+    GatherStatuses(Subject, Projection.DisclosureTier,
                    Projection.Statuses,
                    Projection.StatusOverflowCount, bSafetyCriticalStatus);
-    ResolveHealth(*Component, Projection.DisclosureTier, Observation,
+    ResolveHealth(Subject, Projection.DisclosureTier, Observation,
                   bDownedOrDying, bCombatRelevant, bCanAssist,
                   Projection.PresentedCombatRank, Projection);
     Projection.bHealthPercentEligible = Projection.bShowHealth
@@ -1132,7 +1132,7 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
     FMythicNameplateRules::SanitizeProjectionForPresentation(Projection);
 
     OutEntry.Projection = MoveTemp(Projection);
-    OutEntry.Component = Component;
+    OutEntry.Component = Subject.GetComponent();
     OutEntry.LastScreenPosition = Observation.ScreenPosition;
     OutEntry.Score = Observation.Score;
     OutEntry.bPureAmbientWhisper =
@@ -1233,19 +1233,8 @@ void UMythicNameplateDirector::BeginReleaseTransition(
 
 bool UMythicNameplateDirector::IsLeaseSubjectStillValid(
     const FProjectionEntry &Entry) const {
-    UMythicEntityPresentationComponent *Component = Entry.Component.Get();
-    if (!Component
-        || !Component->RepresentsInstance(Entry.Projection.Instance)) {
-        return false;
-    }
-    const AActor *Owner = Component->GetOwner();
-    if (!IsValid(Owner) || Owner->IsHidden()) {
-        return false;
-    }
-    const FMythicPublicIdentitySnapshot &Identity =
-        Component->GetPublicIdentitySnapshot();
-    return Identity.IsActive()
-        && Identity.Instance == Entry.Projection.Instance;
+    const FMythicEntityPresentationView Subject(GetTickableGameObjectWorld(), Entry.Projection.Instance, Entry.Component.Get());
+    return Subject.IsVisible();
 }
 
 void UMythicNameplateDirector::StabilizeAmbientWhisperIncumbent(
@@ -1696,14 +1685,10 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
             continue;
         }
 
-        UMythicEntityPresentationComponent *Component = Entry.Component.Get();
+        const FMythicEntityPresentationView Subject(GetTickableGameObjectWorld(), Entry.Projection.Instance, Entry.Component.Get());
         FVector2D ScreenPosition;
-        FVector AnchorWorldLocation = FVector::ZeroVector;
-        if (!Component
-            || !Component->RepresentsInstance(Entry.Projection.Instance)
-            || (AnchorWorldLocation =
-                    Component->GetPresentationAnchorWorldLocation())
-                    .ContainsNaN()
+        const FVector AnchorWorldLocation = Subject.GetPresentationAnchorWorldLocation();
+        if (!Subject.IsVisible() || AnchorWorldLocation.ContainsNaN()
             || !Controller->ProjectWorldLocationToScreen(
                 AnchorWorldLocation, ScreenPosition, true)) {
             Layer->ReleaseProjection(Entry.Projection.Instance);
@@ -1851,7 +1836,7 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
             } else if (bContextPreferred) {
                 SelectedRank = ContextRank;
                 SelectedPrompt = EInteractionPrompt::Context;
-                SelectedContextActor = Component->GetOwner();
+                SelectedContextActor = Subject.GetOwner();
             }
         }
         if (Entry.bReleasing
@@ -2176,18 +2161,13 @@ bool UMythicNameplateDirector::BuildInspectProjection(
     FMythicEntityInspectProjection &OutProjection) {
     OutProjection = FMythicEntityInspectProjection();
     UWorld *World = GetTickableGameObjectWorld();
-    UMythicEntityPresentationRegistry *Registry = World
-        ? World->GetSubsystem<UMythicEntityPresentationRegistry>()
-        : nullptr;
-    UMythicEntityPresentationComponent *Component = Registry
-        ? Registry->ResolvePresentationComponent(InspectedInstance)
-        : nullptr;
-    if (!Component || !Component->RepresentsInstance(InspectedInstance)) {
+    const FMythicEntityPresentationView Subject(World, InspectedInstance);
+    if (!Subject.IsVisible()) {
         return false;
     }
 
     const FMythicPublicIdentitySnapshot &Identity =
-        Component->GetPublicIdentitySnapshot();
+        Subject.GetPublicIdentitySnapshot();
     FMythicEntityKnowledgeView Knowledge;
     if (!Identity.IsActive() || Identity.Instance != InspectedInstance
         || !ResolveInspectionSupport(Identity) || !ViewerKnowledge.IsValid()
@@ -2199,7 +2179,7 @@ bool UMythicNameplateDirector::BuildInspectProjection(
 
     OutProjection.Instance = InspectedInstance;
     OutProjection.ResolvedName = ResolveIdentity(Identity, &Knowledge,
-                                                 Component);
+                                                 Subject.GetComponent());
     UMythicEntityIdentityDefinition *PublicDefinition =
         ResolveIdentityDefinition(Identity.PublicIdentityDefinitionId);
     const FGameplayTag PublicRoleTag = PublicDefinition
@@ -2714,7 +2694,7 @@ void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
 }
 
 void UMythicNameplateDirector::GatherActions(
-    const FMythicEntityPresentationInstance &Subject, AActor *SubjectActor,
+    const FMythicEntityPresentationView &Subject,
     TArray<FActionCandidate> &OutActions,
     bool &OutPromotesContext, bool &OutCanAssist) {
     OutActions.Reset();
@@ -2727,8 +2707,8 @@ void UMythicNameplateDirector::GatherActions(
 
     TArray<FMythicReplicatedContextActionGrant> CurrentGrants;
     CurrentGrants.Reserve(8);
-    Grants->GatherCurrentActionGrantsForSubject(Subject, CurrentGrants);
-    const AMythicWorldItem *WorldItem = Cast<AMythicWorldItem>(SubjectActor);
+    Grants->GatherCurrentActionGrantsForSubject(Subject.GetPresentationInstance(), CurrentGrants);
+    const AMythicWorldItem *WorldItem = Cast<AMythicWorldItem>(Subject.GetOwner());
     const ULocalPlayer *LocalPlayer = GetLocalPlayer();
     const APlayerController *Controller = WorldItem && LocalPlayer
         ? LocalPlayer->GetPlayerController(GetTickableGameObjectWorld()) : nullptr;
@@ -2798,7 +2778,7 @@ void UMythicNameplateDirector::GatherActions(
 
 void UMythicNameplateDirector::GatherCueCandidates(
     const FMythicEntityAttentionObservation &Observation,
-    UMythicEntityPresentationComponent &Component,
+    const FMythicEntityPresentationView &Subject,
     const TConstArrayView<FActionCandidate> Actions,
     TArray<EMythicNameplatePrimaryCue> &OutCues,
     FText &OutCueText, bool &OutDownedOrDying,
@@ -2823,9 +2803,9 @@ void UMythicNameplateDirector::GatherCueCandidates(
     };
 
     const FMythicEntityPresentationInstance Instance =
-        Component.GetPresentationInstance();
+        Subject.GetPresentationInstance();
     for (const FMythicObservableFactItem &Fact :
-         Component.GetObservableFactsView()) {
+         Subject.GetObservableFactsView()) {
         if (!IsCurrentFact(Fact, Instance)) {
             continue;
         }
@@ -2887,7 +2867,7 @@ void UMythicNameplateDirector::GatherCueCandidates(
 }
 
 void UMythicNameplateDirector::GatherStatuses(
-    UMythicEntityPresentationComponent &Component,
+    const FMythicEntityPresentationView &Subject,
     const EMythicNameplateDisclosureTier Tier,
     TArray<FMythicNameplateStatusCandidate> &OutStatuses,
     int32 &OutOverflowCount, bool &OutSafetyCritical) const {
@@ -2904,12 +2884,12 @@ void UMythicNameplateDirector::GatherStatuses(
     }
 
     const FMythicEntityPresentationInstance Instance =
-        Component.GetPresentationInstance();
+        Subject.GetPresentationInstance();
     TArray<FMythicNameplateStatusCandidate> Candidates;
-    Candidates.Reserve(Component.GetPublicStatusesView().Num());
+    Candidates.Reserve(Subject.GetPublicStatusesView().Num());
     int32 StableOrder = 0;
     for (const FMythicPublicStatusPresentationItem &Status :
-         Component.GetPublicStatusesView()) {
+         Subject.GetPublicStatusesView()) {
         if (!IsCurrentStatus(Status, Instance)) {
             continue;
         }
@@ -2962,7 +2942,7 @@ void UMythicNameplateDirector::GatherStatuses(
 }
 
 void UMythicNameplateDirector::ResolveHealth(
-    UMythicEntityPresentationComponent &Component,
+    const FMythicEntityPresentationView &Subject,
     const EMythicNameplateDisclosureTier Tier,
     const FMythicEntityAttentionObservation &Observation,
     const bool bDownedOrDying, const bool bCombatRelevant,
@@ -2970,13 +2950,13 @@ void UMythicNameplateDirector::ResolveHealth(
     const EMythicPresentedCombatRank PresentedRank,
     FMythicNameplateProjection &InOutProjection) const {
     const FMythicPublicVitalitySnapshot &Vitality =
-        Component.GetPublicVitalitySnapshot();
+        Subject.GetPublicVitalitySnapshot();
     const FMythicEntityPresentationInstance Instance =
-        Component.GetPresentationInstance();
+        Subject.GetPresentationInstance();
     if (!Vitality.IsCurrentFor(Instance)) {
         return;
     }
-    const float Fraction = Component.GetPublicHealthFraction();
+    const float Fraction = Subject.GetPublicHealthFraction();
 
     FMythicNameplateHealthContext Health;
     Health.bHealthPresentationPermitted = true;

@@ -6,6 +6,7 @@
 #include "Mass/MythicMassPalette.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "MassProcessor.h"
+#include "MassRepresentationTypes.h"
 #include "MassSkinnedMeshRepresentationTypes.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "UObject/StrongObjectPtr.h"
@@ -115,6 +116,9 @@ public:
     virtual bool DoesSupportWorldType(EWorldType::Type Type) const override;
     virtual void OnWorldBeginPlay(UWorld& World) override;
     virtual void OnWorldEndPlay(UWorld& World) override;
+    bool IsDrawn(const FMythicEntityPresentationInstance& Instance) const {
+        return Visible.Contains(Instance) || Stationary.Contains(Instance);
+    }
     FMassEntityHandle FindVisual(const FMythicEntityPresentationInstance& Instance) const { return Visible.FindRef(Instance); }
     void OnBodyAppearanceReady(AMythicNPCCharacter& Body, UMythicAppearanceRenderer& Renderer);
     void QueueReplicatedBrace(const FMythicMassHumanoidSample& Sample);
@@ -147,6 +151,19 @@ private:
         FMassEntityHandle Agent;
         bool IsEngaged() const;
     };
+    struct FStationaryResource {
+        TSharedPtr<FStreamableHandle> Load;
+        FStaticMeshInstanceVisualizationDescHandle Mesh;
+    };
+    struct FStationaryInstance {
+        FMassEntityHandle Agent;
+        FStaticMeshInstanceVisualizationDescHandle Mesh;
+    };
+    TMap<FName, FStationaryResource> StationaryResources;
+    TMap<FMythicEntityPresentationInstance, FStationaryInstance> Stationary;
+    bool ShowStationary(const FCandidate& Candidate, int32& Loads, int32& Batches);
+    void WithdrawStationary();
+
     TMap<FMythicEntityPresentationInstance, FCandidate> Candidates;
     TMap<FMythicEntityPresentationInstance, const FMythicMassHumanoidSample*> Replacements;
     TArray<FCandidate*> Sorted;

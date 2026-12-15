@@ -1,0 +1,100 @@
+#include "World/Entity/MythicEntityPresentationView.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
+
+#include "Engine/World.h"
+#include "Mass/MythicMassHumanoids.h"
+#include "Mass/MythicMassWildlife.h"
+#include "Replication/MythicNpcReplication.h"
+#include "World/Entity/MythicEntityPresentationTags.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
+
+FMythicEntityPresentationView::FMythicEntityPresentationView(UWorld* InWorld, FMythicEntityPresentationInstance Instance,
+    UMythicEntityPresentationComponent* KnownComponent) : World(InWorld) {
+    if (!World || !Instance.IsValid()) return;
+    if (KnownComponent) {
+        if (::IsValid(KnownComponent) && KnownComponent->RepresentsInstance(Instance)) Component = KnownComponent;
+        return;
+    }
+    if (const auto* Registry = World->GetSubsystem<UMythicEntityPresentationRegistry>()) {
+        Component = Registry->ResolvePresentationComponent(Instance);
+        if (Component) return;
+    }
+    const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    if (!Views) return;
+    Npc = Views->Find(Views->Resolve(Instance));
+    if (Npc && Npc->Frame.Motion.bEngaged) {
+        auto& Fact = Behavior.Emplace();
+        Fact.Subject = Instance.Handle;
+        Fact.EmbodimentGeneration = Instance.EmbodimentGeneration;
+        Fact.FactSlotTag = MythicEntityPresentationTags::ObservableSlotBehavior;
+        Fact.ValueTag = MythicEntityPresentationTags::ObservableBehaviorFighting;
+        Fact.Revision = 1;
+    }
+}
+
+bool FMythicEntityPresentationView::IsVisible() const {
+    if (Component) return ::IsValid(Component->GetOwner()) && !Component->GetOwner()->IsHidden();
+    if (!Npc) return false;
+    if (Npc->Frame.IsCreature()) {
+        const auto* Animals = World->GetSubsystem<UMythicMassWildlifeSubsystem>();
+        return Animals && Animals->IsDrawn(Npc->Frame.Instance);
+    }
+    const auto* People = World->GetSubsystem<UMythicMassHumanoidSubsystem>();
+    return People && People->IsDrawn(Npc->Frame.Instance);
+}
+
+AActor* FMythicEntityPresentationView::GetOwner() const {
+    return Component ? Component->GetOwner() : nullptr;
+}
+
+FMythicEntityPresentationInstance FMythicEntityPresentationView::GetPresentationInstance() const {
+    if (Component) return Component->GetPresentationInstance();
+    return Npc ? Npc->Frame.Instance : FMythicEntityPresentationInstance{};
+}
+
+FVector FMythicEntityPresentationView::GetPresentationAnchorWorldLocation() const {
+    if (Component) return Component->GetPresentationAnchorWorldLocation();
+    return Npc ? Npc->Sample(World->GetTimeSeconds()).GetLocation() + FVector::UpVector * Npc->Frame.AnchorHeight : FVector::ZeroVector;
+}
+
+FMythicPublicIdentitySnapshot FMythicEntityPresentationView::GetPublicIdentitySnapshot() const {
+    if (Component) return Component->GetPublicIdentitySnapshot();
+    FMythicPublicIdentitySnapshot Identity;
+    if (Npc) {
+        using namespace MythicEntityPresentationTags;
+        Identity.Instance = Npc->Frame.Instance;
+        Identity.bActive = true;
+        Identity.PublicIdentityDefinitionId = Npc->Frame.Cover();
+        Identity.PublicKindTag = Npc->Frame.bStationaryMesh ? EntityKindConstruct :
+            Npc->Frame.IsCreature() ? EntityKindCreature : EntityKindHumanoid;
+    }
+    return Identity;
+}
+
+FMythicPublicVitalitySnapshot FMythicEntityPresentationView::GetPublicVitalitySnapshot() const {
+    if (Component) return Component->GetPublicVitalitySnapshot();
+    FMythicPublicVitalitySnapshot State;
+    if (Npc) {
+        State.Instance = Npc->Frame.Instance;
+        State.Revision = Npc->VitalityRevision;
+        State.HealthFractionQuantized = Npc->Frame.Vitality;
+        State.bValid = true;
+    }
+    return State;
+}
+
+float FMythicEntityPresentationView::GetPublicHealthFraction() const {
+    if (Component) return Component->GetPublicHealthFraction();
+    return Npc ? UMythicEntityPresentationComponent::DequantizePublicHealthFraction(Npc->Frame.Vitality) : 0.f;
+}
+
+TConstArrayView<FMythicObservableFactItem> FMythicEntityPresentationView::GetObservableFactsView() const {
+    if (Component) return Component->GetObservableFactsView();
+    if (Behavior) return MakeArrayView(&Behavior.GetValue(), 1);
+    return {};
+}
+
+TConstArrayView<FMythicPublicStatusPresentationItem> FMythicEntityPresentationView::GetPublicStatusesView() const {
+    if (Component) return Component->GetPublicStatusesView();
+    return {};
+}

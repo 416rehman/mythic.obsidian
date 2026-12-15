@@ -285,6 +285,10 @@ void UMythicLifeComponent::HandleDeathEvent(const FGameplayEventData *Payload) {
     if (AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
         return;
     }
+    if (IsPracticeTarget()) {
+        ServerSetHealthFraction(1.f);
+        return;
+    }
     // Second gate for a listener that claimed the death on GAS.Event.Death rather than PreDeath.
     if (LifeSet && const_cast<UMythicAttributeSet_Life *>(LifeSet.Get())->ConsumeDeathHandled()) {
         return;
@@ -309,8 +313,10 @@ bool UMythicLifeComponent::IsOwnerRevivablePlayer() const {
     return OwnerPawn && OwnerPawn->IsPlayerControlled();
 }
 
-void UMythicLifeComponent::BindEntityIdentity(const FMythicEntityId &InEntityId, FMassEntityHandle InMassEntity, bool bInRevivable) {
+void UMythicLifeComponent::BindEntityIdentity(const FMythicEntityId &InEntityId, FMassEntityHandle InMassEntity,
+                                              bool bInRevivable, bool bInPracticeTarget) {
     BoundEntityId = InEntityId;
+    bPracticeTarget = bInPracticeTarget;
     if (InMassEntity.IsSet()) {
         BoundMassEntity = InMassEntity;
     }
@@ -322,6 +328,7 @@ void UMythicLifeComponent::ClearEntityBinding() {
     check(!IsInitialized());
     BoundEntityId.Reset();
     BoundMassEntity = {};
+    bPracticeTarget = false;
     LifeState = {};
     DownedKillerActor = nullptr;
     ResetKillContextCapture();
