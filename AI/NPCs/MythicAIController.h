@@ -83,7 +83,6 @@ public:
     void CopyAIDebugState(FMythicAIDebugState &Out) const;
 
     virtual void ForceEngageTarget(AActor *Target);
-    void EndEncounterCombat();
 
     void SetCompanionFollow(bool bActive, const FString &LeaderKey);
 
@@ -106,7 +105,6 @@ protected:
     // Current hostile target selected from perception (server-only; AI controllers don't replicate).
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Mythic AI|Combat")
     TObjectPtr<AActor> CurrentHostileTarget;
-    bool bEncounterCombatEnded = false;
 
     TMap<TWeakObjectPtr<AActor>, float> ThreatTable;
 

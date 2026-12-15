@@ -270,7 +270,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
 
         auto EvaluateEntity = [&](const FMassEntityHandle Entity, FMythicSignificanceFragment &Sig,
             const FMythicIdentityFragment &Identity, const FMythicCreatureFragment *Creature,
-            bool bChunkIsCreature, bool bDebugPed, bool bBodyRequested, bool bDespawnRequested,
+            bool bChunkIsCreature, bool bDebugPed, bool bAgentOnly, bool bBodyRequested, bool bDespawnRequested,
             TArray<FPromotion> &OutPromotions, TArray<FDemotionCandidate> &OutDemotions,
             FMythicWatchedDecision *Decision) {
             const FEmbodiedDecisionSnapshot *BodySnap = EmbodiedSnapshot.Find(Entity);
@@ -293,7 +293,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                     return;
                 }
             }
-            const bool bBodyDemand = bHasBodyClass && (!bDebugPed || Identity.bHasSpawnOverride)
+            const bool bBodyDemand = !bAgentOnly && bHasBodyClass && (!bDebugPed || Identity.bHasSpawnOverride)
                 && (bSpatialDemand || QualifiesForPromotion(Sig.Score, SigPolicy.Tier2PromotionThreshold, 0.0f));
             const float Score = bSpatialDemand ? 1.0f : Sig.Score;
             const bool bMayHydrate = Sig.Tier == EMythicSignificanceTier::Tier0_Ambient
@@ -365,6 +365,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
                 const bool bChunkIsCreature = ChunkContext.DoesArchetypeHaveTag<FMythicCreatureTag>();
                 const bool bDebugPed = ChunkContext.DoesArchetypeHaveTag<FMythicDebugPedTag>();
+                const bool bAgentOnly = ChunkContext.DoesArchetypeHaveTag<FMythicEncounterEntityTag>();
                 const bool bBodyRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>();
                 const bool bDespawnRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
                 const auto Identities = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
@@ -374,7 +375,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 for (int32 i = 0; i < NumEntities; ++i) {
                     const FMythicCreatureFragment *Creature = Creatures.IsValidIndex(i) ? &Creatures[i] : nullptr;
                     EvaluateEntity(ChunkContext.GetEntity(i), SignificanceView[i], Identities[i], Creature,
-                        bChunkIsCreature, bDebugPed, bBodyRequested, bDespawnRequested, LocalPromotions, LocalDemotions, nullptr);
+                        bChunkIsCreature, bDebugPed, bAgentOnly, bBodyRequested, bDespawnRequested, LocalPromotions, LocalDemotions, nullptr);
                 }
                 if (!LocalPromotions.IsEmpty() || !LocalDemotions.IsEmpty()) {
                     FChunkDecisionBatch ChunkBatch{MoveTemp(LocalPromotions), MoveTemp(LocalDemotions)};
@@ -394,6 +395,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
                 const bool bChunkIsCreature = ChunkContext.DoesArchetypeHaveTag<FMythicCreatureTag>();
                 const bool bDebugPed = ChunkContext.DoesArchetypeHaveTag<FMythicDebugPedTag>();
+                const bool bAgentOnly = ChunkContext.DoesArchetypeHaveTag<FMythicEncounterEntityTag>();
                 const bool bBodyRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>();
                 const bool bDespawnRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
                 const auto Identities = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
@@ -404,7 +406,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                         FMythicWatchedDecision::ESystem::Significance, Sig, TEXT("Evaluated tier and body demand"));
                     const FMythicCreatureFragment *Creature = Creatures.IsValidIndex(i) ? &Creatures[i] : nullptr;
                     EvaluateEntity(ChunkContext.GetEntity(i), Sig, Identities[i], Creature,
-                        bChunkIsCreature, bDebugPed, bBodyRequested, bDespawnRequested, Promotions, DemotionCandidates, &Decision);
+                        bChunkIsCreature, bDebugPed, bAgentOnly, bBodyRequested, bDespawnRequested, Promotions, DemotionCandidates, &Decision);
                 }
             });
         }

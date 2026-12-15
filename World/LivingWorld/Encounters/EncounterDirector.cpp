@@ -1,24 +1,27 @@
 
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
+#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/NPCs/NPCDefinition.h"
+#include "Mass/MythicNpcAgent.h"
+#include "MassCommonFragments.h"
+#include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicIdentitySettings.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "World/LivingWorld/Social/SocialGraph.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "AI/NPCs/MythicAIController.h"
-#include "Components/CapsuleComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
+#include "MassMovementFragments.h"
 #include "MassEntitySubsystem.h"
-#include "MassCommandBuffer.h"
-#include "MassCommands.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "GAS/Executions/MythicCombatRoll.h"
@@ -39,6 +42,13 @@
 #include "TimerManager.h"
 
 DEFINE_LOG_CATEGORY(LogMythEncounter);
+
+namespace {
+FMythicEntityId PursuedPlayer(const APawn* Pawn) {
+    const auto* Identity = IsValid(Pawn) ? Pawn->FindComponentByClass<UMythicEntityPresentationComponent>() : nullptr;
+    return Identity ? Identity->GetAuthorityEntityId() : FMythicEntityId{};
+}
+}
 
 void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
     Super::OnWorldBeginPlay(InWorld);
@@ -91,7 +101,7 @@ void UMythicEncounterDirector::Deinitialize() {
 
 bool UMythicEncounterDirector::HasEncounterInCell(const FMythicCellCoord &Cell) const {
     for (const FMythicActiveEncounter &E : ActiveEncounters) {
-        if (E.Cell == Cell && E.State == EMythicEncounterState::Active) {
+        if (!E.Dispatch.IsValid() && E.Cell == Cell && E.State == EMythicEncounterState::Active) {
             return true;
         }
     }
@@ -101,9 +111,7 @@ bool UMythicEncounterDirector::HasEncounterInCell(const FMythicCellCoord &Cell) 
 bool UMythicEncounterDirector::ForceCompleteEncounter(uint32 EncounterId) {
     for (int32 i = 0; i < ActiveEncounters.Num(); ++i) {
         if (ActiveEncounters[i].EncounterId == EncounterId) {
-            ActiveEncounters[i].State = EMythicEncounterState::Completed;
-            EmitEncounterCompletedEvent(ActiveEncounters[i], false);
-            CleanupEncounter(i);
+            FinishEncounter(i, false);
             return true;
         }
     }
@@ -158,7 +166,8 @@ void UMythicEncounterDirector::EvaluationTick() {
             continue;
         }
 
-        if (!MythicCombat::RollSucceeds(SpawnProbability, FMath::FRand())) {
+        const uint32 Draw = HashCombine(GetTypeHash(SpawnCell), HashCombine(GetTypeHash(WorldTime), GetTypeHash(Template.DrawOrder)));
+        if (!MythicCombat::RollSucceeds(SpawnProbability, FRandomStream(Draw).GetFraction())) {
             continue;
         }
 
@@ -368,7 +377,7 @@ bool UMythicEncounterDirector::SpawnEncounter(
     Request.Role = Template.Role;
     auto& Manager = Mass->GetMutableEntityManager();
     if (Species) {
-        Request.Purpose = EMythicPedPurpose::Ecology;
+        Request.Purpose = EMythicPedPurpose::Encounter;
         Request.Species = Species->SpeciesTag;
         TArray<FMythicCreaturePedData> Peds;
         Peds.Reserve(NewEncounter.EntityCount);
@@ -422,42 +431,238 @@ bool UMythicEncounterDirector::SpawnEncounter(
     return true;
 }
 
+int32 UMythicEncounterDirector::CountPursuers(FGameplayTag Type, const APawn* Target) const {
+    const auto Player = PursuedPlayer(Target);
+    const auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    if (!Mass || !Type.IsValid() || (Target && !Player.IsValid())) return 0;
+    const auto& Manager = Mass->GetEntityManager();
+    int32 Count = 0;
+    for (const auto& Encounter : ActiveEncounters) {
+        if (Encounter.Dispatch != Type || Encounter.State != EMythicEncounterState::Active || (Target && Encounter.Target != Player)) continue;
+        for (const auto Entity : Encounter.SpawnedEntities) {
+            if (Manager.IsEntityActive(Entity) && !Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) ++Count;
+        }
+    }
+    return Count;
+}
+
+FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicEncounterRequest& Request) {
+    UWorld* World = GetWorld();
+    if (!World || World->bIsTearingDown || World->IsNetMode(NM_Client) || !LivingWorld || !LivingWorld->IsSystemActive()
+        || !TerritoryGrid || ActiveEncounters.Num() >= MaxActiveEncounters || !Request.Type.IsValid()
+        || Request.Count <= 0 || Request.Count > MythicPedFactory::MaxPedsPerRequest || Request.Center.ContainsNaN()
+        || !(Request.MinDistance >= 0.f && Request.MinDistance <= Request.MaxDistance) || !FMath::IsFinite(Request.MaxDistance)) return {};
+    auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    if (!Views || !Mass || Mass->GetEntityManager().RequiresDeferredCommands()) return {};
+    auto& Manager = Mass->GetMutableEntityManager();
+    const auto& Policy = UMythicDirectorSettings::Get();
+    const auto* Kind = LivingWorld->FindCreatureSpecies(Request.Type);
+    const auto* Profile = Kind ? LivingWorld->FindCreatureEmbodimentClass(Kind->SpeciesId) : LivingWorld->GetRoleBodyClass();
+    const auto& Roles = LivingWorld->GetRoleCatalog();
+    const auto Named = Roles.FindCandidates(Request.Type);
+    if (!Profile || (!Kind && Named.IsEmpty()) || (Kind && Kind->Habitat != EMythicCreatureHabitat::Wild)) return {};
+
+    FMythicActiveEncounter Encounter;
+    Encounter.Target = PursuedPlayer(Request.Target);
+    if (Request.Target && (!Encounter.Target.IsValid() || Request.Target->GetWorld() != World)) return {};
+    Encounter.Dispatch = Request.Type;
+    Encounter.State = EMythicEncounterState::Active;
+    Encounter.Cell = TerritoryGrid->WorldToCell(Request.Center);
+    Encounter.ActivationTime = UMythicClockSubsystem::Now(*World);
+    Encounter.MaxDurationSeconds = Kind ? Policy.ApexHunts.OfferLifetimeSeconds : Policy.DispatchLifetime;
+    if (!(Encounter.MaxDurationSeconds > 0.f) || !TerritoryGrid->IsValidCoord(Encounter.Cell)) return {};
+
+    const auto Seed = HashCombine(GetTypeHash(Encounter.Cell), HashCombine(NextEncounterId, GetTypeHash(Encounter.Target)));
+    FRandomStream Stream(Request.Seed.Get(static_cast<int32>(Seed)));
+    FMythicPedSpawnRequest Spawn;
+    Spawn.Purpose = EMythicPedPurpose::Dispatch;
+    if (Kind) {
+        Spawn.Species = Kind->SpeciesTag;
+    } else {
+        const auto* Definition = Named[Stream.RandHelper(Named.Num())];
+        Spawn.Role = Definition->Role;
+        Spawn.Faction = Definition->Faction;
+        const auto* Role = Roles.Find(Spawn.Role);
+        if (!Role || (Request.Target && !Role->CanFight())) return {};
+    }
+
+    FMythicPlacementParams Placement;
+    MythicPlacement::SetCapsuleDimensions(Profile, Placement);
+    if (Request.Target) Placement.ReachableGoal = Request.Center;
+    if (Request.Scatter && (!FMath::IsFinite(*Request.Scatter) || *Request.Scatter < 0.f)) return {};
+    if (Request.Scatter) Placement.ScatterRadius = *Request.Scatter;
+    const double Lift = Placement.CapsuleHalfHeight + UMythicIdentitySettings::Get().GroundClearance;
+    TArray<FMythicHumanoidPedData, TInlineAllocator<MythicPedFactory::MaxPedsPerRequest>> People;
+    TArray<FMythicCreaturePedData, TInlineAllocator<MythicPedFactory::MaxPedsPerRequest>> Others;
+    TArray<FVector, TInlineAllocator<MythicPedFactory::MaxPedsPerRequest>> Positions;
+    MythicPedFactory::FRoleBatch Draw;
+    for (int32 Index = 0; Index < Request.Count; ++Index) {
+        const float Angle = Stream.FRandRange(0.f, UE_TWO_PI);
+        const float Radius = Stream.FRandRange(Request.MinDistance, Request.MaxDistance);
+        Placement.IdentitySeed = Stream.GetUnsignedInt();
+        Placement.CellCenterXY = Request.Center + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * Radius;
+        FTransform Site;
+        if (!MythicPlacement::FindValidSpawn(World, Placement, Site)) continue;
+        Spawn.Location = Site.GetLocation() - FVector::UpVector * Lift;
+        if (Positions.ContainsByPredicate([&](const FVector& Other) {
+                return FVector::DistSquaredXY(Other, Spawn.Location) < FMath::Square(2.f * Placement.CapsuleRadius);
+            })) continue;
+        Spawn.Cell = TerritoryGrid->WorldToCell(Spawn.Location);
+        Spawn.Seed = static_cast<int32>(Placement.IdentitySeed);
+        if (Kind) {
+            FMythicCreaturePedData Ped;
+            if (!MythicPedFactory::PrepareSpawn(*LivingWorld, Spawn, Ped)) continue;
+            Others.Add(MoveTemp(Ped));
+        } else {
+            if ((!Draw.Owner || Draw.Cell != Spawn.Cell) && !MythicPedFactory::Resolve(*LivingWorld, Spawn, Draw)) continue;
+            FMythicHumanoidPedData Ped;
+            if (!MythicPedFactory::PrepareSpawn(*LivingWorld, Spawn, Draw, Ped)) continue;
+            People.Add(MoveTemp(Ped));
+        }
+        Positions.Add(Spawn.Location);
+    }
+    if (Positions.IsEmpty()) return {};
+    Encounter.OriginFaction = Draw.Faction;
+    Encounter.SpawnedEntities = Kind ? MythicPedFactory::CreateCreatureEntities(Manager, Others, EMythicPedProjection::Encounter)
+        : MythicPedFactory::CreateHumanoidEntities(Manager, People, EMythicPedProjection::Encounter);
+    Encounter.EntityCount = Encounter.SpawnedEntities.Num();
+    if (!Encounter.EntityCount) return {};
+
+    TArray<MythicPedFactory::FAgentSite, TInlineAllocator<MythicPedFactory::MaxPedsPerRequest>> Sites;
+    for (int32 i = 0; i < Encounter.EntityCount; ++i) Sites.Add({Encounter.SpawnedEntities[i], Positions[i]});
+    MythicPedFactory::ActivateAgents(Manager, *LivingWorld, Sites);
+    for (const auto& Site : Sites) {
+        auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Site.Entity);
+        if (Fight) {
+            Fight->Remember(Encounter.Target, Encounter.ActivationTime, true);
+            if (Request.Target) Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Site.Entity).TravelTo(Request.Center);
+            auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Site.Entity).GetMutableTransform();
+            Pose.SetRotation((Request.Center - Site.Position).GetSafeNormal2D().ToOrientationQuat());
+        }
+        if (!Fight || !Views->Find(Site.Entity)) {
+            MythicPedFactory::ReleaseAgents(Manager, Encounter.SpawnedEntities);
+            for (auto Entity : Encounter.SpawnedEntities) {
+                LivingWorld->TryRetireEntityIdentity(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId());
+                Manager.DestroyEntity(Entity);
+            }
+            return {};
+        }
+    }
+    Encounter.EncounterId = NextEncounterId++;
+    const FMythicEncounterResult Result{Encounter.EncounterId, Encounter.EntityCount, Sites[0].Entity, Sites[0].Position};
+    ActiveEncounters.Add(MoveTemp(Encounter));
+    return Result;
+}
+
 void UMythicEncounterDirector::UpdateActiveEncounters() {
-    const double WorldTime = UMythicClockSubsystem::Now(*GetWorld());
-
-    UMassEntitySubsystem *MassSubsystem = GetWorld() ? GetWorld()->GetSubsystem<UMassEntitySubsystem>() : nullptr;
-    for (int32 i = ActiveEncounters.Num() - 1; i >= 0; --i) {
-        FMythicActiveEncounter &Encounter = ActiveEncounters[i];
-        bool bDefeated = false;
-
-        if (Encounter.State == EMythicEncounterState::Active && MassSubsystem && !Encounter.SpawnedEntities.IsEmpty()) {
-            const FMassEntityManager &EntityManager = MassSubsystem->GetEntityManager();
-            bool bAllDown = true;
-            for (const FMassEntityHandle &Entity : Encounter.SpawnedEntities) {
-                if (!EntityManager.IsEntityValid(Entity)) {
-                    continue;
-                }
-                if (!EntityManager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) {
-                    bAllDown = false;
+    auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    if (!Mass || Mass->GetEntityManager().RequiresDeferredCommands()) return;
+    auto& Manager = Mass->GetMutableEntityManager();
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    const auto& Viewers = FMythicMassViewers::Read(*GetWorld());
+    for (int32 Index = ActiveEncounters.Num() - 1; Index >= 0; --Index) {
+        auto& Encounter = ActiveEncounters[Index];
+        if (Encounter.State == EMythicEncounterState::Completing) {
+            if (RetireMembers(Encounter)) ActiveEncounters.RemoveAtSwap(Index);
+            continue;
+        }
+        const bool bPursuit = Encounter.Target.IsValid();
+        bool bPresent = false;
+        if (bPursuit) {
+            for (const auto& Viewer : Viewers.All()) {
+                if (Viewer.bTracksBody && PursuedPlayer(Viewer.Pawn.Get()) == Encounter.Target) {
+                    bPresent = true;
                     break;
                 }
             }
-            if (bAllDown) {
-                Encounter.State = EMythicEncounterState::Completed;
-                bDefeated = true;
+        }
+
+        bool bDefeated = true;
+        bool bTracking = false;
+        for (const auto Entity : Encounter.SpawnedEntities) {
+            if (!Manager.IsEntityActive(Entity) || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
+            bDefeated = false;
+            if (!bPursuit || !bPresent) break;
+            auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entity);
+            if (!Fight) continue;
+            auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity);
+            const bool bContact = Fight->Opponent == Encounter.Target;
+            if (bContact) Agent.bTravel = false;
+            // Reaching the last reported position can take longer than combat memory.
+            if (bContact || (Agent.bTravel && !Manager.GetFragmentDataChecked<FMassVelocityFragment>(Entity).Value.IsNearlyZero())) {
+                Fight->Remember(Encounter.Target, Now, true);
+            }
+            bTracking |= Now < Fight->RememberUntil;
+        }
+        if (bDefeated || Encounter.HasTimedOut(Now) || (bPursuit && !bTracking)) FinishEncounter(Index, bDefeated);
+    }
+}
+
+void UMythicEncounterDirector::FinishEncounter(int32 Index, bool bDefeated) {
+    auto& Encounter = ActiveEncounters[Index];
+    if (Encounter.State != EMythicEncounterState::Active) return;
+    Encounter.State = EMythicEncounterState::Completing;
+    if (!Encounter.Dispatch.IsValid()) EmitEncounterCompletedEvent(Encounter, bDefeated);
+    if (RetireMembers(Encounter)) ActiveEncounters.RemoveAtSwap(Index);
+}
+
+bool UMythicEncounterDirector::RetireMembers(FMythicActiveEncounter& Encounter) {
+    UWorld* World = GetWorld();
+    auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    if (!Mass || Mass->GetEntityManager().RequiresDeferredCommands()) return false;
+    auto& Manager = Mass->GetMutableEntityManager();
+    auto* Brain = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    const double Now = UMythicClockSubsystem::Now(*World);
+    for (int32 Index = Encounter.SpawnedEntities.Num() - 1; Index >= 0; --Index) {
+        const auto Entity = Encounter.SpawnedEntities[Index];
+        if (Manager.IsEntityActive(Entity)) {
+            const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
+            if (!Manager.DoesEntityHaveElement<FMythicEncounterRetirementFragment>(Entity)) {
+                LivingWorld->CancelHuskRequest(Entity);
+                if (Brain) Brain->ReleaseStrike(Id);
+                if (auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity)) {
+                    Agent->bEngaged = Agent->bHold = false;
+                    Agent->TravelTo(Agent->Anchor);
+                }
+                Manager.AddFragmentToEntity(Entity, FMythicEncounterRetirementFragment::StaticStruct());
+            }
+            if (LivingWorld->HasHuskDemand(Entity) || (Views && Views->Lingers(Entity))) continue;
+
+            auto& Retirement = Manager.GetFragmentDataChecked<FMythicEncounterRetirementFragment>(Entity);
+            if (Retirement.NextObserverCheck > Now) continue;
+            const auto* Shape = Manager.GetFragmentDataPtr<FMythicCombatCapsuleFragment>(Entity);
+            const auto* Pose = Manager.GetFragmentDataPtr<FTransformFragment>(Entity);
+            if (Shape && Pose && Views && Views->Find(Entity) && MythicPlacement::IsObserved(World,
+                Pose->GetTransform().GetLocation() + FVector::UpVector * Shape->CenterHeightOffset, Shape->Radius, Shape->HalfHeight)) {
+                Retirement.NextObserverCheck = Now + UMythicPopulationSettings::Get().BodyVisibilityCheckInterval;
+                continue;
+            }
+
+            const auto Result = LivingWorld->TryRetireEntityIdentity(Id);
+            if (Result == EMythicEntityRetirementResult::RejectedInvalid) continue;
+            if (Result == EMythicEntityRetirementResult::RetainedByDurableReference) {
+                Manager.RemoveFragmentFromEntity(Entity, FMythicEncounterRetirementFragment::StaticStruct());
+                Manager.RemoveTagFromEntity(Entity, FMythicEncounterEntityTag::StaticStruct());
+                if (auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entity)) {
+                    Fight->Opponent.Reset();
+                    Fight->Focus.Reset();
+                    Fight->bOrdered = false;
+                    Fight->RememberUntil = 0.;
+                }
+            } else {
+                MythicPedFactory::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
+                if (auto* Graph = LivingWorld->GetSocialGraph()) {
+                    TArray<FMassEntityHandle> Neighbors;
+                    Graph->RemoveAllEdges(Entity, Neighbors);
+                }
+                Manager.DestroyEntity(Entity);
             }
         }
-
-        const bool bExpired = Encounter.State == EMythicEncounterState::Active && Encounter.HasTimedOut(WorldTime);
-        if (bExpired) {
-            Encounter.State = EMythicEncounterState::Completed;
-        }
-
-        if (Encounter.State == EMythicEncounterState::Completed) {
-            EmitEncounterCompletedEvent(Encounter, bDefeated);
-            CleanupEncounter(i, bExpired);
-        }
+        Encounter.SpawnedEntities.RemoveAtSwap(Index, EAllowShrinking::No);
     }
+    return Encounter.SpawnedEntities.IsEmpty();
 }
 
 void UMythicEncounterDirector::MaybeOfferClearObjectives() {
@@ -480,88 +685,6 @@ void UMythicEncounterDirector::MaybeOfferClearObjectives() {
             Tracker->ServerAddObjective(ClearObjective);
         }
     }
-}
-
-void UMythicEncounterDirector::CleanupEncounter(int32 Index, bool bConcealExpiredBodies) {
-    if (!ActiveEncounters.IsValidIndex(Index)) {
-        return;
-    }
-
-    FMythicActiveEncounter &Encounter = ActiveEncounters[Index];
-
-    if (Encounter.SpawnedEntities.Num() > 0) {
-        UWorld *World = GetWorld();
-        UMassEntitySubsystem *MassSubsystem = (World && !World->bIsTearingDown) ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
-        if (MassSubsystem) {
-            FMassEntityManager &EntityManager = MassSubsystem->GetMutableEntityManager();
-            UMythicPersistentNPCRegistry *IdentityRegistry =
-                LivingWorld ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
-            int32 DestroyedCount = 0;
-            int32 RetainedCount = 0;
-            int32 ConcealedRetirementCount = 0;
-            TSharedPtr<FMassCommandBuffer> Commands = MakeShared<FMassCommandBuffer>();
-            for (const FMassEntityHandle &Entity : Encounter.SpawnedEntities) {
-                if (EntityManager.IsEntityValid(Entity)) {
-                    AMythicNPCCharacter *Actor = LivingWorld ? LivingWorld->FindEmbodiedActor(Entity) : nullptr;
-                    const UCapsuleComponent *Capsule = Actor ? Actor->GetCapsuleComponent() : nullptr;
-                    if (bConcealExpiredBodies && Capsule && Actor->LifeComponent && !Actor->LifeComponent->IsDead()
-                        && MythicPlacement::IsObserved(World, Actor->GetActorLocation(), Capsule->GetScaledCapsuleRadius(),
-                            Capsule->GetScaledCapsuleHalfHeight(), Actor)) {
-                        if (AMythicAIController *Controller = Cast<AMythicAIController>(Actor->GetController())) {
-                            Controller->EndEncounterCombat();
-                        }
-                        Commands->AddFragment<FMythicEncounterRetirementFragment>(Entity);
-                        Commands->AddTag<FMythicActorDespawnRequestTag>(Entity);
-                        ++ConcealedRetirementCount;
-                        continue;
-                    }
-
-                    EMythicEntityRetirementResult Retirement =
-                        EMythicEntityRetirementResult::RejectedInvalid;
-                    if (LivingWorld && IdentityRegistry) {
-                        if (const FMythicIdentityFragment *Identity =
-                                EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity)) {
-                            Retirement = LivingWorld->TryRetireEntityIdentity(
-                                Identity->GetEntityId());
-                        }
-                    }
-
-                    if (Retirement
-                        == EMythicEntityRetirementResult::RetainedByDurableReference) {
-                        if (Actor && !LivingWorld->ReleaseEmbodiedActor(Entity, Actor)) {
-                            Commands->AddTag<FMythicActorDespawnRequestTag>(Entity);
-                        }
-                        Commands->RemoveTag<FMythicEncounterEntityTag>(Entity);
-                        ++RetainedCount;
-                        continue;
-                    }
-
-                    if (LivingWorld) {
-                        if (Actor) {
-                            Actor->Destroy();
-                        }
-                        LivingWorld->UnregisterEmbodiedActor(Entity);
-                    }
-                    EntityManager.DestroyEntity(Entity);
-                    ++DestroyedCount;
-                }
-            }
-            if (RetainedCount > 0 || ConcealedRetirementCount > 0) {
-                EntityManager.FlushCommands(Commands);
-            }
-            UE_LOG(LogMythEncounter, Log,
-                   TEXT("Encounter %d: destroyed %d, retained %d and deferred %d observed bodies out of %d MASS entities"),
-                   Encounter.EncounterId, DestroyedCount, RetainedCount, ConcealedRetirementCount,
-                   Encounter.SpawnedEntities.Num());
-        }
-    }
-
-    UE_LOG(LogMythEncounter, Log,
-           TEXT("Encounter %d completed/cleaned up: %s"),
-           Encounter.EncounterId,
-           *Encounter.TemplateTag.ToString());
-
-    ActiveEncounters.RemoveAtSwap(Index);
 }
 
 void UMythicEncounterDirector::EmitEncounterCompletedEvent(const FMythicActiveEncounter &Encounter, bool bDefeated) const {

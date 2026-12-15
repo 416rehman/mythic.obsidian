@@ -574,6 +574,9 @@ bool FindValidSpawn(UWorld* World, const FMythicPlacementParams& Params, FTransf
         return false;
     }
 
+    FNavLocation Goal;
+    if (Params.ReachableGoal && !TryProjectPlacementAnchor(*World, *Nav, Params, *Params.ReachableGoal, Goal)) return false;
+
     const int32 Attempts = FMath::Max(1, Params.RetryBudget);
     const float Scatter = FMath::Max(0.0f, Params.ScatterRadius);
     const float HalfHeight = FMath::Max(Params.CapsuleRadius, Params.CapsuleHalfHeight);
@@ -603,7 +606,9 @@ bool FindValidSpawn(UWorld* World, const FMythicPlacementParams& Params, FTransf
             *OutResult = Result;
         }
         if (Result == EMythicSpawnPlacementResult::Ready) {
-            if (bHasAnchor && Params.bRequireReachability && !IsReachable(*World, *Nav, Anchor, Site)) {
+            const bool bReachable = Params.ReachableGoal ? IsReachable(*World, *Nav, Site, Goal)
+                : !bHasAnchor || !Params.bRequireReachability || IsReachable(*World, *Nav, Anchor, Site);
+            if (!bReachable) {
                 if (OutResult) *OutResult = EMythicSpawnPlacementResult::NavigationUnavailable;
                 continue;
             }

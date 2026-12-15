@@ -5,10 +5,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/NPCs/MythicNPCManager.h"
 #include "AI/NPCs/NPCDefinition.h"
 #include "AssetRegistry/AssetRegistryModule.h"
-#include "Engine/GameInstance.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Settings/MythicDirectorSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 
@@ -28,8 +27,7 @@ bool FMythicRandomSpawnDefinitionIndexTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    UGameInstance *GI = NewObject<UGameInstance>(GetTransientPackage());
-    UMythicNPCManager *Manager = NewObject<UMythicNPCManager>(GI);
+    const auto& Roles = MythicPedFactory::GetRoles();
 
     // Every typed definition must be reachable through the index under its own exact tag.
     int32 Typed = 0;
@@ -40,7 +38,7 @@ bool FMythicRandomSpawnDefinitionIndexTest::RunTest(const FString &Parameters) {
             continue;
         }
         ++Typed;
-        if (Manager->CountDefinitionsForType(Def->NPCType) > 0) {
+        if (Roles.FindCandidates(Def->NPCType).Contains(Def)) {
             ++Reachable;
         }
     }
@@ -98,8 +96,7 @@ bool FMythicSpawnerConfigChainTest::RunTest(const FString &Parameters) {
     // playtest.
     const auto &Director = UMythicDirectorSettings::Get();
 
-    UGameInstance *GI = NewObject<UGameInstance>(GetTransientPackage());
-    UMythicNPCManager *Manager = NewObject<UMythicNPCManager>(GI);
+    const auto& Roles = MythicPedFactory::GetRoles();
 
     struct FSlot {
         const TCHAR *Name;
@@ -120,7 +117,7 @@ bool FMythicSpawnerConfigChainTest::RunTest(const FString &Parameters) {
             TestTrue(FString::Printf(TEXT("%s: enabled spawner has a content tag"), Slot.Name), Slot.Tag.IsValid());
         }
         if (Slot.Tag.IsValid()) {
-            const int32 Count = Manager->CountDefinitionsForType(Slot.Tag);
+            const int32 Count = Roles.FindCandidates(Slot.Tag).Num();
             TestTrue(FString::Printf(TEXT("%s: tag %s reaches at least one authored definition"), Slot.Name, *Slot.Tag.ToString()),
                      Count > 0);
             ++Live;

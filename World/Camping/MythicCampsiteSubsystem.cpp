@@ -15,16 +15,12 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "World/LivingWorld/Encounters/EncounterTemplate.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
-#include "AI/NPCs/MythicNPCManager.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/NPCs/MythicAIController.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
 #include "Replication/MythicMassViewers.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
@@ -454,8 +450,8 @@ void UMythicCampsiteSubsystem::ProcessDueEvents(double CurrentTime) {
 int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, int32 DangerTier) {
     const auto &Events = GetEventConfig();
     UWorld *World = GetWorld();
-    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
-    if (!World || !NPCManager || !Events.AmbushNPCType.IsValid()) {
+    auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
+    if (!Director || !Events.AmbushNPCType.IsValid()) {
         return 0;
     }
     APawn *TargetPawn = FMythicMassViewers::Read(*GetWorld()).NearestPawn(Camp.Center, Events.PlayerNearRadius);
@@ -473,36 +469,8 @@ int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, 
         FMath::Max(1, Events.AmbushBaseCount), static_cast<EMythicDangerTier>(FMath::Clamp(DangerTier, 0, 4)),
         FMath::Max(1, Events.AmbushMaxCount));
 
-    const float MinDist = FMath::Max(500.0f, Events.MinSpawnDistance);
-    const float MaxDist = FMath::Max(MinDist, Events.MaxSpawnDistance);
-    int32 Spawned = 0;
-    for (int32 i = 0; i < PackCount; ++i) {
-        const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
-        const float Dist = FMath::FRandRange(MinDist, MaxDist);
-
-        FMythicPlacementParams Params;
-        Params.CellCenterXY = Camp.Center + FVector(FMath::Cos(Angle) * Dist, FMath::Sin(Angle) * Dist, 0.0f);
-        Params.ScatterRadius = 400.0f;
-
-        FTransform SpawnXf;
-        if (!MythicPlacement::FindValidSpawn(World, Params, SpawnXf)) {
-            continue;
-        }
-        AMythicNPCCharacter *Ambusher =
-            NPCManager->SpawnRandomNPC(Events.AmbushNPCType, SpawnXf.GetLocation(), SpawnXf.GetRotation().Rotator());
-        if (!Ambusher) {
-            UE_LOG(Myth, Warning, TEXT("Campsite: SpawnRandomNPC failed for ambush type %s — check the NPC type data table (CONTENT)"),
-                   *Events.AmbushNPCType.ToString());
-            break;
-        }
-        if (UMythicCognitiveBrainComponent *Brain = Ambusher->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-            Brain->OnSignificantEvent(TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK, Brain->GetHomeCell());
-        }
-        if (AMythicAIController *AI = Cast<AMythicAIController>(Ambusher->GetController())) {
-            AI->ForceEngageTarget(TargetPawn);
-        }
-        ++Spawned;
-    }
+    const int32 Spawned = Director->RequestEncounter({Events.AmbushNPCType, Camp.Center, Events.MinSpawnDistance,
+        Events.MaxSpawnDistance, TargetPawn, PackCount}).Count;
     UE_LOG(Myth, Log, TEXT("Campsite: night ambush — %d/%d attacker(s) on the camp at %s (danger %d)"), Spawned,
            PackCount, *Camp.Center.ToCompactString(), DangerTier);
     return Spawned;
@@ -511,25 +479,12 @@ int32 UMythicCampsiteSubsystem::DispatchAmbush(const FMythicResolvedCamp &Camp, 
 bool UMythicCampsiteSubsystem::DispatchMerchant(const FMythicResolvedCamp &Camp) {
     const auto &Events = GetEventConfig();
     UWorld *World = GetWorld();
-    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
-    if (!World || !NPCManager || !Events.MerchantNPCType.IsValid()) {
+    auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
+    if (!Director || !Events.MerchantNPCType.IsValid()) {
         return false;
     }
-    const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
-    FMythicPlacementParams Params;
-    Params.CellCenterXY = Camp.Center + FVector(FMath::Cos(Angle) * 700.0f, FMath::Sin(Angle) * 700.0f, 0.0f);
-    Params.ScatterRadius = 250.0f;
-
-    FTransform SpawnXf;
-    if (!MythicPlacement::FindValidSpawn(World, Params, SpawnXf)) {
-        return false;
-    }
-    const FRotator FaceFire = (Camp.Center - SpawnXf.GetLocation()).Rotation();
-    AMythicNPCCharacter *Merchant =
-        NPCManager->SpawnRandomNPC(Events.MerchantNPCType, SpawnXf.GetLocation(), FRotator(0.0f, FaceFire.Yaw, 0.0f));
-    UE_LOG(Myth, Log, TEXT("Campsite: traveling merchant %s at camp %s"),
-           Merchant ? TEXT("arrived") : TEXT("found no valid arrival"), *Camp.Center.ToCompactString());
-    return Merchant != nullptr;
+    const float Distance = UMythicDirectorSettings::Get().MerchantArrivalDistance;
+    return Director->RequestEncounter({Events.MerchantNPCType, Camp.Center, Distance, Distance}).Count > 0;
 }
 
 void UMythicCampsiteSubsystem::SubmitCampChronicle(const FVector &NearLocation, bool bDispatched) const {

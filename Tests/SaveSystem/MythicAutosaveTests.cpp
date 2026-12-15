@@ -1,6 +1,5 @@
 #include "Misc/AutomationTest.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicNPCManager.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Player/MythicSessionPartySubsystem.h"
@@ -65,7 +64,6 @@ bool CheckWorldOwners(FAutomationTestBase &Test, UWorld &World, bool bExpected) 
     Check(World.GetSubsystem<UMythicEnvironmentSubsystem>(), TEXT("environment commands"));
     Check(World.GetSubsystem<UMythicDiggingSubsystem>(), TEXT("digging"));
     Check(World.GetSubsystem<UMythicLootManagerSubsystem>(), TEXT("loot"));
-    Check(World.GetSubsystem<UMythicNPCManager>(), TEXT("NPC manager"));
     Check(World.GetSubsystem<UMythicWorldSaveSubsystem>(), TEXT("streaming and startup"));
     Check(World.GetSubsystem<UMythicWorldStateSubsystem>(), TEXT("world flags"));
     Check(World.GetSubsystem<UMythicActionEventSubsystem>(), TEXT("witness reviews"));

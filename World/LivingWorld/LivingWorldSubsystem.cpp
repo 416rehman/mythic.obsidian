@@ -20,7 +20,6 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Replication/MythicMassViewers.h"
 #include "MassEntityView.h"
-#include "AI/NPCs/MythicNPCManager.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -1880,10 +1879,6 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
     ResetHusks();
     for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
         It->BeginLivingWorldRestore();
-    }
-    if (UMythicNPCManager *NPCManager =
-            UWorld::GetSubsystem<UMythicNPCManager>(GetWorld())) {
-        NPCManager->ResetForLivingWorldRestore();
     }
 
     TArray<TPair<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>>>

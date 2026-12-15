@@ -108,16 +108,17 @@ void CompileNamed(FRoleCatalog& Catalog, EAudit Audit, const TSet<FGameplayTag>&
     for (const auto Key : Missing) Catalog.Errors.Add(FString::Printf(TEXT("No named NPC defines %s."), *Key.ToString()));
 
     const auto& Director = UMythicDirectorSettings::Get();
-    auto CheckRequest = [&Catalog](FGameplayTag Key) {
-        if (Catalog.FindCandidates(Key).IsEmpty()) Catalog.Errors.Add(FString::Printf(
-            TEXT("No named NPC satisfies the Director request %s."), *Key.ToString()));
-    };
     for (const auto Key : {Director.BountyHunters.HunterNPCType, Director.Avengers.AvengerNPCType,
-            Director.CampEvents.AmbushNPCType, Director.CampEvents.MerchantNPCType, Director.FarmRaids.RaidNPCType}) {
-        CheckRequest(Key);
-    }
-    for (const auto& Hunt : Director.ApexHunts.Species) {
-        if (Hunt.ApexNPCType.IsValid()) CheckRequest(Hunt.ApexNPCType);
+            Director.CampEvents.AmbushNPCType, Director.FarmRaids.RaidNPCType, Director.CampEvents.MerchantNPCType}) {
+        const auto Candidates = Catalog.FindCandidates(Key);
+        if (Candidates.IsEmpty()) Catalog.Errors.Add(FString::Printf(TEXT("No named NPC satisfies %s."), *Key.ToString()));
+        for (const auto* Npc : Candidates) {
+            const auto* Role = Catalog.Find(Npc->Role);
+            const bool bMerchant = Key == Director.CampEvents.MerchantNPCType;
+            if (!Npc->Faction.IsValid() || !Role || (bMerchant ? Role->IsHostile() : !Role->CanFight())) {
+                Catalog.Errors.Add(FString::Printf(TEXT("%s needs a faction and a role suited to %s."), *Npc->GetPathName(), *Key.ToString()));
+            }
+        }
     }
     if (Audit == EAudit::LoadAssets && !Director.EncounterClearObjective.IsNull()) {
         const auto* Objective = Director.EncounterClearObjective.LoadSynchronous();
@@ -398,6 +399,14 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
     const auto& Rules = UMythicRelationsAndLawSettings::Get().KindRules;
     Catalog.RelationRules = Rules.Num();
     Catalog.References += Rules.Num() * 2;
+    for (const auto& Hunt : UMythicDirectorSettings::Get().ApexHunts.Species) {
+        if (!Hunt.Kind.IsValid()) continue;
+        const auto* Id = Catalog.SpeciesIds.Find(Hunt.Kind);
+        const auto* Target = Id ? Catalog.Species.FindRef(*Id) : nullptr;
+        if (!Target || Target->Habitat != EMythicCreatureHabitat::Wild || !Catalog.Presentation.Contains(*Id)) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Apex kind %s needs a wild population and a body."), *Hunt.Kind.ToString()));
+        }
+    }
     Catalog.KindRelations.Compile(Catalog.SpeciesIds, RoleKind, Rules, Catalog.Errors);
     const auto ById = [](const FMythicCreatureSpeciesRow& A, const FMythicCreatureSpeciesRow& B) {
         return A.SpeciesId < B.SpeciesId;

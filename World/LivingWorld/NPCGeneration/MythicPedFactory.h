@@ -17,7 +17,7 @@ enum class EMythicSettlementEconomy : uint8;
 
 enum class EMythicSpawnPointPurpose : uint8;
 enum class EMythicPedProjection : uint8 { Population, Debug, Encounter };
-enum class EMythicPedPurpose : uint8 { Ambient, Ecology, Resident, HostileCamp, Ambush, Encounter, Group, Patrol, Passerby, Traveler };
+enum class EMythicPedPurpose : uint8 { Ambient, Ecology, Resident, HostileCamp, Ambush, Encounter, Dispatch, Group, Patrol, Passerby, Traveler };
 
 struct FMythicPedSpawnRequest {
     FVector Location = FVector::ZeroVector;

@@ -10,7 +10,6 @@
 
 class UMythicLivingWorldSubsystem;
 class UObjectiveDefinition;
-class AMythicNPCCharacter;
 class AMythicPlayerController;
 
 UCLASS()
@@ -40,11 +39,8 @@ private:
 
     void HandleAvengerCheck();
     void ProcessDueDispatches(double Now);
-    void RefreshAvengerPursuit();
 
-    bool SpawnAvenger(const FString &PlayerKey, APawn *TargetPawn, int32 PlacementSeed);
-
-    int32 CountLiveAvengers(const FString &PlayerKey);
+    bool SpawnAvenger(APawn *TargetPawn, int32 PlacementSeed);
 
     UObjectiveDefinition *BuildAvengerObjective(const FText &VictimName);
 
@@ -54,14 +50,12 @@ private:
 
     TMap<FString, FPendingAvengerDispatch> PendingDispatches;
     TMap<FString, double> LastDispatchTime;
-    TMap<FString, TArray<TWeakObjectPtr<AMythicNPCCharacter>>> AvengersByPlayer;
 
     UPROPERTY()
     TObjectPtr<UMythicLivingWorldSubsystem> LivingWorld = nullptr;
 
     UPROPERTY()
     TArray<TObjectPtr<UObjectiveDefinition>> ActiveAvengerObjectives;
-
 
     uint64 CheckCadenceHandle = 0;
 

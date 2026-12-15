@@ -14,11 +14,7 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/LivingWorld/Spawn/MythicPlacement.h"
-#include "AI/NPCs/MythicNPCManager.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/NPCs/MythicAIController.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "Replication/MythicMassViewers.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
@@ -366,8 +362,8 @@ void UMythicRegionalPressureSubsystem::ProcessDueRaids(double CurrentTime) {
 bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &Raid) {
     const auto &RaidPolicy = UMythicDirectorSettings::Get().FarmRaids;
     UWorld *World = GetWorld();
-    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
-    if (!World || !NPCManager || !RaidPolicy.RaidNPCType.IsValid()) {
+    auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
+    if (!Director || !RaidPolicy.RaidNPCType.IsValid()) {
         return false;
     }
     APawn *TargetPawn = FMythicMassViewers::Read(*GetWorld()).NearestPawn(Raid.Center, RaidPolicy.PlayerNearRadius);
@@ -377,37 +373,8 @@ bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &
 
     const int32 PackCount = FMythicRegionalPressureRules::RaidPackCount(Raid.PressureAtTelegraph, RaidPolicy.FarmRaidThreshold,
                                                                         RaidPolicy.RaidBaseCount, RaidPolicy.RaidMaxCount);
-    const float MinDist = FMath::Max(500.0f, RaidPolicy.MinSpawnDistance);
-    const float MaxDist = FMath::Max(MinDist, RaidPolicy.MaxSpawnDistance);
-    int32 Spawned = 0;
-    for (int32 i = 0; i < PackCount; ++i) {
-        const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
-        const float Dist = FMath::FRandRange(MinDist, MaxDist);
-
-        FMythicPlacementParams Params;
-        Params.CellCenterXY = Raid.Center + FVector(FMath::Cos(Angle) * Dist, FMath::Sin(Angle) * Dist, 0.0f);
-        Params.ScatterRadius = 400.0f;
-
-        FTransform SpawnXf;
-        if (!MythicPlacement::FindValidSpawn(World, Params, SpawnXf)) {
-            continue;
-        }
-        AMythicNPCCharacter *Raider =
-            NPCManager->SpawnRandomNPC(RaidPolicy.RaidNPCType, SpawnXf.GetLocation(), SpawnXf.GetRotation().Rotator());
-        if (!Raider) {
-            UE_LOG(Myth, Warning, TEXT("RegionalPressure: SpawnRandomNPC failed for raid type %s — check the NPC type data table (CONTENT)"),
-                   *RaidPolicy.RaidNPCType.ToString());
-            break;
-        }
-        if (UMythicCognitiveBrainComponent *Brain = Raider->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-            Brain->OnSignificantEvent(TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK, Brain->GetHomeCell());
-        }
-        if (AMythicAIController *AI = Cast<AMythicAIController>(Raider->GetController())) {
-            AI->ForceEngageTarget(TargetPawn);
-        }
-        ++Spawned;
-    }
-
+    const int32 Spawned = Director->RequestEncounter({RaidPolicy.RaidNPCType, Raid.Center, RaidPolicy.MinSpawnDistance,
+        RaidPolicy.MaxSpawnDistance, TargetPawn, PackCount}).Count;
     if (Spawned == 0) {
         return false;
     }

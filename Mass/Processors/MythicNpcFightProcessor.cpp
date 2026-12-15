@@ -159,6 +159,7 @@ UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this) {
 void UMythicNpcFightProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
     Agents.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     Agents.AddTagRequirement<FMythicCognitiveTag>(EMassFragmentPresence::None);
+    Agents.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     Agents.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);

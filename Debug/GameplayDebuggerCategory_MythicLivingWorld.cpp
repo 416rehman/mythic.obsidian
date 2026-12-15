@@ -62,7 +62,6 @@
 #include "AI/Party/MythicPartyTypes.h"
 #include "AI/NPCs/MythicAIController.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/NPCs/MythicNPCManager.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "AI/NPCs/MythicSocialVerbs.h"
@@ -1848,12 +1847,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         Header += FString::Printf(TEXT("{white}Species:%s\n"), *SpeciesStr);
     }
 
-    if (const UMythicNPCManager *NpcMgr = UWorld::GetSubsystem<UMythicNPCManager>(OwnerPC->GetWorld())) {
-        Header += FString::Printf(
-            TEXT("{white}NPCs(mgr): active {yellow}%d{white} cached {grey}%d{white} families {grey}%d{white}/{grey}%d{white} pooled {grey}%d{white}\n"),
-            NpcMgr->GetActiveNPCCount(), NpcMgr->GetCachedNPCCount(),
-            NpcMgr->GetActiveFamilyCount(), NpcMgr->GetCachedFamilyCount(), NpcMgr->GetPooledNPCCount());
-    }
     if (const ULocalPlayer *LP = OwnerPC->GetLocalPlayer()) {
         if (const UMythicGameDirectorSubsystem *GD = LP->GetSubsystem<UMythicGameDirectorSubsystem>()) {
             Header += FString::Printf(TEXT("{white}World streaming: spawned {yellow}%d{white} levels cached {grey}%d{white}\n"),
@@ -2059,9 +2052,9 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 }
                 const int32 Si = FMath::Clamp(static_cast<int32>(Enc.State), 0, 4);
                 const FVector EncPos = GroundCell(Enc.Cell) + FVector(0.0f, 0.0f, 220.0f);
-                RememberMarker(EncPos, FString::Printf(TEXT("Encounter #%u | %s"), Enc.EncounterId, *Enc.TemplateTag.ToString()),
+                RememberMarker(EncPos, FString::Printf(TEXT("Encounter #%u | %s"), Enc.EncounterId, *Enc.GetType().ToString()),
                     FString::Printf(TEXT("Cell (%d, %d) | %d participants | faction %d"), Enc.Cell.X, Enc.Cell.Y, Enc.EntityCount, Enc.OriginFaction.Index));
-                AddWorldLabel(EncPos, EncStateColor[Si], FString::Printf(TEXT("ENC #%u %s x%d"), Enc.EncounterId, *Enc.TemplateTag.ToString(), Enc.EntityCount), true);
+                AddWorldLabel(EncPos, EncStateColor[Si], FString::Printf(TEXT("ENC #%u %s x%d"), Enc.EncounterId, *Enc.GetType().ToString(), Enc.EntityCount), true);
                 ++ShapesDrawn;
             }
         }
@@ -2562,7 +2555,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 const int32 Si = FMath::Clamp(static_cast<int32>(Enc.State), 0, 4);
                 const TCHAR *Tint = (Enc.State == EMythicEncounterState::Active) ? TEXT("{red}") : (Enc.State == EMythicEncounterState::Pending) ? TEXT("{grey}") : TEXT("{yellow}");
                 Detail += FString::Printf(TEXT("  #%u %s%s{white} (%s) @ (%d,%d) F%d ent {yellow}%d{white}\n"),
-                                          Enc.EncounterId, Tint, *Enc.TemplateTag.ToString(), EncStateName[Si],
+                                          Enc.EncounterId, Tint, *Enc.GetType().ToString(), EncStateName[Si],
                                           Enc.Cell.X, Enc.Cell.Y, Enc.OriginFaction.Index, Enc.EntityCount);
             }
             if (Encs.Num() == 0) {

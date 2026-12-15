@@ -5,6 +5,7 @@
 #include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
 #include "Mass/EntityHandle.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/MythicDanger.h"
@@ -143,6 +144,8 @@ struct FMythicActiveEncounter {
     uint32 EncounterId = 0;
 
     FGameplayTag TemplateTag;
+    FGameplayTag Dispatch;
+    FMythicEntityId Target;
 
     EMythicEncounterState State = EMythicEncounterState::Pending;
 
@@ -157,6 +160,8 @@ struct FMythicActiveEncounter {
     int32 EntityCount = 0;
 
     TArray<FMassEntityHandle> SpawnedEntities;
+
+    FGameplayTag GetType() const { return Dispatch.IsValid() ? Dispatch : TemplateTag; }
 
     bool HasTimedOut(double CurrentWorldTime) const {
         if (MaxDurationSeconds <= 0.0f) {

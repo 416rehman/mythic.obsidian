@@ -9,7 +9,6 @@
 
 class UMythicCampComponent;
 class UMythicLivingWorldSubsystem;
-class AMythicNPCCharacter;
 class APlayerState;
 
 struct FMythicResolvedCamp {

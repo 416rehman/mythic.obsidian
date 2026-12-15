@@ -166,6 +166,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
     SetAgentComposition(Manager, Entities, Definition, true);
 
     const double Now = UMythicClockSubsystem::Now(*World);
+    auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
     const auto& Decisions = UMythicDecisionSettings::Get();
     const auto& Schedule = Decisions.Schedule;
     const auto& Rules = MythicEncounter::GetTuning().Utility;
@@ -228,13 +229,18 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             Fight.Reach = Natural->GetStrikeReach() * Animation.Scale;
         } else {
             const auto* Role = Living.GetRoleCatalog().Find(Identity.GetRoleTag());
-            if (!Role || (!Role->IsMilitary() && !Role->IsHostile())) continue;
+            if (!Role || !Role->CanFight()) continue;
             Fight.bHostile = Role->IsHostile();
             Fight.Reach = Decisions.MeleeAttackRange;
         }
         Fight.bRanged = Attack->GetAssetTags().HasTag(Decisions.RangedReach);
         Fight.Awareness = FMath::Max(Rules.MinimumAwarenessRange, Profile->GetNPCDataRef().SightRadius);
         Fight.Pursuit = FMath::Max(Fight.Awareness, Profile->GetNPCDataRef().LoseSightRadius);
+    }
+    if (Views) {
+        for (const auto Entity : Entities) {
+            if (Manager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Entity)) Views->Publish(Manager, Living, Entity);
+        }
     }
 }
 

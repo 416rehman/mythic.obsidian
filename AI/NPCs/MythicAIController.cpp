@@ -100,7 +100,6 @@ void AMythicAIController::SanitizePerception(float &SightRadius, float &LoseSigh
 }
 
 void AMythicAIController::OnPossess(APawn *InPawn) {
-    bEncounterCombatEnded = false;
     Super::OnPossess(InPawn);
 
     if (ShouldRunIdleDispatch()) {
@@ -172,7 +171,7 @@ float AMythicAIController::ComputeThreatDelta(float Damage, float ThreatPerDamag
 }
 
 void AMythicAIController::OnTargetPerceptionUpdated(AActor *Actor, FAIStimulus Stimulus) {
-    if (!HasAuthority() || !IsValid(Actor) || bEncounterCombatEnded
+    if (!HasAuthority() || !IsValid(Actor)
         || (Stimulus.WasSuccessfullySensed() && IsDeadCombatant(Actor))) {
         return;
     }
@@ -253,7 +252,7 @@ void AMythicAIController::ForceEngageTarget(AActor *Target) {
 }
 
 void AMythicAIController::BeginHostileResponse(AActor *Target, bool bOrdered) {
-    if (!HasAuthority() || !IsValid(Target) || bEncounterCombatEnded) {
+    if (!HasAuthority() || !IsValid(Target)) {
         return;
     }
 
@@ -406,16 +405,6 @@ EMythicArmedResponse ChooseMythicArmedResponse(const FMythicEncounterAssessment 
         return EMythicArmedResponse::Watch;
     }
     return EMythicArmedResponse::Commit;
-}
-
-void AMythicAIController::EndEncounterCombat() {
-    if (!HasAuthority() || bEncounterCombatEnded) {
-        return;
-    }
-    bEncounterCombatEnded = true;
-    ReleaseHostileTarget();
-    UnbindThreatEvent();
-    ThreatTable.Reset();
 }
 
 void AMythicAIController::ReleasePlayerTarget(APawn &Player) {

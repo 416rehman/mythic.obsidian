@@ -28,6 +28,7 @@ struct FRole {
     bool bProtectedResident = false;
     TArray<FMythicResidentPossessionRule> Possessions;
 
+    bool CanFight() const { return IsMilitary() || IsHostile(); }
     bool IsMilitary() const { return Anchor == EMythicSpawnPointPurpose::Guard; }
     bool IsHostile() const { return Anchor == EMythicSpawnPointPurpose::Enemy; }
 };

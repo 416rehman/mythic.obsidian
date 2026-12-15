@@ -23,7 +23,6 @@ struct FMythicCondition;
 struct FMythicPublicIdentitySnapshot;
 struct FMythicResidentRecord;
 
-class UMythicNPCManager;
 class UMythicAttributeSet_Life;
 class UMythicAttributeSet_Defense;
 class UMythicAttributeSet_Offense;
@@ -551,7 +550,6 @@ public:
     virtual void OnReplicationStartedForIris(const FOnReplicationStartedParams& Params) override;
     void SyncIrisPoolExclusion() const;
 
-    friend class UMythicNPCManager;
     friend class AMythicDesignerSpawner;
     friend class UMythicLivingWorldSubsystem;
     friend struct FMythicDirectEntityPresentationTestAccess;

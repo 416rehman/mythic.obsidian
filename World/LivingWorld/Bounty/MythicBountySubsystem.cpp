@@ -7,7 +7,7 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
@@ -15,15 +15,11 @@
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDirectorSettings.h"
+#include "Replication/MythicMassViewers.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
-#include "AI/NPCs/MythicNPCManager.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/NPCs/MythicAIController.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AbilitySystemComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 
@@ -60,7 +56,6 @@ void UMythicBountySubsystem::Deinitialize() {
     UMythicClockSubsystem::CancelHandle(GetWorld(), CheckCadenceHandle);
     PendingDispatches.Reset();
     LastDispatchTime.Reset();
-    HuntersByPlayer.Reset();
     ActiveBountyObjectives.Reset();
     LivingWorld = nullptr;
     Super::Deinitialize();
@@ -72,17 +67,9 @@ bool UMythicBountySubsystem::IsAuthority() const {
 }
 
 int32 UMythicBountySubsystem::GetTrackedHunterCount() const {
-    int32 Count = 0;
-    for (const TPair<FString, TArray<TWeakObjectPtr<AMythicNPCCharacter>>> &Pair : HuntersByPlayer) {
-        for (const TWeakObjectPtr<AMythicNPCCharacter> &Hunter : Pair.Value) {
-            if (Hunter.IsValid()) {
-                ++Count;
-            }
-        }
-    }
-    return Count;
+    const auto* Director = GetWorld()->GetSubsystem<UMythicEncounterDirector>();
+    return Director ? Director->CountPursuers(UMythicDirectorSettings::Get().BountyHunters.HunterNPCType) : 0;
 }
-
 
 void UMythicBountySubsystem::HandleBountyCheck() {
     if (!IsAuthority()) {
@@ -94,10 +81,9 @@ void UMythicBountySubsystem::HandleBountyCheck() {
     }
     const double Now = UMythicClockSubsystem::Now(*World);
 
-    RefreshHunterPursuit();
     ProcessDueDispatches(Now);
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        AMythicPlayerController *PC = Cast<AMythicPlayerController>(It->Get());
+    for (const auto& Viewer : FMythicMassViewers::Read(*World).All()) {
+        auto* PC = Cast<AMythicPlayerController>(Viewer.Controller.Get());
         if (PC && PC->HasAuthority()) {
             EvaluatePlayer(PC, Now);
         }
@@ -179,7 +165,9 @@ void UMythicBountySubsystem::EvaluatePlayer(AMythicPlayerController *PC, double 
 
     const double *Last = LastDispatchTime.Find(PlayerKey);
     const double TimeSinceLast = Last ? (Now - *Last) : TNumericLimits<double>::Max();
-    const int32 LiveHunters = CountLiveHunters(PlayerKey);
+    const auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
+    if (!Director) return;
+    const int32 LiveHunters = Director->CountPursuers(Config.HunterNPCType, PC->GetPawn());
 
     if (!MythicBounty::ShouldDispatchHunters(Tier, TimeSinceLast, Config.CooldownSeconds, LiveHunters,
                                              Config.MaxSimultaneousHunters, FMath::FRand(), Config.SpawnChancePerCheck)) {
@@ -238,7 +226,7 @@ void UMythicBountySubsystem::ProcessDueDispatches(double Now) {
             continue;
         }
 
-        const int32 Spawned = SpawnHunters(Pair.Key, TargetPawn, Pair.Value.Tier);
+        const int32 Spawned = SpawnHunters(TargetPawn, Pair.Value.Tier);
         LastDispatchTime.Add(Pair.Key, Now);
         if (Spawned > 0) {
             if (AMythicPlayerController *PC = Cast<AMythicPlayerController>(TargetPawn->GetController())) {
@@ -264,114 +252,16 @@ void UMythicBountySubsystem::ProcessDueDispatches(double Now) {
     }
 }
 
-int32 UMythicBountySubsystem::SpawnHunters(const FString &PlayerKey, APawn *TargetPawn, int32 Tier) {
+int32 UMythicBountySubsystem::SpawnHunters(APawn *TargetPawn, int32 Tier) {
     const auto &Config = UMythicDirectorSettings::Get().BountyHunters;
-    UWorld *World = GetWorld();
-    if (!World || !IsValid(TargetPawn)) {
-        return 0;
-    }
-    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
-    if (!NPCManager || !Config.HunterNPCType.IsValid()) {
-        return 0;
-    }
-
-    const int32 PackCount =
-        MythicBounty::HunterCountForTier(Tier, Config.BaseHunters, Config.HuntersPerTier, Config.MaxSimultaneousHunters);
-    const int32 ToSpawn = FMath::Min(PackCount, Config.MaxSimultaneousHunters - CountLiveHunters(PlayerKey));
-    if (ToSpawn <= 0) {
-        return 0;
-    }
-
-    TArray<TWeakObjectPtr<AMythicNPCCharacter>> &Pack = HuntersByPlayer.FindOrAdd(PlayerKey);
-    const FVector TargetLoc = TargetPawn->GetActorLocation();
-    const float MinDist = FMath::Max(500.0f, Config.MinSpawnDistance);
-    const float MaxDist = FMath::Max(MinDist, Config.MaxSpawnDistance);
-    int32 Spawned = 0;
-
-    for (int32 i = 0; i < ToSpawn; ++i) {
-        const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
-        const float Dist = FMath::FRandRange(MinDist, MaxDist);
-
-        FMythicPlacementParams Params;
-        Params.CellCenterXY = TargetLoc + FVector(FMath::Cos(Angle) * Dist, FMath::Sin(Angle) * Dist, 0.0f);
-        Params.ScatterRadius = 400.0f;
-
-        FTransform SpawnXf;
-        if (!MythicPlacement::FindValidSpawn(World, Params, SpawnXf)) {
-            continue;
-        }
-
-        AMythicNPCCharacter *Hunter =
-            NPCManager->SpawnRandomNPC(Config.HunterNPCType, SpawnXf.GetLocation(), SpawnXf.GetRotation().Rotator());
-        if (!Hunter) {
-            UE_LOG(LogMythLivingWorld, Warning,
-                   TEXT("Bounty: SpawnRandomNPC failed for hunter type %s — check the NPC type data table (CONTENT)"),
-                   *Config.HunterNPCType.ToString());
-            break;
-        }
-
-        if (UMythicCognitiveBrainComponent *Brain = Hunter->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-            Brain->OnSignificantEvent(TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK, Brain->GetHomeCell());
-        }
-        if (AMythicAIController *AI = Cast<AMythicAIController>(Hunter->GetController())) {
-            AI->ForceEngageTarget(TargetPawn);
-        }
-
-        Pack.Add(Hunter);
-        ++Spawned;
-    }
-
-    return Spawned;
+    auto* Director = GetWorld()->GetSubsystem<UMythicEncounterDirector>();
+    if (!Director || !IsValid(TargetPawn)) return 0;
+    const int32 Pack = MythicBounty::HunterCountForTier(Tier, Config.BaseHunters, Config.HuntersPerTier, Config.MaxSimultaneousHunters);
+    const int32 Free = Config.MaxSimultaneousHunters - Director->CountPursuers(Config.HunterNPCType, TargetPawn);
+    if (Free <= 0) return 0;
+    return Director->RequestEncounter({Config.HunterNPCType, TargetPawn->GetActorLocation(), Config.MinSpawnDistance,
+        Config.MaxSpawnDistance, TargetPawn, FMath::Min(Pack, Free)}).Count;
 }
-
-
-void UMythicBountySubsystem::RefreshHunterPursuit() {
-    UWorld *World = GetWorld();
-    if (!World) {
-        return;
-    }
-    UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
-
-    for (TMap<FString, TArray<TWeakObjectPtr<AMythicNPCCharacter>>>::TIterator It = HuntersByPlayer.CreateIterator(); It; ++It) {
-        CountLiveHunters(It.Key());
-        if (It.Value().Num() == 0) {
-            It.RemoveCurrent();
-            continue;
-        }
-        APawn *Target = Registry ? Registry->GetPawnForKey(It.Key()) : nullptr;
-        if (!Target) {
-            continue;
-        }
-        for (const TWeakObjectPtr<AMythicNPCCharacter> &HunterPtr : It.Value()) {
-            if (AMythicNPCCharacter *Hunter = HunterPtr.Get()) {
-                if (AMythicAIController *AI = Cast<AMythicAIController>(Hunter->GetController())) {
-                    AI->ForceEngageTarget(Target);
-                }
-            }
-        }
-    }
-}
-
-int32 UMythicBountySubsystem::CountLiveHunters(const FString &PlayerKey) {
-    TArray<TWeakObjectPtr<AMythicNPCCharacter>> *Pack = HuntersByPlayer.Find(PlayerKey);
-    if (!Pack) {
-        return 0;
-    }
-    Pack->RemoveAll([](const TWeakObjectPtr<AMythicNPCCharacter> &Ptr) {
-        const AMythicNPCCharacter *Hunter = Ptr.Get();
-        if (!Hunter || Hunter->IsHidden()) {
-            return true;
-        }
-        if (const UAbilitySystemComponent *ASC = Hunter->GetAbilitySystemComponent()) {
-            if (ASC->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
-                return true;
-            }
-        }
-        return false;
-    });
-    return Pack->Num();
-}
-
 
 UObjectiveDefinition *UMythicBountySubsystem::BuildBountyObjective(int32 Tier, int32 HunterCount) {
     UObjectiveDefinition *Obj = NewObject<UObjectiveDefinition>(this, NAME_None, RF_Transient);

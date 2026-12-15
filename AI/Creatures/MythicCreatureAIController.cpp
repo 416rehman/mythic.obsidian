@@ -250,7 +250,7 @@ void AMythicCreatureAIController::HandlePerceivedActor(AActor &Actor, const FAIS
 
 void AMythicCreatureAIController::ForceEngageTarget(AActor *Target) {
     APawn *TargetPawn = GetTargetPawn(Target);
-    if (!HasAuthority() || bEncounterCombatEnded || TargetPawn == GetPawn() || !GetAvailableTargetPresentation(TargetPawn)) {
+    if (!HasAuthority() || TargetPawn == GetPawn() || !GetAvailableTargetPresentation(TargetPawn)) {
         return;
     }
     const FMythicEncounterUtilityTuning &Rules = MythicEncounter::GetTuning().Utility;
@@ -280,14 +280,6 @@ void AMythicCreatureAIController::EvaluateBehavior() {
 
     RefreshLiveCell();
     const double Now = GetWorld()->GetTimeSeconds();
-    if (bEncounterCombatEnded) {
-        if (Behavior != EMythicEncounterMode::Roam || GetMoveStatus() != EPathFollowingStatus::Moving) {
-            CommitBehavior(*Creature, EMythicEncounterMode::Idle, nullptr, 0.0f);
-            TryRoam(*Creature, Now);
-        }
-        return;
-    }
-
     const float StrikeTime = Creature->GetStrikePresentationTime();
     if (StrikeTime >= 0.0f && StrikeTime < Creature->GetStrikeLength()) {
         return;

@@ -36,7 +36,7 @@ bool CreateGeneratedIdentity(UMythicPersistentNPCRegistry& Registry, EMythicEnti
     Data.EntityId = Registry.AllocateEntityIdentity(Data.NameSeed, Provenance);
     if (!Data.EntityId.IsValid()) return false;
     Data.VisualArchetype = FMythicNPCGenerator::GenerateVisualArchetype(Data.NameSeed);
-    if (Provenance != EMythicEntityIdentityProvenance::CreatureEcology) {
+    if (!Data.KindTag.IsValid() || Data.KindTag == GetRoles().Kind) {
         Data.DemographicFlags = FMythicNPCGenerator::GenerateDemographicFlags(Data.NameSeed, bCivilianDemographics);
     }
     return true;
@@ -184,17 +184,18 @@ bool MythicPedFactory::Resolve(const UMythicLivingWorldSubsystem& Living, const 
     FMythicCreaturePedData& Out) {
     Out = {};
     if (Request.Count != 1 || Request.Role.IsValid() || Request.Faction.IsValid() || Request.SourceFaction.IsValid() || !Request.Species.IsValid()
-        || (Request.Purpose != EMythicPedPurpose::Ambient && Request.Purpose != EMythicPedPurpose::Ecology)) return false;
+        || (Request.Purpose != EMythicPedPurpose::Ambient && Request.Purpose != EMythicPedPurpose::Ecology
+            && Request.Purpose != EMythicPedPurpose::Encounter && Request.Purpose != EMythicPedPurpose::Dispatch)) return false;
     const auto* Grid = Living.GetTerritoryGrid();
     const auto* Kind = Living.FindCreatureSpecies(Request.Species);
     if (!Kind || !Grid || !Grid->IsValidCoord(Request.Cell)) return false;
 
     const bool bDomestic = Kind->Habitat == EMythicCreatureHabitat::Domestic;
-    const bool bFixed = bDomestic || Request.Purpose == EMythicPedPurpose::Ambient;
+    const bool bFixed = bDomestic || Request.Purpose == EMythicPedPurpose::Ambient || Request.Purpose == EMythicPedPurpose::Dispatch;
     if (bFixed && Request.Location.ContainsNaN()) return false;
     if (!FMath::IsFinite(Request.LivestockRadius) || Request.LivestockRadius < 0.f
         || bDomestic != (Request.LivestockRadius > 0.f)) return false;
-    if (Request.Purpose == EMythicPedPurpose::Ambient && !Living.FindCreatureEmbodimentClass(Kind->SpeciesId)) return false;
+    if (bFixed && !Living.FindCreatureEmbodimentClass(Kind->SpeciesId)) return false;
 
     Out.Identity.Cell = Request.Cell;
     Out.Identity.bHasSpawnOverride = bFixed;
@@ -217,7 +218,8 @@ bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
     // A bad request must never consume a name serial or leave an unbound authority identity.
     auto* Registry = Living.GetPersistentNPCRegistry();
     if (!Registry || !Living.IsSystemActive() || !Resolve(Living, Request, Out)) return false;
-    return CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::CreatureEcology,
+    const bool bEncounter = Request.Purpose == EMythicPedPurpose::Dispatch || Request.Purpose == EMythicPedPurpose::Encounter;
+    return CreateGeneratedIdentity(*Registry, bEncounter ? EMythicEntityIdentityProvenance::Encounter : EMythicEntityIdentityProvenance::CreatureEcology,
         Out.Identity, false, SeedForPed(Request.Seed, 0)) && CommitOrigin(Living, Out.Identity);
 }
 
@@ -442,10 +444,12 @@ bool MythicPedFactory::Resolve(UMythicLivingWorldSubsystem& Living, const FMythi
         return false;
     }
     const bool bAmbient = Request.Purpose == EMythicPedPurpose::Ambient;
+    const bool bDispatch = Request.Purpose == EMythicPedPurpose::Dispatch;
+    if (bDispatch && (!Explicit || !Request.Faction.IsValid())) return false;
     FMythicSettlementData Settlement;
     const bool bInTown = Request.SettlementEconomy.IsSet() || (bAmbient && Living.CopySettlementAtCell(Request.Cell, Settlement));
     const bool bHostile = Request.Purpose == EMythicPedPurpose::HostileCamp || Request.Purpose == EMythicPedPurpose::Ambush
-        || (bAmbient && (Explicit ? Explicit->IsHostile() : Settlement.bIsHostileCamp));
+        || ((bAmbient || bDispatch) && (Explicit ? Explicit->IsHostile() : Settlement.bIsHostileCamp));
     const auto Anchor = bHostile ? EMythicSpawnPointPurpose::Enemy : Request.Purpose == EMythicPedPurpose::Encounter
         ? EMythicSpawnPointPurpose::Guard : EMythicSpawnPointPurpose::Any;
 
@@ -505,6 +509,10 @@ bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
         Out.Identity.SpawnOverridePos = Request.Location;
         Out.Identity.bHasSpawnOverride = true;
         break;
+    case EMythicPedPurpose::Dispatch:
+        Out.Identity.SpawnOverridePos = Request.Location;
+        Out.Identity.bHasSpawnOverride = true;
+        [[fallthrough]];
     case EMythicPedPurpose::Encounter:
     case EMythicPedPurpose::Ambush:
         Provenance = EMythicEntityIdentityProvenance::Encounter;

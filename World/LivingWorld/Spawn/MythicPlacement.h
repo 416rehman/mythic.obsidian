@@ -26,6 +26,7 @@ struct MYTHIC_API FMythicPlacementParams {
 
     uint32 IdentitySeed = 0;
     FVector CellCenterXY = FVector::ZeroVector;
+    TOptional<FVector> ReachableGoal;
     float ScatterRadius;
     FVector NavExtent;
     float CapsuleRadius;

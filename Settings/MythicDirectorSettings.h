@@ -95,6 +95,14 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters", meta = (ClampMin = "1", ClampMax = "20"))
     int32 MaxActiveEncounters = 10;
 
+    /** Pursuit or visit lifetime in world seconds, above zero. Longer keeps a party in play and occupies one encounter slot longer. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters", meta = (ClampMin = "1"))
+    float DispatchLifetime;
+
+    /** Distance from the fire in cm, above zero. Raise for a longer approach or lower to bring visiting merchants closer to camp. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters", meta = (ClampMin = "1"))
+    float MerchantArrivalDistance;
+
     /** Optional quest objective offered when a player clears an encounter. Clear to disable post-encounter objective prompts. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters")
     TSoftObjectPtr<UObjectiveDefinition> EncounterClearObjective;

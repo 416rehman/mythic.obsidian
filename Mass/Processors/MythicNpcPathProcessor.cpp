@@ -49,6 +49,7 @@ UMythicNpcPathProcessor::UMythicNpcPathProcessor() : Records(*this), Agents(*thi
 
 void UMythicNpcPathProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
     Records.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
+    Records.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     Records.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
     Records.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     Records.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);

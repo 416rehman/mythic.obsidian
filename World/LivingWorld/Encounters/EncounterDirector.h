@@ -13,6 +13,24 @@ class UMythicLivingWorldSubsystem;
 class UObjectiveDefinition;
 struct FMythicPartyReputation;
 
+struct FMythicEncounterRequest {
+    FGameplayTag Type;
+    FVector Center = FVector::ZeroVector;
+    float MinDistance = 0.f;
+    float MaxDistance = 0.f;
+    APawn* Target = nullptr;
+    int32 Count = 1;
+    TOptional<int32> Seed = {};
+    TOptional<float> Scatter = {};
+};
+
+struct FMythicEncounterResult {
+    uint32 EncounterId = 0;
+    int32 Count = 0;
+    FMassEntityHandle Lead;
+    FVector Location = FVector::ZeroVector;
+};
+
 UCLASS()
 class MYTHIC_API UMythicEncounterDirector : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
@@ -28,6 +46,8 @@ public:
 
     int32 GetMaxActiveEncounters() const { return MaxActiveEncounters; }
 
+    FMythicEncounterResult RequestEncounter(const FMythicEncounterRequest& Request);
+    int32 CountPursuers(FGameplayTag Type, const APawn* Target = nullptr) const;
     bool HasEncounterInCell(const FMythicCellCoord &Cell) const;
 
 
@@ -48,10 +68,10 @@ private:
     bool SpawnEncounter(const FMythicEncounterTemplate &Template, const FMythicCellCoord &Cell, FMythicFactionId Faction);
 
     void UpdateActiveEncounters();
+    void FinishEncounter(int32 Index, bool bDefeated);
+    bool RetireMembers(FMythicActiveEncounter& Encounter);
 
     void MaybeOfferClearObjectives();
-
-    void CleanupEncounter(int32 Index, bool bConcealExpiredBodies = false);
 
     void EmitEncounterCompletedEvent(const FMythicActiveEncounter &Encounter, bool bDefeated) const;
 

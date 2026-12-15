@@ -289,6 +289,8 @@ void AMythicLivingWorldReplicator::SyncProxies(UMythicLivingWorldSubsystem *Subs
         }
 
         for (const FMythicActiveEncounter &Enc : Active) {
+            // A private order must not reveal a concealed arrival to every player.
+            if (Enc.Dispatch.IsValid()) continue;
             FMythicEncounterProxyItem *Proxy = EncounterProxies.Items.FindByPredicate(
                 [&Enc](const FMythicEncounterProxyItem &P) { return P.EncounterId == Enc.EncounterId; });
             if (!Proxy) {

@@ -1715,7 +1715,7 @@ void UMythicCheatManager::MythLivingWorldEncounters() {
 
         UE_LOG(Myth, Warning, TEXT("  [%d] %s (%s) at (%d,%d) | Faction %d | Entities: %d"),
                E.EncounterId,
-               *E.TemplateTag.ToString(),
+               *E.GetType().ToString(),
                *StateName,
                E.Cell.X, E.Cell.Y,
                E.OriginFaction.Index,

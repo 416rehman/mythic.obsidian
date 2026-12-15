@@ -119,7 +119,7 @@ void UMythicActorSpawnProcessor::ConfigureQueries(const TSharedRef<FMassEntityMa
     DespawnRequests.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     DespawnRequests.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     DespawnRequests.AddRequirement<FMythicBodyReleaseFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
-    DespawnRequests.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+    DespawnRequests.AddTagRequirement<FMythicEncounterEntityTag>(EMassFragmentPresence::None);
     DespawnRequests.AddTagRequirement<FMythicActorDespawnRequestTag>(EMassFragmentPresence::Any);
     DespawnRequests.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::Any);
     // A visible body still consumes a slot until its owner finishes releasing it.
@@ -194,12 +194,11 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
     int32 RemainingCreatures = PopulationPolicy.Ecology.MaxCreatureSpawnsPerTick;
     for (const auto [Entity, bDead] : Despawns) {
         AMythicNPCCharacter* Actor = LivingWorld->FindEmbodiedActor(Entity);
-        auto* Retirement = EntityManager.GetFragmentDataPtr<FMythicEncounterRetirementFragment>(Entity);
         auto* Release = EntityManager.GetFragmentDataPtr<FMythicBodyReleaseFragment>(Entity);
         const auto* Identity = EntityManager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
-        if (Actor && !World->bIsTearingDown && !(Retirement && bDead)) {
+        if (Actor && !World->bIsTearingDown) {
             if (bDead && Release && Release->NextObserverCheck > Now) continue;
-            if (!bDead && Release && !Retirement) {
+            if (!bDead && Release) {
                 const auto& Sig = EntityManager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
                 const bool bNear = PopulationPolicy.Significance.bProximityForcesEmbodiment &&
                     Observers.NearestSquared(Actor->GetActorLocation(), PopulationPolicy.BodyRetentionMarginCells * Grid->GetCellSize()) < TNumericLimits<double>::Max();
@@ -218,17 +217,10 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 }
                 if (Action == EMythicBodyReleaseCheck::Wait) continue;
             }
-            if (Retirement && Retirement->NextObserverCheck > Now) {
-                continue;
-            }
             const UCapsuleComponent* Capsule = Actor->GetCapsuleComponent();
             if (Capsule && MythicPlacement::IsObserved(World, Actor->GetActorLocation(),
                     Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight(), Actor)) {
-                if (Retirement) {
-                    Retirement->NextObserverCheck = Now + PopulationPolicy.BodyVisibilityCheckInterval;
-                } else if (Release) {
-                    Release->NextObserverCheck = Now + PopulationPolicy.BodyVisibilityCheckInterval;
-                }
+                if (Release) Release->NextObserverCheck = Now + PopulationPolicy.BodyVisibilityCheckInterval;
                 continue;
             }
         }
@@ -251,21 +243,6 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             continue;
         }
 
-        if (Retirement) {
-            const EMythicEntityRetirementResult Result = Identity ? LivingWorld->TryRetireEntityIdentity(Identity->GetEntityId())
-                : EMythicEntityRetirementResult::RejectedInvalid;
-            if (Result != EMythicEntityRetirementResult::RetainedByDurableReference) {
-                if (Actor) {
-                    Actor->Destroy();
-                }
-                LivingWorld->UnregisterEmbodiedActor(Entity);
-                RetryAfter.Remove(Entity);
-                Context.Defer().DestroyEntity(Entity);
-                continue;
-            }
-            Context.Defer().RemoveTag<FMythicEncounterEntityTag>(Entity);
-            Context.Defer().RemoveFragment<FMythicEncounterRetirementFragment>(Entity);
-        }
         if (!ReleaseBody(Entity, Actor)) continue;
         Context.Defer().RemoveTag<FMythicActorDespawnRequestTag>(Entity);
         if (Release) Context.Defer().RemoveFragment<FMythicBodyReleaseFragment>(Entity);

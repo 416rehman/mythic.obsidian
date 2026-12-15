@@ -3,20 +3,22 @@
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDirectorSettings.h"
 
+#include "Mass/MythicMassSignals.h"
+#include "MassCommonFragments.h"
+#include "MassEntitySubsystem.h"
+#include "MassSignalSubsystem.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
 #include "Rewards/LootReward.h"
 #include "Rewards/ItemReward.h"
 #include "GAS/MythicTags_GAS.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "Replication/MythicMassViewers.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
 #include "World/LivingWorld/Pressure/MythicTags_Pressure.h"
-#include "World/LivingWorld/Spawn/MythicPlacement.h"
-#include "AI/NPCs/MythicNPCManager.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "World/Hunting/MythicSpoorTrail.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
@@ -41,6 +43,9 @@ void UMythicApexHuntSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     SpoorConfig = UMythicDirectorSettings::Get().Spoor;
     bEnabled = UMythicDirectorSettings::Get().bEnableApexHunts;
     if (bEnabled && Config.Species.Num() > 0) {
+        if (auto* Signals = InWorld.GetSubsystem<UMassSignalSubsystem>()) {
+            Signals->GetSignalDelegateByName(MythicMass::Died()).AddUObject(this, &ThisClass::HandleApexDeath);
+        }
         const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
         const double Interval = ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->ApexHuntCadenceId) : 0.0;
         if (ClockSettings) {
@@ -54,6 +59,9 @@ void UMythicApexHuntSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
 
 void UMythicApexHuntSubsystem::Deinitialize() {
     UMythicClockSubsystem::CancelHandle(GetWorld(), CheckCadenceHandle);
+    if (auto* Signals = GetWorld()->GetSubsystem<UMassSignalSubsystem>()) {
+        Signals->GetSignalDelegateByName(MythicMass::Died()).RemoveAll(this);
+    }
     ActiveOffers.Reset();
     ActiveObjectiveRoots.Reset();
     Super::Deinitialize();
@@ -81,12 +89,14 @@ void UMythicApexHuntSubsystem::HandleCheck() {
     if (!IsAuthority() || !bEnabled) {
         return;
     }
-    const double CurrentTime = Now();
-
+    const auto* Director = GetWorld()->GetSubsystem<UMythicEncounterDirector>();
+    if (!Director) return;
     for (int32 i = ActiveOffers.Num() - 1; i >= 0; --i) {
-        if (CurrentTime >= ActiveOffers[i].ExpireTimeSeconds || (!ActiveOffers[i].Apex.IsValid())) {
-            RetireOffer(i, false);
-        }
+        const auto& Offer = ActiveOffers[i];
+        if (!Director->GetActiveEncounters().ContainsByPredicate([&](const FMythicActiveEncounter& Active) {
+                return Active.EncounterId == Offer.EncounterId && Active.State == EMythicEncounterState::Active
+                    && Active.SpawnedEntities.Contains(Offer.Apex);
+            })) RetireOffer(i);
     }
 
     for (int32 SpeciesIdx = 0; SpeciesIdx < Config.Species.Num(); ++SpeciesIdx) {
@@ -110,10 +120,10 @@ bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
         return false;
     }
     const FMythicApexHuntSpecies &Species = Config.Species[SpeciesIndex];
-    if (!Species.BestiaryKey.IsValid() || !Species.ApexNPCType.IsValid()) {
+    if (!Species.BestiaryKey.IsValid() || !Species.Kind.IsValid()) {
         if (!bWarnedMissingContent) {
             bWarnedMissingContent = true;
-            UE_LOG(Myth, Warning, TEXT("ApexHunt: a species row lacks BestiaryKey/ApexNPCType (CONTENT) — it will never offer."));
+            UE_LOG(Myth, Warning, TEXT("ApexHunt needs a bestiary entry and a wild kind."));
         }
         return false;
     }
@@ -127,8 +137,8 @@ bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
 
     TArray<AMythicPlayerController *> Recipients;
     APawn *AnchorPawn = nullptr;
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        AMythicPlayerController *PC = Cast<AMythicPlayerController>(It->Get());
+    for (const auto& Viewer : FMythicMassViewers::Read(*World).All()) {
+        auto* PC = Cast<AMythicPlayerController>(Viewer.Controller.Get());
         if (!PC || !PC->HasAuthority()) {
             continue;
         }
@@ -155,39 +165,14 @@ bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
         return false;
     }
 
-    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
-    if (!NPCManager) {
-        return false;
-    }
-    const float MinDist = FMath::Max(1000.0f, Config.SpawnMinDistance);
-    const float MaxDist = FMath::Max(MinDist, Config.SpawnMaxDistance);
-    AMythicNPCCharacter *Apex = nullptr;
-    FVector HuntSite = FVector::ZeroVector;
-    for (int32 Attempt = 0; Attempt < 4 && !Apex; ++Attempt) {
-        const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
-        const float Dist = FMath::FRandRange(MinDist, MaxDist);
-        FMythicPlacementParams Params;
-        Params.CellCenterXY = AnchorPawn->GetActorLocation() + FVector(FMath::Cos(Angle) * Dist, FMath::Sin(Angle) * Dist, 0.0f);
-        Params.ScatterRadius = 600.0f;
-        FTransform SpawnXf;
-        if (!MythicPlacement::FindValidSpawn(World, Params, SpawnXf)) {
-            continue;
-        }
-        Apex = NPCManager->SpawnRandomNPC(Species.ApexNPCType, SpawnXf.GetLocation(), SpawnXf.GetRotation().Rotator());
-        HuntSite = SpawnXf.GetLocation();
-    }
-    if (!Apex) {
-        UE_LOG(Myth, Warning, TEXT("ApexHunt: SpawnRandomNPC failed for %s — check the NPC type data table (CONTENT)"),
-               *Species.ApexNPCType.ToString());
-        return false;
-    }
-
-    if (UMythicLifeComponent *Life = Apex->FindComponentByClass<UMythicLifeComponent>()) {
-        Life->OnDeath.AddDynamic(this, &UMythicApexHuntSubsystem::HandleApexDeath);
-    }
-
+    auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
+    if (!Director) return false;
+    const auto Hunt = Director->RequestEncounter({Species.Kind, AnchorPawn->GetActorLocation(), Config.SpawnMinDistance, Config.SpawnMaxDistance});
+    if (!Hunt.Lead.IsSet()) return false;
+    const auto& HuntSite = Hunt.Location;
     UObjectiveDefinition *Obj = BuildApexObjective(Species, HuntSite);
     if (!Obj) {
+        Director->ForceCompleteEncounter(Hunt.EncounterId);
         return false;
     }
     for (AMythicPlayerController *PC : Recipients) {
@@ -203,14 +188,14 @@ bool UMythicApexHuntSubsystem::TryOfferSpecies(int32 SpeciesIndex) {
     FMythicActiveApexOffer Offer;
     Offer.SpeciesIndex = SpeciesIndex;
     Offer.Objective = Obj;
-    Offer.Apex = Apex;
-    Offer.ExpireTimeSeconds = Now() + FMath::Max(60.0f, Config.OfferLifetimeSeconds);
+    Offer.Apex = Hunt.Lead;
+    Offer.EncounterId = Hunt.EncounterId;
     ActiveObjectiveRoots.Add(Obj);
     ActiveOffers.Add(MoveTemp(Offer));
 
     SubmitApexChronicle(HuntSite, false);
     UE_LOG(Myth, Log, TEXT("ApexHunt: offered '%s' to %d player(s), apex %s at %s"),
-           *Obj->DisplayText.ToString(), Recipients.Num(), *GetNameSafe(Apex), *HuntSite.ToCompactString());
+           *Obj->DisplayText.ToString(), Recipients.Num(), *Species.Kind.ToString(), *HuntSite.ToCompactString());
     return true;
 }
 
@@ -263,18 +248,19 @@ void UMythicApexHuntSubsystem::SpawnTrailStart(const FVector &HunterLocation, co
     }
 }
 
-void UMythicApexHuntSubsystem::HandleApexDeath(AActor *DeadActor) {
+void UMythicApexHuntSubsystem::HandleApexDeath(FName, TConstArrayView<FMassEntityHandle> Entities) {
+    const auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
     for (int32 i = ActiveOffers.Num() - 1; i >= 0; --i) {
-        if (ActiveOffers[i].Apex.Get() == DeadActor) {
-            SubmitApexChronicle(DeadActor ? DeadActor->GetActorLocation() : FVector::ZeroVector, true);
-            UE_LOG(Myth, Log, TEXT("ApexHunt: the apex %s has fallen — offer retired (rewards ride the killer's tracker)"),
-                   *GetNameSafe(DeadActor));
-            RetireOffer(i, true);
-        }
+        const auto& Offer = ActiveOffers[i];
+        if (!Entities.Contains(Offer.Apex)) continue;
+        const auto* Pose = Mass && Mass->GetEntityManager().IsEntityActive(Offer.Apex)
+            ? Mass->GetEntityManager().GetFragmentDataPtr<FTransformFragment>(Offer.Apex) : nullptr;
+        SubmitApexChronicle(Pose ? Pose->GetTransform().GetLocation() : Offer.Objective->WorldMarkerLocation, true);
+        RetireOffer(i);
     }
 }
 
-void UMythicApexHuntSubsystem::RetireOffer(int32 OfferIndex, bool) {
+void UMythicApexHuntSubsystem::RetireOffer(int32 OfferIndex) {
     if (!ActiveOffers.IsValidIndex(OfferIndex)) {
         return;
     }

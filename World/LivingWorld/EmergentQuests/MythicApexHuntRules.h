@@ -17,9 +17,9 @@ struct MYTHIC_API FMythicApexHuntSpecies {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex", meta = (Categories = "Codex.Bestiary"))
     FGameplayTag BestiaryKey;
 
-    /** NPC type to cast for this hunt. Choose a populated definition for the target or clear to prevent this offer. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex")
-    FGameplayTag ApexNPCType;
+    /** Wild kind the player can track and kill. Choose a kind with the same Bestiary entry or clear to disable this hunt. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex", meta = (Categories = "Npc.Kind"))
+    FGameplayTag Kind;
 
     /** Regional channel shared by kills and hunt availability. Select a species channel for local pressure or clear to share general hunt pressure. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex", meta = (Categories = "Pressure.Hunt"))

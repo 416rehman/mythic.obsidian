@@ -6,7 +6,7 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "World/Death/MythicCemeterySubsystem.h"
 #include "World/Death/MythicCemeteryRules.h"
 #include "Settings/MythicWorldSimulationSettings.h"
@@ -20,11 +20,6 @@
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
-#include "AI/NPCs/MythicNPCManager.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/NPCs/MythicAIController.h"
-#include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AbilitySystemComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 
@@ -59,7 +54,6 @@ void UMythicAvengerSubsystem::Deinitialize() {
     UMythicClockSubsystem::CancelHandle(GetWorld(), CheckCadenceHandle);
     PendingDispatches.Reset();
     LastDispatchTime.Reset();
-    AvengersByPlayer.Reset();
     ActiveAvengerObjectives.Reset();
     LivingWorld = nullptr;
     Super::Deinitialize();
@@ -71,17 +65,9 @@ bool UMythicAvengerSubsystem::IsAuthority() const {
 }
 
 int32 UMythicAvengerSubsystem::GetTrackedAvengerCount() const {
-    int32 Count = 0;
-    for (const TPair<FString, TArray<TWeakObjectPtr<AMythicNPCCharacter>>> &Pair : AvengersByPlayer) {
-        for (const TWeakObjectPtr<AMythicNPCCharacter> &Avenger : Pair.Value) {
-            if (Avenger.IsValid()) {
-                ++Count;
-            }
-        }
-    }
-    return Count;
+    const auto* Director = GetWorld()->GetSubsystem<UMythicEncounterDirector>();
+    return Director ? Director->CountPursuers(UMythicDirectorSettings::Get().Avengers.AvengerNPCType) : 0;
 }
-
 
 void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(const FGuid &Incident, uint32 VictimNameHash, const FText &VictimName,
                                                       FGameplayTag VictimRole, float Significance,
@@ -122,7 +108,9 @@ void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(const FGuid &Incident, uin
     const double Now = UMythicClockSubsystem::Now(*World);
     const double *Last = LastDispatchTime.Find(PlayerKey);
     const double TimeSinceLast = Last ? (Now - *Last) : TNumericLimits<double>::Max();
-    const int32 LiveAvengers = CountLiveAvengers(PlayerKey);
+    const auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
+    if (!Director) return;
+    const int32 LiveAvengers = Director->CountPursuers(Config.AvengerNPCType, KillerPC->GetPawn());
 
     if (!MythicMourning::ShouldSpawnAvenger(bNotable, Standing, TimeSinceLast, LiveAvengers, Roll.GetFraction(), Config)) {
         return;
@@ -160,7 +148,6 @@ void UMythicAvengerSubsystem::HandleAvengerCheck() {
     if (!World) {
         return;
     }
-    RefreshAvengerPursuit();
     ProcessDueDispatches(UMythicClockSubsystem::Now(*World));
 }
 
@@ -186,7 +173,7 @@ void UMythicAvengerSubsystem::ProcessDueDispatches(double Now) {
             continue;
         }
 
-        const bool bSpawned = SpawnAvenger(Pair.Key, TargetPawn, Pair.Value.PlacementSeed);
+        const bool bSpawned = SpawnAvenger(TargetPawn, Pair.Value.PlacementSeed);
         LastDispatchTime.Add(Pair.Key, Now);
         if (bSpawned) {
             SubmitAvengerChronicle(Pair.Value.Faction, TargetPawn, true);
@@ -202,103 +189,14 @@ void UMythicAvengerSubsystem::ProcessDueDispatches(double Now) {
     }
 }
 
-bool UMythicAvengerSubsystem::SpawnAvenger(const FString &PlayerKey, APawn *TargetPawn, int32 PlacementSeed) {
+bool UMythicAvengerSubsystem::SpawnAvenger(APawn *TargetPawn, int32 PlacementSeed) {
     const auto &Config = UMythicDirectorSettings::Get().Avengers;
-    UWorld *World = GetWorld();
-    if (!World || !IsValid(TargetPawn)) {
-        return false;
-    }
-    UMythicNPCManager *NPCManager = UWorld::GetSubsystem<UMythicNPCManager>(World);
-    if (!NPCManager || !Config.AvengerNPCType.IsValid()) {
-        return false;
-    }
-    if (CountLiveAvengers(PlayerKey) >= FMath::Max(1, Config.MaxSimultaneousAvengers)) {
-        return false;
-    }
-
-    const FVector TargetLoc = TargetPawn->GetActorLocation();
-    const float MinDist = Config.MinSpawnDistance;
-    FRandomStream Placement(PlacementSeed);
-    const float MaxDist = FMath::Max(MinDist, Config.MaxSpawnDistance);
-    const float Angle = Placement.FRandRange(0.0f, 2.0f * PI);
-    const float Dist = Placement.FRandRange(MinDist, MaxDist);
-
-    FMythicPlacementParams Params;
-    Params.CellCenterXY = TargetLoc + FVector(FMath::Cos(Angle) * Dist, FMath::Sin(Angle) * Dist, 0.0f);
-    Params.ScatterRadius = Config.ScatterRadius;
-
-    FTransform SpawnXf;
-    if (!MythicPlacement::FindValidSpawn(World, Params, SpawnXf)) {
-        return false;
-    }
-
-    AMythicNPCCharacter *Avenger =
-        NPCManager->SpawnRandomNPC(Config.AvengerNPCType, SpawnXf.GetLocation(), SpawnXf.GetRotation().Rotator());
-    if (!Avenger) {
-        UE_LOG(LogMythLivingWorld, Warning,
-               TEXT("Avenger: SpawnRandomNPC failed for type %s — check the NPC type data table (CONTENT)"),
-               *Config.AvengerNPCType.ToString());
-        return false;
-    }
-
-    if (UMythicCognitiveBrainComponent *Brain = Avenger->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
-        Brain->OnSignificantEvent(TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK, Brain->GetHomeCell());
-    }
-    if (AMythicAIController *AI = Cast<AMythicAIController>(Avenger->GetController())) {
-        AI->ForceEngageTarget(TargetPawn);
-    }
-
-    AvengersByPlayer.FindOrAdd(PlayerKey).Add(Avenger);
-    return true;
+    auto* Director = GetWorld()->GetSubsystem<UMythicEncounterDirector>();
+    if (!Director || !IsValid(TargetPawn) ||
+        Director->CountPursuers(Config.AvengerNPCType, TargetPawn) >= Config.MaxSimultaneousAvengers) return false;
+    return Director->RequestEncounter({Config.AvengerNPCType, TargetPawn->GetActorLocation(), Config.MinSpawnDistance,
+        Config.MaxSpawnDistance, TargetPawn, 1, PlacementSeed, Config.ScatterRadius}).Count > 0;
 }
-
-void UMythicAvengerSubsystem::RefreshAvengerPursuit() {
-    UWorld *World = GetWorld();
-    if (!World) {
-        return;
-    }
-    UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
-
-    for (TMap<FString, TArray<TWeakObjectPtr<AMythicNPCCharacter>>>::TIterator It = AvengersByPlayer.CreateIterator(); It; ++It) {
-        CountLiveAvengers(It.Key());
-        if (It.Value().Num() == 0) {
-            It.RemoveCurrent();
-            continue;
-        }
-        APawn *Target = Registry ? Registry->GetPawnForKey(It.Key()) : nullptr;
-        if (!Target) {
-            continue;
-        }
-        for (const TWeakObjectPtr<AMythicNPCCharacter> &AvengerPtr : It.Value()) {
-            if (AMythicNPCCharacter *Avenger = AvengerPtr.Get()) {
-                if (AMythicAIController *AI = Cast<AMythicAIController>(Avenger->GetController())) {
-                    AI->ForceEngageTarget(Target);
-                }
-            }
-        }
-    }
-}
-
-int32 UMythicAvengerSubsystem::CountLiveAvengers(const FString &PlayerKey) {
-    TArray<TWeakObjectPtr<AMythicNPCCharacter>> *Pack = AvengersByPlayer.Find(PlayerKey);
-    if (!Pack) {
-        return 0;
-    }
-    Pack->RemoveAll([](const TWeakObjectPtr<AMythicNPCCharacter> &Ptr) {
-        const AMythicNPCCharacter *Avenger = Ptr.Get();
-        if (!Avenger || Avenger->IsHidden()) {
-            return true;
-        }
-        if (const UAbilitySystemComponent *ASC = Avenger->GetAbilitySystemComponent()) {
-            if (ASC->HasMatchingGameplayTag(GAS_STATE_DEAD)) {
-                return true;
-            }
-        }
-        return false;
-    });
-    return Pack->Num();
-}
-
 
 UObjectiveDefinition *UMythicAvengerSubsystem::BuildAvengerObjective(const FText &VictimName) {
     UObjectiveDefinition *Obj = NewObject<UObjectiveDefinition>(this, NAME_None, RF_Transient);

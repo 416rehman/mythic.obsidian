@@ -4,6 +4,7 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Itemization/Inventory/MythicNpcEquipment.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicNpcAgent.h"
@@ -29,6 +30,14 @@ const FMythicMassRowEventTuning& EventTuning(const FMythicNpcFrame& Frame) {
 
 uint16 CentimetersPerSecond(double Speed) {
     return static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(Speed), 0, static_cast<int32>(MAX_uint16)));
+}
+
+bool ResolveOutfit(const AMythicNpcHusk* Body, const FMassEntityManager& Manager, FMassEntityHandle Entity,
+    FMythicAppearancePublicState& Outfit) {
+    const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+    if (Body) return Body->GetEquipment().ResolveOutfit(Identity, Body->GetAttackClass() != nullptr, Outfit);
+    const bool bArmed = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity).Reach > 0.f;
+    return FMythicNpcEquipment{}.ResolveOutfit(Identity, bArmed, Outfit);
 }
 
 void ReadMotion(FMythicNpcView& View, const FMassEntityManager& Manager, FMassEntityHandle Entity, bool bEngaged) {
@@ -135,13 +144,15 @@ void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Conte
         const auto& Frame = Views->Find(Chunk.GetEntity(Index))->Frame;
         const bool bNewInstance = Prior.Instance != Frame.Instance;
         const bool bEvents = Frame.Events.LatestSequence() != Prior.Events.LatestSequence();
-        if (!bNewInstance && !bEvents && Prior.Motion.bHasSlot == Frame.Motion.bHasSlot
+        const bool bOutfit = Prior.Outfit.Revision != Frame.Outfit.Revision;
+        if (!bNewInstance && !bEvents && !bOutfit && Prior.Motion.bHasSlot == Frame.Motion.bHasSlot
             && Time >= Last && Time - Last < Params.UpdateInterval[LOD]) return;
         Last = Time;
         if (bNewInstance) {
             Prior = Frame;
         } else {
-            if (!bEvents && Prior.Motion == Frame.Motion && Prior.Events.Events.Num() == Frame.Events.Events.Num()) return;
+            if (!bEvents && !bOutfit && Prior.Motion == Frame.Motion && Prior.Events.Events.Num() == Frame.Events.Events.Num()) return;
+            if (bOutfit) Prior.Outfit = Frame.Outfit;
             Prior.Motion = Frame.Motion;
             if (bEvents || Prior.Events.Events.Num() != Frame.Events.Events.Num()) Prior.Events = Frame.Events;
         }
@@ -201,7 +212,21 @@ void UMythicNpcReplicationSubsystem::Receive(FMassEntityHandle Entity, const FMy
 }
 
 void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity) {
-    if (Views.Contains(Entity) || !Manager.IsEntityActive(Entity)) return;
+    if (!Manager.IsEntityActive(Entity)) return;
+    const auto* Body = Living.FindHusk(Entity);
+    if (auto* Active = Views.Find(Entity)) {
+        // A visible NPC may acquire its first inventory lease after it reaches a player.
+        if (Body && Body->GetEquipmentInventory()) {
+            auto& Current = Active->Frame.Outfit;
+            FMythicAppearancePublicState Equipped;
+            if (ResolveOutfit(Body, Manager, Entity, Equipped) && !Current.SameLook(Equipped)) {
+                Equipped.Incarnation = Current.Incarnation;
+                Equipped.Revision = Current.Revision + 1;
+                Current = MoveTemp(Equipped);
+            }
+        }
+        return;
+    }
     const auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
     if (!Agent || Living.FindEmbodiedActor(Entity)) return;
     const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
@@ -223,9 +248,8 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
         View.MeshOffset = FMythicCreatureVariationProfile::MeshOffset(View.MeshOffset, Look->MeshForwardYaw, Animation.Scale);
         Frame.KindIndex = Kind->SpeciesId;
         Frame.Coat = Animation.Coat;
-    } else {
-        const auto* Body = Living.FindHusk(Entity);
-        if (!Body || !Body->GetEquipment().ResolveOutfit(Identity, Body->GetAttackClass() != nullptr, Frame.Outfit)) return;
+    } else if (!ResolveOutfit(Body, Manager, Entity, Frame.Outfit)) {
+        return;
     }
     View.MeshOffset.AddToTranslation(FVector::UpVector * Shape.CenterHeightOffset);
     Frame.Scale = FVector3f(View.MeshOffset.GetScale3D());

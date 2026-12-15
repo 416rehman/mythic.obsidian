@@ -9,7 +9,6 @@
 
 class UMythicLivingWorldSubsystem;
 class UObjectiveDefinition;
-class AMythicNPCCharacter;
 class APawn;
 
 UCLASS()
@@ -42,11 +41,7 @@ private:
     void TelegraphHunt(const FString &PlayerKey, class AMythicPlayerController *PC, int32 Tier,
                        FMythicFactionId Faction, double Now);
 
-    int32 SpawnHunters(const FString &PlayerKey, APawn *TargetPawn, int32 Tier);
-
-    void RefreshHunterPursuit();
-
-    int32 CountLiveHunters(const FString &PlayerKey);
+    int32 SpawnHunters(APawn *TargetPawn, int32 Tier);
 
     UObjectiveDefinition *BuildBountyObjective(int32 Tier, int32 HunterCount);
 
@@ -56,14 +51,12 @@ private:
 
     TMap<FString, FPendingBountyDispatch> PendingDispatches;
     TMap<FString, double> LastDispatchTime;
-    TMap<FString, TArray<TWeakObjectPtr<AMythicNPCCharacter>>> HuntersByPlayer;
 
     UPROPERTY()
     TObjectPtr<UMythicLivingWorldSubsystem> LivingWorld = nullptr;
 
     UPROPERTY()
     TArray<TObjectPtr<UObjectiveDefinition>> ActiveBountyObjectives;
-
 
     uint64 CheckCadenceHandle = 0;
 

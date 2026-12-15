@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
+#include "Mass/EntityHandle.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
 #include "World/Hunting/MythicSpoorRules.h"
@@ -10,7 +11,6 @@
 
 class UObjectiveDefinition;
 class AMythicPlayerController;
-class AMythicNPCCharacter;
 class APawn;
 
 UCLASS()
@@ -27,8 +27,8 @@ private:
     struct FMythicActiveApexOffer {
         int32 SpeciesIndex = INDEX_NONE;
         UObjectiveDefinition *Objective = nullptr;
-        TWeakObjectPtr<AMythicNPCCharacter> Apex;
-        double ExpireTimeSeconds = 0.0;
+        FMassEntityHandle Apex;
+        uint32 EncounterId = 0;
     };
 
     void HandleCheck();
@@ -39,10 +39,8 @@ private:
 
     void SpawnTrailStart(const FVector &HunterLocation, const FVector &HuntSite);
 
-    UFUNCTION()
-    void HandleApexDeath(AActor *DeadActor);
-
-    void RetireOffer(int32 OfferIndex, bool bKilled);
+    void HandleApexDeath(FName Signal, TConstArrayView<FMassEntityHandle> Entities);
+    void RetireOffer(int32 OfferIndex);
 
     void SubmitApexChronicle(const FVector &NearLocation, bool bCompleted) const;
 

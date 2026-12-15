@@ -4,8 +4,6 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
-#include "MythicNPCManager.h"
-
 #include "Mythic.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -1064,18 +1062,7 @@ void AMythicNPCCharacter::HandleNPCDeath(AActor *DeadActor) {
 
     if (UWorld *World = GetWorld()) {
         World->GetTimerManager().SetTimer(CorpseTimerHandle,
-                                          FTimerDelegate::CreateWeakLambda(this, [this]() {
-                                              // The manager reclaims its own; anything else (Mass embodiment)
-                                              // owns its lifecycle and tears down as before.
-                                              if (const UWorld *W = GetWorld()) {
-                                                  if (UMythicNPCManager *Mgr = UWorld::GetSubsystem<UMythicNPCManager>(W)) {
-                                                      if (Mgr->ReclaimNPC(this)) {
-                                                          return;
-                                                      }
-                                                  }
-                                              }
-                                              Destroy();
-                                          }),
+                                          FTimerDelegate::CreateWeakLambda(this, [this]() { Destroy(); }),
                                           CorpseLifetime, false);
     }
 }
@@ -1368,7 +1355,7 @@ FMythicEmbodimentRole::FMythicEmbodimentRole(UMythicLivingWorldSubsystem &Living
     const auto *Resident = bGeneratedPerson && Registry ? Registry->FindNpcInventory(Identity.GetEntityId()) : nullptr;
     const FGameplayTag ResidentRole = Resident ? Resident->RoleTag : Identity.GetRoleTag();
     const auto *Definition = bGeneratedPerson ? Living.GetRoleCatalog().Find(ResidentRole) : nullptr;
-    bEquipResident = Definition && (Definition->IsMilitary() || Definition->IsHostile());
+    bEquipResident = Definition && Definition->CanFight();
     bUnarmedCivilian = bGeneratedPerson && ResidentRole.IsValid() && !bEquipResident;
     if (bEquipResident && (bDebugHumanoid || (Resident && !Resident->bPossessionsClaimed))) {
         const auto *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(Living.GetWorld()->GetGameInstance());
