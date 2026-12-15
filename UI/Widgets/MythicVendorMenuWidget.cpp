@@ -13,11 +13,13 @@ void UMythicVendorMenuWidget::NativeOnActivated() {
     Super::NativeOnActivated();
     AMythicPlayerController *Patron = GetOwningPlayer<AMythicPlayerController>();
     AMythicVendor *Vendor = Patron ? Cast<AMythicVendor>(Patron->ActiveContainer.Get()) : nullptr;
-    if (!Vendor) {
+    if (!Vendor || !Vendor->IsAvailable()) {
+        if (Vendor) Patron->ActiveContainer.Reset();
         DeactivateWidget();
         return;
     }
     BoundVendor = Vendor;
+    Vendor->OnClosed.AddUObject(this, &ThisClass::DeactivateWidget);
     BoundPatron = Patron;
     if (!ViewModel) {
         ViewModel = UVendorMenuVM::CreateVendorMenuVM(this);
@@ -47,10 +49,11 @@ void UMythicVendorMenuWidget::NativeOnDeactivated() {
         }
     }
     WatchedInventories.Reset();
-    if (AMythicPlayerController *Patron = BoundPatron.Get()) {
-        if (BoundVendor.IsValid() && Patron->ActiveContainer.Get() == BoundVendor.Get()) {
-            Patron->ServerCloseContainer(BoundVendor.Get());
-            Patron->ActiveContainer.Reset();
+    if (auto* Vendor = BoundVendor.Get()) {
+        Vendor->OnClosed.RemoveAll(this);
+        if (auto* Patron = BoundPatron.Get()) {
+            Patron->ServerCloseContainer(Vendor);
+            if (Patron->ActiveContainer.Get() == Vendor) Patron->ActiveContainer.Reset();
         }
     }
     BoundVendor.Reset();

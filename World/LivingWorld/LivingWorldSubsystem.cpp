@@ -1785,6 +1785,8 @@ void UMythicLivingWorldSubsystem::StartSimulation(double FirstTick) {
     if (!SimulationDeadline) {
         UE_LOG(LogMythLivingWorld, Error, TEXT("Clock rejected the world simulation schedule."));
         StopSimulation();
+    } else {
+        OnPopulationReady.Broadcast();
     }
 }
 

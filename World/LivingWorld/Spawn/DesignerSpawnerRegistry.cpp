@@ -1,4 +1,5 @@
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
+#include "Mass/Tags/MythicMassTags.h"
 #include "Mass/MythicMassSignals.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassCommonFragments.h"
@@ -54,6 +55,49 @@ bool UMythicDesignerSpawnerRegistry::Spawn(FName Source, const FMythicPedSpawnRe
     State.bFinalLife = bFinalLife;
     BindPlacement(Manager, State.Alive[Index]);
     return true;
+}
+
+FMythicEntityId UMythicDesignerSpawnerRegistry::BindPost(const FMythicEntityId& Site, FGameplayTag Type,
+    const FTransform& Feet, FPostChanged Changed) {
+    if (!WorldOwner || !Site.IsValid() || !Type.IsValid() || !Feet.IsValid()) return {};
+    const FName Source(*Site.GetAuthorityGuid().ToString(EGuidFormats::Digits));
+    const auto* State = Find(Source);
+    if (!State) {
+        FMythicPedSpawnRequest Request;
+        Request.Purpose = EMythicPedPurpose::Designer;
+        Request.NamedType = Type;
+        Request.Location = Feet.GetLocation();
+        Request.Cell = WorldOwner->GetTerritoryGrid()->WorldToCell(Request.Location);
+        Request.AuthoredGuid = Site.GetAuthorityGuid();
+        if (!Spawn(Source, Request, Feet, true, true)) return {};
+        State = Find(Source);
+    }
+    if (!State || State->bPermaDead || State->Alive.Num() != 1) return {};
+    const auto& Row = State->Alive[0];
+    if (!Row.bStationary || Row.NamedType != Type || Row.EntityId.GetAuthorityGuid() != Site.GetAuthorityGuid()
+        || Posts.Contains(Row.EntityId)) return {};
+    Posts.Add(Row.EntityId, MoveTemp(Changed));
+    return Row.EntityId;
+}
+
+FMassEntityHandle UMythicDesignerSpawnerRegistry::FindEntity(const FMythicEntityId& Id) const {
+    const auto* Owner = Owners.Find(Id);
+    return Owner ? States.FindChecked(Owner->Key).Alive[Owner->Value].Entity : FMassEntityHandle{};
+}
+
+FMythicPostDuty UMythicDesignerSpawnerRegistry::ReadDuty(const FMythicEntityId& Id) const {
+    const auto Entity = FindEntity(Id);
+    if (!Entity.IsSet()) return {};
+    const auto& Manager = WorldOwner->GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+    if (!Manager.IsEntityActive(Entity) || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) return {};
+    const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+    const auto& Schedule = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity);
+    return {Identity.GetFaction(), Identity.GetRoleTag(),
+        Schedule.Phase == EMythicSchedulePhase::Work && Identity.Cell == Schedule.WorkCell};
+}
+
+void UMythicDesignerSpawnerRegistry::NotifyDuty(const FMythicEntityId& Id) {
+    if (auto* Changed = Posts.Find(Id)) Changed->ExecuteIfBound(ReadDuty(Id));
 }
 
 bool UMythicDesignerSpawnerRegistry::Restore() {
@@ -113,6 +157,8 @@ void UMythicDesignerSpawnerRegistry::RemoveLive(const FMythicEntityId& Id) {
     auto& Rows = State.Alive;
     Rows.RemoveAtSwap(Index);
     if (Rows.IsValidIndex(Index)) Owners.FindChecked(Rows[Index].EntityId).Value = Index;
+    FPostChanged Changed;
+    if (Posts.RemoveAndCopyValue(Id, Changed)) Changed.ExecuteIfBound(FMythicPostDuty{});
 }
 
 void UMythicDesignerSpawnerRegistry::Serialize(FArchive& Ar) {
@@ -202,5 +248,6 @@ void UMythicDesignerSpawnerRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoi
 
 void UMythicDesignerSpawnerRegistry::InstallCheckpoint(FCheckpoint &&Pending) {
     States = MoveTemp(Pending.BySpawner);
+    Posts.Reset();
     Owners = MoveTemp(Pending.ByEntity);
 }

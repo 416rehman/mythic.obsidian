@@ -1,6 +1,14 @@
-#if WITH_DEV_AUTOMATION_TESTS
+#if WITH_DEV_AUTOMATION_TESTS && !UE_SERVER
 #include "Misc/AutomationTest.h"
 
+#include "PrimaryGameLayout.h"
+#include "Widgets/CommonActivatableWidgetContainer.h"
+#include "UI/Widgets/MythicVendorMenuWidget.h"
+#include "GAS/MythicTags_GAS.h"
+#include "GAS/MythicAbilitySystemComponent.h"
+#include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
+#include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
@@ -40,13 +48,13 @@
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 
 namespace {
-class FWaitForSheepfold final : public IAutomationLatentCommand {
+class FWaitForIslandPlayer : public IAutomationLatentCommand {
 public:
-    explicit FWaitForSheepfold(FAutomationTestBase& InTest) : Test(InTest) {}
+    explicit FWaitForIslandPlayer(FAutomationTestBase& InTest) : Test(InTest) {}
 
     bool Update() override {
         if (FPlatformTime::Seconds() >= Deadline) {
-            Test.AddError(FString::Printf(TEXT("Sheepfold timed out waiting for %s"), Waiting));
+            Test.AddError(FString::Printf(TEXT("Timed out waiting for %s on the island"), Waiting));
             return true;
         }
         for (const auto& Context : GEngine->GetWorldContexts()) {
@@ -65,10 +73,31 @@ public:
         return false;
     }
 
-private:
+protected:
     FAutomationTestBase& Test;
     const double Deadline = FPlatformTime::Seconds() + 90.;
-    const TCHAR* Waiting = TEXT("a grounded keeper");
+    const TCHAR* Waiting = TEXT("a grounded visitor");
+    virtual bool Check(UWorld& World, UMythicLivingWorldSubsystem& Living, AMythicPlayerController& Player, APawn& Pawn) = 0;
+
+    static UMythicVendorMenuWidget* ActiveTradeMenu(AMythicPlayerController& Visitor) {
+        auto* Layout = UPrimaryGameLayout::GetPrimaryGameLayout(&Visitor);
+        auto* Layer = Layout ? Layout->GetLayerWidget(FGameplayTag::RequestGameplayTag(TEXT("UI.Layer.Menu"))) : nullptr;
+        auto* Menu = Layer ? Cast<UMythicVendorMenuWidget>(Layer->GetActiveWidget()) : nullptr;
+        return Menu && Menu->IsActivated() ? Menu : nullptr;
+    }
+
+    static bool Approach(AMythicVendor& Vendor, APawn& Pawn) {
+        const auto Counter = Vendor.GetActorLocation() + Vendor.GetActorForwardVector() * 155.
+            + FVector::UpVector * Pawn.GetSimpleCollisionHalfHeight();
+        return Pawn.TeleportTo(Counter, (Vendor.GetActorLocation() - Counter).Rotation(), false, true);
+    }
+};
+
+class FWaitForSheepfold final : public FWaitForIslandPlayer {
+public:
+    using FWaitForIslandPlayer::FWaitForIslandPlayer;
+
+private:
     bool bMoved = false;
     bool bBought = false;
     bool bQueued = false;
@@ -85,7 +114,7 @@ private:
             if (!Merchant) return false;
             auto* Vendor = *Merchant;
             auto* Stock = Vendor->GetContainerInventory();
-            if (!Stock || !Stock->GetItemCount(&Writ)) return false;
+            if (!Vendor->IsAvailable() || !Stock || !Stock->GetItemCount(&Writ)) return false;
             for (const auto& Entry : UMythicLootSettings::Get().StartingLoadout) {
                 if (!Test.TestTrue(TEXT("A new player receives each configured supply once"), Entry.Definition.IsValid() &&
                     Bag.GetAllSlots().ContainsByPredicate([&](const auto& Slot) {
@@ -94,8 +123,13 @@ private:
                             && (!Entry.Equipment.IsValid() || Slot.GroupTag == Entry.Equipment);
                     }))) return true;
             }
-            const auto Counter = Vendor->GetActorLocation() + FVector(155., 45., 95.);
-            if (!Pawn.TeleportTo(Counter, (Vendor->GetActorLocation() - Counter).Rotation(), false, true)) return false;
+            if (!Approach(*Vendor, Pawn)) return false;
+            const auto Trader = Vendor->GetKeeperEntityId();
+            const auto Stall = MythicCurrency::ResolveEntityId(Vendor);
+            auto* Relations = Keeper.GetPlayerState<AMythicPlayerState>()->GetAcquaintanceComponent();
+            if (!Test.TestTrue(TEXT("A merchant and a stall have distinct identities"),
+                Relations && Stall.IsValid() && Trader.IsValid() && Trader != Stall)) return true;
+            const float Warmth = Relations->GetCurrentWarmth(Trader);
             IMythicInteractable::Execute_OnPrimaryInteract(Vendor, &Pawn);
             const int32 Listing = Stock->GetAllSlots().IndexOfByPredicate([&Writ](const auto& Slot) {
                 return Slot.SlottedItemInstance && Slot.SlottedItemInstance->GetItemDefinition() == &Writ;
@@ -123,7 +157,13 @@ private:
             };
             if (!Test.TestTrue(TEXT("The starting purse buys building materials, two sheep and feed through the trader"),
                 Buy(TEXT("Wood"), 16) && Buy(TEXT("PlantFiber"), 6) && Buy(Writ.GetFName(), 2) && Buy(Oats.GetFName(), 3))) return true;
-            Keeper.ServerCloseContainer(Vendor);
+            Test.TestTrue(TEXT("Trade builds rapport with the merchant"), Relations->GetCurrentWarmth(Trader) > Warmth);
+            Test.TestEqual(TEXT("Furniture has no rapport"), Relations->GetCurrentWarmth(Stall), 0.f);
+            auto* Panel = ActiveTradeMenu(Keeper);
+            if (!Test.TestNotNull(TEXT("Trade opens the shipped menu"), Panel)) return true;
+            IMythicInteractable::Execute_OnPrimaryInteract(Vendor, &Pawn);
+            Test.TestTrue(TEXT("Repeated input keeps the same visit"), ActiveTradeMenu(Keeper) == Panel && Vendor->Server_IsOpener(&Keeper));
+            Panel->DeactivateWidget();
             Test.TestFalse(TEXT("Closing removes stock access"), Vendor->Server_IsOpener(&Keeper));
             bBought = true;
         }
@@ -152,7 +192,7 @@ private:
         return false;
     }
 
-    bool Check(UWorld& World, UMythicLivingWorldSubsystem& Living, AMythicPlayerController& Keeper, APawn& Pawn) {
+    bool Check(UWorld& World, UMythicLivingWorldSubsystem& Living, AMythicPlayerController& Keeper, APawn& Pawn) override {
         auto* Items = World.GetGameInstance()->GetSubsystem<UItemizationSubsystem>();
         auto* Stock = Living.GetDomesticPopulation();
         Waiting = TEXT("shipped inventory data");
@@ -248,6 +288,92 @@ private:
             && Pack && Pack->GetAllSlots().ContainsByPredicate([Fleece](const auto& Entry) {
                 return Entry.SlottedItemInstance && Entry.SlottedItemInstance->GetItemDefinition() == Fleece;
             }));
+        return true;
+    }
+};
+
+class FWaitForStall final : public FWaitForIslandPlayer {
+public:
+    using FWaitForIslandPlayer::FWaitForIslandPlayer;
+
+private:
+    enum class EStage { Opening, Night, Morning, Death };
+    EStage Stage = EStage::Opening;
+    FMythicEntityId Merchant;
+    int32 Slot = INDEX_NONE;
+    int32 Quantity = 0;
+
+    bool Check(UWorld& World, UMythicLivingWorldSubsystem& Living, AMythicPlayerController& Visitor, APawn& Pawn) override {
+        TActorIterator<AMythicVendor> Stalls(&World);
+        if (!Stalls) {
+            Waiting = TEXT("the village stall");
+            return false;
+        }
+        auto& Stall = **Stalls;
+        auto* Registry = Living.GetDesignerSpawnerRegistry();
+        auto* Clock = World.GetSubsystem<UMythicClockSubsystem>();
+        auto* Stock = Stall.GetContainerInventory();
+        if (Stage == EStage::Opening) {
+            const auto& Manager = World.GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+            Waiting = TEXT("an open, stocked stall");
+            if (!Stall.IsAvailable() || Stall.IsEmpty() || !Approach(Stall, Pawn)) return false;
+            Merchant = Stall.GetKeeperEntityId();
+            const auto Entity = Registry->FindEntity(Merchant);
+            if (!Test.TestTrue(TEXT("A resident staffs the stall without a pawn"), Manager.IsEntityActive(Entity)
+                && Living.GetPersistentNPCRegistry()->FindResident(Merchant) && !Living.FindEmbodiedActor(Entity))) return true;
+            const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+            const auto* Role = Living.GetRoleCatalog().Find(Identity.GetRoleTag());
+            Test.TestTrue(TEXT("The resident supplies merchandise"), Role && Role->TradeStock.IsValid());
+            Test.TestTrue(TEXT("The stall and shared faction resolver agree with the resident"), Identity.GetFaction().IsValid()
+                && Stall.GetVendorFaction() == Identity.GetFaction()
+                && MythicCurrency::ResolveActorFactionTag(&Stall).IsValid()
+                && MythicCurrency::ResolveActorFaction(&Stall, Living.GetFactionDatabase()) == Identity.GetFaction());
+            IMythicInteractable::Execute_OnPrimaryInteract(&Stall, &Pawn);
+            if (!Test.TestTrue(TEXT("The stall is open to a nearby visitor"), Stall.Server_IsOpener(&Visitor))) return true;
+            Slot = Stock->GetAllSlots().IndexOfByPredicate([](const auto& Entry) { return Entry.SlottedItemInstance != nullptr; });
+            Quantity = Stock->GetItem(Slot)->GetStacks();
+            Stage = EStage::Night;
+            Waiting = TEXT("the merchant's shift to end");
+            Clock->SetTimespan(FTimespan::FromDays(Clock->GetTimespan().GetDays() + 1));
+            return false;
+        }
+        if (Stage == EStage::Night) {
+            if (Stall.IsAvailable()) return false;
+            FMythicInteractionData Prompt;
+            Test.TestTrue(TEXT("Closed hours have a reason"), IMythicInteractable::Execute_GetInteractionData(&Stall, &Pawn, Prompt)
+                && !Prompt.PrimaryAction.bAvailable && !Prompt.PrimaryAction.UnavailableReason.IsEmpty());
+            IMythicInteractable::Execute_OnPrimaryInteract(&Stall, &Pawn);
+            Test.TestNull(TEXT("The night shift closes the menu"), ActiveTradeMenu(Visitor));
+            Test.TestFalse(TEXT("A visitor cannot reopen after hours"), Stall.Server_IsOpener(&Visitor));
+            Test.TestTrue(TEXT("Stale orders and stocking are blocked overnight"),
+                Stall.Server_ExecuteBuy(&Visitor, Slot, 1).Result == EMythicTradeResult::InvalidRequest && Stall.ServerStock() == 0);
+            Stage = EStage::Morning;
+            Waiting = TEXT("the next shift");
+            Clock->SetTimespan(FTimespan::FromDays(Clock->GetTimespan().GetDays()) + FTimespan::FromHours(9));
+            return false;
+        }
+        if (Stage == EStage::Morning) {
+            if (!Stall.IsAvailable()) return false;
+            Test.TestFalse(TEXT("Yesterday's access expired"), Stall.Server_IsOpener(&Visitor));
+            Test.TestTrue(TEXT("Same resident and stock after reopening"), Stall.GetKeeperEntityId() == Merchant
+                && Stock->GetItem(Slot) && Stock->GetItem(Slot)->GetStacks() == Quantity);
+            Waiting = TEXT("the merchant to be in reach");
+            auto* Body = Living.ClaimHit(Registry->FindEntity(Merchant), Merchant);
+            if (!Body) return false;
+            IMythicInteractable::Execute_OnPrimaryInteract(&Stall, &Pawn);
+            Test.TestTrue(TEXT("A fresh order could be placed"), Stall.Server_IsOpener(&Visitor));
+            FGameplayEventData Death;
+            Death.EventTag = GAS_EVENT_DEATH;
+            Death.Target = Body;
+            Body->Abilities().HandleGameplayEvent(Death.EventTag, &Death);
+            Stage = EStage::Death;
+            Waiting = TEXT("the merchant's death");
+            return false;
+        }
+        if (Registry->Owns(Merchant) || !Living.GetPersistentNPCRegistry()->IsPermaDead(Merchant)) return false;
+        Test.TestNull(TEXT("Death dismisses the menu"), ActiveTradeMenu(Visitor));
+        Test.TestTrue(TEXT("Death closes the stall and voids the outstanding session"),
+            !Stall.IsAvailable() && !Stall.Server_IsOpener(&Visitor) && Stall.Server_ExecuteBuy(&Visitor, Slot, 1).Quantity == 0);
         return true;
     }
 };
@@ -360,6 +486,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicKeeperActions, "Mythic.Mass.Bodies.Keepe
 
 bool FMythicKeeperActions::RunTest(const FString&) {
     ADD_LATENT_AUTOMATION_COMMAND(FWaitForSheepfold(*this));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStallFollowsKeeper, "Mythic.Mass.Bodies.StallFollowsKeeper",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStallFollowsKeeper::RunTest(const FString&) {
+    ADD_LATENT_AUTOMATION_COMMAND(FWaitForStall(*this));
     return true;
 }
 

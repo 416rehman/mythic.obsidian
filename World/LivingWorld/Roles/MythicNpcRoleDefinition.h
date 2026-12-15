@@ -5,9 +5,11 @@
 #include "World/LivingWorld/Roles/ArchetypeTypes.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcLevelBand.h"
+#include "World/Clock/MythicTimeWindow.h"
 #include "MythicNpcRoleDefinition.generated.h"
 
 class UItemDefinition;
+class UMythicLootTable;
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicResidentPossessionRule {
@@ -43,6 +45,14 @@ public:
     /** Selects civilian, guard or enemy outdoor anchors for this role. A general anchor may serve any of these. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity")
     EMythicSpawnPointPurpose AnchorPurpose = EMythicSpawnPointPurpose::Any;
+
+    /** Shift at a fixed post, in game hours. Disable to follow the usual staggered resident schedule. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Work")
+    FMythicTimeWindow DutyHours;
+
+    /** Merchandise a resident in this role can stock at a stall. Leave empty for roles that cannot operate a stall. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Work")
+    TObjectPtr<UMythicLootTable> TradeStock;
 
     /** Settlement defenders intervene for members of this role on their own faction's land. Clear for visitors. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity")

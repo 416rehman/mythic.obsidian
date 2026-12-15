@@ -14,6 +14,7 @@
 #include "ProfilingDebugging/CountersTrace.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -105,6 +106,8 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
 
     auto* Registry = LWS->GetPersistentNPCRegistry();
     const auto* Grid = LWS->GetTerritoryGrid();
+    const auto& Roles = LWS->GetRoleCatalog();
+    auto* Placements = LWS->GetDesignerSpawnerRegistry();
     const auto* Party = World->GetSubsystem<UMythicPartySubsystem>();
     auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
     auto* Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
@@ -122,16 +125,24 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
             || (Agents.IsEmpty() && ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>());
 
         for (int32 i = 0; i < NumEntities; ++i) {
-            const float StaggeredHour = ComputeStaggeredHour(GameHour, IdentityView[i].GetNameSeed(), StaggerHours);
-            const EMythicSchedulePhase TargetPhase = GetPhaseForHour(StaggeredHour, ScheduleConfig);
-            FMythicScheduleFragment &Schedule = ScheduleView[i];
+            auto& Identity = IdentityView[i];
+            auto& Schedule = ScheduleView[i];
+            const bool bPosted = !Posts.IsEmpty() && Posts[i].bStationary;
+            const auto* Role = bPosted ? Roles.Find(Identity.GetRoleTag()) : nullptr;
+            const bool bShift = Role && Role->DutyHours.bEnabled;
+            const float StaggeredHour = bShift ? GameHour : ComputeStaggeredHour(GameHour, Identity.GetNameSeed(), StaggerHours);
+            auto TargetPhase = bShift ? (Role->DutyHours.Contains(GameHour) ? EMythicSchedulePhase::Work : EMythicSchedulePhase::Rest)
+                : GetPhaseForHour(StaggeredHour, ScheduleConfig);
+            if (bPosted && TargetPhase == EMythicSchedulePhase::Work && Identity.Cell != Schedule.WorkCell) {
+                TargetPhase = EMythicSchedulePhase::Travel;
+            }
             const bool bPhaseChanged = Schedule.Phase != TargetPhase;
             Schedule.Phase = TargetPhase;
-            if (bHoldCell || (!Posts.IsEmpty() && Posts[i].bStationary) || !Registry || !Grid || SignificanceView[i].Tier == EMythicSignificanceTier::Tier2_Cognitive) {
+            if (bPosted && bPhaseChanged && Placements) Placements->NotifyDuty(Identity.GetEntityId());
+            if (bHoldCell || bPosted || !Registry || !Grid || SignificanceView[i].Tier == EMythicSignificanceTier::Tier2_Cognitive) {
                 Schedule.TravelArrivalTime = 0.;
                 continue;
             }
-            auto& Identity = IdentityView[i];
             if (!bPhaseChanged && Schedule.TravelOrigin == Identity.Cell && Now < Schedule.TravelArrivalTime) {
                 continue;
             }

@@ -489,8 +489,6 @@ public:
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Stall")
     void ServerStallBuy(AMythicPlayerStall *Stall, int32 StallSlotIndex, int32 Quantity);
 
-    void RecordVendorAcquaintance(const AMythicVendor *Vendor, const struct FMythicTradePlan &Plan);
-
     /** Repairs one owned durable item after validating vendor access, range, ownership, and currency. */
     UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Vendor")
     void ServerVendorRepair(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex);

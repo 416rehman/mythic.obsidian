@@ -387,12 +387,10 @@ void UMythicInteractionComponent::PauseInteractions(bool bPause) {
         }
         PublishContextInteractionCandidate(nullptr);
         SetActivePromptActor(nullptr);
-        UE_LOG(Myth, Warning, TEXT("Paused Interaction Scans"));
         return;
     }
 
     if (!this->InteractionScanTimerHandle.IsValid()) {
-        UE_LOG(Myth, Log, TEXT("Started Interaction Scans"));
         GetWorld()->GetTimerManager().SetTimer(this->InteractionScanTimerHandle, this, &UMythicInteractionComponent::ScanForInteractableActors,
                                                InteractionScanRate, true);
     }
@@ -470,8 +468,6 @@ void UMythicInteractionComponent::InitializeInteraction(AActor *NewFocusedActor)
 
 void UMythicInteractionComponent::EndInteraction(AActor *OldFocusedActor) {
     CancelFocusedInteract();
-    UE_LOG(Myth, Warning, TEXT("Ending Interaction with %s"),
-           *GetNameSafe(OldFocusedActor));
 
     if (ActiveInteractionWidgetComponent) {
         ActiveInteractionWidgetComponent->DestroyComponent();

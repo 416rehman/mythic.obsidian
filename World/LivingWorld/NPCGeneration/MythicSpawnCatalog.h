@@ -26,6 +26,8 @@ struct FRole {
     TArray<TPair<EMythicVentChannel, float>> Responses;
     EMythicSpawnPointPurpose Anchor = EMythicSpawnPointPurpose::Any;
     bool bProtectedResident = false;
+    FMythicTimeWindow DutyHours;
+    TStrongObjectPtr<UMythicLootTable> TradeStock;
     TArray<FMythicResidentPossessionRule> Possessions;
 
     bool CanFight() const { return IsMilitary() || IsHostile(); }

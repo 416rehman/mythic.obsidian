@@ -1,8 +1,8 @@
 
 #include "MythicVendor.h"
+#include "Net/UnrealNetwork.h"
 #include "Engine/World.h"
 
-#include "Mythic.h"
 #include "Engine/GameInstance.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicCurrency.h"
@@ -19,6 +19,10 @@
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
+#include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
+#include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
+#include "Rewards/LootReward.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
@@ -36,9 +40,6 @@ namespace {
     }
 }
 
-AMythicVendor::AMythicVendor() {
-}
-
 UItemDefinition *AMythicVendor::ResolveCurrencyItemDefinition() const {
     if (CurrencyItemDefinition) {
         return CurrencyItemDefinition;
@@ -48,23 +49,72 @@ UItemDefinition *AMythicVendor::ResolveCurrencyItemDefinition() const {
 }
 
 void AMythicVendor::BeginPlay() {
-    if (VendorFactionTag.IsValid()) {
-        const UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
-        const UMythicFactionDatabase *DB = LW ? LW->GetFactionDatabase() : nullptr;
-        if (DB) {
-            const FMythicFactionId Resolved = DB->FindFactionId(VendorFactionTag);
-            if (Resolved.IsValid()) {
-                VendorFaction = Resolved;
-            }
-            else {
-                UE_LOG(Myth, Warning,
-                       TEXT("%s: VendorFactionTag '%s' is not a registered faction — reputation pricing stays inert."),
-                       *GetName(), *VendorFactionTag.ToString());
-            }
+    Super::BeginPlay();
+    if (!HasAuthority()) return;
+    if (auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+        Living->OnPopulationReady.AddUObject(this, &ThisClass::BindKeeper);
+        if (Living->IsSystemActive()) BindKeeper();
+    }
+}
+
+void AMythicVendor::EndPlay(EEndPlayReason::Type Reason) {
+    if (auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+        Living->OnPopulationReady.RemoveAll(this);
+        if (auto* Registry = Living->GetDesignerSpawnerRegistry()) Registry->UnbindPost(Keeper);
+    }
+    OnClosed.Broadcast();
+    Super::EndPlay(Reason);
+}
+
+void AMythicVendor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const {
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(AMythicVendor, VendorFaction);
+    DOREPLIFETIME(AMythicVendor, bOpen);
+}
+
+void AMythicVendor::BindKeeper() {
+    auto* Registry = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()->GetDesignerSpawnerRegistry();
+    Registry->UnbindPost(Keeper);
+    const FTransform Feet(GetActorQuat(), GetActorTransform().TransformPosition(KeeperPost));
+    Keeper = Registry->BindPost(GetSaveableActorId(), KeeperType, Feet,
+        UMythicDesignerSpawnerRegistry::FPostChanged::CreateUObject(this, &ThisClass::ApplyDuty));
+    ApplyDuty(Registry->ReadDuty(Keeper));
+}
+
+void AMythicVendor::ApplyDuty(const FMythicPostDuty& Duty) {
+    VendorFaction = Duty.Faction;
+    const auto* Occupation = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()->GetRoleCatalog().Find(Duty.Role);
+    const bool bWorking = Duty.bWorking && Occupation && Occupation->TradeStock.IsValid() && VendorFaction.IsValid();
+    if (bWorking != bOpen) {
+        bOpen = bWorking;
+        if (bOpen) {
+            StockTables = {Occupation->TradeStock.Get()};
+            StartStocking();
+        } else {
+            StopStocking();
+            OnRep_Open();
         }
     }
+    ForceNetUpdate();
+}
 
-    Super::BeginPlay();
+void AMythicVendor::OnRep_Open() {
+    if (!bOpen) OnClosed.Broadcast();
+}
+
+bool AMythicVendor::IsAvailable() const {
+    if (!bOpen || !HasAuthority()) return bOpen;
+    const auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    return Living && Living->IsSystemActive() && Living->GetDesignerSpawnerRegistry()->ReadDuty(Keeper).bWorking;
+}
+
+bool AMythicVendor::GetInteractionData_Implementation(AActor* Interactor, FMythicInteractionData& Data) const {
+    if (!Super::GetInteractionData_Implementation(Interactor, Data)) return false;
+    if (!IsAvailable()) {
+        Data.PrimaryAction.bAvailable = false;
+        Data.PrimaryAction.UnavailableReason = NSLOCTEXT("MythicInteraction", "StallClosed", "Stall closed");
+    }
+    return true;
 }
 
 float AMythicVendor::ComputeReputationAdjustedMultiplier(float BaseMultiplier, EMythicStandingTier Tier, float HostileMult, float NeutralMult, float FriendlyMult) {
@@ -126,8 +176,12 @@ int32 AMythicVendor::ResolveTraderLevel(AMythicPlayerController *Trader) const {
     return 0;
 }
 
-void AMythicVendor::GrantTradingXp(AMythicPlayerController *Trader, int32 Coins) {
-    if (!TradingProficiency || !Trader || Coins <= 0) {
+void AMythicVendor::RecordTrade(AMythicPlayerController *Trader, int32 Coins) {
+    auto* State = Trader->GetPlayerState<AMythicPlayerState>();
+    if (auto* Relations = State ? State->GetAcquaintanceComponent() : nullptr) {
+        Relations->ServerRecordInteraction(Keeper, MythicCurrency::ResolveActorFactionTag(this), EMythicNpcInteraction::Traded);
+    }
+    if (!TradingProficiency || Coins <= 0) {
         return;
     }
     UProficiencyComponent *Prof = Trader->GetProficiencyComponent();
@@ -339,7 +393,7 @@ int32 AMythicVendor::GetSalePriceForItem(const UMythicItemInstance *Item, int32 
 FMythicTradePlan AMythicVendor::Server_ExecuteBuy(AMythicPlayerController *Buyer, int32 StockSlotIndex, int32 Quantity) {
     FMythicTradePlan Reject;
     UMythicInventoryComponent *Stock = GetContainerInventory();
-    if (!HasAuthority() || !Buyer || !Stock || Quantity <= 0) {
+    if (!Server_IsOpener(Buyer) || !Stock || Quantity <= 0) {
         return Reject;
     }
 
@@ -386,7 +440,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteBuy(AMythicPlayerController *Buyer
         }
         RemoveFromBuyback(Carried);
         Target->AddItem(Carried, Buyer);
-        GrantTradingXp(Buyer, Plan.TotalPrice);
+        RecordTrade(Buyer, Plan.TotalPrice);
         return Plan;
     }
 
@@ -421,14 +475,14 @@ FMythicTradePlan AMythicVendor::Server_ExecuteBuy(AMythicPlayerController *Buyer
     for (UMythicItemInstance *G : Goods) {
         Target->AddItem(G, Buyer);
     }
-    GrantTradingXp(Buyer, Plan.TotalPrice);
+    RecordTrade(Buyer, Plan.TotalPrice);
     return Plan;
 }
 
 FMythicTradePlan AMythicVendor::Server_ExecuteSell(AMythicPlayerController *Seller, UMythicInventoryComponent *PlayerInventory,
                                                    int32 PlayerSlotIndex, int32 Quantity) {
     FMythicTradePlan Reject;
-    if (!HasAuthority() || !Seller || !PlayerInventory || Quantity <= 0) {
+    if (!Server_IsOpener(Seller) || !PlayerInventory || Quantity <= 0) {
         return Reject;
     }
 
@@ -493,7 +547,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteSell(AMythicPlayerController *Sell
     }
 
     Seller->GrantCurrencyOfDefinition(CurrencyDef, Plan.TotalPrice);
-    GrantTradingXp(Seller, Plan.TotalPrice);
+    RecordTrade(Seller, Plan.TotalPrice);
     RecordSellPressure(Def->ItemType, Plan.Quantity);
     if (bContraband) {
         RecordContrabandSale(Seller, Plan.Quantity);
@@ -506,7 +560,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteDelivery(AMythicPlayerController *
                                                        int32 PlayerSlotIndex, int32 Quantity, const FGameplayTag &ContractItemTag,
                                                        EMythicResourceType ReserveAxis) {
     FMythicTradePlan Reject;
-    if (!HasAuthority() || !bAcceptsDeliveries || !Deliverer || !PlayerInventory || Quantity <= 0 || !ContractItemTag.IsValid()) {
+    if (!bAcceptsDeliveries || !Server_IsOpener(Deliverer) || !PlayerInventory || Quantity <= 0 || !ContractItemTag.IsValid()) {
         return Reject;
     }
 
@@ -548,7 +602,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteDelivery(AMythicPlayerController *
 
     PlayerInventory->ServerRemoveItem(Item, Units);
     Deliverer->GrantCurrencyOfDefinition(CurrencyDef, Payout);
-    GrantTradingXp(Deliverer, Payout);
+    RecordTrade(Deliverer, Payout);
 
     if (UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
         const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
@@ -589,7 +643,7 @@ int32 AMythicVendor::GetRepairCostForItem(UMythicItemInstance *Item) const {
 
 FMythicTradePlan AMythicVendor::Server_ExecuteRepair(AMythicPlayerController *Payer, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex) {
     FMythicTradePlan Reject;
-    if (!HasAuthority() || !Payer || !PlayerInventory || !bCanRepair) {
+    if (!Server_IsOpener(Payer) || !PlayerInventory || !bCanRepair) {
         return Reject;
     }
 
@@ -625,7 +679,7 @@ FMythicTradePlan AMythicVendor::Server_ExecuteRepair(AMythicPlayerController *Pa
 
 FMythicTradePlan AMythicVendor::Server_ExecuteRepairAll(AMythicPlayerController *Payer, UMythicInventoryComponent *PlayerInventory) {
     FMythicTradePlan Reject;
-    if (!HasAuthority() || !Payer || !PlayerInventory || !bCanRepair) {
+    if (!Server_IsOpener(Payer) || !PlayerInventory || !bCanRepair) {
         return Reject;
     }
 
@@ -744,7 +798,7 @@ int32 AMythicVendor::GetBuybackPrice(int32 Index) const {
 FMythicTradePlan AMythicVendor::Server_ExecuteBuyback(AMythicPlayerController *Buyer, int32 BuybackIndex) {
     FMythicTradePlan Reject;
     UMythicInventoryComponent *Stock = GetContainerInventory();
-    if (!HasAuthority() || !Buyer || !Stock) {
+    if (!Server_IsOpener(Buyer) || !Stock) {
         return Reject;
     }
     if (!IsValidBuybackIndex(BuybackIndex, BuybackEntries.Num())) {

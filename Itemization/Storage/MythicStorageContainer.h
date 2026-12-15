@@ -42,7 +42,7 @@ public:
     bool IsEmpty() const;
 
     /**
-     * SERVER: roll StockTables into this container's own inventory. Called once at BeginPlay and again on the
+     * SERVER: roll StockTables into this container's own inventory. Called when first available and again on the
      * restock timer. Safe to call by hand (a quest handing a stash fresh goods). No-op off authority, with no
      * tables, or when the loot subsystem is unavailable. Returns the number of item stacks actually added.
      */
@@ -51,7 +51,7 @@ public:
 
     bool IsActorInRange(const AActor *Actor) const;
 
-    void Server_AddOpener(AMythicPlayerController *PC);
+    virtual bool IsAvailable() const { return true; }
     bool Server_IsOpener(const AMythicPlayerController *PC) const;
     void Server_RemoveOpener(AMythicPlayerController *PC);
 
@@ -59,6 +59,8 @@ protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
+    void StartStocking();
+    void StopStocking();
 
     /** Tables drawn when stocking. Rows with a 100% override fill the table limit first, in order. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Storage|Stock")
@@ -120,7 +122,7 @@ private:
 
     FTimerHandle RestockTimer;
     FDelegateHandle InitialStockReady;
-    bool bRestoredFromSave = false;
+    bool bStockInitialized = false;
 
     void CancelPendingInitialStock();
     void OnInitialStockReady(bool bSucceeded, int32 FailedDefinitions);

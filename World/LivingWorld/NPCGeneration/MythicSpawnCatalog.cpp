@@ -1,4 +1,5 @@
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "Rewards/LootReward.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "System/MythicAssetManager.h"
 
@@ -128,7 +129,8 @@ void CompileNamed(FRoleCatalog& Catalog, EAudit Audit, const TSet<FGameplayTag>&
         for (const auto* Npc : Candidates) {
             const auto* Role = Catalog.Find(Npc->Role);
             const bool bMerchant = Key == Director.CampEvents.MerchantNPCType;
-            if (!Npc->Faction.IsValid() || !Role || (bMerchant ? Role->IsHostile() : !Role->CanFight())) {
+            const bool bSuited = Role && (bMerchant ? !Role->IsHostile() && Role->TradeStock.IsValid() : Role->CanFight());
+            if (!Npc->Faction.IsValid() || !bSuited) {
                 Catalog.Errors.Add(FString::Printf(TEXT("%s needs a faction and a role suited to %s."), *Npc->GetPathName(), *Key.ToString()));
             }
         }
@@ -269,6 +271,8 @@ FRoleCatalog CompileRoleCatalog(const UMythicFactionDatabaseSettings* Factions,
         for (const auto& Response : Asset->Responses) Role.Responses.Add(Response);
         Role.Anchor = Asset->AnchorPurpose;
         Role.bProtectedResident = Asset->bProtectedResident;
+        Role.DutyHours = Asset->DutyHours;
+        Role.TradeStock.Reset(Asset->TradeStock.Get());
         Role.Possessions = Asset->Possessions;
         Catalog.Possessions += Role.Possessions.Num();
         for (const auto& Rule : Role.Possessions) Catalog.ItemAssets.AddUnique(Rule.Item.ToSoftObjectPath());

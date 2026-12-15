@@ -73,11 +73,6 @@ FGameplayTag FindAuthoredFactionTag(const AActor *Actor) {
             return Npc->GetNPCDataRef().Faction;
         }
     }
-    if (const AMythicVendor *Vendor = Cast<AMythicVendor>(Actor)) {
-        if (Vendor->GetVendorFactionTag().IsValid()) {
-            return Vendor->GetVendorFactionTag();
-        }
-    }
     if (const UMythicOwnershipComponent *Ownership = Actor->FindComponentByClass<UMythicOwnershipComponent>()) {
         if (Ownership->GetOwnership().OwnerFactionTag.IsValid()) {
             return Ownership->GetOwnership().OwnerFactionTag;

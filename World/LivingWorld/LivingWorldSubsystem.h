@@ -112,6 +112,9 @@ public:
 
     UMythicSchemeEngine *GetSchemeEngine() const { return SchemeEngine; }
 
+    /** Initial population and restored residents are ready for streamed posts to bind. */
+    FSimpleMulticastDelegate OnPopulationReady;
+
     /** Is the living world system initialized and running? */
     UFUNCTION(BlueprintCallable, Category = "Living World")
     bool IsSystemActive() const;

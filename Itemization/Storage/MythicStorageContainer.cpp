@@ -39,13 +39,12 @@ AMythicStorageContainer::AMythicStorageContainer() {
 
 void AMythicStorageContainer::BeginPlay() {
     Super::BeginPlay();
+    if (HasAuthority() && IsAvailable()) StartStocking();
+}
 
-    if (!HasAuthority()) {
-        return;
-    }
-
-    if (!bRestoredFromSave) {
-        UItemizationSubsystem *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(GetGameInstance());
+void AMythicStorageContainer::StartStocking() {
+    if (!bStockInitialized) {
+        auto* Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(GetGameInstance());
         if (!StockTables.IsEmpty() && Items && !Items->AreItemCreationClosuresPrewarmed()) {
             InitialStockReady = Items->OnItemCreationClosuresPrewarmed().AddUObject(this, &ThisClass::OnInitialStockReady);
         } else {
@@ -60,10 +59,14 @@ void AMythicStorageContainer::BeginPlay() {
 }
 
 void AMythicStorageContainer::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    CancelPendingInitialStock();
-    Openers.Empty();
-    GetWorldTimerManager().ClearTimer(RestockTimer);
+    StopStocking();
     Super::EndPlay(EndPlayReason);
+}
+
+void AMythicStorageContainer::StopStocking() {
+    CancelPendingInitialStock();
+    Openers.Reset();
+    GetWorldTimerManager().ClearTimer(RestockTimer);
 }
 
 void AMythicStorageContainer::CancelPendingInitialStock() {
@@ -100,7 +103,7 @@ void AMythicStorageContainer::ServerRestockTick() {
 }
 
 int32 AMythicStorageContainer::ServerStock() {
-    if (!HasAuthority() || StockTables.Num() == 0 || !ContainerInventory || InitialStockReady.IsValid()) {
+    if (!HasAuthority() || !IsAvailable() || StockTables.IsEmpty() || !ContainerInventory || InitialStockReady.IsValid()) {
         return 0;
     }
 
@@ -110,6 +113,7 @@ int32 AMythicStorageContainer::ServerStock() {
         return 0;
     }
 
+    bStockInitialized = true;
     FRandomStream Stream(FMath::Rand());
 
     int32 Added = 0;
@@ -193,20 +197,14 @@ UAbilitySystemComponent *AMythicStorageContainer::GetSchematicsASC() const {
 
 void AMythicStorageContainer::OnPrimaryInteract_Implementation(AActor *Interactor) {
     AMythicPlayerController *PC = Cast<AMythicPlayerController>(ResolveController(Interactor));
-    if (!PC) {
-        return;
-    }
-
+    if (!PC || !IsAvailable() || !IsActorInRange(PC->GetPawn())) return;
     if (HasAuthority()) {
-        if (IsActorInRange(PC->GetPawn())) {
-            Server_AddOpener(PC);
-        }
-    }
-    else {
+        Openers.Add(PC);
+    } else {
         PC->ServerInteractPrimary(this);
     }
 
-    if (PC->IsLocalController()) {
+    if (PC->IsLocalController() && PC->ActiveContainer.Get() != this) {
         PC->ActiveContainer = this;
         OnContainerOpened(PC);
     }
@@ -240,14 +238,9 @@ bool AMythicStorageContainer::IsActorInRange(const AActor *Actor) const {
     return FVector::DistSquared(Actor->GetActorLocation(), GetActorLocation()) <= ServerUseRangeSq;
 }
 
-void AMythicStorageContainer::Server_AddOpener(AMythicPlayerController *PC) {
-    if (PC && HasAuthority()) {
-        Openers.Add(PC);
-    }
-}
-
 bool AMythicStorageContainer::Server_IsOpener(const AMythicPlayerController *PC) const {
-    return PC && Openers.Contains(const_cast<AMythicPlayerController *>(PC));
+    return HasAuthority() && PC && Openers.Contains(const_cast<AMythicPlayerController *>(PC))
+        && IsActorInRange(PC->GetPawn()) && IsAvailable();
 }
 
 void AMythicStorageContainer::Server_RemoveOpener(AMythicPlayerController *PC) {
@@ -287,7 +280,7 @@ void AMythicStorageContainer::DeserializeCustomData(const TArray<uint8> &InCusto
     if (Ar.IsError() || !FSerializedInventoryData::Deserialize(ContainerInventory, Data)) {
         UE_LOG(MythSaveLoad, Error, TEXT("Storage container inventory restore failed closed"));
     } else {
-        bRestoredFromSave = true;
+        bStockInitialized = true;
         CancelPendingInitialStock();
     }
 }

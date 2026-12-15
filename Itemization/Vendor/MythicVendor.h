@@ -6,6 +6,7 @@
 #include "Itemization/Storage/MythicStorageContainer.h"
 #include "Itemization/Vendor/MythicEconomyPricing.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/Entity/MythicEntityId.h"
 #include "MythicVendor.generated.h"
 
 class UItemDefinition;
@@ -41,8 +42,11 @@ class MYTHIC_API AMythicVendor : public AMythicStorageContainer {
     GENERATED_BODY()
 
 public:
-    AMythicVendor();
-
+    virtual bool IsAvailable() const override;
+    virtual bool GetInteractionData_Implementation(AActor* Interactor, FMythicInteractionData& Data) const override;
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+    const FMythicEntityId& GetKeeperEntityId() const { return Keeper; }
+    FSimpleMulticastDelegate OnClosed;
 
     // What it costs the player to buy Quantity units of the item in StockSlotIndex (0 if the slot is empty/unpriced).
     // Pass Buyer to fold in their reputation discount/surcharge (null = base price; the UI should pass the local PC so the
@@ -141,15 +145,22 @@ public:
     int32 GetBuybackPrice(int32 Index) const;
 
     const FMythicFactionId &GetVendorFaction() const { return VendorFaction; }
-    FGameplayTag GetVendorFactionTag() const { return VendorFactionTag; }
 
-public:
     /** Name shown at the top of the trade screen ("Village Trader"). Empty falls back to nothing on the UI. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor")
     FText VendorDisplayName;
 
 protected:
     virtual void BeginPlay() override;
+    virtual void EndPlay(EEndPlayReason::Type Reason) override;
+
+    /** Named resident assigned to this stall. The role supplies merchandise and working hours. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor|Keeper", meta = (Categories = "NPC.Type"))
+    FGameplayTag KeeperType;
+
+    /** Keeper's feet in local centimetres. Keep the handle beside the counter, clear of its supports and customer approach. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor|Keeper", meta = (MakeEditWidget = "true"))
+    FVector KeeperPost = FVector::ZeroVector;
 
     // Price multiplier applied to an item's Value when a player BUYS from this vendor (1.0 = at value, >1.0 = margin).
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor", meta = (ClampMin = "0.0"))
@@ -165,23 +176,8 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor")
     TObjectPtr<UItemDefinition> CurrencyItemDefinition = nullptr;
 
-    // Which faction's standing this vendor prices on (the buyer's reputation toward THIS faction selects the tier
-    // multiplier). Unset (default invalid) → reputation pricing is inert (Neutral tier → 1.0). Makes the otherwise
-    // debug-only EMythicStandingTier classification matter to the economy.
-    //
-    // NOT designer-authored: FMythicFactionId is a raw index handed out in registration order at runtime, so a value
-    // typed into a Blueprint would silently point at whichever faction happened to register there. Author
-    // VendorFactionTag instead; BeginPlay resolves it into this.
-    UPROPERTY(BlueprintReadOnly, Category = "Vendor|Reputation")
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Vendor|Reputation")
     FMythicFactionId VendorFaction;
-
-    /**
-     * The faction this vendor belongs to, as a stable tag (e.g. "Faction.AzrianRepublic"). Resolved to VendorFaction
-     * on BeginPlay through the living-world faction database. Unset (default) leaves VendorFaction invalid, which
-     * keeps reputation pricing inert exactly as before — so every existing vendor is unaffected.
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor|Reputation", meta = (Categories = "Faction"))
-    FGameplayTag VendorFactionTag;
 
     // Per-tier price multipliers (all 1.0 by default → no effect). See FVendorReputationPricing.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vendor|Reputation")
@@ -284,10 +280,15 @@ protected:
     float ContrabandPremium = 1.25f;
 
 private:
-#if WITH_DEV_AUTOMATION_TESTS
-    friend class FMythicOneFactionAnswerTest;
-#endif
-    void GrantTradingXp(AMythicPlayerController *Trader, int32 Coins);
+    UPROPERTY(ReplicatedUsing = OnRep_Open)
+    bool bOpen = false;
+    FMythicEntityId Keeper;
+
+    UFUNCTION()
+    void OnRep_Open();
+    void BindKeeper();
+    void ApplyDuty(const struct FMythicPostDuty& Duty);
+    void RecordTrade(AMythicPlayerController *Trader, int32 Coins);
 
     int32 ResolveTraderLevel(AMythicPlayerController *Trader) const;
 

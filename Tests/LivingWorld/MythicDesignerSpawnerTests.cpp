@@ -24,23 +24,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicDesignerSpawnerHourWindowTest::RunTest(const FString& Parameters) {
     using namespace MythicDesignerSpawner;
 
-    TestTrue(TEXT("Disabled window always satisfied (hour 3)"), IsHourInWindow(MakeWindow(8, 18, false), 3.0f));
-    TestTrue(TEXT("Disabled window always satisfied (hour 23)"), IsHourInWindow(MakeWindow(8, 18, false), 23.0f));
+    TestTrue(TEXT("Disabled window always satisfied (hour 3)"), MakeWindow(8, 18, false).Contains(3.0f));
+    TestTrue(TEXT("Disabled window always satisfied (hour 23)"), MakeWindow(8, 18, false).Contains(23.0f));
 
     const FMythicTimeWindow Day = MakeWindow(8, 18);
-    TestTrue(TEXT("Start boundary is inclusive (8.0 in [8,18))"), IsHourInWindow(Day, 8.0f));
-    TestTrue(TEXT("Mid window (12.0) in [8,18)"), IsHourInWindow(Day, 12.0f));
-    TestFalse(TEXT("End boundary is exclusive (18.0 NOT in [8,18))"), IsHourInWindow(Day, 18.0f));
-    TestFalse(TEXT("Before window (7.99) NOT in [8,18)"), IsHourInWindow(Day, 7.99f));
-    TestFalse(TEXT("After window (18.01) NOT in [8,18)"), IsHourInWindow(Day, 18.01f));
+    TestTrue(TEXT("Start boundary is inclusive (8.0 in [8,18))"), Day.Contains(8.0f));
+    TestTrue(TEXT("Mid window (12.0) in [8,18)"), Day.Contains(12.0f));
+    TestFalse(TEXT("End boundary is exclusive (18.0 NOT in [8,18))"), Day.Contains(18.0f));
+    TestFalse(TEXT("Before window (7.99) NOT in [8,18)"), Day.Contains(7.99f));
+    TestFalse(TEXT("After window (18.01) NOT in [8,18)"), Day.Contains(18.01f));
 
     const FMythicTimeWindow Night = MakeWindow(22, 6);
-    TestTrue(TEXT("Wrap: 23.0 in [22,6)"), IsHourInWindow(Night, 23.0f));
-    TestTrue(TEXT("Wrap: 22.0 (start) in [22,6)"), IsHourInWindow(Night, 22.0f));
-    TestTrue(TEXT("Wrap: 0.0 in [22,6)"), IsHourInWindow(Night, 0.0f));
-    TestTrue(TEXT("Wrap: 5.99 in [22,6)"), IsHourInWindow(Night, 5.99f));
-    TestFalse(TEXT("Wrap: 6.0 (end) NOT in [22,6)"), IsHourInWindow(Night, 6.0f));
-    TestFalse(TEXT("Wrap: 12.0 NOT in [22,6)"), IsHourInWindow(Night, 12.0f));
+    TestTrue(TEXT("Wrap: 23.0 in [22,6)"), Night.Contains(23.0f));
+    TestTrue(TEXT("Wrap: 22.0 (start) in [22,6)"), Night.Contains(22.0f));
+    TestTrue(TEXT("Wrap: 0.0 in [22,6)"), Night.Contains(0.0f));
+    TestTrue(TEXT("Wrap: 5.99 in [22,6)"), Night.Contains(5.99f));
+    TestFalse(TEXT("Wrap: 6.0 (end) NOT in [22,6)"), Night.Contains(6.0f));
+    TestFalse(TEXT("Wrap: 12.0 NOT in [22,6)"), Night.Contains(12.0f));
 
     return true;
 }

@@ -6,6 +6,7 @@
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/Entity/MythicEntityId.h"
+#include "World/Clock/MythicTimeWindow.h"
 #include "DesignerSpawnerTypes.generated.h"
 
 
@@ -23,24 +24,6 @@ enum class EMythicDesignerRelationPredicate : uint8 {
     Ignore = 0 UMETA(DisplayName = "Ignore (no relation gate)"),
     AtWar      UMETA(DisplayName = "At War (Hostile)"),
     AtPeace    UMETA(DisplayName = "At Peace (not Hostile)")
-};
-
-
-USTRUCT(BlueprintType)
-struct FMythicTimeWindow {
-    GENERATED_BODY()
-
-    /** When false, the time window imposes no gate (always satisfied). */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Designer Spawner")
-    bool bEnabled = false;
-
-    /** Inclusive window start, game hours [0,24]. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Designer Spawner", meta = (ClampMin = "0.0", ClampMax = "24.0", EditCondition = "bEnabled"))
-    float StartHour = 0.0f;
-
-    /** Exclusive window end, game hours [0,24]. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Designer Spawner", meta = (ClampMin = "0.0", ClampMax = "24.0", EditCondition = "bEnabled"))
-    float EndHour = 24.0f;
 };
 
 
@@ -128,16 +111,6 @@ struct FMythicDesignerSpawnerState {
 
 
 namespace MythicDesignerSpawner {
-inline bool IsHourInWindow(const FMythicTimeWindow& W, float GameHour) {
-    if (!W.bEnabled) {
-        return true;
-    }
-    if (W.StartHour <= W.EndHour) {
-        return GameHour >= W.StartHour && GameHour < W.EndHour;
-    }
-    return GameHour >= W.StartHour || GameHour < W.EndHour;
-}
-
 inline EMythicFactionStatus DesignerStateToStatus(EMythicDesignerFactionStatePredicate P) {
     switch (P) {
     case EMythicDesignerFactionStatePredicate::Alive:       return EMythicFactionStatus::Active;
@@ -149,7 +122,7 @@ inline EMythicFactionStatus DesignerStateToStatus(EMythicDesignerFactionStatePre
 }
 
 inline bool EvaluateConditions(const FMythicDesignerConditionSet& C, const FMythicDesignerConditionInputs& In) {
-    if (!IsHourInWindow(C.TimeWindow, In.GameHour)) {
+    if (!C.TimeWindow.Contains(In.GameHour)) {
         return false;
     }
 

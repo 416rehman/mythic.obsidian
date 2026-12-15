@@ -98,7 +98,6 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/POI/MythicPOIDiscoverySubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "AI/NPCs/MythicRecruitRules.h"
@@ -1363,7 +1362,7 @@ bool AMythicPlayerController::ServerMoveItemBetweenInventories_Validate(UMythicI
 }
 
 bool AMythicPlayerController::CanUseOpenContainer(const AMythicStorageContainer *Container) const {
-    return IsValid(Container) && Container->Server_IsOpener(this) && Container->IsActorInRange(GetPawn());
+    return IsValid(Container) && Container->Server_IsOpener(this);
 }
 
 bool AMythicPlayerController::CanPlayerAccessInventory(UMythicInventoryComponent *Inventory) const {
@@ -1965,7 +1964,6 @@ void AMythicPlayerController::ServerVendorBuy_Implementation(AMythicVendor *Vend
     if (MythicTrade::IsFailureWorthShowing(Plan.Result)) {
         ClientNotifyTradeResult(Plan.Result);
     }
-    RecordVendorAcquaintance(Vendor, Plan);
 }
 
 bool AMythicPlayerController::ServerVendorSell_Validate(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex,
@@ -1988,7 +1986,6 @@ void AMythicPlayerController::ServerVendorSell_Implementation(AMythicVendor *Ven
     if (MythicTrade::IsFailureWorthShowing(Plan.Result)) {
         ClientNotifyTradeResult(Plan.Result);
     }
-    RecordVendorAcquaintance(Vendor, Plan);
 }
 
 bool AMythicPlayerController::ServerStallBuy_Validate(AMythicPlayerStall *Stall, int32 StallSlotIndex, int32 Quantity) {
@@ -2006,20 +2003,6 @@ void AMythicPlayerController::ServerStallBuy_Implementation(AMythicPlayerStall *
     if (MythicTrade::IsFailureWorthShowing(Plan.Result)) {
         ClientNotifyTradeResult(Plan.Result);
     }
-}
-
-void AMythicPlayerController::RecordVendorAcquaintance(const AMythicVendor *Vendor, const FMythicTradePlan &Plan) {
-    if (!HasAuthority() || !Vendor || Plan.Quantity <= 0) {
-        return;
-    }
-    AMythicPlayerState *PS = GetPlayerState<AMythicPlayerState>();
-    UMythicAcquaintanceComponent *Acquaintance = PS ? PS->GetAcquaintanceComponent() : nullptr;
-    if (!Acquaintance) {
-        return;
-    }
-
-    const FGameplayTag VendorFactionTag = MythicCurrency::ResolveActorFactionTag(Vendor);
-    Acquaintance->ServerRecordInteractionForActor(Vendor, VendorFactionTag, EMythicNpcInteraction::Traded);
 }
 
 bool AMythicPlayerController::ServerVendorRepair_Validate(AMythicVendor *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex) {

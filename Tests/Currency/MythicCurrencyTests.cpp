@@ -11,7 +11,6 @@
 #include "Engine/World.h"
 #include "GameFramework/GameModeBase.h"
 #include "Itemization/MythicLootSettings.h"
-#include "Itemization/Vendor/MythicVendor.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
@@ -123,18 +122,6 @@ bool FMythicNoNameIdentityTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("dossier lookup by typed entity id succeeds"), Dossier->GetDossier(NpcId, DossierRow));
     TestEqual(TEXT("dossier stores typed entity id"), DossierRow.EntityId, NpcId);
     TestEqual(TEXT("dossier display name preserved"), DossierRow.DisplayName.ToString(), FString(TEXT("Alder Guard")));
-
-    AMythicVendor *Vendor = World->SpawnActor<AMythicVendor>(FVector(600.0f, 0.0f, 0.0f), FRotator::ZeroRotator, SpawnParams);
-    if (!TestNotNull(TEXT("vendor actor spawned"), Vendor)) {
-        return false;
-    }
-    const FMythicEntityId VendorId = MythicCurrency::ResolveEntityId(Vendor);
-    TestTrue(TEXT("vendor resolves typed entity id without FName hashing"), VendorId.IsValid());
-    const float VendorWarmth = Acquaintance->ServerRecordInteractionForActor(Vendor, FactionTag, EMythicNpcInteraction::QuestHelped);
-    TestTrue(TEXT("vendor interaction recorded by entity id"), VendorWarmth > 0.0f);
-    Vendor->Rename(TEXT("CurrencyTestRenamedVendor"));
-    TestEqual(TEXT("renaming vendor preserves typed entity id"), MythicCurrency::ResolveEntityId(Vendor), VendorId);
-    TestEqual(TEXT("renaming vendor preserves warmth tier"), Acquaintance->GetWarmthTierForActor(Vendor), EMythicWarmthTier::Acquaintance);
 
     return true;
 }
@@ -256,8 +243,7 @@ bool FMythicOneFactionAnswerTest::RunTest(const FString &Parameters) {
     AMythicNPCCharacter *Npc = World->SpawnActor<AMythicNPCCharacter>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
     AMythicNPCCharacter *Ally = World->SpawnActor<AMythicNPCCharacter>(FVector(250.0f, 0.0f, 0.0f), FRotator::ZeroRotator, SpawnParams);
     AMythicAIController *AI = World->SpawnActor<AMythicNPCAIController>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
-    AMythicVendor *Vendor = World->SpawnActor<AMythicVendor>(FVector(500.0f, 0.0f, 0.0f), FRotator::ZeroRotator, SpawnParams);
-    if (!TestTrue(TEXT("actors spawned"), Npc != nullptr && Ally != nullptr && AI != nullptr && Vendor != nullptr)) {
+    if (!TestTrue(TEXT("actors spawned"), Npc != nullptr && Ally != nullptr && AI != nullptr)) {
         return false;
     }
 
@@ -278,12 +264,6 @@ bool FMythicOneFactionAnswerTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("controller unwrap resolves identical faction"), MythicCurrency::ResolveActorFaction(AI, FactionDB), FactionB);
     TestEqual(TEXT("faction tag matches live faction tag"), MythicCurrency::ResolveActorFactionTag(Npc, FactionDB), DataB.FactionTag);
     TestTrue(TEXT("AI attitude agrees on same-faction ally"), AI->GetTeamAttitudeTowards(*Ally) == ETeamAttitude::Friendly);
-
-    Vendor->VendorFactionTag = DataA.FactionTag;
-    Vendor->VendorFaction = FactionA;
-    TestEqual(TEXT("vendor resolves to FactionA via shared resolver"), MythicCurrency::ResolveActorFaction(Vendor, FactionDB), FactionA);
-    TestEqual(TEXT("vendor action subsystem agrees on FactionA"), Actions->ResolveActorFaction(Vendor), FactionA);
-    TestEqual(TEXT("vendor faction tag resolves identically"), MythicCurrency::ResolveActorFactionTag(Vendor, FactionDB), DataA.FactionTag);
 
     return true;
 }

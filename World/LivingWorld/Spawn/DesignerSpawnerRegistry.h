@@ -8,6 +8,12 @@
 class UMythicLivingWorldSubsystem;
 struct FMythicPedSpawnRequest;
 
+struct FMythicPostDuty {
+    FMythicFactionId Faction;
+    FGameplayTag Role;
+    bool bWorking = false;
+};
+
 UCLASS()
 class MYTHIC_API UMythicDesignerSpawnerRegistry : public UObject {
     GENERATED_BODY()
@@ -18,6 +24,12 @@ public:
 
     void Initialize(UMythicLivingWorldSubsystem& Living);
     bool Spawn(FName Source, const FMythicPedSpawnRequest& Request, const FTransform& Feet, bool bStationary, bool bFinalLife);
+    using FPostChanged = TDelegate<void(const FMythicPostDuty&)>;
+    FMythicEntityId BindPost(const FMythicEntityId& Site, FGameplayTag Type, const FTransform& Feet, FPostChanged Changed);
+    void UnbindPost(const FMythicEntityId& Id) { Posts.Remove(Id); }
+    void NotifyDuty(const FMythicEntityId& Id);
+    FMassEntityHandle FindEntity(const FMythicEntityId& Id) const;
+    FMythicPostDuty ReadDuty(const FMythicEntityId& Id) const;
     bool Restore();
     bool Owns(const FMythicEntityId& Id) const { return Owners.Contains(Id); }
 
@@ -42,6 +54,7 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicLivingWorldSubsystem> WorldOwner;
+    TMap<FMythicEntityId, FPostChanged> Posts;
     TMap<FMythicEntityId, TPair<FName, int32>> Owners;
     UPROPERTY()
     TMap<FName, FMythicDesignerSpawnerState> States;
