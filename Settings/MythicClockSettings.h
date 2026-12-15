@@ -100,7 +100,7 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (Units = "s", ClampMin = "0"))
     double SleepSettleSeconds;
 
-    /** Maximum deviation before the client snaps its server time offset immediately instead of median filtering. Raise to ignore brief packet jitter or lower for faster recovery after a stall. */
+    /** Client clock error in seconds that starts a reset. Zero disables resets. Raise to tolerate jitter or lower to follow changes sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Network", meta = (Units = "s", ClampMin = "0"))
     double ServerTimeSnapThresholdSeconds;
 
@@ -112,7 +112,7 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Network", meta = (Units = "s", ClampMin = "0"))
     double ServerTimeMaxLagCompensationSeconds;
 
-    /** Consecutive out-of-band server-time samples required before snapping the client offset filter. */
+    /** Client frames that must agree before a clock reset, from 1 to 16. Raise to resist burst delays or lower to follow changes sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Network", meta = (ClampMin = "1", ClampMax = "16"))
     int32 ServerTimeSnapConfirmSamples = 3;
 

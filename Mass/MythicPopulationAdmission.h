@@ -8,6 +8,7 @@ class FMythicMassViewers;
 /** Authorities share a single ceiling across all players, including when every group is in a different cell. */
 struct FMythicAdmissionLimits {
     int32 Modular = 0;
+    int32 ModularCeiling = 0;
     int32 Species = 0;
     int32 Minds = 0;
     int32 Pending = 0;

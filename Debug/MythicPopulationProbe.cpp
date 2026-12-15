@@ -4,6 +4,7 @@
 #include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/IConsoleManager.h"
+#include "Mass/MythicPopulationAdmission.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AIController.h"
@@ -23,6 +24,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/GameStateBase.h"
+#include "GameModes/MythicTags_Session.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -57,6 +59,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
+#include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -231,9 +234,10 @@ bool MassPopulation(FJsonObject& Out, UWorld& World, UMythicLivingWorldSubsystem
     Out.SetNumberField(TEXT("mass_embodied"), Active);
     Out.SetNumberField(TEXT("dormant_residents"), DormantResidents);
     Out.SetNumberField(TEXT("dormant_cell_mismatch"), CellMismatches);
-    const auto &Policy = UMythicPopulationSettings::Get();
-    Out.SetNumberField(TEXT("body_budget"), Policy.ModularBodiesPerPlayer);
-    Out.SetNumberField(TEXT("cognitive_budget"), Policy.MindsPerPlayer);
+    const auto Limits = FMythicAdmissionLimits::Resolve(World.GetNetMode(), FMythicMassViewers::Read(World));
+    Out.SetNumberField(TEXT("body_budget"), Limits.ModularCeiling);
+    Out.SetNumberField(TEXT("body_admission"), Limits.Modular);
+    Out.SetNumberField(TEXT("cognitive_budget"), Limits.Minds);
     return Origins.FindRef(TEXT("TerritoryTraveler")) > 0;
 }
 
@@ -261,6 +265,11 @@ struct FRoute {
     }
 };
 
+void ResetViewer(APlayerController& PC, const FRotator& Aim) {
+    PC.SetControlRotation(Aim);
+    PC.ClientSetRotation(Aim, true);
+}
+
 bool MoveViewer(APlayerController& PC, const FVector& Anchor, const FVector& Offset, FJsonObject& Evidence) {
     APawn* Pawn = PC.GetPawn();
     if (!Pawn) {
@@ -285,14 +294,27 @@ bool MoveViewer(APlayerController& PC, const FVector& Anchor, const FVector& Off
         const FVector Destination = Ground + FVector(0, 0, Capsule ? Capsule->GetScaledCapsuleHalfHeight() + 8 : 100);
         const FRotator Aim = (Anchor - Destination).Rotation();
         if (Pawn->TeleportTo(Destination, FRotator(0, Aim.Yaw, 0))) {
-            PC.SetControlRotation(Aim);
-            PC.ClientSetRotation(Aim);
+            ResetViewer(PC, Aim);
             VectorField(Evidence, TEXT("ground"), Ground);
             Evidence.SetStringField(TEXT("ground_source"), bOnNavigation ? TEXT("navigation") : TEXT("world_static"));
             return true;
         }
     }
     return false;
+}
+
+void ExerciseCameraOcclusion(APlayerController& First, APlayerController& Second) {
+    // Back to back, each partner stands between the other player and their camera.
+    const APawn* Pawn = First.GetPawn();
+    const auto* Capsule = Pawn->FindComponentByClass<UCapsuleComponent>();
+    if (!Capsule) return;
+    const FVector Origin = Pawn->GetActorLocation();
+    const FVector Spacing = Pawn->GetActorRightVector() * Capsule->GetScaledCapsuleHalfHeight();
+    if (Second.GetPawn()->TeleportTo(Origin + Spacing, Spacing.Rotation())) {
+        const FVector Apart = (Second.GetPawn()->GetActorLocation() - Origin).GetSafeNormal2D();
+        ResetViewer(First, (-Apart).Rotation());
+        ResetViewer(Second, Apart.Rotation());
+    }
 }
 
 struct FProbe final : IWorldPartitionStreamingSourceProvider {
@@ -316,6 +338,8 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
     TWeakObjectPtr<UWorldPartitionSubsystem> Streaming;
     bool bVisitTravelerTerritory = false;
     bool bCheckResidentReturn = false;
+    bool bExercisePush = false;
+    bool bExercisedCamera = false;
     bool bClockOnly = false;
     int32 InteractionApproachAttempts = 0;
     bool bSawTraveler = false;
@@ -407,8 +431,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         }
         if (bObserverMoved) {
             if (!Pawn->TeleportTo(ObserverStart.GetLocation(), ObserverStart.Rotator())) return false;
-            PC.SetControlRotation(ObserverView);
-            PC.ClientSetRotation(ObserverView);
+            ResetViewer(PC, ObserverView);
         }
         ReleaseDestination();
         bVisitComplete = true;
@@ -540,6 +563,10 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             BothJoined = Now;
         }
         if (Now - BothJoined < Warmup) {
+            if (!bClockOnly && !bExercisedCamera && Now - BothJoined >= Warmup / 2) {
+                ExerciseCameraOcclusion(*Players[0], *Players[1]);
+                bExercisedCamera = true;
+            }
             return;
         }
         if (!Route.Target.IsValid()) {
@@ -585,6 +612,14 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         Out.SetNumberField(TEXT("movement_peak_cm_s"), Route.MaxTestSpeed);
         VectorField(Out, TEXT("target_anchor"), Route.Anchor);
         if (DesiredPhase != Route.Phase && DesiredPhase < PhaseCount) {
+            if (bExercisePush) {
+                auto* State = World.GetGameStateChecked<AMythicGameState>();
+                if (DesiredPhase == 1 || DesiredPhase == 3) {
+                    State->AuthoritySetSessionRule(SESSION_RULE_FRIENDLYFIRE, !State->GetSessionRuleBool(SESSION_RULE_FRIENDLYFIRE), nullptr);
+                } else if (DesiredPhase == 2) {
+                    State->AdvanceWorldTier();
+                }
+            }
             FArray Results;
             for (int32 Index = 0; Index < Players.Num(); ++Index) {
                 const bool bNear = Index == 0 ? (DesiredPhase == 0 || DesiredPhase == 3) : DesiredPhase == 1;
@@ -789,10 +824,21 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         Out->SetNumberField(TEXT("server_time"), SampleServerTime);
         if (const auto* GameState = Cast<AMythicGameState>(World->GetGameState())) {
             Out->SetNumberField(TEXT("server_time_sample_age_s"), GameState->GetServerTimeSampleAgeSeconds());
+            Out->SetNumberField(TEXT("tier"), GameState->HighestWorldTier);
+            Out->SetBoolField(TEXT("friendly_fire"), GameState->GetSessionRuleBool(SESSION_RULE_FRIENDLYFIRE));
+            Out->SetNumberField(TEXT("rules_revision"), GameState->GetSessionRulesRevision());
+        }
+        if (const auto* State = AMythicLivingWorldReplicator::ForWorld(World)) {
+            Out->SetNumberField(TEXT("faction_rows"), State->GetAllFactionProxies().Num());
+            Out->SetNumberField(TEXT("territory_rows"), State->GetAllTerritoryProxies().Num());
+            Out->SetNumberField(TEXT("settlement_rows"), State->GetAllSettlementProxies().Num());
+            Out->SetNumberField(TEXT("encounter_rows"), State->GetAllEncounterProxies().Num());
         }
         if (const auto* Driver = World->GetNetDriver()) {
             Out->SetStringField(TEXT("net_driver"), Driver->GetClass()->GetPathName());
             Out->SetBoolField(TEXT("iris"), Driver->IsUsingIrisReplication());
+            const auto* IrisPush = IConsoleManager::Get().FindConsoleVariable(TEXT("net.Iris.PushModelMode"));
+            Out->SetBoolField(TEXT("iris_push"), IrisPush && IrisPush->GetInt() > 0);
             if (bServer) Out->SetNumberField(TEXT("net_hz"), Driver->GetNetServerMaxTickRate());
         }
         if (Clock) {
@@ -1050,6 +1096,7 @@ static FDelayedAutoRegisterHelper RegisterProbe(EDelayedRegisterRunPhase::EndOfE
     FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAWarmup="), Probe->Warmup);
     Probe->bVisitTravelerTerritory = FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQATraveler"));
     Probe->bCheckResidentReturn = FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQAResidentReturn"));
+    Probe->bExercisePush = FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQAPush"));
     Probe->bClockOnly = FParse::Param(FCommandLine::Get(), TEXT("MythicPopulationQAClockOnly"));
     if (Probe->bCheckResidentReturn) ResidentReturnProbe = Probe;
     FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAFar="), Probe->FarDistance);

@@ -5,6 +5,7 @@
 #include "Engine/World.h"
 #include "GameModes/MythicGameMode.h"
 #include "Mythic.h"
+#include "Streaming/LevelStreamingDelegates.h"
 #include "Subsystem/SaveSystem/World/MythicSaveableActor.h"
 #include "Subsystem/SaveSystem/World/SavedWorldActor.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
@@ -19,9 +20,15 @@ void UMythicWorldSaveSubsystem::Initialize(FSubsystemCollectionBase &Collection)
         FOnActorSpawned::FDelegate::CreateUObject(this, &ThisClass::HandleActorSpawned));
     ActorDestroyedHandle = World->AddOnActorDestroyedHandler(
         FOnActorDestroyed::FDelegate::CreateUObject(this, &ThisClass::HandleActorDestroyed));
+    FLevelStreamingDelegates::OnLevelBeginMakingVisible.AddUObject(this, &ThisClass::BeginLevelVisibility);
     FWorldDelegates::LevelAddedToWorld.AddUObject(this, &ThisClass::HandleLevelAddedToWorld);
     LevelRemovedHandle = FWorldDelegates::LevelRemovedFromWorld.AddUObject(
         this, &ThisClass::HandleLevelRemovedFromWorld);
+}
+
+void UMythicWorldSaveSubsystem::PostInitialize() {
+    Super::PostInitialize();
+    RegisterLevelSaveableActors(GetWorld()->PersistentLevel);
 }
 
 void UMythicWorldSaveSubsystem::Prepare(const FActorsInitializedParams &Params) {
@@ -98,33 +105,23 @@ void UMythicWorldSaveSubsystem::Release() {
             Saves->EndAuthorityWorld(*World);
         }
     }
+    FLevelStreamingDelegates::OnLevelBeginMakingVisible.RemoveAll(this);
     FWorldDelegates::LevelAddedToWorld.RemoveAll(this);
     if (LevelRemovedHandle.IsValid()) {
         FWorldDelegates::LevelRemovedFromWorld.Remove(LevelRemovedHandle);
         LevelRemovedHandle.Reset();
     }
     LiveSaveableActors.Reset();
-    bSaveableRegistrySeeded = false;
     DeferredPlacedActorRestores.Reset();
 }
 
-void UMythicWorldSaveSubsystem::EnsureSaveableActorsSeeded() {
-    if (bSaveableRegistrySeeded) return;
-    bSaveableRegistrySeeded = true;
-    const UWorld *World = GetWorld();
-    if (!World) return;
-    for (ULevel *Level : World->GetLevels()) {
-        RegisterLevelSaveableActors(Level);
-    }
+void UMythicWorldSaveSubsystem::BeginLevelVisibility(UWorld *World, const ULevelStreaming *, ULevel *Level) {
+    if (World == GetWorld()) RegisterLevelSaveableActors(Level);
 }
 
 void UMythicWorldSaveSubsystem::RegisterLevelSaveableActors(ULevel *Level) {
     if (!Level) return;
-    for (AActor *Actor : Level->Actors) {
-        if (IsValid(Actor) && !Actor->IsActorBeingDestroyed() && Cast<IMythicSaveableActor>(Actor)) {
-            LiveSaveableActors.Add(Actor);
-        }
-    }
+    for (AActor *Actor : Level->Actors) HandleActorSpawned(Actor);
 }
 
 void UMythicWorldSaveSubsystem::UnregisterLevelSaveableActors(ULevel *Level) {
@@ -137,7 +134,10 @@ void UMythicWorldSaveSubsystem::UnregisterLevelSaveableActors(ULevel *Level) {
 }
 
 void UMythicWorldSaveSubsystem::HandleActorSpawned(AActor *Actor) {
-    if (IsValid(Actor) && !Actor->IsActorBeingDestroyed() && Cast<IMythicSaveableActor>(Actor)) {
+    if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) return;
+    if (auto *Saveable = Cast<IMythicSaveableActor>(Actor)) {
+        // Cooked actors lose their level instance GUID in AActor::PostRegisterAllComponents.
+        if (Actor->HasAnyFlags(RF_WasLoaded)) Saveable->GetSaveableActorId();
         LiveSaveableActors.Add(Actor);
     }
 }
@@ -152,7 +152,6 @@ void UMythicWorldSaveSubsystem::HandleLevelAddedToWorld(ULevel *Level, UWorld *W
     if (!Level || World != GetWorld()) {
         return;
     }
-    RegisterLevelSaveableActors(Level);
     if (!DeferredPlacedActorRestores.IsEmpty()) {
         FSerializedWorldActorHelper::RestoreDeferredPlacedActors(Level, DeferredPlacedActorRestores);
     }
@@ -167,15 +166,15 @@ void UMythicWorldSaveSubsystem::HandleLevelRemovedFromWorld(ULevel *Level, UWorl
 
 void UMythicWorldSaveSubsystem::CollectLiveSaveableActors(TArray<AActor *> &OutActors) {
     check(IsInGameThread());
-    EnsureSaveableActorsSeeded();
     OutActors.Reset();
     OutActors.Reserve(LiveSaveableActors.Num());
     for (auto It = LiveSaveableActors.CreateIterator(); It; ++It) {
         AActor *Actor = It->Get();
-        if (!IsValid(Actor) || Actor->IsActorBeingDestroyed() || !Cast<IMythicSaveableActor>(Actor)) {
+        if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) {
             It.RemoveCurrent();
             continue;
         }
-        OutActors.Add(Actor);
+        // Wait for streamed state to be restored before taking a new snapshot.
+        if (Actor->GetLevel()->bIsVisible) OutActors.Add(Actor);
     }
 }

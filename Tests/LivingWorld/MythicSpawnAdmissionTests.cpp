@@ -87,6 +87,7 @@ bool FCheckMassViewers::Update() {
     const auto& Policy = UMythicPopulationSettings::Get();
     const auto Shared = FMythicAdmissionLimits::Resolve(NM_DedicatedServer, Projection);
     Test->TestEqual(TEXT("Nearby viewers share the same modular crowd"), Shared.Modular, Policy.ModularBodiesPerPlayer);
+    Test->TestTrue(TEXT("Shared admission leaves room to keep visible bodies"), Shared.ModularCeiling > Shared.Modular);
     Test->TestEqual(TEXT("Nearby viewers share the same herd"), Shared.Species, Policy.SpeciesBodiesPerPlayer);
     Test->TestTrue(TEXT("Overlapping views retain independent decision budgets"), Shared.Minds > Policy.MindsPerPlayer);
     const auto& Config = UMythicReplicationSettings::Get();
@@ -187,6 +188,7 @@ bool FCheckPlayerAdmission::Update() {
     Test->TestEqual(TEXT("No client authority"), FMythicAdmissionLimits::Resolve(NM_Client, Viewers).Modular, 0);
     for (const auto Mode : {NM_ListenServer, NM_DedicatedServer}) {
         const auto Limits = FMythicAdmissionLimits::Resolve(Mode, Viewers);
+        Test->TestEqual(TEXT("Separated views can use the full capacity"), Limits.Modular, Limits.ModularCeiling);
         Test->TestTrue(TEXT("Admission stays inside both server and navigation ceilings"),
             Limits.Microseconds > 0 && Limits.Modular + Limits.Species <= Policy.CrowdLimit()
             && Limits.Modular + Limits.Species <= (Mode == NM_ListenServer ? Policy.HostBodyLimit : Policy.ServerBodyLimit));

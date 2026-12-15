@@ -8,6 +8,7 @@
 #include "Mythic.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicHealthBands.h"
 #include "Settings/MythicClockSettings.h"

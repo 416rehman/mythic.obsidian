@@ -81,9 +81,9 @@ FMythicAdmissionLimits FMythicAdmissionLimits::Resolve(ENetMode Mode, const FMyt
         return int32(FMath::Clamp<int64>(int64(Capacity) * PerPlayer / Single, 0, MAX_int32));
     };
     const double Coverage = FMath::Max(1., Viewers.PreparationCoverage());
-    const int32 ModularCap = Scale(Policy.ModularBodiesPerPlayer);
-    Limits.Modular = FMath::RoundToInt(FMath::Min<double>(ModularCap, Coverage * Policy.ModularBodiesPerPlayer));
-    Limits.Species = FMath::RoundToInt(FMath::Min<double>(Capacity - ModularCap, Coverage * Policy.SpeciesBodiesPerPlayer));
+    Limits.ModularCeiling = Scale(Policy.ModularBodiesPerPlayer);
+    Limits.Modular = FMath::RoundToInt(FMath::Min<double>(Limits.ModularCeiling, Coverage * Policy.ModularBodiesPerPlayer));
+    Limits.Species = FMath::RoundToInt(FMath::Min<double>(Capacity - Limits.ModularCeiling, Coverage * Policy.SpeciesBodiesPerPlayer));
     Limits.Minds = Scale(Policy.MindsPerPlayer);
     Limits.Pending = Scale(Policy.PendingPerPlayer);
     Limits.BodyWork = Scale(Policy.MaxBodyWorkPerTick);

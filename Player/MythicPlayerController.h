@@ -237,6 +237,7 @@ public:
     virtual void OnPossess(APawn *InPawn) override;
     virtual void OnUnPossess() override;
     virtual void OnRep_PlayerState() override;
+    virtual void ClientSetRotation_Implementation(FRotator NewRotation, bool bResetCamera) override;
     virtual void SeamlessTravelTo(APlayerController *NewPC) override;
     virtual void PreClientTravel(const FString &PendingURL,
                                  ETravelType TravelType,

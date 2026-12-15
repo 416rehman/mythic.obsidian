@@ -27,5 +27,5 @@ public:
     }
 private:
     friend struct FSerializedWorldActorHelper;
-    mutable FGuid RuntimeSaveGuid;
+    mutable FGuid SaveGuid;
 };

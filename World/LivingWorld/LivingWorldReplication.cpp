@@ -171,12 +171,12 @@ TArray<FMythicEncounterProxyItem> AMythicLivingWorldReplicator::K2_GetAllEncount
 void AMythicLivingWorldReplicator::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
-    DOREPLIFETIME(AMythicLivingWorldReplicator, FactionProxies);
-    DOREPLIFETIME(AMythicLivingWorldReplicator, TerritoryProxies);
-    DOREPLIFETIME(AMythicLivingWorldReplicator, EncounterProxies);
-    DOREPLIFETIME(AMythicLivingWorldReplicator, SettlementProxies);
     FDoRepLifetimeParams Push;
     Push.bIsPushBased = true;
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicLivingWorldReplicator, FactionProxies, Push);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicLivingWorldReplicator, TerritoryProxies, Push);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicLivingWorldReplicator, EncounterProxies, Push);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicLivingWorldReplicator, SettlementProxies, Push);
     DOREPLIFETIME_WITH_PARAMS_FAST(AMythicLivingWorldReplicator, Weather, Push);
 }
 

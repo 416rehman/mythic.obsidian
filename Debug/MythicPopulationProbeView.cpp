@@ -311,8 +311,9 @@ void SampleNativeGestures(UWorld& World, const FString& File) {
     const double Now = World.GetGameState()->GetServerWorldTimeSeconds();
     TArray<TSharedPtr<FJsonValue>> Rows;
     const auto& Manager = Mass->GetEntityManager();
+    auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
+    Rows.Reserve(View->GetVisible().Num());
     for (const auto& Sample : View->GetVisible()) {
-        if (!Sample.bNeedsBody && (Sample.LastBraceServerTime < 0.f || Now - Sample.LastBraceServerTime > 1.5)) continue;
         const auto Entity = Humanoids->FindVisual(Sample.Instance);
         const auto* Visual = Manager.IsEntityValid(Entity) ? Manager.GetFragmentDataPtr<FMythicMassHumanoidVisual>(Entity) : nullptr;
         auto Row = MakeShared<FJsonObject>();
@@ -328,7 +329,6 @@ void SampleNativeGestures(UWorld& World, const FString& File) {
         Row->SetNumberField(TEXT("weight"), 0.);
         Rows.Add(MakeShared<FJsonValueObject>(Row));
         if (!Visual || Visual->Meshes.IsEmpty()) continue;
-        auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
         if (!Infos.IsValidIndex(Visual->Meshes[0].ToIndex())) continue;
         const auto* Range = Infos[Visual->Meshes[0].ToIndex()].GetLODSignificanceRange(0.f);
         if (!Range || Range->SkinnedMeshComponentRefs.IsEmpty() || !Range->InstancedSkinnedMeshSharedDataPtr) continue;
@@ -340,9 +340,10 @@ void SampleNativeGestures(UWorld& World, const FString& File) {
             && !Transform.GetScale3D().IsNearlyZero());
         const auto* Track = Data ? Data->GetEntityToTrackMap().Find(Entity) : nullptr;
         const auto* Player = Component ? Cast<UAnimSequenceTransformProviderDataInstance>(Component->GetTransformProvider()) : nullptr;
-        if (!Track || !Player || Player->GetNumLayers() <= GestureLayer
-            || Player->GetTrackMode(*Track, GestureLayer) != EAnimSequenceTrackMode::Manual) continue;
+        if (!Track) continue;
         Row->SetNumberField(TEXT("track"), *Track);
+        if (!Player || Player->GetNumLayers() <= GestureLayer
+            || Player->GetTrackMode(*Track, GestureLayer) != EAnimSequenceTrackMode::Manual) continue;
         Row->SetNumberField(TEXT("sequence"), Player->GetSequenceIndex(*Track, GestureLayer));
         Row->SetNumberField(TEXT("position"), Player->GetPosition(*Track, GestureLayer).TargetPosition);
         Row->SetNumberField(TEXT("weight"), Player->GetLayerWeight(*Track, GestureLayer));

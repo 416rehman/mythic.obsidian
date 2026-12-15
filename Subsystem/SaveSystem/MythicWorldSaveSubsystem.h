@@ -7,6 +7,7 @@
 
 class AActor;
 class ULevel;
+class ULevelStreaming;
 struct FActorsInitializedParams;
 
 /** World side of Save System. Slot IO may finish after travel. These rows and the startup gate may not. */
@@ -16,6 +17,7 @@ class MYTHIC_API UMythicWorldSaveSubsystem final : public UMythicAuthorityWorldS
 
 public:
     virtual void Initialize(FSubsystemCollectionBase &Collection) override;
+    virtual void PostInitialize() override;
     virtual void OnWorldEndPlay(UWorld &InWorld) override;
     virtual void PreDeinitialize() override;
 
@@ -33,7 +35,7 @@ private:
     void Prepare(const FActorsInitializedParams &Params);
     void Finish(bool bSuccess);
     void Release();
-    void EnsureSaveableActorsSeeded();
+    void BeginLevelVisibility(UWorld *World, const ULevelStreaming *Streaming, ULevel *Level);
     void RegisterLevelSaveableActors(ULevel *Level);
     void UnregisterLevelSaveableActors(ULevel *Level);
     void HandleActorSpawned(AActor *Actor);
@@ -47,5 +49,4 @@ private:
     FDelegateHandle ActorSpawnedHandle;
     FDelegateHandle ActorDestroyedHandle;
     FDelegateHandle LevelRemovedHandle;
-    bool bSaveableRegistrySeeded = false;
 };

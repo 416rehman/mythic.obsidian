@@ -5,6 +5,9 @@
 #include "Input/MythicCombatUtilityComponent.h"
 #include "Components/Navigation/MythicNavigationComponent.h"
 #include "Player/MythicAbilityIntentComponent.h"
+#include "Core/CameraOperation.h"
+#include "Core/CameraSystemEvaluator.h"
+#include "GameFramework/IGameplayCameraSystemHost.h"
 #include "Player/MythicPlayerCameraManager.h"
 #include "Misc/ScopeExit.h"
 #include "Input/CommonUIActionRouterBase.h"
@@ -491,6 +494,24 @@ void AMythicPlayerController::OnUnPossess() {
     Super::OnUnPossess();
     if (HarvestFocusComponent) {
         HarvestFocusComponent->RefreshLocalFocus();
+    }
+}
+
+void AMythicPlayerController::ClientSetRotation_Implementation(FRotator NewRotation, bool bResetCamera) {
+    Super::ClientSetRotation_Implementation(NewRotation, bResetCamera);
+    if (!bResetCamera || !GetLocalPlayer() || !GetPawn() || GetViewTarget() != GetPawn()) {
+        return;
+    }
+
+    // The rig retains its orbit independently of control rotation, including across teleports.
+    using namespace UE::Cameras;
+    auto *Host = IGameplayCameraSystemHost::FindActiveHost(this);
+    const auto Evaluator = Host ? Host->GetCameraSystemEvaluator() : nullptr;
+    if (Evaluator && Evaluator->GetRootNodeEvaluator()) {
+        FYawPitchCameraOperation Reset;
+        Reset.Yaw = FConsumableDouble::Absolute(FRotator::NormalizeAxis(NewRotation.Yaw));
+        Reset.Pitch = FConsumableDouble::Absolute(FRotator::NormalizeAxis(NewRotation.Pitch));
+        Evaluator->ExecuteOperation(Reset);
     }
 }
 

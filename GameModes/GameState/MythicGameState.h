@@ -30,6 +30,7 @@ class MYTHIC_API AMythicGameState : public AGameStateBase, public IAbilitySystem
 
     friend class UMythicHarvestWorldSubsystem;
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicClockServerTimeFilterTest;
     friend class FMythicHarvestPresentationStreamRestoreTest;
 #endif
 
@@ -192,12 +193,6 @@ public:
     /** Seconds since this client last received a replicated server time sample, or 0 on authority. */
     double GetServerTimeSampleAgeSeconds() const;
 
-    /** Feed a replicated server-time sample through the bounded median filter (client runtime and automation). */
-    void RecordServerTimeSample(double ReplicatedSeconds, double LocalSeconds, double OneWayLagSeconds);
-
-    /** Current filtered offset added to local world time to recover server world seconds. */
-    double GetServerTimeOffsetSeconds() const { return PreciseServerTimeDelta; }
-
     // Party size feeds NPC combat scaling; joins and leaves re-stamp every active NPC so a 4-player fight
     // never lingers on a lone survivor.
     virtual void AddPlayerState(APlayerState *PlayerState) override;
@@ -273,8 +268,13 @@ private:
     double PendingSnapDelta = 0.0;
     double PreciseServerTimeDelta = 0.0;
     double LastServerTimeSampleRealTime = 0.0;
+    bool bServerTimePending = false;
     bool bHasPreciseServerTimeDelta = false;
 
+    void ApplyReceivedServerTime();
+    void RecordServerTimeSample(double ReplicatedSeconds, double LocalSeconds, double OneWayLagSeconds);
+
     void SeedSessionRules();
+    void PublishSessionRules();
     void NotifySessionRuleChanged(const FGameplayTag &Rule, float OldValue, float NewValue, bool bRaiseNotice);
 };

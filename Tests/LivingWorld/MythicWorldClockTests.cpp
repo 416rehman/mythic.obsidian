@@ -1095,31 +1095,58 @@ bool FMythicClockServerTimeFilterTest::RunTest(const FString &) {
 
     // Initial sample anchors offset, then a single large outlier is rejected before confirming a real shift.
     State->RecordServerTimeSample(95.0, 90.0, 0.0);
-    TestEqual(TEXT("first sample anchors offset"), State->GetServerTimeOffsetSeconds(), 5.0);
+    TestEqual(TEXT("first sample anchors offset"), State->PreciseServerTimeDelta, 5.0);
 
     State->RecordServerTimeSample(100.0, 90.0, 0.0);
-    TestEqual(TEXT("single large outlier does not snap immediately"), State->GetServerTimeOffsetSeconds(), 5.0);
+    TestEqual(TEXT("single large outlier does not snap immediately"), State->PreciseServerTimeDelta, 5.0);
 
     for (int32 i = 1; i < SnapConfirm; ++i) {
         State->RecordServerTimeSample(100.0 + i, 90.0 + i, 0.0);
     }
-    TestEqual(TEXT("consecutive consistent samples confirm step jump"), State->GetServerTimeOffsetSeconds(), 10.0);
+    TestEqual(TEXT("consecutive consistent samples confirm step jump"), State->PreciseServerTimeDelta, 10.0);
+
+    for (int32 i = 0; i < SnapConfirm; ++i) {
+        State->ReplicatedWorldTimeSecondsDouble = FPlatformTime::Seconds() + 10.0 - Snap * (SnapConfirm + 1 - i);
+        State->OnRep_ReplicatedWorldTimeSecondsDouble();
+    }
+    TestTrue(TEXT("a frame of queued packets waits for the latest server reading"), State->bServerTimePending);
+    State->ApplyReceivedServerTime();
+    TestEqual(TEXT("one delayed frame cannot confirm multiple outliers"), State->ConsecutiveSnapOutliers, 1);
+    TestEqual(TEXT("a packet backlog cannot reset the clock"), State->PreciseServerTimeDelta, 10.0);
 
     // Populate steady window at 10.0, then inject both a delayed packet and an AvgLag spike.
     for (int32 i = 0; i < Window; ++i) {
         State->RecordServerTimeSample(100.0 + i, 90.0 + i, 0.0);
     }
     State->RecordServerTimeSample(200.0 - 0.10, 190.0, 0.0);
-    TestEqual(TEXT("median filter rejects isolated server-time delay"), State->GetServerTimeOffsetSeconds(), 10.0);
+    TestEqual(TEXT("median filter rejects isolated server-time delay"), State->PreciseServerTimeDelta, 10.0);
 
     State->RecordServerTimeSample(201.0, 191.0, MaxLag * 4.0);
-    TestEqual(TEXT("isolated AvgLag spike does not pull client clock ahead"), State->GetServerTimeOffsetSeconds(), 10.0);
+    TestEqual(TEXT("isolated AvgLag spike does not pull client clock ahead"), State->PreciseServerTimeDelta, 10.0);
+
+    // Count the first delayed packet toward the burst delivered by a streaming hitch.
+    const double Delay = FMath::Min(Snap, MaxLag);
+    for (int32 i = 1; i < (Window - 1) / 2; ++i) {
+        State->RecordServerTimeSample(201.0 + i - Delay, 191.0 + i, Delay);
+    }
+    TestEqual(TEXT("a minority burst cannot move the clock"), State->PreciseServerTimeDelta, 10.0);
+
+    const double Shift = Delay * 0.5;
+    for (int32 i = 0; i <= Window / 2; ++i) {
+        State->RecordServerTimeSample(300.0 + i - Shift, 290.0 + i, 0.0);
+    }
+    const double Offset = State->PreciseServerTimeDelta;
+    TestTrue(TEXT("a new median from uneven frames moves the clock without jumping to it"), Offset < 10. && Offset > 10. - Shift);
+    for (int32 i = 0; i < Window; ++i) {
+        State->RecordServerTimeSample(400.0 + i - Shift, 390.0 + i, 0.0);
+    }
+    TestNearlyEqual(TEXT("a consistent change settles within the window"), State->PreciseServerTimeDelta, 10. - Shift);
 
     for (int32 i = 0; i < Window; ++i) {
         State->RecordServerTimeSample(100.0 + i, 90.0 + i, MaxLag * 4.0);
     }
     TestEqual(TEXT("sustained one-way lag compensation clamped by ServerTimeMaxLagCompensationSeconds"),
-              State->GetServerTimeOffsetSeconds(), 10.0 + MaxLag);
+              State->PreciseServerTimeDelta, 10.0 + MaxLag);
     return true;
 }
 

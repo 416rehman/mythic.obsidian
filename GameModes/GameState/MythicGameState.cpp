@@ -42,7 +42,6 @@ void AMythicGameState::PostInitializeComponents() {
     if (HasAuthority()) {
         // Slot installation may replace these defaults before the first actor begins play.
         SetWorldTier(WorldTier);
-        HighestWorldTier = ComputeHighestTier(HighestWorldTier, WorldTier);
         SeedSessionRules();
     }
 }
@@ -93,17 +92,9 @@ void AMythicGameState::RecordServerTimeSample(double ReplicatedSeconds, double L
     const double RawDelta = ReplicatedSeconds - LocalSeconds;
     const double SampleDelta = RawDelta + OneWayLag;
 
-    if (!bHasPreciseServerTimeDelta) {
-        ServerTimeSamples.Reset(WindowSize);
-        ServerTimeSamples.Add({RawDelta, OneWayLag});
-        ServerTimeSampleCursor = 0;
-        ConsecutiveSnapOutliers = 0;
-        PreciseServerTimeDelta = SampleDelta;
-        bHasPreciseServerTimeDelta = true;
-        return;
-    }
-
-    if (SnapThreshold > 0.0 && FMath::Abs(SampleDelta - PreciseServerTimeDelta) > SnapThreshold) {
+    const bool bOutlier = bHasPreciseServerTimeDelta && SnapThreshold > 0.0
+        && FMath::Abs(SampleDelta - PreciseServerTimeDelta) > SnapThreshold;
+    if (bOutlier) {
         if (ConsecutiveSnapOutliers == 0 || FMath::Abs(SampleDelta - PendingSnapDelta) > SnapThreshold) {
             ConsecutiveSnapOutliers = 1;
         } else {
@@ -113,21 +104,24 @@ void AMythicGameState::RecordServerTimeSample(double ReplicatedSeconds, double L
         if (ConsecutiveSnapOutliers < SnapConfirm) {
             return;
         }
-        ServerTimeSamples.Reset(WindowSize);
-        ServerTimeSamples.Add({RawDelta, OneWayLag});
-        ServerTimeSampleCursor = 0;
-        ConsecutiveSnapOutliers = 0;
-        PreciseServerTimeDelta = SampleDelta;
-        return;
     }
 
     ConsecutiveSnapOutliers = 0;
+    if (!bHasPreciseServerTimeDelta || bOutlier || ServerTimeSamples.Num() > WindowSize) {
+        ServerTimeSamples.Reset(WindowSize);
+        ServerTimeSamples.Add({RawDelta, OneWayLag});
+        ServerTimeSampleCursor = 0;
+        PreciseServerTimeDelta = SampleDelta;
+        bHasPreciseServerTimeDelta = true;
+        return;
+    }
+
     const FServerTimeSample Entry{RawDelta, OneWayLag};
     if (ServerTimeSamples.Num() < WindowSize) {
         ServerTimeSamples.Add(Entry);
     } else {
-        ServerTimeSamples[ServerTimeSampleCursor % WindowSize] = Entry;
-        ++ServerTimeSampleCursor;
+        ServerTimeSamples[ServerTimeSampleCursor] = Entry;
+        ServerTimeSampleCursor = (ServerTimeSampleCursor + 1) % WindowSize;
     }
 
     TArray<double, TInlineAllocator<32>> SortedRaw;
@@ -138,17 +132,25 @@ void AMythicGameState::RecordServerTimeSample(double ReplicatedSeconds, double L
         MinLag = FMath::Min(MinLag, Sample.OneWayLag);
     }
     SortedRaw.Sort();
-    // Pair the median arrival offset with minimum RTT half-lag to reject both hitch delays and frame-rate peaks.
-    PreciseServerTimeDelta = SortedRaw[SortedRaw.Num() / 2] + MinLag;
+    // Frame pacing can shift the median between packet bursts. Follow that shift smoothly while the samples overlap.
+    const int32 Count = SortedRaw.Num();
+    const double Target = SortedRaw[Count / 2] + MinLag;
+    const double Gain = 2.0 / (Count + 1);
+    PreciseServerTimeDelta = FMath::Clamp(FMath::Lerp(PreciseServerTimeDelta, Target, Gain),
+                                          SortedRaw[0] + MinLag, SortedRaw.Last() + MinLag);
 }
 
 void AMythicGameState::OnRep_ReplicatedWorldTimeSecondsDouble() {
+    LastServerTimeSampleRealTime = FPlatformTime::Seconds();
+    // Streaming can queue several packets in one frame. Only the newest can confirm a clock change.
+    bServerTimePending = true;
+    if (!bHasPreciseServerTimeDelta) ApplyReceivedServerTime();
+}
+
+void AMythicGameState::ApplyReceivedServerTime() {
+    bServerTimePending = false;
     const UWorld *World = GetWorld();
-    if (!World) {
-        return;
-    }
-    const double WallNow = FPlatformTime::Seconds();
-    LastServerTimeSampleRealTime = WallNow;
+    if (!World) return;
     double OneWayLag = 0.0;
     if (const UNetDriver *Driver = World->GetNetDriver()) {
         if (const UNetConnection *ServerConnection = Driver->ServerConnection) {
@@ -157,9 +159,9 @@ void AMythicGameState::OnRep_ReplicatedWorldTimeSecondsDouble() {
             }
         }
     }
-    RecordServerTimeSample(ReplicatedWorldTimeSecondsDouble, WallNow, OneWayLag);
+    RecordServerTimeSample(ReplicatedWorldTimeSecondsDouble, LastServerTimeSampleRealTime, OneWayLag);
     if (bHasPreciseServerTimeDelta) {
-        ServerWorldTimeSecondsDelta = static_cast<float>((WallNow + PreciseServerTimeDelta) - World->GetTimeSeconds());
+        ServerWorldTimeSecondsDelta = static_cast<float>((FPlatformTime::Seconds() + PreciseServerTimeDelta) - World->GetTimeSeconds());
     }
 }
 
@@ -171,6 +173,10 @@ void AMythicGameState::SetWorldTier(uint8 NewWorldTier) {
     }
 
     WorldTier = NewWorldTier;
+    if (HasAuthority() && HighestWorldTier < WorldTier) {
+        HighestWorldTier = ComputeHighestTier(HighestWorldTier, WorldTier);
+        MARK_PROPERTY_DIRTY_FROM_NAME(AMythicGameState, HighestWorldTier, this);
+    }
 
     FGameplayEffectContextHandle EffectContext = AbilitySystemComponent->MakeEffectContext();
     EffectContext.AddSourceObject(this);
@@ -190,10 +196,7 @@ void AMythicGameState::AdvanceWorldTier() {
         return;
     }
 
-    const uint8 NewTier = ComputeAdvancedWorldTier(WorldTier, MaxWorldTier);
-    HighestWorldTier = ComputeHighestTier(HighestWorldTier, NewTier);
-
-    SetWorldTier(NewTier);
+    SetWorldTier(ComputeAdvancedWorldTier(WorldTier, MaxWorldTier));
 
     UE_LOG(Myth, Log, TEXT("AdvanceWorldTier: WorldTier now %d (highest reached %d)"), WorldTier, HighestWorldTier);
 }
@@ -226,6 +229,8 @@ void AMythicGameState::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
     if (HasAuthority()) {
         UpdateServerTimeSeconds();
+    } else if (bServerTimePending) {
+        ApplyReceivedServerTime();
     }
 }
 
@@ -253,19 +258,27 @@ UAbilitySystemComponent *AMythicGameState::GetAbilitySystemComponent() const {
 void AMythicGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
-    DOREPLIFETIME(AMythicGameState, AbilitySystemComponent);
-    DOREPLIFETIME(AMythicGameState, HighestWorldTier);
     FDoRepLifetimeParams Push;
     Push.bIsPushBased = true;
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicGameState, AbilitySystemComponent, Push);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicGameState, HighestWorldTier, Push);
     DOREPLIFETIME_WITH_PARAMS_FAST(AMythicGameState, ClockAnchor, Push);
-    DOREPLIFETIME(AMythicGameState, SessionRules);
-    DOREPLIFETIME(AMythicGameState, HarvestPresentationStreamToken);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicGameState, SessionRules, Push);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicGameState, HarvestPresentationStreamToken, Push);
 }
 
 void AMythicGameState::SeedSessionRules() {
     const UMythicSessionSettings *Settings = GetDefault<UMythicSessionSettings>();
     SessionRules.Values = FMythicSessionRules::Merge(Settings->Rules, SessionRules.Values);
     LastSeenSessionRules = SessionRules;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicGameState, SessionRules, this);
+}
+
+void AMythicGameState::PublishSessionRules() {
+    ++SessionRules.Revision;
+    LastSeenSessionRules = SessionRules;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicGameState, SessionRules, this);
+    ForceNetUpdate();
 }
 
 float AMythicGameState::GetSessionRule(FGameplayTag Rule) const {
@@ -305,9 +318,7 @@ bool AMythicGameState::AuthoritySetSessionRule(const FGameplayTag &Rule, float V
     if (!SessionRules.Set(Rule, Clamped)) {
         return false;
     }
-    ++SessionRules.Revision;
-    LastSeenSessionRules = SessionRules;
-    ForceNetUpdate();
+    PublishSessionRules();
     UE_LOG(Myth, Log, TEXT("Session rule %s: %g -> %g (revision %u, by %s)"), *Rule.ToString(), Old, Clamped,
            SessionRules.Revision, *GetNameSafe(Requester));
     NotifySessionRuleChanged(Rule, Old, Clamped, true);
@@ -333,11 +344,10 @@ void AMythicGameState::AuthorityRestoreSessionRules(TConstArrayView<FMythicSessi
     if (!bAnyPersisted) {
         return;
     }
-    const FMythicSessionRuleSet Before = SessionRules;
-    SessionRules.Values = FMythicSessionRules::Merge(Config, Overlay.Values);
+    auto Merged = FMythicSessionRules::Merge(Config, Overlay.Values);
     TArray<TPair<FGameplayTag, TPair<float, float>>> Changed;
-    for (const FMythicSessionRuleValue &Row : SessionRules.Values) {
-        const float Old = FMythicSessionRules::Resolve(Before, Config, Row.Rule);
+    for (const FMythicSessionRuleValue &Row : Merged) {
+        const float Old = FMythicSessionRules::Resolve(SessionRules, Config, Row.Rule);
         if (Old != Row.Value) {
             Changed.Emplace(Row.Rule, TPair<float, float>(Old, Row.Value));
         }
@@ -345,9 +355,8 @@ void AMythicGameState::AuthorityRestoreSessionRules(TConstArrayView<FMythicSessi
     if (Changed.IsEmpty()) {
         return;
     }
-    ++SessionRules.Revision;
-    LastSeenSessionRules = SessionRules;
-    ForceNetUpdate();
+    SessionRules.Values = MoveTemp(Merged);
+    PublishSessionRules();
     for (const auto &Entry : Changed) {
         NotifySessionRuleChanged(Entry.Key, Entry.Value.Key, Entry.Value.Value, false);
     }
@@ -451,6 +460,7 @@ bool AMythicGameState::SetHarvestPresentationStreamToken(
         return true;
     }
     HarvestPresentationStreamToken = Token;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicGameState, HarvestPresentationStreamToken, this);
     ForceNetUpdate();
     return true;
 }

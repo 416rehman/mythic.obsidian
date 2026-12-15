@@ -49,7 +49,8 @@ bool CanReplaceBody(const AMythicNPCCharacter& Body) {
     if (!AI || AI->GetCurrentHostileTarget() || Body.GetEngagedTarget() || Body.IsHidden() || Body.IsPlayerControlled()
         || Body.IsMerchant() || Body.GetQuestOffer() || Body.GetQuestNpcTag().IsValid()
         || Body.bAlwaysRelevant || Body.bOnlyRelevantToOwner || Body.bNetUseOwnerRelevancy || Body.GetAttachParentActor()
-        || !Body.LifeComponent || Body.LifeComponent->IsDead() || Body.LifeComponent->IsDowned() || !Move || !Move->IsMovingOnGround()
+        || !Body.LifeComponent || Body.LifeComponent->IsDead() || Body.LifeComponent->IsDowned()
+        || !Move || !(Move->IsMovingOnGround() || Move->IsFalling())
         || !Mesh || Mesh->IsSimulatingPhysics() || (Mesh->GetAnimInstance() && Mesh->GetAnimInstance()->IsAnyMontagePlaying())) {
         return false;
     }

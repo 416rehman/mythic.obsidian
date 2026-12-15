@@ -21,12 +21,11 @@ FMythicEntityId IMythicSaveableActor::GetSaveableActorId() const {
     const auto *Actor = Cast<AActor>(this);
     if (!IsValid(Actor) || Actor->IsTemplate() || !Actor->HasAuthority() || Actor->GetNetMode() == NM_Client) return {};
 
-    if (Actor->HasAnyFlags(RF_WasLoaded)) {
-        return FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld,
-                                                  FActorInstanceGuid::GetActorInstanceGuid(*Actor));
+    const bool bPlaced = Actor->HasAnyFlags(RF_WasLoaded);
+    if (!SaveGuid.IsValid()) {
+        SaveGuid = bPlaced ? FActorInstanceGuid::GetActorInstanceGuid(*Actor) : FGuid::NewGuid();
     }
-    if (!RuntimeSaveGuid.IsValid()) RuntimeSaveGuid = FGuid::NewGuid();
-    return FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::Runtime, RuntimeSaveGuid);
+    return FMythicEntityId::FromAuthorityGuid(bPlaced ? EMythicEntityDomain::AuthoredWorld : EMythicEntityDomain::Runtime, SaveGuid);
 }
 
 namespace SavedWorldActorPrivate {
@@ -369,7 +368,7 @@ bool FSerializedWorldActorHelper::DeserializeAll(TArray<FSerializedWorldActorDat
             Params.CustomPreSpawnInitialization = [Guid = Data.ActorId.GetAuthorityGuid(),
                                                    bPrivate = Row.Recipient.IsValid()](AActor *Actor) {
                 if (bPrivate) Actor->bOnlyRelevantToOwner = true;
-                CastChecked<IMythicSaveableActor>(Actor)->RuntimeSaveGuid = Guid;
+                CastChecked<IMythicSaveableActor>(Actor)->SaveGuid = Guid;
             };
             if (Row.Item.IsValid()) {
                 if (!Loot) return false;
