@@ -18,12 +18,11 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicAttributeProvenance.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 
 #include <limits>
 
@@ -169,8 +168,7 @@ bool FMythicAttributeProvenanceReproducesTest::RunTest(const FString &Parameters
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(GameInstance); };
 
     UWorld *World = GameInstance->GetWorld();
-    const UMythicLivingWorldSettings *LivingWorld = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
-    UClass *PawnClass = LivingWorld ? LivingWorld->EmbodiedNPCClass.LoadSynchronous() : nullptr;
+    UClass *PawnClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
     UClass *BuffClass = LoadClass<UGameplayEffect>(nullptr, ProvenanceCritBuffPath);
     if (!TestNotNull(TEXT("standalone world exists"), World)
         || !TestNotNull(TEXT("the shipped NPC body class loads"), PawnClass)

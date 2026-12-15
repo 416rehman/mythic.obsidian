@@ -7,9 +7,9 @@
 #include "MassExecutionContext.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
@@ -22,10 +22,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSpawnCatalogTest, "Mythic.Content.Identi
 
 bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     using namespace MythicPedFactory;
-    const auto* Developer = GetDefault<UMythicDeveloperSettings>();
-    const auto* Settings = Developer->LivingWorldSettings.LoadSynchronous();
-    auto* Kinds = Settings ? Settings->CreatureSpeciesTable.LoadSynchronous() : nullptr;
-    auto* Presentations = Developer->CreaturePresentationTable.LoadSynchronous();
+    const auto& Pop = UMythicPopulationSettings::Get();
+    auto* Kinds = Pop.CreatureSpeciesTable.LoadSynchronous();
+    auto* Presentations = Pop.CreaturePresentationTable.LoadSynchronous();
     const auto Catalog = CompileSpawnCatalog(Kinds, Presentations, EAudit::LoadAssets);
     AddInfo(Catalog.Report());
     for (const auto& Error : Catalog.Errors) AddError(Error);
@@ -37,7 +36,7 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("The shipped tables include both ecology and presentation"), !Catalog.Wild.IsEmpty()
         && !Catalog.Domestic.IsEmpty() && Catalog.PresentationRows > 0 && Catalog.Providers > 0)) return false;
 
-    const auto* Factions = Settings->FactionSettings.LoadSynchronous();
+    const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
     const auto Roles = LoadRoles(Factions, EAudit::LoadAssets);
     AddInfo(Roles.Report());
     for (const auto& Error : Roles.Errors) AddError(Error);
@@ -93,7 +92,7 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
     if (!Living || !Living->IsSystemActive() || !Mass) return false;
     auto* Registry = Living->GetPersistentNPCRegistry();
     const auto* Grid = Living->GetTerritoryGrid();
-    const auto* Kinds = Living->GetSettings()->CreatureSpeciesTable.Get();
+    const auto* Kinds = UMythicPopulationSettings::Get().CreatureSpeciesTable.Get();
     if (!Registry || !Grid || !Kinds) return false;
     const FMythicCellCoord Cell = Grid->WorldToCell(FVector::ZeroVector);
     const FVector Location = Grid->CellToWorld(Cell);

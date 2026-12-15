@@ -1,7 +1,7 @@
 
 #include "MythicStatLedgerComponent.h"
 
-#include "Settings/MythicDeveloperSettings.h"
+#include "Itemization/MythicLootSettings.h"
 
 #include "MythicStatLedger.h"
 #include "MythicTags_MetaProgression.h"
@@ -200,7 +200,7 @@ void UMythicStatLedgerComponent::HandleItemAcquiredEvent(const FGameplayEventDat
     }
     // The acquisition event stamps the item's type onto TargetTags, so the ledger classifies without reloading
     // the definition.
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
     const bool bGathered = Settings && IsGatheredAcquisition(Payload->TargetTags, Settings->GatheredItemTypes);
     RecordStat(bGathered ? STAT_ITEM_GATHERED : STAT_ITEM_LOOTED, QuantityFromEvent(Payload->EventMagnitude));
 }

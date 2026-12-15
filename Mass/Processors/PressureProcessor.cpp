@@ -9,7 +9,6 @@
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicDecisionSettings.h"
@@ -75,19 +74,16 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
         return;
     }
 
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
-
-    const float DecayRate = Settings->PressureDecayRate;
-    const float VentThreshold = Settings->VentThreshold;
-    const float DespairThreshold = Settings->DespairThreshold;
-    const float GuardAssistRadius = Settings->GuardAssistRadius;
-    const float EmotionalContagionRadius = Settings->EmotionalContagionRadius;
-    const int32 MobFormationThreshold = Settings->MobFormationThreshold;
-    int32 PressureBudget = Settings->MaxPressureEvalsPerFrame;
-    const FMythicPressureTuning &PressureTuning = GetDefault<UMythicDecisionSettings>()->Pressure;
+    const UMythicDecisionSettings &DecisionSettings = UMythicDecisionSettings::Get();
+    const FMythicNpcBehaviorConfig &Behavior = DecisionSettings.Behavior;
+    const float DecayRate = Behavior.PressureDecayRate;
+    const float VentThreshold = Behavior.VentThreshold;
+    const float DespairThreshold = Behavior.DespairThreshold;
+    const float GuardAssistRadius = Behavior.GuardAssistRadius;
+    const float EmotionalContagionRadius = Behavior.EmotionalContagionRadius;
+    const int32 MobFormationThreshold = Behavior.MobFormationThreshold;
+    int32 PressureBudget = Behavior.MaxPressureEvalsPerFrame;
+    const FMythicPressureTuning &PressureTuning = DecisionSettings.Pressure;
     const double CurrentWorldTime = UMythicClockSubsystem::Now(*World);
 
     const int32 ThreatIdx = static_cast<int32>(EMythicPressureChannel::Threat);

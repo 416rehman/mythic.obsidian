@@ -6,7 +6,7 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "System/MythicAssetManager.h"
 #include "Mythic/Mythic.h"
 #include "Net/UnrealNetwork.h"
@@ -187,7 +187,7 @@ bool UAffixesFragment::CanApplyCraftOp(FText &OutReason) const {
 
 void UAffixesFragment::ServerCorruptItem() {
     if (!HasServerAuthority()) return;
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
     if (Settings && !Settings->bItemCorruptionEnabled) return;
     AffixesRuntimeReplicatedData.bCorrupted = true;
     RefreshOwningInventoryPresentation();

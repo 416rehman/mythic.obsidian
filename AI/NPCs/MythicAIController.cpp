@@ -26,7 +26,7 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -751,12 +751,8 @@ bool AMythicAIController::TickActivityBehavior(UMythicCognitiveBrainComponent *B
 
     if (!bActivitySourceResolved) {
         bActivitySourceResolved = true;
-        if (const UMythicLivingWorldSubsystem *Subsys = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
-            if (const UMythicLivingWorldSettings *Settings = Subsys->GetSettings()) {
-                if (UMythicActivityCatalog *Catalog = Settings->ActivityCatalog.LoadSynchronous()) {
-                    CachedActivityCatalog = Catalog;
-                }
-            }
+        if (UMythicActivityCatalog *Catalog = UMythicDecisionSettings::Get().ActivityCatalog.LoadSynchronous()) {
+            CachedActivityCatalog = Catalog;
         }
         if (!CachedActivityCatalog.IsValid()) {
             MythicActivityDefaults::BuildDefaultActivities(DefaultActivities);

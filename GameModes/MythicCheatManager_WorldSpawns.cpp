@@ -11,7 +11,6 @@
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 

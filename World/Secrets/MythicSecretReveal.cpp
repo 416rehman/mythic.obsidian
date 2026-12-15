@@ -2,7 +2,7 @@
 #include "World/Secrets/MythicSecretReveal.h"
 
 #include "World/Secrets/MythicSecretTypes.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicKnowledgeSettings.h"
 #include "World/Secrets/MythicTags_Secrets.h"
 #include "Player/MythicPlayerState.h"
 #include "Narrative/MythicNarrativeStateComponent.h"
@@ -13,7 +13,7 @@
 #include "GameFramework/Pawn.h"
 
 bool FMythicSecretReveal::CanRevealSecret(const APlayerController *PC, const FMythicSecretDef &Def) {
-    if (!PC || !GetDefault<UMythicDeveloperSettings>()->bSecretsEnabled) return false;
+    if (!PC || !GetDefault<UMythicKnowledgeSettings>()->bSecretsEnabled) return false;
     const auto *Player = PC->GetPlayerState<AMythicPlayerState>();
     const auto *Narrative = Player ? Player->GetNarrativeState() : nullptr;
     if (!Narrative) return false;

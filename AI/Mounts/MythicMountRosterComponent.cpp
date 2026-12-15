@@ -17,7 +17,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicStatLedgerComponent.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Mythic.h"
 
 UMythicMountRosterComponent::UMythicMountRosterComponent() {
@@ -189,7 +189,7 @@ void UMythicMountRosterComponent::SummonMountNear(const FVector &NearLocation) {
             bInCombat = ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT);
         }
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicPopulationSettings *Settings = GetDefault<UMythicPopulationSettings>();
     const double Cooldown = Settings ? Settings->MountSummonCooldown : 0.0;
     if (!MythicMountStatics::CanSummon(Record != nullptr, bInCombat, ServerNow() - LastSummonServerTime, Cooldown)) {
         UE_LOG(Myth, Log, TEXT("MountRoster: summon refused for %s (record=%d combat=%d cd=%.1fs since last)"),
@@ -199,7 +199,7 @@ void UMythicMountRosterComponent::SummonMountNear(const FVector &NearLocation) {
 
     UClass *MountClass = ResolveMountClass();
     if (!MountClass) {
-        UE_LOG(Myth, Warning, TEXT("MountRoster: no mount class configured (component override or MythicDeveloperSettings::DefaultMountClass) — summon skipped"));
+        UE_LOG(Myth, Warning, TEXT("MountRoster: no mount class configured (component override or UMythicPopulationSettings::DefaultMountClass) — summon skipped"));
         return;
     }
 
@@ -272,7 +272,7 @@ UClass *UMythicMountRosterComponent::ResolveMountClass() const {
     if (MountClassOverride) {
         return MountClassOverride;
     }
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+    if (const UMythicPopulationSettings *Settings = GetDefault<UMythicPopulationSettings>()) {
         if (!Settings->DefaultMountClass.IsNull()) {
             return Settings->DefaultMountClass.LoadSynchronous();
         }

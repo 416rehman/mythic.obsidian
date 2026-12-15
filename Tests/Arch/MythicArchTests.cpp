@@ -37,6 +37,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectHash.h"
+#include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
 
 namespace MythicArchTests {
@@ -962,6 +963,71 @@ static bool CheckSettings(FAutomationTestBase &Test) {
     for (const auto &[Name, Entry] : Ownership.Classes) {
         if (Entry.Kind == TEXT("DeveloperSettings") && Entry.Module == TEXT("Mythic") && !Seen.Contains(Name)) {
             Report.Fail(Name, TEXT("has no live settings class"), TEXT("Remove the stale registration or restore the class."));
+        }
+    }
+
+    for (const TCHAR *RetiredName : {TEXT("MythicDeveloperSettings"), TEXT("MythicLivingWorldSettings")}) {
+        if (FindObject<UClass>(FTopLevelAssetPath(MythicPackage, FName(RetiredName)))) {
+            Report.Fail(FString::Printf(TEXT("U%s"), RetiredName), TEXT("still exists in /Script/Mythic"),
+                        TEXT("Delete the retired settings class and route all properties to owning Mythic*Settings."));
+        }
+    }
+
+    if (const UClass *CameraManager = FindObject<UClass>(FTopLevelAssetPath(MythicPackage, TEXT("MythicPlayerCameraManager")))) {
+        const UClass *CameraSuper = CameraManager->GetSuperClass();
+        if (CameraManager->HasAnyClassFlags(CLASS_Config) && (!CameraSuper || !CameraSuper->HasAnyClassFlags(CLASS_Config))) {
+            Report.Fail(TEXT("AMythicPlayerCameraManager"), TEXT("still carries CLASS_Config"),
+                        TEXT("Remove Config = Game from AMythicPlayerCameraManager and read UMythicControlsSettings."));
+        }
+        for (const FName RetiredProp : {FName(TEXT("ImpactShakePackages")), FName(TEXT("ImpactShakeScale"))}) {
+            if (CameraManager->FindPropertyByName(RetiredProp)) {
+                Report.Fail(TEXT("AMythicPlayerCameraManager"),
+                            FString::Printf(TEXT("still declares retired %s"), *RetiredProp.ToString()),
+                            TEXT("Keep camera impact shake tunables on UMythicControlsSettings."));
+            }
+        }
+    }
+
+    if (const UClass *LootManager = FindObject<UClass>(FTopLevelAssetPath(MythicPackage, TEXT("MythicLootManagerSubsystem")))) {
+        for (const FName RetiredProp : {FName(TEXT("MaxLiveWorldItems")),
+                FName(TEXT("WorldItemLifetimeSeconds")), FName(TEXT("WorldItemFXDistance")), FName(TEXT("WorldItemFXInterval"))}) {
+            if (LootManager->FindPropertyByName(RetiredProp)) {
+                Report.Fail(TEXT("UMythicLootManagerSubsystem"),
+                            FString::Printf(TEXT("still declares retired %s"), *RetiredProp.ToString()),
+                            TEXT("Keep world-item tunables on UMythicLootSettings."));
+            }
+        }
+        if (const FProperty *DefaultItemProp = LootManager->FindPropertyByName(TEXT("DefaultWorldItemClass"))) {
+            if (DefaultItemProp->HasAnyPropertyFlags(CPF_Config)) {
+                Report.Fail(TEXT("UMythicLootManagerSubsystem"),
+                            TEXT("DefaultWorldItemClass still carries CPF_Config"),
+                            TEXT("Keep DefaultWorldItemClass Config on UMythicLootSettings and cache Transient in runtime."));
+            }
+        }
+    }
+
+    const UClass *UserSettingsClass = FindObject<UClass>(FTopLevelAssetPath(TEXT("/Script/Engine.GameUserSettings")));
+    for (TObjectIterator<UClass> It; It; ++It) {
+        const UClass *Class = *It;
+        if (!IsLiveMythicNativeClass(Class, MythicPackage) || Class->HasAnyClassFlags(CLASS_Abstract)) {
+            continue;
+        }
+        if (Class->IsChildOf(UDeveloperSettings::StaticClass())
+            || (UserSettingsClass && Class->IsChildOf(UserSettingsClass))) {
+            continue;
+        }
+        const FString ClassName = FString(Class->GetPrefixCPP()) + Class->GetName();
+        const UClass *Super = Class->GetSuperClass();
+        if (Class->HasAnyClassFlags(CLASS_Config) && (!Super || !Super->HasAnyClassFlags(CLASS_Config))) {
+            Report.Fail(ClassName, TEXT("declares Config = ... outside UDeveloperSettings"),
+                        TEXT("Remove Config = ... and route settings through the owning Mythic*Settings class."));
+        }
+        for (TFieldIterator<FProperty> Prop(Class, EFieldIteratorFlags::ExcludeSuper); Prop; ++Prop) {
+            if (Prop->HasAnyPropertyFlags(CPF_Config)) {
+                Report.Fail(ClassName,
+                            FString::Printf(TEXT("declares Config property %s outside UDeveloperSettings"), *Prop->GetName()),
+                            TEXT("Move Config properties onto the owning Mythic*Settings class."));
+            }
         }
     }
     Test.AddInfo(FString::Printf(TEXT("%d core owners, %d sections and %d config keys checked."),

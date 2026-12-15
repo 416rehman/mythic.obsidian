@@ -36,7 +36,6 @@
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
@@ -192,27 +191,26 @@ bool FMythicEntityLifeKeyedTest::StepMovementSample(UWorld *World, UMythicLiving
 }
 
 bool FMythicEntityLifeKeyedTest::RunTest(const FString &Parameters) {
-    UMythicDeveloperSettings *DevSettings = GetMutableDefault<UMythicDeveloperSettings>();
-    const bool bSavedCoopDown = DevSettings->bCoopDownStateEnabled;
-    const float SavedBleedOut = DevSettings->DownedBleedOutSeconds;
-    const float SavedReviveChannel = DevSettings->ReviveChannelSeconds;
-    const float SavedReviveRange = DevSettings->ReviveChannelRange;
-    const float SavedReviveFraction = DevSettings->ReviveHealthFraction;
+    UMythicCombatSettings *CombatSettings = GetMutableDefault<UMythicCombatSettings>();
+    const bool bSavedCoopDown = CombatSettings->bCoopDownStateEnabled;
+    const float SavedBleedOut = CombatSettings->DownedBleedOutSeconds;
+    const float SavedReviveChannel = CombatSettings->ReviveChannelSeconds;
+    const float SavedReviveRange = CombatSettings->ReviveChannelRange;
+    const float SavedReviveFraction = CombatSettings->ReviveHealthFraction;
     ON_SCOPE_EXIT {
-        DevSettings->bCoopDownStateEnabled = bSavedCoopDown;
-        DevSettings->DownedBleedOutSeconds = SavedBleedOut;
-        DevSettings->ReviveChannelSeconds = SavedReviveChannel;
-        DevSettings->ReviveChannelRange = SavedReviveRange;
-        DevSettings->ReviveHealthFraction = SavedReviveFraction;
+        CombatSettings->bCoopDownStateEnabled = bSavedCoopDown;
+        CombatSettings->DownedBleedOutSeconds = SavedBleedOut;
+        CombatSettings->ReviveChannelSeconds = SavedReviveChannel;
+        CombatSettings->ReviveChannelRange = SavedReviveRange;
+        CombatSettings->ReviveHealthFraction = SavedReviveFraction;
     };
 
-    DevSettings->bCoopDownStateEnabled = true;
-    DevSettings->DownedBleedOutSeconds = 10.0f;
-    DevSettings->ReviveChannelSeconds = 1.0f;
-    DevSettings->ReviveChannelRange = 300.0f;
-    DevSettings->ReviveHealthFraction = 0.5f;
+    CombatSettings->bCoopDownStateEnabled = true;
+    CombatSettings->DownedBleedOutSeconds = 10.0f;
+    CombatSettings->ReviveChannelSeconds = 1.0f;
+    CombatSettings->ReviveChannelRange = 300.0f;
+    CombatSettings->ReviveHealthFraction = 0.5f;
 
-    const UMythicCombatSettings *CombatSettings = GetDefault<UMythicCombatSettings>();
     const float Interval = CombatSettings ? CombatSettings->MovementSampleIntervalSeconds : 0.0f;
     const float MovingThreshold = CombatSettings ? CombatSettings->MovingSpeedThresholdCmPerSec : 0.0f;
     if (!TestTrue(TEXT("movement sample interval and stagger rules are configured"),
@@ -295,17 +293,17 @@ bool FMythicEntityLifeKeyedTest::RunTest(const FString &Parameters) {
 
         Clock->SetPaused(true);
         const double PausedTime = Clock->GetWorldTime();
-        Clock->Restore(PausedTime + DevSettings->DownedBleedOutSeconds + 2.0, true);
+        Clock->Restore(PausedTime + CombatSettings->DownedBleedOutSeconds + 2.0, true);
         DrainLifeClock(World, Living, 0.0);
         TestTrue(TEXT("paused Clock keeps downed husk from bleeding out"), Victim.Life->IsDowned());
 
         Clock->Restore(PausedTime, false);
         Victim.Life->ServerBeginReviveChannel(Helper.Actor);
-        DrainLifeClock(World, Living, DevSettings->ReviveChannelSeconds + 0.5);
+        DrainLifeClock(World, Living, CombatSettings->ReviveChannelSeconds + 0.5);
         TestFalse(TEXT("Clock-channeled revive clears husk downed state"), Victim.Life->IsDowned());
         TestFalse(TEXT("revived husk clears GAS.State.Downed"), Victim.ASC->HasMatchingGameplayTag(GAS_STATE_DOWNED));
         TestTrue(TEXT("revived husk restores configured health fraction"),
-                 Victim.Life->GetHealth() >= MaxHealth * DevSettings->ReviveHealthFraction - KINDA_SMALL_NUMBER
+                 Victim.Life->GetHealth() >= MaxHealth * CombatSettings->ReviveHealthFraction - KINDA_SMALL_NUMBER
                  && Victim.Life->GetHealth() <= MaxHealth);
         const FMythicEntityLifeState *RevivedStored = Actions->GetCombatLifeStates().FindState(Victim.EntityId);
         TestTrue(TEXT("entity life store updates back to Alive"), RevivedStored && RevivedStored->IsAlive());
@@ -323,7 +321,7 @@ bool FMythicEntityLifeKeyedTest::RunTest(const FString &Parameters) {
             return false;
         }
         TestTrue(TEXT("husk re-enters downed state"), Victim.Life->IsDowned());
-        DrainLifeClock(World, Living, DevSettings->DownedBleedOutSeconds + 1.0);
+        DrainLifeClock(World, Living, CombatSettings->DownedBleedOutSeconds + 1.0);
 
         TestFalse(TEXT("bleed-out exits downed state on husk"), Victim.Life->IsDowned());
         TestTrue(TEXT("bleed-out kills husk"), Victim.Life->IsDead());
@@ -416,10 +414,10 @@ bool FMythicEntityLifeKeyedTest::RunTest(const FString &Parameters) {
         }
         TestTrue(TEXT("player enters co-op downed state"), VictimLife->IsDowned());
         VictimLife->ServerBeginReviveChannel(ReviverPawn);
-        DrainLifeClock(World, Living, DevSettings->ReviveChannelSeconds + 0.5);
+        DrainLifeClock(World, Living, CombatSettings->ReviveChannelSeconds + 0.5);
         TestFalse(TEXT("player revived cleanly from downed state"), VictimLife->IsDowned());
         TestTrue(TEXT("revived player has authored revive health"),
-                 VictimLife->GetHealth() >= MaxHealth * DevSettings->ReviveHealthFraction - KINDA_SMALL_NUMBER
+                 VictimLife->GetHealth() >= MaxHealth * CombatSettings->ReviveHealthFraction - KINDA_SMALL_NUMBER
                  && VictimLife->GetHealth() <= MaxHealth);
 
         int32 PlayerDeaths = 0;
@@ -432,7 +430,7 @@ bool FMythicEntityLifeKeyedTest::RunTest(const FString &Parameters) {
             return false;
         }
         TestTrue(TEXT("player re-enters downed state"), VictimLife->IsDowned());
-        DrainLifeClock(World, Living, DevSettings->DownedBleedOutSeconds + 1.0);
+        DrainLifeClock(World, Living, CombatSettings->DownedBleedOutSeconds + 1.0);
         TestTrue(TEXT("player dies after Clock bleed-out"), VictimLife->IsDead());
         TestTrue(TEXT("player ASC has GAS.State.Dead"), VictimASC->HasMatchingGameplayTag(GAS_STATE_DEAD));
         TestEqual(TEXT("player bleed-out emits one DeathRecord"), PlayerDeaths, 1);

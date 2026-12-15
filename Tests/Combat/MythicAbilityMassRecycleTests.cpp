@@ -19,7 +19,7 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -60,10 +60,10 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
     auto* LWS=Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Mass=World->GetSubsystem<UMassEntitySubsystem>();
     auto* PresentationRegistry=World->GetSubsystem<UMythicEntityPresentationRegistry>();
-    if (!TestTrue(TEXT("real Mass, living world and presentation registries are available"),LWS && Mass && PresentationRegistry && LWS->GetSettings() && LWS->GetFactionDatabase() && LWS->GetTerritoryGrid() && LWS->GetPersistentNPCRegistry())) return false;
-    const auto* Settings=LWS->GetSettings(); auto* Identities=LWS->GetPersistentNPCRegistry();
-    if (!TestTrue(TEXT("production embodiment pooling is enabled"),Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass>0)) return false;
-    UClass* ActorClass=Settings->EmbodiedNPCClass.IsNull() ? AMythicNPCCharacter::StaticClass() : Settings->EmbodiedNPCClass.LoadSynchronous();
+    if (!TestTrue(TEXT("real Mass, living world and presentation registries are available"),LWS && Mass && PresentationRegistry && LWS->GetFactionDatabase() && LWS->GetTerritoryGrid() && LWS->GetPersistentNPCRegistry())) return false;
+    const auto& Pop=UMythicPopulationSettings::Get(); auto* Identities=LWS->GetPersistentNPCRegistry();
+    if (!TestTrue(TEXT("production embodiment pooling is enabled"),Pop.EmbodimentPool.bEnableEmbodimentPooling && Pop.EmbodimentPool.EmbodimentPoolMaxPerClass>0)) return false;
+    UClass* ActorClass=Pop.EmbodiedNPCClass.IsNull() ? AMythicNPCCharacter::StaticClass() : Pop.EmbodiedNPCClass.LoadSynchronous();
     if (!TestNotNull(TEXT("configured production NPC class resolves"),ActorClass)) return false;
     FMythicFactionId Faction; FMythicFactionData FactionData;
     LWS->GetFactionDatabase()->ForEachAliveFaction([&](FMythicFactionId Id,const FMythicFactionData& Data) {

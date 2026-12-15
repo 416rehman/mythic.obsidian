@@ -1,14 +1,14 @@
 #include "Misc/AutomationTest.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "Progression/Skills/MythicSkillDefinition.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 namespace {
 TArray<UMythicSkillDefinition*> ApprovedAbilities(FAutomationTestBase& Test) {
     TArray<UMythicSkillDefinition*> Definitions;
     TSet<FSoftObjectPath> Seen;
-    for (const auto& Path:GetDefault<UMythicDeveloperSettings>()->AbilityCatalog) {
+    for (const auto& Path:GetDefault<UMythicValuesSettings>()->AbilityCatalog) {
         Test.TestFalse(TEXT("catalogue identities are unique"),Seen.Contains(Path.ToSoftObjectPath())); Seen.Add(Path.ToSoftObjectPath());
         auto* Definition=Path.LoadSynchronous();
         if (Test.TestNotNull(TEXT("configured ability metadata loads"),Definition)) Definitions.Add(Definition);

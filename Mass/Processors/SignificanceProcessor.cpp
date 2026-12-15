@@ -16,7 +16,6 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -85,11 +84,6 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
         return;
     }
 
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
-
     const UMythicPartySubsystem *PartySubsystem = World->GetSubsystem<UMythicPartySubsystem>();
 
     const auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
@@ -104,16 +98,17 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
     LastTime = Now;
     if (!bGather && Promotions.IsEmpty()) return;
 
-    const float PromotionThreshold = Settings->PromotionThreshold;
-    const float DemotionThreshold = Settings->DemotionThreshold;
-    const float Hysteresis = Settings->SignificanceHysteresisMargin;
-    const float ProxWeight = Settings->ProximityWeight;
-    const float EventWeight = Settings->EventCountWeight;
-    const float EmotionWeight = Settings->EmotionalIntensityWeight;
-    const float SpawnRadius = Settings->PopulationSpawnRadius;
-    const float EventCountFullScore = Settings->EventCountFullScore;
-    const float EmotionalPressureFullScore = Settings->EmotionalPressureFullScore;
-    const bool bProxEmbodiment = Settings->bProximityForcesEmbodiment;
+    const auto &SigPolicy = Policy.Significance;
+    const float PromotionThreshold = SigPolicy.PromotionThreshold;
+    const float DemotionThreshold = SigPolicy.DemotionThreshold;
+    const float Hysteresis = SigPolicy.SignificanceHysteresisMargin;
+    const float ProxWeight = SigPolicy.ProximityWeight;
+    const float EventWeight = SigPolicy.EventCountWeight;
+    const float EmotionWeight = SigPolicy.EmotionalIntensityWeight;
+    const float SpawnRadius = Policy.Spawner.PopulationSpawnRadius;
+    const float EventCountFullScore = SigPolicy.EventCountFullScore;
+    const float EmotionalPressureFullScore = SigPolicy.EmotionalPressureFullScore;
+    const bool bProxEmbodiment = SigPolicy.bProximityForcesEmbodiment;
 #if WITH_GAMEPLAY_DEBUGGER
     const bool bHasWatches = FMythicLivingWorldDecisionHistory::HasWatches(*World);
 #endif
@@ -259,7 +254,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
 
         const int32 MaxCognitiveActors = Limits.Minds;
         const int32 MaxEmbodiedActors = Limits.Modular;
-        const bool bHumanoidClassConfigured = !Settings->EmbodiedNPCClass.IsNull();
+        const bool bHumanoidClassConfigured = !Policy.EmbodiedNPCClass.IsNull();
         const int32 MaxCreatureActors = Limits.Species;
         const int32 LivestockReserve = FMythicCreatureBodyBudget::ComputeLivestockReserve(
             MaxCreatureActors, LocalLivestockDemand, LocalLivestockAnchors.Num());
@@ -299,7 +294,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 }
             }
             const bool bBodyDemand = bHasBodyClass && (!bDebugPed || Identity.bHasSpawnOverride)
-                && (bSpatialDemand || QualifiesForPromotion(Sig.Score, Settings->Tier2PromotionThreshold, 0.0f));
+                && (bSpatialDemand || QualifiesForPromotion(Sig.Score, SigPolicy.Tier2PromotionThreshold, 0.0f));
             const float Score = bSpatialDemand ? 1.0f : Sig.Score;
             const bool bMayHydrate = Sig.Tier == EMythicSignificanceTier::Tier0_Ambient
                 && QualifiesForPromotion(Score, PromotionThreshold, Hysteresis);

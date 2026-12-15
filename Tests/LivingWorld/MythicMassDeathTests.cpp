@@ -18,7 +18,7 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -190,9 +190,10 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
     TestFalse(TEXT("Replaying a completed transition is inert"), MythicMass::MarkDead(*World, Dead, VictimId));
     TestFalse(TEXT("The other hunter remains alive"), Manager.DoesEntityHaveElement<FMythicDeadTag>(Live));
 
+    const auto &Ecology = UMythicPopulationSettings::Get().Ecology;
     const auto Run = [&](UMassProcessor& Processor) {
         Processor.CallInitialize(World, Manager.AsShared());
-        UE::Mass::FProcessingContext Context(Manager.AsShared(), Living->GetSettings()->CreatureEcologyIntervalSeconds);
+        UE::Mass::FProcessingContext Context(Manager.AsShared(), Ecology.CreatureEcologyIntervalSeconds);
         UE::Mass::Executor::Run(Processor, Context);
     };
     Run(*NewObject<UMythicCreatureEcologyProcessor>(World));
@@ -201,7 +202,7 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
     const auto& Hunter = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Live);
     TestEqual(TEXT("The live archetype still feeds ecology"), Hunter.CurrentAggression,
         UMythicCreatureEcologyProcessor::ComputeTerritorialAggression(Hunter.BaseAggression,
-            UMythicCreatureEcologyProcessor::IsNearDen(Hunter, Survivor.Identity.Cell), Living->GetSettings()->TerritorialAggressionBoost));
+            UMythicCreatureEcologyProcessor::IsNearDen(Hunter, Survivor.Identity.Cell), Ecology.TerritorialAggressionBoost));
     float Hunger, Thirst;
     TestFalse(TEXT("A dead identity cannot supply a need"), Living->ReadNpcNeeds(Dead, VictimId, Hunger, Thirst));
     TestFalse(TEXT("A stale identity cannot read a live handle"), Living->ReadNpcNeeds(Live, VictimId, Hunger, Thirst));

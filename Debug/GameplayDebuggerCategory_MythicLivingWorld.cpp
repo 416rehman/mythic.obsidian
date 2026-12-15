@@ -34,7 +34,7 @@
 
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -1151,12 +1151,13 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     }
 
     const UMythicFactionDatabase *FDB = LW->GetFactionDatabase();
-    const UMythicLivingWorldSettings *Settings = LW->GetSettings();
+    const auto &Pop = UMythicPopulationSettings::Get();
+    const auto &SigPolicy = Pop.Significance;
 
-    const float PromoteT0 = Settings ? Settings->PromotionThreshold : 0.7f;
-    const float PromoteT2 = Settings ? Settings->Tier2PromotionThreshold : 0.9f;
-    const float ProxW = Settings ? Settings->ProximityWeight : 0.4f;
-    const float HystM = Settings ? Settings->SignificanceHysteresisMargin : 0.1f;
+    const float PromoteT0 = SigPolicy.PromotionThreshold;
+    const float PromoteT2 = SigPolicy.Tier2PromotionThreshold;
+    const float ProxW = SigPolicy.ProximityWeight;
+    const float HystM = SigPolicy.SignificanceHysteresisMargin;
 
     const double WorldTime = World->GetTimeSeconds();
     const double RecordTime = UMythicClockSubsystem::Now(*World);
@@ -1556,7 +1557,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         });
     }
     const int32 ActiveGroupCount = ActiveGroupIds.Num();
-    const int32 MaxActiveGroups = Settings ? Settings->MaxActiveGroups : 0;
+    const int32 MaxActiveGroups = Pop.GroupSpawner.MaxActiveGroups;
 
     int32 CognitiveTagCount = 0;
     int32 EncOwnedTagCount = 0;
@@ -1757,7 +1758,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         TEXT("{white}Social ent {yellow}%d{white} edges {yellow}%d{white}  Schemes {yellow}%d{white}  Settlements {yellow}%d{white}  Events ever {yellow}%u{white}\n")
         TEXT("{white}Encounters {yellow}%d{white}/{grey}%d{white}  Permadeaths {yellow}%d{white}\n"),
         Phase[0], Phase[1], Phase[2], Phase[3], Phase[4],
-        PromoteT0, HystM, PromoteT2, Settings && Settings->bProximityForcesEmbodiment ? TEXT("on") : TEXT("off"),
+        PromoteT0, HystM, PromoteT2, SigPolicy.bProximityForcesEmbodiment ? TEXT("on") : TEXT("off"),
         ProxW, MaxAmbient, SocialEntities, SocialEdges, Schemes.Num(), SettlementCount, TotalEvents,
         EncounterCount, EncounterCap, DeathCount);
 
@@ -3096,15 +3097,15 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     }
                     const EMythicBiome Biome = Grid->GetBiomeAtCell(Coord);
                     const float BiomeMod = UMythicTerritoryPatrolSpawnerProcessor::BiomeGarrisonModifier(Biome);
-                    const int32 MaxSoldiers = Settings ? Settings->MaxSoldiersPerControlledCell : 4;
-                    const int32 MaxPerCell = Settings ? Settings->MaxEntitiesPerCell : 20;
+                    const int32 MaxSoldiers = Pop.Patrol.MaxSoldiersPerControlledCell;
+                    const int32 MaxPerCell = Pop.Spawner.MaxEntitiesPerCell;
                     const int32 BaseTarget = UMythicTerritoryPatrolSpawnerProcessor::ComputeTerritoryPatrolDensity(
                         FacData.MilitaryStrength, TC.Influence, MaxSoldiers, MaxPerCell);
                     int32 SoldierTarget = FMath::CeilToInt(static_cast<float>(BaseTarget) * BiomeMod);
                     SoldierTarget = FMath::Clamp(SoldierTarget, 0, FMath::Min(MaxSoldiers, MaxPerCell));
                     const bool bContested = Grid->IsContestedBorder(Coord);
                     const int32 BoostedTarget = UMythicTerritoryPatrolSpawnerProcessor::ApplyContestedBorderBoost(
-                        SoldierTarget, bContested, Settings ? Settings->ContestedBorderSoldierMultiplier : 1.0f,
+                        SoldierTarget, bContested, Pop.Patrol.ContestedBorderSoldierMultiplier,
                         MaxSoldiers, MaxPerCell);
                     if (bContested) {
                         ++ContestedCells;
@@ -3117,7 +3118,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 }
             }
             Detail += FString::Printf(TEXT("\n{cyan}Garrison (7x7, contested {red}%d{white}, mult {yellow}x%.1f{white}){white}\n"),
-                                      ContestedCells, Settings ? Settings->ContestedBorderSoldierMultiplier : 1.0f);
+                                      ContestedCells, Pop.Patrol.ContestedBorderSoldierMultiplier);
             if (ShownGarrison > 0) {
                 Detail += GarrisonLines;
             } else {

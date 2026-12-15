@@ -3,7 +3,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/ConfigCacheIni.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Settings/MythicDirectorSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
@@ -26,15 +25,24 @@ bool FMythicDirectorSettingsTest::RunTest(const FString &) {
 #if WITH_EDITOR
     TestEqual(TEXT("the editor identifies the Director"), Director.GetSectionText().ToString(), FString(TEXT("Mythic Director")));
 #endif
-    UClass *General = UMythicDeveloperSettings::StaticClass();
+    TestNull(TEXT("UMythicDeveloperSettings is retired"),
+        FindObject<UClass>(FTopLevelAssetPath(TEXT("/Script/Mythic.MythicDeveloperSettings"))));
+    TArray<UClass *> Sections;
+    GetDerivedClasses(UDeveloperSettings::StaticClass(), Sections, true);
     for (TFieldIterator<FProperty> It(Owner); It; ++It) {
         if (It->GetOwnerStruct() != Owner) continue;
         const FString Key = It->GetName();
         FString Data;
         TestTrue(*FString::Printf(TEXT("%s is authored on the Director"), *Key),
             It->HasAllPropertyFlags(CPF_Config | CPF_Edit) && GConfig->GetString(*Section, *Key, Data, GGameIni)
-            && !Data.IsEmpty() && !General->FindPropertyByName(It->GetFName())
-            && !GConfig->GetString(*General->GetPathName(), *Key, Data, GGameIni));
+            && !Data.IsEmpty());
+        for (const UClass *Other : Sections) {
+            if (Other == Owner || Other->GetOutermost() != Owner->GetOutermost() || !Other->HasAnyClassFlags(CLASS_Native)
+                || Other->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)) continue;
+            FString Extra;
+            TestFalse(*FString::Printf(TEXT("%s also owns %s"), *Other->GetName(), *Key),
+                Other->FindPropertyByName(It->GetFName()) || GConfig->GetString(*Other->GetPathName(), *Key, Extra, GGameIni));
+        }
     }
 
     const auto *Sample = Director.PacingCadence();

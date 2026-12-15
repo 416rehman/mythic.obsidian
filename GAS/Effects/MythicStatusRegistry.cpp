@@ -30,7 +30,6 @@
 #include "Knowledge/MythicCodexComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Settings/MythicValuesSettings.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "Knowledge/MythicTags_Knowledge.h"
@@ -178,7 +177,7 @@ void UMythicStatusRegistry::BuildIndex() {
     bIndexed = true;
     IndexSurvivalEffects();
 
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     if (Settings->StatusEffectLibrary.IsNull()) {
         UE_LOG(Myth, Warning, TEXT("StatusRegistry: no StatusEffectLibrary configured — no status effect can be applied."));
         return;

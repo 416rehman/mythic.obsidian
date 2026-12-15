@@ -8,7 +8,7 @@
 #include "World/Farming/MythicFarmPlot.h"
 #include "World/Farming/MythicTags_Farming.h"
 #include "World/Camping/MythicInfluenceSourceComponent.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -30,7 +30,7 @@ void UMythicRegionalPressureSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     if (InWorld.GetNetMode() == NM_Client) {
         return;
     }
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+    if (const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>()) {
         Config = Settings->RegionalPressure;
         FarmingConfig = Settings->Farming;
         HarvestConfig = Settings->HarvestPressure;

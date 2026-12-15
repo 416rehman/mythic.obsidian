@@ -7,7 +7,7 @@
 #include "World/Camping/MythicCampComponent.h"
 #include "World/Camping/MythicCampfireComponent.h"
 #include "World/Camping/MythicTags_Camping.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
@@ -40,7 +40,7 @@ void UMythicCampsiteSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     if (InWorld.GetNetMode() == NM_Client) {
         return;
     }
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+    if (const UMythicValuesSettings *Settings = GetDefault<UMythicValuesSettings>()) {
         Config = Settings->Camping;
     }
     bEventsEnabled = UMythicDirectorSettings::Get().bEnableCampEvents;

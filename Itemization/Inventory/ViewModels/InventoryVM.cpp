@@ -5,8 +5,6 @@
 #include "Mythic.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/Inventory/MythicEncumbrance.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Engine/Texture2D.h"
 
 void UInventoryTabVM::SetTabName(FText InTabName) {
@@ -400,12 +398,6 @@ void UInventoryVM::RefreshAggregates(UMythicInventoryComponent *Inventory) {
 
     float ComputedWeight = Inventory->GetTotalCarriedWeight();
     SetTotalWeight(ComputedWeight);
-
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    float SoftCap = Settings->EncumbranceSoftCapacity;
-    float HardCap = Settings->EncumbranceHardCapacity;
-    SetMaxCarryWeight(SoftCap);
-    SetEncumbranceTier(MythicEncumbrance::ComputeTier(ComputedWeight, SoftCap, HardCap));
 
     SetTotalCurrency(Inventory->GetTotalCurrency());
 

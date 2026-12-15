@@ -22,7 +22,6 @@
 #include "Mass/Processors/ActorSpawnProcessor.h"
 #include "Mass/Processors/CreatureSpawnerProcessor.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"

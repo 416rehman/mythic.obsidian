@@ -18,7 +18,7 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Entity/MythicCurrencyResolver.h"
@@ -27,7 +27,6 @@
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -146,15 +145,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicOneGridHierarchyTest::RunTest(const FString &Parameters) {
-    const UMythicDeveloperSettings *DevSettings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *WorldSimSettings = GetDefault<UMythicWorldSimulationSettings>();
     const UMythicLootSettings *LootSettings = GetDefault<UMythicLootSettings>();
-    if (!TestTrue(TEXT("settings objects available"), DevSettings != nullptr && LootSettings != nullptr)) {
+    if (!TestTrue(TEXT("settings objects available"), WorldSimSettings != nullptr && LootSettings != nullptr)) {
         return false;
     }
 
-    const UMythicLivingWorldSettings *LWSettings = DevSettings->LivingWorldSettings.LoadSynchronous();
-    const UMythicTerritoryGridSettings *TerritorySettings =
-        LWSettings ? LWSettings->TerritorySettings.LoadSynchronous() : nullptr;
+    const UMythicTerritoryGridSettings *TerritorySettings = WorldSimSettings->TerritorySettings.LoadSynchronous();
     if (!TestNotNull(TEXT("authored DA_TerritoryGridSettings loaded"), TerritorySettings)) {
         return false;
     }
@@ -169,7 +166,7 @@ bool FMythicOneGridHierarchyTest::RunTest(const FString &Parameters) {
 
     int32 Multiplier = 0;
     TestTrue(TEXT("regional pressure fallback cell size is a whole multiple of territory cell"),
-             FMythicGridHierarchy::IsWholeMultiple(DevSettings->RegionalPressure.FallbackCellSizeCm, BaseCellSizeCm, &Multiplier));
+             FMythicGridHierarchy::IsWholeMultiple(WorldSimSettings->RegionalPressure.FallbackCellSizeCm, BaseCellSizeCm, &Multiplier));
     TestTrue(TEXT("pressure multiplier is positive"), Multiplier >= 1);
 
     TestTrue(TEXT("harvest replication grid size is a whole multiple of territory cell"),

@@ -28,7 +28,7 @@
 #include "World/Trading/MythicTags_Trading.h"
 #include "World/Trading/MythicTradeContractTypes.h"
 #include "Itemization/MythicLootSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 
 namespace {
     int32 SumPlayerCurrency(AMythicPlayerController *Player) {
@@ -190,12 +190,12 @@ void AMythicVendor::RecordContrabandSale(AMythicPlayerController *Seller, int32 
     if (!ActionSub) {
         return;
     }
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
     FMythicActionEvent Sale;
     Sale.Perpetrator = Seller->GetPawn();
     Sale.ActionTag = TAG_TRADING_ACTION_CONTRABAND;
     Sale.CategoryFlags = EMythicEventCategory::Crime | EMythicEventCategory::Trade;
-    Sale.Significance = Dev ? Dev->Trading.ContrabandCrimeSignificance : 0.4f;
+    Sale.Significance = Sim ? Sim->Trading.ContrabandCrimeSignificance : 0.4f;
     Sale.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Authority)] = -0.5f;
     Sale.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Loyalty)] = -0.2f;
     if (PS) {
@@ -551,8 +551,8 @@ FMythicTradePlan AMythicVendor::Server_ExecuteDelivery(AMythicPlayerController *
     GrantTradingXp(Deliverer, Payout);
 
     if (UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
-        const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-        const float PerUnit = Dev ? Dev->Trading.DeliveryUnitsToReservePerUnit : 1.0f;
+        const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+        const float PerUnit = Sim ? Sim->Trading.DeliveryUnitsToReservePerUnit : 1.0f;
         LWS->EnqueuePlayerResourceDelta(VendorFaction, ReserveAxis, PerUnit * static_cast<float>(Units));
     }
 

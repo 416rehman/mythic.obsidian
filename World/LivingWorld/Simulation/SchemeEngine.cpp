@@ -3,7 +3,6 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 
@@ -14,19 +13,16 @@ void UMythicSchemeEngine::Initialize(
     UMythicFactionDatabase *InFactionDB,
     UMythicCausalFabric *InFabric,
     UMythicTerritoryGrid *InTerritoryGrid,
-    const UMythicLivingWorldSettings *InSettings) {
+    const FMythicWorldSimSchemeConfig &InSchemes) {
     FactionDB = InFactionDB;
     Fabric = InFabric;
     TerritoryGrid = InTerritoryGrid;
-    Settings = InSettings;
+    Schemes = InSchemes;
 
-    if (!ensure(Settings)) {
-        return;
-    }
-    GenerationTickInterval = FMath::Max(1, Settings->SchemeGenerationTickInterval);
-    MaxSchemesPerFaction = FMath::Max(0, Settings->MaxSchemesPerFaction);
-    MaxTotalSchemes = FMath::Max(0, Settings->MaxTotalSchemes);
-    SchemeBaseProbability = Settings->SchemeBaseProbability;
+    GenerationTickInterval = FMath::Max(1, Schemes.SchemeGenerationTickInterval);
+    MaxSchemesPerFaction = FMath::Max(0, Schemes.MaxSchemesPerFaction);
+    MaxTotalSchemes = FMath::Max(0, Schemes.MaxTotalSchemes);
+    SchemeBaseProbability = Schemes.SchemeBaseProbability;
 
     ActiveSchemes.Reset(MaxTotalSchemes);
     PublishSchemes();
@@ -39,7 +35,7 @@ void UMythicSchemeEngine::Initialize(
 void UMythicSchemeEngine::TickSchemes(float SimDeltaTime, uint32 SimTickIndex) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicSchemeEngine_Tick);
 
-    if (!FactionDB || !Fabric || !Settings) {
+    if (!FactionDB || !Fabric) {
         return;
     }
 
@@ -298,7 +294,7 @@ static EMythicFactionRelation WorsenRelation(EMythicFactionRelation R) {
 }
 
 void UMythicSchemeEngine::ApplySchemeEffects(const FMythicScheme &Scheme) {
-    if (!FactionDB || !Settings) {
+    if (!FactionDB) {
         return;
     }
     FMythicFactionData *Target = Scheme.TargetFaction.IsValid()
@@ -313,15 +309,15 @@ void UMythicSchemeEngine::ApplySchemeEffects(const FMythicScheme &Scheme) {
 
     switch (Scheme.Type) {
     case EMythicSchemeType::TradeDisruption: {
-        const float F = Settings->SchemeTradeDisruptionFraction;
+        const float F = Schemes.SchemeTradeDisruptionFraction;
         Target->Reserves.Wealth -= FMath::Max(0.0f, Target->Reserves.Wealth) * F;
         Target->Reserves.Materials -= FMath::Max(0.0f, Target->Reserves.Materials) * F;
         break;
     }
     case EMythicSchemeType::MilitaryRaid: {
-        Target->Reserves.Arms = FMath::Max(0.0f, Target->Reserves.Arms - Settings->SchemeRaidArmsLoss);
+        Target->Reserves.Arms = FMath::Max(0.0f, Target->Reserves.Arms - Schemes.SchemeRaidArmsLoss);
         Target->Population = FMath::Max(0, Target->Population -
-                                        FMath::RoundToInt(Target->Population * Settings->SchemeRaidPopulationLossFraction));
+                                        FMath::RoundToInt(Target->Population * Schemes.SchemeRaidPopulationLossFraction));
         break;
     }
     case EMythicSchemeType::DiplomaticPressure: {
@@ -332,14 +328,14 @@ void UMythicSchemeEngine::ApplySchemeEffects(const FMythicScheme &Scheme) {
     case EMythicSchemeType::Assassination: {
         Target->LeaderEntityId.Reset();
         Target->LeaderSignificanceScore = 0.0f;
-        Target->Population = FMath::Max(0, Target->Population - Settings->SchemeAssassinationPopulationLoss);
+        Target->Population = FMath::Max(0, Target->Population - Schemes.SchemeAssassinationPopulationLoss);
         break;
     }
     case EMythicSchemeType::TerritoryReclaim: {
         if (Origin && TerritoryGrid &&
             TerritoryGrid->GetSimulatedDominantFaction(Scheme.TargetCell).Index == Scheme.TargetFaction.Index) {
             TerritoryGrid->SetCellInfluence(Scheme.TargetCell, Scheme.OriginFaction, 1.0f);
-            const int32 N = Settings->SchemeTerritoryReclaimCells;
+            const int32 N = Schemes.SchemeTerritoryReclaimCells;
             Target->ControlledCellCount = FMath::Max(0, Target->ControlledCellCount - N);
             Origin->ControlledCellCount += N;
         }

@@ -9,7 +9,6 @@
 class UMythicCausalFabric;
 class UMythicFactionDatabase;
 class UMythicTerritoryGrid;
-class UMythicLivingWorldSettings;
 class UMythicLivingWorldSubsystem;
 class UObjectiveDefinition;
 struct FMythicPartyReputation;
@@ -90,8 +89,6 @@ private:
 
     UPROPERTY()
     TObjectPtr<UMythicTerritoryGrid> TerritoryGrid;
-
-    const UMythicLivingWorldSettings *Settings = nullptr;
 
     UPROPERTY()
     TObjectPtr<UObjectiveDefinition> DefaultClearObjective;

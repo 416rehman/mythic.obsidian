@@ -9,7 +9,7 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -102,7 +102,7 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
     auto *Living = Server.Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
     if (!TestTrue(TEXT("standalone authority loads the shipped settings"), World && World->SetGameMode(FURL())
-        && Living && Living->GetSettings() && Living->GetSettlementRegistry() && Living->GetPersistentNPCRegistry() && Clock)) {
+        && Living && Living->GetSettlementRegistry() && Living->GetPersistentNPCRegistry() && Clock)) {
         return false;
     }
 
@@ -143,7 +143,7 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
     }
     TestTrue(TEXT("the owner protects identity retention"), Registry->ReferencesEntityIdentity(First));
 
-    const double Delay = Living->GetSettings()->ShopSuccessionDelaySeconds;
+    const double Delay = UMythicWorldSimulationSettings::Get().Evolution.ShopSuccessionDelaySeconds;
     if (!TestTrue(TEXT("succession waits for the authored interval"), Delay > 0.0)) {
         return false;
     }

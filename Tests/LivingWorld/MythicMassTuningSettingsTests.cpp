@@ -4,7 +4,7 @@
 
 #include "Mass/Processors/PressureProcessor.h"
 #include "Settings/MythicDecisionSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicDirectorSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
@@ -65,11 +65,11 @@ bool FMythicMassTuningAuthoredSettingsTest::RunTest(const FString&) {
         Utility.StruckReactionDelay > 0.0f && Utility.SightReactionDelay > Utility.StruckReactionDelay
         && Utility.InitialRoamDelayMin > 0.0f && Utility.InitialRoamDelayMax >= Utility.InitialRoamDelayMin);
 
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    if (!TestNotNull(TEXT("DeveloperSettings CDO"), Dev)) {
+    const UMythicDirectorSettings *Director = GetDefault<UMythicDirectorSettings>();
+    if (!TestNotNull(TEXT("DirectorSettings CDO"), Director)) {
         return false;
     }
-    TestTrue(TEXT("Spoor RegionCheckRadiusCm authored"), Dev->Spoor.RegionCheckRadiusCm >= 100.0f);
+    TestTrue(TEXT("Spoor RegionCheckRadiusCm authored"), Director->Spoor.RegionCheckRadiusCm >= 100.0f);
     return true;
 }
 

@@ -31,7 +31,7 @@
 #include "World/Death/MythicCorpse.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
@@ -651,12 +651,11 @@ FString MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic Topic, con
             AddLine(Text, FString::Printf(TEXT("Placement | %u attempts | last %s"), Sig->BodyPlacementAttempts,
                 AdmissionName(static_cast<uint8>(Sig->LastBodyPlacementStage))));
         }
-        if (const auto* Settings = LW.GetSettings()) {
-            AddLine(Text, FString::Printf(TEXT("Stored score %.2f | hydrate >= %.2f | body demand >= %.2f | demote <= %.2f"),
-                Sig->Score, Settings->PromotionThreshold + Settings->SignificanceHysteresisMargin,
-                Settings->Tier2PromotionThreshold, Settings->DemotionThreshold - Settings->SignificanceHysteresisMargin));
-            AddLine(Text, TEXT("An observer in preparation range can also create demand. Admission still checks budgets and placement."));
-        }
+        const auto& SigPolicy = UMythicPopulationSettings::Get().Significance;
+        AddLine(Text, FString::Printf(TEXT("Stored score %.2f | hydrate >= %.2f | body demand >= %.2f | demote <= %.2f"),
+            Sig->Score, SigPolicy.PromotionThreshold + SigPolicy.SignificanceHysteresisMargin,
+            SigPolicy.Tier2PromotionThreshold, SigPolicy.DemotionThreshold - SigPolicy.SignificanceHysteresisMargin));
+        AddLine(Text, TEXT("An observer in preparation range can also create demand. Admission still checks budgets and placement."));
         break;
     }
     case EMythicInspectionTopic::Identity: {

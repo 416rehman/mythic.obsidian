@@ -28,7 +28,6 @@
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"

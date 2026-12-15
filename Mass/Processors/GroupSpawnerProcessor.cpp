@@ -13,7 +13,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -63,10 +63,6 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
     if (!LWS || !LWS->IsSystemActive()) {
         return;
     }
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
 
     const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
     if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
@@ -74,7 +70,9 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
         return;
     }
 
-    if (Settings->MaxGroupSpawnsPerTick <= 0 || Settings->MaxGroupMemberSpawnsPerTick <= 0) {
+    const auto &Pop = UMythicPopulationSettings::Get();
+    const auto &Spawner = Pop.GroupSpawner;
+    if (Spawner.MaxGroupSpawnsPerTick <= 0 || Spawner.MaxGroupMemberSpawnsPerTick <= 0) {
         return;
     }
 
@@ -93,7 +91,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
     }
 
     TArray<FMythicGroupTemplate> TemplatesArr;
-    if (const UMythicGroupTemplateDatabase *DB = Settings->GroupTemplateDatabase.LoadSynchronous()) {
+    if (const UMythicGroupTemplateDatabase *DB = Pop.GroupTemplateDatabase.LoadSynchronous()) {
         TemplatesArr = DB->Templates;
     } else {
         MythicGroupDefaults::BuildDefaultTemplates(TemplatesArr);
@@ -121,12 +119,12 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
     });
     int32 ActiveGroupCount = ActiveGroupIds.Num();
 
-    const float SpawnRadiusSq = FMath::Square(Settings->GroupSpawnRadius);
-    const int32 SpawnRadiusCells = FMath::CeilToInt(Settings->GroupSpawnRadius);
+    const float SpawnRadiusSq = FMath::Square(Spawner.GroupSpawnRadius);
+    const int32 SpawnRadiusCells = FMath::CeilToInt(Spawner.GroupSpawnRadius);
 
-    int32 GroupBudget = Settings->MaxGroupSpawnsPerTick;
-    int32 MemberBudget = Settings->MaxGroupMemberSpawnsPerTick;
-    const int32 PerCellCap = FMath::Max(0, Settings->MaxEntitiesPerCell);
+    int32 GroupBudget = Spawner.MaxGroupSpawnsPerTick;
+    int32 MemberBudget = Spawner.MaxGroupMemberSpawnsPerTick;
+    const int32 PerCellCap = FMath::Max(0, Pop.Spawner.MaxEntitiesPerCell);
 
     struct FMythicGroupMemberSpawnData {
         FMythicIdentityFragment Identity;
@@ -153,7 +151,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 if ((DX * DX + DY * DY) > SpawnRadiusSq) {
                     continue;
                 }
-                if (ActiveGroupCount >= Settings->MaxActiveGroups) {
+                if (ActiveGroupCount >= Spawner.MaxActiveGroups) {
                     DY = SpawnRadiusCells + 1;
                     break;
                 }
@@ -182,7 +180,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 const uint32 ChanceSeed = FMythicNPCGenerator::GenerateNameHash(
                     Settlement.GoverningFaction.Index, CandidateCell, static_cast<int32>(GroupChanceSalt));
                 const float ChanceRoll = static_cast<float>(ChanceSeed & 0xFFFFFFu) / 16777216.0f;
-                if (ChanceRoll >= Settings->GroupSpawnChancePerCell) {
+                if (ChanceRoll >= Spawner.GroupSpawnChancePerCell) {
                     continue;
                 }
 

@@ -21,7 +21,6 @@
 #include "World/Entity/MythicEntityId.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
@@ -227,7 +226,7 @@ bool FMythicRowEventProducersTest::RunTest(const FString&) {
     Identity.EntityId = Id;
     Identity.Cell = Cell;
 
-    UClass* BodyClass = Living->GetSettings() ? Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous() : nullptr;
+    UClass* BodyClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
     if (!TestNotNull(TEXT("EmbodiedNPCClass"), BodyClass)) {
         return false;
     }

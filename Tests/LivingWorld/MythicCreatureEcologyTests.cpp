@@ -12,10 +12,9 @@
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 
 namespace {
 enum class EKindDensity { Isolated, Habitat, Crowded };
@@ -123,11 +122,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicKindRelationsTest, "Mythic.LivingWorld.R
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicKindRelationsTest::RunTest(const FString &) {
-    const auto *Developer = GetDefault<UMythicDeveloperSettings>();
-    const auto *Settings = Developer->LivingWorldSettings.LoadSynchronous();
+    const auto &Pop = UMythicPopulationSettings::Get();
     using namespace MythicPedFactory;
-    const auto Catalog = CompileSpawnCatalog(Settings ? Settings->CreatureSpeciesTable.LoadSynchronous() : nullptr,
-        Developer->CreaturePresentationTable.LoadSynchronous(), EAudit::References);
+    const auto Catalog = CompileSpawnCatalog(Pop.CreatureSpeciesTable.LoadSynchronous(),
+        Pop.CreaturePresentationTable.LoadSynchronous(), EAudit::References);
     AddInfo(Catalog.Report());
     for (const auto &Error : Catalog.Errors) AddError(Error);
     if (!Catalog.Errors.IsEmpty()) return false;

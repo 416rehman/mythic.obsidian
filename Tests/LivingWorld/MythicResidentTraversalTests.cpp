@@ -23,7 +23,7 @@
 #include "Components/BoxComponent.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -65,7 +65,7 @@ bool FMythicBodyReleaseReturnTest::RunTest(const FString&) {
     Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).EntityId = Id;
     Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity).Tier = EMythicSignificanceTier::Tier2_Cognitive;
     Manager.GetFragmentDataChecked<FMythicBodyReleaseFragment>(Entity).NextObserverCheck = World->GetTimeSeconds() + 60.;
-    auto* Body = Living->AcquireEmbodiedActor(Entity, Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous(),
+    auto* Body = Living->AcquireEmbodiedActor(Entity, UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous(),
                                              FVector(1000,0,1000), FRotator::ZeroRotator);
     auto* PC = World->SpawnActor<APlayerController>();
     auto* Player = World->SpawnActor<ACharacter>(FVector(2500,0,1000), FRotator::ZeroRotator);
@@ -349,7 +349,7 @@ bool FMythicRetainedHumanoidTest::RunTest(const FString&) {
         NearView->ServerSubmitRendered_Implementation({Ack});
         TestTrue(TEXT("A complete new close draw can confirm the identical grounded location"), Proven(Entering, Center));
         TestFalse(TEXT("The same outfit cannot authorize a different capsule placement"), Proven(Entering, Center + FVector(5,0,0)));
-        auto* Prepared = Living->AcquireEmbodiedActor(Entity, Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous(), Center, FRotator::ZeroRotator);
+        auto* Prepared = Living->AcquireEmbodiedActor(Entity, UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous(), Center, FRotator::ZeroRotator);
         if (!TestNotNull(TEXT("A prepared body exists"), Prepared)) return true;
         auto* Appearance = Prepared->FindComponentByClass<UMythicAppearanceRenderer>();
         if (!TestNotNull(TEXT("The body has its appearance renderer"), Appearance)) return true;
@@ -453,7 +453,7 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     const FTransform Spawn(FVector(35000., 42000., 15000.));
     auto* Spawner = World->SpawnActorDeferred<AMythicDesignerSpawner>(AMythicDesignerSpawner::StaticClass(), Spawn);
     Spawner->DesignerId = Key;
-    Spawner->NPCClass = Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous();
+    Spawner->NPCClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
     Spawner->FinishSpawning(Spawn);
     TestTrue(TEXT("A native exact-transform spawner can be placed away from world origin"), Spawner->GetActorTransform().Equals(Spawn));
     auto* AuthoredRoot = Spawner->GetRootComponent();

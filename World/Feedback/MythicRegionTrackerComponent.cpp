@@ -11,7 +11,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
 #include "Settings/MythicClockSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -77,7 +77,7 @@ void UMythicRegionTrackerComponent::BeginPlay() {
     if (!GetOwner() || !GetOwner()->HasAuthority()) {
         return;
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>();
     if (!Settings || !Settings->bRegionDangerTrackerEnabled) {
         return;
     }

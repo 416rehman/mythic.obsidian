@@ -16,13 +16,12 @@
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDecisionSettings.h"
+#include "Settings/MythicKnowledgeSettings.h"
 #include "Settings/MythicValuesSettings.h"
 #include "Settings/MythicWorldRecordSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
@@ -47,8 +46,9 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     if (!TestTrue(TEXT("the world has its decision owners"), Living && Living->IsSystemActive() && Mass && Batch && Clock)) {
         return false;
     }
-    const auto &Rules = GetDefault<UMythicDecisionSettings>()->Utility;
-    const auto &Settings = *Living->GetSettings();
+    const auto &Decision = UMythicDecisionSettings::Get();
+    const auto &Rules = Decision.Utility;
+    const auto &Memory = UMythicKnowledgeSettings::Get().BeliefMemory;
     FMythicFactionId Faction;
     FMythicFactionData Data;
     auto *Factions = Living->GetFactionDatabase();
@@ -58,7 +58,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
         }
     });
     auto *People = Living->GetPersistentNPCRegistry();
-    UClass *BodyClass = Settings.EmbodiedNPCClass.LoadSynchronous();
+    UClass *BodyClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
     if (!TestTrue(TEXT("the shipped decision weights and human population are available"),
         Rules.MinParallelDecisions > 0 && Rules.IntentionSeconds > 0 && UMythicPopulationSettings::Get().MindsPerPlayer > 0
         && People && BodyClass && Factions->GetFaction(Faction, Data))) {
@@ -92,7 +92,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
         auto &Personality = Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entity);
         Personality = FMythicNPCGenerator::GeneratePersonality(Identity.NameSeed, Data.Ideology, Identity.RoleTag);
         auto &Psyche = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(Entity);
-        Psyche.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = Settings.DespairThreshold + Rules.FearThreshold;
+        Psyche.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = Decision.Behavior.DespairThreshold + Rules.FearThreshold;
         Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity).Phase = EMythicSchedulePhase::Work;
         auto *Brain = Index == 0 ? Body->FindComponentByClass<UMythicCognitiveBrainComponent>()
                                  : NewObject<UMythicCognitiveBrainComponent>(World->GetWorldSettings());
@@ -163,13 +163,13 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     const float Initial = Confidence();
     const double Start = Clock->GetWorldTime();
     for (int32 Step = 1; Step <= 2; ++Step) {
-        const double Elapsed = Step * Settings.CognitiveThinkIntervalMin;
+        const double Elapsed = Step * Decision.Cognition.CognitiveThinkIntervalMin;
         Clock->Restore(Start + Elapsed);
         Alert();
         Batch->RunDue(0.f);
         Batch->RunDue(0.f);
         TestTrue(TEXT("repeated alarms cannot refresh old evidence"), FMath::IsNearlyEqual(Confidence(),
-            UMythicCognitiveBrainComponent::DecayBeliefConfidence(Initial, Settings.BeliefConfidenceDecayRate, Elapsed)));
+            UMythicCognitiveBrainComponent::DecayBeliefConfidence(Initial, Memory.BeliefConfidenceDecayRate, Elapsed)));
     }
     TestEqual(TEXT("repeated threat does not stack fear tags"), ASC->GetTagCount(TAG_LIVINGWORLD_EMOTION_FEAR), 1);
     ASC->AddLooseGameplayTag(TAG_LIVINGWORLD_EMOTION_FEAR);
@@ -190,7 +190,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
         First->GetLastDesires().IsEmpty() && First->GetBeliefs().IsEmpty() && !First->GetCurrentIntention().bValid);
     TestEqual(TEXT("the swapped slot stays registered"), Batch->Slots.Num(), Budget);
 
-    const int32 Limit = Settings.MaxFabricQueriesPerThink;
+    const int32 Limit = Memory.MaxFabricQueriesPerThink;
     for (int32 Index = 0; Index <= Limit; ++Index) {
         if (!TestTrue(TEXT("the record accepts the alarm burst"), Living->SubmitWorldEvent(Attack))) {
             return false;
@@ -250,7 +250,7 @@ bool FMythicCognitiveBatchTest::RunTest(const FString &Parameters) {
     const auto Entity = Brains[0]->GetSourceEntity();
     const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
     const auto &Birth = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Entity).Values;
-    Clock->Restore(Birth.WrittenAt + Values.NourishmentCapacity / Values.NourishmentDecayPerSecond + Settings.CognitiveThinkIntervalMin);
+    Clock->Restore(Birth.WrittenAt + Values.NourishmentCapacity / Values.NourishmentDecayPerSecond + Decision.Cognition.CognitiveThinkIntervalMin);
     float Hunger, Thirst;
     if (!TestTrue(TEXT("a bodiless guard has consumed its initial food"),
         Living->ReadNpcNeeds(Entity, Identity.EntityId, Hunger, Thirst) && Hunger == 1.f)) return false;
@@ -290,20 +290,21 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCellRecordCursorTest, "Mythic.WorldRecor
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicCellRecordCursorTest::RunTest(const FString &Parameters) {
-    const auto *Settings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
-    if (!TestTrue(TEXT("shipped history supports capped reads"), Settings && Settings->MaxFabricQueriesPerThink > 0
-            && Settings->FabricCapacity > Settings->MaxFabricQueriesPerThink)) {
+    const auto &RecordSettings = UMythicWorldRecordSettings::Get();
+    const auto &Memory = UMythicKnowledgeSettings::Get().BeliefMemory;
+    if (!TestTrue(TEXT("shipped history supports capped reads"), Memory.MaxFabricQueriesPerThink > 0
+            && RecordSettings.FabricCapacity > Memory.MaxFabricQueriesPerThink)) {
         return false;
     }
     auto *Record = NewObject<UMythicCausalFabric>();
-    Record->Initialize(Settings->FabricCapacity);
+    Record->Initialize(RecordSettings.FabricCapacity);
     FMythicCellRecordRead Reads[2];
     Reads[1].Cell.X = Reads[0].Cell.X + 1;
     FMythicWorldEvent Attack;
     Attack.EventTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
     Attack.CategoryFlags = EMythicEventCategory::Combat;
-    const int32 Limit = Settings->MaxFabricQueriesPerThink;
-    const uint32 Capacity = Settings->FabricCapacity;
+    const int32 Limit = Memory.MaxFabricQueriesPerThink;
+    const uint32 Capacity = RecordSettings.FabricCapacity;
     const uint32 Total = Capacity + Limit + 1;
     const double Interval = GetDefault<UMythicClockSettings>()->SimulationInterval();
     Record->BeginSimulationTick(Interval);
@@ -322,7 +323,7 @@ bool FMythicCellRecordCursorTest::RunTest(const FString &Parameters) {
         Record->ReadCellsSince(MakeArrayView(Reads), 0., Interval, Limit);
     };
     uint32 Delivered = 0;
-    for (int32 Pass = 0; Pass <= Settings->FabricCapacity / Limit + 1; ++Pass) {
+    for (int32 Pass = 0; Pass <= RecordSettings.FabricCapacity / Limit + 1; ++Pass) {
         Read();
         bool bFinished = true;
         for (const auto &Cell : Reads) {

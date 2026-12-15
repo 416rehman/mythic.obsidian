@@ -22,8 +22,9 @@
 #include "Player/MythicPlayerState.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Settings/MythicClockSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Camping/MythicInfluenceSourceComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpse.h"
@@ -66,7 +67,7 @@ void AMythicFarmPlot::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutL
 
 void AMythicFarmPlot::BeginPlay() {
     Super::BeginPlay();
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+    if (const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>()) {
         FarmingConfig = Settings->Farming;
     }
     MoistureSampleTime = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : 0.0;
@@ -333,7 +334,7 @@ bool AMythicFarmPlot::ServerTryHarvest(AActor *Interactor) {
     QualityIn.bSeasonMatch = Crop->PreferredSeasonTag.IsValid() && SeasonTag.IsValid() && Crop->PreferredSeasonTag == SeasonTag;
     QualityIn.FarmingLevel = FarmingLevel;
 
-    const FMythicYieldQualityRules &QualityRules = GetDefault<UMythicDeveloperSettings>()->YieldQuality;
+    const FMythicYieldQualityRules &QualityRules = GetDefault<UMythicLootSettings>()->YieldQuality;
     const EMythicYieldQuality Tier = FMythicFarmingRules::ComputeCropQuality(QualityIn, QualityRules, FarmingConfig, FMath::FRand());
 
     const FRewardsToGive &Rewards = MythicFarmingRewards::RouteByTier(Tier, Crop->HarvestRewards, Crop->HarvestRewardsFine,

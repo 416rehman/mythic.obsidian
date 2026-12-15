@@ -15,7 +15,6 @@ struct FMythicCellRecordRead;
 class AMythicAIController;
 class UMythicFactionDatabase;
 class UMythicSocialGraph;
-class UMythicLivingWorldSettings;
 class UMythicCognitiveBrainComponent;
 struct FMythicBrainBatch;
 struct FMythicDecisionUtility;
@@ -214,7 +213,6 @@ private:
     TObjectPtr<UMythicFactionDatabase> FactionDB;
 
     UMythicSocialGraph *SocialGraph = nullptr;
-    const UMythicLivingWorldSettings *Settings = nullptr;
 
 
     FMythicFactionId Faction;

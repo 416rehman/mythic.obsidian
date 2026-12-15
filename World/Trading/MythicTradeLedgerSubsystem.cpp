@@ -5,7 +5,6 @@
 #include "World/Trading/MythicTags_Trading.h"
 #include "World/Trading/MythicCargoRisk.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -17,14 +16,14 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 #include "Mythic.h"
 
 bool UMythicTradeLedgerSubsystem::ShouldCreateAuthoritySubsystem(const UWorld &World) const {
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    return Dev && Dev->bEnableTrading;
+    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+    return Sim && Sim->bEnableTrading;
 }
 
 void UMythicTradeLedgerSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
@@ -109,8 +108,8 @@ void UMythicTradeLedgerSubsystem::SampleLedger(double NowSeconds) {
         LiveLedger.Add(Id, Entry);
     }
 
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    const float RefreshSeconds = Dev ? FMath::Max(Dev->Trading.RumorSnapshotRefreshSeconds, 1.0f) : 300.0f;
+    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+    const float RefreshSeconds = Sim ? FMath::Max(Sim->Trading.RumorSnapshotRefreshSeconds, 1.0f) : 300.0f;
     if (NowSeconds - LastRumorSnapshotSeconds >= RefreshSeconds) {
         RumorSnapshot = LiveLedger;
         LastRumorSnapshotSeconds = NowSeconds;
@@ -121,9 +120,9 @@ void UMythicTradeLedgerSubsystem::EmitRumorBeat(double NowSeconds) {
     if (LiveLedger.Num() < 2) {
         return;
     }
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    const float MinDifferential = Dev ? Dev->Trading.RumorMinDifferential : 0.4f;
-    const float Cooldown = Dev ? Dev->Trading.RumorCooldownSeconds : 600.0f;
+    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+    const float MinDifferential = Sim ? Sim->Trading.RumorMinDifferential : 0.4f;
+    const float Cooldown = Sim ? Sim->Trading.RumorCooldownSeconds : 600.0f;
 
     TArray<FMythicTradeLedgerEntry> Entries;
     LiveLedger.GenerateValueArray(Entries);
@@ -192,8 +191,8 @@ bool UMythicTradeLedgerSubsystem::GetLedgerViewForPlayer(int32 SettlementId, AMy
     if (!Rumor) {
         return false;
     }
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    const float HalfLife = Dev ? Dev->Trading.LedgerStalenessHalfLifeSeconds : 600.0f;
+    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+    const float HalfLife = Sim ? Sim->Trading.LedgerStalenessHalfLifeSeconds : 600.0f;
     const double Now = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : Rumor->SampledAtSeconds;
     const float Staleness = MythicTradeLedger::ComputeStaleness(Now - Rumor->SampledAtSeconds, HalfLife);
     OutView.bLive = false;
@@ -222,8 +221,8 @@ int32 UMythicTradeLedgerSubsystem::RegisterContractOffer(FMythicTradeContractOff
             return INDEX_NONE;
         }
     }
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    const float Lifetime = Dev ? Dev->Trading.ContractOfferLifetimeSeconds : 900.0f;
+    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+    const float Lifetime = Sim ? Sim->Trading.ContractOfferLifetimeSeconds : 900.0f;
     const UWorld *World = GetWorld();
     Offer.OfferId = NextOfferId++;
     Offer.ExpireTimeSeconds = (World ? UMythicClockSubsystem::Now(*World) : 0.0) + Lifetime;
@@ -302,9 +301,9 @@ float UMythicTradeLedgerSubsystem::GetCargoHeatForPlayer(AMythicPlayerController
         return 0.0f;
     }
     const int32 DangerTier = static_cast<int32>(Grid->GetCellDangerTier(Grid->WorldToCell(Pawn->GetActorLocation())));
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    const float ValueRef = Dev ? Dev->Trading.CargoHeatValueReference : 2000.0f;
-    const int32 MinTier = Dev ? Dev->Trading.CargoHeatMinDangerTier : 2;
+    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+    const float ValueRef = Sim ? Sim->Trading.CargoHeatValueReference : 2000.0f;
+    const int32 MinTier = Sim ? Sim->Trading.CargoHeatMinDangerTier : 2;
     if (DangerTier < MinTier) {
         return 0.0f;
     }

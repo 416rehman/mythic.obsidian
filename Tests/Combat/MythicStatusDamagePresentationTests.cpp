@@ -21,7 +21,7 @@
 #include "Misc/ScopeExit.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Player/MythicPlayerState.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicCombatSettings.h"
 #include "UI/MythicDamageNumberSubsystem.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -592,7 +592,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicStatusDamageContentContractTest::RunTest(const FString &Parameters) {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     UMythicStatusEffectLibrary *Library = Settings ? Settings->StatusEffectLibrary.LoadSynchronous() : nullptr;
     if (!TestNotNull(TEXT("status library loads"), Library)) {
         return false;

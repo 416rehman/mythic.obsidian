@@ -27,7 +27,7 @@
 #include "Player/MythicPlayerController.h"
 #include "Objectives/ObjectiveTracker.h"
 #include "MythicAttributeSet_Life.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "AbilitySystemGlobals.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
@@ -289,8 +289,8 @@ void UMythicLifeComponent::HandleDeathEvent(const FGameplayEventData *Payload) {
     }
     AActor *Killer = Payload ? const_cast<AActor *>(Payload->Instigator.Get()) : nullptr;
 
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    const auto *Origin = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(LethalOrigin);
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
+    const auto *Origin = Settings ? Settings->DamageOrigins.Find(LethalOrigin) : nullptr;
     const bool bDownEnabled = Settings && Settings->bCoopDownStateEnabled && (!Origin || Origin->bAllowDown);
     const bool bRevivableTarget = LifeState.bRevivable || IsOwnerRevivablePlayer();
     const EMythicLethalOutcome Outcome =
@@ -421,7 +421,7 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
     OnDowned.Broadcast(Owner);
 
     UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     const float BleedOut = Settings ? Settings->DownedBleedOutSeconds : 30.0f;
     if (UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
         Clock && BleedOut > 0.0f) {
@@ -510,7 +510,7 @@ void UMythicLifeComponent::ServerReviveFromDowned() {
     LifeState.bPayReviverOnNextRevive = false;
     LeaveDownedState();
 
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     const float Fraction = Settings ? Settings->ReviveHealthFraction : 0.5f;
     if (LifeSet) {
         const float NewHealth = FMath::Max(1.0f, LifeSet->GetMaxHealth() * Fraction);
@@ -593,7 +593,7 @@ bool UMythicLifeComponent::IsDead() const {
 }
 
 float UMythicLifeComponent::GetReviveProgress01() const {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     const float ChannelSeconds = Settings ? Settings->ReviveChannelSeconds : 0.0f;
     if (ChannelSeconds <= 0.0f) {
         return 0.0f;
@@ -605,7 +605,7 @@ void UMythicLifeComponent::ServerBeginReviveChannel(AActor *Reviver) {
     if (!AbilitySystemComponent || !IsDowned() || !Reviver || Reviver == GetOwner() || !GetOwner() || !GetOwner()->HasAuthority()) {
         return;
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     const float ChannelSeconds = Settings ? Settings->ReviveChannelSeconds : 0.0f;
     if (ChannelSeconds <= 0.0f) {
         ActiveReviver = Reviver;
@@ -632,7 +632,7 @@ void UMythicLifeComponent::ServerBeginReviveChannel(AActor *Reviver) {
 }
 
 void UMythicLifeComponent::ReviveChannelTick() {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     const float ChannelSeconds = Settings ? Settings->ReviveChannelSeconds : 0.0f;
     const float RangeSq = FMath::Square(Settings ? FMath::Max(1.0f, Settings->ReviveChannelRange) : 250.0f);
     UWorld *W = GetWorld();
@@ -756,8 +756,8 @@ void UMythicLifeComponent::FinishDeath(AActor *Owner, AActor *Killer, UAbilitySy
     if (const APawn *Pawn = Cast<APawn>(Owner)) {
         if (AController *Controller = Pawn->GetController()) {
             if (Controller->IsPlayerController()) {
-                const UMythicDeveloperSettings *DSettings = GetDefault<UMythicDeveloperSettings>();
-                const float PenaltyFrac = DSettings ? DSettings->DeathProficiencyPenaltyFraction : 0.0f;
+                const UMythicValuesSettings *Values = GetDefault<UMythicValuesSettings>();
+                const float PenaltyFrac = Values ? Values->DeathProficiencyPenaltyFraction : 0.0f;
                 if (PenaltyFrac > 0.0f) {
                     if (AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(Controller)) {
                         if (UProficiencyComponent *ProfComp = const_cast<UProficiencyComponent*>(MythicPC->GetProficiencyComponent())) {
@@ -1028,26 +1028,10 @@ TConstArrayView<UMythicInventoryComponent *> UMythicLifeComponent::GetOwnerInven
 }
 
 float UMythicLifeComponent::ComputeEncumbranceSpeedScale() const {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    if (!Settings || !Settings->bEncumbranceEnabled) {
-        return 1.0f;
-    }
-    float TotalWeight = 0.0f;
-    for (const UMythicInventoryComponent *Inv : GetOwnerInventoryComponents()) {
-        if (Inv) {
-            TotalWeight += Inv->GetTotalCarriedWeight();
-        }
-    }
-    const EMythicEncumbranceTier Tier =
-        MythicEncumbrance::ComputeTier(TotalWeight, Settings->EncumbranceSoftCapacity, Settings->EncumbranceHardCapacity);
-    return MythicEncumbrance::SpeedMultiplierForTier(Tier, Settings->EncumbranceHeavySpeedMultiplier, Settings->EncumbranceOverloadedSpeedMultiplier);
+    return 1.0f;
 }
 
 void UMythicLifeComponent::HandleInventoryChanged(int32) {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    if (Settings && Settings->bEncumbranceEnabled) {
-        ReevaluateCrowdControl();
-    }
 }
 
 void UMythicLifeComponent::BindEncumbranceInventoryDelegates() {

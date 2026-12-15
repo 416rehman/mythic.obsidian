@@ -23,7 +23,7 @@
 #include "Progression/MythicAchievementSet.h"
 #include "Progression/MythicUnlockRuleSet.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "UI/Menu/MythicCharacterPageWidget.h"
 #include "UI/Menu/MythicRuneSocketWidget.h"
 #include "UI/MythicUIManagerSubsystem.h"
@@ -42,7 +42,7 @@ FText RunePicker_SealedNotice(const FText &Deed) {
 }
 
 FText RunePicker_SealedLine(int32 SlotIndex, FText &OutDeed) {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicValuesSettings *Settings = GetDefault<UMythicValuesSettings>();
     const UMythicUnlockRuleSet *Rules = Settings ? Settings->DefaultUnlockRuleSet.LoadSynchronous() : nullptr;
     const UMythicAchievementSet *Deeds = Settings ? Settings->DefaultAchievementSet.LoadSynchronous() : nullptr;
     return UMythicRuneDescriber::DescribeSealedSocket(SlotIndex, Rules, Deeds, OutDeed);

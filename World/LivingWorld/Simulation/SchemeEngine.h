@@ -3,13 +3,13 @@
 
 #include "CoreMinimal.h"
 #include "Containers/TripleBuffer.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/Simulation/SchemeTypes.h"
 #include "SchemeEngine.generated.h"
 
 class UMythicFactionDatabase;
 class UMythicCausalFabric;
 class UMythicTerritoryGrid;
-class UMythicLivingWorldSettings;
 struct FMythicFactionData;
 
 UCLASS()
@@ -21,7 +21,7 @@ public:
         UMythicFactionDatabase *InFactionDB,
         UMythicCausalFabric *InFabric,
         UMythicTerritoryGrid *InTerritoryGrid,
-        const UMythicLivingWorldSettings *InSettings);
+        const FMythicWorldSimSchemeConfig &InSchemes);
 
 
     void TickSchemes(float SimDeltaTime, uint32 SimTickIndex);
@@ -87,7 +87,7 @@ private:
     UPROPERTY()
     TObjectPtr<UMythicTerritoryGrid> TerritoryGrid;
 
-    const UMythicLivingWorldSettings *Settings = nullptr;
+    FMythicWorldSimSchemeConfig Schemes;
 
 
     TArray<FMythicScheme> ActiveSchemes;

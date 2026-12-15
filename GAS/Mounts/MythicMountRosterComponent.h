@@ -17,7 +17,7 @@ public:
     UMythicMountRosterComponent();
 
     // ── Config ──
-    // Mount actor class the whistle spawns. Unset ⇒ UMythicDeveloperSettings::DefaultMountClass (soft, preloaded).
+    // Mount actor class the whistle spawns. Unset falls back to UMythicPopulationSettings::DefaultMountClass.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mounts")
     TSubclassOf<AMythicMount> MountClassOverride;
 

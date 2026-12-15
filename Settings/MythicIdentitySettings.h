@@ -5,6 +5,26 @@
 #include "GameplayTagContainer.h"
 #include "MythicIdentitySettings.generated.h"
 
+class UMythicAppearanceLibrary;
+class UMythicTitleRegistry;
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicNpcAppearanceConfig {
+    GENERATED_BODY()
+
+    /** Authored wardrobe outfit set library indexed by AMythicNPCCharacter appearance resolution by role and wealth tier. Unset falls back to code-default outfit combinations. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Appearance")
+    TSoftObjectPtr<UMythicAppearanceLibrary> AppearanceLibrary;
+
+    /** Ordered sRGB skin-tone palette deterministically indexed by NPC identity seeds. Leave empty to use built-in fallback skin tones in MythicAppearanceDefaults. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Appearance")
+    TArray<FColor> DefaultSkinTonePalette;
+
+    /** Ordered sRGB hair-tone palette deterministically indexed by NPC identity seeds. Leave empty to use built-in fallback hair tones in MythicAppearanceDefaults. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Appearance")
+    TArray<FColor> DefaultHairTonePalette;
+};
+
 USTRUCT()
 struct MYTHIC_API FMythicNameCulture {
     GENERATED_BODY()
@@ -172,6 +192,20 @@ public:
     /** Real seconds before each slow arrival report, above zero. Raise to reduce logging or lower to surface stalled streaming or floor checks sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Player Arrival", meta = (Units = "s", ClampMin = "0"))
     double ArrivalWarningSeconds;
+
+    /** Default title display registry mapping Title.* tags to localized nameplate strings in UMythicTitleRegistry. Preloaded at startup; unset displays the tag leaf text. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Titles")
+    TSoftObjectPtr<UMythicTitleRegistry> DefaultTitleRegistry;
+
+    /** Modular NPC wardrobe library and deterministic skin and hair tone palettes read during embodied appearance application. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Appearance")
+    FMythicNpcAppearanceConfig NpcAppearance;
+
+    void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 
     bool HasValidPlacement() const;
     bool HasValidGeneration() const;

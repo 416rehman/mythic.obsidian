@@ -14,7 +14,6 @@
 #include "MassEntityView.h"
 #include "AI/NPCs/MythicNPCManager.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -22,6 +21,8 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicKnowledgeSettings.h"
+#include "Settings/MythicWorldRecordSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -38,7 +39,6 @@
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -175,22 +175,24 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
 }
 
 void UMythicLivingWorldSubsystem::WarmEmbodimentPools() {
-    if (!Settings || !Settings->bEnableEmbodimentPooling || Settings->EmbodimentPoolWarmCount <= 0) {
+    const auto &Population = UMythicPopulationSettings::Get();
+    if (!Population.EmbodimentPool.bEnableEmbodimentPooling || Population.EmbodimentPool.EmbodimentPoolWarmCount <= 0) {
         return;
     }
 
     UClass *HumanoidClass = AMythicNPCCharacter::StaticClass();
-    if (!Settings->EmbodiedNPCClass.IsNull()) {
-        if (UClass *Loaded = Settings->EmbodiedNPCClass.LoadSynchronous()) {
+    if (!Population.EmbodiedNPCClass.IsNull()) {
+        if (UClass *Loaded = Population.EmbodiedNPCClass.LoadSynchronous()) {
             HumanoidClass = Loaded;
         }
     }
-    WarmEmbodimentPool(HumanoidClass, Settings->EmbodimentPoolWarmCount);
+    WarmEmbodimentPool(HumanoidClass, Population.EmbodimentPool.EmbodimentPoolWarmCount);
 }
 
 bool UMythicLivingWorldSubsystem::LoadSpawnCatalog() {
-    LoadedCreatureSpeciesTable = Settings->CreatureSpeciesTable.LoadSynchronous();
-    LoadedCreaturePresentationTable = GetDefault<UMythicDeveloperSettings>()->CreaturePresentationTable.LoadSynchronous();
+    const auto &Population = UMythicPopulationSettings::Get();
+    LoadedCreatureSpeciesTable = Population.CreatureSpeciesTable.LoadSynchronous();
+    LoadedCreaturePresentationTable = Population.CreaturePresentationTable.LoadSynchronous();
     auto Catalog = MythicPedFactory::CompileSpawnCatalog(LoadedCreatureSpeciesTable, LoadedCreaturePresentationTable,
         MythicPedFactory::EAudit::References);
     UE_LOG(LogMythLivingWorld, Log, TEXT("%s"), *Catalog.Report());
@@ -198,7 +200,7 @@ bool UMythicLivingWorldSubsystem::LoadSpawnCatalog() {
         for (const auto& Error : Catalog.Errors) UE_LOG(LogMythLivingWorld, Error, TEXT("%s"), *Error);
         return false;
     }
-    FactionConfig = Settings->FactionSettings.LoadSynchronous();
+    FactionConfig = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
     auto Compiled = MythicPedFactory::LoadRoles(FactionConfig, MythicPedFactory::EAudit::References);
     UE_LOG(LogMythLivingWorld, Log, TEXT("%s"), *Compiled.Report());
     if (!Compiled.Errors.IsEmpty()) {
@@ -320,7 +322,7 @@ FMythicNpcEcologyState UMythicLivingWorldSubsystem::ReadCreatureEcology(const AM
     const auto *Survival = ASC ? ASC->GetSet<UMythicAttributeSet_Survival>() : nullptr;
     if (!Survival || !World || World != GetWorld()) return State;
     const auto Entity = Actor.GetMassSource();
-    if (!Settings || !Entity.IsSet() || FindEmbodiedActor(Entity) != &Actor || !FindBodyCondition(*GetWorld(), Entity, Expected)) return State;
+    if (!Entity.IsSet() || FindEmbodiedActor(Entity) != &Actor || !FindBodyCondition(*GetWorld(), Entity, Expected)) return State;
     State.Hunger = Survival->GetHunger();
     const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
     const auto *Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
@@ -332,7 +334,7 @@ FMythicNpcEcologyState UMythicLivingWorldSubsystem::ReadCreatureEcology(const AM
     State.Aggression = Creature->CurrentAggression;
     if (!Creature->IsDomestic() && Cell != Identity->Cell) {
         State.Aggression = UMythicCreatureEcologyProcessor::ComputeTerritorialAggression(
-            Creature->BaseAggression, State.bNearHome, Settings->TerritorialAggressionBoost);
+            Creature->BaseAggression, State.bNearHome, UMythicPopulationSettings::Get().Ecology.TerritorialAggressionBoost);
     }
     return State;
 }
@@ -424,7 +426,6 @@ void UMythicLivingWorldSubsystem::Deinitialize() {
     SchemeEngine = nullptr;
     FactionConfig = nullptr;
     TerritoryConfig = nullptr;
-    Settings = nullptr;
 
     Super::Deinitialize();
 }
@@ -515,7 +516,8 @@ AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireBody(
     Role.bConditionOnly = bConditionOnly;
 
     AMythicNPCCharacter *Body = nullptr;
-    if (Settings && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 0) {
+    const auto &PoolConfig = UMythicPopulationSettings::Get().EmbodimentPool;
+    if (PoolConfig.bEnableEmbodimentPooling && PoolConfig.EmbodimentPoolMaxPerClass > 0) {
         if (FEmbodimentPool *Pool = EmbodimentPool.Find(ActorClass)) {
             const auto *Defaults = ActorClass->GetDefaultObject<AMythicNPCCharacter>();
             const FObjectKey Attack(Role.bUnarmedCivilian ? nullptr : Defaults->GetAttackAbility().Get());
@@ -559,7 +561,8 @@ void UMythicLivingWorldSubsystem::ParkEmbodiedActor(FMassEntityHandle Entity, AM
     if (Entity.IsSet()) UnregisterEmbodiedActor(Entity);
     if (!IsValid(&Actor)) return;
 
-    if (Settings && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 0) {
+    const auto &PoolConfig = UMythicPopulationSettings::Get().EmbodimentPool;
+    if (PoolConfig.bEnableEmbodimentPooling && PoolConfig.EmbodimentPoolMaxPerClass > 0) {
         const bool bCreature = Actor.IsA<AMythicCreatureCharacter>();
         if (bCreature && PooledCreatures >= UMythicPopulationSettings::Get().SpeciesBodiesPerPlayer) {
             for (auto &Entry : EmbodimentPool) {
@@ -571,11 +574,11 @@ void UMythicLivingWorldSubsystem::ParkEmbodiedActor(FMassEntityHandle Entity, AM
         }
 
         FEmbodimentPool &Pool = EmbodimentPool.FindOrAdd(Actor.GetClass());
-        if (Pool.Count >= Settings->EmbodimentPoolMaxPerClass) {
+        if (Pool.Count >= PoolConfig.EmbodimentPoolMaxPerClass) {
             const int32 Removed = Pool.DropStale();
             if (bCreature) PooledCreatures -= Removed;
         }
-        if (Pool.Count < Settings->EmbodimentPoolMaxPerClass && (!bCreature || PooledCreatures < UMythicPopulationSettings::Get().SpeciesBodiesPerPlayer)) {
+        if (Pool.Count < PoolConfig.EmbodimentPoolMaxPerClass && (!bCreature || PooledCreatures < UMythicPopulationSettings::Get().SpeciesBodiesPerPlayer)) {
             Pool.ByAttack.FindOrAdd(Attack).Add(&Actor);
             ++Pool.Count;
             if (bCreature) ++PooledCreatures;
@@ -879,7 +882,8 @@ void UMythicLivingWorldSubsystem::ResolveConditionDeadline(FMythicEntityId Id, u
         const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         if (!BodyClass) {
             const auto *Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
-            BodyClass = Creature ? FindCreatureEmbodimentClass(Creature->SpeciesId) : Settings->EmbodiedNPCClass.Get();
+            BodyClass = Creature ? FindCreatureEmbodimentClass(Creature->SpeciesId)
+                                 : UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
         }
         const FVector Site = Identity.bHasSpawnOverride ? Identity.SpawnOverridePos : TerritoryGrid->CellToWorld(Identity.Cell);
         Body = BodyClass ? AcquireBody(Entity, BodyClass, Site, FRotator::ZeroRotator, true) : nullptr;
@@ -1022,7 +1026,8 @@ void UMythicLivingWorldSubsystem::WarmEmbodimentPool(UClass *ActorClass, int32 C
     if (!ActorClass || Count <= 0 || ActorClass->IsChildOf(AMythicCreatureCharacter::StaticClass())) {
         return;
     }
-    if (!Settings || !Settings->bEnableEmbodimentPooling || Settings->EmbodimentPoolMaxPerClass <= 0) {
+    const auto &PoolConfig = UMythicPopulationSettings::Get().EmbodimentPool;
+    if (!PoolConfig.bEnableEmbodimentPooling || PoolConfig.EmbodimentPoolMaxPerClass <= 0) {
         return;
     }
     UWorld *World = GetWorld();
@@ -1032,7 +1037,7 @@ void UMythicLivingWorldSubsystem::WarmEmbodimentPool(UClass *ActorClass, int32 C
 
     FEmbodimentPool &Pool = EmbodimentPool.FindOrAdd(ActorClass);
     Pool.DropStale();
-    const int32 Target = FMath::Min(Count, Settings->EmbodimentPoolMaxPerClass);
+    const int32 Target = FMath::Min(Count, PoolConfig.EmbodimentPoolMaxPerClass);
     for (int32 Index = Pool.Count; Index < Target; ++Index) {
         auto *Warmed = SpawnMassBody(*World, ActorClass, FVector::ZeroVector, FRotator::ZeroRotator);
         if (!Warmed) break;
@@ -1402,22 +1407,6 @@ bool UMythicLivingWorldSubsystem::CopySimDiagnostics(uint64 &OutTickCount, float
 }
 
 bool UMythicLivingWorldSubsystem::LoadSettings() {
-    const UMythicDeveloperSettings *DevSettings = GetDefault<UMythicDeveloperSettings>();
-    if (!DevSettings || DevSettings->LivingWorldSettings.IsNull()) {
-        UE_LOG(LogMythLivingWorld, Error,
-               TEXT("Living World Settings not configured. Assign a UMythicLivingWorldSettings asset in Project Settings > Game > Mythic > Living World."));
-        return false;
-    }
-
-    Settings = DevSettings->LivingWorldSettings.LoadSynchronous();
-
-    if (!Settings) {
-        UE_LOG(LogMythLivingWorld, Error,
-               TEXT("Failed to load Living World Settings asset '%s'. Verify the asset exists and is valid."),
-               *DevSettings->LivingWorldSettings.ToString());
-        return false;
-    }
-
     const auto *Clock = GetDefault<UMythicClockSettings>();
     const auto *Row = Clock->SimulationCadence();
     if (!Row || Clock->SimulationCadenceId.IsNone() || Clock->SimulationCadenceId == Clock->WeatherCadenceId
@@ -1429,10 +1418,8 @@ bool UMythicLivingWorldSubsystem::LoadSettings() {
 }
 
 void UMythicLivingWorldSubsystem::InitializeSharedData() {
-    check(Settings);
-
     CausalFabric = NewObject<UMythicCausalFabric>(this);
-    CausalFabric->Initialize(Settings->FabricCapacity);
+    CausalFabric->Initialize(UMythicWorldRecordSettings::Get().FabricCapacity);
 
     if (FactionConfig) {
         FactionDB = NewObject<UMythicFactionDatabase>(this);
@@ -1442,7 +1429,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
         UE_LOG(LogMythLivingWorld, Error, TEXT("Faction Database Settings not loaded. Factions will not function."));
     }
 
-    TerritoryConfig = Settings->TerritorySettings.LoadSynchronous();
+    const auto &WorldSim = UMythicWorldSimulationSettings::Get();
+    TerritoryConfig = WorldSim.TerritorySettings.LoadSynchronous();
     if (TerritoryConfig) {
         TerritoryGrid = NewObject<UMythicTerritoryGrid>(this);
         TerritoryGrid->Initialize(TerritoryConfig);
@@ -1462,7 +1450,7 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     SocialGraph->Initialize(Knowledge->SocialMaxEdgesPerEntity, Knowledge->SocialPruneStrengthThreshold, Knowledge->SocialEdgeDecayRate);
 
     SchemeEngine = NewObject<UMythicSchemeEngine>(this);
-    SchemeEngine->Initialize(FactionDB, CausalFabric, TerritoryGrid, Settings);
+    SchemeEngine->Initialize(FactionDB, CausalFabric, TerritoryGrid, WorldSim.Schemes);
 }
 
 bool UMythicLivingWorldSubsystem::RequestWeather(FGameplayTag Tag, bool bInstant) {
@@ -1508,7 +1496,7 @@ void UMythicLivingWorldSubsystem::StartSimulation(double FirstTick) {
         PlayerResourceDeltas = MakeUnique<FMythicPlayerResourceDeltas>();
     }
     SimThread = MakeUnique<FMythicWorldSimThread>();
-    SimThread->Setup(CausalFabric, FactionDB, TerritoryGrid, SettlementRegistry, Settings, GetDefault<UMythicClockSettings>()->SimulationInterval(), SchemeEngine,
+    SimThread->Setup(CausalFabric, FactionDB, TerritoryGrid, SettlementRegistry, GetDefault<UMythicClockSettings>()->SimulationInterval(), SchemeEngine,
                      PlayerResourceDeltas.Get(), WeatherSimulation.Get());
     SimThread->OnWorldSimCommitted.AddUObject(this, &ThisClass::OnSimCommitted, SimulationRun);
     SimThread->StartThread(FirstTick);

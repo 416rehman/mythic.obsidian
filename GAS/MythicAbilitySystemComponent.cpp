@@ -4,7 +4,6 @@
 
 #include "Mythic.h"
 #include "MythicTags_GAS.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "System/MythicAssetManager.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "GAS/AttributeSets/MythicAttributeSet.h"
@@ -69,7 +68,7 @@ void UMythicAbilitySystemComponent::BeginPlay() {
     OnAbilityProjectionChanged.Broadcast();
 
     if (!AbilityTagRelationshipMapping) {
-        if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+        if (const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>()) {
             UMythicAssetManager::LoadAsync(this, Settings->DefaultAbilityTagRelationshipMapping,
                                            [this](UMythicAbilityTagRelationshipMapping *Mapping) {
                                                if (Mapping && !AbilityTagRelationshipMapping) {

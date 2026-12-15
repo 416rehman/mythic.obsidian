@@ -8,7 +8,6 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
 
 bool FMythicAbilityActionProfile::Validate(TArray<FText>& Errors) const {
     const int32 Before=Errors.Num();
@@ -73,7 +72,7 @@ bool FMythicAbilityActionSource::IsSupportedStat(const FGameplayAttribute& Attri
     for (const auto& Row:GetDefault<UMythicCombatSettings>()->StatContributions.Contributions) if (Row.SourceStat==Attribute && Row.TargetAttribute==UMythicAttributeSet_Offense::GetDamagePerHitAttribute()) return true;
     // Explicit canonical authoring dependency. Validation must not depend on a prior GameInstance cache hit.
     // Registry compilation may resolve this once; action execution never loads content.
-    if (const auto* Library=GetDefault<UMythicDeveloperSettings>()->StatusEffectLibrary.LoadSynchronous())
+    if (const auto* Library=GetDefault<UMythicCombatSettings>()->StatusEffectLibrary.LoadSynchronous())
         for (const UMythicStatusEffectDefinition* Status:Library->Statuses) if (Status && (Status->BonusDamageAttribute==Attribute || Status->DurationMultiplierAttribute==Attribute || Status->ControlMagnitudeAttribute==Attribute)) return true;
     return false;
 }

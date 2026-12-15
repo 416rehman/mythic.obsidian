@@ -13,7 +13,7 @@
 #include "Progression/MythicStatCounterTypes.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicWorldRecordSettings.h"
 
 namespace MythicTest {
 // Every .cpp in the module, concatenated. A counter with no RecordStat call site fails silently at runtime —
@@ -74,17 +74,9 @@ static bool HasRecorderFor(const FString &Source, const FGameplayTag &Counter) {
 // them appears anywhere. Both audits in this file have to consult it, or one accepts a live counter the other
 // rejects.
 static void GatherDataDrivenCounters(TSet<FString> &Out) {
-    FAssetRegistryModule &AssetModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-    AssetModule.Get().SearchAllAssets(true);
-    TArray<FAssetData> SettingsAssets;
-    AssetModule.Get().GetAssetsByClass(UMythicLivingWorldSettings::StaticClass()->GetClassPathName(), SettingsAssets, true);
-    for (const FAssetData &Asset : SettingsAssets) {
-        if (const UMythicLivingWorldSettings *LivingWorld = Cast<UMythicLivingWorldSettings>(Asset.GetAsset())) {
-            for (const TPair<FGameplayTag, FGameplayTag> &Row : LivingWorld->ActionDeedCounters) {
-                if (Row.Value.IsValid()) {
-                    Out.Add(Row.Value.ToString());
-                }
-            }
+    for (const TPair<FGameplayTag, FGameplayTag> &Row : UMythicWorldRecordSettings::Get().ActionDeedCounters) {
+        if (Row.Value.IsValid()) {
+            Out.Add(Row.Value.ToString());
         }
     }
 }

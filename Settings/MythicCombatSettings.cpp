@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "GameplayEffect.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicAbilityTagRelationshipMapping.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/Attributes/WorldAttributes.h"
@@ -319,9 +320,14 @@ EMythicActionCategory UMythicCombatSettings::ResolveActionCategory(const FMythic
 }
 
 void UMythicCombatSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {
+    if (!DefaultAbilityTagRelationshipMapping.IsNull()) OutPaths.Add(DefaultAbilityTagRelationshipMapping.ToSoftObjectPath());
     if (!RuneSelfDamageEffect.IsNull()) OutPaths.Add(RuneSelfDamageEffect.ToSoftObjectPath());
     if (!RuneHealEffect.IsNull()) OutPaths.Add(RuneHealEffect.ToSoftObjectPath());
     if (!FallDamageEffect.IsNull()) OutPaths.Add(FallDamageEffect.ToSoftObjectPath());
+}
+
+UMythicAbilityTagRelationshipMapping *UMythicCombatSettings::GetAbilityTagRelationshipMapping() const {
+    return DefaultAbilityTagRelationshipMapping.Get();
 }
 
 float UMythicCombatSettings::LandingDamage(float Speed) const {

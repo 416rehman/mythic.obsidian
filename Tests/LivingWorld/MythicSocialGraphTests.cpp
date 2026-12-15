@@ -17,7 +17,6 @@
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -42,7 +41,7 @@ bool FMythicSocialGraphCaptureTest::RunTest(const FString &Parameters) {
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!TestTrue(TEXT("Mass and the shipped social graph are available"),
                   Mass && Clock && Living && Living->IsSystemActive() && Living->GetSocialGraph()
-                      && Living->GetPersistentNPCRegistry() && Living->GetSettings())) {
+                      && Living->GetPersistentNPCRegistry())) {
         return false;
     }
     const auto *Settings = GetDefault<UMythicKnowledgeSettings>();
@@ -155,7 +154,7 @@ bool FMythicSocialGraphReportsTest::RunTest(const FString &Parameters) {
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!TestTrue(TEXT("the authority owns the social graph and simulation clock"),
                   Mass && Clock && Living && Living->IsSystemActive() && Living->GetSocialGraph()
-                      && Living->GetPersistentNPCRegistry() && Living->GetSettings())) {
+                      && Living->GetPersistentNPCRegistry())) {
         return false;
     }
     const auto *Knowledge = GetDefault<UMythicKnowledgeSettings>();

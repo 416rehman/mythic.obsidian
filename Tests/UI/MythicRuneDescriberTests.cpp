@@ -15,7 +15,7 @@
 #include "Progression/MythicUnlockRuleSet.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "UI/ViewModels/MythicRuneDescriber.h"
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RuneDescriberTestDistance, "Rune.Param.Automation.Describer.Distance");
@@ -306,7 +306,7 @@ bool FMythicRuneDescriberSealedSocketTest::RunTest(const FString &Parameters) {
 
     // The shipped data: the describer must agree with what the sockets actually load.
     {
-        const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+        const UMythicValuesSettings *Settings = GetDefault<UMythicValuesSettings>();
         const UMythicUnlockRuleSet *Rules = Settings ? Settings->DefaultUnlockRuleSet.LoadSynchronous() : nullptr;
         const UMythicAchievementSet *Deeds = Settings ? Settings->DefaultAchievementSet.LoadSynchronous() : nullptr;
         if (TestNotNull(TEXT("the default unlock rule set loads"), Rules)

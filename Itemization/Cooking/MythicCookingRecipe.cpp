@@ -9,7 +9,7 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Player/MythicPlayerState.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Itemization/Cooking/MythicCookingCore.h"
 #include "Itemization/Cooking/MythicTags_Cooking.h"
 #include "World/Gathering/MythicYieldQuality.h"
@@ -27,7 +27,7 @@ UMythicCookingRecipe::UMythicCookingRecipe() {
 }
 
 float UMythicCookingRecipe::ComputePotencyForContext(const FMythicConversionProductContext &Context) const {
-    const FMythicYieldQualityRules &Rules = GetDefault<UMythicDeveloperSettings>()->YieldQuality;
+    const FMythicYieldQualityRules &Rules = GetDefault<UMythicLootSettings>()->YieldQuality;
     const float TierValue = Context.SnapshotAvgQualityTierValue >= 0.0f
         ? Context.SnapshotAvgQualityTierValue
         : FMythicYieldQuality::TierValue(EMythicYieldQuality::Common);

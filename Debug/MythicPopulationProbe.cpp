@@ -49,7 +49,6 @@
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "UObject/UObjectHash.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
@@ -344,10 +343,10 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         if (!bVisitTravelerTerritory || bVisitComplete) return true;
         APawn* Pawn = PC.GetPawn();
         const auto* Grid = LivingWorld.GetTerritoryGrid();
-        const auto* Settings = LivingWorld.GetSettings();
+        const auto& Patrol = UMythicPopulationSettings::Get().Patrol;
         const auto* Factions = LivingWorld.GetFactionDatabase();
         const auto* Settlements = LivingWorld.GetSettlementRegistry();
-        if (!Pawn || !Grid || !Settings || !Factions || !Settlements) return false;
+        if (!Pawn || !Grid || !Factions || !Settlements) return false;
         const double Now = World.GetTimeSeconds();
         if (!bSawTraveler && VisitStarted < 0.) {
             ObserverStart = Pawn->GetActorTransform();
@@ -358,7 +357,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
                     const FMythicCellCoord Cell(X,Y);
                     const auto Territory = Grid->GetCell(Cell);
                     if (!Territory.DominantFaction.IsValid() || Territory.bPlayerOwned || Settlements->GetSettlementAtCell(Cell)
-                        || !UMythicTerritoryPatrolSpawnerProcessor::IsTravelerCell(Territory.DominantFaction.Index, Cell, Settings->TravelerSpawnChancePerCell)) continue;
+                        || !UMythicTerritoryPatrolSpawnerProcessor::IsTravelerCell(Territory.DominantFaction.Index, Cell, Patrol.TravelerSpawnChancePerCell)) continue;
                     FMythicFactionData Faction;
                     if (Factions->GetFaction(Territory.DominantFaction, Faction) && Faction.bAlive && Faction.Status == EMythicFactionStatus::Active) TravelerCells.Add(Cell);
                 }
@@ -370,7 +369,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             VisitStarted = Now;
         }
         if (!bSawTraveler && TravelerCellIndex < TravelerCells.Num()
-            && (TravelerCellIndex == INDEX_NONE || Now - VisitStarted > 14. || (VisitedAt >= 0. && Now - VisitedAt >= FMath::Max(5.f, 4.f * Settings->TerritoryPatrolSpawnIntervalSeconds)))) {
+            && (TravelerCellIndex == INDEX_NONE || Now - VisitStarted > 14. || (VisitedAt >= 0. && Now - VisitedAt >= FMath::Max(5.f, 4.f * Patrol.TerritoryPatrolSpawnIntervalSeconds)))) {
             ++TravelerCellIndex;
             VisitedAt = -1.;
             VisitStarted = Now;

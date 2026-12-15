@@ -12,7 +12,7 @@
 #include "MassSimulationSubsystem.h"
 #include "Misc/ScopeExit.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -37,8 +37,7 @@ bool FMythicUnifiedDecisionSchedulerTest::RunTest(const FString&) {
 
     auto *BrainSub = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     auto *Simulation = World->GetSubsystem<UMassSimulationSubsystem>();
-    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-    UClass *BodyClass = Living && Living->GetSettings() ? Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous() : nullptr;
+    UClass *BodyClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
     if (!TestNotNull(TEXT("CognitiveBrainSubsystem"), BrainSub) || !TestNotNull(TEXT("EmbodiedNPCClass"), BodyClass)) {
         return false;
     }
@@ -127,8 +126,7 @@ bool FMythicScanNearbyMerchantTest::RunTest(const FString&) {
     }
     World->InitializeActorsForPlay(FURL());
 
-    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-    UClass *BodyClass = Living && Living->GetSettings() ? Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous() : nullptr;
+    UClass *BodyClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
     if (!TestNotNull(TEXT("EmbodiedNPCClass"), BodyClass)) {
         return false;
     }

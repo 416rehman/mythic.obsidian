@@ -8,7 +8,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -111,11 +111,9 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
     if (!LWS || !LWS->IsSystemActive()) {
         return;
     }
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
 
+    const auto &Pop = UMythicPopulationSettings::Get();
+    const auto &Ecology = Pop.Ecology;
     const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
     if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
             World, ClockSettings->CreatureSpawnerCadenceId, LastRunTime)) {
@@ -136,10 +134,10 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
     const UMythicPopulationCensusSubsystem *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
     TMap<FVector, TMap<uint8, FMythicLivestockCount>> PendingLivestockCounts;
 
-    const float SpawnRadius = Settings->CreatureSpawnRadius;
+    const float SpawnRadius = Ecology.CreatureSpawnRadius;
     const float SpawnRadiusSq = FMath::Square(SpawnRadius);
     const int32 SpawnRadiusCells = FMath::CeilToInt(SpawnRadius);
-    int32 SpawnBudget = FMath::Max(0, Settings->MaxCreatureSpawnsPerTick);
+    int32 SpawnBudget = FMath::Max(0, Ecology.MaxCreatureSpawnsPerTick);
     TArray<FMythicCreaturePedData> SpawnDataArray;
     SpawnDataArray.Reserve(SpawnBudget);
 
@@ -182,7 +180,7 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
             const TMap<uint8, FMythicLivestockCount> *CensusCounts = Census
                 ? Census->FindLivestockAnchorCounts(Anchor.WorldLocation) : nullptr;
             TMap<uint8, FMythicLivestockCount> &PendingCounts = PendingLivestockCounts.FindOrAdd(Anchor.WorldLocation);
-            int32 RemainingCapacity = Settings->MaxEntitiesPerCell;
+            int32 RemainingCapacity = Pop.Spawner.MaxEntitiesPerCell;
             if (CensusCounts) {
                 for (const auto &SpeciesCount : *CensusCounts) {
                     RemainingCapacity -= SpeciesCount.Value.Count;
@@ -271,7 +269,7 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
                 }
 
                 const int32 TargetCount = ComputeCreatureTargetDensity(
-                    Settings->MaxCreaturesPerBiomeCell, Settings->CreatureSpawnDensityScale, Settings->MaxEntitiesPerCell);
+                    Ecology.MaxCreaturesPerBiomeCell, Ecology.CreatureSpawnDensityScale, Pop.Spawner.MaxEntitiesPerCell);
                 const FMythicWildCellPopulation *Population = Census ? Census->FindWildCellPopulation(Cell) : nullptr;
                 const int32 CurrentCount = Population ? Population->Count : 0;
 
@@ -280,7 +278,7 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
                     Carrion = CarrionHazard->GetTotalCarrionAttractivenessNear(Grid->CellToWorld(Cell), CarrionQueryRadius);
                 }
                 const int32 CarrionBonus = (Carrion > 0.0f)
-                    ? FMath::Clamp(FMath::RoundToInt(Carrion), 0, FMath::Max(0, Settings->MaxEntitiesPerCell - TargetCount))
+                    ? FMath::Clamp(FMath::RoundToInt(Carrion), 0, FMath::Max(0, Pop.Spawner.MaxEntitiesPerCell - TargetCount))
                     : 0;
 
                 const int32 Deficit = (TargetCount + CarrionBonus) - CurrentCount;
@@ -332,8 +330,8 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         });
     }
 
-    const float DespawnRadiusSq = FMath::Square(Settings->CreatureDespawnDistance);
-    int32 DespawnBudget = Settings->MaxCreatureSpawnsPerTick;
+    const float DespawnRadiusSq = FMath::Square(Ecology.CreatureDespawnDistance);
+    int32 DespawnBudget = Ecology.MaxCreatureSpawnsPerTick;
 
     ExistingCreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
         if (DespawnBudget <= 0) {

@@ -8,10 +8,9 @@
 #include "Misc/Parse.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 namespace {
@@ -82,9 +81,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicTerritoryPublicationTest,
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicTerritoryPublicationTest::RunTest(const FString &Parameters) {
-    const auto *LivingWorld = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
-    const auto *Settings = LivingWorld ? LivingWorld->TerritorySettings.LoadSynchronous() : nullptr;
-    const auto *Factions = LivingWorld ? LivingWorld->FactionSettings.LoadSynchronous() : nullptr;
+    const auto &WorldSim = UMythicWorldSimulationSettings::Get();
+    const auto *Settings = WorldSim.TerritorySettings.LoadSynchronous();
+    const auto *Factions = WorldSim.FactionSettings.LoadSynchronous();
     if (!TestNotNull(TEXT("shipped grid"), Settings) || !TestNotNull(TEXT("shipped factions"), Factions)) {
         return false;
     }

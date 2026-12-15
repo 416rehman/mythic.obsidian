@@ -2,7 +2,7 @@
 
 #include "Mythic.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "Net/UnrealNetwork.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/GameState/MythicGameState.h"
@@ -337,9 +337,9 @@ int32 UMythicAttributeSet_Proficiencies::GetLevel(const UAbilitySystemComponent 
 }
 
 int32 UMythicAttributeSet_Proficiencies::LevelFromXp(const float CurrentXp, const float MaxXp) {
-    auto Settings = GetDefault<UMythicDeveloperSettings>();
+    auto Settings = GetDefault<UMythicValuesSettings>();
     if (!Settings) {
-        UE_LOG(Myth, Error, TEXT("Unable to find MythicDeveloperSettings"));
+        UE_LOG(Myth, Error, TEXT("Unable to find UMythicValuesSettings"));
         return 0;
     }
 
@@ -372,7 +372,7 @@ void UMythicAttributeSet_Proficiencies::GetLevelXpWindow(const float CurrentXp, 
     OutLevel = LevelFromXp(CurrentXp, MaxXp);
     OutIntoLevel = 0.0f;
     OutLevelSpan = 0.0f;
-    auto Settings = GetDefault<UMythicDeveloperSettings>();
+    auto Settings = GetDefault<UMythicValuesSettings>();
     if (!Settings || MaxXp <= 0.0f) {
         return;
     }

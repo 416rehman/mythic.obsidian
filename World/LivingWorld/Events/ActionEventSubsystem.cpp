@@ -13,7 +13,6 @@
 #include "GameFramework/PlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicStatLedgerComponent.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
@@ -689,17 +688,11 @@ void UMythicActionEventSubsystem::RecordDeed(const AActor *Perpetrator, const FG
         return;
     }
 
-    const UMythicLivingWorldSubsystem *LW = LivingWorldSubsystem.Get();
-    const UMythicLivingWorldSettings *Settings = LW ? LW->GetSettings() : nullptr;
-    if (!Settings) {
-        return;
-    }
-
     // Matched by hierarchy so a row on a family covers everything under it. The most specific row wins, or a
     // leaf row could never narrow what its family already claimed.
     FGameplayTag BestCounter;
     int32 BestDepth = -1;
-    for (const TPair<FGameplayTag, FGameplayTag> &Row : Settings->ActionDeedCounters) {
+    for (const TPair<FGameplayTag, FGameplayTag> &Row : UMythicWorldRecordSettings::Get().ActionDeedCounters) {
         if (!Row.Key.IsValid() || !Row.Value.IsValid() || !ActionTag.MatchesTag(Row.Key)) {
             continue;
         }

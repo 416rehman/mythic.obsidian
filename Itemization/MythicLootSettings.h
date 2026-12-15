@@ -3,22 +3,107 @@
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
 #include "Engine/EngineTypes.h"
+#include "GameplayTagContainer.h"
 #include "World/Death/MythicDeathStakeTypes.h"
+#include "World/Fishing/MythicFishingMinigameRules.h"
+#include "World/Gathering/MythicYieldQuality.h"
 #include "World/Hunting/MythicSkinningRules.h"
 #include "MythicLootSettings.generated.h"
 
 class AMythicPlayerGravestone;
+class AMythicWorldItem;
 class UItemDefinition;
 class UMaterialInterface;
 class UMythicContextActionDefinition;
 class UMythicDigSiteRegistry;
+class UMythicGameplayAbility;
 class UMythicHarvestPromptWidget;
+class UMythicItemizationRuleset;
+class UMythicLootTable;
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Items"))
 class MYTHIC_API UMythicLootSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    static const UMythicLootSettings &Get() { return *GetDefault<UMythicLootSettings>(); }
+
+    /** Default ability class activated by actionable items that declare an input tag without a specific Gameplay Ability, commonly consumables. Leave unset if every item authors its own ability. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Items")
+    TSoftClassPtr<UMythicGameplayAbility> DefaultItemInputAbility;
+
+    /** Active season or release affix ruleset owning the concrete profile closure used for item affix generation. Preloaded at startup; leaving unset disables affix generation cleanly. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Itemization", meta = (AssetBundles = "Runtime"))
+    TSoftObjectPtr<UMythicItemizationRuleset> ActiveItemizationRuleset;
+
+    /** Item type tags classified as gathered rather than looted in player stat ledgers and achievements, matched hierarchically against item types. Clear or add tags to tune acquisition categorization. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Itemization", meta = (Categories = "Itemization.Type"))
+    FGameplayTagContainer GatheredItemTypes;
+
+    /** Whether items can be corrupted to permanently seal them against further crafting operations. Disable to keep every craft verb permanently available on all items in Itemization. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Itemization|Corruption")
+    bool bItemCorruptionEnabled = true;
+
+    /** Base currency cost to reroll an item's affixes, zero or higher, scaled further by item level and rarity fractions. Set zero to make rerolls free; raise to tighten the gold sink. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Itemization|Reroll", meta = (ClampMin = "0"))
+    int32 RerollBaseCost = 50;
+
+    /** Additional fraction of base reroll cost added per item level when RerollBaseCost is positive, zero or higher. Raise to make high-level gear rerolls cost steeper coin. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Itemization|Reroll", meta = (ClampMin = "0.0"))
+    float RerollCostPerLevelFraction = 0.10f;
+
+    /** Additional fraction of base reroll cost added per rarity tier above Common when RerollBaseCost is positive, zero or higher. Raise to price rare and mythic gear optimizations higher. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Itemization|Reroll", meta = (ClampMin = "0.0"))
+    float RerollCostPerRarityFraction = 0.75f;
+
+    /** Shared yield-quality rules governing potency and price multipliers, fine/pristine upgrade chances, and mastery floors across cooking, farming, pelts, and harvest rewards. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Yield Quality")
+    FMythicYieldQualityRules YieldQuality;
+
+    /** Fallback loot table consulted by kill and world reward requests when the source has no more specific loot table authored. Clear to suppress global fallback drops. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
+    TSoftObjectPtr<UMythicLootTable> GlobalLootTable;
+
+    /** Authoritative world-item actor subclass spawned for every dropped or overflowing item by UMythicLootManagerSubsystem. Leaving this unset blocks world drop spawning safely on the server. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops")
+    TSoftClassPtr<AMythicWorldItem> DefaultWorldItemClass;
+
+    /** Global multiplier applied to enemy loot drop rates, zero or higher. Raise above one for more generous drops or lower toward zero to tighten world item acquisition. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops", meta = (ClampMin = "0.0"))
+    float DropRateMultiplier = 1.0f;
+
+    /** Maximum replicated world-item actors tracked by UMythicLootManagerSubsystem; the oldest surviving drop evicts at cap. Placed containers and stalls are excluded; zero disables spawning world drops. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops|Budget", meta = (ClampMin = "0"))
+    int32 MaxLiveWorldItems = 400;
+
+    /** World seconds a dropped item survives before despawning automatically, zero or higher. Zero disables timed expiry so only the MaxLiveWorldItems cap evicts older drops. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops|Budget", meta = (ClampMin = "0.0", Units = "s"))
+    float WorldItemLifetimeSeconds = 0.0f;
+
+    /** Distance in centimetres within which a world item's ground glow FX stays active on local views, zero or higher. Zero disables culling and keeps all dropped item effects active. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops|Budget", meta = (ClampMin = "0.0", Units = "cm"))
+    float WorldItemFXDistance = 4000.0f;
+
+    /** Seconds between client visibility significance passes for dropped world-item FX, at least 0.05s. Raise to reduce timer frequency or lower for snappier glow activation near drops. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Drops|Budget", meta = (ClampMin = "0.05", Units = "s"))
+    float WorldItemFXInterval = 0.33f;
+
+    /** Maximum distance in centimetres between giver and recipient for a co-op item gift offer or acceptance, validated server-side. Raise for more forgiving co-op handoffs or lower to require adjacency. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Trading|Gifting", meta = (ClampMin = "1.0", Units = "cm"))
+    float GiftRange = 350.0f;
+
+    /** Seconds a pending co-op gift offer remains active before expiring back to the giver, zero or higher. Zero keeps offers open until accepted, declined, or replaced. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Trading|Gifting", meta = (ClampMin = "0.0", Units = "s"))
+    float GiftOfferTimeoutSeconds = 20.0f;
+
+    /** Enable interactive fishing bite and fight surge phases instead of an immediate quiet catch channel. Disable to resolve casts passively without minigame input prompts. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Fishing")
+    bool bFishingMinigameEnabled = false;
+
+    /** Fishing minigame timings, bite windows, fight surge intervals, pulls to land, and mastery trash auto-resolve threshold read when bFishingMinigameEnabled is enabled. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Fishing")
+    FMythicFishingMinigameConfig FishingMinigame;
+
     /** How the server grades a hide before skill and decay. More damaging causes or lower thresholds reduce the yield tier. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")
     FMythicPeltQualityConfig PeltQuality;

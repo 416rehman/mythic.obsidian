@@ -8,13 +8,11 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicClockSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
@@ -52,7 +50,7 @@ struct FMythicDeathFixture {
         Fabric = Living->GetCausalFabric();
         Factions = Living->GetFactionDatabase();
         Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Data) {
-            if (!Faction.IsValid() && Data.bHasEconomy && Data.Population > Living->GetSettings()->KillPopulationLoss) {
+            if (!Faction.IsValid() && Data.bHasEconomy && Data.Population > Simulation->Demographics.KillPopulationLoss) {
                 Faction = Id;
             }
         });
@@ -79,7 +77,7 @@ struct FMythicDeathFixture {
         auto *Sim = Living->SimThread.Get();
         Sim->FinishDispatchedWork();
         Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Arms,
-            GetDefault<UMythicDeveloperSettings>()->Trading.MaxReserveInjectionPerAxisPerTick);
+            GetDefault<UMythicWorldSimulationSettings>()->Trading.MaxReserveInjectionPerAxisPerTick);
         FEventRef Busy, Done;
         const auto Timeout = FTimespan::FromSeconds(10);
         bool bSubmitted = false;
@@ -154,7 +152,7 @@ bool FMythicPermanentDeathHandoff::RunTest(const FString &Parameters) {
     if (!Server.Open(*this)) {
         return false;
     }
-    const auto *Settings = Server.Living->GetSettings();
+    const auto &Demographics = UMythicWorldSimulationSettings::Get().Demographics;
     const auto Armed = Server.Simulation->ArmedRoles[0];
     const auto Leader = Server.Spawn(Armed);
     const auto Successor = Server.Spawn(TAG_NPC_ROLE_CIVILIAN);
@@ -168,7 +166,7 @@ bool FMythicPermanentDeathHandoff::RunTest(const FString &Parameters) {
     uint32 Existing = 0;
     const auto Accepted = Server.WhileWriterBusy([&] {
         TestTrue(TEXT("the economy published arms"), Server.Factions->GetFaction(Server.Faction, Before)
-            && Before.Reserves.Arms >= Settings->KillMilitaryArmsLoss);
+            && Before.Reserves.Arms >= Demographics.KillMilitaryArmsLoss);
         Existing = Server.Fabric->GetTotalEventCount();
         Server.Living->ReportLeaderCandidate(Server.Faction, Leader, 1.f);
         TestFalse(TEXT("invalid territory rejects the whole death"), FMythicDeathRecord(
@@ -193,8 +191,8 @@ bool FMythicPermanentDeathHandoff::RunTest(const FString &Parameters) {
     Server.Step();
     TestTrue(TEXT("the lower-scoring successor follows the death in submission order"),
              Server.Factions->GetFaction(Server.Faction, After) && After.LeaderEntityId == Successor);
-    TestEqual(TEXT("only two gameplay deaths reduce population"), After.Population, FMath::Max(0, Before.Population - 2 * Settings->KillPopulationLoss));
-    TestEqual(TEXT("only the armed gameplay death consumes arms"), After.Reserves.Arms, Before.Reserves.Arms - Settings->KillMilitaryArmsLoss);
+    TestEqual(TEXT("only two gameplay deaths reduce population"), After.Population, FMath::Max(0, Before.Population - 2 * Demographics.KillPopulationLoss));
+    TestEqual(TEXT("only the armed gameplay death consumes arms"), After.Reserves.Arms, Before.Reserves.Arms - Demographics.KillMilitaryArmsLoss);
     TestEqual(TEXT("no paused economy tick writes military strength"), After.MilitaryStrength, Before.MilitaryStrength);
     TestEqual(TEXT("one permanent record per accepted identity"), Server.Fabric->GetTotalEventCount(), Existing + 3);
     auto Event = Server.Fabric->GetEvent(Existing + 1);
@@ -255,7 +253,7 @@ bool FMythicPermanentDeathCheckpoint::RunTest(const FString &Parameters) {
     Loaded.Step();
     FMythicFactionData After;
     TestTrue(TEXT("the dead leader stays cleared"), Loaded.Factions->GetFaction(Faction, After) && !After.LeaderEntityId.IsValid());
-    TestEqual(TEXT("the loss survived the checkpoint once"), After.Population, Before.Population - Loaded.Living->GetSettings()->KillPopulationLoss);
+    TestEqual(TEXT("the loss survived the checkpoint once"), After.Population, Before.Population - UMythicWorldSimulationSettings::Get().Demographics.KillPopulationLoss);
     TestEqual(TEXT("no new record was created during restore"), Loaded.Fabric->GetTotalEventCount(), RecordId);
     const auto Death = Loaded.Fabric->GetEvent(RecordId);
     TestTrue(TEXT("the restored death names the same canonical subject"), Death && Death->Subject() == Victim);
@@ -287,7 +285,7 @@ bool FMythicPermanentDeathTravel::RunTest(const FString &Parameters) {
     TestFalse(TEXT("a rejected post-travel death leaves the survivor alive"), Server.Registry->IsPermaDead(Survivor));
     FMythicFactionData After;
     TestTrue(TEXT("the final unpublished death reached the faction"), Server.Factions->GetFaction(Server.Faction, After)
-        && After.Population == Before.Population - Server.Living->GetSettings()->KillPopulationLoss);
+        && After.Population == Before.Population - Server.Simulation->Demographics.KillPopulationLoss);
     const auto Record = Server.Fabric->GetEvent(Last + 1);
     TestTrue(TEXT("the final record names the same victim"), Record && Record->Subject() == Victim);
     TArray<uint8> Bytes;

@@ -36,7 +36,7 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Subsystem/SaveSystem/World/SavedWorldActor.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -126,7 +126,7 @@ struct FGuard {
 
     UMythicInventoryComponent *Admit(UMythicLivingWorldSubsystem &Living, const FVector &Location) {
         auto *Mass = Living.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-        auto *Class = Living.GetSettings()->EmbodiedNPCClass.LoadSynchronous();
+        auto *Class = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
         if (!Mass || !Class) return nullptr;
         FMythicPedSpawnRequest Request;
         Request.Location = Location;
@@ -413,7 +413,8 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
         && !Source->GetAllSlots().ContainsByPredicate([&](const auto &Slot) {
             return Slot.SlottedItemInstance && Slot.SlottedItemInstance->GetItemInstanceGuid() == Guid;
         }))) return;
-    if (Living->GetSettings()->bEnableEmbodimentPooling && Living->GetSettings()->EmbodimentPoolMaxPerClass > 0) {
+    const auto &Pool = UMythicPopulationSettings::Get().EmbodimentPool;
+    if (Pool.bEnableEmbodimentPooling && Pool.EmbodimentPoolMaxPerClass > 0) {
         Test.TestTrue(TEXT("the same GAS husk is reused"), Second.Actor == First.Actor);
     }
     const auto Other = Second.Ped.Identity.EntityId;

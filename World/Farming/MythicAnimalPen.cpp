@@ -23,7 +23,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicClockSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Progression/MythicStatLedgerComponent.h"
 
@@ -64,7 +64,7 @@ void AMythicAnimalPen::SampleProduction(double Now) {
     if (!HasAuthority()) {
         return;
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>();
     const bool bBreeding = Settings && Settings->bLivestockBreedingEnabled;
     for (FMythicLivestockRecord &Record : Records) {
         const UMythicLivestockDefinition *Def = Record.Def;
@@ -98,7 +98,7 @@ void AMythicAnimalPen::RearmProductionTimer() {
     UMythicClockSubsystem::CancelHandle(World, ProductionDeadlineHandle);
     const double CurrentTime = Clock->GetWorldTime();
 
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>();
     const bool bBreeding = Settings && Settings->bLivestockBreedingEnabled;
 
     float Soonest = 0.0f;
@@ -168,7 +168,7 @@ bool AMythicAnimalPen::ServerTryCollect(AActor *Interactor) {
         return false;
     }
 
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>();
     const bool bBreeding = Settings && Settings->bLivestockBreedingEnabled;
 
     int32 TotalUnits = 0;
@@ -299,7 +299,7 @@ bool AMythicAnimalPen::ServerTryBreed(AActor *Interactor) {
     if (!HasAuthority() || !GetWorld()) {
         return false;
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>();
     if (!Settings || !Settings->bLivestockBreedingEnabled) {
         return false;
     }

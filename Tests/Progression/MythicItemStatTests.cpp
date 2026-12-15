@@ -5,7 +5,7 @@
 #include "GameplayTagsManager.h"
 
 #include "Progression/MythicStatLedgerComponent.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Itemization/MythicLootSettings.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicItemStatTest,
@@ -72,8 +72,8 @@ bool FMythicItemStatTest::RunTest(const FString &Parameters) {
 
     // The shipped setting must actually name families, or every acquisition silently reads as looted.
     {
-        const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-        if (TestNotNull(TEXT("developer settings exist"), Settings)) {
+        const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
+        if (TestNotNull(TEXT("loot settings exist"), Settings)) {
             TestFalse(TEXT("the shipped build names at least one gathering family"),
                       Settings->GatheredItemTypes.IsEmpty());
         }

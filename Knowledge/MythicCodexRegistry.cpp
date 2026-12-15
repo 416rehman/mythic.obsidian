@@ -4,12 +4,12 @@
 #include "Mythic.h"
 #include "Knowledge/MythicBestiaryEntry.h"
 #include "Knowledge/MythicGlossaryEntry.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicKnowledgeSettings.h"
 
 void UMythicCodexRegistry::BuildIndex() {
     bIndexed = true;
 
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicKnowledgeSettings *Settings = GetDefault<UMythicKnowledgeSettings>();
     if (!Settings || Settings->DefaultCodexLibrary.IsNull()) {
         UE_LOG(Myth, Log, TEXT("CodexRegistry: no DefaultCodexLibrary configured — codex content lookups resolve empty."));
         return;

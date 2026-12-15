@@ -19,7 +19,8 @@
 #include "Player/MythicFactionStandingComponent.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicClockSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "TimerManager.h"
@@ -28,7 +29,6 @@
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -111,7 +111,7 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
         if (!Test.TestTrue(TEXT("clock and simulation cadence are active"), Clock && Living && Step && Step->IntervalSeconds > 0.0)) {
             return true;
         }
-        const double Seconds = static_cast<double>(GetDefault<UMythicDeveloperSettings>()->DownedBleedOutSeconds) + 1.0;
+        const double Seconds = static_cast<double>(GetDefault<UMythicCombatSettings>()->DownedBleedOutSeconds) + 1.0;
         const int32 Budget = FMath::Max(1, Step->BudgetFor(World->GetNetMode()));
         const int32 Frames = FMath::CeilToInt(Seconds / (Step->IntervalSeconds * Budget));
         Clock->Restore(Clock->GetWorldTime() + Seconds, false);
@@ -147,7 +147,7 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
     });
     FMythicFactionData Data;
     auto *People = Living->GetPersistentNPCRegistry();
-    UClass *GuardClass = Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous();
+    UClass *GuardClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
     if (!TestTrue(TEXT("the shipped population has guards"), People && GuardClass && Factions->GetFaction(S.Faction, Data))) return false;
     S.Player = World->SpawnActor<AMythicPlayerState>();
     if (!TestNotNull(TEXT("the player has a character"), S.Player)) return false;
@@ -189,7 +189,7 @@ bool FMythicPlayerDeathClosesTest::RunTest(const FString &Parameters) {
         Guard.Body->InitializeASC();
         auto *ASC = Guard.Body->GetAbilitySystemComponent();
         ASC->SetNumericAttributeBase(MaxHealth, Full);
-        ASC->SetNumericAttributeBase(Health, Full * GetDefault<UMythicDeveloperSettings>()->ReviveHealthFraction);
+        ASC->SetNumericAttributeBase(Health, Full * GetDefault<UMythicCombatSettings>()->ReviveHealthFraction);
         auto *Brain = Guard.Body->CognitiveBrain;
         if (!Brain->IsRegistered()) Brain->RegisterComponent();
         if (!Brain->HasBegunPlay()) {

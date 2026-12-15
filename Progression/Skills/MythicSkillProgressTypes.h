@@ -27,7 +27,7 @@ struct FMythicSkillProgress {
     UPROPERTY(BlueprintReadOnly, SaveGame, Category = "Progression|Skills")
     int32 Level = 1;
 
-    // Times the character has cast this skill. The authored ladder in MythicDeveloperSettings turns this into Level,
+    // Times the character has cast this skill. The authored ladder in UMythicValuesSettings turns this into Level,
     // which is why nothing a client can call needs to raise a level: practice is the only currency.
     UPROPERTY(BlueprintReadOnly, SaveGame, Category = "Progression|Skills")
     int32 Uses = 0;

@@ -23,30 +23,13 @@ class MYTHIC_API UMythicLootManagerSubsystem : public UMythicAuthorityWorldSubsy
     GENERATED_BODY()
 
 protected:
-    /** Server-only resolved cache of the world-item class configured by UMythicDeveloperSettings. */
+    /** Server-only resolved cache of the world-item class configured by UMythicLootSettings. */
     UPROPERTY(Transient)
     TSubclassOf<AMythicWorldItem> DefaultWorldItemClass;
 
-    /**
-     * Maximum replicated world-item actors owned by this subsystem; the oldest surviving drop is removed at the cap.
-     * Placed containers, player stalls, and designer-authored world actors are not part of this budget. Zero disables
-     * spawning world drops.
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Loot Budget", meta = (ClampMin = "0"))
-    int32 MaxLiveWorldItems = 400;
-
-    /** Seconds a dropped item survives before despawning; zero leaves lifetime management to the live-item cap. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Loot Budget", meta = (ClampMin = "0.0"))
-    float WorldItemLifetimeSeconds = 0.0f;
-
-
-    /** Distance (cm) within which a dropped item's glow runs. 0 disables the pass and leaves every glow running. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Loot Budget", meta = (ClampMin = "0.0"))
-    float WorldItemFXDistance = 4000.0f;
-
-    /** Seconds between significance passes. Coarse on purpose — a glow arriving a third of a second late is invisible. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Loot Budget", meta = (ClampMin = "0.05"))
-    float WorldItemFXInterval = 0.33f;
+    /** Server-only resolved cache of the global fallback loot table configured by UMythicLootSettings. */
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicLootTable> GlobalLootTable;
 
 private:
     friend class AMythicWorldItem;
@@ -63,8 +46,6 @@ private:
     TWeakObjectPtr<UMythicClockSubsystem> ReleaseClock;
     uint64 ReleaseHandle = 0;
     double ReleaseAt = 0;
-    UPROPERTY(Transient)
-    TObjectPtr<UMythicLootTable> GlobalLootTable;
 
     UPROPERTY()
     TArray<TWeakObjectPtr<AMythicWorldItem>> LiveWorldItems;

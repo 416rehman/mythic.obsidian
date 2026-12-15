@@ -3,7 +3,7 @@
 #include "Player/MythicCharacter.h"
 #include "Input/MythicCombatUtilityComponent.h"
 #include "UI/Settings/MythicUserSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Input/MythicControlsSettings.h"
 #include "UI/MythicHUDLayout.h"
 #include "Input/CommonUIActionRouterBase.h"
 #include "CommonInputSubsystem.h"
@@ -50,7 +50,7 @@ void UMythicAbilityIntentComponent::InitializeLocalInput(UInputComponent* Input)
     auto* LP=PC && PC->IsLocalController() ? PC->GetLocalPlayer() : nullptr;
     auto* Enhanced=Cast<UEnhancedInputComponent>(Input);
     if (!LP || !Enhanced) return;
-    if (!Definition) Definition=GetDefault<UMythicDeveloperSettings>()->AbilityCameraDefinition.LoadSynchronous();
+    if (!Definition) Definition=GetDefault<UMythicControlsSettings>()->AbilityCameraDefinition.LoadSynchronous();
     if (!Definition) return;
     BoundInput=Enhanced; BoundSubsystem=LP->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>();
     BoundCommonInput=LP->GetSubsystem<UCommonInputSubsystem>();

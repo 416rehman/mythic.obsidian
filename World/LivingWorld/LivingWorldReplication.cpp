@@ -6,7 +6,7 @@
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "Net/UnrealNetwork.h"
 #include "Net/Core/PushModel/PushModel.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Misc/ScopeExit.h"
 #include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
@@ -190,10 +190,9 @@ void AMythicLivingWorldReplicator::SyncProxies(UMythicLivingWorldSubsystem *Subs
     }
     ON_SCOPE_EXIT { PublishChanges(); };
 
-    const auto *Settings = Subsystem->GetSettings();
-    if (const auto *FactionDB = Subsystem->GetFactionDatabase(); FactionDB && Settings) {
+    if (const auto *FactionDB = Subsystem->GetFactionDatabase()) {
         const UMythicFactionDatabase::FReadScope Read(*FactionDB);
-        const float MaxReserve = FMath::Max(Settings->MaxReserve, 1.0f);
+        const float MaxReserve = FMath::Max(UMythicWorldSimulationSettings::Get().Economy.MaxReserve, 1.0f);
         const auto IsVisible = [](const FMythicFactionData &Data) {
             return Data.bAlive && Data.Status != EMythicFactionStatus::Dormant
                 && Data.Status != EMythicFactionStatus::Annihilated;

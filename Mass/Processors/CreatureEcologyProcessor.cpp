@@ -7,7 +7,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDecisionSettings.h"
@@ -100,23 +100,19 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
         return;
     }
 
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
-
     const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
     float Elapsed = 0.0f;
     if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
             World, ClockSettings->CreatureEcologyCadenceId, LastRunTime, nullptr, &Elapsed)) {
         return;
     }
-    const float HerdThreatDecay = Elapsed / FMath::Max(1.0f, Settings->HerdThreatRecoverySeconds);
+    const FMythicNpcEcologyConfig &Ecology = UMythicPopulationSettings::Get().Ecology;
+    const float HerdThreatDecay = Elapsed / FMath::Max(1.0f, Ecology.HerdThreatRecoverySeconds);
 
     const auto &Relations = LWS->GetKindRelations();
-    const float PackRadiusSq = FMath::Square(Settings->PackPressureShareRadius);
-    const float TerritorialBoost = Settings->TerritorialAggressionBoost;
-    int32 ContagionBudget = Settings->MaxHerdContagionPerTick;
+    const float PackRadiusSq = FMath::Square(Ecology.PackPressureShareRadius);
+    const float TerritorialBoost = Ecology.TerritorialAggressionBoost;
+    int32 ContagionBudget = Ecology.MaxHerdContagionPerTick;
 
     Pressure.Reset();
     CreatureQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {

@@ -13,7 +13,7 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "MassEntitySubsystem.h"
@@ -58,21 +58,21 @@ void UMythicPartySubsystem::OnWorldBeginPlay(UWorld &InWorld) {
         LivingWorld = LW;
         CausalFabric = LW->GetCausalFabric();
         SocialGraph = LW->GetSocialGraph();
-        Settings = LW->GetSettings();
     }
 
-    if (!CausalFabric || !Settings) {
+    if (!CausalFabric) {
         UE_LOG(LogMythParty, Warning, TEXT("PartySubsystem: Living world references not available. Party disabled."));
         return;
     }
 
-    MaxPartySize = Settings->MaxPartySize;
-    LoyaltyDepartureThreshold = Settings->LoyaltyDepartureThreshold;
-    BetrayalThreshold = Settings->BetrayalPressureThreshold;
-    RestLoyaltyRecovery = Settings->CompanionRestLoyaltyRecovery;
-    RestBetrayalDecay = Settings->CompanionRestBetrayalDecay;
-    BetrayalTriggerDelta = Settings->CompanionBetrayalTriggerDelta;
-    BetrayalPressureMultiplier = Settings->CompanionBetrayalPressureMultiplier;
+    const auto &PartyConfig = UMythicRelationsAndLawSettings::Get().CompanionParty;
+    MaxPartySize = PartyConfig.MaxPartySize;
+    LoyaltyDepartureThreshold = PartyConfig.LoyaltyDepartureThreshold;
+    BetrayalThreshold = PartyConfig.BetrayalPressureThreshold;
+    RestLoyaltyRecovery = PartyConfig.CompanionRestLoyaltyRecovery;
+    RestBetrayalDecay = PartyConfig.CompanionRestBetrayalDecay;
+    BetrayalTriggerDelta = PartyConfig.CompanionBetrayalTriggerDelta;
+    BetrayalPressureMultiplier = PartyConfig.CompanionBetrayalPressureMultiplier;
     const auto *Knowledge = GetDefault<UMythicKnowledgeSettings>();
     BeliefPropagationDecay = Knowledge->BeliefPropagationDecay;
     MaxBeliefPropagationHops = Knowledge->MaxBeliefPropagationHops;

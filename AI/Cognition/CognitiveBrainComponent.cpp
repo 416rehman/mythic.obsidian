@@ -17,7 +17,6 @@
 #include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityView.h"
@@ -291,7 +290,7 @@ void UMythicCognitiveBrainSubsystem::Register(UMythicCognitiveBrainComponent &Br
     if (!Clock || World->GetNetMode() == NM_Client || Brain.Slot != INDEX_NONE) {
         return;
     }
-    const auto &Settings = *Brain.Settings;
+    const auto &Cognition = UMythicDecisionSettings::Get().Cognition;
     if (!Batch) {
         Batch = MakePimpl<FMythicBrainBatch>();
         const int32 Capacity = UMythicPopulationSettings::Get().MindsPerPlayer;
@@ -312,8 +311,8 @@ void UMythicCognitiveBrainSubsystem::Register(UMythicCognitiveBrainComponent &Br
         }
     }
     FRandomStream Random(Seed);
-    const float Interval = Random.FRandRange(Settings.CognitiveThinkIntervalMin,
-        FMath::Max(Settings.CognitiveThinkIntervalMin, Settings.CognitiveThinkIntervalMax));
+    const float Interval = Random.FRandRange(Cognition.CognitiveThinkIntervalMin,
+        FMath::Max(Cognition.CognitiveThinkIntervalMin, Cognition.CognitiveThinkIntervalMax));
     const double Next = Clock->GetWorldTime() + Random.GetFraction() * Interval;
     Earliest = Slots.IsEmpty() ? Next : FMath::Min(Earliest, Next);
     Brain.Slot = Slots.Add({&Brain, Next, Interval});
@@ -522,9 +521,10 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     Work.Deferred = 0;
     Earliest = MAX_dbl;
     const auto &Manager = Mass->GetEntityManager();
-    const auto &Settings = *Living->GetSettings();
+    const auto &DecisionSettings = UMythicDecisionSettings::Get();
+    const auto &BeliefMemory = UMythicKnowledgeSettings::Get().BeliefMemory;
     const int32 Budget = FMythicAdmissionLimits::Resolve(World->GetNetMode(), FMythicMassViewers::Read(*World).NumPlayers()).Minds;
-    const auto &Rules = GetDefault<UMythicDecisionSettings>()->Utility;
+    const auto &Rules = DecisionSettings.Utility;
     const int32 Num = Slots.Num();
     int32 Resume = INDEX_NONE;
     bool bExpired = false;
@@ -568,7 +568,7 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
         }
         const auto Social = Brain->CaptureSocialDecision(Now);
         const int32 ReadIndex = Work.Request({Brain->HomeCell, Brain->RecordEpoch, Brain->LastObservedRecord},
-            Settings.MaxFabricQueriesPerThink);
+            BeliefMemory.MaxFabricQueriesPerThink);
         Work.Recipients.Add({Brain, Brain->Activation, ReadIndex});
         auto &Row = Work.Rows.Emplace_GetRef(Hunger, Thirst);
         Row.Personality = Brain->Personality;
@@ -591,7 +591,7 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     }
     const double Start = Now - GetDefault<UMythicClockSettings>()->BeliefWindowSeconds;
     const auto Reads = MakeArrayView(Work.Reads.GetData(), Work.CellSlots.Num());
-    Living->GetCausalFabric()->ReadCellsSince(Reads, Start, Now, Settings.MaxFabricQueriesPerThink);
+    Living->GetCausalFabric()->ReadCellsSince(Reads, Start, Now, BeliefMemory.MaxFabricQueriesPerThink);
     for (int32 Index = 0; Index < Work.Rows.Num(); ++Index) {
         const auto &Recipient = Work.Recipients[Index];
         auto &Brain = *Recipient.Brain.Get();
@@ -608,7 +608,7 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCognition_ScoreBatch);
         const FMythicDecisionUtility Weights = Rules;
-        const float Despair = Settings.DespairThreshold;
+        const float Despair = DecisionSettings.Behavior.DespairThreshold;
         auto Rows = MakeArrayView(Work.Rows);
         ParallelFor(TEXT("MythicCognition"), Rows.Num(), FMath::Max(1, Weights.MinParallelDecisions),
             [Rows, &Weights, Despair](int32 Index) { Rows[Index].Evaluate(Weights, Despair); });
@@ -658,16 +658,15 @@ void UMythicCognitiveBrainComponent::BeginPlay() {
     if (UMythicLivingWorldSubsystem *LW = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
         FactionDB = LW->GetFactionDatabase();
         SocialGraph = LW->GetSocialGraph();
-        Settings = LW->GetSettings();
     }
 
-    if (!Decisions || !FactionDB || !Settings) {
+    if (!Decisions || !FactionDB) {
         UE_LOG(LogMythCognition, Warning,
                TEXT("CognitiveBrain: Could not cache living world references. Brain disabled."));
         return;
     }
 
-    Beliefs.Reserve(Settings->MaxBeliefsPerBrain);
+    Beliefs.Reserve(UMythicKnowledgeSettings::Get().BeliefMemory.MaxBeliefsPerBrain);
     LastDesires.Reserve(DesireTypeCount);
 
     StartThinking();
@@ -675,7 +674,7 @@ void UMythicCognitiveBrainComponent::BeginPlay() {
 
 void UMythicCognitiveBrainComponent::StartThinking() {
     check(IsInGameThread());
-    if (bInitialized && FactionDB && Settings && Decisions) {
+    if (bInitialized && FactionDB && Decisions) {
         Decisions->Register(*this);
     }
 }
@@ -771,11 +770,12 @@ FText UMythicCognitiveBrainComponent::SelectDialogue(AActor *InteractingPlayer, 
     if (!bInitialized) {
         return FText::FromString(TEXT("..."));
     }
-    if (!Settings || Settings->DialogueDatabase.IsNull()) {
+    const auto &DialogueDatabase = UMythicDecisionSettings::Get().DialogueDatabase;
+    if (DialogueDatabase.IsNull()) {
         return FText::FromString(TEXT("..."));
     }
 
-    UMythicDialogueDatabase *Database = Settings->DialogueDatabase.LoadSynchronous();
+    UMythicDialogueDatabase *Database = DialogueDatabase.LoadSynchronous();
     if (!Database) {
         return FText::FromString(TEXT("..."));
     }
@@ -882,7 +882,7 @@ void UMythicCognitiveBrainComponent::InjectBelief(const FMythicBelief &Belief) {
     if (Slot == INDEX_NONE) {
         return;
     }
-    const int32 Cap = FMath::Max(1, Settings->MaxBeliefsPerBrain);
+    const int32 Cap = FMath::Max(1, UMythicKnowledgeSettings::Get().BeliefMemory.MaxBeliefsPerBrain);
     int32 Weakest = 0;
     for (int32 Index = 0; Index < Beliefs.Num(); ++Index) {
         auto &Existing = Beliefs[Index];
@@ -910,7 +910,7 @@ void UMythicCognitiveBrainComponent::OnSignificantEvent(const FGameplayTag &Even
 
 void UMythicCognitiveBrainComponent::ApplyEmotions(float TotalPressure, const FMythicDecisionUtility &Rules) {
     uint8 Desired = 0;
-    if (TotalPressure >= Settings->DespairThreshold) {
+    if (TotalPressure >= UMythicDecisionSettings::Get().Behavior.DespairThreshold) {
         Desired |= MythicBrain::Despair;
     }
     if (PressureChannels[static_cast<int32>(EMythicPressureChannel::Threat)] > Rules.FearThreshold) {
@@ -1001,18 +1001,19 @@ void UMythicCognitiveBrainComponent::UpdateBeliefs(double WorldTime, const FMyth
     }
 
     // Most memories were last visited together. A retelling can have its own decay time.
+    const auto &BeliefMemory = UMythicKnowledgeSettings::Get().BeliefMemory;
     double Previous = WorldTime;
     float Scale = 1.f;
     for (int32 Index = Beliefs.Num() - 1; Index >= 0; --Index) {
         auto &Belief = Beliefs[Index];
         const double Last = FMath::Max(Belief.LastDecayTime, Belief.FormationTime);
         if (Last != Previous) {
-            Scale = DecayBeliefConfidence(1.f, Settings->BeliefConfidenceDecayRate, WorldTime - Last);
+            Scale = DecayBeliefConfidence(1.f, BeliefMemory.BeliefConfidenceDecayRate, WorldTime - Last);
             Previous = Last;
         }
         Belief.Confidence *= Scale;
         Belief.LastDecayTime = WorldTime;
-        if (Belief.Confidence < Settings->BeliefPruneThreshold) {
+        if (Belief.Confidence < BeliefMemory.BeliefPruneThreshold) {
             Beliefs.RemoveAtSwap(Index, 1, EAllowShrinking::No);
         }
     }
@@ -1054,7 +1055,7 @@ void UMythicCognitiveBrainComponent::CommitIntention(double WorldTime, const FMy
         return;
     }
 
-    const float Hysteresis = Settings->DesireHysteresis;
+    const float Hysteresis = UMythicDecisionSettings::Get().Cognition.DesireHysteresis;
 
     if (CurrentIntention.bValid) {
         const int32 CurrentDesireIndex = static_cast<int32>(CurrentIntention.Desire.Type);

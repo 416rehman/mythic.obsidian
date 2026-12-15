@@ -18,7 +18,6 @@
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "Settings/MythicClockSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "AI/NPCs/MythicNPCManager.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicAIController.h"

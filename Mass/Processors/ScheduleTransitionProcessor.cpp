@@ -14,7 +14,7 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
@@ -41,26 +41,23 @@ void UMythicScheduleTransitionProcessor::ConfigureQueries(const TSharedRef<FMass
     ScheduleQuery.AddRequirement<FMythicTravelerFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
 }
 
-EMythicSchedulePhase UMythicScheduleTransitionProcessor::GetPhaseForHour(float GameHour, const UMythicLivingWorldSettings *Settings) {
-    if (!Settings) {
+EMythicSchedulePhase UMythicScheduleTransitionProcessor::GetPhaseForHour(float GameHour, const FMythicNpcScheduleConfig &Schedule) {
+    if (GameHour < Schedule.ScheduleDayStartHour) {
         return EMythicSchedulePhase::Rest;
     }
-    if (GameHour < Settings->ScheduleDayStartHour) {
-        return EMythicSchedulePhase::Rest;
-    }
-    if (GameHour < Settings->ScheduleWorkStartHour) {
+    if (GameHour < Schedule.ScheduleWorkStartHour) {
         return EMythicSchedulePhase::Travel;
     }
-    if (GameHour < Settings->ScheduleWorkEndHour) {
+    if (GameHour < Schedule.ScheduleWorkEndHour) {
         return EMythicSchedulePhase::Work;
     }
-    if (GameHour < Settings->ScheduleSocialStartHour) {
+    if (GameHour < Schedule.ScheduleSocialStartHour) {
         return EMythicSchedulePhase::Travel;
     }
-    if (GameHour < Settings->ScheduleSocialEndHour) {
+    if (GameHour < Schedule.ScheduleSocialEndHour) {
         return EMythicSchedulePhase::Social;
     }
-    if (GameHour < Settings->ScheduleDayEndHour) {
+    if (GameHour < Schedule.ScheduleDayEndHour) {
         return EMythicSchedulePhase::Travel;
     }
     return EMythicSchedulePhase::Rest;
@@ -93,11 +90,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
         return;
     }
 
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
-
+    const FMythicNpcScheduleConfig &ScheduleConfig = UMythicDecisionSettings::Get().Schedule;
     const UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
     double Now = 0.0;
@@ -106,7 +99,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
         return;
     }
     const float GameHour = Clock->GetGameHour();
-    const float StaggerHours = Settings->ScheduleStaggerHours;
+    const float StaggerHours = ScheduleConfig.ScheduleStaggerHours;
 
     auto* Registry = LWS->GetPersistentNPCRegistry();
     const auto* Grid = LWS->GetTerritoryGrid();
@@ -114,8 +107,8 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
     auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
     auto* Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
     FMassMovementParameters Walk;
-    Walk.DefaultDesiredSpeed = Settings->ResidentWalkSpeed;
-    Walk.DefaultDesiredSpeedVariance = Settings->ResidentWalkSpeedVariance;
+    Walk.DefaultDesiredSpeed = ScheduleConfig.ResidentWalkSpeed;
+    Walk.DefaultDesiredSpeedVariance = ScheduleConfig.ResidentWalkSpeedVariance;
     ScheduleQuery.ForEachEntityChunk(Context, ScheduleLimiter, [&](FMassExecutionContext &ChunkContext) {
         const int32 NumEntities = ChunkContext.GetNumEntities();
         auto ScheduleView = ChunkContext.GetMutableFragmentView<FMythicScheduleFragment>();
@@ -126,7 +119,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
 
         for (int32 i = 0; i < NumEntities; ++i) {
             const float StaggeredHour = ComputeStaggeredHour(GameHour, IdentityView[i].NameSeed, StaggerHours);
-            const EMythicSchedulePhase TargetPhase = GetPhaseForHour(StaggeredHour, Settings);
+            const EMythicSchedulePhase TargetPhase = GetPhaseForHour(StaggeredHour, ScheduleConfig);
             FMythicScheduleFragment &Schedule = ScheduleView[i];
             const bool bPhaseChanged = Schedule.Phase != TargetPhase;
             Schedule.Phase = TargetPhase;
@@ -145,9 +138,9 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
                 Schedule.TravelArrivalTime = 0.;
                 continue;
             }
-            const bool bWork = TargetPhase == EMythicSchedulePhase::Work || (TargetPhase == EMythicSchedulePhase::Travel && StaggeredHour < Settings->ScheduleWorkStartHour);
+            const bool bWork = TargetPhase == EMythicSchedulePhase::Work || (TargetPhase == EMythicSchedulePhase::Travel && StaggeredHour < ScheduleConfig.ScheduleWorkStartHour);
             const bool bSocial = TargetPhase == EMythicSchedulePhase::Social || (TargetPhase == EMythicSchedulePhase::Travel
-                && StaggeredHour >= Settings->ScheduleWorkEndHour && StaggeredHour < Settings->ScheduleSocialStartHour);
+                && StaggeredHour >= ScheduleConfig.ScheduleWorkEndHour && StaggeredHour < ScheduleConfig.ScheduleSocialStartHour);
             const FMythicCellCoord Destination = bWork ? Resident->WorkCell : Resident->HomeCell;
             FMythicCellCoord Next;
             if ((!bSocial && Identity.Cell == Destination)

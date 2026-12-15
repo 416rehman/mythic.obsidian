@@ -10,7 +10,7 @@
 #include "World/Fishing/MythicFishStockRules.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
 #include "World/LivingWorld/Pressure/MythicTags_Pressure.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Mythic.h"
 
@@ -62,7 +62,7 @@ int32 AMythicFishingSpot::EffectiveMaxStock() const {
     if (MaxStockOverride > 0) {
         return MaxStockOverride;
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>();
     return Settings ? FMath::Max(1, Settings->FishStocks.DefaultMaxStock) : 10;
 }
 
@@ -72,7 +72,7 @@ double AMythicFishingSpot::NowSeconds() const {
 }
 
 int32 AMythicFishingSpot::ResolveStockNow() {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>();
     if (!bStockInitialized) {
         StockUnits = EffectiveMaxStock();
         RegenAnchorTime = NowSeconds();
@@ -83,7 +83,7 @@ int32 AMythicFishingSpot::ResolveStockNow() {
 }
 
 int32 AMythicFishingSpot::GetCurrentStock() {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>();
     if (!Settings || !Settings->bFishStocksEnabled) {
         return MAX_int32;
     }
@@ -91,7 +91,7 @@ int32 AMythicFishingSpot::GetCurrentStock() {
 }
 
 bool AMythicFishingSpot::IsCurrentlyExhausted() {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>();
     if (!Settings || !Settings->bFishStocksEnabled) {
         return false;
     }
@@ -99,7 +99,7 @@ bool AMythicFishingSpot::IsCurrentlyExhausted() {
 }
 
 void AMythicFishingSpot::ServerNotifyCatch() {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicWorldSimulationSettings *Settings = GetDefault<UMythicWorldSimulationSettings>();
     if (!HasAuthority() || GetNetMode() == NM_Client || !Settings || !Settings->bFishStocksEnabled) {
         return;
     }

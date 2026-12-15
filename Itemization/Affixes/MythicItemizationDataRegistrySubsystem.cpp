@@ -10,7 +10,7 @@
 #include "Itemization/Affixes/MythicAffixRollPolicy.h"
 #include "Itemization/Affixes/MythicItemizationRuleset.h"
 #include "Mythic/Mythic.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
 #include "System/MythicAssetManager.h"
@@ -421,7 +421,7 @@ void UMythicItemizationDataRegistrySubsystem::RequestActiveRulesetAsync(
 }
 
 void UMythicItemizationDataRegistrySubsystem::BeginActiveRulesetRequest() {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
     const FSoftObjectPath RulesetPath = Settings
         ? Settings->ActiveItemizationRuleset.ToSoftObjectPath() : FSoftObjectPath();
     if (!RulesetPath.IsValid()) {

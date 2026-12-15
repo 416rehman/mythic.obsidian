@@ -9,7 +9,8 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -92,11 +93,6 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
         return;
     }
 
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
-
     const UMythicPartySubsystem *PartySubsystem = World->GetSubsystem<UMythicPartySubsystem>();
 
     const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
@@ -143,7 +139,9 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
             if (Camp && Camp->bIsHostileCamp) CampCells += Camp->RasterizedCells.Num();
         }
     }
-    int32 RosterBudget = FMath::Max(1, Settings->MaxSpawnsPerTick);
+    const auto &Pop = UMythicPopulationSettings::Get();
+    const int32 PopulationPerCell = UMythicWorldSimulationSettings::Get().Demographics.PopulationPerCell;
+    int32 RosterBudget = FMath::Max(1, Pop.Spawner.MaxSpawnsPerTick);
     int32 ProjectionBudget = RosterBudget;
     TArray<FMythicHumanoidPedData> Projections;
     Projections.Reserve(ProjectionBudget);
@@ -159,10 +157,10 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
         }
         const auto &Faction = *Governor;
         const int32 Cells = Settlement.RasterizedCells.Num();
-        const int32 Capacity = (Settlement.bIsHostileCamp ? CampCells : Faction.ControlledCellCount) * Settings->PopulationPerCell;
+        const int32 Capacity = (Settlement.bIsHostileCamp ? CampCells : Faction.ControlledCellCount) * PopulationPerCell;
         const int32 TargetDensity = ComputeTargetDensity(
-            Settlement.MaxPopulationDensity, Settings->MaxEntitiesPerCell, Faction.Population, Capacity);
-        const int32 TargetPopulation = FMath::Min(TargetDensity * Cells, Settings->MaxSettlementResidents);
+            Settlement.MaxPopulationDensity, Pop.Spawner.MaxEntitiesPerCell, Faction.Population, Capacity);
+        const int32 TargetPopulation = FMath::Min(TargetDensity * Cells, Pop.Spawner.MaxSettlementResidents);
         for (int32 CellIndex = 0; CellIndex < Cells && (RosterBudget > 0 || ProjectionBudget > 0); ++CellIndex) {
             const FMythicCellCoord Cell = Settlement.RasterizedCells[CellIndex];
             if (!Grid->IsValidCoord(Cell)) {
@@ -246,7 +244,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     }
 
     const auto &Observers = FMythicMassViewers::Read(*World);
-    int32 RemovalBudget = Settings->MaxDespawnsPerTick;
+    int32 RemovalBudget = Pop.Spawner.MaxDespawnsPerTick;
     ExistingNPCQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
         const auto Significance = Chunk.GetFragmentView<FMythicSignificanceFragment>();

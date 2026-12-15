@@ -11,7 +11,6 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
@@ -53,16 +52,16 @@ void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
         CausalFabric = LW->GetCausalFabric();
         FactionDB = LW->GetFactionDatabase();
         TerritoryGrid = LW->GetTerritoryGrid();
-        Settings = LW->GetSettings();
     }
 
-    if (!CausalFabric || !FactionDB || !TerritoryGrid || !Settings) {
+    if (!CausalFabric || !FactionDB || !TerritoryGrid) {
         UE_LOG(LogMythEncounter, Warning,
                TEXT("EncounterDirector: Could not cache living world references. Director disabled."));
         return;
     }
 
-    MaxActiveEncounters = Settings->MaxActiveEncounters;
+    const auto &DirectorSettings = UMythicDirectorSettings::Get();
+    MaxActiveEncounters = DirectorSettings.MaxActiveEncounters;
     const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
     EvaluationInterval = static_cast<float>(ClockSettings ? ClockSettings->CadenceInterval(ClockSettings->EncounterEvaluationCadenceId) : 0.0);
 
@@ -74,8 +73,8 @@ void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
 
     ActiveEncounters.Reserve(MaxActiveEncounters);
 
-    if (!Settings->EncounterTemplateDatabase.IsNull()) {
-        if (UMythicEncounterTemplateDatabase *DB = Settings->EncounterTemplateDatabase.LoadSynchronous()) {
+    if (!DirectorSettings.EncounterTemplateDatabase.IsNull()) {
+        if (UMythicEncounterTemplateDatabase *DB = DirectorSettings.EncounterTemplateDatabase.LoadSynchronous()) {
             for (const FMythicEncounterTemplate &Template : DB->Templates) {
                 RegisterTemplate(Template);
             }
@@ -92,7 +91,7 @@ void UMythicEncounterDirector::OnWorldBeginPlay(UWorld &InWorld) {
         }
         UE_LOG(LogMythEncounter, Log,
                TEXT("EncounterDirector: no authored templates — registered %d CODE-DEFAULT templates (assign an "
-                    "EncounterTemplateDatabase in LivingWorldSettings to override)."),
+                    "EncounterTemplateDatabase in UMythicDirectorSettings to override)."),
                DefaultTemplates.Num());
     }
 
@@ -152,12 +151,9 @@ void UMythicEncounterDirector::ResetForLivingWorldRestore() {
 }
 
 UObjectiveDefinition *UMythicEncounterDirector::GetEncounterClearObjective() const {
-    if (!Settings) {
-        return nullptr;
-    }
-
-    if (!Settings->EncounterClearObjective.IsNull()) {
-        if (UObjectiveDefinition *Authored = Settings->EncounterClearObjective.LoadSynchronous()) {
+    const auto &DirectorSettings = UMythicDirectorSettings::Get();
+    if (!DirectorSettings.EncounterClearObjective.IsNull()) {
+        if (UObjectiveDefinition *Authored = DirectorSettings.EncounterClearObjective.LoadSynchronous()) {
             return Authored;
         }
     }

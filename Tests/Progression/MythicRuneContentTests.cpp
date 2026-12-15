@@ -20,7 +20,8 @@
 #include "Progression/MythicAchievementDefinition.h"
 #include "Progression/MythicAchievementSet.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
+#include "UI/MythicUIStyle.h"
 #include "UI/MythicDamageNumberSubsystem.h"
 
 namespace {
@@ -123,8 +124,8 @@ bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
 
     // The deeds a player can actually complete. A rune keyed on any other tag is a rune nobody ever earns.
     TSet<FGameplayTag> Deeds;
-    const UMythicAchievementSet *DeedSet = GetDefault<UMythicDeveloperSettings>()->DefaultAchievementSet.LoadSynchronous();
-    if (TestNotNull(TEXT("UMythicDeveloperSettings::DefaultAchievementSet is set"), DeedSet)) {
+    const UMythicAchievementSet *DeedSet = UMythicValuesSettings::Get().DefaultAchievementSet.LoadSynchronous();
+    if (TestNotNull(TEXT("UMythicValuesSettings::DefaultAchievementSet is set"), DeedSet)) {
         for (const UMythicAchievementDefinition *Deed : DeedSet->Achievements) {
             if (Deed && Deed->AchievementTag.IsValid()) {
                 Deeds.Add(Deed->AchievementTag);
@@ -283,8 +284,8 @@ bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
     }
 
     // A rune hit with no row of its own draws in the plain number colour and merges with ordinary hits.
-    const UMythicDamageNumberConfig *Numbers = GetDefault<UMythicDeveloperSettings>()->DamageNumberConfig.LoadSynchronous();
-    TestNotNull(TEXT("UMythicDeveloperSettings::DamageNumberConfig is set"), Numbers);
+    const UMythicDamageNumberConfig *Numbers = GetDefault<UMythicUIStyleSettings>()->DamageNumberConfig.LoadSynchronous();
+    TestNotNull(TEXT("UMythicUIStyleSettings::DamageNumberConfig is set"), Numbers);
     const FGameplayTagContainer HitTags = Tags.RequestGameplayTagChildren(GAS_HIT_RUNE.GetTag());
     TestTrue(TEXT("GAS.Hit.Rune has children to style"), HitTags.Num() > 0);
     int32 Styled = 0;

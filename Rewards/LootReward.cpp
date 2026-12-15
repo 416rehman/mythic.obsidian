@@ -7,7 +7,7 @@
 #include "Mythic.h"
 #include "Engine/World.h"
 #include "Rewards/LootScaling.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GameModes/Attributes/WorldAttributes.h"
@@ -71,7 +71,7 @@ bool ULootReward::Give(FRewardContext &Context) const {
 
     UE_LOG(Myth, Verbose, TEXT("LootReward::Give - Current Player Level: %d"), PlayerLevel);
 
-    const UMythicDeveloperSettings *DropSettings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicLootSettings *DropSettings = GetDefault<UMythicLootSettings>();
     const float GlobalDropMult = DropSettings ? FMath::Max(0.0f, DropSettings->DropRateMultiplier) : 1.0f;
 
     const float CommonRate = GameState->CommonLootChanceCurveRowHandle.Eval(PlayerLevel, "") * GlobalDropMult;

@@ -8,7 +8,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "Player/MythicPlayerState.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Controller.h"
@@ -42,7 +42,7 @@ bool TrySubmitTheft(AActor *Instigator, AActor *OwnedActor, const FMythicOwnersh
         return false;
     }
 
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicRelationsAndLawSettings *Settings = GetDefault<UMythicRelationsAndLawSettings>();
     const bool bEnabled = Settings ? Settings->bOwnershipCrimeEnabled : true;
 
     const FGameplayTag ThiefFactionTag;

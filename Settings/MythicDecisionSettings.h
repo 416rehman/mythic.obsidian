@@ -3,7 +3,11 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Engine/DeveloperSettings.h"
+#include "UObject/SoftObjectPtr.h"
 #include "MythicDecisionSettings.generated.h"
+
+class UMythicActivityCatalog;
+class UMythicDialogueDatabase;
 
 USTRUCT()
 struct FMythicDecisionUtility {
@@ -250,11 +254,106 @@ struct MYTHIC_API FMythicPressureTuning {
     int32 MaxDeferredBoostsPerFrame = 0;
 };
 
+/** Witness hearing range, emotional pressure decay, venting, and crowd reaction thresholds for Living World NPCs. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicNpcBehaviorConfig {
+    GENERATED_BODY()
+
+    /** Exponential decay rate per second for emotional pressure channels, 0.001 to 0.1. Lower lengthens emotional memory while higher lets NPCs recover faster. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "0.001", ClampMax = "0.1"))
+    float PressureDecayRate = 0.01f;
+
+    /** Pressure level above which an NPC vents through personality-driven actions, 0.1 to 10. Lower makes NPCs more reactive while higher delays behavioral outbursts. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "0.1", ClampMax = "10.0"))
+    float VentThreshold = 1.0f;
+
+    /** Maximum emotional pressure evaluations processed per game frame, 1 to 200. Raise to clear pressure backlogs faster or lower to cap per-frame CPU time. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "1", ClampMax = "200"))
+    int32 MaxPressureEvalsPerFrame = 64;
+
+    /** Total accumulated pressure across all channels that triggers Despair state, 1 to 50. Lower induces despair sooner while higher increases resilience before collapse. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "1.0", ClampMax = "50.0"))
+    float DespairThreshold = 8.0f;
+
+    /** Territory cell radius for guard assist pressure propagation when enforcing, 1 to 5 cells. Raise so distant guards rally to alarms or lower to keep alerts local. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "1.0", ClampMax = "5.0"))
+    float GuardAssistRadius = 2.0f;
+
+    /** Territory cell radius for Threat spread when nearby NPCs flee, 1 to 5 cells. Raise for wider crowd panic or lower to contain flight contagion. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "1.0", ClampMax = "5.0"))
+    float EmotionalContagionRadius = 2.0f;
+
+    /** Minimum NPCs targeting the same foe before forming a mob with Wrath bonus, 2 to 20. Lower forms mobs easily while higher requires larger crowds. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "2", ClampMax = "20"))
+    int32 MobFormationThreshold = 3;
+};
+
+/** Think cadence, intention hysteresis, and belief query limits for embodied cognitive NPC brains. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicNpcCognitionConfig {
+    GENERATED_BODY()
+
+    /** Minimum seconds between randomized cognitive brain think ticks, 0.1 to 5. Raise to reduce AI think cost or lower for faster tactical reactions. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cognitive", meta = (ClampMin = "0.1", ClampMax = "5.0", Units = "s"))
+    float CognitiveThinkIntervalMin = 0.5f;
+
+    /** Maximum seconds between randomized cognitive brain think ticks, 0.5 to 10. Keep at or above minimum interval to spread brain work across frames. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cognitive", meta = (ClampMin = "0.5", ClampMax = "10.0", Units = "s"))
+    float CognitiveThinkIntervalMax = 2.0f;
+
+    /** Utility margin a rival desire must beat to override the active intention, 0 to 1. Raise for steadier focus or lower so NPCs pivot more often. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cognitive", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float DesireHysteresis = 0.2f;
+};
+
+/** Daily town schedule hour boundaries, per-NPC stagger window, and off-screen resident travel speed. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicNpcScheduleConfig {
+    GENERATED_BODY()
+
+    /** Game hour from 0 to 24 when residents wake from rest and travel to morning posts. Must stay ascending relative to later schedule bounds. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "0.0", ClampMax = "24.0"))
+    float ScheduleDayStartHour = 6.0f;
+
+    /** Game hour from 0 to 24 when residents begin daily work duties. Keep above ScheduleDayStartHour to preserve morning commute travel. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "0.0", ClampMax = "24.0"))
+    float ScheduleWorkStartHour = 8.0f;
+
+    /** Game hour from 0 to 24 when residents wrap up work and travel toward evening gathering spots. Keep below ScheduleSocialStartHour. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "0.0", ClampMax = "24.0"))
+    float ScheduleWorkEndHour = 14.0f;
+
+    /** Game hour from 0 to 24 when residents enter social evening routines. Keep between work end and social end hours. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "0.0", ClampMax = "24.0"))
+    float ScheduleSocialStartHour = 15.0f;
+
+    /** Game hour from 0 to 24 when evening social routines end and residents head home. Keep below ScheduleDayEndHour for commute time. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "0.0", ClampMax = "24.0"))
+    float ScheduleSocialEndHour = 18.0f;
+
+    /** Game hour from 0 to 24 when residents enter night rest until next dawn. Lower for shorter townsfolk days or raise to keep streets active later. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "0.0", ClampMax = "24.0"))
+    float ScheduleDayEndHour = 19.0f;
+
+    /** Deterministic per-NPC schedule offset range in hours plus or minus, 0 to 6. Raise for staggered organic commutes or set 0 for synchronized shifts. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "0.0", ClampMax = "6.0"))
+    float ScheduleStaggerHours = 2.0f;
+
+    /** Mean walking speed in cm/s for abstract settlement residents travelling between scheduled locations, at least 1. Raise for quicker abstract commutes. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "1", Units = "cm/s"))
+    float ResidentWalkSpeed = 140.0f;
+
+    /** Fractional walk speed variance seeded per resident name, 0 to 1. Raise to spread individual transit speeds or set 0 for uniform cadence. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "0", ClampMax = "1"))
+    float ResidentWalkSpeedVariance = 0.1f;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Decision"))
 class MYTHIC_API UMythicDecisionSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    static const UMythicDecisionSettings &Get() { return *GetDefault<UMythicDecisionSettings>(); }
     /** Concurrent attack slots per player, in attackers per role. Raising limits increases incoming pressure and replicated attacks. */
     UPROPERTY(Config, EditAnywhere, Category = "Combat")
     FMythicEngagementLimits PlayerSlots;
@@ -351,6 +450,26 @@ public:
     /** Emotional pressure accumulation, venting contagion, mob rally, and despair hysteresis rules read by witness pressure processing. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Pressure")
     FMythicPressureTuning Pressure;
+
+    /** Context-driven weighted activity catalog read by embodied NPCs when idle between intentions. Unset falls back to built-in default activities. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Behavior")
+    TSoftObjectPtr<UMythicActivityCatalog> ActivityCatalog;
+
+    /** Dynamic dialogue template database consulted by NPCs and settlement chatter. Leave unset when no external dialogue asset is authored yet. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Dialogue")
+    TSoftObjectPtr<UMythicDialogueDatabase> DialogueDatabase;
+
+    /** Witness hearing radius, pressure decay, venting contagion, and mob rally thresholds read by witness and emotional processing. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Behavior")
+    FMythicNpcBehaviorConfig Behavior;
+
+    /** Cognitive brain think cadence, desire hysteresis, belief capacity, and fabric query budgets for embodied NPCs. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Cognitive")
+    FMythicNpcCognitionConfig Cognition;
+
+    /** Daily schedule hour bounds, commute stagger window, and off-screen resident travel speeds driving FollowSchedule transitions. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Schedule")
+    FMythicNpcScheduleConfig Schedule;
 
     virtual FName GetCategoryName() const override { return FName("Game"); }
 };

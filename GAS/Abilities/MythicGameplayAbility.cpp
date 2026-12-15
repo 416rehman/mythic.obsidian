@@ -40,7 +40,6 @@
 #include "Player/MythicPlayerState.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/GameStateBase.h"
 #include "GenericTeamAgentInterface.h"

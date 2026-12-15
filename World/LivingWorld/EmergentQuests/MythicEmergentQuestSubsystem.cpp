@@ -18,7 +18,7 @@
 #include "World/Trading/MythicTags_Trading.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Settings/MythicClockSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicFactionStandingComponent.h"
@@ -163,7 +163,7 @@ void UMythicEmergentQuestSubsystem::BuildDefaultRulePool() {
         RulePool.Add(MoveTemp(R));
     }
 
-    if (GetDefault<UMythicDeveloperSettings>()->bEnableTrading) {
+    if (GetDefault<UMythicWorldSimulationSettings>()->bEnableTrading) {
         {
             FMythicEmergentQuestRule R;
             R.EventTagQuery = AnyOf({TAG_LIVINGWORLD_EVENT_FACTION_FAMINE});

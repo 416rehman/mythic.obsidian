@@ -17,7 +17,6 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -415,7 +414,7 @@ bool FMythicWorldRecordWitnessParentTest::RunTest(const FString &Parameters) {
     const auto Source = Record->GetRecentEvents(1);
     if (!TestTrue(TEXT("the source is a real retained theft"), !Source.IsEmpty() && Source[0].IncidentId == Incident)) return false;
     const uint32 Root = Source[0].EventId;
-    for (int32 Index = 0; Index < Living->GetSettings()->FabricCapacity; ++Index) {
+    for (int32 Index = 0; Index < UMythicWorldRecordSettings::Get().FabricCapacity; ++Index) {
         FMythicWorldEvent Event;
         Event.EventTag = TAG_LIVINGWORLD_EVENT_DIPLOMACY_SHIFT;
         Event.CategoryFlags = EMythicEventCategory::Diplomacy;
@@ -479,7 +478,7 @@ bool FMythicWorldRecordOneIntakeTest::RunTest(const FString &Parameters) {
     auto *Actions = World->GetSubsystem<UMythicActionEventSubsystem>();
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     if (!TestTrue(TEXT("the world has its record, action and clock owners"),
-                  Living && Living->IsSystemActive() && Living->GetCausalFabric() && Living->GetSettings()
+                  Living && Living->IsSystemActive() && Living->GetCausalFabric()
                       && Living->GetPersistentNPCRegistry() && Actions && Clock)) {
         return false;
     }

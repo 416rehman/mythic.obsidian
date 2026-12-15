@@ -8,7 +8,7 @@
 #include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
@@ -55,10 +55,6 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
     if (!LWS || !LWS->IsSystemActive()) {
         return;
     }
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
 
     UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid();
     UMythicPersistentNPCRegistry *PersistentRegistry =
@@ -68,8 +64,9 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
     }
 
     const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
+    const float TravelerSpeed = UMythicPopulationSettings::Get().Traveler.TravelerSpeedCmPerSec;
     const double MinStepInterval = static_cast<double>(
-        Grid->GetCellSize() / FMath::Max(1.0f, Settings->TravelerSpeedCmPerSec));
+        Grid->GetCellSize() / FMath::Max(1.0f, TravelerSpeed));
     if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
             World, ClockSettings->TravelerRouteCadenceId, LastRunTime, nullptr, nullptr, MinStepInterval)) {
         return;

@@ -3,6 +3,44 @@
 #include "Mass/MythicPopulationAdmission.h"
 #include "Navigation/CrowdManager.h"
 #include "Settings/MythicClockSettings.h"
+#if WITH_EDITOR
+#include "Engine/DataTable.h"
+#include "Misc/DataValidation.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#endif
+
+void UMythicPopulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {
+    auto AddIfSet = [&OutPaths](const FSoftObjectPath &Path) {
+        if (Path.IsValid()) OutPaths.Add(Path);
+    };
+    AddIfSet(CreatureSpeciesTable.ToSoftObjectPath());
+    AddIfSet(CreaturePresentationTable.ToSoftObjectPath());
+    AddIfSet(EmbodiedNPCClass.ToSoftObjectPath());
+    AddIfSet(GroupTemplateDatabase.ToSoftObjectPath());
+    AddIfSet(DefaultMountClass.ToSoftObjectPath());
+}
+
+#if WITH_EDITOR
+#define LOCTEXT_NAMESPACE "MythicPopulationSettings"
+
+EDataValidationResult UMythicPopulationSettings::IsDataValid(FDataValidationContext &Context) const {
+    EDataValidationResult Result = Super::IsDataValid(Context);
+    const auto Catalog = MythicPedFactory::CompileSpawnCatalog(
+        CreatureSpeciesTable.LoadSynchronous(),
+        CreaturePresentationTable.LoadSynchronous(),
+        MythicPedFactory::EAudit::LoadAssets);
+    Context.AddMessage(EMessageSeverity::Info, FText::FromString(Catalog.Report()));
+    for (const auto &Error : Catalog.Errors) Context.AddError(FText::FromString(Error));
+    if (!Catalog.Errors.IsEmpty()) Result = EDataValidationResult::Invalid;
+    if (!HasValidAdmission()) {
+        Context.AddError(LOCTEXT("AdmissionLimits", "Check Population per-player allowances, Clock admission cadence and body ceilings against CrowdManager MaxAgents."));
+        Result = EDataValidationResult::Invalid;
+    }
+    return Result == EDataValidationResult::Invalid ? Result : EDataValidationResult::Valid;
+}
+
+#undef LOCTEXT_NAMESPACE
+#endif
 
 int32 UMythicPopulationSettings::CrowdLimit() {
     // Detour exposes its configured ceiling as a reflected property without a public accessor.

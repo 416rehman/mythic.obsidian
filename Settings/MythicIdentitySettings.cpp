@@ -2,6 +2,35 @@
 
 #include "Algo/IsSorted.h"
 
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#endif
+
+#define LOCTEXT_NAMESPACE "MythicIdentitySettings"
+
+void UMythicIdentitySettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {
+    if (!DefaultTitleRegistry.IsNull()) {
+        OutPaths.Add(DefaultTitleRegistry.ToSoftObjectPath());
+    }
+}
+
+#if WITH_EDITOR
+EDataValidationResult UMythicIdentitySettings::IsDataValid(FDataValidationContext &Context) const {
+    EDataValidationResult Result = Super::IsDataValid(Context);
+    if (!HasValidGeneration()) {
+        Context.AddError(LOCTEXT("IdentityGeneration", "Check Mythic Identity name syllables, age distributions, variant count and id attempts."));
+        Result = EDataValidationResult::Invalid;
+    }
+    if (!HasValidPlacement()) {
+        Context.AddError(LOCTEXT("IdentityPlacement", "Check Mythic Identity placement bounds, capsule dimensions, fixed anchor tolerance and water profile."));
+        Result = EDataValidationResult::Invalid;
+    }
+    return Result == EDataValidationResult::Invalid ? Result : EDataValidationResult::Valid;
+}
+#endif
+
+#undef LOCTEXT_NAMESPACE
+
 bool UMythicIdentitySettings::HasValidGeneration() const {
     if (MaxGuidAllocationAttempts <= 0 || VisualArchetypeCount <= 0 || VisualArchetypeCount > MAX_uint8 + 1
         || NameCultures.IsEmpty() || NameCultures.Num() > MAX_uint8 + 1

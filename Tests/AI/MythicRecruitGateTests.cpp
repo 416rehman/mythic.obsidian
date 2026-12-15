@@ -1,7 +1,7 @@
 #include "Misc/AutomationTest.h"
 
 #include "AI/NPCs/MythicRecruitRules.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -32,8 +32,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRecruitGateTest,
 bool FMythicRecruitGateTest::RunTest(const FString &Parameters) {
     using Rules = FMythicRecruitRules;
 
-    const UMythicLivingWorldSettings *Settings = GetDefault<UMythicLivingWorldSettings>();
-    if (!TestNotNull(TEXT("living world settings resolve"), Settings)) {
+    const UMythicRelationsAndLawSettings *Settings = GetDefault<UMythicRelationsAndLawSettings>();
+    if (!TestNotNull(TEXT("relations and law settings resolve"), Settings)) {
         return false;
     }
     const float Threshold = Settings->RecruitStandingThreshold;

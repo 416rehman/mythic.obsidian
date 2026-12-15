@@ -42,7 +42,6 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "PhysicsEngine/PhysicsSettings.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "Serialization/MemoryWriter.h"
@@ -1352,9 +1351,9 @@ bool AMythicCorpse::ServerHarvest(AMythicPlayerController &Player) {
     }
     UGameInstance *GameInstance = GetGameInstance();
     UMythicItemFactorySubsystem *Factory = GameInstance ? GameInstance->GetSubsystem<UMythicItemFactorySubsystem>() : nullptr;
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicLootSettings *LootSettings = GetDefault<UMythicLootSettings>();
     AGameStateBase *ItemOwner = GetWorld() ? GetWorld()->GetGameState() : nullptr;
-    if (!Factory || !Settings || !ItemOwner) {
+    if (!Factory || !LootSettings || !ItemOwner) {
         return false;
     }
 
@@ -1371,7 +1370,7 @@ bool AMythicCorpse::ServerHarvest(AMythicPlayerController &Player) {
 
     FRandomStream Stream(static_cast<int32>(GetTypeHash(DeathIncidentId)));
     const EMythicYieldQuality Quality = FMythicSkinningRules::ResolveQuality(KillContext, GetDecompStage(), HuntingLevel,
-        Settings->YieldQuality, GetDefault<UMythicLootSettings>()->PeltQuality, Stream.FRand());
+        LootSettings->YieldQuality, LootSettings->PeltQuality, Stream.FRand());
     TArray<UMythicItemInstance *> Staged;
     bool bFailed = false;
     for (const FMythicCreatureHarvestYield &Yield : HarvestYields) {

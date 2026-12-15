@@ -4,7 +4,14 @@
 #include "Mythic.h"
 #include "Engine/Engine.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Input/MythicControlsSettings.h"
+#include "Itemization/MythicLootSettings.h"
+#include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicIdentitySettings.h"
+#include "Settings/MythicKnowledgeSettings.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "Settings/MythicValuesSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 
 const FPrimaryAssetType UMythicAssetManager::ItemDefinitionType = TEXT("ItemDefinition");
 const FPrimaryAssetType UMythicAssetManager::ConversionRecipeType = TEXT("ConversionRecipe");
@@ -25,8 +32,29 @@ void UMythicAssetManager::StartInitialLoading() {
     UAbilitySystemGlobals::Get().InitGlobalData();
 
     TArray<FSoftObjectPath> StartupPaths;
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
-        Settings->GetStartupAssetPaths(StartupPaths);
+    if (const UMythicCombatSettings *Combat = GetDefault<UMythicCombatSettings>()) {
+        Combat->GetStartupAssetPaths(StartupPaths);
+    }
+    if (const UMythicLootSettings *Loot = GetDefault<UMythicLootSettings>()) {
+        Loot->GetStartupAssetPaths(StartupPaths);
+    }
+    if (const UMythicValuesSettings *Values = GetDefault<UMythicValuesSettings>()) {
+        Values->GetStartupAssetPaths(StartupPaths);
+    }
+    if (const UMythicKnowledgeSettings *Knowledge = GetDefault<UMythicKnowledgeSettings>()) {
+        Knowledge->GetStartupAssetPaths(StartupPaths);
+    }
+    if (const UMythicIdentitySettings *Identity = GetDefault<UMythicIdentitySettings>()) {
+        Identity->GetStartupAssetPaths(StartupPaths);
+    }
+    if (const UMythicPopulationSettings *Population = GetDefault<UMythicPopulationSettings>()) {
+        Population->GetStartupAssetPaths(StartupPaths);
+    }
+    if (const UMythicWorldSimulationSettings *WorldSim = GetDefault<UMythicWorldSimulationSettings>()) {
+        WorldSim->GetStartupAssetPaths(StartupPaths);
+    }
+    if (const UMythicControlsSettings *Controls = GetDefault<UMythicControlsSettings>()) {
+        Controls->GetStartupAssetPaths(StartupPaths);
     }
 
     if (!StartupPaths.IsEmpty()) {

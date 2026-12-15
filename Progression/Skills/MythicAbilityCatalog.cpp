@@ -1,12 +1,12 @@
 #include "MythicAbilityCatalog.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "System/MythicAssetManager.h"
 #include "Mythic.h"
 
 void UMythicAbilityCatalog::Initialize(FSubsystemCollectionBase& Collection) {
     Super::Initialize(Collection);
     TArray<FSoftObjectPath> Paths;
-    for (const auto& Entry : GetDefault<UMythicDeveloperSettings>()->AbilityCatalog) {
+    for (const auto& Entry : GetDefault<UMythicValuesSettings>()->AbilityCatalog) {
         if (!Entry.IsNull()) { Paths.AddUnique(Entry.ToSoftObjectPath()); ConfiguredPaths.Add(Entry.ToSoftObjectPath()); }
     }
     UMythicAssetManager::LoadAsync(this, Paths, [this](const TArray<UObject*>& Objects) {

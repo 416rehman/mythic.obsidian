@@ -43,3 +43,9 @@ FName UMythicControlsSettings::MappingName(EMythicControl Control, bool bGamepad
     const FString Identity = StaticEnum<EMythicControl>()->GetNameStringByValue(static_cast<int64>(Control));
     return FName(*FString::Printf(TEXT("Mythic.Controls.%s.%s"),*Identity,bGamepad ? TEXT("Gamepad") : TEXT("Keyboard")));
 }
+
+void UMythicControlsSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {
+    if (!AbilityCameraDefinition.IsNull()) {
+        OutPaths.Add(AbilityCameraDefinition.ToSoftObjectPath());
+    }
+}

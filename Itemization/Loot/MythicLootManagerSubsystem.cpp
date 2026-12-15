@@ -14,7 +14,6 @@
 #include "Itemization/MythicLootSettings.h"
 #include "Rewards/LootReward.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "NiagaraComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Sound/SoundBase.h"
@@ -90,7 +89,7 @@ AMythicWorldItem *UMythicLootManagerSubsystem::CreateAndGive(UItemDefinition *It
         return nullptr;
     }
     if (!DefaultWorldItemClass) {
-        UE_LOG(Myth, Warning, TEXT("Default world item class is not configured in Mythic developer settings."));
+        UE_LOG(Myth, Warning, TEXT("Default world item class is not configured in UMythicLootSettings."));
         return nullptr;
     }
 
@@ -117,9 +116,10 @@ AMythicWorldItem *UMythicLootManagerSubsystem::CreateAndGive(UItemDefinition *It
 }
 
 bool UMythicLootManagerSubsystem::HasWorldItemCapacity() {
-    if (MaxLiveWorldItems <= 0) return false;
-    if (LiveWorldItems.Num() >= MaxLiveWorldItems) EnforceWorldItemBudget();
-    return LiveWorldItems.Num() < MaxLiveWorldItems;
+    const int32 MaxItems = UMythicLootSettings::Get().MaxLiveWorldItems;
+    if (MaxItems <= 0) return false;
+    if (LiveWorldItems.Num() >= MaxItems) EnforceWorldItemBudget();
+    return LiveWorldItems.Num() < MaxItems;
 }
 
 AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
@@ -128,7 +128,7 @@ AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
     if (!GetWorld() || GetWorld()->GetNetMode() == NM_Client) return nullptr;
     if (PossessionVictim.IsValid() && (TargetRecipient || !HasWorldItemCapacity())) return nullptr;
     if (!DefaultWorldItemClass) {
-        UE_LOG(Myth, Warning, TEXT("Default world item class is not configured in Mythic developer settings."));
+        UE_LOG(Myth, Warning, TEXT("Default world item class is not configured in UMythicLootSettings."));
         return nullptr;
     }
 
@@ -187,8 +187,9 @@ AMythicWorldItem *UMythicLootManagerSubsystem::Spawn(
 
 void UMythicLootManagerSubsystem::TrackDrop(AMythicWorldItem &Drop) {
     LiveWorldItems.Add(&Drop);
-    if (!Drop.IsPossessionProjection() && WorldItemLifetimeSeconds > 0.0f) {
-        Drop.SetLifeSpan(WorldItemLifetimeSeconds);
+    const float Lifetime = UMythicLootSettings::Get().WorldItemLifetimeSeconds;
+    if (!Drop.IsPossessionProjection() && Lifetime > 0.0f) {
+        Drop.SetLifeSpan(Lifetime);
     }
     UpdateWorldItemFXTimer();
 }
@@ -196,7 +197,7 @@ void UMythicLootManagerSubsystem::TrackDrop(AMythicWorldItem &Drop) {
 bool UMythicLootManagerSubsystem::CanRestoreDrops(int32 Count) const {
     // Orphans retire before admission, so only the saved set counts against the cap.
     const UWorld *World = GetWorld();
-    return World && World->GetNetMode() != NM_Client && Count >= 0 && Count <= MaxLiveWorldItems;
+    return World && World->GetNetMode() != NM_Client && Count >= 0 && Count <= UMythicLootSettings::Get().MaxLiveWorldItems;
 }
 
 AMythicWorldItem *UMythicLootManagerSubsystem::SpawnForRestore(UClass *Class, const FTransform &Transform,
@@ -270,11 +271,12 @@ void UMythicLootManagerSubsystem::EnforceWorldItemBudget() {
         return !Item.IsValid();
     });
 
-    if (MaxLiveWorldItems <= 0 || LiveWorldItems.Num() <= MaxLiveWorldItems) {
+    const int32 MaxItems = UMythicLootSettings::Get().MaxLiveWorldItems;
+    if (MaxItems <= 0 || LiveWorldItems.Num() <= MaxItems) {
         return;
     }
 
-    const int32 ToEvict = LiveWorldItems.Num() - MaxLiveWorldItems;
+    const int32 ToEvict = LiveWorldItems.Num() - MaxItems;
     int32 Evicted = 0;
     while (Evicted < ToEvict && LiveWorldItems.Num() > 0) {
         if (AMythicWorldItem *Oldest = LiveWorldItems[0].Get()) {
@@ -285,12 +287,13 @@ void UMythicLootManagerSubsystem::EnforceWorldItemBudget() {
     }
 
     UE_LOG(Myth, Log, TEXT("Loot budget: despawned %d oldest dropped item(s); %d live (cap %d)."),
-           Evicted, LiveWorldItems.Num(), MaxLiveWorldItems);
+           Evicted, LiveWorldItems.Num(), MaxItems);
 }
 
 void UMythicLootManagerSubsystem::UpdateWorldItemFXTimer() {
     UWorld *World = GetWorld();
-    if (!World || WorldItemFXDistance <= 0.0f) {
+    const auto &LootSettings = UMythicLootSettings::Get();
+    if (!World || LootSettings.WorldItemFXDistance <= 0.0f) {
         return;
     }
 
@@ -299,7 +302,7 @@ void UMythicLootManagerSubsystem::UpdateWorldItemFXTimer() {
 
     if (bWantTimer && !bHaveTimer) {
         World->GetTimerManager().SetTimer(WorldItemFXTimer, this, &UMythicLootManagerSubsystem::RunWorldItemFXPass,
-                                          FMath::Max(0.05f, WorldItemFXInterval), true);
+                                          FMath::Max(0.05f, LootSettings.WorldItemFXInterval), true);
     }
     else if (!bWantTimer && bHaveTimer) {
         World->GetTimerManager().ClearTimer(WorldItemFXTimer);
@@ -332,7 +335,8 @@ void UMythicLootManagerSubsystem::RunWorldItemFXPass() {
         ViewPoints.Add(ViewLocation);
     }
 
-    const float CullSq = WorldItemFXDistance * WorldItemFXDistance;
+    const float FXDistance = UMythicLootSettings::Get().WorldItemFXDistance;
+    const float CullSq = FXDistance * FXDistance;
     for (const TWeakObjectPtr<AMythicWorldItem> &WeakItem : LiveWorldItems) {
         AMythicWorldItem *Item = WeakItem.Get();
         if (!Item) {
@@ -365,21 +369,20 @@ void UMythicLootManagerSubsystem::Initialize(FSubsystemCollectionBase &Collectio
     Collection.InitializeDependency<UMythicClockSubsystem>();
     Super::Initialize(Collection);
 
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    if (Settings && !Settings->GlobalLootTable.IsNull()) {
-        GlobalLootTable = Settings->GlobalLootTable.LoadSynchronous();
+    const UMythicLootSettings &Settings = UMythicLootSettings::Get();
+    if (!Settings.GlobalLootTable.IsNull()) {
+        GlobalLootTable = Settings.GlobalLootTable.LoadSynchronous();
     }
-    if (!Settings || Settings->DefaultWorldItemClass.IsNull()) {
+    if (Settings.DefaultWorldItemClass.IsNull()) {
         UE_LOG(Myth, Warning,
-               TEXT("LootManager: DefaultWorldItemClass is not set in project settings (Mythic > Loot). World-item "
-                    "drops are disabled."));
+               TEXT("LootManager: DefaultWorldItemClass is not set in UMythicLootSettings. World-item drops are disabled."));
         return;
     }
 
-    DefaultWorldItemClass = Settings->DefaultWorldItemClass.LoadSynchronous();
+    DefaultWorldItemClass = Settings.DefaultWorldItemClass.LoadSynchronous();
     if (!DefaultWorldItemClass) {
         UE_LOG(Myth, Error, TEXT("LootManager: failed to load DefaultWorldItemClass '%s'."),
-               *Settings->DefaultWorldItemClass.ToString());
+               *Settings.DefaultWorldItemClass.ToString());
         return;
     }
     UE_LOG(Myth, Log, TEXT("LootManager: world-item class resolved to %s."), *DefaultWorldItemClass->GetName());

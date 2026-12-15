@@ -11,7 +11,6 @@
 #include "Engine/DataTable.h"
 #include "Engine/SkeletalMesh.h"
 #include "Misc/AutomationTest.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 
 namespace {
@@ -125,8 +124,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWildlifeMassAnimationTest, "Mythic.Livin
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
 bool FMythicWildlifeMassAnimationTest::RunTest(const FString& Parameters) {
-    const auto& Providers = UMythicPopulationSettings::Get().SpeciesProviders;
-    auto* Table = GetDefault<UMythicDeveloperSettings>()->CreaturePresentationTable.LoadSynchronous();
+    const auto& Pop = UMythicPopulationSettings::Get();
+    const auto& Providers = Pop.SpeciesProviders;
+    auto* Table = Pop.CreaturePresentationTable.LoadSynchronous();
     if (!TestNotNull(TEXT("Configured creature presentation table"), Table)) return false;
     TMap<uint8, const FMythicCreaturePresentationRow*> Rows;
     Table->ForeachRow<FMythicCreaturePresentationRow>(TEXT("Mass locomotion"), [&](const FName&, const FMythicCreaturePresentationRow& Row) {

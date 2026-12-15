@@ -21,8 +21,9 @@
 #include "Mythic/Player/MythicPlayerController.h"
 #include "Mythic/GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Mythic/GameModes/GameState/MythicGameState.h"
-#include "Mythic/Settings/MythicDeveloperSettings.h"
+#include "Mythic/Settings/MythicCombatSettings.h"
 #include "Mythic/Settings/MythicSessionSettings.h"
+#include "Mythic/Settings/MythicValuesSettings.h"
 #include "Mythic/Progression/Skills/MythicSkillComponent.h"
 #include "Mythic/Progression/Skills/MythicSkillDefinition.h"
 #include "Mythic/Player/Proficiency/ProficiencyComponent.h"
@@ -1827,7 +1828,7 @@ void UMythicCheatManager::MythDeployPlaceable(int32 SlotIndex) {
 }
 
 void UMythicCheatManager::MythToggleCoopDown() {
-    UMythicDeveloperSettings *Settings = GetMutableDefault<UMythicDeveloperSettings>();
+    UMythicCombatSettings *Settings = GetMutableDefault<UMythicCombatSettings>();
     if (!Settings) {
         return;
     }
@@ -2213,12 +2214,12 @@ FString Cheat_RuneStateSummary(const UMythicRuneComponent *Runes, const UMythicR
 }
 
 UMythicAchievementSet *Cheat_AchievementSet() {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicValuesSettings *Settings = GetDefault<UMythicValuesSettings>();
     UMythicAchievementSet *Set = Settings && !Settings->DefaultAchievementSet.IsNull()
                                      ? Settings->DefaultAchievementSet.LoadSynchronous()
                                      : nullptr;
     if (!Set) {
-        UE_LOG(Myth, Error, TEXT(">>> No DefaultAchievementSet in Project Settings > Mythic"));
+        UE_LOG(Myth, Error, TEXT(">>> No DefaultAchievementSet in UMythicValuesSettings"));
     }
     return Set;
 }

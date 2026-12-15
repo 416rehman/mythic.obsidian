@@ -39,10 +39,10 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameMapsSettings.h"
 #include "Kismet/GameplayStatics.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Settings/MythicDirectorSettings.h"
 #include "Settings/MythicPersistenceSettings.h"
 #include "Settings/MythicSessionSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/SaveSystem/MythicSlotFrameFixture.h"
@@ -89,10 +89,10 @@ bool CheckWorldOwners(FAutomationTestBase &Test, UWorld &World, bool bExpected) 
     Check(World.GetSubsystem<UMythicHarvestRewardOutboxSubsystem>(), TEXT("harvest reward outbox"));
 
     const auto &Director = UMythicDirectorSettings::Get();
-    const auto *Dev = GetDefault<UMythicDeveloperSettings>();
+    const auto &WorldSim = UMythicWorldSimulationSettings::Get();
     Check(World.GetSubsystem<UMythicAvengerSubsystem>(), TEXT("avengers"), Director.bEnableAvengers);
     Check(World.GetSubsystem<UMythicBountySubsystem>(), TEXT("bounty hunters"), Director.bEnableBountyHunters);
-    Check(World.GetSubsystem<UMythicTradeLedgerSubsystem>(), TEXT("trade ledger"), Dev && Dev->bEnableTrading);
+    Check(World.GetSubsystem<UMythicTradeLedgerSubsystem>(), TEXT("trade ledger"), WorldSim.bEnableTrading);
 
     if (!bExpected) {
         TArray<UClass *> AuthorityClasses;

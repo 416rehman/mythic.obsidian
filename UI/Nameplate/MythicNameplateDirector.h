@@ -23,7 +23,6 @@ class UMythicEntityViewerKnowledgeComponent;
 class UMythicNameplateLayer;
 class UMythicNameplatePolicy;
 class AMythicLivingWorldReplicator;
-class UMythicLivingWorldSettings;
 class UMythicUserSettings;
 class USceneComponent;
 class UMythicEntityCombatPresentationComponent;
@@ -368,9 +367,6 @@ private:
     UPROPERTY(Transient)
     TMap<FGameplayTag, TObjectPtr<UMythicEntityKnowledgeFactDefinition>>
         KnowledgeFactDefinitions;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UMythicLivingWorldSettings> LabelSettings;
 
     /** Localized semantic labels indexed once from canonical role/species data; tags are identity, never UI strings. */
     UPROPERTY(Transient)

@@ -4,7 +4,8 @@
 #include "UI/Settings/MythicUserSettings.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicCombatSettings.h"
+#include "UI/MythicUIStyle.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
@@ -53,17 +54,19 @@ FLinearColor ResolveColor(const FLinearColor &AuthoredColor, const FLinearColor 
 void UMythicDamageNumberSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
 
-    if (const UMythicDeveloperSettings *DevSettings = GetDefault<UMythicDeveloperSettings>()) {
-        Config = DevSettings->DamageNumberConfig.LoadSynchronous();
+    if (const UMythicUIStyleSettings *StyleSettings = GetDefault<UMythicUIStyleSettings>()) {
+        Config = StyleSettings->DamageNumberConfig.LoadSynchronous();
         if (Config) {
             UE_LOG(LogMythicDamageNumbers, Log, TEXT("Loaded DamageNumberConfig: %s"), *Config->GetName());
         }
+    }
 
-        if (!DevSettings->StatusEffectLibrary.IsNull()) {
-            LoadedStatusEffectLibrary = DevSettings->StatusEffectLibrary.LoadSynchronous();
+    if (const UMythicCombatSettings *CombatSettings = GetDefault<UMythicCombatSettings>()) {
+        if (!CombatSettings->StatusEffectLibrary.IsNull()) {
+            LoadedStatusEffectLibrary = CombatSettings->StatusEffectLibrary.LoadSynchronous();
             if (!LoadedStatusEffectLibrary) {
                 UE_LOG(LogMythicDamageNumbers, Error, TEXT("Failed to preload StatusEffectLibrary: %s"),
-                       *DevSettings->StatusEffectLibrary.ToString());
+                       *CombatSettings->StatusEffectLibrary.ToString());
             }
         }
     }

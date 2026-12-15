@@ -10,7 +10,7 @@
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicKnowledgeSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
@@ -270,29 +270,26 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
     ActionSub->RebindWitnessClaims();
     if (!ActionSub->HasRunnableReviews()) return;
     auto &PendingEvents = ActionSub->GetPendingEvents();
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
 
     UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase();
     if (!FactionDB) {
         return;
     }
 
+    const FMythicNpcPerceptionConfig &Perception = UMythicKnowledgeSettings::Get().Perception;
     float EnvPerceptionMul = 1.0f;
     if (const UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>(); Clock && Clock->GetDayPhase() == EDayTime::Night) {
-        EnvPerceptionMul *= Settings->NightPerceptionMultiplier;
+        EnvPerceptionMul *= Perception.NightPerceptionMultiplier;
     }
     if (LWS->GetWeatherView().GetWeather().bImpairsPerception) {
-        EnvPerceptionMul *= Settings->WeatherPerceptionMultiplier;
+        EnvPerceptionMul *= Perception.WeatherPerceptionMultiplier;
     }
     ActionSub->SetPerceptionMultiplier(EnvPerceptionMul);
 
     const float PerceptionMul = ActionSub->GetPerceptionMultiplier();
-    const int32 BaseHearingRadius = Settings->WitnessHearingRadius;
+    const int32 BaseHearingRadius = Perception.WitnessHearingRadius;
     const int32 EffectiveHearingRadius = FMath::Max(1, FMath::RoundToInt32(BaseHearingRadius * PerceptionMul));
-    int32 WitnessBudget = Settings->MaxWitnessEvalsPerFrame;
+    int32 WitnessBudget = Perception.MaxWitnessEvalsPerFrame;
     const TArray<FMythicWitnessCategoryMoralOffset> &CategoryOffsets = UMythicRelationsAndLawSettings::Get().WitnessActionCategoryOffsets;
     TArray<FMythicWitnessResult> &WitnessResults = ActionSub->GetPendingWitnessResults();
 
@@ -311,7 +308,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
             TArray<FMythicEntityId, TInlineAllocator<4>> WitnessIds;
             const float Range = DefenseEvent.WitnessRadius * PerceptionMul * DefenseEvent.StealthPerceptionScale;
             CollectDefenseWitnesses(*World, *FactionDB, DefenseEvent, Range,
-                FMath::Clamp(Settings->MaxWitnessEvalsPerFrame, 1, MaxViolenceBystanderEvals), WitnessIds);
+                FMath::Clamp(Perception.MaxWitnessEvalsPerFrame, 1, MaxViolenceBystanderEvals), WitnessIds);
             PublicThreats->CompleteDefenseWitnessPass(DefenseEvent, WitnessIds);
         }
     }

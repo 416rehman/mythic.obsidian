@@ -2,7 +2,7 @@
 #include "GAS/Feedback/MythicFXChannelSubsystem.h"
 
 #include "Mythic/Mythic.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicReplicationSettings.h"
 
 #include "NiagaraDataChannel.h"
 #include "NiagaraDataChannelAsset.h"
@@ -33,7 +33,7 @@ UMythicFXChannelSubsystem *UMythicFXChannelSubsystem::Get(const UObject *WorldCo
 void UMythicFXChannelSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
 
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+    if (const UMythicReplicationSettings *Settings = GetDefault<UMythicReplicationSettings>()) {
         CullDistance = Settings->WorldFXCullDistance;
         MaxEventsPerFrame = Settings->WorldFXMaxEventsPerFrame;
     }
@@ -51,7 +51,7 @@ void UMythicFXChannelSubsystem::ResolveChannel() {
     }
     bChannelResolved = true;
 
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicReplicationSettings *Settings = GetDefault<UMythicReplicationSettings>();
     if (!Settings || Settings->WorldFXDataChannel.IsNull()) {
         return;
     }

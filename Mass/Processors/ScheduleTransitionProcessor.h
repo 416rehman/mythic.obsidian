@@ -7,7 +7,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "ScheduleTransitionProcessor.generated.h"
 
-class UMythicLivingWorldSettings;
+struct FMythicNpcScheduleConfig;
 
 UCLASS()
 class MYTHIC_API UMythicScheduleTransitionProcessor : public UMassProcessor {
@@ -16,7 +16,7 @@ class MYTHIC_API UMythicScheduleTransitionProcessor : public UMassProcessor {
 public:
     UMythicScheduleTransitionProcessor();
 
-    static EMythicSchedulePhase GetPhaseForHour(float GameHour, const UMythicLivingWorldSettings *Settings);
+    static EMythicSchedulePhase GetPhaseForHour(float GameHour, const FMythicNpcScheduleConfig &Schedule);
 
     static float ComputeStaggeredHour(float GameHour, uint32 NameHash, float MaxStaggerHours);
 

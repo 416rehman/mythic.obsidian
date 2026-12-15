@@ -4,11 +4,74 @@
 #include "Engine/DeveloperSettings.h"
 #include "MythicKnowledgeSettings.generated.h"
 
+class UMythicCodexLibrary;
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicNpcPerceptionConfig {
+    GENERATED_BODY()
+
+    /** Territory grid cell radius within which entities hear action events and register as witnesses, 0 to 5 cells. Raise for wider rumor spread or set zero for same-cell hearing only. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0", ClampMax = "5"))
+    int32 WitnessHearingRadius = 2;
+
+    /** Maximum pending witness evaluations processed per game frame, 1 to 500. Raise to clear large combat or town event spikes faster or lower to cap per-frame witness CPU work. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "1", ClampMax = "500"))
+    int32 MaxWitnessEvalsPerFrame = 64;
+
+    /** Sight and hearing range multiplier applied during night hours, from 0.1 to 1.0, stacking with weather modifiers. Lower to make nighttime stealth stronger or set 1.0 to disable. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0.1", ClampMax = "1.0"))
+    float NightPerceptionMultiplier = 0.5f;
+
+    /** Sight and hearing range multiplier applied during rain, snow, or storm weather, from 0.1 to 1.0, stacking with night modifiers. Lower to strengthen weather cover or set 1.0 to disable. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0.1", ClampMax = "1.0"))
+    float WeatherPerceptionMultiplier = 0.6f;
+};
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicBeliefMemoryConfig {
+    GENERATED_BODY()
+
+    /** Maximum beliefs retained per NPC cognitive brain, 4 to 32; weakest entries evict on overflow. Raise for deeper social memory or lower to bound per-agent memory and evaluation work. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beliefs", meta = (ClampMin = "4", ClampMax = "32"))
+    int32 MaxBeliefsPerBrain = 16;
+
+    /** Maximum causal fabric events queried per NPC think pass, 1 to 20. Raise to notice more recent incidents at once or lower to cap brain query cost. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beliefs", meta = (ClampMin = "1", ClampMax = "20"))
+    int32 MaxFabricQueriesPerThink = 8;
+
+    /** Per-second exponential decay rate for NPC belief confidence, 0 to 1. Raise so NPCs forget rumors sooner or lower to keep past grievances and events in mind longer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beliefs", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float BeliefConfidenceDecayRate = 0.005f;
+
+    /** Confidence threshold below which decayed beliefs are pruned from an NPC brain, 0 to 1. Must stay below initial belief seed confidence so new memories survive to propagate. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beliefs", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float BeliefPruneThreshold = 0.05f;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Knowledge"))
 class MYTHIC_API UMythicKnowledgeSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    static const UMythicKnowledgeSettings &Get() { return *GetDefault<UMythicKnowledgeSettings>(); }
+
+    /** Codex content library containing bestiary and glossary entries indexed by UMythicCodexRegistry. Preloaded at startup; clearing leaves progress saved while UI shows unknown entries. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Codex")
+    TSoftObjectPtr<UMythicCodexLibrary> DefaultCodexLibrary;
+
+    /** Enable discovery volume and secret examination reveals across the world. Disable to suppress story, codex, and item rewards from secrets while keeping saved discovery records intact. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Secrets")
+    bool bSecretsEnabled = true;
+
+    /** Authority witness hearing radius, per-frame evaluation cap, and night or weather perception multipliers used by witness and AI perception checks. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Perception")
+    FMythicNpcPerceptionConfig Perception;
+
+    /** Per-NPC belief capacity, causal fabric query budget, and exponential confidence decay and pruning thresholds used by cognitive brains. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Beliefs")
+    FMythicBeliefMemoryConfig BeliefMemory;
+
+    void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
     /** Outgoing contacts per NPC, from 1 to 32. Raise for more varied relationships or lower to reduce memory and decision work. */
     UPROPERTY(Config, EditAnywhere, Category = "Relationships", meta = (ClampMin = "1", ClampMax = "32"))
     int32 SocialMaxEdgesPerEntity;

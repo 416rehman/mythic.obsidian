@@ -18,6 +18,8 @@
 #include "MythicCombatSettings.generated.h"
 
 class UGameplayEffect;
+class UMythicAbilityTagRelationshipMapping;
+class UMythicStatusEffectLibrary;
 class UStaticMesh;
 
 USTRUCT(BlueprintType)
@@ -313,6 +315,44 @@ class MYTHIC_API UMythicCombatSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    static const UMythicCombatSettings &Get() { return *GetDefault<UMythicCombatSettings>(); }
+
+    /** Default ability tag relationship mapping applied to all AbilitySystemComponents to configure block, cancel, and requirement interactions between ability tags. Preloaded at startup; clear only if components supply overrides directly. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Abilities")
+    TSoftObjectPtr<UMythicAbilityTagRelationshipMapping> DefaultAbilityTagRelationshipMapping;
+
+    /** Returns the loaded AbilityTagRelationshipMapping asset for startup AbilitySystemComponent initialization, or nullptr if unset or not yet resident. */
+    UFUNCTION(BlueprintPure, Category = "Mythic|Abilities")
+    UMythicAbilityTagRelationshipMapping *GetAbilityTagRelationshipMapping() const;
+
+    /** Registry library listing every status effect definition (Burn, Bleed, Stun, and related conditions) indexed by Status.Type tag. Clearing it prevents buildup and abilities from applying status effects. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Status")
+    TSoftObjectPtr<UMythicStatusEffectLibrary> StatusEffectLibrary;
+
+    /** Co-op down and revive policy for revivable players taking lethal blows. Enable to enter a bleed-out state teammates can revive; disable for immediate player death. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op")
+    bool bCoopDownStateEnabled = false;
+
+    /** World seconds a downed player survives before bleeding out to full death if unrevived, from zero up. Raise for forgiving rescue windows or lower for tighter urgency; zero skips the countdown. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "0.0", Units = "s"))
+    float DownedBleedOutSeconds = 30.0f;
+
+    /** Fraction of maximum health restored when a teammate finishes reviving a downed player, from zero to one. Raise for safer recoveries or lower to require immediate healing after revive. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float ReviveHealthFraction = 0.5f;
+
+    /** Seconds an ally must hold a revive channel within range to raise a downed player, from zero up. Zero revives immediately on interact; positive values require uninterrupted proximity channel duration. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "0.0", Units = "s"))
+    float ReviveChannelSeconds = 0.0f;
+
+    /** Maximum distance in centimetres between reviver and downed ally during an active revive channel, at least one cm. Raise to allow wider positioning or lower to require close cover. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "1.0", Units = "cm"))
+    float ReviveChannelRange = 250.0f;
+
+    /** Interrupts an in-progress revive channel whenever the reviver takes damage when ReviveChannelSeconds exceeds zero. Disable to let revivers complete channels under enemy fire. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op")
+    bool bReviveInterruptOnReviverDamage = true;
+
     UMythicCombatSettings();
 
     /** One exact GAS.Hit tag per source. Adding a row defines how Combat feeds Items and hit reactions.

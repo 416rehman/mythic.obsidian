@@ -2,6 +2,41 @@
 
 #include "Mythic.h"
 #include "System/MythicAssetManager.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/Settlements/SettlementRegistry.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
+
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#endif
+
+void UMythicWorldSimulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {
+    if (!FactionSettings.IsNull()) {
+        OutPaths.Add(FactionSettings.ToSoftObjectPath());
+    }
+    if (!TerritorySettings.IsNull()) {
+        OutPaths.Add(TerritorySettings.ToSoftObjectPath());
+    }
+    if (!SettlementSettings.IsNull()) {
+        OutPaths.Add(SettlementSettings.ToSoftObjectPath());
+    }
+}
+
+#if WITH_EDITOR
+EDataValidationResult UMythicWorldSimulationSettings::IsDataValid(FDataValidationContext &Context) const {
+    EDataValidationResult Result = Super::IsDataValid(Context);
+    const auto Roles = MythicPedFactory::LoadRoles(FactionSettings.LoadSynchronous(), MythicPedFactory::EAudit::LoadAssets);
+    Context.AddMessage(EMessageSeverity::Info, FText::FromString(Roles.Report()));
+    for (const FString &Error : Roles.Errors) {
+        Context.AddError(FText::FromString(Error));
+    }
+    if (!Roles.Errors.IsEmpty()) {
+        Result = EDataValidationResult::Invalid;
+    }
+    return Result == EDataValidationResult::Invalid ? Result : EDataValidationResult::Valid;
+}
+#endif
 
 float FMythicSeasonalWeather::Weight(ESeason Season) const {
     switch (Season) {

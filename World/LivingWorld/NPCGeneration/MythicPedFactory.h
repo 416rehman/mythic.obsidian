@@ -4,7 +4,6 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 
 class UMythicLivingWorldSubsystem;
-class UMythicLivingWorldSettings;
 class UWorld;
 struct FMythicArchetypeContext;
 struct FMassEntityManager;

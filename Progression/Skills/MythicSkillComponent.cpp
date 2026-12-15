@@ -12,7 +12,7 @@
 #include "Mythic/Progression/MythicStatLedgerComponent.h"
 #include "Mythic/Progression/MythicTags_MetaProgression.h"
 #include "Mythic/Progression/MythicUnlockComponent.h"
-#include "Mythic/Settings/MythicDeveloperSettings.h"
+#include "Mythic/Settings/MythicValuesSettings.h"
 #include "System/MythicAssetManager.h"
 #include "Net/UnrealNetwork.h"
 
@@ -271,7 +271,7 @@ void UMythicSkillComponent::ResolveUseLadder(const UMythicSkillDefinition* Skill
         if (Skill->bHasMasteryTrack) OutThresholds=Skill->MasteryUseThresholds;
         return;
     }
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+    if (const UMythicValuesSettings *Settings = GetDefault<UMythicValuesSettings>()) {
         OutThresholds = Settings->SkillLevelUseThresholds;
         OutTailGrowth = Settings->SkillLevelUseTailGrowth;
     }

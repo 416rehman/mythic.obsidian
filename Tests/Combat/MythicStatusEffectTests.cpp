@@ -8,7 +8,6 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicStatusEffectTest,
@@ -18,7 +17,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicStatusEffectTest::RunTest(const FString &Parameters) {
     using Def = UMythicAttributeSet_Defense;
 
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     UMythicStatusEffectLibrary *Library = Settings ? Settings->StatusEffectLibrary.LoadSynchronous() : nullptr;
     if (!TestNotNull(TEXT("status library loads"), Library)) {
         return false;

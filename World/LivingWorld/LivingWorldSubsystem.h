@@ -35,7 +35,6 @@ class AMythicNPCCharacter;
 class UAbilitySystemComponent;
 class AMythicCreatureCharacter;
 class UDataTable;
-class UMythicLivingWorldSettings;
 class UMythicCausalFabric;
 class UMythicFactionDatabase;
 class UMythicTerritoryGrid;
@@ -89,10 +88,6 @@ public:
     /** Get the territory grid for spatial queries. Lock-free read. */
     UFUNCTION(BlueprintCallable, Category = "Living World")
     UMythicTerritoryGrid *GetTerritoryGrid() const { return TerritoryGrid; }
-
-    /** Get the settings data asset */
-    UFUNCTION(BlueprintCallable, Category = "Living World")
-    const UMythicLivingWorldSettings *GetSettings() const { return Settings; }
 
     /** Get the settlement registry for settlement queries. */
     UFUNCTION(BlueprintCallable, Category = "Living World")
@@ -351,10 +346,6 @@ private:
     TArray<const FMythicCreatureSpeciesRow *> DomesticCreatureSpecies;
     TMap<FGameplayTag, uint8> CreatureSpeciesIds;
     uint16 NextCreaturePackId = 1;
-
-
-    UPROPERTY()
-    TObjectPtr<UMythicLivingWorldSettings> Settings;
 
     UPROPERTY()
     TObjectPtr<UMythicCausalFabric> CausalFabric;

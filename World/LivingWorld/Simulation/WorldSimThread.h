@@ -7,11 +7,11 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 
 class UMythicFactionDatabase;
 class UMythicTerritoryGrid;
-class UMythicLivingWorldSettings;
 class UMythicSchemeEngine;
 class FMythicPlayerResourceDeltas;
 enum class EMythicFactionRelation : uint8;
@@ -38,7 +38,6 @@ public:
         UMythicFactionDatabase *InFactionDB,
         UMythicTerritoryGrid *InTerritoryGrid,
         class UMythicSettlementRegistry *InSettlementRegistry,
-        const UMythicLivingWorldSettings *InSettings,
         double InTickIntervalSeconds,
         UMythicSchemeEngine *InSchemeEngine = nullptr,
         FMythicPlayerResourceDeltas *InPlayerResourceDeltas = nullptr,
@@ -163,9 +162,12 @@ private:
     UMythicFactionDatabase *FactionDB = nullptr;
     UMythicTerritoryGrid *TerritoryGrid = nullptr;
     class UMythicSettlementRegistry *SettlementRegistry = nullptr;
-    const UMythicLivingWorldSettings *Settings = nullptr;
     UMythicSchemeEngine *SchemeEngine = nullptr;
     FMythicPlayerResourceDeltas *PlayerResourceDeltas = nullptr;
+    FMythicWorldSimDemographicsConfig Demographics;
+    FMythicWorldSimEvolutionConfig Evolution;
+    FMythicWorldSimIdeologyConfig IdeologyConfig;
+    FMythicDiplomacyConfig Diplomacy;
     float MaxReserveInjectionPerAxisPerTick = 0.0f;
 
     struct FTradeLatch {

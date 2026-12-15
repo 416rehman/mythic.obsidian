@@ -1,14 +1,13 @@
 
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Settings/MythicClockSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/LivingWorld/MythicPlayerEconomyDelta.h"
@@ -33,7 +32,6 @@ void FMythicWorldSimThread::Setup(
     UMythicFactionDatabase *InFactionDB,
     UMythicTerritoryGrid *InTerritoryGrid,
     UMythicSettlementRegistry *InSettlementRegistry,
-    const UMythicLivingWorldSettings *InSettings,
     double InTickIntervalSeconds,
     UMythicSchemeEngine *InSchemeEngine,
     FMythicPlayerResourceDeltas *InPlayerResourceDeltas,
@@ -44,30 +42,33 @@ void FMythicWorldSimThread::Setup(
     FactionDB = InFactionDB;
     TerritoryGrid = InTerritoryGrid;
     SettlementRegistry = InSettlementRegistry;
-    Settings = InSettings;
     TickIntervalSeconds = InTickIntervalSeconds;
     SchemeEngine = InSchemeEngine;
     PlayerResourceDeltas = InPlayerResourceDeltas;
-    const auto *Developer = GetDefault<UMythicDeveloperSettings>();
-    MaxReserveInjectionPerAxisPerTick = Developer->Trading.MaxReserveInjectionPerAxisPerTick;
 
     const auto *Clock = GetDefault<UMythicClockSettings>();
     DiplomacyWindow = Clock->DiplomacyWindowSeconds;
     IdeologyWindow = Clock->IdeologyWindowSeconds;
     MaxFactions = FactionDB ? FactionDB->GetMaxFactions() : 0;
     const auto *Simulation = GetDefault<UMythicWorldSimulationSettings>();
+    const auto *Laws = GetDefault<UMythicRelationsAndLawSettings>();
+    MaxReserveInjectionPerAxisPerTick = Simulation->Trading.MaxReserveInjectionPerAxisPerTick;
     MaxPopulationCommandsPerTick = FMath::Max(1, Simulation->MaxPopulationCommandsPerTick);
     FamineFoodThreshold = Simulation->FamineFoodThreshold;
     EconomyTuning = Simulation->Economy;
+    Demographics = Simulation->Demographics;
+    Evolution = Simulation->Evolution;
+    IdeologyConfig = Simulation->Ideology;
+    Diplomacy = Laws->Diplomacy;
     ArmedRoles = Simulation->ArmedRoles;
-    KillPopulationLoss = Settings ? FMath::Max(0, Settings->KillPopulationLoss) : 0;
-    KillMilitaryArmsLoss = Settings ? FMath::Max(0.f, Settings->KillMilitaryArmsLoss) : 0.f;
+    KillPopulationLoss = FMath::Max(0, Demographics.KillPopulationLoss);
+    KillMilitaryArmsLoss = FMath::Max(0.f, Demographics.KillMilitaryArmsLoss);
     DeathTimes.Reserve(MaxPopulationCommandsPerTick);
     Casualties.SetNum(MaxFactions);
-    if (Developer->bEnableTrading) {
+    if (Simulation->bEnableTrading) {
         TradeLatches.SetNum(MaxFactions);
-        DeficitThreshold = Developer->Trading.DeficitReserveThreshold;
-        RearmThreshold = Developer->Trading.DeficitRearmThreshold;
+        DeficitThreshold = Simulation->Trading.DeficitReserveThreshold;
+        RearmThreshold = Simulation->Trading.DeficitRearmThreshold;
     }
     if (MaxFactions > 0) {
         EventScores.Reserve(MaxFactions * MaxFactions);
@@ -188,7 +189,7 @@ void FMythicWorldSimThread::Exit() {
 void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_SimTick);
 
-    if (!Settings || !FactionDB) {
+    if (!FactionDB) {
         return;
     }
 
@@ -220,9 +221,9 @@ void FMythicWorldSimThread::SimTick(TOptional<double> Due, EStep Step) {
 
     if (SettlementRegistry) {
         const double CurrentSimTime = Fabric ? Fabric->GetSimulationTime() : 0.0;
-        SettlementRegistry->TickShopSuccession(CurrentSimTime, Settings->ShopSuccessionDelaySeconds);
+        SettlementRegistry->TickShopSuccession(CurrentSimTime, Evolution.ShopSuccessionDelaySeconds);
 
-        SettlementRegistry->TickConquest(TerritoryGrid, FactionDB, Fabric, Settings->SettlementConquestThreshold);
+        SettlementRegistry->TickConquest(TerritoryGrid, FactionDB, Fabric, Evolution.SettlementConquestThreshold);
         if (Fabric && (bPendingFamine || !TradeLatches.IsEmpty())) RecordSettlementShortages();
     }
 
@@ -399,7 +400,7 @@ void FMythicWorldSimThread::TickEconomy() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_Economy);
 
     const int32 FactionCount = FactionDB->GetRegisteredCount();
-    const float RefCells = static_cast<float>(Settings->ReferenceCellCount);
+    const float RefCells = static_cast<float>(EconomyTuning.ReferenceCellCount);
     const float Epsilon = FMath::Max(UE_SMALL_NUMBER, EconomyTuning.SupplyFloor);
 
     for (int32 i = 0; i < FactionCount; ++i) {
@@ -411,7 +412,7 @@ void FMythicWorldSimThread::TickEconomy() {
         if (PlayerResourceDeltas && i < FMythicFactionId::InvalidIndex) {
             FMythicFactionId Id;
             Id.Index = static_cast<uint8>(i);
-            PlayerResourceDeltas->Apply(Id, F->Reserves, MaxReserveInjectionPerAxisPerTick, Settings->MaxReserve);
+            PlayerResourceDeltas->Apply(Id, F->Reserves, MaxReserveInjectionPerAxisPerTick, EconomyTuning.MaxReserve);
         }
 
         FMythicResourceStock NewSupply;
@@ -424,16 +425,16 @@ void FMythicWorldSimThread::TickEconomy() {
         }
 
 
-        if (F->bHasCivilianPopulation && F->Ideology.Authority > Settings->TaxAuthorityThreshold) {
-            NewSupply.Wealth += static_cast<float>(F->Population) * Settings->TaxRate;
+        if (F->bHasCivilianPopulation && F->Ideology.Authority > EconomyTuning.TaxAuthorityThreshold) {
+            NewSupply.Wealth += static_cast<float>(F->Population) * EconomyTuning.TaxRate;
         }
 
-        if (F->MilitaryStrength > Settings->ContractMilitaryThreshold &&
-            F->Population < Settings->ContractPopulationCeiling) {
-            NewSupply.Wealth += F->MilitaryStrength * Settings->TaxRate * EconomyTuning.ContractWealthMultiplier;
+        if (F->MilitaryStrength > EconomyTuning.ContractMilitaryThreshold &&
+            F->Population < EconomyTuning.ContractPopulationCeiling) {
+            NewSupply.Wealth += F->MilitaryStrength * EconomyTuning.TaxRate * EconomyTuning.ContractWealthMultiplier;
         }
 
-        const bool bIsRaider = F->Ideology.Theft > Settings->RaidIdeologyThreshold ||
+        const bool bIsRaider = F->Ideology.Theft > EconomyTuning.RaidIdeologyThreshold ||
             (!F->bCanNegotiate && F->bHasEconomy);
         if (bIsRaider) {
             float NearbyTradeVolume = 0.0f;
@@ -443,31 +444,31 @@ void FMythicWorldSimThread::TickEconomy() {
                 }
                 NearbyTradeVolume += TradeVolume[i * MaxFactions + j];
             }
-            const float RaidGain = NearbyTradeVolume * Settings->RaidFraction;
+            const float RaidGain = NearbyTradeVolume * EconomyTuning.RaidFraction;
             NewSupply.Wealth += RaidGain * EconomyTuning.RaidWealthShare;
             NewSupply.Materials += RaidGain * EconomyTuning.RaidMaterialsShare;
         }
 
         const float ArmsProducible = FMath::Min(
-            Settings->ArmsProductionRate,
-            F->Reserves.Materials / FMath::Max(Settings->MaterialsPerArm, Epsilon)
+            EconomyTuning.ArmsProductionRate,
+            F->Reserves.Materials / FMath::Max(EconomyTuning.MaterialsPerArm, Epsilon)
             );
         if (ArmsProducible > 0.0f) {
             NewSupply.Arms += ArmsProducible;
-            F->Reserves.Materials -= ArmsProducible * Settings->MaterialsPerArm;
+            F->Reserves.Materials -= ArmsProducible * EconomyTuning.MaterialsPerArm;
         }
 
         F->Supply = NewSupply;
 
         FMythicResourceStock NewDemand;
-        NewDemand.Food = static_cast<float>(F->Population) * Settings->FoodPerCapita;
-        NewDemand.Arms = F->MilitaryStrength * Settings->ArmsUpkeepRate;
-        NewDemand.Wealth = F->MilitaryStrength * Settings->WealthUpkeepRate;
+        NewDemand.Food = static_cast<float>(F->Population) * EconomyTuning.FoodPerCapita;
+        NewDemand.Arms = F->MilitaryStrength * EconomyTuning.ArmsUpkeepRate;
+        NewDemand.Wealth = F->MilitaryStrength * EconomyTuning.WealthUpkeepRate;
         F->Demand = NewDemand;
 
         F->Reserves += F->Supply;
         F->Reserves -= F->Demand;
-        F->Reserves.ClampAll(-Settings->MaxReserve, Settings->MaxReserve);
+        F->Reserves.ClampAll(-EconomyTuning.MaxReserve, EconomyTuning.MaxReserve);
 
         for (int32 r = 0; r < ResourceTypeCount; ++r) {
             const EMythicResourceType Type = static_cast<EMythicResourceType>(r);
@@ -479,7 +480,7 @@ void FMythicWorldSimThread::TickEconomy() {
         const float ArmsReserve = FMath::Max(F->Reserves.Arms, 0.0f);
         const float WealthForMil = FMath::Max(F->Reserves.Wealth, 0.0f);
         F->MilitaryStrength = FMath::Clamp(
-            (ArmsReserve * EconomyTuning.MilitaryArmsWeight + WealthForMil * EconomyTuning.MilitaryWealthWeight) / FMath::Max(Settings->MaxReserve, 1.0f),
+            (ArmsReserve * EconomyTuning.MilitaryArmsWeight + WealthForMil * EconomyTuning.MilitaryWealthWeight) / FMath::Max(EconomyTuning.MaxReserve, 1.0f),
             0.0f, 1.0f
             );
     }
@@ -518,10 +519,10 @@ void FMythicWorldSimThread::TickEconomy() {
 
             for (int32 r = 0; r < ResourceTypeCount; ++r) {
                 const EMythicResourceType Type = static_cast<EMythicResourceType>(r);
-                const float SurplusA = A->Reserves.GetResource(Type) - Settings->TradeSurplusThreshold;
-                const float DeficitB = Settings->TradeDeficitThreshold - B->Reserves.GetResource(Type);
-                const float SurplusB = B->Reserves.GetResource(Type) - Settings->TradeSurplusThreshold;
-                const float DeficitA = Settings->TradeDeficitThreshold - A->Reserves.GetResource(Type);
+                const float SurplusA = A->Reserves.GetResource(Type) - EconomyTuning.TradeSurplusThreshold;
+                const float DeficitB = EconomyTuning.TradeDeficitThreshold - B->Reserves.GetResource(Type);
+                const float SurplusB = B->Reserves.GetResource(Type) - EconomyTuning.TradeSurplusThreshold;
+                const float DeficitA = EconomyTuning.TradeDeficitThreshold - A->Reserves.GetResource(Type);
 
                 if (SurplusA > 0.0f && DeficitB > 0.0f) {
                     const float TradeAmount = FMath::Min(SurplusA, DeficitB) * EconomyTuning.TradeTransferFraction;
@@ -562,42 +563,42 @@ void FMythicWorldSimThread::TickPopulation() {
         }
 
         if (F->bHasCivilianPopulation) {
-            const int32 Capacity = F->ControlledCellCount * Settings->PopulationPerCell;
+            const int32 Capacity = F->ControlledCellCount * Demographics.PopulationPerCell;
             const float FoodSufficiency = (F->Demand.Food > 0.001f)
                 ? FMath::Clamp(F->Reserves.Food / (F->Demand.Food * 10.0f), 0.0f, 2.0f)
                 : 1.0f;
 
             const int32 CapacityGap = FMath::Max(0, Capacity - F->Population);
             const int32 Births = static_cast<int32>(
-                static_cast<float>(CapacityGap) * Settings->BaseBirthRate * FoodSufficiency
+                static_cast<float>(CapacityGap) * Demographics.BaseBirthRate * FoodSufficiency
             );
 
             const float DeathModifier = FoodSufficiency < 0.3f ? 3.0f : 1.0f;
             const int32 Deaths = static_cast<int32>(
-                static_cast<float>(F->Population) * Settings->BaseDeathRate * DeathModifier
+                static_cast<float>(F->Population) * Demographics.BaseDeathRate * DeathModifier
             );
 
             int32 Emigrants = 0;
-            if (FoodSufficiency < Settings->MigrationFoodThreshold) {
+            if (FoodSufficiency < Demographics.MigrationFoodThreshold) {
                 Emigrants = static_cast<int32>(
-                    static_cast<float>(F->Population) * Settings->MigrationRate *
-                    (1.0f - FoodSufficiency / Settings->MigrationFoodThreshold)
+                    static_cast<float>(F->Population) * Demographics.MigrationRate *
+                    (1.0f - FoodSufficiency / Demographics.MigrationFoodThreshold)
                 );
             }
 
             F->Population = FMath::Max(0, F->Population + Births - Deaths - Emigrants);
         }
         else if (!F->bHasEconomy) {
-            F->Population = ComputeCappedSpawnPopulation(F->Population, F->ControlledCellCount, Settings->SpawnRatePerCell,
-                                                         Settings->PopulationPerCell);
+            F->Population = ComputeCappedSpawnPopulation(F->Population, F->ControlledCellCount, Demographics.SpawnRatePerCell,
+                                                         Demographics.PopulationPerCell);
         }
         else {
             const float WealthAvail = FMath::Max(F->Reserves.Wealth, 0.0f);
-            const int32 Recruits = static_cast<int32>(WealthAvail * Settings->RecruitmentPerWealth);
+            const int32 Recruits = static_cast<int32>(WealthAvail * Demographics.RecruitmentPerWealth);
             F->Population += Recruits;
 
             const int32 Attrition = static_cast<int32>(
-                static_cast<float>(F->Population) * Settings->BaseDeathRate
+                static_cast<float>(F->Population) * Demographics.BaseDeathRate
             );
             F->Population = FMath::Max(0, F->Population - Attrition);
         }
@@ -613,7 +614,7 @@ void FMythicWorldSimThread::TickPopulation() {
             const float EscapeCapacity = F->Reserves.Wealth + F->Reserves.Arms;
             const int32 Survivors = FMath::Min(50, static_cast<int32>(EscapeCapacity * 0.5f));
 
-            if (Survivors >= Settings->ResistancePopulationThreshold && F->Status == EMythicFactionStatus::Active) {
+            if (Survivors >= Evolution.ResistancePopulationThreshold && F->Status == EMythicFactionStatus::Active) {
                 FMythicFactionId ResistanceId = FactionDB->CreateFactionFromConquest(DeadId, Survivors);
                 if (ResistanceId.IsValid()) {
                     UE_LOG(LogMythWorldSim, Log, TEXT("Faction '%s' destroyed, but %d survivors formed a Resistance! (New ID: %d)"),
@@ -645,8 +646,8 @@ void FMythicWorldSimThread::TickPopulation() {
             UE_LOG(LogMythWorldSim, Log, TEXT("Faction '%s' annihilated (pop=0, cells=0)"), *F->DisplayName.ToString());
         }
 
-        if (Settings && FactionDB && F->Status == EMythicFactionStatus::Resistance &&
-            F->ControlledCellCount >= Settings->RestorationCellThreshold) {
+        if (FactionDB && F->Status == EMythicFactionStatus::Resistance &&
+            F->ControlledCellCount >= Evolution.RestorationCellThreshold) {
             FMythicFactionId RestoredId;
             RestoredId.Index = static_cast<uint8>(i);
             FactionDB->RestoreResistanceToFaction(RestoredId);
@@ -724,7 +725,7 @@ void FMythicWorldSimThread::TickDiplomacy() {
         const double CurrentTime = Fabric->GetSimulationTime();
         Fabric->VisitEventsByCategory(
             EMythicEventCategory::Combat | EMythicEventCategory::Trade | EMythicEventCategory::Diplomacy,
-            CurrentTime - DiplomacyWindow, CurrentTime, Settings->DiplomacyEventScanCap,
+            CurrentTime - DiplomacyWindow, CurrentTime, Diplomacy.DiplomacyEventScanCap,
             [&](const FMythicWorldEvent &Event) {
                 const int32 First = FMath::Min(Event.PrimaryFaction.Index, Event.SecondaryFaction.Index);
                 const int32 Second = FMath::Max(Event.PrimaryFaction.Index, Event.SecondaryFaction.Index);
@@ -767,16 +768,16 @@ void FMythicWorldSimThread::TickDiplomacy() {
             const float EconDep = (TradeAB + TradeBA) * 0.5f;
 
             const float EventScore = EventScores[i * FactionCount + j];
-            const float Score = -(IdeologyDist * Settings->IdeologyWeight)
-                + (EconDep * Settings->DependencyWeight)
-                + (EventScore * Settings->EventWeight);
+            const float Score = -(IdeologyDist * Diplomacy.IdeologyWeight)
+                + (EconDep * Diplomacy.DependencyWeight)
+                + (EventScore * Diplomacy.EventWeight);
 
             const EMythicFactionRelation CurrentRel = FactionDB->GetWriteRelationship(IdA, IdB);
             const EMythicFactionRelation NewRel = MapDiplomacyScoreToRelation(
                 Score, CurrentRel,
-                Settings->AllyThreshold, Settings->FriendlyThreshold,
-                Settings->UnfriendlyThreshold, Settings->HostileThreshold,
-                Settings->HysteresisMargin);
+                Diplomacy.AllyThreshold, Diplomacy.FriendlyThreshold,
+                Diplomacy.UnfriendlyThreshold, Diplomacy.HostileThreshold,
+                Diplomacy.HysteresisMargin);
 
             if (NewRel != CurrentRel) {
                 FactionDB->SetRelationship(IdA, IdB, NewRel);
@@ -830,9 +831,9 @@ void FMythicWorldSimThread::TickIdeologyMetabolism() {
     const double CurrentTime = Fabric->GetSimulationTime();
     Ideology.Reset();
     Ideology.AddDefaulted(FactionCount);
-    Fabric->VisitEventsByCategory(MAX_uint16, CurrentTime - IdeologyWindow, CurrentTime, Settings->IdeologyEventScanCap,
+    Fabric->VisitEventsByCategory(MAX_uint16, CurrentTime - IdeologyWindow, CurrentTime, IdeologyConfig.IdeologyEventScanCap,
         [&](const FMythicWorldEvent &Event) {
-            if (Event.Significance < Settings->DriftMinSignificance || !Event.MoralVector.HasDirection()) {
+            if (Event.Significance < IdeologyConfig.DriftMinSignificance || !Event.MoralVector.HasDirection()) {
                 return true;
             }
             if (Ideology.IsValidIndex(Event.PrimaryFaction.Index)) {
@@ -857,7 +858,7 @@ void FMythicWorldSimThread::TickIdeologyMetabolism() {
                 const EMythicMoralAxis AxisEnum = static_cast<EMythicMoralAxis>(Axis);
                 const float EventMean = Totals.Sum[Axis] * InvCount;
                 const float CurrentValue = F->Ideology.GetAxis(AxisEnum);
-                F->Ideology.GetAxisMutable(AxisEnum) = DriftTowardClamped(CurrentValue, EventMean, Settings->IdeologyDriftRate);
+                F->Ideology.GetAxisMutable(AxisEnum) = DriftTowardClamped(CurrentValue, EventMean, IdeologyConfig.IdeologyDriftRate);
             }
 
             F->bIdeologyDirty = true;
@@ -882,7 +883,7 @@ void FMythicWorldSimThread::TickIdeologyMetabolism() {
                     const EMythicMoralAxis AxisEnum = static_cast<EMythicMoralAxis>(Axis);
                     const float SourceValue = F->Ideology.GetAxis(AxisEnum);
                     const float TargetValue = Other->Ideology.GetAxis(AxisEnum);
-                    Other->Ideology.GetAxisMutable(AxisEnum) = DriftTowardClamped(TargetValue, SourceValue, Settings->IdeologyBleedRate);
+                    Other->Ideology.GetAxisMutable(AxisEnum) = DriftTowardClamped(TargetValue, SourceValue, IdeologyConfig.IdeologyBleedRate);
                 }
             }
         }
@@ -900,7 +901,7 @@ void FMythicWorldSimThread::TickFactionEvolution() {
     Ideology.AddDefaulted(FactionCount);
     if (Fabric) {
         const double Now = Fabric->GetSimulationTime();
-        Fabric->VisitEventsByCategory(MAX_uint16, Now - DiplomacyWindow, Now, Settings->IdeologyEventScanCap,
+        Fabric->VisitEventsByCategory(MAX_uint16, Now - DiplomacyWindow, Now, IdeologyConfig.IdeologyEventScanCap,
             [&](const FMythicWorldEvent &Event) {
                 // The record is newest first. A schism ends the evidence window for both factions.
                 if (Event.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_SCHISM) {
@@ -936,8 +937,8 @@ void FMythicWorldSimThread::TickFactionEvolution() {
         FId.Index = static_cast<uint8>(i);
 
         if (!F->bControlsTerritory &&
-            F->ControlledCellCount >= Settings->TerritorialCellThreshold &&
-            F->Population >= Settings->MinTerritorialPopulation &&
+            F->ControlledCellCount >= Evolution.TerritorialCellThreshold &&
+            F->Population >= Evolution.MinTerritorialPopulation &&
             F->bCanNegotiate) {
             F->bControlsTerritory = true;
             F->bHasCivilianPopulation = true;
@@ -957,7 +958,7 @@ void FMythicWorldSimThread::TickFactionEvolution() {
         }
 
         if (F->bControlsTerritory && F->bHasHeldTerritory &&
-            F->ControlledCellCount <= Settings->DevolveCellThreshold &&
+            F->ControlledCellCount <= Evolution.DevolveCellThreshold &&
             F->MilitaryStrength < 0.1f) {
             F->bControlsTerritory = false;
 
@@ -976,12 +977,12 @@ void FMythicWorldSimThread::TickFactionEvolution() {
 
 
         if (!CanSplinterRegister(FactionDB->GetRegisteredCount(), FactionDB->GetMaxFactions())
-            || F->Population / 2 < FMath::Max(1, Settings->MinSchismPopulation)) {
+            || F->Population / 2 < FMath::Max(1, Evolution.MinSchismPopulation)) {
             continue;
         }
         TArray<FMythicCellCoord> DetachedRegion;
         if (TerritoryGrid) {
-            TerritoryGrid->FindDetachedRegion(FId, F->ControlledCellCount, Settings->MinSchismSize / 2, DetachedRegion);
+            TerritoryGrid->FindDetachedRegion(FId, F->ControlledCellCount, Evolution.MinSchismSize / 2, DetachedRegion);
         }
 
         float InternalDivergence = 0.0f;
@@ -995,8 +996,8 @@ void FMythicWorldSimThread::TickFactionEvolution() {
             InternalDivergence = FMath::Sqrt(InternalDivergence);
         }
 
-        if (ShouldFactionSchism(InternalDivergence, Settings->SchismIdeologyThreshold, !DetachedRegion.IsEmpty(),
-                                F->Population, Settings->MinSchismPopulation)) {
+        if (ShouldFactionSchism(InternalDivergence, Evolution.SchismIdeologyThreshold, !DetachedRegion.IsEmpty(),
+                                F->Population, Evolution.MinSchismPopulation)) {
             FMythicFactionData NewFaction;
 
             const int32 NewIndex = FactionDB->GetRegisteredCount();
@@ -1011,8 +1012,8 @@ void FMythicWorldSimThread::TickFactionEvolution() {
             for (int32 Axis = 0; Axis < MoralAxisCount; ++Axis) {
                 const EMythicMoralAxis AxisEnum = static_cast<EMythicMoralAxis>(Axis);
                 const float Mutation = MutationStream.FRandRange(
-                    -Settings->SchismIdeologyMutation,
-                    Settings->SchismIdeologyMutation
+                    -Evolution.SchismIdeologyMutation,
+                    Evolution.SchismIdeologyMutation
                     );
                 NewFaction.Ideology.GetAxisMutable(AxisEnum) = FMath::Clamp(
                     F->Ideology.GetAxis(AxisEnum) + Mutation, -1.0f, 1.0f
@@ -1138,7 +1139,7 @@ void FMythicWorldSimThread::TickFactionEvolution() {
         if (BestAbsorber >= 0) {
             FMythicFactionData *Absorber = FactionDB->GetFactionMutableByIndex(BestAbsorber);
             const int32 Refugees = static_cast<int32>(
-                static_cast<float>(Dead->LastAlivePopulation) * Settings->AbsorptionFraction
+                static_cast<float>(Dead->LastAlivePopulation) * Evolution.AbsorptionFraction
             );
             Absorber->Population += Refugees;
 
@@ -1174,7 +1175,7 @@ void FMythicWorldSimThread::TickCrystallization() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_Crystallization);
 
 
-    if (!FactionDB || !Settings || !Fabric) {
+    if (!FactionDB || !Fabric) {
         return;
     }
 
@@ -1251,7 +1252,7 @@ void FMythicWorldSimThread::TickCrystallization() {
 
 bool FMythicWorldSimThread::TickHistoryAppend() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_HistoryAppend);
-    if (!Fabric || !FactionDB || !Settings) return false;
+    if (!Fabric || !FactionDB) return false;
 
     bool bPendingFamine = false;
     const int32 FactionCount = FactionDB->GetRegisteredCount();

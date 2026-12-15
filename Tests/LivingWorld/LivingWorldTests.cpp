@@ -1,8 +1,10 @@
 
 #include "Settings/MythicClockSettings.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -16,7 +18,6 @@
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
 #include "World/LivingWorld/Simulation/SchemeTypes.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/MythicCellSpatialIndex.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -104,12 +105,6 @@ namespace LivingWorldTestHelpers {
         Settings->WorldOrigin = FVector2D::ZeroVector;
         Settings->InfluenceBleedRate = 0.1f;
         Settings->MinControlThreshold = 0.1f;
-        return Settings;
-    }
-
-    UMythicLivingWorldSettings *CreateLivingWorldSettings() {
-        auto *Settings = NewObject<UMythicLivingWorldSettings>();
-        Settings->FabricCapacity = 64;
         return Settings;
     }
 
@@ -1866,8 +1861,8 @@ bool FMythicRoleFromContextTest::RunTest(const FString &Parameters) {
     }
 
     {
-        auto* Settings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
-        const auto Catalog = LoadRoles(Settings ? Settings->FactionSettings.LoadSynchronous() : nullptr, EAudit::References);
+        const auto *FactionSettings = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
+        const auto Catalog = LoadRoles(FactionSettings, EAudit::References);
         if (!TestTrue(TEXT("Shipped role keys resolve"), Catalog.Errors.IsEmpty() && !Catalog.Rows.IsEmpty())) return false;
         FRoleBatch Draw;
 
@@ -2506,24 +2501,22 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicSchedulePhaseStaggerTest::RunTest(const FString &Parameters) {
     using P = UMythicScheduleTransitionProcessor;
 
-    TestTrue(TEXT("null settings → Rest"), P::GetPhaseForHour(10.0f, nullptr) == EMythicSchedulePhase::Rest);
+    FMythicNpcScheduleConfig Schedule;
+    Schedule.ScheduleDayStartHour = 6.0f;
+    Schedule.ScheduleWorkStartHour = 8.0f;
+    Schedule.ScheduleWorkEndHour = 14.0f;
+    Schedule.ScheduleSocialStartHour = 15.0f;
+    Schedule.ScheduleSocialEndHour = 18.0f;
+    Schedule.ScheduleDayEndHour = 19.0f;
 
-    UMythicLivingWorldSettings *Settings = NewObject<UMythicLivingWorldSettings>();
-    Settings->ScheduleDayStartHour = 6.0f;
-    Settings->ScheduleWorkStartHour = 8.0f;
-    Settings->ScheduleWorkEndHour = 14.0f;
-    Settings->ScheduleSocialStartHour = 15.0f;
-    Settings->ScheduleSocialEndHour = 18.0f;
-    Settings->ScheduleDayEndHour = 19.0f;
-
-    TestTrue(TEXT("hour 3 (pre-dawn) → Rest"), P::GetPhaseForHour(3.0f, Settings) == EMythicSchedulePhase::Rest);
-    TestTrue(TEXT("hour 7 (dawn commute) → Travel"), P::GetPhaseForHour(7.0f, Settings) == EMythicSchedulePhase::Travel);
-    TestTrue(TEXT("hour 8 (work start, inclusive) → Work"), P::GetPhaseForHour(8.0f, Settings) == EMythicSchedulePhase::Work);
-    TestTrue(TEXT("hour 10 → Work"), P::GetPhaseForHour(10.0f, Settings) == EMythicSchedulePhase::Work);
-    TestTrue(TEXT("hour 14.5 (work→social) → Travel"), P::GetPhaseForHour(14.5f, Settings) == EMythicSchedulePhase::Travel);
-    TestTrue(TEXT("hour 16 → Social"), P::GetPhaseForHour(16.0f, Settings) == EMythicSchedulePhase::Social);
-    TestTrue(TEXT("hour 18.5 (social→home) → Travel"), P::GetPhaseForHour(18.5f, Settings) == EMythicSchedulePhase::Travel);
-    TestTrue(TEXT("hour 22 (night) → Rest"), P::GetPhaseForHour(22.0f, Settings) == EMythicSchedulePhase::Rest);
+    TestTrue(TEXT("hour 3 (pre-dawn) → Rest"), P::GetPhaseForHour(3.0f, Schedule) == EMythicSchedulePhase::Rest);
+    TestTrue(TEXT("hour 7 (dawn commute) → Travel"), P::GetPhaseForHour(7.0f, Schedule) == EMythicSchedulePhase::Travel);
+    TestTrue(TEXT("hour 8 (work start, inclusive) → Work"), P::GetPhaseForHour(8.0f, Schedule) == EMythicSchedulePhase::Work);
+    TestTrue(TEXT("hour 10 → Work"), P::GetPhaseForHour(10.0f, Schedule) == EMythicSchedulePhase::Work);
+    TestTrue(TEXT("hour 14.5 (work→social) → Travel"), P::GetPhaseForHour(14.5f, Schedule) == EMythicSchedulePhase::Travel);
+    TestTrue(TEXT("hour 16 → Social"), P::GetPhaseForHour(16.0f, Schedule) == EMythicSchedulePhase::Social);
+    TestTrue(TEXT("hour 18.5 (social→home) → Travel"), P::GetPhaseForHour(18.5f, Schedule) == EMythicSchedulePhase::Travel);
+    TestTrue(TEXT("hour 22 (night) → Rest"), P::GetPhaseForHour(22.0f, Schedule) == EMythicSchedulePhase::Rest);
 
     TestEqual(TEXT("stagger 0 → unchanged"), P::ComputeStaggeredHour(12.0f, 12345u, 0.0f), 12.0f);
     TestEqual(TEXT("deterministic per NameHash"),
@@ -2900,8 +2893,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FLivingWorldFactionPublicationTest::RunTest(const FString &) {
-    const auto *World = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
-    const auto *Settings = World ? World->FactionSettings.LoadSynchronous() : nullptr;
+    const auto *Settings = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
     if (!TestNotNull(TEXT("LivingWorld has a faction database"), Settings)) {
         return false;
     }
@@ -3264,14 +3256,12 @@ bool FLivingWorldSimEconomyTest::RunTest(const FString &Parameters) {
     auto *Grid = NewObject<UMythicTerritoryGrid>();
     Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
 
-    auto *Settings = LivingWorldTestHelpers::CreateLivingWorldSettings();
-
     FMythicFactionData InitialData0;
     DB->GetFaction(LivingWorldTestHelpers::MakeFactionId(0), InitialData0);
     const float InitialReservesFood = InitialData0.Reserves.Food;
 
     FMythicWorldSimThread SimThread;
-    SimThread.Setup(Fabric, DB, Grid, nullptr, Settings, 1.0f);
+    SimThread.Setup(Fabric, DB, Grid, nullptr, 1.0f);
 
     SimThread.SimTick();
 
@@ -3307,10 +3297,8 @@ bool FLivingWorldSimPopulationTest::RunTest(const FString &Parameters) {
     auto *Grid = NewObject<UMythicTerritoryGrid>();
     Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
 
-    auto *Settings = LivingWorldTestHelpers::CreateLivingWorldSettings();
-
     FMythicWorldSimThread SimThread;
-    SimThread.Setup(Fabric, DB, Grid, nullptr, Settings, 1.0f);
+    SimThread.Setup(Fabric, DB, Grid, nullptr, 1.0f);
 
     SimThread.TickEconomy();
     SimThread.TickPopulation();
@@ -3355,10 +3343,8 @@ bool FLivingWorldSimDiplomacyTest::RunTest(const FString &Parameters) {
     auto *Grid = NewObject<UMythicTerritoryGrid>();
     Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
 
-    auto *Settings = LivingWorldTestHelpers::CreateLivingWorldSettings();
-
     FMythicWorldSimThread SimThread;
-    SimThread.Setup(Fabric, DB, Grid, nullptr, Settings, 1.0f);
+    SimThread.Setup(Fabric, DB, Grid, nullptr, 1.0f);
 
     for (int32 i = 0; i < 20; ++i) {
         SimThread.TickDiplomacy();
@@ -3401,13 +3387,15 @@ bool FMythicFactionEvolutionEvidenceTest::RunTest(const FString &Parameters) {
     GridSettings->InfluenceBleedRate = 0.f;
     auto* Grid = NewObject<UMythicTerritoryGrid>();
     Grid->Initialize(GridSettings);
-    auto* Settings = LivingWorldTestHelpers::CreateLivingWorldSettings();
-    Settings->MinSchismSize = 4;
-    Settings->MinSchismPopulation = 10;
-    Settings->SchismIdeologyThreshold = .2f;
-    Settings->DevolveCellThreshold = 1;
+    auto* WorldSim = GetMutableDefault<UMythicWorldSimulationSettings>();
+    const FMythicWorldSimEvolutionConfig SavedEvolution = WorldSim->Evolution;
+    ON_SCOPE_EXIT { WorldSim->Evolution = SavedEvolution; };
+    WorldSim->Evolution.MinSchismSize = 4;
+    WorldSim->Evolution.MinSchismPopulation = 10;
+    WorldSim->Evolution.SchismIdeologyThreshold = .2f;
+    WorldSim->Evolution.DevolveCellThreshold = 1;
     FMythicWorldSimThread Sim;
-    Sim.Setup(Fabric, DB, Grid, nullptr, Settings, 1.f);
+    Sim.Setup(Fabric, DB, Grid, nullptr, 1.f);
     auto Tick = [&] {
         Sim.TickTerritoryPropagation();
         Sim.TickFactionEvolution();
@@ -3853,13 +3841,13 @@ namespace SchemeTestHelpers {
         return Settings;
     }
 
-    UMythicLivingWorldSettings *CreateSchemeTestLivingWorldSettings() {
-        auto *Settings = LivingWorldTestHelpers::CreateLivingWorldSettings();
-        Settings->SchemeGenerationTickInterval = 1;
-        Settings->SchemeBaseProbability = 1.0f;
-        Settings->MaxSchemesPerFaction = 5;
-        Settings->MaxTotalSchemes = 50;
-        return Settings;
+    FMythicWorldSimSchemeConfig CreateSchemeTestConfig() {
+        FMythicWorldSimSchemeConfig Schemes;
+        Schemes.SchemeGenerationTickInterval = 1;
+        Schemes.SchemeBaseProbability = 1.0f;
+        Schemes.MaxSchemesPerFaction = 5;
+        Schemes.MaxTotalSchemes = 50;
+        return Schemes;
     }
 }
 
@@ -3879,7 +3867,7 @@ bool FLivingWorldSchemeEngineInitTest::RunTest(const FString &Parameters) {
     auto *Grid = NewObject<UMythicTerritoryGrid>();
     Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
 
-    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestLivingWorldSettings());
+    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
 
     TestEqual(TEXT("No active schemes after init"), Engine->GetActiveSchemeCount(), 0);
     TestEqual(TEXT("GetActiveSchemes returns empty"), Engine->GetActiveSchemes().Num(), 0);
@@ -3910,7 +3898,7 @@ bool FLivingWorldSchemeEngineGenerateTest::RunTest(const FString &Parameters) {
     auto *Grid = NewObject<UMythicTerritoryGrid>();
     Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
 
-    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestLivingWorldSettings());
+    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
 
     Engine->TickSchemes(0.0f, 0);
 
@@ -3928,7 +3916,7 @@ bool FLivingWorldSchemeEngineGenerateTest::RunTest(const FString &Parameters) {
         TArray<uint8> Bytes;
         FMemoryWriter Writer(Bytes);
         Engine->Serialize(Writer);
-        Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestLivingWorldSettings());
+        Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
         TestEqual(TEXT("the reader retains its generation until it asks again"), Schemes.Num(), Count);
         TestTrue(TEXT("an empty generation clears the prior view"), Engine->GetActiveSchemes().IsEmpty());
         FMemoryReader Reader(Bytes);
@@ -3972,7 +3960,7 @@ bool FLivingWorldSchemeEngineProgressTest::RunTest(const FString &Parameters) {
     auto *Grid = NewObject<UMythicTerritoryGrid>();
     Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
 
-    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestLivingWorldSettings());
+    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
 
     Engine->TickSchemes(1.0f, 0);
     TArray<FMythicScheme> Before = Engine->GetActiveSchemes();
@@ -4015,7 +4003,7 @@ bool FLivingWorldSchemeEngineCompletionTest::RunTest(const FString &Parameters) 
     auto *Grid = NewObject<UMythicTerritoryGrid>();
     Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
 
-    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestLivingWorldSettings());
+    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
 
     Engine->TickSchemes(1.0f, 0);
 
@@ -4051,7 +4039,7 @@ bool FLivingWorldSchemeEngineByFactionTest::RunTest(const FString &Parameters) {
     auto *Grid = NewObject<UMythicTerritoryGrid>();
     Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
 
-    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestLivingWorldSettings());
+    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
     Engine->TickSchemes(1.0f, 0);
 
     TArray<FMythicScheme> Faction0 = Engine->GetSchemesByFaction(LivingWorldTestHelpers::MakeFactionId(0));
@@ -4086,9 +4074,9 @@ bool FLivingWorldSchemeEngineMaxPerFactionTest::RunTest(const FString &Parameter
     auto *Grid = NewObject<UMythicTerritoryGrid>();
     Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
 
-    auto *Settings = SchemeTestHelpers::CreateSchemeTestLivingWorldSettings();
-    Settings->MaxSchemesPerFaction = 3;
-    Engine->Initialize(FactionDB, Fabric, Grid, Settings);
+    FMythicWorldSimSchemeConfig Schemes = SchemeTestHelpers::CreateSchemeTestConfig();
+    Schemes.MaxSchemesPerFaction = 3;
+    Engine->Initialize(FactionDB, Fabric, Grid, Schemes);
 
     for (uint32 i = 0; i < 50; ++i) {
         Engine->TickSchemes(0.001f, i);
@@ -4096,7 +4084,7 @@ bool FLivingWorldSchemeEngineMaxPerFactionTest::RunTest(const FString &Parameter
 
     TArray<FMythicScheme> Faction0 = Engine->GetSchemesByFaction(LivingWorldTestHelpers::MakeFactionId(0));
     TestTrue(TEXT("Per-faction cap should be respected"),
-             Faction0.Num() <= Settings->MaxSchemesPerFaction);
+             Faction0.Num() <= Schemes.MaxSchemesPerFaction);
 
     return true;
 }
@@ -4127,7 +4115,7 @@ bool FLivingWorldSchemeEngineSkipsDeadTargetTest::RunTest(const FString &Paramet
     auto *Grid = NewObject<UMythicTerritoryGrid>();
     Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
 
-    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestLivingWorldSettings());
+    Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
 
     Engine->TickSchemes(1.0f, 0);
 

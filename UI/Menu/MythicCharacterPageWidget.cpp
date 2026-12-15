@@ -25,7 +25,7 @@
 #include "Mythic/Mythic.h"
 #include "Progression/MythicAchievementSet.h"
 #include "Progression/MythicUnlockRuleSet.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
 #include "CommonButtonBase.h"
@@ -2877,7 +2877,7 @@ void UMythicCharacterPageWidget::SetSocketTip(const FMythicRuneSocket &Socket, c
 }
 
 FText UMythicCharacterPageWidget::SealedSocketLine(int32 SlotIndex, FText &OutDeedName) const {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicValuesSettings *Settings = GetDefault<UMythicValuesSettings>();
     const UMythicUnlockRuleSet *Rules = Settings ? Settings->DefaultUnlockRuleSet.LoadSynchronous() : nullptr;
     const UMythicAchievementSet *Deeds = Settings ? Settings->DefaultAchievementSet.LoadSynchronous() : nullptr;
     return UMythicRuneDescriber::DescribeSealedSocket(SlotIndex, Rules, Deeds, OutDeedName);

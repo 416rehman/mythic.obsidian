@@ -22,7 +22,6 @@
 #include "MassCommandBuffer.h"
 #include "MassExecutionContext.h"
 #include "ProfilingDebugging/CountersTrace.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -135,22 +134,21 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         return;
     }
 
-    const UMythicLivingWorldSettings* Settings = LivingWorld->GetSettings();
     const UMythicTerritoryGrid* Grid = LivingWorld->GetTerritoryGrid();
     const UMythicPersistentNPCRegistry* Registry = LivingWorld->GetPersistentNPCRegistry();
-    if (!Settings || !Grid || !Registry) {
+    if (!Grid || !Registry) {
         return;
     }
 
+    const auto& PopulationPolicy = UMythicPopulationSettings::Get();
     if (!bClassesResolved) {
         bClassesResolved = true;
-        HumanoidClass = Settings->EmbodiedNPCClass.LoadSynchronous();
+        HumanoidClass = PopulationPolicy.EmbodiedNPCClass.LoadSynchronous();
     }
 
     const UMythicPartySubsystem* Party = World->GetSubsystem<UMythicPartySubsystem>();
     const auto& Observers = FMythicMassViewers::Read(*World);
 
-    const auto& PopulationPolicy = UMythicPopulationSettings::Get();
     const double Now = UMythicClockSubsystem::Now(*World);
     auto* HumanoidInterest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
 #if WITH_GAMEPLAY_DEBUGGER
@@ -192,8 +190,8 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             Despawns.Add({Chunk.GetEntity(Index), bDead});
         }
     });
-    int32 RemainingPeople = Settings->MaxDespawnsPerTick;
-    int32 RemainingCreatures = Settings->MaxCreatureSpawnsPerTick;
+    int32 RemainingPeople = PopulationPolicy.Spawner.MaxDespawnsPerTick;
+    int32 RemainingCreatures = PopulationPolicy.Ecology.MaxCreatureSpawnsPerTick;
     for (const auto [Entity, bDead] : Despawns) {
         AMythicNPCCharacter* Actor = LivingWorld->FindEmbodiedActor(Entity);
         auto* Retirement = EntityManager.GetFragmentDataPtr<FMythicEncounterRetirementFragment>(Entity);
@@ -203,10 +201,10 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             if (bDead && Release && Release->NextObserverCheck > Now) continue;
             if (!bDead && Release && !Retirement) {
                 const auto& Sig = EntityManager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
-                const bool bNear = Settings->bProximityForcesEmbodiment &&
+                const bool bNear = PopulationPolicy.Significance.bProximityForcesEmbodiment &&
                     Observers.NearestSquared(Actor->GetActorLocation(), PopulationPolicy.BodyRetentionMarginCells * Grid->GetCellSize()) < TNumericLimits<double>::Max();
                 const bool bDemand = bNear || !UMythicSignificanceProcessor::QualifiesForDemotion(
-                    Sig.Score, Settings->DemotionThreshold, Settings->SignificanceHysteresisMargin)
+                    Sig.Score, PopulationPolicy.Significance.DemotionThreshold, PopulationPolicy.Significance.SignificanceHysteresisMargin)
                     || UMythicSignificanceProcessor::HasActiveBodyUse(Actor)
                     || (Party && Party->IsCompanionEntity(Entity));
                 const auto Action = Release->Evaluate(Now, bDemand);

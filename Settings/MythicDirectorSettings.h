@@ -8,8 +8,12 @@
 #include "World/LivingWorld/Bounty/MythicBountyRules.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureRules.h"
+#include "World/Hunting/MythicSpoorRules.h"
 #include "Settings/MythicClockSettings.h"
 #include "MythicDirectorSettings.generated.h"
+
+class UMythicEncounterTemplateDatabase;
+class UObjectiveDefinition;
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Director"))
 class MYTHIC_API UMythicDirectorSettings : public UDeveloperSettings {
@@ -83,4 +87,20 @@ public:
     /** Hunt availability and kill pressure. Raise pressure per kill to close local offers faster or lower it for longer hunting seasons. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")
     FMythicApexHuntConfig ApexHunts;
+
+    /** Spoor trail lifetime, rain washout multiplier, staleness floor, node stride, heading jitter, and per-region node caps used by apex hunts. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")
+    FMythicSpoorConfig Spoor;
+
+    /** Maximum concurrent world encounters overseen by EncounterDirector at once, 1 to 20. Raise for denser world crises or lower to cap concurrent scripted beats. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters", meta = (ClampMin = "1", ClampMax = "20"))
+    int32 MaxActiveEncounters = 10;
+
+    /** Authored encounter template database consulted by EncounterDirector on evaluation beats. Unset leaves only built-in code encounter definitions active. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters")
+    TSoftObjectPtr<UMythicEncounterTemplateDatabase> EncounterTemplateDatabase;
+
+    /** Optional quest objective offered when a player clears an encounter. Clear to disable post-encounter objective prompts. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters")
+    TSoftObjectPtr<UObjectiveDefinition> EncounterClearObjective;
 };

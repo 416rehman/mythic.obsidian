@@ -47,7 +47,17 @@ class MYTHIC_API UMythicWorldRecordSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    static const UMythicWorldRecordSettings &Get() { return *GetDefault<UMythicWorldRecordSettings>(); }
+
     virtual FName GetCategoryName() const override { return FName("Game"); }
+
+    /** Capacity of the lock-free causal fabric ring buffer storing recent world events, from 256 to 65536 entries. Raise to preserve longer event histories or lower to trim memory. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Causal Fabric", meta = (ClampMin = "256", ClampMax = "65536"))
+    int32 FabricCapacity = 4096;
+
+    /** Maps LivingWorld.Action.* hierarchies to player Stat.Deed.* counters in UMythicActionEventSubsystem, matched deepest-first. Clear or adjust rows to change which deeds track actions. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Deeds", meta = (ForceInlineRow))
+    TMap<FGameplayTag, FGameplayTag> ActionDeedCounters;
 
     /** Sight range for unlisted incidents in centimetres, zero or greater. Raise to let more bystanders report incidents or lower to limit recognition. */
     UPROPERTY(Config, EditAnywhere, Category = "Witnesses", meta = (ClampMin = "0", Units = "cm"))

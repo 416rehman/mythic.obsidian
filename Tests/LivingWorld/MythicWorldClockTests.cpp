@@ -36,7 +36,9 @@
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicDecisionSettings.h"
+#include "Settings/MythicKnowledgeSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "Settings/MythicWorldRecordSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Components/SplineComponent.h"
@@ -50,7 +52,6 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
@@ -68,7 +69,6 @@ struct FMythicWorldClockFixture {
     UMythicCausalFabric *Fabric = nullptr;
     UMythicClockSubsystem *Clock = nullptr;
     UMythicFactionDatabase *Factions = nullptr;
-    const UMythicLivingWorldSettings *Settings = nullptr;
     const UMythicClockSettings *Time = GetDefault<UMythicClockSettings>();
     FMythicFactionId Origin;
     FMythicFactionId Target;
@@ -87,10 +87,9 @@ struct FMythicWorldClockFixture {
         Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
         Clock = World->GetSubsystem<UMythicClockSubsystem>();
         if (!Test.TestTrue(TEXT("the shipped world has a running simulation and Clock"),
-                           Clock && Living && Living->IsSystemActive() && Living->GetSettings())) {
+                           Clock && Living && Living->IsSystemActive())) {
             return false;
         }
-        Settings = Living->GetSettings();
         Fabric = Living->GetCausalFabric();
         Factions = Living->GetFactionDatabase();
         TArray<FMythicFactionId> Negotiators;
@@ -373,7 +372,9 @@ bool FMythicOneDayBand::RunTest(const FString &) {
     Witness->CallInitialize(Server.World, Manager.AsShared());
     Schedule->CallInitialize(Server.World, Manager.AsShared());
     const auto Midnight = FTimespan::FromDays(Server.Clock->GetTimespan().GetDays() + 1);
-    const float Weather = Server.Living->GetWeatherView().GetWeather().bImpairsPerception ? Server.Settings->WeatherPerceptionMultiplier : 1.f;
+    const auto &Perception = UMythicKnowledgeSettings::Get().Perception;
+    const auto &ScheduleConfig = UMythicDecisionSettings::Get().Schedule;
+    const float Weather = Server.Living->GetWeatherView().GetWeather().bImpairsPerception ? Perception.WeatherPerceptionMultiplier : 1.f;
 
     const auto Observe = [&](float Hour, EDayTime Expected) {
         Server.Clock->SetTimespan(Midnight + FTimespan::FromHours(Hour));
@@ -394,16 +395,16 @@ bool FMythicOneDayBand::RunTest(const FString &) {
         Run(*Schedule);
         const auto Phase = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Resident).Phase;
         const float Staggered = UMythicScheduleTransitionProcessor::ComputeStaggeredHour(
-            Hour, Guard.NameSeed, Server.Settings->ScheduleStaggerHours);
+            Hour, Guard.NameSeed, ScheduleConfig.ScheduleStaggerHours);
         const auto Activity = AMythicAIController::MakeActivityContext(*Server.Clock, Guard.RoleTag,
                                                                        Grid->GetBiomeAtCell(Guard.Cell), Phase);
         const bool bDay = Expected != EDayTime::Night;
         TestEqual(TEXT("Clock resolves the requested day band"), Server.Clock->GetDayPhase(), Expected);
         TestEqual(TEXT("the controller uses the shared band for activity selection"), Activity.bIsDay, bDay);
         TestEqual(TEXT("the guard keeps the authored personal schedule offset"), Activity.Phase,
-                  UMythicScheduleTransitionProcessor::GetPhaseForHour(Staggered, Server.Settings));
+                  UMythicScheduleTransitionProcessor::GetPhaseForHour(Staggered, ScheduleConfig));
         TestTrue(TEXT("witness perception applies the night penalty only at night"), FMath::IsNearlyEqual(
-            Actions->GetPerceptionMultiplier(), Weather * (bDay ? 1.f : Server.Settings->NightPerceptionMultiplier)));
+            Actions->GetPerceptionMultiplier(), Weather * (bDay ? 1.f : Perception.NightPerceptionMultiplier)));
         return true;
     };
     return Observe(0.f, Night) && Observe(6.5f, Morning) && Observe(Server.Time->NightHour, Night);
@@ -431,7 +432,8 @@ bool FMythicClockDeedReachesIdeologyTest::RunTest(const FString &Parameters) {
     Attack.VictimFactionOverride = Server.Target;
     Attack.CategoryFlags = EMythicEventCategory::Combat;
     // A single attack can move the score without crossing an authored diplomatic band.
-    for (int32 Index = 0; Index < Server.Settings->DiplomacyEventScanCap; ++Index) {
+    const int32 EventScanCap = UMythicRelationsAndLawSettings::Get().Diplomacy.DiplomacyEventScanCap;
+    for (int32 Index = 0; Index < EventScanCap; ++Index) {
         Attack.IncidentId = FGuid::NewGuid();
         Actions->SubmitAction(Attack);
     }
@@ -439,9 +441,9 @@ bool FMythicClockDeedReachesIdeologyTest::RunTest(const FString &Parameters) {
     Server.Step();
     TArray<FMythicWorldEvent> Deeds;
     const double Time = Server.Clock->GetWorldTime();
-    Server.Fabric->QueryEventsByTag(Attack.ActionTag, Time, Time, Server.Settings->DiplomacyEventScanCap, Deeds);
+    Server.Fabric->QueryEventsByTag(Attack.ActionTag, Time, Time, EventScanCap, Deeds);
     if (!TestTrue(TEXT("the intake stamps the distinct incidents and resolves their moral vector"),
-                  Deeds.Num() == Server.Settings->DiplomacyEventScanCap && !Deeds.IsEmpty()
+                  Deeds.Num() == EventScanCap && !Deeds.IsEmpty()
                       && Deeds[0].IncidentId == Attack.IncidentId && Deeds[0].MoralVector.HasDirection())) {
         return false;
     }
@@ -514,7 +516,7 @@ bool FMythicClockSimEventReachesBeliefTest::RunTest(const FString &Parameters) {
     Read.Cell = Identity.Cell;
     const double Now = Server.Clock->GetWorldTime();
     Server.Fabric->ReadCellsSince(MakeArrayView(&Read, 1), Now - Server.Time->BeliefWindowSeconds,
-        Now, Server.Settings->MaxFabricQueriesPerThink);
+        Now, UMythicKnowledgeSettings::Get().BeliefMemory.MaxFabricQueriesPerThink);
     float Hunger, Thirst;
     if (!Server.Living->ReadNpcNeeds(Resident, Identity.EntityId, Hunger, Thirst)) return false;
     Brain->UpdateBeliefs(Now, Read, Hunger);
@@ -562,7 +564,7 @@ bool FMythicClockShopSuccessionWaitsTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("the first merchant claims the shop"), Registry->ClaimVacantShop(*Id, OwnerId, TAG_NPC_ROLE_MERCHANT), Shop);
     Server.Clock->Restore(Server.Time->DayLengthSeconds);
     const double Death = Server.Clock->GetWorldTime();
-    const double Delay = Server.Settings->ShopSuccessionDelaySeconds;
+    const double Delay = UMythicWorldSimulationSettings::Get().Evolution.ShopSuccessionDelaySeconds;
     if (!TestTrue(TEXT("the authority accepts the merchant's death"), FMythicDeathRecord(
             OwnerId, Server.Origin, TAG_NPC_ROLE_MERCHANT, {}).Publish(*Server.Living))) {
         return false;
@@ -969,7 +971,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockFamine, "Mythic.Clock.SettlementFam
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicClockFamine::RunTest(const FString &) {
-    TGuardValue<bool> NoTrading(GetMutableDefault<UMythicDeveloperSettings>()->bEnableTrading, false);
+    TGuardValue<bool> NoTrading(GetMutableDefault<UMythicWorldSimulationSettings>()->bEnableTrading, false);
     FMythicWorldClockFixture Server;
     if (!Server.Open(*this)) return false;
 
@@ -980,7 +982,7 @@ bool FMythicClockFamine::RunTest(const FString &) {
     const auto &Policies = GetDefault<UMythicWorldRecordSettings>()->GetRules();
     const auto *Policy = Policies->Find(TAG_LIVINGWORLD_EVENT_FACTION_FAMINE);
     const float Threshold = GetDefault<UMythicWorldSimulationSettings>()->FamineFoodThreshold;
-    const float Maximum = Server.Settings->MaxReserve;
+    const float Maximum = GetDefault<UMythicWorldSimulationSettings>()->Economy.MaxReserve;
     if (!TestTrue(TEXT("the configured shortage can occur and inform witnesses"),
         Cell != FMythicCellCoord() && Threshold > -Maximum && Threshold <= 0.f && Policy && Policy->Significance > 0.f)) return false;
     auto &Worker = Server.Worker();
@@ -1014,8 +1016,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockTradeDeficits, "Mythic.Clock.TradeD
 
 bool FMythicClockTradeDeficits::RunTest(const FString &) {
     // Trading is optional. Exercise its enabled path with the same authored limits used by a real world.
-    auto *Developer = GetMutableDefault<UMythicDeveloperSettings>();
-    TGuardValue<bool> TradingEnabled(Developer->bEnableTrading, true);
+    auto *WorldSim = GetMutableDefault<UMythicWorldSimulationSettings>();
+    TGuardValue<bool> TradingEnabled(WorldSim->bEnableTrading, true);
     FMythicWorldClockFixture Server;
     if (!Server.Open(*this)) return false;
     if (!TestNotNull(TEXT("the authority ledger exists"), Server.World->GetSubsystem<UMythicTradeLedgerSubsystem>())) return false;
@@ -1029,12 +1031,12 @@ bool FMythicClockTradeDeficits::RunTest(const FString &) {
     const auto *Row = Server.Time->SimulationCadence();
     if (!TestNotNull(TEXT("simulation cadence"), Row)) return false;
     const int32 Steps = Row->BudgetFor(Server.World->GetNetMode());
-    const auto &Trade = Developer->Trading;
+    const auto &Trade = WorldSim->Trading;
     const float Share = Trade.MaxReserveInjectionPerAxisPerTick;
     const float Shortage = Trade.DeficitReserveThreshold - Share - Share;
     const float Delivery = Steps * Share;
     if (!TestTrue(TEXT("one full grant can repay and rearm the shortage"),
-            Shortage >= -Server.Settings->MaxReserve && Shortage + Delivery > Trade.DeficitRearmThreshold)) return false;
+            Shortage >= -WorldSim->Economy.MaxReserve && Shortage + Delivery > Trade.DeficitRearmThreshold)) return false;
 
     const auto &Rules = GetDefault<UMythicWorldRecordSettings>()->GetRules();
     const auto Check = [&](FGameplayTag Tag, double First, double Last) {

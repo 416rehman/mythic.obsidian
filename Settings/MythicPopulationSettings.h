@@ -3,10 +3,16 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/DeveloperSettings.h"
+#include "GameplayTagContainer.h"
+#include "UObject/SoftObjectPtr.h"
 #include "MythicPopulationSettings.generated.h"
 
+class AMythicMount;
+class AMythicNPCCharacter;
 class UAnimSequenceTransformProviderData;
+class UDataTable;
 class UMaterialInterface;
+class UMythicGroupTemplateDatabase;
 class USkeletalMesh;
 
 USTRUCT(BlueprintType)
@@ -297,6 +303,244 @@ struct MYTHIC_API FMythicMassRowEventTuning {
     }
 };
 
+/** Significance scoring weights, hysteresis, and tier promotion bounds for Mass NPC admission and embodiment. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicNpcSignificanceConfig {
+    GENERATED_BODY()
+
+    /** Score threshold from 0 to 1 to promote an NPC from Tier 0 to Tier 1. Raise to keep more NPCs abstract or lower to simulate finer state earlier. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float PromotionThreshold = 0.7f;
+
+    /** Score threshold from 0 to 1 to demote an NPC to a lower tier. Keep below PromotionThreshold to maintain hysteresis and prevent oscillation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float DemotionThreshold = 0.3f;
+
+    /** Score threshold from 0.5 to 1 required for Tier 1 to Tier 2 actor embodiment. Raise to spawn actors only for highly urgent or nearby NPCs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.5", ClampMax = "1.0"))
+    float Tier2PromotionThreshold = 0.9f;
+
+    /** Extra significance margin from 0 to 0.5 required beyond thresholds before switching tiers. Raise to stop rapid promotion and demotion cycling near boundaries. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+    float SignificanceHysteresisMargin = 0.1f;
+
+    /** Weight multiplier on normalized player distance when computing NPC significance, 0 or higher. Raise to favor nearby NPCs over distant narrative actors. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.0"))
+    float ProximityWeight = 0.4f;
+
+    /** Weight multiplier on causal event exposure when computing NPC significance, 0 or higher. Raise to elevate NPCs involved in frequent world events. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.0"))
+    float EventCountWeight = 0.3f;
+
+    /** Weight multiplier on accumulated emotional pressure when computing NPC significance, 0 or higher. Raise to spotlight distressed or agitated actors. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.0"))
+    float EmotionalIntensityWeight = 0.3f;
+
+    /** Event count at which the event contribution to significance saturates to 1.0, at least 1. Lower to saturate quickly or raise to differentiate busy actors. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "1.0"))
+    float EventCountFullScore = 16.0f;
+
+    /** Total accumulated pressure at which emotional intensity contribution saturates to 1.0, at least 0.01. Lower to react sooner or raise to reserve peaks for extreme turmoil. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.01"))
+    float EmotionalPressureFullScore = 3.0f;
+
+    /** Allow nearby ambient NPCs within spawn distance to request actor embodiment regardless of low narrative score. Disable to embody strictly by score. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance")
+    bool bProximityForcesEmbodiment = true;
+};
+
+/** Pooling controls for reusing parked embodied NPC actors without repeated SpawnActor and Destroy churn. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicEmbodimentPoolConfig {
+    GENERATED_BODY()
+
+    /** Reuse parked NPC actors from a per-class free list when released back to Mass. Disable only for debugging cold spawn initialization paths. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool")
+    bool bEnableEmbodimentPooling = true;
+
+    /** Maximum pooled actors retained per concrete NPC actor class from 0 to 200. Raise to absorb large crowd swings or set 0 to destroy released actors immediately. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "0", ClampMax = "200"))
+    int32 EmbodimentPoolMaxPerClass = 32;
+
+    /** Pre-spawned actors parked per resolved NPC class during world init from 0 to 64. Raise to eliminate cold spawn hitches or set 0 to spawn lazily. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "0", ClampMax = "64"))
+    int32 EmbodimentPoolWarmCount = 4;
+};
+
+/** Ambient settlement Mass entity population radius and per-tick spawn or despawn caps. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicPopulationSpawnerConfig {
+    GENERATED_BODY()
+
+    /** Cell radius from 1 to 20 used by ambient significance scoring around observers. Settlement residents also respect their dedicated roster and preparation ranges. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1.0", ClampMax = "20.0"))
+    float PopulationSpawnRadius = 3.0f;
+
+    /** Hard ceiling on Mass entities permitted per territory cell from 1 to 200. Lower to cap dense towns or raise to accommodate crowded hubs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1", ClampMax = "200"))
+    int32 MaxEntitiesPerCell = 20;
+
+    /** Maximum lightweight residents tracked inside a single settlement roster from 1 to 512. Raise for metropolis hubs or lower to bound settlement memory. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1", ClampMax = "512"))
+    int32 MaxSettlementResidents = 96;
+
+    /** Maximum new Mass entities created per spawner pass from 1 to 200. Lower to smooth frame spikes during fast player traversal or raise to populate cells sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1", ClampMax = "200"))
+    int32 MaxSpawnsPerTick = 50;
+
+    /** Maximum distant Mass entities destroyed per spawner pass from 1 to 200. Lower to amortize teardown cost or raise to reclaim slots faster. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1", ClampMax = "200"))
+    int32 MaxDespawnsPerTick = 50;
+};
+
+/** Wilderness non-civilian spawn budgets, ecology cadence, pack pressure sharing, and herd threat contagion. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicNpcEcologyConfig {
+    GENERATED_BODY()
+
+    /** Cell radius from 1 to 20 around each player where wilderness ecology species spawn. Raise for earlier distant spawning or lower to focus near cameras. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "1.0", ClampMax = "20.0"))
+    float CreatureSpawnRadius = 4.0f;
+
+    /** Cell distance from 1 to 30 beyond any player where wilderness ecology species despawn. Keep above spawn radius to prevent boundary churn. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "1.0", ClampMax = "30.0"))
+    float CreatureDespawnDistance = 6.0f;
+
+    /** Maximum wilderness ecology spawns executed per tick from 1 to 200. Lower to guard frame time when entering fresh biomes or raise for faster repopulation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "1", ClampMax = "200"))
+    int32 MaxCreatureSpawnsPerTick = 20;
+
+    /** Target wilderness ecology count per biome cell before density scaling from 0 to 50. Set 0 to suppress wilderness spawning or raise for denser wilds. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "0", ClampMax = "50"))
+    int32 MaxCreaturesPerBiomeCell = 6;
+
+    /** Global multiplier from 0 to 4 applied to target biome cell density. Lower to thin encounters or raise to multiply wild pack sizes uniformly. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "0.0", ClampMax = "4.0"))
+    float CreatureSpawnDensityScale = 1.0f;
+
+    /** Seconds between wilderness ecology processor runs, 0.1 to 5. Raise to cut ecology tick CPU cost or lower for faster herd and pack reactions. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "0.1", ClampMax = "5.0", Units = "s"))
+    float CreatureEcologyIntervalSeconds = 0.5f;
+
+    /** Territory cell radius from 0 to 10 within which pack members share pressure state. Raise for coordinated pack aggression or set 0 to keep pressure individual. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "0.0", ClampMax = "10.0"))
+    float PackPressureShareRadius = 2.0f;
+
+    /** Seconds from 1 to 60 for a herd threat state to fade back to calm. Raise for wary lingering herds or lower for short alert windows. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "1.0", ClampMax = "60.0", Units = "s"))
+    float HerdThreatRecoverySeconds = 8.0f;
+
+    /** Aggression bonus from 0 to 2 applied within territorial den distance. Raise for fierce nest defense or set 0 to ignore den proximity. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "0.0", ClampMax = "2.0"))
+    float TerritorialAggressionBoost = 0.3f;
+
+    /** Maximum herd flee contagion propagations processed per ecology run from 1 to 100. Raise to stampede entire herds together or lower to cap tick work. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "1", ClampMax = "100"))
+    int32 MaxHerdContagionPerTick = 10;
+};
+
+/** Faction territory garrison densities, border war multipliers, and patrol role assignments. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicTerritoryPatrolConfig {
+    GENERATED_BODY()
+
+    /** Cell radius from 1 to 20 around each player populated with faction territory patrols. Raise to populate wider borders or lower for closer skirmish rings. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "1.0", ClampMax = "20.0"))
+    float TerritoryPatrolSpawnRadius = 3.0f;
+
+    /** Maximum soldiers per controlled territory cell at peak strength from 0 to 50. Raise for heavy military occupation or lower for lighter border patrols. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "0", ClampMax = "50"))
+    int32 MaxSoldiersPerControlledCell = 4;
+
+    /** Per-cell probability from 0 to 1 to also spawn a roaming traveler in faction territory. Raise for busier roads or set 0 to reserve patrols strictly for soldiers. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float TravelerSpawnChancePerCell = 0.1f;
+
+    /** Gameplay role tag assigned to faction garrison soldiers spawned inside controlled cells. Determines uniform, combat loadout, and AI behavior weights. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (Categories = "NPC.Role"))
+    FGameplayTag SoldierRoleTag;
+
+    /** Gameplay role tag assigned to ambient territory travelers spawned inside controlled cells. Guides peaceful road routines and encounter flavor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (Categories = "NPC.Role"))
+    FGameplayTag TravelerRoleTag;
+
+    /** Seconds between territory patrol spawner passes from 0.1 to 5. Raise to space out garrison refills or lower for tighter border responsiveness. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "0.1", ClampMax = "5.0", Units = "s"))
+    float TerritoryPatrolSpawnIntervalSeconds = 0.5f;
+
+    /** Maximum territory patrol entities spawned per processor tick from 1 to 200. Raise to stand up armies swiftly or lower to avoid frame hitches. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "1", ClampMax = "200"))
+    int32 MaxPatrolSpawnsPerTick = 30;
+
+    /** Garrison multiplier from 1 to 5 for cells bordering a hostile faction territory. Raise to mass defenders along active front lines within per-cell caps. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Territory Population", meta = (ClampMin = "1.0", ClampMax = "5.0"))
+    float ContestedBorderSoldierMultiplier = 2.0f;
+};
+
+/** Inter-settlement caravan and road patrol limits, dead-reckon travel speeds, and role tags. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicTravelerConfig {
+    GENERATED_BODY()
+
+    /** Maximum new inter-settlement travelers seeded per tick from 1 to 20. Lower to stagger departures or raise to populate trade routes sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Travelers", meta = (ClampMin = "1", ClampMax = "20"))
+    int32 MaxTravelersPerTick = 2;
+
+    /** World cap on simultaneous active inter-settlement travelers from 0 to 100. Raise for lively highways or set 0 to pause caravan and patrol departures. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Travelers", meta = (ClampMin = "0", ClampMax = "100"))
+    int32 MaxActiveTravelers = 12;
+
+    /** Maximum distance in cells from 1 to 64 between a player and settlement before seeding travelers. Raise for distant route pre-population or lower for local hubs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Travelers", meta = (ClampMin = "1.0", ClampMax = "64.0"))
+    float TravelerSpawnPlayerRadiusCells = 8.0f;
+
+    /** Off-screen travel speed in cm/s from 10 to 5000 used to pace unembodied travelers across cells. Match embodied walk speed to prevent handoff speed jumps. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Travelers", meta = (ClampMin = "10.0", ClampMax = "5000.0", Units = "cm/s"))
+    float TravelerSpeedCmPerSec = 350.0f;
+
+    /** Maximum route span in cells from 1 to 256 allowed between origin and destination settlements. Lower to favor short hops or raise for continental trade lines. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Travelers", meta = (ClampMin = "1", ClampMax = "256"))
+    int32 MaxRouteCellLength = 40;
+
+    /** Fraction from 0 to 1 of seeded travelers generated as merchant caravans instead of armed patrols. Raise for richer commerce or lower for heavier road security. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Travelers", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float CaravanPatrolRatio = 0.5f;
+
+    /** Gameplay role tag assigned to merchant caravan travelers seeded between settlements. Drives trade inventory and merchant appearance presets. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Travelers", meta = (Categories = "NPC.Role"))
+    FGameplayTag CaravanRoleTag;
+
+    /** Gameplay role tag assigned to security patrol travelers seeded along inter-settlement roads. Drives armed escort loadouts and patrol postures. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Travelers", meta = (Categories = "NPC.Role"))
+    FGameplayTag PatrolRoleTag;
+};
+
+/** Clustered social group spawning radius, chance, and global cap parameters. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicGroupSpawnerConfig {
+    GENERATED_BODY()
+
+    /** Territory cell radius from 1 to 20 around each player considered for seeding social groups. Raise for wider ambient groups or lower for tighter proximity. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group Spawning", meta = (ClampMin = "1.0", ClampMax = "20.0"))
+    float GroupSpawnRadius = 3.0f;
+
+    /** Deterministic per-cell chance from 0 to 1 that a settlement cell spawns a social group each cycle. Raise for denser retinues or set 0 to spawn individuals. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group Spawning", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float GroupSpawnChancePerCell = 0.04f;
+
+    /** Maximum new social groups spawned per processor tick from 0 to 50. Lower to spread cluster instantiation across frames or set 0 to block group creation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group Spawning", meta = (ClampMin = "0", ClampMax = "50"))
+    int32 MaxGroupSpawnsPerTick = 2;
+
+    /** Global ceiling on simultaneous active social groups from 0 to 200. Raise to keep larger retinue networks active or lower to reserve crowd slots. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group Spawning", meta = (ClampMin = "0", ClampMax = "200"))
+    int32 MaxActiveGroups = 16;
+
+    /** Maximum group member Mass entities spawned per tick across all new groups from 0 to 200. Caps burst entity allocation when large retinues initialize. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group Spawning", meta = (ClampMin = "0", ClampMax = "200"))
+    int32 MaxGroupMemberSpawnsPerTick = 12;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Population"))
 class MYTHIC_API UMythicPopulationSettings : public UDeveloperSettings {
     GENERATED_BODY()
@@ -446,6 +690,64 @@ public:
     /** Replicated activity, swing, flinch, stagger, and death layer playback configuration for species Mass viewer rows. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
     FMythicMassRowEventTuning SpeciesRowEvents;
+
+    /** Species ecology definitions data table keyed by unique id and tag. Required for wilderness spawn catalogs and validated on save. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Ecology")
+    TSoftObjectPtr<UDataTable> CreatureSpeciesTable;
+
+    /** Species presentation data table specifying movement speeds, run animations, and visual variation per species row. Required for valid embodied species. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    TSoftObjectPtr<UDataTable> CreaturePresentationTable;
+
+    /** Default embodied NPC Blueprint or native actor class spawned at Tier 2 promotion. Unset falls back to bare AMythicNPCCharacter without a mesh. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Embodiment")
+    TSoftClassPtr<AMythicNPCCharacter> EmbodiedNPCClass;
+
+    /** Authored social group template database used by group spawners. Leave unset to use built-in default retinue, caravan, and trio templates. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Group Spawning")
+    TSoftObjectPtr<UMythicGroupTemplateDatabase> GroupTemplateDatabase;
+
+    /** Default mount actor class spawned by whistle-summon when no player roster override is set. Unset disables live mount actor spawning while keeping roster state. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Mounts")
+    TSoftClassPtr<AMythicMount> DefaultMountClass;
+
+    /** Minimum seconds between player mount whistle summons, zero or higher. Raise to add mount recovery cadence or set 0 to allow immediate resummons. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Mounts", meta = (ClampMin = "0.0", Units = "s"))
+    float MountSummonCooldown = 30.0f;
+
+    /** Significance scoring weights, hysteresis, and tier promotion bounds for Mass NPC admission and embodiment cycles. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Significance")
+    FMythicNpcSignificanceConfig Significance;
+
+    /** Pooling toggles and bounded per-class free-list sizes for reusing parked embodied NPC actors without spawn churn. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool")
+    FMythicEmbodimentPoolConfig EmbodimentPool;
+
+    /** Settlement Mass entity spawn radius, per-cell limits, resident caps, and tick spawn budgets. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Population Spawner")
+    FMythicPopulationSpawnerConfig Spawner;
+
+    /** Wilderness ecology spawn budgets, tick intervals, pack pressure sharing, and herd threat recovery parameters. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Ecology")
+    FMythicNpcEcologyConfig Ecology;
+
+    /** Faction territory garrison densities, border war multipliers, and soldier or traveler role assignments. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Territory Population")
+    FMythicTerritoryPatrolConfig Patrol;
+
+    /** Inter-settlement caravan and patrol spawn limits, off-screen travel speeds, and role tag configuration. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Travelers")
+    FMythicTravelerConfig Traveler;
+
+    /** Clustered social group spawning radius, chance per cell, and simultaneous group or member allocation caps. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Group Spawning")
+    FMythicGroupSpawnerConfig GroupSpawner;
+
+    void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 
     FMythicPopulationPreparation Preparation() const {
         return { MinPreparationDistance, PreparationLookaheadSeconds, MaxPreparationDistance };

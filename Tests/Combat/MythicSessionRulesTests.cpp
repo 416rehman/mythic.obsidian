@@ -40,7 +40,6 @@
 #include "Player/MythicPlayerState.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Settings/MythicSessionSettings.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Subsystem/SaveSystem/World/WorldData.h"
@@ -393,13 +392,13 @@ bool FMythicSessionRulesContractTest::RunTest(const FString &Parameters) {
         TestFalse(TEXT("the rule RPC is not Blueprint callable"), Rpc->HasAnyFunctionFlags(FUNC_BlueprintCallable));
     }
 
-    TestNull(TEXT("UMythicDeveloperSettings no longer declares bFriendlyFireEnabled"),
-             FindFProperty<FProperty>(UMythicDeveloperSettings::StaticClass(), TEXT("bFriendlyFireEnabled")));
+    TestNull(TEXT("UMythicDeveloperSettings is retired"),
+             FindObject<UClass>(FTopLevelAssetPath(TEXT("/Script/Mythic.MythicDeveloperSettings"))));
     TestNull(TEXT("AMythicGameMode no longer declares bSessionPlayersFormCoopParty"),
              FindFProperty<FProperty>(AMythicGameMode::StaticClass(), TEXT("bSessionPlayersFormCoopParty")));
     // Without this control a renamed class would report both absences as satisfied.
-    TestNotNull(TEXT("the same lookup still finds bCoopDownStateEnabled"),
-                FindFProperty<FProperty>(UMythicDeveloperSettings::StaticClass(), TEXT("bCoopDownStateEnabled")));
+    TestNotNull(TEXT("the same lookup still finds bCoopDownStateEnabled on MythicCombatSettings"),
+                FindFProperty<FProperty>(UMythicCombatSettings::StaticClass(), TEXT("bCoopDownStateEnabled")));
 
     AddInfo(FString::Printf(TEXT("%d authored rules checked against %d expected; 2 retired flags absent with 1 control found"),
                             RulesChecked, static_cast<int32>(UE_ARRAY_COUNT(Expected))));
@@ -972,7 +971,7 @@ bool FMythicSessionRulesPvPKillPaysNothingTest::RunTest(const FString &Parameter
     }
     if (VictimLife->IsDowned()) {
         // The shipped co-op down state downs a player first; bleeding out is the death that credits the killer.
-        const float BleedOut = GetDefault<UMythicDeveloperSettings>()->DownedBleedOutSeconds + 1.0f;
+        const float BleedOut = GetDefault<UMythicCombatSettings>()->DownedBleedOutSeconds + 1.0f;
         AdvanceClock(World, BleedOut);
         AdvanceClock(World, BleedOut);
     }

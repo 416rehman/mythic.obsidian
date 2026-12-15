@@ -3,9 +3,11 @@
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
 #include "InputCoreTypes.h"
+#include "UObject/SoftObjectPtr.h"
 #include "MythicControlsSettings.generated.h"
 
 class UInputAction;
+class UMythicAbilityCameraDefinition;
 
 UENUM(BlueprintType)
 enum class EMythicControl : uint8 {
@@ -47,6 +49,16 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="Targeting", meta=(ClampMin="1", ToolTip="Acquisition radius around the cursor in viewport pixels.")) float LockCursorRadius = 250;
     UPROPERTY(Config, EditAnywhere, Category="Communication") float PingRange = 10000;
     UPROPERTY(Config, EditAnywhere, Category="Communication") float PingLifetime = 8;
+    /** Ability camera transition, FOV, and offset data asset preloaded by MythicAssetManager at startup. Leave unset until authored to use default player camera behaviour. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category="Input|Camera")
+    TSoftObjectPtr<UMythicAbilityCameraDefinition> AbilityCameraDefinition;
+    /** Camera shake package names sharing a single hit-impact playback slot in AMythicPlayerCameraManager. Add or remove package names to control overlap clamping. */
+    UPROPERTY(Config, EditAnywhere, Category="Combat|Camera")
+    TArray<FName> ImpactShakePackages;
+    /** Global scale multiplier from 0 to 1 applied to authored hit camera shakes before the user preference slider. Raise for stronger impact recoil or set 0 to silence hit shakes. */
+    UPROPERTY(Config, EditAnywhere, Category="Combat|Camera", meta=(ClampMin="0.0", ClampMax="1.0"))
+    float ImpactShakeScale = 0.5f;
+    void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
     const FMythicControlBinding* Find(EMythicControl Control) const;
     // Keep retired enum ordinals and saved mapping names stable, but never register or route them.
     static bool IsAvailable(EMythicControl Control) { return Control < EMythicControl::Count && Control != EMythicControl::Utility; }

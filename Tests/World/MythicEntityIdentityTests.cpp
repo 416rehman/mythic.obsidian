@@ -18,7 +18,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/WorldSettings.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Serialization/MemoryReader.h"
@@ -30,7 +30,6 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
@@ -275,9 +274,8 @@ bool FMythicPoolStartupPresentationTest::RunTest(const FString&) {
     Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto* WarmNPC = World->SpawnActor<AMythicNPCCharacter>(FVector(1000, 0, 500), FRotator::ZeroRotator, Spawn);
     auto* WarmCreature = World->SpawnActor<AMythicCreatureCharacter>(FVector(2000, 0, 500), FRotator::ZeroRotator, Spawn);
-    const auto* LivingWorld = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
-    const auto* Settings = LivingWorld ? LivingWorld->GetSettings() : nullptr;
-    UClass* DirectClass = Settings ? Settings->EmbodiedNPCClass.LoadSynchronous() : AMythicNPCCharacter::StaticClass();
+    UClass* DirectClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
+    if (!DirectClass) DirectClass = AMythicNPCCharacter::StaticClass();
     auto* Direct = DirectClass
         ? World->SpawnActor<AMythicNPCCharacter>(DirectClass, FVector(3000, 0, 500), FRotator::ZeroRotator, Spawn)
         : nullptr;
@@ -331,8 +329,7 @@ bool FMythicDirectEntityPresentationTest::RunTest(
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
     if (!TestTrue(TEXT("the game owns the authority registry and Mass"),
             Living && Living->CanBindIdentity(World) && Mass)) return false;
-    const auto *Settings = Living->GetSettings();
-    UClass *NPCClass = Settings ? Settings->EmbodiedNPCClass.LoadSynchronous() : nullptr;
+    UClass *NPCClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
     FActorSpawnParameters Spawn;
     Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto *NPC = NPCClass ? World->SpawnActor<AMythicNPCCharacter>(NPCClass, FTransform::Identity, Spawn) : nullptr;

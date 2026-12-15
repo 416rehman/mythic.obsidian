@@ -3,7 +3,7 @@
 
 #include "Mythic/Player/MythicPlayerState.h"
 #include "Progression/MythicUnlockComponent.h"
-#include "Mythic/Settings/MythicDeveloperSettings.h"
+#include "Mythic/Settings/MythicIdentitySettings.h"
 
 #include "GameFramework/PlayerState.h"
 
@@ -31,7 +31,7 @@ FText UMythicTitleRegistry::GetActiveTitleText(const APlayerState *PlayerState) 
     }
 
     const UMythicTitleRegistry *Registry = nullptr;
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+    if (const UMythicIdentitySettings *Settings = GetDefault<UMythicIdentitySettings>()) {
         if (!Settings->DefaultTitleRegistry.IsNull()) {
             Registry = Settings->DefaultTitleRegistry.Get();
         }

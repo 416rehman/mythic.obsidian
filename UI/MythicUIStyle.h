@@ -16,6 +16,7 @@ class UCommonButtonStyle;
 class UCommonTextStyle;
 class UCommonTextBlock;
 class UMythicBoundActionButton;
+class UMythicDamageNumberConfig;
 class UUserWidget;
 class UWidget;
 
@@ -232,6 +233,10 @@ public:
 
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Colours")
     FLinearColor InkSubtle = FLinearColor(0.68f, 0.62f, 0.52f, 1.0f);
+
+    /** Style asset defining screen-space damage number fonts, element colors, scale curves, and pooling budget loaded by UMythicDamageNumberSubsystem. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Combat Feedback")
+    TSoftObjectPtr<UMythicDamageNumberConfig> DamageNumberConfig;
 
     virtual FName GetCategoryName() const override { return FName(TEXT("Game")); }
 };

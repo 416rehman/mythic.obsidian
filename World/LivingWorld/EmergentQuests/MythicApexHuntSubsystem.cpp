@@ -25,7 +25,6 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
@@ -39,9 +38,7 @@ void UMythicApexHuntSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     if (InWorld.GetNetMode() == NM_Client) {
         return;
     }
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
-        SpoorConfig = Settings->Spoor;
-    }
+    SpoorConfig = UMythicDirectorSettings::Get().Spoor;
     bEnabled = UMythicDirectorSettings::Get().bEnableApexHunts;
     if (bEnabled && Config.Species.Num() > 0) {
         const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();

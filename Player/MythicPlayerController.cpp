@@ -65,7 +65,7 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Player/MythicGift.h"
 #include "Itemization/MythicLootSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "Player/FastTravel/MythicFastTravelRules.h"
 #include "Itemization/Inventory/MythicEncumbrance.h"
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
@@ -97,7 +97,6 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "AI/NPCs/MythicRecruitRules.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "AbilitySystemGlobals.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
@@ -2140,7 +2139,7 @@ bool AMythicPlayerController::IsWithinGiftRange(const AMythicPlayerController *O
     if (!MyPawn || !OtherPawn) {
         return false;
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
     const float Range = Settings ? FMath::Max(1.0f, Settings->GiftRange) : 350.0f;
     return FVector::DistSquared(MyPawn->GetActorLocation(), OtherPawn->GetActorLocation()) <= FMath::Square(Range);
 }
@@ -2184,7 +2183,7 @@ void AMythicPlayerController::ServerOfferGift_Implementation(AMythicPlayerContro
     Recipient->PendingGiftItem = Item;
     Recipient->PendingGiftSourceSlot = SourceSlotIndex;
     Recipient->PendingGiftQuantity = Quantity;
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
     const float Timeout = Settings ? Settings->GiftOfferTimeoutSeconds : 20.0f;
     if (UWorld *W = GetWorld(); W && Timeout > 0.0f) {
         W->GetTimerManager().SetTimer(Recipient->PendingGiftTimerHandle, Recipient,
@@ -3029,9 +3028,7 @@ void AMythicPlayerController::ServerRecruitNpc_Implementation(AMythicNPCCharacte
             }
         }
 
-        const UMythicLivingWorldSettings *LivingWorld = LWS ? LWS->GetSettings() : nullptr;
-        // The class default carries the authored fallback, so a world with no settings asset still gates.
-        const float Threshold = (LivingWorld ? LivingWorld : GetDefault<UMythicLivingWorldSettings>())->RecruitStandingThreshold;
+        const float Threshold = UMythicRelationsAndLawSettings::Get().RecruitStandingThreshold;
 
         if (!FMythicRecruitRules::MeetsTagGate(PlayerTags, NPC->GetNPCDataRef().TagsRequiredToRecruit)) {
             UE_LOG(Myth, Verbose, TEXT("ServerRecruitNpc: '%s' refused - the player lacks %s."),
@@ -3622,18 +3619,7 @@ void AMythicPlayerController::ServerFastTravel_Implementation(int32 SettlementId
 }
 
 bool AMythicPlayerController::IsOverloadedForFastTravel() const {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    if (!Settings || !Settings->bEncumbranceEnabled) {
-        return false;
-    }
-    float TotalWeight = 0.0f;
-    for (const UMythicInventoryComponent *Inv : GetInventoryView()) {
-        if (Inv) {
-            TotalWeight += Inv->GetTotalCarriedWeight();
-        }
-    }
-    return MythicEncumbrance::ComputeTier(TotalWeight, Settings->EncumbranceSoftCapacity, Settings->EncumbranceHardCapacity)
-        == EMythicEncumbranceTier::Overloaded;
+    return false;
 }
 
 bool AMythicPlayerController::ServerFastTravelToPOI_Validate(int32 POIId) {
@@ -3800,7 +3786,7 @@ void AMythicPlayerController::ServerRerollItemAffixes_Implementation(UMythicItem
     }
 
     int32 RerollCost = 0;
-    if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+    if (const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>()) {
         const int32 RarityIndex = Item->GetItemDefinition() ? static_cast<int32>(Item->GetItemDefinition()->Rarity.GetValue()) : 0;
         RerollCost = MythicCurrency::ComputeRerollCost(Item->GetItemLevel(), RarityIndex, Settings->RerollBaseCost,
                                                        Settings->RerollCostPerLevelFraction, Settings->RerollCostPerRarityFraction);

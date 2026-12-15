@@ -16,7 +16,7 @@
 #include "GameplayEffect.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "Settings/MythicClockSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Buff_Camaraderie, "Buff.Camaraderie", "Owning player is fighting near allies (co-op proximity synergy buff active)");
@@ -57,7 +57,7 @@ void UMythicCamaraderieComponent::BeginPlay() {
     if (!GetOwner() || !GetOwner()->HasAuthority()) {
         return;
     }
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicValuesSettings *Settings = GetDefault<UMythicValuesSettings>();
     if (!Settings || !Settings->bCamaraderieEnabled) {
         return;
     }

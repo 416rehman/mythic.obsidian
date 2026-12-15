@@ -10,7 +10,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
@@ -55,10 +55,6 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
     if (!LWS || !LWS->IsSystemActive()) {
         return;
     }
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
 
     const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
     if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
@@ -85,10 +81,12 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
 
     const UMythicPopulationCensusSubsystem *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
 
-    const float SpawnRadius = Settings->TerritoryPatrolSpawnRadius;
+    const auto &Pop = UMythicPopulationSettings::Get();
+    const auto &Patrol = Pop.Patrol;
+    const float SpawnRadius = Patrol.TerritoryPatrolSpawnRadius;
     const float SpawnRadiusSq = FMath::Square(SpawnRadius);
     const int32 SpawnRadiusCells = FMath::CeilToInt(SpawnRadius);
-    int32 SpawnBudget = Settings->MaxPatrolSpawnsPerTick;
+    int32 SpawnBudget = Patrol.MaxPatrolSpawnsPerTick;
 
     struct FMythicTerritorySpawnData {
         FMythicIdentityFragment Identity;
@@ -140,14 +138,14 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
 
                 const int32 BaseSoldierTarget = ComputeTerritoryPatrolDensity(
                     FactionData.MilitaryStrength, TC.Influence,
-                    Settings->MaxSoldiersPerControlledCell, Settings->MaxEntitiesPerCell);
+                    Patrol.MaxSoldiersPerControlledCell, Pop.Spawner.MaxEntitiesPerCell);
 
                 int32 SoldierTarget = FMath::CeilToInt(static_cast<float>(BaseSoldierTarget) * BiomeMod);
-                SoldierTarget = FMath::Clamp(SoldierTarget, 0, FMath::Min(Settings->MaxSoldiersPerControlledCell, Settings->MaxEntitiesPerCell));
+                SoldierTarget = FMath::Clamp(SoldierTarget, 0, FMath::Min(Patrol.MaxSoldiersPerControlledCell, Pop.Spawner.MaxEntitiesPerCell));
 
                 SoldierTarget = ApplyContestedBorderBoost(
-                    SoldierTarget, Grid->IsContestedBorder(CandidateCell), Settings->ContestedBorderSoldierMultiplier,
-                    Settings->MaxSoldiersPerControlledCell, Settings->MaxEntitiesPerCell);
+                    SoldierTarget, Grid->IsContestedBorder(CandidateCell), Patrol.ContestedBorderSoldierMultiplier,
+                    Patrol.MaxSoldiersPerControlledCell, Pop.Spawner.MaxEntitiesPerCell);
 
                 const int32 CurrentCount = Census ? Census->GetNpcCountAtCell(CandidateCell) : 0;
                 const int32 SoldierDeficit = SoldierTarget - CurrentCount;
@@ -163,7 +161,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                         continue;
                     }
 
-                    LWS->GetRoleCatalog().Assign(Data.Identity, Settings->SoldierRoleTag.IsValid() ? Settings->SoldierRoleTag : TAG_NPC_ROLE_SOLDIER);
+                    LWS->GetRoleCatalog().Assign(Data.Identity, Patrol.SoldierRoleTag.IsValid() ? Patrol.SoldierRoleTag : TAG_NPC_ROLE_SOLDIER);
 
                     Data.Schedule.Phase = EMythicSchedulePhase::Idle;
                     Data.Schedule.HomeCell = CandidateCell;
@@ -178,8 +176,8 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
 
                 if (CellSpawned < SpawnBudget) {
                     const int32 PostTraveler = CurrentCount + CellSpawned;
-                    if (IsTravelerCell(TC.DominantFaction.Index, CandidateCell, Settings->TravelerSpawnChancePerCell) &&
-                        PostTraveler < Settings->MaxEntitiesPerCell) {
+                    if (IsTravelerCell(TC.DominantFaction.Index, CandidateCell, Patrol.TravelerSpawnChancePerCell) &&
+                        PostTraveler < Pop.Spawner.MaxEntitiesPerCell) {
                         FMythicTerritorySpawnData Data;
                         Data.Identity.Faction = TC.DominantFaction;
                         Data.Identity.Cell = CandidateCell;
@@ -188,7 +186,7 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                                 EMythicEntityIdentityProvenance::TerritoryTraveler, Data.Identity, FactionData.Population > 50)) {
                             continue;
                         }
-                        LWS->GetRoleCatalog().Assign(Data.Identity, Settings->TravelerRoleTag.IsValid() ? Settings->TravelerRoleTag : TAG_NPC_ROLE_TRAVELER);
+                        LWS->GetRoleCatalog().Assign(Data.Identity, Patrol.TravelerRoleTag.IsValid() ? Patrol.TravelerRoleTag : TAG_NPC_ROLE_TRAVELER);
 
                         Data.Schedule.Phase = EMythicSchedulePhase::Travel;
                         Data.Schedule.HomeCell = CandidateCell;

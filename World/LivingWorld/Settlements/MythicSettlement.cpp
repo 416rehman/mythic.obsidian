@@ -3,9 +3,8 @@
 #include "Engine/World.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Components/SplineComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -70,15 +69,11 @@ void AMythicSettlement::RebuildSpawnCellPreview() {
     int32 GridWidth = 0;
     int32 GridHeight = 0;
 
-    if (const UMythicDeveloperSettings *DevSettings = GetDefault<UMythicDeveloperSettings>()) {
-        if (const UMythicLivingWorldSettings *LWSettings = DevSettings->LivingWorldSettings.LoadSynchronous()) {
-            if (const UMythicTerritoryGridSettings *GridSettings = LWSettings->TerritorySettings.LoadSynchronous()) {
-                CellWorldSize = GridSettings->CellWorldSize;
-                WorldOrigin = GridSettings->WorldOrigin;
-                GridWidth = GridSettings->GridWidth;
-                GridHeight = GridSettings->GridHeight;
-            }
-        }
+    if (const UMythicTerritoryGridSettings *GridSettings = UMythicWorldSimulationSettings::Get().TerritorySettings.LoadSynchronous()) {
+        CellWorldSize = GridSettings->CellWorldSize;
+        WorldOrigin = GridSettings->WorldOrigin;
+        GridWidth = GridSettings->GridWidth;
+        GridHeight = GridSettings->GridHeight;
     }
     if (CellWorldSize <= 0.0f || GridWidth <= 0 || GridHeight <= 0) {
         return;

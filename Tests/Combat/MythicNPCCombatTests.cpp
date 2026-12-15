@@ -52,7 +52,7 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "Misc/ScopeExit.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -220,9 +220,9 @@ struct FMythicPoolTestWorld {
         World->InitializeActorsForPlay(FURL());
         Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
         auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
-        const auto *Settings = Living ? Living->GetSettings() : nullptr;
+        const auto &Pop = UMythicPopulationSettings::Get();
         if (!Test.TestTrue(TEXT("the authored class pool can retain both roles"), Mass && Living && Living->GetPersistentNPCRegistry()
-                && Settings && Settings->bEnableEmbodimentPooling && Settings->EmbodimentPoolMaxPerClass > 1)) return false;
+                && Pop.EmbodimentPool.bEnableEmbodimentPooling && Pop.EmbodimentPool.EmbodimentPoolMaxPerClass > 1)) return false;
         Manager = &Mass->GetMutableEntityManager();
         return true;
     }
@@ -273,7 +273,7 @@ bool FMythicNPCCommittedVitalityTest::RunTest(const FString &Parameters) {
     FMythicPoolTestWorld Fixture;
     if (!Fixture.Open(*this)) return false;
     auto *Living = Fixture.Living;
-    auto *PawnClass = Living->GetSettings()->EmbodiedNPCClass.LoadSynchronous();
+    auto *PawnClass = UMythicPopulationSettings::Get().EmbodiedNPCClass.LoadSynchronous();
     if (!TestNotNull(TEXT("Population resolves the authored body"), PawnClass)) return false;
 
     const auto Entity = Fixture.Create(TAG_NPC_ROLE_GUARD);
@@ -738,7 +738,7 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
     auto *Living = Fixture.Living;
     const auto &Values = UMythicValuesSettings::Get();
     if (!Clock || !Living->GetTerritoryGrid() || !Values.bSurvivalNeedsEnabled || Values.HunterHungerPerSecond <= 0.f) return false;
-    const double Interval = Living->GetSettings()->CreatureEcologyIntervalSeconds;
+    const double Interval = UMythicPopulationSettings::Get().Ecology.CreatureEcologyIntervalSeconds;
     Clock->Restore(Clock->GetWorldTime() + Interval, true);
     FMythicPedSpawnRequest Request;
     Request.Purpose = EMythicPedPurpose::Ecology;

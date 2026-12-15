@@ -20,7 +20,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicStatLedgerComponent.h"
 #include "Itemization/MythicLootSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
@@ -91,11 +91,11 @@ void AMythicPlayerStall::DeserializeCustomData(const TArray<uint8> &InCustomData
     }
 
     const int64 NowUnix = FDateTime::UtcNow().ToUnixTimestamp();
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    if (Dev && Dev->bEnableTrading && SavedAnchor > 0) {
+    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+    if (Sim && Sim->bEnableTrading && SavedAnchor > 0) {
         const int32 Passes = MythicStallSales::ComputeAccruedDrains(static_cast<double>(NowUnix - SavedAnchor),
-                                                                    Dev->Trading.StallDrainIntervalSeconds,
-                                                                    Dev->Trading.StallMaxAccruedDrains);
+                                                                    Sim->Trading.StallDrainIntervalSeconds,
+                                                                    Sim->Trading.StallMaxAccruedDrains);
         if (Passes > 0) {
             FRandomStream Rng(FMath::Rand());
             int32 TotalSold = 0;
@@ -189,14 +189,14 @@ void AMythicPlayerStall::ArmDrainTimer() {
     if (!World || !HasAuthority()) {
         return;
     }
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    if (!Dev || !Dev->bEnableTrading) {
+    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+    if (!Sim || !Sim->bEnableTrading) {
         return;
     }
     if (World->GetTimerManager().IsTimerActive(DrainTimer)) {
         return;
     }
-    const float Interval = FMath::Max(Dev->Trading.StallDrainIntervalSeconds, 5.0f);
+    const float Interval = FMath::Max(Sim->Trading.StallDrainIntervalSeconds, 5.0f);
     World->GetTimerManager().SetTimer(DrainTimer, this, &AMythicPlayerStall::HandleDrainTimer, Interval, false);
 }
 
@@ -222,13 +222,13 @@ int32 AMythicPlayerStall::RunDrainPass(FRandomStream &Rng) {
     if (!Inv || !HasAuthority()) {
         return 0;
     }
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    if (!Dev || !Dev->bEnableTrading) {
+    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+    if (!Sim || !Sim->bEnableTrading) {
         return 0;
     }
-    const float BaseChance = Dev->Trading.StallBaseSaleChancePerDrain;
-    const float CeilingRatio = Dev->Trading.StallPriceCeilingRatio;
-    const float UnitsToReserve = Dev->Trading.StallUnitsToReservePerUnit;
+    const float BaseChance = Sim->Trading.StallBaseSaleChancePerDrain;
+    const float CeilingRatio = Sim->Trading.StallPriceCeilingRatio;
+    const float UnitsToReserve = Sim->Trading.StallUnitsToReservePerUnit;
 
     int32 TotalSold = 0;
     int32 Proceeds = 0;
@@ -292,8 +292,8 @@ void AMythicPlayerStall::ServerSetListedPriceMultiplier_Implementation(float New
     if (Repricer && !IsStallOwner(Repricer)) {
         return;
     }
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
-    const float Ceiling = Dev ? Dev->Trading.StallPriceCeilingRatio : 2.0f;
+    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+    const float Ceiling = Sim ? Sim->Trading.StallPriceCeilingRatio : 2.0f;
     ListedPriceMultiplier = FMath::Clamp(NewMultiplier, 0.5f, Ceiling);
 }
 

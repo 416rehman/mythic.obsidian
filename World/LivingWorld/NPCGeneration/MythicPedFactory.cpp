@@ -9,7 +9,8 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Algo/BinarySearch.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
@@ -138,13 +139,12 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
     if (!LivingWorld || !LivingWorld->IsSystemActive()) {
         return Reject(TEXT("LivingWorld has not initialized."));
     }
-    const UMythicLivingWorldSettings *Settings = LivingWorld->GetSettings();
     const UMythicTerritoryGrid *Grid = LivingWorld->GetTerritoryGrid();
     const UMythicFactionDatabase *FactionDB = LivingWorld->GetFactionDatabase();
     UMythicPersistentNPCRegistry *Registry = LivingWorld->GetPersistentNPCRegistry();
     UMassEntitySubsystem *Mass = World.GetSubsystem<UMassEntitySubsystem>();
     FMythicCellCoord RequestCell;
-    if (!Settings || !Grid || !FactionDB || !Registry || !Mass
+    if (!Grid || !FactionDB || !Registry || !Mass
         || !ResolvePedCell(*Grid, Request.Location, RequestCell)) {
         return Reject(TEXT("The request needs an initialized LivingWorld territory cell."));
     }
@@ -159,15 +159,16 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
     }
 
     const FMythicCreatureSpeciesRow *Species = nullptr;
-    const UClass *BodyClass = Settings->EmbodiedNPCClass.Get();
+    const auto &Population = UMythicPopulationSettings::Get();
+    const UClass *BodyClass = Population.EmbodiedNPCClass.LoadSynchronous();
     if (Request.Species.IsValid()) {
         Species = LivingWorld->FindCreatureSpecies(Request.Species);
         BodyClass = Species ? LivingWorld->FindCreatureEmbodimentClass(Species->SpeciesId) : nullptr;
         if (!BodyClass) {
             return Reject(FString::Printf(TEXT("No ready creature body for %s."), *Request.Species.ToString()));
         }
-    } else if (Settings->EmbodiedNPCClass.IsNull()) {
-        return Reject(TEXT("The LivingWorld settings have no humanoid body class."));
+    } else if (Population.EmbodiedNPCClass.IsNull()) {
+        return Reject(TEXT("UMythicPopulationSettings has no EmbodiedNPCClass."));
     }
 
     FRoleBatch Draw;
@@ -326,11 +327,10 @@ bool MythicPedFactory::Resolve(UMythicLivingWorldSubsystem& Living, const FMythi
     Out.Owner = nullptr;
     Out.Candidates.Reset();
     const auto* Grid = Living.GetTerritoryGrid();
-    const auto* Settings = Living.GetSettings();
     const auto* Factions = Living.GetFactionDatabase();
     UWorld* World = Living.GetWorld();
     const auto* Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-    if (!Living.IsSystemActive() || !Grid || !Factions || !Settings || !Clock || !Grid->IsValidCoord(Request.Cell)
+    if (!Living.IsSystemActive() || !Grid || !Factions || !Clock || !Grid->IsValidCoord(Request.Cell)
         || Request.Purpose == EMythicPedPurpose::Ecology || Request.Species.IsValid() || Request.Count <= 0) return false;
 
     const auto& Roles = Living.GetRoleCatalog();
@@ -363,7 +363,7 @@ bool MythicPedFactory::Resolve(UMythicLivingWorldSubsystem& Living, const FMythi
     Context.Economy = Request.SettlementEconomy.Get(Settlement.Economy);
     if (Source) {
         Context.FactionTag = Source->FactionTag;
-        Context.WealthNorm = FMath::Clamp(Source->Reserves.Wealth / FMath::Max(1.f, Settings->MaxReserve), 0.f, 1.f);
+        Context.WealthNorm = FMath::Clamp(Source->Reserves.Wealth / FMath::Max(1.f, UMythicWorldSimulationSettings::Get().Economy.MaxReserve), 0.f, 1.f);
         Context.Military = FMath::Clamp(Source->MilitaryStrength, 0.f, 1.f);
         Context.Economy = ResolveEconomy(Context.Economy, Source->BaseProduction);
     }

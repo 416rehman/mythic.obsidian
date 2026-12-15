@@ -9,7 +9,6 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "UObject/UObjectHash.h"
 #include "UObject/UnrealType.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
@@ -26,6 +25,8 @@ bool FMythicIdentitySettingsTest::RunTest(const FString &) {
 #if WITH_EDITOR
     TestEqual(TEXT("Identity has its designer-facing name"), Identity.GetSectionText().ToString(), FString(TEXT("Mythic Identity")));
 #endif
+    TestNull(TEXT("UMythicLivingWorldSettings is retired"),
+        FindObject<UClass>(FTopLevelAssetPath(TEXT("/Script/Mythic.MythicLivingWorldSettings"))));
     TArray<UClass *> Sections;
     GetDerivedClasses(UDeveloperSettings::StaticClass(), Sections, true);
     for (TFieldIterator<FProperty> It(Owner); It; ++It) {
@@ -37,8 +38,6 @@ bool FMythicIdentitySettingsTest::RunTest(const FString &) {
 #if WITH_EDITOR
         TestTrue(*FString::Printf(TEXT("%s has designer guidance"), *Key), It->GetMetaData(TEXT("ToolTip")).Contains(TEXT(" ")));
 #endif
-        TestFalse(*FString::Printf(TEXT("LivingWorld no longer shadows %s"), *Key),
-            UMythicLivingWorldSettings::StaticClass()->FindPropertyByName(It->GetFName()) != nullptr);
         for (const UClass *Other : Sections) {
             if (Other == Owner || Other->GetOutermost() != Owner->GetOutermost() || !Other->HasAnyClassFlags(CLASS_Native)
                 || Other->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)) continue;

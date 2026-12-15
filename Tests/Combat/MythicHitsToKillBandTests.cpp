@@ -36,7 +36,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "UObject/UnrealType.h"
@@ -323,7 +323,7 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
             }
         }
         if (!Ladder.Tiers.IsEmpty()) {
-            CheckLadder(*this, Ladder, GetDefault<UMythicDeveloperSettings>()->MaxLevel);
+            CheckLadder(*this, Ladder, GetDefault<UMythicValuesSettings>()->MaxLevel);
             Ladders.Add(MoveTemp(Ladder));
         }
     }

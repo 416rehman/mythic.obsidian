@@ -2,10 +2,102 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "GameplayTagContainer.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 #include "MythicRelationsAndLawSettings.generated.h"
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicFactionRecognitionRule {
+    GENERATED_BODY()
+
+    /** Jurisdictional faction tag granted standing credit when Event confirms inside its territory. */
+    UPROPERTY(EditAnywhere, Category = "Recognition", meta = (Categories = "Faction"))
+    FGameplayTag Faction;
+
+    /** Confirmed LivingWorld.Event tag matched exactly against public defense and recognition incidents. */
+    UPROPERTY(EditAnywhere, Category = "Recognition", meta = (Categories = "LivingWorld.Event"))
+    FGameplayTag Event;
+
+    /** Standing delta awarded for a witnessed qualifying outcome under this faction's jurisdiction, from -100 to 100. */
+    UPROPERTY(EditAnywhere, Category = "Recognition", meta = (ClampMin = "-100.0", ClampMax = "100.0"))
+    float StandingDelta = 0.0f;
+};
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicDiplomacyConfig {
+    GENERATED_BODY()
+
+    /** Weight applied to moral ideology distance when scoring pairwise faction diplomacy, zero or higher. Raise to make opposing ideals spark wars sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy", meta = (ClampMin = "0.0"))
+    float IdeologyWeight = 1.0f;
+
+    /** Weight applied to mutual trade volume dependency in pairwise faction diplomacy scoring, zero or higher. Raise to bind trading partners closer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy", meta = (ClampMin = "0.0"))
+    float DependencyWeight = 0.5f;
+
+    /** Weight applied to recent shared causal fabric events in faction diplomacy scoring, zero or higher. Raise so local clashes or aid sway treaties faster. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy", meta = (ClampMin = "0.0"))
+    float EventWeight = 0.3f;
+
+    /** Diplomacy relationship score above which two factions transition into Allied status. Raise to make formal alliances rarer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy")
+    float AllyThreshold = 1.5f;
+
+    /** Diplomacy relationship score above which two factions treat each other as Friendly. Raise for stricter friendship criteria. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy")
+    float FriendlyThreshold = 0.5f;
+
+    /** Diplomacy relationship score at or below which factions slip from Neutral into Unfriendly. Lower to preserve neutrality longer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy")
+    float UnfriendlyThreshold = -0.5f;
+
+    /** Diplomacy relationship score at or below which factions treat each other as Hostile. Lower to make open war harder to trigger. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy")
+    float HostileThreshold = -1.5f;
+
+    /** Buffer margin added around diplomacy tier boundaries to prevent treaty state oscillation on borderline pairs, zero or higher. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy", meta = (ClampMin = "0.0"))
+    float HysteresisMargin = 0.2f;
+
+    /** Maximum causal fabric events scanned per faction pair during each diplomacy pass, 1 to 50. Raise for fuller history sensitivity or lower to cap tick cost. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy", meta = (ClampMin = "1", ClampMax = "50"))
+    int32 DiplomacyEventScanCap = 10;
+};
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicCompanionPartyConfig {
+    GENERATED_BODY()
+
+    /** Maximum NPC companions recruited simultaneously into a player's party, 1 to 8. Lower for tighter party caps or raise for larger retinues. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "1", ClampMax = "8"))
+    int32 MaxPartySize = 4;
+
+    /** Companion loyalty score [0, 1] below which a companion voluntarily departs the party. Raise for more demanding companions or lower for greater tolerance. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float LoyaltyDepartureThreshold = 0.15f;
+
+    /** Accumulated betrayal pressure at or above which an alienated companion turns against the player, 0.5 to 20. Raise to forgive more offenses before mutiny. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "0.5", ClampMax = "20.0"))
+    float BetrayalPressureThreshold = 5.0f;
+
+    /** Companion loyalty restored per party member each campsite or world rest phase, 0 to 1. Raise for faster campfire bonding. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float CompanionRestLoyaltyRecovery = 0.02f;
+
+    /** Companion betrayal pressure cooled off per rest phase, 0 to 20. Raise to let peaceful rests smooth over earlier mistakes sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "0.0", ClampMax = "20.0"))
+    float CompanionRestBetrayalDecay = 0.1f;
+
+    /** Negative loyalty change below which a player act accrues companion betrayal pressure, -1 to 0. Less negative catches smaller slights; more negative ignores minor dips. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "-1.0", ClampMax = "0.0"))
+    float CompanionBetrayalTriggerDelta = -0.1f;
+
+    /** Betrayal pressure added per unit of negative loyalty delta from an objectionable player action, 0 to 20. Raise to escalate serious betrayals faster. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Party", meta = (ClampMin = "0.0", ClampMax = "20.0"))
+    float CompanionBetrayalPressureMultiplier = 2.0f;
+};
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicWitnessCategoryMoralOffset {
@@ -51,6 +143,26 @@ public:
     /** Active mission exemptions across all players in one server world, at least one per permitted action and scope. Raise for more simultaneous quests or lower to bound law storage. A quest must fit in full. */
     UPROPERTY(Config, EditAnywhere, Category = "Authorizations", meta = (ClampMin = "1"))
     int32 MaxMissionExemptions;
+
+    /** Standing credit rules granted when a faction confirms a witnessed public defense or civic recognition event inside its jurisdiction. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Faction Law")
+    TArray<FMythicFactionRecognitionRule> FactionRecognitionRules;
+
+    /** Enable server-side theft and lockpicking crime reporting on owned containers, stalls, and doors via MythicOwnership. Disable to suppress all property crimes globally. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Ownership")
+    bool bOwnershipCrimeEnabled = true;
+
+    /** Minimum faction standing in [-100, 100] required before an NPC of that faction agrees to join a player party on recruit request. Raise to require higher faction trust. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Companions", meta = (ClampMin = "-100.0", ClampMax = "100.0"))
+    float RecruitStandingThreshold = 70.0f;
+
+    /** Inter-faction diplomacy weights, alliance and hostility score thresholds, boundary hysteresis, and event scan budgets evaluated by World Simulation. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Diplomacy")
+    FMythicDiplomacyConfig Diplomacy;
+
+    /** Companion party size ceiling, loyalty departure threshold, rest recovery, and betrayal pressure rules enforced by PartySubsystem. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Companions")
+    FMythicCompanionPartyConfig CompanionParty;
 
     bool CanIssueServiceOrder(int32 Active) const { return Active >= 0 && Active < MaxActiveServiceOrders; }
 

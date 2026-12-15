@@ -1,9 +1,8 @@
 #include "Itemization/MythicLootSettings.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowTypes.h"
 #include "World/Harvesting/MythicHarvestSaveTypes.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -14,6 +13,8 @@
 #define LOCTEXT_NAMESPACE "MythicLootSettings"
 
 void UMythicLootSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {
+    if (!DefaultItemInputAbility.IsNull()) OutPaths.Add(DefaultItemInputAbility.ToSoftObjectPath());
+    if (!ActiveItemizationRuleset.IsNull()) OutPaths.Add(ActiveItemizationRuleset.ToSoftObjectPath());
     if (!CurrencyItemDefinition.IsNull()) OutPaths.Add(CurrencyItemDefinition.ToSoftObjectPath());
     if (!DigSiteRegistry.IsNull()) OutPaths.Add(DigSiteRegistry.ToSoftObjectPath());
     if (!WorldItemPickupAction.IsNull()) OutPaths.Add(WorldItemPickupAction.ToSoftObjectPath());
@@ -110,14 +111,12 @@ bool UMythicLootSettings::ValidateHarvest(TArray<FText> &OutErrors) const {
     }
     RequireFinitePositive(ReplicationGridSizeCentimeters, LOCTEXT("InvalidReplicationGrid", "Replication Grid Size must be finite and positive."));
     if (IsInGameThread() && FMath::IsFinite(ReplicationGridSizeCentimeters) && ReplicationGridSizeCentimeters > 0.0f) {
-        if (const UMythicDeveloperSettings *DevSettings = GetDefault<UMythicDeveloperSettings>()) {
-            if (const UMythicLivingWorldSettings *LWSettings = DevSettings->LivingWorldSettings.LoadSynchronous()) {
-                if (const UMythicTerritoryGridSettings *GridSettings = LWSettings->TerritorySettings.LoadSynchronous()) {
-                    if (!FMythicGridHierarchy::IsWholeMultiple(ReplicationGridSizeCentimeters, GridSettings->CellWorldSize)) {
-                        OutErrors.Add(LOCTEXT(
-                            "ReplicationGridNotMultipleOfTerritory",
-                            "Replication Grid Size must be a whole multiple of the Living World territory cell size."));
-                    }
+        if (const UMythicWorldSimulationSettings *WorldSim = GetDefault<UMythicWorldSimulationSettings>()) {
+            if (const UMythicTerritoryGridSettings *GridSettings = WorldSim->TerritorySettings.LoadSynchronous()) {
+                if (!FMythicGridHierarchy::IsWholeMultiple(ReplicationGridSizeCentimeters, GridSettings->CellWorldSize)) {
+                    OutErrors.Add(LOCTEXT(
+                        "ReplicationGridNotMultipleOfTerritory",
+                        "Replication Grid Size must be a whole multiple of the Living World territory cell size."));
                 }
             }
         }

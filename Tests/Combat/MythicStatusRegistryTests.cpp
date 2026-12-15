@@ -7,7 +7,7 @@
 #include "GameplayEffect.h"
 #include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
 #include "GameplayTagsManager.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicCombatSettings.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
@@ -52,8 +52,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
-    if (!TestNotNull(TEXT("developer settings exist"), Settings)) {
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
+    if (!TestNotNull(TEXT("combat settings exist"), Settings)) {
         return false;
     }
     if (!TestFalse(TEXT("StatusEffectLibrary is configured — without it no status can be applied"), Settings->StatusEffectLibrary.IsNull())) {
@@ -159,7 +159,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicStatusRollableTest::RunTest(const FString &Parameters) {
-    const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>();
+    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     UMythicStatusEffectLibrary *Library = Settings ? Settings->StatusEffectLibrary.LoadSynchronous() : nullptr;
     if (!TestNotNull(TEXT("status library loads"), Library)) {
         return false;

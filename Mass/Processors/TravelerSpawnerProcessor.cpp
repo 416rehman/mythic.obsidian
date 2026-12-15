@@ -9,7 +9,7 @@
 #include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
@@ -62,11 +62,8 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
     if (!LWS || !LWS->IsSystemActive()) {
         return;
     }
-    const UMythicLivingWorldSettings *Settings = LWS->GetSettings();
-    if (!Settings) {
-        return;
-    }
 
+    const FMythicTravelerConfig &Traveler = UMythicPopulationSettings::Get().Traveler;
     const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>();
     double WorldTime = 0.0;
     if (!ClockSettings || !UMythicClockSubsystem::TryStepCadence(
@@ -89,11 +86,11 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
     ActiveTravelerQuery.ForEachEntityChunk(Context, [&ActiveTravelers](FMassExecutionContext &ChunkContext) {
         ActiveTravelers += ChunkContext.GetNumEntities();
     });
-    int32 SpawnSlots = Settings->MaxActiveTravelers - ActiveTravelers;
+    int32 SpawnSlots = Traveler.MaxActiveTravelers - ActiveTravelers;
     if (SpawnSlots <= 0) {
         return;
     }
-    SpawnSlots = FMath::Min(SpawnSlots, Settings->MaxTravelersPerTick);
+    SpawnSlots = FMath::Min(SpawnSlots, Traveler.MaxTravelersPerTick);
     if (SpawnSlots <= 0) {
         return;
     }
@@ -122,7 +119,7 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
     Settlements.Reserve(AllSettlementIds.Num());
     TArray<int32> NearPlayerOriginIdx;
 
-    const float OriginRadiusSq = FMath::Square(Settings->TravelerSpawnPlayerRadiusCells);
+    const float OriginRadiusSq = FMath::Square(Traveler.TravelerSpawnPlayerRadiusCells);
     for (int32 SettlementId : AllSettlementIds) {
         const auto &Data = *Registry->GetSettlementData(SettlementId);
         if (!Data.GoverningFaction.IsValid()) {
@@ -160,10 +157,10 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
     TArray<FMythicTravelerSpawnData> SpawnDataArray;
     SpawnDataArray.Reserve(SpawnSlots);
 
-    const float CaravanRatio = FMath::Clamp(Settings->CaravanPatrolRatio, 0.0f, 1.0f);
+    const float CaravanRatio = FMath::Clamp(Traveler.CaravanPatrolRatio, 0.0f, 1.0f);
 
-    const FGameplayTag CaravanRole = Settings->CaravanRoleTag.IsValid() ? Settings->CaravanRoleTag : TAG_NPC_ROLE_MERCHANT;
-    const FGameplayTag PatrolRole = Settings->PatrolRoleTag.IsValid() ? Settings->PatrolRoleTag : TAG_NPC_ROLE_GUARD;
+    const FGameplayTag CaravanRole = Traveler.CaravanRoleTag.IsValid() ? Traveler.CaravanRoleTag : TAG_NPC_ROLE_MERCHANT;
+    const FGameplayTag PatrolRole = Traveler.PatrolRoleTag.IsValid() ? Traveler.PatrolRoleTag : TAG_NPC_ROLE_GUARD;
 
     for (int32 Slot = 0; Slot < SpawnSlots; ++Slot) {
         const uint32 OriginSeed = HashCombine(HashCombine(WindowIndex, 0x4F726967u),
@@ -182,7 +179,7 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
                 return false;
             }
             const int32 Manhattan = FMath::Abs(Dest.Center.X - Origin.Center.X) + FMath::Abs(Dest.Center.Y - Origin.Center.Y);
-            if (Manhattan > Settings->MaxRouteCellLength) {
+            if (Manhattan > Traveler.MaxRouteCellLength) {
                 return false;
             }
             if (bCaravan) {
@@ -271,6 +268,6 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         });
 
         UE_LOG(LogMythLivingWorld, Verbose, TEXT("TravelerSpawner: spawned %d traveler(s) (active was %d / cap %d)."),
-               SpawnDataArray.Num(), ActiveTravelers, Settings->MaxActiveTravelers);
+               SpawnDataArray.Num(), ActiveTravelers, Traveler.MaxActiveTravelers);
     }
 }

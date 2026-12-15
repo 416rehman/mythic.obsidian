@@ -2,7 +2,7 @@
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "Engine/World.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -16,9 +16,7 @@ int32 UMythicSettlementRegistry::RegisterSettlement(AMythicSettlement *Settlemen
     }
 
     if (!CapitalWeight.IsSet()) {
-        const auto *Living = GetTypedOuter<UMythicLivingWorldSubsystem>();
-        const auto *Settings = Living ? Living->GetSettings() : nullptr;
-        if (const auto *Tuning = Settings ? Settings->SettlementSettings.LoadSynchronous() : nullptr) {
+        if (const auto *Tuning = UMythicWorldSimulationSettings::Get().SettlementSettings.LoadSynchronous()) {
             CapitalWeight = Tuning->CapitalSignificanceMultiplier;
         }
     }

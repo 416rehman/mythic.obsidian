@@ -10,7 +10,7 @@
 
 #include "Mythic/Narrative/MythicNarrativeStateComponent.h"
 #include "Mythic/Player/MythicPlayerState.h"
-#include "Mythic/Settings/MythicDeveloperSettings.h"
+#include "Mythic/Settings/MythicValuesSettings.h"
 #include "Mythic/Rewards/RewardBase.h"
 #include "Mythic/Mythic.h"
 
@@ -105,7 +105,7 @@ UMythicUnlockRuleSet *UMythicUnlockComponent::ResolveRuleSet() {
         ResolvedRuleSet = UnlockRuleSet.LoadSynchronous();
     }
     if (!ResolvedRuleSet) {
-        if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+        if (const UMythicValuesSettings *Settings = GetDefault<UMythicValuesSettings>()) {
             if (!Settings->DefaultUnlockRuleSet.IsNull()) {
                 ResolvedRuleSet = Settings->DefaultUnlockRuleSet.LoadSynchronous();
             }

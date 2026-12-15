@@ -8,7 +8,6 @@
 #include "Mythic/Player/MythicPlayerState.h"
 #include "Mythic/Player/MythicFactionStandingComponent.h"
 #include "Mythic/Narrative/MythicNarrativeStateComponent.h"
-#include "Mythic/Settings/MythicDeveloperSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Mythic/Mythic.h"
@@ -53,13 +52,6 @@ const UMythicRenownTierTable *UMythicRenownComponent::ResolveTierTable() const {
     Self->bTableResolved = true;
     if (!TierTable.IsNull()) {
         Self->ResolvedTierTable = TierTable.LoadSynchronous();
-    }
-    if (!Self->ResolvedTierTable) {
-        if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
-            if (!Settings->DefaultRenownTierTable.IsNull()) {
-                Self->ResolvedTierTable = Settings->DefaultRenownTierTable.LoadSynchronous();
-            }
-        }
     }
     return Self->ResolvedTierTable;
 }

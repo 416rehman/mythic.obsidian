@@ -11,11 +11,10 @@
 #include "Engine/GameInstance.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
@@ -63,12 +62,12 @@ namespace MythicDangerMapTest {
             }
             World->InitializeActorsForPlay(FURL());
             Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
-            if (!Test.TestTrue(TEXT("the shipped simulation is running"), Living && Living->IsSystemActive() && Living->GetSettings())) {
+            if (!Test.TestTrue(TEXT("the shipped simulation is running"), Living && Living->IsSystemActive())) {
                 return false;
             }
             Grid = Living->GetTerritoryGrid();
             Factions = Living->GetFactionDatabase();
-            Settings = Living->GetSettings()->TerritorySettings.Get();
+            Settings = UMythicWorldSimulationSettings::Get().TerritorySettings.Get();
             if (!Test.TestTrue(TEXT("the simulation owns the grid, factions and settlements"),
                                Grid && Settings && Factions && Living->GetSettlementRegistry())) {
                 return false;
@@ -548,10 +547,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDangerMapSettingsValidationTest::RunTest(const FString &Parameters) {
-    const UMythicLivingWorldSettings *LivingWorldSettings =
-        GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
     const UMythicTerritoryGridSettings *Shipped =
-        LivingWorldSettings ? LivingWorldSettings->TerritorySettings.LoadSynchronous() : nullptr;
+        UMythicWorldSimulationSettings::Get().TerritorySettings.LoadSynchronous();
     if (!TestNotNull(TEXT("the shipped territory grid settings load"), Shipped)) {
         return false;
     }

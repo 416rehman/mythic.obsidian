@@ -8,7 +8,7 @@
 
 #include "Mythic/Narrative/MythicNarrativeStateComponent.h"
 #include "Mythic/Player/MythicPlayerState.h"
-#include "Mythic/Settings/MythicDeveloperSettings.h"
+#include "Mythic/Settings/MythicValuesSettings.h"
 #include "Mythic/Mythic.h"
 
 #include "GameFramework/PlayerState.h"
@@ -86,7 +86,7 @@ UMythicAchievementSet *UMythicAchievementComponent::ResolveSet() {
         ResolvedSet = AchievementSet.LoadSynchronous();
     }
     if (!ResolvedSet) {
-        if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+        if (const UMythicValuesSettings *Settings = GetDefault<UMythicValuesSettings>()) {
             if (!Settings->DefaultAchievementSet.IsNull()) {
                 ResolvedSet = Settings->DefaultAchievementSet.LoadSynchronous();
             }

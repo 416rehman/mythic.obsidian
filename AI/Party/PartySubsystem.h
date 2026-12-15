@@ -13,7 +13,6 @@ class UMythicCausalFabric;
 class UMythicClockSubsystem;
 class UMythicLivingWorldSubsystem;
 class UMythicSocialGraph;
-class UMythicLivingWorldSettings;
 class UMythicCognitiveBrainComponent;
 class APawn;
 class AActor;
@@ -175,5 +174,4 @@ private:
     TObjectPtr<UMythicLivingWorldSubsystem> LivingWorld;
 
     UMythicSocialGraph *SocialGraph = nullptr;
-    const UMythicLivingWorldSettings *Settings = nullptr;
 };

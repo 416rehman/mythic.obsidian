@@ -1,6 +1,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 #include "Settings/MythicPersistenceSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -16,7 +17,6 @@
 #include "Misc/ScopeExit.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "World/Death/MythicCorpse.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -240,7 +240,7 @@ void UMythicLivingWorldSubsystem::RetryNpcPossessions() {
     auto *Registry = PersistentNPCRegistry.Get();
     UWorld *World = GetWorld();
     if (!Registry || Registry->PossessionOrder.IsEmpty() || !World || World->GetNetMode() == NM_Client
-        || !Settings || !TerritoryGrid || World->bIsTearingDown) return;
+        || !TerritoryGrid || World->bIsTearingDown) return;
 
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicLivingWorld_RetryNpcPossessions);
     const FName Map = PossessionMap(*World);
@@ -252,7 +252,7 @@ void UMythicLivingWorldSubsystem::RetryNpcPossessions() {
         if (IsValid(Pawn)) Observed.Add(TerritoryGrid->WorldToCell(Pawn->GetActorLocation()));
     }
     bool bAtCapacity = !Loot;
-    const int32 Budget = FMath::Min(Settings->MaxSpawnsPerTick, Registry->PossessionOrder.Num());
+    const int32 Budget = FMath::Min(UMythicPopulationSettings::Get().Spawner.MaxSpawnsPerTick, Registry->PossessionOrder.Num());
     for (int32 Work = 0; Work < Budget && !Registry->PossessionOrder.IsEmpty(); ++Work) {
         auto &Cursor = Registry->NextPossession;
         if (Cursor >= Registry->PossessionOrder.Num()) Cursor = 0;

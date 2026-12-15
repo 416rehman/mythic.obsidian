@@ -1,7 +1,7 @@
 #include "ActionableItemFragment.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Itemization/MythicLootSettings.h"
 #include "GAS/Abilities/Item/GA_GenericConsumable.h"
 #include "GameplayAbilitySpec.h"
 
@@ -55,12 +55,12 @@ FGameplayAbilitySpecHandle UActionableItemFragment::GrantItemAbility(
 
     if (!TargetAbilityClass && bBindInputTag && InputTag.IsValid()) {
         UE_LOG(Myth, Log, TEXT("  -> No ability class, but have InputTag. Trying to use Generic Consumable."));
-        if (const UMythicDeveloperSettings *Settings = GetDefault<UMythicDeveloperSettings>()) {
+        if (const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>()) {
             TargetAbilityClass = Settings->DefaultItemInputAbility.LoadSynchronous();
             UE_LOG(Myth, Log, TEXT("  -> From Settings: %s"), *GetNameSafe(TargetAbilityClass));
         }
         else {
-            UE_LOG(Myth, Warning, TEXT("  -> Could not get MythicDeveloperSettings."));
+            UE_LOG(Myth, Warning, TEXT("  -> Could not get UMythicLootSettings."));
         }
 
         if (!TargetAbilityClass) {

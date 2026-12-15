@@ -49,8 +49,7 @@
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 #include "Itemization/MythicLootSettings.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "Settings/MythicDeveloperSettings.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/Roles/MythicNpcRoleDefinition.h"
 
@@ -200,7 +199,6 @@ void UMythicNameplateDirector::Deinitialize() {
     IdentityDefinitions.Reset();
     ActionDefinitions.Reset();
     KnowledgeFactDefinitions.Reset();
-    LabelSettings = nullptr;
     ArchetypeLabels.Reset();
     ActiveEntries.Reset();
     PendingAmbientWhisperChallenger.Reset();
@@ -2672,21 +2670,11 @@ void UMythicNameplateDirector::EnsureSemanticDatabasesRequested() {
         return;
     }
     bSemanticDatabasesRequested = true;
-    const auto &Settings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings;
-    if (Settings.Get() || Settings.IsNull()) {
-        LoadSemanticTables();
-        return;
-    }
-    SemanticDatabaseLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(
-        Settings.ToSoftObjectPath(), FStreamableDelegate::CreateUObject(this, &ThisClass::LoadSemanticTables));
+    LoadSemanticTables();
 }
 
 void UMythicNameplateDirector::LoadSemanticTables() {
-    LabelSettings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.Get();
     SemanticDatabaseLoad.Reset();
-    if (!LabelSettings) {
-        return;
-    }
     auto &Assets = UAssetManager::Get();
     TArray<FPrimaryAssetId> Roles;
     Assets.GetPrimaryAssetIdList(UMythicNpcRoleDefinition::PrimaryAssetType, Roles);
@@ -2696,8 +2684,9 @@ void UMythicNameplateDirector::LoadSemanticTables() {
         const FSoftObjectPath Path = Assets.GetPrimaryAssetPath(Role);
         if (Path.IsValid()) Paths.Add(Path);
     }
-    if (!LabelSettings->CreatureSpeciesTable.IsNull()) {
-        Paths.Add(LabelSettings->CreatureSpeciesTable.ToSoftObjectPath());
+    const auto &SpeciesTable = UMythicPopulationSettings::Get().CreatureSpeciesTable;
+    if (!SpeciesTable.IsNull()) {
+        Paths.Add(SpeciesTable.ToSoftObjectPath());
     }
     if (Paths.IsEmpty()) {
         HandleSemanticDatabasesLoaded();
@@ -2718,7 +2707,7 @@ void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
             }
         }
     }
-    if (const UDataTable *Species = LabelSettings->CreatureSpeciesTable.Get()) {
+    if (const UDataTable *Species = UMythicPopulationSettings::Get().CreatureSpeciesTable.Get()) {
         Species->ForeachRow<FMythicCreatureSpeciesRow>(GetName(), [this](FName, const FMythicCreatureSpeciesRow &Row) {
             if (Row.SpeciesTag.IsValid() && !Row.DisplayName.IsEmpty()) {
                 ArchetypeLabels.Add(Row.SpeciesTag, Row.DisplayName);
@@ -2726,7 +2715,6 @@ void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
         });
     }
     // Only localized labels stay with a local player. Creature placement and behavior stay with the server.
-    LabelSettings = nullptr;
     SemanticDatabaseLoad.Reset();
     RequestProjectionRefresh();
 }

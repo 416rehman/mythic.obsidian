@@ -43,7 +43,7 @@
 #include "AI/NPCs/MythicNPCAIController.h"
 #include "AI/Party/PartySubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicReplicationSettings.h"
 #include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Appearance/AppearanceTypes.h"
@@ -1119,14 +1119,10 @@ void AMythicNPCCharacter::ApplyNetRate() {
     if (!HasAuthority()) {
         return;
     }
-    const UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
-    const UMythicLivingWorldSettings *Settings = LivingWorld ? LivingWorld->GetSettings() : nullptr;
-    if (!Settings) {
-        return;
-    }
+    const auto &Replication = UMythicReplicationSettings::Get().NpcReplication;
     const bool bEngaged = IsValid(EngagedTarget) || IsPlayerControlled();
-    const float Rate = bEngaged ? Settings->EngagedNetUpdateFrequency : Settings->AmbientNetUpdateFrequency;
-    NetPriority = bEngaged ? Settings->EngagedNetPriority : Settings->AmbientNetPriority;
+    const float Rate = bEngaged ? Replication.EngagedNetUpdateFrequency : Replication.AmbientNetUpdateFrequency;
+    NetPriority = bEngaged ? Replication.EngagedNetPriority : Replication.AmbientNetPriority;
     if (GetNetUpdateFrequency() == Rate) {
         return;
     }
@@ -2288,21 +2284,20 @@ void AMythicNPCCharacter::ApplyAppearanceFromIdentity(const FMythicIdentityFragm
     TConstArrayView<FColor> SkinPalette = MythicAppearanceDefaults::GetCodeDefaultSkinTonePalette();
     TConstArrayView<FColor> HairPalette = MythicAppearanceDefaults::GetCodeDefaultHairTonePalette();
 
-    if (LWS) {
-        if (const UMythicLivingWorldSettings *Settings = LWS->GetSettings()) {
-            if (!Settings->AppearanceLibrary.IsNull()) {
-                if (const UMythicAppearanceLibrary *Library = Settings->AppearanceLibrary.LoadSynchronous()) {
-                    if (Library->OutfitSets.Num() > 0) {
-                        OutfitSets = Library->OutfitSets;
-                    }
+    {
+        const auto &AppearanceConfig = UMythicIdentitySettings::Get().NpcAppearance;
+        if (!AppearanceConfig.AppearanceLibrary.IsNull()) {
+            if (const UMythicAppearanceLibrary *Library = AppearanceConfig.AppearanceLibrary.LoadSynchronous()) {
+                if (Library->OutfitSets.Num() > 0) {
+                    OutfitSets = Library->OutfitSets;
                 }
             }
-            if (Settings->DefaultSkinTonePalette.Num() > 0) {
-                SkinPalette = Settings->DefaultSkinTonePalette;
-            }
-            if (Settings->DefaultHairTonePalette.Num() > 0) {
-                HairPalette = Settings->DefaultHairTonePalette;
-            }
+        }
+        if (AppearanceConfig.DefaultSkinTonePalette.Num() > 0) {
+            SkinPalette = AppearanceConfig.DefaultSkinTonePalette;
+        }
+        if (AppearanceConfig.DefaultHairTonePalette.Num() > 0) {
+            HairPalette = AppearanceConfig.DefaultHairTonePalette;
         }
     }
 

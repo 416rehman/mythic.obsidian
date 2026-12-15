@@ -8,13 +8,13 @@
 #include "Mythic.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicWorldRecordSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/Trading/MythicReserveInjectionProbe.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicPlayerEconomyDelta.h"
 
@@ -26,15 +26,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicTradingReserveInjectionClampTest::RunTest(const FString &Parameters) {
-    const auto *Config = GetDefault<UMythicDeveloperSettings>();
-    const auto *Settings = Config->LivingWorldSettings.LoadSynchronous();
-    const auto *Factions = Settings ? Settings->FactionSettings.LoadSynchronous() : nullptr;
-    const float Limit = Config->Trading.MaxReserveInjectionPerAxisPerTick;
+    const auto &WorldSim = UMythicWorldSimulationSettings::Get();
+    const auto *Factions = WorldSim.FactionSettings.LoadSynchronous();
+    const float Limit = WorldSim.Trading.MaxReserveInjectionPerAxisPerTick;
     if (!TestTrue(TEXT("the shipped economy has multiple factions and room for carry"),
-                  Factions && Factions->InitialFactions.Num() > 1 && Limit > 0 && Settings->MaxReserve >= Limit + Limit)) {
+                  Factions && Factions->InitialFactions.Num() > 1 && Limit > 0 && WorldSim.Economy.MaxReserve >= Limit + Limit)) {
         return false;
     }
-    const float MaxReserve = Settings->MaxReserve;
+    const float MaxReserve = WorldSim.Economy.MaxReserve;
     FMythicFactionId First, Other;
     First.Index = 0;
     Other.Index = 1;
@@ -48,7 +47,7 @@ bool FMythicTradingReserveInjectionClampTest::RunTest(const FString &Parameters)
     Pending.Enqueue(First, EMythicResourceType::Materials, std::numeric_limits<float>::infinity());
     Pending.Enqueue(First, EMythicResourceType::COUNT, Limit);
     Pending.Enqueue({}, EMythicResourceType::Food, Limit);
-    const float Sale = Config->Trading.StallUnitsToReservePerUnit;
+    const float Sale = WorldSim.Trading.StallUnitsToReservePerUnit;
     Pending.Enqueue(Other, EMythicResourceType::Food, -Limit - Sale);
 
     Pending.Apply(First, Stock, 0, MaxReserve);
@@ -87,7 +86,7 @@ bool FMythicTradingReserveInjectionClampTest::RunTest(const FString &Parameters)
     TestEqual(TEXT("the excess delivery remains after a reload"), Space.Food, Limit);
     TestEqual(TEXT("the excess debt remains after a reload"), Space.Wealth, -Limit);
 
-    const int32 Deliveries = Settings->FabricCapacity;
+    const int32 Deliveries = UMythicWorldRecordSettings::Get().FabricCapacity;
     const auto Drain = [&] {
         double Applied = 0;
         for (int32 Tick = 0; Tick < Deliveries; ++Tick) {
@@ -141,8 +140,9 @@ bool FMythicReserveInjectionProbe::Run(UWorld &World, FAutomationTestBase *Test)
     Living->SimThread->FinishDispatchedWork();
     auto *Factions = Living->GetFactionDatabase();
     FMythicFactionId Faction;
-    const float Limit = GetDefault<UMythicDeveloperSettings>()->Trading.MaxReserveInjectionPerAxisPerTick;
-    const float Headroom = Living->GetSettings()->MaxReserve - Limit - Limit;
+    const auto &WorldSim = UMythicWorldSimulationSettings::Get();
+    const float Limit = WorldSim.Trading.MaxReserveInjectionPerAxisPerTick;
+    const float Headroom = WorldSim.Economy.MaxReserve - Limit - Limit;
     Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Data) {
         if (!Faction.IsValid() && Data.bHasEconomy && Data.Reserves.Food <= Headroom && Data.Reserves.Wealth >= -Headroom) {
             Faction = Id;

@@ -24,7 +24,6 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -89,14 +88,15 @@ bool FMythicMassParallelEcologyPassTest::RunTest(const FString&) {
         return false;
     }
 
+    const auto &Ecology = UMythicPopulationSettings::Get().Ecology;
     auto *EcologyProc = NewObject<UMythicCreatureEcologyProcessor>(World);
     EcologyProc->CallInitialize(World, Manager.AsShared());
     {
-        UE::Mass::FProcessingContext ExecContext(Manager.AsShared(), Living->GetSettings()->CreatureEcologyIntervalSeconds);
+        UE::Mass::FProcessingContext ExecContext(Manager.AsShared(), Ecology.CreatureEcologyIntervalSeconds);
         UE::Mass::Executor::Run(*EcologyProc, ExecContext);
     }
 
-    const float Boost = Living->GetSettings()->TerritorialAggressionBoost;
+    const float Boost = Ecology.TerritorialAggressionBoost;
     for (int32 Index = 0; Index < EntityCount; ++Index) {
         const FMassEntityHandle Handle = Entities[Index];
         const FMythicIdentityFragment &Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Handle);

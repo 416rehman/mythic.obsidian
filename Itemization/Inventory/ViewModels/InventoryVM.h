@@ -104,7 +104,7 @@ public:
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, Category="Mythic|Inventory|VM")
     float TotalWeight = 0.0f;
 
-    // max carry weight from developer settings (EncumbranceSoftCapacity)
+    // max carry weight threshold
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, Category="Mythic|Inventory|VM")
     float MaxCarryWeight = 0.0f;
 

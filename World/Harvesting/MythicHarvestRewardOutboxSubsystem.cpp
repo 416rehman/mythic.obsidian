@@ -21,7 +21,6 @@
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Serialization/BufferArchive.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
-#include "Settings/MythicDeveloperSettings.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "System/MythicAssetManager.h"
 #include "World/Harvesting/MythicHarvestReceiptLedgerComponent.h"
@@ -633,9 +632,9 @@ UMythicHarvestRewardOutboxSubsystem::PrepareCompletion(
         Participant.InitialController = Snapshot.CurrentController;
     }
 
-    const UMythicDeveloperSettings *DeveloperSettings =
-        GetDefault<UMythicDeveloperSettings>();
-    if (!DeveloperSettings) {
+    const UMythicLootSettings *LootSettings =
+        GetDefault<UMythicLootSettings>();
+    if (!LootSettings) {
         Result.Status = EMythicHarvestRewardPrepareStatus::PlanningFailed;
         Result.PlanStatus = EMythicHarvestRewardPlanStatus::InvalidDefinition;
         Result.DiagnosticCode = TEXT("YieldQualitySettingsUnavailable");
@@ -644,7 +643,7 @@ UMythicHarvestRewardOutboxSubsystem::PrepareCompletion(
     FMythicHarvestRewardPlanResult Plan =
         FMythicHarvestRewardPlanner::PlanCompletion(
             Definition, WorldEpoch, NodeId, Generation,
-            DeveloperSettings->YieldQuality, RewardParticipants);
+            LootSettings->YieldQuality, RewardParticipants);
     Result.PlanStatus = Plan.Status;
     Result.DiagnosticCode = Plan.DiagnosticCode;
     if (!Plan.IsSuccess()) {

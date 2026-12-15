@@ -6,7 +6,7 @@
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "Settings/MythicCombatSettings.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicValuesSettings.h"
 
 namespace {
 float GrowthAt(const UMythicCombatSettings *Settings, const FCurveTableRowHandle &Handle, const float Level) {
@@ -48,14 +48,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicOverallLevelFormulaTest,
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
 bool FMythicOverallLevelFormulaTest::RunTest(const FString &Parameters) {
-    const UMythicDeveloperSettings *Dev = GetDefault<UMythicDeveloperSettings>();
+    const UMythicValuesSettings *Values = GetDefault<UMythicValuesSettings>();
     const float MaxXp = 100000.0f;
 
     // Bounds and monotonicity across the whole band. The formula inverts a geometric curve, so early
     // XP must buy levels visibly faster than a flat ratio would (the flat ratio parked a fresh
     // character at level 1 for hours).
     TestEqual(TEXT("Zero XP is level 1"), UMythicAttributeSet_Proficiencies::LevelFromXp(0.0f, MaxXp), 1);
-    TestEqual(TEXT("Full XP is max level"), UMythicAttributeSet_Proficiencies::LevelFromXp(MaxXp, MaxXp), Dev->MaxLevel);
+    TestEqual(TEXT("Full XP is max level"), UMythicAttributeSet_Proficiencies::LevelFromXp(MaxXp, MaxXp), Values->MaxLevel);
     TestEqual(TEXT("No denominator means level 1"), UMythicAttributeSet_Proficiencies::LevelFromXp(500.0f, 0.0f), 1);
 
     int32 Prev = 0;
@@ -72,7 +72,7 @@ bool FMythicOverallLevelFormulaTest::RunTest(const FString &Parameters) {
         float Span = 0.0f;
         UMythicAttributeSet_Proficiencies::GetLevelXpWindow(Xp, MaxXp, Level, Into, Span);
         TestEqual(TEXT("Window level matches the level formula"), Level, UMythicAttributeSet_Proficiencies::LevelFromXp(Xp, MaxXp));
-        if (Level < Dev->MaxLevel) {
+        if (Level < Values->MaxLevel) {
             TestTrue(TEXT("Progress sits inside the level span"), Into >= 0.0f && Span > 0.0f && Into <= Span + 1.0f);
         }
     }

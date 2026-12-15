@@ -13,7 +13,7 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
-#include "Settings/MythicDeveloperSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "UI/HUD/MythicHudNotice.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -106,7 +106,7 @@ const FMythicFactionRecognitionRule *FindDefenseRule(const UMythicLivingWorldSub
         return nullptr;
     }
 
-    return GetDefault<UMythicDeveloperSettings>()->FactionRecognitionRules.FindByPredicate(
+    return GetDefault<UMythicRelationsAndLawSettings>()->FactionRecognitionRules.FindByPredicate(
         [&FactionData](const FMythicFactionRecognitionRule &Candidate) {
             return Candidate.Faction == FactionData.FactionTag && Candidate.Event == TAG_LIVINGWORLD_EVENT_PUBLIC_DEFENSE_CONFIRMED;
         });

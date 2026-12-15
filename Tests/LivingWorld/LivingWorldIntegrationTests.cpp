@@ -16,7 +16,6 @@
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
 

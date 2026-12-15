@@ -2,9 +2,13 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "World/Camping/MythicCampsiteCore.h"
 #include "MythicValuesSettings.generated.h"
 
 class UGameplayEffect;
+class UMythicAchievementSet;
+class UMythicSkillDefinition;
+class UMythicUnlockRuleSet;
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Values"))
 class MYTHIC_API UMythicValuesSettings : public UDeveloperSettings {
@@ -148,4 +152,58 @@ public:
     /** Fraction of nourishment capacity restored by a successful hunt, from zero to one. Raise to rest longer after a kill or lower to keep hunting. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Hunting", meta = (ClampMin = "0", ClampMax = "1"))
     float PredationMealFraction;
+
+    /** Enable per-player camaraderie aura checks when allies are within CamaraderieRadius. Disable to prevent periodic proximity checks and keep the synergy inert. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie")
+    bool bCamaraderieEnabled = true;
+
+    /** Maximum distance in centimetres between teammates to count toward camaraderie synergy stacks, zero or higher. Raise for wider party positioning or lower to require tighter grouping. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie", meta = (ClampMin = "0.0", Units = "cm"))
+    float CamaraderieRadius = 1500.0f;
+
+    /** Maximum nearby allies counted toward camaraderie buff stacking, zero or higher. Set zero to suppress all stacking while keeping the component attached. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie", meta = (ClampMin = "0"))
+    int32 MaxAllyStacks = 3;
+
+    /** Additive SetByCaller camaraderie magnitude granted per nearby ally, zero or higher. Zero keeps the aura inert so solo players never lose power relative to full parties. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie", meta = (ClampMin = "0.0"))
+    float PerAllyBonus = 0.0f;
+
+    /** Optional GameplayEffect class driven by SetByCaller camaraderie stacks on players when PerAllyBonus exceeds zero. Unset falls back to the native UMythicGE_Camaraderie definition. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie")
+    TSoftClassPtr<UGameplayEffect> CamaraderieEffect;
+
+    /** Campfire comfort radius, maximum camp pieces per player, and Rested XP multiplier scaling shared across the camping subsystem and proficiency awards. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camping")
+    FMythicCampingConfig Camping;
+
+    /** Maximum overall character level derived from summed proficiency ranks in ProficiencyComponent, ConversionStationComponent, and scaling bands. Raise carefully with curve tables. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "1"))
+    int32 MaxLevel = 60;
+
+    /** Fraction of within-level proficiency XP lost on full player death, from zero to one. Zero disables XP loss; higher values impose steeper setbacks without de-leveling. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float DeathProficiencyPenaltyFraction = 0.0f;
+
+    /** Default achievement set resolved by UMythicAchievementComponent when a player has no component-level override. Preloaded at startup by UMythicAssetManager. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Progression")
+    TSoftObjectPtr<UMythicAchievementSet> DefaultAchievementSet;
+
+    /** Default permanent tag unlock rule set resolved by UMythicUnlockComponent when a player has no component override. Preloaded at startup by UMythicAssetManager. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Progression")
+    TSoftObjectPtr<UMythicUnlockRuleSet> DefaultUnlockRuleSet;
+
+    /** Approved equippable skill definitions indexed by UMythicAbilityCatalog at startup and shown in player ability pickers. Remove or add assets to control selectable skills. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Progression|Skills")
+    TArray<TSoftObjectPtr<UMythicSkillDefinition>> AbilityCatalog;
+
+    /** Running total of skill uses required to unlock each consecutive rank on skills using the shared ladder, strictly increasing per step. Empty prevents rank-ups from usage. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Progression|Skills")
+    TArray<int32> SkillLevelUseThresholds;
+
+    /** Per-level multiplier applied to cumulative use totals past the last entry in SkillLevelUseThresholds, at least 1.0. Raise for steeper endgame skill rank progression. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Progression|Skills", meta = (ClampMin = "1.0"))
+    float SkillLevelUseTailGrowth = 1.5f;
+
+    void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
 };

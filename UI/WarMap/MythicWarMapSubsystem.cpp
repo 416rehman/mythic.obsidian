@@ -8,8 +8,8 @@
 #include "GameFramework/Pawn.h"
 #include "TextureResource.h"
 
-#include "Settings/MythicDeveloperSettings.h"
-#include "World/LivingWorld/LivingWorldSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/Factions/FactionColor.h"
 #include "Objectives/ObjectiveDefinition.h"
@@ -91,12 +91,7 @@ bool UMythicWarMapSubsystem::EnsureGridResolved() {
     if (GridW > 0 && GridH > 0) {
         return true;
     }
-    const auto *LWSettings = GetDefault<UMythicDeveloperSettings>()->LivingWorldSettings.LoadSynchronous();
-    if (!LWSettings) {
-        return false;
-    }
-
-    const UMythicTerritoryGridSettings* TerritorySettings = LWSettings->TerritorySettings.LoadSynchronous();
+    const UMythicTerritoryGridSettings* TerritorySettings = UMythicWorldSimulationSettings::Get().TerritorySettings.LoadSynchronous();
     if (!TerritorySettings) {
         return false;
     }
