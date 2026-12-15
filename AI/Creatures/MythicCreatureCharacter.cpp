@@ -178,11 +178,7 @@ void AMythicCreatureCharacter::InitializeIndividual(const FMythicEntityId &Entit
     if (!EntityId.IsValid()) {
         return;
     }
-    const FGuid &Guid = EntityId.GetAuthorityGuid();
-    const uint32 Identity = GenerationSeed.IsSet() ? GenerationSeed.GetValue()
-        : HashCombine(HashCombine(Guid.A, Guid.B), HashCombine(Guid.C, Guid.D));
-    const uint32 Seed = HashCombine(Identity, HashCombine(static_cast<uint8>(EntityId.GetDomain()), SpeciesId));
-    const uint32 StableSeed = Seed == 0 ? 1u : Seed;
+    const uint32 StableSeed = FMythicCreatureVariationProfile::IdentitySeed(EntityId, SpeciesId, GenerationSeed);
     if (IndividualSeed != StableSeed) {
         IndividualSeed = StableSeed;
         ApplyIndividualVariation(true);
@@ -207,10 +203,8 @@ void AMythicCreatureCharacter::ApplyIndividualVariation(bool bKeepGroundContact)
 
     USkeletalMeshComponent *Body = GetMesh();
     const USkeletalMeshComponent *DefaultBody = Defaults->GetMesh();
-    const FQuat Yaw(FVector::UpVector, FMath::DegreesToRadians(MeshForwardYawOffset));
-    Body->SetRelativeLocation(Yaw.RotateVector(DefaultBody->GetRelativeLocation()) * Variation.BodyScale);
-    Body->SetRelativeRotation(Yaw * DefaultBody->GetRelativeRotation().Quaternion());
-    Body->SetRelativeScale3D(DefaultBody->GetRelativeScale3D() * Variation.BodyScale);
+    Body->SetRelativeTransform(FMythicCreatureVariationProfile::MeshOffset(
+        DefaultBody->GetRelativeTransform(), MeshForwardYawOffset, Variation.BodyScale));
     CacheInitialMeshOffset(Body->GetRelativeLocation(), Body->GetRelativeRotation());
     if (bKeepGroundContact) {
         const float FloorDelta = Capsule->GetScaledCapsuleHalfHeight() - PreviousHalfHeight;

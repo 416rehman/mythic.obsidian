@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "AI/Creatures/MythicCreatureCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "AbilitySystemComponent.h"
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
@@ -33,12 +34,15 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicIdentitySettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Tests/Combat/MythicCombatAttribution.h"
+#include "Tests/Combat/MythicHordeProbe.h"
 #include "Tests/Death/MythicStakeProbe.h"
 #include "Tests/Itemization/MythicNpcPossessionProbe.h"
 #include "Tests/Trading/MythicReserveInjectionProbe.h"
 #include "UObject/ObjectKey.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace MythicCombatQA {
@@ -84,6 +88,8 @@ void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AA
 }
 
 struct FReceipts {
+    TSet<FMassEntityHandle> Sources;
+    int32 HuskHits = 0;
     int32 Hits = 0;
     double HealthLost = 0;
     double ShieldAbsorbed = 0;
@@ -166,6 +172,12 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     double ReadyAt = 0;
     double FinishAt = 0;
     bool bComplete = false;
+    bool bEnding = false;
+    bool bRecord = false;
+    float PollSeconds = 0.f;
+    double EngageBy = 0.;
+    TOptional<FMythicHordeProbe> Horde;
+    TWeakObjectPtr<UWorld> ObserverWorld;
     bool bPossessions = false;
     bool bReserves = false;
     bool bStakes = false;
@@ -181,21 +193,25 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     void OnDamage(const FGameplayEventData *Event, int32 PlayerId) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QAReceipt);
         const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
-        if (bComplete || !Context || Context->DamageOrigin != GAS_HIT_NATURALATTACK
+        if (bComplete || bEnding || !Context || Context->DamageOrigin != GAS_HIT_NATURALATTACK
             || !Context->ResolvedDamage.bAccepted || Context->ResolvedDamage.bDodged) {
             return;
         }
         // Ambient wildlife can strike the same player during the measurement.
         const auto *SourceASC = Event->ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
-        const auto *Source = SourceASC ? Cast<AMythicCreatureCharacter>(SourceASC->GetAvatarActor()) : nullptr;
-        if (!Source) return;
+        const auto *Source = SourceASC ? SourceASC->GetAvatarActor() : nullptr;
+        const auto *Body = Cast<AMythicCreatureCharacter>(Source);
+        const auto *Husk = Cast<AMythicNpcHusk>(Source);
+        if (!Body && !Husk) return;
         const auto *Mass = Source->GetWorld()->GetSubsystem<UMassEntitySubsystem>();
-        const auto Entity = Source->GetMassSource();
+        const auto Entity = Husk ? Husk->GetMassSource() : Body->GetMassSource();
         if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)
             || !FMassEntityView(Mass->GetEntityManager(), Entity).HasTag<FMythicDebugPedTag>()) {
             return;
         }
         FReceipts &Result = Receipts.FindChecked(PlayerId);
+        Result.Sources.Add(Entity);
+        if (Husk) ++Result.HuskHits;
         ++Result.Hits;
         Result.HealthLost += Context->ResolvedDamage.HealthLost;
         Result.ShieldAbsorbed += Context->ResolvedDamage.ShieldAbsorbed;
@@ -235,6 +251,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                     else MythicNpcPossessionTests::Observe(*PC, Observed);
                     return;
                 }
+                if (Horde) ObserverWorld = &World;
                 ASC->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute())
                     .AddSP(AsShared(), &FWorkload::OnReplicatedHealth, State->GetPlayerId());
                 UE_LOG(Myth, Display, TEXT("MythicCombatQA ready player=%d"), State->GetPlayerId());
@@ -292,20 +309,43 @@ struct FWorkload : TSharedFromThis<FWorkload> {
             FinishAt = FPlatformTime::Seconds() + Duration;
             return;
         }
-        Observer->EnableCheats();
-        auto *Cheats = Cast<UMythicCheatManager>(Observer->CheatManager);
-        if (!Cheats) {
-            UE_LOG(Myth, Error, TEXT("MythicCombatQA requires a Development runtime with Mythic cheats enabled"));
-            bComplete = true;
-            return;
+        if (Horde) {
+            if (!EngageBy) {
+                if (!Horde->Spawn(World, Players)) {
+                    UE_LOG(Myth, Error, TEXT("MythicHordeQA unable to place the full cohort"));
+                    FinishAt = Now;
+                    return;
+                }
+                EngageBy = Now + MythicEncounter::GetTuning().Utility.OrderMemorySeconds;
+                return;
+            }
+            if (!Horde->Sample(false)) {
+                if (Now < EngageBy) return;
+                UE_LOG(Myth, Error, TEXT("MythicHordeQA missing opponents after the order window"));
+                FinishAt = Now;
+                return;
+            }
         }
         for (APlayerController *PC : Players) {
             auto *State = PC->GetPlayerState<AMythicPlayerState>();
             Receipts.Add(State->GetPlayerId());
             State->GetAbilitySystemComponent()->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED)
                 .AddSP(AsShared(), &FWorkload::OnDamage, State->GetPlayerId());
+            if (Horde && Horde->bCounter) {
+                State->GetAbilitySystemComponent()->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED)
+                    .AddSPLambda(this, [this](const FGameplayEventData* Event) { Horde->OnCounter(Event); });
+            }
         }
-        Cheats->MythSpawnPed(Spawn);
+        if (!Horde) {
+            Observer->EnableCheats();
+            auto *Cheats = Cast<UMythicCheatManager>(Observer->CheatManager);
+            if (!Cheats) {
+                UE_LOG(Myth, Error, TEXT("MythicCombatQA requires a Development runtime with Mythic cheats enabled"));
+                FinishAt = Now;
+                return;
+            }
+            Cheats->MythSpawnPed(Spawn);
+        }
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QABegin);
         FinishAt = FPlatformTime::Seconds() + Duration;
         UE_LOG(Myth, Display, TEXT("MythicCombatQA begin dedicated=%d player=%d ticks=%lld"),
@@ -314,8 +354,18 @@ struct FWorkload : TSharedFromThis<FWorkload> {
 
     bool Poll(float) {
         if (IFileManager::Get().FileExists(*StopFile)) {
+#if !UE_SERVER
+            if (bRecord) Horde->StopRecording();
+#endif
+            if (ObserverWorld.IsValid()) Horde->Report();
             FPlatformMisc::RequestExit(false, TEXT("Mythic combat benchmark complete"));
             return false;
+        }
+        if (ObserverWorld.IsValid()) {
+            Horde->Observe(*ObserverWorld.Get());
+#if !UE_SERVER
+            if (bRecord) Horde->Record(StopFile);
+#endif
         }
         if (bComplete) {
             return true;
@@ -330,13 +380,20 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                     break;
                 }
             }
-        } else if (Now >= FinishAt) {
+        } else if (!bEnding && Now < FinishAt) {
+            if (Horde) Horde->Sample(true);
+        } else if (!bEnding) {
             TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QAEnd);
-            bComplete = true;
+            UE_LOG(Myth, Display, TEXT("MythicCombatQA sample_end ticks=%lld"), FDateTime::UtcNow().GetTicks());
+            bEnding = true;
             for (const auto &Entry : Receipts) {
-                UE_LOG(Myth, Display, TEXT("MythicCombatQA player=%d hits=%d health=%.6f shield=%.6f"),
-                       Entry.Key, Entry.Value.Hits, Entry.Value.HealthLost, Entry.Value.ShieldAbsorbed);
+                UE_LOG(Myth, Display, TEXT("MythicCombatQA player=%d hits=%d health=%.6f shield=%.6f husk=%d distinct=%d"),
+                       Entry.Key, Entry.Value.Hits, Entry.Value.HealthLost, Entry.Value.ShieldAbsorbed,
+                       Entry.Value.HuskHits, Entry.Value.Sources.Num());
             }
+        }
+        if (bEnding && (!Horde || Horde->Finish(Now))) {
+            bComplete = true;
             UE_LOG(Myth, Display, TEXT("MythicCombatQA end ticks=%lld"), FDateTime::UtcNow().GetTicks());
         }
         return true;
@@ -353,17 +410,32 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
     Workload->bPossessions = FParse::Param(Args, TEXT("MythicNpcPossessionsQA"));
     Workload->bReserves = FParse::Param(Args, TEXT("MythicReserveCarryQA"));
     Workload->bStakes = FParse::Param(Args, TEXT("MythicDeathStakesQA"));
-    float PollSeconds = 0;
     FParse::Value(Args, TEXT("MythicCombatQAStop="), Workload->StopFile);
-    FParse::Value(Args, TEXT("MythicCombatQAPoll="), PollSeconds);
+    FParse::Value(Args, TEXT("MythicCombatQAPoll="), Workload->PollSeconds);
     FParse::Value(Args, TEXT("MythicCombatQASpawn="), Workload->Spawn, false);
     Workload->Spawn.ReplaceInline(TEXT("+"), TEXT(" "));
     FParse::Value(Args, TEXT("MythicCombatQAPlayers="), Workload->ExpectedPlayers);
     FParse::Value(Args, TEXT("MythicCombatQAWarmup="), Workload->Warmup);
     FParse::Value(Args, TEXT("MythicCombatQADuration="), Workload->Duration);
-    if (Workload->ProbeCount() > 1 || Workload->StopFile.IsEmpty() || !(PollSeconds > 0)
+    int32 Count = 0;
+    if (FParse::Value(Args, TEXT("MythicHordeQACount="), Count)) {
+        FString Kind;
+        FParse::Value(Args, TEXT("MythicHordeQAKind="), Kind);
+        auto& Horde = Workload->Horde.Emplace();
+        Horde.Kind = FGameplayTag::RequestGameplayTag(FName(*Kind), false);
+        Workload->bRecord = Workload->ExpectedPlayers == 0 && FParse::Param(Args, TEXT("MythicHordeQARecord"));
+        Horde.PerPlayer = Count;
+        Horde.bCounter = FParse::Param(Args, TEXT("MythicHordeQACounter"));
+        if (!Horde.Kind.IsValid() || !Workload->IsCombat() || !Workload->Spawn.IsEmpty()
+            || Count <= 0 || Count > UMythicPopulationSettings::Get().EmbodimentPool.HusksPerPlayer
+            || !FParse::Value(Args, TEXT("MythicHordeQASeed="), Horde.Seed)) {
+            UE_LOG(Myth, Error, TEXT("Invalid MythicHordeQA launch options"));
+            return;
+        }
+    }
+    if (Workload->ProbeCount() > 1 || Workload->StopFile.IsEmpty() || !(Workload->PollSeconds > 0)
         || (Workload->ExpectedPlayers != 0 && (Workload->ExpectedPlayers < 0 || !(Workload->Duration > 0)
-            || Workload->Warmup < 0 || (Workload->IsCombat() && Workload->Spawn.IsEmpty())))
+            || Workload->Warmup < 0 || (Workload->IsCombat() && !Workload->Horde && Workload->Spawn.IsEmpty())))
         || (!Workload->Spawn.IsEmpty() && (!Workload->IsCombat() || Workload->ExpectedPlayers == 0))) {
         UE_LOG(Myth, Error, TEXT("Invalid MythicCombatQA launch options"));
         return;
@@ -372,7 +444,7 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
     bTraceArrivals = Workload->ExpectedPlayers > 0 && !Workload->IsCombat();
     FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Workload](float Delta) {
         return Workload->Poll(Delta);
-    }), PollSeconds);
+    }), Workload->PollSeconds);
 });
 }
 #endif

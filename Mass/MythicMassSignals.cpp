@@ -6,6 +6,7 @@
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
 #include "MassEntitySubsystem.h"
+#include "Replication/MythicNpcReplication.h"
 #include "MassSignalSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -38,6 +39,9 @@ bool PublishDeath(FMassEntityManager& Manager, FMassEntityHandle Entity, const F
         Additions.Add<FMythicBodyReleaseFragment>();
     }
     Manager.AddCompositionToEntity_GetDelta(Entity, Additions);
+    if (auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) {
+        Views->Record(Entity, EMythicMassRowEventKind::Death, 0, 0.f);
+    }
     Signals->SignalEntity(MythicMass::Died(), Entity);
     return true;
 }

@@ -105,12 +105,13 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
         TArray<FMythicCombatQueryHit> ResolvedResourceHits;
         FMythicCombatQueryResolver::QueryWeaponHitSample(*World, Sample, Filter, ResolvedCombatHits, ResolvedResourceHits);
 
-        auto ConvertAndFilter = [&](const TArray<FMythicCombatQueryHit> &Source, TArray<FHitResult> &OutHits) {
+        auto ConvertAndFilter = [&](TArray<FMythicCombatQueryHit> &Source, TArray<FHitResult> &OutHits) {
             if (Source.IsEmpty()) {
                 return;
             }
             OutHits.Reserve(Source.Num());
-            for (const FMythicCombatQueryHit &Hit : Source) {
+            for (auto &Hit : Source) {
+                if (Hit.Kind != EMythicCombatQueryHitKind::Resource && !Hit.ClaimTarget(*World)) continue;
                 OutHits.Add(Hit.ToHitResult());
             }
             UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(OutHits, SourceDomain, Attacker);

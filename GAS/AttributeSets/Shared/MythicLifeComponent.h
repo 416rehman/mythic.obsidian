@@ -84,8 +84,9 @@ public:
     void RememberGround(const FVector &Location);
     void HandleWorldBoundary(AActor &Body);
     void BindEntityIdentity(const FMythicEntityId &InEntityId, FMassEntityHandle InMassEntity = {}, bool bInRevivable = false);
+    void ClearEntityBinding();
     void SetRevivable(bool bInRevivable);
-    void EnableMovementSampling();
+    void SampleMovement(const FVector &Location, const FVector &Velocity, bool bFalling);
     void NotifyMovementModeChanged(bool bFalling, float WorldZ);
     FMythicEntityId GetBoundEntityId() const { return BoundEntityId; }
     FMythicEntityId GetEntityId() const;
@@ -419,14 +420,12 @@ protected:
     void SyncLifeState();
     AActor *ResolveDownedKiller() const;
 
-    // Authority entity and player bodies: Clock-scheduled sampling publishes GAS.State.Moving and GAS.Event.Moved.
     void StartMovementSampling();
     void SampleMovement();
     void RaiseMovedEvent(float Centimetres) const;
     void ResetMovementSampling();
     void LatchFallState(bool bFalling, float Z);
     uint64 MovementSampleDeadlineHandle = 0;
-    bool bMovementSamplingEnabled = false;
     FVector LastSampledLocation = FVector::ZeroVector;
     bool bHasSampledLocation = false;
     bool bMovingTagActive = false;

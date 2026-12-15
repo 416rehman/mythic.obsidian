@@ -1,6 +1,8 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "AI/Creatures/MythicCreatureCharacter.h"
+#include "Animation/AnimMontage.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Animation/AnimSequence.h"
@@ -12,9 +14,41 @@
 #include "Engine/DataTable.h"
 #include "Engine/SkeletalMesh.h"
 #include "Misc/AutomationTest.h"
+#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 
 namespace {
+bool MatchesSwing(FAutomationTestBase& Test, const FAnimSegment& Segment, const UAnimSequence& Fitted, float Start, float End) {
+    const auto* Source = Cast<UAnimSequence>(Segment.GetAnimReference().Get());
+    const auto* Original = Source ? Source->GetDataModel() : nullptr;
+    const auto* Clip = Fitted.GetDataModel();
+    if (!Original || !Clip || Fitted.IsValidAdditive()
+        || !FMath::IsNearlyEqual(Fitted.GetPlayLength(), Segment.AnimEndTime - Segment.AnimStartTime, UE_KINDA_SMALL_NUMBER)) return false;
+
+    // Section markers snap independently of segment cuts. Neither edge may drift by a source frame.
+    const double SourceFrame = Original->GetFrameRate().AsInterval() / FMath::Abs(Segment.GetValidPlayRate());
+    if (FMath::Abs(Start - Segment.StartPos) >= SourceFrame
+        || FMath::Abs(End - Segment.StartPos - Segment.GetLength()) >= SourceFrame) return false;
+    // The fitted rig adjusts limb lengths, so compare joint rotations in the actual montage window.
+    for (const FName Joint : {FName(TEXT("pelvis")), FName(TEXT("spine_03")), FName(TEXT("upperarm_r")),
+                              FName(TEXT("lowerarm_r")), FName(TEXT("hand_r")), FName(TEXT("hand_l"))}) {
+        if (!Original->IsValidBoneTrackName(Joint) || !Clip->IsValidBoneTrackName(Joint)) return false;
+        for (int32 Key = 0; Key <= Clip->GetNumberOfFrames(); ++Key) {
+            const double At = Clip->GetFrameRate().AsSeconds(FFrameNumber(Key)) + Segment.AnimStartTime;
+            const auto Frame = Original->GetFrameRate().AsFrameTime(At);
+            const auto A = Original->EvaluateBoneTrackTransform(Joint, Frame, Source->Interpolation);
+            const auto B = Clip->GetBoneTrackTransform(Joint, FFrameNumber(Key));
+            const double Angle = A.GetRotation().GetNormalized().AngularDistance(B.GetRotation().GetNormalized());
+            if (FMath::RadiansToDegrees(Angle) > .1) {
+                Test.AddError(FString::Printf(TEXT("%s key %d %s rotation differs by %.5f degrees"),
+                    *Fitted.GetName(), Key, *Joint.ToString(), FMath::RadiansToDegrees(Angle)));
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 void CheckLocomotion(FAutomationTestBase& Test, const UAnimSequenceTransformProviderData& Provider,
                      int32 LayerIndex, TConstArrayView<int32> SequenceIndices, float Walk, float Run) {
     const FString Name = Provider.GetName() + TEXT(" ");
@@ -67,6 +101,10 @@ bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
     const auto* Catalog = UMythicAppearanceCatalog::Get();
     if (!TestNotNull(TEXT("Configured appearance catalog"), Catalog)) return false;
     const auto& Providers = UMythicPopulationSettings::Get().PartProviders;
+    const auto& Events = UMythicPopulationSettings::Get().RowEvents;
+    const auto* Montage = LoadObject<UAnimMontage>(nullptr, TEXT("/Game/Mythic/Anims/AM_AxeAttack.AM_AxeAttack"));
+    if (!TestTrue(TEXT("NPC melee sections map to animation variants"), Montage && !Montage->SlotAnimTracks.IsEmpty()
+        && Events.Swing.VariantCount == Montage->GetNumSections())) return false;
     const int32 GaitSequences[] = {1, 4, 5};
     const auto* Landing = LoadObject<UAnimSequence>(nullptr,
         TEXT("/Game/Mythic/LivingWorld/Mass/Humanoids/AS_HumanoidMassLanding.AS_HumanoidMassLanding"));
@@ -81,6 +119,8 @@ bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
     TestTrue(TEXT("Landing visibly rotates the right upper arm over the brace window"), Arm.Num() > 10
         && Arm[3].GetRotation().AngularDistance(Arm[10].GetRotation()) > FMath::DegreesToRadians(10.));
 
+    TArray<const UAnimSequence*> Swings;
+    Swings.SetNumZeroed(Montage->GetNumSections());
     TMap<FName, int32> PartCounts;
     TSet<const USkeletalMesh*> Meshes;
     for (const auto& Part : Catalog->Parts) {
@@ -94,7 +134,27 @@ bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
         TestTrue(Name + TEXT("provider owns the exact fitted mesh"), Mesh == Provider->GetSkinnedAsset());
         CheckLocomotion(*this, *Provider, 1, GaitSequences, 230.f, 500.f);
         const auto& Sequences = Provider->GetSequences();
-        if (!TestEqual(Name + TEXT("source sequences"), Sequences.Num(), 6) || Provider->GetNumLayers() != 3) continue;
+        if (!TestTrue(Name + TEXT("combat clips"), Sequences.IsValidIndex(Events.Death.SequenceIndex)
+            && Sequences.IsValidIndex(Events.Flinch.SequenceIndex) && Sequences.IsValidIndex(3)) || Provider->GetNumLayers() != 3) continue;
+        for (int32 Index = 0; Index < Montage->GetNumSections(); ++Index) {
+            float Start, End;
+            Montage->GetSectionStartAndEndTime(Index, Start, End);
+            const auto* Segment = Montage->SlotAnimTracks[0].AnimTrack.GetSegmentAtTime((Start + End) * .5f);
+            const int32 Slot = Events.Swing.SequenceIndex + Index;
+            const auto* Clip = Sequences.IsValidIndex(Slot) ? Sequences[Slot].Sequence.Get() : nullptr;
+            if (!TestNotNull(Name + TEXT("equipped swing"), Clip)) continue;
+            if (Swings[Index]) {
+                TestTrue(Name + TEXT("all outfit parts follow the same swing"), Swings[Index] == Clip);
+                continue;
+            }
+            Swings[Index] = Clip;
+            TestTrue(Clip->GetName() + TEXT(" follows the montage cut used by GAS"), Segment
+                && MatchesSwing(*this, *Segment, *Clip, Start, End));
+        }
+        const auto* Hit = Sequences[Events.Flinch.SequenceIndex].Sequence.Get();
+        const auto* Fall = Sequences[Events.Death.SequenceIndex].Sequence.Get();
+        TestTrue(Name + TEXT("distinct non-additive reactions"), Hit && Fall && Hit != Fall && Hit != Landing && Fall != Landing
+            && !Hit->IsValidAdditive() && !Fall->IsValidAdditive());
         const auto& Layers = Provider->GetLayers();
         TestTrue(Name + TEXT("full-body idle uses the reference-pose root"), Layers[0].BoneMaskProfileName.IsNone()
             && Layers[0].Weight == 1.f && Sequences[0].RootMotionMode == EAnimSequenceRootMotionMode::RefPose);
@@ -129,13 +189,27 @@ bool FMythicWildlifeMassAnimationTest::RunTest(const FString& Parameters) {
     const int32 GaitSequences[] = {0, 2, 3};
     TestTrue(TEXT("The shipped catalog includes Mass providers"), Kinds.Providers > 0);
     for (const auto& [Id, Row] : Kinds.Presentation) {
-        if (Row->Provider.IsNull()) continue;
+        const auto* Kind = Kinds.Species.FindRef(Id);
+        const auto* Class = Kind ? Kind->EmbodimentClass.LoadSynchronous() : nullptr;
+        const auto* Body = Class ? Cast<AMythicCreatureCharacter>(Class->GetDefaultObject()) : nullptr;
+        if (!Body && Row->Provider.IsNull()) continue;
         const FString Name = FString::Printf(TEXT("Kind %d "), Id);
         const auto* Provider = Row->Provider.LoadSynchronous();
         if (!TestNotNull(Name + TEXT("configured provider"), Provider)) continue;
         CheckLocomotion(*this, *Provider, 2, GaitSequences, Row->WalkSpeed, Row->RunSpeed);
         const auto& Sequences = Provider->GetSequences();
-        if (!TestEqual(Name + TEXT("idle, attention, walk and run sequences"), Sequences.Num(), 4) || Provider->GetNumLayers() != 3) continue;
+        const auto& Events = UMythicPopulationSettings::Get().SpeciesRowEvents;
+        if (!TestTrue(Name + TEXT("movement and combat sequences"), Body && Sequences.IsValidIndex(3)
+            && Sequences.IsValidIndex(Events.Flinch.SequenceIndex) && Sequences.IsValidIndex(Events.Death.SequenceIndex))
+            || Provider->GetNumLayers() != 3) continue;
+        const auto* Hit = Sequences[Events.Flinch.SequenceIndex].Sequence.Get();
+        TestTrue(Name + TEXT("hit is separate from attention and death"), Hit && Hit != Sequences[1].Sequence && Hit != Body->GetDeathAnimation());
+        TestTrue(Name + TEXT("same death clip at every distance"), Body->GetDeathAnimation()
+            && Sequences[Events.Death.SequenceIndex].Sequence.Get() == Body->GetDeathAnimation());
+        if (Body->GetStrikeAnimation()) {
+            TestTrue(Name + TEXT("strike matches the damage window"), Sequences.IsValidIndex(Events.Swing.SequenceIndex)
+                && Sequences[Events.Swing.SequenceIndex].Sequence.Get() == Body->GetStrikeAnimation());
+        }
         const auto& Attention = Provider->GetLayers()[1];
         TestTrue(Name + TEXT("attention retains its independent manual layer"), Sequences[1].Sequence
             && Sequences[1].Sequence != Sequences[0].Sequence && Attention.Weight > 0.f && Attention.Weight < 1.f && Attention.RootMotionWeight == 0.f);

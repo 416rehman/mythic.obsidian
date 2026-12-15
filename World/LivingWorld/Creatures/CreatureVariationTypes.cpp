@@ -1,6 +1,21 @@
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 
+#include "World/Entity/MythicEntityId.h"
 #include "Components/SkinnedMeshComponent.h"
+
+uint32 FMythicCreatureVariationProfile::IdentitySeed(const FMythicEntityId &Entity, uint8 KindIndex, TOptional<uint32> GenerationSeed) {
+    const FGuid &Guid = Entity.GetAuthorityGuid();
+    const uint32 Identity = GenerationSeed.IsSet() ? GenerationSeed.GetValue()
+        : HashCombine(HashCombine(Guid.A, Guid.B), HashCombine(Guid.C, Guid.D));
+    const uint32 Seed = HashCombine(Identity, HashCombine(static_cast<uint8>(Entity.GetDomain()), KindIndex));
+    return Seed == 0 ? 1u : Seed;
+}
+
+FTransform FMythicCreatureVariationProfile::MeshOffset(const FTransform &DefaultMesh, float ForwardYaw, float BodyScale) {
+    const FQuat Yaw(FVector::UpVector, FMath::DegreesToRadians(ForwardYaw));
+    return FTransform(Yaw * DefaultMesh.GetRotation(), Yaw.RotateVector(DefaultMesh.GetLocation()) * BodyScale,
+                      DefaultMesh.GetScale3D() * BodyScale);
+}
 
 FMythicCreatureIndividual FMythicCreatureVariationProfile::Roll(uint32 Seed) const {
     FMythicCreatureIndividual Result;

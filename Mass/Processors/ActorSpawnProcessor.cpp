@@ -1,6 +1,7 @@
 #include "Mass/Processors/ActorSpawnProcessor.h"
 #include "Misc/MemStack.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -18,6 +19,7 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommandBuffer.h"
 #include "MassExecutionContext.h"
@@ -110,6 +112,7 @@ void UMythicActorSpawnProcessor::ConfigureQueries(const TSharedRef<FMassEntityMa
     SpawnRequests.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     SpawnRequests.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadWrite);
     SpawnRequests.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
+    SpawnRequests.AddRequirement<FMythicNpcFightFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     SpawnRequests.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     SpawnRequests.AddTagRequirement<FMythicActorSpawnRequestTag>(EMassFragmentPresence::All);
     DespawnRequests.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
@@ -186,6 +189,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             Despawns.Add({Chunk.GetEntity(Index), bDead});
         }
     });
+    const auto* NpcViews = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
     int32 RemainingPeople = PopulationPolicy.Spawner.MaxDespawnsPerTick;
     int32 RemainingCreatures = PopulationPolicy.Ecology.MaxCreatureSpawnsPerTick;
     for (const auto [Entity, bDead] : Despawns) {
@@ -230,6 +234,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         }
 
         if (bDead) {
+            if (NpcViews && NpcViews->Lingers(Entity)) continue;
             int32& Remaining = EntityManager.DoesEntityHaveElement<FMythicCreatureTag>(Entity) ? RemainingCreatures : RemainingPeople;
             if (Remaining <= 0 || PendingBodies.Contains(Entity) || (Party && Party->IsCompanionEntity(Entity))
                 || LivingWorld->TryRetireEntityIdentity(Identity->GetEntityId()) != EMythicEntityRetirementResult::Tombstoned
@@ -281,6 +286,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
     int32 LivestockRequests = 0;
     bool bHasNearHumanoidRequest = false;
     SpawnRequests.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+        const auto Fights = Chunk.GetFragmentView<FMythicNpcFightFragment>();
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
         const auto Creatures = Chunk.GetFragmentView<FMythicCreatureFragment>();
         auto Significance = Chunk.GetMutableFragmentView<FMythicSignificanceFragment>();
@@ -303,12 +309,18 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
 #endif
             Sig.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::None;
             const bool bKnown = Registry->ContainsEntityIdentity(Identity.GetEntityId());
-            if (!bKnown || LivingWorld->FindEmbodiedActor(Entity) || bReleasing) {
+            // Combat must see the projected agent before proximity can claim its body.
+            const auto *Fight = Fights.IsEmpty() ? nullptr : &Fights[Index];
+            const bool bMassCombat = !Fight || (Fight->Reach > 0.f && !Fight->bAssessed)
+                || Fight->bHostile || Fight->Opponent.IsValid() || Now < Fight->RememberUntil;
+            if (!bKnown || LivingWorld->FindEmbodiedActor(Entity) || LivingWorld->HasHuskDemand(Entity) || bReleasing
+                || bMassCombat) {
 #if WITH_GAMEPLAY_DEBUGGER
                 if (Decision.History) {
                     Decision.History->Record(TEXT("Body admission"), !bKnown
                         ? TEXT("Cancelled spawn: identity absent from registry") : LivingWorld->FindEmbodiedActor(Entity)
-                        ? TEXT("Cancelled spawn: body already registered") : TEXT("Cancelled spawn: release pending"));
+                        ? TEXT("Cancelled spawn: body already registered") : bReleasing
+                        ? TEXT("Cancelled spawn: release pending") : TEXT("Mass owns the combat decision"));
                 }
                 Decision.Reason = nullptr;
 #endif

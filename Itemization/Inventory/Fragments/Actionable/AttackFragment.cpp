@@ -7,6 +7,7 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimNotifyQueue.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
+#include "GAS/Abilities/MythicNpcStrikeAbility.h"
 #include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -210,11 +211,9 @@ bool UAttackFragment::IsCanonicalHitSampleUsable(
     return true;
 }
 
-bool UAttackFragment::FindCanonicalHitNotifiesForSection(
-    const UAnimMontage *AttackMontage, const FName SectionName,
-    TArray<const UMythicAnimNotify_SphereOverlap *> &OutNotifies,
-    FText *OutError) {
-    OutNotifies.Reset();
+namespace {
+bool BuildSectionSamples(const UAnimMontage *AttackMontage, FName SectionName,
+                         TArray<FAttackHitSample> &Samples, FText *OutError) {
     const int32 SectionIndex = AttackMontage
         ? AttackMontage->GetSectionIndex(SectionName)
         : INDEX_NONE;
@@ -232,40 +231,74 @@ bool UAttackFragment::FindCanonicalHitNotifiesForSection(
     float SectionEnd = 0.0f;
     AttackMontage->GetSectionStartAndEndTime(SectionIndex, SectionStart,
                                              SectionEnd);
-    FAnimNotifyContext NotifyContext;
-    AttackMontage->GetAnimNotifiesFromDeltaPositions(SectionStart, SectionEnd,
-                                                      NotifyContext);
-    for (const FSlotAnimationTrack &SlotTrack : AttackMontage->SlotAnimTracks) {
-        SlotTrack.AnimTrack.GetAnimNotifiesFromTrackPositions(
-            SectionStart, SectionEnd, NotifyContext);
-    }
-
-    TSet<const UMythicAnimNotify_SphereOverlap *> SeenNotifies;
-    for (const FAnimNotifyEventReference &Reference : NotifyContext.ActiveNotifies) {
-        const FAnimNotifyEvent *NotifyEvent = Reference.GetNotify();
-        const UMythicAnimNotify_SphereOverlap *Candidate = NotifyEvent
-            ? Cast<UMythicAnimNotify_SphereOverlap>(NotifyEvent->Notify.Get())
-            : nullptr;
-        if (!Candidate || SeenNotifies.Contains(Candidate)) {
-            continue;
-        }
-        SeenNotifies.Add(Candidate);
-
-        FText SampleError;
-        if (!IsCanonicalHitSampleUsable(Candidate, &SampleError)) {
-            OutNotifies.Reset();
-            if (OutError) {
-                *OutError = FText::Format(
-                    NSLOCTEXT(
-                        "AttackFragment", "InvalidSectionHitSample",
-                        "AttackFragment: montage section '{0}' contains an unusable Mythic Sphere Overlap temporal sample: {1}"),
-                    FText::FromName(SectionName), SampleError);
+    auto Collect = [&](const FAnimNotifyContext &Context, const FAnimSegment *Segment) {
+        TSet<const FAnimNotifyEvent *> Seen;
+        for (const FAnimNotifyEventReference &Ref : Context.ActiveNotifies) {
+            const FAnimNotifyEvent *Event = Ref.GetNotify();
+            const auto *Notify = Event ? Cast<UMythicAnimNotify_SphereOverlap>(Event->Notify.Get()) : nullptr;
+            if (!Notify || Seen.Contains(Event)) continue;
+            Seen.Add(Event);
+            FText Error;
+            if (!UAttackFragment::IsCanonicalHitSampleUsable(Notify, &Error)) {
+                if (OutError) {
+                    *OutError = FText::Format(
+                        NSLOCTEXT("AttackFragment", "InvalidSectionHitSample",
+                                  "AttackFragment: montage section '{0}' contains an unusable Mythic Sphere Overlap temporal sample: {1}"),
+                        FText::FromName(SectionName), Error);
+                }
+                return false;
             }
-            return false;
+            // The engine reports sequence time for a slot notify, even in a reversed or repeated segment.
+            const float Trigger = Event->GetTriggerTime();
+            float First = Trigger;
+            float Period = 0.f;
+            if (Segment) {
+                const float Rate = Segment->GetValidPlayRate();
+                const float Start = Rate < 0.f ? Segment->AnimEndTime : Segment->AnimStartTime;
+                First = Segment->StartPos + (Trigger - Start) / Rate;
+                Period = (Segment->AnimEndTime - Segment->AnimStartTime) / FMath::Abs(Rate);
+            }
+            const int32 Count = Samples.Num();
+            const int32 Loops = Segment ? Segment->LoopingCount : 1;
+            for (int32 Loop = 0; Loop < Loops; ++Loop) {
+                const float At = First + Period * Loop;
+                if (At > SectionStart && At <= SectionEnd) Samples.Add({Notify, At - SectionStart});
+            }
+            if (Samples.Num() == Count) {
+                if (OutError) *OutError = NSLOCTEXT("AttackFragment", "InvalidHitTime",
+                    "AttackFragment: cannot place a hit sample inside its montage section");
+                return false;
+            }
         }
-        OutNotifies.Add(Candidate);
+        return true;
+    };
+
+    FAnimNotifyContext MontageEvents;
+    AttackMontage->GetAnimNotifiesFromDeltaPositions(SectionStart, SectionEnd, MontageEvents);
+    if (!Collect(MontageEvents, nullptr)) return false;
+    for (const FSlotAnimationTrack &Slot : AttackMontage->SlotAnimTracks) {
+        for (const FAnimSegment &Segment : Slot.AnimTrack.AnimSegments) {
+            FAnimNotifyContext Events;
+            Segment.GetAnimNotifiesFromTrackPositions(SectionStart, SectionEnd, Events);
+            if (!Collect(Events, &Segment)) return false;
+        }
     }
-    return !OutNotifies.IsEmpty();
+    Samples.StableSort([](const FAttackHitSample &A, const FAttackHitSample &B) {
+        return A.OffsetSeconds < B.OffsetSeconds;
+    });
+    return !Samples.IsEmpty();
+}
+}
+
+bool UAttackFragment::FindCanonicalHitNotifiesForSection(
+    const UAnimMontage *AttackMontage, const FName SectionName,
+    TArray<const UMythicAnimNotify_SphereOverlap *> &OutNotifies,
+    FText *OutError) {
+    OutNotifies.Reset();
+    TArray<FAttackHitSample> Samples;
+    if (!BuildSectionSamples(AttackMontage, SectionName, Samples, OutError)) return false;
+    for (const auto &Sample : Samples) OutNotifies.AddUnique(Sample.Notify.Get());
+    return true;
 }
 
 bool UAttackFragment::ResolveRuntimeAttackContract(FText *OutError) const {
@@ -319,11 +352,9 @@ bool UAttackFragment::ResolveRuntimeAttackContract(FText *OutError) const {
                 break;
             }
 
-            TArray<const UMythicAnimNotify_SphereOverlap *> HitSamples;
+            TArray<FAttackHitSample> HitSamples;
             FText SampleError;
-            if (!FindCanonicalHitNotifiesForSection(
-                    AttackMontage, SectionName, HitSamples, &SampleError)
-                || HitSamples.IsEmpty()) {
+            if (!BuildSectionSamples(AttackMontage, SectionName, HitSamples, &SampleError)) {
                 RuntimeContractCache.Error = SampleError.IsEmpty()
                     ? FText::Format(
                         NSLOCTEXT("AttackFragment", "MissingRuntimeHitSamples",
@@ -337,10 +368,7 @@ bool UAttackFragment::ResolveRuntimeAttackContract(FText *OutError) const {
                 RuntimeContractCache.Sections.AddDefaulted_GetRef();
             Descriptor.SectionName = SectionName;
             Descriptor.DurationSeconds = SectionDuration;
-            for (const UMythicAnimNotify_SphereOverlap *HitSample : HitSamples) {
-                Descriptor.AuthorizedHitSamples.Add(
-                    const_cast<UMythicAnimNotify_SphereOverlap *>(HitSample));
-            }
+            Descriptor.AuthorizedHitSamples = MoveTemp(HitSamples);
             RuntimeContractCache.SectionIndexByName.Add(
                 SectionName, RuntimeContractCache.Sections.Num() - 1);
             TotalDuration += SectionDuration;
@@ -388,13 +416,9 @@ bool UAttackFragment::GetRuntimeAttackSectionNames(
     return !OutSectionNames.IsEmpty();
 }
 
-bool UAttackFragment::GetRuntimeAuthorizedHitSamples(
-    const FName SectionName,
-    TArray<const UMythicAnimNotify_SphereOverlap *> &OutSamples,
-    FText *OutError) const {
-    OutSamples.Reset();
+const FAttackRuntimeSectionDescriptor *UAttackFragment::GetRuntimeSection(FName SectionName, FText *OutError) const {
     if (!ResolveRuntimeAttackContract(OutError)) {
-        return false;
+        return nullptr;
     }
     const int32 *SectionIndex =
         RuntimeContractCache.SectionIndexByName.Find(SectionName);
@@ -405,13 +429,20 @@ bool UAttackFragment::GetRuntimeAuthorizedHitSamples(
                           "AttackFragment: selected montage section '{0}' is not in the compiled attack contract"),
                 FText::FromName(SectionName));
         }
-        return false;
+        return nullptr;
     }
-    for (const TWeakObjectPtr<UMythicAnimNotify_SphereOverlap> &Sample :
-         RuntimeContractCache.Sections[*SectionIndex].AuthorizedHitSamples) {
-        if (const UMythicAnimNotify_SphereOverlap *Resolved = Sample.Get()) {
-            OutSamples.Add(Resolved);
-        }
+    return &RuntimeContractCache.Sections[*SectionIndex];
+}
+
+bool UAttackFragment::GetRuntimeAuthorizedHitSamples(
+    const FName SectionName,
+    TArray<const UMythicAnimNotify_SphereOverlap *> &OutSamples,
+    FText *OutError) const {
+    OutSamples.Reset();
+    const auto *Section = GetRuntimeSection(SectionName, OutError);
+    if (!Section) return false;
+    for (const auto &Sample : Section->AuthorizedHitSamples) {
+        if (const auto *Resolved = Sample.Notify.Get()) OutSamples.AddUnique(Resolved);
     }
     if (OutSamples.IsEmpty() && OutError) {
         *OutError = FText::Format(
@@ -426,11 +457,6 @@ void UAttackFragment::OnItemActivated(UMythicItemInstance *ItemInstance) {
     Super::OnItemActivated(ItemInstance);
     if (!MythicWeaponAction::MatchesDefinition(this)) return;
     InputTag=GetCanonicalInputTag();
-
-    UE_LOG(Myth, Log, TEXT("UAttackFragment::OnItemActivated: Fragment=%s, Item=%s, InputTag=%s"),
-           *GetName(),
-           *GetNameSafe(ItemInstance),
-           *InputTag.ToString());
 
     FAttackRuntimeServerOnlyData &Runtime = AttackRuntimeServerOnlyData;
     UMythicAbilitySystemComponent *ASC = GetOwningAbilitySystemComponent();
@@ -449,47 +475,23 @@ void UAttackFragment::OnItemActivated(UMythicItemInstance *ItemInstance) {
         return;
     }
 
-    UE_LOG(Myth, Log, TEXT("  -> Got ASC: %s (Owner: %s)"),
-           *GetNameSafe(ASC),
-           *GetNameSafe(ASC->GetOwnerActor()));
-
-    if (ShouldGrantAttackAbility(Runtime.AbilityHandle.IsValid())) {
-        UE_LOG(Myth, Log, TEXT("  -> Granting ability %s with InputTag %s"), *GetNameSafe(AttackConfig.TriggerAbility), *InputTag.ToString());
-        Runtime.AbilityHandle = GrantItemAbility(
-            ASC, ItemInstance, AttackConfig.TriggerAbility,
-            ShouldBindAbilityToGenericInput(ItemInstance));
-
-        if (!Runtime.AbilityHandle.IsValid()) {
-            UE_LOG(Myth, Error, TEXT("UAttackFragment::OnItemActivated: Failed to grant attack ability %s"), *GetNameSafe(AttackConfig.TriggerAbility));
-        }
-        else {
-            UE_LOG(Myth, Log, TEXT("  -> SUCCESS! Granted ability"));
-
-            if (FGameplayAbilitySpec *Spec = ASC->FindAbilitySpecFromHandle(Runtime.AbilityHandle)) {
-                FGameplayTagContainer DynamicTags = Spec->GetDynamicSpecSourceTags();
-                UE_LOG(Myth, Log, TEXT("  -> Granted ability DynamicSpecSourceTags: %s"), *DynamicTags.ToString());
-            }
-        }
+    // The slot-gated NPC strike already consumes the equipped fragment. A second input grant could bypass that slot.
+    if (ASC->FindAbilitySpecFromClass(UMythicNpcStrikeAbility::StaticClass())
+        || !ShouldGrantAttackAbility(Runtime.AbilityHandle.IsValid())) return;
+    Runtime.AbilityHandle = GrantItemAbility(ASC, ItemInstance, AttackConfig.TriggerAbility, ShouldBindAbilityToGenericInput(ItemInstance));
+    if (!Runtime.AbilityHandle.IsValid()) {
+        UE_LOG(Myth, Error, TEXT("Failed to grant attack ability %s"), *GetNameSafe(AttackConfig.TriggerAbility));
     }
-    else {
-        UE_LOG(Myth, Log, TEXT("  -> Attack ability already live, skipping grant"));
-    }
-
 }
 
 void UAttackFragment::OnItemDeactivated(UMythicItemInstance *ItemInstance) {
     Super::OnItemDeactivated(ItemInstance);
-
-    UE_LOG(Myth, Log, TEXT("UAttackFragment::OnItemDeactivated: Fragment=%s, Item=%s"),
-           *GetName(),
-           *GetNameSafe(ItemInstance));
 
     FAttackRuntimeServerOnlyData &Runtime = AttackRuntimeServerOnlyData;
     UMythicAbilitySystemComponent *ASC = Runtime.ASC.Get();
     if (ASC && Runtime.AbilityHandle.IsValid()) {
         ASC->CancelAbilityHandle(Runtime.AbilityHandle);
         ASC->ClearAbility(Runtime.AbilityHandle);
-        UE_LOG(Myth, Log, TEXT("  -> Cleared ability"));
     }
     else if (!ASC && Runtime.AbilityHandle.IsValid()) {
         UE_LOG(Myth, Warning, TEXT("  -> Attack ability handle was live without a cached ASC; clearing stale bookkeeping"));

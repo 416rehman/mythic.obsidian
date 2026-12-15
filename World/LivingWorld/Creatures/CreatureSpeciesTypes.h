@@ -21,10 +21,12 @@ USTRUCT(BlueprintType)
 struct FMythicCreatureHarvestYield {
     GENERATED_BODY()
 
+    /** Material with one Yield Quality fragment. The server grades each stack when a player skins this NPC. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "Hunting")
     TObjectPtr<UItemDefinition> Item;
 
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "Hunting", meta = (ClampMin = "1", ClampMax = "32"))
+    /** Base units per carcass from one to Max Skinning Quantity in Mythic Items. Raise to grant more before bonuses. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, SaveGame, Category = "Hunting", meta = (ClampMin = "1"))
     int32 Quantity = 1;
 };
 

@@ -83,14 +83,6 @@ AMythicNPCCharacter *UMythicNPCManager::AcquireNPC(UClass *NPCClass, const FVect
     return GetWorld()->SpawnActor<AMythicNPCCharacter>(NPCClass, SpawnLocation, SpawnRotation, SpawnInfo);
 }
 
-void UMythicNPCManager::RefreshCombatScalingOnActive() {
-    for (const TPair<FGuid, AMythicNPCCharacter *> &Pair : ActiveNPCs) {
-        if (AMythicNPCCharacter *NPC = Pair.Value) {
-            NPC->RefreshCombatScaling();
-        }
-    }
-}
-
 void UMythicNPCManager::ResetForLivingWorldRestore() {
     check(IsInGameThread());
     for (const TPair<FGuid, AMythicNPCCharacter *> &Pair : ActiveNPCs) {

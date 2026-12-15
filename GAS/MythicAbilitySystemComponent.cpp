@@ -12,7 +12,8 @@
 #include "Input/MythicTags_Input.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "AI/NPCs/MythicNpcCombat.h"
 #include "Engine/Engine.h"
 #include "GameFramework/Pawn.h"
 #include "GameModes/GameState/MythicGameState.h"
@@ -332,6 +333,25 @@ void UMythicAbilitySystemComponent::OnRemoveAbility(FGameplayAbilitySpec& Spec) 
     OnAbilityProjectionChanged.Broadcast();
 }
 
+void UMythicAbilitySystemComponent::ResetNpcBases(TConstArrayView<TPair<FGameplayAttribute, float>> Bases) {
+    InvalidatePressureSnapshot();
+    for (const auto &[Attribute, Value] : Bases) {
+        if (GetNumericAttributeBase(Attribute) != Value) SetNumericAttributeBase(Attribute, Value);
+    }
+}
+
+bool UMythicAbilitySystemComponent::SeedNpcProficiencies(TConstArrayView<FRolledAttributeSpec> Rolls) {
+    for (const auto &Roll : Rolls) {
+        if (!Roll.Attribute.IsValid() || !HasAttributeSetForAttribute(Roll.Attribute)) return false;
+        ApplyModToAttribute(Roll.Attribute, Roll.Definition.Modifier, Roll.Value);
+    }
+    return true;
+}
+
+void UMythicAbilitySystemComponent::PreserveNpcHealth(const UMythicLifeComponent &Life, float Fraction) {
+    SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), Life.GetMaxHealth() * Fraction);
+}
+
 FMythicCombatPressureSnapshot UMythicAbilitySystemComponent::GetCachedAuthorityPressureSnapshot(
     const UObject *WorldContext, const AActor *Actor) const {
     const UWorld *World = GEngine
@@ -340,8 +360,7 @@ FMythicCombatPressureSnapshot UMythicAbilitySystemComponent::GetCachedAuthorityP
     const AGameStateBase *GameState = World ? World->GetGameState<AMythicGameState>() : nullptr;
     const APawn *Pawn = Cast<APawn>(Actor);
     const bool bIsPlayerControlled = Pawn && Pawn->IsPlayerControlled();
-    const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Actor);
-    const UClass *NpcAttackClass = NPC ? NPC->GetAttackAbility().Get() : nullptr;
+    const UClass *NpcAttackClass = FMythicNpcCombat::AttackClass(Actor);
     const int32 AttributeCount = GetSpawnedAttributes().Num();
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     const auto PtrMatches = [](const auto *Current, const bool bHad, const auto &CachedWeak) {

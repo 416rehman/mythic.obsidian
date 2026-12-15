@@ -5,6 +5,8 @@
 #include "Misc/AutomationTest.h"
 
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/AnimSequenceTransformProviderData.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -76,35 +78,37 @@ bool FMythicRowEventPlaybackTest::RunTest(const FString&) {
     TestEqual(TEXT("Event within skew tolerance is consumed"), Playback.ConsumedSequence, 1u);
     TestEqual(TEXT("Activity playback active"), Playback.Active.Num(), 1);
 
-    // Higher priority Swing replaces Activity on shared Layer 2.
-    Channel.Push({2, 20.0f, 0.f, EMythicMassRowEventKind::Swing, 1}, Tuning.MaxEventsPerRow);
-    Playback.Ingest(Channel, 20.1, Tuning);
-    const FMythicMassRowEventEval SwingEval = Playback.Evaluate(4, 7, Tuning);
-    TestFalse(TEXT("Swing does not suppress locomotion"), SwingEval.bSuppressLocomotion);
-    TestEqual(TEXT("Single manual layer wins Layer 2"), SwingEval.ManualLayers.Num(), 1);
-    TestEqual(TEXT("Higher priority Swing owns Layer 2"), SwingEval.ManualLayers[0].Kind, EMythicMassRowEventKind::Swing);
+    const auto& Parts = UMythicPopulationSettings::Get().PartProviders;
+    if (!TestFalse(TEXT("The modular catalog has fitted parts"), Parts.IsEmpty())) return false;
+    const auto* Provider = Parts.CreateConstIterator().Value().LoadSynchronous();
+    if (!TestNotNull(TEXT("Shipped modular animation provider"), Provider)) return false;
+    const auto& Clips = Provider->GetSequences();
+    const auto Evaluate = [&] { return Playback.Evaluate(Provider->GetNumLayers(), Clips, Tuning); };
+    TestTrue(TEXT("An activity uses the upper body"), Evaluate().ClaimsLayer(Tuning.Activity.LayerIndex));
 
-    // Flinch resolves primary (Layer 3, Seq 6) when supported and falls back when provider is 3-layer/4-seq.
+    Channel.Push({2, 20.0f, .4f, EMythicMassRowEventKind::Swing, 1}, Tuning.MaxEventsPerRow);
+    Playback.Ingest(Channel, 20.1, Tuning);
+    const auto Swing = Evaluate();
+    TestTrue(TEXT("A full-body swing suppresses gait and activity"), Swing.bSuppressLocomotion && Swing.ManualLayers.IsEmpty());
+    if (!TestEqual(TEXT("Second montage section selects the second strike"), Swing.BaseSequenceIndex, Tuning.Swing.SequenceIndex + 1)
+        || !TestTrue(TEXT("The selected strike exists"), Clips.IsValidIndex(Swing.BaseSequenceIndex) && Clips[Swing.BaseSequenceIndex].Sequence)) return false;
+    const float Length = Clips[Swing.BaseSequenceIndex].Sequence->GetPlayLength();
+    TestTrue(TEXT("Late arrival seeks to the actual attack phase"), FMath::IsNearlyEqual(Swing.BasePosition, Length * .25f));
+    TestTrue(TEXT("Playback reaches the end at the authoritative time"), FMath::IsNearlyEqual(Swing.BasePlayRate * .4f, Length));
+    TestFalse(TEXT("Missing clips never play an unrelated pose"), Playback.Evaluate(3, {}, Tuning).bOverrideBaseLayer);
+
     Channel.Push({3, 20.1f, 0.f, EMythicMassRowEventKind::Flinch, 0}, Tuning.MaxEventsPerRow);
     Playback.Ingest(Channel, 20.15, Tuning);
-    const FMythicMassRowEventEval FullEval = Playback.Evaluate(4, 7, Tuning);
-    TestTrue(TEXT("Full provider resolves Flinch on preferred Layer 3"),
-        FullEval.ManualLayers.ContainsByPredicate([](const FMythicMassRowEventEval::FLayer& L) {
-            return L.Kind == EMythicMassRowEventKind::Flinch && L.LayerIndex == 3 && L.SequenceIndex == 6;
-        }));
-    const FMythicMassRowEventEval FallbackEval = Playback.Evaluate(3, 4, Tuning);
-    TestTrue(TEXT("Compact 3-layer/4-seq provider resolves Flinch onto Layer 2 above Swing priority"),
-        FallbackEval.ManualLayers.ContainsByPredicate([](const FMythicMassRowEventEval::FLayer& L) {
-            return L.Kind == EMythicMassRowEventKind::Flinch && L.LayerIndex == 2 && L.SequenceIndex == 3;
-        }));
+    const auto Flinch = Evaluate();
+    TestTrue(TEXT("An upper-body hit can overlay an uninterrupted strike"),
+        Flinch.BaseEventSequence == 2 && Flinch.ManualLayers.Num() == 1
+        && Flinch.ManualLayers[0].SequenceIndex == Tuning.Flinch.SequenceIndex);
 
-    // Stagger claims Layer 0 and suppresses locomotion.
     Channel.Push({4, 20.15f, 0.f, EMythicMassRowEventKind::Stagger, 1}, Tuning.MaxEventsPerRow);
     Playback.Ingest(Channel, 20.2, Tuning);
-    const FMythicMassRowEventEval StaggerEval = Playback.Evaluate(3, 4, Tuning);
-    TestTrue(TEXT("Stagger overrides Layer 0"), StaggerEval.bOverrideBaseLayer);
-    TestTrue(TEXT("Stagger suppresses locomotion"), StaggerEval.bSuppressLocomotion);
-    TestFalse(TEXT("Stagger is non-clamped until Death"), StaggerEval.bBaseClamp);
+    const auto Stagger = Evaluate();
+    TestTrue(TEXT("A stagger wins across layers"), Stagger.bSuppressLocomotion && Stagger.ManualLayers.IsEmpty()
+        && Stagger.BaseSequenceIndex == Tuning.Stagger.SequenceIndex && Stagger.BaseEventSequence == 4);
 
     // Death supersedes transient clips and holds its end pose past clip duration.
     Channel.Push({5, 20.25f, 0.f, EMythicMassRowEventKind::Death, 0}, Tuning.MaxEventsPerRow);
@@ -112,8 +116,10 @@ bool FMythicRowEventPlaybackTest::RunTest(const FString&) {
     TestEqual(TEXT("Death clears active transient clips"), Playback.Active.Num(), 1);
     Playback.Advance(2.0f, Tuning);
     TestEqual(TEXT("Death holds end pose instead of expiring"), Playback.Active.Num(), 1);
-    const FMythicMassRowEventEval DeathEval = Playback.Evaluate(3, 4, Tuning);
-    TestTrue(TEXT("Death clamps Layer 0 base pose"), DeathEval.bOverrideBaseLayer && DeathEval.bBaseClamp && DeathEval.bSuppressLocomotion);
+    const auto Death = Evaluate();
+    TestTrue(TEXT("Death holds the actual last frame"), Death.bOverrideBaseLayer && Death.bSuppressLocomotion
+        && Death.BaseSequenceIndex == Tuning.Death.SequenceIndex && Clips.IsValidIndex(Death.BaseSequenceIndex)
+        && FMath::IsNearlyEqual(Death.BasePosition, Clips[Death.BaseSequenceIndex].Sequence->GetPlayLength()));
     return true;
 }
 

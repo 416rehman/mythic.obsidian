@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
+#include "MassLODSubsystem.h"
 #include "Mass/EntityHandle.h"
 #include "GAS/Effects/MythicConditionCheckpoint.h"
 #include "UObject/ObjectKey.h"
@@ -27,6 +28,10 @@ enum class EMythicEntityRetirementResult : uint8 {
 
 enum class EMythicBodyRelease : uint8 { Return, RememberPose, DiscardTimeline, Detach };
 
+enum class EMythicHuskDemand : uint8 { Strike, Hit, Effect };
+
+class AMythicNpcHusk;
+struct FMassEntityManager;
 class AMythicPlayerState;
 struct FMassEntityView;
 struct FMythicLivingWorldCapture;
@@ -34,6 +39,7 @@ struct FMythicConditionFragment;
 class AMythicNPCCharacter;
 class UAbilitySystemComponent;
 class AMythicCreatureCharacter;
+class UInventoryProfile;
 class UDataTable;
 class UMythicCausalFabric;
 class UMythicFactionDatabase;
@@ -55,7 +61,6 @@ struct FMythicCreatureSpeciesRow;
 struct FMythicCreaturePresentationRow;
 struct FMythicSpawnPoint;
 enum class EMythicBiome : uint8;
-struct FStreamableHandle;
 
 UCLASS()
 class MYTHIC_API UMythicLivingWorldSubsystem : public UMythicAuthorityWorldSubsystem {
@@ -150,6 +155,16 @@ public:
     bool ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor,
                               EMythicBodyRelease Mode = EMythicBodyRelease::Return);
 
+    AMythicNpcHusk *FindHusk(FMassEntityHandle Entity) const;
+    AMythicNpcHusk *ClaimHit(FMassEntityHandle Entity, const FMythicEntityId &Expected);
+    bool RequestHusk(FMassEntityHandle Entity, const FMythicEntityId &Expected, EMythicHuskDemand Priority,
+                     FMassViewerHandle Viewer, double DistanceSquared, double Until);
+    void CancelHuskRequest(FMassEntityHandle Entity) { PendingHusks.Remove(Entity); }
+    void ServiceHusks(FMassEntityManager &Manager, double Now);
+    bool HasHuskDemand(FMassEntityHandle Entity) const { return ActiveHusks.Contains(Entity) || PendingHusks.Contains(Entity); }
+    int32 NumActiveHusks() const { return ActiveHusks.Num(); }
+    int32 NumHusks() const { return ActiveHusks.Num() + IdleHusks.Num(); }
+    void RefreshCombatScaling();
     void WarmEmbodimentPool(UClass *ActorClass, int32 Count);
 
 
@@ -280,7 +295,6 @@ private:
     bool LoadSpawnCatalog();
     void LoadCreatureEmbodiments();
     bool RetireNpcPossessions(const FMythicEntityId &Id, UMythicInventoryComponent &Source);
-    void PreloadResidentPossessions();
 
     void OnSimCommitted(bool bSimulated, uint64 Run);
 
@@ -295,9 +309,40 @@ private:
     TSparseArray<FBodyStatusSpill> BodyStatusSpills;
     friend class UMythicConditionObserver;
     bool FreeBodyStatusSpill(FMassEntityHandle Entity, int32 Slot);
-    AMythicNPCCharacter *AcquireBody(FMassEntityHandle Entity, UClass *ActorClass, const FVector &Loc, const FRotator &Rot,
-                                     bool bConditionOnly);
-    bool CommitBodyCondition(FMassEntityHandle Entity, AMythicNPCCharacter *Actor, bool bConditionOnly);
+    struct FHuskRequest {
+        FMythicEntityId Expected;
+        double DistanceSquared = 0.;
+        FMassViewerHandle Viewer;
+        EMythicHuskDemand Priority = EMythicHuskDemand::Effect;
+    };
+    struct FHuskLease {
+        TWeakObjectPtr<AMythicNpcHusk> Body;
+        double Until = 0.;
+        double DistanceSquared = 0.;
+        FMassViewerHandle Viewer;
+        uint64 HitFrame = 0;
+    };
+    TMap<FMassEntityHandle, FHuskLease> ActiveHusks;
+    TMap<FMassViewerHandle, int32> ViewerHusks;
+    TMap<FMassEntityHandle, FHuskRequest> PendingHusks;
+    TArray<TWeakObjectPtr<AMythicNpcHusk>> IdleHusks;
+    TArray<FMassEntityHandle> HuskOrder;
+    bool bSortHusks = false;
+    TArray<FMassEntityHandle> RetiringHusks;
+    TArray<FMassEntityHandle> MotionHusks;
+    double LastHuskMotion = -1.;
+    uint64 HuskFrame = 0;
+    uint64 HuskCycles = 0;
+    bool bChangingHusks = false;
+    bool CompleteConditionTransfer(FMassEntityHandle Entity, const FMythicEntityId &Id);
+    void WarmHusks(int32 Count);
+    void ResetHusks();
+    AMythicNpcHusk *SpawnHusk(AMythicNPCCharacter &Profile, bool bUnarmed);
+    AMythicNpcHusk *TakeHusk(AMythicNPCCharacter &Profile, bool bUnarmed);
+    AMythicNpcHusk *AdmitHusk(FMassEntityHandle Entity, const FHuskRequest &Request, bool bDeadline = false);
+    void UnchargeHusk(FMassViewerHandle Viewer);
+    bool MakeHuskRoom(const FHuskRequest &Request, bool bTransfer = false);
+    bool ReleaseHusk(FMassEntityHandle Entity, bool bDiscard = false);
     bool IsRestorableSubject(const FMythicEntityId &Subject) const;
     bool GatherConditions(FMythicConditionCheckpoint &Out, FString &Failure) const;
     void StoreBodyCondition(FMassEntityHandle Entity, FMythicConditionFragment &Row, FMythicCondition &&Saved);
@@ -312,14 +357,14 @@ private:
         FMassEntityHandle Entity;
         uint64 Handle = 0;
         uint64 Generation = 0;
-        TWeakObjectPtr<UClass> BodyClass;
-        TWeakObjectPtr<AMythicNPCCharacter> Retiring;
+        TWeakObjectPtr<AMythicNpcHusk> Retiring;
         bool bTemporary = false;
     };
     uint64 ConditionGeneration = 0;
     TMap<FMythicEntityId, FThresholdHandle> ConditionDeadlines;
     FMythicConditionCheckpoint DetachedConditions;
-    TSharedPtr<FStreamableHandle> ResidentPossessionLoad;
+    UPROPERTY(Transient)
+    TObjectPtr<UInventoryProfile> NpcInventory;
 
     struct FEmbodimentPool {
         TMap<FObjectKey, TArray<TWeakObjectPtr<AMythicNPCCharacter>>> ByAttack;

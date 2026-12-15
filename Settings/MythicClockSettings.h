@@ -133,6 +133,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName AdmissionCadenceId;
 
+    /** Shorter intervals (world seconds) speed NPC reactions. More microseconds per host frame admit more GAS bodies in a rush. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName HuskCadenceId;
+
     /** Cadence row naming the minimum rearm interval and per-frame budget for farm plots, hives and pens. Lower the interval for finer production updates or raise it to reduce farm scheduling work. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName FarmingCadenceId;
@@ -229,20 +233,19 @@ public:
         return Cadences.IndexOfByPredicate([Id](const FMythicCadence &Row) { return Row.Id == Id; });
     }
 
-    double CadenceInterval(FName Id) const {
+    const FMythicCadence *GetCadence(FName Id) const {
         const int32 Index = FindCadence(Id);
-        return Cadences.IsValidIndex(Index) ? Cadences[Index].IntervalSeconds : 0.0;
-    }
-
-    const FMythicCadence *AdmissionCadence() const {
-        const int32 Index = FindCadence(AdmissionCadenceId);
         return Cadences.IsValidIndex(Index) ? &Cadences[Index] : nullptr;
     }
 
-    const FMythicCadence *SimulationCadence() const {
-        const int32 Index = FindCadence(SimulationCadenceId);
-        return Cadences.IsValidIndex(Index) ? &Cadences[Index] : nullptr;
+    double CadenceInterval(FName Id) const {
+        const auto *Row = GetCadence(Id);
+        return Row ? Row->IntervalSeconds : 0.0;
     }
+
+    const FMythicCadence *AdmissionCadence() const { return GetCadence(AdmissionCadenceId); }
+    const FMythicCadence *HuskCadence() const { return GetCadence(HuskCadenceId); }
+    const FMythicCadence *SimulationCadence() const { return GetCadence(SimulationCadenceId); }
 
     double SimulationInterval() const {
         const auto *Row = SimulationCadence();

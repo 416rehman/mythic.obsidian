@@ -4,6 +4,7 @@
 #include "Mass/EntityHandle.h"
 #include "MythicMassRowEvents.generated.h"
 
+struct FAnimSequenceTransformProviderSequence;
 struct FMythicMassRowEventClipTuning;
 struct FMythicMassRowEventTuning;
 
@@ -94,7 +95,6 @@ struct MYTHIC_API FMythicMassRowEventEval {
         int32 Priority = 0;
         uint32 Sequence = 0;
         EMythicMassRowEventKind Kind = EMythicMassRowEventKind::None;
-        bool bClamp = false;
     };
 
     bool bSuppressLocomotion = false;
@@ -102,7 +102,7 @@ struct MYTHIC_API FMythicMassRowEventEval {
     int32 BaseSequenceIndex = 0;
     float BasePosition = 0.f;
     uint32 BaseEventSequence = 0;
-    bool bBaseClamp = false;
+    float BasePlayRate = 1.f;
     TArray<FLayer, TInlineAllocator<4>> ManualLayers;
 
     bool ClaimsLayer(int32 LayerIndex) const {
@@ -132,8 +132,8 @@ struct MYTHIC_API FMythicMassRowEventPlaybackState {
 
     void Ingest(const FMythicMassRowEventChannel &Channel, double ServerTimeNow, const FMythicMassRowEventTuning &Tuning);
     void Advance(float DeltaSeconds, const FMythicMassRowEventTuning &Tuning);
-    bool HasLocomotionSuppression(const FMythicMassRowEventTuning &Tuning) const;
-    FMythicMassRowEventEval Evaluate(int32 NumLayers, int32 NumSequences, const FMythicMassRowEventTuning &Tuning) const;
+    FMythicMassRowEventEval Evaluate(int32 NumLayers, TConstArrayView<FAnimSequenceTransformProviderSequence> Sequences,
+                                    const FMythicMassRowEventTuning &Tuning) const;
 };
 
 namespace MythicMassRowEvents {

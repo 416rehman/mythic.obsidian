@@ -10,6 +10,11 @@ enum class EMythicEngagementAction : uint8 { Strike, Circle, Threaten, Wait };
 // Only active strikes need storage. An overflow response can be reproduced from the two identities.
 class FMythicEngagementSlots {
 public:
+    static EMythicStrikeRole RoleFor(bool bRanged, const FVector &Offset, const FVector &TargetFacing) {
+        if (bRanged) return EMythicStrikeRole::Ranged;
+        return FVector::DotProduct(Offset, TargetFacing) < 0. ? EMythicStrikeRole::Flank : EMythicStrikeRole::Melee;
+    }
+
     EMythicEngagementAction Request(const FMythicEntityId &Attacker, const FMythicEntityId &Target,
                                     EMythicStrikeRole Role, const FMythicEngagementLimits &Limits);
     void Release(const FMythicEntityId &Attacker);

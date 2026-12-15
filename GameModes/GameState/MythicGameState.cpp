@@ -1,6 +1,6 @@
 #include "MythicGameState.h"
 #include "Mythic.h"
-#include "AI/NPCs/MythicNPCManager.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GameModes/Attributes/WorldAttributes.h"
 #include "Net/UnrealNetwork.h"
 #include "Net/Core/PushModel/PushModel.h"
@@ -207,9 +207,7 @@ void AMythicGameState::AddPlayerState(APlayerState *PlayerState) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();
         }
-        if (UMythicNPCManager *Mgr = UWorld::GetSubsystem<UMythicNPCManager>(GetWorld())) {
-            Mgr->RefreshCombatScalingOnActive();
-        }
+        if (auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->RefreshCombatScaling();
     }
 }
 
@@ -219,9 +217,7 @@ void AMythicGameState::RemovePlayerState(APlayerState *PlayerState) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();
         }
-        if (UMythicNPCManager *Mgr = UWorld::GetSubsystem<UMythicNPCManager>(GetWorld())) {
-            Mgr->RefreshCombatScalingOnActive();
-        }
+        if (auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->RefreshCombatScaling();
     }
 }
 

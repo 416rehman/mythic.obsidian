@@ -12,6 +12,7 @@
 
 class AMythicPlayerGravestone;
 class AMythicWorldItem;
+class UInventoryProfile;
 class UItemDefinition;
 class UMaterialInterface;
 class UMythicContextActionDefinition;
@@ -27,6 +28,10 @@ class MYTHIC_API UMythicLootSettings : public UDeveloperSettings {
 
 public:
     static const UMythicLootSettings &Get() { return *GetDefault<UMythicLootSettings>(); }
+
+    /** NPC equipment applies effects and carried slots hold loot. More slots cost memory per active fighter. */
+    UPROPERTY(Config, EditAnywhere, Category = "Inventory")
+    TSoftObjectPtr<UInventoryProfile> NpcInventory;
 
     /** Default ability class activated by actionable items that declare an input tag without a specific Gameplay Ability, commonly consumables. Leave unset if every item authors its own ability. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Items")
@@ -107,6 +112,14 @@ public:
     /** How the server grades a hide before skill and decay. More damaging causes or lower thresholds reduce the yield tier. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")
     FMythicPeltQualityConfig PeltQuality;
+
+    /** Yield rows per carcass, 1 to 255. Raise to allow more materials or lower to bound item creation per skinning. */
+    UPROPERTY(Config, EditAnywhere, Category = "Hunting", meta = (ClampMin = "1"))
+    uint8 MaxSkinningRows = 0;
+
+    /** Units per row including hunting and tier bonuses, 1 to 255. Raise for larger hauls or lower to fit fewer inventory slots. */
+    UPROPERTY(Config, EditAnywhere, Category = "Hunting", meta = (ClampMin = "1"))
+    uint8 MaxSkinningQuantity = 0;
 
     /** Gold used by player wallets, stakes and vendors without an override. Select a stackable currency item.
      * A missing definition prevents the server from issuing or collecting stakes. */
@@ -368,6 +381,7 @@ public:
     void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
     UItemDefinition *GetCurrencyItemDefinition() const;
     bool TryClampHarvestWorkMultiplier(double RawMultiplier, double &OutMultiplier) const;
+    bool CanSkin(const UItemDefinition *Item, int32 Quantity) const;
     bool ValidateHarvest(TArray<FText> &OutErrors) const;
 
 #if WITH_EDITOR

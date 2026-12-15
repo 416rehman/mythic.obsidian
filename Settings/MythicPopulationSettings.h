@@ -204,17 +204,13 @@ struct MYTHIC_API FMythicMassRowEventClipTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
     int32 LayerIndex = 0;
 
-    /** Fallback transform provider layer index used when the active provider exposes fewer layers than LayerIndex, zero or higher. Ensures partial providers still animate events. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
-    int32 FallbackLayerIndex = 0;
-
     /** Preferred sequence slot index in the transform provider sequence table, zero or higher. Change to select another authored sequence on multi-clip providers. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
     int32 SequenceIndex = 0;
 
-    /** Fallback sequence slot index used when SequenceIndex is outside the provider sequence array, zero or higher. Keeps events playable on compact providers. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
-    int32 FallbackSequenceIndex = 0;
+    /** Number of consecutive sequences starting at SequenceIndex, from one to 256. Increase to match additional strike montage sections in authored order. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1", ClampMax = "256"))
+    int32 VariantCount = 1;
 
     /** Initial playback offset into the event sequence in seconds, zero or higher. Raise to skip windup frames or lower toward zero for full clip playback. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0", Units = "s"))
@@ -245,7 +241,7 @@ struct MYTHIC_API FMythicMassRowEventClipTuning {
     bool bHoldEndPose = false;
 
     bool IsValid() const {
-        return LayerIndex >= 0 && FallbackLayerIndex >= 0 && SequenceIndex >= 0 && FallbackSequenceIndex >= 0
+        return LayerIndex >= 0 && SequenceIndex >= 0 && VariantCount > 0 && VariantCount <= MAX_uint8 + 1
             && FMath::IsFinite(StartSeconds) && StartSeconds >= 0.f
             && FMath::IsFinite(LengthSeconds) && LengthSeconds > 0.f
             && FMath::IsFinite(BlendOutSeconds) && BlendOutSeconds >= 0.f
@@ -363,9 +359,26 @@ struct MYTHIC_API FMythicEmbodimentPoolConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "0", ClampMax = "200"))
     int32 EmbodimentPoolMaxPerClass = 32;
 
-    /** Pre-spawned actors parked per resolved NPC class during world init from 0 to 64. Raise to eliminate cold spawn hitches or set 0 to spawn lazily. */
+    /** Idle bodies prepared per NPC class and ability set on world start, from 0 to 64. Raise to reduce admission spikes or set zero for lazy creation. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "0", ClampMax = "64"))
     int32 EmbodimentPoolWarmCount = 4;
+
+    /** Maximum active GAS husks per player, at least one. Raise for larger fights or lower to reserve time for other players. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "1"))
+    int32 HusksPerPlayer = 0;
+
+    /** Total GAS husks on solo and listen hosts, including idle bodies. Raise to support more parties or lower to save memory. Must cover a single player. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "1"))
+    int32 HostHuskLimit = 0;
+
+    /** Total GAS husks on a dedicated server, including idle bodies. Raise to support larger groups or lower to save memory. Must cover a single player. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "1"))
+    int32 ServerHuskLimit = 0;
+
+    int32 HuskLimit(ENetMode Mode) const {
+        if (Mode == NM_Client) return 0;
+        return Mode == NM_DedicatedServer ? ServerHuskLimit : HostHuskLimit;
+    }
 };
 
 /** Ambient settlement Mass entity population radius and per-tick spawn or despawn caps. */

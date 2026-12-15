@@ -2,7 +2,8 @@
 
 #include "Settings/MythicPersistenceSettings.h"
 #include "Settings/MythicPopulationSettings.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "Itemization/InventoryProviderInterface.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
@@ -88,9 +89,10 @@ bool UMythicLivingWorldSubsystem::SettleNpcPossessions(
         || !Registry || !Registry->IsPermaDead(Id) || Registry->DeliveringPossessions.Contains(Id)
         || Registry->PendingPossessions.Contains(Id)) return false;
     if (Source) {
-        const auto *Npc = IsValid(Source) ? Cast<AMythicNPCCharacter>(Source->GetOwner()) : nullptr;
-        if (!Npc || !Npc->HasAuthority() || Npc->GetWorld() != World || Npc->GetNPCDataRef().EntityId != Id
-            || Npc->GetEquipmentInventory() != Source) return false;
+        const auto *Owner = IsValid(Source) ? Source->GetOwner() : nullptr;
+        const auto *Provider = Cast<IInventoryProviderInterface>(Owner);
+        if (!Provider || !Owner->HasAuthority() || Owner->GetWorld() != World || MythicCurrency::ResolveEntityId(Owner) != Id
+            || Provider->GetEquipmentInventory() != Source) return false;
     }
     // A temporary kit row can retire independently. The exact source still belongs to the dying identity.
     const auto *Record = Registry->FindNpcInventory(Id);

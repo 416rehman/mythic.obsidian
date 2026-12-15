@@ -1,5 +1,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/MythicLootSettings.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 const FPrimaryAssetType UMythicNpcKindDefinition::PrimaryAssetType(TEXT("MythicNpcKind"));
@@ -26,7 +28,12 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
         || !FMath::IsFinite(Presentation.MeshForwardYaw))) {
         Reject(TEXT("Single-mesh bodies need finite movement speeds and facing, with run at least as fast as walk."));
     }
+    const auto& Loot = UMythicLootSettings::Get();
+    if (Profile.HarvestYields.Num() > Loot.MaxSkinningRows) Reject(TEXT("Too many skinning rows for one carcass."));
     for (const auto& Yield : Profile.HarvestYields) {
-        if (!Yield.Item || Yield.Quantity < 1) Reject(TEXT("Each harvest yield needs a real item and a positive quantity."));
+        if (!Loot.CanSkin(Yield.Item, Yield.Quantity)) {
+            Errors.Add(FString::Printf(TEXT("%s: %s requires a valid item type, one Yield Quality fragment and 1 to %d units."),
+                *GetPathName(), *GetNameSafe(Yield.Item), Loot.MaxSkinningQuantity));
+        }
     }
 }

@@ -1,0 +1,89 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "AbilitySystemInterface.h"
+#include "AI/NPCs/MythicNpcCombat.h"
+#include "AI/NPCs/MythicNPCData.h"
+#include "GameFramework/Actor.h"
+#include "Itemization/Inventory/MythicNpcEquipment.h"
+#include "Itemization/InventoryProviderInterface.h"
+#include "Mass/EntityHandle.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
+#include "MythicNpcHusk.generated.h"
+
+class AMythicNPCCharacter;
+class UMythicAbilitySystemComponent;
+class UMythicAttributeSet_Defense;
+class UMythicLivingWorldSubsystem;
+struct FMythicCondition;
+
+UCLASS(Transient, NotPlaceable, NotBlueprintable)
+class MYTHIC_API AMythicNpcHusk final : public AActor, public IAbilitySystemInterface, public IInventoryProviderInterface {
+    GENERATED_BODY()
+
+public:
+    AMythicNpcHusk();
+    UAbilitySystemComponent *GetAbilitySystemComponent() const override;
+    TConstArrayView<UMythicInventoryComponent *> GetInventoryView() const override { return Equipment.View(); }
+    UMythicInventoryComponent *GetEquipmentInventory() const override { return Equipment.Component.Get(); }
+    UAbilitySystemComponent *GetSchematicsASC() const override { return GetAbilitySystemComponent(); }
+    const UAttackFragment *GetResidentWeapon() const { return Equipment.Weapon(); }
+    UMythicAbilitySystemComponent &Abilities() const { return *ASC; }
+    UMythicLifeComponent &Health() const { return *Life; }
+    FMassEntityHandle GetMassSource() const { return Source; }
+    FMythicEntityId GetEntityId() const { return Data.EntityId; }
+    const FMythicNpcEquipment &GetEquipment() const { return Equipment; }
+    float GetBodyScale() const { return BodyScale; }
+    float GetCenterHeight() const { return CenterHeight; }
+    int32 GetCombatLevel() const { return Data.CombatLevel; }
+    FGameplayTag GetKind() const { return Kind; }
+    uint8 GetKindIndex() const { return KindIndex; }
+    uint64 GetActivation() const { return Combat.bReady ? Activation : 0; }
+    const AMythicNPCCharacter *GetProfile() const { return Profile; }
+    const FMythicEntityInstanceHandle &GetStrikeTarget() const { return Target; }
+    UClass *GetAttackClass() const;
+    bool CanRelease() const;
+    bool HasStrikeSlot(const AActor *Victim) const;
+    bool AllowsAbility(FGameplayAbilitySpecHandle Handle) const;
+    bool TryStrike(const FMythicEntityInstanceHandle &Victim);
+    void RefreshCombatScaling();
+
+private:
+    friend class UMythicLivingWorldSubsystem;
+    void Prepare(AMythicNPCCharacter &Defaults, bool bUnarmed);
+    bool Bind(FMassEntityHandle Entity, FGameplayTag KindTag, uint8 Index, FGameplayTag RoleTag, int32 Level,
+              const FTransform &Transform, const FMythicCondition &Condition, bool bEquip);
+    void ReleaseStrike();
+    void Park();
+
+    UPROPERTY()
+    TObjectPtr<UMythicAbilitySystemComponent> ASC;
+
+    UPROPERTY()
+    TObjectPtr<UMythicLifeComponent> Life;
+
+    UPROPERTY()
+    TObjectPtr<UMythicAttributeSet_Life> Vitals;
+
+    UPROPERTY()
+    TObjectPtr<UMythicAttributeSet_Defense> Defense;
+
+    UPROPERTY()
+    TObjectPtr<AMythicNPCCharacter> Profile;
+
+    UPROPERTY()
+    FMythicNPCData Data;
+
+    UPROPERTY(Transient)
+    FMythicNpcEquipment Equipment;
+
+    FMythicNpcCombat Combat;
+    FMythicEntityInstanceHandle Target;
+    FMassEntityHandle Source;
+    FGameplayTag Kind;
+    float CenterHeight = 0.f;
+    float BodyScale = 1.f;
+    uint64 Activation = 0;
+    uint8 KindIndex = 0;
+    bool bCivilian = false;
+};

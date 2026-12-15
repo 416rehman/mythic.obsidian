@@ -3,7 +3,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "Components/SceneComponent.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -13,8 +13,6 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
@@ -26,11 +24,11 @@
 #include "GAS/MythicTags_GAS.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
+#include "Mass/MythicNpcAgent.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "MassMovementFragments.h"
-#include "MassNavigationFragments.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
@@ -44,8 +42,12 @@
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
+
+namespace { struct FLifeWorld; }
 
 class FMythicEntityLifeKeyedTest : public FAutomationTestBase {
 public:
@@ -62,6 +64,7 @@ public:
         OutTestCommands.Add(FString());
     }
     virtual bool RunTest(const FString &Parameters) override;
+    bool ExerciseLife(FLifeWorld &Scene);
 
     static void DrainLifeClock(UWorld *World, UMythicLivingWorldSubsystem *Living, double AdvanceSeconds);
     static bool StepMovementSample(UWorld *World, UMythicLivingWorldSubsystem *Living, double IntervalSeconds);
@@ -98,57 +101,36 @@ struct FHuskAgent {
     FMythicEntityId EntityId;
 };
 
-bool BuildHuskAgent(UWorld *World, FMassEntityManager &Manager, UMythicPersistentNPCRegistry *People,
-                    const FVector &Location, bool bRevivable, FHuskAgent &Out) {
-    if (!World || !People) {
-        return false;
-    }
-    FActorSpawnParameters SpawnParams;
-    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    Out.Actor = World->SpawnActor<AActor>(SpawnParams);
-    if (!Out.Actor) {
-        return false;
-    }
-    USceneComponent *Root = NewObject<USceneComponent>(Out.Actor);
-    Root->RegisterComponent();
-    Out.Actor->SetRootComponent(Root);
-    Out.Actor->SetActorLocation(Location);
+struct FLifeWorld {
+    TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
+    FHuskAgent Helper;
+    int32 Characters = 0;
 
-    const UScriptStruct *Composition[] = {
-        FMythicIdentityFragment::StaticStruct(),
-        FMythicConditionFragment::StaticStruct(),
-        FMythicNPCTag::StaticStruct(),
-        FMassVelocityFragment::StaticStruct(),
-        FTransformFragment::StaticStruct(),
-        FAgentRadiusFragment::StaticStruct()
-    };
-    TArray<FMassEntityHandle> Created;
-    Manager.BatchCreateEntities(Manager.CreateArchetype(MakeArrayView(Composition)), 1, Created);
+    ~FLifeWorld() { DestroyOwnedAbilityTestWorld(Game.Get()); }
+};
+
+bool BuildHuskAgent(UMythicLivingWorldSubsystem &Living, FMassEntityManager &Manager, const FVector &Location,
+                    bool bRevivable, FHuskAgent &Out) {
+    FMythicPedSpawnRequest Request;
+    Request.Location = Location;
+    Request.Cell = Living.GetTerritoryGrid()->WorldToCell(Location);
+    Request.Role = MythicTestIdentity::GuardRole();
+    MythicPedFactory::FRoleBatch Roles;
+    FMythicHumanoidPedData Ped;
+    if (!MythicPedFactory::Resolve(Living, Request, Roles) || !MythicPedFactory::PrepareSpawn(Living, Request, Roles, Ped)) return false;
+    const auto Created = MythicPedFactory::CreateHumanoidEntities(Manager, MakeArrayView(&Ped, 1));
+    if (Created.IsEmpty()) return false;
     Out.Entity = Created[0];
-    FMythicIdentityFragment &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Out.Entity);
-    auto& Inputs = MythicTestIdentity::Edit(Identity);
-    Inputs.RoleTag = MythicTestIdentity::GuardRole();
-    Inputs.NameSeed = GetTypeHash(Inputs.RoleTag);
-    Inputs.EntityId = People->AllocateEntityIdentity(Inputs.NameSeed, EMythicEntityIdentityProvenance::Runtime);
-    Out.EntityId = Identity.GetEntityId();
-    Manager.GetFragmentDataChecked<FTransformFragment>(Out.Entity).GetMutableTransform() = FTransform(Location);
-    Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Out.Entity).Radius = 34.0f;
-
-    Out.ASC = NewObject<UMythicAbilitySystemComponent>(Out.Actor);
-    Out.ASC->RegisterComponent();
-    Out.ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Life>(Out.Actor));
-    Out.ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Defense>(Out.Actor));
-    Out.ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Utility>(Out.Actor));
-    Out.ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Offense>(Out.Actor));
-    Out.ASC->AddAttributeSetSubobject(NewObject<UMythicAttributeSet_Survival>(Out.Actor));
-    Out.ASC->InitAbilityActorInfo(Out.Actor, Out.Actor);
-
-    Out.Life = NewObject<UMythicLifeComponent>(Out.Actor);
-    Out.Life->RegisterComponent();
-    Out.Life->BindEntityIdentity(Out.EntityId, Out.Entity, bRevivable);
-    Out.Life->InitializeWithAbilitySystem(Out.ASC);
-    Out.Life->EnableMovementSampling();
-    return Out.EntityId.IsValid() && Out.Life->IsInitialized();
+    Out.EntityId = Ped.Identity.GetEntityId();
+    Manager.GetFragmentDataChecked<FMythicConditionFragment>(Out.Entity).Values.Life.bRevivable = bRevivable;
+    const MythicPedFactory::FAgentSite Site{Out.Entity, Location};
+    MythicPedFactory::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
+    auto *Body = Living.ClaimHit(Out.Entity, Out.EntityId);
+    if (!Body) return false;
+    Out.Actor = Body;
+    Out.ASC = &Body->Abilities();
+    Out.Life = &Body->Health();
+    return Out.Life->IsInitialized();
 }
 
 int32 CountWorldCharacters(UWorld *World) {
@@ -185,6 +167,7 @@ bool FMythicEntityLifeKeyedTest::StepMovementSample(UWorld *World, UMythicLiving
         return false;
     }
     Clock->Restore(Clock->GetWorldTime() + IntervalSeconds * 1.001, false);
+    Living->ServiceHusks(World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager(), Clock->GetWorldTime());
     World->Tick(LEVELTICK_All, 0.0f);
     if (Living && Living->SimThread) {
         Living->SimThread->FinishDispatchedWork();
@@ -193,6 +176,27 @@ bool FMythicEntityLifeKeyedTest::StepMovementSample(UWorld *World, UMythicLiving
 }
 
 bool FMythicEntityLifeKeyedTest::RunTest(const FString &Parameters) {
+    auto Scene = MakeShared<FLifeWorld>();
+    Scene->Game->InitializeStandalone();
+    UWorld *World = Scene->Game->GetWorld();
+    if (!TestTrue(TEXT("husk authority world starts"), World && World->SetGameMode(FURL()))) return false;
+    World->InitializeActorsForPlay(FURL());
+    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
+    Scene->Characters = CountWorldCharacters(World);
+    if (!TestTrue(TEXT("the helper borrows a husk"), Living && Mass && Living->IsSystemActive()
+        && BuildHuskAgent(*Living, Mass->GetMutableEntityManager(), FVector(650.f, 0.f, 0.f), false, Scene->Helper))) return false;
+
+    // A cold first admission can spend the entire frame's allowance.
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Scene, Frame = GFrameCounter] {
+        if (Frame == GFrameCounter) return false;
+        ExerciseLife(*Scene);
+        return true;
+    }));
+    return true;
+}
+
+bool FMythicEntityLifeKeyedTest::ExerciseLife(FLifeWorld &Scene) {
     UMythicCombatSettings *CombatSettings = GetMutableDefault<UMythicCombatSettings>();
     const bool bSavedCoopDown = CombatSettings->bCoopDownStateEnabled;
     const float SavedBleedOut = CombatSettings->DownedBleedOutSeconds;
@@ -220,18 +224,8 @@ bool FMythicEntityLifeKeyedTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    // Part 1: Full life lifecycle on a Mass husk with zero ACharacter actors in the world.
     {
-        TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
-        Game->InitializeStandalone();
-        ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
-
-        UWorld *World = Game->GetWorld();
-        if (!TestTrue(TEXT("husk authority world starts"), World && World->SetGameMode(FURL()))) {
-            return false;
-        }
-        World->InitializeActorsForPlay(FURL());
-
+        UWorld *World = Scene.Game->GetWorld();
         UMythicLivingWorldSubsystem *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
         UMassEntitySubsystem *Mass = World->GetSubsystem<UMassEntitySubsystem>();
         UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>();
@@ -242,22 +236,18 @@ bool FMythicEntityLifeKeyedTest::RunTest(const FString &Parameters) {
             return false;
         }
 
-        const int32 BaselineCharacters = CountWorldCharacters(World);
         FMassEntityManager &Manager = Mass->GetMutableEntityManager();
+        auto &Helper = Scene.Helper;
         FHuskAgent Victim;
-        FHuskAgent Helper;
-        if (!TestTrue(TEXT("victim and helper husks built"),
-                      BuildHuskAgent(World, Manager, People, FVector(500.0f, 0.0f, 0.0f), true, Victim)
-                          && BuildHuskAgent(World, Manager, People, FVector(650.0f, 0.0f, 0.0f), false, Helper))) {
-            return false;
-        }
+        if (!TestTrue(TEXT("the helper keeps the same lease"), Living->ClaimHit(Helper.Entity, Helper.EntityId) == Helper.Actor)
+            || !TestTrue(TEXT("the victim borrows a distinct husk"),
+                BuildHuskAgent(*Living, Manager, FVector(500.f, 0.f, 0.f), true, Victim) && Victim.Actor != Helper.Actor)) return false;
         TestTrue(TEXT("husk actors are not ACharacter subclasses"),
                  !Victim.Actor->IsA<ACharacter>() && !Helper.Actor->IsA<ACharacter>());
-        TestEqual(TEXT("husk suite spawns zero ACharacter actors"), CountWorldCharacters(World), BaselineCharacters);
+        TestEqual(TEXT("husk suite spawns zero ACharacter actors"), CountWorldCharacters(World), Scene.Characters);
 
-        const float MaxHealth = 200.0f;
-        Victim.ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
-        Victim.ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(), MaxHealth);
+        const float MaxHealth = Victim.Life->GetMaxHealth();
+        Victim.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetArmorAttribute(), 0.0f);
         Victim.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetShieldAttribute(), 0.0f);
         Victim.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.0f);
 
@@ -336,10 +326,9 @@ bool FMythicEntityLifeKeyedTest::RunTest(const FString &Parameters) {
         TestTrue(TEXT("entity life store retains Dead phase for husk"), DeadStored && DeadStored->IsDead());
         TestTrue(TEXT("Mass condition fragment mirrors Dead phase"),
                  Manager.GetFragmentDataChecked<FMythicConditionFragment>(Victim.Entity).Values.Life.IsDead());
-        TestEqual(TEXT("husk suite ends with zero extra ACharacter actors"), CountWorldCharacters(World), BaselineCharacters);
+        TestEqual(TEXT("husk suite ends with zero extra ACharacter actors"), CountWorldCharacters(World), Scene.Characters);
     }
 
-    // Part 2: Same lifecycle on a real player pawn & PlayerState.
     {
         TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
         Game->InitializeStandalone();
@@ -383,7 +372,7 @@ bool FMythicEntityLifeKeyedTest::RunTest(const FString &Parameters) {
 
         FHuskAgent Attacker;
         if (!TestTrue(TEXT("attacker husk ready"),
-                      BuildHuskAgent(World, Mass->GetMutableEntityManager(), People, FVector(400.0f, 0.0f, 0.0f), false, Attacker))) {
+                      BuildHuskAgent(*Living, Mass->GetMutableEntityManager(), FVector(400.0f, 0.0f, 0.0f), false, Attacker))) {
             return false;
         }
 

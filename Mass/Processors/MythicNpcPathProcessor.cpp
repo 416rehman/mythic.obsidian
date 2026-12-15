@@ -17,6 +17,7 @@
 #include "NavCorridor.h"
 #include "NavigationSystem.h"
 #include "Replication/MythicMassViewers.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -121,7 +122,7 @@ void UMythicNpcPathProcessor::StartRoutes(FMassEntityManager& Manager, UNavigati
         Agent->bQueued = false;
         if (Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity) || Manager.DoesEntityHaveElement<FMythicCognitiveTag>(Entity)) continue;
         const auto& Key = Manager.GetFragmentDataChecked<FMythicNpcAnimationFragment>(Entity);
-        if (!Agent->bTravel && Key.Activity == EMythicSchedulePhase::Rest) continue;
+        if (!Agent->WantsRoute(Key)) continue;
         const auto Point = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
         if (!Viewers.WithinRange(Point, KeepRadius)) continue;
         --Remaining;
@@ -131,16 +132,17 @@ void UMythicNpcPathProcessor::StartRoutes(FMassEntityManager& Manager, UNavigati
             Release.Add(Entity);
             continue;
         }
-        if (!Agent->bTravel) {
+        if (!Agent->bEngaged && !Agent->bTravel) {
             Agent->Destination = Agent->Anchor + MythicPlacement::ScatterOffset(HashCombineFast(Key.Seed, Agent->Walk++), Agent->RoamRadius);
         }
-        if (!Viewers.WithinRange(Agent->Destination, KeepRadius)) {
-            if (Agent->bTravel) Release.Add(Entity);
+        const FVector& Goal = Agent->bEngaged ? Agent->CombatGoal : Agent->Destination;
+        if (!Viewers.WithinRange(Goal, KeepRadius)) {
+            if (!Agent->bEngaged && Agent->bTravel) Release.Add(Entity);
             continue;
         }
         const float Radius = Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius;
         const float Height = Manager.GetFragmentDataChecked<FAgentHeightFragment>(Entity).Height;
-        RequestPath(Nav, FNavAgentProperties(Radius, Height), Entity, *Agent, Floor.Location, Agent->Destination);
+        RequestPath(Nav, FNavAgentProperties(Radius, Height), Entity, *Agent, Floor.Location, Goal);
     }
 }
 
@@ -190,7 +192,7 @@ void UMythicNpcPathProcessor::ApplyPaths(FMassEntityManager& Manager, const FMyt
         Route.PathSource = EMassNavigationPathSource::NavMesh;
         Route.NavPathNextStartIndex = 0;
         NextSegment(Route, Segment, Target.SlackRadius);
-        Target.DesiredSpeed.Set(Agent->Speed);
+        Target.DesiredSpeed.Set(Agent->bEngaged ? FMath::Max(Agent->RunSpeed, Agent->Speed) : Agent->Speed);
         Target.IntentAtGoal = EMassMovementAction::Stand;
         Target.bSteeringFallingBehind = false;
         Target.CreateNewAction(EMassMovementAction::Move, *Manager.GetWorld());
@@ -220,10 +222,17 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
     auto* Registry = Living->GetPersistentNPCRegistry();
     auto* Interest = World.GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
     const double KeepRadius = Population.MaxPreparationDistance + Population.BodyRetentionMarginCells * Grid->GetCellSize();
+    const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     TArray<FMassEntityHandle> Release;
     Agents.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
-        if (!Nav || !Viewers.NumPlayers() || Chunk.DoesArchetypeHaveTag<FMythicDeadTag>()) {
+        if (!Nav || !Viewers.NumPlayers()) {
             Release.Append(Chunk.GetEntities());
+            return;
+        }
+        if (Chunk.DoesArchetypeHaveTag<FMythicDeadTag>()) {
+            for (const auto Entity : Chunk.GetEntities()) {
+                if (!Views || !Views->Lingers(Entity)) Release.Add(Entity);
+            }
             return;
         }
         const bool bEmbodied = Chunk.DoesArchetypeHaveTag<FMythicCognitiveTag>();
@@ -285,13 +294,13 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
                     Target.CreateNewAction(EMassMovementAction::Stand, World);
                     Target.Center = Point;
                     Target.DistanceToGoal = 0.f;
-                    if (Segment.bDone && Agent.bTravel && !Agent.bReplan) {
+                    if (Segment.bDone && !Agent.bEngaged && Agent.bTravel && !Agent.bReplan) {
                         Agent.bTravel = false;
                         Agent.Anchor = Point;
                     }
                     Route = {};
                     Segment.Reset();
-                    Agent.RetryAt = Now + Settings.RestSeconds;
+                    Agent.RetryAt = Agent.bEngaged ? Now : Now + Settings.RestSeconds;
                 }
                 if (Agent.bReplan || bEmbodied) {
                     Agent.bReplan = false;
@@ -300,7 +309,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
                 }
             }
             if (bEmbodied || Agent.bQueued || Agent.Request || Route.NavPath || Now < Agent.RetryAt) continue;
-            if (!Agent.bTravel && Key.Activity == EMythicSchedulePhase::Rest) continue;
+            if (!Agent.WantsRoute(Key)) continue;
             Waiting.Add(Entity);
             Agent.bQueued = true;
         }

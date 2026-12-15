@@ -1,0 +1,151 @@
+#include "AI/NPCs/MythicNpcHusk.h"
+
+#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
+#include "Components/SceneComponent.h"
+#include "GAS/Abilities/MythicGameplayAbility.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicTags_GAS.h"
+#include "Mass/MythicNpcAgent.h"
+#include "MassEntitySubsystem.h"
+#include "Settings/MythicCombatSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/Entity/MythicCurrencyResolver.h"
+#include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+
+AMythicNpcHusk::AMythicNpcHusk() {
+    PrimaryActorTick.bCanEverTick = false;
+    bReplicates = false;
+    SetActorHiddenInGame(true);
+    SetActorEnableCollision(false);
+    SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Root")));
+    ASC = CreateDefaultSubobject<UMythicAbilitySystemComponent>(TEXT("AbilitySystemComponent"));
+    ASC->SetIsReplicated(false);
+    Vitals = CreateDefaultSubobject<UMythicAttributeSet_Life>(TEXT("LifeAttributes"));
+    Defense = CreateDefaultSubobject<UMythicAttributeSet_Defense>(TEXT("DefenseAttributes"));
+    CreateDefaultSubobject<UMythicAttributeSet_Offense>(TEXT("OffenseAttributes"));
+    CreateDefaultSubobject<UMythicAttributeSet_Utility>(TEXT("UtilityAttributes"));
+    CreateDefaultSubobject<UMythicAttributeSet_Survival>(TEXT("SurvivalAttributes"));
+    Life = CreateDefaultSubobject<UMythicLifeComponent>(TEXT("LifeComponent"));
+    Life->SetIsReplicated(false);
+}
+
+UAbilitySystemComponent *AMythicNpcHusk::GetAbilitySystemComponent() const {
+    return ASC;
+}
+
+void AMythicNpcHusk::Prepare(AMythicNPCCharacter &Defaults, bool bUnarmed) {
+    check(!Source.IsSet() && !IsNetMode(NM_Client));
+    if (!Profile) {
+        ASC->InitAbilityActorInfo(this, this);
+        ASC->GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_RECEIVED).AddWeakLambda(this, [this](const FGameplayEventData *Event) {
+            if (!Event || !Source.IsSet() || Life->IsDead()) return;
+            const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+            if (!Hit || !Hit->ResolvedDamage.bAccepted || Hit->ResolvedDamage.bDodged) return;
+            const auto *Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(Hit->ResolvedDamage.Origin);
+            if (Rules && Rules->DamageSenseWeight <= 0.f) return;
+            auto *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+            if (!Mass || !Mass->GetEntityManager().IsEntityActive(Source)) return;
+            auto *Fight = Mass->GetMutableEntityManager().GetFragmentDataPtr<FMythicNpcFightFragment>(Source);
+            if (Fight) Fight->Remember(MythicCurrency::ResolveEntityId(Event->Instigator.Get()), UMythicClockSubsystem::Now(*GetWorld()), false);
+        });
+        ASC->OnAbilityEnded.AddWeakLambda(this, [this](const FAbilityEndedData &Event) {
+            if (Event.AbilitySpecHandle == Combat.Attack) ReleaseStrike();
+        });
+    }
+    Profile = &Defaults;
+    bCivilian = bUnarmed;
+    const auto &Rewards = *Defaults.LifeComponent;
+    Life->XPReward = Rewards.XPReward;
+    Life->SharedKillCreditRange = Rewards.SharedKillCreditRange;
+    Life->LootDrop = Rewards.LootDrop;
+    Life->CorpseClass = Rewards.CorpseClass;
+    Combat.Prime(*ASC, Life->XPReward);
+    Combat.PrepareAttack(*ASC, GetAttackClass());
+}
+
+bool AMythicNpcHusk::Bind(FMassEntityHandle Entity, FGameplayTag KindTag, uint8 Index, FGameplayTag RoleTag, int32 Level,
+                           const FTransform &Transform, const FMythicCondition &Condition, bool bEquip) {
+    if (!Profile || !Condition.Subject.IsValid() || Source.IsSet() || !Entity.IsSet() || !Transform.IsValid()) return false;
+    SetActorTransform(Transform);
+    Source = Entity;
+    Kind = KindTag;
+    KindIndex = Index;
+    Data.EntityId = Condition.Subject;
+    Data.Role = RoleTag;
+    Data.CombatLevel = Level;
+    ++Activation;
+    Life->BindEntityIdentity(Data.EntityId, Entity, Condition.Life.bRevivable);
+    Life->InitializeWithAbilitySystem(ASC);
+    if (!Life->IsInitialized() || !Combat.Initialize(*ASC, *Life, *Vitals, Profile->MakeCombatSpec(Data, Kind, bCivilian))) return false;
+    if (bEquip) {
+        auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        const auto *Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
+        const auto *Resident = Registry ? Registry->FindNpcInventory(Data.EntityId) : nullptr;
+        if (Resident && !Resident->bPossessionsClaimed && (!Resident->Possessions.IsEmpty() || !Resident->InventorySnapshot.IsEmpty())
+            && !Equipment.Prepare(*this, Data.EntityId, *Resident)) return false;
+    }
+    return Condition.Restore(*ASC);
+}
+
+void AMythicNpcHusk::RefreshCombatScaling() {
+    if (Combat.bReady) Combat.Refresh(*ASC, *Life, Profile->MakeCombatSpec(Data, Kind, bCivilian));
+}
+
+bool AMythicNpcHusk::HasStrikeSlot(const AActor *Victim) const {
+    if (!Combat.bReady || !Target.IsValid() || Target.Component->GetOwner() != Victim || Life->IsDead() || Life->IsDowned()) return false;
+    const auto *Brain = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    return Brain && Brain->GetEngagements().Holds(Data.EntityId, Target.Component->GetAuthorityEntityId());
+}
+
+bool AMythicNpcHusk::AllowsAbility(FGameplayAbilitySpecHandle Handle) const {
+    return Handle != Combat.Attack || (Target.IsValid() && HasStrikeSlot(Target.Component->GetOwner()));
+}
+
+bool AMythicNpcHusk::TryStrike(const FMythicEntityInstanceHandle &Victim) {
+    if (!Combat.Attack.IsValid() || !Victim.IsValid() || Target.IsValid()) return false;
+    Target = Victim;
+    if (HasStrikeSlot(Victim.Component->GetOwner()) && ASC->TryActivateAbility(Combat.Attack)) return true;
+    ReleaseStrike();
+    return false;
+}
+
+void AMythicNpcHusk::ReleaseStrike() {
+    if (auto *Brain = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>()) Brain->ReleaseStrike(Data.EntityId);
+    Target.Reset();
+}
+
+UClass *AMythicNpcHusk::GetAttackClass() const {
+    return !bCivilian && Profile ? Profile->GetAttackAbility().Get() : nullptr;
+}
+
+bool AMythicNpcHusk::CanRelease() const {
+    if (!Combat.bReady || ASC->IsConditionTransitionActive() || Life->IsDowned()) return false;
+    const auto *Brain = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    if (Brain && Brain->GetEngagements().Holds(Data.EntityId)) return false;
+    return !ASC->GetActivatableAbilities().ContainsByPredicate([](const FGameplayAbilitySpec &Ability) { return Ability.IsActive(); });
+}
+
+void AMythicNpcHusk::Park() {
+    ReleaseStrike();
+    Equipment.Release(false);
+    Life->UninitializeFromAbilitySystem();
+    Defense->ClearBuildupDeadlines();
+    Combat.Reset(*ASC, GetAttackClass());
+    Life->ClearEntityBinding();
+    Source = {};
+    Data.EntityId.Reset();
+    Data.Role = {};
+    Kind = {};
+    KindIndex = 0;
+}

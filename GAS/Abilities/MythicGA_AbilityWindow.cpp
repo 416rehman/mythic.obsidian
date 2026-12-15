@@ -1,4 +1,5 @@
 #include "MythicGA_AbilityWindow.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "Input/MythicCombatUtilityComponent.h"
 #include "MythicAbilityIntentTargetData.h"
 #include "AbilitySystemGlobals.h"
@@ -62,7 +63,18 @@ bool UMythicGA_AbilityWindow::IsWindowAuthority() const {
 }
 bool UMythicGA_AbilityWindow::CheckTargetIncarnation(AActor* Actor,bool bRetain) const {
     if (!IsValid(Actor) || InvalidatedActors.Contains(Actor)) return false;
-    if (const auto* Retained=RetainedActors.Find(Actor)) return Retained->Presentation.IsValid() && Retained->Presentation->RepresentsInstance(Retained->Instance);
+    const auto* Husk = Cast<AMythicNpcHusk>(Actor);
+    if (const auto* Retained = RetainedActors.Find(Actor)) {
+        if (Husk) return Retained->Activation != 0 && Retained->Activation == Husk->GetActivation();
+        return Retained->Presentation.IsValid() && Retained->Presentation->RepresentsInstance(Retained->Instance);
+    }
+    if (Husk) {
+        if (!Husk->GetActivation()) return false;
+        if (!bRetain) return true;
+        if (RetainedActors.Num() >= GetDefault<UMythicCombatSettings>()->AbilityQueries.MaxRetainedActors) return false;
+        RetainedActors.Add(Actor).Activation = Husk->GetActivation();
+        return true;
+    }
     auto* Presentation=Actor->FindComponentByClass<UMythicEntityPresentationComponent>();
     if (!Presentation) return true;
     const auto Instance=Presentation->GetPresentationInstance(); if (!Instance.IsValid()) return false;
@@ -448,8 +460,8 @@ TArray<AActor*> UMythicGA_AbilityWindow::QueryAbilityTargets(FMythicAbilityQuery
     FMemMark Mark(FMemStack::Get());
     TArray<FCandidate, TMemStackAllocator<>> Ranked;
     Ranked.Reserve(FMath::Min(Found.Num(), Cap));
-    for (const auto &Hit : Found) {
-        AActor *Target = Hit.Actor.Get();
+    for (auto &Hit : Found) {
+        AActor *Target = Hit.ClaimTarget(*World);
         if (!IsValid(Target)) continue;
         const FVector Delta = Target->GetActorLocation() - QueryOrigin;
         FCandidate Candidate{Target, Delta.SizeSquared(), 1.f, Query.bPrioritizeSelf && Target == Avatar};

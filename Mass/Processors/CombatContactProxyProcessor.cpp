@@ -5,6 +5,7 @@
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicCombatContactProxySubsystem.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
 #include "MassCommonTypes.h"
@@ -35,6 +36,7 @@ void UMythicCombatContactProxyProcessor::ConfigureQueries(const TSharedRef<FMass
     EntityQuery.AddRequirement<FAgentRadiusFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    EntityQuery.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddTagRequirement<FMythicHydratedTag>(EMassFragmentPresence::None);
     EntityQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
@@ -76,6 +78,7 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
         const TConstArrayView<FAgentRadiusFragment> Radii = Chunk.GetFragmentView<FAgentRadiusFragment>();
         const TConstArrayView<FMassVelocityFragment> Velocities = Chunk.GetFragmentView<FMassVelocityFragment>();
         const TConstArrayView<FMythicConditionFragment> Conditions = Chunk.GetFragmentView<FMythicConditionFragment>();
+        const auto Agents = Chunk.GetFragmentView<FMythicNpcAgentFragment>();
         const TConstArrayView<FMythicPsychodynamicFragment> Psychodynamics = Chunk.GetFragmentView<FMythicPsychodynamicFragment>();
 
         const bool bHasCapsules = !Capsules.IsEmpty();
@@ -100,15 +103,16 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
                 ? ActionEvents->GetCombatLifeStates().FindEntry(Identity.GetEntityId())
                 : nullptr;
             const FMythicEntityLifeState *LifeStoreState = LifeStoreEntry ? &LifeStoreEntry->State : nullptr;
-            const bool bEmbodiedActor = LifeStoreEntry && LifeStoreEntry->BoundActor.IsValid();
+            const auto *Bound = LifeStoreEntry ? LifeStoreEntry->BoundActor.Get() : nullptr;
             const bool bDeadFromStore = LifeStoreState && LifeStoreState->IsDead();
             const bool bDeadFromFrag = bHasConditions && Conditions[EntityIt].Values.Life.IsDead();
             const bool bDead = bDeadFromStore || bDeadFromFrag;
-            if (bEmbodiedActor || bDead) {
+            if ((Bound && Bound->GetActorEnableCollision()) || bDead) {
                 continue;
             }
 
-            const bool bEngaged = (bHasConditions && Conditions[EntityIt].Values.Life.InCombatUntil > Now)
+            const bool bEngaged = (!Agents.IsEmpty() && Agents[EntityIt].bEngaged)
+                || (bHasConditions && Conditions[EntityIt].Values.Life.InCombatUntil > Now)
                 || (LifeStoreState && LifeStoreState->InCombatUntil > Now)
                 || (bHasPsychodynamics && Psychodynamics[EntityIt].FightTargetEntity.IsSet());
             const float SpeedSquared = bHasVelocities

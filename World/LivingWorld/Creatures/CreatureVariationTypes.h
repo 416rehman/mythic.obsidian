@@ -4,6 +4,7 @@
 #include "Engine/DataTable.h"
 #include "CreatureVariationTypes.generated.h"
 
+struct FMythicEntityId;
 class UAnimSequenceBase;
 class UAnimSequenceTransformProviderData;
 class UMaterialInterface;
@@ -65,6 +66,8 @@ struct MYTHIC_API FMythicCreatureVariationProfile {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature")
     TArray<FMythicCreatureCoat> Coats;
 
+    static uint32 IdentitySeed(const FMythicEntityId &Entity, uint8 KindIndex, TOptional<uint32> GenerationSeed = {});
+    static FTransform MeshOffset(const FTransform &DefaultMesh, float ForwardYaw, float BodyScale);
     FMythicCreatureIndividual Roll(uint32 Seed) const;
     void ApplyCoat(USkinnedMeshComponent &Mesh, uint8 Index) const;
 

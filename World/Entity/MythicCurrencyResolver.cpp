@@ -1,6 +1,7 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -204,6 +205,9 @@ FMythicFactionId ResolveActorFaction(const AActor *Actor, const UMythicFactionDa
     }
 
     const UWorld *World = Actor->GetWorld();
+    if (const auto *Husk = Cast<AMythicNpcHusk>(Actor); World && Husk) {
+        return ReadNpcFaction(*World, Husk->GetEntityId(), Husk->GetMassSource());
+    }
     if (const UMythicCognitiveBrainComponent *Brain = Actor->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
         const auto Entity = Brain->GetSourceEntity();
         if (World && Entity.IsSet()) return ReadNpcFaction(*World, ResolveEntityId(Actor), Entity);

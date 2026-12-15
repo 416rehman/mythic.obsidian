@@ -1,6 +1,7 @@
 #include "Mass/MythicMassWildlife.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
 
@@ -741,9 +742,9 @@ bool UMythicMassWildlifeSubsystem::BindBody(FMythicMassAnimalVisual& Visual, AMy
     }
     Visual.Body = Body;
     Visual.bEmbodied = Body != nullptr;
-    if (!Body) {
+    if (!Body && !Visual.Agent.IsSet()) {
         Visual.LastTransform = FTransform(Sample.Rotation, Sample.Location, FVector(Sample.Scale));
-    } else if (bChanged) {
+    } else if (Body && bChanged) {
         Visual.LastTransform = Body->GetMesh()->GetComponentTransform();
     }
     return true;
@@ -767,6 +768,23 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
                     Candidates.FindOrAdd(Sample.Instance).Sample = Sample;
                 }
             }
+        }
+    }
+    if (const auto* Live = World.GetSubsystem<UMythicNpcReplicationSubsystem>()) {
+        for (const auto& [Entity, View] : Live->GetViews()) {
+            const auto& Frame = View.Frame;
+            if (!Frame.Outfit.Parts.IsEmpty() || Live->HasCorpse(Frame.Instance)) continue;
+            auto& Candidate = Candidates.FindOrAdd(Frame.Instance);
+            Candidate.Agent = Entity;
+            auto& Sample = Candidate.Sample;
+            Sample.Instance = Frame.Instance;
+            Sample.Location = Frame.Motion.Location;
+            Sample.Rotation = Frame.Pose().Rotator();
+            Sample.bEngaged = Frame.Motion.bEngaged;
+            Sample.Species = Frame.KindIndex;
+            Sample.Scale = Frame.Scale;
+            Sample.Phase = Frame.Phase;
+            Sample.Coat = Frame.Coat;
         }
     }
     const auto& Settings = UMythicPopulationSettings::Get();
@@ -795,7 +813,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
             Distance = FMath::Min(Distance, FVector::DistSquared(Camera, Candidate.Sample.Location));
         }
         const float MinimumSquared = Policy.NearestSquared(Visible.Contains(Entry.Key));
-        if (Distance >= MinimumSquared && Distance <= Policy.MaxSquared) {
+        if ((Candidate.Agent.IsSet() || Distance >= MinimumSquared) && Distance <= Policy.MaxSquared) {
             Candidate.DistanceSquared = Distance;
             Sorted.Add(&Candidate);
         }
@@ -812,7 +830,8 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
         [&](int32 Index) { return Visible.Contains(Sorted[Index]->Sample.Instance); }, [&](int32 Index) {
         const auto& Sample = Sorted[Index]->Sample;
         AMythicCreatureCharacter* Body = Sorted[Index]->Body;
-        if (!Body && !IsLoadedAt(World, Sample.Location)) {
+        const auto Agent = Sorted[Index]->Agent;
+        if (!Body && !Visible.Contains(Sample.Instance) && !IsLoadedAt(World, Sample.Location)) {
             return false;
         }
         const auto Mesh = ResolveMesh(Sample.Species, Sample.Coat, RemainingLoads);
@@ -833,6 +852,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
             auto& Prior = Manager.GetFragmentDataChecked<FMythicMassAnimalVisual>(*Existing);
             if (Prior.bEmbodied != (Body != nullptr) || Prior.Body.Get() != Body) WithdrawNative(*Existing, Prior);
             if (Prior.Mesh == Mesh && BindBody(Prior, Body, Sample)) {
+                Prior.Agent = Agent;
                 Prior.ReplicatedRowEvents.MergeFrom(Sample.RowEvents, Settings.SpeciesRowEvents.MaxEventsPerRow);
                 Keep.Add(Sample.Instance);
                 return true;
@@ -843,6 +863,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
         if (!BindBody(Visual, Body, Sample)) {
             return false;
         }
+        Visual.Agent = Agent;
         Visual.Instance = Sample.Instance;
         Visual.Mesh = Mesh;
         Visual.ReplicatedRowEvents = Sample.RowEvents;
@@ -903,6 +924,7 @@ void UMythicMassWildlifeProcessor::Execute(FMassEntityManager& EntityManager, FM
     const auto* VisComponent = Representation->GetVisualizationComponent();
     FMythicMassPlaybackPass Playback(Infos.Num());
     const double Now = GetWorld()->GetTimeSeconds();
+    const auto* Live = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
     const double ServerTime = Wildlife->CurrentServerTime();
     const FMythicMassRowEventTuning& RowEventTuning = UMythicPopulationSettings::Get().SpeciesRowEvents;
     int32 Submitted = 0;
@@ -913,35 +935,37 @@ void UMythicMassWildlifeProcessor::Execute(FMassEntityManager& EntityManager, FM
             auto& Visual = Visuals[Index];
             auto* Body = Visual.Body.Get();
             const FMassEntityHandle Entity = Chunk.GetEntity(Index);
+            const auto* Row = Live && Visual.Agent.IsSet() ? Live->Find(Visual.Agent) : nullptr;
             auto* MeshInfo = Infos.IsValidIndex(Visual.Mesh.ToIndex()) ? &Infos[Visual.Mesh.ToIndex()] : nullptr;
-            if (!MeshInfo || !MeshInfo->IsValid()
+            if (!MeshInfo || !MeshInfo->IsValid() || (Visual.Agent.IsSet() && (!Row || Row->Frame.Instance != Visual.Instance || Live->HasCorpse(Visual.Instance)))
                 || (Visual.bEmbodied && (!Body || !CanDrawBody(*Body, Visual.Instance)))) {
                 Wildlife->WithdrawNative(Entity, Visual, MeshInfo);
                 continue;
             }
             auto& Info = *MeshInfo;
-            const FTransform Transform = Body ? Body->GetMesh()->GetComponentTransform() : Visual.LastTransform;
-            const float Speed = Body ? Body->GetVelocity().Size2D() : 0.f;
+            const FTransform Transform = Body ? Body->GetMesh()->GetComponentTransform() : Row ? Row->Sample(Now) : Visual.LastTransform;
+            const float Speed = Body ? Body->GetVelocity().Size2D() : Row ? Row->Frame.Motion.Speed : 0.f;
+            const float WalkSpeed = Body ? Body->GetAnimationWalkSpeed() : Row ? Row->Frame.Walk : 0.f;
+            const float RunSpeed = Body ? Body->GetAnimationRunSpeed() : Row ? Row->Frame.Run : 0.f;
             const auto Binding = Visual.bSubmitted
                 ? Playback.Resolve(Visual.Mesh.ToIndex(), Info, FMythicMassPlaybackPass::FKey(Entity), Body ? Body->GetMesh()->GetSkinnedAsset() : nullptr)
                 : FMythicMassPlaybackPass::FTrack{};
             const int32 Track = Binding.Index;
             auto* Player = Binding.bDrawable ? Binding.Player : nullptr;
             const bool bEntering = Body && !Visual.bNativeVisible;
-            Visual.RowEventPlayback.Ingest(Visual.ReplicatedRowEvents, ServerTime, RowEventTuning);
             Visual.RowEventPlayback.Advance(Chunk.GetDeltaTimeSeconds(), RowEventTuning);
+            Visual.RowEventPlayback.Ingest(Row ? Row->Frame.Events : Visual.ReplicatedRowEvents, ServerTime, RowEventTuning);
             const FMythicMassRowEventEval EventEval = Player
-                ? Visual.RowEventPlayback.Evaluate(Player->GetNumLayers(), Player->GetSequences().Num(), RowEventTuning)
-                : Visual.RowEventPlayback.Evaluate(0, 0, RowEventTuning);
+                ? Visual.RowEventPlayback.Evaluate(Player->GetNumLayers(), Player->GetSequences(), RowEventTuning)
+                : FMythicMassRowEventEval{};
             bool bPoseReady = true;
             if (bEntering && Player) {
                 const auto* Anim = Cast<UMythicCreatureAnimInstance>(Body->GetMesh()->GetAnimInstance());
                 bPoseReady = Anim && Anim->GetGroundPlayback(Visual.GroundPose);
-            } else if (Body && Visual.bNativeVisible) {
-                Visual.GroundPose.UpdateWeights(Speed, Body->GetAnimationWalkSpeed(),
-                    Body->GetAnimationRunSpeed(), Chunk.GetDeltaTimeSeconds());
+            } else if (Row || (Body && Visual.bNativeVisible)) {
+                Visual.GroundPose.UpdateWeights(Speed, WalkSpeed, RunSpeed, Chunk.GetDeltaTimeSeconds());
             }
-            const float GaitWeight = (Body && !EventEval.bSuppressLocomotion) ? Visual.GroundPose.GaitWeight() : 0.f;
+            const float GaitWeight = ((Body || Row) && !EventEval.bSuppressLocomotion) ? Visual.GroundPose.GaitWeight() : 0.f;
             if (GaitWeight > .001f && !Visual.bHasLocomotionBlend) bPoseReady = false;
             FMassRepresentationAnimationFragment Animation;
             Animation.AnimData.SequenceIndex = EventEval.bOverrideBaseLayer ? EventEval.BaseSequenceIndex : 0;
@@ -949,8 +973,9 @@ void UMythicMassWildlifeProcessor::Execute(FMassEntityManager& EntityManager, FM
                 ? EventEval.BasePosition
                 : (Body ? Visual.GroundPose.IdleTime : Visual.Phase * Visual.IdleLength);
             Animation.AnimData.BlendTime = 0.f;
-            Animation.AnimData.PlayRate = Body ? Body->GetMesh()->GlobalAnimRateScale : 1.f;
-            Animation.AnimData.LoopMode = EventEval.bOverrideBaseLayer && EventEval.bBaseClamp
+            Animation.AnimData.PlayRate = EventEval.bOverrideBaseLayer ? EventEval.BasePlayRate
+                : (Body ? Body->GetMesh()->GlobalAnimRateScale : 1.f);
+            Animation.AnimData.LoopMode = EventEval.bOverrideBaseLayer
                 ? EAnimSequenceTrackLoopMode::Clamp : EAnimSequenceTrackLoopMode::Loop;
             FMassRepresentationAnimationManualLayersFragment Attention;
             FMassRepresentationAnimationBlendSpaceLayersFragment Locomotion;
@@ -962,7 +987,7 @@ void UMythicMassWildlifeProcessor::Execute(FMassEntityManager& EntityManager, FM
                 Layer.Data.BlendPosition = FVector2f(FMath::Lerp(Visual.WalkInput, Visual.RunInput, RunShare), 0.f);
                 Layer.Data.Position = Visual.GroundPose.GaitPhase * Cycle;
                 const bool bRunLeads = RunShare > .5f;
-                const float LeaderSpeed = bRunLeads ? Body->GetAnimationRunSpeed() : Body->GetAnimationWalkSpeed();
+                const float LeaderSpeed = bRunLeads ? RunSpeed : WalkSpeed;
                 const float LeaderRate = FMath::Clamp(Speed / FMath::Max(1.f, LeaderSpeed), 0.f, bRunLeads ? 1.45f : 2.25f);
                 Layer.Data.PlayRate = LeaderRate * Animation.AnimData.PlayRate * Cycle / (bRunLeads ? Visual.RunLength : Visual.WalkLength);
                 Layer.Data.BlendTime = 0.f;
@@ -972,9 +997,9 @@ void UMythicMassWildlifeProcessor::Execute(FMassEntityManager& EntityManager, FM
                 LayerData.LayerIndex = LayerEval.LayerIndex;
                 LayerData.Data.SequenceIndex = LayerEval.SequenceIndex;
                 LayerData.Data.Position = LayerEval.Position;
-                LayerData.Data.LoopMode = LayerEval.bClamp ? EAnimSequenceTrackLoopMode::Clamp : EAnimSequenceTrackLoopMode::Loop;
+                LayerData.Data.LoopMode = EAnimSequenceTrackLoopMode::Clamp;
             }
-            const bool bUseAlertLayer = !EventEval.ClaimsLayer(1) && !Body && Visual.AlertLength > 0.f;
+            const bool bUseAlertLayer = !EventEval.bOverrideBaseLayer && !EventEval.ClaimsLayer(1) && !Body && !Row && Visual.AlertLength > 0.f;
             if (bUseAlertLayer) {
                 FMassManualLayerData& Look = Attention.ManualLayers.AddDefaulted_GetRef();
                 Look.LayerIndex = 1;

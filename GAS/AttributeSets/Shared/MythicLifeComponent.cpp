@@ -268,6 +268,8 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     }
 
     if (AbilitySystemComponent) {
+        AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
+            UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute()).RemoveAll(this);
         AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetHealthAttribute()).RemoveAll(this);
         AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Life::GetMaxHealthAttribute()).RemoveAll(this);
     }
@@ -316,16 +318,18 @@ void UMythicLifeComponent::BindEntityIdentity(const FMythicEntityId &InEntityId,
     SyncLifeState();
 }
 
+void UMythicLifeComponent::ClearEntityBinding() {
+    check(!IsInitialized());
+    BoundEntityId.Reset();
+    BoundMassEntity = {};
+    LifeState = {};
+    DownedKillerActor = nullptr;
+    ResetKillContextCapture();
+}
+
 void UMythicLifeComponent::SetRevivable(bool bInRevivable) {
     LifeState.bRevivable = bInRevivable || IsOwnerRevivablePlayer();
     SyncLifeState();
-}
-
-void UMythicLifeComponent::EnableMovementSampling() {
-    bMovementSamplingEnabled = true;
-    if (IsInitialized() && MovementSampleDeadlineHandle == 0) {
-        StartMovementSampling();
-    }
 }
 
 void UMythicLifeComponent::NotifyMovementModeChanged(const bool bFalling, const float WorldZ) {
@@ -1178,7 +1182,7 @@ void UMythicLifeComponent::StartMovementSampling() {
     const bool bPlayerControlled = OwnerPawn && OwnerPawn->IsPlayerControlled();
     UWorld *World = GetWorld();
     UMythicClockSubsystem *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-    if (!World || !Clock || !Owner || !Owner->HasAuthority() || (!bMovementSamplingEnabled && !bPlayerControlled)) {
+    if (!World || !Clock || !Owner || !Owner->HasAuthority() || !bPlayerControlled) {
         return;
     }
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
@@ -1271,22 +1275,20 @@ float UMythicLifeComponent::GetFallDepthMetres() const {
 }
 
 void UMythicLifeComponent::SampleMovement() {
-    AActor *Owner = GetOwner();
-    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    if (!Owner || !Settings || !AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative()) {
-        return;
-    }
+    auto *Owner = GetOwner();
+    FVector Location;
+    if (!Owner || !FMythicLifeRules::ResolveEntityLocation(GetWorld(), GetMassEntity(), Owner, Location)) return;
+    const auto *Move = Owner->FindComponentByClass<UCharacterMovementComponent>();
+    SampleMovement(Location, FMythicLifeRules::ResolveEntityVelocity(GetWorld(), GetMassEntity(), Owner), Move && Move->IsFalling());
+}
 
-    FVector Location = FVector::ZeroVector;
-    if (!FMythicLifeRules::ResolveEntityLocation(GetWorld(), GetMassEntity(), Owner, Location)) {
-        return;
-    }
+void UMythicLifeComponent::SampleMovement(const FVector &Location, const FVector &Velocity, bool bFalling) {
+    if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || IsDead()) return;
+    const auto *Settings = GetDefault<UMythicCombatSettings>();
     FVector Delta = bHasSampledLocation ? Location - LastSampledLocation : FVector::ZeroVector;
     LastSampledLocation = Location;
     bHasSampledLocation = true;
 
-    const UCharacterMovementComponent *Move = Owner->FindComponentByClass<UCharacterMovementComponent>();
-    const bool bFalling = Move && Move->IsFalling();
     LatchFallState(bFalling, static_cast<float>(Location.Z));
     if (bFalling) {
         // A fall is not travel; only the ground covered under the arc counts.
@@ -1295,7 +1297,6 @@ void UMythicLifeComponent::SampleMovement() {
     }
 
     const float Threshold = FMath::Max(0.0f, Settings->MovingSpeedThresholdCmPerSec);
-    const FVector Velocity = FMythicLifeRules::ResolveEntityVelocity(GetWorld(), GetMassEntity(), Owner);
     const bool bTravelling = Velocity.SizeSquared2D() > FMath::Square(Threshold);
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) {
         ASC->SetSprintMovement(bTravelling && ASC->HasMatchingGameplayTag(GAS_STATE_SPRINTING));

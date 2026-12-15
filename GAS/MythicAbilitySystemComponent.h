@@ -18,6 +18,7 @@ class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
 struct FMythicAttributeBreakdown;
 struct FMythicStatusSpill;
+struct FMythicNpcCombat;
 struct FMythicRecovery;
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicAbilityMovement, UMythicGA_Skill*, const FVector&);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicStatusGroupWillApply, const UMythicStatusEffectDefinition*, const UAbilitySystemComponent*);
@@ -180,6 +181,11 @@ private:
     friend class UMythicSurvivalComponent;
     friend class UMythicAttributeSet_Survival;
     friend struct FMythicCondition;
+    friend struct FMythicNpcCombat;
+    void ResetNpcBases(TConstArrayView<TPair<FGameplayAttribute, float>> Bases);
+    bool SeedNpcProficiencies(TConstArrayView<FRolledAttributeSpec> Rolls);
+    void PreserveNpcHealth(const UMythicLifeComponent &Life, float Fraction);
+
     friend class UMythicStatusRegistry;
     bool bApplyingCondition = false;
 

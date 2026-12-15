@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "GameplayTagContainer.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "Character/Appearance/MythicAppearanceTypes.h"
@@ -61,6 +62,9 @@ struct FMythicCorpseBodyPart {
     UPROPERTY()
     TWeakObjectPtr<AMythicNPCCharacter> PoseSource;
 
+    UPROPERTY(Transient)
+    FMythicEntityPresentationInstance Replaces;
+
     UPROPERTY(SaveGame)
     FMythicCorpseMotion DeathMotion;
 
@@ -112,13 +116,16 @@ public:
 
     void ServerInitializeFromDeath(const FMythicCorpseIdentity &Identity, int32 Tier, const FTransform &DeathTransform,
                                    UMythicInventoryComponent *ContentsToAbsorb = nullptr);
-    bool ServerCaptureBody(const AMythicNPCCharacter &Source, const FVector &DeathVelocity = FVector::ZeroVector,
+    bool ServerCaptureBody(const AActor &Source, const FVector &DeathVelocity = FVector::ZeroVector,
         const FMythicLethalBodyImpact &Impact = {});
     const FMythicCorpseMotion* GetDeathMotion() const { return BodyParts.IsEmpty() ? nullptr : &BodyParts[0].DeathMotion; }
     void ServerInitializeHarvest(TConstArrayView<FMythicCreatureHarvestYield> Yields);
     void ServerPublishLoot(bool bAdmitPossessions = true);
     void ServerSendLoot(AMythicPlayerController &Player, bool bOpen, const FText &Status = FText::GetEmpty()) const;
     void ServerRefreshLoot();
+    FMythicEntityPresentationInstance GetSourceInstance() const {
+        return BodyParts.IsEmpty() ? FMythicEntityPresentationInstance{} : BodyParts[0].Replaces;
+    }
     const FMythicEntityId &GetSourceEntityId() const { return SourceEntityId; }
     const FGuid &GetDeathIncidentId() const { return DeathIncidentId; }
     bool CanReceivePossessions() const;
@@ -331,6 +338,7 @@ protected:
 private:
     UFUNCTION()
     void OnRep_BodyParts();
+    TSharedPtr<struct FStreamableHandle> BodyLoad;
     void PlayAuthoredDeath();
     void SettleAuthoredDeath();
     void StartAuthoredPoseBlend(float Age, float Remaining);

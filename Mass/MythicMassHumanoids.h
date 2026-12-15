@@ -21,6 +21,7 @@ class UMythicAppearanceRenderer;
 class UMythicAppearanceCatalog;
 struct FStreamableHandle;
 struct FMythicAppearancePart;
+struct FMythicNpcView;
 struct FMythicMassHumanoidSample;
 
 USTRUCT(BlueprintType)
@@ -51,6 +52,7 @@ USTRUCT()
 struct FMythicMassPresentationMotion : public FMassFragment {
     GENERATED_BODY()
     FTransform LastTransform;
+    FMassEntityHandle Agent;
     FTransform NetworkTransform;
     float NetworkSpeed = 0.f;
     float RestingTimeLeft = 0.f;
@@ -141,6 +143,9 @@ private:
         FTransform Transform;
         double Distance = 0.;
         const FMythicMassHumanoidSample* Sample = nullptr;
+        const FMythicNpcView* Live = nullptr;
+        FMassEntityHandle Agent;
+        bool IsEngaged() const;
     };
     TMap<FMythicEntityPresentationInstance, FCandidate> Candidates;
     TMap<FMythicEntityPresentationInstance, const FMythicMassHumanoidSample*> Replacements;

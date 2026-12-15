@@ -5,6 +5,8 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "AssetRegistry/AssetRegistryState.h"
 #include "Engine/World.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/MythicLootSettings.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
@@ -147,12 +149,23 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     for (const auto& Kind : Catalog.Definitions) Assets.Add(Kind.Get());
     const int32 Index = Assets.IndexOfByPredicate([](const auto* Kind) {
         return Kind->Profile.SpeciesId && Kind->Profile.Habitat == EMythicCreatureHabitat::Wild
-            && !Kind->Presentation.Provider.IsNull();
+            && !Kind->Presentation.Provider.IsNull() && !Kind->Profile.HarvestYields.IsEmpty();
     });
-    if (!TestTrue(TEXT("A wild kind has a Mass view"), Index != INDEX_NONE)) return false;
+    if (!TestTrue(TEXT("A wild kind has a Mass view and harvest yields"), Index != INDEX_NONE)) return false;
     const auto Rejected = [&] { return !CompileSpawnCatalog(Assets, EAudit::References).Errors.IsEmpty(); };
     auto* Changed = DuplicateObject<UMythicNpcKindDefinition>(Assets[Index], GetTransientPackage());
     Assets[Index] = Changed;
+    auto& Yield = Changed->Profile.HarvestYields[0];
+    const auto Material = Yield.Item;
+    const int32 Quantity = Yield.Quantity;
+    Yield.Item = DuplicateObject<UItemDefinition>(Material.Get(), GetTransientPackage());
+    Yield.Item->Fragments.Reset();
+    TestTrue(TEXT("A skinning material that cannot receive a quality grade is rejected"), Rejected());
+    Yield.Item = Material;
+    Yield.Quantity = UMythicLootSettings::Get().MaxSkinningQuantity + 1;
+    TestTrue(TEXT("An oversized skinning yield cannot ship"), Rejected());
+    Yield.Quantity = Quantity;
+    TestFalse(TEXT("The shipped yields are valid"), Rejected());
     const auto Body = Changed->Profile.EmbodimentClass;
     Changed->Profile.EmbodimentClass.Reset();
     TestTrue(TEXT("A provider without a matching body is rejected"), Rejected());

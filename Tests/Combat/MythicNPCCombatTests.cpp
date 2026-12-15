@@ -4,10 +4,13 @@
 
 #include "AbilitySystemComponent.h"
 #include "AI/MythicTags_AI.h"
+#include "Replication/MythicNpcReplication.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/WorldSettings.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "World/Death/MythicCorpse.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -21,10 +24,17 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "AI/Cognition/CognitiveBrainComponent.h"
+#include "Animation/AnimMontage.h"
+#include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
+#include "GAS/Abilities/MythicNpcStrikeAbility.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "MassCommonFragments.h"
+#include "Mass/MythicNpcAgent.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "MassEntityQuery.h"
 #include "Serialization/MemoryWriter.h"
 #include "MassExecutionContext.h"
@@ -37,6 +47,8 @@
 #include "GAS/Effects/MythicConditionCheckpoint.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDeathRecord.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/MythicLootSettings.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
@@ -53,6 +65,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Misc/ScopeExit.h"
+#include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -268,6 +281,230 @@ struct FMythicPoolTestWorld {
 };
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHuskLeaseTest, "Mythic.Population.Husks.IdentityAndHandoff",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicHuskLeaseTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.Open(*this)) return false;
+    auto &Living = *Fixture.Living;
+    auto &Manager = *Fixture.Manager;
+    const auto &Pool = UMythicPopulationSettings::Get().EmbodimentPool;
+    TestEqual(TEXT("clients have no GAS pool"), Pool.HuskLimit(NM_Client), 0);
+    TestTrue(TEXT("dedicated capacity covers a listen host"),
+        Pool.HuskLimit(NM_DedicatedServer) >= Pool.HuskLimit(NM_ListenServer) && Pool.HuskLimit(NM_ListenServer) >= Pool.HusksPerPlayer);
+
+    const auto Entity = Fixture.Create(MythicTestIdentity::GuardRole());
+    const auto Other = Fixture.Create(MythicTestIdentity::BanditRole());
+    const auto Id = Fixture.Read(Entity).Subject;
+    Manager.AddFragmentToEntity(Entity, FMythicSignificanceFragment::StaticStruct());
+    const MythicPedFactory::FAgentSite Site{Entity, FVector::ZeroVector};
+    MythicPedFactory::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
+    if (!TestTrue(TEXT("a real agent owns its transform"), Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity))) return false;
+    FMythicCombatQueryHit Hit;
+    Hit.Kind = EMythicCombatQueryHitKind::MassEntity;
+    Hit.EntityId = Fixture.Read(Other).Subject;
+    Hit.MassEntity = Entity;
+    TestNull(TEXT("the wrong identity cannot claim this agent"), Hit.ClaimTarget(*Fixture.World));
+    Hit.EntityId = Id;
+    const int32 Warm = Living.NumHusks();
+    auto *Husk = Cast<AMythicNpcHusk>(Hit.ClaimTarget(*Fixture.World));
+    if (!TestTrue(TEXT("a confirmed Mass hit claims one live GAS host"), Husk && Living.FindHusk(Entity) == Husk)) return false;
+    TestEqual(TEXT("a matching warmed grant avoids a spawn"), Living.NumHusks(), Warm);
+    TestTrue(TEXT("the hit resolves to the same ASC throughout the lease"),
+        Hit.ClaimTarget(*Fixture.World) == Husk && Hit.ToHitResult().GetActor() == Husk && Husk->GetActivation()
+        && Husk->Health().GetEntityId() == Id && Husk->Health().GetHealth() > 0.f);
+    TestNull(TEXT("an active lease prevents a duplicate body"), Fixture.Acquire(Entity));
+    const auto &ASC = Husk->Abilities();
+    TestFalse(TEXT("no actor or component replication"), Husk->GetIsReplicated() || ASC.GetIsReplicated() || Husk->Health().GetIsReplicated());
+    TestFalse(TEXT("no collision or movement"), Husk->GetActorEnableCollision() || Husk->FindComponentByClass<UMovementComponent>() != nullptr);
+    TestTrue(TEXT("GAS cannot start an attack without a strike slot"),
+        Husk->GetAttackClass() && !Husk->Abilities().TryActivateAbilityByClass(Husk->GetAttackClass()));
+    const auto Now = UMythicClockSubsystem::Now(*Fixture.World);
+    auto &Transform = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform();
+    Transform.AddToTranslation(FVector::ForwardVector * Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity).Radius);
+    Living.ServiceHusks(Manager, Now);
+    TestTrue(TEXT("the host follows the authoritative transform"), Husk->GetActorTransform().Equals(Transform));
+    MythicPedFactory::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
+    Manager.DestroyEntity(Entity);
+    TestNull(TEXT("retiring the agent unbinds its lease"), Living.FindHusk(Entity));
+    TestTrue(TEXT("parked GAS has no avatar identity"), !Husk->GetActivation() && !Husk->GetEntityId().IsValid()
+        && !Husk->Health().GetBoundEntityId().IsValid() && !Husk->GetMassSource().IsSet());
+    TestNull(TEXT("an old hit cannot target a recycled lease"), Hit.ClaimTarget(*Fixture.World));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHuskStrikeTest, "Mythic.Combat.NpcStrike.AuthoredContact",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+namespace {
+bool ExerciseHuskStrike(FAutomationTestBase &Test, FMythicPoolTestWorld &Fixture) {
+    auto *World = Fixture.World;
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Brain = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    if (!Clock || !Brain) return false;
+    const auto Entity = Fixture.Create(MythicTestIdentity::BanditRole());
+    const auto Id = Fixture.Read(Entity).Subject;
+    auto &Manager = *Fixture.Manager;
+    Manager.AddTagToEntity(Entity, FMythicDebugPedTag::StaticStruct());
+    Manager.AddFragmentToEntity(Entity, FMythicSignificanceFragment::StaticStruct());
+    const MythicPedFactory::FAgentSite Site{Entity, FVector::ZeroVector};
+    MythicPedFactory::ActivateAgents(Manager, *Fixture.Living, MakeArrayView(&Site, 1));
+    auto *Husk = Fixture.Living->ClaimHit(Entity, Id);
+    const auto *Weapon = Husk ? Husk->GetResidentWeapon() : nullptr;
+    if (!Test.TestTrue(TEXT("the shipped bandit equips a real weapon"), Weapon && Weapon->GetOwningItemInstance())) return false;
+    auto *Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    const auto *View = Views ? Views->Find(Entity) : nullptr;
+    if (!Test.TestTrue(TEXT("the same agent presents its equipped outfit"), View && !View->Frame.Outfit.Parts.IsEmpty())) return false;
+    const auto Instance = View->Frame.Instance;
+    const auto *Catalog = UMythicAppearanceCatalog::Get();
+    for (const auto &Part : View->Frame.Outfit.Parts) {
+        const auto *Definition = Catalog ? Catalog->FindPart(Part.Part) : nullptr;
+        if (!Test.TestTrue(TEXT("the viewing client can load each published part"), Definition && Definition->Mesh.LoadSynchronous())) return false;
+    }
+    const auto *Grant = Husk->Abilities().FindAbilitySpecFromClass(UMythicNpcStrikeAbility::StaticClass());
+    const auto *Strike = Grant ? Cast<UMythicNpcStrikeAbility>(Grant->GetPrimaryInstance()) : nullptr;
+    if (!Test.TestNotNull(TEXT("the host owns its permanent strike"), Strike)) return false;
+
+    Test.TestNull(TEXT("equipping cannot grant a second path around the slot"),
+        Husk->Abilities().FindAbilitySpecFromClass(Weapon->AttackConfig.TriggerAbility));
+    const auto *Montage = Weapon->AttackConfig.AttackMontage.Get();
+    TArray<FName> Sections;
+    if (!Montage || !Weapon->GetRuntimeAttackSectionNames(Sections)) return false;
+    float Earliest = MAX_flt, LatestFirst = 0.f, EarliestSecond = MAX_flt, Duration = 0.f;
+    FVector Center = FVector::ZeroVector;
+    double MaxRange = 0.;
+    int32 Count = 0;
+    for (const FName Name : Sections) {
+        const auto *Section = Weapon->GetRuntimeSection(Name);
+        if (!Test.TestTrue(TEXT("each equipped variant offers a later contact"),
+                Section && Section->AuthorizedHitSamples.Num() > 1)) return false;
+        const auto &Samples = Section->AuthorizedHitSamples;
+        Duration = FMath::Max(Duration, Section->DurationSeconds);
+        Earliest = FMath::Min(Earliest, Samples[0].OffsetSeconds);
+        LatestFirst = FMath::Max(LatestFirst, Samples[0].OffsetSeconds);
+        EarliestSecond = FMath::Min(EarliestSecond, Samples[1].OffsetSeconds);
+        float Begin, End;
+        Montage->GetSectionStartAndEndTime(Montage->GetSectionIndex(Name), Begin, End);
+        for (const auto &Sample : Samples) {
+            const auto *Notify = Sample.Notify.Get();
+            if (!Notify) return false;
+            const auto *Event = Montage->Notifies.FindByPredicate([Notify](const auto &N) { return N.Notify.Get() == Notify; });
+            Test.TestTrue(TEXT("the server sample is the exact montage notify relative to its section"),
+                Event && FMath::IsNearlyEqual(Event->GetTriggerTime() - Begin, Sample.OffsetSeconds));
+            MaxRange = FMath::Max(MaxRange, Notify->HitboxLocationOffset.Size() + Notify->HitboxRadius);
+            Center += Notify->HitboxLocationOffset;
+            ++Count;
+        }
+    }
+    if (!Test.TestTrue(TEXT("the first hit and follow-through can be observed separately"),
+            Earliest > 0.f && LatestFirst < EarliestSecond)) return false;
+    const auto Other = Fixture.Create(MythicTestIdentity::GuardRole());
+    auto *Victim = Fixture.Acquire(Other);
+    if (!Victim || !Fixture.Living->ActivateEmbodiedActor(Other, Victim)) return false;
+    auto *Presentation = Victim->GetEntityPresentationComponent_Implementation();
+    const FMythicEntityInstanceHandle Target(Presentation->GetPresentationInstance(), Presentation);
+    if (!Target.IsValid()) return false;
+    auto *Receiver = Victim->GetAbilitySystemComponent();
+    int32 Applied = 0;
+    const auto Listener = Receiver->OnGameplayEffectAppliedDelegateToSelf.AddLambda(
+        [&](UAbilitySystemComponent *Source, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+            if (!Spec.Def || Spec.Def->GetClass() != MythicWeaponDamage::GetApplicationEffectClass().Get()) return;
+            const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+            Test.TestTrue(TEXT("application retains the host, item and damage origin"),
+                Source == &Husk->Abilities() && Context && Context->GetSourceObject() == Weapon
+                && Context->DamageOrigin == GAS_HIT_DIRECTWEAPON);
+            ++Applied;
+        });
+    ON_SCOPE_EXIT { Receiver->OnGameplayEffectAppliedDelegateToSelf.Remove(Listener); };
+    Center /= Count;
+    const FVector Near = Center + FVector::UpVector * Husk->GetCenterHeight();
+    const FVector Far = Near + FVector::ForwardVector * (MaxRange + Victim->GetSimpleCollisionRadius() + Center.Size());
+    const auto Advance = [&](double Time) {
+        Clock->Restore(Time);
+        // Run the real deadline phase without evicting agents from this viewerless test world.
+        FWorldDelegates::OnWorldPreActorTick.Broadcast(World, LEVELTICK_All, 0.f);
+    };
+    const auto Start = [&] {
+        return Brain->RequestStrike(Id, Presentation->GetAuthorityEntityId(), EMythicStrikeRole::Melee,
+                   Presentation->GetPublicIdentitySnapshot().PublicIdentityDefinitionId) == EMythicEngagementAction::Strike
+            && Husk->TryStrike(Target) && Strike->IsActive();
+    };
+    for (const bool bMissFirst : {false, true}) {
+        Victim->SetActorLocation(bMissFirst ? Far : Near);
+        if (!Test.TestTrue(TEXT("slot holder commits a strike"), Start())) return false;
+        const int32 Before = Applied;
+        const double At = Clock->GetWorldTime();
+        const float Rate = Strike->GetClampedAttackSpeedPlayRate();
+        Advance(At + Earliest / Rate / 2.);
+        Test.TestEqual(TEXT("no damage during anticipation"), Applied, Before);
+        Advance(At + FMath::Lerp(LatestFirst, EarliestSecond, .5f) / Rate);
+        Test.TestEqual(TEXT("only a contact at the first sample hits"), Applied, Before + !bMissFirst);
+        Victim->SetActorLocation(Near);
+        Advance(At + Duration / Rate);
+        Test.TestEqual(TEXT("a later sample can rescue a miss but cannot double hit"), Applied, Before + 1);
+        Test.TestFalse(TEXT("the slot returns after recovery"), Strike->IsActive() || Brain->GetEngagements().Holds(Id));
+    }
+    if (!Test.TestTrue(TEXT("a new windup may start"), Start())) return false;
+    const float Rate = Strike->GetClampedAttackSpeedPlayRate();
+    Husk->Abilities().CancelAbilityHandle(Grant->Handle);
+    Advance(Clock->GetWorldTime() + Duration / Rate);
+    Test.TestEqual(TEXT("cancelling the ability cancels contact"), Applied, 2);
+
+    const auto ItemId = Weapon->GetOwningItemInstance()->GetItemInstanceGuid();
+    auto &Life = Husk->Health();
+    TWeakObjectPtr<AMythicCorpse> Corpse;
+    const auto Death = Life.OnDeathResolved.AddLambda([&](const FMythicDeathRecord &Record) {
+        Test.TestTrue(TEXT("the death names the same Mass bandit"), Record.Entity == Entity && Record.VictimId == Id);
+        Corpse = Record.Corpse;
+    });
+    ON_SCOPE_EXIT { Life.OnDeathResolved.Remove(Death); };
+    auto Context = Receiver->MakeEffectContext();
+    FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+    const auto Counter = Receiver->MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Context);
+    if (!Counter.IsValid()) return false;
+    Husk->Abilities().SetNumericAttributeBase(UMythicAttributeSet_Life::GetHealthAttribute(),
+                                             GetDefault<UMythicCombatSettings>()->MinChipDamage);
+    Receiver->ApplyGameplayEffectSpecToTarget(*Counter.Data, &Husk->Abilities());
+    if (!Test.TestTrue(TEXT("a lethal return hit kills the bandit"), Life.IsDead())
+        || !Test.TestTrue(TEXT("the registry records permanent death"), Fixture.Living->GetPersistentNPCRegistry()->IsPermaDead(Id))
+        || !Test.TestTrue(TEXT("the corpse belongs to the dead bandit"), Corpse.IsValid() && Corpse->GetSourceEntityId() == Id)
+        || !Test.TestTrue(TEXT("the corpse inventory is open for transfers"), Corpse->CanReceivePossessions()
+            && !Corpse->GetContainerInventory()->GetAllSlots().IsEmpty())) return false;
+    Test.TestTrue(TEXT("death is public before pool release"), Views->Lingers(Entity));
+    Test.TestTrue(TEXT("the corpse takes over the exact public body"), Instance.IsValid()
+        && Corpse->GetSourceInstance() == Instance && Views->HasCorpse(Instance));
+    const auto CountItems = [&] {
+        int32 Found = 0;
+        for (const auto &Slot : Corpse->GetContainerInventory()->GetAllSlots()) {
+            if (Slot.SlottedItemInstance && Slot.SlottedItemInstance->GetItemInstanceGuid() == ItemId) ++Found;
+        }
+        return Found;
+    };
+    Test.TestEqual(TEXT("the exact equipped item has one new owner"), CountItems(), 1);
+    Test.TestNull(TEXT("a transferred item cannot be used by the husk"), Husk->GetResidentWeapon());
+    Fixture.Living->ServiceHusks(Manager, Clock->GetWorldTime());
+    Test.TestNull(TEXT("the dead host is parked after settlement"), Fixture.Living->FindHusk(Entity));
+    Test.TestEqual(TEXT("parking the host preserves the transferred item"), CountItems(), 1);
+    World->TimeSeconds += UMythicPopulationSettings::Get().RowEvents.DeathLingerSeconds;
+    Views->Update(Manager, *Fixture.Living);
+    Test.TestNull(TEXT("the corpse outlives the retired animation"), Views->Find(Entity));
+    return true;
+}
+}
+
+bool FMythicHuskStrikeTest::RunTest(const FString &) {
+    const auto Fixture = MakeShared<FMythicPoolTestWorld>();
+    if (!Fixture->Open(*this)) return false;
+    Fixture->World->BeginPlay();
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Catalog = FMythicTestItemCatalog()] {
+        return Catalog.RunWhenReady(*this, *Fixture->Game, [&] {
+            TestTrue(TEXT("the equipped strike runs to completion"), ExerciseHuskStrike(*this, *Fixture));
+        });
+    }));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicNPCCommittedVitalityTest,
     "Mythic.Combat.NPCCommittedVitality",
@@ -368,6 +605,7 @@ bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
     const auto Handle = Attack->Handle;
     const TWeakObjectPtr<UGameplayAbility> Instance = Attack->GetPrimaryInstance();
     const auto Affixes = Body->ResolveIndividualAffixes();
+    const float Reward = UMythicLifeComponent::FindHealthComponent(Body)->XPReward;
     const auto Effects = ASC->GetActiveEffects(FGameplayEffectQuery());
     const auto Temporary = ASC->GiveAbility(FGameplayAbilitySpec(Attack->Ability.Get(), Attack->Level, INDEX_NONE, Fixture.Game.Get()));
     if (!TestTrue(TEXT("the same ability can also have a transient grant"), Temporary.IsValid() && Temporary != Handle)) return false;
@@ -397,6 +635,8 @@ bool FMythicPoolAbilityKeyTest::RunTest(const FString &) {
     auto *Replacement = Fixture.Acquire(Fighter);
     if (!TestTrue(TEXT("the same logical fighter can embody on a fresh body"),
             Replacement && Replacement != Body && Living->ActivateEmbodiedActor(Fighter, Replacement))) return false;
+    TestEqual(TEXT("pool reuse applies tier XP once"), UMythicLifeComponent::FindHealthComponent(Reused)->XPReward, Reward);
+    TestEqual(TEXT("a fresh body grants the same XP"), UMythicLifeComponent::FindHealthComponent(Replacement)->XPReward, Reward);
     TestTrue(TEXT("the same fighter on a fresh body reproduces its affix selection"),
         !Affixes.IsEmpty() && Replacement->ResolveIndividualAffixes() == Affixes);
     return true;
@@ -1356,10 +1596,12 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
         [&](UAbilitySystemComponent *OtherASC, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
             if (!OtherASC || Spec.GetContext().GetSourceObject() != Status) return;
             ++Count;
-            const auto *Victim = Cast<AMythicNPCCharacter>(OtherASC->GetAvatarActor());
             if (bOffscreen) {
-                Test.TestTrue(TEXT("the deadline uses an invisible server body"),
-                    Victim && Victim->IsHidden() && !Victim->GetIsReplicated() && !Victim->GetActorEnableCollision());
+                const auto *Victim = Cast<AMythicNpcHusk>(OtherASC->GetAvatarActor());
+                Test.TestTrue(TEXT("the deadline uses only the server husk of this Mass entity"),
+                    Victim && Victim == Living->FindHusk(Guard) && Victim->GetEntityId() == Saved.Subject
+                    && Victim->IsHidden() && !Victim->GetIsReplicated() && !Victim->GetActorEnableCollision()
+                    && !Victim->PrimaryActorTick.bCanEverTick && !Living->FindEmbodiedActor(Guard));
             } else {
                 Test.TestTrue(TEXT("the visible body owns the pulse"), OtherASC == ASC);
             }
@@ -1372,6 +1614,7 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
     if (bBleed) Test.TestEqual(TEXT("the bleed-out creates one death record"), DeathCount, 1);
     Test.TestEqual(TEXT("no stale deadline can replay it"), Living->GetConditionDeadlineCount(), 0);
     if (bOffscreen) {
+        Test.TestNull(TEXT("the deadline returns its GAS host"), Living->FindHusk(Guard));
         Test.TestNull(TEXT("the temporary server body returns immediately"), Living->FindEmbodiedActor(Guard));
         Test.TestEqual(TEXT("the expired group released its spill"), Living->GetBodyStatusSpillCount(), 0);
     } else {

@@ -146,7 +146,6 @@ public:
     bool StoreResidentInventory(const FMythicEntityId &EntityId, TArray<uint8> Snapshot);
     TConstArrayView<FMythicEntityId> FindResidentsAtHome(const FMythicCellCoord &Cell) const;
     int32 GetResidentCount() const { return Residents.Num() - DeceasedResidentCount; }
-    void AppendResidentItemAssets(TArray<FSoftObjectPath> &OutPaths) const;
     void UpdateResidentCell(const FMythicEntityId &EntityId, const FMythicCellCoord &Cell);
     bool HasPendingPossessions(const FMythicEntityId &Id, const FGuid &Incident) const;
 

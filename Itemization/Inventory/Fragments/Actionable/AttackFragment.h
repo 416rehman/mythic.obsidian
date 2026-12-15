@@ -11,11 +11,16 @@ class UMythicAbilitySystemComponent;
 class UMythicAnimNotify_SphereOverlap;
 class UMythicWeaponAttackAbility;
 
+struct FAttackHitSample {
+    TWeakObjectPtr<const UMythicAnimNotify_SphereOverlap> Notify;
+    float OffsetSeconds = 0.f;
+};
+
 /** Immutable runtime view of one authored attack variant in a montage. */
 struct FAttackRuntimeSectionDescriptor {
     FName SectionName = NAME_None;
     float DurationSeconds = 0.0f;
-    TArray<TWeakObjectPtr<UMythicAnimNotify_SphereOverlap>> AuthorizedHitSamples;
+    TArray<FAttackHitSample> AuthorizedHitSamples;
 };
 
 /** Per-fragment cache compiled from immutable montage content on first use. */
@@ -169,6 +174,9 @@ public:
     /** Copies the cached section names used for prediction-stable transient variant selection. */
     bool GetRuntimeAttackSectionNames(TArray<FName> &OutSectionNames,
                                       FText *OutError = nullptr) const;
+
+    /** Borrowed until the next contract rebuild. Offsets are relative to this section at unit play rate. */
+    const FAttackRuntimeSectionDescriptor *GetRuntimeSection(FName SectionName, FText *OutError = nullptr) const;
 
     /** Copies the cached authorized temporal hit samples for one selected attack section. */
     bool GetRuntimeAuthorizedHitSamples(

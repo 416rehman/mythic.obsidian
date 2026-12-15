@@ -352,6 +352,14 @@ class MYTHIC_API UMythicDecisionSettings : public UDeveloperSettings {
 
 public:
     static const UMythicDecisionSettings &Get() { return *GetDefault<UMythicDecisionSettings>(); }
+    /** Weapon attack range for armed NPCs in cm, above zero. Raise to start swings farther away. Contact still uses the equipped weapon's hit samples. */
+    UPROPERTY(Config, EditAnywhere, Category = "Combat", meta = (ClampMin = "0.0", Units = "cm"))
+    float MeleeAttackRange = 0.f;
+
+    /** Distance in cm at which an armed NPC stops closing on a target. Keep below attack range. Lower to press closer before striking. */
+    UPROPERTY(Config, EditAnywhere, Category = "Combat", meta = (ClampMin = "0.0", Units = "cm"))
+    float PursueAcceptanceRadius = 0.f;
+
     /** Concurrent attack slots per player, in attackers per role. Raising limits increases incoming pressure and replicated attacks. */
     UPROPERTY(Config, EditAnywhere, Category = "Combat")
     FMythicEngagementLimits PlayerSlots;

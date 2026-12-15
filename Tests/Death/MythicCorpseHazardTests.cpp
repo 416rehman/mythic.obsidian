@@ -1,6 +1,8 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Components/SphereComponent.h"
+#include "Engine/OverlapResult.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
@@ -180,6 +182,34 @@ bool FMythicCorpseHazardTest::RunTest(const FString &Parameters) {
         }
     }
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCorpseSightTest, "Mythic.Arch.Interaction.CorpseSight",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCorpseSightTest::RunTest(const FString &) {
+    FAbilityCombatFixture Fixture;
+    auto *World = Fixture.World;
+    auto *Near = World->SpawnActor<AMythicCorpse>();
+    auto *Far = World->SpawnActor<AMythicCorpse>();
+    auto *Bounds = Near ? Near->FindComponentByClass<USphereComponent>() : nullptr;
+    if (!Far || !Bounds) return false;
+    const float Radius = Bounds->GetScaledSphereRadius();
+    const FVector Center = Bounds->GetComponentLocation();
+    const FVector Eye = Center + FVector::UpVector * (Radius * 2.f);
+    const FVector Target = Center - FVector::UpVector * Radius;
+    Far->SetActorLocation(Target);
+
+    TArray<FOverlapResult> Contacts;
+    World->OverlapMultiByChannel(Contacts, Center, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(Radius));
+    for (auto *Body : {Near, Far}) {
+        TestTrue(TEXT("Both bodies can receive interaction focus"),
+            Contacts.ContainsByPredicate([Body](const auto &Hit) { return Hit.GetActor() == Body; }));
+    }
+    FCollisionQueryParams Sight(SCENE_QUERY_STAT(MythicCorpseSight), true, Far);
+    TestFalse(TEXT("The nearer prompt leaves the farther body visible"),
+        World->LineTraceTestByChannel(Eye, Target, ECC_Visibility, Sight));
     return true;
 }
 

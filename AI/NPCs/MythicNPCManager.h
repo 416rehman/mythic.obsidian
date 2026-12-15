@@ -92,12 +92,6 @@ public:
     UFUNCTION(BlueprintCallable, Category = "NPC Manager|Spawning")
     int32 CountDefinitionsForType(FGameplayTag NPCType);
 
-    /**
-     * Re-runs combat scaling on every active NPC. Called when the session's player count changes, so
-     * long-lived NPCs stamped for a full party do not keep party-sized health against a lone survivor.
-     */
-    void RefreshCombatScalingOnActive();
-
     /** Invalidates manager-owned logical NPCs whose canonical identities are about to be replaced by world restore. */
     void ResetForLivingWorldRestore();
 

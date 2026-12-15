@@ -16,8 +16,30 @@ struct MYTHIC_API FMythicNpcAnimationFragment : public FMassFragment {
     FGameplayTag LocomotionSet;
     double StartedAt = 0.;
     uint32 Seed = 0;
+    float Scale = 1.f;
+    uint8 Coat = 0;
     EMythicSchedulePhase Activity = EMythicSchedulePhase::Idle;
     bool bMoving = false;
+};
+
+USTRUCT()
+struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
+    GENERATED_BODY()
+
+    FMythicEntityId Opponent;
+    FMythicEntityId Focus;
+    double RememberUntil = 0.;
+    double LastStrike = 0.;
+    float Awareness = 0.f;
+    float Pursuit = 0.f;
+    float Reach = 0.f;
+    float Temperament = 1.f;
+    bool bAssessed = false;
+    bool bHostile = false;
+    bool bOrdered = false;
+    bool bRanged = false;
+
+    void Remember(const FMythicEntityId& Target, double Now, bool bOrder);
 };
 
 USTRUCT()
@@ -26,6 +48,10 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
 
     FVector Anchor = FVector::ZeroVector;
     FVector Destination = FVector::ZeroVector;
+    FVector CombatGoal = FVector::ZeroVector;
+    float RunSpeed = 0.f;
+    bool bEngaged = false;
+    bool bHold = false;
     double RetryAt = 0.;
     uint32 Request = 0;
     uint32 Walk = 0;
@@ -35,11 +61,24 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     bool bReplan = false;
     bool bQueued = false;
 
+    bool WantsRoute(const FMythicNpcAnimationFragment& Animation) const {
+        return bEngaged ? !bHold : bTravel || Animation.Activity != EMythicSchedulePhase::Rest;
+    }
+
+    void Pursue(const FVector& Goal, float Radius, bool bStop) {
+        if (!bEngaged || bHold != bStop || (!bStop && FVector::DistSquaredXY(CombatGoal, Goal) > FMath::Square(Radius))) {
+            CombatGoal = Goal;
+            bReplan = true;
+        }
+        bEngaged = true;
+        bHold = bStop;
+    }
+
     void TravelTo(const FVector& Point) {
         if (bTravel && Destination == Point) return;
         Destination = Point;
         bTravel = true;
-        bReplan = true;
+        if (!bEngaged) bReplan = true;
     }
 };
 

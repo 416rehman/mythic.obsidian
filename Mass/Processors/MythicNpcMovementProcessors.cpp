@@ -85,6 +85,7 @@ UMythicNpcMovementProcessor::UMythicNpcMovementProcessor() : Agents(*this) {
 
 void UMythicNpcMovementProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
     ConfigureMovement(Agents);
+    Agents.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMythicNpcAnimationFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite);
@@ -100,6 +101,7 @@ void UMythicNpcMovementProcessor::Execute(FMassEntityManager& Manager, FMassExec
         const auto& Movement = Chunk.GetConstSharedFragment<FMassMovementParameters>();
         const auto& Facing = Chunk.GetConstSharedFragment<FMassSmoothOrientationParameters>();
         const auto Ticks = Chunk.GetFragmentView<FMassSimulationVariableTickFragment>();
+        const auto Routes = Chunk.GetFragmentView<FMythicNpcAgentFragment>();
         const auto Targets = Chunk.GetFragmentView<FMassMoveTargetFragment>();
         auto Forces = Chunk.GetMutableFragmentView<FMassForceFragment>();
         auto Transforms = Chunk.GetMutableFragmentView<FTransformFragment>();
@@ -111,7 +113,8 @@ void UMythicNpcMovementProcessor::Execute(FMassEntityManager& Manager, FMassExec
             const auto& Target = Targets[i];
             auto& Key = Animation[i];
             const bool bWalk = Target.GetCurrentAction() == EMassMovementAction::Move;
-            if (!bWalk && !Key.bMoving) continue;
+            const bool bFaceTarget = Routes[i].bHold;
+            if (!bWalk && !Key.bMoving && !bFaceTarget) continue;
             const float Step = Ticks[i].DeltaTime;
             auto& Transform = Transforms[i].GetMutableTransform();
             auto& Motion = Desired[i];
@@ -124,8 +127,8 @@ void UMythicNpcMovementProcessor::Execute(FMassEntityManager& Manager, FMassExec
             FMath::ExponentialSmoothingApprox(Location.Z, Target.Center.Z, Step, Movement.HeightSmoothingTime);
             Transform.SetLocation(Location);
             const bool bMoving = !Velocity.IsNearlyZero();
-            if (bMoving) {
-                const FVector Direction = Velocity.GetSafeNormal2D() * Facing.Moving.VelocityWeight
+            if (bMoving || bFaceTarget) {
+                const FVector Direction = bFaceTarget ? Target.Forward : Velocity.GetSafeNormal2D() * Facing.Moving.VelocityWeight
                     + Target.Forward * Facing.Moving.MoveTargetWeight;
                 Motion.DesiredFacing = Direction.ToOrientationQuat();
                 const float Alpha = Step / FMath::Max(Step + Facing.OrientationSmoothingTime, UE_SMALL_NUMBER);

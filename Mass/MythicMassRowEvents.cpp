@@ -1,9 +1,12 @@
 #include "Mass/MythicMassRowEvents.h"
 
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/AnimSequenceTransformProviderData.h"
 #include "Engine/World.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassWildlife.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 
@@ -124,17 +127,8 @@ void FMythicMassRowEventPlaybackState::Advance(float DeltaSeconds, const FMythic
     }
 }
 
-bool FMythicMassRowEventPlaybackState::HasLocomotionSuppression(const FMythicMassRowEventTuning &Tuning) const {
-    for (const FActiveEvent &Item : Active) {
-        if (const FMythicMassRowEventClipTuning *Spec = FindClip(Tuning, Item.Kind); Spec && Spec->bSuppressLocomotion) {
-            return true;
-        }
-    }
-    return false;
-}
-
 FMythicMassRowEventEval FMythicMassRowEventPlaybackState::Evaluate(
-    int32 NumLayers, int32 NumSequences, const FMythicMassRowEventTuning &Tuning) const {
+    int32 NumLayers, TConstArrayView<FAnimSequenceTransformProviderSequence> Sequences, const FMythicMassRowEventTuning &Tuning) const {
     FMythicMassRowEventEval Out;
     if (Active.IsEmpty()) {
         return Out;
@@ -146,20 +140,19 @@ FMythicMassRowEventEval FMythicMassRowEventPlaybackState::Evaluate(
         if (!Spec || !Spec->IsValid()) {
             continue;
         }
+        const int32 LayerIndex = Spec->LayerIndex;
+        const int32 Variant = Spec->VariantCount > 1 ? Item.Variant : 0;
+        if (LayerIndex >= NumLayers || Variant >= Spec->VariantCount || Spec->SequenceIndex >= Sequences.Num() - Variant) {
+            continue;
+        }
+        const int32 SequenceIndex = Spec->SequenceIndex + Variant;
+        const auto *Clip = Sequences[SequenceIndex].Sequence.Get();
+        if (!Clip || Clip->GetPlayLength() <= Spec->StartSeconds) continue;
+
+        // Carry the authority's attack speed through late arrivals, including the first sampled pose.
+        const float PlayRate = (Clip->GetPlayLength() - Spec->StartSeconds) / Item.DurationSeconds;
+        const float Position = Spec->StartSeconds + Item.ElapsedSeconds * PlayRate;
         Out.bSuppressLocomotion |= Spec->bSuppressLocomotion;
-        if (NumLayers <= 0 || NumSequences <= 0) {
-            continue;
-        }
-        const int32 LayerIndex = Spec->LayerIndex < NumLayers
-            ? Spec->LayerIndex
-            : (Spec->FallbackLayerIndex < NumLayers ? Spec->FallbackLayerIndex : INDEX_NONE);
-        const int32 SequenceIndex = Spec->SequenceIndex < NumSequences
-            ? Spec->SequenceIndex
-            : (Spec->FallbackSequenceIndex < NumSequences ? Spec->FallbackSequenceIndex : INDEX_NONE);
-        if (LayerIndex == INDEX_NONE || SequenceIndex == INDEX_NONE) {
-            continue;
-        }
-        const float Position = Spec->StartSeconds + Item.ElapsedSeconds;
         if (LayerIndex == 0) {
             if (!Out.bOverrideBaseLayer || Spec->Priority > BestBasePriority
                 || (Spec->Priority == BestBasePriority && Item.Sequence > BestBaseSequence)) {
@@ -169,7 +162,7 @@ FMythicMassRowEventEval FMythicMassRowEventPlaybackState::Evaluate(
                 Out.BaseSequenceIndex = SequenceIndex;
                 Out.BasePosition = Position;
                 Out.BaseEventSequence = Item.Sequence;
-                Out.bBaseClamp = Spec->bHoldEndPose;
+                Out.BasePlayRate = PlayRate;
             }
             continue;
         }
@@ -190,7 +183,6 @@ FMythicMassRowEventEval FMythicMassRowEventPlaybackState::Evaluate(
         Candidate.Priority = Spec->Priority;
         Candidate.Sequence = Item.Sequence;
         Candidate.Kind = Item.Kind;
-        Candidate.bClamp = Spec->bHoldEndPose;
         FMythicMassRowEventEval::FLayer *Existing = Out.ManualLayers.FindByPredicate(
             [LayerIndex](const FMythicMassRowEventEval::FLayer &Layer) { return Layer.LayerIndex == LayerIndex; });
         if (!Existing) {
@@ -199,6 +191,9 @@ FMythicMassRowEventEval FMythicMassRowEventPlaybackState::Evaluate(
             || (Candidate.Priority == Existing->Priority && Candidate.Sequence > Existing->Sequence)) {
             *Existing = Candidate;
         }
+    }
+    if (Out.bOverrideBaseLayer) {
+        Out.ManualLayers.RemoveAllSwap([BestBasePriority](const auto &Layer) { return Layer.Priority < BestBasePriority; }, EAllowShrinking::No);
     }
     Out.ManualLayers.Sort([](const FMythicMassRowEventEval::FLayer &Left, const FMythicMassRowEventEval::FLayer &Right) {
         return Left.LayerIndex < Right.LayerIndex;
@@ -211,6 +206,9 @@ bool MythicMassRowEvents::RecordForEntity(
     if (World.GetNetMode() == NM_Client || !Entity.IsSet()
         || Kind <= EMythicMassRowEventKind::None || Kind >= EMythicMassRowEventKind::Count) {
         return false;
+    }
+    if (auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>(); Views && Views->Record(Entity, Kind, Variant, DurationSeconds)) {
+        return true;
     }
     bool bRecorded = false;
     if (auto *Humanoids = World.GetSubsystem<UMythicMassHumanoidInterestSubsystem>()) {
@@ -229,11 +227,8 @@ bool MythicMassRowEvents::RecordForActor(
         || Kind <= EMythicMassRowEventKind::None || Kind >= EMythicMassRowEventKind::Count) {
         return false;
     }
-    if (const auto *NPC = Cast<AMythicNPCCharacter>(&Actor)) {
-        const FMassEntityHandle MassSource = NPC->GetMassSource();
-        if (MassSource.IsSet()) {
-            return RecordForEntity(*World, MassSource, Kind, Variant, DurationSeconds);
-        }
+    if (const auto Entity = FMythicLifeRules::ResolveMassEntity(World, &Actor); Entity.IsSet()) {
+        return RecordForEntity(*World, Entity, Kind, Variant, DurationSeconds);
     }
     const auto *Presentation = Actor.FindComponentByClass<UMythicEntityPresentationComponent>();
     const FMythicEntityPresentationInstance Instance = Presentation

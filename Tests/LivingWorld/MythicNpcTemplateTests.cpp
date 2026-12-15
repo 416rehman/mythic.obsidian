@@ -17,9 +17,11 @@
 #include "MassExecutionContext.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
+#include "MassReplicationTrait.h"
 #include "MassSimulationLOD.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -29,6 +31,39 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAgentReplicationTest, "Mythic.Replication.NpcBubble.TemplateAndMotion",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicAgentReplicationTest::RunTest(const FString&) {
+    const auto& Settings = UMythicPopulationSettings::Get();
+    const auto* Asset = Settings.Agents.Template.LoadSynchronous();
+    const auto* Trait = Asset ? Cast<UMassReplicationTrait>(Asset->FindTrait(UMassReplicationTrait::StaticClass())) : nullptr;
+    if (!TestNotNull(TEXT("Movement template has stock Mass replication"), Trait)) return false;
+    const auto& Params = Trait->Params;
+    TestTrue(TEXT("One public stream serves every NPC"), Params.BubbleInfoClass == AMythicNpcBubble::StaticClass()
+        && Params.ReplicatorClass == UMythicNpcReplicator::StaticClass());
+    TestTrue(TEXT("A viewer can receive the entire close fight"), Params.LODMaxCountPerViewer[EMassLOD::High] >= Settings.EmbodimentPool.HusksPerPlayer
+        && Settings.MaxSpeciesInstancesPerView >= Settings.EmbodimentPool.HusksPerPlayer
+        && Settings.MaxModularInstancesPerView >= Settings.EmbodimentPool.HusksPerPlayer);
+    for (int32 Level = EMassLOD::High; Level < EMassLOD::Off; ++Level) {
+        TestTrue(TEXT("Detail falls with distance"), Params.LODDistance[Level + 1] > Params.LODDistance[Level]
+            && Params.UpdateInterval[Level] > 0.f && Params.UpdateInterval[Level + 1] >= Params.UpdateInterval[Level]);
+    }
+
+    FMythicNpcView View;
+    View.ReceivedAt = 1.;
+    View.Interval = Params.UpdateInterval[EMassLOD::High];
+    View.Previous = FTransform(FRotator(0., 179., 0.));
+    View.Frame.Motion.Yaw = FRotator::CompressAxisToShort(-179.);
+    View.Frame.Motion.Location = FVector(100., 200., 300.);
+    const auto Mid = View.Sample(View.ReceivedAt + View.Interval / 2.);
+    TestTrue(TEXT("Motion follows the shorter arc across the yaw seam"), Mid.GetRotation().GetForwardVector().X < -.99
+        && Mid.GetLocation().Equals(View.Frame.Motion.Location * .5));
+    TestTrue(TEXT("Late packets never run past the last authority sample"),
+        View.Sample(View.ReceivedAt + View.Interval * 2.).Equals(View.Frame.Pose()));
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDeferredPatrolTest, "Mythic.LivingWorld.PopulationCensus.DeferredPatrol",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)

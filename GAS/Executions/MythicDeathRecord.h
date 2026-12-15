@@ -7,7 +7,6 @@
 #include "World/Hunting/MythicSkinningRules.h"
 
 class AMythicCorpse;
-class AMythicNPCCharacter;
 class AMythicPlayerController;
 class AMythicPlayerState;
 class UMythicLifeComponent;
@@ -46,7 +45,7 @@ private:
     void FindVictim(UMythicLifeComponent &Life, AActor &Owner, const UMythicLivingWorldSubsystem *Living);
     void CollectCredit(UWorld &World, AController *Controller, float Range);
     void AwardCredit(UMythicLifeComponent &Life, AActor &Owner, FGameplayTag Tier, int32 Rank, bool bLoot) const;
-    void CaptureCorpse(UMythicLifeComponent &Life, AMythicNPCCharacter &Npc, const FMythicCorpseIdentity &Identity,
+    void CaptureCorpse(UMythicLifeComponent &Life, AActor &Npc, const FMythicCorpseIdentity &Identity,
         UMythicLivingWorldSubsystem *LivingWorld);
     void NotifyMemory(AActor *Owner, const FMythicCorpseIdentity &Identity,
         AMythicPlayerState *KillerPS, AController *Controller, AActor *Killer) const;

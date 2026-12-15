@@ -9,12 +9,22 @@
 #include "MassNavMeshNavigationFragments.h"
 #include "MassSimulationLOD.h"
 #include "SmoothOrientation/MassSmoothOrientationFragments.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "Steering/MassSteeringFragments.h"
+
+void FMythicNpcFightFragment::Remember(const FMythicEntityId& Target, double Now, bool bOrder) {
+    if (!Target.IsValid() || (!bOrder && bOrdered && Now < RememberUntil)) return;
+    const auto& Tuning = MythicEncounter::GetTuning();
+    Focus = Target;
+    bOrdered = bOrder;
+    RememberUntil = Now + (bOrder ? Tuning.Utility.OrderMemorySeconds : Tuning.Assessment.StruckMemorySeconds);
+}
 
 void UMythicNpcAgentTrait::BuildTemplate(FMassEntityTemplateBuildContext& BuildContext, const UWorld& World) const {
     BuildContext.AddFragment<FTransformFragment>();
     BuildContext.AddFragment<FMythicCombatCapsuleFragment>();
     BuildContext.AddFragment<FMythicNpcAnimationFragment>();
+    BuildContext.AddFragment<FMythicNpcFightFragment>();
     BuildContext.AddFragment<FMythicNpcAgentFragment>();
 }
 
@@ -24,6 +34,7 @@ bool SupportsAgents(const FMassEntityTemplate& Definition) {
     const auto LOD = Definition.GetSharedFragmentValues().GetConstSharedFragmentStruct(FMassSimulationLODParameters::StaticStruct());
     return LOD.IsValid() && LOD.Get<FMassSimulationLODParameters>().bSetLODTags
         && !Row.Contains<FMythicIdentityFragment>() && !Row.Contains<FMythicConditionFragment>()
+        && Row.Contains<FMythicNpcFightFragment>()
         && Row.Contains<FMythicNpcAgentFragment>() && Row.Contains<FMythicNpcAnimationFragment>()
         && Row.Contains<FMythicCombatCapsuleFragment>() && Row.Contains<FTransformFragment>()
         && Row.Contains<FAgentRadiusFragment>() && Row.Contains<FAgentHeightFragment>()

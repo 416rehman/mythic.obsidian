@@ -7,6 +7,9 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/MythicMassSignals.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/Creatures/MythicCreatureAIController.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
@@ -181,7 +184,8 @@ void FMythicDeathRecord::AwardCredit(UMythicLifeComponent &Life, AActor &Owner, 
     const auto *Attributes = State ? State->WorldTierAttributes : nullptr;
     const float Base = Attributes ? FMath::Max(1.f, Attributes->GetItemLevelBase()) : 1.f;
     const auto *Npc = Cast<AMythicNPCCharacter>(&Owner);
-    const int32 Level = Npc ? Npc->GetNPCDataRef().CombatLevel : 1;
+    const auto *Husk = Cast<AMythicNpcHusk>(&Owner);
+    const int32 Level = Husk ? Husk->GetCombatLevel() : Npc ? Npc->GetNPCDataRef().CombatLevel : 1;
     const int32 DropLevel = FMath::Max(FMythicEnemyScaling::ComputeDropItemLevel(Base, Tier), Level);
     for (const auto &Recipient : Credited) {
         auto *Player = Recipient.Get();
@@ -264,7 +268,7 @@ void FMythicDeathRecord::NotifyMemory(AActor *Owner, const FMythicCorpseIdentity
     }
 }
 
-void FMythicDeathRecord::CaptureCorpse(UMythicLifeComponent &Life, AMythicNPCCharacter &Npc,
+void FMythicDeathRecord::CaptureCorpse(UMythicLifeComponent &Life, AActor &Npc,
     const FMythicCorpseIdentity &Identity, UMythicLivingWorldSubsystem *LivingWorld) {
     FActorSpawnParameters Params;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -275,12 +279,17 @@ void FMythicDeathRecord::CaptureCorpse(UMythicLifeComponent &Life, AMythicNPCCha
         if (!Body->ServerCaptureBody(Npc, Velocity, Life.LethalBodyImpact)) {
             Body->Destroy();
             Body = nullptr;
+        } else if (const auto *Husk = Cast<AMythicNpcHusk>(&Npc)) {
+            if (const auto *Kind = MythicPedFactory::GetKinds().Species.FindRef(Husk->GetKindIndex())) {
+                Body->ServerInitializeHarvest(Kind->HarvestYields);
+            }
         } else if (const AMythicCreatureCharacter *Creature = Cast<AMythicCreatureCharacter>(&Npc)) {
             Body->ServerInitializeHarvest(Creature->GetHarvestYields());
         }
     }
     if (LivingWorld) {
-        LivingWorld->SettleNpcPossessions(VictimId, IncidentId, Pose.GetLocation(), Npc.GetEquipmentInventory(), Body);
+        auto *Inventory = CastChecked<IInventoryProviderInterface>(&Npc)->GetEquipmentInventory();
+        LivingWorld->SettleNpcPossessions(VictimId, IncidentId, Pose.GetLocation(), Inventory, Body);
     }
 
     Corpse = Body;
@@ -418,7 +427,9 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
         }
     }
 
-    if (VictimNpc && !bVictimIsPlayer) CaptureCorpse(Life, *VictimNpc, CorpseIdentity, bRecorded ? LivingWorld : nullptr);
+    if (!bVictimIsPlayer && (VictimNpc || Owner->IsA<AMythicNpcHusk>())) {
+        CaptureCorpse(Life, *Owner, CorpseIdentity, bRecorded ? LivingWorld : nullptr);
+    }
     if (VictimNpc || bNonPlayerEntity) NotifyMemory(Owner, CorpseIdentity, KillerPS, KillerController, Killer);
     AwardCredit(Life, *Owner, EnemyTierTag, CorpseIdentity.SourceTier, !bNonPlayerEntity || bCreature || bOutlaw);
 

@@ -8,6 +8,13 @@
 #include "MythicCorpseHazardSubsystem.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "AnimationRuntime.h"
+#include "Components/CapsuleComponent.h"
+#include "Engine/SkeletalMeshSocket.h"
+#include "Mass/MythicNpcAgent.h"
+#include "Replication/MythicNpcReplication.h"
+#include "MassEntitySubsystem.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSequenceBase.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
@@ -31,7 +38,6 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
-#include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Player/MythicPlayerController.h"
 #include "GameFramework/PlayerState.h"
@@ -93,8 +99,6 @@ constexpr float ObservedDecayGrace = 4.f;
 constexpr float ObservedDecayRetry = .75f;
 constexpr float LyingBodyHalfHeight = 20.f;
 constexpr uint32 CorpseAgeMarker = 0x43525053;
-constexpr int32 MaxHarvestYields = 8;
-constexpr int32 MaxHarvestQuantity = 32;
 TArray<TWeakObjectPtr<AMythicCorpse>> ActiveLocalTransitions;
 
 bool CanStartLocalTransition() {
@@ -362,7 +366,8 @@ AMythicCorpse::AMythicCorpse() {
     InteractionBounds->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
     InteractionBounds->SetCollisionObjectType(ECC_WorldDynamic);
     InteractionBounds->SetCollisionResponseToAllChannels(ECR_Ignore);
-    InteractionBounds->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+    // Focus uses overlaps. A search prompt must not block sight to another body in the pile.
+    InteractionBounds->SetCollisionResponseToChannel(ECC_Visibility, ECR_Overlap);
 
     CorpseMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CorpseMesh"));
     CorpseMesh->SetupAttachment(SceneRoot);
@@ -401,10 +406,14 @@ void AMythicCorpse::BeginPlay() {
 
 void AMythicCorpse::EndPlay(const EEndPlayReason::Type EndPlayReason) {
     if (UWorld *W = GetWorld()) {
+        if (const auto Instance = GetSourceInstance(); Instance.IsValid()) {
+            if (auto *Views = W->GetSubsystem<UMythicNpcReplicationSubsystem>()) Views->HideCorpse(Instance);
+        }
         W->GetTimerManager().ClearTimer(DecayTimerHandle);
         W->GetTimerManager().ClearTimer(OpenerSweepHandle);
         W->GetTimerManager().ClearTimer(BodyMotionTimer);
     }
+    if (BodyLoad) BodyLoad->CancelHandle();
     ActiveLocalTransitions.RemoveSingleSwap(this, EAllowShrinking::No);
     UnregisterCorpseHazard();
     Openers.Empty();
@@ -507,46 +516,83 @@ void AMythicCorpse::ServerInitializeFromDeath(const FMythicCorpseIdentity &Ident
     FlushNetDormancy();
 }
 
-bool AMythicCorpse::ServerCaptureBody(const AMythicNPCCharacter &Source, const FVector &DeathVelocity,
+namespace {
+FTransform BindSocket(const USkeletalMesh &Rig, FName SocketName) {
+    const auto *Socket = Rig.FindSocket(SocketName);
+    const auto &Bones = Rig.GetRefSkeleton();
+    const int32 Bone = Bones.FindBoneIndex(Socket ? Socket->BoneName : SocketName);
+    if (Bone == INDEX_NONE) return FTransform::Identity;
+    const FTransform Parent = FAnimationRuntime::GetComponentSpaceTransformRefPose(Bones, Bone);
+    return Socket ? Socket->GetSocketLocalTransform() * Parent : Parent;
+}
+}
+
+bool AMythicCorpse::ServerCaptureBody(const AActor &Source, const FVector &DeathVelocity,
     const FMythicLethalBodyImpact &Impact) {
-    if (!HasAuthority() || !GetWorld() || !Source.GetMesh()) {
-        return false;
+    const auto *Husk = Cast<AMythicNpcHusk>(&Source);
+    const auto *Profile = Husk ? Husk->GetProfile() : Cast<AMythicNPCCharacter>(&Source);
+    if (!HasAuthority() || !GetWorld() || !Profile || !Profile->GetMesh()) return false;
+
+    USkeletalMeshComponent &Driver = *Profile->GetMesh();
+    auto *Rig = Driver.GetSkeletalMeshAsset();
+    const auto *Natural = Cast<AMythicCreatureCharacter>(Profile);
+    const auto *Renderer = Source.FindComponentByClass<UMythicAppearanceRenderer>();
+    const auto *Catalog = Natural ? nullptr : UMythicAppearanceCatalog::Get();
+    FMythicAppearancePublicState Outfit;
+    const auto *Appearance = Renderer ? &Renderer->GetPublicState() : nullptr;
+    FTransform MeshOffset = Driver.GetRelativeTransform();
+    uint8 Coat = 0;
+    if (Husk) {
+        const auto *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+        const auto Entity = Husk->GetMassSource();
+        if (!Rig || !Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) return false;
+        const auto &Manager = Mass->GetEntityManager();
+        const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
+        if (!Identity || Identity->GetEntityId() != Husk->GetEntityId()) return false;
+        if (Natural) {
+            const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+            const auto *Look = Living ? Living->FindCreaturePresentation(Husk->GetKindIndex()) : nullptr;
+            if (const auto *Key = Manager.GetFragmentDataPtr<FMythicNpcAnimationFragment>(Entity)) Coat = Key->Coat;
+            MeshOffset = FMythicCreatureVariationProfile::MeshOffset(
+                MeshOffset, Look ? Look->MeshForwardYaw : 0.f, Husk->GetBodyScale());
+        } else if (Profile->UsesAmbientAppearance() && Husk->GetEquipment().ResolveOutfit(*Identity, Husk->GetAttackClass() != nullptr, Outfit)) {
+            Appearance = &Outfit;
+        }
+        const float Center = Husk->GetCenterHeight() > 0.f ? Husk->GetCenterHeight() : Profile->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+        MeshOffset.AddToTranslation(FVector::UpVector * Center);
     }
 
-    const UMythicAppearanceRenderer *Renderer = Source.FindComponentByClass<UMythicAppearanceRenderer>();
-    const UMythicAppearanceCatalog *Catalog = Renderer ? UMythicAppearanceCatalog::Get() : nullptr;
     TArray<FMythicCorpseBodyPart> Captured;
-    if (Catalog && !Renderer->GetPublicState().Parts.IsEmpty()) {
-        const FMythicAppearancePublicState &Appearance = Renderer->GetPublicState();
-        const bool bReadsSockets = Appearance.Parts.ContainsByPredicate([Catalog](const FMythicAppearancePartState &Part) {
+    if (Catalog && Appearance && !Appearance->Parts.IsEmpty()) {
+        const bool bReadsSockets = Appearance->Parts.ContainsByPredicate([Catalog](const FMythicAppearancePartState &Part) {
             const FMythicAppearancePart *Definition = Catalog->FindPart(Part.Part);
             return Definition && !Definition->Socket.IsNone();
         });
-        USkeletalMeshComponent &Driver = *Source.GetMesh();
-        // A hidden driver that skips bone refresh can hold an old pose.
-        const bool bDriverPoseMayBeStale =
-            Driver.VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
-        if (bReadsSockets && bDriverPoseMayBeStale) {
+        if (!Husk && bReadsSockets && Driver.VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones) {
             Driver.TickAnimation(0.f, false);
             Driver.RefreshBoneTransforms();
         }
-        for (const FMythicAppearancePartState &Part : Appearance.Parts) {
+        for (const FMythicAppearancePartState &Part : Appearance->Parts) {
             const FMythicAppearancePart *Definition = Catalog->FindPart(Part.Part);
-            USkeletalMesh *Mesh = Definition ? Definition->Mesh.Get() : nullptr;
-            if (!Mesh) {
-                return false;
-            }
+            if (!Definition || Definition->Mesh.IsNull()) return false;
             FMythicCorpseBodyPart &Row = Captured.AddDefaulted_GetRef();
-            Row.Mesh = Mesh;
             Row.AppearancePart = Part.Part;
             Row.Colors = Part.Colors;
-            const FTransform MeshWorld = Definition->Socket.IsNone() ? Source.GetMesh()->GetComponentTransform()
-                : Source.GetMesh()->GetSocketTransform(Definition->Socket);
-            Row.RelativeTransform = MeshWorld.GetRelativeTransform(GetActorTransform());
+            if (Husk) {
+                // A Mass body has no server bone pose. The fitted rig supplies the socket bind transform.
+                Row.RelativeTransform = Definition->Socket.IsNone() ? MeshOffset : BindSocket(*Rig, Definition->Socket) * MeshOffset;
+            } else {
+                const auto MeshWorld = Definition->Socket.IsNone() ? Driver.GetComponentTransform() : Driver.GetSocketTransform(Definition->Socket);
+                Row.RelativeTransform = MeshWorld.GetRelativeTransform(GetActorTransform());
+            }
         }
+    } else if (Husk) {
+        auto &Row = Captured.AddDefaulted_GetRef();
+        Row.Mesh = Rig;
+        Row.RelativeTransform = MeshOffset;
     } else {
         TArray<USkeletalMeshComponent *> Meshes;
-        Source.GetBodyMeshes(Meshes);
+        Profile->GetBodyMeshes(Meshes);
         for (const USkeletalMeshComponent *Mesh : Meshes) {
             if (Mesh && Mesh->GetSkeletalMeshAsset()) {
                 FMythicCorpseBodyPart &Row = Captured.AddDefaulted_GetRef();
@@ -560,18 +606,23 @@ bool AMythicCorpse::ServerCaptureBody(const AMythicNPCCharacter &Source, const F
     }
 
     FMythicCorpseBodyPart &FirstPart = Captured[0];
-    if (const AMythicCreatureCharacter *Creature = Cast<AMythicCreatureCharacter>(&Source)) {
-        FirstPart.CreatureSpeciesId = Creature->GetSpeciesId();
-        FirstPart.CreatureCoatIndex = Creature->GetIndividualCoatIndex();
-        UAnimSequenceBase *Animation = Creature->GetDeathAnimation();
+    if (Husk) {
+        const auto *Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
+        const auto *View = Views ? Views->Find(Husk->GetMassSource()) : nullptr;
+        if (View) FirstPart.Replaces = View->Frame.Instance;
+    }
+    if (Natural) {
+        FirstPart.CreatureSpeciesId = Husk ? Husk->GetKindIndex() : Natural->GetSpeciesId();
+        FirstPart.CreatureCoatIndex = Husk ? Coat : Natural->GetIndividualCoatIndex();
+        UAnimSequenceBase *Animation = Natural->GetDeathAnimation();
         if (Captured.Num() == 1 && CanPlayDeathAnimation(Animation, FirstPart.Mesh->GetSkeleton())) {
             FirstPart.DeathAnimation = Animation;
-            FirstPart.PoseSource = const_cast<AMythicNPCCharacter *>(&Source);
+            if (!Husk) FirstPart.PoseSource = const_cast<AMythicNPCCharacter *>(Profile);
         }
-    } else if (Renderer && Catalog) {
-        FirstPart.RagdollFrame = Renderer->GetPublicState().Frame;
-        FirstPart.PoseSource = const_cast<AMythicNPCCharacter *>(&Source);
-        const UCharacterMovementComponent *Movement = Source.GetCharacterMovement();
+    } else if (Appearance && Catalog) {
+        FirstPart.RagdollFrame = Appearance->Frame;
+        if (!Husk) FirstPart.PoseSource = const_cast<AMythicNPCCharacter *>(Profile);
+        const UCharacterMovementComponent *Movement = Profile->GetCharacterMovement();
         const UMythicCorpseConfig *MotionConfig = Config ? Config.Get() : GetDefault<UMythicCorpseConfig>();
         const uint32 Seed = HashCombineFast(GetTypeHash(DeathIncidentId), GetTypeHash(SourceEntityId)) | 1u;
         FirstPart.DeathMotion = FMythicCorpseMotion::Resolve(Impact, DeathVelocity, Source.GetActorForwardVector(),
@@ -587,11 +638,16 @@ bool AMythicCorpse::ServerCaptureBody(const AMythicNPCCharacter &Source, const F
         FBox Bounds(ForceInit);
         const FVector Direction = GetActorTransform().InverseTransformVectorNoScale(FirstPart.DeathMotion.FallDirection);
         const float Bank = FirstPart.DeathMotion.ResolvePresentation().GroundBankDegrees;
-        for (const FMythicCorpseBodyPart &Part : Captured) {
-            const FTransform PartTransform = FirstPart.DeathAnimation ? Part.RelativeTransform : Part.RelativeTransform * BodyTilt(1.f, Direction, Bank);
-            Bounds += Part.Mesh->GetBounds().GetBox().TransformBy(PartTransform);
+        // A dedicated server has the driver rig but never needs to stream an outfit to settle its loot.
+        const FTransform Tilt = FirstPart.DeathAnimation ? FTransform::Identity : BodyTilt(1.f, Direction, Bank);
+        if (!FirstPart.AppearancePart.IsNone() && Rig) {
+            Bounds = Rig->GetBounds().GetBox().TransformBy(MeshOffset * Tilt);
+        } else {
+            for (const auto &Part : Captured) {
+                if (Part.Mesh) Bounds += Part.Mesh->GetBounds().GetBox().TransformBy(Part.RelativeTransform * Tilt);
+            }
         }
-        const float HeightAdjustment = Floor.ImpactPoint.Z + 4.f - (Origin.Z + Bounds.Min.Z);
+        const float HeightAdjustment = Bounds.IsValid ? Floor.ImpactPoint.Z + 4.f - (Origin.Z + Bounds.Min.Z) : 0.f;
         FirstPart.UprightHeightOffset = -HeightAdjustment;
         AddActorWorldOffset(FVector::UpVector * HeightAdjustment);
     }
@@ -604,20 +660,40 @@ bool AMythicCorpse::ServerCaptureBody(const AMythicNPCCharacter &Source, const F
 }
 
 void AMythicCorpse::OnRep_BodyParts() {
+    const auto *World = GetWorld();
+    if (!IsValid(World) || World->IsCleanedUp() || World->bIsTearingDown || IsActorBeingDestroyed()) return;
     if (GetNetMode() == NM_DedicatedServer) {
         SetLocalMotion(FName(TEXT("AuthorityOnly")));
         return;
     }
-    if (!GetWorld() || !BodyMeshes.IsEmpty() || BodyParts.IsEmpty()
-        || BodyParts.ContainsByPredicate([](const FMythicCorpseBodyPart &Part) { return !IsValid(Part.Mesh); })) {
+    if (!BodyMeshes.IsEmpty() || BodyParts.IsEmpty()) return;
+    const UMythicAppearanceCatalog *Catalog = UMythicAppearanceCatalog::Get();
+    TArray<USkeletalMesh *, TInlineAllocator<MythicAppearanceLimits::Parts>> Assets;
+    TArray<FSoftObjectPath> Pending;
+    for (const auto &Part : BodyParts) {
+        if (Part.AppearancePart.IsNone()) {
+            if (!IsValid(Part.Mesh)) return;
+            Assets.Add(Part.Mesh.Get());
+            continue;
+        }
+        const auto *Definition = Catalog ? Catalog->FindPart(Part.AppearancePart) : nullptr;
+        if (!Definition) return;
+        if (auto *Asset = Definition->Mesh.Get()) Assets.Add(Asset);
+        else Pending.Add(Definition->Mesh.ToSoftObjectPath());
+    }
+    if (!Pending.IsEmpty()) {
+        if (!BodyLoad) {
+            BodyLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(
+                MoveTemp(Pending), FStreamableDelegate::CreateUObject(this, &ThisClass::OnRep_BodyParts));
+        }
         return;
     }
-    const UMythicAppearanceCatalog *Catalog = UMythicAppearanceCatalog::Get();
-    for (const FMythicCorpseBodyPart &Part : BodyParts) {
+    for (int32 Index = 0; Index < BodyParts.Num(); ++Index) {
+        const auto &Part = BodyParts[Index];
         USkeletalMeshComponent *Mesh = NewObject<USkeletalMeshComponent>(this);
         Mesh->SetupAttachment(SceneRoot);
         Mesh->SetRelativeTransform(Part.RelativeTransform);
-        Mesh->SetSkeletalMeshAsset(Part.Mesh);
+        Mesh->SetSkeletalMeshAsset(Assets[Index]);
         Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Mesh->SetGenerateOverlapEvents(false);
         Mesh->SetCanEverAffectNavigation(false);
@@ -656,7 +732,11 @@ void AMythicCorpse::OnRep_BodyParts() {
         BodyMeshes.Add(Mesh);
     }
 
-    if (BodyParts.Num() == 1 && CanPlayDeathAnimation(BodyParts[0].DeathAnimation, BodyParts[0].Mesh->GetSkeleton())) {
+    BodyLoad.Reset();
+    if (const auto Instance = GetSourceInstance(); Instance.IsValid()) {
+        if (auto *Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>()) Views->ShowCorpse(Instance);
+    }
+    if (BodyParts.Num() == 1 && CanPlayDeathAnimation(BodyParts[0].DeathAnimation, Assets[0]->GetSkeleton())) {
         PlayAuthoredDeath();
         return;
     }
@@ -1303,7 +1383,7 @@ bool AMythicCorpse::GetInteractionData_Implementation(AActor *Interactor, FMythi
 }
 
 void AMythicCorpse::ServerInitializeHarvest(TConstArrayView<FMythicCreatureHarvestYield> Yields) {
-    if (!HasAuthority() || Yields.IsEmpty() || Yields.Num() > MaxHarvestYields) {
+    if (!HasAuthority() || Yields.IsEmpty() || Yields.Num() > UMythicLootSettings::Get().MaxSkinningRows) {
         return;
     }
     HarvestYields = TArray<FMythicCreatureHarvestYield>(Yields);
@@ -1312,7 +1392,7 @@ void AMythicCorpse::ServerInitializeHarvest(TConstArrayView<FMythicCreatureHarve
 
 void AMythicCorpse::PrepareHarvestDefinitions() {
     if (!HasAuthority() || !bSkinnable || bSkinned || bHarvestReady || PendingHarvestDefinitions > 0
-        || HarvestYields.IsEmpty() || HarvestYields.Num() > MaxHarvestYields
+        || HarvestYields.IsEmpty() || HarvestYields.Num() > UMythicLootSettings::Get().MaxSkinningRows
         || (Config && !Config->bLootable)) {
         return;
     }
@@ -1323,9 +1403,8 @@ void AMythicCorpse::PrepareHarvestDefinitions() {
     }
     TSet<UItemDefinition *> Definitions;
     for (const FMythicCreatureHarvestYield &Yield : HarvestYields) {
-        if (!Yield.Item || !Yield.Item->ItemType.IsValid() || Yield.Quantity <= 0 || Yield.Quantity > MaxHarvestQuantity
-            || !UItemDefinition::GetFragment<UYieldQualityFragment>(Yield.Item)) {
-            UE_LOG(Myth, Warning, TEXT("Corpse harvest definition needs a valid item, quantity, and yield quality fragment"));
+        if (!UMythicLootSettings::Get().CanSkin(Yield.Item, Yield.Quantity)) {
+            UE_LOG(Myth, Warning, TEXT("Invalid skinning yield %s x%d"), *GetNameSafe(Yield.Item), Yield.Quantity);
             return;
         }
         Definitions.Add(Yield.Item);
@@ -1346,7 +1425,7 @@ void AMythicCorpse::PrepareHarvestDefinitions() {
 }
 
 bool AMythicCorpse::ServerHarvest(AMythicPlayerController &Player) {
-    if (!HasAuthority() || !bHarvestReady || bSkinned || !IsActorInRange(Player.GetPawn()) || !Player.LineOfSightTo(this)) {
+    if (!bHarvestReady || bSkinned) {
         return false;
     }
     UGameInstance *GameInstance = GetGameInstance();
@@ -1374,7 +1453,8 @@ bool AMythicCorpse::ServerHarvest(AMythicPlayerController &Player) {
     TArray<UMythicItemInstance *> Staged;
     bool bFailed = false;
     for (const FMythicCreatureHarvestYield &Yield : HarvestYields) {
-        int32 Remaining = FMath::Clamp(FMythicSkinningRules::ComputeYieldCount(Yield.Quantity, HuntingLevel, SourceTier), 1, MaxHarvestQuantity);
+        int32 Remaining = FMath::Clamp<int32>(FMythicSkinningRules::ComputeYieldCount(Yield.Quantity, HuntingLevel, SourceTier),
+            1, LootSettings->MaxSkinningQuantity);
         while (Remaining > 0 && Staged.Num() < ContainerInventory->GetNumSlots()) {
             FMythicCreateItemRequest Request;
             Request.ItemDefinition = Yield.Item;

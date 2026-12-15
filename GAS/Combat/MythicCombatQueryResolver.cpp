@@ -1,5 +1,7 @@
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
@@ -1547,6 +1549,15 @@ FMythicCombatCapsule FMythicCombatCapsule::ResolveForMassEntity(const FMassEntit
         ? nullptr
         : View.GetFragmentDataPtr<FAgentRadiusFragment>();
     return ResolveFromFragments(Transform->GetTransform().GetLocation(), CapsuleFrag, AgentRadius, Settings);
+}
+
+AActor *FMythicCombatQueryHit::ClaimTarget(UWorld &World) {
+    auto *Current = Actor.Get();
+    if (!MassEntity.IsSet() || !EntityId.IsValid() || (Current && !Current->IsA<AMythicNpcHusk>())) return Current;
+    auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Body = Living ? Living->ClaimHit(MassEntity, EntityId) : nullptr;
+    Actor = Body;
+    return Body;
 }
 
 FHitResult FMythicCombatQueryHit::ToHitResult() const {

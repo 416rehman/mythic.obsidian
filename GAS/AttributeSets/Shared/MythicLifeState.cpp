@@ -1,5 +1,6 @@
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -88,6 +89,7 @@ FMassEntityHandle FMythicLifeRules::ResolveMassEntity(const UWorld *World, const
     if (!Actor) {
         return {};
     }
+    if (const auto *Husk = Cast<AMythicNpcHusk>(Actor)) return Husk->GetMassSource();
     if (const UMythicCognitiveBrainComponent *Brain = Actor->FindComponentByClass<UMythicCognitiveBrainComponent>()) {
         const FMassEntityHandle Source = Brain->GetSourceEntity();
         if (Source.IsSet()) {

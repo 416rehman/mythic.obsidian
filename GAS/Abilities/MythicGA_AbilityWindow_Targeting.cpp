@@ -28,7 +28,7 @@ bool UMythicGA_AbilityWindow::ResolveHostileIntent(float Range) {
         return IsEligibleAbilityTarget(Target,false,false,false)
             && FVector::DistSquared(Avatar->GetActorLocation(),Target->GetActorLocation())<=FMath::Square(Range);
     };
-    if (bHit && Eligible(RayHit.Actor.Get()) && CheckTargetIncarnation(RayHit.Actor.Get())) {
+    if (bHit && Eligible(RayHit.ClaimTarget(*World)) && CheckTargetIncarnation(RayHit.Actor.Get())) {
         IntentTarget=RayHit.Actor.Get(); return true;
     }
     if (!FMath::IsFinite(HostileAimAssistDegrees) || HostileAimAssistDegrees<=0) return false;
@@ -41,8 +41,8 @@ bool UMythicGA_AbilityWindow::ResolveHostileIntent(float Range) {
     FMythicCombatQueryResolver::QuerySphere(*World, Avatar->GetActorLocation(), Range, AssistFilter, Candidates);
 
     AActor* Best=nullptr; double BestOffset=DBL_MAX,BestDepth=DBL_MAX;
-    for (const auto& Candidate:Candidates) {
-        auto* Target=Candidate.Actor.Get();
+    for (auto& Candidate : Candidates) {
+        auto* Target = Candidate.ClaimTarget(*World);
         if (Target==Best || !Eligible(Target)) continue;
         const FVector Point=Target->GetTargetLocation(Avatar);
         if (Point.ContainsNaN()) continue;

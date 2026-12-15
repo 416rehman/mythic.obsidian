@@ -1,4 +1,6 @@
 #include "Itemization/MythicLootSettings.h"
+#include "Algo/Count.h"
+#include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowTypes.h"
@@ -43,8 +45,16 @@ bool UMythicLootSettings::TryClampHarvestWorkMultiplier(
     return FMath::IsFinite(OutMultiplier);
 }
 
+bool UMythicLootSettings::CanSkin(const UItemDefinition *Item, int32 Quantity) const {
+    return Item && Item->ItemType.IsValid() && Quantity > 0 && Quantity <= MaxSkinningQuantity
+        && Algo::CountIf(Item->Fragments, [](const UItemFragment *Fragment) { return Cast<UYieldQualityFragment>(Fragment) != nullptr; }) == 1;
+}
+
 bool UMythicLootSettings::ValidateHarvest(TArray<FText> &OutErrors) const {
     const int32 InitialErrorCount = OutErrors.Num();
+    if (!MaxSkinningRows || !MaxSkinningQuantity) {
+        OutErrors.Add(LOCTEXT("SkinningLimits", "Allow at least one material and one unit per carcass."));
+    }
     if (HarvestCollisionProfile.IsNone()) {
         OutErrors.Add(LOCTEXT("MissingHarvestCollisionProfile", "Choose a collision profile for harvest providers."));
     }

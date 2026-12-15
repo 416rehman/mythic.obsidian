@@ -2,7 +2,7 @@
 #include "GAS/MythicTags_GAS.h"
 
 #include "Abilities/GameplayAbility.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "AI/NPCs/MythicNpcCombat.h"
 #include "GAS/Abilities/MythicGA_Rune.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
@@ -163,8 +163,7 @@ FGameplayTag MythicEffectOrigin::Classify(const UGameplayAbility *Ability, const
     if (const UAttackFragment *Attack = Cast<UAttackFragment>(Source); Attack && Attack->GetOwningItemInstance()) {
         return GAS_HIT_DIRECTWEAPON;
     }
-    if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Source);
-        NPC && Ability && NPC->GetAttackAbility() == Ability->GetClass()) {
+    if (Ability && FMythicNpcCombat::AttackClass(Source) == Ability->GetClass()) {
         return GAS_HIT_DIRECTWEAPON;
     }
     if (Source && Source->IsA<UTalentFragment>()) {

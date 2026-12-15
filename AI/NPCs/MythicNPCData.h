@@ -72,9 +72,7 @@ struct FMythicNPCData {
     UPROPERTY(BlueprintReadOnly, Category = "NPC Data")
     int32 CombatLevel = 1;
 
-    // Rolled base-attribute specs seeded onto this NPC's ASC on spawn (copied from the source
-    // UNPCDefinition::Proficiencies). Applied authority-side in AMythicNPCCharacter::SeedAttributesFromData.
-    // Carried on the runtime struct (not via a UNPCDefinition* backpointer) so pooled reuse retains them.
+    /** Rolled once for this identity, between the instant baseline and derived effects on every activation. */
     UPROPERTY(BlueprintReadOnly, Category = "NPC Data")
     TArray<FRolledAttributeSpec> Proficiencies;
 

@@ -139,7 +139,12 @@ private:
 #endif
     bool CheckTargetIncarnation(AActor* Actor,bool bRetain = true) const;
     bool IsEligibleAbilityTarget(AActor *Target, bool bParty, bool bRequireLOS, bool bRetain, float *OutHealthFraction = nullptr) const;
-    struct FRetainedActor { TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation; FMythicEntityPresentationInstance Instance; FDelegateHandle Deactivated; };
+    struct FRetainedActor {
+        TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation;
+        FMythicEntityPresentationInstance Instance;
+        FDelegateHandle Deactivated;
+        uint64 Activation = 0;
+    };
     mutable TMap<TWeakObjectPtr<AActor>,FRetainedActor> RetainedActors;
     mutable TSet<TWeakObjectPtr<AActor>> InvalidatedActors;
     float ResolveIntentRange() const;

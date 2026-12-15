@@ -198,21 +198,6 @@ TConstArrayView<FMythicEntityId> UMythicPersistentNPCRegistry::FindResidentsAtHo
     return Found ? TConstArrayView<FMythicEntityId>(*Found) : TConstArrayView<FMythicEntityId>();
 }
 
-void UMythicPersistentNPCRegistry::AppendResidentItemAssets(TArray<FSoftObjectPath> &OutPaths) const {
-    for (const auto &Pair : PendingPossessions) {
-        for (const auto &Line : Pair.Value->Lines) {
-            if (Line.Authored.Definition.IsValid()) OutPaths.AddUnique(Line.Authored.Definition);
-        }
-    }
-    for (const auto &Pair : Residents) {
-        if (!Pair.Value.bPossessionsClaimed && !IsPermaDead(Pair.Key)) {
-            for (const FMythicResidentPossession &Possession : Pair.Value.Possessions) {
-                OutPaths.AddUnique(Possession.Definition);
-            }
-        }
-    }
-}
-
 void UMythicPersistentNPCRegistry::UpdateResidentCell(const FMythicEntityId &EntityId, const FMythicCellCoord &Cell) {
     check(IsInGameThread());
     if (FMythicResidentRecord *Resident = Residents.Find(EntityId)) {

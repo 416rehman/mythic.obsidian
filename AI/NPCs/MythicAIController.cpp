@@ -280,7 +280,7 @@ void AMythicAIController::BeginHostileResponse(AActor *Target, bool bOrdered) {
             Creature->GetCharacterMovement()->MaxWalkSpeed = Creature->GetAnimationRunSpeed();
         }
         if ((!NPC || !NPC->IsUnarmedCivilian()) && (!Creature || (Creature->GetAttackAbility() && !Creature->IsConfined()))) {
-            MoveToActor(Target, PursueAcceptanceRadius);
+            MoveToActor(Target, UMythicDecisionSettings::Get().PursueAcceptanceRadius);
             SetFocus(Target);
         }
     }
@@ -560,7 +560,7 @@ void AMythicAIController::TryAttackCurrentTarget() {
     }
 
     const float DistSq = FVector::DistSquared(MyPawn->GetActorLocation(), CurrentHostileTarget->GetActorLocation());
-    const bool bInRange = DistSq <= FMath::Square(MeleeAttackRange);
+    const bool bInRange = DistSq <= FMath::Square(UMythicDecisionSettings::Get().MeleeAttackRange);
     const bool bNewCommitment = PreviousResponse != EncounterResponse;
     if (bNewCommitment) {
         NPC->SetEngagedTarget(CurrentHostileTarget);
@@ -571,7 +571,7 @@ void AMythicAIController::TryAttackCurrentTarget() {
     }
     if (!bInRange && (bNewCommitment || ((bReassess || CommittedDesire == EMythicDesireType::Avenge)
         && GetMoveStatus() != EPathFollowingStatus::Moving))) {
-        MoveToActor(CurrentHostileTarget, PursueAcceptanceRadius);
+        MoveToActor(CurrentHostileTarget, UMythicDecisionSettings::Get().PursueAcceptanceRadius);
     }
     if (!bEngageHookFired) {
         bEngageHookFired = true;

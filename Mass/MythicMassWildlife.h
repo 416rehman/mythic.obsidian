@@ -83,6 +83,7 @@ struct FMythicMassAnimalVisual : public FMassFragment {
     FSkinnedMeshInstanceVisualizationDescHandle Mesh;
     TWeakObjectPtr<AMythicCreatureCharacter> Body;
     FMythicEntityPresentationInstance Instance;
+    FMassEntityHandle Agent;
     FTransform LastTransform;
     FMythicMassRowEventChannel ReplicatedRowEvents;
     FMythicMassRowEventPlaybackState RowEventPlayback;
@@ -127,6 +128,7 @@ public:
 private:
     friend class UMythicMassWildlifeProcessor;
     friend class FMythicWildlifeAdmissionTest;
+    friend struct FMythicHordeProbe;
     friend UMythicMassWildlifeView;
     friend class FMythicMassViewRegistrationTest;
     friend class FMythicRowEventProducersTest;
@@ -139,6 +141,7 @@ private:
     TArray<FSelection> Ranked;
     TArray<const FMythicMassAnimal*> Selected;
     struct FCandidate {
+        FMassEntityHandle Agent;
         FMythicMassAnimal Sample;
         AMythicCreatureCharacter* Body = nullptr;
         double DistanceSquared = 0;

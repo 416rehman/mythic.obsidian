@@ -1,0 +1,71 @@
+#pragma once
+
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+#include "CoreMinimal.h"
+#include "GameplayAbilitySpecHandle.h"
+#include "GameplayTagContainer.h"
+#include "Mass/EntityHandle.h"
+#include "World/Entity/MythicEntityId.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
+
+class AMythicCharacter;
+class AMythicCorpse;
+struct FGameplayEventData;
+class UMythicLivingWorldSubsystem;
+
+struct FMythicHordeProbe {
+    int32 PerPlayer = 0;
+    int32 Seed = 0;
+    FGameplayTag Kind;
+    bool bCounter = false;
+
+#if !UE_SERVER
+    void Record(const FString& StopFile);
+    void StopRecording();
+#endif
+    bool Spawn(UWorld& World, TConstArrayView<APlayerController*> Players);
+    bool Sample(bool bMeasuring);
+    void Observe(UWorld& World);
+    void Report() const;
+    void OnCounter(const FGameplayEventData* Event);
+    bool Finish(double Now);
+
+private:
+    struct FGroup {
+        TWeakObjectPtr<AMythicCharacter> Player;
+        FMythicEntityId Target;
+        TArray<FMassEntityHandle> Attackers;
+        int32 PlayerId = 0;
+        int32 Heals = 0;
+        bool KeepAlive();
+    };
+#if !UE_SERVER
+    struct FRecording;
+    TSharedPtr<FRecording> Recording;
+#endif
+    TWeakObjectPtr<UWorld> Game;
+    TArray<FGroup> Groups;
+    double OrderAt = 0.;
+    double FinishBy = 0.;
+    double NextContact = 0.;
+    float AttackCycle = 0.f;
+    FGameplayAbilitySpecHandle Attack;
+    TMap<FMythicEntityId, int32> Contacts;
+
+    TSet<FMythicEntityPresentationInstance> Swings;
+    TSet<FMythicEntityPresentationInstance> Reactions;
+    TSet<FMythicEntityPresentationInstance> Deaths;
+    TSet<FMythicEntityPresentationInstance> PlayedSwings;
+    TSet<FMythicEntityPresentationInstance> PlayedHits;
+    TWeakObjectPtr<AMythicCorpse> OpenedCorpse;
+    int32 LootButtons = 0;
+    int32 PeakEngaged = 0;
+    int32 PeakMoving = 0;
+    int32 PeakInstances = 0;
+    double LootVisibleUntil = 0.;
+
+    bool Place(UWorld& World, UMythicLivingWorldSubsystem& Living, TConstArrayView<APlayerController*> Players,
+               TArray<FVector>& Sites);
+    bool Equip(APlayerController& Player);
+};
+#endif

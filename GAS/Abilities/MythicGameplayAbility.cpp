@@ -2,6 +2,7 @@
 
 #include "MythicGameplayAbility.h"
 #include "MythicGA_AbilityWindow.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "MythicGA_Rune.h"
 #include "Progression/Skills/MythicSkillComponent.h"
@@ -135,10 +136,8 @@ FMythicDamageContainerSpec UMythicGameplayAbility::MakeDamageContainerSpec(const
     // attribution, combat telemetry, and downstream execution calculations rely on.
     ReturnSpec.EffectContextHandle = MakeEffectContext(CurrentSpecHandle, ActorInfo);
     const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(ReturnSpec.EffectContextHandle);
-    if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(GetCurrentSourceObject());
-        NPC && NPC == ActorInfo->AvatarActor.Get() && NPC->GetAttackAbility() == GetClass()
-        && (!Context || Context->DamageOrigin != GAS_HIT_NATURALATTACK)) {
-        if (const UAttackFragment *Weapon = NPC->GetResidentWeapon()) {
+    if (GetCurrentSourceObject() == ActorInfo->AvatarActor.Get() && (!Context || Context->DamageOrigin != GAS_HIT_NATURALATTACK)) {
+        if (const auto *Weapon = FMythicNpcCombat::AttackWeapon(GetCurrentSourceObject(), GetClass())) {
             ReturnSpec.EffectContextHandle.AddSourceObject(Weapon);
         }
     }
@@ -476,9 +475,8 @@ bool UMythicGameplayAbility::TryApplySourceDurabilityWear(const int32 Amount) {
     }
     UObject *Source = GetCurrentSourceObject();
     const UItemFragment *SourceFragment = Cast<UItemFragment>(Source);
-    if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Source);
-        NPC && NPC == CurrentActorInfo->AvatarActor.Get() && NPC->GetAttackAbility() == GetClass()) {
-        SourceFragment = NPC->GetResidentWeapon();
+    if (Source && Source == CurrentActorInfo->AvatarActor.Get()) {
+        SourceFragment = FMythicNpcCombat::AttackWeapon(Source, GetClass());
     }
     UMythicItemInstance *Item = SourceFragment
         ? SourceFragment->GetOwningItemInstance()
@@ -561,6 +559,7 @@ bool UMythicGameplayAbility::CanActivateAbility(const FGameplayAbilitySpecHandle
     if (const auto *Npc = Cast<AMythicNPCCharacter>(ActorInfo->AvatarActor.Get()); Npc && !Npc->AllowsAbility(Handle)) {
         return false;
     }
+    if (const auto *Husk = Cast<AMythicNpcHusk>(ActorInfo->AvatarActor.Get()); Husk && !Husk->AllowsAbility(Handle)) return false;
     if (!Super::CanActivateAbility(Handle, ActorInfo, SourceTags, TargetTags, OptionalRelevantTags)) {
         return false;
     }

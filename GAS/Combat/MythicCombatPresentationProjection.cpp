@@ -3,6 +3,7 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
 #include "AI/MythicTags_AI.h"
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
@@ -31,6 +32,7 @@ float ReadCombatAttribute(const UAbilitySystemComponent *AbilitySystem,
 
 bool IsCombatCapable(const AActor *Actor,
                      const UAbilitySystemComponent *AbilitySystem) {
+    if (const auto *Husk = Cast<AMythicNpcHusk>(Actor)) return Husk->GetAttackClass() != nullptr;
     if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Actor)) {
         return NPC->GetAttackAbility() != nullptr;
     }
@@ -201,6 +203,7 @@ FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshotUncached
 
 int32 FMythicCombatPresentationProjectionRules::ResolveAuthorityCombatLevel(
     const AActor *Actor, const UAbilitySystemComponent *AbilitySystem) {
+    if (const auto *Husk = Cast<AMythicNpcHusk>(Actor)) return FMath::Max(1, Husk->GetCombatLevel());
     if (const AMythicNPCCharacter *NPC = Cast<AMythicNPCCharacter>(Actor)) {
         return FMath::Max(1, NPC->GetNPCDataRef().CombatLevel);
     }

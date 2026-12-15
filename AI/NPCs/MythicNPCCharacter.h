@@ -13,7 +13,8 @@
 #include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "World/Entity/IMythicPresentableEntity.h"
 #include "AI/NPCs/MythicSocialVerbs.h"
-#include "AI/MonsterAffixes/MonsterAffixGranter.h"
+#include "AI/NPCs/MythicNpcCombat.h"
+#include "Itemization/Inventory/MythicNpcEquipment.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "MythicNPCCharacter.generated.h"
 
@@ -51,8 +52,8 @@ struct FMythicEmbodimentRole {
     bool bDebugHumanoid;
     bool bGeneratedPerson;
     bool bUnarmedCivilian;
-    bool bConditionOnly = false;
     bool bEquipResident;
+    bool bWaitingForItems = false;
 };
 
 enum class EMythicNPCBodyStatus : uint8 {
@@ -174,7 +175,6 @@ protected:
     bool bHasSocialReaction = false;
 
 protected:
-    virtual bool UsesAmbientAppearance() const { return bUseAmbientAppearance; }
     virtual FGameplayTag GetKindTag() const;
 
     // Fired (via FireReaction, from the PC's ClientReceiveSocialReaction — which also runs locally on a listen-host)
@@ -239,16 +239,7 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Combat")
     TSubclassOf<UMythicGameplayAbility> AttackAbility;
 
-    FGameplayAbilitySpecHandle AttackAbilityHandle;
-
-    // The one live combat-scaling effect. Re-applying scaling (pool reuse, the post-stamp re-run after
-    // OnSpawnedFromPool, Mass embodiment) removes this first so multipliers can never stack.
-    FActiveGameplayEffectHandle CombatScalingHandle;
-
-    // Handles for the applied DefaultGameplayEffects. A baseline GE that grants no tags survives the
-    // owned-tags sweep on pool return, so these are removed explicitly — without this every pool cycle
-    // stacked another baseline (the same leak ClearAbility fixed for ability specs).
-    TArray<FActiveGameplayEffectHandle> DefaultEffectHandles;
+    FMythicNpcCombat Combat;
 
     // Pool transitions for CharacterMovement. SetActorTickEnabled does not touch component ticks: a parked
     // character keeps simulating falling (and can be KillZ-destroyed out of the pool) unless the CMC itself
@@ -274,6 +265,7 @@ public:
         return bUnarmedCivilian ? TSubclassOf<UMythicGameplayAbility>() : AttackAbility;
     }
     bool IsUnarmedCivilian() const { return bUnarmedCivilian; }
+    FMythicNpcCombatSpec MakeCombatSpec(const FMythicNPCData &Data, FGameplayTag Kind, bool bUnarmed) const;
     TArray<FGameplayTag> ResolveIndividualAffixes() const;
 
     // No-copy access for hot paths (perception attitude queries read the affiliation map every sense event).
@@ -332,12 +324,6 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Combat")
     TObjectPtr<UMonsterAffixPool> MonsterAffixPool;
 
-    void ApplyMonsterAffixes();
-
-    FMonsterAffixGrantHandles MonsterAffixHandles;
-
-    void PublishIdentityTags();
-
     // Each EXTRA party member beyond the first adds these fractions to this NPC's health/damage multiplier. World
     // tier scaling is not here — it comes from UWorldTierAttributes so one curve drives the whole tier ladder.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Combat | Scaling", meta = (ClampMin = "0.0"))
@@ -347,32 +333,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic NPC | Combat | Scaling", meta = (ClampMin = "0.0"))
     float PerExtraMemberDamage = 0.10f;
 
-    void ApplyCombatScaling(bool bPreserveHealthRatio);
-
-    float BaseXPReward = 0.0f;
-    bool bBaseXPRewardCaptured = false;
-
-    void GrantAttackAbility();
-    void ResetAbilityGrants();
-
-    bool bCombatInitialized = false;
-
-    // Blueprint subclasses can author different initial AttributeSet bases. Capture the actual instance once before
-    // any effect runs, then restore that exact state on every pooled embodiment instead of consulting native CDOs.
-    TMap<FGameplayAttribute, float> PristineAttributeBases;
-    bool bPristineAttributeBasesCaptured = false;
-
-    // Stable logical-entity percentiles keep level-band variation deterministic across live rescale and pool reuse.
-    bool bScalingPercentilesInitialized = false;
-    float HealthLevelPercentile = 0.5f;
-    float DamageLevelPercentile = 0.5f;
-
-    void CapturePristineAttributeBases();
-    void RestorePristineAttributeBases();
-    void ResetCombatRuntimeStateToPristine();
-    bool HasCanonicalCombatAttributeSets() const;
     bool CommitCombatInitializationForEmbodiment();
-    float ResolveStableScalingPercentile(uint32 Salt) const;
 
     UFUNCTION()
     void HandleNPCDeath(AActor *DeadActor);
@@ -510,8 +471,6 @@ public:
     UFUNCTION()
     void HandleNPCRevived(AActor *RevivedActor);
 
-    void SeedAttributesFromData();
-
 public:
     virtual bool OnSpawnedFromPool(const struct FMythicNPCData &InNPCData);
     virtual void OnReturnedToPool();
@@ -523,7 +482,7 @@ public:
     virtual void WakeFromPool();
 
     /** Applies the authority-side Mass spawn policy before pawn auto-possession can run. */
-    void ConfigureMassEmbodimentSpawn(bool bConditionOnly = false);
+    void ConfigureMassEmbodimentSpawn();
 
     /** Keeps a reused Mass body hidden/unregistered while restoring runtime components for its next logical entity. */
     void PrepareForEmbodiment();
@@ -535,12 +494,13 @@ public:
     virtual EMythicNPCBodyStatus GetPreparedBodyStatus() const;
     bool IsBodyReadyForLocalPresentation() const;
     void GetBodyMeshes(TArray<USkeletalMeshComponent *> &Out) const;
-    virtual TConstArrayView<UMythicInventoryComponent *> GetInventoryView() const override;
-    virtual UMythicInventoryComponent *GetEquipmentInventory() const override { return ResidentInventory.Get(); }
-    virtual UAbilitySystemComponent *GetSchematicsASC() const override;
-    bool ArchiveResidentInventory() const;
-    bool RetireResidentInventory() { return !ResidentInventory || (HasAuthority() && ReleaseResidentInventory(true)); }
-    const UAttackFragment *GetResidentWeapon() const;
+    TConstArrayView<UMythicInventoryComponent *> GetInventoryView() const override { return Equipment.View(); }
+    UMythicInventoryComponent *GetEquipmentInventory() const override { return Equipment.Component.Get(); }
+    UAbilitySystemComponent *GetSchematicsASC() const override;
+    bool ArchiveResidentInventory() const { return Equipment.Archive(); }
+    bool RetireResidentInventory() { return !Equipment.Component || (HasAuthority() && Equipment.Release(true)); }
+    virtual bool UsesAmbientAppearance() const { return bUseAmbientAppearance; }
+    const UAttackFragment *GetResidentWeapon() const { return Equipment.Weapon(); }
     void RefreshDirectAuthoredLivingWorldBody();
 
     // Get the NPC Id
@@ -556,10 +516,11 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic NPC | Combat")
     bool TryActivateAttack();
 
+    const FMythicEntityInstanceHandle &GetStrikeTarget() const { return EngagementTarget; }
     bool HasStrikeSlot(const AActor *Target) const;
     bool AllowsAbility(FGameplayAbilitySpecHandle Handle) const {
         if (IsParkedInPool()) return false;
-        return Handle != AttackAbilityHandle || (bCombatInitialized && HasStrikeSlot(EngagedTarget));
+        return Handle != Combat.Attack || (Combat.bReady && HasStrikeSlot(EngagedTarget));
     }
 
     virtual void InitializeEmbodiment(const FMassEntityView &Entity, const FMythicEmbodimentRole &InRole);
@@ -626,16 +587,13 @@ private:
     bool ActivatePreparedEmbodiment(const FMythicCondition *Condition);
 
     UPROPERTY(Transient)
-    TObjectPtr<UMythicInventoryComponent> ResidentInventory;
-    FMythicEntityId ResidentInventoryEntityId;
+    FMythicNpcEquipment Equipment;
 
     UFUNCTION()
     void OnRep_UsesPreparedAmbientBody();
 
     void PrepareAmbientAppearance(const FMythicIdentityFragment &Identity, bool bUniformed);
     void ClearAmbientAppearance();
-    void PrepareResidentInventory(const FMythicResidentRecord &Resident);
-    bool ReleaseResidentInventory(bool bArchive);
     void RefreshLocalBodyVisibility();
     void RefreshLocalBodyCollision(uint64 PresentationRevision);
     void ConfigureEntityPresentationAnchor();

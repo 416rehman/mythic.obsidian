@@ -1,0 +1,149 @@
+#pragma once
+
+#include "Character/Appearance/MythicAppearanceTypes.h"
+#include "Mass/MythicMassRowEvents.h"
+#include "MassClientBubbleHandler.h"
+#include "MassClientBubbleInfoBase.h"
+#include "MassClientBubbleSerializerBase.h"
+#include "MassReplicationProcessor.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
+#include "MythicNpcReplication.generated.h"
+
+class UMythicLivingWorldSubsystem;
+
+USTRUCT()
+struct FMythicNpcMotion {
+    GENERATED_BODY()
+
+    UPROPERTY() FVector_NetQuantize10 Location;
+    UPROPERTY() uint16 Yaw = 0;
+    UPROPERTY() uint16 Speed = 0;
+    UPROPERTY() bool bEngaged = false;
+
+    bool operator==(const FMythicNpcMotion& Other) const = default;
+};
+
+USTRUCT()
+struct FMythicNpcFrame {
+    GENERATED_BODY()
+
+    UPROPERTY() FMythicEntityPresentationInstance Instance;
+    UPROPERTY() FMythicNpcMotion Motion;
+    UPROPERTY() FMythicMassRowEventChannel Events;
+    UPROPERTY() FMythicAppearancePublicState Outfit;
+    UPROPERTY() FVector3f Scale = FVector3f::OneVector;
+    UPROPERTY() uint16 Walk = 0;
+    UPROPERTY() uint16 Run = 0;
+    UPROPERTY() uint8 KindIndex = 0;
+    UPROPERTY() uint8 Coat = 0;
+    UPROPERTY() uint8 Phase = 0;
+
+    FTransform Pose() const;
+};
+
+USTRUCT()
+struct FMythicNpcNetAgent : public FReplicatedAgentBase {
+    GENERATED_BODY()
+    UPROPERTY() FMythicNpcFrame Frame;
+};
+
+USTRUCT()
+struct FMythicNpcNetItem : public FMassFastArrayItemBase {
+    GENERATED_BODY()
+    using FReplicatedAgentType = FMythicNpcNetAgent;
+    FMythicNpcNetItem() = default;
+    FMythicNpcNetItem(const FMythicNpcNetAgent& Source, FMassReplicatedAgentHandle Handle)
+        : FMassFastArrayItemBase(Handle), Agent(Source) {}
+
+    UPROPERTY() FMythicNpcNetAgent Agent;
+};
+
+class FMythicNpcBubbleHandler final : public TClientBubbleHandlerBase<FMythicNpcNetItem> {
+#if UE_REPLICATION_COMPILE_CLIENT_CODE
+    void PostReplicatedAdd(TArrayView<int32> Indices, int32 FinalSize) override;
+    void PostReplicatedChange(TArrayView<int32> Indices, int32 FinalSize) override;
+#endif
+};
+
+USTRUCT()
+struct FMythicNpcBubbleSerializer : public FMassClientBubbleSerializerBase {
+    GENERATED_BODY()
+
+    FMythicNpcBubbleSerializer();
+    bool NetDeltaSerialize(FNetDeltaSerializeInfo& Params) {
+        return FastArrayDeltaSerialize<FMythicNpcNetItem, FMythicNpcBubbleSerializer>(Items, Params, *this);
+    }
+
+    FMythicNpcBubbleHandler Handler;
+
+private:
+    UPROPERTY(Transient) TArray<FMythicNpcNetItem> Items;
+};
+
+template<> struct TStructOpsTypeTraits<FMythicNpcBubbleSerializer> : TStructOpsTypeTraitsBase2<FMythicNpcBubbleSerializer> {
+    enum { WithNetDeltaSerializer = true, WithCopy = false };
+};
+
+UCLASS(Transient, NotPlaceable)
+class MYTHIC_API AMythicNpcBubble final : public AMassClientBubbleInfoBase {
+    GENERATED_BODY()
+
+public:
+    explicit AMythicNpcBubble(const FObjectInitializer& Initializer);
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
+    FMythicNpcBubbleHandler& Handler() { return Rows.Handler; }
+
+private:
+    UPROPERTY(Replicated, Transient) FMythicNpcBubbleSerializer Rows;
+};
+
+UCLASS()
+class MYTHIC_API UMythicNpcReplicator final : public UMassReplicatorBase {
+    GENERATED_BODY()
+
+public:
+    virtual void AddRequirements(FMassEntityQuery& Query) override;
+    virtual void ProcessClientReplication(FMassExecutionContext& Context, FMassReplicationContext& Replication) override;
+};
+
+struct FMythicNpcView {
+    FMythicNpcFrame Frame;
+    FTransform MeshOffset;
+    FTransform Previous;
+    double ReceivedAt = 0.;
+    double Interval = 0.;
+    double Expires = 0.;
+
+    FTransform Sample(double Now) const;
+};
+
+UCLASS()
+class MYTHIC_API UMythicNpcReplicationSubsystem final : public UWorldSubsystem {
+    GENERATED_BODY()
+
+public:
+    virtual bool DoesSupportWorldType(EWorldType::Type Type) const override;
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void Deinitialize() override;
+
+    const auto& GetViews() const { return Views; }
+    const FMythicNpcView* Find(FMassEntityHandle Entity) const { return Views.Find(Entity); }
+    void ShowCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Add(Instance); }
+    void HideCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Remove(Instance); }
+    bool HasCorpse(FMythicEntityPresentationInstance Instance) const { return Corpses.Contains(Instance); }
+    void Receive(FMassEntityHandle Entity, const FMythicNpcFrame& Frame);
+    void Publish(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity);
+    void Update(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living);
+    bool Record(FMassEntityHandle Entity, EMythicMassRowEventKind Kind, uint8 Variant, float Duration);
+    bool Lingers(FMassEntityHandle Entity) const;
+    void Forget(TConstArrayView<FMassEntityHandle> Entities);
+
+private:
+    TMap<FMassEntityHandle, FMythicNpcView> Views;
+    // Actor and bubble channels can arrive in either order.
+    TSet<FMythicEntityPresentationInstance> Corpses;
+    TArray<FMassEntityHandle> Expired;
+    TSet<FMassEntityHandle> Retired;
+    uint32 NextSequence = 1;
+};

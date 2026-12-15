@@ -1,13 +1,13 @@
 #include "GAS/Effects/MythicRestoreCondition.h"
 
+#include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Player/MythicPlayerState.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "Settings/MythicValuesSettings.h"
 #include "World/Survival/SurvivalCore.h"
-#include "World/Entity/IMythicPresentableEntity.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -30,10 +30,7 @@ namespace {
 FMythicEntityId ConditionSubject(const UMythicAbilitySystemComponent &ASC) {
     // PlayerState keeps the same authority ASC across a respawn and while the departing pawn is unpossessed.
     if (const auto *Player = Cast<AMythicPlayerState>(ASC.GetOwner())) return Player->GetPersistentEntityId();
-    const auto *Avatar = ASC.GetAvatarActor();
-    const auto *Presentable = Cast<IMythicPresentableEntity>(Avatar);
-    const auto *Presentation = Presentable ? Presentable->GetEntityPresentationComponent_Implementation() : nullptr;
-    return Presentation ? Presentation->GetAuthorityEntityId() : FMythicEntityId();
+    return MythicCurrency::ResolveEntityId(ASC.GetAvatarActor());
 }
 }
 
@@ -184,9 +181,11 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     const double Elapsed = Projection.Elapsed;
     auto *Game = World->GetGameInstance();
     const auto *Creature = Cast<AMythicCreatureCharacter>(ASC.GetAvatarActor());
-    const auto *Living = Creature ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto *Husk = Cast<AMythicNpcHusk>(ASC.GetAvatarActor());
+    const auto *Living = Creature || Husk ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const uint8 Kind = Creature ? Creature->GetSpeciesId() : Husk ? Husk->GetKindIndex() : 0;
     const auto Initial = bPlayer ? FMythicMetabolism{} :
-        FMythicMetabolism::Initial(Subject, Living && Living->GetKindRelations().HuntsSource(Creature->GetSpeciesId()));
+        FMythicMetabolism::Initial(Subject, Living && Living->GetKindRelations().HuntsSource(Kind));
     const auto &Metabolism = IsSet() || bPlayer ? Needs : Initial;
     // Players keep the rates granted by their own equipment and progression. Only a pooled NPC needs its initial bases.
     if (!bPlayer) {

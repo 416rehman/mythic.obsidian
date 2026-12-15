@@ -342,7 +342,7 @@ void UMythicGA_Skill::ExecutePayload() {
 void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVector &Origin, const FVector &Forward,
                                     TArray<FHitResult> &OutHits) const {
     AActor *Owner = GetAvatarActorFromActorInfo();
-    const UWorld *World = Owner ? Owner->GetWorld() : nullptr;
+    UWorld *World = Owner ? Owner->GetWorld() : nullptr;
     if (!World || Scaled.Radius <= 0.0f) {
         return;
     }
@@ -361,22 +361,16 @@ void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVect
     TArray<FMythicCombatQueryHit> Found;
     FMythicCombatQueryResolver::QuerySphere(*World, Origin, Scaled.Radius, Filter, Found);
 
-    TSet<const AActor *> Seen;
-    TArray<FHitResult> Candidates;
+    TArray<FMythicCombatQueryHit *> Candidates;
     TArray<FVector> Points;
     Candidates.Reserve(Found.Num());
     Points.Reserve(Found.Num());
-    for (const FMythicCombatQueryHit &QueryHit : Found) {
-        const AActor *Victim = QueryHit.Actor.Get();
-        if (!Victim || Victim == Owner || Seen.Contains(Victim)) {
-            continue;
-        }
-        if (!UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Victim)) {
-            continue;
-        }
-        Seen.Add(Victim);
-        Candidates.Add(QueryHit.ToHitResult());
-        Points.Add(Victim->GetActorLocation());
+    for (auto &Hit : Found) {
+        const auto *Actor = Hit.Actor.Get();
+        if (Actor == Owner || (!Actor && !Hit.MassEntity.IsSet())) continue;
+        if (Actor && !UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor)) continue;
+        Candidates.Add(&Hit);
+        Points.Add(Actor ? Actor->GetActorLocation() : Hit.ImpactPoint);
     }
 
     TArray<int32> Selected;
@@ -384,7 +378,8 @@ void UMythicGA_Skill::GatherTargets(const FMythicSkillShape &Scaled, const FVect
 
     OutHits.Reserve(Selected.Num());
     for (const int32 Index : Selected) {
-        OutHits.Add(Candidates[Index]);
+        auto &Hit = *Candidates[Index];
+        if (Hit.ClaimTarget(*World)) OutHits.Add(Hit.ToHitResult());
     }
 }
 

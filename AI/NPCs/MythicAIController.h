@@ -120,10 +120,6 @@ protected:
 
     FVector EngageAnchorLocation = FVector::ZeroVector;
 
-    // Distance (cm) within which the NPC attempts its melee attack on the current target.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic AI|Combat")
-    float MeleeAttackRange = 180.0f;
-
     // Leash: if the NPC is pulled farther than this (cm) from where it engaged (EngageAnchorLocation), it gives up the
     // target and resets — prevents infinite cross-map pursuit / dragging enemy trains. 0 (default) = NO leash (infinite
     // pursuit, the prior behaviour — zero regression); a designer sets a positive range per NPC class to enable it.
@@ -137,12 +133,6 @@ protected:
     // Distance (cm) the NPC retreats toward when its cognitive brain commits a Flee intention instead of attacking.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic AI|Combat")
     float FleeDistance = 800.0f;
-
-    // AcceptanceRadius (cm) for CLOSING on a target (engage pursuit + Avenge re-pursue). MUST stay well below
-    // MeleeAttackRange minus the DetourCrowd reach padding (~agent-radius*1.1 ≈ 37cm) — otherwise the crowd reach
-    // test halts the agent just OUTSIDE MeleeAttackRange and it never reaches swing range. 120 leaves a safe margin.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic AI|Combat")
-    float PursueAcceptanceRadius = 120.0f;
 
     FTimerHandle AttackTimerHandle;
 
