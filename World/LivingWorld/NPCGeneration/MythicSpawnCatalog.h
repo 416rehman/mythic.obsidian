@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
+#include "World/LivingWorld/Groups/GroupTypes.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 
@@ -25,11 +26,13 @@ struct FRole {
 struct FRoleCatalog {
     FGameplayTag Kind;
     TArray<FRole> Rows;
+    TArray<FMythicGroupTemplate> Groups;
     TMap<FGameplayTag, int32> ByTag;
     TArray<FSoftObjectPath> ItemAssets;
     FGameplayTag EnemyFaction;
     TArray<FString> Errors;
     int32 Definitions = 0;
+    int32 GroupDefinitions = 0;
     int32 RoleKeys = 0;
     int32 Possessions = 0;
 

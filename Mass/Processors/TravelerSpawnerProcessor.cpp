@@ -1,6 +1,7 @@
 
 #include "Mass/Processors/TravelerSpawnerProcessor.h"
 #include "Replication/MythicMassViewers.h"
+#include "Mass/MythicNpcTemplates.h"
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
@@ -17,9 +18,7 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
-#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
-#include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 
@@ -77,11 +76,6 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         return;
     }
 
-    UMythicPersistentNPCRegistry *PersistentRegistry = LWS->GetPersistentNPCRegistry();
-    if (!PersistentRegistry) {
-        return;
-    }
-
     int32 ActiveTravelers = 0;
     ActiveTravelerQuery.ForEachEntityChunk(Context, [&ActiveTravelers](FMassExecutionContext &ChunkContext) {
         ActiveTravelers += ChunkContext.GetNumEntities();
@@ -114,6 +108,7 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         int32 Id = INDEX_NONE;
         FMythicCellCoord Center;
         FMythicFactionId Faction;
+        EMythicSettlementEconomy Economy;
     };
     TArray<FMythicTravelerSettlement> Settlements;
     Settlements.Reserve(AllSettlementIds.Num());
@@ -122,13 +117,14 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
     const float OriginRadiusSq = FMath::Square(Traveler.TravelerSpawnPlayerRadiusCells);
     for (int32 SettlementId : AllSettlementIds) {
         const auto &Data = *Registry->GetSettlementData(SettlementId);
-        if (!Data.GoverningFaction.IsValid()) {
+        if (Data.bIsHostileCamp || !Data.GoverningFaction.IsValid()) {
             continue;
         }
         FMythicTravelerSettlement S;
         S.Id = SettlementId;
         S.Center = Data.CenterCell;
         S.Faction = Data.GoverningFaction;
+        S.Economy = Data.Economy;
         const int32 Index = Settlements.Add(S);
 
         for (const FMythicCellCoord &PC : PlayerCells) {
@@ -149,9 +145,7 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
     const uint32 WindowIndex = static_cast<uint32>(FMath::FloorToInt(static_cast<float>(WorldTime / FMath::Max(Interval, static_cast<double>(UE_KINDA_SMALL_NUMBER)))));
 
     struct FMythicTravelerSpawnData {
-        FMythicIdentityFragment Identity;
-        FMythicScheduleFragment Schedule;
-        FMythicSignificanceFragment Significance;
+        FMythicHumanoidPedData Ped;
         FMythicTravelerFragment Traveler;
     };
     TArray<FMythicTravelerSpawnData> SpawnDataArray;
@@ -159,9 +153,11 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
 
     const float CaravanRatio = FMath::Clamp(Traveler.CaravanPatrolRatio, 0.0f, 1.0f);
 
-    const FGameplayTag CaravanRole = Traveler.CaravanRoleTag.IsValid() ? Traveler.CaravanRoleTag : TAG_NPC_ROLE_MERCHANT;
-    const FGameplayTag PatrolRole = Traveler.PatrolRoleTag.IsValid() ? Traveler.PatrolRoleTag : TAG_NPC_ROLE_GUARD;
-
+    const UMythicFactionDatabase::FReadScope Factions(*FactionDB);
+    MythicPedFactory::FRoleBatch Draw;
+    FMythicPedSpawnRequest Request;
+    Request.Purpose = EMythicPedPurpose::Traveler;
+    int32 ResolvedOrigin = INDEX_NONE;
     for (int32 Slot = 0; Slot < SpawnSlots; ++Slot) {
         const uint32 OriginSeed = HashCombine(HashCombine(WindowIndex, 0x4F726967u),
                                               static_cast<uint32>(Slot));
@@ -214,23 +210,22 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         }
         const FMythicTravelerSettlement &Dest = Settlements[BestDestIdx];
 
-        FMythicTravelerSpawnData SpawnData;
-        SpawnData.Identity.Faction = Origin.Faction;
-        SpawnData.Identity.Cell = Origin.Center;
-
-        if (!FMythicNPCGenerator::CreateGeneratedIdentity(*PersistentRegistry,
-                EMythicEntityIdentityProvenance::RouteTraveler, SpawnData.Identity, true)) {
-            continue;
+        const FGameplayTag Role = bCaravan ? Traveler.CaravanRoleTag : Traveler.PatrolRoleTag;
+        if (ResolvedOrigin != Origin.Id || Request.Role != Role) {
+            Request.SourceFaction = Origin.Faction;
+            Request.Cell = Origin.Center;
+            Request.SettlementEconomy = Origin.Economy;
+            Request.Role = Role;
+            if (!MythicPedFactory::Resolve(*LWS, Request, Draw)) {
+                ResolvedOrigin = INDEX_NONE;
+                continue;
+            }
+            ResolvedOrigin = Origin.Id;
         }
-        LWS->GetRoleCatalog().Assign(SpawnData.Identity, bCaravan ? CaravanRole : PatrolRole);
 
-        const FMythicCellCoord FirstStep = StepToward(Origin.Center, Dest.Center);
-        SpawnData.Schedule.Phase = EMythicSchedulePhase::Work;
-        SpawnData.Schedule.HomeCell = Origin.Center;
-        SpawnData.Schedule.WorkCell = FirstStep;
-
-        SpawnData.Significance.Tier = EMythicSignificanceTier::Tier0_Ambient;
-
+        FMythicTravelerSpawnData SpawnData;
+        if (!MythicPedFactory::PrepareSpawn(*LWS, Request, Draw, SpawnData.Ped)) continue;
+        SpawnData.Ped.Schedule.WorkCell = StepToward(Origin.Center, Dest.Center);
         SpawnData.Traveler.OriginCell = Origin.Center;
         SpawnData.Traveler.DestinationCell = Dest.Center;
         SpawnData.Traveler.DestinationSettlementId = Dest.Id;
@@ -239,35 +234,26 @@ void UMythicTravelerSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
         SpawnDataArray.Add(MoveTemp(SpawnData));
     }
 
-    if (SpawnDataArray.Num() > 0) {
-        Context.Defer().PushCommand<FMassDeferredCreateCommand>([SpawnDataArray](FMassEntityManager &Manager) {
-            TRACE_CPUPROFILER_EVENT_SCOPE(MythicTravelerSpawner_DeferredSpawn);
-
-            const UScriptStruct *Composition[] = {
-                FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
-                FMythicScheduleFragment::StaticStruct(),
-                FMythicSignificanceFragment::StaticStruct(),
-                FMythicTravelerFragment::StaticStruct(),
-                FMythicNPCTag::StaticStruct(),
-                FMythicTravelerTag::StaticStruct()
-            };
-            FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
-
-            TArray<FMassEntityHandle> SpawnedEntities;
-            {
-                const auto Creation = Manager.BatchCreateEntities(Archetype, SpawnDataArray.Num(), SpawnedEntities);
-                for (int32 i = 0; i < SpawnDataArray.Num(); ++i) {
-                    const FMythicTravelerSpawnData &Data = SpawnDataArray[i];
-                    const FMassEntityHandle Entity = SpawnedEntities[i];
-                    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity) = Data.Identity;
-                    Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity) = Data.Schedule;
-                    Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity) = Data.Significance;
-                    Manager.GetFragmentDataChecked<FMythicTravelerFragment>(Entity) = Data.Traveler;
-                }
-            }
-        });
-
-        UE_LOG(LogMythLivingWorld, Verbose, TEXT("TravelerSpawner: spawned %d traveler(s) (active was %d / cap %d)."),
-               SpawnDataArray.Num(), ActiveTravelers, Traveler.MaxActiveTravelers);
+    if (SpawnDataArray.IsEmpty()) {
+        return;
     }
+    Context.Defer().PushCommand<FMassDeferredCreateCommand>(
+        [Rows = MoveTemp(SpawnDataArray), ActiveTravelers, Cap = Traveler.MaxActiveTravelers, LWS](FMassEntityManager &Manager) {
+            TRACE_CPUPROFILER_EVENT_SCOPE(MythicTravelerSpawner_DeferredSpawn);
+            const auto Spawned = MythicPedFactory::CreateEntities(Manager, EMythicNpcTemplate::Traveler, Rows.Num(),
+                [&](TConstArrayView<FMassEntityHandle> Entities) {
+                    for (int32 Index = 0; Index < Entities.Num(); ++Index) {
+                        const auto &Data = Rows[Index];
+                        const auto Entity = Entities[Index];
+                        Data.Ped.Initialize(Manager, Entity);
+                        Manager.GetFragmentDataChecked<FMythicTravelerFragment>(Entity) = Data.Traveler;
+                    }
+                });
+            if (Spawned.IsEmpty()) {
+                for (const auto &Data : Rows) LWS->TryRetireEntityIdentity(Data.Ped.Identity.EntityId);
+                return;
+            }
+            UE_LOG(LogMythLivingWorld, Verbose, TEXT("TravelerSpawner: spawned %d traveler(s) (active was %d / cap %d)."),
+                   Spawned.Num(), ActiveTravelers, Cap);
+        });
 }

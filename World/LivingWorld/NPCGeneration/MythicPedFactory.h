@@ -12,12 +12,14 @@ enum class EMythicSettlementEconomy : uint8;
 
 enum class EMythicSpawnPointPurpose : uint8;
 enum class EMythicPedProjection : uint8 { Population, Debug, Encounter };
-enum class EMythicPedPurpose : uint8 { Ambient, Ecology, Resident, HostileCamp, Ambush, Encounter };
+enum class EMythicPedPurpose : uint8 { Ambient, Ecology, Resident, HostileCamp, Ambush, Encounter, Group, Patrol, Passerby, Traveler };
 
 struct FMythicPedSpawnRequest {
     FVector Location = FVector::ZeroVector;
     FGameplayTag Role;
     FGameplayTag Faction;
+    // A splinter faction can govern a settlement without having a tag.
+    FMythicFactionId SourceFaction;
     FGameplayTag Species;
     int32 Count = 1;
     TOptional<int32> Seed;
@@ -37,6 +39,8 @@ struct FMythicPedSpawnResult {
 struct FMythicHumanoidPedData {
     FMythicIdentityFragment Identity;
     FMythicScheduleFragment Schedule;
+
+    void Initialize(FMassEntityManager& Manager, FMassEntityHandle Entity) const;
 };
 
 struct FMythicCreaturePedData {
@@ -75,6 +79,7 @@ namespace MythicPedFactory {
         const FRoleCatalog* Owner = nullptr;
         FGameplayTag RequestedRole;
         FGameplayTag RequestedFaction;
+        FMythicFactionId RequestedSourceFaction;
         TOptional<EMythicSettlementEconomy> SettlementEconomy;
 
         bool Build(const FRoleCatalog& Roles, const FMythicArchetypeContext& Context,

@@ -1,80 +1,132 @@
-
 #include "World/LivingWorld/Groups/GroupTypes.h"
+
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "Engine/AssetManager.h"
+#include "GameplayTagsManager.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#include "Settings/MythicWorldSimulationSettings.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#endif
 
-namespace MythicGroupDefaults {
-    void BuildDefaultTemplates(TArray<FMythicGroupTemplate> &Out) {
-        Out.Reset();
+const FPrimaryAssetType UMythicNpcGroupDefinition::PrimaryAssetType(TEXT("MythicNpcGroup"));
 
-        {
-            FMythicGroupTemplate &T = Out.AddDefaulted_GetRef();
-            T.GroupTag = TAG_NPC_GROUP_RETINUE;
-            T.DisplayName = FText::FromString(TEXT("Noble Retinue"));
-            T.IntraRelation = EMythicSocialRelation::Subordinate;
-            T.IntraEdgeStrength = 0.7f;
-            T.MinFactionMilitaryStrength = 0.4f;
-            T.MinFactionPopulation = 30;
-            T.MinReserveWealth = 50.0f;
-            T.RelativeWeight = 1.0f;
+FPrimaryAssetId UMythicNpcGroupDefinition::GetPrimaryAssetId() const {
+    return Group.GroupTag.IsValid() ? FPrimaryAssetId(PrimaryAssetType, Group.GroupTag.GetTagName()) : FPrimaryAssetId();
+}
 
-            FMythicGroupMemberSpec Noble;
-            Noble.RoleTag = TAG_NPC_ROLE_NOBLE;
-            Noble.MinCount = 1;
-            Noble.MaxCount = 1;
-            Noble.bIsLeader = true;
-            T.Members.Add(Noble);
-
-            FMythicGroupMemberSpec Guards;
-            Guards.RoleTag = TAG_NPC_ROLE_GUARD;
-            Guards.MinCount = 2;
-            Guards.MaxCount = 2;
-            Guards.bIsLeader = false;
-            T.Members.Add(Guards);
+void FMythicGroupTemplate::Validate(const MythicPedFactory::FRoleCatalog& Catalog, TArray<FString>& Errors) const {
+    auto Reject = [&](const FString& Reason) {
+        Errors.Add(FString::Printf(TEXT("%s: %s"), *GroupTag.ToString(), *Reason));
+    };
+    if (!GroupTag.MatchesTag(TAG_NPC_GROUP) || GroupTag == TAG_NPC_GROUP || DisplayName.IsEmptyOrWhitespace()) {
+        Reject(TEXT("Choose a registered NPC.Group child tag and a display name."));
+    }
+    if (DrawOrder < 0 || !FMath::IsFinite(RelativeWeight) || RelativeWeight <= 0.f) {
+        Reject(TEXT("The draw order must be nonnegative and the selection weight finite and positive."));
+    }
+    if (IntraRelation >= EMythicSocialRelation::COUNT || !FMath::IsWithinInclusive(IntraEdgeStrength, 0.f, 1.f)) {
+        Reject(TEXT("Choose a social relation and a strength from zero to one."));
+    }
+    if (!FMath::IsWithinInclusive(MinFactionMilitaryStrength, 0.f, 1.f) || MinFactionPopulation < 0
+        || !FMath::IsFinite(MinReserveWealth) || MinReserveWealth < 0.f) {
+        Reject(TEXT("Military strength must be between zero and one. Population and wealth cannot be negative."));
+    }
+    TSet<EMythicSettlementEconomy> Economies;
+    for (const auto Economy : AllowedEconomies) {
+        if (Economy >= EMythicSettlementEconomy::COUNT || Economies.Contains(Economy)) {
+            Reject(TEXT("Choose each allowed settlement economy at most once."));
+            break;
         }
+        Economies.Add(Economy);
+    }
 
-        {
-            FMythicGroupTemplate &T = Out.AddDefaulted_GetRef();
-            T.GroupTag = TAG_NPC_GROUP_BARTER;
-            T.DisplayName = FText::FromString(TEXT("Barter Party"));
-            T.IntraRelation = EMythicSocialRelation::Associate;
-            T.IntraEdgeStrength = 0.5f;
-            T.MinFactionMilitaryStrength = 0.0f;
-            T.MinFactionPopulation = 10;
-            T.MinReserveWealth = 10.0f;
-            T.RelativeWeight = 1.5f;
-
-            FMythicGroupMemberSpec Merchant;
-            Merchant.RoleTag = TAG_NPC_ROLE_MERCHANT;
-            Merchant.MinCount = 1;
-            Merchant.MaxCount = 1;
-            Merchant.bIsLeader = true;
-            T.Members.Add(Merchant);
-
-            FMythicGroupMemberSpec Porters;
-            Porters.RoleTag = TAG_NPC_ROLE_LABORER;
-            Porters.MinCount = 2;
-            Porters.MaxCount = 3;
-            Porters.bIsLeader = false;
-            T.Members.Add(Porters);
+    int32 Leaders = 0;
+    int64 Minimum = 0;
+    int64 Maximum = 0;
+    for (const auto& Member : Members) {
+        const auto* Role = Catalog.Find(Member.RoleTag);
+        if (!Role || Role->Anchor == EMythicSpawnPointPurpose::Enemy) {
+            Reject(FString::Printf(TEXT("Missing or hostile member role %s."), *Member.RoleTag.ToString()));
         }
-
-        {
-            FMythicGroupTemplate &T = Out.AddDefaulted_GetRef();
-            T.GroupTag = TAG_NPC_GROUP_SOCIAL;
-            T.DisplayName = FText::FromString(TEXT("Friends"));
-            T.IntraRelation = EMythicSocialRelation::Friend;
-            T.IntraEdgeStrength = 0.6f;
-            T.MinFactionMilitaryStrength = 0.0f;
-            T.MinFactionPopulation = 0;
-            T.MinReserveWealth = 0.0f;
-            T.RelativeWeight = 1.0f;
-
-            FMythicGroupMemberSpec Friends;
-            Friends.RoleTag = TAG_NPC_ROLE_CIVILIAN;
-            Friends.MinCount = 3;
-            Friends.MaxCount = 3;
-            Friends.bIsLeader = false;
-            T.Members.Add(Friends);
+        if (Member.MinCount < 1 || Member.MaxCount < Member.MinCount) {
+            Reject(FString::Printf(TEXT("%s needs a positive minimum and a maximum at least that large."), *Member.RoleTag.ToString()));
         }
+        Leaders += Member.bIsLeader;
+        Minimum += Member.MinCount;
+        Maximum += Member.MaxCount;
+    }
+    if (Leaders != 1) Reject(TEXT("Mark exactly one member slot as the leader."));
+    if (Minimum < 2 || Maximum > MaxGroupMembers) {
+        Reject(FString::Printf(TEXT("A group must have between two and %d members."), MaxGroupMembers));
     }
 }
+
+void MythicPedFactory::LoadGroups(FRoleCatalog& Catalog, EAudit Audit) {
+    auto& Manager = UAssetManager::Get();
+    const auto& Type = UMythicNpcGroupDefinition::PrimaryAssetType;
+    TArray<FPrimaryAssetId> Keys;
+    Manager.GetPrimaryAssetIdList(Type, Keys);
+    Catalog.GroupDefinitions = Keys.Num();
+    Catalog.Groups.Reset(Keys.Num());
+    auto Missing = UGameplayTagsManager::Get().RequestGameplayTagChildrenInDictionary(TAG_NPC_GROUP);
+    for (const auto& Key : Keys) {
+        const auto Path = Manager.GetPrimaryAssetPath(Key);
+        const auto* Asset = Cast<UMythicNpcGroupDefinition>(Path.TryLoad());
+        if (!Asset || Asset->GetPrimaryAssetId() != Key || FSoftObjectPath(Asset) != Path) {
+            Catalog.Errors.Add(FString::Printf(TEXT("%s has no matching group at %s."), *Key.ToString(), *Path.ToString()));
+            continue;
+        }
+        const int32 Before = Catalog.Errors.Num();
+        Asset->Group.Validate(Catalog, Catalog.Errors);
+        if (Catalog.Errors.Num() != Before) continue;
+        if (!Missing.RemoveTag(Asset->Group.GroupTag)) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Duplicate or unregistered group %s."), *Key.ToString()));
+            continue;
+        }
+        auto& Group = Catalog.Groups.Add_GetRef(Asset->Group);
+        Group.Members.StableSort([](const auto& A, const auto& B) { return A.bIsLeader && !B.bIsLeader; });
+    }
+    for (const auto& Tag : Missing) {
+        Catalog.Errors.Add(FString::Printf(TEXT("Group key %s has no usable definition."), *Tag.ToString()));
+    }
+    if (Catalog.Groups.IsEmpty()) Catalog.Errors.Add(TEXT("No settlement group can spawn."));
+
+    // The draw and member counts both depend on the index. Registry order can differ after cooking.
+    Catalog.Groups.Sort([](const auto& A, const auto& B) {
+        return A.DrawOrder != B.DrawOrder ? A.DrawOrder < B.DrawOrder : A.GroupTag.GetTagName().LexicalLess(B.GroupTag.GetTagName());
+    });
+    if (Audit == EAudit::LoadAssets) {
+        TArray<FAssetData> Authored;
+        auto& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+        Registry.GetAssetsByClass(UMythicNpcGroupDefinition::StaticClass()->GetClassPathName(), Authored, true);
+        for (const auto& Data : Authored) {
+            const auto Path = Data.GetSoftObjectPath();
+            const auto Key = Manager.GetPrimaryAssetIdForPath(Path);
+            if (Key.PrimaryAssetType != Type || Manager.GetPrimaryAssetPath(Key) != Path) {
+                Catalog.Errors.Add(FString::Printf(TEXT("Unreachable or duplicate group asset %s."), *Path.ToString()));
+            }
+        }
+        if (Authored.Num() != Keys.Num()) Catalog.Errors.Add(TEXT("Registered and authored group counts differ."));
+        Catalog.GroupDefinitions = Authored.Num();
+    }
+}
+
+#if WITH_EDITOR
+EDataValidationResult UMythicNpcGroupDefinition::IsDataValid(FDataValidationContext& Context) const {
+    const auto Result = Super::IsDataValid(Context);
+    const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
+    const auto Catalog = MythicPedFactory::LoadRoles(Factions, MythicPedFactory::EAudit::References);
+    TArray<FString> Errors;
+    Group.Validate(Catalog, Errors);
+    const auto* Manager = UAssetManager::GetIfInitialized();
+    if (!Manager || Manager->GetPrimaryAssetPath(GetPrimaryAssetId()) != FSoftObjectPath(this)) {
+        Errors.Add(TEXT("This group must be the unique primary asset registered for its tag."));
+    }
+    for (const auto& Error : Errors) Context.AddError(FText::FromString(Error));
+    return Errors.IsEmpty() && Result != EDataValidationResult::Invalid
+        ? EDataValidationResult::Valid : EDataValidationResult::Invalid;
+}
+#endif

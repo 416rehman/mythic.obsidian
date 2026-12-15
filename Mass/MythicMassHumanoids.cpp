@@ -23,6 +23,7 @@
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassPalette.h"
 #include "Mass/MythicMassPelvis.h"
+#include "Mass/MythicNpcTemplates.h"
 #include "Mass/EntityFragments.h"
 #include "MassCharacterTrajectoryFragments.h"
 #include "MassCharacterTrajectoryTypes.h"
@@ -38,6 +39,7 @@
 #include "MassUpdateSkinnedMeshProcessor.h"
 #include "MassVisualizationComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/MemStack.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "SkeletalRenderPublic.h"
@@ -74,29 +76,24 @@ TRACE_DECLARE_INT_COUNTER(MythicMassRowEventLayers, TEXT("Mythic/MassHumanoids/R
 
 namespace {
 
-FMassEntityHandle CreateHumanoidVisual(FMassEntityManager& Manager, FMythicMassHumanoidVisual&& Visual,
-    const FMythicMassPresentationMotion& Motion, const FTransform& Transform) {
-    const UScriptStruct* Types[] = {FMythicMassHumanoidVisual::StaticStruct(), FMythicMassPresentationMotion::StaticStruct(),
-        FTransformFragment::StaticStruct(),
-        FMassDesiredMovementFragment::StaticStruct(), FSpringMovementRuntime::StaticStruct(), FCharacterTrajectoryFragment::StaticStruct(),
-        FSpringMovementSettings::StaticStruct(), FCharacterTrajectoryParameters::StaticStruct()};
-    FMassArchetypeCompositionDescriptor Composition;
-    for (const UScriptStruct* Type : Types) Composition.Add(Type);
-    FMassArchetypeSharedFragmentValues Shared;
-    Shared.Add(Manager.GetOrCreateConstSharedFragment<FSpringMovementSettings>());
-    FCharacterTrajectoryParameters Prediction;
-    Prediction.NumHistorySamples = 2;
-    Prediction.NumPredictionSamples = 1;
-    Prediction.PredictionSamplingInterval = UMythicPopulationSettings::Get().ModularPresentation.StridePredictionSeconds;
-    Shared.Add(Manager.GetOrCreateConstSharedFragment(Prediction));
-    Shared.Sort();
-    const auto Creation = Manager.GetOrMakeCreationContext();
-    const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(Composition), Shared);
-    Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Entity) = MoveTemp(Visual);
-    Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(Entity) = Motion;
-    Manager.GetFragmentDataChecked<FTransformFragment>(Entity).SetTransform(Transform);
-    Manager.GetFragmentDataChecked<FMassDesiredMovementFragment>(Entity).DesiredFacing = Transform.GetRotation();
-    return Entity;
+struct FPendingModularVisual {
+    FMythicMassHumanoidVisual Visual;
+    FMythicMassPresentationMotion Motion;
+};
+
+TArray<FMassEntityHandle> CreateModularVisuals(FMassEntityManager& Manager, TArrayView<FPendingModularVisual> Pending) {
+    return MythicPedFactory::CreateEntities(Manager, EMythicNpcTemplate::ModularVisual, Pending.Num(),
+        [&](TConstArrayView<FMassEntityHandle> Entities) {
+            for (int32 Index = 0; Index < Entities.Num(); ++Index) {
+                const auto Entity = Entities[Index];
+                auto& Row = Pending[Index];
+                const auto& Transform = Row.Motion.NetworkTransform;
+                Manager.GetFragmentDataChecked<FTransformFragment>(Entity).SetTransform(Transform);
+                Manager.GetFragmentDataChecked<FMassDesiredMovementFragment>(Entity).DesiredFacing = Transform.GetRotation();
+                Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Entity) = MoveTemp(Row.Visual);
+                Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(Entity) = MoveTemp(Row.Motion);
+            }
+        });
 }
 
 FTransform SettleAtSample(const FTransform& Previous, const FTransform& Goal, float Delta, float& Remaining) {
@@ -611,7 +608,9 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
     const int32 Tail = Sorted.Num() - Prefix;
     const int32 Window = FMath::Min(Tail, PresentationTuning.MaxCandidateAttempts);
     const int32 Start = Tail ? CandidateCursor % Tail : 0;
-    for (int32 Index = 0; Index < Sorted.Num() && Keep.Num() < Limit; ++Index) {
+    FMemMark Mark(FMemStack::Get());
+    TArray<FPendingModularVisual, TMemStackAllocator<>> Pending;
+    for (int32 Index = 0; Index < Sorted.Num() && Keep.Num() + Pending.Num() < Limit; ++Index) {
         const auto& Candidate = *Sorted[Index];
         const auto* Existing = Visible.Find(Candidate.Instance);
         if (Index >= Prefix && (Index - Prefix + Tail - Start) % Tail >= Window && !Existing) continue;
@@ -701,13 +700,19 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
             HideSubmittedParts(World, *Prior, *Existing);
             RestoreBodyParts(*Prior);
             *Prior = MoveTemp(Next);
-            Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(*Existing) = Motion;
+            Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(*Existing) = MoveTemp(Motion);
             Manager.GetFragmentDataChecked<FTransformFragment>(*Existing).SetTransform(Candidate.Transform);
             Manager.GetFragmentDataChecked<FSpringMovementRuntime>(*Existing) = {};
+            Keep.Add(Candidate.Instance);
         } else {
-            Visible.Add(Candidate.Instance, CreateHumanoidVisual(Manager, MoveTemp(Next), Motion, Candidate.Transform));
+            Pending.Add({MoveTemp(Next), MoveTemp(Motion)});
         }
-        Keep.Add(Candidate.Instance);
+    }
+    for (const auto Entity : CreateModularVisuals(Manager, Pending)) {
+        if (!Manager.IsEntityValid(Entity)) continue;
+        const auto& Instance = Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Entity).Instance;
+        Visible.Add(Instance, Entity);
+        Keep.Add(Instance);
     }
     Sorted.Reset();
     Candidates.Reset();
@@ -724,7 +729,6 @@ void UMythicMassHumanoidSubsystem::Refresh(float) {
     auto* Representation = World.GetSubsystem<UMassRepresentationSubsystem>();
     if (!Representation) return;
     auto Infos = Representation->GetMutableInstancedSkinnedMeshInfos();
-    FMemMark Mark(FMemStack::Get());
     TArray<FMythicMassHumanoidAck,TMemStackAllocator<>> Rendered;
     for (const auto& Viewer : Viewers.All()) {
         if (!Viewer.bLocal) continue;
@@ -1098,7 +1102,11 @@ bool FMythicReplicatedContactTest::RunTest(const FString&) {
     Row.MotionEpoch = 1;
     Row.Outfit.Incarnation = FGuid::NewGuid();
     auto& Manager = Mass->GetMutableEntityManager();
-    const auto Entity = CreateHumanoidVisual(Manager, {}, {}, FTransform::Identity);
+    FPendingModularVisual Pending;
+    Pending.Motion.NetworkTransform = FTransform::Identity;
+    const auto Created = CreateModularVisuals(Manager, MakeArrayView(&Pending, 1));
+    if (!TestTrue(TEXT("Modular visual spawned"), Created.Num() == 1 && Manager.IsEntityValid(Created[0]))) return false;
+    const auto Entity = Created[0];
     auto& Visual = Manager.GetFragmentDataChecked<FMythicMassHumanoidVisual>(Entity);
     auto& Motion = Manager.GetFragmentDataChecked<FMythicMassPresentationMotion>(Entity);
     Visual.Instance = Row.Instance;
@@ -1151,7 +1159,11 @@ bool FMythicNativeGroundMotionTest::RunTest(const FString&) {
     if (!Mass) return false;
     auto& Manager = Mass->GetMutableEntityManager();
     const FTransform Start(FRotator(8, 170, 4), FVector(-19242.5,-33511.4,-13770.9), FVector(1.1));
-    const auto Entity = CreateHumanoidVisual(Manager, {}, {}, Start);
+    FPendingModularVisual Pending;
+    Pending.Motion.NetworkTransform = Start;
+    const auto Created = CreateModularVisuals(Manager, MakeArrayView(&Pending, 1));
+    if (!TestTrue(TEXT("Modular visual spawned"), Created.Num() == 1 && Manager.IsEntityValid(Created[0]))) return false;
+    const auto Entity = Created[0];
     auto& Intent = Manager.GetFragmentDataChecked<FMassDesiredMovementFragment>(Entity);
     Intent.DesiredVelocity = FVector(100,0,-100);
     auto* Movement = NewObject<USpringUpdateProcessor>(World);

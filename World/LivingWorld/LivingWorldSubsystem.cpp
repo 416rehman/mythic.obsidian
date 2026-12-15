@@ -53,6 +53,8 @@
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
+#include "Mass/MythicNpcTemplates.h"
+#include "MassSpawnerSubsystem.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "Mass/Processors/CreatureEcologyProcessor.h"
@@ -112,6 +114,7 @@ void UMythicLivingWorldSubsystem::Initialize(FSubsystemCollectionBase &Collectio
         return;
     }
 
+    if (!Collection.InitializeDependency<UMassSpawnerSubsystem>() || !MythicPedFactory::PrepareTemplates(*GetWorld())) return;
     if (!LoadSpawnCatalog()) return;
     InitializeSharedData();
 }
@@ -864,11 +867,10 @@ void UMythicLivingWorldSubsystem::ResolveConditionDeadline(FMythicEntityId Id, u
         Identity.RoleTag = Resident->RoleTag;
         Identity.Cell = Resident->LastCell;
         Identity.Faction = Resident->Faction;
-        const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct()};
-        Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
-        Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity) = Identity;
-        if (auto *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>()) {
-            Census->SyncEntity(Manager, Entity);
+        Entity = MythicPedFactory::CreateBodyLink(Manager, Identity);
+        if (!Entity.IsSet()) {
+            Retry();
+            return;
         }
         AttachBodyCondition(Entity, Id, Manager.GetFragmentDataChecked<FMythicConditionFragment>(Entity));
     }

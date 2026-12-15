@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/DeveloperSettings.h"
+#include "Mass/MythicNpcTemplates.h"
 #include "GameplayTagContainer.h"
 #include "UObject/SoftObjectPtr.h"
 #include "MythicPopulationSettings.generated.h"
@@ -12,7 +13,7 @@ class AMythicNPCCharacter;
 class UAnimSequenceTransformProviderData;
 class UDataTable;
 class UMaterialInterface;
-class UMythicGroupTemplateDatabase;
+class UMassEntityConfigAsset;
 class USkeletalMesh;
 
 USTRUCT(BlueprintType)
@@ -548,6 +549,10 @@ class MYTHIC_API UMythicPopulationSettings : public UDeveloperSettings {
 public:
     static const UMythicPopulationSettings &Get() { return *GetDefault<UMythicPopulationSettings>(); }
 
+    /** One Mass config per NPC spawn or visual purpose. Each entry selects the fragments and tags used by Population. Missing or incompatible entries prevent that template from spawning. */
+    UPROPERTY(Config, EditAnywhere, Category = "Population Spawner")
+    TMap<EMythicNpcTemplate, TSoftObjectPtr<UMassEntityConfigAsset>> NpcTemplates;
+
     /** One animation provider per modular skeletal mesh. Add a compatible track to let Mass animate that part or remove it to keep the full appearance. */
     UPROPERTY(Config, EditAnywhere, Category = "Presentation")
     TMap<TSoftObjectPtr<USkeletalMesh>, TSoftObjectPtr<UAnimSequenceTransformProviderData>> PartProviders;
@@ -702,10 +707,6 @@ public:
     /** Default embodied NPC Blueprint or native actor class spawned at Tier 2 promotion. Unset falls back to bare AMythicNPCCharacter without a mesh. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Embodiment")
     TSoftClassPtr<AMythicNPCCharacter> EmbodiedNPCClass;
-
-    /** Authored social group template database used by group spawners. Leave unset to use built-in default retinue, caravan, and trio templates. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Group Spawning")
-    TSoftObjectPtr<UMythicGroupTemplateDatabase> GroupTemplateDatabase;
 
     /** Default mount actor class spawned by whistle-summon when no player roster override is set. Unset disables live mount actor spawning while keeping roster state. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Mounts")

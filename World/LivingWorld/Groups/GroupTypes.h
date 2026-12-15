@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include "CoreMinimal.h"
@@ -10,12 +9,17 @@
 
 static constexpr int32 MaxGroupMembers = 6;
 
+namespace MythicPedFactory {
+    struct FRoleCatalog;
+    enum class EAudit : uint8;
+    void LoadGroups(FRoleCatalog& Catalog, EAudit Audit);
+}
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicGroupMemberSpec {
     GENERATED_BODY()
 
-    /** Role stamped on this member's FMythicIdentityFragment.RoleTag (same role family the archetype catalog uses). */
+    /** A civilian or guard role in the Identity catalog. Hostile roles cannot join a settlement group. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group", meta = (Categories = "NPC.Role"))
     FGameplayTag RoleTag;
 
@@ -27,7 +31,7 @@ struct MYTHIC_API FMythicGroupMemberSpec {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group", meta = (ClampMin = "1"))
     int32 MaxCount = 1;
 
-    /** If true, this spec is the group's leader (social edges orient toward it; it is spawned first). */
+    /** The first NPC in this slot leads the group. Social ties point to that NPC. Mark exactly one slot. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group")
     bool bIsLeader = false;
 };
@@ -37,8 +41,7 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicGroupTemplate {
     GENERATED_BODY()
 
-    /** Identifies this group kind (e.g. "NPC.Group.Retinue"). Also stamped on each member's FMythicGroupFragment so the
-     *  debugger can tally a group's activity/kind. */
+    /** Unique group key for the primary asset and every member's activity. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group", meta = (Categories = "NPC.Group"))
     FGameplayTag GroupTag;
 
@@ -46,7 +49,7 @@ struct MYTHIC_API FMythicGroupTemplate {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group")
     FText DisplayName;
 
-    /** The member slots that make up this group (one should be flagged bIsLeader). */
+    /** Member slots in spawn order. The leader slot always comes first when the catalog loads. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group")
     TArray<FMythicGroupMemberSpec> Members;
 
@@ -57,7 +60,7 @@ struct MYTHIC_API FMythicGroupTemplate {
 
     /** Initial strength of each intra-group social edge [0,1]. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float IntraEdgeStrength = 0.6f;
+    float IntraEdgeStrength = 0.0f;
 
     /** Minimum governing-faction MilitaryStrength [0,1] to field this group (e.g. a retinue needs a strong faction). */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group|Requirements", meta = (ClampMin = "0.0", ClampMax = "1.0"))
@@ -75,32 +78,30 @@ struct MYTHIC_API FMythicGroupTemplate {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group|Requirements")
     TArray<EMythicSettlementEconomy> AllowedEconomies;
 
-    /** Relative weight among eligible templates in the weighted pick. 0 = effectively disabled. */
+    /** Positive weight among eligible groups. Raising it makes this group more frequent. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group", meta = (ClampMin = "0.0"))
-    float RelativeWeight = 1.0f;
+    float RelativeWeight = 0.0f;
+
+    /** Nonnegative position in the seeded draw. Lower values come first. Equal values sort by group tag. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Group", meta = (ClampMin = "0"))
+    int32 DrawOrder = 0;
+
+    void Validate(const MythicPedFactory::FRoleCatalog& Catalog, TArray<FString>& Errors) const;
 };
 
-
-UCLASS(BlueprintType)
-class MYTHIC_API UMythicGroupTemplateDatabase : public UDataAsset {
+UCLASS(BlueprintType, Const)
+class MYTHIC_API UMythicNpcGroupDefinition : public UPrimaryDataAsset {
     GENERATED_BODY()
 
 public:
-    /** All group templates in this database. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Groups")
-    TArray<FMythicGroupTemplate> Templates;
+    /** Which settlements may form the group, how often they choose it and which NPC roles travel together. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity")
+    FMythicGroupTemplate Group;
 
-    const FMythicGroupTemplate *FindByTag(const FGameplayTag &GroupTag) const {
-        for (const FMythicGroupTemplate &T : Templates) {
-            if (T.GroupTag.MatchesTagExact(GroupTag)) {
-                return &T;
-            }
-        }
-        return nullptr;
-    }
+    static const FPrimaryAssetType PrimaryAssetType;
+    virtual FPrimaryAssetId GetPrimaryAssetId() const override;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
 };
-
-
-namespace MythicGroupDefaults {
-    MYTHIC_API void BuildDefaultTemplates(TArray<FMythicGroupTemplate> &Out);
-}

@@ -1,6 +1,7 @@
 #include "Settings/MythicPopulationSettings.h"
 
 #include "Mass/MythicPopulationAdmission.h"
+#include "MassEntityConfigAsset.h"
 #include "Navigation/CrowdManager.h"
 #include "Settings/MythicClockSettings.h"
 #if WITH_EDITOR
@@ -16,8 +17,8 @@ void UMythicPopulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Ou
     AddIfSet(CreatureSpeciesTable.ToSoftObjectPath());
     AddIfSet(CreaturePresentationTable.ToSoftObjectPath());
     AddIfSet(EmbodiedNPCClass.ToSoftObjectPath());
-    AddIfSet(GroupTemplateDatabase.ToSoftObjectPath());
     AddIfSet(DefaultMountClass.ToSoftObjectPath());
+    for (const auto& Pair : NpcTemplates) AddIfSet(Pair.Value.ToSoftObjectPath());
 }
 
 #if WITH_EDITOR

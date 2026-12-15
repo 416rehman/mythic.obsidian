@@ -24,8 +24,8 @@ void FRoleCatalog::Assign(FMythicIdentityFragment& Identity, FGameplayTag Role) 
 }
 
 FString FRoleCatalog::Report() const {
-    return FString::Printf(TEXT("Role catalog: %d/%d registered roles, %d definitions, %d possessions, %d distinct items, %d errors."),
-        ByTag.Num(), RoleKeys, Definitions, Possessions, ItemAssets.Num(), Errors.Num());
+    return FString::Printf(TEXT("Role catalog: %d/%d registered roles, %d definitions, %d/%d groups, %d possessions, %d distinct items, %d errors."),
+        ByTag.Num(), RoleKeys, Definitions, Groups.Num(), GroupDefinitions, Possessions, ItemAssets.Num(), Errors.Num());
 }
 
 FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, EAudit Audit) {
@@ -99,6 +99,15 @@ FRoleCatalog LoadRoles(const UMythicFactionDatabaseSettings* Factions, EAudit Au
     if (!bCivilian || !bGuard || !Catalog.EnemyFaction.IsValid()) {
         Catalog.Errors.Add(TEXT("Missing ambient, guard or hostile camp role."));
     }
+    const auto& Population = UMythicPopulationSettings::Get();
+    for (const FGameplayTag Key : {Population.Patrol.SoldierRoleTag, Population.Patrol.TravelerRoleTag,
+            Population.Traveler.CaravanRoleTag, Population.Traveler.PatrolRoleTag}) {
+        const auto* Role = Catalog.Find(Key);
+        if (!Role || Role->Anchor == EMythicSpawnPointPurpose::Enemy) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Invalid patrol or traveler role %s in Mythic Population."), *Key.ToString()));
+        }
+    }
+    LoadGroups(Catalog, Audit);
     const auto Registered = UGameplayTagsManager::Get().RequestGameplayTagChildrenInDictionary(TAG_NPC_ROLE);
     Catalog.RoleKeys = Registered.Num();
     for (FGameplayTag Role : Registered) {

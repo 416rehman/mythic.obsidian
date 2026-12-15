@@ -20,7 +20,7 @@
 #include "MassCommandBuffer.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
-#include "Mass/MythicPopulationCensusSubsystem.h"
+#include "Mass/MythicNpcTemplates.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
@@ -1098,21 +1098,8 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
 
     FMassEntityManager &EntityManager = MassSubsystem->GetMutableEntityManager();
 
-    const UScriptStruct *Composition[] = {
-        FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
-        FMythicScheduleFragment::StaticStruct(),
-        FMythicSignificanceFragment::StaticStruct(),
-        FMythicNPCTag::StaticStruct()
-    };
-    FMassArchetypeHandle Archetype = EntityManager.CreateArchetype(MakeArrayView(Composition));
-
-    TArray<FMassEntityHandle> Spawned;
-    // Publish the add observer only after the companion's persisted identity is bound.
-    const auto Creation = EntityManager.BatchCreateEntities(Archetype, 1, Spawned);
-    if (Spawned.Num() != 1) { return FMassEntityHandle(); }
-    const FMassEntityHandle Entity = Spawned[0];
-
-    FMythicIdentityFragment &Identity = EntityManager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+    // Hydration moves the row. Keep a value for personality generation after the command buffer flush.
+    FMythicIdentityFragment Identity;
     Identity.EntityId = Member.PersistedEntityId;
     Identity.NameSeed = Member.PersistedNameSeed;
     Identity.Faction = Member.OriginalFaction;
@@ -1121,15 +1108,20 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
     LWS->GetRoleCatalog().Assign(Identity, Member.PersistedRoleTag);
     Identity.VisualArchetype = FMythicNPCGenerator::GenerateVisualArchetype(Member.PersistedNameSeed);
 
-    FMythicScheduleFragment &Schedule = EntityManager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity);
-    Schedule.Phase = EMythicSchedulePhase::Idle;
-    Schedule.HomeCell = Member.PersistedSpawnCell;
-    Schedule.WorkCell = Member.PersistedSpawnCell;
-
-    FMythicSignificanceFragment &Sig = EntityManager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
-    Sig.Tier = EMythicSignificanceTier::Tier2_Cognitive;
-    Sig.Score = 1.0f;
-    Sig.bDirty = false;
+    const auto Spawned = MythicPedFactory::CreateEntities(EntityManager, EMythicNpcTemplate::Scheduled, 1,
+        [&](TConstArrayView<FMassEntityHandle> Entities) {
+            EntityManager.GetFragmentDataChecked<FMythicIdentityFragment>(Entities[0]) = Identity;
+            auto &Schedule = EntityManager.GetFragmentDataChecked<FMythicScheduleFragment>(Entities[0]);
+            Schedule.Phase = EMythicSchedulePhase::Idle;
+            Schedule.HomeCell = Member.PersistedSpawnCell;
+            Schedule.WorkCell = Member.PersistedSpawnCell;
+            auto &Sig = EntityManager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entities[0]);
+            Sig.Tier = EMythicSignificanceTier::Tier2_Cognitive;
+            Sig.Score = 1.0f;
+            Sig.bDirty = false;
+        });
+    if (Spawned.IsEmpty()) return {};
+    const FMassEntityHandle Entity = Spawned[0];
 
     TSharedPtr<FMassCommandBuffer> CmdBuffer = MakeShared<FMassCommandBuffer>();
     CmdBuffer->AddTag<FMythicHydratedTag>(Entity);
@@ -1165,9 +1157,6 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
     TSharedPtr<FMassCommandBuffer> SpawnCmd = MakeShared<FMassCommandBuffer>();
     SpawnCmd->AddTag<FMythicActorSpawnRequestTag>(Entity);
     EntityManager.FlushCommands(SpawnCmd);
-    if (auto *Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>()) {
-        Census->SyncEntity(EntityManager, Entity);
-    }
 
     UE_LOG(LogMythParty, Log,
            TEXT("Companion rebuild: re-created entity (%s) at cell (%d,%d), Tier2 + spawn-request tagged."),

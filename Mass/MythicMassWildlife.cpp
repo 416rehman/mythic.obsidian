@@ -23,6 +23,7 @@
 #include "Mass/MythicMassVisualHandoff.h"
 #include "Mass/MythicMassGroundPose.h"
 #include "Mass/MythicMassSignals.h"
+#include "Mass/MythicNpcTemplates.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntitySubsystem.h"
 #include "MassSignalSubsystem.h"
@@ -36,6 +37,7 @@
 #include "MassSimulationSubsystem.h"
 #include "MassUpdateSkinnedMeshProcessor.h"
 #include "MassVisualizationComponent.h"
+#include "Misc/MemStack.h"
 #include "Net/UnrealNetwork.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "Rendering/SkeletalMeshRenderData.h"
@@ -801,6 +803,8 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
     });
     auto& Manager = Mass->GetMutableEntityManager();
     Keep.Reset();
+    FMemMark Mark(FMemStack::Get());
+    TArray<FMythicMassAnimalVisual, TMemStackAllocator<>> Pending;
     int32 RemainingLoads = UMythicPopulationSettings::Get().SpeciesPresentation.MaxProviderRequestsPerRefresh;
     SelectWildlifeCandidates(Sorted.Num(), Policy.Limit, OverflowCandidate,
         [&](int32 Index) { return Visible.Contains(Sorted[Index]->Sample.Instance); }, [&](int32 Index) {
@@ -842,11 +846,21 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
         Visual.IdleLength = Provider->GetSequencePlayLength(0);
         Visual.AlertLength = Provider->GetSequencePlayLength(1);
         Visual.bHasLocomotionBlend = ConfigureGait(*Provider, Visual);
-        FInstancedStruct Fragment = FInstancedStruct::Make(Visual);
-        Visible.Add(Sample.Instance, Manager.CreateEntity(MakeArrayView(&Fragment, 1)));
-        Keep.Add(Sample.Instance);
+        Pending.Add(MoveTemp(Visual));
         return true;
     });
+    const auto Created = MythicPedFactory::CreateEntities(Manager, EMythicNpcTemplate::SingleVisual, Pending.Num(),
+        [&](TConstArrayView<FMassEntityHandle> Entities) {
+            for (int32 Index = 0; Index < Entities.Num(); ++Index) {
+                Manager.GetFragmentDataChecked<FMythicMassAnimalVisual>(Entities[Index]) = MoveTemp(Pending[Index]);
+            }
+        });
+    for (const auto Entity : Created) {
+        if (!Manager.IsEntityValid(Entity)) continue;
+        const auto& Instance = Manager.GetFragmentDataChecked<FMythicMassAnimalVisual>(Entity).Instance;
+        Visible.Add(Instance, Entity);
+        Keep.Add(Instance);
+    }
     Sorted.Reset();
     Candidates.Reset();
     for (auto It = Visible.CreateIterator(); It; ++It) {

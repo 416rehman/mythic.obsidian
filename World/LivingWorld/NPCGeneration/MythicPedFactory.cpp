@@ -5,6 +5,7 @@
 #include "Engine/World.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
+#include "Mass/MythicNpcTemplates.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
@@ -25,16 +26,6 @@ constexpr int32 MaxDebugPedsInWorld = 64;
 constexpr float MinimumDebugPedSpacing = 250.0f;
 constexpr float DebugPedGap = 60.0f;
 
-FMassArchetypeHandle GetPedArchetype(FMassEntityManager &Manager, const UScriptStruct *PedFragment,
-    const UScriptStruct *PedTag, EMythicPedProjection Projection) {
-    const UScriptStruct *Composition[] = {
-        FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(), PedFragment,
-        FMythicSignificanceFragment::StaticStruct(), PedTag,
-        Projection == EMythicPedProjection::Encounter ? FMythicEncounterEntityTag::StaticStruct() : FMythicDebugPedTag::StaticStruct()
-    };
-    return Manager.CreateArchetype(MakeArrayView(Composition, UE_ARRAY_COUNT(Composition) - (Projection == EMythicPedProjection::Population ? 1 : 0)));
-}
-
 bool ResolvePedCell(const UMythicTerritoryGrid &Grid, const FVector &Location, FMythicCellCoord &OutCell) {
     OutCell = Grid.WorldToCell(Location);
     if (!Grid.IsValidCoord(OutCell)) {
@@ -52,40 +43,53 @@ TOptional<uint32> SeedForPed(TOptional<int32> Seed, int32 Index) {
     const uint32 Base = static_cast<uint32>(Seed.GetValue());
     return Index == 0 ? Base : FMythicNPCGenerator::HashStep(HashCombine(Base, static_cast<uint32>(Index)));
 }
+
+template<typename TPed>
+void RetireUnspawned(FMassEntityManager& Manager, TConstArrayView<TPed> Peds) {
+    if (Peds.IsEmpty() || !IsInGameThread()) return;
+    if (auto* Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Manager.GetWorld())) {
+        for (const auto& Ped : Peds) Living->TryRetireEntityIdentity(Ped.Identity.EntityId);
+    }
+}
+}
+
+void FMythicHumanoidPedData::Initialize(FMassEntityManager& Manager, FMassEntityHandle Entity) const {
+    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity) = Identity;
+    Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity) = Schedule;
 }
 
 TArray<FMassEntityHandle> MythicPedFactory::CreateHumanoidEntities(FMassEntityManager& Manager, TConstArrayView<FMythicHumanoidPedData> Peds,
     EMythicPedProjection Projection) {
-    if (Peds.IsEmpty()) return {};
-    const FMassArchetypeHandle Archetype = GetPedArchetype(Manager, FMythicScheduleFragment::StaticStruct(),
-        FMythicNPCTag::StaticStruct(), Projection);
-    TArray<FMassEntityHandle> Entities;
-    const auto Creation = Manager.BatchCreateEntities(Archetype, Peds.Num(), Entities);
-    for (int32 Index = 0; Index < Entities.Num(); ++Index) {
-        Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entities[Index]) = Peds[Index].Identity;
-        Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entities[Index]) = Peds[Index].Schedule;
-    }
-    return Entities;
+    const auto Template = Projection == EMythicPedProjection::Debug ? EMythicNpcTemplate::DebugScheduled
+        : Projection == EMythicPedProjection::Encounter ? EMythicNpcTemplate::EncounterScheduled : EMythicNpcTemplate::Scheduled;
+    auto Created = CreateEntities(Manager, Template, Peds.Num(), [&](TConstArrayView<FMassEntityHandle> Entities) {
+        for (int32 Index = 0; Index < Entities.Num(); ++Index) {
+            Peds[Index].Initialize(Manager, Entities[Index]);
+        }
+    });
+    // Population projects saved residents. They still own their records without a Mass row.
+    if (Created.IsEmpty() && Projection != EMythicPedProjection::Population) RetireUnspawned(Manager, Peds);
+    return Created;
 }
 
 TArray<FMassEntityHandle> MythicPedFactory::CreateCreatureEntities(FMassEntityManager& Manager, TConstArrayView<FMythicCreaturePedData> Peds,
     EMythicPedProjection Projection) {
-    if (Peds.IsEmpty()) return {};
-    const FMassArchetypeHandle Archetype = GetPedArchetype(Manager, FMythicCreatureFragment::StaticStruct(),
-        FMythicCreatureTag::StaticStruct(), Projection);
-    TArray<FMassEntityHandle> Entities;
-    const auto Creation = Manager.BatchCreateEntities(Archetype, Peds.Num(), Entities);
-    for (int32 Index = 0; Index < Entities.Num(); ++Index) {
-        Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entities[Index]) = Peds[Index].Identity;
-        Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Entities[Index]) = Peds[Index].Creature;
-    }
-    return Entities;
+    const auto Template = Projection == EMythicPedProjection::Debug ? EMythicNpcTemplate::DebugEcology
+        : Projection == EMythicPedProjection::Encounter ? EMythicNpcTemplate::EncounterEcology : EMythicNpcTemplate::Ecology;
+    auto Created = CreateEntities(Manager, Template, Peds.Num(), [&](TConstArrayView<FMassEntityHandle> Entities) {
+        for (int32 Index = 0; Index < Entities.Num(); ++Index) {
+            Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entities[Index]) = Peds[Index].Identity;
+            Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Entities[Index]) = Peds[Index].Creature;
+        }
+    });
+    if (Created.IsEmpty()) RetireUnspawned(Manager, Peds);
+    return Created;
 }
 
 bool MythicPedFactory::Resolve(const UMythicLivingWorldSubsystem& Living, const FMythicPedSpawnRequest& Request,
     FMythicCreaturePedData& Out) {
     Out = {};
-    if (Request.Count != 1 || Request.Role.IsValid() || Request.Faction.IsValid() || !Request.Species.IsValid()
+    if (Request.Count != 1 || Request.Role.IsValid() || Request.Faction.IsValid() || Request.SourceFaction.IsValid() || !Request.Species.IsValid()
         || (Request.Purpose != EMythicPedPurpose::Ambient && Request.Purpose != EMythicPedPurpose::Ecology)) return false;
     const auto* Grid = Living.GetTerritoryGrid();
     const auto* Kind = Living.FindCreatureSpecies(Request.Species);
@@ -128,7 +132,8 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
     if (!IsInGameThread() || !World.IsGameWorld() || World.IsNetMode(NM_Client) || World.bIsTearingDown) {
         return Reject(TEXT("Ped requests require the authoritative game world."));
     }
-    if (Request.Purpose != EMythicPedPurpose::Ambient || Request.Count < 1 || Request.Count > MaxPedsPerRequest || Request.Location.ContainsNaN()) {
+    if (Request.Purpose != EMythicPedPurpose::Ambient || Request.SourceFaction.IsValid()
+        || Request.Count < 1 || Request.Count > MaxPedsPerRequest || Request.Location.ContainsNaN()) {
         return Reject(FString::Printf(TEXT("Provide a valid location and a count from 1 to %d."), MaxPedsPerRequest));
     }
     if (Request.Species.IsValid() && (Request.Role.IsValid() || Request.Faction.IsValid())) {
@@ -149,7 +154,7 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
         return Reject(TEXT("The request needs an initialized LivingWorld territory cell."));
     }
     FMassEntityManager &Manager = Mass->GetMutableEntityManager();
-    if (Manager.IsProcessing()) {
+    if (Manager.RequiresDeferredCommands()) {
         return Reject(TEXT("Mass is processing. Submit the request between simulation ticks."));
     }
     FMassEntityQuery DebugPeds(Manager.AsShared());
@@ -219,9 +224,8 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
             if (PrepareSpawn(*LivingWorld, Single, Draw, Ped)) Humanoids.Add(MoveTemp(Ped));
         }
     }
-    CreateHumanoidEntities(Manager, MakeArrayView(Humanoids), EMythicPedProjection::Debug);
-    CreateCreatureEntities(Manager, MakeArrayView(Creatures), EMythicPedProjection::Debug);
-    const int32 Queued = Humanoids.Num() + Creatures.Num();
+    const int32 Queued = CreateHumanoidEntities(Manager, MakeArrayView(Humanoids), EMythicPedProjection::Debug).Num()
+        + CreateCreatureEntities(Manager, MakeArrayView(Creatures), EMythicPedProjection::Debug).Num();
     return {Request.Count, Queued, Queued == Request.Count ? FString{} : FString(TEXT("Some requested anchors or identities were unavailable."))};
 }
 
@@ -336,6 +340,14 @@ bool MythicPedFactory::Resolve(UMythicLivingWorldSubsystem& Living, const FMythi
     const auto& Roles = Living.GetRoleCatalog();
     const auto* Explicit = Roles.Find(Request.Role);
     if (Request.Role.IsValid() && !Explicit) return false;
+    const bool bFromTown = Request.Purpose == EMythicPedPurpose::Group || Request.Purpose == EMythicPedPurpose::Traveler;
+    const bool bFromTerritory = Request.Purpose == EMythicPedPurpose::Patrol || Request.Purpose == EMythicPedPurpose::Passerby;
+    if (bFromTown || bFromTerritory) {
+        if (!Explicit || Request.Faction.IsValid() || !Request.SourceFaction.IsValid()
+            || Request.SettlementEconomy.IsSet() != bFromTown) return false;
+    } else if (Request.SourceFaction.IsValid()) {
+        return false;
+    }
     const bool bAmbient = Request.Purpose == EMythicPedPurpose::Ambient;
     FMythicSettlementData Settlement;
     const bool bInTown = Request.SettlementEconomy.IsSet() || (bAmbient && Living.CopySettlementAtCell(Request.Cell, Settlement));
@@ -347,11 +359,14 @@ bool MythicPedFactory::Resolve(UMythicLivingWorldSubsystem& Living, const FMythi
     const UMythicFactionDatabase::FReadScope Published(*Factions);
     const auto Wanted = bHostile ? Roles.EnemyFaction : Request.Faction;
     if (bHostile && Request.Faction.IsValid() && Request.Faction != Wanted) return false;
-    Out.Faction = Wanted.IsValid() ? Factions->FindFactionId(Wanted)
-        : bInTown ? Settlement.GoverningFaction : Grid->GetDominantFaction(Request.Cell);
+    if (Request.SourceFaction.IsValid()) Out.Faction = Request.SourceFaction;
+    else if (Wanted.IsValid()) Out.Faction = Factions->FindFactionId(Wanted);
+    else Out.Faction = bInTown ? Settlement.GoverningFaction : Grid->GetDominantFaction(Request.Cell);
     const auto* Source = Published.Find(Out.Faction);
-    if ((Wanted.IsValid() && (!Source || Source->FactionTag != Wanted)) || (Source && !Source->bAlive)
-        || (!Source && !bAmbient)) return false;
+    if (!Source) {
+        if (!bAmbient || Wanted.IsValid()) return false;
+    } else if (!Source->bAlive || (Wanted.IsValid() && Source->FactionTag != Wanted)
+        || (Request.SourceFaction.IsValid() && Source->Status != EMythicFactionStatus::Active)) return false;
 
     Out.Purpose = Request.Purpose;
     Out.Cell = Request.Cell;
@@ -370,6 +385,7 @@ bool MythicPedFactory::Resolve(UMythicLivingWorldSubsystem& Living, const FMythi
     if (!Out.Build(Roles, Context, Anchor, Request.Role)) return false;
     Out.RequestedRole = Request.Role;
     Out.RequestedFaction = Request.Faction;
+    Out.RequestedSourceFaction = Request.SourceFaction;
     Out.SettlementEconomy = Request.SettlementEconomy;
     Out.Owner = &Roles;
     return true;
@@ -381,6 +397,7 @@ bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
     auto* Registry = Living.GetPersistentNPCRegistry();
     if (!Registry || !Living.IsSystemActive() || Batch.Owner != &Living.GetRoleCatalog() || Batch.Candidates.IsEmpty()
         || Request.Purpose != Batch.Purpose || Request.Role != Batch.RequestedRole || Request.Faction != Batch.RequestedFaction
+        || Request.SourceFaction != Batch.RequestedSourceFaction
         || Request.SettlementEconomy != Batch.SettlementEconomy || Request.Count != 1
         || Request.Cell != Batch.Cell || Request.Species.IsValid() || Request.Location.ContainsNaN()) return false;
 
@@ -398,6 +415,22 @@ bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
     case EMythicPedPurpose::Encounter:
     case EMythicPedPurpose::Ambush:
         Provenance = EMythicEntityIdentityProvenance::Encounter;
+        break;
+    case EMythicPedPurpose::Group:
+        Provenance = EMythicEntityIdentityProvenance::DynamicGroup;
+        Out.Schedule.Phase = EMythicSchedulePhase::Social;
+        break;
+    case EMythicPedPurpose::Patrol:
+        Provenance = EMythicEntityIdentityProvenance::TerritoryPatrol;
+        Out.Schedule.Phase = EMythicSchedulePhase::Idle;
+        break;
+    case EMythicPedPurpose::Passerby:
+        Provenance = EMythicEntityIdentityProvenance::TerritoryTraveler;
+        Out.Schedule.Phase = EMythicSchedulePhase::Travel;
+        break;
+    case EMythicPedPurpose::Traveler:
+        Provenance = EMythicEntityIdentityProvenance::RouteTraveler;
+        Out.Schedule.Phase = EMythicSchedulePhase::Work;
         break;
     default:
         return false;

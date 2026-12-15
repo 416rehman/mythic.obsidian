@@ -1,6 +1,7 @@
 
 #include "Mass/Processors/TerritoryPatrolSpawnerProcessor.h"
 #include "Replication/MythicMassViewers.h"
+#include "Mass/MythicNpcTemplates.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
 #include "MassEntitySubsystem.h"
@@ -8,7 +9,6 @@
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -19,8 +19,7 @@
 #include "World/LivingWorld/Territory/MythicBiome.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
-#include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 
@@ -69,11 +68,6 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
     }
     const UMythicFactionDatabase::FReadScope Factions(*FactionDB);
 
-    UMythicPersistentNPCRegistry *PersistentRegistry = LWS->GetPersistentNPCRegistry();
-    if (!PersistentRegistry) {
-        return;
-    }
-
     const auto PlayerCells = FMythicMassViewers::Read(*World).Cells(*Grid);
     if (PlayerCells.IsEmpty()) {
         return;
@@ -87,14 +81,11 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
     const float SpawnRadiusSq = FMath::Square(SpawnRadius);
     const int32 SpawnRadiusCells = FMath::CeilToInt(SpawnRadius);
     int32 SpawnBudget = Patrol.MaxPatrolSpawnsPerTick;
+    if (SpawnBudget <= 0) return;
 
-    struct FMythicTerritorySpawnData {
-        FMythicIdentityFragment Identity;
-        FMythicScheduleFragment Schedule;
-        FMythicSignificanceFragment Significance;
-    };
-    TArray<FMythicTerritorySpawnData> SoldierSpawnData;
-    TArray<FMythicTerritorySpawnData> TravelerSpawnData;
+    MythicPedFactory::FRoleBatch Draw;
+    TArray<FMythicHumanoidPedData> SoldierSpawnData;
+    TArray<FMythicHumanoidPedData> TravelerSpawnData;
     SoldierSpawnData.Reserve(SpawnBudget);
 
     TSet<FMythicCellCoord> ConsideredCells;
@@ -147,118 +138,61 @@ void UMythicTerritoryPatrolSpawnerProcessor::Execute(FMassEntityManager &EntityM
                     SoldierTarget, Grid->IsContestedBorder(CandidateCell), Patrol.ContestedBorderSoldierMultiplier,
                     Patrol.MaxSoldiersPerControlledCell, Pop.Spawner.MaxEntitiesPerCell);
 
-                const int32 CurrentCount = Census ? Census->GetNpcCountAtCell(CandidateCell) : 0;
-                const int32 SoldierDeficit = SoldierTarget - CurrentCount;
-                const int32 SoldiersToSpawn = (SoldierDeficit > 0) ? FMath::Min(SoldierDeficit, SpawnBudget) : 0;
+                int32 CellCount = Census ? Census->GetNpcCountAtCell(CandidateCell) : 0;
+                const auto Prepare = [&](EMythicPedPurpose Purpose, FGameplayTag Role, int32 Count,
+                                         TArray<FMythicHumanoidPedData> &Rows) {
+                    if (Count <= 0) return;
+                    FMythicPedSpawnRequest Request;
+                    Request.Purpose = Purpose;
+                    Request.SourceFaction = TC.DominantFaction;
+                    Request.Cell = CandidateCell;
+                    Request.Role = Role;
+                    if (!MythicPedFactory::Resolve(*LWS, Request, Draw)) return;
 
-                for (int32 SpawnIdx = 0; SpawnIdx < SoldiersToSpawn; ++SpawnIdx) {
-                    FMythicTerritorySpawnData Data;
-                    Data.Identity.Faction = TC.DominantFaction;
-                    Data.Identity.Cell = CandidateCell;
-
-                    if (!FMythicNPCGenerator::CreateGeneratedIdentity(*PersistentRegistry,
-                            EMythicEntityIdentityProvenance::TerritoryPatrol, Data.Identity, FactionData.Population > 50)) {
-                        continue;
+                    for (int32 Index = 0; Index < Count; ++Index) {
+                        FMythicHumanoidPedData Ped;
+                        if (!MythicPedFactory::PrepareSpawn(*LWS, Request, Draw, Ped)) break;
+                        Rows.Add(MoveTemp(Ped));
+                        ++CellCount;
+                        --SpawnBudget;
                     }
+                };
 
-                    LWS->GetRoleCatalog().Assign(Data.Identity, Patrol.SoldierRoleTag.IsValid() ? Patrol.SoldierRoleTag : TAG_NPC_ROLE_SOLDIER);
-
-                    Data.Schedule.Phase = EMythicSchedulePhase::Idle;
-                    Data.Schedule.HomeCell = CandidateCell;
-                    Data.Schedule.WorkCell = CandidateCell;
-
-                    Data.Significance.Tier = EMythicSignificanceTier::Tier0_Ambient;
-
-                    SoldierSpawnData.Add(MoveTemp(Data));
+                Prepare(EMythicPedPurpose::Patrol, Patrol.SoldierRoleTag,
+                        FMath::Min(SoldierTarget - CellCount, SpawnBudget), SoldierSpawnData);
+                if (SpawnBudget > 0 && CellCount < Pop.Spawner.MaxEntitiesPerCell
+                    && IsTravelerCell(TC.DominantFaction.Index, CandidateCell, Patrol.TravelerSpawnChancePerCell)) {
+                    Prepare(EMythicPedPurpose::Passerby, Patrol.TravelerRoleTag, 1, TravelerSpawnData);
                 }
-
-                int32 CellSpawned = SoldiersToSpawn;
-
-                if (CellSpawned < SpawnBudget) {
-                    const int32 PostTraveler = CurrentCount + CellSpawned;
-                    if (IsTravelerCell(TC.DominantFaction.Index, CandidateCell, Patrol.TravelerSpawnChancePerCell) &&
-                        PostTraveler < Pop.Spawner.MaxEntitiesPerCell) {
-                        FMythicTerritorySpawnData Data;
-                        Data.Identity.Faction = TC.DominantFaction;
-                        Data.Identity.Cell = CandidateCell;
-
-                        if (!FMythicNPCGenerator::CreateGeneratedIdentity(*PersistentRegistry,
-                                EMythicEntityIdentityProvenance::TerritoryTraveler, Data.Identity, FactionData.Population > 50)) {
-                            continue;
-                        }
-                        LWS->GetRoleCatalog().Assign(Data.Identity, Patrol.TravelerRoleTag.IsValid() ? Patrol.TravelerRoleTag : TAG_NPC_ROLE_TRAVELER);
-
-                        Data.Schedule.Phase = EMythicSchedulePhase::Travel;
-                        Data.Schedule.HomeCell = CandidateCell;
-                        Data.Schedule.WorkCell = CandidateCell;
-
-                        Data.Significance.Tier = EMythicSignificanceTier::Tier0_Ambient;
-
-                        TravelerSpawnData.Add(MoveTemp(Data));
-                        ++CellSpawned;
-                    }
-                }
-
-                SpawnBudget -= CellSpawned;
             }
         }
     }
 
-    if (SoldierSpawnData.Num() > 0) {
-        Context.Defer().PushCommand<FMassDeferredCreateCommand>(
-            [SoldierSpawnData](FMassEntityManager &Manager) {
+    if (SoldierSpawnData.IsEmpty() && TravelerSpawnData.IsEmpty()) {
+        return;
+    }
+    Context.Defer().PushCommand<FMassDeferredCreateCommand>(
+        [Soldiers = MoveTemp(SoldierSpawnData), Passersby = MoveTemp(TravelerSpawnData), LWS](FMassEntityManager &Manager) {
+            const auto Spawn = [&Manager, LWS](EMythicNpcTemplate Template, TConstArrayView<FMythicHumanoidPedData> Rows) {
+                const auto Spawned = MythicPedFactory::CreateEntities(Manager, Template, Rows.Num(),
+                    [&](TConstArrayView<FMassEntityHandle> Entities) {
+                        for (int32 Index = 0; Index < Entities.Num(); ++Index) {
+                            Rows[Index].Initialize(Manager, Entities[Index]);
+                        }
+                    });
+                if (Spawned.IsEmpty()) {
+                    for (const auto &Ped : Rows) LWS->TryRetireEntityIdentity(Ped.Identity.EntityId);
+                }
+            };
+            if (!Soldiers.IsEmpty()) {
                 TRACE_CPUPROFILER_EVENT_SCOPE(MythicTerritoryPatrolSpawner_DeferredSoldiers);
-
-                const UScriptStruct *Composition[] = {
-                    FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
-                    FMythicScheduleFragment::StaticStruct(),
-                    FMythicSignificanceFragment::StaticStruct(),
-                    FMythicNPCTag::StaticStruct(),
-                    FMythicSoldierTag::StaticStruct()
-                };
-                FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
-
-                TArray<FMassEntityHandle> Spawned;
-                {
-                    const auto Creation = Manager.BatchCreateEntities(Archetype, SoldierSpawnData.Num(), Spawned);
-                    for (int32 i = 0; i < SoldierSpawnData.Num(); ++i) {
-                        const FMythicTerritorySpawnData &D = SoldierSpawnData[i];
-                        const FMassEntityHandle E = Spawned[i];
-                        Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E) = D.Identity;
-                        Manager.GetFragmentDataChecked<FMythicScheduleFragment>(E) = D.Schedule;
-                        Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E) = D.Significance;
-                    }
-                }
-            });
-    }
-
-    if (TravelerSpawnData.Num() > 0) {
-        Context.Defer().PushCommand<FMassDeferredCreateCommand>(
-            [TravelerSpawnData](FMassEntityManager &Manager) {
+                Spawn(EMythicNpcTemplate::Patrol, Soldiers);
+            }
+            if (!Passersby.IsEmpty()) {
                 TRACE_CPUPROFILER_EVENT_SCOPE(MythicTerritoryPatrolSpawner_DeferredTravelers);
-
-                const UScriptStruct *Composition[] = {
-                    FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
-                    FMythicScheduleFragment::StaticStruct(),
-                    FMythicSignificanceFragment::StaticStruct(),
-                    FMythicNPCTag::StaticStruct(),
-                    FMythicTravelerTag::StaticStruct()
-                };
-                FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
-
-                TArray<FMassEntityHandle> Spawned;
-                {
-                    const auto Creation = Manager.BatchCreateEntities(Archetype, TravelerSpawnData.Num(), Spawned);
-                    for (int32 i = 0; i < TravelerSpawnData.Num(); ++i) {
-                        const FMythicTerritorySpawnData &D = TravelerSpawnData[i];
-                        const FMassEntityHandle E = Spawned[i];
-                        Manager.GetFragmentDataChecked<FMythicIdentityFragment>(E) = D.Identity;
-                        Manager.GetFragmentDataChecked<FMythicScheduleFragment>(E) = D.Schedule;
-                        Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(E) = D.Significance;
-                    }
-                }
-            });
-    }
+                Spawn(EMythicNpcTemplate::Passerby, Passersby);
+            }
+        });
 }
 
 int32 UMythicTerritoryPatrolSpawnerProcessor::ComputeTerritoryPatrolDensity(
