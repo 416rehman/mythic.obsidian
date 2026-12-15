@@ -6,13 +6,24 @@
 #include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/MythicMassHumanoids.h"
 #include "Mass/MythicMassWildlife.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCharacterTrajectoryFragments.h"
+#include "MassCommonFragments.h"
 #include "MassEntityConfigAsset.h"
+#include "MassEntityUtils.h"
+#include "MassLODFragments.h"
 #include "MassMovementFragments.h"
+#include "MassNavigationFragments.h"
 #include "MassSpawnerSubsystem.h"
 #include "MassSpringMovementFragments.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 namespace {
 using EPurpose = EMythicNpcTemplate;
@@ -48,7 +59,15 @@ bool SupportsPurpose(const FMassArchetypeCompositionDescriptor& Row, EPurpose Pu
 
 bool MythicPedFactory::PrepareTemplates(UWorld& World) {
     if (!World.GetSubsystem<UMassSpawnerSubsystem>()) return false;
-    const auto& Templates = UMythicPopulationSettings::Get().NpcTemplates;
+    const auto& Settings = UMythicPopulationSettings::Get();
+    if (World.GetNetMode() != NM_Client) {
+        const auto* Template = Settings.Agents.Template.LoadSynchronous();
+        if (!Settings.Agents.IsValid() || !Template || !SupportsAgents(Template->GetOrCreateEntityTemplate(World))) {
+            UE_LOG(LogMass, Error, TEXT("Invalid NPC agent settings or composition in Mythic Population"));
+            return false;
+        }
+    }
+    const auto& Templates = Settings.NpcTemplates;
     TSet<FGuid> Seen;
     for (uint8 Index = 0; Index < static_cast<uint8>(EPurpose::Count); ++Index) {
         const auto Purpose = static_cast<EPurpose>(Index);
@@ -89,4 +108,112 @@ FMassEntityHandle MythicPedFactory::CreateBodyLink(FMassEntityManager& Manager, 
         Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Batch[0]) = Identity;
     });
     return Entities.IsEmpty() ? FMassEntityHandle{} : Entities[0];
+}
+
+namespace {
+void SetAgentComposition(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandle> Entities,
+    const FMassEntityTemplate& Definition, bool bActive) {
+    const auto& Movement = Definition.GetCompositionDescriptor().GetElementsBitSet();
+    FMassElementBitSet Remove;
+    if (!bActive) {
+        Remove = Movement;
+        Remove.Add<FMassHighLODTag>();
+        Remove.Add<FMassMediumLODTag>();
+        Remove.Add<FMassLowLODTag>();
+        Remove.Add<FMassInNavigationObstacleGridTag>();
+    }
+    const FMassElementBitSet Empty;
+    const auto& Add = bActive ? Movement : Empty;
+    TArray<FMassArchetypeEntityCollection> Collections;
+    UE::Mass::Utils::CreateEntityCollections(Manager, Entities, FMassArchetypeEntityCollection::NoDuplicates, Collections);
+    for (const auto& Collection : Collections) {
+        // UE 5.9's batch move copies the old chunk layout on a cache miss. Variable tick needs the destination layout.
+        const auto Current = Manager.GetArchetypeComposition(Collection.GetArchetype());
+        Manager.CreateArchetype(Current.GetElementsBitSet() + Add - Remove);
+    }
+    if (bActive) Manager.BatchChangeCompositionForEntities(Collections, Add, Remove, Definition.GetSharedFragmentValues());
+    else Manager.BatchChangeCompositionForEntities(Collections, Add, Remove);
+}
+}
+
+namespace MythicPedFactory {
+void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, TConstArrayView<FAgentSite> Sites) {
+    UWorld* World = Manager.GetWorld();
+    const auto& Settings = UMythicPopulationSettings::Get();
+    const auto* Template = Settings.Agents.Template.Get();
+    const auto* Grid = Living.GetTerritoryGrid();
+    if (!Template || !Grid || !World || World->GetNetMode() == NM_Client || Sites.IsEmpty()) return;
+    const auto& Definition = Template->GetOrCreateEntityTemplate(*World);
+
+    TArray<FMassEntityHandle> Entities;
+    Entities.Reserve(Sites.Num());
+    for (const auto& Site : Sites) {
+        if (Manager.IsEntityActive(Site.Entity) && !Manager.DoesEntityHaveElement<FMythicDeadTag>(Site.Entity)
+            && Manager.DoesEntityHaveElement<FMythicSignificanceFragment>(Site.Entity)
+            && !Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Site.Entity)) {
+            Entities.Add(Site.Entity);
+        }
+    }
+    if (Entities.IsEmpty()) return;
+
+    SetAgentComposition(Manager, Entities, Definition, true);
+
+    const double Now = UMythicClockSubsystem::Now(*World);
+    const auto& Schedule = UMythicDecisionSettings::Get().Schedule;
+    FMassMovementParameters Walk;
+    Walk.DefaultDesiredSpeed = Schedule.ResidentWalkSpeed;
+    Walk.DefaultDesiredSpeedVariance = Schedule.ResidentWalkSpeedVariance;
+    int32 Next = 0;
+    for (const auto& Site : Sites) {
+        if (!Entities.IsValidIndex(Next) || Site.Entity != Entities[Next]) continue;
+        const auto Entity = Entities[Next++];
+        Manager.SetEntityFragmentValues(Entity, Definition.GetInitialFragmentValues());
+        const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity);
+        auto& Animation = Manager.GetFragmentDataChecked<FMythicNpcAnimationFragment>(Entity);
+        auto& Target = Manager.GetFragmentDataChecked<FMassMoveTargetFragment>(Entity);
+        auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
+        FMythicPlacementParams Placement;
+        const auto* Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
+        MythicPlacement::SetCapsuleDimensions(Creature ? Living.FindCreatureEmbodimentClass(Creature->SpeciesId) : Living.GetRoleBodyClass(), Placement);
+        Shape.Radius = Placement.CapsuleRadius;
+        Shape.CenterHeightOffset = Shape.HalfHeight = Placement.CapsuleHalfHeight;
+        Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius = Shape.Radius;
+        Manager.GetFragmentDataChecked<FAgentHeightFragment>(Entity).Height = Shape.HalfHeight * 2.f;
+        Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform().SetLocation(Site.Position);
+        Target.Center = Site.Position;
+        Target.Forward = FVector::ForwardVector;
+        Target.SlackRadius = Shape.Radius;
+        Target.CreateNewAction(EMassMovementAction::Stand, *World);
+        Agent.Anchor = Site.Position;
+        Agent.RoamRadius = Settings.Agents.RoamCells * Grid->GetCellSize();
+        Agent.Speed = Walk.GenerateDesiredSpeed({}, Identity.GetNameSeed());
+        if (Creature) {
+            if (const auto* Presentation = Living.FindCreaturePresentation(Creature->SpeciesId)) Agent.Speed = Presentation->WalkSpeed;
+            if (Creature->IsDomestic()) Agent.RoamRadius = FMath::Min(Agent.RoamRadius, Creature->LivestockRadius);
+        } else if (Manager.DoesEntityHaveElement<FMythicTravelerTag>(Entity)) {
+            Agent.Speed = Settings.Traveler.TravelerSpeedCmPerSec;
+        }
+        Animation.LocomotionSet = Identity.GetKindTag();
+        Animation.Seed = Identity.GetNameSeed();
+        Animation.StartedAt = Now;
+    }
+}
+
+void ReleaseAgents(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandle> Entities) {
+    const auto* Template = UMythicPopulationSettings::Get().Agents.Template.Get();
+    if (Entities.IsEmpty() || !Template) return;
+    TArray<FMassEntityHandle> Active;
+    Active.Reserve(Entities.Num());
+    for (const auto Entity : Entities) {
+        if (!Manager.IsEntityActive(Entity) || !Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity)) continue;
+        Active.Add(Entity);
+        const auto* Kind = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
+        if (Kind && Kind->IsDomestic()) continue;
+        auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        Identity.SpawnOverridePos = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
+        Identity.bHasSpawnOverride = true;
+    }
+    if (!Active.IsEmpty()) SetAgentComposition(Manager, Active, Template->GetOrCreateEntityTemplate(*Manager.GetWorld()), false);
+}
 }

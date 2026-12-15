@@ -8,6 +8,7 @@
 #include "MythicCombatContactProxySubsystem.generated.h"
 
 class AActor;
+class APawn;
 class UMassEntitySubsystem;
 class UMassNavigationSubsystem;
 class UMythicActionEventSubsystem;
@@ -67,6 +68,7 @@ public:
     bool GetProxyTransform(FMassEntityHandle Entity, FTransform &OutTransform) const;
     bool ResolveEntityFromHit(const FHitResult &Hit, FMassEntityHandle &OutMassEntity, FMythicEntityId &OutEntityId) const;
 
+    void BindNpcMovement(APawn& Body) const;
     void SyncCandidates(TConstArrayView<FMythicContactProxyCandidate> Candidates, const FMythicContactProxySettings &Settings);
     void ResolveWorldSubsystems(FMythicCombatWorldServices &OutServices);
 

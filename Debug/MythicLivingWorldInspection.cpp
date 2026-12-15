@@ -26,6 +26,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntityView.h"
+#include "Mass/EntityFragments.h"
 #include "MassExecutionContext.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
 #include "World/Death/MythicCorpse.h"
@@ -549,8 +550,8 @@ TArray<FMythicDebugEntity> MythicLivingWorldInspection::FindNearby(const FVector
         return {};
     }
     TMythicDebugPopulationSample<FMythicDebugEntity> Nearby(BrowseLimit);
-    // Empty deleter: the query only borrows the world's manager for this search.
-    FMassEntityQuery Query(TSharedPtr<FMassEntityManager>(&Mass, [](FMassEntityManager*) {}));
+    FMassEntityQuery Query(Mass.AsShared());
+    Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Query.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     Query.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
     Query.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
@@ -558,6 +559,7 @@ TArray<FMythicDebugEntity> MythicLivingWorldInspection::FindNearby(const FVector
     Query.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::Any);
     FMassExecutionContext Context(Mass);
     Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+        const auto Positions = Chunk.GetFragmentView<FTransformFragment>();
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
         const auto Significance = Chunk.GetFragmentView<FMythicSignificanceFragment>();
         const auto Creatures = Chunk.GetFragmentView<FMythicCreatureFragment>();
@@ -570,7 +572,8 @@ TArray<FMythicDebugEntity> MythicLivingWorldInspection::FindNearby(const FVector
             }
             const FMassEntityHandle Handle = Chunk.GetEntity(Index);
             AActor* Actor = LW.FindEmbodiedActor(Handle);
-            const FVector Position = Actor ? Actor->GetActorLocation() : GetSimulatedPosition(Identity, *Grid);
+            const FVector Position = Actor ? Actor->GetActorLocation() : GetSimulatedPosition(Identity, *Grid,
+                Positions.IsEmpty() ? nullptr : &Positions[Index]);
             const double Distance = FVector::DistSquared2D(Origin, Position);
             const bool bActiveBody = Actor && !Actor->IsHidden() && Actor->GetActorEnableCollision();
             if (!Filter.Matches(bCreature, Significance[Index].Tier, Distance, bActiveBody)) {
@@ -586,11 +589,13 @@ TArray<FMythicDebugEntity> MythicLivingWorldInspection::FindNearby(const FVector
 }
 
 FVector MythicLivingWorldInspection::GetSimulatedPosition(const FMythicIdentityFragment& Identity,
-    const UMythicTerritoryGrid& Grid, bool* bUsedAnchor) {
-    const bool bAnchorInCurrentCell = Identity.bHasSpawnOverride && Grid.WorldToCell(Identity.SpawnOverridePos) == Identity.Cell;
-    if (bUsedAnchor) {
-        *bUsedAnchor = bAnchorInCurrentCell;
+    const UMythicTerritoryGrid& Grid, const FTransformFragment* Agent, bool* bExact) {
+    if (Agent) {
+        if (bExact) *bExact = true;
+        return Agent->GetTransform().GetLocation();
     }
+    const bool bAnchorInCurrentCell = Identity.bHasSpawnOverride && Grid.WorldToCell(Identity.SpawnOverridePos) == Identity.Cell;
+    if (bExact) *bExact = bAnchorInCurrentCell;
     return bAnchorInCurrentCell ? Identity.SpawnOverridePos : Grid.CellToWorld(Identity.Cell);
 }
 

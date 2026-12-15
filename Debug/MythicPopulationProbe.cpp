@@ -34,6 +34,11 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
+#include "Debug/MythicDebugPopulation.h"
+#include "Player/MythicCharacter.h"
+#include "Replication/MythicMassViewers.h"
+#include "Settings/MythicIdentitySettings.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
@@ -293,6 +298,11 @@ bool MoveViewer(APlayerController& PC, const FVector& Anchor, const FVector& Off
 struct FProbe final : IWorldPartitionStreamingSourceProvider {
     FString File;
     FString PendingCensus;
+    TMap<FMassEntityHandle, FVector> LastPositions;
+    int32 AddedAgents = 0;
+    int32 RequestedAgents = 0;
+    int32 RequiredViewers = 0;
+    uint32 ProbeSeed = 0;
     bool bCatalogSampled = false;
     FString FocusInstance;
     double BothJoined = -1;
@@ -618,6 +628,109 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         Out.SetNumberField(TEXT("phase"), DesiredPhase);
     }
 
+    void WriteSample(const FObject& Out) {
+        FString Line;
+        const auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Line);
+        FJsonSerializer::Serialize(Out, Writer);
+        Line += LINE_TERMINATOR;
+        PendingCensus += Line;
+        FlushCensus();
+        if (!PendingCensus.IsEmpty()) {
+            UE_LOG(LogTemp, Warning, TEXT("Population QA will retry writing %s"), *File);
+            if (PendingCensus.Len() > 4 * 1024 * 1024) PendingCensus = MoveTemp(Line);
+        }
+    }
+
+    bool PlaceObservers(const FMythicMassViewers& Viewers) {
+        TArray<APlayerController*, TInlineAllocator<4>> Players;
+        double Diameter = 0.;
+        for (const auto& Viewer : Viewers.All()) {
+            if (!Viewer.bTracksBody) continue;
+            auto* PC = Viewer.Controller.Get();
+            const auto* Player = Cast<AMythicCharacter>(Viewer.Pawn.Get());
+            FVector Pending;
+            if (!Player || !PC || Viewer.bLoading || Player->GetPendingSpawnGroundingAnchor(Pending)) return false;
+            Players.Add(PC);
+            Diameter = FMath::Max(Diameter, 2. * Player->GetCapsuleComponent()->GetScaledCapsuleRadius());
+        }
+        if (!FixedAnchor.IsSet()) return true;
+        for (int32 Index = 0; Index < Players.Num(); ++Index) {
+            const double Angle = UE_TWO_PI * Index / Players.Num();
+            const FVector Offset = FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.) * (Players.Num() * Diameter);
+            FJsonObject Evidence;
+            if (!MoveViewer(*Players[Index], FixedAnchor.GetValue(), Offset, Evidence)) return false;
+        }
+        return true;
+    }
+
+    void SampleAgents(UWorld& World) {
+        const auto& Viewers = FMythicMassViewers::Read(World);
+        auto* Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+        auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
+        auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(&World);
+        const auto* Grid = Living && Living->IsSystemActive() ? Living->GetTerritoryGrid() : nullptr;
+        if (!Viewers.NumPlayers() || Viewers.NumPlayers() < RequiredViewers || !Mass || !Grid || !Nav) return;
+
+        const double Now = FPlatformTime::Seconds();
+        if (BothJoined < 0.) {
+            if (!PlaceObservers(Viewers)) return;
+            BothJoined = Now;
+        }
+        if (Now - BothJoined < Warmup) return;
+
+        auto& Manager = Mass->GetMutableEntityManager();
+        const auto& Policy = UMythicPopulationSettings::Get();
+        const auto& Placement = UMythicIdentitySettings::Get();
+        const auto Counts = FMythicPopulationSample::Read(Manager, &LastPositions);
+        const int32 Needed = RequestedAgents - Counts.ActiveWithoutBody;
+        if (Needed > 0) {
+            TArray<FMythicHumanoidPedData> Batch;
+            const int32 Count = FMath::Min(Policy.Spawner.MaxSpawnsPerTick, Needed);
+            Batch.Reserve(Count);
+            for (int32 i = 0; i < Count; ++i) {
+                const auto& Viewer = Viewers.All()[ProbeSeed % Viewers.All().Num()];
+                ++ProbeSeed;
+                if (!Viewer.bTracksBody || Viewer.bLoading) continue;
+                const FVector Point = Viewer.Location + MythicPlacement::ScatterOffset(ProbeSeed, Policy.MaxDistance);
+                FNavLocation Floor;
+                if (!Nav->ProjectPointToNavigation(Point, Floor, Placement.NavProjectionExtent)) continue;
+                FMythicPedSpawnRequest Request;
+                Request.Cell = Grid->WorldToCell(Floor.Location);
+                Request.Location = Floor.Location;
+                Request.Seed = ProbeSeed;
+                MythicPedFactory::FRoleBatch Options;
+                FMythicHumanoidPedData Ped;
+                if (MythicPedFactory::Resolve(*Living, Request, Options)
+                    && MythicPedFactory::PrepareSpawn(*Living, Request, Options, Ped)) Batch.Add(MoveTemp(Ped));
+            }
+            AddedAgents += MythicPedFactory::CreateHumanoidEntities(Manager, Batch).Num();
+        }
+        FObject Out = MakeShared<FJsonObject>();
+        Out->SetNumberField(TEXT("time"), Now);
+        Out->SetNumberField(TEXT("workers"), FTaskGraphInterface::Get().GetNumWorkerThreads());
+        Out->SetNumberField(TEXT("players"), Viewers.NumPlayers());
+        Out->SetNumberField(TEXT("records"), Counts.Records);
+        Out->SetNumberField(TEXT("added"), AddedAgents);
+        Out->SetNumberField(TEXT("agents"), Counts.Agents);
+        if (FixedAnchor.IsSet()) {
+            VectorField(*Out, TEXT("anchor"), FixedAnchor.GetValue());
+            double Furthest = 0.;
+            for (const auto& Viewer : Viewers.All()) {
+                if (Viewer.bTracksBody) Furthest = FMath::Max(Furthest, FVector::Dist2D(Viewer.Location, FixedAnchor.GetValue()));
+            }
+            Out->SetNumberField(TEXT("max_viewer_distance_m"), Furthest / 100.);
+        }
+        Out->SetNumberField(TEXT("active_without_body"), Counts.ActiveWithoutBody);
+        Out->SetNumberField(TEXT("moving_without_body"), Counts.MovingWithoutBody);
+        Out->SetNumberField(TEXT("distance_m"), Counts.DistanceMeters);
+        Out->SetNumberField(TEXT("bodies"), Counts.Bodies);
+        Out->SetNumberField(TEXT("obstacles"), Counts.Obstacles);
+        Out->SetNumberField(TEXT("pending"), Counts.Pending);
+        Out->SetNumberField(TEXT("queued"), Counts.Queued);
+        Out->SetNumberField(TEXT("resting"), Counts.Resting);
+        WriteSample(Out);
+    }
+
     bool Sample(float) {
         const double WallTime = FPlatformTime::Seconds();
         const bool bCensus = WallTime >= NextCensus;
@@ -649,6 +762,10 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         const ENetMode Mode = World->GetNetMode();
         const bool bServer = Mode == NM_DedicatedServer || Mode == NM_ListenServer;
         const auto* Clock = World->GetSubsystem<UMythicClockSubsystem>();
+        if (RequestedAgents > 0 && bServer) {
+            if (bCensus) SampleAgents(*World);
+            return true;
+        }
         const double SampleServerTime = World->GetGameState()->GetServerWorldTimeSeconds();
         const double SampleClock = Clock ? Clock->GetWorldTime() : 0.0;
         if (Clock) {
@@ -860,16 +977,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         if (!bServer) {
             Out->SetArrayField(TEXT("authority_subsystem_leaks"), AuthorityLeaks);
         }
-        FString Line;
-        const auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Line);
-        FJsonSerializer::Serialize(Out, Writer);
-        Line += LINE_TERMINATOR;
-        PendingCensus += Line;
-        FlushCensus();
-        if (!PendingCensus.IsEmpty()) {
-            UE_LOG(LogTemp, Warning, TEXT("Population QA will retry writing %s"), *File);
-            if (PendingCensus.Len() > 4 * 1024 * 1024) PendingCensus = MoveTemp(Line);
-        }
+        WriteSample(Out);
         return true;
     }
 };
@@ -935,6 +1043,8 @@ static FDelayedAutoRegisterHelper RegisterProbe(EDelayedRegisterRunPhase::EndOfE
     }
     TSharedRef<FProbe> Probe = MakeShared<FProbe>();
     Probe->File = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("PopulationQA.jsonl"));
+    FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAAgents="), Probe->RequestedAgents);
+    FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAViewers="), Probe->RequiredViewers);
     FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAOutput="), Probe->File);
     FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAPhase="), Probe->Interval);
     FParse::Value(FCommandLine::Get(), TEXT("MythicPopulationQAWarmup="), Probe->Warmup);

@@ -51,6 +51,7 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicCombatContactProxySubsystem.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
@@ -442,6 +443,9 @@ void UMythicLivingWorldSubsystem::RegisterEmbodiedActor(FMassEntityHandle Entity
         }
     }
     if (Actor) {
+        if (const auto* Contacts = UWorld::GetSubsystem<UMythicCombatContactProxySubsystem>(Actor->GetWorld())) {
+            Contacts->BindNpcMovement(*Actor);
+        }
         UE_VLOG_LOCATION(Actor, LogMythLivingWorld, Log, Actor->GetActorLocation(), 45.f,
                          FColor::Green, TEXT("Embodied Mass entity %s"), *Entity.DebugGetDescription());
     }

@@ -12,6 +12,7 @@
 #include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassSignals.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "MassEntitySubsystem.h"
@@ -29,6 +30,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
@@ -156,10 +158,17 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
     Manager.AddTagToEntity(Entity, FMythicActorSpawnRequestTag::StaticStruct());
     Advance(Arrival + 1.);
     TestTrue(TEXT("A pending body owns the handoff cell"), Cell() == Resident.WorkCell);
-    Manager.RemoveTagFromEntity(Entity, FMythicActorSpawnRequestTag::StaticStruct());
+    const auto* Grid = Living->GetTerritoryGrid();
+    MythicPedFactory::ActivateAgents(Manager, *Living, {{Entity, Grid->CellToWorld(Cell())}});
     Advance(Arrival + 2.);
+    const auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
+    TestTrue(TEXT("An agent waiting for a body walks home without skipping a cell"),
+        Agent && Agent->bTravel && Agent->Destination == Grid->CellToWorld(Resident.HomeCell) && Cell() == Resident.WorkCell);
+    MythicPedFactory::ReleaseAgents(Manager, {Entity});
+    Manager.RemoveTagFromEntity(Entity, FMythicActorSpawnRequestTag::StaticStruct());
+    Advance(Arrival + 3.);
     const double Resumed = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity).TravelArrivalTime;
-    TestTrue(TEXT("Movement restarts from the held cell"), Resumed > Arrival + 2.);
+    TestTrue(TEXT("Movement restarts from the held cell"), Resumed > Arrival + 3.);
     Advance(Resumed + .01);
     TestTrue(TEXT("Actual Mass processing moved the same resident home"), Cell() == Resident.HomeCell);
     TestTrue(TEXT("The authority registry agrees immediately"), Registry->FindResident(Id)->LastCell == Cell());

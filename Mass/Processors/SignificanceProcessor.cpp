@@ -91,7 +91,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
     if (!Clock || !Grid) return;
     const auto &Observers = FMythicMassViewers::Read(*World);
     const auto &Policy = UMythicPopulationSettings::Get();
-    const auto Limits = FMythicAdmissionLimits::Resolve(World->GetNetMode(), Observers.NumPlayers());
+    const auto Limits = FMythicAdmissionLimits::Resolve(World->GetNetMode(), Observers);
     if (Limits.IntervalSeconds <= 0.) return;
     const double Now = Clock->GetWorldTime();
     const bool bGather = Now >= NextCensus || Now < LastTime || Demand.Num() != Observers.All().Num() + 1;
@@ -602,6 +602,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
         }
         if (Op.bRequest) {
             Sig.BodyAdmissionStage = EMythicBodyAdmissionStage::Requested;
+            Sig.BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::None;
             Context.Defer().AddTag<FMythicActorSpawnRequestTag>(Entity);
         }
     }

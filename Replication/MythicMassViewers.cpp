@@ -36,6 +36,7 @@ const FMythicMassViewers &FMythicMassViewers::Read(const UWorld &World) {
             Projection.Eyes.Reset();
             Projection.CellGrid.Reset();
             Projection.PlayerCount = 0;
+            Projection.Coverage = 0.;
         }
     }
     return Projection;
@@ -101,6 +102,20 @@ void FMythicMassViewers::Capture(const UWorld &World, const UMythicPlayerRegistr
         FMath::SinCos(&Row.Horizontal.Y, &Row.Horizontal.X, FMath::Min(HalfAngle + Margin, UE_DOUBLE_HALF_PI));
         FMath::SinCos(&Row.Vertical.Y, &Row.Vertical.X, FMath::Min(Height + Margin, UE_DOUBLE_HALF_PI));
     }
+
+    // A party standing together sees one crowd. Let the budget grow continuously until the preparation ranges separate.
+    Coverage = 0.;
+    for (const auto& Viewer : Rows) {
+        if (!Viewer.bTracksBody) continue;
+        double Shared = 1.;
+        for (const auto& Other : Rows) {
+            if (&Viewer == &Other || !Other.bTracksBody) continue;
+            const double Reach = Viewer.PreparationDistance + Other.PreparationDistance;
+            if (Reach <= 0.) continue;
+            Shared += FMath::Max(0., 1. - FVector::Dist2D(Viewer.Location, Other.Location) / Reach);
+        }
+        Coverage += 1. / Shared;
+    }
 }
 
 const FMythicMassViewer *FMythicMassViewers::Find(const APlayerController &Controller) const {
@@ -120,6 +135,14 @@ TConstArrayView<FMythicCellCoord> FMythicMassViewers::Cells(const UMythicTerrito
         }
     }
     return bDistinct ? DistinctCells : PlayerCells;
+}
+
+bool FMythicMassViewers::WithinRange(const FVector &Point, double Radius) const {
+    const double RadiusSquared = FMath::Square(Radius);
+    for (const auto &Row : Rows) {
+        if (Row.bTracksBody && FVector::DistSquaredXY(Row.Location, Point) <= RadiusSquared) return true;
+    }
+    return false;
 }
 
 double FMythicMassViewers::NearestSquared(const FVector &Position, double ExtraRange, int32 *OutIndex) const {

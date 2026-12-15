@@ -2520,6 +2520,14 @@ bool FMythicSchedulePhaseStaggerTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("stagger 0 → unchanged"), P::ComputeStaggeredHour(12.0f, 12345u, 0.0f), 12.0f);
     TestEqual(TEXT("deterministic per NameHash"),
               P::ComputeStaggeredHour(12.0f, 777u, 2.0f), P::ComputeStaggeredHour(12.0f, 777u, 2.0f));
+    bool bEarly = false;
+    bool bLate = false;
+    for (uint32 Seed = 0; Seed < 32; ++Seed) {
+        const float Hour = P::ComputeStaggeredHour(Schedule.ScheduleDayStartHour, Seed, Schedule.ScheduleStaggerHours);
+        bEarly |= Hour < Schedule.ScheduleDayStartHour;
+        bLate |= Hour > Schedule.ScheduleDayStartHour;
+    }
+    TestTrue(TEXT("Consecutive spawn seeds stagger across dawn"), bEarly && bLate);
     const uint32 Hashes[] = {0u, 1u, 7u, 99u, 4242u, 100002u, 999999u};
     const float Hours[] = {0.0f, 0.5f, 12.0f, 23.5f};
     for (uint32 H : Hashes) {

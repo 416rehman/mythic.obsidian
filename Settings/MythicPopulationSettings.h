@@ -542,12 +542,54 @@ struct MYTHIC_API FMythicGroupSpawnerConfig {
     int32 MaxGroupMemberSpawnsPerTick = 12;
 };
 
+USTRUCT()
+struct MYTHIC_API FMythicNpcAgentSettings {
+    GENERATED_BODY()
+
+    /** One Mass config adds movement to a record of any kind. Replacing it changes navigation and simulation LOD for all server NPCs. */
+    UPROPERTY(EditAnywhere, Category = "Agents")
+    TSoftObjectPtr<UMassEntityConfigAsset> Template;
+
+    /** Maximum record projections each frame, above zero. Increase to populate a newly streamed area sooner at higher server cost. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1"))
+    int32 ProjectionsPerFrame = 0;
+
+    /** Maximum path starts each server frame, above zero. Raise to shorten queues at a settlement or lower to protect navigation time. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1"))
+    int32 PathsPerFrame = 0;
+
+    /** Maximum outstanding routes across players, at least one frame of path starts. Lower to limit worker load or raise to tolerate longer queries. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1"))
+    int32 PathsInFlight = 0;
+
+    /** Seconds before retrying an unavailable route, above zero. Raise to spare blocked tiles work or lower to resume travel sooner after streaming. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "0", Units = "s"))
+    float RetrySeconds = 0.f;
+
+    /** Seconds of rest between local walks, zero or more. Longer pauses reduce navigation demand. Scheduled trips take priority. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "0", Units = "s"))
+    float RestSeconds = 0.f;
+
+    /** Local walking radius in territory cells, above zero. Raise for longer outings or lower to keep idle NPCs close to their anchor. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "0"))
+    float RoamCells = 0.f;
+
+    bool IsValid() const {
+        return !Template.IsNull() && ProjectionsPerFrame > 0 && PathsPerFrame > 0 && PathsInFlight >= PathsPerFrame
+            && RetrySeconds > 0.f && RestSeconds >= 0.f && RoamCells > 0.f;
+    }
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Population"))
 class MYTHIC_API UMythicPopulationSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
     static const UMythicPopulationSettings &Get() { return *GetDefault<UMythicPopulationSettings>(); }
+
+    /** Server NPC movement and per-frame navigation limits. Larger budgets reduce waiting and spend more server time. */
+    UPROPERTY(Config, EditAnywhere, Category = "Agents")
+    FMythicNpcAgentSettings Agents;
 
     /** One Mass config per NPC spawn or visual purpose. Each entry selects the fragments and tags used by Population. Missing or incompatible entries prevent that template from spawning. */
     UPROPERTY(Config, EditAnywhere, Category = "Population Spawner")
@@ -613,7 +655,7 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0", Units = "s"))
     double BodyVisibilityCheckInterval;
 
-    /** World seconds between resident exchanges, above zero. Raise to reduce churn or lower to admit nearby residents sooner. */
+    /** World seconds between resident exchanges and retries at full capacity, above zero. Raise to reduce checks or lower to admit waiting NPCs sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0", Units = "s"))
     double ResidentExchangeInterval;
 
@@ -621,11 +663,11 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
     int32 MaxResidentVisibilityChecks;
 
-    /** Modular NPC bodies per player, at least one. Raise for fuller crowds or lower to reduce authority movement and combat work. */
+    /** Modular bodies per player, at least one. Nearby players share a crowd. Raise for more bodies or lower to reduce movement and combat work. */
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
     int32 ModularBodiesPerPlayer;
 
-    /** Species NPC bodies per player, zero or more. Raise for denser herds or lower to reduce authority movement and combat work. */
+    /** Species bodies per player, zero or more. Nearby players share a herd. Raise for denser herds or lower to reduce movement and combat work. */
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0"))
     int32 SpeciesBodiesPerPlayer;
 

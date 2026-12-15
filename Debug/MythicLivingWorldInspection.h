@@ -11,6 +11,7 @@ class AActor;
 class UPrimitiveComponent;
 class APlayerController;
 struct FMassEntityManager;
+struct FTransformFragment;
 class UMythicLivingWorldSubsystem;
 class UMythicTerritoryGrid;
 struct FMythicIdentityFragment;
@@ -108,7 +109,8 @@ private:
 namespace MythicLivingWorldInspection {
     FBox2D PlaceWorldLabel(const FVector2D& Anchor, const FVector2D& Size, const FBox2D& View,
         TConstArrayView<FBox2D> Occupied);
-    FVector GetSimulatedPosition(const FMythicIdentityFragment& Identity, const UMythicTerritoryGrid& Grid, bool* bUsedAnchor = nullptr);
+    FVector GetSimulatedPosition(const FMythicIdentityFragment& Identity, const UMythicTerritoryGrid& Grid,
+        const FTransformFragment* Agent = nullptr, bool* bExact = nullptr);
     const TCHAR* TopicName(EMythicInspectionTopic Topic);
     const TCHAR* AdmissionName(uint8 Stage);
     const TCHAR* BodyBlockerName(EMythicBodyAdmissionBlocker Blocker);

@@ -187,13 +187,14 @@ void UMythicPopulationCensusSubsystem::ApplyTransition(FMassEntityHandle Entity,
         }
     }
 
-    if (Previous.bWildCreature != Next.bWildCreature
-        || (Previous.bWildCreature && (Previous.Cell != Next.Cell || Previous.SpeciesId != Next.SpeciesId))) {
+    // A walk changes the spatial bucket. Only retirement frees a place in the habitat that supplied this NPC.
+    if (Next.bWildCreature) Next.Habitat = Previous.bWildCreature ? Previous.Habitat : Next.Cell;
+    if (Previous.bWildCreature != Next.bWildCreature || (Previous.bWildCreature && Previous.SpeciesId != Next.SpeciesId)) {
         if (Previous.bWildCreature) {
-            DecrementWildCell(WildCreatureCellPopulations, Previous.Cell, Previous.SpeciesId);
+            DecrementWildCell(WildCreatureCellPopulations, Previous.Habitat, Previous.SpeciesId);
         }
         if (Next.bWildCreature) {
-            WildCreatureCellPopulations.FindOrAdd(Next.Cell).Add(Next.SpeciesId);
+            WildCreatureCellPopulations.FindOrAdd(Next.Habitat).Add(Next.SpeciesId);
         }
     }
 

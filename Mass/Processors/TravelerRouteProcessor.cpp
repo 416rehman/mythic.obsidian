@@ -6,6 +6,7 @@
 #include "MassCommandBuffer.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Fragments/MythicTravelerFragment.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -38,6 +39,7 @@ UMythicTravelerRouteProcessor::UMythicTravelerRouteProcessor() {
 void UMythicTravelerRouteProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
     TravelerQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     TravelerQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadWrite);
+    TravelerQuery.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     TravelerQuery.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadWrite);
     TravelerQuery.AddRequirement<FMythicTravelerFragment>(EMassFragmentAccess::ReadWrite);
     TravelerQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
@@ -76,13 +78,15 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
     auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
     auto* Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
     TravelerQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
+        auto Agents = ChunkContext.GetMutableFragmentView<FMythicNpcAgentFragment>();
         const int32 NumEntities = ChunkContext.GetNumEntities();
         const auto IdentityView = ChunkContext.GetMutableFragmentView<FMythicIdentityFragment>();
         const auto ScheduleView = ChunkContext.GetMutableFragmentView<FMythicScheduleFragment>();
         const auto TravelerView = ChunkContext.GetMutableFragmentView<FMythicTravelerFragment>();
         const auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
-        const bool bBodyTransition = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>()
-            || ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
+        if (ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>()) return;
+        const bool bPending = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>();
+        if (bPending && Agents.IsEmpty()) return;
 
         for (int32 i = 0; i < NumEntities; ++i) {
             FMythicIdentityFragment &Identity = IdentityView[i];
@@ -91,11 +95,12 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
 
             const FMassEntityHandle Entity = ChunkContext.GetEntity(i);
 
-            if (bBodyTransition || (Party && Party->IsCompanionEntity(Entity))) {
+            if (Party && Party->IsCompanionEntity(Entity)) {
                 continue;
             }
             const bool bEmbodied = LWS->FindEmbodiedActor(Entity) != nullptr;
             if (Identity.Cell == Traveler.DestinationCell) {
+                if (bPending) continue;
                 if (bEmbodied) {
                     Schedule.Phase = EMythicSchedulePhase::Idle;
                     Schedule.WorkCell = Identity.Cell;
@@ -142,7 +147,9 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
             Schedule.Phase = EMythicSchedulePhase::Work;
             Schedule.WorkCell = NextCell;
 
-            if (!bEmbodied) {
+            if (!bEmbodied && !Agents.IsEmpty()) {
+                Agents[i].TravelTo(Grid->CellToWorld(NextCell));
+            } else if (!bEmbodied) {
                 Identity.Cell = NextCell;
                 Identity.bHasSpawnOverride = false;
                 SignificanceView[i].bDirty = true;

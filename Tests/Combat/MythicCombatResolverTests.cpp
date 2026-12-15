@@ -475,6 +475,15 @@ bool FCheckContactProxiesLatent::Update() {
     }
 
     // Hysteresis: moving Stationary between Activation and Deactivation keeps proxy; beyond Deactivation removes it
+    ACharacter* Npc = World->SpawnActor<ACharacter>(ACharacter::StaticClass(), ViewerPos + FVector(FarDist, FarDist, 0.), FRotator::ZeroRotator);
+    if (!Test->TestNotNull(TEXT("Mobile NPC body"), Npc)) return true;
+    ProxySub->BindNpcMovement(*Npc);
+    ProxySub->BindNpcMovement(*Fixture->ViewerPawn);
+    Test->TestTrue(TEXT("NPC sweeps use Mass separation for other agents"),
+        Npc->GetCapsuleComponent()->GetMoveIgnoreActors().Contains(ProxySub->GetProxyActor()));
+    Test->TestFalse(TEXT("Player movement still collides with agent contacts"),
+        Fixture->ViewerPawn->GetCapsuleComponent()->GetMoveIgnoreActors().Contains(ProxySub->GetProxyActor()));
+
     const double HysteresisDist = (Settings->ContactProxy.ActivationDistanceCm + Settings->ContactProxy.DeactivationDistanceCm) * 0.5;
     Manager.GetFragmentDataChecked<FTransformFragment>(Stationary).SetTransform(FTransform(ViewerPos + FVector(HysteresisDist, 0.0, 0.0)));
     RunMassProcessor(*World, Manager, Processor);

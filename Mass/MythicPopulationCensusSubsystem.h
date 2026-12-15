@@ -67,6 +67,7 @@ private:
     struct FTrackedEntity {
         FVector AnchorPos = FVector::ZeroVector;
         FMythicCellCoord Cell;
+        FMythicCellCoord Habitat;
         uint16 PackId = 0;
         uint8 SpeciesId = 0;
         int32 DomesticSlot = INDEX_NONE;

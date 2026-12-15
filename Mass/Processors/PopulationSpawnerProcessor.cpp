@@ -6,6 +6,7 @@
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
@@ -241,6 +242,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     const auto &Observers = FMythicMassViewers::Read(*World);
     int32 RemovalBudget = Pop.Spawner.MaxDespawnsPerTick;
     ExistingNPCQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
+        if (Chunk.DoesArchetypeHaveElement<FMythicNpcAgentFragment>()) return;
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
         const auto Significance = Chunk.GetFragmentView<FMythicSignificanceFragment>();
         for (int32 Index = 0; Index < Identities.Num() && RemovalBudget > 0; ++Index) {
@@ -250,7 +252,7 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
                 continue;
             }
             const FVector Position = Grid->CellToWorld(Identity.Cell);
-            if (Observers.NearestSquared(Position, Grid->GetCellSize()) < TNumericLimits<double>::Max()) {
+            if (Observers.WithinRange(Position, Pop.MaxPreparationDistance + Grid->GetCellSize())) {
                 continue;
             }
             const FMassEntityHandle Entity = Chunk.GetEntity(Index);

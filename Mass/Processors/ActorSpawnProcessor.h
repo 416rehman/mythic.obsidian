@@ -78,5 +78,7 @@ private:
     TMap<FMassEntityHandle, FPendingBody> PendingBodies;
     TMap<FMassEntityHandle, double> RetryAfter;
     double NextResidentExchange = 0.;
+    double NextCapacityReview = 0.;
+    int32 LastViewerCount = 0;
     uint32 ResidentCandidateCursor = 0;
 };

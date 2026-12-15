@@ -1,5 +1,6 @@
 #include "Mass/MythicCombatContactProxySubsystem.h"
 
+#include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -11,6 +12,7 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 
 bool FMythicContactProxyRules::ShouldHaveProxy(const bool bHydrated, const bool bDead, const bool bEngaged,
@@ -56,14 +58,10 @@ void UMythicCombatContactProxySubsystem::Deinitialize() {
     CachedMeshExtent = FVector::ZeroVector;
     CachedMeshPath.Reset();
     CachedCollisionProfile = NAME_None;
-    if (ProxyISM) {
-        ProxyISM->ClearInstances();
-        ProxyISM = nullptr;
-    }
-    if (AActor *Actor = ProxyActor.Get()) {
-        Actor->Destroy();
-        ProxyActor = nullptr;
-    }
+    // World teardown already owns its actors and may have removed the world context.
+    if (IsValid(ProxyActor) && !GetWorld()->bIsTearingDown) ProxyActor->Destroy();
+    ProxyISM = nullptr;
+    ProxyActor = nullptr;
     Super::Deinitialize();
 }
 
@@ -135,6 +133,11 @@ bool UMythicCombatContactProxySubsystem::ResolveEntityFromHit(const FHitResult &
     return false;
 }
 
+void UMythicCombatContactProxySubsystem::BindNpcMovement(APawn& Body) const {
+    // These instances block the player. Other NPCs already see their neighbours in the Mass obstacle grid.
+    if (ProxyActor && !Body.IsPlayerControlled()) Body.MoveIgnoreActorAdd(ProxyActor);
+}
+
 bool UMythicCombatContactProxySubsystem::PrepareProxyActor(const FMythicContactProxySettings &Settings) {
     UWorld *World = GetWorld();
     if (!World) {
@@ -190,6 +193,11 @@ bool UMythicCombatContactProxySubsystem::PrepareProxyActor(const FMythicContactP
             : Settings.CollisionProfileName;
         ProxyISM->SetCollisionProfileName(CachedCollisionProfile);
         ProxyISM->RegisterComponent();
+        if (const auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+            for (const auto& Pair : Living->GetEmbodiedActors()) {
+                if (auto* Body = Pair.Value.Get()) BindNpcMovement(*Body);
+            }
+        }
     }
     else if (ProxyISM) {
         const FName TargetProfile = Settings.CollisionProfileName.IsNone()

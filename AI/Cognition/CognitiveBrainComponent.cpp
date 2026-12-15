@@ -524,7 +524,7 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     const auto &Manager = Mass->GetEntityManager();
     const auto &DecisionSettings = UMythicDecisionSettings::Get();
     const auto &BeliefMemory = UMythicKnowledgeSettings::Get().BeliefMemory;
-    const int32 Budget = FMythicAdmissionLimits::Resolve(World->GetNetMode(), FMythicMassViewers::Read(*World).NumPlayers()).Minds;
+    const int32 Budget = FMythicAdmissionLimits::Resolve(World->GetNetMode(), FMythicMassViewers::Read(*World)).Minds;
     const auto &Rules = DecisionSettings.Utility;
     const int32 Num = Slots.Num();
     int32 Resume = INDEX_NONE;

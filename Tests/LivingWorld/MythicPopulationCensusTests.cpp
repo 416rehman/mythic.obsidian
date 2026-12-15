@@ -131,6 +131,16 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
     Census->QueryCellRange(FarCell, 0, Found);
     TestTrue(TEXT("Moved entity entered destination spatial bucket"), Found.Contains(Npc2));
 
+    Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Wild1).Cell = FarCell;
+    Census->NotifyEntityMoved(Wild1, FarCell);
+    Census->SyncEntity(Manager, Wild1);
+    Found.Reset();
+    Census->QueryCellRange(FarCell, 0, Found);
+    TestTrue(TEXT("Spatial queries follow a roaming NPC"), Found.Contains(Wild1));
+    NegWild = Census->FindWildCellPopulation(NegCell);
+    TestTrue(TEXT("A walk does not trigger a replacement at home"), NegWild && NegWild->Count == 1);
+    TestNull(TEXT("A visitor does not consume the destination's spawn allowance"), Census->FindWildCellPopulation(FarCell));
+
     // Kill Wild1 and Domestic1 via deferred/immediate tag addition and verify observers prune them.
     Manager.AddTagToEntity(Wild1, FMythicDeadTag::StaticStruct());
     Manager.AddTagToEntity(Domestic1, FMythicDeadTag::StaticStruct());

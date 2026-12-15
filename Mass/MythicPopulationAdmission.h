@@ -3,6 +3,8 @@
 #include "CoreMinimal.h"
 #include "Settings/MythicPopulationSettings.h"
 
+class FMythicMassViewers;
+
 /** Authorities share a single ceiling across all players, including when every group is in a different cell. */
 struct FMythicAdmissionLimits {
     int32 Modular = 0;
@@ -15,7 +17,7 @@ struct FMythicAdmissionLimits {
     int32 Microseconds = 0;
     double IntervalSeconds = 0;
 
-    static FMythicAdmissionLimits Resolve(ENetMode Mode, int32 Players);
+    static FMythicAdmissionLimits Resolve(ENetMode Mode, const FMythicMassViewers& Viewers);
 };
 
 struct FMythicAdmissionRank {

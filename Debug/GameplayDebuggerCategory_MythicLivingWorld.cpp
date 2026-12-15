@@ -22,6 +22,7 @@
 #include "Components/SkeletalMeshComponent.h"
 
 #include "MassEntitySubsystem.h"
+#include "Mass/EntityFragments.h"
 #include "MassExecutionContext.h"
 
 #include "Mass/EntityHandle.h"
@@ -939,13 +940,14 @@ void FGameplayDebuggerCategory_MythicLivingWorld::ObserveTier(const FMythicDebug
     const auto* Status = bMassSubject ? Mass.GetFragmentDataPtr<FMythicSignificanceFragment>(Target.Mass) : nullptr;
     double DistanceCm = 0.0;
     if (Body || (bMassSubject && Grid)) {
-        bool bUsedAnchor = false;
+        const auto* Agent = bMassSubject ? Mass.GetFragmentDataPtr<FTransformFragment>(Target.Mass) : nullptr;
+        bool bExact = false;
         const FVector Position = Body ? Body->GetActorLocation()
-            : MythicLivingWorldInspection::GetSimulatedPosition(*Identity, *Grid, &bUsedAnchor);
+            : MythicLivingWorldInspection::GetSimulatedPosition(*Identity, *Grid, Agent, &bExact);
         const APawn* Pawn = Observer.GetPawn();
         DistanceCm = FVector::Dist2D(Pawn ? Pawn->GetActorLocation() : Observer.GetFocalLocation(), Position);
         if (DistanceLabel) {
-            const TCHAR* Source = Body ? TEXT("body") : bUsedAnchor ? TEXT("Mass anchor") : TEXT("Mass cell center");
+            const TCHAR* Source = Body ? TEXT("body") : Agent ? TEXT("Mass agent") : bExact ? TEXT("Mass anchor") : TEXT("Mass cell center");
             *DistanceLabel = FString::Printf(TEXT(" | %s from you (%s, XY)"), *FormatObserverDistance(DistanceCm), Source);
             if (InspectionTopic == EMythicInspectionTopic::Spawn) {
                 const APlayerController* Closest = nullptr;
@@ -1249,7 +1251,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         EMythicBodyAdmissionStage Stage = EMythicBodyAdmissionStage::None;
         bool bHasRegisteredBody = false;
         bool bActiveBody = false;
-        bool bUsesSpawnAnchor = false;
+        bool bExact = false;
+        bool bAgent = false;
     };
     struct FMassEntityMarker {
         FMassRepresentation Representation;
@@ -1296,7 +1299,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
 
     const auto DescribeRepresentation = [](const FMassRepresentation &View) {
         const TCHAR *Body = View.bActiveBody ? TEXT("active body")
-            : View.bHasRegisteredBody ? TEXT("inactive body") : TEXT("no body");
+            : View.bHasRegisteredBody ? TEXT("inactive body") : View.bAgent ? TEXT("agent") : TEXT("record");
         return FString::Printf(TEXT("T%d %.2f | %s | %s"), static_cast<int32>(View.Tier), View.Score, Body,
             AdmissionStageName(View.Stage));
     };
@@ -1304,7 +1307,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         return InspectedId.IsValid() && Identity.GetEntityId() == InspectedId;
     };
     const auto CollectRepresentation = [&](FRepresentationTotals &Totals, FMassEntityHandle Entity,
-        const FMythicIdentityFragment &Identity, const FMythicSignificanceFragment &Sig, bool bHydrated) {
+        const FMythicIdentityFragment &Identity, const FMythicSignificanceFragment &Sig, bool bHydrated, const FTransformFragment* Agent) {
         ++Totals.Count;
         ++Totals.Tiers[FMath::Clamp(static_cast<int32>(Sig.Tier), 0, 3)];
         Totals.Hydrated += bHydrated;
@@ -1322,12 +1325,12 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         if (bShowRelationships) {
             EntityCellMap.Add(Entity, Identity.Cell);
         }
-        bool bUsesAnchor = false;
+        bool bExact = false;
         const FVector Location = Body ? Body->GetActorLocation()
-            : MythicLivingWorldInspection::GetSimulatedPosition(Identity, *Grid, &bUsesAnchor);
+            : MythicLivingWorldInspection::GetSimulatedPosition(Identity, *Grid, Agent, &bExact);
         return FMassRepresentation{Entity, Identity.Cell, Location,
             FVector::DistSquaredXY(Location, ObserverLocation),
-            Sig.Score, Sig.Tier, Sig.BodyAdmissionStage, Body != nullptr, bActiveBody, bUsesAnchor};
+            Sig.Score, Sig.Tier, Sig.BodyAdmissionStage, Body != nullptr, bActiveBody, bExact, Agent != nullptr};
     };
     const auto AppendInspectedRepresentation = [&](const FMassRepresentation &View, const FString &Description) {
         Header += FString::Printf(TEXT("{white}  Mass %d:%d cell (%d,%d) %s | %s\n"),
@@ -1359,6 +1362,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     {
         FMassEntityQuery Q(EMPtr);
         Q.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+        Q.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
         Q.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
         Q.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadOnly);
         Q.AddTagRequirement<FMythicNPCTag>(EMassFragmentPresence::All);
@@ -1366,13 +1370,14 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         Q.ForEachEntityChunk(Ctx, [&](FMassExecutionContext &C) {
             const bool bDebugPeds = C.DoesArchetypeHaveTag<FMythicDebugPedTag>();
             const bool bHydrated = C.DoesArchetypeHaveTag<FMythicHydratedTag>();
+            const auto Positions = C.GetFragmentView<FTransformFragment>();
             const auto Identities = C.GetFragmentView<FMythicIdentityFragment>();
             const auto Significance = C.GetFragmentView<FMythicSignificanceFragment>();
             const auto Schedules = C.GetFragmentView<FMythicScheduleFragment>();
             for (int32 Index = 0; Index < C.GetNumEntities(); ++Index) {
                 const FMythicIdentityFragment &Identity = Identities[Index];
                 const FMassRepresentation View = CollectRepresentation(HumanoidTotals, C.GetEntity(Index), Identity,
-                    Significance[Index], bHydrated);
+                    Significance[Index], bHydrated, Positions.IsEmpty() ? nullptr : &Positions[Index]);
                 const EMythicSchedulePhase SchedulePhase = Schedules[Index].Phase;
                 ++Phase[FMath::Clamp(static_cast<int32>(SchedulePhase), 0, 4)];
                 if (bDebugPeds) {
@@ -1397,12 +1402,14 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         FMassEntityQuery Q(EMPtr);
         Q.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
         Q.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly);
+        Q.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
         Q.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
         Q.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
         FMassExecutionContext Ctx(EM);
         Q.ForEachEntityChunk(Ctx, [&](FMassExecutionContext &C) {
             const bool bDebugPeds = C.DoesArchetypeHaveTag<FMythicDebugPedTag>();
             const bool bHydrated = C.DoesArchetypeHaveTag<FMythicHydratedTag>();
+            const auto Positions = C.GetFragmentView<FTransformFragment>();
             const auto Identities = C.GetFragmentView<FMythicIdentityFragment>();
             const auto Creatures = C.GetFragmentView<FMythicCreatureFragment>();
             const auto Significance = C.GetFragmentView<FMythicSignificanceFragment>();
@@ -1410,7 +1417,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 const FMythicIdentityFragment &Identity = Identities[Index];
                 const FMythicCreatureFragment &Creature = Creatures[Index];
                 const FMassRepresentation View = CollectRepresentation(CreatureTotals, C.GetEntity(Index), Identity,
-                    Significance[Index], bHydrated);
+                    Significance[Index], bHydrated, Positions.IsEmpty() ? nullptr : &Positions[Index]);
                 ++SpeciesCounts[Creature.SpeciesId];
                 if (bDebugPeds) {
                     RecordDebugPed(View, Identity.SpawnOverridePos, *SpeciesIdToName(*LW, Creature.SpeciesId));
@@ -1465,7 +1472,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     EntityGroups.Reserve(EntityMarkers.Num());
     for (const FMassEntityMarker &Marker : EntityMarkers) {
         const FMassRepresentation &View = Marker.Representation;
-        const FVector Position = View.bHasRegisteredBody || View.bUsesSpawnAnchor ? View.Location : GroundCell(View.Cell);
+        const FVector Position = View.bHasRegisteredBody || View.bExact ? View.Location : GroundCell(View.Cell);
         const FVector MarkerPosition = Position + FVector(0.0f, 0.0f, View.bActiveBody ? 55.0 : 120.0);
         FMarkerGroup& Group = EntityGroups.FindOrAdd(MarkerPosition);
         if (!Group.First) Group.First = &Marker;
@@ -1610,6 +1617,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     {
         FMassEntityQuery Q(EMPtr);
         Q.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+        Q.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
         Q.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
         Q.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly);
         Q.AddRequirement<FMythicPersonalityFragment>(EMassFragmentAccess::ReadOnly);
@@ -1618,6 +1626,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         Q.ForEachEntityChunk(Ctx, [&](FMassExecutionContext &C) {
             const int32 N = C.GetNumEntities();
             const TConstArrayView<FMythicIdentityFragment> IdView = C.GetFragmentView<FMythicIdentityFragment>();
+            const auto Positions = C.GetFragmentView<FTransformFragment>();
             const TConstArrayView<FMythicSignificanceFragment> SigView = C.GetFragmentView<FMythicSignificanceFragment>();
             const TConstArrayView<FMythicPsychodynamicFragment> PsyView = C.GetFragmentView<FMythicPsychodynamicFragment>();
             const TConstArrayView<FMythicPersonalityFragment> PerView = C.GetFragmentView<FMythicPersonalityFragment>();
@@ -1647,15 +1656,15 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 }
                 const AMythicNPCCharacter* Body = LW->FindEmbodiedActor(C.GetEntity(i));
                 const bool bActive = Body && !Body->IsHidden() && Body->GetActorEnableCollision();
-                bool bUsesAnchor = false;
+                bool bExact = false;
                 const FVector Location = Body ? Body->GetActorLocation()
-                    : MythicLivingWorldInspection::GetSimulatedPosition(IdView[i], *Grid, &bUsesAnchor);
+                    : MythicLivingWorldInspection::GetSimulatedPosition(IdView[i], *Grid, Positions.IsEmpty() ? nullptr : &Positions[i], &bExact);
                 const double DistanceSquared = FVector::DistSquared2D(ObserverLocation, Location);
                 if (!MarkerFilter.MatchesBody(bActive) || !MarkerFilter.MatchesDistance(DistanceSquared)) {
                     continue;
                 }
                 if (bPressureCandidate) {
-                    const FVector WorldLoc = (Body || bUsesAnchor ? Location : GroundCell(IdView[i].Cell)) + FVector(0., 0., 160.);
+                    const FVector WorldLoc = (Body || bExact ? Location : GroundCell(IdView[i].Cell)) + FVector(0., 0., 160.);
                     PickMarkers.Add({WorldLoc, {IdView[i].GetEntityId(), C.GetEntity(i), nullptr}});
                     AddWorldLabel(WorldLoc, PsyView[i].bDespaired ? FColor::Red : FColor::Orange, bShowEntityLabels ? FString::Printf(TEXT("Pressure | %s %.2f"), PressureChannelName(Dom), PsyView[i].Pressure[Dom]) : FString(), true);
                     ++ShapesDrawn;
@@ -1666,7 +1675,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     FNearbyHydrated NH;
                     NH.Handle = C.GetEntity(i);
                     NH.Cell = IdView[i].Cell;
-                    NH.Location = bShowRelationships && !Body && !bUsesAnchor ? GroundCell(NH.Cell) : Location;
+                    NH.Location = bShowRelationships && !Body && !bExact ? GroundCell(NH.Cell) : Location;
                     NH.DistanceSquared = DistanceSquared;
                     NH.Tier = SigView[i].Tier;
                     NH.Score = SigView[i].Score;

@@ -6,6 +6,7 @@
 #include "MassMovementFragments.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Fragments/MythicTravelerFragment.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
@@ -36,6 +37,7 @@ UMythicScheduleTransitionProcessor::UMythicScheduleTransitionProcessor() {
 void UMythicScheduleTransitionProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
     ScheduleQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     ScheduleQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadWrite);
+    ScheduleQuery.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     ScheduleQuery.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadWrite);
     ScheduleQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     ScheduleQuery.AddRequirement<FMythicTravelerFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
@@ -67,8 +69,7 @@ float UMythicScheduleTransitionProcessor::ComputeStaggeredHour(float GameHour, u
     if (MaxStaggerHours <= 0.0f) {
         return GameHour;
     }
-    const float Frac = static_cast<float>(NameHash % 100003u) / 100003.0f;
-    const float Offset = (Frac * 2.0f - 1.0f) * MaxStaggerHours;
+    const float Offset = FRandomStream(NameHash).FRandRange(-MaxStaggerHours, MaxStaggerHours);
     float H = FMath::Fmod(GameHour + Offset, 24.0f);
     if (H < 0.0f) {
         H += 24.0f;
@@ -110,12 +111,13 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
     Walk.DefaultDesiredSpeed = ScheduleConfig.ResidentWalkSpeed;
     Walk.DefaultDesiredSpeedVariance = ScheduleConfig.ResidentWalkSpeedVariance;
     ScheduleQuery.ForEachEntityChunk(Context, ScheduleLimiter, [&](FMassExecutionContext &ChunkContext) {
+        auto Agents = ChunkContext.GetMutableFragmentView<FMythicNpcAgentFragment>();
         const int32 NumEntities = ChunkContext.GetNumEntities();
         auto ScheduleView = ChunkContext.GetMutableFragmentView<FMythicScheduleFragment>();
         auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
         auto IdentityView = ChunkContext.GetMutableFragmentView<FMythicIdentityFragment>();
-        const bool bBodyTransition = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>()
-            || ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
+        const bool bHoldCell = ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>()
+            || (Agents.IsEmpty() && ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>());
 
         for (int32 i = 0; i < NumEntities; ++i) {
             const float StaggeredHour = ComputeStaggeredHour(GameHour, IdentityView[i].GetNameSeed(), StaggerHours);
@@ -123,7 +125,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
             FMythicScheduleFragment &Schedule = ScheduleView[i];
             const bool bPhaseChanged = Schedule.Phase != TargetPhase;
             Schedule.Phase = TargetPhase;
-            if (bBodyTransition || !Registry || !Grid || SignificanceView[i].Tier == EMythicSignificanceTier::Tier2_Cognitive) {
+            if (bHoldCell || !Registry || !Grid || SignificanceView[i].Tier == EMythicSignificanceTier::Tier2_Cognitive) {
                 Schedule.TravelArrivalTime = 0.;
                 continue;
             }
@@ -146,6 +148,11 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
             if ((!bSocial && Identity.Cell == Destination)
                 || !LWS->FindResidentScheduleStep(Identity.Cell, *Resident, bWork, bSocial, Next)) {
                 Schedule.TravelArrivalTime = 0.;
+                continue;
+            }
+            if (!Agents.IsEmpty()) {
+                Schedule.TravelArrivalTime = 0.;
+                Agents[i].TravelTo(Grid->CellToWorld(Next));
                 continue;
             }
             const float Speed = Walk.GenerateDesiredSpeed(FMassMovementStyleRef(), static_cast<int32>(Identity.GetNameSeed()));

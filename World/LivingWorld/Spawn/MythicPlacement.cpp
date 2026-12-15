@@ -167,6 +167,13 @@ void SetCapsuleDimensions(const UClass* Class, FMythicPlacementParams& Params) {
     }
 }
 
+FVector ScatterOffset(uint32 Seed, float Radius) {
+    FRandomStream Stream(Seed);
+    float Sin, Cos;
+    FMath::SinCos(&Sin, &Cos, Stream.FRandRange(0.f, UE_TWO_PI));
+    return FVector(Cos, Sin, 0.) * (FMath::Sqrt(Stream.FRand()) * Radius);
+}
+
 float GetPreparationDistance(const APawn& Pawn) {
     const auto Preparation = UMythicPopulationSettings::Get().Preparation();
     if (!ensureMsgf(Preparation.IsValid(), TEXT("Mythic Population requires finite preparation limits in ascending order."))) return 0.f;

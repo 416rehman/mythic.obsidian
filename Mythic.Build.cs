@@ -68,7 +68,11 @@ public class Mythic : ModuleRules
 			"MassRepresentation"
 		});
 		AddEngineThirdPartyPrivateStaticDependencies(Target, "OpenSSL");
-		PrivateDependencyModuleNames.AddRange(new[] { "MassActors", "MassCharacterTrajectory", "MassMovement", "MassNavigation", "ZoneGraph" });
+		PrivateDependencyModuleNames.AddRange(new[]
+		{
+			"MassActors", "MassCharacterTrajectory", "MassMovement", "MassNavigation",
+			"MassNavMeshNavigation", "NavCorridor", "ZoneGraph"
+		});
 
 		// NVIDIA DLSS is an optional, separately-licensed plugin. Depend on it only when it is actually
 		// present, so the game still builds for anyone who has not installed it, and gate the code on the

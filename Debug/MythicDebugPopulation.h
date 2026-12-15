@@ -3,6 +3,26 @@
 #include "CoreMinimal.h"
 #include "Algo/Reverse.h"
 
+#include "Mass/EntityHandle.h"
+
+struct FMassEntityManager;
+
+struct FMythicPopulationSample {
+    int32 Records = 0;
+    int32 Hydrated = 0;
+    int32 Agents = 0;
+    int32 Bodies = 0;
+    int32 Obstacles = 0;
+    int32 ActiveWithoutBody = 0;
+    int32 MovingWithoutBody = 0;
+    int32 Resting = 0;
+    int32 Queued = 0;
+    int32 Pending = 0;
+    double DistanceMeters = 0.;
+
+    static FMythicPopulationSample Read(FMassEntityManager& Manager, TMap<FMassEntityHandle, FVector>* Previous = nullptr);
+};
+
 #if WITH_GAMEPLAY_DEBUGGER
 enum class EMythicPopulationOrder : uint8 { Representative, Forward, Backward };
 

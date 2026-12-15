@@ -3,6 +3,7 @@
 #include "Mass/MythicPopulationAdmission.h"
 #include "MassEntityConfigAsset.h"
 #include "Navigation/CrowdManager.h"
+#include "Replication/MythicMassViewers.h"
 #include "Settings/MythicClockSettings.h"
 #if WITH_EDITOR
 #include "Engine/DataTable.h"
@@ -15,6 +16,7 @@ void UMythicPopulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Ou
         if (Path.IsValid()) OutPaths.Add(Path);
     };
     AddIfSet(DefaultMountClass.ToSoftObjectPath());
+    AddIfSet(Agents.Template.ToSoftObjectPath());
     for (const auto& Pair : NpcTemplates) AddIfSet(Pair.Value.ToSoftObjectPath());
 }
 
@@ -27,6 +29,10 @@ EDataValidationResult UMythicPopulationSettings::IsDataValid(FDataValidationCont
     Context.AddMessage(EMessageSeverity::Info, FText::FromString(Catalog.Report()));
     for (const auto &Error : Catalog.Errors) Context.AddError(FText::FromString(Error));
     if (!Catalog.Errors.IsEmpty()) Result = EDataValidationResult::Invalid;
+    if (!Agents.IsValid()) {
+        Context.AddError(LOCTEXT("AgentLimits", "Set the NPC agent template, projection and route budgets, walk radius and retry delay."));
+        Result = EDataValidationResult::Invalid;
+    }
     if (!HasValidAdmission()) {
         Context.AddError(LOCTEXT("AdmissionLimits", "Check Population per-player allowances, Clock admission cadence and body ceilings against CrowdManager MaxAgents."));
         Result = EDataValidationResult::Invalid;
@@ -61,7 +67,7 @@ bool UMythicPopulationSettings::HasValidAdmission() const {
         && FMath::Max(HostBodyLimit, ServerBodyLimit) <= CrowdLimit();
 }
 
-FMythicAdmissionLimits FMythicAdmissionLimits::Resolve(ENetMode Mode, int32 Players) {
+FMythicAdmissionLimits FMythicAdmissionLimits::Resolve(ENetMode Mode, const FMythicMassViewers& Viewers) {
     FMythicAdmissionLimits Limits;
     const auto &Policy = UMythicPopulationSettings::Get();
     const auto *Cadence = GetDefault<UMythicClockSettings>()->AdmissionCadence();
@@ -70,12 +76,14 @@ FMythicAdmissionLimits FMythicAdmissionLimits::Resolve(ENetMode Mode, int32 Play
     const int64 Single = int64(Policy.ModularBodiesPerPlayer) + Policy.SpeciesBodiesPerPlayer;
     const int32 Ceiling = FMath::Min(Policy.CrowdLimit(), Mode == NM_DedicatedServer ? Policy.ServerBodyLimit : Policy.HostBodyLimit);
     if (Ceiling <= 0 || Single <= 0) return Limits;
-    const int32 Capacity = int32(FMath::Min<int64>(int64(FMath::Max(1, Players)) * Single, Ceiling));
+    const int32 Capacity = int32(FMath::Min<int64>(int64(FMath::Max(1, Viewers.NumPlayers())) * Single, Ceiling));
     const auto Scale = [&](int32 PerPlayer) {
         return int32(FMath::Clamp<int64>(int64(Capacity) * PerPlayer / Single, 0, MAX_int32));
     };
-    Limits.Modular = Scale(Policy.ModularBodiesPerPlayer);
-    Limits.Species = Capacity - Limits.Modular;
+    const double Coverage = FMath::Max(1., Viewers.PreparationCoverage());
+    const int32 ModularCap = Scale(Policy.ModularBodiesPerPlayer);
+    Limits.Modular = FMath::RoundToInt(FMath::Min<double>(ModularCap, Coverage * Policy.ModularBodiesPerPlayer));
+    Limits.Species = FMath::RoundToInt(FMath::Min<double>(Capacity - ModularCap, Coverage * Policy.SpeciesBodiesPerPlayer));
     Limits.Minds = Scale(Policy.MindsPerPlayer);
     Limits.Pending = Scale(Policy.PendingPerPlayer);
     Limits.BodyWork = Scale(Policy.MaxBodyWorkPerTick);

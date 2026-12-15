@@ -84,6 +84,11 @@ bool FCheckMassViewers::Update() {
     }
     Test->TestTrue(TEXT("preparation follows each pawn"), Projection.NumPlayers() == Viewers.Num()
         && Projection.NearestSquared(Viewers[0]->GetPawn()->GetActorLocation(), 0.) == 0.);
+    const auto& Policy = UMythicPopulationSettings::Get();
+    const auto Shared = FMythicAdmissionLimits::Resolve(NM_DedicatedServer, Projection);
+    Test->TestEqual(TEXT("Nearby viewers share the same modular crowd"), Shared.Modular, Policy.ModularBodiesPerPlayer);
+    Test->TestEqual(TEXT("Nearby viewers share the same herd"), Shared.Species, Policy.SpeciesBodiesPerPlayer);
+    Test->TestTrue(TEXT("Overlapping views retain independent decision budgets"), Shared.Minds > Policy.MindsPerPlayer);
     const auto& Config = UMythicReplicationSettings::Get();
     Test->TestTrue(TEXT("the active projection has an authored cone"),
         Config.MinimumViewHalfAngle > 0.f && Config.MaximumViewHalfAngle >= Config.MinimumViewHalfAngle
@@ -155,6 +160,7 @@ bool FCheckPlayerAdmission::Update() {
         return Registry->AllocateEntityIdentity(Registry->AllocateNameSeedSerial(),
             EMythicEntityIdentityProvenance::SettlementPopulation);
     };
+    Test->TestEqual(TEXT("Separated players keep independent preparation areas"), Viewers.PreparationCoverage(), double(Viewers.NumPlayers()));
     const auto& Slots = GetDefault<UMythicDecisionSettings>()->PlayerSlots;
     FMythicEngagementSlots Strikes;
     TArray<FMythicAdmissionRank> Requests;
@@ -178,9 +184,9 @@ bool FCheckPlayerAdmission::Update() {
     }
     Requests.Sort();
     Test->TestEqual(TEXT("The four encounters reserve independently"), Holders, Slots.Melee * Viewers.NumPlayers());
-    Test->TestEqual(TEXT("No client authority"), FMythicAdmissionLimits::Resolve(NM_Client, Viewers.NumPlayers()).Modular, 0);
+    Test->TestEqual(TEXT("No client authority"), FMythicAdmissionLimits::Resolve(NM_Client, Viewers).Modular, 0);
     for (const auto Mode : {NM_ListenServer, NM_DedicatedServer}) {
-        const auto Limits = FMythicAdmissionLimits::Resolve(Mode, Viewers.NumPlayers());
+        const auto Limits = FMythicAdmissionLimits::Resolve(Mode, Viewers);
         Test->TestTrue(TEXT("Admission stays inside both server and navigation ceilings"),
             Limits.Microseconds > 0 && Limits.Modular + Limits.Species <= Policy.CrowdLimit()
             && Limits.Modular + Limits.Species <= (Mode == NM_ListenServer ? Policy.HostBodyLimit : Policy.ServerBodyLimit));

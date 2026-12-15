@@ -84,18 +84,17 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
         const bool bHasConditions = !Conditions.IsEmpty();
         const bool bHasPsychodynamics = !Psychodynamics.IsEmpty();
 
-        for (FMassExecutionContext::FEntityIterator EntityIt = Chunk.CreateEntityIterator(); EntityIt; ++EntityIt) {
-            const FMythicIdentityFragment &Identity = Identities[EntityIt];
-            if (!Identity.GetEntityId().IsValid() || Identity.GetEntityId().GetDomain() == EMythicEntityDomain::PlayerCharacter) {
-                continue;
-            }
-
+        for (int32 EntityIt = 0; EntityIt < Chunk.GetNumEntities(); ++EntityIt) {
             const FVector EntityLocation = Transforms[EntityIt].GetTransform().GetLocation();
             const double ViewerDistSq = Viewers.NearestSquared(EntityLocation, 0.0);
             if (ViewerDistSq > static_cast<double>(MaxRangeSq)) {
                 continue;
             }
 
+            const FMythicIdentityFragment &Identity = Identities[EntityIt];
+            if (!Identity.GetEntityId().IsValid() || Identity.GetEntityId().GetDomain() == EMythicEntityDomain::PlayerCharacter) {
+                continue;
+            }
             const FMassEntityHandle MassEntity = Chunk.GetEntity(EntityIt);
             const auto *LifeStoreEntry = ActionEvents
                 ? ActionEvents->GetCombatLifeStates().FindEntry(Identity.GetEntityId())

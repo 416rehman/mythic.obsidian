@@ -3,13 +3,21 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
+#include "MassCommonFragments.h"
+#include "MassEntityConfigAsset.h"
 #include "MassEntityManager.h"
+#include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
+#include "MassExecutionContext.h"
+#include "MassMovementFragments.h"
+#include "MassNavigationFragments.h"
+#include "MassSimulationLOD.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -142,6 +150,51 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
         TestTrue(TEXT("Returned handles preserve input order"), Identity.GetEntityId() == Members[Index].Identity.GetEntityId());
     }
     TestEqual(TEXT("Census counts the initialized cell"), Census->GetNpcCountAtCell(Request.Cell), Before + Count);
+    TArray<MythicPedFactory::FAgentSite> Sites;
+    for (auto Entity : Patrol) Sites.Add({Entity, Request.Location});
+    const auto Archetype = Manager.GetArchetypeForEntity(Patrol[0]);
+    const auto* AgentAsset = UMythicPopulationSettings::Get().Agents.Template.Get();
+    if (!TestTrue(TEXT("Agent composition is loaded with the spawn catalog"), AgentAsset
+        && MythicPedFactory::SupportsAgents(AgentAsset->GetOrCreateEntityTemplate(*World)))) return false;
+    MythicPedFactory::ActivateAgents(Manager, *Living, Sites);
+    for (int32 Index = 0; Index < Count; ++Index) {
+        const auto Entity = Patrol[Index];
+        const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+        TestTrue(TEXT("Movement preserves identity and condition on the same handle"),
+            Identity.GetEntityId() == Members[Index].Identity.GetEntityId()
+            && Manager.DoesEntityHaveElement<FMythicConditionFragment>(Entity)
+            && Manager.DoesEntityHaveElement<FMassSimulationVariableTickFragment>(Entity)
+            && Manager.DoesEntityHaveElement<FMassNavigationObstacleGridCellLocationFragment>(Entity)
+            && Manager.DoesEntityHaveElement<FMassOffLODTag>(Entity)
+            && Manager.DoesEntityHaveElement<FMassVelocityFragment>(Entity));
+        const auto* Transform = Manager.GetFragmentDataPtr<FTransformFragment>(Entity);
+        const auto* Key = Manager.GetFragmentDataPtr<FMythicNpcAnimationFragment>(Entity);
+        TestTrue(TEXT("The projected site and animation use this record"), Transform && Transform->GetTransform().GetLocation() == Request.Location
+            && Key && Key->LocomotionSet == Identity.GetKindTag() && Key->Seed == Identity.GetNameSeed());
+    }
+    TestEqual(TEXT("Promotion leaves census counts alone"), Census->GetTrackedEntityCount(), Tracked + Count);
+    FMassEntityQuery Ticking(Manager.AsShared());
+    Ticking.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadOnly);
+    Ticking.AddChunkRequirement<FMassSimulationVariableTickChunkFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    int32 WithTick = 0;
+    FMassExecutionContext TickContext(Manager);
+    Ticking.ForEachEntityChunk(TickContext, [&](FMassExecutionContext& Chunk) {
+        if (Chunk.GetChunkFragmentPtr<FMassSimulationVariableTickChunkFragment>()) WithTick += Chunk.GetNumEntities();
+    });
+    TestEqual(TEXT("Variable tick has storage on every promoted chunk"), WithTick, Count);
+    Manager.SwapTagsForEntity(Patrol[0], FMassOffLODTag::StaticStruct(), FMassHighLODTag::StaticStruct());
+    const FVector LastStep = Request.Location + FVector::ForwardVector;
+    Manager.GetFragmentDataChecked<FTransformFragment>(Patrol[0]).GetMutableTransform().SetLocation(LastStep);
+    MythicPedFactory::ReleaseAgents(Manager, Patrol);
+    const auto& Released = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Patrol[0]);
+    TestTrue(TEXT("A returning NPC resumes at the last step"), Released.bHasSpawnOverride && Released.SpawnOverridePos == LastStep);
+    for (int32 Index = 0; Index < Count; ++Index) {
+        const auto Entity = Patrol[Index];
+        TestTrue(TEXT("Demotion removes the current LOD, obstacle and motion while preserving the patrol"),
+            Manager.GetArchetypeForEntity(Entity) == Archetype
+            && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == Members[Index].Identity.GetEntityId());
+    }
+    TestEqual(TEXT("Demotion leaves the patrol registered"), Census->GetNpcCountAtCell(Request.Cell), Before + Count);
     Manager.BatchDestroyEntities(Patrol);
     TestEqual(TEXT("Retirement restores the cell count"), Census->GetNpcCountAtCell(Request.Cell), Before);
     TestEqual(TEXT("Retirement removes all patrol handles"), Census->GetTrackedEntityCount(), Tracked);

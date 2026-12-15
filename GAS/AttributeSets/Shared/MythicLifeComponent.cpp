@@ -415,7 +415,7 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
     MythicCombatQA::RecordLife(AbilitySystemComponent.Get(), TEXT("downed"), Killer);
 #endif
-    UE_LOG(Myth, Log, TEXT("LifeComponent: %s is DOWNED (co-op)."), *GetNameSafe(Owner));
+    UE_LOG(Myth, Log, TEXT("LifeComponent: %s is DOWNED (co-op) by %s."), *GetNameSafe(Owner), *GetNameSafe(Killer));
     OnDownedNative.Broadcast(Owner);
     OnDowned.Broadcast(Owner);
 

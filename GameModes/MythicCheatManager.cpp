@@ -61,6 +61,7 @@
 #include "Mythic/World/LivingWorld/Territory/TerritoryGrid.h"
 #include "Mythic/World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "Mythic/World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "Debug/MythicDebugPopulation.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityQuery.h"
 #include "Mythic/Mass/Tags/MythicMassTags.h"
@@ -182,7 +183,7 @@ void UMythicCheatManager::MythHelp() {
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldStatus              - System status (thread, fabric, factions, territory)"));
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldFactions            - List all registered factions"));
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldTerritory           - Territory info for player's current cell"));
-    UE_LOG(Myth, Warning, TEXT("  MythLivingWorldPopulation          - MASS entity counts (NPCs, creatures)"));
+    UE_LOG(Myth, Warning, TEXT("  MythLivingWorldPopulation          - Mass records, agents and moving NPCs"));
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldSettlements         - List all settlements with faction/density"));
     UE_LOG(Myth, Warning, TEXT("  MythLivingWorldTransferSettlement <ID> <Faction> - Force transfer settlement"));
     UE_LOG(Myth, Warning, TEXT(""));
@@ -1216,41 +1217,9 @@ void UMythicCheatManager::MythLivingWorldPopulation() {
         return;
     }
 
-    TSharedPtr<FMassEntityManager> EntityManagerPtr = TSharedPtr<FMassEntityManager>(&MassSubsystem->GetMutableEntityManager(), [](FMassEntityManager *) {});
-
-    int32 NPCCount = 0;
-    {
-        FMassEntityQuery NPCQuery(EntityManagerPtr);
-        NPCQuery.AddTagRequirement<FMythicNPCTag>(EMassFragmentPresence::All);
-        NPCQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-        NPCCount = NPCQuery.GetNumMatchingEntities();
-    }
-
-    int32 CreatureCount = 0;
-    {
-        FMassEntityQuery CreatureQuery(EntityManagerPtr);
-        CreatureQuery.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
-        CreatureQuery.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly);
-        CreatureCount = CreatureQuery.GetNumMatchingEntities();
-    }
-
-    int32 HydratedCount = 0;
-    {
-        FMassEntityQuery HydratedQuery(EntityManagerPtr);
-        HydratedQuery.AddTagRequirement<FMythicHydratedTag>(EMassFragmentPresence::All);
-        HydratedQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-        HydratedCount = HydratedQuery.GetNumMatchingEntities();
-    }
-
-    const int32 TotalCount = NPCCount + CreatureCount;
-
-    UE_LOG(Myth, Warning, TEXT(""));
-    UE_LOG(Myth, Warning, TEXT("=== LIVING WORLD POPULATION ==="));
-    UE_LOG(Myth, Warning, TEXT("  Total MASS entities: %d"), TotalCount);
-    UE_LOG(Myth, Warning, TEXT("    NPCs: %d"), NPCCount);
-    UE_LOG(Myth, Warning, TEXT("    Creatures: %d"), CreatureCount);
-    UE_LOG(Myth, Warning, TEXT("    Hydrated (Tier 1+): %d"), HydratedCount);
-    UE_LOG(Myth, Warning, TEXT(""));
+    const auto Counts = FMythicPopulationSample::Read(MassSubsystem->GetMutableEntityManager());
+    UE_LOG(Myth, Display, TEXT("Living population: %d records, %d agents, %d moving without bodies, %d in obstacle grid, %d hydrated"),
+        Counts.Records, Counts.Agents, Counts.MovingWithoutBody, Counts.Obstacles, Counts.Hydrated);
 }
 
 void UMythicCheatManager::MythLivingWorldSettlements() {

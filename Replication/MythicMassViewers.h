@@ -39,9 +39,11 @@ public:
     TConstArrayView<FMythicMassViewer> All() const { return Rows; }
     const FMythicMassViewer *Find(const APlayerController &Controller) const;
     TConstArrayView<FMythicCellCoord> Cells(const UMythicTerritoryGrid &Grid, bool bDistinct = false) const;
+    bool WithinRange(const FVector &Point, double Radius) const;
     double NearestSquared(const FVector &Position, double ExtraRange, int32 *OutIndex = nullptr) const;
     TConstArrayView<FVector> LocalEyes() const { return Eyes; }
     int32 NumPlayers() const { return PlayerCount; }
+    double PreparationCoverage() const { return Coverage; }
     uint64 CaptureCount() const { return Captures; }
 
 private:
@@ -54,4 +56,5 @@ private:
     uint64 Frame = MAX_uint64;
     uint64 Captures = 0;
     int32 PlayerCount = 0;
+    double Coverage = 0.;
 };

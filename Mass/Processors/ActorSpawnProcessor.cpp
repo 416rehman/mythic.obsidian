@@ -266,6 +266,12 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         if (Release) Context.Defer().RemoveFragment<FMythicBodyReleaseFragment>(Entity);
     }
 
+    const bool bReviewCapacity = Now >= NextCapacityReview || !Despawns.IsEmpty() || LastViewerCount != Observers.NumPlayers();
+    if (bReviewCapacity) {
+        NextCapacityReview = Now + PopulationPolicy.ResidentExchangeInterval;
+        LastViewerCount = Observers.NumPlayers();
+    }
+    int32 WaitingForCapacity = 0;
     const auto* Decisions = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     TArray<FSpawnRequest, TMemStackAllocator<>> Requests;
     const bool bCheckOutstanding = !PendingBodies.IsEmpty() || !RetryAfter.IsEmpty();
@@ -285,6 +291,12 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             const FMassEntityHandle Entity = Chunk.GetEntity(Index);
             const FMythicIdentityFragment& Identity = Identities[Index];
             FMythicSignificanceFragment& Sig = Significance[Index];
+            if (!bReviewCapacity && !bReleasing && Sig.BodyAdmissionBlocker == EMythicBodyAdmissionBlocker::BodyBudget
+                && !PendingBodies.Contains(Entity)) {
+                if (bCheckOutstanding) LiveRequests.Add(Entity);
+                ++WaitingForCapacity;
+                continue;
+            }
 #if WITH_GAMEPLAY_DEBUGGER
             FMythicWatchedDecision Decision(bHasWatches ? FMythicLivingWorldDecisionHistory::Find(*World, Identity.GetEntityId()) : nullptr,
                 FMythicWatchedDecision::ESystem::Admission, Sig, TEXT("Checked pending spawn request"));
@@ -363,12 +375,12 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
         }
     }
 
-    TRACE_COUNTER_SET(MythicAdmissionDemand, Requests.Num());
+    TRACE_COUNTER_SET(MythicAdmissionDemand, Requests.Num() + WaitingForCapacity);
     if (Requests.IsEmpty()) {
         TRACE_COUNTER_SET(MythicAdmissionTime, 0);
         return;
     }
-    const auto Limits = FMythicAdmissionLimits::Resolve(World->GetNetMode(), Observers.NumPlayers());
+    const auto Limits = FMythicAdmissionLimits::Resolve(World->GetNetMode(), Observers);
     if (!Limits.Microseconds) return;
     Admission.Begin(Limits, Observers.All().Num());
     int32 ActiveHumanoids = 0;
@@ -582,9 +594,6 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             continue;
         }
 
-        UClass* Class = Request.Class;
-        FMythicPlacementParams Params = MakePlacementParams(PlacementPolicy, Class);
-        Params.IdentitySeed = GetTypeHash(Identity.GetEntityId());
         AMythicNPCCharacter* Actor = Pending ? Pending->Actor.Get() : nullptr;
         if (Pending && (!Actor || Pending->Cell != Identity.Cell || Now - Pending->PreparedAt >= PopulationPolicy.BodyPreparationTimeout)) {
 #if WITH_GAMEPLAY_DEBUGGER
@@ -634,7 +643,12 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             if (Significance.BodyPlacementAttempts != MAX_uint8) {
                 ++Significance.BodyPlacementAttempts;
             }
+        }
 
+        UClass* Class = Request.Class;
+        FMythicPlacementParams Params = MakePlacementParams(PlacementPolicy, Class);
+        Params.IdentitySeed = GetTypeHash(Identity.GetEntityId());
+        if (bNeedsPreparation) {
             FTransform SpawnTransform;
             EMythicSpawnPlacementResult Placement = EMythicSpawnPlacementResult::NavigationUnavailable;
             bool bPlaced = false;
