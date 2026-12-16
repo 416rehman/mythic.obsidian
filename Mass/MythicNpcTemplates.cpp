@@ -279,6 +279,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             Agent.StrideScale = Animation.Scale;
             Agent.Speed = Look.WalkSpeed * Animation.Scale;
             Agent.RunSpeed = Look.RunSpeed * Animation.Scale;
+            Fight.bYoung = Roll.Age == EMythicNpcAge::Young;
             Fight.Temperament = Roll.Temperament;
             Animation.Coat = bMount ? Kind->Riding.Coat : Roll.CoatIndex;
         } else {
@@ -333,7 +334,6 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         } else {
             const auto* Role = Living.GetRoleCatalog().Find(Identity.GetRoleTag());
             if (!Role || !Role->CanFight()) continue;
-            Fight.bHostile = Role->IsHostile();
             Fight.Reach = Decisions.MeleeAttackRange;
         }
         if (const auto* Origin = MythicPedFactory::ResolveOrigin(Living, Identity)) {

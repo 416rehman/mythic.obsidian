@@ -25,6 +25,20 @@ struct MYTHIC_API FMythicKindStance {
     float Affinity = 0.f;
 };
 
+enum class EMythicStanceLayer : uint8 { Kind, Faction, Memory };
+
+struct FMythicRegard {
+    float Faction = 0.f;
+    float Memory = 0.f;
+    bool bPack = false;
+};
+
+struct FMythicStance {
+    FMythicKindStance Weights;
+    float Grievance = 0.f;
+    EMythicStanceLayer Layer = EMythicStanceLayer::Kind;
+};
+
 USTRUCT()
 struct MYTHIC_API FMythicKindRule {
     GENERATED_BODY()
@@ -63,6 +77,7 @@ struct MYTHIC_API FMythicKindRelations {
     int32 ResolvedPairs() const { return Matched; }
     int32 UsedRules() const { return Used; }
     TConstArrayView<FGameplayTag> GetTags() const { return Tags; }
+    FGameplayTag TagFor(FMythicKindId Id) const { return Tags.IsValidIndex(Id.Index) ? Tags[Id.Index] : FGameplayTag(); }
 
 #if WITH_EDITOR
     int32 WinningRule(FMythicKindId Observer, FMythicKindId Target) const {
@@ -72,6 +87,7 @@ struct MYTHIC_API FMythicKindRelations {
     }
 #endif
 
+    FMythicStance Resolve(FMythicKindId Observer, FMythicKindId Target, FMythicRegard Regard) const;
     bool HuntsSource(uint8 Key) const { return Hunts(FromSource(Key)); }
     bool Hunts(FMythicKindId Kind) const { return Hunters.IsValidIndex(Kind.Index) && Hunters[Kind.Index]; }
     FMythicKindStance Get(FMythicKindId Observer, FMythicKindId Target) const {

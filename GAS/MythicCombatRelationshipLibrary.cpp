@@ -63,13 +63,9 @@ ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEn
     if (!FactionDB) {
         return ETeamAttitude::Neutral;
     }
-    const auto *StandingDefaults = GetDefault<UMythicFactionStandingComponent>();
-    if (!StandingDefaults) {
-        return ETeamAttitude::Neutral;
-    }
-    const float DefaultHostile = StandingDefaults->GetHostileThreshold();
-    const float DefaultFriendly = StandingDefaults->GetFriendlyThreshold();
-
+    const auto Attitude = [](float Regard) {
+        return UMythicFactionDatabase::BandStanding(Regard, -1.f, 1.f);
+    };
     const AMythicPlayerState *ObserverPS = ResolvePlayerForEntity(&World, ObserverId);
     const AMythicPlayerState *OtherPS = ResolvePlayerForEntity(&World, OtherId);
     const bool bObserverPlayer = ObserverPS != nullptr || UMythicCombatRelationshipLibrary::IsPlayerEntity(&World, ObserverId);
@@ -81,27 +77,13 @@ ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEn
         if (!NpcFaction.IsValid()) {
             return ETeamAttitude::Neutral;
         }
-        FMythicFactionData FactionData;
-        if (FactionDB->GetFaction(NpcFaction, FactionData) && !FactionData.bCanNegotiate) {
-            return ETeamAttitude::Hostile;
-        }
-        if (const auto *Standing = PlayerPS ? PlayerPS->GetFactionStanding() : nullptr) {
-            const float Value = Standing->GetStanding(NpcFaction);
-            return UMythicFactionDatabase::BandStanding(Value, Standing->GetHostileThreshold(), Standing->GetFriendlyThreshold());
-        }
-        return ETeamAttitude::Neutral;
+        const UMythicFactionDatabase::FReadScope Factions(*FactionDB);
+        return Attitude(Factions.RegardFor(NpcFaction, PlayerPS ? PlayerPS->GetFactionStanding() : nullptr));
     }
 
     const auto SourceFaction = MythicCurrency::ResolveNpcFaction(World, ObserverId);
     const auto TargetFaction = MythicCurrency::ResolveNpcFaction(World, OtherId);
-    if (!SourceFaction.IsValid() || !TargetFaction.IsValid()) {
-        return ETeamAttitude::Neutral;
-    }
-    if (SourceFaction == TargetFaction) {
-        return ETeamAttitude::Friendly;
-    }
-    const float Stance = FactionDB->GetRelationStandingBaseline(FactionDB->GetRelationship(SourceFaction, TargetFaction));
-    return UMythicFactionDatabase::BandStanding(Stance, DefaultHostile, DefaultFriendly);
+    return Attitude(FactionDB->RegardBetween(SourceFaction, TargetFaction));
 }
 
 const FString *BorrowOwnerKey(const UWorld *World, const FMythicEntityId &EntityId, const AMythicPlayerState *Player, FString &Session) {

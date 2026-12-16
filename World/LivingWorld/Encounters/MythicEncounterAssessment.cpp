@@ -7,6 +7,8 @@
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicDecisionSettings.h"
+#include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 const FMythicEncounterTuning &MythicEncounter::GetTuning() {
@@ -23,7 +25,7 @@ FMythicEncounterCondition MythicEncounter::MakeCondition(const FMythicEncounterV
     const float Pressure = FMath::IsFinite(Vitals.EffectivePressure) ? static_cast<float>(FMath::Max(0.0, Vitals.EffectivePressure)) : 0.0f;
     // A combatant that cannot fight brings nothing, whatever the exponent.
     const float Capability = Pressure > 0.0f ? FMath::Pow(Pressure, FMath::Max(0.0f, CapabilityExponent)) : 0.0f;
-    return {Capability * Readiness, Readiness, Strain, Capability};
+    return {Capability * Readiness, Readiness, Strain, Capability, Vitals.bShowsFire};
 }
 
 FMythicEncounterCondition MythicEncounter::ReadCondition(const AActor &Actor, const UMythicLivingWorldSubsystem *LivingWorld,
@@ -38,6 +40,7 @@ FMythicEncounterCondition MythicEncounter::ReadCondition(const AActor &Actor, co
     FMythicEncounterVitals Vitals;
     Vitals.HealthFraction = Life->GetHealthNormalized();
     Vitals.StaminaFraction = Utility && Utility->GetMaxStamina() > 0.0f ? Utility->GetCurrentStamina() / Utility->GetMaxStamina() : 1.0f;
+    Vitals.bShowsFire = ASC && ASC->HasAnyMatchingGameplayTags(UMythicDecisionSettings::Get().FireSignals);
     Vitals.Strain = LivingWorld ? LivingWorld->ReadRecentEncounterStrain(Actor, ASC) : 0.0f;
     if (const UMythicAbilitySystemComponent *MythicASC = Cast<UMythicAbilitySystemComponent>(ASC)) {
         Vitals.EffectivePressure = MythicASC->GetCachedEffectivePressure(&Actor, &Actor);
@@ -84,13 +87,25 @@ float MythicEncounter::HerdThreatFromWound(float HealthLostFraction, const FMyth
     return Tuning.Utility.HerdThreatPerHealthLost * FMath::Clamp(HealthLostFraction, 0.0f, 1.0f);
 }
 
+void FMythicEncounterUtilityInput::ReadStance(const FMythicStance& Stance, const FMythicEncounterBias& Bias,
+                                                const FMythicEncounterUtilityTuning& Rules) {
+    Grievance = Stance.Grievance;
+    Predation = Stance.Weights.Predation * Bias.Appetite;
+    Competition = Stance.Weights.Competition;
+    Threat = FMath::Max3(Stance.Weights.Threat * Bias.Caution, Grievance * Rules.ThreatenedThreat,
+        bHitUs ? Rules.StruckThreat : bThreatening ? Rules.ThreatenedThreat : 0.f);
+    Care = bYoungNearby && Threat > 0.f && Proximity >= Rules.UnderAttackProximity ? Bias.Care : 0.f;
+    if (bTargetShowsFire) Threat = FMath::Min(1.f, Threat + Bias.FireRisk);
+}
+
 FMythicEncounterUtilityChoice ChooseMythicEncounterUtility(const FMythicEncounterUtilityInput &Input, const FMythicEncounterTuning &Tuning) {
     using Mode = EMythicEncounterMode;
     const FMythicEncounterUtilityTuning &Rules = Tuning.Utility;
     const bool bUnderAttack = Input.bHitUs || Input.bHitAlly || (Input.bThreatening && Input.Proximity >= Rules.UnderAttackProximity);
     const float Intrusion = Input.bHomeIntrusion ? Rules.IntrusionStake + Rules.IntrusionStakePerAggression * Input.Aggression : 0.0f;
-    const float Defense = Input.bOrdered ? Rules.OrderedStake : Input.bHitUs ? Rules.StruckStake : Input.bHitAlly ? Rules.AllyStruckStake
-        : bUnderAttack ? Rules.UnderAttackStake : 0.0f;
+    const float Personal = Input.bOrdered ? Rules.OrderedStake : Input.bHitUs ? Rules.StruckStake : Input.bHitAlly ? Rules.AllyStruckStake
+        : bUnderAttack ? Rules.UnderAttackStake : Rules.UnderAttackStake * Input.Grievance;
+    const float Defense = FMath::Max(Personal, Rules.AllyStruckStake * Input.Care);
     const float Stake = FMath::Max(Intrusion, Defense);
     const float Interest = FMath::Max3(Input.Threat, Input.Competition, Stake);
     const float Approach = Input.Approach * Interest;

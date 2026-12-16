@@ -87,14 +87,18 @@ void UMythicAcquaintanceComponent::RestoreRelations(const TArray<FMythicNpcRelat
     OnAcquaintanceChanged.Broadcast();
 }
 
+float UMythicAcquaintanceComponent::WarmthAt(const FMythicNpcRelation &Record, double Now) const {
+    return FMythicAcquaintanceRules::DecayedWarmth(Record.Warmth, Record.LastInteractionTime,
+        Now, Config.DecayPerDay, Config.SecondsPerWorldDay);
+}
+
 bool UMythicAcquaintanceComponent::GetRelation(uint32 NpcNameHash, FMythicNpcRelation &Out) const {
     const FMythicNpcRelation *Rel = FMythicAcquaintanceRules::FindRelation(Relations, NpcNameHash);
     if (!Rel) {
         return false;
     }
     Out = *Rel;
-    Out.Warmth = FMythicAcquaintanceRules::DecayedWarmth(Rel->Warmth, Rel->LastInteractionTime, NowSeconds(),
-                                                         Config.DecayPerDay, Config.SecondsPerWorldDay);
+    Out.Warmth = WarmthAt(*Rel, NowSeconds());
     return true;
 }
 
@@ -104,8 +108,7 @@ bool UMythicAcquaintanceComponent::GetRelation(const FMythicEntityId &EntityId, 
         return false;
     }
     Out = *Rel;
-    Out.Warmth = FMythicAcquaintanceRules::DecayedWarmth(Rel->Warmth, Rel->LastInteractionTime, NowSeconds(),
-                                                         Config.DecayPerDay, Config.SecondsPerWorldDay);
+    Out.Warmth = WarmthAt(*Rel, NowSeconds());
     return true;
 }
 

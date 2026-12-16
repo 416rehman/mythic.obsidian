@@ -50,6 +50,7 @@
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
@@ -1152,6 +1153,12 @@ FMythicEncounterVitals UMythicLivingWorldSubsystem::ReadBodyVitals(
     const double Elapsed = FMath::Max(0., Now - Values.WrittenAt);
     const auto *Spill = BodyStatusSpills.IsValidIndex(Row.StatusSpill) ? &BodyStatusSpills[Row.StatusSpill] : nullptr;
     if (Spill && Spill->Entity != Entity) Spill = nullptr;
+    if (Spill) {
+        const auto& Signals = UMythicDecisionSettings::Get().FireSignals;
+        Vitals.bShowsFire = Spill->Groups.ContainsByPredicate([&](const FMythicStatusSpill& Group) {
+            return !Group.bInhibited && Group.Remaining > Elapsed && Group.GrantedState.MatchesAny(Signals);
+        });
+    }
     if (Values.MaxHealth > UE_SMALL_NUMBER) {
         // Use the same pulse order and rate changes as GAS restoration without copying stored effects.
         const float Health = Spill ? FMythicStatusProjection(Values, Spill->Groups, Spill->Recovery, Elapsed).Health

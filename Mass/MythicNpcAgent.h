@@ -42,7 +42,7 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
     float Temperament = 1.f;
     float StartingPressure = 0.f;
     bool bAssessed = false;
-    bool bHostile = false;
+    bool bYoung = false;
     bool bOrdered = false;
     bool bRanged = false;
 

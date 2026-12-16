@@ -5,6 +5,8 @@
 
 class AActor;
 class UMythicLivingWorldSubsystem;
+struct FMythicEncounterBias;
+struct FMythicStance;
 
 /** How a combatant's condition and the odds of a fight are read. The encounter AI and the armed response share it. */
 USTRUCT(BlueprintType)
@@ -657,6 +659,7 @@ struct FMythicEncounterUtilityInput {
     float Predation = 0.0f;
     float Threat = 0.0f;
     float Competition = 0.0f;
+    float Grievance = 0.f;
     float Proximity = 0.0f;
     float Approach = 0.0f;
     float Hunger = 0.0f;
@@ -674,6 +677,11 @@ struct FMythicEncounterUtilityInput {
     bool bReported = false;
     bool bCanEngage = false;
     bool bSeen = false;
+    bool bYoungNearby = false;
+    bool bTargetShowsFire = false;
+    float Care = 0.f;
+
+    void ReadStance(const FMythicStance& Stance, const FMythicEncounterBias& Bias, const FMythicEncounterUtilityTuning& Rules);
 };
 
 struct FMythicEncounterUtilityChoice {
@@ -690,6 +698,7 @@ struct FMythicEncounterVitals {
     float StaminaFraction = 1.0f;
     float Strain = 0.0f;
     double EffectivePressure = 0.0;
+    bool bShowsFire = false;
 };
 
 struct FMythicEncounterCondition {
@@ -698,6 +707,7 @@ struct FMythicEncounterCondition {
     float Strain = 0.0f;
     /** Strength at full readiness. */
     float Capability = 1.0f;
+    bool bShowsFire = false;
 };
 
 struct FMythicEncounterAssessment {

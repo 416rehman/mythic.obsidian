@@ -266,21 +266,20 @@ const FString *UMythicPartySubsystem::FindLeaderKey(const FMythicEntityId &Compa
         ? &PlayerParties.Get(*PartyId).Key : nullptr;
 }
 
+TConstArrayView<FMythicPartyMember> UMythicPartySubsystem::PartyView(const FString &PlayerKey) const {
+    const auto* Members = PlayerParties.Find(PlayerKey);
+    return Members ? MakeArrayView(*Members) : TConstArrayView<FMythicPartyMember>();
+}
+
 int32 UMythicPartySubsystem::GetPartyMembers(const FString &PlayerKey, TArray<FMythicPartyMember> &OutMembers) const {
-    OutMembers.Reset();
-
-    const TArray<FMythicPartyMember> *Party = PlayerParties.Find(PlayerKey);
-    if (!Party) {
-        return 0;
-    }
-
-    OutMembers = *Party;
-    return OutMembers.Num();
+    const auto Members = PartyView(PlayerKey);
+    OutMembers.Reset(Members.Num());
+    OutMembers.Append(Members.GetData(), Members.Num());
+    return Members.Num();
 }
 
 int32 UMythicPartySubsystem::GetPartySize(const FString &PlayerKey) const {
-    const TArray<FMythicPartyMember> *Party = PlayerParties.Find(PlayerKey);
-    return Party ? Party->Num() : 0;
+    return PartyView(PlayerKey).Num();
 }
 
 bool UMythicPartySubsystem::IsInParty(const AMythicNPCCharacter *NPC) const {

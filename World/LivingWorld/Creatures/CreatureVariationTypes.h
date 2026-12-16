@@ -11,7 +11,7 @@ class UMaterialInterface;
 class USkinnedMeshComponent;
 
 UENUM(BlueprintType)
-enum class EMythicCreatureAge : uint8 {
+enum class EMythicNpcAge : uint8 {
     Young,
     Adult,
     Older
@@ -32,8 +32,8 @@ struct FMythicCreatureCoat {
     float Weight = 1.0f;
 };
 
-struct FMythicCreatureIndividual {
-    EMythicCreatureAge Age = EMythicCreatureAge::Adult;
+struct FMythicNpcIndividual {
+    EMythicNpcAge Age = EMythicNpcAge::Adult;
     float BodyScale = 1.0f;
     float Temperament = 1.0f;
     uint8 CoatIndex = 0;
@@ -72,7 +72,7 @@ struct MYTHIC_API FMythicCreatureVariationProfile {
 
     static uint32 IdentitySeed(const FMythicEntityId &Entity, uint8 KindIndex, TOptional<uint32> GenerationSeed = {});
     static FTransform MeshOffset(const FTransform &DefaultMesh, float ForwardYaw, float BodyScale);
-    FMythicCreatureIndividual Roll(uint32 Seed) const;
+    FMythicNpcIndividual Roll(uint32 Seed) const;
     void ApplyCoat(USkinnedMeshComponent &Mesh, uint8 Index) const;
 
     const FMythicCreatureCoat *FindCoat(uint8 Index) const {

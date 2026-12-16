@@ -107,3 +107,25 @@ void FMythicKindRelations::Compile(const TMap<FGameplayTag, uint8>& Sources, FGa
         }
     }
 }
+
+FMythicStance FMythicKindRelations::Resolve(FMythicKindId Observer, FMythicKindId Target, FMythicRegard Regard) const {
+    FMythicStance Result;
+    auto& Weights = Result.Weights;
+    Weights = Get(Observer, Target);
+    const float Bond = Regard.bPack ? Weights.Affinity : 0.f;
+    const float Standing = FMath::Clamp(Bond + Regard.Faction + Regard.Memory, -1.f, 1.f);
+    const float Trust = FMath::Max(0.f, Standing);
+    Result.Grievance = Standing < 0.f ? -Standing : 0.f;
+    const float Instinct = FMath::Max(Bond, FMath::Max3(Weights.Predation, Weights.Threat, Weights.Competition));
+    const float Memory = FMath::Abs(Regard.Memory);
+    const float Faction = FMath::Abs(Regard.Faction);
+    if (Memory > 0.f && Memory >= FMath::Max(Instinct, Faction)) {
+        Result.Layer = EMythicStanceLayer::Memory;
+    } else if (Faction > 0.f && Faction >= Instinct) {
+        Result.Layer = EMythicStanceLayer::Faction;
+    }
+    Weights.Predation *= 1.f - Trust;
+    Weights.Competition *= 1.f - Trust;
+    Weights.Threat *= 1.f - Trust;
+    return Result;
+}

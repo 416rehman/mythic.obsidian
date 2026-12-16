@@ -11,6 +11,7 @@
 #include "Engine/DataAsset.h"
 #include "FactionDatabase.generated.h"
 
+class UMythicFactionStandingComponent;
 
 UENUM(BlueprintType)
 enum class EMythicFactionRelation : uint8 {
@@ -460,6 +461,8 @@ public:
             return Rows.IsValidIndex(Id.Index) ? &Rows[Id.Index] : nullptr;
         }
 
+        float RegardFor(FMythicFactionId Id, const UMythicFactionStandingComponent* Reputation) const;
+
         TConstArrayView<FMythicFactionData> Rows;
 
     private:
@@ -479,6 +482,8 @@ public:
     FMythicFactionId FindFactionId(const FGameplayTag &Tag) const;
 
     EMythicFactionRelation GetRelationship(FMythicFactionId A, FMythicFactionId B) const;
+
+    float RegardBetween(FMythicFactionId Observer, FMythicFactionId Target) const;
 
     /** The authored standing value a diplomatic relation contributes (see RelationStandingBaselines). */
     float GetRelationStandingBaseline(EMythicFactionRelation Relation) const;

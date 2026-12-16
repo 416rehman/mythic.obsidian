@@ -342,6 +342,47 @@ struct MYTHIC_API FMythicNpcScheduleConfig {
     float ResidentWalkSpeedVariance = 0.1f;
 };
 
+USTRUCT()
+struct FMythicEncounterInfluence {
+    GENERATED_BODY()
+
+    /** Apply to observers of this kind, role or trait. Choose a parent to include all descendants. */
+    UPROPERTY(EditAnywhere, Category = "Decision", meta = (Categories = "Npc.Trait,Npc.Kind,Npc.Role"))
+    FGameplayTag Observer;
+
+    /** Required time, season or weather. Leave empty for a permanent influence. Matching appetite and caution multipliers stack. */
+    UPROPERTY(EditAnywhere, Category = "Decision", meta = (Categories = "Environment"))
+    FGameplayTag Condition;
+
+    /** Nonnegative food value multiplier. Raise to pursue more prey. One leaves the kind relation unchanged. */
+    UPROPERTY(EditAnywhere, Category = "Decision", meta = (ClampMin = "0"))
+    float Appetite = 1.f;
+
+    /** Nonnegative threat multiplier. Raise to avoid more encounters. One preserves the original threat score. */
+    UPROPERTY(EditAnywhere, Category = "Decision", meta = (ClampMin = "0"))
+    float Caution = 1.f;
+
+    /** Added danger from a visible fire, from zero to one. Raising this makes an observer more likely to retreat. */
+    UPROPERTY(EditAnywhere, Category = "Decision", meta = (ClampMin = "0", ClampMax = "1"))
+    float FireRisk = 0.f;
+
+    /** Share of the ally defence score from zero to one. Raise to protect nearby young from a close threat. */
+    UPROPERTY(EditAnywhere, Category = "Decision", meta = (ClampMin = "0", ClampMax = "1"))
+    float Care = 0.f;
+
+    /** Share of an unaffiliated target's standing, from zero to one. Raise to let factions respond to independent members. */
+    UPROPERTY(EditAnywhere, Category = "Decision", meta = (ClampMin = "0", ClampMax = "1"))
+    float Standing = 0.f;
+};
+
+struct FMythicEncounterBias {
+    float Appetite = 1.f;
+    float Caution = 1.f;
+    float FireRisk = 0.f;
+    float Care = 0.f;
+    float Standing = 0.f;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Decision"))
 class MYTHIC_API UMythicDecisionSettings : public UDeveloperSettings {
     GENERATED_BODY()
@@ -392,6 +433,14 @@ public:
     /** Decision weights, time limits and memory thresholds for NPCs. Higher scores win once they clear the current intention's margin. */
     UPROPERTY(Config, EditAnywhere, Category = "Decision", meta = (ShowOnlyInnerProperties))
     FMythicDecisionUtility Utility;
+
+    /** Active tags that signal exposed fire. A match increases perceived danger for observers with a fire response. */
+    UPROPERTY(Config, EditAnywhere, Category = "Decision")
+    FGameplayTagContainer FireSignals;
+
+    /** Encounter influences by kind, role or trait. Appetite and caution multiply. Fire risk, care and standing use the highest match. */
+    UPROPERTY(Config, EditAnywhere, Category = "Decision", meta = (TitleProperty = "{Observer} in {Condition}"))
+    TArray<FMythicEncounterInfluence> EncounterInfluences;
 
     /** Friendship required for recruitment, from 0 to 1. Raise to require a closer bond or lower to let weaker friendships count. */
     UPROPERTY(Config, EditAnywhere, Category = "Recruitment", meta = (ClampMin = "0", ClampMax = "1"))
@@ -472,6 +521,21 @@ public:
     /** Daily schedule hour bounds, commute stagger window, and off-screen resident travel speeds driving FollowSchedule transitions. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Schedule")
     FMythicNpcScheduleConfig Schedule;
+
+    FMythicEncounterBias EncounterBias(FGameplayTag Kind, FGameplayTag Role, const FGameplayTagContainer& Traits,
+        const FGameplayTagContainer& Conditions) const {
+        FMythicEncounterBias Result;
+        for (const auto& Rule : EncounterInfluences) {
+            if (Rule.Condition.IsValid() && !Conditions.HasTag(Rule.Condition)) continue;
+            if (!Kind.MatchesTag(Rule.Observer) && !Role.MatchesTag(Rule.Observer) && !Traits.HasTag(Rule.Observer)) continue;
+            Result.Appetite *= Rule.Appetite;
+            Result.Caution *= Rule.Caution;
+            Result.FireRisk = FMath::Max(Result.FireRisk, Rule.FireRisk);
+            Result.Care = FMath::Max(Result.Care, Rule.Care);
+            Result.Standing = FMath::Max(Result.Standing, Rule.Standing);
+        }
+        return Result;
+    }
 
     virtual FName GetCategoryName() const override { return FName("Game"); }
 };

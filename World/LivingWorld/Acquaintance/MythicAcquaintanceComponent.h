@@ -33,6 +33,8 @@ public:
 
     bool GetRelation(const FMythicEntityId &EntityId, FMythicNpcRelation &Out) const;
 
+    float WarmthAt(const FMythicNpcRelation &Record, double Now) const;
+
     float GetCurrentWarmth(uint32 NpcNameHash) const;
 
     float GetCurrentWarmth(const FMythicEntityId &EntityId) const;

@@ -17,8 +17,8 @@ FTransform FMythicCreatureVariationProfile::MeshOffset(const FTransform &Default
                       DefaultMesh.GetScale3D() * BodyScale);
 }
 
-FMythicCreatureIndividual FMythicCreatureVariationProfile::Roll(uint32 Seed) const {
-    FMythicCreatureIndividual Result;
+FMythicNpcIndividual FMythicCreatureVariationProfile::Roll(uint32 Seed) const {
+    FMythicNpcIndividual Result;
     if (!bEnabled || Seed == 0) {
         return Result;
     }
@@ -27,10 +27,10 @@ FMythicCreatureIndividual FMythicCreatureVariationProfile::Roll(uint32 Seed) con
     const float Age = AgeRoll.FRand();
     const FVector2D *Scale = &AdultScale;
     if (Age < YoungFraction) {
-        Result.Age = EMythicCreatureAge::Young;
+        Result.Age = EMythicNpcAge::Young;
         Scale = &YoungScale;
     } else if (Age >= 1.0f - OlderFraction) {
-        Result.Age = EMythicCreatureAge::Older;
+        Result.Age = EMythicNpcAge::Older;
         Scale = &OlderScale;
     }
     Result.BodyScale = FMath::Clamp(static_cast<float>(FMath::Lerp(Scale->X, Scale->Y, AgeRoll.FRand())), .50f, 1.25f);

@@ -1,5 +1,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Rewards/LootReward.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "System/MythicAssetManager.h"
 
@@ -14,6 +15,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcCatalog.h"
 #include "Engine/AssetManager.h"
 #include "GameplayTagsManager.h"
+#include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Settings/MythicWorldSimulationSettings.h"
@@ -418,7 +420,32 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
         }
     }
 
-    const auto& Rules = UMythicRelationsAndLawSettings::Get().KindRules;
+    const auto& Decisions = UMythicDecisionSettings::Get();
+    TSet<TPair<FGameplayTag, FGameplayTag>> Influences;
+    for (const auto& Rule : Decisions.EncounterInfluences) {
+        bool bDuplicate = false;
+        Influences.Add({Rule.Observer, Rule.Condition}, &bDuplicate);
+        const bool bSubject = Rule.Observer.MatchesTag(TAG_NPC_KIND) || Rule.Observer.MatchesTag(TAG_NPC_TRAIT)
+            || Rule.Observer.MatchesTag(TAG_NPC_ROLE);
+        const bool bCondition = !Rule.Condition.IsValid() || Rule.Condition.MatchesTag(Environment_Time)
+            || Rule.Condition.MatchesTag(Environment_Season) || Rule.Condition.MatchesTag(Environment_Weather);
+        if (bDuplicate || !bSubject || !bCondition || !FMath::IsFinite(Rule.Appetite) || Rule.Appetite < 0.f
+            || !FMath::IsFinite(Rule.Caution) || Rule.Caution < 0.f || !FMath::IsWithinInclusive(Rule.Care, 0.f, 1.f)
+            || !FMath::IsWithinInclusive(Rule.Standing, 0.f, 1.f) || !FMath::IsWithinInclusive(Rule.FireRisk, 0.f, 1.f)
+            || (Rule.FireRisk > 0.f && Decisions.FireSignals.IsEmpty())) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Check Decision encounter influence %s in %s, including duplicates and fire signals."),
+                *Rule.Observer.ToString(), *Rule.Condition.ToString()));
+        }
+    }
+    const auto& Law = UMythicRelationsAndLawSettings::Get();
+    for (uint8 i = 0; i < static_cast<uint8>(EMythicSocialRelation::COUNT); ++i) {
+        const auto Relation = static_cast<EMythicSocialRelation>(i);
+        const auto* Weight = Law.SocialRegard.Find(Relation);
+        if (!Weight || !FMath::IsWithinInclusive(*Weight, -1.f, 1.f)) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Choose Social Regard from -1 to 1 for %s."), *UEnum::GetValueAsString(Relation)));
+        }
+    }
+    const auto& Rules = Law.KindRules;
     Catalog.RelationRules = Rules.Num();
     Catalog.References += Rules.Num() * 2;
     for (const auto& Hunt : UMythicDirectorSettings::Get().ApexHunts.Species) {

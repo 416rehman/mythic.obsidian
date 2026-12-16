@@ -6,6 +6,7 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
+#include "World/LivingWorld/Social/SocialGraph.h"
 #include "MythicRelationsAndLawSettings.generated.h"
 
 USTRUCT(BlueprintType)
@@ -128,6 +129,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Kind Relations", meta = (TitleProperty = "{Observer} to {Target}"))
     TArray<FMythicKindRule> KindRules;
 
+    /** Regard per point of current social bond, from -1 (hostile) to 1 (trusting). Zero makes this relation neutral in encounters. */
+    UPROPERTY(Config, EditAnywhere, Category = "Kind Relations")
+    TMap<EMythicSocialRelation, float> SocialRegard;
+
     /** Ordered verdicts for each faction and action. The first matching row wins within each authority. Move specific permissions above general crimes to exempt those acts from charges. */
     UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (TitleProperty = "Action"))
     TArray<FMythicFactionLawRule> FactionLawRules;
@@ -169,6 +174,10 @@ public:
     bool CanGrantMissionActions(int32 Active, int32 Requested) const {
         return Active >= 0 && Requested >= 0
             && (Requested == 0 || (Active <= MaxMissionExemptions && Requested <= MaxMissionExemptions - Active));
+    }
+
+    float BondRegard(const UMythicSocialGraph &Graph, const FMythicSocialEdge &Contact, double Now) const {
+        return SocialRegard.FindRef(Contact.Relation) * Graph.StrengthAt(Contact, Now);
     }
 
     uint32 GetRuleRevision() const { return RuleRevision; }

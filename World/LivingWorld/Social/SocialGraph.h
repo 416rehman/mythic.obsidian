@@ -55,6 +55,7 @@ public:
     void Initialize(int32 InMaxEdgesPerEntity, float InPruneStrengthThreshold, float InEdgeDecayRate);
 
     TConstArrayView<FMythicSocialEdge> Outgoing(FMassEntityHandle Source) const;
+    float StrengthAt(const FMythicSocialEdge &Edge, double WorldTime) const { return ApplyDecay(Edge, WorldTime, EdgeDecayRate); }
     FMythicSocialStrengths CaptureStrengths(FMassEntityHandle Source, double WorldTime) const;
 
     void AddOrStrengthenEdge(

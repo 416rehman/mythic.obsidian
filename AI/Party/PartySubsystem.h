@@ -50,6 +50,7 @@ public:
     const FString *FindLeaderKey(const FMythicEntityId &CompanionEntityId) const;
     uint64 GetBindingRevision() const { return BindingRevision; }
 
+    TConstArrayView<FMythicPartyMember> PartyView(const FString &PlayerKey) const;
     int32 GetPartyMembers(const FString &PlayerKey, TArray<FMythicPartyMember> &OutMembers) const;
 
     int32 GetPartySize(const FString &PlayerKey) const;

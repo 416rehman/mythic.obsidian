@@ -1,7 +1,13 @@
 
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "Player/MythicFactionStandingComponent.h"
 
 namespace {
+float RegardFromStanding(float Value, const UMythicFactionStandingComponent& Policy) {
+    const float Full = Value < 0.f ? -Policy.GetHostileThreshold() : Policy.GetFriendlyThreshold();
+    return Full > 0.f ? FMath::Clamp(Value / Full, -1.f, 1.f) : 0.f;
+}
+
 bool SerializeFactionEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
     uint8 Domain = static_cast<uint8>(EntityId.GetDomain());
     FGuid Guid = EntityId.GetAuthorityGuid();
@@ -256,6 +262,19 @@ float UMythicFactionDatabase::GetRelationStandingBaseline(const EMythicFactionRe
         return *Baseline;
     }
     return 0.0f;
+}
+
+float UMythicFactionDatabase::RegardBetween(FMythicFactionId Observer, FMythicFactionId Target) const {
+    if (!Observer.IsValid() || !Target.IsValid()) return 0.f;
+    if (Observer == Target) return 1.f;
+    const float Standing = GetRelationStandingBaseline(GetRelationship(Observer, Target));
+    return RegardFromStanding(Standing, *GetDefault<UMythicFactionStandingComponent>());
+}
+
+float UMythicFactionDatabase::FReadScope::RegardFor(FMythicFactionId Id, const UMythicFactionStandingComponent* Reputation) const {
+    const auto* Definition = Find(Id);
+    if (Definition && !Definition->bCanNegotiate) return -1.f;
+    return Reputation ? RegardFromStanding(Reputation->GetStanding(Id), *Reputation) : 0.f;
 }
 
 ETeamAttitude::Type UMythicFactionDatabase::BandStanding(const float Stance, const float HostileThreshold, const float FriendlyThreshold) {

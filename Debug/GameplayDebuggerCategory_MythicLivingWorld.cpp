@@ -992,6 +992,24 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectInspector(APlayerContro
     }
     Header += FString::Printf(TEXT("{yellow}%s{white} %s%s\n"), bPinned ? TEXT("Pinned") : TEXT("Focus"), *Describe(Target, Mass, LW), *DistanceLabel);
     FString Detail = ReadTopic(InspectionTopic, Target, Mass, LW);
+    const bool bDecisions = InspectionTopic == EMythicInspectionTopic::Decisions;
+    if (DecisionHistory && (bDecisions || bShowRelationships) && Target.Id == Pinned.Id
+        && Target.Mass.IsSet() && Mass.IsEntityActive(Target.Mass) && Mass.GetFragmentDataPtr<FMythicNpcFightFragment>(Target.Mass)) {
+        const auto& Choice = DecisionHistory->GetResponse();
+        if (!Choice.IsEmpty()) Header += FString::Printf(TEXT("{yellow}Encounter {white}%s\n"), *Choice);
+        const FVector Start = DecisionHistory->GetOrigin();
+        for (const auto& Line : DecisionHistory->GetStances()) {
+            const FColor Color = Line.bSelected ? FColor::Yellow : FColor::Cyan;
+            if (bShowRelationships) {
+                AddWorldShape((Start + Line.End) * .5, FGameplayDebuggerShape::MakeSegment(Start, Line.End,
+                    Line.bSelected ? 3.f : 1.f, Color, Line.Caption));
+            }
+            if (bDecisions) {
+                Detail += FString::Printf(TEXT("%s%s {white}%s\n"), Line.bSelected ? TEXT("{yellow}") : TEXT("{cyan}"),
+                    *Line.Caption, *Line.Factors);
+            }
+        }
+    }
     if (InspectionTopic == EMythicInspectionTopic::Spawn && DecisionHistory) {
         const auto& Events = DecisionHistory->GetEvents();
         Header += TEXT("\n{cyan}Latest server decision\n");
