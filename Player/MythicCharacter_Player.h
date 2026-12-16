@@ -21,6 +21,7 @@ class AMythicCharacter_Player : public AMythicCharacter,
     GENERATED_BODY()
 
     TWeakObjectPtr<UGameplayCameraComponent> PlayerCamera;
+    TArray<TWeakObjectPtr<UPrimitiveComponent>> RiderCameraBlockers;
     TWeakObjectPtr<UInputComponent> CameraInput;
 
     UPROPERTY(Replicated)
@@ -47,6 +48,7 @@ public:
     virtual void InitializeASC() override;
     void NotifyAbilitySystemActorInfo(UAbilitySystemComponent *InASC);
     virtual void PreInitializeComponents() override;
+    void ActivatePlayerCamera(APlayerController* PC, UInputComponent* Input);
     virtual void PawnClientRestart() override;
     virtual void NotifyControllerChanged() override;
     virtual void BeginPlay() override;

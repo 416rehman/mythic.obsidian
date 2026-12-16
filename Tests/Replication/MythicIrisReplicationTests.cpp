@@ -11,7 +11,7 @@
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "GAS/Abilities/MythicHarvestAttackTargetData.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
-#include "GAS/Mounts/MythicMount.h"
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicGameplayEffectContextNetSerializer.h"
@@ -162,7 +162,7 @@ bool FMythicIrisRegisteredSubObjectListsTest::RunTest(const FString&) {
     CheckActorCdo(AMythicCharacter_Player::StaticClass(), TEXT("AMythicCharacter_Player uses registered subobject list"));
     CheckActorCdo(AMythicNPCCharacter::StaticClass(), TEXT("AMythicNPCCharacter uses registered subobject list"));
     CheckActorCdo(AMythicCreatureCharacter::StaticClass(), TEXT("AMythicCreatureCharacter uses registered subobject list"));
-    CheckActorCdo(AMythicMount::StaticClass(), TEXT("AMythicMount uses registered subobject list"));
+    CheckActorCdo(AMythicRiddenPawn::StaticClass(), TEXT("AMythicRiddenPawn uses registered subobject list"));
     CheckActorCdo(AMythicWorldItem::StaticClass(), TEXT("AMythicWorldItem uses registered subobject list"));
     CheckActorCdo(AMythicStorageContainer::StaticClass(), TEXT("AMythicStorageContainer uses registered subobject list"));
     CheckActorCdo(AMythicPlayerStall::StaticClass(), TEXT("AMythicPlayerStall uses registered subobject list"));

@@ -561,11 +561,10 @@ UObject *UMythicEntityActionGrantComponent::ResolveSubjectOwner(
     if (!Views || !Registry->ResolveAuthorityEntity(Subject, Id)) return nullptr;
     const auto Entity = Views->Resolve(Subject);
     if (!Entity.IsSet()) return nullptr;
-    if (Id.GetDomain() == EMythicEntityDomain::Runtime) {
-        auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-        auto* Population = Living ? Living->GetDomesticPopulation() : nullptr;
-        if (Population && Population->Presentation(Id) == Entity) return Population;
-    }
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Population = Living ? Living->GetDomesticPopulation() : nullptr;
+    if (Population && (Id.GetDomain() == EMythicEntityDomain::Runtime
+        ? Population->Presentation(Id) == Entity : Population->Find(Id) == Entity)) return Population;
     return World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
 }
 

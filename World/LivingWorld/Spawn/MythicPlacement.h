@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 
 class AActor;
+class ACharacter;
 class APawn;
 class APlayerController;
 class UClass;
@@ -78,6 +79,7 @@ namespace MythicPlacement {
                                                       const FVector& CapsuleCenter, const AActor* IgnoredActor = nullptr, const FHasRenderedBody& HasRenderedBody = {});
     MYTHIC_API EMythicSpawnPlacementResult CheckPreparedSpawn(UWorld* World, const FMythicPlacementParams& Params,
                                                               const FVector& CapsuleCenter, const AActor* IgnoredActor = nullptr, const FHasRenderedBody& HasRenderedBody = {});
+    MYTHIC_API bool FindStepDown(const ACharacter& Carrier, const ACharacter& Passenger, FVector& OutCenter);
     MYTHIC_API bool FindValidSpawn(UWorld* World, const FMythicPlacementParams& Params, FTransform& OutTransform,
                                    EMythicSpawnPlacementResult* OutResult = nullptr);
 }

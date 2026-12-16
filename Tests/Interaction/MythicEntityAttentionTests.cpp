@@ -93,6 +93,20 @@ bool FMythicEntityAttentionHysteresisTest::RunTest(
                   Config.FocusReleaseGraceSeconds + BoundaryEpsilon,
                   Config));
 
+    const auto Score = [&Config](float Alignment, float Range) {
+        return FMythicEntityAttentionRules::FocusScore(Alignment, Range, Config);
+    };
+    const float Near = Config.AmbientPersonalSpaceDistanceCentimeters * .5f;
+    const float Centered = Score(1.f, Near);
+    const float Edge = Score(FMath::Lerp(Config.FocusMinimumViewDot, 1.f, .5f), Near);
+    TestTrue(TEXT("Aiming at a closer subject beats a distant incumbent on the same sightline"),
+        FMythicEntityAttentionRules::ShouldReplaceFocus(Score(1.f, Config.MaximumAttentionDistanceCentimeters),
+            Centered, Config.ReplacementDwellSeconds, false, Config));
+    TestTrue(TEXT("A nearby subject can win focus from the periphery of the cone"),
+        FMythicEntityAttentionRules::ShouldReplaceFocus(Edge, Centered, Config.ReplacementDwellSeconds, false, Config));
+    TestFalse(TEXT("A brief pass across the reticle preserves the existing subject"),
+        FMythicEntityAttentionRules::ShouldReplaceFocus(Edge, Centered, 0.f, false, Config));
+
     TestFalse(TEXT("a same-score challenger never churns focus"),
               FMythicEntityAttentionRules::ShouldReplaceFocus(
                   100.0f, 100.0f, 1.0f, false, Config));

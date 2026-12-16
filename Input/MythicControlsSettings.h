@@ -14,7 +14,7 @@ enum class EMythicControl : uint8 {
     MoveForward, MoveBackward, MoveLeft, MoveRight,
     Primary, Secondary, Jump, Dash, Crouch, Interact,
     SkillQ, SkillE, SkillR, SkillT, AbilityLayer,
-    Heal, Utility UMETA(Hidden), LockTarget, Ping, Inspect, CameraMode, CharacterMenu, SystemMenu,
+    Heal, Utility UMETA(Hidden), LockTarget, Ping, Inspect, CameraMode, CharacterMenu, SystemMenu, Whistle,
     Count UMETA(Hidden)
 };
 

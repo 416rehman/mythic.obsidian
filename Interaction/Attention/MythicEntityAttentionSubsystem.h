@@ -4,6 +4,7 @@
 #include "Engine/HitResult.h"
 #include "Engine/OverlapResult.h"
 #include "Interaction/Attention/MythicEntityAttentionRules.h"
+#include "Mass/EntityHandle.h"
 #include "Subsystems/LocalPlayerSubsystem.h"
 #include "Tickable.h"
 
@@ -249,7 +250,7 @@ private:
     void RefreshRecentGazeResidency(const FCandidate &Candidate,
                                     double NowSeconds);
     void TrimRecentGazeResidencies();
-    void UpdateStableFocus(double NowSeconds);
+    void UpdateStableFocus(double NowSeconds, const FVector &ViewerLocation);
     void PublishObservations();
     void PurgeExpiredRuntimeState(double NowSeconds);
     void SetFocusedInstance(const FMythicEntityPresentationInstance &NewFocusedInstance,
@@ -269,6 +270,7 @@ private:
     TArray<FMythicEntityPresentationInstance> RegisteredSubjectOrder;
 
     TArray<UMythicEntityPresentationComponent *> RegistryComponentScratch;
+    TArray<FMassEntityHandle> NearbyNpcs;
     TArray<FHitResult> GazeHitScratch;
     TArray<FOverlapResult> PersonalSpaceOverlapScratch;
     TSet<TWeakObjectPtr<AActor>> SpatialActorScratch;

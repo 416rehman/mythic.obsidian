@@ -413,6 +413,12 @@ void UMythicMassWildlifeSubsystem::Deinitialize() {
     Super::Deinitialize();
 }
 
+void UMythicMassWildlifeSubsystem::EndRide(FMythicEntityPresentationInstance Instance, const AActor& Seat) {
+    // A remount can reach a remote viewer before the old seat closes.
+    const auto* Occupant = Riding.Find(Instance);
+    if (Occupant && Occupant->Get(true) == &Seat) Riding.Remove(Instance);
+}
+
 void UMythicMassWildlifeSubsystem::OnRegistered(const FMythicEntityPresentationInstance& Instance,
     UMythicEntityPresentationComponent* Component) {
     if (auto* Body = Cast<AMythicCreatureCharacter>(Component->GetOwner())) {
@@ -811,6 +817,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
 
     Sorted.Reserve(Candidates.Num());
     for (auto& Entry : Candidates) {
+        if (!Riding.IsEmpty() && Riding.Contains(Entry.Key)) continue;
         FCandidate& Candidate = Entry.Value;
         double Distance = TNumericLimits<double>::Max();
         for (const FVector& Camera : Cameras) {

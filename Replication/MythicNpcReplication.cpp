@@ -303,6 +303,7 @@ bool UMythicNpcReplicationSubsystem::DoesSupportWorldType(EWorldType::Type Type)
 
 void UMythicNpcReplicationSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
     Super::Initialize(Collection);
+    if (!GetWorld()->IsNetMode(NM_DedicatedServer)) LocalGrid.Emplace();
     auto* Replication = Collection.InitializeDependency<UMassReplicationSubsystem>();
     if (!Replication) return;
     Replication->RegisterBubbleInfoClass(AMythicNpcBubble::StaticClass());
@@ -321,6 +322,7 @@ void UMythicNpcReplicationSubsystem::Deinitialize() {
 #if UE_REPLICATION_COMPILE_CLIENT_CODE
     if (auto* Replication = GetWorld()->GetSubsystem<UMassReplicationSubsystem>()) Replication->GetOnRemovingMassAgent().RemoveAll(this);
 #endif
+    LocalGrid.Reset();
     Views.Reset();
     Instances.Reset();
     ByInstance.Reset();
@@ -336,14 +338,33 @@ FMassEntityHandle UMythicNpcReplicationSubsystem::Resolve(FMythicEntityPresentat
     return View && !View->Frame.Events.HasKind(EMythicMassRowEventKind::Death) ? *Handle : FMassEntityHandle{};
 }
 
+void UMythicNpcReplicationSubsystem::GatherNearby(const FVector& Center, double Radius, TArray<FMassEntityHandle>& Out) const {
+    Out.Reset();
+    if (!LocalGrid || Radius <= 0.) return;
+    const FVector Extent(Radius);
+    LocalGrid->QuerySmall(FBox(Center - Extent, Center + Extent), Out);
+    Out.RemoveAllSwap([this, &Center, Radius](FMassEntityHandle Entity) {
+        const auto& View = Views.FindChecked(Entity);
+        return FVector::DistSquaredXY(View.Frame.Motion.Location, Center) > FMath::Square(Radius);
+    }, EAllowShrinking::No);
+}
+
+void UMythicNpcReplicationSubsystem::MoveInGrid(FMassEntityHandle Entity, const FVector& From, const FVector& To) {
+    if (LocalGrid && (From.X != To.X || From.Y != To.Y)) LocalGrid->Move(Entity, FBox(From, From), FBox(To, To));
+}
+
 void UMythicNpcReplicationSubsystem::Index(FMassEntityHandle Entity, FMythicNpcView& View) {
     View.Slot = Instances.Add(View.Frame.Instance);
     ByInstance.Add(View.Frame.Instance, Entity);
+    const auto& At = View.Frame.Motion.Location;
+    if (LocalGrid) LocalGrid->Add(Entity, FBox(At, At));
 }
 
 void UMythicNpcReplicationSubsystem::Withdraw(FMassEntityHandle Entity) {
     auto* View = Views.Find(Entity);
     if (!View) return;
+    const auto& At = View->Frame.Motion.Location;
+    if (LocalGrid) LocalGrid->Remove(Entity, FBox(At, At));
     const int32 Slot = View->Slot;
     ByInstance.Remove(View->Frame.Instance);
     Instances.RemoveAtSwap(Slot, 1, EAllowShrinking::No);
@@ -389,7 +410,9 @@ void UMythicNpcReplicationSubsystem::ReceivePoses(uint32 Stamp, TConstArrayView<
         const auto* Row = Replication->FindMassEntityInfo(Update.NetId);
         auto* View = Row && Row->Entity.IsSet() ? Views.Find(Row->Entity) : nullptr;
         if (!View || !View->Frame.Vitality) continue;
+        const FVector Before = View->Frame.Motion.Location;
         if (!View->ApplyMotion(Update.Generation, Stamp, Update.Motion, Now)) continue;
+        MoveInGrid(Row->Entity, Before, View->Frame.Motion.Location);
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
         ++AppliedPoseCount;
 #endif
@@ -410,7 +433,10 @@ void UMythicNpcReplicationSubsystem::Receive(FMassEntityHandle Entity, const FMy
     const double Now = GetWorld()->GetTimeSeconds();
     if (View.Frame.Vitality != Frame.Vitality) ++View.VitalityRevision;
     if (View.Frame.Instance == Frame.Instance) {
-        View.ApplyMotion(Frame.Instance.EmbodimentGeneration, Frame.MotionSequence, Frame.Motion, Now);
+        const FVector Before = View.Frame.Motion.Location;
+        if (View.ApplyMotion(Frame.Instance.EmbodimentGeneration, Frame.MotionSequence, Frame.Motion, Now)) {
+            MoveInGrid(Entity, Before, View.Frame.Motion.Location);
+        }
         const auto Latest = View.Frame.Motion;
         const uint32 Stamp = View.Frame.MotionSequence;
         View.Frame = Frame;
@@ -524,7 +550,9 @@ void UMythicNpcReplicationSubsystem::Update(FMassEntityManager& Manager, UMythic
             if (Now >= View.DeathExpires) Expired.Add(Entity);
             continue;
         }
+        const FVector Before = Frame.Motion.Location;
         ReadMotion(View, Manager, Entity, *Agent);
+        MoveInGrid(Entity, Before, Frame.Motion.Location);
         Frame.Motion.bHasSlot = Agent->bEngaged && Brain
             && Brain->GetEngagements().Holds(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId());
         const auto& Tuning = EventTuning(Frame);

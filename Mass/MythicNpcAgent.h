@@ -59,6 +59,12 @@ struct MYTHIC_API FMythicNpcFloor {
     bool bPending = false;
     bool bMoving = false;
 
+    void Reset(const FVector& Feet) {
+        *this = {};
+        Contact = Feet;
+        NavigationZ = Feet.Z;
+    }
+
     double HeightAt(const FVector& Point) const {
         const auto Delta = Contact - Point;
         return Contact.Z + (Delta.X * Normal.X + Delta.Y * Normal.Y) / Normal.Z;

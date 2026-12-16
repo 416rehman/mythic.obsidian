@@ -8,6 +8,8 @@
 #include "MythicDomesticPopulation.generated.h"
 
 class AMythicPlayerController;
+class AMythicRiddenPawn;
+class AMythicCharacter_Player;
 class UMythicNpcKindDefinition;
 class UMythicLivingWorldSubsystem;
 class UMythicPersistentNPCRegistry;
@@ -27,6 +29,7 @@ struct MYTHIC_API FMythicSaddleFragment : public FMassFragment {
 
     FName CustomName;
     int32 BondXP = 0;
+    TWeakObjectPtr<AMythicRiddenPawn> Seat;
     bool bSelected = false;
     uint32 Revision = 1;
 };
@@ -80,6 +83,11 @@ public:
         const FMythicEntityId& Keeper = {});
     FMythicEntityId SelectedMount(const FMythicEntityId& Keeper) const;
     bool SelectMount(const FMythicEntityId& Keeper, const FMythicEntityId& Id);
+    FMythicEntityId KeeperOf(const FMythicEntityId& Id) const;
+    static void EndRide(FMassEntityHandle Animal, const AMythicRiddenPawn& Seat);
+    bool CallMount(const FMythicEntityId& Keeper, const AMythicCharacter_Player& Rider);
+    const UMythicNpcKindDefinition* AvailableMount(FMassEntityHandle Entity, const FMythicEntityId& Keeper,
+        const FVector& At, bool bCalling) const;
     FMassEntityHandle Find(const FMythicEntityId& Id) const { return Entities.FindRef(Id); }
     bool Owns(const FMythicEntityId& Id) const { return Entities.Contains(Id); }
     virtual UWorld* GetWorld() const override;
@@ -115,6 +123,7 @@ private:
         uint32 Revision = 1;
     };
 
+    bool Ride(AMythicPlayerController& Controller, FMassEntityHandle Entity, const UMythicNpcKindDefinition& Kind);
     struct FVisit;
     bool ResolveVisit(AController* Viewer, FMythicEntityPresentationInstance Subject, FVisit& Visit) const;
     void IndexSite(const FMythicPen& Pen);

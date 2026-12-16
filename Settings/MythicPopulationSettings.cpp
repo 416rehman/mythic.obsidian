@@ -15,7 +15,6 @@ void UMythicPopulationSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Ou
     auto AddIfSet = [&OutPaths](const FSoftObjectPath &Path) {
         if (Path.IsValid()) OutPaths.Add(Path);
     };
-    AddIfSet(DefaultMountClass.ToSoftObjectPath());
     AddIfSet(Agents.Template.ToSoftObjectPath());
     AddIfSet(StockAction.ToSoftObjectPath());
     AddIfSet(FeedAction.ToSoftObjectPath());

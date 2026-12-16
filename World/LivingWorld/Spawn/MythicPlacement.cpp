@@ -26,6 +26,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
@@ -545,6 +546,38 @@ bool FindPlayerSite(APlayerController& Player, const UClass* PawnClass, TOptiona
         if (!bReachable) continue;
         const auto Center = Candidate.Floor.Location + Lift;
         Site.Transform = FTransform(FRotator(0., (Site.Origin - Center).Rotation().Yaw, 0.), Center);
+        return true;
+    }
+    return false;
+}
+
+bool FindStepDown(const ACharacter& Carrier, const ACharacter& Passenger, FVector& OutCenter) {
+    const auto& World = *Carrier.GetWorld();
+    const auto* Movement = Passenger.GetCharacterMovement();
+    const auto* Base = Carrier.GetCapsuleComponent();
+    const auto& Settings = UMythicIdentitySettings::Get();
+    FMythicPlacementParams Site(Settings);
+    Passenger.GetCapsuleComponent()->GetScaledCapsuleSize(Site.CapsuleRadius, Site.CapsuleHalfHeight);
+    Site.bRespectSpawnProtection = Site.bRequireConcealment = Site.bRequireOutdoorSpace = false;
+    const auto Shape = FCollisionShape::MakeCapsule(Site.CapsuleRadius, Site.CapsuleHalfHeight);
+    const auto Origin = Carrier.GetActorLocation() + FVector::UpVector * (Site.CapsuleHalfHeight - Base->GetScaledCapsuleHalfHeight());
+    const auto Offset = Carrier.GetActorRightVector() * (Base->GetScaledCapsuleRadius() + 2.f * Site.CapsuleRadius);
+    const auto Step = FVector::UpVector * Movement->MaxStepHeight;
+    const auto Lift = FVector::UpVector * Settings.GroundClearance;
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicStepDown), false, &Carrier);
+    Query.AddIgnoredActor(&Passenger);
+    // A player can step into a gap too narrow for the navigation mesh. Test the actual capsule on the way out and down.
+    for (int32 Index = 0; Index < Site.RetryBudget; ++Index) {
+        const auto Point = Origin + Offset.RotateAngleAxisRad(UE_TWO_PI * Index / Site.RetryBudget, FVector::UpVector);
+        FHitResult Hit;
+        if (!World.SweepSingleByChannel(Hit, Point + Step, Point - Step, FQuat::Identity, ECC_Pawn, Shape, Query)
+            || !Movement->IsWalkable(Hit) || Cast<APawn>(Hit.GetActor())) continue;
+        const auto Center = Hit.Location + Lift;
+        if (CheckSpawn(&World, Site, Center, &Passenger) != EMythicSpawnPlacementResult::Ready) continue;
+        const double Height = FMath::Max(Origin.Z + Lift.Z, Center.Z);
+        if (World.SweepTestByChannel(FVector(Origin.X, Origin.Y, Height), FVector(Point.X, Point.Y, Height),
+            FQuat::Identity, ECC_Pawn, Shape, Query)) continue;
+        OutCenter = Center;
         return true;
     }
     return false;

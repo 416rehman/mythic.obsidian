@@ -276,36 +276,15 @@ void UMythicInteractionComponent::ScanForInteractableActors() {
     AActor *BestLegacyActor = nullptr;
     float BestLegacyScore = -1.0f;
     FMythicInteractionData BestLegacyData;
-    AActor *BestContextActor = nullptr;
-    float BestContextScore = -1.0f;
     for (const FOverlapResult &Overlap : Overlaps) {
         AActor *Actor = Overlap.GetActor();
         if (!IsValid(Actor) || ConsideredActors.Contains(Actor)) {
             continue;
         }
         ConsideredActors.Add(Actor);
-        const bool bContextProvider = Actor->Implements<UMythicContextActionProvider>();
-        if ((!bContextProvider && !Actor->Implements<UMythicInteractable>())
-            || FVector::DotProduct(PawnForward, (Actor->GetActorLocation() - PawnLocation).GetSafeNormal()) < InteractionConeMinDot) {
-            continue;
-        }
-
-        if (bContextProvider) {
-            const UMythicEntityPresentationComponent *Presentation = Actor->FindComponentByClass<UMythicEntityPresentationComponent>();
-            if (!Presentation || !Presentation->GetPresentationInstance().IsValid()) {
-                continue;
-            }
-            const FVector Anchor = Presentation->GetPresentationAnchorWorldLocation();
-            const float Score = MythicInteractionFocusRules::Score(Anchor, PawnLocation, PawnForward, EyeLocation, EyeForward, InteractionRange);
-            const float Rank = Score + (Actor == ContextInteractionCandidate.Get() ? MythicInteractionFocusRules::IncumbentBonus : 0.0f);
-            if (Score >= 0.0f && Rank > BestContextScore && HasClearView(Actor, Anchor)) {
-                BestContextScore = Rank;
-                BestContextActor = Actor;
-            }
-            continue;
-        }
-
-        if (!IsWithinInteractionRange(*Pawn, *Actor)) {
+        if (Actor->Implements<UMythicContextActionProvider>() || !Actor->Implements<UMythicInteractable>()
+            || FVector::DotProduct(PawnForward, (Actor->GetActorLocation() - PawnLocation).GetSafeNormal()) < InteractionConeMinDot
+            || !IsWithinInteractionRange(*Pawn, *Actor)) {
             continue;
         }
         const USceneComponent *Attachment = IMythicInteractable::Execute_GetWidgetAttachmentComponent(Actor);
@@ -324,7 +303,6 @@ void UMythicInteractionComponent::ScanForInteractableActors() {
             BestLegacyData = MoveTemp(Data);
         }
     }
-    PublishContextInteractionCandidate(BestContextActor);
 
     if (CurrentFocusedActor && !IsValid(CurrentFocusedActor)) {
         EndInteraction(CurrentFocusedActor);

@@ -320,7 +320,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHuskLeaseTest, "Mythic.Population.Husks.
 bool FMythicHuskLeaseTest::RunTest(const FString &) {
     auto Session = MakeShared<FMythicPoolTestWorld>();
     auto &Fixture = *Session;
-    if (!Fixture.Open(*this)) return false;
+    if (!Fixture.OpenAgents(*this)) return false;
+    Fixture.Tier = GetDefault<AMythicNPCCharacter>();
     auto &Living = *Fixture.Living;
     auto &Manager = *Fixture.Manager;
     const auto &Pool = UMythicPopulationSettings::Get().EmbodimentPool;

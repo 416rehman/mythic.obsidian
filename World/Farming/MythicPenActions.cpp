@@ -10,6 +10,8 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Mass/Processors/MythicHusbandryProcessor.h"
 #include "MassEntitySubsystem.h"
+#include "AI/Mounts/MythicRiddenPawn.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
@@ -26,6 +28,8 @@
 
 struct UMythicDomesticPopulation::FVisit {
     const FSite* Site = nullptr;
+    FMassEntityHandle Mount;
+    uint32 Revision = 0;
     UMythicItemInstance* Stock = nullptr;
     UMythicItemInstance* Serving = nullptr;
     const UMythicNpcKindDefinition* Kind = nullptr;
@@ -35,15 +39,16 @@ struct UMythicDomesticPopulation::FVisit {
     bool bPair = false;
     bool bReady = false;
 
-    bool Check(FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const {
+    bool Check(FGameplayTag Action, int64 Observed, FGameplayTag& Failure) const {
         Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
-        if (!Site || !Action.IsValid()) return false;
-        if (Revision != Site->Revision) {
+        if ((!Site && !Mount.IsSet()) || !Action.IsValid()) return false;
+        if (Observed != Revision) {
             Failure = CONTEXT_ACTION_REASON_STALE;
             return false;
         }
         const auto& Policy = UMythicPopulationSettings::Get();
-        if ((Stock && Policy.StockAction.IsValid() && Policy.StockAction->ActionTag == Action)
+        if ((Mount.IsSet() && Kind->Riding.Action->ActionTag == Action)
+            || (Stock && Policy.StockAction.IsValid() && Policy.StockAction->ActionTag == Action)
             || (Serving && Policy.FeedAction.IsValid() && Policy.FeedAction->ActionTag == Action)
             || (bPair && Policy.BreedAction.IsValid() && Policy.BreedAction->ActionTag == Action)
             || (bReady && Policy.CollectAction.IsValid() && Policy.CollectAction->ActionTag == Action)) {
@@ -64,11 +69,23 @@ bool UMythicDomesticPopulation::ResolveVisit(AController* Viewer, FMythicEntityP
     const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
     FMythicEntityId Id;
     if (!Registry || !Views || !Player || !Registry->ResolveAuthorityEntity(Subject, Id)) return false;
+    if (Id.GetDomain() == EMythicEntityDomain::LivingWorld) {
+        auto* Rider = Controller->GetPawn<AMythicCharacter_Player>();
+        const auto Entity = Find(Id);
+        if (!Rider || !Entity.IsSet() || Entity != Views->Resolve(Subject) || !AMythicRiddenPawn::CanRide(*Rider)) return false;
+        Visit.Kind = AvailableMount(Entity, Player->GetPersistentEntityId(), Rider->GetActorLocation(), false);
+        if (!Visit.Kind) return false;
+        Visit.Mount = Entity;
+        const auto& Mass = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
+        Visit.Revision = Mass.GetFragmentDataChecked<FMythicSaddleFragment>(Entity).Revision;
+        return true;
+    }
     const auto* Site = Pens.Find(Id);
     if (!Site || !Site->View.IsSet() || Site->View != Views->Resolve(Subject) || Site->Pen.Owner != Player->GetPersistentEntityId()) return false;
     const auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
     if (!Manager.IsEntityActive(Site->View)) return false;
     Visit.Site = Site;
+    Visit.Revision = Site->Revision;
     const double Now = UMythicClockSubsystem::Now(*World);
     double Least = TNumericLimits<double>::Max();
     for (const auto Member : Site->Herd) {
@@ -121,10 +138,14 @@ void UMythicDomesticPopulation::GatherContextActions_Implementation(AController*
         if (!Action || (!bAvailable && !Action->bExplainWhenUnavailable)) return;
         auto& Row = Offers.AddDefaulted_GetRef();
         Row.Definition = Action;
-        Row.SourceRevision = Visit.Site->Revision;
+        Row.SourceRevision = Visit.Revision;
         Row.Availability = bAvailable ? EMythicContextActionAvailability::Available : EMythicContextActionAvailability::UnavailableWithReason;
         if (!bAvailable) Row.UnavailableReasonTag = CONTEXT_ACTION_REASON_UNAVAILABLE;
     };
+    if (Visit.Mount.IsSet()) {
+        Offer(Visit.Kind->Riding.Action, true);
+        return;
+    }
     if (Visit.bReady) Offer(Policy.CollectAction.Get(), true);
     if (Visit.bPair) Offer(Policy.BreedAction.Get(), true);
     if (Visit.Diet) Offer(Policy.FeedAction.Get(), Visit.Serving != nullptr);
@@ -144,6 +165,11 @@ bool UMythicDomesticPopulation::ExecuteContextAction_Implementation(AController*
     ResolveVisit(Viewer, Subject, Visit);
     if (!Visit.Check(Action, Revision, Failure)) return false;
     auto& Controller = *CastChecked<AMythicPlayerController>(Viewer);
+    if (Visit.Mount.IsSet()) {
+        if (Ride(Controller, Visit.Mount, *Visit.Kind)) return true;
+        Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
+        return false;
+    }
     const auto& Pen = Visit.Site->Pen;
     TGuardValue<bool> Tending(bTending, true);
     const auto& Policy = UMythicPopulationSettings::Get();

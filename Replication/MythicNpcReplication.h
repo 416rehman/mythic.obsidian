@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Character/Appearance/MythicAppearanceTypes.h"
+#include "HierarchicalHashGrid2D.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "MassClientBubbleHandler.h"
 #include "MassClientBubbleInfoBase.h"
@@ -180,6 +181,7 @@ public:
     const FMythicNpcView* Find(FMassEntityHandle Entity) const { return Views.Find(Entity); }
     TConstArrayView<FMythicEntityPresentationInstance> GetInstances() const { return Instances; }
     FMassEntityHandle Resolve(FMythicEntityPresentationInstance Instance) const;
+    void GatherNearby(const FVector& Center, double Radius, TArray<FMassEntityHandle>& Out) const;
     /** Local input only. The authority resolves damage against the live fragments. */
     bool HasVisibleContact(const FVector& Eye, const FVector& Origin, const FVector& Direction, double Length) const;
     void SetVitality(FMassEntityHandle Entity, float Fraction);
@@ -200,6 +202,8 @@ public:
     void Forget(TConstArrayView<FMassEntityHandle> Entities);
 
 private:
+    void MoveInGrid(FMassEntityHandle Entity, const FVector& From, const FVector& To);
+    TOptional<THierarchicalHashGrid2D<1, 4, FMassEntityHandle>> LocalGrid;
     void Index(FMassEntityHandle Entity, FMythicNpcView& View);
     void Withdraw(FMassEntityHandle Entity);
     TMap<FMythicEntityPresentationInstance, FMassEntityHandle> ByInstance;

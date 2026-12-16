@@ -1058,10 +1058,18 @@ bool FMythicPracticeTargetTest::RunTest(const FString&) {
         && !Living->FindHusk(Practice.Entity))) return false;
     const auto& Action = Actions[0];
     Viewer->ServerExecuteContextAction(Instance, Action.ActionTag, Action.OfferRevision);
-    if (!TestTrue(TEXT("The instructions reach the owner"), Notices->NoticeCount == 1
-        && Notices->LastNotice.Kind == EMythicNoticeKind::Dialogue && !Notices->LastNotice.Text.IsEmpty())) return false;
+    FMythicReplicatedContextActionGrant Current;
+    TestFalse(TEXT("Reading consumes the exact grant"), Grants->FindActionGrant(Instance, Action.ActionTag, Current)
+        && Current.OfferRevision == Action.OfferRevision);
+    if (!World->IsNetMode(NM_DedicatedServer)) {
+        TestEqual(TEXT("The instructions reach the owner"), Notices->NoticeCount, 1);
+        TestTrue(TEXT("The owner sees the instructions"), Notices->LastNotice.Kind == EMythicNoticeKind::Dialogue
+            && !Notices->LastNotice.Text.IsEmpty());
+    }
     Viewer->ServerExecuteContextAction(Instance, Action.ActionTag, Action.OfferRevision);
-    TestTrue(TEXT("Replaying the same grant is rejected"), Notices->NoticeCount == 2 && Notices->LastNotice.Kind == EMythicNoticeKind::Warning);
+    if (!World->IsNetMode(NM_DedicatedServer)) {
+        TestTrue(TEXT("Replaying the same grant is rejected"), Notices->NoticeCount == 2 && Notices->LastNotice.Kind == EMythicNoticeKind::Warning);
+    }
     Viewer->ServerRequestContextActionOfferRefresh({});
     auto* Body = Living->ClaimHit(Practice.Entity, Practice.EntityId);
     if (!TestNotNull(TEXT("Practice uses the same combat pool"), Body)) return false;

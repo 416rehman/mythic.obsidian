@@ -12,7 +12,6 @@
 #include "Progression/Skills/MythicSkillProgressTypes.h"
 #include "Knowledge/MythicCodexTypes.h"
 #include "GAS/Progression/MythicRenownTypes.h"
-#include "GAS/Mounts/MythicMountTypes.h"
 #include "World/Trading/MythicTradeContractTypes.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceTypes.h"
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
@@ -143,21 +142,9 @@ struct FSerializedCharacterData {
     UPROPERTY(BlueprintReadWrite)
     float GlobalRenown = 0.0f;
 
-    // Per-player MOUNT ROSTER (tamed-mount records) + the active whistle selection. Persists the otherwise
-    // session-only UMythicMountRosterComponent so tamed mounts survive a reload. Snapshotted from GetRoster()/
-    // GetActiveMountId() on save, restored via RestoreRoster (empty = no-op, so pre-Mounts saves load cleanly; a
-    // missing/invalid active id self-heals to the flagged/first record). Mirrors the StatCounters precedent. The
-    // live summoned actor is NOT persisted â€” a mount is re-materialized from its record by the whistle (stateless).
-    UPROPERTY(BlueprintReadWrite)
-    TArray<FMythicMountRecord> MountRoster;
-
-    UPROPERTY(BlueprintReadWrite)
-    FGuid ActiveMountId;
-
     // Per-player NPC acquaintance/grudge ledger (per-NPC warmth relations, LRU-bounded). Persists the otherwise
     // session-only UMythicAcquaintanceComponent so NPCs still remember this player after a reload. Snapshotted from
     // GetRelations() on save, restored via RestoreRelations (empty = no-op, so pre-Acquaintance saves load cleanly).
-    // Mirrors the MountRoster/StatCounters precedent.
     UPROPERTY(BlueprintReadWrite)
     TArray<FMythicNpcRelation> NpcRelations;
 
@@ -173,10 +160,6 @@ struct FSerializedCharacterData {
     UPROPERTY()
     TArray<FMythicEntityLearnedDossier> EntityKnowledgeDossiers;
 
-    // Per-player TRADE CONTRACTS (Wave O: accepted, still-active delivery contracts). Persists the otherwise
-    // session-only UMythicTradeContractComponent so a relief run survives a reload. Snapshotted from GetContracts()
-    // on save, restored via RestoreContracts (empty = no-op, so pre-Trading saves load cleanly). Mirrors the
-    // MountRoster precedent.
     UPROPERTY(BlueprintReadWrite)
     TArray<FMythicTradeContract> TradeContracts;
 

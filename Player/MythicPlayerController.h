@@ -38,6 +38,7 @@ DECLARE_DELEGATE_RetVal_FourParams(
     bool, FMythicContextActionRejected, const FMythicEntityPresentationInstance &,
     FGameplayTag, const FText &, bool);
 
+class AMythicRiddenPawn;
 class UMythicItemInstance;
 class AMythicCorpse;
 class UMythicCorpseLootWidget;
@@ -237,6 +238,7 @@ public:
     virtual void OnPossess(APawn *InPawn) override;
     virtual void OnUnPossess() override;
     virtual void OnRep_PlayerState() override;
+    virtual void UpdateHiddenComponents(const FVector& ViewLocation, TSet<FPrimitiveComponentId>& Hidden) override;
     virtual void ClientSetRotation_Implementation(FRotator NewRotation, bool bResetCamera) override;
     virtual void SeamlessTravelTo(APlayerController *NewPC) override;
     virtual void PreClientTravel(const FString &PendingURL,
@@ -551,6 +553,13 @@ public:
     UFUNCTION(Client, Reliable)
     void ClientUpdateCorpseLoot(AMythicCorpse *Corpse, const TArray<FMythicCorpseLootItem> &Items, const FText &Status, bool bOpen);
 
+    void RetireSeat(AMythicRiddenPawn& Seat);
+    virtual void ServerAcknowledgePossession_Implementation(APawn* Confirmed) override;
+    virtual void PawnLeavingGame() override;
+
+    UFUNCTION(Server, Reliable)
+    void ServerCallMount();
+
     /**
      * Requests one contextual entity action using an opaque embodiment key and exact authority lease nonce shown locally.
      * Authority resolves the current subject, consumes only the nonce-bound issuing provider entry, and verifies the
@@ -790,6 +799,8 @@ private:
     FDelegateHandle AbilityInputModeHandle;
     FDelegateHandle AbilityApplicationHandle;
     bool bAbilityApplicationActive = true;
+    TWeakObjectPtr<AMythicRiddenPawn> RetiringSeat;
+
     struct FPendingContextActionHold {
         FMythicEntityPresentationInstance Subject;
         FGameplayTag ActionTag;

@@ -21,7 +21,6 @@
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "Mythic/GAS/Progression/MythicRenownComponent.h"
-#include "Mythic/GAS/Mounts/MythicMountRosterComponent.h"
 #include "Mythic/World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "Mythic/World/LivingWorld/Chronicle/MythicDossierComponent.h"
 #include "Mythic/World/Entity/MythicEntityViewerKnowledgeComponent.h"
@@ -241,13 +240,6 @@ bool FSerializedCharacterData::Serialize(AActor *SourceActor, FSerializedCharact
             OutData.GlobalRenown = RenownComp->GetGlobalRenown();
             UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Serialized %d renown scopes (global %.1f)"),
                    OutData.RenownEntries.Num(), OutData.GlobalRenown);
-        }
-
-        if (const UMythicMountRosterComponent *Mounts = MythPS->GetMountRosterComponent()) {
-            OutData.MountRoster = Mounts->GetRoster();
-            OutData.ActiveMountId = Mounts->GetActiveMountId();
-            UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Serialized %d mounts (active %s)"),
-                   OutData.MountRoster.Num(), *OutData.ActiveMountId.ToString(EGuidFormats::Short));
         }
 
         if (const UMythicAcquaintanceComponent *Acquaintance = MythPS->GetAcquaintanceComponent()) {
@@ -495,12 +487,6 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
             RenownComp->RestoreRenown(InData.RenownEntries, InData.GlobalRenown);
             UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Deserialize: Restored %d renown scopes (global %.1f)"),
                    InData.RenownEntries.Num(), InData.GlobalRenown);
-        }
-
-        if (UMythicMountRosterComponent *Mounts = MythPS->GetMountRosterComponent()) {
-            Mounts->RestoreRoster(InData.MountRoster, InData.ActiveMountId);
-            UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Deserialize: Restored %d mounts"),
-                   InData.MountRoster.Num());
         }
 
         if (UMythicAcquaintanceComponent *Acquaintance = MythPS->GetAcquaintanceComponent()) {

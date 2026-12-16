@@ -1,4 +1,5 @@
 #include "MythicControlsComponent.h"
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "MythicQuickUseComponent.h"
 #include "MythicControlUserSettings.h"
 #include "MythicTags_Input.h"
@@ -245,6 +246,12 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
 }
 void UMythicControlsComponent::DispatchPress(EMythicControl C) {
     auto* PC=Player(); if (!PC) return;
+    if (PC->GetPawn<AMythicRiddenPawn>() && (C == EMythicControl::Whistle || C == EMythicControl::Crouch
+        || C == EMythicControl::Jump || GetAbilityInputTag(C).IsValid())) return;
+    if (C == EMythicControl::Whistle) {
+        PC->ServerCallMount();
+        return;
+    }
     if (auto *ASC = AbilitySystem()) {
         if (C == EMythicControl::Primary) {
             DispatchPrimaryAttack(*ASC);
@@ -596,6 +603,10 @@ void UMythicControlsComponent::BeginInteraction(const FInputActionInstance &Inst
         return;
     }
 
+    if (auto* Seat = PC->GetPawn<AMythicRiddenPawn>()) {
+        Seat->ServerDismount();
+        return;
+    }
     UMythicNameplateDirector *Director = GetNameplateDirector();
     const FMythicNameplateActionRailProjection *Rail = Director ? Director->GetDisplayedInteractionActionRail() : nullptr;
     if (Rail) {

@@ -30,6 +30,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace {
@@ -525,6 +526,8 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     const auto& Viewers = FMythicMassViewers::Read(World);
     Agents.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         const auto Routes = Chunk.GetFragmentView<FMythicNpcAgentFragment>();
+        const bool bRidden = Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>();
+        const bool bTrained = Chunk.DoesArchetypeHaveElement<FMythicSaddleFragment>();
         const auto Conditions = Chunk.GetFragmentView<FMythicConditionFragment>();
         const auto Ids = Chunk.GetFragmentView<FMythicIdentityFragment>();
         const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();
@@ -550,6 +553,8 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 Relations.Find(Ids[i].GetKindTag()), Center, Pose.GetRotation().GetForwardVector(),
                 Velocity[i].Value, Condition.Strength, Viewer, Shapes[i].Radius, Condition.Readiness,
                 Ids[i].GetFaction(), Fight.Opponent, Pack});
+            // A keeper's call outranks ambient threats. A hit can still interrupt the trip.
+            if (bRidden || (bTrained && Routes[i].bTravel && Now >= Fight.RememberUntil)) continue;
             auto& Scan = Targets.Observers[Fight.SightIndex];
             ReadIntent(Scan, Targets.Rows[Fight.SightIndex], Fight, Routes[i], Kinds.IsEmpty() ? nullptr : &Kinds[i], *Living, Now);
         }
@@ -578,6 +583,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     Demand.Reset();
     Demand.AddZeroed(Targets.Rows.Num());
     Agents.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+        if (Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>()) return;
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
         const auto Kinds = Chunk.GetFragmentView<FMythicCreatureFragment>();
         const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();

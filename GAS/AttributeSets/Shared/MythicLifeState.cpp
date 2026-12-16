@@ -1,5 +1,6 @@
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "Engine/World.h"
@@ -12,6 +13,7 @@
 #include "MassEntitySubsystem.h"
 #include "MassMovementFragments.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 
 namespace {
@@ -114,7 +116,12 @@ void FMythicLifeRules::ApplyMovementScale(UWorld *World, FMassEntityHandle MassE
     if (!Manager.IsEntityActive(MassEntity)) return;
     const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(MassEntity);
     if (!Identity || Identity->GetEntityId() != Expected) return;
-    if (auto *Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(MassEntity)) Agent->SpeedMultiplier = Scale;
+    auto *Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(MassEntity);
+    if (!Agent || Agent->SpeedMultiplier == Scale) return;
+    Agent->SpeedMultiplier = Scale;
+    if (const auto *Saddle = Manager.GetFragmentDataPtr<FMythicSaddleFragment>(MassEntity); Saddle && Saddle->Seat.IsValid()) {
+        Saddle->Seat->ApplySpeed(Agent->TopSpeed());
+    }
 }
 
 FVector FMythicLifeRules::ResolveEntityVelocity(const UWorld *World, FMassEntityHandle MassEntity, const AActor *Actor) {

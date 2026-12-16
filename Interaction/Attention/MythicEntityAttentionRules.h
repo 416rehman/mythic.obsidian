@@ -56,6 +56,9 @@ struct MYTHIC_API FMythicEntityAttentionRules {
         FMythicEntityAttentionVisibilityState &State, bool bRawHasLineOfSight,
         double NowSeconds, const FMythicEntityAttentionConfig &Config);
 
+    /** Rank deliberate aim separately from the urgency of showing a nameplate. */
+    static float FocusScore(float ViewAlignment, float DistanceFromPawn, const FMythicEntityAttentionConfig &Config);
+
     /** Returns whether a trace-budget deferral may briefly preserve a previously stable positive LOS verdict. */
     static bool ShouldPreserveDeferredLineOfSight(
         const FMythicEntityAttentionVisibilityState &State,

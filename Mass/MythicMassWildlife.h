@@ -125,6 +125,8 @@ public:
     void QueueReplicatedRowEvents(const FMythicMassAnimal& Sample);
     UFUNCTION(BlueprintPure, Category="LivingWorld|Mass")
     FMythicMassWildlifeStats GetPresentationStats() const { return Stats; }
+    void BeginRide(FMythicEntityPresentationInstance Instance, const AActor& Seat) { Riding.Add(Instance, &Seat); }
+    void EndRide(FMythicEntityPresentationInstance Instance, const AActor& Seat);
     bool IsDrawn(const FMythicEntityPresentationInstance& Instance) const { return Visible.Contains(Instance); }
 private:
     friend class UMythicMassWildlifeProcessor;
@@ -185,6 +187,7 @@ private:
     TMap<FMassEntityHandle, FDyingRow> Dying;
     TMap<FMythicEntityPresentationInstance, FMythicMassRowEventChannel> PendingRowEvents;
     TMap<FMythicEntityPresentationInstance, FMassEntityHandle> Visible;
+    TMap<FMythicEntityPresentationInstance, TWeakObjectPtr<const AActor>> Riding;
     TMap<FMythicEntityPresentationInstance, TWeakObjectPtr<AMythicCreatureCharacter>> Bodies;
     TMap<uint16, FSkinnedMeshInstanceVisualizationDescHandle> Meshes;
     TMap<FSoftObjectPath, FProviderLoad> Loads;

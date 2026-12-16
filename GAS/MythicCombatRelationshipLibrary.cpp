@@ -3,6 +3,7 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "AIController.h"
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
@@ -14,13 +15,13 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GameplayEffect.h"
-#include "GAS/Mounts/MythicMount.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace {
@@ -104,6 +105,11 @@ ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEn
 }
 
 const FString *BorrowOwnerKey(const UWorld *World, const FMythicEntityId &EntityId, const AMythicPlayerState *Player, FString &Session) {
+    if (!Player && World && EntityId.GetDomain() == EMythicEntityDomain::LivingWorld) {
+        const auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+        const auto *Domestic = Living ? Living->GetDomesticPopulation() : nullptr;
+        if (Domestic) Player = ResolvePlayerForEntity(World, Domestic->KeeperOf(EntityId));
+    }
     if (Player) {
         const auto &Id = Player->GetPersistentCharacterId();
         if (!Id.IsEmpty()) {
@@ -120,21 +126,8 @@ const FString *BorrowOwnerKey(const UWorld *World, const FMythicEntityId &Entity
 }
 
 const FString *BorrowOwnerKey(const AActor *Actor, const AMythicPlayerState *Player, FString &Session) {
-    if (Player) {
-        const auto &Id = Player->GetPersistentCharacterId();
-        if (!Id.IsEmpty()) {
-            return &Id;
-        }
-        Session = Player->GetCanonicalPlayerKey();
-        return &Session;
-    }
-    if (const auto *Mount = Cast<AMythicMount>(Actor)) {
-        return &Mount->OwnerPlayerKey;
-    }
-    if (Actor) {
-        return BorrowOwnerKey(Actor->GetWorld(), MythicCurrency::ResolveEntityId(Actor), nullptr, Session);
-    }
-    return nullptr;
+    if (!Actor) return nullptr;
+    return BorrowOwnerKey(Actor->GetWorld(), Player ? FMythicEntityId{} : MythicCurrency::ResolveEntityId(Actor), Player, Session);
 }
 
 EMythicCombatRelation ResolveOwnersFromKeys(const UWorld *World, const FString *SourceKey, const FString *TargetKey,
@@ -209,7 +202,7 @@ bool UMythicCombatRelationshipLibrary::IsPlayerPawn(const AActor *Actor) {
         return true;
     }
     const APawn *Pawn = Cast<APawn>(Actor);
-    if (!Pawn || Pawn->IsA<AMythicMount>()) {
+    if (!Pawn || Pawn->IsA<AMythicRiddenPawn>()) {
         return false;
     }
     return Pawn->GetPlayerState() != nullptr || ResolveAbilitySystemOwnerState(Pawn) != nullptr;
@@ -370,7 +363,7 @@ MythicCombat::FHitRollKey FMythicHarmScope::StatusHit(const UMythicGameplayAbili
 }
 
 bool FMythicHarmScope::FParticipant::Read(const AActor *Actor) {
-    if (!IsValid(Actor) || !Actor->HasAuthority() || !Actor->IsA<APawn>() || Actor->IsA<AMythicMount>()) {
+    if (!IsValid(Actor) || !Actor->HasAuthority() || !Actor->IsA<APawn>() || Actor->IsA<AMythicRiddenPawn>()) {
         return false;
     }
     Player = ResolvePlayer(Actor);

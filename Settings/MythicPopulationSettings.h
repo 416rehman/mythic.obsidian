@@ -8,7 +8,6 @@
 #include "UObject/SoftObjectPtr.h"
 #include "MythicPopulationSettings.generated.h"
 
-class AMythicMount;
 class AMythicNPCCharacter;
 class UAnimSequenceTransformProviderData;
 class UDataTable;
@@ -790,14 +789,6 @@ public:
     /** Collect the stored produce that fits in the keeper’s inventory. */
     UPROPERTY(Config, EditAnywhere, Category = "Husbandry")
     TSoftObjectPtr<UMythicContextActionDefinition> CollectAction;
-
-    /** Default mount actor class spawned by whistle-summon when no player roster override is set. Unset disables live mount actor spawning while keeping roster state. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Mounts")
-    TSoftClassPtr<AMythicMount> DefaultMountClass;
-
-    /** Minimum seconds between player mount whistle summons, zero or higher. Raise to add mount recovery cadence or set 0 to allow immediate resummons. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Mounts", meta = (ClampMin = "0.0", Units = "s"))
-    float MountSummonCooldown = 30.0f;
 
     /** Significance scoring weights, hysteresis, and tier promotion bounds for Mass NPC admission and embodiment cycles. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Significance")

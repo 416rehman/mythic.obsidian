@@ -21,10 +21,7 @@ struct FMythicHordeProbe {
     bool bSustainAttackers = false;
     bool bSeparate = false;
 
-#if !UE_SERVER
-    void Record(const FString& StopFile);
-    void StopRecording();
-#endif
+    bool IsEngaged() const { return PeakEngaged > 0; }
     void WarmUp(const AMythicCharacter& Player);
     bool Spawn(UWorld& World, TConstArrayView<APlayerController*> Players);
     void NoteDamage(FMassEntityHandle Entity) { if (bSustainAttackers) Injured.Add(Entity); }
@@ -46,10 +43,6 @@ private:
         int32 AttackerHeals = 0;
         bool KeepAlive();
     };
-#if !UE_SERVER
-    struct FRecording;
-    TSharedPtr<FRecording> Recording;
-#endif
     TWeakObjectPtr<UWorld> Game;
     TSet<FMassEntityHandle> Injured;
     TArray<FGroup> Groups;

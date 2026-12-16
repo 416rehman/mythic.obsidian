@@ -33,7 +33,6 @@ class UMythicRuneComponent;
 class UMythicSkillComponent;
 class UMythicCodexComponent;
 class UMythicRenownComponent;
-class UMythicMountRosterComponent;
 class UMythicDialogueComponent;
 class UMythicAcquaintanceComponent;
 class UMythicDossierComponent;
@@ -156,13 +155,6 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Progression")
     TObjectPtr<UMythicRenownComponent> Renown;
 
-    // Per-player MOUNT ROSTER (replicated COND_OwnerOnly component; server-authoritative tamed-mount records + active
-    // selection + whistle-summon/stash verbs). Mirrors the StatLedger/Perk components — created in the ctor, persisted
-    // via FSerializedCharacterData::MountRoster/ActiveMountId. Lives on the PlayerState (not the do-not-edit PC) so the
-    // whistle RPC rides an owned, replicated component.
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Mounts")
-    TObjectPtr<UMythicMountRosterComponent> MountRoster;
-
     // Per-player DIALOGUE SESSION (replicated COND_OwnerOnly component; server-authoritative branching-conversation
     // state — resolves an NPC's authored graph, gates nodes/choices on the narrative ledger's story tags, applies
     // choice consequences: tags/rewards/quest offers). Created in the ctor like every sibling component — the ROBUST
@@ -185,9 +177,6 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Acquaintance")
     TObjectPtr<UMythicDossierComponent> Dossier;
 
-    // Per-player TRADE CONTRACTS (WAVE O; replicated COND_OwnerOnly component; server-authoritative accepted delivery
-    // contracts + the Accept/Abandon/Deliver RPCs). Lives on the PlayerState — deliberately NOT the do-not-edit PC —
-    // like the MountRoster sibling; persisted via FSerializedCharacterData::TradeContracts.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Trading")
     TObjectPtr<UMythicTradeContractComponent> TradeContracts;
 
@@ -314,11 +303,6 @@ public:
     // via the character save (RenownEntries / GlobalRenown).
     UFUNCTION(BlueprintPure, Category = "Progression")
     UMythicRenownComponent *GetRenownComponent() const { return Renown; }
-
-    // Per-player mount roster (server-authoritative; replicated to owner). Tamed-mount records + the active selection;
-    // persists via the character save (MountRoster / ActiveMountId).
-    UFUNCTION(BlueprintPure, Category = "Mounts")
-    UMythicMountRosterComponent *GetMountRosterComponent() const { return MountRoster; }
 
     // Per-player dialogue session (server-authoritative; current node replicated to owner). The NPC BP's interact hook
     // calls GetDialogueComponent()->ServerStartDialogue(NPC); the dialogue WBP binds its OnDialogueNodeChanged/Ended.

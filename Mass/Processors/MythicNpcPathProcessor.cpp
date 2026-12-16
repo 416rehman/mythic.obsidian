@@ -1,5 +1,6 @@
 #include "Mass/Processors/MythicNpcPathProcessor.h"
 
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Landscape.h"
 #include "Mass/MythicMassHumanoidView.h"
@@ -102,6 +103,7 @@ void UMythicNpcPathProcessor::ConfigureQueries(const TSharedRef<FMassEntityManag
     Agents.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    Agents.AddRequirement<FMythicSaddleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMythicDomesticFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicNpcAnimationFragment>(EMassFragmentAccess::ReadWrite);
@@ -300,7 +302,9 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
             return;
         }
         const bool bEmbodied = Chunk.DoesArchetypeHaveTag<FMythicCognitiveTag>();
-        if (!bEmbodied && !FMassSimulationVariableTickChunkFragment::ShouldTickChunkThisFrame(Chunk)) return;
+        const bool bRidden = Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>();
+        if (!bEmbodied && !bRidden && !FMassSimulationVariableTickChunkFragment::ShouldTickChunkThisFrame(Chunk)) return;
+        const auto Saddles = Chunk.GetFragmentView<FMythicSaddleFragment>();
         auto Records = Chunk.GetMutableFragmentView<FMythicIdentityFragment>();
         auto Significance = Chunk.GetMutableFragmentView<FMythicSignificanceFragment>();
         auto Homes = Chunk.GetMutableFragmentView<FMythicDomesticFragment>();
@@ -323,7 +327,13 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
             auto& Route = Routes[i];
             auto& Segment = Segments[i];
             auto& Transform = Transforms[i].GetMutableTransform();
-            if (bEmbodied) {
+            if (bRidden) {
+                if (const auto* Seat = Saddles[i].Seat.Get()) {
+                    Transform = Seat->GroundPose();
+                    Velocities[i].Value = Seat->GetVelocity();
+                    Target.Center = Transform.GetLocation();
+                }
+            } else if (bEmbodied) {
                 if (const auto* Body = Living->FindEmbodiedActor(Entity)) {
                     Transform.SetLocation(Body->GetActorLocation() - FVector::UpVector * (Heights[i].Height * .5f));
                     Transform.SetRotation(Body->GetActorQuat());
@@ -332,7 +342,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
                 }
             }
             const FVector Point = Transform.GetLocation();
-            if (!Viewers.WithinRange(Point, KeepRadius)) {
+            if (!bRidden && !Viewers.WithinRange(Point, KeepRadius)) {
                 Release.Add(Entity);
                 continue;
             }
@@ -349,6 +359,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
                 if (Interest) Interest->Forget(Entity);
             }
 
+            if (bRidden) continue;
             const bool bInvalid = Route.NavPath && !Route.NavPath->IsValid();
             if (Agent.bReplan || bEmbodied || bInvalid || Segment.bDone) {
                 if (Segment.bDone && Segment.bPartialResult && !Agent.bReplan && !bEmbodied && !bInvalid) {
@@ -400,6 +411,7 @@ UMythicNpcGroundProcessor::UMythicNpcGroundProcessor() : Moving(*this) {
 }
 
 void UMythicNpcGroundProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
+    Moving.AddTagRequirement<FMythicRiddenTag>(EMassFragmentPresence::None);
     Moving.AddTagRequirement<FMythicCognitiveTag>(EMassFragmentPresence::None);
     Moving.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     Moving.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);

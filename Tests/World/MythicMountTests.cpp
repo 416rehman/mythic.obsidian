@@ -1,102 +1,167 @@
+#if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
-#include "GAS/Mounts/MythicMountTypes.h"
+#include "AbilitySystemComponent.h"
+#include "AI/Mounts/MythicRiddenPawn.h"
+#include "AI/NPCs/MythicNpcHusk.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
+#include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Mounts/MythicTags_Mounts.h"
+#include "GAS/MythicTags_GAS.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameModeBase.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicMassSignals.h"
+#include "Mass/MythicNpcAgent.h"
+#include "Mass/Tags/MythicMassTags.h"
+#include "MassCommonFragments.h"
+#include "MassEntitySubsystem.h"
+#include "MassMovementFragments.h"
+#include "Misc/ScopeExit.h"
+#include "Player/MythicPlayerController.h"
+#include "Progression/MythicStatLedgerComponent.h"
+#include "Replication/MythicNpcReplication.h"
+#include "Tests/Progression/MythicAbilityTestFixture.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicMountTest,
-    "Mythic.World.Mounts",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMountTest, "Mythic.World.Mounts",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicMountTest::RunTest(const FString &Parameters) {
-    namespace S = MythicMountStatics;
-
-    const float RangeSq = 350.0f * 350.0f;
-    const float NearSq = 100.0f * 100.0f;
-    const float FarSq = 400.0f * 400.0f;
-
-    TestEqual(TEXT("all gates pass → Ok"),
-              S::CanMount(true, false, false, true, NearSq, RangeSq), EMountGateResult::Ok);
-    TestEqual(TEXT("dead mount → Dead"),
-              S::CanMount(false, false, false, true, NearSq, RangeSq), EMountGateResult::Dead);
-    TestEqual(TEXT("rider already mounted → AlreadyMounted"),
-              S::CanMount(true, true, false, true, NearSq, RangeSq), EMountGateResult::AlreadyMounted);
-    TestEqual(TEXT("rider in combat → InCombat"),
-              S::CanMount(true, false, true, true, NearSq, RangeSq), EMountGateResult::InCombat);
-    TestEqual(TEXT("not the owner → NotOwner"),
-              S::CanMount(true, false, false, false, NearSq, RangeSq), EMountGateResult::NotOwner);
-    TestEqual(TEXT("too far → OutOfRange"),
-              S::CanMount(true, false, false, true, FarSq, RangeSq), EMountGateResult::OutOfRange);
-
-    TestEqual(TEXT("exactly at range → Ok (inclusive)"),
-              S::CanMount(true, false, false, true, RangeSq, RangeSq), EMountGateResult::Ok);
-    TestEqual(TEXT("RangeSq <= 0 disables the range gate"),
-              S::CanMount(true, false, false, true, FarSq, 0.0f), EMountGateResult::Ok);
-
-    TestEqual(TEXT("dead + not-owner → Dead wins"),
-              S::CanMount(false, true, true, false, FarSq, RangeSq), EMountGateResult::Dead);
-    TestEqual(TEXT("not-owner + mounted + combat + far → NotOwner wins"),
-              S::CanMount(true, true, true, false, FarSq, RangeSq), EMountGateResult::NotOwner);
-    TestEqual(TEXT("mounted + combat + far → AlreadyMounted wins"),
-              S::CanMount(true, true, true, true, FarSq, RangeSq), EMountGateResult::AlreadyMounted);
-    TestEqual(TEXT("combat + far → InCombat wins"),
-              S::CanMount(true, false, true, true, FarSq, RangeSq), EMountGateResult::InCombat);
-
-    TestFalse(TEXT("no active mount → cannot summon"), S::CanSummon(false, false, 999.0, 30.0));
-    TestFalse(TEXT("in combat → cannot summon"), S::CanSummon(true, true, 999.0, 30.0));
-    TestFalse(TEXT("inside cooldown → cannot summon"), S::CanSummon(true, false, 29.9, 30.0));
-    TestTrue(TEXT("cooldown boundary (== cooldown) → may summon (inclusive)"), S::CanSummon(true, false, 30.0, 30.0));
-    TestTrue(TEXT("past cooldown → may summon"), S::CanSummon(true, false, 30.1, 30.0));
-    TestTrue(TEXT("cooldown <= 0 disables the cooldown gate"), S::CanSummon(true, false, 0.0, 0.0));
-    TestFalse(TEXT("combat blocks even with cooldown disabled"), S::CanSummon(true, true, 0.0, 0.0));
-
-    for (int32 L = 0; L < S::MaxBondLevel; ++L) {
-        TestTrue(FString::Printf(TEXT("BondXPForLevel strictly increases at L=%d"), L),
-                 S::BondXPForLevel(L + 1) > S::BondXPForLevel(L));
+bool FMythicMountTest::RunTest(const FString&) {
+    TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
+    auto* World = Game->GetWorld();
+    if (!World || !World->SetGameMode(FURL())) return false;
+    World->InitializeActorsForPlay(FURL());
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Domestic = Living->GetDomesticPopulation();
+    auto& Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+    auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    auto* Player = World->SpawnActor<AMythicPlayerState>();
+    InitializeAbilityTestPlayer(Player, false);
+    auto* Rider = InitializeAbilityTestAvatar<AMythicPlayerController>(Player, World->GetAuthGameMode()->DefaultPawnClass.Get());
+    auto* PC = Rider ? Rider->GetController<AMythicPlayerController>() : nullptr;
+    if (!TestTrue(TEXT("The player can approach an animal"), PC && Domestic && Views)) return false;
+    const auto Keeper = Player->GetPersistentEntityId();
+    const auto Stranger = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
+    int32 Tested = 0;
+    for (const auto& [Kind, Definition] : MythicPedFactory::GetKinds().ByTag) {
+        if (!Definition || !Definition->Riding.IsRideable()) continue;
+        const auto* Ledger = Player->GetStatLedgerComponent();
+        const int64 Claims = Ledger->GetCounter(TAG_Stat_Mount_Claimed);
+        const auto Placement = FGuid::NewGuid();
+        const auto Id = Domestic->PlaceMount(Placement, Kind, FTransform::Identity);
+        if (!TestTrue(TEXT("A trained animal has a persistent identity"), Id.IsValid())) return false;
+        TestTrue(TEXT("Reloading an anchor reuses the animal"), Id == Domestic->PlaceMount(Placement, Kind, FTransform::Identity));
+        const auto Animal = Domestic->Find(Id);
+        MythicPedFactory::ActivateAgents(Manager, *Living, {{Animal, FVector::ZeroVector}});
+        const auto* View = Views->Find(Animal);
+        if (!TestNotNull(TEXT("Full Mass contact published"), View)) return false;
+        const auto Subject = View->Frame.Instance;
+        const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Animal);
+        const auto* Capsule = Rider->GetCapsuleComponent();
+        const auto Step = Shape.Radius + Capsule->GetScaledCapsuleRadius();
+        const bool bViewer = !World->IsNetMode(NM_DedicatedServer);
+        TArray<FMassEntityHandle> Nearby;
+        const auto Discover = [&](const FVector& At) {
+            Views->GatherNearby(At, Step, Nearby);
+            return Nearby.Contains(Animal);
+        };
+        TestEqual(TEXT("Only rendering worlds index the trained animal"), Discover(FVector::ZeroVector), bViewer);
+        Rider->SetActorLocation(FVector(Step, 0., Capsule->GetScaledCapsuleHalfHeight()));
+        Rider->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+        auto* ASC = Rider->GetAbilitySystemComponent();
+        const auto Action = Definition->Riding.Action->ActionTag;
+        const auto Revision = Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Animal).Revision;
+        FGameplayTag Failure;
+        auto Mount = [&] { return Domestic->ExecuteContextAction_Implementation(PC, Subject, Action, Revision, Failure); };
+        ASC->AddLooseGameplayTag(GAS_STATE_INCOMBAT);
+        TestFalse(TEXT("Combat suspends mounting"), Mount());
+        ASC->RemoveLooseGameplayTag(GAS_STATE_INCOMBAT);
+        // Domestic animals can be avoiding a nearby predator while standing at their tether.
+        Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal).bEscaping = true;
+        if (!TestTrue(TEXT("Use the authored seat through the live action provider"), Mount())) return false;
+        auto* Seat = PC->GetPawn<AMythicRiddenPawn>();
+        if (!TestNotNull(TEXT("Rider drives the predicted pawn"), Seat)) return false;
+        TestTrue(TEXT("The rider remains the player avatar"), ASC->GetAvatarActor() == Rider
+            && ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted) && Rider->GetActorScale3D().Equals(FVector::OneVector));
+        TestTrue(TEXT("Only the driver changes"), Views->Resolve(Subject) == Animal && Domestic->SelectedMount(Keeper) == Id
+            && Manager.DoesEntityHaveElement<FMassCustomMovementTag>(Animal)
+            && !Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal).bEscaping && !Living->FindHusk(Animal));
+        TestFalse(TEXT("No second mount or whistle"), Mount() || Domestic->CallMount(Keeper, *Rider));
+        const FVector Stop = -(FVector::ForwardVector + FVector::UpVector) * (Definition->Riding.CallDistance + Step);
+        Seat->SetActorLocation(Seat->GetActorLocation() + Stop, false, nullptr, ETeleportType::TeleportPhysics);
+        const auto Feet = Seat->GroundPose();
+        Seat->ReleaseRider();
+        TestTrue(TEXT("Repossess without a replacement avatar"), PC->GetPawn() == Rider && !Rider->GetAttachParentActor()
+            && !ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted));
+        const auto& Floor = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal).Floor;
+        TestTrue(TEXT("The first ground probe starts at the dismount layer"), Floor.Contact.Equals(Feet.GetLocation())
+            && Floor.NavigationZ == Feet.GetLocation().Z && !Floor.bPending);
+        PC->SetViewTarget(Rider);
+        TSet<FPrimitiveComponentId> Hidden;
+        PC->BuildHiddenComponentList(Rider->GetActorLocation(), Hidden);
+        TestTrue(TEXT("A camera pushed into the rider hides the body"), Hidden.Contains(Rider->GetMesh()->GetPrimitiveSceneId()));
+        Hidden.Reset();
+        PC->BuildHiddenComponentList(Rider->GetActorLocation() - Stop, Hidden);
+        TestFalse(TEXT("Clearing the obstruction restores the body"), Hidden.Contains(Rider->GetMesh()->GetPrimitiveSceneId()));
+        TestTrue(TEXT("Resume movement from the exact stop"), !Manager.DoesEntityHaveElement<FMassCustomMovementTag>(Animal)
+            && Views->Resolve(Subject) == Animal && Manager.GetFragmentDataChecked<FTransformFragment>(Animal).GetTransform().Equals(Feet)
+            && Manager.GetFragmentDataChecked<FMythicDomesticFragment>(Animal).Center.Equals(Feet.GetLocation()));
+        Views->Update(Manager, *Living);
+        TestFalse(TEXT("The original site no longer yields the animal"), Discover(FVector::ZeroVector));
+        TestEqual(TEXT("A moved animal appears at its new location"), Discover(Feet.GetLocation()), bViewer);
+        TestFalse(TEXT("The last offer expired"), Mount());
+        TestTrue(TEXT("A stranger cannot borrow the seat"), !Domestic->AvailableMount(Animal, Stranger, Feet.GetLocation(), false));
+        const auto Range = Definition->Riding.CallDistance;
+        Rider->SetActorLocation(Feet.GetLocation() + FVector::ForwardVector * (Range + Step));
+        TestFalse(TEXT("No teleport across the world"), Domestic->CallMount(Keeper, *Rider));
+        Rider->SetActorLocation(Feet.GetLocation() + FVector::ForwardVector * (Range * .5f));
+        auto& Route = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal);
+        Route.bEscaping = true;
+        TestTrue(TEXT("Whistle interrupts avoidance and requests a real route"), Domestic->CallMount(Keeper, *Rider)
+            && Route.bTravel && !Route.bEscaping && Route.bReplan
+            && Manager.GetFragmentDataChecked<FTransformFragment>(Animal).GetTransform().Equals(Feet));
+        TestFalse(TEXT("Repeating the same call keeps the path"), Domestic->CallMount(Keeper, *Rider));
+        UMythicDomesticPopulation::FCheckpoint Save;
+        TestTrue(TEXT("One roster saves with the world"), Domestic->CaptureCheckpoint(Save)
+            && Save.Rows.ContainsByPredicate([&](const auto& Row) {
+                return Row.Id == Id && Row.Home.Owner == Keeper && Row.Saddle && Row.Saddle->bSelected
+                    && !Row.Saddle->Seat.IsValid() && Row.Pose.Equals(Feet);
+            }));
+        Rider->SetActorLocation(Feet.GetLocation() + FVector(Step, 0., Capsule->GetScaledCapsuleHalfHeight()));
+        const auto Next = Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Animal).Revision;
+        if (!TestTrue(TEXT("Mount again with a new offer"), Domestic->ExecuteContextAction_Implementation(
+            PC, Subject, Action, Next, Failure))) return false;
+        TestEqual(TEXT("A first claim counts once across both rides"), Ledger->GetCounter(TAG_Stat_Mount_Claimed), Claims + 1);
+        auto* Target = Living->ClaimHit(Animal, Id);
+        if (!TestNotNull(TEXT("The ridden NPC accepts effects"), Target)) return false;
+        auto* Effects = Target->GetAbilitySystemComponent();
+        const auto* Movement = PC->GetPawn<AMythicRiddenPawn>()->GetCharacterMovement();
+        const float Normal = Movement->MaxWalkSpeed;
+        auto* Statuses = Game->GetSubsystem<UMythicStatusRegistry>();
+        const auto* Slow = Statuses->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetSlowBuildupAttribute());
+        if (!TestTrue(TEXT("The NPC accepts the authored slow"), UMythicStatusRegistry::ApplyStatusEffect(
+            Effects, Slow, Target, Target))) return false;
+        TestTrue(TEXT("Slow affects prediction and the active Mass NPC"), Movement->MaxWalkSpeed < Normal
+            && Movement->MaxWalkSpeed == Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal).TopSpeed());
+        Effects->RemoveActiveEffectsWithGrantedTags(Slow->GrantedStateTag.GetSingleTagContainer());
+        TestEqual(TEXT("Slow removal restores riding speed"), Movement->MaxWalkSpeed, Normal);
+        TestTrue(TEXT("An animal can die under its rider"), MythicMass::MarkDead(*World, Animal, Id));
+        TestTrue(TEXT("Losing the mount returns control and clears the selection"), PC->GetPawn() == Rider
+            && !ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted) && !Domestic->SelectedMount(Keeper).IsValid() && !Domestic->Owns(Id));
+        Views->Forget(MakeArrayView(&Animal, 1));
+        TestFalse(TEXT("Retiring the public frame retires its spatial entry"), Discover(Feet.GetLocation()));
+        ++Tested;
     }
-    for (int32 L = 0; L <= S::MaxBondLevel; ++L) {
-        TestEqual(FString::Printf(TEXT("round-trip BondLevelFromXP(BondXPForLevel(%d)) == %d"), L, L),
-                  S::BondLevelFromXP(S::BondXPForLevel(L)), L);
-    }
-    TestEqual(TEXT("one XP short of a level stays the level below"),
-              S::BondLevelFromXP(S::BondXPForLevel(3) - 1), 2);
-    TestEqual(TEXT("zero XP → level 0"), S::BondLevelFromXP(0), 0);
-    TestEqual(TEXT("negative XP clamps to level 0"), S::BondLevelFromXP(-500), 0);
-    TestEqual(TEXT("huge XP caps at MaxBondLevel"), S::BondLevelFromXP(50000000), S::MaxBondLevel);
-    {
-        int32 Prev = S::BondLevelFromXP(0);
-        for (int32 XP = 0; XP <= S::BondXPForLevel(S::MaxBondLevel) + 500; XP += 37) {
-            const int32 Cur = S::BondLevelFromXP(XP);
-            TestTrue(TEXT("BondLevelFromXP monotonic non-decreasing"), Cur >= Prev);
-            Prev = Cur;
-        }
-    }
-
-    const float Base = 1100.0f;
-    for (int32 L = 0; L < S::MaxBondLevel; ++L) {
-        TestTrue(FString::Printf(TEXT("gallop speed monotonic non-decreasing in bond at L=%d"), L),
-                 S::ComputeGallopSpeed(Base, L + 1, 1.0f) >= S::ComputeGallopSpeed(Base, L, 1.0f));
-    }
-    TestTrue(TEXT("higher bond is strictly faster (full stamina)"),
-             S::ComputeGallopSpeed(Base, 5, 1.0f) > S::ComputeGallopSpeed(Base, 0, 1.0f));
-    TestEqual(TEXT("zero stamina gates the bond bonus away (falls back to Base)"),
-              S::ComputeGallopSpeed(Base, S::MaxBondLevel, 0.0f), Base);
-    TestTrue(TEXT("any stamina >= gated (exhausted) speed"),
-             S::ComputeGallopSpeed(Base, 5, 0.5f) >= S::ComputeGallopSpeed(Base, 5, 0.0f));
-    TestEqual(TEXT("bond level 0 at full stamina == Base (no bonus to gain)"),
-              S::ComputeGallopSpeed(Base, 0, 1.0f), Base);
-    TestEqual(TEXT("non-positive base → 0"), S::ComputeGallopSpeed(0.0f, 5, 1.0f), 0.0f);
-    TestEqual(TEXT("bond above the cap clamps to the cap"),
-              S::ComputeGallopSpeed(Base, S::MaxBondLevel + 50, 1.0f), S::ComputeGallopSpeed(Base, S::MaxBondLevel, 1.0f));
-
-    const float Max = 100.0f;
-    TestEqual(TEXT("drain: simple tick math"), S::DrainStamina(50.0f, 0.25f, 12.0f, Max), 50.0f - 3.0f);
-    TestEqual(TEXT("drain clamps at 0 (never negative)"), S::DrainStamina(1.0f, 1.0f, 50.0f, Max), 0.0f);
-    TestEqual(TEXT("drain from 0 stays 0"), S::DrainStamina(0.0f, 1.0f, 50.0f, Max), 0.0f);
-    TestEqual(TEXT("regen: simple tick math"), S::RegenStamina(50.0f, 0.25f, 18.0f, Max), 50.0f + 4.5f);
-    TestEqual(TEXT("regen clamps at Max (never overfills)"), S::RegenStamina(99.0f, 1.0f, 50.0f, Max), Max);
-    TestEqual(TEXT("regen from Max stays Max"), S::RegenStamina(Max, 1.0f, 50.0f, Max), Max);
-    TestEqual(TEXT("negative delta treated as zero (no free gain via drain)"), S::DrainStamina(50.0f, -1.0f, 12.0f, Max), 50.0f);
-    TestEqual(TEXT("negative rate treated as zero (no drain via regen)"), S::RegenStamina(50.0f, 1.0f, -12.0f, Max), 50.0f);
-    TestEqual(TEXT("over-Max current clamps down to Max on next tick"), S::RegenStamina(150.0f, 0.0f, 0.0f, Max), Max);
-
-    return true;
+    return TestTrue(TEXT("The game ships a rideable kind"), Tested > 0);
 }
+#endif

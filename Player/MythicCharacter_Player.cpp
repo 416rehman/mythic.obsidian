@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MythicCharacter_Player.h"
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "Input/MythicTraversalComponent.h"
@@ -12,6 +13,7 @@
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "CineCameraComponent.h"
 #include "GameFramework/GameplayCameraComponent.h"
 #include "EnhancedInputComponent.h"
 #include "Materials/Material.h"
@@ -63,26 +65,50 @@ void AMythicCharacter_Player::PreInitializeComponents() {
 void AMythicCharacter_Player::PawnClientRestart() {
     Super::PawnClientRestart();
     InitializeASC();
-    auto *PC = Cast<APlayerController>(GetController());
+    ActivatePlayerCamera(Cast<APlayerController>(GetController()), InputComponent);
+}
+
+void AMythicCharacter_Player::ActivatePlayerCamera(APlayerController* PC, UInputComponent* Input) {
     auto *Camera = PlayerCamera.Get();
-    if (!Camera || !PC || !PC->GetLocalPlayer() || !Cast<UEnhancedInputComponent>(InputComponent)) {
+    if (!Camera || !PC || !PC->GetLocalPlayer() || !Cast<UEnhancedInputComponent>(Input)) {
         return;
     }
     if (Camera->HasEvaluationContext()) {
-        if (CameraInput.Get() == InputComponent && Camera->GetEvaluationContext()->GetPlayerController() == PC) {
+        if (CameraInput.Get() == Input && Camera->GetEvaluationContext()->GetPlayerController() == PC) {
             return;
         }
         Camera->Deactivate();
     }
+    // The camera sweep skips only the possessed pawn. It can still hit the rider and carried gear.
+    if (PC->GetPawn() != this) {
+        TInlineComponentArray<UPrimitiveComponent*> Parts(this);
+        for (auto* Part : Parts) {
+            if (Part->IsQueryCollisionEnabled() && Part->GetCollisionResponseToChannel(ECC_Camera) == ECR_Block) {
+                RiderCameraBlockers.Add(Part);
+                Part->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+            }
+        }
+    } else {
+        for (const auto& Weak : RiderCameraBlockers) {
+            if (auto* Part = Weak.Get()) Part->SetCollisionResponseToChannel(ECC_Camera, ECR_Block);
+        }
+        RiderCameraBlockers.Reset();
+    }
     Camera->ActivateCameraForPlayerController(PC, false);
-    CameraInput = InputComponent;
+    // Reactivation reuses the output that Deactivate switched off. CalcCamera only sees active cameras.
+    if (auto* Output = Camera->GetOutputCameraComponent()) Output->Activate();
+    CameraInput = Input;
 }
 
 void AMythicCharacter_Player::NotifyControllerChanged() {
-    if (auto *Camera = PlayerCamera.Get(); Camera && Camera->HasEvaluationContext()
-        && Camera->GetEvaluationContext()->GetPlayerController() != GetController()) {
-        Camera->Deactivate();
-        CameraInput.Reset();
+    if (auto *Camera = PlayerCamera.Get(); Camera && Camera->HasEvaluationContext()) {
+        const auto* Viewer = Camera->GetEvaluationContext()->GetPlayerController();
+        const auto* Seat = Viewer ? Viewer->GetPawn<AMythicRiddenPawn>() : nullptr;
+        // The client's old controller can clear after the seat has already taken the camera.
+        if (!Viewer || (Viewer != GetController() && (!Seat || Seat->GetOccupant().Rider != this))) {
+            Camera->Deactivate();
+            CameraInput.Reset();
+        }
     }
     Super::NotifyControllerChanged();
 }

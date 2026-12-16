@@ -23,6 +23,7 @@
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Effects/MythicCrowdControl.h"
+#include "GAS/Mounts/MythicTags_Mounts.h"
 #include "GAS/MythicTags_GAS.h"
 
 namespace {
@@ -446,7 +447,9 @@ void AMythicCharacter::BeginPlay() {
 void AMythicCharacter::PossessedBy(AController *NewController) {
     Super::PossessedBy(NewController);
 
-    if (Cast<APlayerController>(NewController) && GetWorld()->GetWorldPartition()) {
+    const auto* ASC = GetAbilitySystemComponent();
+    if (Cast<APlayerController>(NewController) && GetWorld()->GetWorldPartition()
+        && !(ASC && ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted))) {
         BeginSpawnGrounding();
     }
     InitializeASC();

@@ -138,6 +138,15 @@ bool FMythicEntityAttentionRules::UpdateStableLineOfSight(
     return State.bStableHasLineOfSight;
 }
 
+float FMythicEntityAttentionRules::FocusScore(
+    float ViewAlignment, float DistanceFromPawn, const FMythicEntityAttentionConfig &Config) {
+    const float Width = 1.f - Config.FocusMinimumViewDot;
+    const float Aim = Width > 0.f ? FMath::Clamp((ViewAlignment - Config.FocusMinimumViewDot) / Width, 0.f, 1.f) : 1.f;
+    const float Range = Config.AmbientPersonalSpaceDistanceCentimeters;
+    const float Reach = Range > 0.f ? FMath::Max(0.f, 1.f - DistanceFromPawn / Range) : 0.f;
+    return Aim * (Config.ViewAlignmentWeight + Config.ProximityWeight * Reach);
+}
+
 bool FMythicEntityAttentionRules::ShouldPreserveDeferredLineOfSight(
     const FMythicEntityAttentionVisibilityState &State,
     const double SecondsSinceSample,

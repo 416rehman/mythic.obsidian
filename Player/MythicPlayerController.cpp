@@ -1,8 +1,11 @@
 #include "MythicPlayerController.h"
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "Engine/World.h"
 #include "Input/MythicControlsComponent.h"
 #include "Input/MythicQuickUseComponent.h"
 #include "Input/MythicCombatUtilityComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/MeshComponent.h"
 #include "Components/Navigation/MythicNavigationComponent.h"
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Core/CameraOperation.h"
@@ -15,6 +18,8 @@
 
 #include "Mythic.h"
 #include "MythicPlayerState.h"
+#include "Player/MythicCharacter_Player.h"
+#include "Progression/MythicStatLedgerComponent.h"
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicLocalPlayer.h"
@@ -24,6 +29,8 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "Settings/MythicReplicationSettings.h"
 #include "Settings/MythicSessionSettings.h"
+#include "GAS/Feedback/MythicTags_FeedbackCues.h"
+#include "GAS/Mounts/MythicTags_Mounts.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
@@ -460,6 +467,48 @@ UMythicInventoryComponent *AMythicPlayerController::GetInventoryForItemType(cons
     return IInventoryProviderInterface::GetInventoryForItemType(ItemType);
 }
 
+void AMythicPlayerController::ServerCallMount_Implementation() {
+    auto* Rider = GetPawn<AMythicCharacter_Player>();
+    auto* State = GetPlayerState<AMythicPlayerState>();
+    auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Domestic = Living ? Living->GetDomesticPopulation() : nullptr;
+    if (!Rider || !State || !Domestic) return;
+    if (!AMythicRiddenPawn::CanRide(*Rider) || !Domestic->CallMount(State->GetPersistentEntityId(), *Rider)) {
+        FMythicHudNotice Notice;
+        Notice.Kind = EMythicNoticeKind::Warning;
+        Notice.Text = Domestic->SelectedMount(State->GetPersistentEntityId()).IsValid()
+            ? NSLOCTEXT("Mount", "Unavailable", "Your mount cannot come any closer right now.")
+            : NSLOCTEXT("Mount", "Unclaimed", "Mount a trained animal at the stable first.");
+        ClientRaiseHudNotice(Notice);
+        return;
+    }
+    if (auto* ASC = Cast<UMythicAbilitySystemComponent>(Rider->GetAbilitySystemComponent())) {
+        FGameplayCueParameters Params;
+        Params.Instigator = Rider;
+        Params.Location = Rider->GetActorLocation();
+        ASC->ExecuteGameplayCueMulticast(TAG_GameplayCue_Mount_Summon, Params);
+    }
+    if (auto* Ledger = State->GetStatLedgerComponent()) Ledger->RecordStat(TAG_Stat_Mount_Summoned);
+}
+
+void AMythicPlayerController::RetireSeat(AMythicRiddenPawn& Seat) {
+    // The client can still send predicted moves until it receives possession of its own pawn.
+    if (RetiringSeat.IsValid()) RetiringSeat->Destroy();
+    RetiringSeat = &Seat;
+    Seat.SetOwner(this);
+}
+
+void AMythicPlayerController::ServerAcknowledgePossession_Implementation(APawn* Confirmed) {
+    Super::ServerAcknowledgePossession_Implementation(Confirmed);
+    if (Confirmed && Confirmed == GetPawn() && RetiringSeat.IsValid()) RetiringSeat->Destroy();
+}
+
+void AMythicPlayerController::PawnLeavingGame() {
+    if (auto* Seat = GetPawn<AMythicRiddenPawn>()) Seat->ReleaseRider();
+    if (RetiringSeat.IsValid()) RetiringSeat->Destroy();
+    Super::PawnLeavingGame();
+}
+
 void AMythicPlayerController::OnPossess(APawn *InPawn) {
     ON_SCOPE_EXIT { OnLocalGameplayOwnerChanged.Broadcast(); };
     Super::OnPossess(InPawn);
@@ -501,6 +550,24 @@ void AMythicPlayerController::OnUnPossess() {
     if (HarvestFocusComponent) {
         HarvestFocusComponent->RefreshLocalFocus();
     }
+}
+
+void AMythicPlayerController::UpdateHiddenComponents(const FVector& ViewLocation, TSet<FPrimitiveComponentId>& Hidden) {
+    Super::UpdateHiddenComponents(ViewLocation, Hidden);
+    const APawn* Driven = GetPawn();
+    if (!Driven || Driven != GetViewTarget()) return;
+    const auto* Seat = Cast<AMythicRiddenPawn>(Driven);
+    const auto* Rider = Seat ? Seat->GetOccupant().Rider.Get() : Cast<AMythicCharacter_Player>(Driven);
+    if (!Rider) return;
+    const auto* Shape = Rider->GetCapsuleComponent();
+    const float Clearance = Shape->GetScaledCapsuleHalfHeight() + Shape->GetScaledCapsuleRadius();
+    if (FVector::DistSquared(ViewLocation, Rider->GetActorLocation()) >= FMath::Square(Clearance)
+        || (AbilityIntentComponent && AbilityIntentComponent->GetSelectedCameraMode().bHideOwnerHead)) return;
+
+    // A cramped camera affects only its own view.
+    Rider->ForEachComponent<UMeshComponent>(true, [&Hidden](const UMeshComponent* Part) {
+        Hidden.Add(Part->GetPrimitiveSceneId());
+    });
 }
 
 void AMythicPlayerController::ClientSetRotation_Implementation(FRotator NewRotation, bool bResetCamera) {
@@ -3724,6 +3791,7 @@ void AMythicPlayerController::ClientNotifyStatusLearned_Implementation(const FTe
 }
 
 void AMythicPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    if (RetiringSeat.IsValid()) RetiringSeat->Destroy();
     if (auto* ASC=Cast<UMythicAbilitySystemComponent>(GetAbilitySystemComponent())) ASC->ClearAbilityInput();
     if (const auto* LocalPlayer=GetLocalPlayer()) if (auto* Router=LocalPlayer->GetSubsystem<UCommonUIActionRouterBase>()) Router->OnActiveInputModeChanged().Remove(AbilityInputModeHandle);
     if (FSlateApplication::IsInitialized()) FSlateApplication::Get().OnApplicationActivationStateChanged().Remove(AbilityApplicationHandle);

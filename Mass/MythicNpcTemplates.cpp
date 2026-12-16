@@ -310,8 +310,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Target.SlackRadius = Shape.Radius;
         Target.CreateNewAction(EMassMovementAction::Stand, *World);
         Agent.Anchor = Site.Position;
-        Agent.Floor.Contact = Site.Position;
-        Agent.Floor.NavigationZ = Site.Position.Z;
+        Agent.Floor.Reset(Site.Position);
         if (!Site.FloorNormal.IsZero()) {
             Agent.Floor.Normal = Site.FloorNormal;
             Agent.Floor.Terrain = Site.Terrain;

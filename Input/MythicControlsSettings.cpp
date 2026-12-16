@@ -28,6 +28,7 @@ UMythicControlsSettings::UMythicControlsSettings() {
     Add(EMythicControl::Heal,TEXT("Heal / select healing item"),EKeys::Z,EKeys::Gamepad_DPad_Up);
     Add(EMythicControl::LockTarget,TEXT("Target lock"),EKeys::LeftControl,EKeys::Gamepad_RightThumbstick);
     Add(EMythicControl::Ping,TEXT("Ping / communication wheel"),EKeys::G,EKeys::Gamepad_DPad_Right);
+    Add(EMythicControl::Whistle,TEXT("Call mount"),EKeys::H,EKeys::Gamepad_DPad_Down);
     Add(EMythicControl::Inspect,TEXT("Inspect"),EKeys::LeftAlt);
     Add(EMythicControl::CameraMode,TEXT("Camera perspective"),EKeys::C);
     Add(EMythicControl::CharacterMenu,TEXT("Character / inventory"),EKeys::Tab,EKeys::Gamepad_Special_Left);

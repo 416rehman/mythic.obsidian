@@ -40,7 +40,9 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Tests/Combat/MythicCombatAttribution.h"
+#include "Tests/Combat/MythicViewportCapture.h"
 #include "Tests/Combat/MythicHordeProbe.h"
+#include "Tests/World/MythicRideProbe.h"
 #include "Tests/Death/MythicStakeProbe.h"
 #include "Tests/Itemization/MythicNpcPossessionProbe.h"
 #include "Tests/Trading/MythicReserveInjectionProbe.h"
@@ -198,7 +200,10 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     double FinishAt = 0;
     bool bComplete = false;
     bool bEnding = false;
-    bool bRecord = false;
+#if !UE_SERVER
+    TOptional<FMythicViewportCapture> Capture;
+#endif
+    TOptional<FMythicRideProbe> Ride;
     float PollSeconds = 0.f;
     double EngageBy = 0.;
     TSharedPtr<FMythicHordeProbe> Horde;
@@ -208,7 +213,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     bool bStakes = false;
     TOptional<FPlacementProbe> Placement;
     FMythicStakeProbe Stakes;
-    int32 ProbeCount() const { return int32(bPossessions) + int32(bReserves) + int32(bStakes) + int32(Placement.IsSet()); }
+    int32 ProbeCount() const { return int32(bPossessions) + int32(bReserves) + int32(bStakes) + int32(Placement.IsSet()) + int32(Ride.IsSet()); }
     bool IsCombat() const { return ProbeCount() == 0; }
     bool bReady = false;
     TSet<FString> Observed;
@@ -262,6 +267,17 @@ struct FWorkload : TSharedFromThis<FWorkload> {
             for (TActorIterator<APawn> It(&World); It; ++It) CountPawn(*It);
             World.AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateSP(AsShared(), &FWorkload::CountPawn));
         }
+        if (Ride && Ride->Started()) {
+            if (World.IsNetMode(NM_Client)) {
+                Ride->Observe(World, Duration, Now);
+#if !UE_SERVER
+                if (Capture && Ride->RecordingReady()) Capture->Record(StopFile);
+#endif
+            } else if (Ride->Poll(World, Duration, Now)) {
+                FinishAt = Now + Duration;
+            }
+            return;
+        }
         if (Placement && !World.IsNetMode(NM_Client)) Placement->Configure(World);
         TArray<APlayerController *> Players;
         APlayerController *Observer = nullptr;
@@ -275,6 +291,11 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                 continue;
             }
             if (World.IsNetMode(NM_Client)) {
+                if (Ride) {
+                    UE_LOG(Myth, Display, TEXT("MythicCombatQA ready player=%d"), State->GetPlayerId());
+                    Ride->Watch(*PC);
+                    return;
+                }
                 if (Placement) {
                     bComplete = Placement->Observe(*State, *Pawn, *ASC);
                     return;
@@ -319,6 +340,10 @@ struct FWorkload : TSharedFromThis<FWorkload> {
             ReadyAt = Now + Warmup;
         }
         if (Now < ReadyAt) {
+            return;
+        }
+        if (Ride) {
+            Ride->Begin(World, *Observer);
             return;
         }
         if (Placement) {
@@ -393,7 +418,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     bool Poll(float) {
         if (IFileManager::Get().FileExists(*StopFile)) {
 #if !UE_SERVER
-            if (bRecord) Horde->StopRecording();
+            if (Capture) Capture->StopRecording();
 #endif
             if (CensusWorld.IsValid()) UE_LOG(Myth, Display, TEXT("MythicCombatQA npc_pawns=%d"), NpcPawns);
             if (ObserverWorld.IsValid()) Horde->Report();
@@ -403,7 +428,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
         if (ObserverWorld.IsValid()) {
             Horde->Observe(*ObserverWorld.Get());
 #if !UE_SERVER
-            if (bRecord) Horde->Record(StopFile);
+            if (Capture && Horde->IsEngaged()) Capture->Record(StopFile);
 #endif
         }
         if (bComplete) {
@@ -456,6 +481,10 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
     FParse::Value(Args, TEXT("MythicCombatQAPlayers="), Workload->ExpectedPlayers);
     FParse::Value(Args, TEXT("MythicCombatQAWarmup="), Workload->Warmup);
     FParse::Value(Args, TEXT("MythicCombatQADuration="), Workload->Duration);
+    if (FParse::Param(Args, TEXT("MythicRideQA"))) Workload->Ride.Emplace(FParse::Param(Args, TEXT("MythicRideQADriver")));
+#if !UE_SERVER
+    if (!Workload->ExpectedPlayers && FParse::Param(Args, TEXT("MythicCaptureQA"))) Workload->Capture.Emplace();
+#endif
     int32 Count = 0;
     if (FParse::Value(Args, TEXT("MythicHordeQACount="), Count)) {
         FString Kind;
@@ -463,7 +492,6 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
         Workload->Horde = MakeShared<FMythicHordeProbe>();
         auto& Horde = *Workload->Horde;
         Horde.Kind = FGameplayTag::RequestGameplayTag(FName(*Kind), false);
-        Workload->bRecord = Workload->ExpectedPlayers == 0 && FParse::Param(Args, TEXT("MythicHordeQARecord"));
         Horde.PerPlayer = Count;
         Horde.bSeparate = FParse::Param(Args, TEXT("MythicHordeQASeparate"));
         Horde.bCounter = FParse::Param(Args, TEXT("MythicHordeQACounter"));

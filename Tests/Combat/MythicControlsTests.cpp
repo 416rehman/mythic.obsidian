@@ -27,13 +27,14 @@ bool FMythicControlsDefaultContracts::RunTest(const FString&) {
     TestEqual(TEXT("DPad up retains healing"),Resolve(EKeys::Gamepad_DPad_Up,true),EMythicControl::Heal);
     for (bool Layer : {false,true}) {
         TestEqual(TEXT("4 has no utility action"),Resolve(EKeys::Four,Layer),EMythicControl::Count);
-        TestEqual(TEXT("DPad down has no utility action"),Resolve(EKeys::Gamepad_DPad_Down,Layer),EMythicControl::Count);
+        TestEqual(TEXT("H calls the mount"),Resolve(EKeys::H,Layer),EMythicControl::Whistle);
+        TestEqual(TEXT("DPad down calls the mount"),Resolve(EKeys::Gamepad_DPad_Down,Layer),EMythicControl::Whistle);
     }
     auto LegacyBindings=Bindings;
     FMythicControlBinding Retired; Retired.Control=EMythicControl::Utility; Retired.Keyboard=EKeys::H;
-    Retired.Gamepad=EKeys::Gamepad_DPad_Down; LegacyBindings.Add(Retired);
+    Retired.Gamepad=EKeys::Gamepad_DPad_Down; LegacyBindings.Insert(Retired,0);
     TestEqual(TEXT("old configured utility row cannot revive on a remapped key"),
-        UMythicControlsComponent::ResolvePress(LegacyBindings,EKeys::H,false),EMythicControl::Count);
+        UMythicControlsComponent::ResolvePress(LegacyBindings,EKeys::H,false),EMythicControl::Whistle);
     TestFalse(TEXT("retired utility is not a wheel"),UMythicControlsComponent::IsWheel(EMythicControl::Utility));
     TestEqual(TEXT("serialized enum slot remains reserved"),static_cast<uint8>(EMythicControl::Utility),uint8(16));
     TestEqual(TEXT("V has no heavy action"),Resolve(EKeys::V,false),EMythicControl::Count);

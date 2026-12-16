@@ -21,7 +21,6 @@
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Knowledge/MythicCodexComponent.h"
 #include "GAS/Progression/MythicRenownComponent.h"
-#include "GAS/Mounts/MythicMountRosterComponent.h"
 #include "Narrative/Dialogue/MythicDialogueComponent.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
@@ -81,7 +80,6 @@ AMythicPlayerState::AMythicPlayerState() {
 
     Renown = CreateDefaultSubobject<UMythicRenownComponent>(TEXT("Renown"));
 
-    MountRoster = CreateDefaultSubobject<UMythicMountRosterComponent>(TEXT("MountRoster"));
 
     DialogueComponent = CreateDefaultSubobject<UMythicDialogueComponent>(TEXT("DialogueComponent"));
 

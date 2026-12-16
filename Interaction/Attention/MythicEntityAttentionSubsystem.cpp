@@ -13,6 +13,7 @@
 #include "Interaction/Attention/MythicEntityAttentionRules.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationView.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
@@ -472,6 +473,7 @@ void UMythicEntityAttentionSubsystem::ResetRuntimeState(
 
 void UMythicEntityAttentionSubsystem::RunDecisionPass(
     const double NowSeconds) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicEntityAttention);
     APlayerController *Controller = nullptr;
     FVector ViewLocation = FVector::ZeroVector;
     FVector ViewForward = FVector::ForwardVector;
@@ -515,8 +517,10 @@ void UMythicEntityAttentionSubsystem::RunDecisionPass(
 
     const APawn *ViewerPawn = Controller->GetPawn();
     CandidateScratch.RemoveAllSwap(
-        [ViewerPawn](const FCandidate &Candidate) {
-            return Candidate.Actor.Get() == ViewerPawn;
+        [Controller, ViewerPawn](const FCandidate &Candidate) {
+            const AActor *Subject = Candidate.Actor.Get();
+            return ViewerPawn && Subject && (Subject == ViewerPawn
+                || (Subject->GetOwner() == Controller && Subject->GetAttachParentActor() == ViewerPawn));
         }, EAllowShrinking::No);
 
     CandidateScratch.Sort(
@@ -526,7 +530,7 @@ void UMythicEntityAttentionSubsystem::RunDecisionPass(
     ProjectAndSampleCandidates(*Controller, ViewLocation, ViewportSize,
                                NowSeconds);
     UpdateRecentGazeResidencies(NowSeconds);
-    UpdateStableFocus(NowSeconds);
+    UpdateStableFocus(NowSeconds, ViewerPawn ? ViewerPawn->GetActorLocation() : ViewLocation);
     PublishObservations();
 
     LastDecisionSeconds = NowSeconds;
@@ -674,9 +678,7 @@ void UMythicEntityAttentionSubsystem::GatherSpatialCandidates(
                 return;
             }
             SpatialActorScratch.Add(Actor);
-            --RemainingBudget;
-            ConsiderActorCandidate(Actor, ViewLocation, ViewForward,
-                                   NowSeconds);
+            if (ConsiderActorCandidate(Actor, ViewLocation, ViewForward, NowSeconds)) --RemainingBudget;
         };
 
     const float SweepDistance = Config.MaximumAttentionDistanceCentimeters
@@ -707,6 +709,18 @@ void UMythicEntityAttentionSubsystem::GatherSpatialCandidates(
     const FVector PersonalSpaceCenter = ViewerPawn
         ? ViewerPawn->GetActorLocation()
         : ViewLocation;
+    if (const auto* Npcs = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) {
+        Npcs->GatherNearby(PersonalSpaceCenter, PersonalSpaceRadius, NearbyNpcs);
+        for (const auto Entity : NearbyNpcs) {
+            const auto* View = Npcs->Find(Entity);
+            if (!View || FindCandidate(View->Frame.Instance)) continue;
+            FCandidate Candidate;
+            if (BuildCandidate(View->Frame.Instance, nullptr, ViewLocation, ViewForward, NowSeconds, Candidate)) {
+                ConsiderCandidate(Candidate);
+                if (--RemainingBudget <= 0) return;
+            }
+        }
+    }
     World->OverlapMultiByObjectType(
         PersonalSpaceOverlapScratch, PersonalSpaceCenter, FQuat::Identity,
         ObjectParams, FCollisionShape::MakeSphere(PersonalSpaceRadius),
@@ -1382,7 +1396,7 @@ void UMythicEntityAttentionSubsystem::TrimRecentGazeResidencies() {
 }
 
 void UMythicEntityAttentionSubsystem::UpdateStableFocus(
-    const double NowSeconds) {
+    const double NowSeconds, const FVector &ViewerLocation) {
     FCandidate *ForcedCandidate = nullptr;
     if (InspectTarget.IsValid()) {
         ForcedCandidate = FindCandidate(InspectTarget);
@@ -1398,87 +1412,52 @@ void UMythicEntityAttentionSubsystem::UpdateStableFocus(
         return;
     }
 
-    FCandidate *BestOrdinaryCandidate = nullptr;
-    for (FCandidate &Candidate : CandidateScratch) {
-        if (Candidate.bOnScreen && Candidate.bHasLineOfSight
-            && Candidate.ViewAlignment >= Config.FocusMinimumViewDot) {
-            BestOrdinaryCandidate = &Candidate;
-            break;
+    // Protection buys a visibility sample. It must not decide which visible subject wins.
+    FMythicEntityPresentationInstance Best;
+    bool bHasIncumbent = false;
+    TOptional<float> IncumbentScore;
+    float BestScore = 0.f;
+    for (const FCandidate &Candidate : CandidateScratch) {
+        const bool bCurrent = Candidate.Instance == FocusedInstance;
+        bHasIncumbent |= bCurrent;
+        if (!Candidate.bOnScreen || !Candidate.bHasLineOfSight || Candidate.ViewAlignment < Config.FocusMinimumViewDot) continue;
+        const float Score = FMythicEntityAttentionRules::FocusScore(Candidate.ViewAlignment,
+            FVector::Distance(ViewerLocation, Candidate.AnchorWorldLocation), Config);
+        if (bCurrent) IncumbentScore = Score;
+        if (!Best.IsValid() || Score > BestScore) {
+            Best = Candidate.Instance;
+            BestScore = Score;
         }
     }
 
-    if (FocusedInstance.IsValid()) {
-        FCandidate *Incumbent = FindCandidate(FocusedInstance);
-        if (!Incumbent) {
-            SetFocusedInstance(FMythicEntityPresentationInstance(),
-                               NowSeconds);
-        } else {
-            const bool bIncumbentEligible = Incumbent->bOnScreen
-                && Incumbent->bHasLineOfSight
-                && Incumbent->ViewAlignment >= Config.FocusMinimumViewDot;
-            if (bIncumbentEligible) {
-                LastFocusedEligibleSeconds = NowSeconds;
-                if (!BestOrdinaryCandidate
-                    || BestOrdinaryCandidate->Instance == FocusedInstance) {
-                    PendingFocusInstance.Reset();
-                    PendingFocusSinceSeconds = 0.0;
-                    return;
-                }
-
-                const float RequiredScore = Incumbent->Score
-                    * Config.ReplacementScoreMultiplier;
-                if (BestOrdinaryCandidate->Score < RequiredScore) {
-                    PendingFocusInstance.Reset();
-                    PendingFocusSinceSeconds = 0.0;
-                    return;
-                }
-
-                if (PendingFocusInstance
-                    != BestOrdinaryCandidate->Instance) {
-                    PendingFocusInstance = BestOrdinaryCandidate->Instance;
-                    PendingFocusSinceSeconds = NowSeconds;
-                    return;
-                }
-
-                if (FMythicEntityAttentionRules::ShouldReplaceFocus(
-                        Incumbent->Score, BestOrdinaryCandidate->Score,
-                        static_cast<float>(NowSeconds
-                                           - PendingFocusSinceSeconds),
-                        false, Config)) {
-                    SetFocusedInstance(BestOrdinaryCandidate->Instance,
-                                       NowSeconds);
-                }
-                return;
-            }
-
-            if (FMythicEntityAttentionRules::CanRetainFocus(
-                    static_cast<float>(NowSeconds
-                                       - LastFocusedEligibleSeconds),
-                    Config)) {
-                return;
-            }
-            SetFocusedInstance(FMythicEntityPresentationInstance(),
-                               NowSeconds);
+    if (IncumbentScore) {
+        LastFocusedEligibleSeconds = NowSeconds;
+        if (Best == FocusedInstance || BestScore < *IncumbentScore * Config.ReplacementScoreMultiplier) {
+            PendingFocusInstance.Reset();
+            PendingFocusSinceSeconds = 0.0;
+            return;
         }
+    } else if (FocusedInstance.IsValid()) {
+        if (bHasIncumbent && FMythicEntityAttentionRules::CanRetainFocus(
+                static_cast<float>(NowSeconds - LastFocusedEligibleSeconds), Config)) return;
+        SetFocusedInstance({}, NowSeconds);
     }
 
-    if (!BestOrdinaryCandidate) {
+    if (!Best.IsValid()) {
         PendingFocusInstance.Reset();
         PendingFocusSinceSeconds = 0.0;
         return;
     }
-
-    if (PendingFocusInstance != BestOrdinaryCandidate->Instance) {
-        PendingFocusInstance = BestOrdinaryCandidate->Instance;
+    if (PendingFocusInstance != Best) {
+        PendingFocusInstance = Best;
         PendingFocusSinceSeconds = NowSeconds;
         return;
     }
-
-    if (FMythicEntityAttentionRules::CanAcquireFocus(
-            static_cast<float>(NowSeconds - PendingFocusSinceSeconds), false,
-            Config)) {
-        SetFocusedInstance(BestOrdinaryCandidate->Instance, NowSeconds);
-    }
+    const float Dwell = static_cast<float>(NowSeconds - PendingFocusSinceSeconds);
+    const bool bReady = IncumbentScore
+        ? FMythicEntityAttentionRules::ShouldReplaceFocus(*IncumbentScore, BestScore, Dwell, false, Config)
+        : FMythicEntityAttentionRules::CanAcquireFocus(Dwell, false, Config);
+    if (bReady) SetFocusedInstance(Best, NowSeconds);
 }
 
 void UMythicEntityAttentionSubsystem::PublishObservations() {

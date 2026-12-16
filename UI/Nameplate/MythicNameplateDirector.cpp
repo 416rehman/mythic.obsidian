@@ -1,5 +1,6 @@
 #include "UI/Nameplate/MythicNameplateDirector.h"
 
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "CommonUIExtensions.h"
 #include "Engine/AssetManager.h"
 #include "Engine/DataTable.h"
@@ -1620,9 +1621,10 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
     const FVector PawnForward = Pawn ? Pawn->GetActorForwardVector() : FVector::ZeroVector;
     const FVector CameraForward = CameraRotation.Vector();
     const FBox2D ScreenBounds(FVector2D::ZeroVector, GetMarkerViewportSize(*Controller, *LocalPlayer));
+    const bool bWorldInteract = Pawn && !Pawn->IsA<AMythicRiddenPawn>();
     const auto RankInteraction = [&](const FVector &Anchor, bool bIncumbent) {
         FVector2D Position;
-        if (!Pawn || !Controller->ProjectWorldLocationToScreen(Anchor, Position, true)
+        if (!bWorldInteract || !Controller->ProjectWorldLocationToScreen(Anchor, Position, true)
             || !ScreenBounds.IsInside(Position)) {
             return -1.0f;
         }

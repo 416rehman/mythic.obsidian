@@ -2,6 +2,7 @@
 
 #include "Camera/PlayerCameraManager.h"
 #include "Engine/World.h"
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Player/MythicCharacter_Player.h"
@@ -58,6 +59,7 @@ void FMythicMassViewers::Capture(const UWorld &World, const UMythicPlayerRegistr
         auto *Controller = Source.GetPlayerController();
         if (!IsValid(Controller) || Controller->GetWorld() != &World) continue;
         APawn *Pawn = Controller->GetPawn().Get();
+        if (auto* Seat = Cast<AMythicRiddenPawn>(Pawn); Seat && Seat->GetOccupant().Rider.Get()) Pawn = Seat->GetOccupant().Rider.Get();
         const APlayerCameraManager *Camera = Controller->PlayerCameraManager;
         if (!Pawn && !Camera) continue;
 

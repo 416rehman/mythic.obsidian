@@ -62,6 +62,7 @@ void AdjustForNeighbours(const FMassEntityManager& Manager, const FNavigationObs
 
 void ConfigureMovement(FMassEntityQuery& Agents) {
     Agents.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
+    Agents.AddTagRequirement<FMythicRiddenTag>(EMassFragmentPresence::None);
     Agents.AddTagRequirement<FMythicCognitiveTag>(EMassFragmentPresence::None);
     Agents.AddTagRequirement<FMassOffLODTag>(EMassFragmentPresence::None);
     Agents.AddRequirement<FMassForceFragment>(EMassFragmentAccess::ReadWrite);

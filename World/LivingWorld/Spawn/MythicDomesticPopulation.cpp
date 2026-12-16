@@ -1,5 +1,6 @@
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "Mass/MythicMassSignals.h"
 #include "MassCommonFragments.h"
 #include "MassEntitySubsystem.h"
@@ -315,10 +316,12 @@ void UMythicDomesticPopulation::OnDeath(FName, TConstArrayView<FMassEntityHandle
         const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
         if (!Entities.Remove(Id)) continue;
         if (const auto* Saddle = Manager.GetFragmentDataPtr<FMythicSaddleFragment>(Entity)) {
-            Mounts.RemoveSingle(Home->Owner, Id);
+            const auto Keeper = Home->Owner;
+            Mounts.RemoveSingle(Keeper, Id);
             if (Saddle->bSelected) {
-                if (const auto* Next = Mounts.Find(Home->Owner)) SelectMount(Home->Owner, *Next);
+                if (const auto* Next = Mounts.Find(Keeper)) SelectMount(Keeper, *Next);
             }
+            if (auto* Seat = Saddle->Seat.Get()) Seat->ReleaseRider();
             continue;
         }
         Pens.FindChecked(Site).Herd.RemoveSingleSwap(Entity, EAllowShrinking::No);
@@ -347,7 +350,10 @@ bool UMythicDomesticPopulation::CaptureCheckpoint(FCheckpoint& Pending) const {
             Row.Pose = FTransform(FRotator(0., Post.Facing, 0.), Identity.SpawnOverridePos);
         }
         if (const auto* Saddle = Manager.GetFragmentDataPtr<FMythicSaddleFragment>(Entity)) {
-            Row.Saddle = *Saddle;
+            auto& Saved = Row.Saddle.Emplace();
+            Saved.CustomName = Saddle->CustomName;
+            Saved.BondXP = Saddle->BondXP;
+            Saved.bSelected = Saddle->bSelected;
         } else {
             Row.Production = Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Entity);
         }
