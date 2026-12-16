@@ -9,6 +9,7 @@
 #include "InputAction.h"
 #include "Interaction/MythicInteractionComponent.h"
 #include "Interaction/MythicInteractionFocusRules.h"
+#include "Misc/App.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerController.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
@@ -45,6 +46,10 @@ struct FMythicControlsInteractionTestAccess {
         Controls.EffectiveBindings = GetDefault<UMythicControlsSettings>()->Bindings;
         Controls.Actions.Add(EMythicControl::Interact, Action);
         Controls.BindInteractionInput();
+        Focus(Interaction, Controller);
+    }
+
+    static void Focus(UMythicInteractionComponent &Interaction, AMythicPlayerController &Controller) {
         Interaction.OwningController = &Controller;
         Interaction.ScanForInteractableActors();
     }
@@ -53,16 +58,20 @@ struct FMythicControlsInteractionTestAccess {
         return Interaction.CurrentFocusedActor;
     }
 
+    static bool HasPrompt(const UMythicInteractionComponent &Interaction) {
+        return Interaction.InteractionPromptWidget || Interaction.ActiveInteractionWidgetComponent;
+    }
+
     static bool IsHolding(const UMythicControlsComponent &Controls, const UMythicInteractionComponent &Interaction) {
         return Controls.FocusedInteraction.Get() == &Interaction;
     }
 };
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicLegacyInteractionInputTest, "Mythic.Interaction.LegacyPrimaryInput",
+    FMythicInteractableInputTest, "Mythic.Interaction.InteractableInput",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicLegacyInteractionInputTest::RunTest(const FString &) {
+bool FMythicInteractableInputTest::RunTest(const FString &) {
     UGameInstance *Game = NewObject<UGameInstance>(GEngine);
     Game->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
@@ -77,13 +86,13 @@ bool FMythicLegacyInteractionInputTest::RunTest(const FString &) {
     AMythicToggleable *Lever = World->SpawnActor<AMythicToggleable>(
         FVector(100.0, 0.0, 0.0), FRotator::ZeroRotator);
     if (!Controller || !State || !Character || !Lever) {
-        AddError(TEXT("Could not spawn the legacy interaction fixture."));
+        AddError(TEXT("Could not spawn the interactable fixture."));
         return false;
     }
     InitializeAbilityTestPlayer(State);
     Controller->PlayerState = State;
     State->SetOwner(Controller);
-    Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
+    if (!FPlatformProperties::IsServerOnly()) Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
     Controller->Possess(Character);
 
     UMythicControlsComponent *Controls = Controller->ControlsComponent;
@@ -105,6 +114,22 @@ bool FMythicLegacyInteractionInputTest::RunTest(const FString &) {
     Collider->RegisterComponent();
     World->Tick(LEVELTICK_All, 0.0f);
 
+    const FVector BeyondReach = Character->GetActorLocation()
+        + FVector::ForwardVector * (Interaction->InteractionRange + Collider->GetScaledBoxExtent().X);
+    if (FPlatformProperties::IsServerOnly()) {
+        FMythicControlsInteractionTestAccess::Focus(*Interaction, *Controller);
+        TestEqual(TEXT("Server scan resolves the same target"),
+            FMythicControlsInteractionTestAccess::GetFocus(*Interaction), static_cast<AActor *>(Lever));
+        TestFalse(TEXT("Server focus never creates a player prompt"), FMythicControlsInteractionTestAccess::HasPrompt(*Interaction));
+        TestFalse(TEXT("A server cannot begin local input"), Interaction->StartFocusedInteract());
+        Controller->ServerInteractPrimary(Lever);
+        TestTrue(TEXT("The authority accepts an in-range action without a local player"), Lever->IsOn());
+        Lever->SetActorLocation(BeyondReach);
+        Controller->ServerInteractPrimary(Lever);
+        TestTrue(TEXT("The authority rejects a previously valid target beyond reach"), Lever->IsOn());
+        return true;
+    }
+
     UInputAction *Action = GetDefault<UMythicControlsSettings>()->InteractAction.LoadSynchronous();
     if (!TestNotNull(TEXT("the project defines a stock Interact Input Action"), Action)) {
         return false;
@@ -123,6 +148,10 @@ bool FMythicLegacyInteractionInputTest::RunTest(const FString &) {
     FMythicControlsInteractionTestAccess::SetUp(*Controls, *Interaction, *Controller, Action);
     TestEqual(TEXT("an overlap-only world actor receives focus"),
               FMythicControlsInteractionTestAccess::GetFocus(*Interaction), static_cast<AActor *>(Lever));
+    if (!FApp::CanEverRender()) {
+        TestFalse(TEXT("Headless focus creates no prompt or widget component"),
+            FMythicControlsInteractionTestAccess::HasPrompt(*Interaction));
+    }
 
     TestFalse(TEXT("raw F leaves Interact to Enhanced Input"), Controls->HandleKey(EKeys::F, IE_Pressed));
     TestFalse(TEXT("raw gamepad Interact leaves the same action to Enhanced Input"),
@@ -133,7 +162,7 @@ bool FMythicLegacyInteractionInputTest::RunTest(const FString &) {
     InputFrame(false);
     TestTrue(TEXT("releasing the same action does not execute it twice"), Lever->IsOn());
 
-    Lever->SetActorLocation(FVector(1000.0, 0.0, 0.0));
+    Lever->SetActorLocation(BeyondReach);
     InputFrame(true);
     InputFrame(false);
     TestTrue(TEXT("Enhanced Input rejects a formerly focused actor beyond reach"), Lever->IsOn());

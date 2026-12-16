@@ -316,7 +316,7 @@ void FMythicRideProbe::Observe(UWorld& World, double Duration, double Now) {
         const auto* Interaction = PC.FindComponentByClass<UMythicInteractionComponent>();
         const auto* Harvest = PC.FindComponentByClass<UMythicHarvestFocusComponent>();
         const bool bClear = Director && !Director->GetDisplayedInteractionActionRail()
-            && Interaction && !Interaction->GetDisplayedLegacyInteractable()
+            && Interaction && !Interaction->GetDisplayedInteractable()
             && Harvest && !Harvest->GetDisplayedHarvestNode().IsValid();
         UE_LOG(Myth, Display, TEXT("MythicRideQA prompts_clear=%d"), bClear);
         const double Distance = FVector::Distance(PC.PlayerCameraManager->GetCameraLocation(), Rider->GetActorLocation());

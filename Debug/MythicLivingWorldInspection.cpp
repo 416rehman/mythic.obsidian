@@ -6,8 +6,7 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/Creatures/MythicCreatureAIController.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicAIController.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "CollisionQueryParams.h"
@@ -178,14 +177,7 @@ void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handl
     }
     if (const auto* Pawn = Cast<APawn>(Actor)) {
         const AController* Controller = Pawn->GetController();
-        if (const auto* AI = Cast<AMythicCreatureAIController>(Controller)) {
-            AddLine(Text, FString::Printf(TEXT("%s | target %s | utility %.2f | candidates %d"),
-                *EnumLabel(AI->GetBehaviorMode()), *GetNameSafe(AI->GetBehaviorTarget()), AI->GetBehaviorUtility(), AI->GetBehaviorCandidateCount()));
-            AddLine(Text, FString::Printf(TEXT("Hunger %.2f | risk %.2f | stakes %.2f | advantage %+.2f"),
-                AI->GetLastBehaviorHunger(), AI->GetLastBehaviorRisk(), AI->GetLastBehaviorStake(), AI->GetLastBehaviorAdvantage()));
-            AddLine(Text, FString::Printf(TEXT("Friendly strength %.2f | opposing strength %.2f"),
-                AI->GetLastBehaviorFriendlyStrength(), AI->GetLastBehaviorOpposingStrength()));
-        } else if (const auto* HumanoidAI = Cast<AMythicAIController>(Controller)) {
+        if (const auto* HumanoidAI = Cast<AMythicAIController>(Controller)) {
             FMythicAIDebugState Debug;
             HumanoidAI->CopyAIDebugState(Debug);
             constexpr const TCHAR* Responses[] = {TEXT("idle"), TEXT("commit"), TEXT("watch"), TEXT("retreat")};
@@ -756,11 +748,6 @@ FString MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic Topic, con
                         *GetNameSafe(Mesh->GetSkeletalMeshAsset()), YesNo(Mesh->IsVisible() && !Mesh->bHiddenInGame),
                         Mesh->GetNumBones(), Mesh->GetNumMaterials()));
                 }
-            }
-            if (const auto* Creature = Cast<AMythicCreatureCharacter>(NPC)) {
-                AddLine(Text, FString::Printf(TEXT("Species %s | %s | scale %.2f | coat %d | temperament %.2f | confined %s"),
-                    *Creature->GetSpeciesTag().ToString(), *EnumLabel(Creature->GetIndividualAge()), Creature->GetIndividualBodyScale(),
-                    Creature->GetIndividualCoatIndex(), Creature->GetTemperamentMultiplier(), YesNo(Creature->IsConfined())));
             }
             if (const auto* Appearance = NPC->FindComponentByClass<UMythicAppearanceRenderer>()) {
                 const auto& State = Appearance->GetPublicState();

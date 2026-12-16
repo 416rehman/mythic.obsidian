@@ -38,7 +38,6 @@ struct FMythicLivingWorldCapture;
 struct FMythicConditionFragment;
 class AMythicNPCCharacter;
 class UAbilitySystemComponent;
-class AMythicCreatureCharacter;
 class UInventoryProfile;
 class UDataTable;
 class UMythicCausalFabric;
@@ -137,7 +136,6 @@ public:
     const FMythicCreatureSpeciesRow *FindCreatureSpecies(FGameplayTag SpeciesTag) const;
     const FMythicCreaturePresentationRow *FindCreaturePresentation(uint8 SpeciesId) const;
     const FMythicKindRelations &GetKindRelations() const { return Kinds->KindRelations; }
-    FMythicNpcEcologyState ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const;
     bool RecordPredation(AMythicNpcHusk& Predator, const FMythicEntityId& Expected, FGameplayTag Prey);
     bool ReadNpcNeeds(FMassEntityHandle Entity, const FMythicEntityId &Expected, float &Hunger, float &Thirst) const;
     bool ReadNpcNeeds(const FMassEntityView &View, const FMythicEntityId &Expected, double Now, float &Hunger, float &Thirst) const;
@@ -376,10 +374,9 @@ private:
     struct FEmbodimentPool {
         TMap<FObjectKey, TArray<TWeakObjectPtr<AMythicNPCCharacter>>> ByAttack;
         int32 Count = 0;
-        int32 DropStale();
+        void DropStale();
     };
     TMap<TObjectPtr<UClass>, FEmbodimentPool> EmbodimentPool;
-    int32 PooledCreatures = 0;
     void ParkEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter &Actor);
 
     UPROPERTY(Transient)

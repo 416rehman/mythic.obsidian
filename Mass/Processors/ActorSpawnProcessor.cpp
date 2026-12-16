@@ -8,7 +8,6 @@
 #include "World/Clock/MythicClockSubsystem.h"
 
 #include "Mass/MythicMassHumanoidView.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "Debug/MythicPopulationProbeView.h"
 #include "AI/NPCs/MythicNPCCharacter.h"

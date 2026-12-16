@@ -1049,6 +1049,57 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPackWoundTest, "Mythic.LivingWorld.Encounter.PackWound",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPackWoundTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.OpenAgents(*this)) return false;
+    auto &Living = *Fixture.Living;
+    auto &Manager = *Fixture.Manager;
+    if (!Living.GetTerritoryGrid()) return false;
+    FMythicPedSpawnRequest Request;
+    Request.Purpose = EMythicPedPurpose::Ecology;
+    Request.Cell = Living.GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
+    Request.PackId = Living.AllocateCreaturePackId();
+    for (const auto &[Index, Kind] : Living.GetCreatureSpeciesRows()) {
+        if (Kind->bIsPackAnimal && Kind->Habitat != EMythicCreatureHabitat::Domestic) {
+            Request.Species = Kind->SpeciesTag;
+            break;
+        }
+    }
+    FMythicCreaturePedData Member;
+    if (!TestTrue(TEXT("A wild pack member comes from the shipped catalog"),
+            Request.Species.IsValid() && MythicPedFactory::PrepareSpawn(Living, Request, Member))) return false;
+    const auto Pack = MythicPedFactory::CreateCreatureEntities(Manager, MakeArrayView(&Member, 1));
+    if (Pack.Num() != 1) return false;
+    const auto Entity = Pack[0];
+    Fixture.Entities.Add(Entity);
+    const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
+    auto *Target = Fixture.Host(Entity, EMythicHuskDemand::Hit);
+    auto *Source = Fixture.Host(Rival, EMythicHuskDemand::Hit);
+    if (!TestTrue(TEXT("Both Mass entities have a live GAS host"), Source && Target)) return false;
+
+    const float Before = Target->Health().GetHealth();
+    const float Pressure = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Entity).EncounterPressure();
+    auto &Attacker = Source->Abilities();
+    auto Context = Attacker.MakeEffectContext();
+    FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+    const auto Hit = Attacker.MakeOutgoingSpec(MythicWeaponDamage::GetApplicationEffectClass(), 1.f, Context);
+    if (!Hit.IsValid()) return false;
+    Attacker.ApplyGameplayEffectSpecToTarget(*Hit.Data, &Target->Abilities());
+    TestTrue(TEXT("The attack wounds its target"), Target->Health().GetHealth() < Before);
+    TestTrue(TEXT("Both participants accumulate strain"),
+        Living.ReadRecentEncounterStrain(*Target) > 0.f && Living.ReadRecentEncounterStrain(*Source) > 0.f);
+    const auto &Injured = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Entity);
+    TestTrue(TEXT("The wounded member raises the alarm in Mass"), Injured.PackId == Request.PackId && Injured.EncounterPressure() > Pressure);
+    const auto &Tuning = MythicEncounter::GetTuning();
+    TestTrue(TEXT("The wound raises the risk of a second encounter"),
+        MythicEncounter::Assess(0.f, Injured.EncounterPressure(), 1.f, 1.f, Tuning).Risk
+        > MythicEncounter::Assess(0.f, Pressure, 1.f, 1.f, Tuning).Risk);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHunterHandoffTest, "Mythic.Population.Handoff.HunterNeeds",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 

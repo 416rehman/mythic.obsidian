@@ -6,13 +6,6 @@
 class AActor;
 class UMythicLivingWorldSubsystem;
 
-struct FMythicNpcEcologyState {
-    float Hunger = 0.f;
-    float Pressure = 0.f;
-    float Aggression = 0.f;
-    bool bNearHome = false;
-};
-
 /** How a combatant's condition and the odds of a fight are read. The encounter AI and the armed response share it. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicEncounterAssessmentTuning {

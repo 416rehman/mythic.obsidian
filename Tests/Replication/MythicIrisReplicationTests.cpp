@@ -2,7 +2,6 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -161,7 +160,6 @@ bool FMythicIrisRegisteredSubObjectListsTest::RunTest(const FString&) {
     CheckActorCdo(AMythicCharacter::StaticClass(), TEXT("AMythicCharacter uses registered subobject list"));
     CheckActorCdo(AMythicCharacter_Player::StaticClass(), TEXT("AMythicCharacter_Player uses registered subobject list"));
     CheckActorCdo(AMythicNPCCharacter::StaticClass(), TEXT("AMythicNPCCharacter uses registered subobject list"));
-    CheckActorCdo(AMythicCreatureCharacter::StaticClass(), TEXT("AMythicCreatureCharacter uses registered subobject list"));
     CheckActorCdo(AMythicRiddenPawn::StaticClass(), TEXT("AMythicRiddenPawn uses registered subobject list"));
     CheckActorCdo(AMythicWorldItem::StaticClass(), TEXT("AMythicWorldItem uses registered subobject list"));
     CheckActorCdo(AMythicStorageContainer::StaticClass(), TEXT("AMythicStorageContainer uses registered subobject list"));

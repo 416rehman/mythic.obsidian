@@ -2,8 +2,6 @@
 
 #include "MythicAIController.h"
 #include "MythicNPCCharacter.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
-#include "GameFramework/CharacterMovementComponent.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicGameplayEffectContext.h"
@@ -274,11 +272,7 @@ void AMythicAIController::BeginHostileResponse(AActor *Target, bool bOrdered) {
         if (NPC) {
             NPC->SetEngagedTarget(Target);
         }
-        auto *Creature = Cast<AMythicCreatureCharacter>(NPC);
-        if (Creature && !Creature->IsConfined()) {
-            Creature->GetCharacterMovement()->MaxWalkSpeed = Creature->GetAnimationRunSpeed();
-        }
-        if ((!NPC || !NPC->IsUnarmedCivilian()) && (!Creature || (Creature->GetAttackAbility() && !Creature->IsConfined()))) {
+        if (!NPC || !NPC->IsUnarmedCivilian()) {
             MoveToActor(Target, UMythicDecisionSettings::Get().PursueAcceptanceRadius);
             SetFocus(Target);
         }
@@ -486,13 +480,8 @@ void AMythicAIController::TryAttackCurrentTarget() {
         }
     }
 
-    const auto *Creature = Cast<AMythicCreatureCharacter>(NPC);
-    if (Creature && Creature->IsConfined()) {
-        ReleaseHostileTarget();
-        return;
-    }
     const auto PreviousResponse = EncounterResponse;
-    const bool bMustRetreat = NPC->IsUnarmedCivilian() || (Creature && !Creature->GetAttackAbility())
+    const bool bMustRetreat = NPC->IsUnarmedCivilian()
         || CommittedDesire == EMythicDesireType::Flee || CommittedDesire == EMythicDesireType::Survive;
     const double Now = GetWorld()->GetTimeSeconds();
     const bool bReassess = !bEncounterOrdered && !bMustRetreat && Now >= NextEncounterAssessmentAt;

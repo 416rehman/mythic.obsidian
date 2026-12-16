@@ -2,7 +2,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "AI/Creatures/MythicCreatureAIController.h"
 #include "Algo/Reverse.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"

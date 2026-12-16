@@ -303,14 +303,6 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic NPC | Identity", meta = (Categories = "AI.Kind"))
     FGameplayTag CreatureKind;
 
-    /**
-     * Stable, editor-baked identity seed for a directly placed world actor. It is generated from Unreal's actor GUID,
-     * retained in cooked content, hidden from Blueprint, and never used as a player-facing or replicated identifier.
-     */
-    UPROPERTY(VisibleInstanceOnly, SaveGame, Category = "Mythic NPC | Identity",
-              meta = (DisplayName = "Authored World Identity"))
-    FGuid AuthoredWorldIdentityGuid;
-
     // OPTIONAL explicit bestiary key. Leave EMPTY for the normal case: the kill hook then derives the key from
     // NPC.Type.X (=> Codex.Bestiary.Humanoid.X) or falls back to the coarse AI.Kind.* generic. Only set this to
     // override that derivation for a specific species entry.
@@ -500,7 +492,6 @@ public:
     bool RetireResidentInventory() { return !Equipment.Component || (HasAuthority() && Equipment.Release(true)); }
     virtual bool UsesAmbientAppearance() const { return bUseAmbientAppearance; }
     const UAttackFragment *GetResidentWeapon() const { return Equipment.Weapon(); }
-    void RefreshDirectAuthoredLivingWorldBody();
 
     // Get the NPC Id
     UFUNCTION(BlueprintCallable, Category = "Mythic NPC | Data")
@@ -528,12 +519,6 @@ public:
 
     virtual void BeginPlay() override;
 
-#if WITH_EDITOR
-    virtual void PostLoad() override;
-    virtual void PostActorCreated() override;
-    virtual void PostEditImport() override;
-#endif
-
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
     virtual UAbilitySystemComponent *GetAbilitySystemComponent() const override;
@@ -552,13 +537,10 @@ public:
 
     friend class AMythicDesignerSpawner;
     friend class UMythicLivingWorldSubsystem;
-    friend struct FMythicDirectEntityPresentationTestAccess;
 
 private:
-    // Authority-only actor lifetime state. A body claimed by a manager or pool can
-    // never become a new direct entity through the deferred BeginPlay fallback.
-    enum class EPresentationLifecycle : uint8 { AwaitingDirectFallback, Pooled, Managed };
-    EPresentationLifecycle PresentationLifecycle = EPresentationLifecycle::AwaitingDirectFallback;
+    enum class EPresentationLifecycle : uint8 { Pooled, Managed };
+    EPresentationLifecycle PresentationLifecycle = EPresentationLifecycle::Managed;
 
     bool bMassEmbodimentSpawn = false;
     double LastLandedTime = -1.;
@@ -577,7 +559,6 @@ private:
     bool bUnarmedCivilian = false;
 
     bool bAmbientBodyRecipeInvalid = false;
-    bool bDirectAuthoredBodyActive = false;
     FMassEntityHandle BodyLink;
     bool ActivateLinkedBody(const FMythicIdentityFragment &Identity);
     bool ReleaseLinkedBody(bool bDiscard);
@@ -596,12 +577,7 @@ private:
     void RefreshLocalBodyCollision(uint64 PresentationRevision);
     void ConfigureEntityPresentationAnchor();
     bool RestoreEmbodimentController();
-    void TryActivateDirectEntityPresentation();
     void ApplyNetRate();
-
-#if WITH_EDITOR
-    void RefreshAuthoredWorldIdentityFromActorGuid();
-#endif
 
     const UMythicContextActionDefinition *ResolveContextActionDefinition(
         FGameplayTag ActionTag) const;

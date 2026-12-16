@@ -3,7 +3,6 @@
 
 #include "AbilitySystemComponent.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -68,7 +67,7 @@ bool IsCurrentDefenseNPC(const AMythicNPCCharacter &NPC, const UWorld *World) {
 bool IsProtectedResident(const AMythicNPCCharacter &NPC, FMythicFactionId Faction) {
     const UAbilitySystemComponent *Abilities = NPC.GetAbilitySystemComponent();
     const auto *Brain = NPC.FindComponentByClass<UMythicCognitiveBrainComponent>();
-    if (NPC.IsA<AMythicCreatureCharacter>() || !Abilities || !Abilities->HasMatchingGameplayTag(AI_KIND_HUMANOID)
+    if (!Abilities || !Abilities->HasMatchingGameplayTag(AI_KIND_HUMANOID)
         || Abilities->HasMatchingGameplayTag(AI_KIND_CREATURE) || !Brain || Brain->GetFaction() != Faction) {
         return false;
     }

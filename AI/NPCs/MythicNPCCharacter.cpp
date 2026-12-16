@@ -35,7 +35,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCAIController.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Itemization/ItemizationSubsystem.h"
@@ -43,7 +42,6 @@
 #include "Settings/MythicReplicationSettings.h"
 #include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
-#include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -329,7 +327,6 @@ void AMythicNPCCharacter::OnReturnedToPool() {
     }
     if (!RetireResidentInventory()) return;
     PresentationLifecycle = EPresentationLifecycle::Pooled;
-    bDirectAuthoredBodyActive = false;
 
     // Revoke presentation first while the old handle still resolves for owner-grant cleanup.
     if (EntityPresentationComponent) {
@@ -1130,8 +1127,6 @@ void AMythicNPCCharacter::BeginPlay() {
     ConfigureEntityPresentationAnchor();
     ApplyNetRate();
 
-    // Manager, Mass, and designer spawners stamp their canonical identity synchronously after spawning. Defer the
-    // fallback one tick so those richer paths always win; only a genuinely direct actor reaches the typed fallback.
     if (HasAuthority() && (!EntityPresentationComponent
         || !EntityPresentationComponent->GetPublicIdentitySnapshot().IsActive())) {
         SetActorHiddenInGame(true);
@@ -1144,10 +1139,6 @@ void AMythicNPCCharacter::BeginPlay() {
             if (CognitiveBrain) {
                 CognitiveBrain->StopThinking();
             }
-        }
-        if (PresentationLifecycle == EPresentationLifecycle::AwaitingDirectFallback) {
-            GetWorldTimerManager().SetTimerForNextTick(
-                this, &ThisClass::TryActivateDirectEntityPresentation);
         }
     }
 }
@@ -1197,146 +1188,6 @@ void AMythicNPCCharacter::BuildDirectPublicIdentity(
         UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(
             NPCData.PublicIdentityDefinition);
 }
-
-void AMythicNPCCharacter::TryActivateDirectEntityPresentation() {
-    if (!HasAuthority() || PresentationLifecycle != EPresentationLifecycle::AwaitingDirectFallback
-        || !EntityPresentationComponent
-        || EntityPresentationComponent->GetAuthorityEntityId().IsValid()
-        || EntityPresentationComponent->GetPublicIdentitySnapshot().IsActive()) {
-        return;
-    }
-
-    const bool bAuthoredWorldActor = AuthoredWorldIdentityGuid.IsValid();
-    const FGuid IdentityGuid = bAuthoredWorldActor
-        ? AuthoredWorldIdentityGuid : FGuid::NewGuid();
-    const UMythicLivingWorldSubsystem *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
-    const bool bLivingWorldActive = LivingWorld && LivingWorld->CanBindIdentity(GetWorld());
-    UMythicPersistentNPCRegistry *Registry = bLivingWorldActive
-        ? LivingWorld->GetPersistentNPCRegistry() : nullptr;
-    if (bLivingWorldActive && !Registry) {
-        return;
-    }
-    if (Registry && !bAuthoredWorldActor) {
-        USkeletalMeshComponent *BodyMesh = GetMesh();
-        const bool bBodyReady = IsA<AMythicCreatureCharacter>()
-            ? GetPreparedBodyStatus() == EMythicNPCBodyStatus::Ready
-            : BodyMesh && BodyMesh->GetSkeletalMeshAsset() && BodyMesh->GetAnimClass()
-                && BodyMesh->IsVisible() && !BodyMesh->bHiddenInGame;
-        if (!bBodyReady) {
-            UE_LOG(Myth, Warning, TEXT("Runtime NPC %s has no valid authored body."), *GetNameSafe(this));
-            return;
-        }
-        FMythicPlacementParams Placement;
-        MythicPlacement::SetCapsuleDimensions(GetClass(), Placement);
-        if (MythicPlacement::CheckSpawn(GetWorld(), Placement, GetActorLocation(), this)
-            != EMythicSpawnPlacementResult::Ready) {
-            FTimerHandle Retry;
-            GetWorldTimerManager().SetTimer(Retry, this, &ThisClass::TryActivateDirectEntityPresentation, 0.5f, false);
-            return;
-        }
-    }
-    FMythicEntityId EntityId;
-    if (Registry) {
-        EntityId = bAuthoredWorldActor
-            ? Registry->GetOrCreateAuthoredIdentity(IdentityGuid)
-            : Registry->AllocateEntityIdentity(GetTypeHash(IdentityGuid), EMythicEntityIdentityProvenance::Runtime);
-        if (Registry->IsPermaDead(EntityId)) {
-            return;
-        }
-    } else {
-        EntityId = FMythicEntityId::FromAuthorityGuid(
-            bAuthoredWorldActor ? EMythicEntityDomain::AuthoredWorld : EMythicEntityDomain::Runtime, IdentityGuid);
-    }
-    if (!EntityId.IsValid()) {
-        return;
-    }
-    if (const auto *PresentationRegistry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>()) {
-        FMythicEntityPresentationInstance Existing;
-        if (PresentationRegistry->FindAuthorityInstance(EntityId, Existing)) {
-            UE_LOG(Myth, Warning, TEXT("Direct NPC %s already has a body for %s."), *GetNameSafe(this), *EntityId.ToDebugString());
-            return;
-        }
-    }
-    NPCData.EntityId = EntityId;
-
-    FMythicPublicIdentitySnapshot SafeIdentity;
-    BuildDirectPublicIdentity(SafeIdentity);
-    if (!EntityPresentationComponent->AuthorityPrepareEmbodiment(
-            EntityId, SafeIdentity, GetKindTag())) {
-        UE_LOG(Myth, Warning,
-               TEXT("Direct entity presentation could not prepare %s."),
-               *GetNameSafe(this));
-        return;
-    }
-
-    if (!ActivatePreparedEmbodiment()) {
-        EntityPresentationComponent->AuthorityDeactivateEmbodiment();
-        UE_LOG(Myth, Warning,
-               TEXT("Direct entity presentation could not activate %s."),
-               *GetNameSafe(this));
-        return;
-    }
-    bDirectAuthoredBodyActive = Registry && bAuthoredWorldActor;
-    SyncIrisPoolExclusion();
-}
-
-void AMythicNPCCharacter::RefreshDirectAuthoredLivingWorldBody() {
-    if (!HasAuthority() || !bDirectAuthoredBodyActive || !AuthoredWorldIdentityGuid.IsValid()
-        || IsHidden() || !EntityPresentationComponent
-        || EntityPresentationComponent->GetPublicIdentitySnapshot().IsActive()) {
-        return;
-    }
-    bDirectAuthoredBodyActive = false;
-    SetActorHiddenInGame(true);
-    SetActorEnableCollision(false);
-    SetActorTickEnabled(false);
-    ParkMovementForPool();
-    if (CognitiveBrain) {
-        CognitiveBrain->StopThinking();
-    }
-    // The placed actor survives a world swap. Its effects and pending Clock handles belong to the previous world.
-    if (LifeComponent) LifeComponent->UninitializeFromAbilitySystem();
-    if (DefenseAttributes) DefenseAttributes->ClearBuildupDeadlines();
-    if (AbilitySystemComponent) Combat.Reset(*AbilitySystemComponent, GetAttackAbility());
-    InitializeASC();
-    PresentationLifecycle = EPresentationLifecycle::AwaitingDirectFallback;
-    TryActivateDirectEntityPresentation();
-}
-
-#if WITH_EDITOR
-void AMythicNPCCharacter::RefreshAuthoredWorldIdentityFromActorGuid() {
-    if (HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject)
-        || IsRunningCommandlet()) {
-        return;
-    }
-    const UWorld *World = GetWorld();
-    if (!GIsEditor || !World || World->IsGameWorld()
-        || !GetActorGuid().IsValid()
-        || AuthoredWorldIdentityGuid == GetActorGuid()) {
-        return;
-    }
-
-    AuthoredWorldIdentityGuid = GetActorGuid();
-    MarkPackageDirty();
-}
-
-void AMythicNPCCharacter::PostLoad() {
-    Super::PostLoad();
-    RefreshAuthoredWorldIdentityFromActorGuid();
-}
-
-void AMythicNPCCharacter::PostActorCreated() {
-    Super::PostActorCreated();
-    RefreshAuthoredWorldIdentityFromActorGuid();
-}
-
-void AMythicNPCCharacter::PostEditImport() {
-    Super::PostEditImport();
-    // The editor assigns a fresh ActorGuid to copies; mirror it so duplicate world actors can never alias identity.
-    AuthoredWorldIdentityGuid.Invalidate();
-    RefreshAuthoredWorldIdentityFromActorGuid();
-}
-#endif
 
 FMythicEmbodimentRole::FMythicEmbodimentRole(UMythicLivingWorldSubsystem &Living, const FMassEntityView &Entity,
                                            const FMythicIdentityFragment &Identity, int32 InCombatLevel)

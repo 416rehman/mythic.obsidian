@@ -11,7 +11,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 
 #include "Mythic.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -282,8 +281,6 @@ void FMythicDeathRecord::CaptureCorpse(UMythicLifeComponent &Life, AActor &Npc,
             if (const auto *Kind = MythicPedFactory::GetKinds().Species.FindRef(Husk->GetKindIndex())) {
                 Body->ServerInitializeHarvest(Kind->HarvestYields);
             }
-        } else if (const AMythicCreatureCharacter *Creature = Cast<AMythicCreatureCharacter>(&Npc)) {
-            Body->ServerInitializeHarvest(Creature->GetHarvestYields());
         }
     }
     if (LivingWorld) {

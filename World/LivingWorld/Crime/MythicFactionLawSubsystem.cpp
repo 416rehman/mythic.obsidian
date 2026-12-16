@@ -3,7 +3,6 @@
 
 #include "AbilitySystemComponent.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -38,7 +37,7 @@ const UMythicFactionDatabase *FindLawFactionDatabase(const UWorld *World) {
 
 const UMythicCognitiveBrainComponent *FindLivingNpcBrain(const AMythicNPCCharacter *NPC, const UWorld *World) {
     if (!IsValid(NPC) || NPC->GetWorld() != World || !NPC->HasAuthority() || NPC->IsHidden()
-        || NPC->IsA<AMythicCreatureCharacter>() || !NPC->GetNPCDataRef().EntityId.IsValid()
+        || !NPC->GetNPCDataRef().EntityId.IsValid()
         || !NPC->LifeComponent || !NPC->LifeComponent->IsInitialized() || NPC->LifeComponent->IsDead()
         || NPC->LifeComponent->IsDowned() || NPC->LifeComponent->GetHealth() <= 0.0f) {
         return nullptr;

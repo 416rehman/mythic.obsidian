@@ -1,6 +1,6 @@
 #include "GAS/Abilities/MythicNpcStrikeAbility.h"
 
-#include "AI/Creatures/MythicCreatureCharacter.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Animation/AnimMontage.h"
 #include "Components/CapsuleComponent.h"
@@ -46,8 +46,7 @@ bool UMythicNpcStrikeAbility::ResolveVictim(FMythicCombatCapsule& Capsule) const
         return Lease && Lease == Husk->GetActivation() && Husk->HasStrikeSlot(Target.Id);
     }
     const auto* Npc = Cast<AMythicNPCCharacter>(Source);
-    const auto* Natural = Cast<AMythicCreatureCharacter>(Npc);
-    return Npc && (!Natural || !Natural->IsConfined()) && Npc->LifeComponent && !Npc->LifeComponent->IsDead()
+    return Npc && Npc->LifeComponent && !Npc->LifeComponent->IsDead()
         && Npc->HasStrikeSlot(Target.GetActor());
 }
 

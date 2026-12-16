@@ -240,9 +240,9 @@ private:
 
     struct FInteractableMarkerSource {
         FInteractableMarkerKey Key;
-        TWeakObjectPtr<USceneComponent> LegacyAnchor;
+        TWeakObjectPtr<USceneComponent> ActorAnchor;
         TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation;
-        FVector LegacyAnchorOffset = FVector::ZeroVector;
+        FVector ActorAnchorOffset = FVector::ZeroVector;
         FVector WorldAnchor = FVector::ZeroVector;
         double DistanceSquared = 0.0;
         int32 HarvestInstanceIndex = INDEX_NONE;

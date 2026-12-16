@@ -216,7 +216,8 @@ public:
     virtual void SerializeCustomData(TArray<uint8> &OutCustomData) override;
     virtual void DeserializeCustomData(const TArray<uint8> &InCustomData) override;
 
-    bool IsActorInRange(const AActor *Actor) const;
+    bool IsActorInRange(const APawn *Pawn) const;
+    bool CanReachLoot(const AController &Controller) const;
 
     void Server_AddOpener(AMythicPlayerController *PC);
     bool Server_IsOpener(const AMythicPlayerController *PC) const;
@@ -262,10 +263,6 @@ protected:
     /** Secondary action for an unskinned creature corpse. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
     FMythicInteractionAction SkinAction{NSLOCTEXT("MythicInteraction", "Skin", "Skin")};
-
-    // Squared distance within which a player may open / loot. <= 0 disables the range gate. Mirrors the container.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Corpse")
-    float ServerUseRangeSq = 250000.0f; // 500cm
 
     // Fired on the local interacting client so the BP can push the loot/container WBP (bind the player inventory VM
     // + GetContainerInventory()->GetViewModel()). Editor handoff, same as the storage container.

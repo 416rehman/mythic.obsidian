@@ -2,7 +2,6 @@
 #include "Settings/MythicPopulationSettings.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
@@ -220,7 +219,7 @@ void SampleHumanoidView(FJsonObject& Out, UWorld& World, APlayerController& View
     }
     for (TActorIterator<AMythicNPCCharacter> It(&World); It; ++It) {
         const auto* Public = It->GetEntityPresentationComponent_Implementation();
-        if (It->IsA<AMythicCreatureCharacter>() || !Public || !Public->GetPublicIdentitySnapshot().IsActive()) {
+        if (!Public || !Public->GetPublicIdentitySnapshot().IsActive()) {
             continue;
         }
         if (!Rows.Contains(Public->GetPresentationInstance()) && Humanoids->FindVisual(Public->GetPresentationInstance()).IsSet()) {

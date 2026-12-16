@@ -1,7 +1,6 @@
 #include "GAS/Effects/MythicRestoreCondition.h"
 
 #include "AI/NPCs/MythicNpcHusk.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Player/MythicPlayerState.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
@@ -181,12 +180,10 @@ bool FMythicCondition::Restore(UMythicAbilitySystemComponent &ASC) const {
     const FMythicStatusProjection Projection(*this, FMath::Max(0., UMythicClockSubsystem::Now(*World) - WrittenAt));
     const double Elapsed = Projection.Elapsed;
     auto *Game = World->GetGameInstance();
-    const auto *Creature = Cast<AMythicCreatureCharacter>(ASC.GetAvatarActor());
     const auto *Husk = Cast<AMythicNpcHusk>(ASC.GetAvatarActor());
-    const auto *Living = Creature || Husk ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-    const uint8 Kind = Creature ? Creature->GetSpeciesId() : Husk ? Husk->GetKindIndex() : 0;
+    const auto *Living = Husk ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
     const auto Initial = bPlayer ? FMythicMetabolism{} :
-        FMythicMetabolism::Initial(Subject, Living && Living->GetKindRelations().HuntsSource(Kind));
+        FMythicMetabolism::Initial(Subject, Living && Living->GetKindRelations().HuntsSource(Husk->GetKindIndex()));
     const auto &Metabolism = IsSet() || bPlayer ? Needs : Initial;
     // Players keep the rates granted by their own equipment and progression. Only a pooled NPC needs its initial bases.
     if (!bPlayer) {

@@ -164,7 +164,7 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
 
         for (int32 i = 0; i < NumEntities; ++i) {
             const FMythicCreatureFragment &Creature = CreatureView[i];
-            const float Threat = FMath::Max(Creature.EcologicalPressure, Creature.HerdThreat);
+            const float Threat = Creature.EncounterPressure();
             if (Creature.PackId == 0 || Threat <= 0.0f) {
                 continue;
             }
@@ -212,7 +212,7 @@ void UMythicCreatureEcologyProcessor::Execute(FMassEntityManager &EntityManager,
 
             const auto Kind = Relations.FromSource(Creature.SpeciesId);
             const float SharedThreat = HighestLocalThreat * AlarmShare * Relations.Get(Kind, Kind).Affinity;
-            if (SharedThreat > FMath::Max(Creature.EcologicalPressure, Creature.HerdThreat)) {
+            if (SharedThreat > Creature.EncounterPressure()) {
                 Creature.HerdThreat = SharedThreat;
                 --ContagionBudget;
             }

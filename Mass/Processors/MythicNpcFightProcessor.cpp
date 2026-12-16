@@ -208,7 +208,7 @@ void ReadIntent(FObserver& Scan, const FOpponent& Self, const FMythicNpcFightFra
     Scan.PreviousMode = Fight.Reaction;
     if (Kind) {
         Scan.Aggression = FMath::Clamp(Kind->CurrentAggression, 0.f, 1.f);
-        Scan.Pressure = Kind->EcologicalPressure;
+        Scan.Pressure = Kind->EncounterPressure();
         Scan.bTerritorial = true;
     }
     if (!Scan.bOrdered && Scan.bCanAttack && Living.GetKindRelations().Hunts(Self.Kind)) {

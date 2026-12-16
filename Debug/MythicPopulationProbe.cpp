@@ -1,6 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/IConsoleManager.h"
@@ -935,9 +934,6 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             TArray<AMythicNPCCharacter*> NPCs;
             int32 Parked = 0;
             for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
-                if (It->IsA<AMythicCreatureCharacter>()) {
-                    continue;
-                }
                 const auto* Presentation = It->GetEntityPresentationComponent_Implementation();
                 if (Presentation && Presentation->GetPublicIdentitySnapshot().IsActive()) {
                     NPCs.Add(*It);

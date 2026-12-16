@@ -62,7 +62,6 @@
 #include "AI/Party/MythicPartyTypes.h"
 #include "AI/NPCs/MythicAIController.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
 #include "AI/NPCs/MythicSocialVerbs.h"
 #include "World/LivingWorld/Activities/ActivityTypes.h"

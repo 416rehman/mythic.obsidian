@@ -24,7 +24,6 @@
 #include "GameFramework/Pawn.h"
 #include "AbilitySystemComponent.h"
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -82,7 +81,7 @@ bool CanSeeIncident(UWorld &World, const AMythicNPCCharacter *Witness, const FMy
 bool CanReportViolence(const AMythicNPCCharacter &NPC) {
     const UMythicLifeComponent *Life = NPC.LifeComponent;
     const UAbilitySystemComponent *AbilitySystem = NPC.GetAbilitySystemComponent();
-    return !NPC.IsA<AMythicCreatureCharacter>() && !NPC.IsHidden() && NPC.IsBodyReadyForLocalPresentation()
+    return !NPC.IsHidden() && NPC.IsBodyReadyForLocalPresentation()
         && Life && Life->IsInitialized() && !Life->IsDead() && !Life->IsDowned() && Life->GetHealth() > 0.f
         && AbilitySystem && AbilitySystem->HasMatchingGameplayTag(AI_KIND_HUMANOID)
         && !AbilitySystem->HasMatchingGameplayTag(AI_KIND_CREATURE)

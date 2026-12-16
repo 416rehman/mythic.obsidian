@@ -3,6 +3,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Components/SphereComponent.h"
 #include "Engine/OverlapResult.h"
+#include "Interaction/MythicInteractionComponent.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
@@ -182,6 +184,26 @@ bool FMythicCorpseHazardTest::RunTest(const FString &Parameters) {
         }
     }
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCorpseReachTest, "Mythic.Arch.Interaction.CorpseReach",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCorpseReachTest::RunTest(const FString &) {
+    FAbilityCombatFixture Fixture;
+    auto *Pawn = Fixture.World->SpawnActor<AMythicCharacter_Player>();
+    auto *Body = Fixture.World->SpawnActor<AMythicCorpse>();
+    const auto *Bounds = Body ? Body->FindComponentByClass<USphereComponent>() : nullptr;
+    if (!Pawn || !Bounds) return false;
+
+    const float Reach = GetDefault<UMythicInteractionComponent>()->InteractionRange;
+    Body->SetActorLocation(Pawn->GetActorLocation() + FVector::ForwardVector * Reach);
+    TestTrue(TEXT("A body at the prompt limit is in reach"),
+        UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *Body) && Body->IsActorInRange(Pawn));
+    Body->AddActorWorldOffset(FVector::ForwardVector * Bounds->GetScaledSphereRadius());
+    TestFalse(TEXT("A body beyond prompt range cannot be searched or harvested"),
+        UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *Body) || Body->IsActorInRange(Pawn));
     return true;
 }
 

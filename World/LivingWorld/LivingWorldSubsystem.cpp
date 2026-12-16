@@ -16,13 +16,13 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicAbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
-#include "World/Entity/IMythicPresentableEntity.h"
+#include "World/Entity/MythicCurrencyResolver.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "MassMovementFragments.h"
 #include "MassCommonFragments.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Replication/MythicMassViewers.h"
 #include "MassEntityView.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -69,7 +69,6 @@
 #include "MassSpawnerSubsystem.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
-#include "Mass/Processors/CreatureEcologyProcessor.h"
 #include "Mass/Processors/TravelerSpawnerProcessor.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityQuery.h"
@@ -92,12 +91,6 @@
 #include "GameFramework/GameStateBase.h"
 
 namespace {
-FMythicEntityId GetEncounterEntityId(const AActor &Actor) {
-    const auto *Presentable = Cast<IMythicPresentableEntity>(&Actor);
-    const auto *Presentation = Presentable ? Presentable->GetEntityPresentationComponent_Implementation() : nullptr;
-    return Presentation ? Presentation->GetAuthorityEntityId() : FMythicEntityId();
-}
-
 bool RollNpcPossessions(const MythicPedFactory::FRoleCatalog& Roles, uint32 Seed, FMythicResidentRecord& Resident) {
     const auto* Role = Roles.Find(Resident.RoleTag);
     if (!Role) return false;
@@ -190,7 +183,6 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     EmbodiedActors.Reset();
     BodyStatusSpills.Reset();
     EmbodimentPool.Reset();
-    PooledCreatures = 0;
     Replicator = nullptr;
 }
 
@@ -251,8 +243,9 @@ static FMythicConditionFragment *FindBodyCondition(UWorld &World, FMassEntityHan
 }
 
 static UMythicAbilitySystemComponent *LivingBodyASC(const AMythicNPCCharacter &Actor, const FMythicEntityId &Expected) {
+    const auto *Presentation = Actor.GetEntityPresentationComponent_Implementation();
     if (!Expected.IsValid() || !Actor.HasAuthority() || Actor.IsParkedInPool() || Actor.GetNPCDataRef().EntityId != Expected
-        || GetEncounterEntityId(Actor) != Expected) return nullptr;
+        || !Presentation || Presentation->GetAuthorityEntityId() != Expected) return nullptr;
     auto *ASC = Cast<UMythicAbilitySystemComponent>(Actor.GetAbilitySystemComponent());
     const auto *Life = ASC && ASC->GetAvatarActor() == &Actor ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
     return Life && Life->GetHealth() > 0.f ? ASC : nullptr;
@@ -299,32 +292,6 @@ bool UMythicLivingWorldSubsystem::ReadNpcNeeds(const FMassEntityView &View, cons
     return true;
 }
 
-FMythicNpcEcologyState UMythicLivingWorldSubsystem::ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const {
-    FMythicNpcEcologyState State;
-    State.Aggression = Actor.GetCurrentAggression();
-    const UWorld *World = Actor.GetWorld();
-    const auto &Expected = Actor.GetNPCDataRef().EntityId;
-    const auto *ASC = LivingBodyASC(Actor, Expected);
-    const auto *Survival = ASC ? ASC->GetSet<UMythicAttributeSet_Survival>() : nullptr;
-    if (!Survival || !World || World != GetWorld()) return State;
-    const auto Entity = Actor.GetMassSource();
-    if (!Entity.IsSet() || FindEmbodiedActor(Entity) != &Actor || !FindBodyCondition(*GetWorld(), Entity, Expected)) return State;
-    State.Hunger = Survival->GetHunger();
-    const auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
-    const auto *Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
-    if (!Creature) return State;
-    const auto *Identity = &Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-    const FMythicCellCoord Cell = TerritoryGrid ? TerritoryGrid->WorldToCell(Actor.GetActorLocation()) : Identity->Cell;
-    State.bNearHome = UMythicCreatureEcologyProcessor::IsNearDen(*Creature, Cell);
-    State.Pressure = FMath::Max(Creature->EcologicalPressure, Creature->HerdThreat);
-    State.Aggression = Creature->CurrentAggression;
-    if (!Creature->IsDomestic() && Cell != Identity->Cell) {
-        State.Aggression = UMythicCreatureEcologyProcessor::ComputeTerritorialAggression(
-            Creature->BaseAggression, State.bNearHome, UMythicPopulationSettings::Get().Ecology.TerritorialAggressionBoost);
-    }
-    return State;
-}
-
 bool UMythicLivingWorldSubsystem::RecordPredation(AMythicNpcHusk& Predator, const FMythicEntityId& Expected, FGameplayTag Prey) {
     if (!Expected.IsValid() || Predator.GetEntityId() != Expected || FindHusk(Predator.GetMassSource()) != &Predator
         || Predator.Health().IsDead()) return false;
@@ -343,28 +310,26 @@ void UMythicLivingWorldSubsystem::RecordEncounterDamage(UAbilitySystemComponent 
     if (!World || !Source || !Victim || Source == Victim || Source->GetWorld() != World || Victim->GetWorld() != World
         || !Victim->HasAuthority() || !IsSystemActive() || HealthLostFraction <= 0.f) return;
 
-    const FMythicEntityId SourceId = GetEncounterEntityId(*Source);
-    const FMythicEntityId VictimId = GetEncounterEntityId(*Victim);
+    const auto SourceId = MythicCurrency::ResolveEntityId(Source);
+    const auto VictimId = MythicCurrency::ResolveEntityId(Victim);
     if (!SourceId.IsValid() || !VictimId.IsValid() || SourceId == VictimId) return;
+    const auto Entity = FMythicLifeRules::ResolveMassEntity(World, Victim);
     const double Now = UMythicClockSubsystem::Now(*World);
     const auto &Tuning = MythicEncounter::GetTuning();
     const float DamageShare = FMath::Min(1.f, HealthLostFraction);
     UMythicAttributeSet_Life::AddEncounterStrain(Attacker, MythicEncounter::AttackerStrain(DamageShare, bLethal, Tuning), Now);
-    if (!IsValid(Victim) || Defender.GetAvatarActor() != Victim || GetEncounterEntityId(*Victim) != VictimId) return;
+    if (!IsValid(Victim) || Defender.GetAvatarActor() != Victim || MythicCurrency::ResolveEntityId(Victim) != VictimId) return;
     UMythicAttributeSet_Life::AddEncounterStrain(Defender, MythicEncounter::VictimStrain(DamageShare, Tuning), Now);
 
-    if (const auto *Animal = Cast<AMythicCreatureCharacter>(Victim)) {
-        if (auto *Mass = World->GetSubsystem<UMassEntitySubsystem>()) {
-            FMassEntityManager &Manager = Mass->GetMutableEntityManager();
-            const auto Entity = Animal->GetMassSource();
-            if (Manager.IsEntityValid(Entity)) {
-                const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
-                auto *Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
-                if (Identity && Identity->GetEntityId() == VictimId && Creature && Creature->PackId != 0) {
-                    Creature->HerdThreat = FMath::Min(1.0f, Creature->HerdThreat + MythicEncounter::HerdThreatFromWound(DamageShare, Tuning));
-                }
-            }
-        }
+    auto *Mass = Entity.IsSet() ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+    if (!Mass) return;
+    auto &Manager = Mass->GetMutableEntityManager();
+    if (!Manager.IsEntityActive(Entity)) return;
+    const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
+    if (!Identity || Identity->GetEntityId() != VictimId) return;
+    auto *Member = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
+    if (Member && Member->PackId) {
+        Member->HerdThreat = FMath::Min(1.f, Member->HerdThreat + MythicEncounter::HerdThreatFromWound(DamageShare, Tuning));
     }
 }
 
@@ -419,7 +384,7 @@ static TSharedPtr<FMythicLivingWorldDecisionHistory> FindBodyWatch(UWorld* World
 
 void UMythicLivingWorldSubsystem::RegisterEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor) {
     EmbodiedActors.Add(Entity, Actor);
-    if (Actor && !Actor->IsHidden() && !Actor->IsA<AMythicCreatureCharacter>()) {
+    if (Actor && !Actor->IsHidden()) {
         if (auto* Interest = UWorld::GetSubsystem<UMythicMassHumanoidInterestSubsystem>(Actor->GetWorld())) {
             Interest->RegisterBody(Entity, *Actor);
         }
@@ -799,10 +764,8 @@ AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(
             const auto *Defaults = ActorClass->GetDefaultObject<AMythicNPCCharacter>();
             const FObjectKey Attack(Role.bUnarmedCivilian ? nullptr : Defaults->GetAttackAbility().Get());
             if (auto *Bucket = Pool->ByAttack.Find(Attack)) {
-                const bool bCreature = ActorClass->IsChildOf(AMythicCreatureCharacter::StaticClass());
                 while (!Bucket->IsEmpty() && !Body) {
                     --Pool->Count;
-                    if (bCreature) --PooledCreatures;
                     Body = Bucket->Pop(EAllowShrinking::No).Get();
                 }
             }
@@ -823,12 +786,10 @@ AMythicNPCCharacter *UMythicLivingWorldSubsystem::AcquireEmbodiedActor(
     return IsValid(Body) ? Body : nullptr;
 }
 
-int32 UMythicLivingWorldSubsystem::FEmbodimentPool::DropStale() {
-    const int32 Before = Count;
+void UMythicLivingWorldSubsystem::FEmbodimentPool::DropStale() {
     for (auto &Entry : ByAttack) {
         Count -= Entry.Value.RemoveAllSwap([](const auto &Body) { return !Body.IsValid(); }, EAllowShrinking::No);
     }
-    return Before - Count;
 }
 
 void UMythicLivingWorldSubsystem::ParkEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter &Actor) {
@@ -840,25 +801,11 @@ void UMythicLivingWorldSubsystem::ParkEmbodiedActor(FMassEntityHandle Entity, AM
 
     const auto &PoolConfig = UMythicPopulationSettings::Get().EmbodimentPool;
     if (PoolConfig.bEnableEmbodimentPooling && PoolConfig.EmbodimentPoolMaxPerClass > 0) {
-        const bool bCreature = Actor.IsA<AMythicCreatureCharacter>();
-        if (bCreature && PooledCreatures >= UMythicPopulationSettings::Get().SpeciesBodiesPerPlayer) {
-            for (auto &Entry : EmbodimentPool) {
-                if (Entry.Key && Entry.Key->IsChildOf(AMythicCreatureCharacter::StaticClass())) {
-                    PooledCreatures -= Entry.Value.DropStale();
-                    if (PooledCreatures < UMythicPopulationSettings::Get().SpeciesBodiesPerPlayer) break;
-                }
-            }
-        }
-
         FEmbodimentPool &Pool = EmbodimentPool.FindOrAdd(Actor.GetClass());
-        if (Pool.Count >= PoolConfig.EmbodimentPoolMaxPerClass) {
-            const int32 Removed = Pool.DropStale();
-            if (bCreature) PooledCreatures -= Removed;
-        }
-        if (Pool.Count < PoolConfig.EmbodimentPoolMaxPerClass && (!bCreature || PooledCreatures < UMythicPopulationSettings::Get().SpeciesBodiesPerPlayer)) {
+        if (Pool.Count >= PoolConfig.EmbodimentPoolMaxPerClass) Pool.DropStale();
+        if (Pool.Count < PoolConfig.EmbodimentPoolMaxPerClass) {
             Pool.ByAttack.FindOrAdd(Attack).Add(&Actor);
             ++Pool.Count;
-            if (bCreature) ++PooledCreatures;
             return;
         }
     }
@@ -1874,10 +1821,9 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
     for (const TPair<FMassEntityHandle,
                      TWeakObjectPtr<AMythicNPCCharacter>> &Pair :
          EmbodiedSnapshot) {
-        // Placed actors own their link and survive the barrier. A transient direct spawn has no new-world placement.
         if (auto *Linked = Pair.Value.Get(); Linked && Linked->GetBodyLink() == Pair.Key) {
             Linked->ReleaseLinkedBody(true);
-            if (!Linked->bDirectAuthoredBodyActive) Linked->Destroy();
+            Linked->Destroy();
             continue;
         }
         // A restore discards the old timeline. A body whose inventory cannot retire must never enter the pool.
@@ -1999,9 +1945,6 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
         }
     }
 
-    for (TActorIterator<AMythicNPCCharacter> It(World); It; ++It) {
-        It->RefreshDirectAuthoredLivingWorldBody();
-    }
     for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
         It->CompleteLivingWorldRestore();
     }

@@ -1633,19 +1633,19 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
         return Score >= 0.0f && bIncumbent ? Score + MythicInteractionFocusRules::IncumbentBonus : Score;
     };
 
-    enum class EInteractionPrompt { None, Legacy, Harvest, Context };
+    enum class EInteractionPrompt { None, Actor, Harvest, Context };
     EInteractionPrompt SelectedPrompt = EInteractionPrompt::None;
     float SelectedRank = -1.0f;
     AActor *SelectedContextActor = nullptr;
     UMythicInteractionComponent *Interaction = Controller->FindComponentByClass<UMythicInteractionComponent>();
     UMythicHarvestFocusComponent *Harvest = Controller->FindComponentByClass<UMythicHarvestFocusComponent>();
     FVector InteractionAnchor;
-    const AActor *LegacyActor = Interaction ? Interaction->GetLegacyInteractionPromptCandidate(InteractionAnchor) : nullptr;
-    if (LegacyActor) {
-        const float Rank = RankInteraction(InteractionAnchor, Interaction->GetDisplayedLegacyInteractable() == LegacyActor);
+    const AActor *PromptActor = Interaction ? Interaction->GetActorPromptCandidate(InteractionAnchor) : nullptr;
+    if (PromptActor) {
+        const float Rank = RankInteraction(InteractionAnchor, Interaction->GetDisplayedInteractable() == PromptActor);
         if (Rank > SelectedRank) {
             SelectedRank = Rank;
-            SelectedPrompt = EInteractionPrompt::Legacy;
+            SelectedPrompt = EInteractionPrompt::Actor;
         }
     }
     const bool bHasHarvestCandidate = Harvest && Harvest->GetHarvestInteractionPromptCandidate(InteractionAnchor);
@@ -1854,7 +1854,7 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
         ExpandingActionRailInstance.Reset();
     }
     if (Interaction) {
-        Interaction->SetWorldInteractionPromptSelection(SelectedPrompt == EInteractionPrompt::Legacy, SelectedContextActor);
+        Interaction->SetWorldInteractionPromptSelection(SelectedPrompt == EInteractionPrompt::Actor, SelectedContextActor);
     }
     if (Harvest) {
         Harvest->SetHarvestInteractionPromptSuppressed(SelectedPrompt != EInteractionPrompt::Harvest
@@ -1961,7 +1961,7 @@ void UMythicNameplateDirector::ScanInteractableMarkers(APlayerController &Contro
             continue;
         }
         const FVector Anchor = bUsePresentationAnchor ? Presentation->GetPresentationAnchorWorldLocation()
-            : UMythicInteractionComponent::ResolveLegacyPromptAnchor(*Actor, *Attachment);
+            : UMythicInteractionComponent::ResolveActorPromptAnchor(*Actor, *Attachment);
         const double DistanceSquared = FVector::DistSquared(Origin, Actor->GetActorLocation());
         if (!Anchor.ContainsNaN() && DistanceSquared <= MarkerRangeSquared) {
             FInteractableMarkerSource &Marker = InteractableMarkerSources.AddDefaulted_GetRef();
@@ -1970,8 +1970,8 @@ void UMythicNameplateDirector::ScanInteractableMarkers(APlayerController &Contro
             if (bUsePresentationAnchor) {
                 Marker.Presentation = Presentation;
             } else {
-                Marker.LegacyAnchor = Attachment;
-                Marker.LegacyAnchorOffset = Attachment->GetComponentTransform().InverseTransformPosition(Anchor);
+                Marker.ActorAnchor = Attachment;
+                Marker.ActorAnchorOffset = Attachment->GetComponentTransform().InverseTransformPosition(Anchor);
             }
             Marker.WorldAnchor = Anchor;
             Marker.DistanceSquared = DistanceSquared;
@@ -2069,7 +2069,7 @@ void UMythicNameplateDirector::UpdateInteractableMarkers(UMythicNameplateLayer &
     }
 
     const UMythicInteractionComponent *Interaction = Controller.FindComponentByClass<UMythicInteractionComponent>();
-    const AActor *LegacyTarget = Interaction ? Interaction->GetDisplayedLegacyInteractable() : nullptr;
+    const AActor *PromptTarget = Interaction ? Interaction->GetDisplayedInteractable() : nullptr;
     const UMythicHarvestFocusComponent *Harvest = Controller.FindComponentByClass<UMythicHarvestFocusComponent>();
     const FGuid HarvestTarget = Harvest ? Harvest->GetDisplayedHarvestNode().GetGuid() : FGuid();
     const UMythicLootSettings &HarvestSettings = *GetDefault<UMythicLootSettings>();
@@ -2094,7 +2094,7 @@ void UMythicNameplateDirector::UpdateInteractableMarkers(UMythicNameplateLayer &
             DistancePoint = Anchor - FVector(0.0, 0.0, HarvestSettings.PromptAnchorLiftCentimeters);
         } else {
             const AActor *Actor = Cast<AActor>(Marker.Key.Object.Get());
-            if (!Actor || Actor->IsHidden() || Actor == LegacyTarget
+            if (!Actor || Actor->IsHidden() || Actor == PromptTarget
                 || (ContextTarget.IsValid() && Marker.Key.Instance == ContextTarget)) {
                 continue;
             }
@@ -2104,11 +2104,11 @@ void UMythicNameplateDirector::UpdateInteractableMarkers(UMythicNameplateLayer &
                 }
                 Anchor = Presentation->GetPresentationAnchorWorldLocation();
             } else {
-                const USceneComponent *Attachment = Marker.LegacyAnchor.Get();
+                const USceneComponent *Attachment = Marker.ActorAnchor.Get();
                 if (!Attachment) {
                     continue;
                 }
-                Anchor = Attachment->GetComponentTransform().TransformPosition(Marker.LegacyAnchorOffset);
+                Anchor = Attachment->GetComponentTransform().TransformPosition(Marker.ActorAnchorOffset);
             }
             DistancePoint = Actor->GetActorLocation();
         }

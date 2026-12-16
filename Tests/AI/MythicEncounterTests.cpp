@@ -1,6 +1,5 @@
 #include "Misc/AutomationTest.h"
 
-#include "AI/Creatures/MythicCreatureAIController.h"
 #include "AI/NPCs/MythicAIController.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "Perception/AIPerceptionComponent.h"

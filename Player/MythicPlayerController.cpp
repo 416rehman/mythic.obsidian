@@ -2537,27 +2537,14 @@ void AMythicPlayerController::ServerInteractPrimary_Implementation(AActor *Inter
         return;
     }
 
-    if (const APawn *MyPawn = GetPawn()) {
-        float ReachSq = FMath::Square(400.0f);
-        const UMythicInteractionComponent *Interaction = FindComponentByClass<UMythicInteractionComponent>();
-        if (!Interaction) {
-            Interaction = MyPawn->FindComponentByClass<UMythicInteractionComponent>();
-        }
-        if (Interaction) {
-            ReachSq = FMath::Square(Interaction->InteractionRange * 1.5f);
-        }
-        if (FVector::DistSquared(MyPawn->GetActorLocation(), Interactable->GetActorLocation()) > ReachSq) {
-            return;
-        }
-    }
-
+    const APawn *InteractingPawn = GetPawn();
+    if (!IsValid(InteractingPawn) || !UMythicInteractionComponent::IsWithinInteractionRange(*InteractingPawn, *Interactable)) return;
     IMythicInteractable::Execute_OnPrimaryInteract(Interactable, this);
 }
 
 void AMythicPlayerController::ServerTakeCorpseLootItem_Implementation(
     AMythicCorpse *Corpse, int32 Slot, FGuid ItemId, int32 Quantity) {
-    if (!IsValid(Corpse) || !GetPawn() || !Corpse->Server_IsOpener(this) || !Corpse->IsActorInRange(GetPawn())
-        || !LineOfSightTo(Corpse)) {
+    if (!IsValid(Corpse) || !Corpse->Server_IsOpener(this) || !Corpse->CanReachLoot(*this)) {
         return;
     }
     UMythicInventoryComponent *SourceInventory = Corpse->GetContainerInventory();

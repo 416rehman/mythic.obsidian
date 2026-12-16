@@ -12,6 +12,8 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/OverlapResult.h"
 #include "GameFramework/Pawn.h"
+#include "Input/MythicControlsSettings.h"
+#include "Misc/App.h"
 #include "Interaction/Attention/MythicEntityAttentionSubsystem.h"
 #include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -30,7 +32,7 @@ bool UMythicInteractionComponent::IsWithinInteractionRange(const APawn &Pawn, co
         && FVector::DistSquared(Pawn.GetActorLocation(), Actor.GetActorLocation()) <= FMath::Square(Range);
 }
 
-FVector UMythicInteractionComponent::ResolveLegacyPromptAnchor(const AActor &Actor, const USceneComponent &Attachment) {
+FVector UMythicInteractionComponent::ResolveActorPromptAnchor(const AActor &Actor, const USceneComponent &Attachment) {
     const FVector Location = Attachment.GetComponentLocation();
     if (&Attachment != Actor.GetRootComponent()) {
         return Location;
@@ -56,24 +58,51 @@ void UMythicInteractionComponent::BeginPlay() {
         return;
     }
 
-    if (InteractionPromptWidgetClass) {
-        this->InteractionPromptWidget = CreateWidget<UMythicInteractionPromptWidget>(
-            this->OwningController, InteractionPromptWidgetClass);
-        if (!this->InteractionPromptWidget) {
-            UE_LOG(Myth, Error, TEXT("Failed to create InteractionPromptWidget"));
-        }
+    if (FApp::CanEverRender() && OwningController->GetLocalPlayer() && InteractionPromptWidgetClass) {
+        PromptPool.SetWorld(GetWorld());
+        PromptPool.SetDefaultPlayerController(OwningController);
+        InteractionPromptWidget = PromptPool.GetOrCreateInstance(InteractionPromptWidgetClass);
     }
-    else {
-        UE_LOG(LogTemp, Error, TEXT("InteractionPromptWidgetClass not set for %s"), *this->OwningController->GetName());
-    }
-
-    this->PauseInteractions(false);
+    OwningController->GetOnNewPawnNotifier().AddUObject(this, &UMythicInteractionComponent::SetPromptOwner);
+    SetPromptOwner(OwningController->GetPawn());
+    PauseInteractions(false);
 }
 
 void UMythicInteractionComponent::EndPlay(
     const EEndPlayReason::Type EndPlayReason) {
     PauseInteractions(true);
+    if (OwningController) {
+        OwningController->GetOnNewPawnNotifier().RemoveAll(this);
+    }
+    SetPromptOwner(nullptr);
+    InteractionPromptWidget = nullptr;
+    PromptPool.ResetPool();
     Super::EndPlay(EndPlayReason);
+}
+
+void UMythicInteractionComponent::SetPromptOwner(APawn *Pawn) {
+    if (CurrentFocusedActor || IsCurrentActorReadyForInteraction) {
+        EndInteraction(CurrentFocusedActor);
+        CurrentFocusedActor = nullptr;
+    }
+    if (IsValid(ActiveInteractionWidgetComponent)) {
+        ActiveInteractionWidgetComponent->SetWidget(nullptr);
+        ActiveInteractionWidgetComponent->DestroyComponent();
+    }
+    ActiveInteractionWidgetComponent = nullptr;
+    if (!IsValid(Pawn) || !InteractionPromptWidget) return;
+
+    // Screen widgets inherit owner visibility. Controllers are hidden and the focused object can disappear.
+    UWidgetComponent *Prompt = NewObject<UWidgetComponent>(Pawn);
+    Prompt->SetWidgetSpace(EWidgetSpace::Screen);
+    Prompt->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Prompt->SetDrawAtDesiredSize(false);
+    Prompt->SetDrawSize(GetDefault<UMythicControlsSettings>()->InteractionPromptSize);
+    Prompt->SetOwnerPlayer(OwningController->GetLocalPlayer());
+    Prompt->SetWidget(InteractionPromptWidget);
+    Prompt->SetVisibility(false);
+    Prompt->RegisterComponent();
+    ActiveInteractionWidgetComponent = Prompt;
 }
 
 int32 UMythicInteractionComponent::SelectFocusedInteractable(TConstArrayView<FMythicInteractCandidate> Candidates, float MinDot) {
@@ -97,7 +126,7 @@ int32 UMythicInteractionComponent::SelectFocusedInteractable(TConstArrayView<FMy
     return Best;
 }
 
-AActor *UMythicInteractionComponent::GetFocusedLegacyActor() const {
+AActor *UMythicInteractionComponent::GetFocusedInteractable() const {
     const APawn *Pawn = OwningController && OwningController->IsLocalController()
         ? OwningController->GetPawn().Get() : nullptr;
     AActor *Actor = CurrentFocusedActor;
@@ -106,50 +135,50 @@ AActor *UMythicInteractionComponent::GetFocusedLegacyActor() const {
         ? Actor : nullptr;
 }
 
-AActor *UMythicInteractionComponent::GetLegacyInteractionPromptCandidate(FVector &OutWorldAnchor) const {
-    AActor *Actor = GetFocusedLegacyActor();
-    if (!Actor || !bLegacyActionOffered || !InteractionPromptWidget || !InteractionPromptWidget->IsDisplaying(Actor)
-        || !ActiveInteractionWidgetComponent || ActiveInteractionWidgetComponent->GetOwner() != Actor) {
+AActor *UMythicInteractionComponent::GetActorPromptCandidate(FVector &OutWorldAnchor) const {
+    AActor *Actor = GetFocusedInteractable();
+    if (!Actor || !bActorActionOffered || !InteractionPromptWidget || !InteractionPromptWidget->IsDisplaying(Actor)
+        || !IsValid(ActiveInteractionWidgetComponent)) {
         return nullptr;
     }
     OutWorldAnchor = ActiveInteractionWidgetComponent->GetComponentLocation();
     return Actor;
 }
 
-void UMythicInteractionComponent::SetWorldInteractionPromptSelection(bool bAllowLegacy, AActor *ContextTarget) {
-    if (bAllowLegacyPrompt != bAllowLegacy) {
-        bAllowLegacyPrompt = bAllowLegacy;
-        if (!bAllowLegacy) {
+void UMythicInteractionComponent::SetWorldInteractionPromptSelection(bool bAllowActor, AActor *ContextTarget) {
+    if (bAllowActorPrompt != bAllowActor) {
+        bAllowActorPrompt = bAllowActor;
+        if (!bAllowActor) {
             CancelFocusedInteract();
         }
-        RefreshLegacyPromptVisibility(bAllowLegacy ? GetFocusedLegacyActor() : nullptr);
+        RefreshActorPromptVisibility(bAllowActor ? GetFocusedInteractable() : nullptr);
     }
-    SetActivePromptActor(bAllowLegacy ? GetDisplayedLegacyInteractable() : ContextTarget);
+    SetActivePromptActor(bAllowActor ? GetDisplayedInteractable() : ContextTarget);
 }
 
-AActor *UMythicInteractionComponent::GetDisplayedLegacyInteractable() const {
-    if (!ActiveInteractionWidgetComponent || !ActiveInteractionWidgetComponent->IsVisible() || !InteractionPromptWidget) {
+AActor *UMythicInteractionComponent::GetDisplayedInteractable() const {
+    if (!IsValid(ActiveInteractionWidgetComponent) || !ActiveInteractionWidgetComponent->IsVisible() || !InteractionPromptWidget) {
         return nullptr;
     }
-    AActor *Actor = ActiveInteractionWidgetComponent->GetOwner();
+    AActor *Actor = GetFocusedInteractable();
     return InteractionPromptWidget->IsDisplaying(Actor) ? Actor : nullptr;
 }
 
 bool UMythicInteractionComponent::StartFocusedInteract() {
     CancelFocusedInteract();
-    if (!bAllowLegacyPrompt) {
+    if (!bAllowActorPrompt) {
         return false;
     }
-    AActor *Actor = GetFocusedLegacyActor();
+    AActor *Actor = GetFocusedInteractable();
     FMythicInteractionData Data;
     if (!Actor) {
         return false;
     }
     const bool bOffersData = IMythicInteractable::Execute_GetInteractionData(Actor, OwningController, Data);
-    if (Actor != GetFocusedLegacyActor()) {
+    if (Actor != GetFocusedInteractable()) {
         return false;
     }
-    UpdateLegacyInteractionPrompt(*Actor, bOffersData ? &Data : nullptr);
+    UpdateActorPrompt(*Actor, bOffersData ? &Data : nullptr);
     if (!bOffersData || !Data.PrimaryAction.IsOffered()) {
         return false;
     }
@@ -168,7 +197,7 @@ float UMythicInteractionComponent::GetFocusedInteractHoldDuration() const {
 
 bool UMythicInteractionComponent::AdvanceFocusedInteract(const float HeldSeconds) {
     AActor *Actor = FocusedInteraction.Actor.Get();
-    if (!Actor || Actor != GetFocusedLegacyActor()) {
+    if (!Actor || Actor != GetFocusedInteractable()) {
         CancelFocusedInteract();
         return false;
     }
@@ -205,7 +234,7 @@ void UMythicInteractionComponent::ExecuteFocusedInteract(const bool bHeld) {
     CancelFocusedInteract();
     AActor *Actor = CapturedInteraction.Actor.Get();
     const bool bPrimaryRequiresHold = CapturedInteraction.PrimaryAction.HoldDurationSeconds > 0.0f;
-    if (!Actor || Actor != GetFocusedLegacyActor() || (bHeld && HoldDuration <= 0.0f)
+    if (!Actor || Actor != GetFocusedInteractable() || (bHeld && HoldDuration <= 0.0f)
         || (!bHeld && bPrimaryRequiresHold)) {
         return;
     }
@@ -213,10 +242,10 @@ void UMythicInteractionComponent::ExecuteFocusedInteract(const bool bHeld) {
     const bool bSecondary = bHeld && !bPrimaryRequiresHold;
     FMythicInteractionData Data;
     const bool bOffersData = IMythicInteractable::Execute_GetInteractionData(Actor, OwningController, Data);
-    if (Actor != GetFocusedLegacyActor()) {
+    if (Actor != GetFocusedInteractable()) {
         return;
     }
-    UpdateLegacyInteractionPrompt(*Actor, bOffersData ? &Data : nullptr);
+    UpdateActorPrompt(*Actor, bOffersData ? &Data : nullptr);
     if (!bOffersData) {
         return;
     }
@@ -273,9 +302,9 @@ void UMythicInteractionComponent::ScanForInteractableActors() {
     };
 
     TSet<AActor *> ConsideredActors;
-    AActor *BestLegacyActor = nullptr;
-    float BestLegacyScore = -1.0f;
-    FMythicInteractionData BestLegacyData;
+    AActor *BestInteractableActor = nullptr;
+    float BestInteractableScore = -1.0f;
+    FMythicInteractionData BestInteractableData;
     for (const FOverlapResult &Overlap : Overlaps) {
         AActor *Actor = Overlap.GetActor();
         if (!IsValid(Actor) || ConsideredActors.Contains(Actor)) {
@@ -291,16 +320,16 @@ void UMythicInteractionComponent::ScanForInteractableActors() {
         if (!IsValid(Actor) || !IsValid(Attachment)) {
             continue;
         }
-        const FVector Anchor = ResolveLegacyPromptAnchor(*Actor, *Attachment);
+        const FVector Anchor = ResolveActorPromptAnchor(*Actor, *Attachment);
         const float Score = MythicInteractionFocusRules::Score(Anchor, PawnLocation, PawnForward, EyeLocation, EyeForward, InteractionRange);
         const float Rank = Score + (Actor == CurrentFocusedActor ? MythicInteractionFocusRules::IncumbentBonus : 0.0f);
         FMythicInteractionData Data;
-        if (Score >= 0.0f && Rank > BestLegacyScore && HasClearView(Actor, Anchor)
+        if (Score >= 0.0f && Rank > BestInteractableScore && HasClearView(Actor, Anchor)
             && IMythicInteractable::Execute_GetInteractionData(Actor, OwningController, Data)
             && IsValid(Actor) && Data.PrimaryAction.IsOffered()) {
-            BestLegacyScore = Rank;
-            BestLegacyActor = Actor;
-            BestLegacyData = MoveTemp(Data);
+            BestInteractableScore = Rank;
+            BestInteractableActor = Actor;
+            BestInteractableData = MoveTemp(Data);
         }
     }
 
@@ -312,18 +341,19 @@ void UMythicInteractionComponent::ScanForInteractableActors() {
         EndStaleInteraction();
     }
 
-    if (BestLegacyActor != CurrentFocusedActor) {
-        OnFocusedActorChanged(BestLegacyActor, CurrentFocusedActor);
-        CurrentFocusedActor = BestLegacyActor;
+    if (BestInteractableActor != CurrentFocusedActor) {
+        OnFocusedActorChanged(BestInteractableActor, CurrentFocusedActor);
+        CurrentFocusedActor = BestInteractableActor;
     } else if (CurrentFocusedActor && !IsCurrentActorReadyForInteraction) {
         InitializeInteraction(CurrentFocusedActor);
-    } else if (CurrentFocusedActor && CurrentFocusedActor == GetFocusedLegacyActor()) {
-        UpdateLegacyInteractionPrompt(*CurrentFocusedActor, &BestLegacyData);
+    } else if (CurrentFocusedActor && CurrentFocusedActor == GetFocusedInteractable()) {
+        UpdateActorPrompt(*CurrentFocusedActor, &BestInteractableData);
     }
 }
 
-void UMythicInteractionComponent::UpdateLegacyInteractionPrompt(AActor &Actor, const FMythicInteractionData *Data) {
-    if (!InteractionPromptWidget || !ActiveInteractionWidgetComponent) {
+void UMythicInteractionComponent::UpdateActorPrompt(AActor &Actor, const FMythicInteractionData *Data) {
+    bActorActionOffered = Data && Data->PrimaryAction.IsOffered();
+    if (!InteractionPromptWidget || !IsValid(ActiveInteractionWidgetComponent)) {
         return;
     }
     if (Data) {
@@ -331,21 +361,19 @@ void UMythicInteractionComponent::UpdateLegacyInteractionPrompt(AActor &Actor, c
     } else {
         InteractionPromptWidget->Clear();
     }
-    bLegacyActionOffered = Data && Data->PrimaryAction.IsOffered();
-    RefreshLegacyPromptVisibility(Data ? &Actor : nullptr);
+    RefreshActorPromptVisibility(Data ? &Actor : nullptr);
 }
 
-void UMythicInteractionComponent::RefreshLegacyPromptVisibility(AActor *Actor) {
-    if (!InteractionPromptWidget || !ActiveInteractionWidgetComponent) {
+void UMythicInteractionComponent::RefreshActorPromptVisibility(AActor *Actor) {
+    if (!InteractionPromptWidget || !IsValid(ActiveInteractionWidgetComponent)) {
         return;
     }
-    const bool bShowPrompt = bAllowLegacyPrompt && Actor
-        && ActiveInteractionWidgetComponent->GetOwner() == Actor && InteractionPromptWidget->IsDisplaying(Actor);
+    const bool bShowPrompt = bAllowActorPrompt && Actor && InteractionPromptWidget->IsDisplaying(Actor);
     if (bShowPrompt && !ActiveInteractionWidgetComponent->IsVisible()) {
         InteractionPromptWidget->BeginReveal();
     }
     ActiveInteractionWidgetComponent->SetVisibility(bShowPrompt);
-    if (bAllowLegacyPrompt) {
+    if (bAllowActorPrompt) {
         SetActivePromptActor(bShowPrompt ? Actor : nullptr);
     }
 }
@@ -398,46 +426,11 @@ void UMythicInteractionComponent::InitializeInteraction(AActor *NewFocusedActor)
             return;
         }
 
-        if (!this->InteractionPromptWidget) {
-            if (this->InteractionPromptWidgetClass) {
-                this->InteractionPromptWidget =
-                    CreateWidget<UMythicInteractionPromptWidget>(
-                        this->OwningController,
-                        InteractionPromptWidgetClass);
-            }
-            else {
-                UE_LOG(Myth, Error, TEXT("Interaction Error: InteractionPromptWidget and InteractionPromptWidgetClass are nullptr"));
-                return;
-            }
+        if (IsValid(ActiveInteractionWidgetComponent)) {
+            ActiveInteractionWidgetComponent->AttachToComponent(RootComp, FAttachmentTransformRules::KeepRelativeTransform);
+            ActiveInteractionWidgetComponent->SetWorldLocation(ResolveActorPromptAnchor(*NewFocusedActor, *RootComp));
         }
-
-        this->InteractionPromptWidget->SetInteractionData(InteractionData, NewFocusedActor);
-
-        if (ActiveInteractionWidgetComponent) {
-            ActiveInteractionWidgetComponent->DestroyComponent();
-            ActiveInteractionWidgetComponent = nullptr;
-        }
-        UWidgetComponent *newWidgetComponent = NewObject<UWidgetComponent>(
-            NewFocusedActor, UWidgetComponent::StaticClass());
-        // A compact pill, not a draw-at-desired-size widget: the prompt's desired width resolved to ~600px
-        // and rendered as a grey bar across the top of the screen. A fixed screen-space draw size keeps it a
-        // tidy "press E" callout; the plate and content fill it.
-        newWidgetComponent->SetDrawAtDesiredSize(false);
-        newWidgetComponent->SetDrawSize(FVector2D(240.0f, 60.0f));
-        newWidgetComponent->SetWidget(this->InteractionPromptWidget);
-        newWidgetComponent->SetOwnerPlayer(
-            this->OwningController->GetLocalPlayer());
-        newWidgetComponent->SetVisibility(false);
-        newWidgetComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        newWidgetComponent->SetWidgetSpace(EWidgetSpace::Screen);
-        newWidgetComponent->RegisterComponent();
-        newWidgetComponent->AttachToComponent(RootComp, FAttachmentTransformRules::KeepRelativeTransform);
-        newWidgetComponent->SetWorldLocation(ResolveLegacyPromptAnchor(*NewFocusedActor, *RootComp));
-        newWidgetComponent->ComponentTags.Add(FName("InteractionWidget"));
-
-        ActiveInteractionWidgetComponent = newWidgetComponent;
-        bLegacyActionOffered = InteractionData.PrimaryAction.IsOffered();
-        RefreshLegacyPromptVisibility(NewFocusedActor);
+        UpdateActorPrompt(*NewFocusedActor, &InteractionData);
     }
     else {
         UE_LOG(Myth, Error, TEXT("Interaction Error: Actor %s's GetWidgetAttachmentComponent() returned nullptr"), *NewFocusedActor->GetName());
@@ -447,9 +440,9 @@ void UMythicInteractionComponent::InitializeInteraction(AActor *NewFocusedActor)
 void UMythicInteractionComponent::EndInteraction(AActor *OldFocusedActor) {
     CancelFocusedInteract();
 
-    if (ActiveInteractionWidgetComponent) {
-        ActiveInteractionWidgetComponent->DestroyComponent();
-        ActiveInteractionWidgetComponent = nullptr;
+    if (IsValid(ActiveInteractionWidgetComponent)) {
+        ActiveInteractionWidgetComponent->SetVisibility(false);
+        ActiveInteractionWidgetComponent->DetachFromComponent(FDetachmentTransformRules::KeepWorldTransform);
     }
 
     if (ActivePromptActor.Get() == OldFocusedActor) {
@@ -457,7 +450,7 @@ void UMythicInteractionComponent::EndInteraction(AActor *OldFocusedActor) {
     }
 
     this->IsCurrentActorReadyForInteraction = false;
-    bLegacyActionOffered = false;
+    bActorActionOffered = false;
 
     if (this->InteractionPromptWidget) {
         this->InteractionPromptWidget->Clear();
@@ -465,22 +458,9 @@ void UMythicInteractionComponent::EndInteraction(AActor *OldFocusedActor) {
 }
 
 void UMythicInteractionComponent::EndStaleInteraction() {
-    CancelFocusedInteract();
-    UE_LOG(Myth, Warning, TEXT("Ending stale interaction: focused actor was destroyed while focused"));
-
-    this->IsCurrentActorReadyForInteraction = false;
-    bLegacyActionOffered = false;
-    if (bAllowLegacyPrompt) {
+    EndInteraction(nullptr);
+    if (bAllowActorPrompt) {
         SetActivePromptActor(nullptr);
-    }
-
-    if (ActiveInteractionWidgetComponent) {
-        ActiveInteractionWidgetComponent->DestroyComponent();
-        ActiveInteractionWidgetComponent = nullptr;
-    }
-
-    if (this->InteractionPromptWidget) {
-        this->InteractionPromptWidget->Clear();
     }
 }
 

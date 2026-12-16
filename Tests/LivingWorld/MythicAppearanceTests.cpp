@@ -1,6 +1,5 @@
 
 #include "Misc/AutomationTest.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "World/LivingWorld/Factions/FactionColor.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -40,21 +39,6 @@ bool FMythicAmbientOutfitCatalogTest::RunTest(const FString& Parameters) {
         TestTrue(TEXT("Uniform has headwear and shoulders"),
                  EquippedRegions.Contains(FName(TEXT("Headwear"))) && EquippedRegions.Contains(FName(TEXT("Shoulders"))));
     }
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicCreatureEmbodimentClassTest,
-    "Mythic.LivingWorld.Appearance.CreatureRequiresAuthoredBody",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicCreatureEmbodimentClassTest::RunTest(const FString& Parameters) {
-    TestFalse(TEXT("A missing creature class cannot materialize"),
-              AMythicCreatureCharacter::CanUseEmbodimentClass(nullptr));
-    TestFalse(TEXT("The native creature has no visible skeletal body"),
-              AMythicCreatureCharacter::CanUseEmbodimentClass(AMythicCreatureCharacter::StaticClass()));
-    TestFalse(TEXT("A humanoid fallback cannot stand in for wildlife"),
-              AMythicCreatureCharacter::CanUseEmbodimentClass(AMythicNPCCharacter::StaticClass()));
     return true;
 }
 

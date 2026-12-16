@@ -386,9 +386,10 @@ void FMythicHordeProbe::Observe(UWorld& World) {
         FMythicInteractionData Interaction;
         const auto Instance = It->GetSourceInstance();
         if (!Deaths.Contains(Instance) || !PlayedHits.Contains(Instance) || !Views->HasCorpse(Instance) || !It->IsSkinnable()
-            || !It->GetInteractionData_Implementation(Pawn, Interaction)) continue;
+            || !IMythicInteractable::Execute_GetInteractionData(*It, Pawn, Interaction)) continue;
         OpenedCorpse = *It;
-        It->OnPrimaryInteract_Implementation(Pawn);
+        UE_LOG(Myth, Display, TEXT("MythicHordeQA search distance=%.2f"), FVector::Distance(Pawn->GetActorLocation(), It->GetActorLocation()));
+        IMythicInteractable::Execute_OnPrimaryInteract(*It, Pawn);
         break;
     }
 #endif

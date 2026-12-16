@@ -1,6 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "AbilitySystemComponent.h"
 #include "Containers/Ticker.h"
@@ -12,6 +11,7 @@
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
@@ -239,14 +239,12 @@ struct FWorkload : TSharedFromThis<FWorkload> {
         // Ambient wildlife can strike the same player during the measurement.
         const auto *SourceASC = Event->ContextHandle.GetOriginalInstigatorAbilitySystemComponent();
         const auto *Source = SourceASC ? SourceASC->GetAvatarActor() : nullptr;
-        const auto *Body = Cast<AMythicCreatureCharacter>(Source);
-        const auto *Husk = Cast<AMythicNpcHusk>(Source);
-        if (!Body && !Husk) return;
-        const auto Entity = Husk ? Husk->GetMassSource() : Body->GetMassSource();
+        if (!Source) return;
+        const auto Entity = FMythicLifeRules::ResolveMassEntity(Source->GetWorld(), Source);
         if (!IsTestAgent(*Source, Entity)) return;
         FReceipts &Result = Receipts.FindChecked(PlayerId);
         Result.Sources.Add(Entity);
-        if (Husk) ++Result.HuskHits;
+        if (Source->IsA<AMythicNpcHusk>()) ++Result.HuskHits;
         ++Result.Hits;
         Result.HealthLost += Context->ResolvedDamage.HealthLost;
         Result.ShieldAbsorbed += Context->ResolvedDamage.ShieldAbsorbed;

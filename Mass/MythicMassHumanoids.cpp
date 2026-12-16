@@ -3,7 +3,6 @@
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
 
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimSequence.h"
@@ -278,7 +277,7 @@ void UMythicMassHumanoidSubsystem::OnWorldEndPlay(UWorld& World) {
 }
 
 void UMythicMassHumanoidSubsystem::OnRegistered(const FMythicEntityPresentationInstance& Instance, UMythicEntityPresentationComponent* Component) {
-    if (auto* NPC = Cast<AMythicNPCCharacter>(Component->GetOwner()); NPC && !NPC->IsA<AMythicCreatureCharacter>()) {
+    if (auto* NPC = Cast<AMythicNPCCharacter>(Component->GetOwner())) {
         Bodies.Add(Instance, NPC);
     }
 }

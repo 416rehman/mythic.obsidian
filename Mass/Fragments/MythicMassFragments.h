@@ -224,6 +224,7 @@ struct MYTHIC_API FMythicCreatureFragment : public FMassFragment {
     uint8 TerritorialRadius = 2;
     float LivestockRadius = 0.0f;
 
+    float EncounterPressure() const { return FMath::Max(EcologicalPressure, HerdThreat); }
     bool IsDomestic() const { return LivestockRadius > 0.0f; }
 };
 

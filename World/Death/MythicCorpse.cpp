@@ -6,7 +6,6 @@
 
 #include "MythicCorpseConfig.h"
 #include "MythicCorpseHazardSubsystem.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "AnimationRuntime.h"
@@ -39,6 +38,7 @@
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Interaction/MythicInteractionComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "GAS/MythicTags_GAS.h"
@@ -1340,14 +1340,11 @@ UAbilitySystemComponent *AMythicCorpse::GetSchematicsASC() const {
 
 void AMythicCorpse::OnPrimaryInteract_Implementation(AActor *Interactor) {
     AMythicPlayerController *PC = Cast<AMythicPlayerController>(ResolveController(Interactor));
-    if (!PC || (!bHasSearchableLoot && !bHarvestReady) || !IsActorInRange(PC->GetPawn())) {
+    if (!PC || (!bHasSearchableLoot && !bHarvestReady) || !CanReachLoot(*PC)) {
         return;
     }
 
     if (HasAuthority()) {
-        if (!PC->LineOfSightTo(this)) {
-            return;
-        }
         if (!bHasSearchableLoot && !ServerHarvest(*PC)) {
             return;
         }
@@ -1369,7 +1366,7 @@ bool AMythicCorpse::GetInteractionData_Implementation(AActor *Interactor, FMythi
     const AController *Controller = ResolveController(Interactor);
     const bool bBodyVisible = (HasAuthority() ? !BodyParts.IsEmpty() : !BodyMeshes.IsEmpty())
         || IsValid(CorpseMesh->GetStaticMesh());
-    if ((!bHasSearchableLoot && !bHarvestReady) || !bBodyVisible || !Controller || !IsActorInRange(Controller->GetPawn())) {
+    if ((!bHasSearchableLoot && !bHarvestReady) || !bBodyVisible || !Controller || !CanReachLoot(*Controller)) {
         return false;
     }
     OutInteractionData.PrimaryAction = bHasSearchableLoot ? InteractionAction : SkinAction;
@@ -1539,14 +1536,13 @@ void AMythicCorpse::OnFocused_Implementation(AActor *Interactor) {
 void AMythicCorpse::OnUnfocused_Implementation(AActor *Interactor) {
 }
 
-bool AMythicCorpse::IsActorInRange(const AActor *Actor) const {
-    if (ServerUseRangeSq <= 0.0f) {
-        return true;
-    }
-    if (!Actor) {
-        return false;
-    }
-    return FVector::DistSquared(Actor->GetActorLocation(), GetActorLocation()) <= ServerUseRangeSq;
+bool AMythicCorpse::IsActorInRange(const APawn *Pawn) const {
+    return IsValid(Pawn) && UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, *this);
+}
+
+bool AMythicCorpse::CanReachLoot(const AController &Controller) const {
+    const APawn *Pawn = Controller.GetPawn();
+    return IsActorInRange(Pawn) && Controller.LineOfSightTo(this, Pawn->GetPawnViewLocation());
 }
 
 void AMythicCorpse::Server_AddOpener(AMythicPlayerController *PC) {
