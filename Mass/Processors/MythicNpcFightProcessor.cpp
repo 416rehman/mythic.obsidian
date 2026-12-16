@@ -4,6 +4,8 @@
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Async/ParallelFor.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GameFramework/Pawn.h"
 #include "Mass/MythicNpcAgent.h"
@@ -13,14 +15,17 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
 #include "MassEntityView.h"
+#include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
 #include "Misc/ScopeExit.h"
+#include "Player/MythicPlayerState.h"
 #include "Replication/MythicMassViewers.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -171,6 +176,46 @@ void GatherPlayers(UWorld& World, const UMythicLivingWorldSubsystem& Living, FMy
     }
 }
 
+FMythicEncounterCondition ReadReadiness(const UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity,
+    const FMythicConditionFragment& Row, const FMythicEntityId& Id, const FMythicNpcFightFragment& Fight,
+    double Now, const FMythicEncounterTuning& Tuning, UMythicNpcReplicationSubsystem* Publish) {
+    const float Exponent = Tuning.Utility.CapabilityExponent;
+    if (const auto* Body = Living.FindHusk(Entity)) return MythicEncounter::ReadCondition(*Body, &Living, Exponent, Tuning);
+    FMythicEncounterVitals Vitals;
+    Vitals.EffectivePressure = Fight.StartingPressure;
+    if (!Row.Values.Life.IsAlive()) return {0.f, 0.f, 0.f, 0.f};
+    if (Row.Values.IsSet() && Row.Values.Subject == Id) {
+        Vitals = Living.ReadBodyVitals(Entity, Row, Now);
+        if (Publish) Publish->SetVitality(Entity, Vitals.HealthFraction);
+    }
+    return MythicEncounter::MakeCondition(Vitals, Exponent, Tuning);
+}
+
+void ReadIntent(FObserver& Scan, const FOpponent& Self, const FMythicNpcFightFragment& Fight,
+    const FMythicNpcAgentFragment& Route, const FMythicCreatureFragment* Kind, const UMythicLivingWorldSubsystem& Living,
+    double Now) {
+    if (Now < Fight.RememberUntil) {
+        Scan.Focus = Fight.Focus;
+        Scan.bOrdered = Fight.bOrdered;
+    }
+    Scan.bCanAttack = Fight.Reach > 0.f;
+    Scan.bHostile = Fight.bHostile;
+    Scan.Awareness = Fight.Awareness;
+    Scan.Pursuit = Fight.Pursuit;
+    Scan.Temperament = Fight.Temperament;
+    Scan.Anchor = Route.Anchor;
+    Scan.PreviousMode = Fight.Reaction;
+    if (Kind) {
+        Scan.Aggression = FMath::Clamp(Kind->CurrentAggression, 0.f, 1.f);
+        Scan.Pressure = Kind->EcologicalPressure;
+        Scan.bTerritorial = true;
+    }
+    if (!Scan.bOrdered && Scan.bCanAttack && Living.GetKindRelations().Hunts(Self.Kind)) {
+        float Thirst = 0.f;
+        Living.ReadNpcNeeds(Self.Handle.Entity, Self.Handle.Id, Scan.Hunger, Thirst);
+    }
+}
+
 void Support(FMythicNpcAgentFragment& Agent, FMassMoveTargetFragment& Move, FOpponent& Other,
              EMythicEngagementAction Action, const FVector& Offset, float Reach, float Radius, float Gap) {
     // Allocate area by body width so a mixed group can leave a clear path to the target.
@@ -195,6 +240,59 @@ bool SameGroup(const FOpponent& A, const FOpponent& B) {
     return A.Faction.IsValid() && A.Faction == B.Faction;
 }
 
+void GatherSupport(FOpponent& Self, const FMythicNpcNeighbourhood& Targets, const FMythicEncounterUtilityTuning& Rules) {
+    if (!Self.Pack && !Self.Faction.IsValid()) return;
+    Targets.Visit(Self.Position, Rules.PackSupportRadius, [&](int32, const FOpponent& Other, double) {
+        if (Self.Handle.Id != Other.Handle.Id && SameGroup(Self, Other) && Other.Readiness >= Rules.ReadyAllyReadiness) {
+            Self.Support += Other.Strength * (Other.Pursuing.IsValid() ? Rules.EngagedSupportWeight : Rules.NearbySupportWeight);
+        }
+    });
+}
+
+FDecision EvaluateEncounter(const FOpponent& Self, const FObserver& Scan, const FOpponent& Other, int32 Index,
+    double DistanceSquared, bool bLeashed, bool bRivals, const FMythicKindRelations& Relations, const FMythicEncounterTuning& Tuning) {
+    const auto& Rules = Tuning.Utility;
+    const bool bFocus = Scan.Focus.IsValid() && Scan.Focus == Other.Handle.Id;
+    const bool bKnown = Self.Pursuing == Other.Handle.Id;
+    if (!bFocus && (Scan.bOrdered || (!bKnown && DistanceSquared > FMath::Square(Scan.Awareness)))) return {};
+    const auto Stance = Relations.Get(Self.Kind, Other.Kind);
+    const bool bThreatening = Other.Pursuing == Self.Handle.Id;
+    if (!bFocus && !bThreatening && SameGroup(Self, Other)) return {};
+    const bool bHostile = bRivals
+        || (Scan.bHostile && Self.Kind == Other.Kind && !Other.Faction.IsValid());
+    if (!bFocus && !bThreatening && !bHostile && Stance.Threat <= 0.f && Stance.Predation <= 0.f && Stance.Competition <= 0.f) return {};
+    const bool bCanEngage = Scan.bCanAttack && (!bLeashed || bFocus || bThreatening);
+    if (bCanEngage && bHostile) {
+        return {Index, EReaction::Defend, Rules.UnderAttackStake + (bKnown ? Rules.TargetCommitment : 0.f), DistanceSquared};
+    }
+    const FVector Offset = Self.Position - Other.Position;
+    FMythicEncounterUtilityInput Input;
+    Input.bSeen = true;
+    Input.bCanEngage = bCanEngage;
+    Input.bHitUs = bFocus;
+    Input.bThreatening = bThreatening || bHostile;
+    Input.Predation = Stance.Predation;
+    Input.Competition = Stance.Competition;
+    Input.Threat = FMath::Max(Stance.Threat, Input.bHitUs ? Rules.StruckThreat : Input.bThreatening ? Rules.ThreatenedThreat : 0.f);
+    Input.Aggression = Scan.Aggression;
+    Input.Temperament = Scan.Temperament;
+    Input.Hunger = Scan.Hunger;
+    Input.Readiness = Self.Readiness;
+    Input.PreviousMode = bKnown ? Scan.PreviousMode : EReaction::Idle;
+    Input.Proximity = 1.f - FMath::Clamp(static_cast<float>(FMath::Sqrt(DistanceSquared)) / Scan.Pursuit, 0.f, 1.f);
+    Input.Approach = FMath::Clamp(static_cast<float>(FVector::DotProduct(Other.Velocity, Offset.GetSafeNormal2D()))
+        / Rules.FullApproachSpeed, 0.f, 1.f);
+    Input.bHomeIntrusion = Scan.bTerritorial && Stance.Competition > 0.f
+        && FVector::DistSquaredXY(Scan.Anchor, Other.Position) <= FMath::Square(Rules.PackSupportRadius);
+    const auto Assessment = MythicEncounter::Assess(Input.Threat, Scan.Pressure,
+        Self.Strength + Self.Support, Other.Strength + Other.Support, Tuning);
+    Input.Advantage = Assessment.Advantage;
+    Input.Risk = Assessment.Risk;
+    const auto Choice = ChooseMythicEncounterUtility(Input, Tuning);
+    if (Choice.Mode == EReaction::Idle || Choice.Mode == EReaction::Watch) return {};
+    return {Index, Choice.Mode, Choice.Utility, DistanceSquared};
+}
+
 template<typename F>
 void RankCandidates(int32 Index, const FMythicNpcNeighbourhood& Targets, const FMythicKindRelations& Relations,
     const FMythicEncounterTuning& Tuning, F&& Consider) {
@@ -214,47 +312,9 @@ void RankCandidates(int32 Index, const FMythicNpcNeighbourhood& Targets, const F
     const bool bLeashed = FVector::DistSquaredXY(Scan.Anchor, Self.Position) > FMath::Square(Rules.PursuitLeash);
     Targets.Visit(Self.Position, Scan.Pursuit, [&](int32 i, const FOpponent& Other, double DistanceSquared) {
         if (i == Index || Self.Handle.Id == Other.Handle.Id) return;
-        const bool bFocus = Scan.Focus.IsValid() && Scan.Focus == Other.Handle.Id;
-        const bool bKnown = Self.Pursuing == Other.Handle.Id;
-        if (!bFocus && (Scan.bOrdered || (!bKnown && DistanceSquared > FMath::Square(Scan.Awareness)))) return;
-        const auto Stance = Relations.Get(Self.Kind, Other.Kind);
-        const bool bThreatening = Other.Pursuing == Self.Handle.Id;
-        if (!bFocus && !bThreatening && SameGroup(Self, Other)) return;
-        const bool bHostile = Targets.Hostile(Self, Other)
-            || (Scan.bHostile && Self.Kind == Other.Kind && !Other.Faction.IsValid());
-        if (!bFocus && !bThreatening && !bHostile && Stance.Threat <= 0.f && Stance.Predation <= 0.f && Stance.Competition <= 0.f) return;
-        const bool bCanEngage = Scan.bCanAttack && (!bLeashed || bFocus || bThreatening);
-        if (bCanEngage && bHostile) {
-            Consider(FDecision{i, EReaction::Defend, Rules.UnderAttackStake + (bKnown ? Rules.TargetCommitment : 0.f), DistanceSquared});
-            return;
-        }
-        const FVector Offset = Self.Position - Other.Position;
-        FMythicEncounterUtilityInput Input;
-        Input.bSeen = true;
-        Input.bCanEngage = bCanEngage;
-        Input.bHitUs = bFocus;
-        Input.bThreatening = bThreatening || bHostile;
-        Input.Predation = Stance.Predation;
-        Input.Competition = Stance.Competition;
-        Input.Threat = FMath::Max(Stance.Threat, Input.bHitUs ? Rules.StruckThreat : Input.bThreatening ? Rules.ThreatenedThreat : 0.f);
-        Input.Aggression = Scan.Aggression;
-        Input.Temperament = Scan.Temperament;
-        Input.Hunger = Scan.Hunger;
-        Input.Readiness = Self.Readiness;
-        Input.PreviousMode = bKnown ? Scan.PreviousMode : EReaction::Idle;
-        Input.Proximity = 1.f - FMath::Clamp(static_cast<float>(FMath::Sqrt(DistanceSquared)) / Scan.Pursuit, 0.f, 1.f);
-        Input.Approach = FMath::Clamp(static_cast<float>(FVector::DotProduct(Other.Velocity, Offset.GetSafeNormal2D()))
-            / Rules.FullApproachSpeed, 0.f, 1.f);
-        Input.bHomeIntrusion = Scan.bTerritorial && Stance.Competition > 0.f
-            && FVector::DistSquaredXY(Scan.Anchor, Other.Position) <= FMath::Square(Rules.PackSupportRadius);
-        const auto Assessment = MythicEncounter::Assess(Input.Threat, Scan.Pressure,
-            Self.Strength + Self.Support, Other.Strength + Other.Support, Tuning);
-        Input.Advantage = Assessment.Advantage;
-        Input.Risk = Assessment.Risk;
-        const auto Choice = ChooseMythicEncounterUtility(Input, Tuning);
-        if (Choice.Mode != EReaction::Idle && Choice.Mode != EReaction::Watch) {
-            Consider(FDecision{i, Choice.Mode, Choice.Utility, DistanceSquared});
-        }
+        const auto Next = EvaluateEncounter(Self, Scan, Other, i, DistanceSquared, bLeashed,
+            Targets.Hostile(Self, Other), Relations, Tuning);
+        if (Next.Target != INDEX_NONE) Consider(Next);
     });
 }
 
@@ -302,6 +362,117 @@ void Retreat(FMythicNpcAgentFragment& Agent, FMythicNpcFightFragment& Fight, con
     Fight.RetreatUntil = Now + Rules.FleeMemorySeconds;
 }
 
+}
+
+struct FMythicNpcArrivalQuery::FSurvey {
+    struct FObserverRange {
+        double DistanceSq;
+        bool bHostile;
+    };
+
+    FMythicNpcNeighbourhood Nearby;
+    TArray<FObserverRange> Ranges;
+    FOpponent Arrival{};
+    const FMythicKindRelations& Relations;
+    FMythicCombatSight Sight;
+    double SearchRadius = 0.;
+
+    FSurvey(const UMythicLivingWorldSubsystem& Living, const AMythicPlayerState& Player)
+        : Relations(Living.GetKindRelations()), Sight(*Player.GetWorld()) {
+        Arrival.Handle.Id = Player.GetPersistentEntityId();
+        Arrival.Kind = Relations.Find(UMythicIdentitySettings::Get().RoleKind);
+        Arrival.Velocity = FVector::ZeroVector;
+        const auto& Tuning = MythicEncounter::GetTuning();
+        Nearby.Reset(Tuning.Utility.PackSupportRadius);
+        if (const auto* ASC = Cast<UMythicAbilitySystemComponent>(Player.GetAbilitySystemComponent())) {
+            FMythicEncounterVitals Vitals;
+            Vitals.EffectivePressure = ASC->GetCachedEffectivePressure(&Player, &Player);
+            Arrival.Strength = MythicEncounter::MakeCondition(Vitals, Tuning.Utility.CapabilityExponent, Tuning).Strength;
+        }
+    }
+};
+
+FMythicNpcArrivalQuery::FMythicNpcArrivalQuery(const AMythicPlayerState& Player, TConstArrayView<APawn*> Allies,
+    const FVector& Origin, double Extent) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicIdentity_ArrivalThreats);
+    auto& World = *Player.GetWorld();
+    const auto* Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
+    const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    if (!Living || !Living->IsSystemActive() || !Mass || !Views) return;
+
+    Survey = MakeUnique<FSurvey>(*Living, Player);
+    auto& Nearby = Survey->Nearby;
+    const auto& Tuning = MythicEncounter::GetTuning();
+    const auto& Rules = Tuning.Utility;
+    const auto& Manager = Mass->GetEntityManager();
+    const double ThreatRadius = UMythicIdentitySettings::Get().PlayerPlacement.ThreatRadius;
+    const double Now = UMythicClockSubsystem::Now(World);
+    TArray<FMythicEntityId, TInlineAllocator<4>> Party;
+    Party.Add(Player.GetPersistentEntityId());
+    for (const auto* Pawn : Allies) {
+        if (const auto* Member = Pawn->GetPlayerState<AMythicPlayerState>()) Party.Add(Member->GetPersistentEntityId());
+    }
+
+    // A hillside can put the final floor well above or below the party.
+    for (const auto& [Entity, View] : Views->GetViews()) {
+        if (View.Frame.IsStationary() || Views->HasCorpse(View.Frame.Instance) || !Manager.IsEntityActive(Entity)) continue;
+        const FMassEntityView Row(Manager, Entity);
+        const auto* Fight = Row.GetFragmentDataPtr<FMythicNpcFightFragment>();
+        const auto* Route = Row.GetFragmentDataPtr<FMythicNpcAgentFragment>();
+        if (!Fight || !Route || Row.HasTag<FMythicDeadTag>() || Row.HasTag<FMythicCognitiveTag>()
+            || Row.GetFragmentDataPtr<FMythicEncounterRetirementFragment>()) continue;
+        const auto& Pose = Row.GetFragmentData<FTransformFragment>().GetTransform();
+        const double Range = FMath::Max(ThreatRadius, double(Fight->Pursuit));
+        if (FVector::DistSquaredXY(Origin, Pose.GetLocation()) > FMath::Square(Extent + Range + Rules.PackSupportRadius)) continue;
+        const auto& Identity = Row.GetFragmentData<FMythicIdentityFragment>();
+        const auto& Id = Identity.GetEntityId();
+        const auto Condition = ReadReadiness(*Living, Entity, Row.GetFragmentData<FMythicConditionFragment>(), Id,
+            *Fight, Now, Tuning, nullptr);
+        if (Condition.Readiness <= 0.f) continue;
+        const auto& Shape = Row.GetFragmentData<FMythicCombatCapsuleFragment>();
+        const auto Center = Pose.GetLocation() + FVector::UpVector * Shape.CenterHeightOffset;
+        const auto* Kind = Row.GetFragmentDataPtr<FMythicCreatureFragment>();
+        const uint16 Pack = Kind ? Kind->PackId : 0;
+        const int32 Index = Nearby.Add({{Entity, Id}, {}, Survey->Relations.Find(Identity.GetKindTag()), Center,
+            Pose.GetRotation().GetForwardVector(), FVector::ZeroVector, Condition.Strength, {}, Shape.Radius,
+            Condition.Readiness, Identity.GetFaction(), Fight->Opponent, Pack});
+        auto& Scan = Nearby.Observers[Index];
+        ReadIntent(Scan, Nearby.Rows[Index], *Fight, *Route, Kind, *Living, Now);
+        const bool bEngaged = (Fight->Opponent.IsValid() && Party.Contains(Fight->Opponent))
+            || (Scan.bOrdered && Party.Contains(Scan.Focus));
+        const bool bHostile = bEngaged || (Scan.bCanAttack && Identity.GetFaction().IsValid()
+            && UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(&World, Id, Player.GetPersistentEntityId()));
+        const double Radius = bHostile ? Range : Scan.Pursuit;
+        Survey->Ranges.Add({FMath::Square(Radius), bHostile});
+        Survey->SearchRadius = FMath::Max(Survey->SearchRadius, Radius);
+    }
+    for (auto& Self : Nearby.Rows) GatherSupport(Self, Nearby, Rules);
+}
+
+FMythicNpcArrivalQuery::~FMythicNpcArrivalQuery() = default;
+
+bool FMythicNpcArrivalQuery::IsConcealed(const FVector& Center, double& Proximity) const {
+    Proximity = 0.;
+    if (!Survey || Survey->SearchRadius <= 0.) return true;
+    const auto& Tuning = MythicEncounter::GetTuning();
+    const auto& Targets = Survey->Nearby;
+    auto Other = Survey->Arrival;
+    Other.Position = Center;
+    bool bConcealed = true;
+    Targets.Visit(Center, Survey->SearchRadius, [&](int32 Index, const FOpponent& Self, double DistanceSq) {
+        const auto& Range = Survey->Ranges[Index];
+        const auto& Scan = Targets.Observers[Index];
+        if (!bConcealed || !Scan.bCanAttack || DistanceSq > Range.DistanceSq || Range.DistanceSq <= 0.) return;
+        if (!Range.bHostile) {
+            const bool bLeashed = FVector::DistSquaredXY(Scan.Anchor, Self.Position) > FMath::Square(Tuning.Utility.PursuitLeash);
+            const auto Response = EvaluateEncounter(Self, Scan, Other, Index, DistanceSq, bLeashed, false, Survey->Relations, Tuning);
+            if (Response.Target == INDEX_NONE || Response.Retreats()) return;
+        }
+        bConcealed = !Survey->Sight.Allows(Self.Position, Center);
+        Proximity = FMath::Max(Proximity, 1. - DistanceSq / Range.DistanceSq);
+    });
+    return bConcealed;
 }
 
 UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this), Neighbours(MakeShared<FMythicNpcNeighbourhood>()) {
@@ -367,18 +538,8 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
             const auto Entity = Chunk.GetEntity(i);
             const auto* View = Views ? Views->Find(Entity) : nullptr;
             if (!View || Views->HasCorpse(View->Frame.Instance)) continue;
-            const auto& Row = Conditions[i];
-            const auto* Body = Living->FindHusk(Entity);
-            FMythicEncounterVitals Vitals;
-            Vitals.EffectivePressure = Fight.StartingPressure;
-            if (!Body && Row.Values.IsSet() && Row.Values.Subject == Ids[i].GetEntityId()) {
-                Vitals = Living->ReadBodyVitals(Entity, Row, Now);
-                Views->SetVitality(Entity, Vitals.HealthFraction);
-            }
-            if (View->Frame.IsStationary()) continue;
-            const auto Condition = Body ? MythicEncounter::ReadCondition(*Body, Living, Rules.CapabilityExponent, Tuning)
-                                        : MythicEncounter::MakeCondition(Vitals, Rules.CapabilityExponent, Tuning);
-            if (Condition.Readiness <= 0.f) continue;
+            const auto Condition = ReadReadiness(*Living, Entity, Conditions[i], Ids[i].GetEntityId(), Fight, Now, Tuning, Views);
+            if (View->Frame.IsStationary() || Condition.Readiness <= 0.f) continue;
             const auto& Pose = Transforms[i].GetTransform();
             const auto Center = Pose.GetLocation() + FVector::UpVector * Shapes[i].CenterHeightOffset;
             int32 Nearest = INDEX_NONE;
@@ -390,39 +551,14 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 Velocity[i].Value, Condition.Strength, Viewer, Shapes[i].Radius, Condition.Readiness,
                 Ids[i].GetFaction(), Fight.Opponent, Pack});
             auto& Scan = Targets.Observers[Fight.SightIndex];
-            if (Now < Fight.RememberUntil) {
-                Scan.Focus = Fight.Focus;
-                Scan.bOrdered = Fight.bOrdered;
-            }
-            Scan.bCanAttack = Fight.Reach > 0.f;
-            Scan.bHostile = Fight.bHostile;
-            Scan.Awareness = Fight.Awareness;
-            Scan.Pursuit = Fight.Pursuit;
-            Scan.Temperament = Fight.Temperament;
-            Scan.Anchor = Routes[i].Anchor;
-            Scan.PreviousMode = Fight.Reaction;
-            if (!Kinds.IsEmpty()) {
-                Scan.Aggression = FMath::Clamp(Kinds[i].CurrentAggression, 0.f, 1.f);
-                Scan.Pressure = Kinds[i].EcologicalPressure;
-                Scan.bTerritorial = true;
-            }
-            if (!Scan.bOrdered && Scan.bCanAttack && Relations.Hunts(Targets.Rows[Fight.SightIndex].Kind)) {
-                float Thirst = 0.f;
-                Living->ReadNpcNeeds(Entity, Ids[i].GetEntityId(), Scan.Hunger, Thirst);
-            }
+            ReadIntent(Scan, Targets.Rows[Fight.SightIndex], Fight, Routes[i], Kinds.IsEmpty() ? nullptr : &Kinds[i], *Living, Now);
         }
     });
     const auto& Decisions = UMythicDecisionSettings::Get();
     const int32 Batch = FMath::Max(1, Decisions.Utility.MinParallelDecisions);
     Targets.CaptureRelations(Living->GetFactionDatabase());
     ParallelFor(TEXT("MythicNpcSupport"), Targets.Rows.Num(), Batch, [&](int32 Index) {
-        auto& Self = Targets.Rows[Index];
-        if (!Self.Pack && !Self.Faction.IsValid()) return;
-        Targets.Visit(Self.Position, Rules.PackSupportRadius, [&](int32, const FOpponent& Other, double) {
-            if (Self.Handle.Id != Other.Handle.Id && SameGroup(Self, Other) && Other.Readiness >= Rules.ReadyAllyReadiness) {
-                Self.Support += Other.Strength * (Other.Pursuing.IsValid() ? Rules.EngagedSupportWeight : Rules.NearbySupportWeight);
-            }
-        });
+        GatherSupport(Targets.Rows[Index], Targets, Rules);
     });
     const FMythicCombatSight Sight(World);
     ParallelFor(TEXT("MythicNpcScoring"), Targets.Rows.Num(), Batch, [&](int32 Index) {

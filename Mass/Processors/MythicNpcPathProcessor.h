@@ -7,6 +7,7 @@
 #include "MythicNpcPathProcessor.generated.h"
 
 class UMythicTerritoryGrid;
+class UMythicLivingWorldSubsystem;
 class UNavigationSystemV1;
 class FMythicMassViewers;
 struct FMythicNpcAgentFragment;
@@ -30,7 +31,7 @@ private:
     virtual void Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) override;
     void Gather(FMassExecutionContext& Context);
     void Admit(FMassEntityManager& Manager, FMassExecutionContext& Context, UNavigationSystemV1& Nav,
-        const UMythicTerritoryGrid& Grid, const FMythicMassViewers& Viewers);
+        const UMythicTerritoryGrid& Grid, const FMythicMassViewers& Viewers, const UMythicLivingWorldSubsystem& Population);
     void StartRoutes(FMassEntityManager& Manager, UNavigationSystemV1& Nav, const FMythicMassViewers& Viewers,
         double Now, double KeepRadius, TArray<FMassEntityHandle>& Release);
     void RequestPath(UNavigationSystemV1& Nav, const FNavAgentProperties& Props, FMassEntityHandle Entity,

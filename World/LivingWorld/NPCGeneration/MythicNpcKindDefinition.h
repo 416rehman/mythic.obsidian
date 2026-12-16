@@ -180,6 +180,7 @@ struct MYTHIC_API FMythicNpcBody {
     UPROPERTY(EditDefaultsOnly, Category = "Death")
     FLootTableOverride Loot;
 
+    float AwarenessRange() const;
     void SetDimensions(FMythicPlacementParams& Params) const;
     float StrikeDuration() const;
     bool IsValid(bool bModular) const;

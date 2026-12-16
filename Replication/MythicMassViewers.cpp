@@ -77,7 +77,10 @@ void FMythicMassViewers::Capture(const UWorld &World, const UMythicPlayerRegistr
                 Row.Instance = Component->GetPresentationInstance();
                 Row.Entity = Players.FindPlayerEntity(Row.Instance);
             }
-            Row.bLoading = !Row.bLocal && !Controller->HasClientLoadedCurrentWorld();
+            // A streamed world can be ready before the owner agrees on a walkable floor.
+            FVector Pending;
+            Row.bLoading = (!Row.bLocal && !Controller->HasClientLoadedCurrentWorld())
+                || (Player && Player->GetPendingSpawnGroundingAnchor(Pending));
         }
 
         const bool bCameraReady = Camera && Camera->GetCameraCacheTime() > 0.f

@@ -683,8 +683,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             if (!Viewer.bTracksBody) continue;
             auto* PC = Viewer.Controller.Get();
             const auto* Player = Cast<AMythicCharacter>(Viewer.Pawn.Get());
-            FVector Pending;
-            if (!Player || !PC || Viewer.bLoading || Player->GetPendingSpawnGroundingAnchor(Pending)) return false;
+            if (!Player || !PC || Viewer.bLoading) return false;
             Players.Add(PC);
             Diameter = FMath::Max(Diameter, 2. * Player->GetCapsuleComponent()->GetScaledCapsuleRadius());
         }

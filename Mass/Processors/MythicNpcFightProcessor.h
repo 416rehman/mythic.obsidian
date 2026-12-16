@@ -5,6 +5,22 @@
 #include "MassProcessor.h"
 #include "MythicNpcFightProcessor.generated.h"
 
+class AMythicPlayerState;
+class APawn;
+
+class MYTHIC_API FMythicNpcArrivalQuery {
+public:
+    FMythicNpcArrivalQuery(const AMythicPlayerState& Player, TConstArrayView<APawn*> Allies,
+        const FVector& Origin, double Extent);
+    ~FMythicNpcArrivalQuery();
+
+    bool IsConcealed(const FVector& Center, double& Proximity) const;
+
+private:
+    struct FSurvey;
+    TUniquePtr<FSurvey> Survey;
+};
+
 UCLASS()
 class MYTHIC_API UMythicNpcFightProcessor final : public UMassProcessor {
     GENERATED_BODY()

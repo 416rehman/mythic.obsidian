@@ -25,6 +25,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/MythicNpcAgent.h"
+#include "Mass/Processors/MythicNpcFightProcessor.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
@@ -35,6 +36,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicIdentitySettings.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
@@ -261,6 +263,22 @@ bool FMythicEntityLifeKeyedTest::ExerciseLife(FLifeWorld &Scene) {
         TestEqual(TEXT("husk movement odometer records Mass transform displacement"),
                   Victim.Life->GetDistanceSinceStill(), 80.0f, 0.1f);
 
+        auto* Visitor = World->SpawnActor<AMythicPlayerState>();
+        const auto VisitorId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
+        if (!Visitor || !Visitor->AuthoritySetPersistentEntityId(VisitorId)) return false;
+        const auto DirectGuard = [&] {
+            Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Victim.Entity).Remember(VisitorId, Clock->GetWorldTime(), true);
+        };
+        const auto ClearOfThreats = [&] {
+            const auto& Join = UMythicIdentitySettings::Get().PlayerPlacement.Join;
+            const FVector Point = FVector::ForwardVector * Join.Minimum;
+            const FMythicNpcArrivalQuery Threats(*Visitor, {}, Point, Join.Maximum);
+            double Proximity;
+            return Threats.IsConcealed(Point, Proximity);
+        };
+        DirectGuard();
+        TestFalse(TEXT("The active guard blocks a visible arrival"), ClearOfThreats());
+
         // Stagger on a husk.
         const float Poise = CombatSettings->BasePoise;
         Victim.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetPoiseAttribute(), Poise);
@@ -283,6 +301,7 @@ bool FMythicEntityLifeKeyedTest::ExerciseLife(FLifeWorld &Scene) {
         TestTrue(TEXT("Mass condition fragment mirrors downed phase"),
                  Manager.GetFragmentDataChecked<FMythicConditionFragment>(Victim.Entity).Values.Life.IsDowned());
 
+        TestTrue(TEXT("A downed guard no longer blocks arrival"), ClearOfThreats());
         Clock->SetPaused(true);
         const double PausedTime = Clock->GetWorldTime();
         Clock->Restore(PausedTime + CombatSettings->DownedBleedOutSeconds + 2.0, true);
@@ -301,6 +320,9 @@ bool FMythicEntityLifeKeyedTest::ExerciseLife(FLifeWorld &Scene) {
         TestTrue(TEXT("entity life store updates back to Alive"), RevivedStored && RevivedStored->IsAlive());
         TestTrue(TEXT("Mass condition fragment mirrors Alive after revive"),
                  Manager.GetFragmentDataChecked<FMythicConditionFragment>(Victim.Entity).Values.Life.IsAlive());
+
+        DirectGuard();
+        TestFalse(TEXT("Revival restores the guard's ability to intercept"), ClearOfThreats());
 
         // Second down -> Clock bleed-out -> terminal DeathRecord & permanent NPC death.
         int32 DeathsResolved = 0;
@@ -326,6 +348,7 @@ bool FMythicEntityLifeKeyedTest::ExerciseLife(FLifeWorld &Scene) {
         TestTrue(TEXT("entity life store retains Dead phase for husk"), DeadStored && DeadStored->IsDead());
         TestTrue(TEXT("Mass condition fragment mirrors Dead phase"),
                  Manager.GetFragmentDataChecked<FMythicConditionFragment>(Victim.Entity).Values.Life.IsDead());
+        TestTrue(TEXT("A dead guard no longer blocks arrival"), ClearOfThreats());
         TestEqual(TEXT("husk suite ends with zero extra ACharacter actors"), CountWorldCharacters(World), Scene.Characters);
     }
 

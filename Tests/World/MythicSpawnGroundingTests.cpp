@@ -289,6 +289,19 @@ bool FMythicSpawnGroundingTest::RunTest(const FString &) {
     Pawn->SetActorLocation(ClearSite);
     Now += Rules.ArrivalRetrySeconds;
     Clock->OnGroundingDue.Broadcast(Now, Pass.HostBudget);
+    // A dedicated test world has no local owner to acknowledge the floor.
+    const auto ConfirmFloor = [&](AMythicCharacter_Player& Guest) {
+        const auto& GuestOffer = Guest.SpawnGrounding;
+        if (!GuestOffer.bPending || !GuestOffer.bOffered || Guest.IsLocallyControlled()) return;
+        FVector GuestFloor;
+        const EProbe Probe = Guest.ProbeGrounding(GuestOffer.Anchor, GuestFloor);
+        if (TestTrue(TEXT("Guest confirms the offered height independently"),
+            Probe == EProbe::Ready && GuestFloor.Equals(GuestOffer.Anchor, Rules.ArrivalFloorTolerance))) {
+            Guest.ServerReportSpawnGrounding_Implementation(GuestOffer.Revision, Probe);
+        }
+    };
+    ConfirmFloor(*First);
+    ConfirmFloor(*Second);
     Clock->OnGroundingDue.Broadcast(Now + Pass.IntervalSeconds, Pass.HostBudget);
     TestTrue(TEXT("Both guests can walk after independent floor checks"),
         !Clock->OnGroundingDue.IsBound() && First->GetCharacterMovement()->MovementMode == MOVE_Walking
@@ -307,6 +320,7 @@ bool FMythicSpawnGroundingTest::RunTest(const FString &) {
     const int32 DepthSteps = FMath::CeilToInt(Rules.ArrivalSearchDepth / HalfHeight);
     for (int32 PassIndex = 0; PassIndex <= DepthSteps && Late->Arrival; ++PassIndex) {
         Now += Rules.ArrivalRetrySeconds;
+        ConfirmFloor(*Late);
         Clock->OnGroundingDue.Broadcast(Now, Pass.HostBudget);
     }
     TestTrue(TEXT("A late join finds the lower floor beside the occupied center and confirms it independently"),
@@ -335,6 +349,7 @@ bool FMythicSpawnGroundingTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("the first sector batch finds the clear edge without descending blocked columns"),
         Trapped->SpawnGrounding.bOffered && Trapped->GetActorLocation().Y < Site.Y
         && Trapped->GetCharacterMovement()->MovementMode == MOVE_None)) return false;
+    ConfirmFloor(*Trapped);
     Clock->OnGroundingDue.Broadcast(Now + Pass.IntervalSeconds, Pass.HostBudget);
     TestTrue(TEXT("the edge still requires the ordinary independent grounding check"),
         !Trapped->Arrival && Trapped->GetCharacterMovement()->MovementMode == MOVE_Walking);
@@ -374,6 +389,7 @@ bool FMythicSpawnGroundingTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("the escape search offers a clear spot inside ArrivalStreamingRadius without walking"),
         Buried->SpawnGrounding.bOffered && EscapeDist > Radius && EscapeDist <= Rules.ArrivalStreamingRadius
         && Buried->GetCharacterMovement()->MovementMode == MOVE_None)) return false;
+    ConfirmFloor(*Buried);
     Clock->OnGroundingDue.Broadcast(Now + Pass.IntervalSeconds, Pass.HostBudget);
     TestTrue(TEXT("the escaped arrival still requires the ordinary independent grounding check"),
         !Buried->Arrival && Buried->GetCharacterMovement()->MovementMode == MOVE_Walking);

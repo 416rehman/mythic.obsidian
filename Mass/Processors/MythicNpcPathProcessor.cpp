@@ -126,7 +126,7 @@ void UMythicNpcPathProcessor::Gather(FMassExecutionContext& Context) {
 }
 
 void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionContext& Context, UNavigationSystemV1& Nav,
-    const UMythicTerritoryGrid& Grid, const FMythicMassViewers& Viewers) {
+    const UMythicTerritoryGrid& Grid, const FMythicMassViewers& Viewers, const UMythicLivingWorldSubsystem& Population) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcAgentAdmission);
     const auto& Settings = UMythicPopulationSettings::Get();
     const auto& Placement = UMythicIdentitySettings::Get();
@@ -153,6 +153,7 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
         }
         FHitResult Floor;
         if (FindSupport(*Data, Point, Placement.NavProjectionExtent, Settings.Agents.FloorTolerance, WalkableZ, Floor)) {
+            if (!bAtAnchor && !MythicPedFactory::CanIntroduce(Manager, Population, Entity, Record, Floor.ImpactPoint)) continue;
             Sites.Add({Entity, Floor.ImpactPoint, FVector3f(Floor.ImpactNormal), SupportingLandscape(Floor)});
         }
     }
@@ -279,7 +280,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
     if (Nav && Viewers.NumPlayers() && NextCandidate >= Candidates.Num() && UMythicClockSubsystem::TryStepCadence(&World, Clock->AdmissionCadenceId, LastCensus)) {
         Gather(Context);
     }
-    if (Nav && Viewers.NumPlayers() && NextCandidate < Candidates.Num()) Admit(Manager, Context, *Nav, *Grid, Viewers);
+    if (Nav && Viewers.NumPlayers() && NextCandidate < Candidates.Num()) Admit(Manager, Context, *Nav, *Grid, Viewers, *Living);
     ApplyPaths(Manager, Settings, Now);
 
     auto* Registry = Living->GetPersistentNPCRegistry();

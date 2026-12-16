@@ -1,8 +1,6 @@
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
-#include "AI/NPCs/MythicAIController.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicCombatRelationshipLibrary.h"
+#include "Mass/Processors/MythicNpcFightProcessor.h"
 #include "GameFramework/GameModeBase.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerController.h"
@@ -369,11 +367,6 @@ struct FPlayerCandidate {
     bool bPartyCamp;
 };
 
-struct FPlacementThreat {
-    FVector Eye;
-    const AActor* Actor;
-};
-
 bool IsReachable(UWorld& World, const UNavigationSystemV1& Nav, const FNavLocation& From, const FNavLocation& To) {
     if (From.NodeRef == To.NodeRef) return true;
     const ANavigationData* Data = Nav.GetDefaultNavDataInstance();
@@ -413,22 +406,6 @@ void CollectAllies(APlayerController& Player, TArray<APawn*>& Allies) {
         auto* Pawn = Controller->GetPawn().Get();
         const auto* Life = UMythicLifeComponent::FindHealthComponent(Pawn);
         if (Life && Life->IsInitialized() && !Life->IsDead() && !Life->IsDowned()) Allies.Add(Pawn);
-    }
-}
-
-void CollectThreats(const UMythicLivingWorldSubsystem& Living, const APlayerController& Player,
-                    TConstArrayView<APawn*> Allies, const FVector& Origin, double Radius, TArray<FPlacementThreat>& Threats) {
-    const AActor* Subject = Player.GetPawn() ? static_cast<const AActor*>(Player.GetPawn().Get()) : Player.PlayerState.Get();
-    for (const auto& Entry : Living.GetEmbodiedActors()) {
-        const auto* NPC = Entry.Value.Get();
-        if (!NPC || NPC->IsHidden() || FVector::DistSquaredXY(Origin, NPC->GetActorLocation()) > FMath::Square(Radius)) continue;
-        const auto* AI = Cast<AMythicAIController>(NPC->GetController());
-        const auto* Target = AI ? AI->GetCurrentHostileTarget() : nullptr;
-        if (!Target) Target = NPC->GetEngagedTarget();
-        if ((Target && (Target == Subject || Allies.Contains(Target)))
-            || (Subject && UMythicCombatRelationshipLibrary::IsHostileTarget(NPC, Subject))) {
-            Threats.Add({NPC->GetPawnViewLocation(), NPC});
-        }
     }
 }
 
@@ -503,10 +480,8 @@ bool FindPlayerSite(APlayerController& Player, const UClass* PawnClass, TOptiona
     if (Roads) {
         for (const auto Name : Policy.RouteTags) Routes.AnyTags.Add(Roads->GetTagByName(Name));
     }
-    const double ThreatRadiusSq = FMath::Square(double(Policy.ThreatRadius));
-    TArray<FPlacementThreat> Threats;
+    const FMythicNpcArrivalQuery Threats(*State, Allies, Site.Origin, Band.Maximum);
     TArray<FVector> Camps;
-    if (Living) CollectThreats(*Living, Player, Allies, Site.Origin, Band.Maximum + Policy.ThreatRadius, Threats);
     CollectCamps(*World, *State, Allies, Site, Camps);
     const auto& Viewers = FMythicMassViewers::Read(*World);
     TArray<FPlayerCandidate, TInlineAllocator<32>> Candidates;
@@ -530,14 +505,9 @@ bool FindPlayerSite(APlayerController& Player, const UClass* PawnClass, TOptiona
             if (Seen == EObservation::Clearance || (!Death && Seen == EObservation::Visible)) return;
         }
 
-        double NearestThreatSq = ThreatRadiusSq;
-        for (const auto& Threat : Threats) {
-            const double DistSq = FVector::DistSquared(Threat.Eye, Center);
-            if (DistSq > ThreatRadiusSq) continue;
-            if (!IsOccluded(*World, Threat.Eye, Center, Threat.Actor, Player.GetPawn())) return;
-            NearestThreatSq = FMath::Min(NearestThreatSq, DistSq);
-        }
-        double Score = -Policy.Awareness * (1. - NearestThreatSq / ThreatRadiusSq);
+        double Proximity;
+        if (!Threats.IsConcealed(Center, Proximity)) return;
+        double Score = -Policy.Awareness * Proximity;
         if (Grid) Score -= static_cast<int32>(Grid->GetCellDangerTier(Cell)) * Policy.Danger;
         if (bHostile) Score -= Policy.HostileLand;
         if (Town && !bHostile) Score += Policy.Refuge;

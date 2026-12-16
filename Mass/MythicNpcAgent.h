@@ -142,6 +142,8 @@ namespace MythicPedFactory {
     };
 
     bool SupportsAgents(const FMassEntityTemplate& Definition);
+    bool CanIntroduce(const FMassEntityManager& Manager, const UMythicLivingWorldSubsystem& Living,
+        FMassEntityHandle Entity, const FMythicIdentityFragment& Identity, const FVector& Feet);
     void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, TConstArrayView<FAgentSite> Sites);
     void ReleaseAgents(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandle> Entities);
 }

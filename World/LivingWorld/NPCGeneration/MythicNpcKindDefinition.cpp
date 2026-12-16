@@ -7,6 +7,7 @@
 #include "GameplayEffect.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "World/Death/MythicCorpse.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -14,6 +15,10 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 const FPrimaryAssetType UMythicNpcKindDefinition::PrimaryAssetType(TEXT("MythicNpcKind"));
+
+float FMythicNpcBody::AwarenessRange() const {
+    return FMath::Max(Sight, MythicEncounter::GetTuning().Utility.MinimumAwarenessRange);
+}
 
 void FMythicNpcBody::SetDimensions(FMythicPlacementParams& Params) const {
     Params.CapsuleRadius = Radius * Scale;

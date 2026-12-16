@@ -10,6 +10,7 @@
 #include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "MassEntitySubsystem.h"
@@ -20,6 +21,7 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicIdentitySettings.h"
 #include <limits>
+#include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -29,6 +31,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/ScopeExit.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Mass/Processors/ActorSpawnProcessor.h"
@@ -126,11 +129,42 @@ bool FCheckMassViewers::Update() {
             [](const APlayerController&) { return true; }));
     for (const auto* Controller : Viewers) {
         const auto* Row = Projection.Find(*Controller);
-        Test->TestTrue(TEXT("Body searches and local effects include every viewer"),
-            Projection.NearestPawn(Row->Location, 0.) == Controller->GetPawn() && Projection.LocalEyeDistanceSquared(Row->Eye) == 0.);
+        Test->TestTrue(TEXT("Body searches include every viewer"), Projection.NearestPawn(Row->Location, 0.) == Controller->GetPawn());
+        double NearestEye = TNumericLimits<double>::Max();
+        for (const auto* Other : Viewers) {
+            if (Other->IsLocalController()) NearestEye = FMath::Min(NearestEye, FVector::DistSquared(Row->Eye, Projection.Find(*Other)->Eye));
+        }
+        Test->TestEqual(TEXT("Only local eyes can see client effects"), Projection.LocalEyeDistanceSquared(Row->Eye), NearestEye);
     }
     Test->TestNull(TEXT("A close horizontal projection cannot reach another floor"),
         Projection.NearestPawn(Viewers[0]->GetPawn()->GetActorLocation() + FVector::UpVector * CapsuleHalfHeight, CapsuleRadius));
+    auto& Living = *World->GetSubsystemChecked<UMythicLivingWorldSubsystem>();
+    auto& Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const auto* Grid = Living.GetTerritoryGrid();
+    FMythicPedSpawnRequest Request;
+    Request.Purpose = EMythicPedPurpose::Ecology;
+    Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Wolf"));
+    Request.Cell = Grid->WorldToCell(Site);
+    FMythicCreaturePedData Hunter;
+    if (!Test->TestTrue(TEXT("An ambient hunter has an identity"), MythicPedFactory::PrepareSpawn(Living, Request, Hunter))) return true;
+    const auto Hunters = MythicPedFactory::CreateCreatureEntities(Manager, {Hunter});
+    if (!Test->TestEqual(TEXT("One waiting hunter"), Hunters.Num(), 1)) return true;
+    const auto Entity = Hunters[0];
+    const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
+    const auto* Kind = Living.FindKind(Identity.GetKindTag());
+    if (!Test->TestNotNull(TEXT("The body supplies its detection distance"), Kind)) return true;
+    const double Patrol = Policy.Agents.RoamCells * Grid->GetCellSize();
+    const double Notice = Kind->Body.AwarenessRange();
+    const auto Accepts = [&](double Range) {
+        const auto Feet = Viewers[0]->GetPawn()->GetActorLocation() + FVector::ForwardVector * Range;
+        return MythicPedFactory::CanIntroduce(Manager, Living, Entity, Identity, Feet);
+    };
+    Test->TestFalse(TEXT("A hunter cannot appear within its detection range behind a player"), Accepts(-Notice));
+    Test->TestFalse(TEXT("One ordinary patrol cannot bring the new hunter into immediate sight"), Accepts(-Notice - Patrol));
+    Test->TestFalse(TEXT("A far site in a player's view is still unavailable"), Accepts(Notice + Patrol + Grid->GetCellSize()));
+    Test->TestTrue(TEXT("The same identity can enter from an unseen approach"), Accepts(-Notice - Patrol - Grid->GetCellSize()));
+    Test->TestFalse(TEXT("Checking a waiting record leaves it inactive"), Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity));
+
     Test->TestTrue(TEXT("all consumers borrow the same frame of stock viewers"), Captures > 0
         && FMythicMassViewers::Read(*World).CaptureCount() == Captures);
     return true;
@@ -167,6 +201,61 @@ bool FViewerWorld::Start(FAutomationTestBase& Test, int32 Count, double Separati
         PC->SetControlRotation(FRotator::ZeroRotator);
         Viewers[Index] = PC;
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArrivalSightTest, "Mythic.World.PlayerArrival.MassSight",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicArrivalSightTest::RunTest(const FString&) {
+    FViewerWorld Fixture;
+    const auto& Policy = UMythicIdentitySettings::Get().PlayerPlacement;
+    if (!Fixture.Start(*this, 2, Policy.Join.Maximum)) return false;
+    auto* World = Fixture.Game->GetWorld();
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    auto* Player = Fixture.Viewers[0]->GetPlayerState<AMythicPlayerState>();
+    auto* Ally = Fixture.Viewers[1]->GetPawn().Get();
+    FMythicPedSpawnRequest Request;
+    Request.Role = MythicTestIdentity::GuardRole();
+    Request.Location = FVector::ForwardVector * Policy.Join.Maximum;
+    Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
+    MythicPedFactory::FRoleBatch Roles;
+    FMythicHumanoidPedData Guard;
+    if (!MythicPedFactory::Resolve(*Living, Request, Roles)
+        || !MythicPedFactory::PrepareSpawn(*Living, Request, Roles, Guard)) return false;
+    const auto Rows = MythicPedFactory::CreateHumanoidEntities(Manager, MakeArrayView(&Guard, 1));
+    if (!TestEqual(TEXT("One active guard"), Rows.Num(), 1)) return false;
+    const auto Entity = Rows[0];
+    MythicPedFactory::ActivateAgents(Manager, *Living, {{Entity, Request.Location}});
+    const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
+    auto& Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity);
+    if (!TestTrue(TEXT("The guard can engage without a lease"), Fight.Reach > 0.f && !Living->FindHusk(Entity))) return false;
+    const auto Eye = Request.Location + FVector::UpVector * Shape.CenterHeightOffset;
+    const auto Center = Eye + FVector::ForwardVector * Policy.Join.Minimum;
+    double Proximity = 0.;
+    const auto IsSafe = [&](TConstArrayView<APawn*> Party) {
+        const FMythicNpcArrivalQuery Sight(*Player, Party, Center, Policy.Join.Maximum);
+        return Sight.IsConcealed(Center, Proximity);
+    };
+    TestTrue(TEXT("A neutral guard allows the arrival"), IsSafe({}));
+    const double Now = UMythicClockSubsystem::Now(*World);
+    Fight.Remember(Ally->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId(), Now, true);
+    TestTrue(TEXT("An order aimed elsewhere is not a threat to a solo visitor"), IsSafe({}));
+    TestFalse(TEXT("The same order against a party member blocks the join"), IsSafe({Ally}));
+    Fight.Remember(Player->GetPersistentEntityId(), Now, true);
+    TestFalse(TEXT("An order against the returning player blocks the rise"), IsSafe({}));
+    auto* Wall = World->SpawnActor<AActor>();
+    auto* Barrier = NewObject<UBoxComponent>(Wall);
+    Wall->SetRootComponent(Barrier);
+    Barrier->SetBoxExtent(FVector(Shape.Radius));
+    Barrier->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+    Barrier->RegisterComponent();
+    Wall->SetActorLocation((Center + Eye) * .5);
+    TestTrue(TEXT("Solid cover allows the site but nearby danger still lowers its score"), IsSafe({}) && Proximity > 0.);
+    Wall->Destroy();
+    TestFalse(TEXT("Removing cover exposes the same site on retry"), IsSafe({}));
+    TestFalse(TEXT("Scouting neither borrows nor requests a host"), Living->FindHusk(Entity) || Living->HasHuskDemand(Entity));
     return true;
 }
 
