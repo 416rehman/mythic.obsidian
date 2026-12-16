@@ -258,7 +258,18 @@ void FMythicRideProbe::Observe(UWorld& World, double Duration, double Now) {
         return;
     }
     if (!Seat) {
-        if (bDriver && Rides < 2) Approach(PC, World, Duration, Now);
+        if (!bDriver) return;
+        if (Rides < 2) {
+            Approach(PC, World, Duration, Now);
+        } else if (!bCheckedView && Now >= PhaseStart + Duration * .5) {
+            bCheckedView = true;
+            const auto* Walker = PC.GetPawn<AMythicCharacter_Player>();
+            const auto* Camera = Walker ? Walker->FindComponentByClass<UCameraComponent>() : nullptr;
+            const bool bRestored = Walker && PC.GetViewTarget() == Walker && Camera && Camera->IsActive() && PC.PlayerCameraManager
+                && FVector::DistSquared(PC.PlayerCameraManager->GetCameraLocation(), Walker->GetActorLocation())
+                    >= FMath::Square(Walker->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+            UE_LOG(Myth, Display, TEXT("MythicRideQA camera_restored=%d"), bRestored);
+        }
         return;
     }
     if (!bOccupied) {

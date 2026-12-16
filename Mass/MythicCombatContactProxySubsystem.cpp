@@ -57,7 +57,6 @@ void UMythicCombatContactProxySubsystem::Deinitialize() {
     CachedPresentationRegistry = nullptr;
     CachedMeshExtent = FVector::ZeroVector;
     CachedMeshPath.Reset();
-    CachedCollisionProfile = NAME_None;
     // World teardown already owns its actors and may have removed the world context.
     if (IsValid(ProxyActor) && !GetWorld()->bIsTearingDown) ProxyActor->Destroy();
     ProxyISM = nullptr;
@@ -187,25 +186,12 @@ bool UMythicCombatContactProxySubsystem::PrepareProxyActor(const FMythicContactP
         ProxyISM->SetCastShadow(false);
         ProxyISM->SetHiddenInGame(true);
         ProxyISM->SetVisibility(false);
-        ProxyISM->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-        CachedCollisionProfile = Settings.CollisionProfileName.IsNone()
-            ? UCollisionProfile::Pawn_ProfileName
-            : Settings.CollisionProfileName;
-        ProxyISM->SetCollisionProfileName(CachedCollisionProfile);
+        ProxyISM->SetCollisionProfileName(UCollisionProfile::Pawn_ProfileName);
         ProxyISM->RegisterComponent();
         if (const auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>()) {
             for (const auto& Pair : Living->GetEmbodiedActors()) {
                 if (auto* Body = Pair.Value.Get()) BindNpcMovement(*Body);
             }
-        }
-    }
-    else if (ProxyISM) {
-        const FName TargetProfile = Settings.CollisionProfileName.IsNone()
-            ? UCollisionProfile::Pawn_ProfileName
-            : Settings.CollisionProfileName;
-        if (CachedCollisionProfile != TargetProfile) {
-            CachedCollisionProfile = TargetProfile;
-            ProxyISM->SetCollisionProfileName(TargetProfile);
         }
     }
 

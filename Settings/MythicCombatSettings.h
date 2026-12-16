@@ -78,10 +78,6 @@ struct MYTHIC_API FMythicContactProxySettings {
     /** Static mesh used to back pooled Mass contact proxy instances. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy")
     TSoftObjectPtr<UStaticMesh> ProxyMesh;
-
-    /** Collision profile applied to the pooled contact proxy component. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy")
-    FName CollisionProfileName;
 };
 
 /**

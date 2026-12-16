@@ -114,5 +114,4 @@ private:
     TMap<FMassEntityHandle, FProxySlot> ActiveSlots;
     FVector CachedMeshExtent = FVector::ZeroVector;
     FSoftObjectPath CachedMeshPath;
-    FName CachedCollisionProfile;
 };

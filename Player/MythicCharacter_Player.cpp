@@ -79,21 +79,6 @@ void AMythicCharacter_Player::ActivatePlayerCamera(APlayerController* PC, UInput
         }
         Camera->Deactivate();
     }
-    // The camera sweep skips only the possessed pawn. It can still hit the rider and carried gear.
-    if (PC->GetPawn() != this) {
-        TInlineComponentArray<UPrimitiveComponent*> Parts(this);
-        for (auto* Part : Parts) {
-            if (Part->IsQueryCollisionEnabled() && Part->GetCollisionResponseToChannel(ECC_Camera) == ECR_Block) {
-                RiderCameraBlockers.Add(Part);
-                Part->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
-            }
-        }
-    } else {
-        for (const auto& Weak : RiderCameraBlockers) {
-            if (auto* Part = Weak.Get()) Part->SetCollisionResponseToChannel(ECC_Camera, ECR_Block);
-        }
-        RiderCameraBlockers.Reset();
-    }
     Camera->ActivateCameraForPlayerController(PC, false);
     // Reactivation reuses the output that Deactivate switched off. CalcCamera only sees active cameras.
     if (auto* Output = Camera->GetOutputCameraComponent()) Output->Activate();

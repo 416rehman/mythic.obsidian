@@ -21,7 +21,6 @@ class AMythicCharacter_Player : public AMythicCharacter,
     GENERATED_BODY()
 
     TWeakObjectPtr<UGameplayCameraComponent> PlayerCamera;
-    TArray<TWeakObjectPtr<UPrimitiveComponent>> RiderCameraBlockers;
     TWeakObjectPtr<UInputComponent> CameraInput;
 
     UPROPERTY(Replicated)

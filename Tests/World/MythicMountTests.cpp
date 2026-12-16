@@ -51,6 +51,16 @@ bool FMythicMountTest::RunTest(const FString&) {
     auto* Rider = InitializeAbilityTestAvatar<AMythicPlayerController>(Player, World->GetAuthGameMode()->DefaultPawnClass.Get());
     auto* PC = Rider ? Rider->GetController<AMythicPlayerController>() : nullptr;
     if (!TestTrue(TEXT("The player can approach an animal"), PC && Domestic && Views)) return false;
+    const auto* Human = MythicPedFactory::GetKinds().RoleKind;
+    const auto* Capsule = Rider->GetCapsuleComponent();
+    TestTrue(TEXT("The player can make physical contact at the authored human width"),
+        Human && FMath::IsNearlyEqual(Capsule->GetUnscaledCapsuleRadius(), Human->Body.Radius)
+        && Capsule->GetCollisionObjectType() == ECC_Pawn && Capsule->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Block);
+    Rider->ForEachComponent<UPrimitiveComponent>(true, [this](const UPrimitiveComponent* Part) {
+        if (Part->IsQueryCollisionEnabled()) {
+            TestTrue(Part->GetName() + TEXT(" leaves the camera free"), Part->GetCollisionResponseToChannel(ECC_Camera) != ECR_Block);
+        }
+    });
     const auto Keeper = Player->GetPersistentEntityId();
     const auto Stranger = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
     int32 Tested = 0;
@@ -68,7 +78,6 @@ bool FMythicMountTest::RunTest(const FString&) {
         if (!TestNotNull(TEXT("Full Mass contact published"), View)) return false;
         const auto Subject = View->Frame.Instance;
         const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Animal);
-        const auto* Capsule = Rider->GetCapsuleComponent();
         const FMythicEntityPresentationView Projection(World, Subject);
         const FVector Center = Shape.CenterAt(Manager.GetFragmentDataChecked<FTransformFragment>(Animal).GetTransform().GetLocation());
         TestTrue(TEXT("Aim uses the same contact as combat, below the nameplate"),
@@ -102,6 +111,9 @@ bool FMythicMountTest::RunTest(const FString&) {
         if (!TestTrue(TEXT("Use the authored seat through the live action provider"), Mount())) return false;
         auto* Seat = PC->GetPawn<AMythicRiddenPawn>();
         if (!TestNotNull(TEXT("Rider drives the predicted pawn"), Seat)) return false;
+        TestTrue(TEXT("The seat blocks movement while either pawn can hold the camera"),
+            Seat->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Camera) == ECR_Ignore
+            && Seat->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Block);
         TestTrue(TEXT("The rider remains the player avatar"), ASC->GetAvatarActor() == Rider
             && ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted) && Rider->GetActorScale3D().Equals(FVector::OneVector));
         TestTrue(TEXT("Only the driver changes"), Views->Resolve(Subject) == Animal && Domestic->SelectedMount(Keeper) == Id
