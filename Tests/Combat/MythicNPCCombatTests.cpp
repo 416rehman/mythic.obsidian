@@ -228,7 +228,10 @@ struct FMythicPoolTestWorld {
 
     bool Open(FAutomationTestBase &Test) {
         Tier = LoadPawn(BossPawn);
-        if (!Test.TestTrue(TEXT("the shipped tier has a permanent attack"), Tier && Tier->GetAttackAbility())) return false;
+        return Test.TestTrue(TEXT("the shipped tier has a permanent attack"), Tier && Tier->GetAttackAbility()) && OpenAgents(Test);
+    }
+
+    bool OpenAgents(FAutomationTestBase &Test) {
         Game->InitializeStandalone();
         World = Game->GetWorld();
         if (!World || !World->SetGameMode(FURL())) return false;
@@ -267,6 +270,18 @@ struct FMythicPoolTestWorld {
         Inputs.EntityId = Existing.IsValid() ? Existing
             : Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(Inputs.NameSeed, Provenance);
         return Entity;
+    }
+
+    AMythicNpcHusk *Host(FMassEntityHandle Entity, EMythicHuskDemand Demand) {
+        if (!Manager->DoesEntityHaveElement<FTransformFragment>(Entity)) {
+            Manager->AddFragmentToEntity(Entity, FTransformFragment::StaticStruct());
+        }
+        const auto Id = Read(Entity).Subject;
+        if (Demand == EMythicHuskDemand::Hit) return Living->ClaimHit(Entity, Id);
+        const double Now = UMythicClockSubsystem::Now(*World);
+        if (!Living->RequestHusk(Entity, Id, Demand, {}, 0., Now)) return nullptr;
+        Living->ServiceHusks(*Manager, Now);
+        return Living->FindHusk(Entity);
     }
 
     AMythicNPCCharacter *Acquire(FMassEntityHandle Entity) {
@@ -1507,9 +1522,15 @@ bool FMythicStatusSourcePoolTest::RunTest(const FString &) {
 }
 
 namespace {
-bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReload, bool bBleed = false) {
+enum class EDeadlineCase { Visible, Bleed, Offscreen, Reload, Pinned };
+
+bool CheckStatusDeadline(FAutomationTestBase &Test, EDeadlineCase Scenario) {
+    const bool bReload = Scenario == EDeadlineCase::Reload;
+    const bool bFillPool = Scenario == EDeadlineCase::Pinned;
+    const bool bOffscreen = Scenario == EDeadlineCase::Offscreen || bReload || bFillPool;
+    const bool bBleed = Scenario == EDeadlineCase::Bleed;
     FMythicPoolTestWorld Fixture;
-    if (!Fixture.Open(Test)) return false;
+    if (!Fixture.OpenAgents(Test)) return false;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     const auto &Meter = bBleed ? UMythicAttributeSet_Defense::GetBleedBuildupAttribute()
@@ -1520,11 +1541,11 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
     const auto Provenance = EMythicEntityIdentityProvenance::AuthoredNPC;
     auto Guard = Fixture.Create(MythicTestIdentity::GuardRole(), Provenance);
     auto Rival = Fixture.Create(MythicTestIdentity::BanditRole(), Provenance);
-    auto *Target = Fixture.Acquire(Guard);
-    auto *Source = Fixture.Acquire(Rival);
+    auto *Source = Fixture.Host(Rival, EMythicHuskDemand::Hit);
+    auto *Target = Fixture.Host(Guard, EMythicHuskDemand::Effect);
+    if (!Source || !Target) return false;
     auto *Living = Fixture.Living;
-    if (!Living->ActivateEmbodiedActor(Guard, Target) || !Living->ActivateEmbodiedActor(Rival, Source)) return false;
-    auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Target->GetAbilitySystemComponent());
+    auto *ASC = &Target->Abilities();
     FMythicCondition Wound;
     if (!Wound.Capture(*ASC) || !Registry->ApplyStatusEffect(ASC, Status, Source, Source)) return false;
     const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Status->GrantedStateTag.GetSingleTagContainer());
@@ -1538,7 +1559,10 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
     Clock->Restore(Wound.WrittenAt + Period - Tail, true);
     Wound.WrittenAt = Clock->GetWorldTime();
     Wound.Health.Value = Damage / 2.f;
-    if (!Wound.Restore(*ASC) || !Living->ReleaseEmbodiedActor(Guard, Target)) return false;
+    if (!Wound.Restore(*ASC)) return false;
+    Living->CancelHuskRequest(Guard);
+    Living->ServiceHusks(*Fixture.Manager, Clock->GetWorldTime());
+    if (!Test.TestNull(TEXT("Mass now owns the wound"), Living->FindHusk(Guard))) return false;
     const auto Saved = Fixture.Read(Guard);
     const auto Deadline = Saved.LethalDeadline();
     if (!Test.TestTrue(TEXT("the pending pulse has one exact lethal deadline"), Deadline.IsSet()
@@ -1546,9 +1570,9 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
     const FMythicStatusProjection Projected(Saved, Period);
     if (!Test.TestTrue(TEXT("the solver stops before the credited source's pulse"),
             Saved.Statuses.IsValidIndex(Projected.LethalGroup) && Projected.Health > 0.f && Projected.Health <= Damage
-            && Saved.Statuses[Projected.LethalGroup].Source == Source->GetNPCDataRef().EntityId)) return false;
+            && Saved.Statuses[Projected.LethalGroup].Source == Source->GetEntityId())) return false;
 
-    const auto SourceId = Source->GetNPCDataRef().EntityId;
+    const auto SourceId = Source->GetEntityId();
     Test.TestEqual(TEXT("one pending lethal threshold after release"), Living->GetConditionDeadlineCount(), 1);
     if (bReload) {
         TArray<uint8> Bytes;
@@ -1562,8 +1586,8 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
         Test.TestEqual(TEXT("restore replaces the old timer"), Living->GetConditionDeadlineCount(), 1);
         Guard = Fixture.Create(MythicTestIdentity::GuardRole(), Provenance, Saved.Subject);
         Rival = Fixture.Create(MythicTestIdentity::BanditRole(), Provenance, SourceId);
-        Source = Fixture.Acquire(Rival);
-        if (!Living->ActivateEmbodiedActor(Rival, Source)) return false;
+        Source = Fixture.Host(Rival, EMythicHuskDemand::Hit);
+        if (!Source) return false;
         const auto Rebound = Fixture.Read(Guard);
         if (!Test.TestTrue(TEXT("the new Mass handle owns the wound, needs, attribution and phase"),
                 Rebound.Subject == Saved.Subject && Rebound.Health.Value == Saved.Health.Value
@@ -1572,12 +1596,23 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
                 && Rebound.Statuses.Num() == Saved.Statuses.Num() && Rebound.LethalDeadline() == Deadline
                 && Rebound.Statuses[Projected.LethalGroup].Source == SourceId)) return false;
     }
-    Clock->Restore(Deadline.GetValue() + Period, true);
-    AMythicNPCCharacter *Restored = nullptr;
+    TArray<FMassEntityHandle> Pinned;
+    if (bFillPool) {
+        const int32 Slots = UMythicPopulationSettings::Get().EmbodimentPool.HuskLimit(Fixture.World->GetNetMode());
+        if (!Test.TestEqual(TEXT("The source holds the first hit lease"), Living->NumActiveHusks(), 1)) return false;
+        for (int32 Index = 1; Index < Slots; ++Index) {
+            const auto Entity = Fixture.Create(MythicTestIdentity::GuardRole());
+            if (!Fixture.Host(Entity, EMythicHuskDemand::Hit)) return false;
+            Pinned.Add(Entity);
+        }
+        if (!Test.TestEqual(TEXT("All slots pinned before the lethal deadline"), Living->NumActiveHusks(), Slots)) return false;
+    }
+    Clock->Restore(Deadline.GetValue() + (bFillPool ? 0. : Period), true);
+    AMythicNpcHusk *Restored = nullptr;
     if (!bOffscreen) {
-        Restored = Fixture.Acquire(Guard);
-        if (!Living->ActivateEmbodiedActor(Guard, Restored)) return false;
-        ASC = CastChecked<UMythicAbilitySystemComponent>(Restored->GetAbilitySystemComponent());
+        Restored = Fixture.Host(Guard, EMythicHuskDemand::Hit);
+        if (!Restored) return false;
+        ASC = &Restored->Abilities();
         Test.TestEqual(TEXT("applying the restore GE does not kill"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(),
                        Projected.Health, UE_KINDA_SMALL_NUMBER);
         Test.TestEqual(TEXT("the live ASC replaced the Mass deadline"), Living->GetConditionDeadlineCount(), 0);
@@ -1603,7 +1638,7 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
     ON_SCOPE_EXIT {
         if (VictimLife.IsValid() && DeathListener.IsValid()) VictimLife->OnDeathResolved.Remove(DeathListener);
     };
-    auto *Attacker = Source->GetAbilitySystemComponent();
+    auto *Attacker = &Source->Abilities();
     int32 Count = 0;
     const auto Event = Attacker->OnPeriodicGameplayEffectExecuteDelegateOnTarget.AddLambda(
         [&](UAbilitySystemComponent *OtherASC, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
@@ -1616,13 +1651,26 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
                     && Victim->IsHidden() && !Victim->GetIsReplicated() && !Victim->GetActorEnableCollision()
                     && !Victim->PrimaryActorTick.bCanEverTick && !Living->FindEmbodiedActor(Guard));
             } else {
-                Test.TestTrue(TEXT("the visible body owns the pulse"), OtherASC == ASC);
+                Test.TestTrue(TEXT("the existing lease owns the pulse"), OtherASC == ASC);
             }
         });
     ON_SCOPE_EXIT { Attacker->OnPeriodicGameplayEffectExecuteDelegateOnTarget.Remove(Event); };
     Clock->SetPaused(false);
     Fixture.World->Tick(LEVELTICK_All, 0.f);
     Fixture.World->Tick(LEVELTICK_All, 0.f);
+    if (bFillPool) {
+        const int32 OnTime = Count;
+        const int32 Deferred = Living->GetConditionDeadlineCount();
+        Test.TestEqual(TEXT("A due pulse must either land or remain scheduled once"), OnTime + Deferred, 1);
+        for (const auto Entity : Pinned) Fixture.Manager->DestroyEntity(Entity);
+        Living->ServiceHusks(*Fixture.Manager, Clock->GetWorldTime());
+        if (!Test.TestEqual(TEXT("Only the source is held for the retry"), Living->NumActiveHusks(), 1)) return false;
+        Clock->Restore(Deadline.GetValue() + GetDefault<UMythicClockSettings>()->SimulationInterval(), false);
+        Fixture.World->Tick(LEVELTICK_All, 0.f);
+        Fixture.World->Tick(LEVELTICK_All, 0.f);
+        Test.AddInfo(FString::Printf(TEXT("EffectStudy control=offscreen slots=%d on_time=%d deferred=%d delivered=%d sample_lag_s=%.6f"),
+            Pinned.Num() + 1, OnTime, Deferred, Count, Clock->GetWorldTime() - Deadline.GetValue()));
+    }
     Test.TestEqual(TEXT("GAS receives exactly one final pulse"), Count, 1);
     if (bBleed) Test.TestEqual(TEXT("the bleed-out creates one death record"), DeathCount, 1);
     Test.TestEqual(TEXT("no stale deadline can replay it"), Living->GetConditionDeadlineCount(), 0);
@@ -1631,7 +1679,7 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, bool bOffscreen, bool bReloa
         Test.TestNull(TEXT("the temporary server body returns immediately"), Living->FindEmbodiedActor(Guard));
         Test.TestEqual(TEXT("the expired group released its spill"), Living->GetBodyStatusSpillCount(), 0);
     } else {
-        Test.TestTrue(TEXT("the damage execution settles death"), !IsValid(Restored) || Restored->IsParkedInPool()
+        Test.TestTrue(TEXT("the damage execution settles death"), !IsValid(Restored) || Living->FindHusk(Guard) != Restored
             || ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth() <= 0.f);
     }
     return true;
@@ -1642,28 +1690,35 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicBleedOutTest, "Mythic.Combat.KillCause.B
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicBleedOutTest::RunTest(const FString &) {
-    return CheckStatusDeadline(*this, false, false, true);
+    return CheckStatusDeadline(*this, EDeadlineCase::Bleed);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusTerminalTest, "Mythic.Population.Handoff.LethalResume",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicStatusTerminalTest::RunTest(const FString &) {
-    return CheckStatusDeadline(*this, false, false);
+    return CheckStatusDeadline(*this, EDeadlineCase::Visible);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusOffscreenTest, "Mythic.Population.Handoff.LethalOffscreen",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicStatusOffscreenTest::RunTest(const FString &) {
-    return CheckStatusDeadline(*this, true, false);
+    return CheckStatusDeadline(*this, EDeadlineCase::Offscreen);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusPoolStudy, "Mythic.GAS.MassExperiment.OffscreenDeadline",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStatusPoolStudy::RunTest(const FString &) {
+    return CheckStatusDeadline(*this, EDeadlineCase::Pinned);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusCheckpointTest, "Mythic.Population.Handoff.LethalAfterLoad",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicStatusCheckpointTest::RunTest(const FString &) {
-    return CheckStatusDeadline(*this, true, true);
+    return CheckStatusDeadline(*this, EDeadlineCase::Reload);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPlayerConditionCheckpointTest, "Mythic.Persistence.World.PlayerCondition",
