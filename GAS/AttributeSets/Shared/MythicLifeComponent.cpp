@@ -392,14 +392,12 @@ void UMythicLifeComponent::SyncLifeState() {
 }
 
 AActor *UMythicLifeComponent::ResolveDownedKiller() const {
-    if (LifeState.DownedBy.IsValid()) {
-        if (const UWorld *World = GetWorld()) {
-            if (AActor *Resolved = MythicCombat::FIncidents::ResolveSource(*World, LifeState.DownedBy)) {
-                return Resolved;
-            }
-        }
+    auto *Actor = DownedKillerActor.Get();
+    if (!LifeState.DownedBy.IsValid()) return Actor;
+    if (const auto *World = GetWorld()) {
+        if (auto *Current = MythicCombat::FIncidents::ResolveSource(*World, LifeState.DownedBy)) return Current;
     }
-    return DownedKillerActor.Get();
+    return Actor && MythicCombat::FIncidents::Identify(*Actor) == LifeState.DownedBy ? Actor : nullptr;
 }
 
 bool UMythicLifeComponent::CanReviveTarget(const bool bTargetDowned, const bool bReviverDowned) {
@@ -412,7 +410,7 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
     }
     AActor *Owner = GetOwner();
     LifeState.Phase = EMythicLifePhase::Downed;
-    LifeState.DownedBy = MythicCurrency::ResolveEntityId(Killer);
+    LifeState.DownedBy = LethalSource.IsValid() ? LethalSource : MythicCurrency::ResolveEntityId(Killer);
     DownedKillerActor = Killer;
     CancelReviveChannel();
 
@@ -479,6 +477,7 @@ void UMythicLifeComponent::FinishDownedDeath() {
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
     MythicCombatQA::RecordLife(AbilitySystemComponent.Get(), TEXT("bleedout"), Killer);
 #endif
+    LethalSource = LifeState.DownedBy;
     StartDeath(Killer);
     if (!IsDead()) {
         LifeState.Phase = EMythicLifePhase::Dead;
@@ -864,6 +863,7 @@ void UMythicLifeComponent::ResetKillContextCapture() {
 
 void UMythicLifeComponent::ResetLethalCause() {
     LethalStatus = {};
+    LethalSource.Reset();
     LethalOrigin = {};
     LethalCauseTags.Reset();
     bLethalCritical = false;
@@ -885,6 +885,7 @@ void UMythicLifeComponent::CaptureLethalKillContext(const FGameplayEffectSpec *D
         const auto &Paid = MythicCtx->ResolvedDamage;
         LethalOrigin = Paid.Origin;
         LethalStatus = Paid.Status;
+        if (Paid.bPeriodic) LethalSource = MythicCtx->StatusSource;
         bLethalCritical = !Paid.bPeriodic && MythicCtx->IsCriticalHit();
         if (LethalStatus.IsValid()) {
             LethalCauseTags.AddTag(LethalStatus);

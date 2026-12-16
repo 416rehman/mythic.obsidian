@@ -319,7 +319,7 @@ void UMythicAttributeSet_Life::PostGameplayEffectExecute(const FGameplayEffectMo
                     if (auto *Actions = Victim->GetWorld()->GetSubsystem<UMythicActionEventSubsystem>()) {
                         Actions->GetCombatIncidents().Accept(Source, *Victim, Context && !bPeriodic ? Context->HitRolls : MythicCombat::FHitRollKey{},
                             HealthLost * ViolenceWeight, bLethal, bCountStrike && Source && !bLethal ? &VictimLife->LastStrike : nullptr,
-                            ActionCategory);
+                            ActionCategory, Context && bPeriodic ? Context->StatusSource : FMythicEntityId{});
                     }
                 }
                 if (Source && InstigatorASC && StrainWeight > 0.f) {

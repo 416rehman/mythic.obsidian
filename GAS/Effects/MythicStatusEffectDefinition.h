@@ -181,6 +181,12 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Reactions")
     TArray<FMythicStatusReaction> Reactions;
 
+    const FMythicStatusReaction *SelectReaction(const FGameplayTagContainer &TargetTags) const {
+        return Reactions.FindByPredicate([&](const FMythicStatusReaction &Reaction) {
+            return TargetTags.HasTag(Reaction.RequiredTargetTag);
+        });
+    }
+
     /** Player-facing localized name shown on badges, combat teaching, and tooltips. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Presentation")
     FText DisplayName;

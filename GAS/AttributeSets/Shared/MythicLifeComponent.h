@@ -406,6 +406,7 @@ protected:
     void FinishDeath(AActor *Owner, AActor *Killer, UAbilitySystemComponent *ASC);
     FGameplayTag LethalOrigin;
     FGameplayTag LethalStatus;
+    FMythicEntityId LethalSource;
     FGameplayTagContainer LethalCauseTags;
 
     void EnterDownedState(AActor *Killer);

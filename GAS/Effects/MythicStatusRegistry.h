@@ -116,6 +116,12 @@ public:
     static bool ClearCapturedGroups(UMythicAbilitySystemComponent &ASC);
     static bool CaptureGroups(const UMythicAbilitySystemComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups);
     bool ResumeGroup(UMythicAbilitySystemComponent &ASC, const FMythicStatusSpill &Group, double Remaining, double Delay) const;
+
+    /** A captured action can supply the stats after the source actor leaves. */
+    static bool ComposeMagnitudes(FGameplayEffectSpec &Spec, const FGameplayEffectSpec *Previous,
+                                  const FGameplayEffectContextHandle &SourceContext, float DurationOverride,
+                                  const AActor *Instigator);
+
     static void RefreshSource(const FGameplayEffectSpec &Spec, const UWorld &World);
 
     // Plays a cue on the target through the Mythic ASC multicast path. No-op for an unset tag.

@@ -551,6 +551,62 @@ bool UMythicStatusRegistry::PrepareStatusPeriod(FGameplayEffectSpec &Spec, UAbil
     return true;
 }
 
+bool UMythicStatusRegistry::ComposeMagnitudes(FGameplayEffectSpec &Spec, const FGameplayEffectSpec *Previous,
+                                               const FGameplayEffectContextHandle &SourceContext, float DurationOverride,
+                                               const AActor *Instigator) {
+    auto *Mythic = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+    const auto *Definition = Mythic ? Mythic->GetStatusDefinition() : nullptr;
+    if (!Definition || !Mythic->SourceRolls.IsValid() || !Spec.Def || Definition->EffectToApply.GetDefaultObject() != Spec.Def
+        || (Previous && Previous->Def != Spec.Def)) return false;
+    const bool bExposure = Definition->bWorldExposure;
+    // The FName index can differ between peers.
+    const FNameBuilder StatusName(Definition->StatusType.GetTagName());
+    const auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(SourceContext);
+    Mythic->RollBranch = HashCombine(Parent ? Parent->RollBranch : 0u, GetTypeHash(StatusName.ToView()));
+    const auto Rolls = MythicCombat::FHitRolls(Mythic->SourceRolls).Branch(Mythic->RollBranch);
+    const int32 ExistingStackCount = Previous ? Previous->GetStackCount() : 0;
+    const int32 StackLimit = Spec.Def->GetStackLimitCount();
+    const bool bAtStackLimit = StackLimit > 0 && ExistingStackCount >= StackLimit;
+    const FStatusApplierStats Applier(Instigator, SourceContext, Spec.GetContext().GetOriginalInstigatorAbilitySystemComponent());
+    const UMythicCombatSettings *CombatSettings = Applier.Settings;
+    const float BaseDamage = CombatSettings->StatusBaseDamagePerTick;
+    const float BaseDuration = CombatSettings->StatusBaseDurationSeconds;
+    const float DamageScale = bExposure || bAtStackLimit ? 0.0f : CombatSettings->StatusDamageScale
+        * Applier.PowerMultiplier() * Applier.Bonus(Definition->BonusDamageAttribute);
+    const float NewDamageRoll = bAtStackLimit
+                                    ? 0.0f
+                                    : RollMagnitudeOrBase(Definition->DamagePerTick, BaseDamage, DamageScale, Rolls.Roll(MythicCombat::ERollLane::TickDamage));
+    const float ExistingDamage = Previous ? Previous->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f) : 0.f;
+    const float Damage = ResolveStackedDamageMagnitude(
+        ExistingDamage, NewDamageRoll, ExistingStackCount, StackLimit);
+    if (Damage > 0.0f) {
+        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, Damage);
+    }
+    const float DurationScale = CombatSettings->StatusDurationScale * Applier.Multiplier(Definition->DurationMultiplierAttribute);
+    const float Duration = bExposure ? DurationOverride : FMath::IsFinite(DurationOverride) && DurationOverride > 0.f
+        ? FMath::Clamp(DurationOverride * DurationScale, CombatSettings->MinStatusDurationSeconds, CombatSettings->MaxStatusDurationSeconds)
+        : RollMagnitudeOrBase(Definition->DurationSeconds, BaseDuration, DurationScale, Rolls.Roll(MythicCombat::ERollLane::Duration));
+    if (Duration > 0.0f) {
+        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DURATION, Duration);
+    }
+
+    const bool bControlAuthored = Definition->ControlMagnitude.Min > 0.0f || Definition->ControlMagnitude.Max > 0.0f;
+    if (bControlAuthored) {
+        const float ControlScale = bAtStackLimit ? 0.0f : Applier.Bonus(Definition->ControlMagnitudeAttribute);
+        const float NewControlRoll = bAtStackLimit
+                                         ? 0.0f
+                                         : RollMagnitudeOrBase(
+                                             Definition->ControlMagnitude, 0.0f, ControlScale, Rolls.Roll(MythicCombat::ERollLane::Control));
+        const float ExistingControl = Previous
+            ? Previous->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.f) : -1.f;
+        const float ControlMag = ResolveStackedControlMagnitude(
+            ExistingControl, NewControlRoll, ExistingStackCount, StackLimit, Definition->ControlOperation);
+        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, ControlMag);
+    }
+
+    return true;
+}
+
 bool UMythicStatusRegistry::ApplyWorldExposure(UAbilitySystemComponent &Target, const UMythicStatusEffectDefinition *Definition,
                                                AActor &Causer, float Severity, float Duration) {
     if (!Definition || !Definition->bWorldExposure || !Causer.HasAuthority() || Target.GetWorld() != Causer.GetWorld()) return false;
@@ -606,15 +662,10 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         Mythic->SourceActivationId = Parent->SourceActivationId;
         Mythic->ReactionGeneration = Parent->ReactionGeneration;
         Mythic->SourceRolls = Parent->EventRolls();
-        Mythic->RollBranch = Parent->RollBranch;
     }
     if (!Mythic->SourceRolls.IsValid()) {
         Mythic->SourceRolls = MythicCombat::ReserveHit(StatusSourceActor, TargetASC->GetAvatarActor());
     }
-    // Hash spelling, never the process-local FName index. Multiple statuses can descend from one blow.
-    const FNameBuilder StatusName(Definition->StatusType.GetTagName());
-    Mythic->RollBranch = HashCombine(Mythic->RollBranch, GetTypeHash(StatusName.ToView()));
-    const auto Rolls = MythicCombat::FHitRolls(Mythic->SourceRolls).Branch(Mythic->RollBranch);
     Context.AddInstigator(ContextInstigator, ContextCauser);
     if (Context.GetOriginalInstigatorAbilitySystemComponent() != SourceASC) {
         if (FMythicGameplayEffectContext *MythicContext =
@@ -648,54 +699,10 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         return false;
     }
     const FActiveGameplayEffect *ExistingStack = FindActiveStatusStack(*TargetASC, Definition, *EffectCDO, SourceASC);
-    const int32 ExistingStackCount = ExistingStack ? ExistingStack->Spec.GetStackCount() : 0;
-    const int32 StackLimit = EffectCDO->StackLimitCount;
-    const bool bAtStackLimit = StackLimit > 0 && ExistingStackCount >= StackLimit;
-    const bool bRefreshedExposureLevel = bExposure && ExistingStack && bAtStackLimit && ExistingStack->Spec.GetLevel() != ExposureLevel;
-    const FStatusApplierStats Applier(Instigator, SourceContext, SourceASC);
-    const UMythicCombatSettings *CombatSettings = Applier.Settings;
-    const float BaseDamage = CombatSettings->StatusBaseDamagePerTick;
-    const float BaseDuration = CombatSettings->StatusBaseDurationSeconds;
-    const float DamageScale = bExposure || bAtStackLimit ? 0.0f : CombatSettings->StatusDamageScale
-        * Applier.PowerMultiplier() * Applier.Bonus(Definition->BonusDamageAttribute);
-    const float NewDamageRoll = bAtStackLimit
-                                    ? 0.0f
-                                    : RollMagnitudeOrBase(Definition->DamagePerTick, BaseDamage, DamageScale, Rolls.Roll(MythicCombat::ERollLane::TickDamage));
-    const float ExistingDamage = ExistingStack
-                                     ? ExistingStack->Spec.GetSetByCallerMagnitude(
-                                           GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f)
-                                     : 0.0f;
-    const float Damage = ResolveStackedDamageMagnitude(
-        ExistingDamage, NewDamageRoll, ExistingStackCount, StackLimit);
-    if (Damage > 0.0f) {
-        Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, Damage);
-    }
-    const float DurationScale = CombatSettings->StatusDurationScale * Applier.Multiplier(Definition->DurationMultiplierAttribute);
-    const float Duration = bExposure ? DurationOverride : FMath::IsFinite(DurationOverride) && DurationOverride > 0.f
-        ? FMath::Clamp(DurationOverride * DurationScale, CombatSettings->MinStatusDurationSeconds, CombatSettings->MaxStatusDurationSeconds)
-        : RollMagnitudeOrBase(Definition->DurationSeconds, BaseDuration, DurationScale, Rolls.Roll(MythicCombat::ERollLane::Duration));
-    if (Duration > 0.0f) {
-        Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DURATION, Duration);
-    }
-
-    // The control axis - a slow's bite, a weaken's penalty, a terrify's bump - rolled per application and scaled by
-    // the applier's gear. Only handed over when a band is authored; without one the effect keeps its own constant, so
-    // nothing regresses before content is tuned. Consumers apply their own bound (a slow can never reach a full stop).
-    const bool bControlAuthored = Definition->ControlMagnitude.Min > 0.0f || Definition->ControlMagnitude.Max > 0.0f;
-    if (bControlAuthored) {
-        const float ControlScale = bAtStackLimit ? 0.0f : Applier.Bonus(Definition->ControlMagnitudeAttribute);
-        const float NewControlRoll = bAtStackLimit
-                                         ? 0.0f
-                                         : RollMagnitudeOrBase(
-                                             Definition->ControlMagnitude, 0.0f, ControlScale, Rolls.Roll(MythicCombat::ERollLane::Control));
-        const float ExistingControl = ExistingStack
-                                          ? ExistingStack->Spec.GetSetByCallerMagnitude(
-                                              GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.0f)
-                                          : -1.0f;
-        const float ControlMag = ResolveStackedControlMagnitude(
-            ExistingControl, NewControlRoll, ExistingStackCount, StackLimit, Definition->ControlOperation);
-        Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, ControlMag);
-    }
+    const FGameplayEffectSpec *PreviousSpec = ExistingStack ? &ExistingStack->Spec : nullptr;
+    const bool bRefreshedExposureLevel = bExposure && PreviousSpec && EffectCDO->GetStackLimitCount() > 0
+        && PreviousSpec->GetStackCount() >= EffectCDO->GetStackLimitCount() && PreviousSpec->GetLevel() != ExposureLevel;
+    if (!ComposeMagnitudes(*Spec.Data, PreviousSpec, SourceContext, DurationOverride, Instigator)) return false;
 
     // Validate the complete payload before consuming another status or reserving a control trigger.
     Spec.Data->CaptureAttributeDataFromTarget(TargetASC);
@@ -711,11 +718,7 @@ bool UMythicStatusRegistry::ApplyStatusEffect(UAbilitySystemComponent *TargetASC
         if (const auto* Previous=Defense->CcHardTrackStates.Find(Definition->StatusType)) PreviousControl=*Previous;
         if (!Defense->TryAdmitHardCrowdControl(Definition->StatusType,Instigator,Causer)) return false;
     }
-    const FMythicStatusReaction* SelectedReaction=nullptr;
-    for (const auto& Reaction:Definition->Reactions) {
-        if (!Reaction.RequiredTargetTag.IsValid() || !TargetASC->HasMatchingGameplayTag(Reaction.RequiredTargetTag)) continue;
-        SelectedReaction=&Reaction; break;
-    }
+    const auto *SelectedReaction = Definition->SelectReaction(TargetASC->GetOwnedGameplayTags());
     const auto RunReaction=[&]() {
         if (!SelectedReaction) return;
         const auto& Reaction=*SelectedReaction;

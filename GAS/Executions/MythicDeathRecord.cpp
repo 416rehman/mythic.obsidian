@@ -320,17 +320,21 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     const bool bNonPlayerEntity = !bVictimIsPlayer
         && (VictimNpc != nullptr || (VictimId.IsValid() && VictimId.GetDomain() == EMythicEntityDomain::LivingWorld));
 
+    const auto &SourceId = Life.LethalSource;
+    // A leased host may already belong to someone else.
+    if (Killer && SourceId.IsValid() && MythicCombat::FIncidents::Identify(*Killer) != SourceId) Killer = nullptr;
     APawn *KillerPawn = nullptr;
     AController *KillerController = nullptr;
     APlayerState *KillerBasePS = nullptr;
     UMythicGameplayEffectContextLibrary::ResolveInstigator(Killer, KillerPawn, KillerController, KillerBasePS);
     auto *KillerPS = Cast<AMythicPlayerState>(KillerBasePS);
-    const bool bKilledByOther = UMythicLifeComponent::IsKillCreditedToOther(Owner, Killer, KillerPawn);
+    const bool bKilledByOther = SourceId.IsValid() ? SourceId != VictimId
+        : UMythicLifeComponent::IsKillCreditedToOther(Owner, Killer, KillerPawn);
     AActor *Source = KillerPawn ? static_cast<AActor *>(KillerPawn) : Killer;
     auto *Actions = World->GetSubsystem<UMythicActionEventSubsystem>();
-    const auto Outcome = Actions ? Actions->GetCombatIncidents().CloseDeath(Source, *Owner) : MythicCombat::FIncidentOutcome{};
+    const auto Outcome = Actions ? Actions->GetCombatIncidents().CloseDeath(Source, *Owner, SourceId) : MythicCombat::FIncidentOutcome{};
     IncidentId = Outcome.IncidentId.IsValid() ? Outcome.IncidentId : FGuid::NewGuid();
-    if (bKilledByOther) KillerId = Outcome.KillerId;
+    if (bKilledByOther) KillerId = Actions ? Outcome.KillerId : SourceId;
     if (bKilledByOther && !bVictimIsPlayer) CollectCredit(*World, KillerController, Life.SharedKillCreditRange);
 
     const bool bCreature = ASC->HasMatchingGameplayTag(AI_KIND_CREATURE);
@@ -457,9 +461,9 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     }
 
     if (bKilledByOther && Actions) {
-        if (Source) {
-            KillAction.PerpFactionOverride = MythicCurrency::ResolveActorFaction(Source, LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr);
-        }
+        KillAction.PerpFactionOverride = Source
+            ? MythicCurrency::ResolveActorFaction(Source, LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr)
+            : MythicCurrency::ResolveNpcFaction(*World, KillerId);
         if (bRecorded) Actions->ObserveViolence(KillAction);
         else Actions->SubmitAction(KillAction);
         if (!KillerKey.IsEmpty()) {

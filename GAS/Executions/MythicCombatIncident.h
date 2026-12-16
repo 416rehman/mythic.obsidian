@@ -30,12 +30,13 @@ struct FIncidentOutcome {
 // The authority action queue owns this storage for exactly one world. No actor owns another actor's history.
 class MYTHIC_API FIncidents {
 public:
-    FHitRollKey Reserve(AActor *Source, AActor &Target);
+    FHitRollKey Reserve(AActor *Source, AActor &Target, const FMythicEntityId &SourceId = {});
     void Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal,
-                FStrikeReceipt *Strike = nullptr, EMythicActionCategory ActionCategory = EMythicActionCategory::Melee);
+                FStrikeReceipt *Strike = nullptr, EMythicActionCategory ActionCategory = EMythicActionCategory::Melee,
+                const FMythicEntityId &SourceId = {});
     AActor *FallSource(AActor &Victim, const FStrikeReceipt &Strike) const;
     static AActor *ResolveSource(const UWorld &World, const FMythicEntityId &Id);
-    FIncidentOutcome CloseDeath(AActor *Killer, AActor &Victim);
+    FIncidentOutcome CloseDeath(AActor *Killer, AActor &Victim, const FMythicEntityId &SourceId);
     void Flush();
     static FMythicEntityId Identify(AActor &Actor) { return Participant(&Actor).Id; }
 
@@ -86,7 +87,7 @@ private:
     };
 
     static FParticipant Participant(AActor *Actor);
-    FKey KeyFor(AActor *Source, AActor &Target) const;
+    FKey KeyFor(AActor *Source, AActor &Target, const FMythicEntityId &SourceId = {}) const;
     void Bind(UWorld &World);
     FGuid Touch(const FKey &Key, double Now);
     void Settle(FGuid Id);

@@ -226,6 +226,10 @@ struct FMythicPoolTestWorld {
     const AMythicNPCCharacter *Tier = nullptr;
     TArray<FMassEntityHandle> Entities;
 
+    AMythicPlayerState *Player = nullptr;
+    AMythicPlayerController *Controller = nullptr;
+    AMythicCharacter_Player *Pawn = nullptr;
+
     bool Open(FAutomationTestBase &Test) {
         Tier = LoadPawn(BossPawn);
         return Test.TestTrue(TEXT("the shipped tier has a permanent attack"), Tier && Tier->GetAttackAbility()) && OpenAgents(Test);
@@ -270,6 +274,19 @@ struct FMythicPoolTestWorld {
         Inputs.EntityId = Existing.IsValid() ? Existing
             : Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(Inputs.NameSeed, Provenance);
         return Entity;
+    }
+
+    bool SpawnPlayer() {
+        Player = World->SpawnActor<AMythicPlayerState>();
+        Controller = World->SpawnActor<AMythicPlayerController>();
+        Pawn = World->SpawnActor<AMythicCharacter_Player>();
+        if (!Player || !Controller || !Pawn) return false;
+        Controller->PlayerState = Player;
+        Player->SetOwner(Controller);
+        if (!Player->AuthoritySetPersistentEntityId(FMythicEntityId::FromAuthorityGuid(
+                EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()))) return false;
+        Controller->Possess(Pawn);
+        return Pawn->GetController() == Controller;
     }
 
     AMythicNpcHusk *Host(FMassEntityHandle Entity, EMythicHuskDemand Demand) {
@@ -685,40 +702,52 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWorldBoundaryDeathTest, "Mythic.Combat.K
 
 bool FMythicWorldBoundaryDeathTest::RunTest(const FString &) {
     FMythicPoolTestWorld Fixture;
-    if (!Fixture.Open(*this)) return false;
+    if (!Fixture.OpenAgents(*this)) return false;
     const auto *Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.Find(GAS_HIT_ENVIRONMENT_KILLZ);
     if (!TestTrue(TEXT("the boundary spends health through an unavoidable environmental hit"),
             Rules && !Rules->bInvincibility && !Rules->bTargetModifiers && !Rules->bArmor && !Rules->bShield
             && !Rules->bCountStrike && !Rules->bWearArmor && !Rules->bAllowDown)) return false;
-    const auto Guard = Fixture.Create(MythicTestIdentity::GuardRole());
-    auto *Target = Fixture.Acquire(Guard);
-    if (!Fixture.Living->ActivateEmbodiedActor(Guard, Target)) return false;
-    TWeakObjectPtr<UMythicLifeComponent> Life = UMythicLifeComponent::FindHealthComponent(Target);
-    auto *Movement = Target->GetCharacterMovement();
-    auto *ASC = Target->GetAbilitySystemComponent();
-    if (!Life.IsValid() || !Movement || !ASC) return false;
-    const auto Subject = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Guard).GetEntityId();
-    const FVector Ground = Target->GetActorLocation();
-    Movement->StopMovementImmediately();
-    Target->Landed(FHitResult());
-    ASC->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
-    int32 Deaths = 0;
-    const auto Handle = Life->OnDeathResolved.AddLambda([&](const FMythicDeathRecord &Death) {
-        ++Deaths;
-        TestTrue(TEXT("the world records the same guard"), Death.VictimId == Subject);
-        TestTrue(TEXT("the settlement uses the last landing"), Death.Pose.GetLocation().Equals(Ground));
-        TestTrue(TEXT("the corpse is captured before the body is released"), Death.Corpse.IsValid());
-        TestTrue(TEXT("the death carries the terminal environment cause"),
-                 Death.Origin == GAS_HIT_ENVIRONMENT_KILLZ && Death.KillContext.CauseTags.HasTagExact(Death.Origin));
-    });
-    ON_SCOPE_EXIT { if (Life.IsValid()) Life->OnDeathResolved.Remove(Handle); };
     const auto *WorldSettings = Fixture.World->GetWorldSettings();
-    if (!WorldSettings->AreWorldBoundsChecksEnabled()) return false;
-    FVector Outside = Ground;
-    Outside.Z = static_cast<double>(WorldSettings->KillZ) - Target->GetSimpleCollisionHalfHeight();
-    if (!Target->SetActorLocation(Outside, false, nullptr, ETeleportType::TeleportPhysics)) return false;
-    if (!Deaths) TestFalse(TEXT("the engine detected the boundary"), Target->CheckStillInWorld());
-    return TestEqual(TEXT("the death owner settled exactly once"), Deaths, 1);
+    if (!WorldSettings->AreWorldBoundsChecksEnabled() || !Fixture.SpawnPlayer()) return false;
+    const auto Guard = Fixture.Create(MythicTestIdentity::GuardRole());
+    auto *Husk = Fixture.Host(Guard, EMythicHuskDemand::Hit);
+    if (!Husk) return false;
+    const auto CrossBoundary = [&](auto &Body, FMythicEntityId Subject) {
+        TWeakObjectPtr<UMythicLifeComponent> Life = UMythicLifeComponent::FindHealthComponent(&Body);
+        if (!Life.IsValid() || !Life->IsInitialized() || !Subject.IsValid()) return false;
+        const FVector Ground = Body.GetActorLocation();
+        const bool bPlayer = Body.IsA(AMythicCharacter_Player::StaticClass());
+        if (bPlayer) {
+            Fixture.Pawn->GetCharacterMovement()->StopMovementImmediately();
+            Fixture.Pawn->Landed(FHitResult());
+        } else {
+            Life->RememberGround(Ground);
+        }
+        Body.GetAbilitySystemComponent()->AddLooseGameplayTag(GAS_BUFF_INVINCIBLE);
+        int32 Deaths = 0;
+        const auto Handle = Life->OnDeathResolved.AddLambda([&](const FMythicDeathRecord &Death) {
+            ++Deaths;
+            TestTrue(TEXT("The same subject dies"), Death.VictimId == Subject);
+            TestFalse(TEXT("No killer for a world boundary"), Death.KillerId.IsValid());
+            TestTrue(TEXT("Settlement uses the last landing"), Death.Pose.GetLocation().Equals(Ground));
+            if (!bPlayer) TestTrue(TEXT("NPC leaves a corpse"), Death.Corpse.IsValid());
+            TestTrue(TEXT("Terminal environment cause"),
+                Death.Origin == GAS_HIT_ENVIRONMENT_KILLZ && Death.KillContext.CauseTags.HasTagExact(Death.Origin));
+        });
+        ON_SCOPE_EXIT { if (Life.IsValid()) Life->OnDeathResolved.Remove(Handle); };
+        FVector Outside = Ground;
+        Outside.Z = static_cast<double>(WorldSettings->KillZ) - Fixture.Pawn->GetSimpleCollisionHalfHeight();
+        if (!Body.SetActorLocation(Outside, false, nullptr, ETeleportType::TeleportPhysics)) return false;
+        if (bPlayer) {
+            if (!Deaths) TestFalse(TEXT("The engine detects the boundary"), Body.CheckStillInWorld());
+        } else {
+            // The server host has no movement component to check world bounds.
+            Life->HandleWorldBoundary(Body);
+        }
+        return TestEqual(TEXT("One death per subject"), Deaths, 1);
+    };
+    return CrossBoundary(*Husk, Fixture.Read(Guard).Subject)
+        && CrossBoundary(*Fixture.Pawn, Fixture.Player->GetPersistentEntityId());
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicFallCreditsShoverTest, "Mythic.Combat.Fall.CreditsShover",
@@ -1726,21 +1755,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPlayerConditionCheckpointTest, "Mythic.P
 
 bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     FMythicPoolTestWorld Fixture;
-    if (!Fixture.Open(*this)) return false;
+    if (!Fixture.OpenAgents(*this)) return false;
     auto *World = Fixture.World;
     auto *Living = Fixture.Living;
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    auto *Player = World->SpawnActor<AMythicPlayerState>();
-    auto *Controller = World->SpawnActor<AMythicPlayerController>();
-    auto *Pawn = World->SpawnActor<AMythicCharacter_Player>();
-    if (!Clock || !Registry || !Player || !Controller || !Pawn) return false;
+    if (!Clock || !Registry) return false;
     Clock->SetPaused(true);
-    Controller->PlayerState = Player;
-    Player->SetOwner(Controller);
-    if (!Player->AuthoritySetPersistentEntityId(FMythicEntityId::FromAuthorityGuid(
-            EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()))) return false;
-    Controller->Possess(Pawn);
+    if (!Fixture.SpawnPlayer()) return false;
+    auto *Player = Fixture.Player;
+    auto *Controller = Fixture.Controller;
+    auto *Pawn = Fixture.Pawn;
     auto *ASC = Player->GetMythicAbilitySystemComponent();
     if (!ASC) return false;
     ASC->InitAbilityActorInfo(Player, Pawn);
@@ -1758,8 +1783,8 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     Wound.Needs.Hydration.Value /= 2.f;
     const auto *Poison = Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute());
     const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
-    auto *Source = Fixture.Acquire(Rival);
-    if (!Poison || !Living->ActivateEmbodiedActor(Rival, Source) || !Wound.Restore(*ASC)
+    auto *Source = Fixture.Host(Rival, EMythicHuskDemand::Hit);
+    if (!Poison || !Source || !Wound.Restore(*ASC)
         || !Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
     FMythicCondition Before;
     if (!Before.Capture(*ASC) || !TestEqual(TEXT("one credited status before departure"), Before.Statuses.Num(), 1)

@@ -93,9 +93,10 @@ FIncidents::FParticipant FIncidents::Participant(AActor *Actor) {
     return Result;
 }
 
-FIncidents::FKey FIncidents::KeyFor(AActor *Source, AActor &Target) const {
+FIncidents::FKey FIncidents::KeyFor(AActor *Source, AActor &Target, const FMythicEntityId &SourceId) const {
     FKey Key;
-    Key.Source = Participant(Source);
+    if (SourceId.IsValid()) Key.Source.Id = SourceId;
+    else Key.Source = Participant(Source);
     if (const auto *World = LivingWorld.Get()) {
         if (const auto *Grid = World->GetTerritoryGrid()) Key.Cell = Grid->WorldToCell(Target.GetActorLocation());
     }
@@ -138,10 +139,10 @@ FGuid FIncidents::Touch(const FKey &Key, double Now) {
     return Id;
 }
 
-FHitRollKey FIncidents::Reserve(AActor *Source, AActor &Target) {
+FHitRollKey FIncidents::Reserve(AActor *Source, AActor &Target, const FMythicEntityId &SourceId) {
     Bind(*Target.GetWorld());
     if (!Clock.IsValid() || Window <= 0.) return {FGuid::NewGuid(), 0};
-    const auto Id = Touch(KeyFor(Source, Target), Clock->GetWorldTime());
+    const auto Id = Touch(KeyFor(Source, Target, SourceId), Clock->GetWorldTime());
     return {Id, Active.FindChecked(Id).Attempts++};
 }
 
@@ -191,13 +192,13 @@ AActor *FIncidents::FallSource(AActor &Victim, const FStrikeReceipt &Strike) con
 }
 
 void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll, float HealthLost, bool bLethal,
-                       FStrikeReceipt *Strike, EMythicActionCategory ActionCategory) {
+                       FStrikeReceipt *Strike, EMythicActionCategory ActionCategory, const FMythicEntityId &SourceId) {
     if (Source == &Victim || !Victim.HasAuthority() || !(HealthLost > 0.f)) return;
     UWorld &World = *Victim.GetWorld();
     FGuid Id = Roll.IncidentId;
     auto *Row = Id.IsValid() ? Active.Find(Id) : nullptr;
     if (!Row) {
-        Id = Reserve(Source, Victim).IncidentId;
+        Id = Reserve(Source, Victim, SourceId).IncidentId;
         Row = Active.Find(Id);
         if (!Row) return;
     }
@@ -206,7 +207,8 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     const auto *Living = LivingWorld.Get();
     const auto *FactionDB = Living ? Living->GetFactionDatabase() : nullptr;
     Row->Subject = Row->Key.Victim.Group ? Participant(&Victim).Id : Row->Key.Victim.Id;
-    Row->SourceFaction = MythicCurrency::ResolveActorFaction(Source, FactionDB);
+    Row->SourceFaction = Source ? MythicCurrency::ResolveActorFaction(Source, FactionDB)
+                                : MythicCurrency::ResolveNpcFaction(World, Row->Key.Source.Id);
     Row->TargetFaction = MythicCurrency::ResolveActorFaction(&Victim, FactionDB);
     ++Row->Hits;
     Row->Damage += HealthLost;
@@ -366,10 +368,10 @@ void FIncidents::Flush() {
     while (Oldest.IsValid()) Settle(Oldest);
 }
 
-FIncidentOutcome FIncidents::CloseDeath(AActor *Killer, AActor &Victim) {
+FIncidentOutcome FIncidents::CloseDeath(AActor *Killer, AActor &Victim, const FMythicEntityId &SourceId) {
     Bind(*Victim.GetWorld());
     FIncidentOutcome Outcome;
-    const auto Key = KeyFor(Killer, Victim);
+    const auto Key = KeyFor(Killer, Victim, SourceId);
     Outcome.KillerId = Key.Source.Id;
     if (const FGuid *Id = ByPair.Find(Key)) {
         Outcome.IncidentId = *Id;
