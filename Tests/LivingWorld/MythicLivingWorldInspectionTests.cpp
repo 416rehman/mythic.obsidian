@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_GAMEPLAY_DEBUGGER
 #include "Debug/MythicLivingWorldInspection.h"
 #include "MassCommonFragments.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -12,31 +13,30 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLivingWorldInspectionTest, "Mythic.Livin
 bool FMythicLivingWorldInspectionTest::RunTest(const FString& Parameters) {
     using ETier = EMythicSignificanceTier;
     FMythicWorldMarkerFilter Filter;
-    TestTrue(TEXT("the initial marker filter includes active wildlife"), Filter.Matches(true, ETier::Tier1_Reactive, 0., true));
-    TestTrue(TEXT("the initial marker filter includes active humanoids"), Filter.Matches(false, ETier::Tier1_Reactive, 0., true));
-    TestTrue(TEXT("the initial marker filter includes ambient records"), Filter.Matches(true, ETier::Tier0_Ambient, 0., false));
-    TestFalse(TEXT("the marker range applies to either kind"), Filter.Matches(false, ETier::Tier1_Reactive, FMath::Square(2501.), true));
+    const auto Human = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Human"));
+    const auto Goat = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat.Mountain"));
+    const FMythicDebugProfile A{Human, FGameplayTag::RequestGameplayTag(TEXT("NPC.Role.Guard")), {}, {}};
+    const FMythicDebugProfile B{Goat, {}, {}, {}};
+    TestTrue(TEXT("default filters include active agents"), Filter.Matches(A, ETier::Tier1_Reactive, true));
+    TestTrue(TEXT("default filters include ambient records"), Filter.Matches(B, ETier::Tier0_Ambient, false));
+    TestFalse(TEXT("the marker range excludes distant subjects"), Filter.MatchesDistance(FMath::Square(2501.)));
 
-    Filter.Kind = FMythicWorldMarkerFilter::EKind::Creature;
+    Filter.Kind = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat"));
     Filter.CycleTier();
     Filter.CycleTier();
-    Filter.Species = 2;
-    TestTrue(TEXT("creature and reactive filters compose"), Filter.Matches(true, ETier::Tier1_Reactive, 0., false));
-    TestFalse(TEXT("the same tier can be filtered out by kind"), Filter.Matches(false, ETier::Tier1_Reactive, 0., false));
-    TestTrue(TEXT("specific species can match"), Filter.MatchesProfile(NAME_None, 2, {}));
-    TestFalse(TEXT("a different species is excluded"), Filter.MatchesProfile(NAME_None, 1, {}));
+    TestTrue(TEXT("a parent kind selects its reactive subkind"), Filter.Matches(B, ETier::Tier1_Reactive, false));
+    TestFalse(TEXT("another kind of the same tier is excluded"), Filter.Matches(A, ETier::Tier1_Reactive, false));
     Filter.Faction.Index = 3;
     Filter.CycleBody();
-    const FString SpeciesFilterText = Filter.DescribeEntityFilters(TEXT("Goat"), TEXT("Alder Watch"));
-    TestTrue(TEXT("the visible filter strip identifies every part of a combined query"),
-        SpeciesFilterText.Contains(TEXT("creatures")) && SpeciesFilterText.Contains(TEXT("T1")) && SpeciesFilterText.Contains(TEXT("live agent"))
-        && SpeciesFilterText.Contains(Filter.GetRangeLabel()) && SpeciesFilterText.Contains(TEXT("species Goat")) && SpeciesFilterText.Contains(TEXT("Alder Watch (#3)")));
-    Filter.Species = INDEX_NONE;
-    Filter.Role = FName(TEXT("NPC.Role.Guard"));
-    TestTrue(TEXT("an unknown display label falls back to the role and faction ID"),
-        Filter.DescribeEntityFilters({}, {}).Contains(TEXT("role NPC.Role.Guard | faction #3")));
+    const FString Label = Filter.DescribeEntityFilters(TEXT("Alder Watch"));
+    TestTrue(TEXT("the label includes every active filter"), Label.Contains(TEXT("Npc.Kind.Goat"))
+        && Label.Contains(TEXT("T1")) && Label.Contains(TEXT("live agent"))
+        && Label.Contains(Filter.GetRangeLabel()) && Label.Contains(TEXT("Alder Watch (#3)")));
+    Filter.Kind = {};
+    Filter.Role = A.Role;
+    TestTrue(TEXT("the role and faction number remain visible"), Filter.DescribeEntityFilters({}).Contains(TEXT("NPC.Role.Guard | faction #3")));
     TestTrue(TEXT("the initial profile and faction states are explicit"),
-        FMythicWorldMarkerFilter().DescribeEntityFilters({}, {}).Contains(TEXT("all profiles | all factions")));
+        FMythicWorldMarkerFilter().DescribeEntityFilters({}).Contains(TEXT("all profiles | all factions")));
 
     FString Text;
     for (int32 Index = 0; Index < 800; ++Index) {
@@ -181,19 +181,19 @@ bool FMythicLivingWorldRangeTest::RunTest(const FString& Parameters) {
     for (ETier Selected : Tiers) {
         Filter.CycleTier();
         for (ETier Candidate : Tiers) {
-            TestEqual(TEXT("cycle selects exactly the corresponding server tier"), Filter.MatchesTier(Candidate), Selected == Candidate);
+            TestEqual(TEXT("cycle selects exactly the corresponding server tier"), Filter.Matches({}, Candidate, true), Selected == Candidate);
         }
         Filter.CycleBody();
-        TestTrue(TEXT("active filter accepts the selected tier when its actor is live"), Filter.Matches(false, Selected, 0., true));
-        TestFalse(TEXT("active filter rejects the same tier with no active actor"), Filter.Matches(false, Selected, 0., false));
+        TestTrue(TEXT("active filter accepts the selected tier when its agent is live"), Filter.Matches({}, Selected, true));
+        TestFalse(TEXT("active filter rejects the same tier with no active agent"), Filter.Matches({}, Selected, false));
         Filter.CycleBody();
-        TestTrue(TEXT("no-active-body filter accepts simulation-only subjects of that tier"), Filter.Matches(true, Selected, 0., false));
-        TestFalse(TEXT("no-active-body filter excludes active subjects of that tier"), Filter.Matches(true, Selected, 0., true));
+        TestTrue(TEXT("no-active-body filter accepts simulation-only subjects of that tier"), Filter.Matches({}, Selected, false));
+        TestFalse(TEXT("no-active-body filter excludes active subjects of that tier"), Filter.Matches({}, Selected, true));
         Filter.CycleBody();
     }
     Filter.CycleTier();
     for (ETier Candidate : Tiers) {
-        TestTrue(TEXT("tier and body cycles wrap independently to all"), Filter.Matches(true, Candidate, 0., false) && Filter.Matches(false, Candidate, 0., true));
+        TestTrue(TEXT("tier and body cycles wrap independently to all"), Filter.Matches({}, Candidate, false) && Filter.Matches({}, Candidate, true));
     }
     return true;
 }
@@ -244,14 +244,15 @@ bool FMythicReticleMarkerTest::RunTest(const FString&) {
     AddEntity(CellCenter + FVector(0, 2, 0), 3);
     TArray<FMythicDebugEntity> Matches;
     MythicLivingWorldInspection::FindOverlappingEntities(Markers[Wolf], Markers, Matches);
-    TestEqual(TEXT("overlapping wildlife yields both distinct identities and excludes adjacent markers"), Matches.Num(), 2);
+    TestEqual(TEXT("overlapping NPCs yield both identities and exclude adjacent markers"), Matches.Num(), 2);
     if (Matches.Num() == 2) {
         TestTrue(TEXT("the initially selected wolf stays selected"), Matches[0].Id == Markers[Wolf].Entity.Id);
         TestTrue(TEXT("the second browse result is the goat at that location"), Matches[1].Id == Markers[Goat].Entity.Id);
     }
-    for (uint32 Serial = 4; Serial < 70; ++Serial) AddEntity(CellCenter, Serial);
+    const int32 Limit = UMythicPopulationSettings::Get().Inspection.LargestPage();
+    for (int32 i = 0; i < Limit; ++i) AddEntity(CellCenter, i + 4);
     MythicLivingWorldInspection::FindOverlappingEntities(Markers[Wolf], Markers, Matches);
-    TestEqual(TEXT("click results cannot exceed the maximum displayed entity count"), Matches.Num(), 48);
+    TestEqual(TEXT("click results cannot exceed the maximum displayed entity count"), Matches.Num(), Limit);
     return true;
 }
 #endif

@@ -22,6 +22,8 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/InventoryProviderInterface.h"
+#include "GameplayTagsManager.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntityView.h"
@@ -30,9 +32,12 @@
 #include "UI/ViewModels/MythicStatDisplay.h"
 #include "World/Death/MythicCorpse.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
-#include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -58,8 +63,6 @@ constexpr FInspectionTier Tiers[] = {
     {EMythicSignificanceTier::Tier0_Ambient, TEXT("T0 Ambient")},
     {EMythicSignificanceTier::Tier1_Reactive, TEXT("T1 Reactive")},
 };
-constexpr int32 Densities[] = {12, 24, 48};
-constexpr int32 BrowseLimit = 32;
 constexpr int32 UnchangedAttributesPerLine = 6;
 
 const TCHAR* YesNo(bool bValue) { return bValue ? TEXT("yes") : TEXT("no"); }
@@ -147,6 +150,14 @@ void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handl
     const UMythicLivingWorldSubsystem& LW) {
     float Hunger, Thirst;
     const auto* Identity = Fragment<FMythicIdentityFragment>(Mass, Handle);
+    if (Identity) {
+        const auto Profile = FMythicDebugProfile::Read(*Identity, Fragment<FMythicNpcFightFragment>(Mass, Handle),
+            Fragment<FMythicScheduleFragment>(Mass, Handle), Fragment<FMythicNpcAgentFragment>(Mass, Handle));
+        AddLine(Text, FString::Printf(TEXT("%s | intent %s"), *Profile.Describe(), *Profile.Intent.GetTagLeafName().ToString()));
+        if (const auto* Definition = MythicPedFactory::GetKinds().ByTag.FindRef(Profile.Kind)) {
+            AddLine(Text, TEXT("Traits | ") + Definition->Traits.ToStringSimple());
+        }
+    }
     if (Identity && LW.ReadNpcNeeds(Handle, Identity->GetEntityId(), Hunger, Thirst)) {
         AddLine(Text, FString::Printf(TEXT("Needs | hunger %.2f | thirst %.2f"), Hunger, Thirst));
     }
@@ -231,6 +242,68 @@ void AppendInventory(FString& Text, const AActor* Actor, const FMythicResidentRe
         AddLine(Text, TEXT("This subject exposes no inventory."));
     }
 }
+
+FGameplayTag CurrentIntent(const FMythicNpcFightFragment* Fight, const FMythicScheduleFragment* Schedule,
+    const FMythicNpcAgentFragment* Agent) {
+    if (Fight) {
+        switch (Fight->Reaction) {
+        case EMythicEncounterMode::Roam: return TAG_NPC_INTENT_ROAM;
+        case EMythicEncounterMode::Regroup: return TAG_NPC_INTENT_REGROUP;
+        case EMythicEncounterMode::Flee: return TAG_NPC_INTENT_FLEE;
+        case EMythicEncounterMode::Hunt: return TAG_NPC_INTENT_HUNT;
+        case EMythicEncounterMode::Defend: return TAG_NPC_INTENT_DEFEND;
+        case EMythicEncounterMode::Contest: return TAG_NPC_INTENT_CONTEST;
+        case EMythicEncounterMode::Confined: return TAG_NPC_INTENT_CONFINED;
+        case EMythicEncounterMode::Watch: return TAG_NPC_INTENT_WATCH;
+        case EMythicEncounterMode::Avoid: return TAG_NPC_INTENT_AVOID;
+        case EMythicEncounterMode::Idle: break;
+        }
+    }
+    if (Agent && Agent->bTravel) return TAG_NPC_INTENT_TRAVEL;
+    if (Schedule) {
+        switch (Schedule->Phase) {
+        case EMythicSchedulePhase::Work: return TAG_NPC_INTENT_WORK;
+        case EMythicSchedulePhase::Rest: return TAG_NPC_INTENT_REST;
+        case EMythicSchedulePhase::Social: return TAG_NPC_INTENT_SOCIAL;
+        case EMythicSchedulePhase::Travel: return TAG_NPC_INTENT_TRAVEL;
+        case EMythicSchedulePhase::Idle: return TAG_NPC_INTENT_IDLE;
+        }
+    }
+    return Agent && Agent->RoamRadius > 0.f && !Agent->bHold ? TAG_NPC_INTENT_ROAM : TAG_NPC_INTENT_IDLE;
+}
+
+void AdvanceTag(FGameplayTag& Current, TConstArrayView<FGameplayTag> Choices) {
+    const int32 Next = Choices.IndexOfByKey(Current) + 1;
+    Current = Choices.IsValidIndex(Next) ? Choices[Next] : FGameplayTag{};
+}
+
+void CycleTag(FGameplayTag& Current, FGameplayTag Root) {
+    TArray<FGameplayTag> Choices = UGameplayTagsManager::Get().RequestGameplayTagChildren(Root).GetGameplayTagArray();
+    Choices.Sort([](FGameplayTag A, FGameplayTag B) { return A.GetTagName().LexicalLess(B.GetTagName()); });
+    AdvanceTag(Current, Choices);
+}
+}
+
+void FMythicInspectionRows::Configure(FMassEntityQuery& Query) {
+    Query.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
+    Query.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
+    Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    Query.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    Query.AddRequirement<FMythicNpcFightFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    Query.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    Query.AddTagRequirement<FMythicNPCTag>(EMassFragmentPresence::Any);
+    Query.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::Any);
+}
+
+FMythicInspectionRows::FMythicInspectionRows(FMassExecutionContext& Chunk)
+    : Identities(Chunk.GetFragmentView<FMythicIdentityFragment>()),
+      Schedules(Chunk.GetFragmentView<FMythicScheduleFragment>()),
+      Agents(Chunk.GetFragmentView<FMythicNpcAgentFragment>()),
+      Fights(Chunk.GetFragmentView<FMythicNpcFightFragment>()) {}
+
+FMythicDebugProfile FMythicInspectionRows::Profile(int32 Index) const {
+    return FMythicDebugProfile::Read(Identities[Index], Fights.IsEmpty() ? nullptr : &Fights[Index],
+        Schedules.IsEmpty() ? nullptr : &Schedules[Index], Agents.IsEmpty() ? nullptr : &Agents[Index]);
 }
 
 void FMythicDebugTierHistory::Observe(const FMythicEntityId& Id, const FMythicSignificanceFragment* Status,
@@ -248,12 +321,29 @@ void FMythicDebugTierHistory::Observe(const FMythicEntityId& Id, const FMythicSi
     Samples.Add(FSample{WorldTime, DistanceCm, Status->Score, Status->Tier, bApproximate});
 }
 
-void FMythicWorldMarkerFilter::CycleKind() {
-    Kind = static_cast<EKind>((static_cast<int32>(Kind) + 1) % static_cast<int32>(EKind::Count));
+FMythicDebugProfile FMythicDebugProfile::Read(const FMythicIdentityFragment& Identity, const FMythicNpcFightFragment* Fight,
+    const FMythicScheduleFragment* Schedule, const FMythicNpcAgentFragment* Agent) {
+    return {Identity.GetKindTag(), Identity.GetRoleTag(), Identity.GetFaction(), CurrentIntent(Fight, Schedule, Agent)};
 }
 
+FString FMythicDebugProfile::Describe() const {
+    const auto* Definition = MythicPedFactory::GetKinds().ByTag.FindRef(Kind);
+    FString Result = Definition ? Definition->Profile.DisplayName.ToString() : Kind.ToString();
+    if (Role.IsValid()) Result += TEXT(" / ") + Role.GetTagLeafName().ToString();
+    return Result;
+}
+
+void FMythicWorldMarkerFilter::CycleKind() {
+    AdvanceTag(Kind, MythicPedFactory::GetKinds().KindRelations.GetTags());
+}
+
+void FMythicWorldMarkerFilter::CycleRole() { CycleTag(Role, TAG_NPC_ROLE); }
+void FMythicWorldMarkerFilter::CycleTrait() { CycleTag(Trait, TAG_NPC_TRAIT); }
+void FMythicWorldMarkerFilter::CycleIntent() { CycleTag(Intent, TAG_NPC_INTENT); }
+
 void FMythicWorldMarkerFilter::CycleDensity() {
-    DensityIndex = (DensityIndex + 1) % UE_ARRAY_COUNT(Densities);
+    const int32 Count = UMythicPopulationSettings::Get().Inspection.MarkerCounts.Num();
+    DensityIndex = Count > 0 ? (DensityIndex + 1) % Count : 0;
 }
 
 void FMythicWorldMarkerFilter::CycleRange() {
@@ -271,11 +361,13 @@ void FMythicWorldMarkerFilter::CycleBody() {
 }
 
 void FMythicWorldMarkerFilter::ClearPredicates() {
-    Kind = EKind::All;
+    Kind = {};
+    Role = {};
+    Trait = {};
+    Intent = {};
+    Query.Clear();
     TierIndex = INDEX_NONE;
     Body = EBody::Any;
-    Species = INDEX_NONE;
-    Role = NAME_None;
     Faction = {};
     bOuterBand = false;
 }
@@ -293,21 +385,26 @@ FString FMythicWorldMarkerFilter::GetRangeLabel() const {
                                            : FString::Printf(TEXT("beyond %s"), Inner);
 }
 
-int32 FMythicWorldMarkerFilter::GetBudget() const { return Densities[DensityIndex]; }
+int32 FMythicWorldMarkerFilter::GetBudget() const {
+    const auto& Counts = UMythicPopulationSettings::Get().Inspection.MarkerCounts;
+    return Counts.IsValidIndex(DensityIndex) ? FMath::Clamp(Counts[DensityIndex], 1, FMythicNpcInspectionSettings::MarkersPerPacket) : 1;
+}
 
-FString FMythicWorldMarkerFilter::DescribeEntityFilters(const FString& ProfileName, const FString& FactionName) const {
-    FString Profile = TEXT("all profiles");
-    if (Species != INDEX_NONE) {
-        Profile = FString::Printf(TEXT("species %s"), ProfileName.IsEmpty() ? *FString::FromInt(Species) : *ProfileName.Left(48));
-    } else if (!Role.IsNone()) {
-        Profile = FString::Printf(TEXT("role %s"), ProfileName.IsEmpty() ? *Role.ToString().Left(48) : *ProfileName.Left(48));
+FString FMythicWorldMarkerFilter::DescribeEntityFilters(const FString& FactionName) const {
+    FString Profile;
+    for (const FGameplayTag Tag : {Kind, Role, Trait, Intent}) {
+        if (!Tag.IsValid()) continue;
+        if (!Profile.IsEmpty()) Profile += TEXT(" + ");
+        Profile += Tag.ToString();
     }
+    if (Profile.IsEmpty()) Profile = TEXT("all profiles");
+    if (!Query.IsEmpty()) Profile += TEXT(" + ") + Query.GetDescription();
     FString FactionText = TEXT("all factions");
     if (Faction.IsValid()) {
         FactionText = FactionName.IsEmpty() ? FString::Printf(TEXT("faction #%d"), Faction.Index)
                                           : FString::Printf(TEXT("faction %s (#%d)"), *FactionName.Left(48), Faction.Index);
     }
-    return FString::Printf(TEXT("[J] %s | %s | %s | %s\n%s | %s"), GetKindName(), GetTierName(), GetBodyName(),
+    return FString::Printf(TEXT("[J] %s | %s | %s\n%s | %s"), GetTierName(), GetBodyName(),
         *GetRangeLabel(), *Profile, *FactionText);
 }
 
@@ -339,31 +436,32 @@ bool FMythicWorldMarkerFilter::MatchesPath(const FVector& Observer, TConstArrayV
     return MatchesDistanceSpan(Nearest, Farthest);
 }
 
-bool FMythicWorldMarkerFilter::MatchesKind(bool bCreature) const {
-    return Kind == EKind::All || Kind == (bCreature ? EKind::Creature : EKind::Humanoid);
-}
+bool FMythicWorldMarkerFilter::Matches(const FMythicDebugProfile& Profile, EMythicSignificanceTier Tier,
+    bool bActiveBody, const UMythicFactionDatabase* Factions) const {
+    if ((TierIndex != INDEX_NONE && Tiers[TierIndex].Tier != Tier)
+        || (Body != EBody::Any && Body != (bActiveBody ? EBody::Active : EBody::NoActiveBody))
+        || (Kind.IsValid() && !Profile.Kind.MatchesTag(Kind))
+        || (Role.IsValid() && !Profile.Role.MatchesTag(Role))
+        || (Intent.IsValid() && !Profile.Intent.MatchesTag(Intent))
+        || (Faction.IsValid() && Profile.Faction != Faction)) return false;
+    if (!Trait.IsValid() && Query.IsEmpty()) return true;
 
-bool FMythicWorldMarkerFilter::Matches(bool bCreature, EMythicSignificanceTier CandidateTier, double DistanceSquared, bool bActiveBody) const {
-    return MatchesDistance(DistanceSquared) && MatchesKind(bCreature) && MatchesTier(CandidateTier) && MatchesBody(bActiveBody);
-}
+    const auto* Definition = MythicPedFactory::GetKinds().ByTag.FindRef(Profile.Kind);
+    if (Trait.IsValid() && (!Definition || !Definition->Traits.HasTag(Trait))) return false;
+    if (Query.IsEmpty()) return true;
 
-bool FMythicWorldMarkerFilter::MatchesTier(EMythicSignificanceTier CandidateTier) const {
-    return TierIndex == INDEX_NONE || Tiers[TierIndex].Tier == CandidateTier;
-}
-
-bool FMythicWorldMarkerFilter::MatchesBody(bool bActiveBody) const {
-    return Body == EBody::Any || Body == (bActiveBody ? EBody::Active : EBody::NoActiveBody);
-}
-
-bool FMythicWorldMarkerFilter::MatchesProfile(FName CandidateRole, int32 CandidateSpecies, FMythicFactionId CandidateFaction) const {
-    return (Role.IsNone() || (CandidateSpecies == INDEX_NONE && Role == CandidateRole))
-        && (Species == INDEX_NONE || Species == CandidateSpecies)
-        && (!Faction.IsValid() || Faction == CandidateFaction);
-}
-
-const TCHAR* FMythicWorldMarkerFilter::GetKindName() const {
-    constexpr const TCHAR* Names[] = {TEXT("all kinds"), TEXT("humanoids"), TEXT("creatures")};
-    return Names[static_cast<int32>(Kind)];
+    FGameplayTagContainer Tags;
+    if (Definition) Tags.AppendTags(Definition->Traits);
+    Tags.AddTag(Profile.Kind);
+    Tags.AddTag(Profile.Role);
+    Tags.AddTag(Profile.Intent);
+    Tags.AddTag(bActiveBody ? TAG_NPC_BODY_AGENT : TAG_NPC_BODY_RECORD);
+    Tags.AddTag(Tier == EMythicSignificanceTier::Tier0_Ambient ? TAG_NPC_TIER_AMBIENT : TAG_NPC_TIER_REACTIVE);
+    if (Factions && Profile.Faction.IsValid()) {
+        const UMythicFactionDatabase::FReadScope View(*Factions);
+        if (const auto* Row = View.Find(Profile.Faction)) Tags.AddTag(Row->FactionTag);
+    }
+    return Tags.MatchesQuery(Query);
 }
 
 const TCHAR* FMythicWorldMarkerFilter::GetTierName() const {
@@ -488,9 +586,10 @@ FBox2D MythicLivingWorldInspection::PlaceWorldLabel(const FVector2D& Anchor, con
 void MythicLivingWorldInspection::FindOverlappingEntities(const FMythicDebugPickMarker& Selected,
     TConstArrayView<FMythicDebugPickMarker> Markers, TArray<FMythicDebugEntity>& Results) {
     Results.Reset();
+    const int32 Limit = UMythicPopulationSettings::Get().Inspection.LargestPage();
     if (Selected.Entity.IsSet()) Results.Add(Selected.Entity);
     for (const auto& Marker : Markers) {
-        if (Results.Num() >= Densities[UE_ARRAY_COUNT(Densities) - 1]) break;
+        if (Results.Num() >= Limit) break;
         if (!Marker.Entity.Id.IsValid() || !Marker.Position.Equals(Selected.Position, .5)) continue;
         if (!Results.ContainsByPredicate([&](const FMythicDebugEntity& Found) { return Found.Id == Marker.Entity.Id; })) {
             Results.Add(Marker.Entity);
@@ -504,36 +603,25 @@ TArray<FMythicDebugEntity> MythicLivingWorldInspection::FindNearby(const FVector
     if (!Grid) {
         return {};
     }
-    TMythicDebugPopulationSample<FMythicDebugEntity> Nearby(BrowseLimit);
+    TMythicDebugPopulationSample<FMythicDebugEntity> Nearby(UMythicPopulationSettings::Get().Inspection.BrowseRows);
     FMassEntityQuery Query(Mass.AsShared());
-    Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
-    Query.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-    Query.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
-    Query.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
-    Query.AddTagRequirement<FMythicNPCTag>(EMassFragmentPresence::Any);
-    Query.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::Any);
+    FMythicInspectionRows::Configure(Query);
+    const auto* Factions = LW.GetFactionDatabase();
     FMassExecutionContext Context(Mass);
     Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         const auto Positions = Chunk.GetFragmentView<FTransformFragment>();
-        const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
+        const FMythicInspectionRows Rows(Chunk);
         const auto Significance = Chunk.GetFragmentView<FMythicSignificanceFragment>();
-        const auto Creatures = Chunk.GetFragmentView<FMythicCreatureFragment>();
-        const bool bCreature = !Creatures.IsEmpty();
         for (int32 Index = 0; Index < Chunk.GetNumEntities(); ++Index) {
-            const auto& Identity = Identities[Index];
-            if (!Identity.GetEntityId().IsValid() || !Filter.MatchesProfile(Identity.GetRoleTag().GetTagName(),
-                bCreature ? Creatures[Index].SpeciesId : INDEX_NONE, Identity.GetFaction())) {
-                continue;
-            }
+            const auto& Identity = Rows.Identities[Index];
+            if (!Identity.GetEntityId().IsValid()) continue;
             const FMassEntityHandle Handle = Chunk.GetEntity(Index);
             const auto* Agent = Positions.IsEmpty() ? nullptr : &Positions[Index];
-            const FVector Position = Identity.GetSimulatedPosition(*Grid, Agent);
-            const double Distance = FVector::DistSquared2D(Origin, Position);
             const bool bActiveBody = Agent != nullptr;
-            if (!Filter.Matches(bCreature, Significance[Index].Tier, Distance, bActiveBody)) {
-                continue;
-            }
-            Nearby.Add({Identity.GetEntityId(), Handle}, Distance, Handle.Index, bCreature,
+            if (!Filter.Matches(Rows.Profile(Index), Significance[Index].Tier, bActiveBody, Factions)) continue;
+            const double Distance = FVector::DistSquared2D(Origin, Identity.GetSimulatedPosition(*Grid, Agent));
+            if (!Filter.MatchesDistance(Distance)) continue;
+            Nearby.Add({Identity.GetEntityId(), Handle}, Distance, Handle.Index, Identity.GetKindTag(),
                 static_cast<uint8>(Significance[Index].Tier), bActiveBody);
         }
     });
@@ -552,14 +640,11 @@ FString MythicLivingWorldInspection::Describe(const FMythicDebugEntity& Target, 
             Name = Resident->Name;
         }
     }
-    if (Name.IsEmpty()) {
-        Name = Actor ? Actor->GetName() : Identity ? Identity->GetRoleTag().ToString() : Target.Id.ToDebugString();
+    if (Name.IsEmpty() && Identity) {
+        const FMythicDebugProfile Profile{Identity->GetKindTag(), Identity->GetRoleTag(), Identity->GetFaction(), {}};
+        Name = Profile.Describe();
     }
-    if (const auto* Creature = Fragment<FMythicCreatureFragment>(Mass, Target.Mass)) {
-        if (const auto* Species = LW.FindCreatureSpecies(Creature->SpeciesId)) {
-            Name = Species->SpeciesTag.ToString();
-        }
-    }
+    if (Name.IsEmpty()) Name = Actor ? Actor->GetName() : Target.Id.ToDebugString();
     const auto* Sig = Fragment<FMythicSignificanceFragment>(Mass, Target.Mass);
     if (Sig) {
         return SafeText(FString::Printf(TEXT("%s | T%d %s"), *Name, static_cast<int32>(Sig->Tier), *EnumLabel(Sig->Tier)));

@@ -195,6 +195,10 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity", meta = (ShowOnlyInnerProperties))
     FMythicCreatureSpeciesRow Profile;
 
+    /** Traits shared by every member. Add tags to include this kind in more decision rules and debugger queries. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity", meta = (Categories = "Npc.Trait"))
+    FGameplayTagContainer Traits;
+
     /** Goods, feeding times and Farming rewards for this kind at a player pen. Wild spawns use none of these. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Husbandry", meta = (ShowOnlyInnerProperties))
     FMythicHusbandryProfile Husbandry;

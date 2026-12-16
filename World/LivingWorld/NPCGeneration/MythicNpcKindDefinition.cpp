@@ -66,6 +66,9 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
     if (!Profile.SpeciesTag.MatchesTag(TAG_NPC_KIND) || Profile.SpeciesTag == TAG_NPC_KIND || Profile.DisplayName.IsEmpty()) {
         Reject(TEXT("Select a registered kind and a localized name."));
     }
+    for (const FGameplayTag Trait : Traits) {
+        if (!Trait.MatchesTag(TAG_NPC_TRAIT) || Trait == TAG_NPC_TRAIT) Reject(TEXT("Choose a trait below Npc.Trait."));
+    }
     if ((Profile.SpeciesId == 0) != bRoles) Reject(TEXT("Only the scheduled role kind uses index zero."));
     if (!bRoles && (Profile.HomeSpacingCells < 1 || !FMath::IsFinite(Profile.RecoveryDays) || Profile.RecoveryDays <= 0.f)) {
         Reject(TEXT("Set a positive home spacing in cells and a positive replacement time in game days."));

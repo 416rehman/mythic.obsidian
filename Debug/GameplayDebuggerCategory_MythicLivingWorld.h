@@ -27,7 +27,7 @@ private:
         FString Summary;
         FGuid CorpseIncident;
         bool bLocalInput = false;
-        bool bLocalWildlife = false;
+        bool bLocalPopulation = false;
         bool bExpanded = false;
         bool bShowHelp = false;
         uint32 ViewRevision = 0;
@@ -54,9 +54,10 @@ private:
     TWeakObjectPtr<UFont> LabelFont;
     float LabelLineHeight = 0.f;
 
-    static constexpr uint8 NumDetailPanes = 13;
-    static constexpr uint8 OverviewPane = NumDetailPanes;
-    static constexpr uint8 PopulationPane = 12;
+    enum EDetailPane : uint8 {
+        FactionsPane, DiplomacyPane, SchemesPane, SocialPane, SettlementsPane, PartyPane, EventsPane,
+        EnvironmentPane, CognitionPane, HistoryPane, WorldStatePane, ChroniclePane, PopulationPane, OverviewPane, PaneCount
+    };
 
     bool bShowEntities = false;
     bool bShowTerritory = false;
@@ -65,7 +66,7 @@ private:
     bool bShowCrime = false;
     bool bShowThreats = false;
     bool bShowPressure = false;
-    bool bShowDens = false;
+    bool bShowHomes = false;
     bool bShowRelationships = false;
     bool bShowHelp = false;
     bool bSoloCategory = false;
@@ -100,7 +101,6 @@ private:
     EMythicInspectionTopic InspectionTopic = EMythicInspectionTopic::Identity;
     FMythicWorldMarkerFilter MarkerFilter;
     FMythicPopulationPage MarkerPage;
-    FString ProfileLabel;
     FString FilterFactionName;
     FMythicDebugEntity LastTarget;
     FMythicDebugEntity Pinned;
@@ -124,7 +124,7 @@ private:
     void OnToggleCrime() { bShowCrime = !bShowCrime; }
     void OnToggleThreats() { bShowThreats = !bShowThreats; }
     void OnTogglePressure() { bShowPressure = !bShowPressure; }
-    void OnToggleDens() { bShowDens = !bShowDens; }
+    void OnToggleHomes() { bShowHomes = !bShowHomes; }
     void OnToggleRelationships() { bShowRelationships = !bShowRelationships; }
     void OnToggleHelp() { bShowHelp = !bShowHelp; ResetPanelPage(); }
     void OnManualSolo() { bInspectorAutoSolo = false; OnToggleSoloCategory(); }
@@ -150,6 +150,11 @@ private:
     void OnPreviousTopic() { ChangeTopic(-1); }
     void OnNextTopic() { ChangeTopic(1); }
     void OnCycleKind();
+    void OnCycleRole();
+    void OnCycleTrait();
+    void OnCycleIntent();
+    void OnToggleProjectQuery();
+    void FiltersChanged();
     void OnClearEntityFilters();
     void OnCycleTier();
     void OnCycleBody();

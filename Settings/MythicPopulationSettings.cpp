@@ -35,6 +35,10 @@ EDataValidationResult UMythicPopulationSettings::IsDataValid(FDataValidationCont
         Context.AddError(LOCTEXT("AgentLimits", "Set the NPC agent template, projection and route budgets, walk radius and retry delay."));
         Result = EDataValidationResult::Invalid;
     }
+    if (!Inspection.IsValid()) {
+        Context.AddError(LOCTEXT("Inspection", "Choose positive NPC detail and browsing counts and at least one marker page size from 1 to 255."));
+        Result = EDataValidationResult::Invalid;
+    }
     if (!FMath::IsFinite(PenRadius) || PenRadius <= 0.f || PenRadius >= MaxDistance || PenCapacity <= 0
         || !FMath::IsFinite(PenGroundTolerance) || PenGroundTolerance <= 0.f || GateHeight == 0
         || PenSupports.IsEmpty() || PenSupports.ContainsByPredicate([](const FVector2D& Point) { return Point.ContainsNaN(); })

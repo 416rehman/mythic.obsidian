@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Algo/Reverse.h"
-
+#include "GameplayTagContainer.h"
 #include "Mass/EntityHandle.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 
@@ -51,9 +51,6 @@ struct FMythicPopulationPage {
 
 template<typename Subject>
 class TMythicDebugPopulationSample {
-    static constexpr int32 TierCount = static_cast<int32>(EMythicSignificanceTier::COUNT);
-    static constexpr int32 KindSlots = 2 * TierCount;
-
     struct FEntry {
         Subject Value;
         double Distance;
@@ -62,9 +59,9 @@ class TMythicDebugPopulationSample {
 
 public:
     TMythicDebugPopulationSample(int32 InLimit, const FMythicPopulationPage& Page = {})
-        : Limit(InLimit), Order(Page.Order), Cursor(Page.Cursor) { Heap.Reserve(Limit); }
+        : Limit(FMath::Max(0, InLimit)), Order(Page.Order), Cursor(Page.Cursor) {}
 
-    void Add(const Subject& Value, double Distance, int32 Index, bool bCreature, uint8 Tier, bool bAgent) {
+    void Add(const Subject& Value, double Distance, int32 Index, FGameplayTag Kind, uint8 Tier, bool bAgent) {
         ++Total;
         if (!Limit) return;
         if ((Order == EMythicPopulationOrder::Forward && Index <= Cursor)
@@ -74,8 +71,8 @@ public:
         }
         FEntry Entry{Value, Distance, Index};
         if (Order == EMythicPopulationOrder::Representative) {
-            KeepNearest(Coverage[(bCreature ? TierCount : 0) + FMath::Min<int32>(Tier, TierCount - 1)], Entry);
-            KeepNearest(Coverage[KindSlots + static_cast<int32>(bAgent)], Entry);
+            KeepNearest(ByKindAndTier.FindOrAdd(TPair<FGameplayTag, uint8>(Kind, Tier)), Entry);
+            KeepNearest(ByBody[static_cast<int32>(bAgent)], Entry);
         }
         const auto Worse = [this](const FEntry& A, const FEntry& B) { return Earlier(B, A); };
         if (Heap.Num() == Limit) {
@@ -88,16 +85,23 @@ public:
     void Finish(TArray<Subject>& Out, FMythicPopulationPage* Page = nullptr) {
         Heap.Sort([this](const FEntry& A, const FEntry& B) { return Earlier(A, B); });
         if (Order == EMythicPopulationOrder::Representative && Total > Limit) {
-            TArray<FEntry, TInlineAllocator<10>> Reserved;
-            for (const auto& Slot : Coverage) {
-                if (Slot.IsSet() && Reserved.Num() < Limit && !Reserved.ContainsByPredicate(
-                    [&](const FEntry& E) { return E.Index == Slot->Index; })) Reserved.Add(Slot.GetValue());
+            TArray<FEntry> Representatives;
+            for (const auto& Slot : ByBody) {
+                if (Slot.IsSet()) Representatives.Add(Slot.GetValue());
             }
-            Heap.RemoveAll([&](const FEntry& E) {
-                return Reserved.ContainsByPredicate([&](const FEntry& R) { return E.Index == R.Index; });
-            });
-            Heap.SetNum(FMath::Min(Heap.Num(), Limit - Reserved.Num()), EAllowShrinking::No);
-            Heap.Append(Reserved.GetData(), Reserved.Num());
+            for (const auto& Pair : ByKindAndTier) Representatives.Add(Pair.Value.GetValue());
+            Representatives.Sort(Nearer);
+            TSet<int32> Reserved;
+            int32 Count = 0;
+            for (const auto& Candidate : Representatives) {
+                if (Count == Limit) break;
+                bool bSeen = false;
+                Reserved.Add(Candidate.Index, &bSeen);
+                if (!bSeen) Representatives[Count++] = Candidate;
+            }
+            Heap.RemoveAll([&](const FEntry& E) { return Reserved.Contains(E.Index); });
+            Heap.SetNum(FMath::Min(Heap.Num(), Limit - Count), EAllowShrinking::No);
+            Heap.Append(Representatives.GetData(), Count);
             Heap.Sort(Nearer);
         } else if (Order == EMythicPopulationOrder::Backward) {
             Algo::Reverse(Heap);
@@ -131,7 +135,8 @@ private:
     int32 Cursor;
     int32 Total = 0;
     int32 Skipped = 0;
-    TOptional<FEntry> Coverage[KindSlots + 2];
+    TMap<TPair<FGameplayTag, uint8>, TOptional<FEntry>> ByKindAndTier;
+    TOptional<FEntry> ByBody[2];
     TArray<FEntry> Heap;
 };
 #endif

@@ -600,12 +600,46 @@ struct MYTHIC_API FMythicNpcAgentSettings {
     }
 };
 
+USTRUCT()
+struct MYTHIC_API FMythicNpcInspectionSettings {
+    GENERATED_BODY()
+
+    static constexpr int32 MarkersPerPacket = MAX_uint8;
+
+    /** NPCs per detail list, at least one. More rows show more neighbours and lengthen the debugger page. */
+    UPROPERTY(EditAnywhere, Category = "Inspection", meta = (ClampMin = "1"))
+    int32 DetailRows = 0;
+
+    /** Matches to keep when browsing nearby NPCs, at least one. Higher values let the debugger cycle through more matches. */
+    UPROPERTY(EditAnywhere, Category = "Inspection", meta = (ClampMin = "1"))
+    int32 BrowseRows = 0;
+
+    /** NPC markers per page in keyboard cycle order, 1 to 255. Larger pages send more data to the debugger. */
+    UPROPERTY(EditAnywhere, Category = "Inspection", meta = (ClampMin = "1"))
+    TArray<int32> MarkerCounts;
+
+    /** Extra filter for NPC markers, browsing and details. Leave empty to use the keyboard filters alone. */
+    UPROPERTY(EditAnywhere, Category = "Inspection")
+    FGameplayTagQuery Query;
+
+    int32 LargestPage() const { return FMath::Clamp(FMath::Max(MarkerCounts), 1, MarkersPerPacket); }
+
+    bool IsValid() const {
+        return DetailRows > 0 && BrowseRows > 0 && !MarkerCounts.IsEmpty()
+            && !MarkerCounts.ContainsByPredicate([](int32 Count) { return Count <= 0 || Count > MarkersPerPacket; });
+    }
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Population"))
 class MYTHIC_API UMythicPopulationSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
     static const UMythicPopulationSettings &Get() { return *GetDefault<UMythicPopulationSettings>(); }
+
+    /** Gameplay Debugger filters and page sizes. These change only what the observer sees. */
+    UPROPERTY(Config, EditAnywhere, Category = "Inspection", meta = (ShowOnlyInnerProperties))
+    FMythicNpcInspectionSettings Inspection;
 
     /** Server NPC movement and per-frame navigation limits. Larger budgets reduce waiting and spend more server time. */
     UPROPERTY(Config, EditAnywhere, Category = "Agents")

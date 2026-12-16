@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 
 #if WITH_GAMEPLAY_DEBUGGER
+#include "GameplayTagContainer.h"
 #include "Mass/EntityHandle.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -10,7 +11,14 @@
 class AActor;
 class UPrimitiveComponent;
 class APlayerController;
+struct FMassEntityQuery;
+struct FMassExecutionContext;
 struct FMassEntityManager;
+class UMythicFactionDatabase;
+struct FMythicIdentityFragment;
+struct FMythicNpcAgentFragment;
+struct FMythicNpcFightFragment;
+struct FMythicScheduleFragment;
 class UMythicLivingWorldSubsystem;
 struct FMythicSignificanceFragment;
 
@@ -61,30 +69,52 @@ struct FMythicDebugPickMarker {
     FString RecordDetail;
     TArray<FVector, TInlineAllocator<5>> Path;
 };
+struct FMythicDebugProfile {
+    FGameplayTag Kind;
+    FGameplayTag Role;
+    FMythicFactionId Faction;
+    FGameplayTag Intent;
+
+    static FMythicDebugProfile Read(const FMythicIdentityFragment& Identity, const FMythicNpcFightFragment* Fight,
+        const FMythicScheduleFragment* Schedule, const FMythicNpcAgentFragment* Agent);
+    FString Describe() const;
+};
+
+struct FMythicInspectionRows {
+    static void Configure(FMassEntityQuery& Query);
+    explicit FMythicInspectionRows(FMassExecutionContext& Chunk);
+    FMythicDebugProfile Profile(int32 Index) const;
+
+    TConstArrayView<FMythicIdentityFragment> Identities;
+    TConstArrayView<FMythicScheduleFragment> Schedules;
+    TConstArrayView<FMythicNpcAgentFragment> Agents;
+    TConstArrayView<FMythicNpcFightFragment> Fights;
+};
 
 struct FMythicWorldMarkerFilter {
-    enum class EKind : uint8 { All, Humanoid, Creature, Count };
     enum class EBody : uint8 { Any, Active, NoActiveBody, Count };
 
-    EKind Kind = EKind::All;
+    FGameplayTag Kind;
+    FGameplayTag Role;
+    FGameplayTag Trait;
+    FGameplayTag Intent;
+    FGameplayTagQuery Query;
     EBody Body = EBody::Any;
     int32 DensityIndex = 0;
-    FName Role;
-    int32 Species = INDEX_NONE;
     FMythicFactionId Faction;
 
-    bool Matches(bool bCreature, EMythicSignificanceTier CandidateTier, double DistanceSquared, bool bActiveBody) const;
+    bool Matches(const FMythicDebugProfile& Profile, EMythicSignificanceTier Tier, bool bActiveBody,
+        const UMythicFactionDatabase* Factions = nullptr) const;
     bool MatchesDistance(double DistanceSquared) const;
     bool MatchesDistanceSpan(double NearestSquared, double FarthestSquared) const;
     bool MatchesPath(const FVector& Observer, TConstArrayView<FVector> Points) const;
-    bool MatchesKind(bool bCreature) const;
-    bool MatchesTier(EMythicSignificanceTier CandidateTier) const;
-    bool MatchesBody(bool bActiveBody) const;
-    bool MatchesProfile(FName CandidateRole, int32 CandidateSpecies, FMythicFactionId CandidateFaction) const;
     double GetRange(double WholeWorldRadius) const;
     FString GetRangeLabel() const;
-    FString DescribeEntityFilters(const FString& ProfileName, const FString& FactionName) const;
+    FString DescribeEntityFilters(const FString& FactionName) const;
     void CycleKind();
+    void CycleRole();
+    void CycleTrait();
+    void CycleIntent();
     void CycleDensity();
     void CycleRange();
     void CycleTier();
@@ -92,7 +122,6 @@ struct FMythicWorldMarkerFilter {
     void ClearPredicates();
     void ToggleDistanceBand() { bOuterBand = !bOuterBand; }
     int32 GetBudget() const;
-    const TCHAR* GetKindName() const;
     const TCHAR* GetTierName() const;
     const TCHAR* GetBodyName() const;
 
