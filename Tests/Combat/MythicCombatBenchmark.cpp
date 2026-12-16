@@ -38,7 +38,6 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicIdentitySettings.h"
-#include "Settings/MythicPopulationSettings.h"
 #include "Tests/Combat/MythicCombatAttribution.h"
 #include "Tests/Combat/MythicViewportCapture.h"
 #include "Tests/Combat/MythicHordeProbe.h"
@@ -499,7 +498,7 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
         Horde.bCounter = FParse::Param(Args, TEXT("MythicHordeQACounter"));
         Horde.bSustainAttackers = FParse::Param(Args, TEXT("MythicHordeQASustain"));
         if (!Horde.Kind.IsValid() || !Workload->IsCombat() || !Workload->Spawn.IsEmpty()
-            || Count <= 0 || Count > UMythicPopulationSettings::Get().EmbodimentPool.HusksPerPlayer
+            || Count <= 0
             || !FParse::Value(Args, TEXT("MythicHordeQASeed="), Horde.Seed)) {
             UE_LOG(Myth, Error, TEXT("Invalid MythicHordeQA launch options"));
             return;

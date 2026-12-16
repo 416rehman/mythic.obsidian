@@ -8,7 +8,6 @@
 #include "GameFramework/PlayerController.h"
 #include "Itemization/Inventory/MythicNpcEquipment.h"
 #include "Mass/MythicMassHumanoidView.h"
-#include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -519,7 +518,6 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
     Frame.Run = CentimetersPerSecond(Agent->RunSpeed);
     Frame.Instance = Registry->AllocateAuthorityInstance(Identity.GetEntityId());
     if (!Frame.Instance.IsValid()) return;
-    if (auto* Rows = GetWorld()->GetSubsystem<UMythicMassWildlifeSubsystem>()) Rows->Forget(Entity);
     if (auto* Rows = GetWorld()->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()) Rows->Forget(Entity);
     ReadMotion(View, Manager, Entity, *Agent);
     Index(Entity, Views.Add(Entity, MoveTemp(View)));

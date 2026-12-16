@@ -118,7 +118,6 @@
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
 #include "MassEntitySubsystem.h"
-#include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "UI/MythicUIStyle.h"
 #include "UObject/ObjectKey.h"
@@ -414,7 +413,6 @@ TMap<TObjectKey<ULocalPlayer>, FText> &DisconnectReasons() {
 
 
 AMythicPlayerController::AMythicPlayerController() {
-    CreateDefaultSubobject<UMythicMassWildlifeView>(TEXT("MassWildlifeView"));
     MassHumanoidView = CreateDefaultSubobject<UMythicMassHumanoidView>(TEXT("MassHumanoidView"));
     ControlsComponent=CreateDefaultSubobject<UMythicControlsComponent>(TEXT("CombatControls"));
     CreateDefaultSubobject<UMythicQuickUseComponent>(TEXT("QuickUseItems"));

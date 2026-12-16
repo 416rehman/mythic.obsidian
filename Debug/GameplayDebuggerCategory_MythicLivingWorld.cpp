@@ -1746,11 +1746,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     };
     AppendRepresentationTotals(TEXT("Humanoid"), HumanoidTotals);
     AppendRepresentationTotals(TEXT("Creature"), CreatureTotals);
-    const auto Wildlife = World->GetSubsystem<UMythicMassWildlifeSubsystem>()->GetPresentationStats();
-    const auto* WildlifeView = OwnerPC->FindComponentByClass<UMythicMassWildlifeView>();
-    const FString WildlifeSummary = FString::Printf(TEXT("{white}Wildlife ground positions %d | owner-only rows %d (this viewer %d)\n"),
-        Wildlife.Retained, Wildlife.OwnerOnlyRows, WildlifeView ? WildlifeView->GetVisible().Num() : 0);
-    Header += WildlifeSummary;
     const auto* HumanoidInterest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
     const auto* HumanoidView = OwnerPC->FindComponentByClass<UMythicMassHumanoidView>();
     if (HumanoidInterest) {
@@ -3051,7 +3046,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     }
     case PopulationPane: {
         Detail += TEXT("{cyan}Population (who spawns){white}\n");
-        Detail += WildlifeSummary;
 
         {
             Detail += FString::Printf(TEXT("\n{cyan}Role mix ({yellow}%d{white} distinct over {yellow}%d{white} NPCs){white}\n"),
@@ -3302,9 +3296,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::DrawData(APlayerController *Ow
     }
     FString LocalInfo;
     if (DataPack.bLocalWildlife && OwnerPC) {
-        const auto Wildlife = OwnerPC->GetWorld()->GetSubsystem<UMythicMassWildlifeSubsystem>()->GetPresentationStats();
-        LocalInfo += FString::Printf(TEXT("\n{white}Local wildlife instances submitted %d | skeletal meshes replaced %d"),
-            Wildlife.Instances, Wildlife.ReplacedBodies);
+        const auto* Single = OwnerPC->GetWorld()->GetSubsystem<UMythicMassWildlifeSubsystem>();
+        LocalInfo += FString::Printf(TEXT("\n{white}Local single meshes %d"), Single->GetSubmittedCount());
         const auto People = OwnerPC->GetWorld()->GetSubsystem<UMythicMassHumanoidSubsystem>()->GetPresentationStats();
         LocalInfo += FString::Printf(TEXT("\n{white}Local humanoids %d | fitted tracks %d/%d | replaced %d | batches %d active / %d retained | moving %d | bracing %d"),
             People.Instances, People.ReadyPartTracks, People.PartInstances, People.ReplacedBodies, People.ActiveMaterialBatches,

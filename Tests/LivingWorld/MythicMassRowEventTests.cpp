@@ -17,7 +17,6 @@
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "Mass/MythicMassSignals.h"
-#include "Mass/MythicMassWildlife.h"
 #include "MassEntitySubsystem.h"
 #include "Misc/ScopeExit.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -134,10 +133,9 @@ bool FMythicRowEventDeliveryTest::RunTest(const FString&) {
     UWorld* World = Game->GetWorld();
     auto* Mass = UWorld::GetSubsystem<UMassEntitySubsystem>(World);
     auto* Presentation = UWorld::GetSubsystem<UMythicMassHumanoidSubsystem>(World);
-    auto* SpeciesPresentation = UWorld::GetSubsystem<UMythicMassWildlifeSubsystem>(World);
     auto* Registry = UWorld::GetSubsystem<UMythicEntityPresentationRegistry>(World);
     if (!TestNotNull(TEXT("Mass"), Mass) || !TestNotNull(TEXT("Presentation"), Presentation)
-        || !TestNotNull(TEXT("SpeciesPresentation"), SpeciesPresentation) || !TestNotNull(TEXT("Registry"), Registry)) {
+        || !TestNotNull(TEXT("Registry"), Registry)) {
         return false;
     }
 
@@ -177,26 +175,6 @@ bool FMythicRowEventDeliveryTest::RunTest(const FString&) {
     Presentation->Refresh(0.f);
     TestEqual(TEXT("Mismatched MotionEpoch row event does not contaminate active visual"),
         Motion.ReplicatedRowEvents.LatestSequence(), 1u);
-
-    // Species channel round-trip via QueueReplicatedRowEvents and RefreshLocal.
-    const FInstancedStruct SpeciesFragment = FInstancedStruct::Make<FMythicMassAnimalVisual>();
-    const auto SpeciesEntity = Manager.CreateEntity(MakeArrayView(&SpeciesFragment, 1));
-    auto& AnimalVisual = Manager.GetFragmentDataChecked<FMythicMassAnimalVisual>(SpeciesEntity);
-    AnimalVisual.Instance = Registry->AllocateAuthorityInstance(
-        FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid()));
-    SpeciesPresentation->Visible.Add(AnimalVisual.Instance, SpeciesEntity);
-    ON_SCOPE_EXIT { SpeciesPresentation->Visible.Remove(AnimalVisual.Instance); Manager.DestroyEntity(SpeciesEntity); };
-
-    FMythicMassAnimalArray AnimalArray;
-    AnimalArray.Presentation = SpeciesPresentation;
-    FMythicMassAnimal AnimalRow;
-    AnimalRow.Instance = AnimalVisual.Instance;
-    AnimalRow.RowEvents.Push({1, 5.0f, 0.5f, EMythicMassRowEventKind::Swing, 0}, 4);
-    AnimalRow.PostReplicatedAdd(AnimalArray);
-    SpeciesPresentation->NextLocalRefresh = World->GetTimeSeconds() + 10.f;
-    SpeciesPresentation->RefreshLocal(0.f);
-    TestEqual(TEXT("Species row event merges onto visual fragment"),
-        AnimalVisual.ReplicatedRowEvents.LatestSequence(), 1u);
     return true;
 }
 

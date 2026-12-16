@@ -43,6 +43,10 @@ private:
         int32 AttackerHeals = 0;
         bool KeepAlive();
     };
+    struct FDrawSpan {
+        int32 First;
+        int32 Last;
+    };
     TWeakObjectPtr<UWorld> Game;
     TSet<FMassEntityHandle> Injured;
     TArray<FGroup> Groups;
@@ -54,6 +58,8 @@ private:
     FGameplayAbilitySpecHandle Attack;
     TMap<FMythicEntityId, int32> Contacts;
 
+    TMap<FMythicEntityPresentationInstance, TArray<FDrawSpan, TInlineAllocator<1>>> Draws;
+    int32 SampleIndex = 0;
     TSet<FMythicEntityPresentationInstance> Swings;
     TSet<FMythicEntityPresentationInstance> Reactions;
     TSet<FMythicEntityPresentationInstance> Deaths;
@@ -70,6 +76,6 @@ private:
 
     bool Place(UWorld& World, UMythicLivingWorldSubsystem& Living, TConstArrayView<APlayerController*> Players,
                TArray<FVector>& Sites);
-    bool Equip(APlayerController& Player);
+    bool ResolveCounter();
 };
 #endif

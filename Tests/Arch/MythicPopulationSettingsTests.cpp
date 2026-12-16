@@ -43,19 +43,15 @@ bool FMythicPopulationSettingsTest::RunTest(const FString &) {
     }
 
     const auto Modular = Population.ModularView();
-    const auto Species = Population.SpeciesView();
     TestTrue(TEXT("returning to a close body cannot cause an immediate second swap"),
         Population.ExitDistance >= 0 && Population.ExitDistance < Population.EnterDistance
         && Population.EnterDistance < Population.MaxDistance);
-    for (const auto &View : {Modular, Species}) {
-        TestTrue(TEXT("both camera paths use the same authored handoff distances"),
-            View.NearestSquared(false) == FMath::Square(Population.EnterDistance)
-            && View.NearestSquared(true) == FMath::Square(Population.ExitDistance)
-            && View.MaxSquared == FMath::Square(Population.MaxDistance) && FMath::IsFinite(View.MaxSquared));
-        TestTrue(TEXT("each configured view fits the connection budget"), Population.AcceptsViewRows(View.Limit));
-    }
-    TestTrue(TEXT("neither representation silently clips the authored budget"),
-        Modular.Limit == Population.MaxModularInstancesPerView && Species.Limit == Population.MaxSpeciesInstancesPerView);
+    TestTrue(TEXT("The modular view follows the authored distances"),
+        Modular.NearestSquared(false) == FMath::Square(Population.EnterDistance)
+        && Modular.NearestSquared(true) == FMath::Square(Population.ExitDistance)
+        && Modular.MaxSquared == FMath::Square(Population.MaxDistance) && FMath::IsFinite(Modular.MaxSquared));
+    TestTrue(TEXT("The modular view fits the connection budget"),
+        Population.AcceptsViewRows(Modular.Limit) && Modular.Limit == Population.MaxModularInstancesPerView);
     TestTrue(TEXT("the server accepts a full acknowledgement and refuses the next row"),
         Population.AcceptsViewRows(Population.MaxViewRows) && Population.MaxViewRows < MAX_int32
         && !Population.AcceptsViewRows(Population.MaxViewRows + 1));

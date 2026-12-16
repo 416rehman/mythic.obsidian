@@ -5,7 +5,6 @@
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "Mass/MythicMassHumanoidView.h"
-#include "Mass/MythicMassWildlife.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -210,14 +209,8 @@ bool MythicMassRowEvents::RecordForEntity(
     if (auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>(); Views && Views->Record(Entity, Kind, Variant, DurationSeconds)) {
         return true;
     }
-    bool bRecorded = false;
-    if (auto *Humanoids = World.GetSubsystem<UMythicMassHumanoidInterestSubsystem>()) {
-        bRecorded |= Humanoids->RecordRowEvent(Entity, Kind, Variant, DurationSeconds);
-    }
-    if (auto *Species = World.GetSubsystem<UMythicMassWildlifeSubsystem>()) {
-        bRecorded |= Species->RecordRowEvent(Entity, Kind, Variant, DurationSeconds);
-    }
-    return bRecorded;
+    auto *Humanoids = World.GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
+    return Humanoids && Humanoids->RecordRowEvent(Entity, Kind, Variant, DurationSeconds);
 }
 
 bool MythicMassRowEvents::RecordForActor(
@@ -237,12 +230,6 @@ bool MythicMassRowEvents::RecordForActor(
     if (!Instance.IsValid()) {
         return false;
     }
-    bool bRecorded = false;
-    if (auto *Humanoids = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()) {
-        bRecorded |= Humanoids->RecordRowEventByInstance(Instance, Kind, Variant, DurationSeconds);
-    }
-    if (auto *Species = World->GetSubsystem<UMythicMassWildlifeSubsystem>()) {
-        bRecorded |= Species->RecordRowEventByInstance(Instance, Kind, Variant, DurationSeconds);
-    }
-    return bRecorded;
+    auto *Humanoids = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
+    return Humanoids && Humanoids->RecordRowEventByInstance(Instance, Kind, Variant, DurationSeconds);
 }

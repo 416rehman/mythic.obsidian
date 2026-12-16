@@ -162,7 +162,7 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicSpeciesPresentationTuning {
     GENERATED_BODY()
 
-    /** Seconds between server interest sweeps and local Mass presentation refreshes for species proxies, above zero. Lower for more responsive swaps or raise to reduce CPU cost. Read by species Mass presentation. */
+    /** Seconds between local Mass view updates for single meshes, above zero. Lower for faster appearances or raise to reduce CPU cost. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.01", Units = "s"))
     float RefreshIntervalSeconds = 0.f;
 
@@ -174,10 +174,34 @@ struct MYTHIC_API FMythicSpeciesPresentationTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1"))
     int32 MaxProviderRequestsPerRefresh = 0;
 
+    /** Fraction of the NPC's walk speed where Mass starts blending out of idle, from zero to below Walk Full. Raise to ignore small movements. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0", ClampMax = "1"))
+    float WalkStart = 0.f;
+
+    /** Fraction of the NPC's walk speed that fully replaces idle in Mass, above Walk Start and at most one. Raise for a longer transition. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0", ClampMax = "1"))
+    float WalkFull = 0.f;
+
+    /** Fraction between this NPC's walk and run speeds where Mass reaches a full run, above zero to one. Raise to keep a walk at higher speeds. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0", ClampMax = "1"))
+    float RunFull = 0.f;
+
+    /** Mass idle to walk blend response in inverse seconds, above zero. Raise to follow changes faster or lower for smoother steps. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
+    float WalkResponse = 0.f;
+
+    /** Mass walk to run blend response in inverse seconds, above zero. Raise for faster transitions or lower for smoother changes. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
+    float RunResponse = 0.f;
+
     bool IsValid() const {
         return FMath::IsFinite(RefreshIntervalSeconds) && RefreshIntervalSeconds > 0.f
             && FMath::IsFinite(ProviderRetrySeconds) && ProviderRetrySeconds > 0.
-            && MaxProviderRequestsPerRefresh > 0;
+            && MaxProviderRequestsPerRefresh > 0
+            && WalkStart >= 0.f && WalkFull > WalkStart && WalkFull <= 1.f
+            && RunFull > 0.f && RunFull <= 1.f
+            && FMath::IsFinite(WalkResponse) && WalkResponse > 0.f
+            && FMath::IsFinite(RunResponse) && RunResponse > 0.f;
     }
 };
 
@@ -635,10 +659,6 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "0"))
     int32 MaxModularInstancesPerView;
 
-    /** Species bodies per viewer, zero to the view row limit. Raise to batch more tracked species or lower to reduce instance uploads. Zero disables this view. */
-    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "0"))
-    int32 MaxSpeciesInstancesPerView;
-
     /** Rows per connection and representation, zero or more. Raise to allow larger view budgets and client acknowledgements or lower to cap server processing per update. */
     UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "0"))
     int32 MaxViewRows;
@@ -829,7 +849,6 @@ public:
     }
 
     FMythicPopulationView ModularView() const { return View(MaxModularInstancesPerView); }
-    FMythicPopulationView SpeciesView() const { return View(MaxSpeciesInstancesPerView); }
     int32 RetainedLimit() const { return FMath::Clamp(MaxRetainedPerView, 0, FMath::Max(0, MaxRetentionRows)); }
     bool AcceptsViewRows(int32 Count) const { return Count >= 0 && Count <= MaxViewRows; }
 

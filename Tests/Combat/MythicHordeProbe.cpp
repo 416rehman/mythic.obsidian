@@ -7,18 +7,15 @@
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GAS/Abilities/MythicWeaponAttackAbility.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/PlayerController.h"
+#include "Input/MythicTags_Input.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
-#include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/ItemizationSubsystem.h"
-#include "Itemization/MythicTags_Inventory.h"
 #include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -159,10 +156,10 @@ bool FMythicHordeProbe::Spawn(UWorld& World, TConstArrayView<APlayerController*>
     if (!Living || !Mass || !Living->GetTerritoryGrid()) return false;
     Game = &World;
     TArray<FVector> Sites;
-    Sites.Reserve(Players.Num() * PerPlayer);
+    if (Players.IsEmpty() || PerPlayer > MAX_int32 / Players.Num()) return false;
     if (!Place(World, *Living, Players, Sites)) return false;
-    if (bCounter && !Equip(*Players[0])) {
-        UE_LOG(Myth, Error, TEXT("MythicHordeQA could not equip a weapon"));
+    if (bCounter && !ResolveCounter()) {
+        UE_LOG(Myth, Error, TEXT("MythicHordeQA starting equipment did not grant a primary attack"));
         return false;
     }
     TArray<FMythicCreaturePedData> Peds;
@@ -192,6 +189,15 @@ bool FMythicHordeProbe::Spawn(UWorld& World, TConstArrayView<APlayerController*>
         Batch.Add({Entities[i], Sites[i]});
     }
     MythicPedFactory::ActivateAgents(Manager, *Living, Batch);
+    const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    if (!Views) return false;
+    for (const auto& Group : Groups) {
+        for (const auto Entity : Group.Attackers) {
+            const auto* View = Views->Find(Entity);
+            if (!View || !View->Frame.Instance.IsValid()) return false;
+            UE_LOG(Myth, Display, TEXT("MythicHordeQA assigned=%d subject=%s"), Group.PlayerId, *View->Frame.Instance.ToDebugString());
+        }
+    }
     UE_LOG(Myth, Display, TEXT("MythicHordeQA spawned=%d players=%d seed=%d kind=%s warmup_refills=%d"),
         Batch.Num(), Groups.Num(), Seed, *Kind.ToString(), WarmupHeals);
     Sample(false);
@@ -315,6 +321,7 @@ void FMythicHordeProbe::Observe(UWorld& World) {
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     if (!Views || !Wildlife || !Mass) return;
     const auto& Manager = Mass->GetEntityManager();
+    ++SampleIndex;
     Poses = Views->AppliedPoseCount;
     int32 Engaged = 0, Moving = 0, Drawn = 0, Slots = 0;
     for (const auto& Pair : Views->GetViews()) {
@@ -336,7 +343,15 @@ void FMythicHordeProbe::Observe(UWorld& World) {
         if (!Visible || !Manager.IsEntityActive(*Visible)) continue;
         const auto* Visual = Manager.GetFragmentDataPtr<FMythicMassAnimalVisual>(*Visible);
         if (!Visual || !Visual->bNativeVisible || Visual->Agent != Pair.Key) continue;
-        if (Frame.Motion.bEngaged) ++Drawn;
+        if (Frame.Motion.bEngaged) {
+            ++Drawn;
+            auto& Spans = Draws.FindOrAdd(Frame.Instance);
+            if (!Spans.IsEmpty() && Spans.Last().Last == SampleIndex - 1) {
+                Spans.Last().Last = SampleIndex;
+            } else {
+                Spans.Add({SampleIndex, SampleIndex});
+            }
+        }
         if (!Visual->bWasRowEventBaseOverride) continue;
         for (const auto& Event : Events.Events) {
             if (Event.Sequence != Visual->ActiveBaseEventSequence) continue;
@@ -380,41 +395,31 @@ void FMythicHordeProbe::Observe(UWorld& World) {
 }
 
 void FMythicHordeProbe::Report() const {
+    for (const auto& [Instance, Spans] : Draws) {
+        for (const auto& Span : Spans) {
+            UE_LOG(Myth, Display, TEXT("MythicHordeQA draw=%d last=%d subject=%s"),
+                Span.First, Span.Last, *Instance.ToDebugString());
+        }
+    }
     UE_LOG(Myth, Display, TEXT("MythicHordeQA views=%d moving=%d instances=%d swung=%d reacted=%d died=%d interacted=%d "
         "playing=%d flinched=%d loot_buttons=%d slots=%d poses=%llu"), PeakEngaged, PeakMoving, PeakInstances, Swings.Num(), Reactions.Num(),
         Deaths.Num(), OpenedCorpse.IsValid(), PlayedSwings.Num(), PlayedHits.Num(), LootButtons, PeakSlots, Poses);
 }
 
-bool FMythicHordeProbe::Equip(APlayerController& Player) {
-    auto* GameInstance = Player.GetGameInstance();
-    auto* Factory = GameInstance->GetSubsystem<UMythicItemFactorySubsystem>();
-    auto* Catalog = GameInstance->GetSubsystem<UItemizationSubsystem>();
-    auto* Inventory = Player.GetPlayerState<AMythicPlayerState>()->GetEquipmentInventory();
-    if (!Factory || !Catalog || !Inventory) return false;
-    TArray<UItemDefinition*> Weapons;
-    for (auto* Item : Catalog->GetItemDefinitions()) {
-        if (Item && Item->ItemType.MatchesTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON)
-            && UAttackFragment::FindPrimaryOnDefinition(Item)) Weapons.Add(Item);
-    }
-    Weapons.Sort([](const UItemDefinition& A, const UItemDefinition& B) { return A.GetFName().LexicalLess(B.GetFName()); });
-    for (auto* Definition : Weapons) {
-        FMythicCreateItemRequest Request;
-        Request.ItemDefinition = Definition;
-        Request.OwningActor = &Player;
-        Request.ServerSeed = Seed;
-        const auto Result = Factory->CreateItemReady(Request);
-        if (!Result.IsSuccess()) continue;
-        for (int32 Index = 0; Index < Inventory->GetNumSlots(); ++Index) {
-            const auto& Slot = Inventory->GetAllSlots()[Index];
-            if (!Slot.AppliesEquipmentEffects() || Slot.SlottedItemInstance) continue;
-            if (!Inventory->CanSlotAcceptItem(Index, Result.Item) || !Inventory->SetItemInSlot(Index, Result.Item)) continue;
-            const auto* Fragment = UAttackFragment::FindPrimaryOnItem(Result.Item);
-            if (!Fragment) return false;
-            AttackCycle = Fragment->GetRuntimeNominalAttackCycleDuration();
-            Attack = Fragment->AttackRuntimeServerOnlyData.AbilityHandle;
-            UE_LOG(Myth, Display, TEXT("MythicHordeQA equipped=%s granted=%d"), *Definition->GetName(), Attack.IsValid());
-            return Attack.IsValid() && AttackCycle > 0.f;
-        }
+bool FMythicHordeProbe::ResolveCounter() {
+    const auto* Player = Groups[0].Player.Get();
+    const auto* ASC = Player ? Player->GetAbilitySystemComponent() : nullptr;
+    if (!ASC) return false;
+    for (const auto& Spec : ASC->GetActivatableAbilities()) {
+        if (Spec.PendingRemove || !Spec.GetDynamicSpecSourceTags().HasTagExact(INPUT_ACTION_ATTACK)
+            || !Cast<UMythicWeaponAttackAbility>(Spec.Ability)) continue;
+        const auto* Fragment = Cast<UAttackFragment>(Spec.SourceObject.Get());
+        if (!Fragment || Fragment->IsSecondaryAttack()
+            || UMythicWeaponAttackAbility::ResolveAttackSourceDomain(Fragment) != EMythicAttackSourceDomain::Weapon) continue;
+        Attack = Spec.Handle;
+        AttackCycle = Fragment->GetRuntimeNominalAttackCycleDuration();
+        UE_LOG(Myth, Display, TEXT("MythicHordeQA primary=%s cycle=%.3f"), *GetNameSafe(Spec.Ability.Get()), AttackCycle);
+        return Attack.IsValid() && AttackCycle > 0.f;
     }
     return false;
 }
@@ -430,7 +435,7 @@ void FMythicHordeProbe::OnCounter(const FGameplayEventData* Event) {
 }
 
 bool FMythicHordeProbe::Finish(double Now) {
-    if (!bCounter || !Game.IsValid() || Groups.IsEmpty()) return true;
+    if (!bCounter || !Attack.IsValid() || !Game.IsValid() || Groups.IsEmpty()) return true;
     auto& Group = Groups[0];
     if (!Group.KeepAlive()) return true;
     auto* Player = Group.Player.Get();
@@ -439,6 +444,7 @@ bool FMythicHordeProbe::Finish(double Now) {
     if (!PC || !ASC) return true;
     if (LootVisibleUntil) return Now >= LootVisibleUntil;
     if (!FinishBy) {
+        bSustainAttackers = false;
         const auto& Events = UMythicPopulationSettings::Get().SpeciesRowEvents;
         FinishBy = Now + GetDefault<UMythicCombatSettings>()->HitsToKillTarget.Max * FMath::Max(AttackCycle, Events.EventRetentionSeconds);
     }

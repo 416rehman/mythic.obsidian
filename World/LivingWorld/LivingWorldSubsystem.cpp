@@ -63,7 +63,6 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicCombatContactProxySubsystem.h"
 #include "Mass/MythicMassHumanoidView.h"
-#include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "MassSignalSubsystem.h"
@@ -1309,11 +1308,7 @@ bool UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(
         return true;
     }
     if (Mode == EMythicBodyRelease::RememberPose) {
-        if (auto *Creature = Cast<AMythicCreatureCharacter>(Actor)) {
-            GetWorld()->GetSubsystem<UMythicMassWildlifeSubsystem>()->Remember(Entity, *Creature);
-        } else {
             GetWorld()->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()->Remember(Entity, *Actor);
-        }
     }
     UE_VLOG_LOCATION(Actor, LogMythLivingWorld, Log, Actor->GetActorLocation(), 45.f,
                      FColor::Silver, TEXT("Released Mass entity %s"), *Entity.DebugGetDescription());

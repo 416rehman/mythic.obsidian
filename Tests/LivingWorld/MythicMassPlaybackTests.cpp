@@ -7,7 +7,6 @@
 #include "Mass/MythicMassHumanoidPlayback.h"
 #include "Mass/MythicMassHumanoids.h"
 #include "Mass/MythicMassHumanoidView.h"
-#include "Mass/MythicMassWildlife.h"
 #include "MassEntitySubsystem.h"
 #include "MassRepresentationAnimationProcessor.h"
 #include "MassRepresentationFragments.h"
@@ -27,23 +26,18 @@ bool FMythicMassViewRegistrationTest::RunTest(const FString&) {
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game.Get()); };
     UWorld* World = Game->GetWorld();
     auto* People = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
-    auto* Wildlife = World->GetSubsystem<UMythicMassWildlifeSubsystem>();
     auto* PC = World->SpawnActor<APlayerController>();
-    if (!PC || !People || !Wildlife) return false;
+    if (!PC || !People) return false;
     auto* HumanView = NewObject<UMythicMassHumanoidView>(PC);
-    auto* AnimalView = NewObject<UMythicMassWildlifeView>(PC);
     HumanView->RegisterComponent();
-    AnimalView->RegisterComponent();
-    TestTrue(TEXT("Both presentation owners see the registered controller"),
-        People->Views.FindRef(PC).Get() == HumanView && Wildlife->Views.FindRef(PC).Get() == AnimalView);
+    TestTrue(TEXT("The view registers with its controller"), People->Views.FindRef(PC).Get() == HumanView);
     HumanView->UnregisterComponent();
-    TestTrue(TEXT("Detaching one view preserves the other"),
-        !People->Views.Contains(PC) && Wildlife->Views.FindRef(PC).Get() == AnimalView);
+    TestFalse(TEXT("Detaching removes the view"), People->Views.Contains(PC));
     HumanView->RegisterComponent();
     TestTrue(TEXT("A registered view rejoins without a duplicate"),
         People->Views.Num() == 1 && People->Views.FindRef(PC).Get() == HumanView);
     PC->Destroy();
-    TestTrue(TEXT("Disconnect retires both views"), People->Views.IsEmpty() && Wildlife->Views.IsEmpty());
+    TestTrue(TEXT("Disconnect retires the view"), People->Views.IsEmpty());
     return true;
 }
 

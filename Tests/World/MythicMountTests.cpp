@@ -14,6 +14,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicMassRowEvents.h"
 #include "Mass/MythicMassSignals.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -77,6 +78,9 @@ bool FMythicMountTest::RunTest(const FString&) {
         const auto* View = Views->Find(Animal);
         if (!TestNotNull(TEXT("Full Mass contact published"), View)) return false;
         const auto Subject = View->Frame.Instance;
+        TestTrue(TEXT("A live NPC publishes reactions on its motion frame"),
+            MythicMassRowEvents::RecordForEntity(*World, Animal, EMythicMassRowEventKind::Flinch)
+            && View->Frame.Events.HasKind(EMythicMassRowEventKind::Flinch));
         const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Animal);
         const FMythicEntityPresentationView Projection(World, Subject);
         const FVector Center = Shape.CenterAt(Manager.GetFragmentDataChecked<FTransformFragment>(Animal).GetTransform().GetLocation());
@@ -193,8 +197,13 @@ bool FMythicMountTest::RunTest(const FString&) {
         TestTrue(TEXT("An animal can die under its rider"), MythicMass::MarkDead(*World, Animal, Id));
         TestTrue(TEXT("Losing the mount returns control and clears the selection"), PC->GetPawn() == Rider
             && !ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted) && !Domestic->SelectedMount(Keeper).IsValid() && !Domestic->Owns(Id));
+        TestTrue(TEXT("The same frame lingers for death and rejects later reactions"),
+            !Views->Resolve(Subject).IsSet() && Views->Lingers(Animal)
+            && !MythicMassRowEvents::RecordForEntity(*World, Animal, EMythicMassRowEventKind::Flinch));
         Views->Forget(MakeArrayView(&Animal, 1));
         TestFalse(TEXT("Retiring the public frame retires its spatial entry"), Discover(Feet.GetLocation()));
+        TestTrue(TEXT("A retired frame cannot receive a delayed action"), !Views->Resolve(Subject).IsSet()
+            && !MythicMassRowEvents::RecordForEntity(*World, Animal, EMythicMassRowEventKind::Swing));
         ++Tested;
     }
     return TestTrue(TEXT("The game ships a rideable kind"), Tested > 0);

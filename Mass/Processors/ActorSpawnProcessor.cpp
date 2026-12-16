@@ -7,7 +7,6 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
-#include "Mass/MythicMassWildlife.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
@@ -639,9 +638,8 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             FTransform SpawnTransform;
             EMythicSpawnPlacementResult Placement = EMythicSpawnPlacementResult::NavigationUnavailable;
             bool bPlaced = false;
-            const bool bHasRestingPlacement = !Request.bDebugPed && (Request.bCreature
-                ? World->GetSubsystem<UMythicMassWildlifeSubsystem>()->GetRestingPlacement(Entity, Identity.Cell, SpawnTransform)
-                : World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()->GetRestingPlacement(Entity, Identity.GetEntityId(), Identity.Cell, SpawnTransform));
+            const bool bHasRestingPlacement = !Request.bDebugPed && HumanoidInterest
+                && HumanoidInterest->GetRestingPlacement(Entity, Identity.GetEntityId(), Identity.Cell, SpawnTransform);
             if (bHasRestingPlacement) {
                 Params.bRequireOutdoorSpace = !bLivestock;
                 Placement = MythicPlacement::CheckPreparedSpawn(World, Params, SpawnTransform.GetLocation(), nullptr,
@@ -651,11 +649,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
 #endif
                 bPlaced = Placement == EMythicSpawnPlacementResult::Ready;
                 if (!bPlaced && Placement != EMythicSpawnPlacementResult::Observed) {
-                    if (Request.bCreature) {
-                        World->GetSubsystem<UMythicMassWildlifeSubsystem>()->Forget(Entity);
-                    } else {
-                        World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>()->Forget(Entity);
-                    }
+                    HumanoidInterest->Forget(Entity);
                 }
             } else if (Request.bDebugPed) {
                 Params = MythicPlacement::MakeFixedAnchorParams(Params, Identity.SpawnOverridePos);
@@ -784,10 +778,6 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
             ReleasePending();
             RetryAfter.Add(Entity, Now + PlacementPolicy.SpawnDeferCooldownSeconds);
             continue;
-        }
-
-        if (Request.bCreature) {
-            World->GetSubsystem<UMythicMassWildlifeSubsystem>()->Forget(Entity);
         }
 #if WITH_GAMEPLAY_DEBUGGER
         Decision.Reason = TEXT("Prepared body passed final placement and activated");
