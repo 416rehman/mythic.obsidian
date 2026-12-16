@@ -28,6 +28,7 @@
 #include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Nameplate/MythicNameplateDirector.h"
 #include "UI/Settings/MythicUserSettings.h"
+#include "Replication/MythicNpcReplication.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Resources/MythicResourceISM.h"
@@ -317,8 +318,14 @@ void UMythicControlsComponent::DispatchPrimaryAttack(UMythicAbilitySystemCompone
             GetWorld()->LineTraceSingleByChannel(AimHit, Origin, Origin + Direction * TraceLength, ECC_Visibility, Query);
             bCombatTarget = IsPrimaryCombatTarget(*Pawn, AimHit.GetActor());
             const bool bHitResource = AimHit.GetComponent() && AimHit.GetComponent()->IsA<UMythicResourceISM>();
-            const bool bExactResource = !bCombatTarget && bHitResource && Focus->FocusPrimaryHit(AimHit);
             const bool bFocusedResource = !AimHit.bBlockingHit && Focus->IsFocusedResourceNearAim(Origin, Direction);
+            if (!bCombatTarget && (bHitResource || bFocusedResource)) {
+                // Instanced bodies do not block the camera channel. A node behind a body must not steal primary.
+                const auto* Npcs = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
+                bCombatTarget = Npcs && Npcs->HasVisibleContact(Pawn->GetActorLocation(), Origin, Direction,
+                    AimHit.bBlockingHit ? AimHit.Distance : TraceLength);
+            }
+            const bool bExactResource = !bCombatTarget && bHitResource && Focus->FocusPrimaryHit(AimHit);
             if (ShouldRoutePrimaryToHarvest(bCombatTarget, bRecentCombat, bExactResource, bFocusedResource)) {
                 FGuid ToolGuid;
                 bExplicitPrimaryHarvestAim = bExactResource;

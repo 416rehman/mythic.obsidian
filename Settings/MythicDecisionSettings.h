@@ -337,10 +337,6 @@ struct MYTHIC_API FMythicNpcScheduleConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "0.0", ClampMax = "6.0"))
     float ScheduleStaggerHours = 2.0f;
 
-    /** Mean walking speed in cm/s for abstract settlement residents travelling between scheduled locations, at least 1. Raise for quicker abstract commutes. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "1", Units = "cm/s"))
-    float ResidentWalkSpeed = 140.0f;
-
     /** Fractional walk speed variance seeded per resident name, 0 to 1. Raise to spread individual transit speeds or set 0 for uniform cadence. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schedule", meta = (ClampMin = "0", ClampMax = "1"))
     float ResidentWalkSpeedVariance = 0.1f;

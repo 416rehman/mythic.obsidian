@@ -28,7 +28,7 @@ enum class EMythicEntityRetirementResult : uint8 {
 
 enum class EMythicBodyRelease : uint8 { Return, RememberPose, DiscardTimeline, Detach };
 
-enum class EMythicHuskDemand : uint8 { Strike, Hit, Effect };
+enum class EMythicHuskDemand : uint8 { Strike, Hit, Effect, Approach };
 
 class AMythicNpcHusk;
 struct FMassEntityManager;
@@ -153,6 +153,7 @@ public:
 
     int32 GetBodyStatusSpillCount() const { return BodyStatusSpills.Num(); }
     int32 GetConditionDeadlineCount() const { return ConditionDeadlines.Num(); }
+    FMythicEncounterVitals ReadBodyVitals(FMassEntityHandle Entity, const FMythicConditionFragment &Row, double Now) const;
     bool ReadBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Expected, FMythicCondition &Out) const;
     bool ActivateEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);
     bool ReleaseEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor,
@@ -258,6 +259,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicWorldClockFixture;
     friend class FMythicPatrolAuthorizationClockTest;
+    friend class FMythicSameKindContactTest;
     friend class FMythicCombatTagDeadlineTest;
     friend class FMythicPlayerDeathClosesTest;
     friend class FMythicEntityLifeKeyedTest;
@@ -321,6 +323,7 @@ private:
         double DistanceSquared = 0.;
         FMassViewerHandle Viewer;
         EMythicHuskDemand Priority = EMythicHuskDemand::Effect;
+        double NeedBy = TNumericLimits<double>::Max();
     };
     struct FHuskLease {
         TWeakObjectPtr<AMythicNpcHusk> Body;

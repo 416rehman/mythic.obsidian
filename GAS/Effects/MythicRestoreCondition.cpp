@@ -140,6 +140,7 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
     MaxStamina = FMath::Max(0.f, Utility->GetMaxStamina());
     Stamina = {Utility->GetCurrentStamina(), FMath::Max(0.f, Utility->GetStaminaRegenRate())};
     Strain = LifeSet->ReadEncounterStrain(WrittenAt);
+    EffectivePressure = static_cast<float>(ASC.GetCachedEffectivePressure(ASC.GetWorld(), ASC.GetAvatarActor()));
     const auto Attributes = UMythicAttributeSet_Defense::GetBuildupAttributes();
     for (int32 Index = 0; Index < Attributes.Num(); ++Index) {
         Buildups[Index] = Defense->ReadBuildupAt(Index, WrittenAt);

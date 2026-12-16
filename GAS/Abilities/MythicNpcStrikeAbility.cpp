@@ -106,7 +106,7 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
     UMythicAbilityTask_NpcStrike::Start(*this, Samples, FMath::Max(Duration, MinRecoveryEnd));
 }
 
-bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample) {
+bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample, const FAttackHitSample *Previous) {
     FMythicCombatCapsule Bounds;
     if (!ResolveVictim(Bounds)) return true;
     auto* Victim = Target.GetActor();
@@ -142,11 +142,7 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample) {
     } else {
         const auto *Notify = Sample.Notify.Get();
         if (!Notify || !Weapon.IsValid() || Weapon.Get() != FMythicNpcCombat::AttackWeapon(Source, GetClass())) return true;
-        FMythicWeaponHitSample Shape;
-        Shape.AttackerTransform = Frame;
-        Shape.LocalOffset = Shape.SweepEndLocalOffset = Notify->HitboxLocationOffset;
-        Shape.Radius = Notify->HitboxRadius;
-        Shape.MaxTargets = Notify->MaxTargets;
+        const auto Shape = Notify->Sweep(Frame, Previous ? Previous->Notify.Get() : nullptr);
         FMythicCombatQueryFilter Filter;
         Filter.SourceActor = Source;
         Filter.HarmScopeAbility = this;
@@ -220,7 +216,8 @@ void UMythicAbilityTask_NpcStrike::Advance() {
     const double Now = Clock->GetWorldTime();
     // Catch up from the original start after a hitch. Later samples can rescue a miss but cannot hit twice.
     while (Contacts.IsValidIndex(Next) && Started + Contacts[Next].OffsetSeconds <= Now) {
-        const bool bDone = Strike->Contact(Contacts[Next++]);
+        const int32 Index = Next++;
+        const bool bDone = Strike->Contact(Contacts[Index], Index > 0 ? &Contacts[Index - 1] : nullptr);
         if (!ShouldBroadcastAbilityTaskDelegates()) return;
         if (bDone) Next = Contacts.Num();
     }

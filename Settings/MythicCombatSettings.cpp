@@ -368,11 +368,6 @@ int32 ResolveCombatLevelAt(const UWorld *World, const FVector &Location) {
     return Level;
 }
 
-float GetMinSpeedScale() {
-    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    return Settings ? FMath::Clamp(Settings->MinSpeedScale, 0.01f, 1.0f) : 0.1f;
-}
-
 float ResolveMaxStamina(const float Resolve) {
     const FMythicResolveStaminaConfig &Config = GetDefault<UMythicCombatSettings>()->ResolveStamina;
     const float ClampedResolve = FMath::IsFinite(Resolve) ? FMath::Max(0.0f, Resolve) : 0.0f;
@@ -384,7 +379,7 @@ float ResolveMaxStamina(const float Resolve) {
 float ComposeSpeedScale(const float SpeedMultiplier, const float SituationalScale, const bool bSprinting) {
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     const float Sprint = bSprinting ? FMath::Max(1.0f, Settings ? Settings->SprintSpeedMultiplier : 1.5f) : 1.0f;
-    return FMath::Max(GetMinSpeedScale(), SpeedMultiplier * SituationalScale * Sprint);
+    return FMath::Max(0.f, SpeedMultiplier) * FMath::Max(0.f, SituationalScale) * Sprint;
 }
 
 bool ResolveWeaponDamageRange(const float DamagePerHit,

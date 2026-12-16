@@ -10,6 +10,7 @@ class AActor;
 class AMythicNPCCharacter;
 class APawn;
 class UAbilitySystemComponent;
+class UGameplayEffect;
 enum class EMythicPresentedCombatRank : uint8;
 
 /**
@@ -112,6 +113,9 @@ struct MYTHIC_API FMythicCombatPresentationProjectionRules {
     static FMythicCombatPressureSnapshot BuildAuthorityPressureSnapshot(
         const UObject *WorldContext, const AActor *Actor,
         const UAbilitySystemComponent *AbilitySystem);
+
+    /** Project an unseen combatant from its authored starting effects until its first measured GAS snapshot. */
+    static double EstimateStartingPressure(const UObject* WorldContext, TConstArrayView<TSubclassOf<UGameplayEffect>> Effects);
 
     /** Uncached snapshot evaluation used when no Mythic ASC owns the target or after cache invalidation. */
     static FMythicCombatPressureSnapshot BuildAuthorityPressureSnapshotUncached(

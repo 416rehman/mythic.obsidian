@@ -15,6 +15,8 @@
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "Input/MythicControlsComponent.h"
+#include "Input/MythicPlayerInput.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -90,6 +92,63 @@ protected:
         const auto Counter = Vendor.GetActorLocation() + Vendor.GetActorForwardVector() * 155.
             + FVector::UpVector * Pawn.GetSimpleCollisionHalfHeight();
         return Pawn.TeleportTo(Counter, (Vendor.GetActorLocation() - Counter).Rotation(), false, true);
+    }
+};
+
+class FWaitForIslandSwing final : public FWaitForIslandPlayer {
+public:
+    using FWaitForIslandPlayer::FWaitForIslandPlayer;
+
+private:
+    FMythicEntityPresentationInstance Target;
+    uint8 Before = 0;
+    double ReadyAt = 0.;
+    bool bClicked = false;
+
+    bool Check(UWorld& World, UMythicLivingWorldSubsystem& Living, AMythicPlayerController& Player, APawn& Pawn) override {
+        const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+        auto* Input = Cast<UMythicPlayerInput>(Player.PlayerInput);
+        const auto* Controls = Player.FindComponentByClass<UMythicControlsComponent>();
+        if (!Views || !Input || !Controls) return false;
+        const double Now = World.GetTimeSeconds();
+        if (!Target.IsValid()) {
+            Waiting = TEXT("an unleased practice target");
+            for (const auto& [Entity, View] : Views->GetViews()) {
+                const auto& Frame = View.Frame;
+                if (Frame.Presentation != EMythicMassPresentation::Target || Living.FindHusk(Entity) || !Frame.Vitality) continue;
+                const auto Facing = Player.GetControlRotation().GetNormalized();
+                const FRotator Yaw(0., Facing.Yaw, 0.);
+                const float Reach = Frame.ContactRadius + Pawn.GetSimpleCollisionRadius() + 15.f;
+                const FVector Origin = Frame.Motion.Location - Yaw.Vector() * Reach;
+                FHitResult Hit;
+                const auto Lift = FVector::UpVector * Pawn.GetSimpleCollisionHalfHeight();
+                if (!World.LineTraceSingleByObjectType(Hit, Origin + Lift, Origin - Lift, FCollisionObjectQueryParams(ECC_WorldStatic))
+                    || !Pawn.TeleportTo(Hit.ImpactPoint + Lift + FVector::UpVector * 3., Yaw, false, true)) continue;
+                Target = Frame.Instance;
+                Before = Frame.Vitality;
+                ReadyAt = Now + .5;
+                break;
+            }
+            return false;
+        }
+        if (Now < ReadyAt) return false;
+        const auto Entity = Views->Resolve(Target);
+        const auto* View = Views->Find(Entity);
+        if (!Test.TestNotNull(TEXT("The same target remains in the bubble"), View)) return true;
+        if (!bClicked) {
+            if (!Test.TestNull(TEXT("The target starts without GAS"), Living.FindHusk(Entity))) return true;
+            // A short click can deliver both edges before the next input pass.
+            Input->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton, IE_Pressed, 1.f, 1));
+            Input->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton, IE_Released, 0.f, 1));
+            bClicked = true;
+            ReadyAt = Now + 1.;
+            Waiting = TEXT("a hit through mapped primary input");
+            return false;
+        }
+        Test.AddInfo(FString::Printf(TEXT("Practice target %s, route %s, public health %u to %u"),
+            *Target.ToDebugString(), *Controls->GetLastPrimaryInputRoute().ToString(), Before, View->Frame.Vitality));
+        Test.TestTrue(TEXT("The placed Mass target took damage from the mapped swing"), View->Frame.Vitality < Before);
+        return true;
     }
 };
 
@@ -479,6 +538,14 @@ private:
         return Finish();
     }
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicIslandSwing, "Mythic.Mass.Contacts.IslandSwing",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FMythicIslandSwing::RunTest(const FString&) {
+    ADD_LATENT_AUTOMATION_COMMAND(FWaitForIslandSwing(*this));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicKeeperActions, "Mythic.Mass.Bodies.KeeperActions",

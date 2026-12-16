@@ -92,6 +92,22 @@ struct MYTHIC_API FMythicNpcBody {
     UPROPERTY(EditDefaultsOnly, Category = "Body", meta = (Units = "cm"))
     FVector Offset = FVector::ZeroVector;
 
+    /** Speed in cm/s below which braking comes to rest. Raise it to stop creeping sooner. Zero disables the stop threshold. */
+    UPROPERTY(EditDefaultsOnly, Category = "Movement", meta = (ClampMin = "0", Units = "cm/s"))
+    float StopSpeed = 0.f;
+
+    /** Minimum speed in cm/s when starting a stride. Raise it for quicker starts. Zero disables the start threshold. */
+    UPROPERTY(EditDefaultsOnly, Category = "Movement", meta = (ClampMin = "0", Units = "cm/s"))
+    float StartSpeed = 0.f;
+
+    /** Seconds from rest to a full run. Longer times give heavier movement and require more space for avoidance. */
+    UPROPERTY(EditDefaultsOnly, Category = "Movement", meta = (ClampMin = "0", Units = "s"))
+    float AccelerationSeconds = 0.f;
+
+    /** Fraction of ground slope followed by the mesh. Use zero for upright or airborne movement and one to follow the terrain. */
+    UPROPERTY(EditDefaultsOnly, Category = "Movement", meta = (ClampMin = "0", ClampMax = "1"))
+    float GroundAlignment = 0.f;
+
     /** Distance in centimetres at which this kind can notice another NPC. Higher values allow earlier reactions. */
     UPROPERTY(EditDefaultsOnly, Category = "Perception", meta = (ClampMin = "0", Units = "cm"))
     float Sight = 0.f;

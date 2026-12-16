@@ -3,11 +3,19 @@
 #include "Algo/AnyOf.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
 #include "GameplayTagsManager.h"
 #include "Misc/Parse.h"
 #include "Mass/MythicMassWildlife.h"
+#include "Mass/MythicMassHumanoids.h"
+#include "Mass/MythicNpcAgent.h"
+#include "MassCommonFragments.h"
+#include "MassEntitySubsystem.h"
+#include "MassEntityView.h"
+#include "MassNavigationFragments.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Mythic.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Player/MythicAbilityIntentComponent.h"
@@ -27,6 +35,10 @@ void PrintPedSpawnHelp() {
     UE_LOG(Myth, Display, TEXT("MythSpawnPed species=Wolf count=3 (count supports 1 to 16)"));
     UE_LOG(Myth, Display, TEXT("Spawns at your aim or 6 metres ahead. Override with distance=12 direction=ahead|behind|left|right, or at=X,Y,Z (world cm)."));
     UE_LOG(Myth, Display, TEXT("MythSpawnPed list shows registered roles, living factions and available species."));
+#if WITH_EDITOR
+    UE_LOG(Myth, Display, TEXT("MythSpawnPed compare reports moving server/client position differences in single-process PIE."));
+#endif
+    UE_LOG(Myth, Display, TEXT("MythSpawnPed inspect checks drawn agents against the ground and combat queries."));
     UE_LOG(Myth, Display, TEXT("Cheat spawns can appear in view. LivingWorld still checks navigation and clearance."));
 }
 
@@ -64,6 +76,55 @@ void PrintPedSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
             UE_LOG(Myth, Display, TEXT("  species=%s (%s) active=%d drawn=%d gas=%d"), *Species->SpeciesTag.ToString(),
                 *Species->DisplayName.ToString(), Row.Active, Row.Drawn, Row.WithAbilitySystem);
         }
+    }
+}
+
+void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, const APawn& Viewer) {
+    const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
+    const auto* Live = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    const auto* People = World.GetSubsystem<UMythicMassHumanoidSubsystem>();
+    const auto* Wildlife = World.GetSubsystem<UMythicMassWildlifeSubsystem>();
+    if (!Mass || !Live) return;
+    const auto& Manager = Mass->GetEntityManager();
+    FMythicCombatQueryFilter Filter;
+    Filter.SourceActor = &Viewer;
+    Filter.bIncludeActors = false;
+    Filter.bFilterByHarm = true;
+    TArray<FMythicCombatQueryHit> Found;
+    for (const auto& [Entity, View] : Live->GetViews()) {
+        const auto& Frame = View.Frame;
+        if (Frame.IsSite() || Live->HasCorpse(Frame.Instance)) continue;
+        const bool bDrawn = Frame.IsCreature() ? Wildlife && Wildlife->IsDrawn(Frame.Instance) : People && People->IsDrawn(Frame.Instance);
+        if (!bDrawn && (World.GetNetMode() != NM_DedicatedServer ||
+            FVector::DistSquared(Viewer.GetActorLocation(), Frame.Motion.Location) > FMath::Square(UMythicPopulationSettings::Get().MaxDistance))) continue;
+        const auto Row = FMassEntityView::TryMakeView(Manager, Entity);
+        if (!Row.IsSet()) continue;
+        const auto* Fight = Row.GetFragmentDataPtr<FMythicNpcFightFragment>();
+        if (!Fight) continue;
+        const auto& Identity = Row.GetFragmentData<FMythicIdentityFragment>();
+        const auto& Shape = Row.GetFragmentData<FMythicCombatCapsuleFragment>();
+        const FVector Feet = Row.GetFragmentData<FTransformFragment>().GetTransform().GetLocation();
+        const FVector Center = Feet + FVector::UpVector * Shape.CenterHeightOffset;
+        FMythicCombatQueryResolver::QuerySphere(World, Center, Shape.Radius, Filter, Found);
+        const bool bContact = Found.ContainsByPredicate([Entity](const auto& Hit) { return Hit.MassEntity == Entity; });
+        const auto Visual = People ? People->FindVisual(Frame.Instance) : FMassEntityHandle{};
+        const auto* Motion = Visual.IsSet() && Manager.IsEntityActive(Visual) ? Manager.GetFragmentDataPtr<FMythicMassPresentationMotion>(Visual) : nullptr;
+        const auto& Agent = Row.GetFragmentData<FMythicNpcAgentFragment>();
+        const auto Lift = FVector::UpVector * FMath::Max(Shape.HalfHeight, UMythicPopulationSettings::Get().Agents.FloorTolerance);
+        FHitResult Floor;
+        const bool bFloor = World.LineTraceSingleByObjectType(Floor, Feet + Lift, Feet - Lift, FCollisionObjectQueryParams(ECC_WorldStatic),
+            FCollisionQueryParams(SCENE_QUERY_STAT(MythicInspectFloor), true));
+        UE_LOG(Myth, Display, TEXT("Agent id=%s kind=%s role=%s position=%.1f,%.1f,%.1f distance=%.1f radius=%.1f ")
+            TEXT("clearance=%.1f floor=%d normal=%.3f offset=%.1f grid=%d hit=%d speed=%d gait=%.1f ")
+            TEXT("moving=%d queue=%d escape=%d hold=%d mood=%d opponent=%s strike=%.3f hp=%d gas=%d"),
+            *Identity.GetEntityId().ToDebugString(), *Identity.GetKindTag().ToString(), *Identity.GetRoleTag().ToString(),
+            Feet.X, Feet.Y, Feet.Z, FVector::Distance(Center, Viewer.GetActorLocation()), Shape.Radius,
+            bFloor ? Feet.Z - Floor.ImpactPoint.Z : 0., bFloor, Agent.Floor.Normal.Z,
+            Motion ? FVector::Distance(Motion->LastTransform.GetLocation(), Frame.Motion.Location) : 0.,
+            Row.HasTag<FMassInNavigationObstacleGridTag>(), bContact, Frame.Motion.Speed, Agent.TopSpeed(),
+            Row.GetFragmentData<FMythicNpcAnimationFragment>().bMoving, Agent.bQueued || Agent.Request != 0,
+            Agent.bEscaping, Agent.bHold, static_cast<int32>(Fight->Reaction), *Fight->Opponent.ToDebugString(), Fight->LastStrike,
+            Frame.Vitality, Living.FindHusk(Entity) != nullptr);
     }
 }
 
@@ -229,6 +290,35 @@ void UMythicCheatManager::MythSpawnPed(const FString &Options) {
     }
     if (Text.Equals(TEXT("list"), ESearchCase::IgnoreCase)) {
         PrintPedSpawnCatalog(*LivingWorld);
+        return;
+    }
+
+#if WITH_EDITOR
+    if (Text.Equals(TEXT("compare"), ESearchCase::IgnoreCase)) {
+        const auto* Server = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+        for (const auto& Peer : GEngine->GetWorldContexts()) {
+            auto* Client = Peer.World();
+            if (!Client || Client->GetNetMode() != NM_Client || !Server) continue;
+            const auto* Local = Client->GetSubsystem<UMythicNpcReplicationSubsystem>();
+            if (!Local) continue;
+            FString Metrics;
+            for (const auto& [Entity, View] : Local->GetViews()) {
+                const auto* Auth = Server->Find(Server->Resolve(View.Frame.Instance));
+                if (!Auth || !Auth->Frame.Vitality || Auth->Frame.IsStationary()) continue;
+                const FVector& Target = Auth->Frame.Motion.Location;
+                const double Distance = FVector::Dist(Pawn->GetActorLocation(), Target);
+                const double Gap = FVector::Dist(Target, View.Frame.Motion.Location);
+                const double VisualGap = FVector::Dist(Target, View.Sample(Client->GetTimeSeconds()).GetLocation());
+                Metrics.Appendf(TEXT("%d,%.0f,%d,%.1f,%.1f "), View.Frame.Instance.EmbodimentGeneration,
+                    Distance, Auth->Frame.Motion.Speed, Gap, VisualGap);
+            }
+            UE_LOG(Myth, Display, TEXT("NetPoseStats %s"), *Metrics);
+        }
+        return;
+    }
+#endif
+    if (Text.Equals(TEXT("inspect"), ESearchCase::IgnoreCase)) {
+        InspectAgents(*World, *LivingWorld, *Pawn);
         return;
     }
 

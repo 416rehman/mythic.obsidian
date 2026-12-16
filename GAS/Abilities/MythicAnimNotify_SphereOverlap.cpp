@@ -14,6 +14,8 @@
 #include "Resources/MythicResourceISM.h"
 #include "Settings/MythicCombatSettings.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogMythicContact, Log, All);
+
 bool UMythicAnimNotify_SphereOverlap::IsRuntimeQueryConfigurationValid(
     const float Radius, const FVector &LocationOffset,
     const int32 TargetCap) {
@@ -40,17 +42,20 @@ UMythicAnimNotify_SphereOverlap::BuildRuntimeObjectQueryParams() {
     return ObjectTypes;
 }
 
-void UMythicAnimNotify_SphereOverlap::OrderAndCapHits(TArray<FHitResult> &Hits, const FVector &Origin, int32 MaxTargets) {
-    Hits.Sort([&Origin](const FHitResult &A, const FHitResult &B) {
-        return FVector::DistSquared(A.ImpactPoint, Origin) < FVector::DistSquared(B.ImpactPoint, Origin);
-    });
-    if (MaxTargets > 0 && Hits.Num() > MaxTargets) {
-        Hits.SetNum(MaxTargets);
-    }
-}
-
 void UMythicAnimNotify_SphereOverlap::RemoveRefusedTargets(TArray<FHitResult> &Hits, const AActor *Attacker) {
     UMythicCombatRelationshipLibrary::RemoveRefusedTargets(Hits, Attacker);
+}
+
+FMythicWeaponHitSample UMythicAnimNotify_SphereOverlap::Sweep(const FTransform &Frame,
+                                                              const UMythicAnimNotify_SphereOverlap *Previous) const {
+    // Keep both endpoints relative to the current pose. A turn or teleport cannot sweep across the world.
+    FMythicWeaponHitSample Sample;
+    Sample.AttackerTransform = Frame;
+    Sample.LocalOffset = Previous ? Previous->HitboxLocationOffset : HitboxLocationOffset;
+    Sample.SweepEndLocalOffset = HitboxLocationOffset;
+    Sample.Radius = HitboxRadius;
+    Sample.MaxTargets = MaxTargets;
+    return Sample;
 }
 
 void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, UAnimSequenceBase *Animation,
@@ -75,8 +80,11 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
     const EMythicAttackSourceDomain SourceDomain = ActiveAttack
         ? ActiveAttack->GetActiveSourceDomain()
         : EMythicAttackSourceDomain::Invalid;
-    if (!ActiveAttack
-        || SourceDomain == EMythicAttackSourceDomain::Invalid) {
+    UE_LOG(LogMythicContact, Verbose, TEXT("notify=%s montage=%d active=%d origin=%s yaw=%.1f"),
+        *GetName(), MontageContext ? MontageContext->MontageInstanceID : INDEX_NONE, ActiveAttack != nullptr,
+        *Attacker->GetActorLocation().ToString(), Attacker->GetActorRotation().Yaw);
+    const UMythicAnimNotify_SphereOverlap *Previous = nullptr;
+    if (!ActiveAttack || SourceDomain == EMythicAttackSourceDomain::Invalid || !ActiveAttack->ResolveContact(*this, Previous)) {
         return;
     }
 
@@ -86,13 +94,9 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
         if (!IsRuntimeQueryConfigurationValid(HitboxRadius, HitboxLocationOffset, MaxTargets)) {
             return;
         }
-        const FVector Origin = Attacker->GetActorTransform().TransformPosition(HitboxLocationOffset);
-        FMythicWeaponHitSample Sample;
-        Sample.AttackerTransform = Attacker->GetActorTransform();
-        Sample.LocalOffset = HitboxLocationOffset;
-        Sample.SweepEndLocalOffset = HitboxLocationOffset;
-        Sample.Radius = HitboxRadius;
-        Sample.SourceDomain = SourceDomain;
+        auto Sample = Sweep(Attacker->GetActorTransform(), Previous);
+        // Apply the section limit after filtering out non-combat actors.
+        Sample.MaxTargets = 0;
 
         FMythicCombatQueryFilter Filter;
         Filter.SourceActor = Attacker;
@@ -105,25 +109,45 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
         TArray<FMythicCombatQueryHit> ResolvedResourceHits;
         FMythicCombatQueryResolver::QueryWeaponHitSample(*World, Sample, Filter, ResolvedCombatHits, ResolvedResourceHits);
 
-        auto ConvertAndFilter = [&](TArray<FMythicCombatQueryHit> &Source, TArray<FHitResult> &OutHits) {
-            if (Source.IsEmpty()) {
-                return;
-            }
-            OutHits.Reserve(Source.Num());
+        UE_LOG(LogMythicContact, Verbose, TEXT("sample=%s combat=%d resource=%d"),
+            *GetName(), ResolvedCombatHits.Num(), ResolvedResourceHits.Num());
+
+        const auto& Contacts = ActiveAttack->GetContacts();
+        auto ConvertAndFilter = [&](TArray<FMythicCombatQueryHit>& Source, TArray<FHitResult>& OutHits, bool bResources) {
+            const int32 AlreadyHit = Contacts.Count(bResources);
+            if (Source.IsEmpty() || (MaxTargets > 0 && AlreadyHit >= MaxTargets)) return;
+            const int32 Remaining = MaxTargets > 0 ? MaxTargets - AlreadyHit : Source.Num();
+            OutHits.Reserve(FMath::Min(Remaining, Source.Num()));
+            TSet<FMythicSwingTarget, DefaultKeyFuncs<FMythicSwingTarget>, TInlineSetAllocator<4>> Seen;
             for (auto &Hit : Source) {
-                if (Hit.Kind != EMythicCombatQueryHitKind::Resource && !Hit.ClaimTarget(*World)) continue;
-                OutHits.Add(Hit.ToHitResult());
+                if (OutHits.Num() >= Remaining) break;
+                if (!bResources && Contacts.Contains(Hit.EntityId)) continue;
+                // Both sample centers can be beyond a wall. Trace from the attacker's body before leasing a target.
+                if (!FMythicCombatQueryResolver::HasLineOfSight(*World, Sample.AttackerTransform.GetLocation(),
+                    Hit.ImpactPoint, Attacker, Hit.Actor.Get(), false)) {
+                    UE_LOG(LogMythicContact, Verbose, TEXT("occluded=%s"), *Hit.EntityId.ToDebugString());
+                    continue;
+                }
+                if (Hit.Kind != EMythicCombatQueryHitKind::Resource) {
+                    const AActor* Claimed = Hit.ClaimTarget(*World);
+                    UE_LOG(LogMythicContact, Verbose, TEXT("claim=%s actor=%s"), *Hit.EntityId.ToDebugString(), *GetNameSafe(Claimed));
+                    if (!Claimed) continue;
+                }
+                auto Result = Hit.ToHitResult();
+                if (!UMythicWeaponAttackAbility::IsHitAllowed(Result, SourceDomain, Attacker)) continue;
+                const auto Key = FMythicSwingTarget::FromHit(Result);
+                if (!Key.IsValid() || Contacts.Contains(Key)) continue;
+                bool bSeen;
+                Seen.Add(Key, &bSeen);
+                if (!bSeen) OutHits.Add(MoveTemp(Result));
             }
-            UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(OutHits, SourceDomain, Attacker);
-            UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(OutHits, Attacker, SourceDomain);
-            OrderAndCapHits(OutHits, Origin, MaxTargets);
         };
 
         // Nearby resources and combat targets have separate budgets so one group cannot crowd out the other.
         TArray<FHitResult> CombatOrDestructibleHits;
         TArray<FHitResult> ResourceHits;
-        ConvertAndFilter(ResolvedCombatHits, CombatOrDestructibleHits);
-        ConvertAndFilter(ResolvedResourceHits, ResourceHits);
+        ConvertAndFilter(ResolvedCombatHits, CombatOrDestructibleHits, false);
+        ConvertAndFilter(ResolvedResourceHits, ResourceHits, true);
         if (CombatOrDestructibleHits.IsEmpty() && ResourceHits.IsEmpty()) {
             return;
         }
@@ -150,5 +174,6 @@ void UMythicAnimNotify_SphereOverlap::Notify(USkeletalMeshComponent *MeshComp, U
 
     const APawn *AttackerPawn = Cast<APawn>(Attacker);
     AActor *EventTarget = AttackerPawn && AttackerPawn->GetController() ? Cast<AActor>(AttackerPawn->GetController()) : Attacker;
+    UE_LOG(LogMythicContact, Verbose, TEXT("dispatch=%s targets=%d"), *GetNameSafe(EventTarget), TargetData.Num());
     UAbilitySystemBlueprintLibrary::SendGameplayEventToActor(EventTarget, SendToEventWithTag, Payload);
 }

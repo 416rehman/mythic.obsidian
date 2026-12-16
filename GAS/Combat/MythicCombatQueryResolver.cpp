@@ -29,6 +29,21 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 
+FMythicCombatSight::FMythicCombatSight(const UWorld& InWorld)
+    : FMythicCombatSight(InWorld, UMythicCombatContactProxySubsystem::FindProxyActor(InWorld), nullptr) {}
+
+FMythicCombatSight::FMythicCombatSight(const UWorld& InWorld, const AActor* Proxy, const AActor* Source)
+    : World(InWorld), Params(SCENE_QUERY_STAT(MythicCombatLOS), false, Source) {
+    if (Proxy) Params.AddIgnoredActor(Proxy);
+}
+
+bool FMythicCombatSight::Allows(const FVector& From, const FVector& To, const AActor* Target) const {
+    if (From.ContainsNaN() || To.ContainsNaN()) return false;
+    if (!Target) return !World.LineTraceTestByChannel(From, To, ECC_Visibility, Params);
+    FHitResult Hit;
+    return !World.LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, Params) || Hit.GetActor() == Target;
+}
+
 namespace {
 struct FDynamicPhysicsBound {
     const UPrimitiveComponent *Component = nullptr;
@@ -359,20 +374,8 @@ bool PassesConeFilter(const FMythicCombatQueryFilter &Filter, const FVector &Que
 bool HasLineOfSightInternal(const UWorld &World, const AActor *ProxyActor, const float HeightOffsetCm, const FVector &From,
                             const FVector &To, const AActor *IgnoreSource, const AActor *TargetActor,
                             const bool bApplyHeightOffset) {
-    if (From.ContainsNaN() || To.ContainsNaN()) {
-        return false;
-    }
-    const float ZOffset = bApplyHeightOffset ? HeightOffsetCm : 0.0f;
-    const FVector Offset = FVector::UpVector * ZOffset;
-    FCollisionQueryParams Params(SCENE_QUERY_STAT(MythicCombatLOS), false, IgnoreSource);
-    if (ProxyActor) {
-        Params.AddIgnoredActor(ProxyActor);
-    }
-    FHitResult Hit;
-    if (!World.LineTraceSingleByChannel(Hit, From + Offset, To + Offset, ECC_Visibility, Params)) {
-        return true;
-    }
-    return TargetActor && Hit.GetActor() == TargetActor;
+    const FVector Offset = FVector::UpVector * (bApplyHeightOffset ? HeightOffsetCm : 0.f);
+    return FMythicCombatSight(World, ProxyActor, IgnoreSource).Allows(From + Offset, To + Offset, TargetActor);
 }
 
 bool PassesHarmAndLOSFields(const UWorld &World, const FQueryServices &Services, const FMythicCombatQueryFilter &Filter,
@@ -1269,23 +1272,8 @@ void QueryWeaponHitSampleInternal(const FQueryServices &Services, const UWorld &
 
     QuerySweepToOutputs(Services, World, Start, End, Sample.Radius, Filter, ResolvedSourceId, OutCombatHits, &OutResourceHits);
 
-    auto SortAndCap = [&Start, &Sample](TArray<FMythicCombatQueryHit> &Bucket) {
-        if (Bucket.Num() > 1) {
-            Bucket.Sort([&Start](const FMythicCombatQueryHit &A, const FMythicCombatQueryHit &B) {
-                const double DistSqA = FVector::DistSquared(A.ImpactPoint, Start);
-                const double DistSqB = FVector::DistSquared(B.ImpactPoint, Start);
-                if (!FMath::IsNearlyEqual(DistSqA, DistSqB)) {
-                    return DistSqA < DistSqB;
-                }
-                return A.MassEntity.AsNumber() < B.MassEntity.AsNumber();
-            });
-        }
-        if (Sample.MaxTargets > 0 && Bucket.Num() > Sample.MaxTargets) {
-            Bucket.SetNum(Sample.MaxTargets);
-        }
-    };
-    SortAndCap(OutCombatHits);
-    SortAndCap(OutResourceHits);
+    FMythicWeaponHitSample::OrderAndCapHits(OutCombatHits, End, Sample.MaxTargets);
+    FMythicWeaponHitSample::OrderAndCapHits(OutResourceHits, End, Sample.MaxTargets);
 }
 }
 
@@ -1549,6 +1537,15 @@ FMythicCombatCapsule FMythicCombatCapsule::ResolveForMassEntity(const FMassEntit
         ? nullptr
         : View.GetFragmentDataPtr<FAgentRadiusFragment>();
     return ResolveFromFragments(Transform->GetTransform().GetLocation(), CapsuleFrag, AgentRadius, Settings);
+}
+
+void FMythicWeaponHitSample::OrderAndCapHits(TArray<FMythicCombatQueryHit>& Hits, const FVector& Origin, int32 Limit) {
+    Hits.Sort([&Origin](const auto& A, const auto& B) {
+        const double Left = FVector::DistSquared(A.ImpactPoint, Origin);
+        const double Right = FVector::DistSquared(B.ImpactPoint, Origin);
+        return Left == Right ? A.MassEntity.AsNumber() < B.MassEntity.AsNumber() : Left < Right;
+    });
+    if (Limit > 0 && Hits.Num() > Limit) Hits.SetNum(Limit, EAllowShrinking::No);
 }
 
 AActor *FMythicCombatQueryHit::ClaimTarget(UWorld &World) {

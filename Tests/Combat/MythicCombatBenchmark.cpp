@@ -26,6 +26,7 @@
 #include "MassEntitySubsystem.h"
 #include "MassEntityView.h"
 #include "Misc/CommandLine.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "Misc/Parse.h"
 #include "Mythic.h"
@@ -48,10 +49,31 @@
 namespace MythicCombatQA {
 
 static bool bTraceArrivals = false;
+static TWeakPtr<FMythicHordeProbe> ActiveHorde;
+
+static bool IsTestAgent(const AActor& Actor, FMassEntityHandle Entity) {
+    const auto *Mass = Actor.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    return Mass && Mass->GetEntityManager().IsEntityValid(Entity)
+        && FMassEntityView(Mass->GetEntityManager(), Entity).HasTag<FMythicDebugPedTag>();
+}
 
 void RecordLife(const UAbilitySystemComponent *ASC, const TCHAR *Event, const AActor *Source,
                 const FGameplayEffectModCallbackData *Data, float HealthBefore, float HealthPaid,
                 float ShieldPaid, bool bOutOfHealth, bool bDirect) {
+    if (auto Horde = ActiveHorde.Pin(); Horde && Data && ASC && HealthPaid > 0.f) {
+        const auto *Victim = Cast<AMythicNpcHusk>(ASC->GetAvatarActor());
+        if (!Victim || !IsTestAgent(*Victim, Victim->GetMassSource())) return;
+        if (!bOutOfHealth) {
+            Horde->NoteDamage(Victim->GetMassSource());
+        } else {
+            const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Data->EffectSpec.GetContext());
+            const auto *Killer = Cast<AMythicNpcHusk>(Source);
+            UE_LOG(Myth, Display, TEXT("MythicHordeQA lethal agent=%llu source=%s other=%llu effect=%s health_before=%f max=%f attempted=%f paid=%f"),
+                uint64(Victim->GetMassSource().AsNumber()), *GetNameSafe(Source), Killer ? uint64(Killer->GetMassSource().AsNumber()) : 0,
+                *GetNameSafe(Data->EffectSpec.Def.Get()), HealthBefore, Victim->Health().GetMaxHealth(),
+                Context ? Context->ResolvedDamage.Attempted : 0.f, HealthPaid);
+        }
+    }
     if (!bTraceArrivals || !ASC || !ASC->IsOwnerActorAuthoritative()) return;
     const auto *State = Cast<AMythicPlayerState>(ASC->GetOwnerActor());
     const auto *Pawn = Cast<APawn>(ASC->GetAvatarActor());
@@ -176,7 +198,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     bool bRecord = false;
     float PollSeconds = 0.f;
     double EngageBy = 0.;
-    TOptional<FMythicHordeProbe> Horde;
+    TSharedPtr<FMythicHordeProbe> Horde;
     TWeakObjectPtr<UWorld> ObserverWorld;
     bool bPossessions = false;
     bool bReserves = false;
@@ -203,12 +225,8 @@ struct FWorkload : TSharedFromThis<FWorkload> {
         const auto *Body = Cast<AMythicCreatureCharacter>(Source);
         const auto *Husk = Cast<AMythicNpcHusk>(Source);
         if (!Body && !Husk) return;
-        const auto *Mass = Source->GetWorld()->GetSubsystem<UMassEntitySubsystem>();
         const auto Entity = Husk ? Husk->GetMassSource() : Body->GetMassSource();
-        if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)
-            || !FMassEntityView(Mass->GetEntityManager(), Entity).HasTag<FMythicDebugPedTag>()) {
-            return;
-        }
+        if (!IsTestAgent(*Source, Entity)) return;
         FReceipts &Result = Receipts.FindChecked(PlayerId);
         Result.Sources.Add(Entity);
         if (Husk) ++Result.HuskHits;
@@ -263,6 +281,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                 Arrivals.Add(FObjectKey(Pawn), &bSeen);
                 if (!bSeen) RecordLife(ASC, TEXT("ready"), nullptr);
             }
+            if (Horde && !EngageBy) Horde->WarmUp(*Pawn);
             Players.Add(PC);
             if (!PC->IsLocalPlayerController() && (!Observer || State->GetPlayerId() < Observer->PlayerState->GetPlayerId())) {
                 Observer = PC;
@@ -421,12 +440,14 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
     if (FParse::Value(Args, TEXT("MythicHordeQACount="), Count)) {
         FString Kind;
         FParse::Value(Args, TEXT("MythicHordeQAKind="), Kind);
-        auto& Horde = Workload->Horde.Emplace();
+        Workload->Horde = MakeShared<FMythicHordeProbe>();
+        auto& Horde = *Workload->Horde;
         Horde.Kind = FGameplayTag::RequestGameplayTag(FName(*Kind), false);
         Workload->bRecord = Workload->ExpectedPlayers == 0 && FParse::Param(Args, TEXT("MythicHordeQARecord"));
         Horde.PerPlayer = Count;
         Horde.bSeparate = FParse::Param(Args, TEXT("MythicHordeQASeparate"));
         Horde.bCounter = FParse::Param(Args, TEXT("MythicHordeQACounter"));
+        Horde.bSustainAttackers = FParse::Param(Args, TEXT("MythicHordeQASustain"));
         if (!Horde.Kind.IsValid() || !Workload->IsCombat() || !Workload->Spawn.IsEmpty()
             || Count <= 0 || Count > UMythicPopulationSettings::Get().EmbodimentPool.HusksPerPlayer
             || !FParse::Value(Args, TEXT("MythicHordeQASeed="), Horde.Seed)) {
@@ -441,7 +462,12 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
         UE_LOG(Myth, Error, TEXT("Invalid MythicCombatQA launch options"));
         return;
     }
-    // Only the authority of a noncombat probe records ambient danger. Keep timed combat runs untouched.
+    if (Workload->ExpectedPlayers > 0 && Workload->Horde) {
+        ActiveHorde = Workload->Horde;
+        if (Workload->Horde->bSustainAttackers) {
+            FCoreDelegates::OnEndFrame.AddSP(Workload->Horde.ToSharedRef(), &FMythicHordeProbe::RefillInjured);
+        }
+    }
     bTraceArrivals = Workload->ExpectedPlayers > 0 && !Workload->IsCombat();
     FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Workload](float Delta) {
         return Workload->Poll(Delta);

@@ -9,12 +9,56 @@
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
 #include "MassSimulationLOD.h"
+#include "MassNavigationSubsystem.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "SmoothOrientation/MassSmoothOrientationFragments.h"
 #include "Steering/MassSteeringFragments.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 namespace {
 constexpr auto Authority = static_cast<uint8>(EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone);
+
+// Steering and avoidance work in XY. Recover distance along the previous slope before accelerating again.
+FVector PlanarStride(const FVector& Velocity) {
+    return Velocity.Z == 0. ? Velocity : Velocity.GetSafeNormal2D() * Velocity.Size();
+}
+
+using FNearbyObstacles = TArray<FMassNavigationObstacleItem, TInlineAllocator<32>>;
+
+void AdjustForNeighbours(const FMassEntityManager& Manager, const FNavigationObstacleHashGrid2D& Grid, FNearbyObstacles& Nearby,
+    FMassEntityHandle Self, const FVector& Point, float Radius, float Speed, float Response, float LookAheadTime,
+    bool bSeparate, FVector& Goal) {
+    const float Horizon = Goal.IsNearlyZero() ? 0.f : FMath::Max(LookAheadTime, Response);
+    Nearby.Reset();
+    Grid.QuerySmall(FBox::BuildAABB(Point, FVector(Speed * Horizon + Radius)), Nearby);
+    float Passing = 0.f;
+    FVector Separation = FVector::ZeroVector;
+    for (const auto& Item : Nearby) {
+        if (Item.Entity == Self || !Manager.IsEntityActive(Item.Entity)) continue;
+        const auto* Other = Manager.GetFragmentDataPtr<FAgentRadiusFragment>(Item.Entity);
+        if (!Other) continue;
+        const auto Delta = Manager.GetFragmentDataChecked<FTransformFragment>(Item.Entity).GetTransform().GetLocation() - Point;
+        const float Width = Other->Radius + Radius;
+        if (FMath::Abs(Delta.Z) > Width + Speed * Horizon || Delta.SizeSquared2D() > FMath::Square(Speed * Horizon + Width)) continue;
+        if (bSeparate && FMath::Abs(Delta.Z) < Width && Delta.SizeSquared2D() < FMath::Square(Width)) {
+            const auto Offset = MythicPedFactory::SeparationOffset(Delta, Width, Other->Radius, Self.Index < Item.Entity.Index);
+            if (Offset.SizeSquared() > Separation.SizeSquared()) Separation = Offset;
+        }
+        if (Horizon == 0.f) continue;
+        const auto* Motion = Manager.GetFragmentDataPtr<FMassVelocityFragment>(Item.Entity);
+        const float Shift = MythicPedFactory::PassingOffset(Goal, Delta, Motion ? Motion->Value : FVector::ZeroVector, Width, Horizon);
+        if (FMath::Abs(Shift) > FMath::Abs(Passing)) Passing = Shift;
+    }
+    if (Passing != 0.f) {
+        const auto Right = FVector::CrossProduct(FVector::UpVector, Goal.GetSafeNormal2D());
+        Goal = (Goal + Right * (Passing / Response)).GetClampedToMaxSize(Goal.Size());
+    }
+    if (!Separation.IsNearlyZero()) {
+        const FVector Away = Separation.GetSafeNormal2D();
+        const double Inward = FMath::Min(0., FVector::DotProduct(Goal, Away));
+        Goal = (Goal - Away * Inward + Separation / Response).GetClampedToMaxSize(Speed);
+    }
+}
 
 void ConfigureMovement(FMassEntityQuery& Agents) {
     Agents.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
@@ -29,6 +73,50 @@ void ConfigureMovement(FMassEntityQuery& Agents) {
 }
 }
 
+// Mass runs full avoidance only at high LOD. At medium LOD divide the correction by body size.
+FVector MythicPedFactory::SeparationOffset(const FVector& Delta, float CombinedRadius, float OtherRadius, bool bFirst) {
+    const double Depth = CombinedRadius - Delta.Size2D();
+    if (Depth <= 0.) return FVector::ZeroVector;
+    const FVector Toward = Delta.GetSafeNormal2D(UE_SMALL_NUMBER, bFirst ? FVector::RightVector : -FVector::RightVector);
+    return -Toward * (Depth * OtherRadius / CombinedRadius);
+}
+
+// Bias the desired route before Mass applies separation and edge forces. Opposing agents each prefer their own right.
+float MythicPedFactory::PassingOffset(const FVector& Goal, const FVector& Delta, const FVector& OtherVelocity,
+    float CombinedRadius, float Horizon) {
+    const FVector Relative(Goal.X - OtherVelocity.X, Goal.Y - OtherVelocity.Y, 0.);
+    const double Closing = FVector::DotProduct(Delta, Relative);
+    if (Closing <= 0. || FVector::DotProduct(Delta, Goal) <= 0.) return 0.f;
+    const double Time = FMath::Min<double>(Horizon, Closing / Relative.SizeSquared2D());
+    const FVector Nearest = Delta - Relative * Time;
+    if (Nearest.SizeSquared2D() >= FMath::Square(CombinedRadius)) return 0.f;
+    const double Side = FVector::CrossProduct(Goal.GetSafeNormal2D(), Nearest).Z;
+    const float Clearance = CombinedRadius - static_cast<float>(FMath::Abs(Side));
+    return Side > UE_KINDA_SMALL_NUMBER ? -Clearance : Clearance;
+}
+
+FVector MythicPedFactory::IntegrateStride(const FMassMovementParameters& Gait, const FMythicNpcAgentFragment& Agent,
+    const FVector& Previous, const FVector& Force, float Step, float Override) {
+    const float Limit = FMath::Min(Agent.TopSpeed(), Override);
+    if (Limit <= 0.f) return FVector::ZeroVector;
+    FVector Velocity = PlanarStride(Previous) + Force * Step;
+    Velocity.Z = 0.;
+    const double SpeedSquared = Velocity.SizeSquared();
+    if (SpeedSquared <= UE_DOUBLE_SMALL_NUMBER) return FVector::ZeroVector;
+    const bool bBraking = SpeedSquared < Previous.SizeSquared();
+    const float Threshold = (bBraking ? Gait.MinSpeed : Gait.MinSpeedAccelerating) * Agent.GaitScale();
+    const bool bBelow = SpeedSquared < FMath::Square(Threshold);
+    if (bBelow && bBraking) return FVector::ZeroVector;
+    const double Speed = FMath::Sqrt(SpeedSquared);
+    const double Stride = FMath::Min<double>(Limit, bBelow ? Threshold : Speed);
+    const auto& Normal = Agent.Floor.Normal;
+    if (Normal.Z < 1.f && Normal.Z > UE_SMALL_NUMBER) {
+        Velocity.Z = -(Velocity.X * Normal.X + Velocity.Y * Normal.Y) / Normal.Z;
+        return Velocity * (Stride / Velocity.Size());
+    }
+    return Velocity * (Stride / Speed);
+}
+
 UMythicNpcSteeringProcessor::UMythicNpcSteeringProcessor() : Agents(*this) {
     ExecutionFlags = Authority;
     ExecutionOrder.ExecuteAfter.Add(UE::Mass::ProcessorGroupNames::Tasks);
@@ -38,24 +126,40 @@ UMythicNpcSteeringProcessor::UMythicNpcSteeringProcessor() : Agents(*this) {
 
 void UMythicNpcSteeringProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
     ConfigureMovement(Agents);
-    Agents.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadOnly);
+    Agents.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMassSteeringFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddConstSharedRequirement<FMassMovingSteeringParameters>();
+    Agents.AddRequirement<FAgentRadiusFragment>(EMassFragmentAccess::ReadOnly);
+    Agents.AddRequirement<FMassGhostLocationFragment>(EMassFragmentAccess::ReadWrite);
+    Agents.AddConstSharedRequirement<FMassStandingSteeringParameters>();
+    Agents.AddSubsystemRequirement<UMassNavigationSubsystem>(EMassFragmentAccess::ReadOnly);
+    Agents.AddIndirectFragmentRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
+    Agents.AddIndirectFragmentRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadOnly);
+    Agents.AddIndirectFragmentRequirement<FAgentRadiusFragment>(EMassFragmentAccess::ReadOnly);
 }
 
 void UMythicNpcSteeringProcessor::Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcSteer);
-    Agents.ParallelForEachEntityChunk(Context, [](FMassExecutionContext& Chunk) {
+    const float BlockedSeconds = UMythicPopulationSettings::Get().Agents.BlockedSeconds;
+    Agents.ParallelForEachEntityChunk(Context, [&Manager, BlockedSeconds](FMassExecutionContext& Chunk) {
+        const auto& Grid = Chunk.GetSubsystem<UMassNavigationSubsystem>()->GetObstacleGrid();
+        FNearbyObstacles Nearby;
+        const bool bHigh = Chunk.DoesArchetypeHaveTag<FMassHighLODTag>();
+        const bool bMedium = Chunk.DoesArchetypeHaveTag<FMassMediumLODTag>();
         const auto& Steering = Chunk.GetConstSharedFragment<FMassMovingSteeringParameters>();
         const auto& Movement = Chunk.GetConstSharedFragment<FMassMovementParameters>();
+        const auto Radii = Chunk.GetFragmentView<FAgentRadiusFragment>();
         const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();
+        auto Routes = Chunk.GetMutableFragmentView<FMythicNpcAgentFragment>();
         const auto Velocities = Chunk.GetFragmentView<FMassVelocityFragment>();
         const auto Ticks = Chunk.GetFragmentView<FMassSimulationVariableTickFragment>();
         auto Targets = Chunk.GetMutableFragmentView<FMassMoveTargetFragment>();
         auto Goals = Chunk.GetMutableFragmentView<FMassSteeringFragment>();
+        auto Ghosts = Chunk.GetMutableFragmentView<FMassGhostLocationFragment>();
+        const auto& Standing = Chunk.GetConstSharedFragment<FMassStandingSteeringParameters>();
         auto Forces = Chunk.GetMutableFragmentView<FMassForceFragment>();
         for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
             auto& Target = Targets[i];
@@ -64,15 +168,42 @@ void UMythicNpcSteeringProcessor::Execute(FMassEntityManager& Manager, FMassExec
             Goal = FVector::ZeroVector;
             if (Target.GetCurrentAction() == EMassMovementAction::Move) {
                 const FVector Offset = Target.Center - Transforms[i].GetTransform().GetLocation();
-                const float Speed = FMath::Min(Target.DesiredSpeed.Get(), Movement.MaxSpeed);
+                auto& Route = Routes[i];
+                const float Speed = Route.RouteSpeed();
                 const float LookAhead = FMath::Max(Target.SlackRadius, Steering.LookAheadTime * Speed);
                 const double Lead = FMath::Min(LookAhead, Target.DistanceToGoal);
                 const FVector Aim = Offset + Target.Forward * Lead;
                 Goal = Aim.GetSafeNormal2D() * FMath::Min<double>(Speed, Aim.Size2D() / Response);
                 Target.bSteeringFallingBehind = Target.EntityDistanceToGoal - Target.DistanceToGoal > LookAhead;
+                Route.BlockedTime += Ticks[i].DeltaTime;
+                if (Route.ProgressAt <= 0.f || Route.ProgressAt - Target.EntityDistanceToGoal >= FMath::Min(Target.SlackRadius, Speed * Response)) {
+                    Route.ProgressAt = Target.EntityDistanceToGoal;
+                    Route.BlockedTime = 0.f;
+                } else if (Speed > 0.f && Route.BlockedTime >= BlockedSeconds) {
+                    Route.bRefresh = true;
+                    Route.BlockedTime = 0.f;
+                }
+            } else if (bHigh && Target.GetCurrentAction() == EMassMovementAction::Stand && Routes[i].RoamRadius > 0.f) {
+                // Mass standing avoidance waits for steering to initialize the ghost for this action.
+                auto& Ghost = Ghosts[i];
+                if (!Ghost.IsValid(Target.GetCurrentActionID())) {
+                    Ghost.Location = Target.Center;
+                    Ghost.Velocity = FVector::ZeroVector;
+                    Ghost.LastSeenActionID = Target.GetCurrentActionID();
+                }
+                const FVector Offset = Ghost.Location - Transforms[i].GetTransform().GetLocation();
+                const double Distance = Offset.Size2D();
+                if (Distance > Standing.DeadZoneRadius) {
+                    Goal = Offset.GetSafeNormal2D() * FMath::Min<double>(Routes[i].RouteSpeed(), Distance / Response);
+                }
             }
-            const auto Delta = Goal - Velocities[i].Value;
-            Forces[i].Value = (Delta / Response).GetClampedToMaxSize(Movement.MaxAcceleration);
+            const bool bSeparate = bMedium && Routes[i].RoamRadius > 0.f;
+            if (bSeparate || ((bHigh || bMedium) && Target.GetCurrentAction() == EMassMovementAction::Move && !Goal.IsNearlyZero())) {
+                AdjustForNeighbours(Manager, Grid, Nearby, Chunk.GetEntity(i), Transforms[i].GetTransform().GetLocation(),
+                    Radii[i].Radius, Routes[i].RouteSpeed(), Response, Steering.LookAheadTime, bSeparate, Goal);
+            }
+            const auto Delta = Goal - PlanarStride(Velocities[i].Value);
+            Forces[i].Value = (Delta / Response).GetClampedToMaxSize(Movement.MaxAcceleration * Routes[i].GaitScale());
         }
     });
 }
@@ -92,6 +223,7 @@ void UMythicNpcMovementProcessor::ConfigureQueries(const TSharedRef<FMassEntityM
     Agents.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddConstSharedRequirement<FMassSmoothOrientationParameters>();
+    Agents.AddRequirement<FMassSteeringFragment>(EMassFragmentAccess::ReadOnly);
 }
 
 void UMythicNpcMovementProcessor::Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) {
@@ -103,6 +235,7 @@ void UMythicNpcMovementProcessor::Execute(FMassEntityManager& Manager, FMassExec
         const auto Ticks = Chunk.GetFragmentView<FMassSimulationVariableTickFragment>();
         const auto Routes = Chunk.GetFragmentView<FMythicNpcAgentFragment>();
         const auto Targets = Chunk.GetFragmentView<FMassMoveTargetFragment>();
+        const auto Goals = Chunk.GetFragmentView<FMassSteeringFragment>();
         auto Forces = Chunk.GetMutableFragmentView<FMassForceFragment>();
         auto Transforms = Chunk.GetMutableFragmentView<FTransformFragment>();
         auto Velocities = Chunk.GetMutableFragmentView<FMassVelocityFragment>();
@@ -112,20 +245,17 @@ void UMythicNpcMovementProcessor::Execute(FMassEntityManager& Manager, FMassExec
             auto& Velocity = Velocities[i].Value;
             const auto& Target = Targets[i];
             auto& Key = Animation[i];
-            const bool bWalk = Target.GetCurrentAction() == EMassMovementAction::Move;
+            const bool bWalk = Target.GetCurrentAction() == EMassMovementAction::Move || !Goals[i].DesiredVelocity.IsNearlyZero();
             const bool bFaceTarget = Routes[i].bHold;
             if (!bWalk && !Key.bMoving && !bFaceTarget) continue;
             const float Step = Ticks[i].DeltaTime;
             auto& Transform = Transforms[i].GetMutableTransform();
             auto& Motion = Desired[i];
-            const float MaxSpeed = FMath::Min(Movement.MaxSpeed, Motion.DesiredMaxSpeedOverride);
-            Velocity = bWalk ? (Velocity + Forces[i].Value * Step).GetClampedToMaxSize2D(MaxSpeed) : FVector::ZeroVector;
-            Velocity.Z = 0.;
+            Velocity = bWalk ? MythicPedFactory::IntegrateStride(Movement, Routes[i], Velocity, Forces[i].Value, Step,
+                Motion.DesiredMaxSpeedOverride) : FVector::ZeroVector;
             Motion.DesiredVelocity = Velocity;
             Forces[i].Value = FVector::ZeroVector;
-            FVector Location = Transform.GetLocation() + Velocity * Step;
-            FMath::ExponentialSmoothingApprox(Location.Z, Target.Center.Z, Step, Movement.HeightSmoothingTime);
-            Transform.SetLocation(Location);
+            Transform.AddToTranslation(Velocity * Step);
             const bool bMoving = !Velocity.IsNearlyZero();
             if (bMoving || bFaceTarget) {
                 const FVector Direction = bFaceTarget ? Target.Forward : Velocity.GetSafeNormal2D() * Facing.Moving.VelocityWeight

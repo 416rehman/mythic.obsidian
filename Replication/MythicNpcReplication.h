@@ -10,6 +10,7 @@
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicNpcReplication.generated.h"
 
+struct FMythicCombatCapsule;
 class UMythicLivingWorldSubsystem;
 
 USTRUCT()
@@ -18,11 +19,23 @@ struct FMythicNpcMotion {
 
     UPROPERTY() FVector_NetQuantize10 Location;
     UPROPERTY() uint16 Yaw = 0;
+    UPROPERTY() uint8 Pitch = 0;
+    UPROPERTY() uint8 Roll = 0;
     UPROPERTY() uint16 Speed = 0;
     UPROPERTY() bool bEngaged = false;
     UPROPERTY() bool bHasSlot = false;
 
     bool operator==(const FMythicNpcMotion& Other) const = default;
+};
+
+// A pose is replaceable. The Fast Array owns membership, stops, health, appearance and events.
+USTRUCT()
+struct FMythicNpcPoseUpdate {
+    GENERATED_BODY()
+
+    UPROPERTY() FMassNetworkID NetId;
+    UPROPERTY() uint32 Generation = 0;
+    UPROPERTY() FMythicNpcMotion Motion;
 };
 
 UENUM()
@@ -34,10 +47,13 @@ struct FMythicNpcFrame {
 
     UPROPERTY() FMythicEntityPresentationInstance Instance;
     UPROPERTY() FMythicNpcMotion Motion;
+    UPROPERTY() uint32 MotionSequence = 0;
     UPROPERTY() FMythicMassRowEventChannel Events;
     UPROPERTY() FMythicAppearancePublicState Outfit;
     UPROPERTY() FName PublicIdentity;
     UPROPERTY() uint16 AnchorHeight = 0;
+    UPROPERTY() uint16 ContactRadius = 0;
+    UPROPERTY() uint16 ContactHalfHeight = 0;
     UPROPERTY() uint8 Vitality = MAX_uint8;
     UPROPERTY() EMythicMassPresentation Presentation = EMythicMassPresentation::Animated;
     UPROPERTY() FVector3f Scale = FVector3f::OneVector;
@@ -69,6 +85,7 @@ struct FMythicNpcNetItem : public FMassFastArrayItemBase {
         : FMassFastArrayItemBase(Handle), Agent(Source) {}
 
     UPROPERTY() FMythicNpcNetAgent Agent;
+    bool bSentMotion = false;
 };
 
 class FMythicNpcBubbleHandler final : public TClientBubbleHandlerBase<FMythicNpcNetItem> {
@@ -106,7 +123,22 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
     FMythicNpcBubbleHandler& Handler() { return Rows.Handler; }
 
+    bool CanStreamPoses() const { return bPosesReady; }
+    uint32 MotionSequence() const { return Sequence; }
+    void QueuePose(const FMythicNpcNetItem& Item, const FMythicNpcFrame& Frame);
+
 private:
+    virtual void BeginPlay() override;
+    virtual void OnRep_Owner() override;
+    virtual void Tick(float DeltaSeconds) override;
+    UFUNCTION(Server, Reliable)
+    void ServerConfirmBubble();
+    UFUNCTION(Client, Unreliable)
+    void ClientPoses(uint32 Stamp, const TArray<FMythicNpcPoseUpdate>& Updates);
+
+    bool bPosesReady = false;
+    uint32 Sequence = 1;
+    TArray<FMythicNpcPoseUpdate> Pending;
     UPROPERTY(Replicated, Transient) FMythicNpcBubbleSerializer Rows;
 };
 
@@ -122,6 +154,7 @@ public:
 struct FMythicNpcView {
     FMythicNpcFrame Frame;
     FTransform MeshOffset;
+    float GroundAlignment = 0.f;
     FTransform Previous;
     double ReceivedAt = 0.;
     double Interval = 0.;
@@ -129,6 +162,8 @@ struct FMythicNpcView {
     int32 Slot = INDEX_NONE;
     uint32 VitalityRevision = 1;
 
+    bool ApplyMotion(uint32 Generation, uint32 Stamp, const FMythicNpcMotion& Motion, double Now);
+    FMythicCombatCapsule ContactAt(double Now) const;
     FTransform Sample(double Now) const;
 };
 
@@ -145,10 +180,16 @@ public:
     const FMythicNpcView* Find(FMassEntityHandle Entity) const { return Views.Find(Entity); }
     TConstArrayView<FMythicEntityPresentationInstance> GetInstances() const { return Instances; }
     FMassEntityHandle Resolve(FMythicEntityPresentationInstance Instance) const;
+    /** Local input only. The authority resolves damage against the live fragments. */
+    bool HasVisibleContact(const FVector& Eye, const FVector& Origin, const FVector& Direction, double Length) const;
     void SetVitality(FMassEntityHandle Entity, float Fraction);
     void ShowCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Add(Instance); }
     void HideCorpse(FMythicEntityPresentationInstance Instance) { Corpses.Remove(Instance); }
     bool HasCorpse(FMythicEntityPresentationInstance Instance) const { return Corpses.Contains(Instance); }
+#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
+    uint64 AppliedPoseCount = 0;
+#endif
+    void ReceivePoses(uint32 Stamp, TConstArrayView<FMythicNpcPoseUpdate> Updates);
     void Receive(FMassEntityHandle Entity, const FMythicNpcFrame& Frame);
     bool PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FTransform& Gate,
         const FPrimaryAssetId& Identity, uint16 AnchorHeight);

@@ -241,12 +241,12 @@ bool FMythicWeaponAttackTypedConfigTest::RunTest(const FString &Parameters) {
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicWeaponAttackSingleImpactGateTest,
-    "Mythic.Itemization.WeaponAttackAbility.OneImpactPerSection",
+    FMythicWeaponAttackSequenceTest,
+    "Mythic.Itemization.WeaponAttackAbility.AuthorizedSequence",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
-bool FMythicWeaponAttackSingleImpactGateTest::RunTest(
+bool FMythicWeaponAttackSequenceTest::RunTest(
     const FString &Parameters) {
     UMythicAnimNotify_SphereOverlap *ExpectedNotify =
         NewObject<UMythicAnimNotify_SphereOverlap>(GetTransientPackage());
@@ -256,35 +256,32 @@ bool FMythicWeaponAttackSingleImpactGateTest::RunTest(
         NewObject<UAttackFragment>(GetTransientPackage());
     const UObject *ForeignActivation =
         NewObject<UAttackFragment>(GetTransientPackage());
-    TArray<const UMythicAnimNotify_SphereOverlap *> AuthorizedSamples{
-        ExpectedNotify};
+    auto* NextNotify = NewObject<UMythicAnimNotify_SphereOverlap>(GetTransientPackage());
+    TArray<const UMythicAnimNotify_SphereOverlap *> AuthorizedSamples{ExpectedNotify, NextNotify};
     FGameplayEventData Event;
     Event.EventTag = GAS_EVENT_HITBOX;
     Event.OptionalObject = ForeignNotify;
     Event.OptionalObject2 = ExpectedActivation;
 
-    bool bConsumed = false;
-    TestFalse(TEXT("foreign same-tag traffic is ignored"),
-              UMythicWeaponAttackAbility::TryConsumeExpectedHitEvent(
-                  AuthorizedSamples, ExpectedActivation, Event, bConsumed));
-    TestFalse(TEXT("foreign traffic does not spend the section hit"), bConsumed);
-
+    int32 LastSample = INDEX_NONE;
+    auto Advance = [&] {
+        return UMythicWeaponAttackAbility::TryConsumeExpectedHitEvent(AuthorizedSamples, ExpectedActivation, Event, LastSample);
+    };
+    TestFalse(TEXT("foreign same-tag traffic is ignored"), Advance());
     Event.OptionalObject = ExpectedNotify;
     Event.OptionalObject2 = ForeignActivation;
-    TestFalse(TEXT("another activation cannot consume this section's sample"),
-              UMythicWeaponAttackAbility::TryConsumeExpectedHitEvent(
-                  AuthorizedSamples, ExpectedActivation, Event, bConsumed));
-    TestFalse(TEXT("foreign activation identity does not spend the section hit"),
-              bConsumed);
-
+    TestFalse(TEXT("another activation cannot consume a sample"), Advance());
+    TestEqual(TEXT("foreign traffic cannot advance the swing"), LastSample, INDEX_NONE);
     Event.OptionalObject2 = ExpectedActivation;
-    TestTrue(TEXT("the first exact section impact is consumed"),
-             UMythicWeaponAttackAbility::TryConsumeExpectedHitEvent(
-                 AuthorizedSamples, ExpectedActivation, Event, bConsumed));
-    TestTrue(TEXT("claiming the first impact records consumption"), bConsumed);
-    TestFalse(TEXT("a later authorized sample cannot spend a second damage budget"),
-              UMythicWeaponAttackAbility::TryConsumeExpectedHitEvent(
-                  AuthorizedSamples, ExpectedActivation, Event, bConsumed));
+    TestTrue(TEXT("first contact"), Advance());
+    TestFalse(TEXT("the same contact cannot replay"), Advance());
+    Event.OptionalObject = NextNotify;
+    TestTrue(TEXT("a later sample can reach another target"), Advance());
+    Event.OptionalObject = ExpectedNotify;
+    TestFalse(TEXT("an earlier sample cannot replay"), Advance());
+    LastSample = INDEX_NONE;
+    Event.OptionalObject = NextNotify;
+    TestTrue(TEXT("a later sample can rescue an empty start"), Advance());
     return true;
 }
 
@@ -453,7 +450,7 @@ bool FMythicWeaponAttackTargetNormalizationTest::RunTest(
                  FVector::ForwardVector);
 
     UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(
-        Hits, Avatar, EMythicAttackSourceDomain::Weapon);
+        Hits, Avatar);
     TestEqual(TEXT("invalid, self, and duplicate actors are removed"), Hits.Num(),
               2);
     if (Hits.Num() == 2) {
@@ -463,6 +460,23 @@ bool FMythicWeaponAttackTargetNormalizationTest::RunTest(
                   Hits[1].GetActor(), SecondTarget);
     }
 
+    if (Hits.Num() != 2) return false;
+    auto First = TArray<FHitResult>{Hits[0]};
+    auto Next = Hits;
+    FMythicSwingContacts Sweep;
+    Sweep.TakeNew(First, 0);
+    Sweep.TakeNew(Next, 0);
+    TestTrue(TEXT("contact on the right leaves the center available once"),
+        First.Num() == 1 && Next.Num() == 1 && Next[0].GetActor() == SecondTarget);
+    Next = Hits;
+    Sweep.TakeNew(Next, 0);
+    TestTrue(TEXT("the last sample cannot hit either target again"), Next.IsEmpty());
+    FMythicSwingContacts Limited;
+    Limited.TakeNew(First, 1);
+    Next = Hits;
+    Limited.TakeNew(Next, 1);
+    TestTrue(TEXT("a limit applies across the whole section"), Next.IsEmpty());
+
     AActor *FabricatedTarget = NewObject<AActor>(GetTransientPackage());
     TArray<FHitResult> RequestedHits;
     RequestedHits.Emplace(FabricatedTarget, nullptr, FVector::ZeroVector,
@@ -470,8 +484,7 @@ bool FMythicWeaponAttackTargetNormalizationTest::RunTest(
     RequestedHits.Add(Hits[0]);
     TArray<FHitResult> IntersectedHits;
     UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
-        Hits, RequestedHits, IntersectedHits, Avatar,
-        EMythicAttackSourceDomain::Weapon);
+        Hits, RequestedHits, IntersectedHits, Avatar);
     TestEqual(TEXT("Blueprint filtering cannot expand the native query"),
               IntersectedHits.Num(), 1);
     if (IntersectedHits.Num() == 1) {
@@ -512,7 +525,14 @@ bool FMythicWeaponAttackInstanceIdentityTest::RunTest(
         MakeResourceHit(FirstISM, 5, 3.0),
         MakeResourceHit(SecondISM, 4, 4.0)};
     UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(
-        ResourceHits, Avatar, EMythicAttackSourceDomain::Weapon);
+        ResourceHits, Avatar);
+    auto Mixed = ResourceHits;
+    Mixed.Emplace(NewObject<AActor>(GetTransientPackage()), nullptr, FVector::ZeroVector, FVector::ForwardVector);
+    FMythicSwingContacts ResourceSweep;
+    ResourceSweep.TakeNew(Mixed, 1);
+    TestEqual(TEXT("a node and a combat target have independent section limits"), Mixed.Num(), 2);
+    ResourceSweep.TakeNew(Mixed, 0);
+    TestTrue(TEXT("neither repeats on the return stroke"), Mixed.IsEmpty());
     TestEqual(TEXT("only the same component and instance index deduplicate"),
               ResourceHits.Num(), 3);
     if (ResourceHits.Num() == 3) {
@@ -532,8 +552,7 @@ bool FMythicWeaponAttackInstanceIdentityTest::RunTest(
     RequestedHits.Add(MakeResourceHit(FirstISM, 99, 5.0));
     TArray<FHitResult> IntersectedHits;
     UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
-        ResourceHits, RequestedHits, IntersectedHits, Avatar,
-        EMythicAttackSourceDomain::Weapon);
+        ResourceHits, RequestedHits, IntersectedHits, Avatar);
     TestEqual(TEXT("Blueprint filtering selects one exact resource instance"),
               IntersectedHits.Num(), 1);
     if (IntersectedHits.Num() == 1) {
@@ -578,8 +597,7 @@ bool FMythicWeaponAttackInstanceIdentityTest::RunTest(
     TArray<FHitResult> ExactSecondComponentIntersection;
     UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
         ResourceHits, ExactSecondComponentRequest,
-        ExactSecondComponentIntersection, Avatar,
-        EMythicAttackSourceDomain::Weapon);
+        ExactSecondComponentIntersection, Avatar);
     TestEqual(TEXT("an exact request cannot alias another destructible component"),
               ExactSecondComponentIntersection.Num(), 1);
     if (ExactSecondComponentIntersection.Num() == 1) {
@@ -631,7 +649,7 @@ bool FMythicWeaponAttackUnrelatedProxyTest::RunTest(
     // must hold here is that the proxy keeps its own actor identity and never inherits the resource's instance.
     TArray<FHitResult> NormalizedCandidates{UnrelatedProxyHit};
     UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(
-        NormalizedCandidates, Avatar, EMythicAttackSourceDomain::Weapon);
+        NormalizedCandidates, Avatar);
     TestEqual(TEXT("an unrelated proxy normalizes to itself"),
               NormalizedCandidates.Num(), 1);
     if (NormalizedCandidates.Num() == 1) {
@@ -645,8 +663,7 @@ bool FMythicWeaponAttackUnrelatedProxyTest::RunTest(
     TArray<FHitResult> IntersectedHits;
     UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
         TArray<FHitResult>{ExactDestructibleHit},
-        TArray<FHitResult>{UnrelatedProxyHit}, IntersectedHits, Avatar,
-        EMythicAttackSourceDomain::Weapon);
+        TArray<FHitResult>{UnrelatedProxyHit}, IntersectedHits, Avatar);
     TestTrue(TEXT("Blueprint cannot select a destructible through an unrelated proxy"),
              IntersectedHits.IsEmpty());
     return true;
@@ -690,7 +707,7 @@ bool FMythicWeaponAttackActorDestructibleIdentityTest::RunTest(
     TestEqual(TEXT("actor-backed destructible hits are valid tool targets"),
               ActorHits.Num(), 2);
     UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(
-        ActorHits, Avatar, EMythicAttackSourceDomain::Weapon);
+        ActorHits, Avatar);
     TestEqual(TEXT("Hit.Item cannot split one actor-backed destructible"),
               ActorHits.Num(), 1);
     if (ActorHits.Num() == 1) {
@@ -701,8 +718,7 @@ bool FMythicWeaponAttackActorDestructibleIdentityTest::RunTest(
     TArray<FHitResult> IntersectedHits;
     UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
         TArray<FHitResult>{MakeActorHit(3, 1.0)},
-        TArray<FHitResult>{MakeActorHit(99, 9.0)}, IntersectedHits, Avatar,
-        EMythicAttackSourceDomain::Weapon);
+        TArray<FHitResult>{MakeActorHit(99, 9.0)}, IntersectedHits, Avatar);
     TestEqual(TEXT("actor selection ignores component-only Item variance"),
               IntersectedHits.Num(), 1);
     if (IntersectedHits.Num() == 1) {

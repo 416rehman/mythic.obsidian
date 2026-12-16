@@ -81,7 +81,12 @@ private:
     bool ResolveAuthoritySubject(const FMythicEntityPresentationInstance& Instance,AActor*& Actor) const;
     bool IsAuthorityHostile(AActor* Target) const;
     bool HasLiveOwner() const;
-    bool FitsAim(AActor* Actor,const FVector& Eye,const FVector& Direction,bool bWorldCursor,const FVector& Point,double& Score) const;
+    struct FLockPoint {
+        AActor* Actor = nullptr;
+        FVector Center = FVector::ZeroVector;
+    };
+    bool GetLockPoint(const FMythicEntityPresentationInstance& Instance, bool bAuthority, FLockPoint& Out) const;
+    bool FitsAim(const FVector& Target, const FVector& Eye, const FVector& Direction, bool bWorldCursor, double& Score) const;
     bool IsRecipientAllowed(AMythicPlayerController* Recipient) const;
     void RevokeAuthorityPing();
     void RefreshAuthorityPing(bool bForce);

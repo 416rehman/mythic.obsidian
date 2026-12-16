@@ -28,7 +28,7 @@ private:
     virtual void Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) override;
 
     FMassEntityQuery Agents;
-    FMassEntityQuery Livestock;
+    TSharedPtr<struct FMythicNpcNeighbourhood> Neighbours;
     TArray<FContender> Contenders;
     double LastDecision = -1.;
 };

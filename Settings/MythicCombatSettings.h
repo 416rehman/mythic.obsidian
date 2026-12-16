@@ -641,14 +641,6 @@ public:
     float SprintSpeedMultiplier = 1.5f;
 
     /**
-     * The floor under the speed attribute and under the composed walk-speed scale. Stopping a character dead is
-     * the crowd-control path's job - Stunned and Frozen disable movement outright - so no stack of slows,
-     * encumbrance and debuffs is allowed to reach a standstill by accident, and none may invert movement.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Movement", meta = (ClampMin = "0.01", ClampMax = "1.0"))
-    float MinSpeedScale = 0.1f;
-
-    /**
      * How often the server samples a player pawn for the moving signal, in seconds. Movement runes read
      * GAS.State.Moving and GAS.Event.Moved instead of ticking, so this one timer is the whole cost of the feature.
      */
@@ -840,9 +832,6 @@ MYTHIC_API float SampleOpenEnded(const FCurveTableRowHandle &Handle, float Level
  */
 MYTHIC_API int32 ResolveCombatLevelAt(const UWorld *World, const FVector &Location);
 
-/** The authored floor under any speed value. */
-MYTHIC_API float GetMinSpeedScale();
-
 /**
  * The MaxStamina a given Resolve is worth under the authored curve. Negative or non-finite Resolve reads as zero,
  * so a bad attribute value falls back to the base pool rather than producing a NaN one.
@@ -852,7 +841,6 @@ MYTHIC_API float ResolveMaxStamina(float Resolve);
 /**
  * The walk-speed scale a character should be moving at: its one speed attribute, the authored sprint multiplier
  * while sprinting, and the situational scales already composed into SituationalScale (slows, haste, encumbrance).
- * Never below the authored floor and never negative.
  */
 MYTHIC_API float ComposeSpeedScale(float SpeedMultiplier, float SituationalScale, bool bSprinting);
 

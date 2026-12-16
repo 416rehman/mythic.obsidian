@@ -98,65 +98,6 @@ void StopPathKeepingVelocity(AAIController &Controller) {
 }
 }
 
-FMythicEncounterUtilityChoice ChooseMythicEncounterUtility(const FMythicEncounterUtilityInput &Input, const FMythicEncounterTuning &Tuning) {
-    using Mode = EMythicEncounterMode;
-    const FMythicEncounterUtilityTuning &Rules = Tuning.Utility;
-    const bool bUnderAttack = Input.bHitUs || Input.bHitAlly || (Input.bThreatening && Input.Proximity >= Rules.UnderAttackProximity);
-    const float Intrusion = Input.bHomeIntrusion ? Rules.IntrusionStake + Rules.IntrusionStakePerAggression * Input.Aggression : 0.0f;
-    const float Defense = Input.bOrdered ? Rules.OrderedStake : Input.bHitUs ? Rules.StruckStake : Input.bHitAlly ? Rules.AllyStruckStake
-        : bUnderAttack ? Rules.UnderAttackStake : 0.0f;
-    const float Stake = FMath::Max(Intrusion, Defense);
-    const float Interest = FMath::Max3(Input.Threat, Input.Competition, Stake);
-    const float Approach = Input.Approach * Interest;
-    const float Resolve = Rules.ResolveWeight * Stake * Input.Readiness * FMath::Max(0.0f, Input.Advantage + Rules.ResolveAdvantageOffset);
-    const float Danger = Input.Risk * (Rules.DangerRiskBase + Rules.DangerRiskPerProximity * Input.Proximity
-            + Rules.DangerRiskPerFatigue * (1.0f - Input.Readiness)) + Rules.DangerPerApproach * Approach
-        + (Input.bThreatening ? Rules.DangerWhenThreatened : 0.0f) + (Input.bHitUs ? Rules.DangerWhenStruck : 0.0f)
-        + (Input.bHitAlly ? Rules.DangerWhenAllyStruck : 0.0f) + (Input.bReported ? Rules.DangerWhenReported : 0.0f) - Resolve;
-    FMythicEncounterUtilityChoice Choice{Mode::Idle, Rules.MinimumInterest, Stake};
-    const auto Consider = [&](Mode CandidateMode, float Utility) {
-        const float Score = Utility + (Utility > Rules.MinimumInterest && CandidateMode == Input.PreviousMode ? Rules.TargetCommitment : 0.0f);
-        if (Score > Choice.Utility) {
-            Choice = {CandidateMode, Score, Stake};
-        }
-    };
-
-    if (Interest > 0.0f || Input.bReported) {
-        if (Danger >= Rules.FleeDanger) {
-            Consider(Mode::Flee, Danger);
-        } else if (Danger >= Rules.AvoidDanger) {
-            Consider(Mode::Avoid, Rules.AvoidUtilityScale * Danger + Rules.AvoidUtilityBias);
-        }
-        if (Input.bSeen || Input.bOrdered) {
-            Consider(Mode::Watch, Rules.WatchInterestWeight * (Input.Threat + Input.Competition)
-                * FMath::Lerp(Rules.WatchProximityFloor, 1.0f, Input.Proximity) + Rules.WatchApproachWeight * Approach
-                + Rules.WatchStakeWeight * Stake + Rules.WatchRiskWeight * Input.Risk + (Input.bOrdered ? Rules.MinimumInterest : 0.0f));
-        }
-    }
-    if (!Input.bCanEngage || !Input.bSeen) {
-        return Choice;
-    }
-
-    const float Drive = Input.Temperament * Input.Readiness;
-    if (Input.Predation > 0.0f && Input.Hunger >= Rules.HuntMinimumHunger) {
-        const float Opportunity = Input.Predation * FMath::Lerp(Rules.HuntHungerFloor, 1.0f, Input.Hunger)
-            * FMath::Lerp(Rules.HuntProximityFloor, 1.0f, Input.Proximity);
-        Consider(Mode::Hunt, Opportunity * Drive + Rules.HuntAdvantageWeight * Input.Advantage - Rules.HuntRiskWeight * Input.Risk);
-    }
-    if (Intrusion > 0.0f && Input.Competition > 0.0f
-        && (Input.Proximity >= Rules.ContestMinimumProximity || Approach >= Rules.ContestMinimumApproach)) {
-        const float Opportunity = Intrusion * (Rules.ContestCompetitionBase + Rules.ContestCompetitionWeight * Input.Competition)
-            * FMath::Lerp(Rules.ContestProximityFloor, 1.0f, Input.Proximity);
-        Consider(Mode::Contest, Opportunity * Drive + Rules.ContestAdvantageWeight * Input.Advantage - Rules.ContestRiskWeight * Input.Risk);
-    }
-    if (Defense > 0.0f) {
-        Consider(Mode::Defend, Defense * FMath::Lerp(Rules.DefendProximityFloor, 1.0f, Input.Proximity) * Drive
-            + Rules.DefendAdvantageWeight * Input.Advantage - Rules.DefendRiskWeight * Input.Risk
-            + (Input.bOrdered ? Rules.DefendOrderedBonus : 0.0f));
-    }
-    return Choice;
-}
-
 AMythicCreatureAIController::AMythicCreatureAIController() {
     SightConfig->DetectionByAffiliation.bDetectNeutrals = true;
     SightConfig->DetectionByAffiliation.bDetectFriendlies = true;

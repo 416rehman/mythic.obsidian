@@ -33,6 +33,7 @@
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicIdentitySettings.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpse.h"
@@ -291,20 +292,46 @@ bool FMythicHordeProbe::Spawn(UWorld& World, TConstArrayView<APlayerController*>
         Batch.Add({Entities[i], Sites[i]});
     }
     MythicPedFactory::ActivateAgents(Manager, *Living, Batch);
-    UE_LOG(Myth, Display, TEXT("MythicHordeQA spawned=%d players=%d seed=%d kind=%s"),
-        Batch.Num(), Groups.Num(), Seed, *Kind.ToString());
+    UE_LOG(Myth, Display, TEXT("MythicHordeQA spawned=%d players=%d seed=%d kind=%s warmup_refills=%d"),
+        Batch.Num(), Groups.Num(), Seed, *Kind.ToString(), WarmupHeals);
     Sample(false);
     return true;
 }
 
-bool FMythicHordeProbe::FGroup::KeepAlive() {
-    auto* Life = Player.IsValid() ? UMythicLifeComponent::FindHealthComponent(Player.Get()) : nullptr;
-    if (!Life || Life->IsDead() || Life->IsDowned()) return false;
-    if (Life->GetHealthNormalized() < 0.5f) {
-        Life->ServerSetHealthFraction(1.f);
+namespace {
+bool SustainParticipant(UMythicLifeComponent& Life, int32& Heals, float Threshold = 0.5f) {
+    if (Life.IsDead() || Life.IsDowned()) return false;
+    if (Life.GetHealthNormalized() < Threshold) {
+        Life.ServerSetHealthFraction(1.f);
         ++Heals;
     }
     return true;
+}
+}
+
+void FMythicHordeProbe::WarmUp(const AMythicCharacter& Player) {
+    if (auto* Life = UMythicLifeComponent::FindHealthComponent(&Player)) SustainParticipant(*Life, WarmupHeals);
+}
+
+bool FMythicHordeProbe::FGroup::KeepAlive() {
+    auto* Life = Player.IsValid() ? UMythicLifeComponent::FindHealthComponent(Player.Get()) : nullptr;
+    return Life && SustainParticipant(*Life, Heals);
+}
+
+void FMythicHordeProbe::RefillInjured() {
+    // A hit lease may expire before the next benchmark sample.
+    if (Injured.IsEmpty()) return;
+    const auto* Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Game.Get());
+    for (const auto Entity : Injured) {
+        auto* Body = Living ? Living->FindHusk(Entity) : nullptr;
+        if (!Body) continue;
+        for (auto& Group : Groups) {
+            if (!Group.Attackers.Contains(Entity)) continue;
+            SustainParticipant(Body->Health(), Group.AttackerHeals, 1.f);
+            break;
+        }
+    }
+    Injured.Reset();
 }
 
 bool FMythicHordeProbe::Sample(bool bMeasuring) {
@@ -315,6 +342,8 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
     const auto& Slots = World.GetSubsystem<UMythicCognitiveBrainSubsystem>()->GetEngagements();
     const auto& Pool = UMythicPopulationSettings::Get().EmbodimentPool;
     const double Now = UMythicClockSubsystem::Now(World);
+    const auto* Cadence = GetDefault<UMythicClockSettings>()->HuskCadence();
+    if (!Cadence) return false;
     const bool bOrder = Now >= OrderAt;
     if (bOrder) OrderAt = Now + MythicEncounter::GetTuning().Utility.OrderMemorySeconds / 2.;
     bool bReady = true;
@@ -322,9 +351,17 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
         auto* Pawn = Group.Player.Get();
         const bool bAlive = Group.KeepAlive();
         int32 Engaged = 0, Moving = 0, Leases = 0, FullBodies = 0, Held = 0, Striking = 0;
-        int32 Close = 0, Waiting = 0;
+        int32 Close = 0, Waiting = 0, Missing = 0, Dead = 0;
+        int32 Demand = 0, Served = 0, Overdue = 0;
         for (const auto Entity : Group.Attackers) {
-            if (!Manager.IsEntityActive(Entity) || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
+            if (!Manager.IsEntityActive(Entity)) {
+                ++Missing;
+                continue;
+            }
+            if (Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) {
+                ++Dead;
+                continue;
+            }
             auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entity);
             const auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
             if (Living.FindEmbodiedActor(Entity)) ++FullBodies;
@@ -337,7 +374,18 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
             if (bReserved) ++Held;
             const auto& Location = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
             if (Pawn && FVector::DistSquaredXY(Location, Pawn->GetActorLocation()) <= FMath::Square(Fight->Reach)) ++Close;
-            if (const auto* Body = Living.FindHusk(Entity)) {
+            const auto* Body = Living.FindHusk(Entity);
+            // A lease can linger after an attack. Only a current reservation is waiting for a turn.
+            const bool bRequested = bReserved && Living.HasHuskDemand(Entity);
+            if (bRequested) ++Demand;
+            if (bRequested && !Body) {
+                const double Deadline = Group.PendingUntil.FindOrAdd(Entity, Now + Cadence->IntervalSeconds);
+                if (Now >= Deadline) ++Overdue;
+            } else {
+                Group.PendingUntil.Remove(Entity);
+            }
+            if (Body) {
+                if (bRequested) ++Served;
                 ++Leases;
                 if (Body->HasStrikeSlot(Pawn)) ++Striking;
             } else if (bReserved) {
@@ -353,9 +401,10 @@ bool FMythicHordeProbe::Sample(bool bMeasuring) {
         bReady &= Engaged == PerPlayer && bAlive && FullBodies == 0;
         UE_LOG(Myth, Display, TEXT("MythicHordeQA sample=%d player=%d alive=%d engaged=%d moving=%d pawns=%d ")
             TEXT("leases=%d budget=%d held=%d cap=%d strikes=%d pool=%d limit=%d restores=%d ")
-            TEXT("roles=%d waiting=%d close=%d"),
+            TEXT("roles=%d waiting=%d close=%d demand=%d served=%d overdue=%d restored_npcs=%d missing=%d dead=%d"),
             bMeasuring, Group.PlayerId, bAlive, Engaged, Moving, FullBodies, Leases, Pool.HusksPerPlayer, Held, Cap,
-            Striking, Living.NumHusks(), Pool.HuskLimit(World.GetNetMode()), Group.Heals, bWithin, Waiting, Close);
+            Striking, Living.NumHusks(), Pool.HuskLimit(World.GetNetMode()), Group.Heals, bWithin, Waiting, Close, Demand,
+            Served, Overdue, Group.AttackerHeals, Missing, Dead);
     }
     return bReady;
 }
@@ -366,6 +415,7 @@ void FMythicHordeProbe::Observe(UWorld& World) {
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     if (!Views || !Wildlife || !Mass) return;
     const auto& Manager = Mass->GetEntityManager();
+    Poses = Views->AppliedPoseCount;
     int32 Engaged = 0, Moving = 0, Drawn = 0, Slots = 0;
     for (const auto& Pair : Views->GetViews()) {
         const auto& Frame = Pair.Value.Frame;
@@ -431,8 +481,8 @@ void FMythicHordeProbe::Observe(UWorld& World) {
 
 void FMythicHordeProbe::Report() const {
     UE_LOG(Myth, Display, TEXT("MythicHordeQA views=%d moving=%d instances=%d swung=%d reacted=%d died=%d interacted=%d "
-        "playing=%d flinched=%d loot_buttons=%d slots=%d"), PeakEngaged, PeakMoving, PeakInstances, Swings.Num(), Reactions.Num(),
-        Deaths.Num(), OpenedCorpse.IsValid(), PlayedSwings.Num(), PlayedHits.Num(), LootButtons, PeakSlots);
+        "playing=%d flinched=%d loot_buttons=%d slots=%d poses=%llu"), PeakEngaged, PeakMoving, PeakInstances, Swings.Num(), Reactions.Num(),
+        Deaths.Num(), OpenedCorpse.IsValid(), PlayedSwings.Num(), PlayedHits.Num(), LootButtons, PeakSlots, Poses);
 }
 
 bool FMythicHordeProbe::Equip(APlayerController& Player) {

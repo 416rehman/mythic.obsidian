@@ -11,6 +11,7 @@ class UMythicGameplayAbility;
 class UMythicLifeComponent;
 class UMythicAttributeSet_Life;
 struct FMythicNPCData;
+struct FMythicTierScaling;
 
 struct FMythicNpcCombatSpec {
     const FMythicNPCData &Data;
@@ -29,6 +30,8 @@ struct FMythicNpcCombatSpec {
 };
 
 struct FMythicNpcCombat {
+    static FMythicTierScaling ResolveScaling(const UWorld& World, const FMythicEntityId& Id, int32 CombatLevel,
+        FGameplayTag Tier, float PartyHealth, float PartyDamage, bool bTrained);
     static UClass *AttackClass(const UObject *Source);
     static const UAttackFragment *AttackWeapon(const UObject *Source, const UClass *Ability);
 

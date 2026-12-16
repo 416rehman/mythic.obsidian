@@ -24,7 +24,7 @@ private:
     bool CanApplyDamageContainerTarget(const FGameplayAbilityTargetData &TargetData) const override;
 
     bool ResolveVictim(FMythicCombatCapsule& Capsule) const;
-    bool Contact(const FAttackHitSample &Sample);
+    bool Contact(const FAttackHitSample &Sample, const FAttackHitSample *Previous);
     void FinishStrike(bool bCancelled);
 
     FMythicStrikeTarget Target;

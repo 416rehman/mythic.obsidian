@@ -58,11 +58,8 @@ float UMythicAttributeSet_Utility::ClampCurrentValue(const FGameplayAttribute &A
     if (Attribute == GetStaminaCostReductionAttribute()) {
         return ApplyClampRule(Value, FMath::Clamp(Value, 0.0f, 1.0f), TEXT("fraction"), OutReason);
     }
-    // A full stop is the crowd-control path's job (Stunned and Frozen disable movement outright), so stacked slows
-    // bottom out at the authored floor instead: never negative, and never an accidental standstill.
     if (Attribute == GetMovementSpeedMultiplierAttribute()) {
-        return ApplyClampRule(Value, FMath::Max(MythicCombat::GetMinSpeedScale(), Value), TEXT("speed floor"),
-                              OutReason);
+        return ApplyClampRule(Value, FMath::Max(0.f, Value), TEXT("nonnegative speed"), OutReason);
     }
     if (Attribute == GetHarvestWorkMultiplierAttribute()) {
         float Clamped = Value;

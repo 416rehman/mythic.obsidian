@@ -18,7 +18,9 @@
 #include "MassLODFragments.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
+#include "MassNavigationSubsystem.h"
 #include "MassReplicationFragments.h"
+#include "MassSimulationLOD.h"
 #include "MassSpawnerSubsystem.h"
 #include "MassSpringMovementFragments.h"
 #include "Replication/MythicNpcReplication.h"
@@ -28,6 +30,11 @@
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "AI/NPCs/MythicNpcCombat.h"
+#include "GAS/Combat/MythicCombatPresentationProjection.h"
+#include "GAS/Effects/MythicEnemyScaling.h"
+#include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -129,10 +136,16 @@ FMassEntityHandle MythicPedFactory::CreateBodyLink(FMassEntityManager& Manager, 
 
 namespace {
 void SetAgentComposition(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandle> Entities,
-    const FMassEntityTemplate& Definition, bool bActive) {
+    const FMassEntityTemplate& Definition, const UMythicNpcKindDefinition* Kind) {
     const auto& Movement = Definition.GetCompositionDescriptor().GetElementsBitSet();
-    FMassElementBitSet Remove;
-    if (!bActive) {
+    FMassElementBitSet Add, Remove;
+    if (Kind) {
+        // An initially Off row would lose its obstacle before the first viewer distance update.
+        Add = Movement;
+        Add.Remove<FMassOffLODTag>();
+        Add.Add<FMassLowLODTag>();
+        Add.Add<FMassInNavigationObstacleGridTag>();
+    } else {
         Remove = Movement;
         Remove.Add<FMassHighLODTag>();
         Remove.Add<FMassMediumLODTag>();
@@ -140,8 +153,6 @@ void SetAgentComposition(FMassEntityManager& Manager, TConstArrayView<FMassEntit
         Remove.Add<FMassInReplicationGridTag>();
         Remove.Add<FMassInNavigationObstacleGridTag>();
     }
-    const FMassElementBitSet Empty;
-    const auto& Add = bActive ? Movement : Empty;
     TArray<FMassArchetypeEntityCollection> Collections;
     UE::Mass::Utils::CreateEntityCollections(Manager, Entities, FMassArchetypeEntityCollection::NoDuplicates, Collections);
     for (const auto& Collection : Collections) {
@@ -149,8 +160,21 @@ void SetAgentComposition(FMassEntityManager& Manager, TConstArrayView<FMassEntit
         const auto Current = Manager.GetArchetypeComposition(Collection.GetArchetype());
         Manager.CreateArchetype(Current.GetElementsBitSet() + Add - Remove);
     }
-    if (bActive) Manager.BatchChangeCompositionForEntities(Collections, Add, Remove, Definition.GetSharedFragmentValues());
-    else Manager.BatchChangeCompositionForEntities(Collections, Add, Remove);
+    if (!Kind) {
+        Manager.BatchChangeCompositionForEntities(Collections, Add, Remove);
+        return;
+    }
+    auto Shared = Definition.GetSharedFragmentValues();
+    auto Gait = Shared.GetConstSharedFragmentStruct(FMassMovementParameters::StaticStruct()).Get<FMassMovementParameters>();
+    const auto& Body = Kind->Body;
+    Gait.DefaultDesiredSpeed = Kind->Presentation.WalkSpeed;
+    Gait.MaxSpeed = Kind->Presentation.RunSpeed;
+    Gait.MinSpeed = Body.StopSpeed;
+    Gait.MinSpeedAccelerating = Body.StartSpeed;
+    Gait.MaxAcceleration = Gait.MaxSpeed / Body.AccelerationSeconds;
+    auto Fragment = Manager.GetOrCreateConstSharedFragment(Gait.GetValidated());
+    Shared.ReplaceSharedFragments(MakeArrayView(&Fragment, 1));
+    Manager.BatchChangeCompositionForEntities(Collections, Add, Remove, Shared);
 }
 }
 
@@ -181,7 +205,10 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
     }
     if (Entities.IsEmpty()) return;
 
-    SetAgentComposition(Manager, Entities, Definition, true);
+    auto& Obstacles = World->GetSubsystemChecked<UMassNavigationSubsystem>()->GetObstacleGridMutable();
+    TMap<const UMythicNpcKindDefinition*, TArray<FMassEntityHandle, TInlineAllocator<8>>> Groups;
+    for (int32 i = 0; i < Entities.Num(); ++i) Groups.FindOrAdd(Kinds[i]).Add(Entities[i]);
+    for (const auto& [Kind, Rows] : Groups) SetAgentComposition(Manager, Rows, Definition, Kind);
 
     const double Now = UMythicClockSubsystem::Now(*World);
     auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
@@ -189,14 +216,15 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
     const auto& Schedule = Decisions.Schedule;
     const auto& Rules = MythicEncounter::GetTuning().Utility;
     FMassMovementParameters Walk;
-    Walk.DefaultDesiredSpeed = Schedule.ResidentWalkSpeed;
     Walk.DefaultDesiredSpeedVariance = Schedule.ResidentWalkSpeedVariance;
+    TMap<const UMythicNpcKindDefinition*, double> Baselines;
     int32 Next = 0;
     for (const auto& Site : Sites) {
         if (!Entities.IsValidIndex(Next) || Site.Entity != Entities[Next]) continue;
         const auto* Kind = Kinds[Next];
         const auto Entity = Entities[Next++];
         Manager.SetEntityFragmentValues(Entity, Definition.GetInitialFragmentValues());
+        Manager.GetFragmentDataChecked<FMassSimulationLODFragment>(Entity).LOD = EMassLOD::Low;
         const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity);
         auto& Animation = Manager.GetFragmentDataChecked<FMythicNpcAnimationFragment>(Entity);
@@ -209,7 +237,6 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Animation.LocomotionSet = Identity.GetKindTag();
         Animation.Seed = Identity.GetNameSeed();
         Animation.StartedAt = Now;
-        Agent.Speed = Walk.GenerateDesiredSpeed({}, Identity.GetNameSeed());
         Agent.RoamRadius = Settings.Agents.RoamCells * Grid->GetCellSize();
         if (Creature) {
             const bool bSeeded = Manager.DoesEntityHaveElement<FMythicDebugPedTag>(Entity);
@@ -219,10 +246,17 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             const auto Roll = Look.Variation.Roll(Animation.Seed);
             const bool bMount = Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity);
             Animation.Scale = bMount ? Kind->Riding.Scale : Body.Scale * Roll.BodyScale;
+            Agent.StrideScale = Animation.Scale;
             Agent.Speed = Look.WalkSpeed * Animation.Scale;
             Agent.RunSpeed = Look.RunSpeed * Animation.Scale;
             Fight.Temperament = Roll.Temperament;
             Animation.Coat = bMount ? Kind->Riding.Coat : Roll.CoatIndex;
+        } else {
+            Walk.DefaultDesiredSpeed = Kind->Presentation.WalkSpeed;
+            Agent.Speed = Manager.DoesEntityHaveElement<FMythicTravelerTag>(Entity)
+                ? Settings.Traveler.TravelerSpeedCmPerSec : Walk.GenerateDesiredSpeed({}, Identity.GetNameSeed());
+            Agent.StrideScale = Agent.Speed / Kind->Presentation.WalkSpeed;
+            Agent.RunSpeed = Kind->Presentation.RunSpeed * Agent.StrideScale;
         }
         Shape.Radius = Body.Radius * Animation.Scale;
         Shape.CenterHeightOffset = Shape.HalfHeight = Body.HalfHeight * Animation.Scale;
@@ -230,6 +264,13 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Manager.GetFragmentDataChecked<FAgentHeightFragment>(Entity).Height = Shape.HalfHeight * 2.f;
         auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform();
         Pose.SetLocation(Site.Position);
+
+        // Admission can run after Mass updates the grid. Index the capsule before publishing the first frame.
+        FMassNavigationObstacleItem Item;
+        Item.Entity = Entity;
+        if (Manager.DoesEntityHaveElement<FMassAvoidanceColliderFragment>(Entity)) Item.ItemFlags |= EMassNavigationObstacleFlags::HasColliderData;
+        const auto Bounds = FBox::BuildAABB(Site.Position, FVector(Shape.Radius, Shape.Radius, 0.));
+        Manager.GetFragmentDataChecked<FMassNavigationObstacleGridCellLocationFragment>(Entity).CellLoc = Obstacles.Add(Item, Bounds);
         if (const auto* Post = Manager.GetFragmentDataPtr<FMythicPlacementFragment>(Entity)) {
             Pose.SetRotation(FRotator(0., Post->Facing, 0.).Quaternion());
             if (Post->bStationary) Agent.RoamRadius = 0.f;
@@ -239,12 +280,20 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Target.SlackRadius = Shape.Radius;
         Target.CreateNewAction(EMassMovementAction::Stand, *World);
         Agent.Anchor = Site.Position;
+        Agent.Floor.Contact = Site.Position;
+        Agent.Floor.NavigationZ = Site.Position.Z;
+        if (!Site.FloorNormal.IsZero()) {
+            Agent.Floor.Normal = Site.FloorNormal;
+            Agent.Floor.Terrain = Site.Terrain;
+            Agent.Floor.bSampled = Agent.Floor.bPrecise = true;
+        }
+        Fight.Awareness = FMath::Max(Rules.MinimumAwarenessRange, Body.Sight);
+        Fight.Pursuit = FMath::Max(Fight.Awareness, Body.LoseSight);
         if (Creature && Creature->IsDomestic()) {
             if (const auto* Home = Manager.GetFragmentDataPtr<FMythicDomesticFragment>(Entity)) Agent.Anchor = Home->Center;
             Agent.RoamRadius = FMath::Min(Agent.RoamRadius, Creature->LivestockRadius);
             continue;
         }
-        if (!Creature && Manager.DoesEntityHaveElement<FMythicTravelerTag>(Entity)) Agent.Speed = Settings.Traveler.TravelerSpeedCmPerSec;
         const auto* Attack = Body.Attack.GetDefaultObject();
         if (!Attack) continue;
         if (Body.Strike) {
@@ -255,9 +304,14 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             Fight.bHostile = Role->IsHostile();
             Fight.Reach = Decisions.MeleeAttackRange;
         }
+        if (const auto* Origin = MythicPedFactory::ResolveOrigin(Living, Identity)) {
+            const auto Scale = FMythicNpcCombat::ResolveScaling(*World, Identity.GetEntityId(), Origin->CombatLevel,
+                Body.Tier, Body.PartyHealth, Body.PartyDamage, true);
+            auto* Base = Baselines.Find(Kind);
+            if (!Base) Base = &Baselines.Add(Kind, FMythicCombatPresentationProjectionRules::EstimateStartingPressure(World, Body.Effects));
+            Fight.StartingPressure = static_cast<float>(*Base * Scale.HealthMult * Scale.DamageMult);
+        }
         Fight.bRanged = Attack->GetAssetTags().HasTag(Decisions.RangedReach);
-        Fight.Awareness = FMath::Max(Rules.MinimumAwarenessRange, Body.Sight);
-        Fight.Pursuit = FMath::Max(Fight.Awareness, Body.LoseSight);
     }
     if (Views) {
         for (const auto Entity : Entities) Views->Publish(Manager, Living, Entity);
@@ -284,6 +338,6 @@ void ReleaseAgents(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandl
         Identity.bHasSpawnOverride = true;
     }
     if (Views) Views->Forget(Active);
-    if (!Active.IsEmpty()) SetAgentComposition(Manager, Active, Template->GetOrCreateEntityTemplate(*Manager.GetWorld()), false);
+    if (!Active.IsEmpty()) SetAgentComposition(Manager, Active, Template->GetOrCreateEntityTemplate(*Manager.GetWorld()), nullptr);
 }
 }

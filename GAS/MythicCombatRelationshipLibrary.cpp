@@ -54,6 +54,9 @@ const AMythicPlayerState *ResolvePlayerForEntity(const UWorld *World, const FMyt
 }
 
 ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEntityId &ObserverId, const FMythicEntityId &OtherId) {
+    // Wild animals can select an opponent without belonging to a political faction.
+    if (MythicCurrency::IsPursuing(World, ObserverId, OtherId) || MythicCurrency::IsPursuing(World, OtherId, ObserverId))
+        return ETeamAttitude::Hostile;
     const auto *LivingWorld = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto *FactionDB = LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr;
     if (!FactionDB) {

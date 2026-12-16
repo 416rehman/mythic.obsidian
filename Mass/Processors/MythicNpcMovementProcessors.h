@@ -4,6 +4,17 @@
 #include "MassProcessor.h"
 #include "MythicNpcMovementProcessors.generated.h"
 
+struct FMassMovementParameters;
+struct FMythicNpcAgentFragment;
+
+namespace MythicPedFactory {
+    FVector SeparationOffset(const FVector& Delta, float CombinedRadius, float OtherRadius, bool bFirst);
+    float PassingOffset(const FVector& Goal, const FVector& Delta, const FVector& OtherVelocity,
+        float CombinedRadius, float Horizon);
+    FVector IntegrateStride(const FMassMovementParameters& Gait, const FMythicNpcAgentFragment& Agent, const FVector& Previous,
+        const FVector& Force, float Step, float Override);
+}
+
 UCLASS()
 class MYTHIC_API UMythicNpcSteeringProcessor final : public UMassProcessor {
     GENERATED_BODY()

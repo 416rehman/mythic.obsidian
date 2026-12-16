@@ -3,10 +3,12 @@
 #include "CoreMinimal.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntityTraitBase.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "MythicNpcAgent.generated.h"
 
 struct FMassEntityManager;
 struct FMassEntityTemplate;
+class ALandscapeProxy;
 class UMythicLivingWorldSubsystem;
 
 USTRUCT()
@@ -28,6 +30,9 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
 
     FMythicEntityId Opponent;
     FMythicEntityId Focus;
+    EMythicEncounterMode Reaction = EMythicEncounterMode::Idle;
+    double RetreatUntil = 0.;
+    int32 SightIndex = INDEX_NONE;
     double RememberUntil = 0.;
     double LastStrike = 0.;
     double ApproachUntil = 0.;
@@ -35,6 +40,7 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
     float Pursuit = 0.f;
     float Reach = 0.f;
     float Temperament = 1.f;
+    float StartingPressure = 0.f;
     bool bAssessed = false;
     bool bHostile = false;
     bool bOrdered = false;
@@ -43,15 +49,35 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
     void Remember(const FMythicEntityId& Target, double Now, bool bOrder);
 };
 
+struct MYTHIC_API FMythicNpcFloor {
+    FVector Contact = FVector::ZeroVector;
+    FVector3f Normal = FVector3f::UpVector;
+    double NavigationZ = 0.;
+    TWeakObjectPtr<ALandscapeProxy> Terrain;
+    bool bSampled = false;
+    bool bPrecise = false;
+    bool bPending = false;
+    bool bMoving = false;
+
+    double HeightAt(const FVector& Point) const {
+        const auto Delta = Contact - Point;
+        return Contact.Z + (Delta.X * Normal.X + Delta.Y * Normal.Y) / Normal.Z;
+    }
+};
+
 USTRUCT()
 struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     GENERATED_BODY()
 
+    FMythicNpcFloor Floor;
     FVector Anchor = FVector::ZeroVector;
     FVector Destination = FVector::ZeroVector;
     FVector CombatGoal = FVector::ZeroVector;
     float RunSpeed = 0.f;
+    float StrideScale = 1.f;
+    float SpeedMultiplier = 1.f;
     bool bEngaged = false;
+    bool bEscaping = false;
     bool bHold = false;
     double RetryAt = 0.;
     uint32 Request = 0;
@@ -61,17 +87,34 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     bool bTravel = false;
     bool bReplan = false;
     bool bQueued = false;
+    bool bRefresh = false;
+    bool bRunning = false;
+    float BlockedTime = 0.f;
+    float ProgressAt = 0.f;
+
+    float TopSpeed() const { return FMath::Max(Speed, RunSpeed) * SpeedMultiplier; }
+    float GaitScale() const { return StrideScale * SpeedMultiplier; }
 
     bool WantsRoute(const FMythicNpcAnimationFragment& Animation) const {
-        return bEngaged ? !bHold : bTravel || (RoamRadius > 0.f && Animation.Activity != EMythicSchedulePhase::Rest);
+        return bEngaged ? !bHold : bEscaping || bTravel || (RoamRadius > 0.f && Animation.Activity != EMythicSchedulePhase::Rest);
+    }
+
+    float RouteSpeed() const { return bRunning ? TopSpeed() : Speed * SpeedMultiplier; }
+
+    // A different intent stops the old action. A moving destination leaves a valid corridor usable until its reply.
+    void SetCombatGoal(const FVector& Goal, bool bChangeIntent) {
+        CombatGoal = Goal;
+        if (bChangeIntent) bReplan = true;
+        else bRefresh = true;
     }
 
     void Pursue(const FVector& Goal, float Radius, bool bStop) {
-        if (!bEngaged || bHold != bStop || (!bStop && FVector::DistSquaredXY(CombatGoal, Goal) > FMath::Square(Radius))) {
-            CombatGoal = Goal;
-            bReplan = true;
+        const bool bChangeIntent = !bEngaged || bHold != bStop;
+        if (bChangeIntent || (!bStop && FVector::DistSquaredXY(CombatGoal, Goal) > FMath::Square(Radius))) {
+            SetCombatGoal(Goal, bChangeIntent);
         }
         bEngaged = true;
+        bEscaping = false;
         bHold = bStop;
     }
 
@@ -79,7 +122,7 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
         if (bTravel && Destination == Point) return;
         Destination = Point;
         bTravel = true;
-        if (!bEngaged) bReplan = true;
+        if (!bEngaged && !bEscaping) bReplan = true;
     }
 };
 
@@ -94,6 +137,8 @@ namespace MythicPedFactory {
     struct FAgentSite {
         FMassEntityHandle Entity;
         FVector Position;
+        FVector3f FloorNormal = FVector3f::ZeroVector;
+        TWeakObjectPtr<ALandscapeProxy> Terrain;
     };
 
     bool SupportsAgents(const FMassEntityTemplate& Definition);

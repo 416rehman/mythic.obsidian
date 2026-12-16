@@ -26,12 +26,12 @@ namespace {
 constexpr uint32 HealthSalt = 0x48EA17u;
 constexpr uint32 DamageSalt = 0xD4A6E3u;
 
-float LevelFactor(const FMythicNpcCombatSpec &Spec, const FCurveTableRowHandle &Low, const FCurveTableRowHandle &High,
+float LevelFactor(const FMythicEntityId& Id, int32 CombatLevel, const FCurveTableRowHandle &Low, const FCurveTableRowHandle &High,
                   float Growth, uint32 Salt) {
-    const float Level = FMath::Max(1, Spec.Data.CombatLevel);
+    const float Level = FMath::Max(1, CombatLevel);
     const float A = MythicCombat::SampleOpenEnded(Low, Level, Growth);
     const float B = MythicCombat::SampleOpenEnded(High, Level, Growth);
-    FRandomStream Stream(HashCombineFast(GetTypeHash(Spec.Id), Salt));
+    FRandomStream Stream(HashCombineFast(GetTypeHash(Id), Salt));
     return FMath::Lerp(FMath::Min(A, B), FMath::Max(A, B), Stream.FRand());
 }
 
@@ -174,24 +174,33 @@ bool FMythicNpcCombat::Initialize(UAbilitySystemComponent &ASC, UMythicLifeCompo
     return bReady;
 }
 
-void FMythicNpcCombat::Refresh(UAbilitySystemComponent &ASC, UMythicLifeComponent &Life, const FMythicNpcCombatSpec &Spec) {
-    const float Fraction = bReady ? Life.GetHealthNormalized() : 0.f;
-    const auto *Game = ASC.GetWorld()->GetGameState<AMythicGameState>();
+FMythicTierScaling FMythicNpcCombat::ResolveScaling(const UWorld& World, const FMythicEntityId& Id, int32 CombatLevel,
+    FGameplayTag TierTag, float PartyHealth, float PartyDamage, bool bTrained) {
+    const auto *Game = World.GetGameState<AMythicGameState>();
     const auto *TierValues = Game ? Game->WorldTierAttributes : nullptr;
     const FVector2D Party = FMythicEnemyScaling::ComputeStatMultiplier(Game ? Game->PlayerArray.Num() : 1,
-        Spec.PartyHealth, Spec.PartyDamage, TierValues ? TierValues->GetEnemyHealthMultiplier() : 1.f,
+        PartyHealth, PartyDamage, TierValues ? TierValues->GetEnemyHealthMultiplier() : 1.f,
         TierValues ? TierValues->GetEnemyDamageMultiplier() : 1.f);
-    const auto Tier = FMythicEnemyScaling::GetTierScaling(Spec.Tier);
+    auto Tier = FMythicEnemyScaling::GetTierScaling(TierTag);
     float MaxScale = Party.X * Tier.HealthMult;
     float DamageScale = Party.Y * Tier.DamageMult;
     // A civilian's level determines trade and loot. Only trained attackers gain combat stats from it.
-    if (Game && Spec.Attack) {
+    if (Game && bTrained) {
         const auto *Settings = GetDefault<UMythicCombatSettings>();
-        MaxScale *= LevelFactor(Spec, Game->HealthMinCurveRowHandle, Game->HealthMaxCurveRowHandle,
+        MaxScale *= LevelFactor(Id, CombatLevel, Game->HealthMinCurveRowHandle, Game->HealthMaxCurveRowHandle,
                                 Settings->CombatantHealthTailGrowth, HealthSalt);
-        DamageScale *= LevelFactor(Spec, Game->DamageMinCurveRowHandle, Game->DamageMaxCurveRowHandle,
+        DamageScale *= LevelFactor(Id, CombatLevel, Game->DamageMinCurveRowHandle, Game->DamageMaxCurveRowHandle,
                                    Settings->CombatantDamageTailGrowth, DamageSalt);
     }
+    Tier.HealthMult = PositiveMultiplier(MaxScale);
+    Tier.DamageMult = PositiveMultiplier(DamageScale);
+    return Tier;
+}
+
+void FMythicNpcCombat::Refresh(UAbilitySystemComponent &ASC, UMythicLifeComponent &Life, const FMythicNpcCombatSpec &Spec) {
+    const float Fraction = bReady ? Life.GetHealthNormalized() : 0.f;
+    const auto Tier = ResolveScaling(*ASC.GetWorld(), Spec.Id, Spec.Data.CombatLevel, Spec.Tier,
+        Spec.PartyHealth, Spec.PartyDamage, !!Spec.Attack);
     if (Scaling.IsValid()) {
         ASC.RemoveActiveGameplayEffect(Scaling);
         Scaling.Invalidate();
@@ -200,8 +209,8 @@ void FMythicNpcCombat::Refresh(UAbilitySystemComponent &ASC, UMythicLifeComponen
     Context.AddSourceObject(ASC.GetAvatarActor());
     auto Effect = ASC.MakeOutgoingSpec(UMythicGE_CombatScaling::StaticClass(), 1.f, Context);
     if (!Effect.IsValid()) return;
-    Effect.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_SCALING_HEALTH, PositiveMultiplier(MaxScale));
-    Effect.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_SCALING_DAMAGE, PositiveMultiplier(DamageScale));
+    Effect.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_SCALING_HEALTH, Tier.HealthMult);
+    Effect.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_SCALING_DAMAGE, Tier.DamageMult);
     Scaling = ASC.ApplyGameplayEffectSpecToSelf(*Effect.Data.Get());
     if (!Scaling.IsValid()) return;
     if (bReady && !Life.IsDead() && FMath::IsFinite(Fraction)) {

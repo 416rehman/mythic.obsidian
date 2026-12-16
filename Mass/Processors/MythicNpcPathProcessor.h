@@ -47,3 +47,20 @@ private:
     int32 NextCandidate = 0;
     int32 InFlight = 0;
 };
+
+UCLASS()
+class MYTHIC_API UMythicNpcGroundProcessor final : public UMassProcessor {
+    GENERATED_BODY()
+
+public:
+    UMythicNpcGroundProcessor();
+
+private:
+    virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) override;
+    virtual void Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) override;
+
+    FMassEntityQuery Moving;
+    TArray<FNavigationProjectionWork> Probes;
+    TArray<int32> Indices;
+    TRingBuffer<FMassEntityHandle> Pending;
+};

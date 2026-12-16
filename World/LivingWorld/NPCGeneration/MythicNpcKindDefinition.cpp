@@ -27,6 +27,9 @@ float FMythicNpcBody::StrikeDuration() const {
 bool FMythicNpcBody::IsValid(bool bModular) const {
     if (!Rig || !Corpse || Scale <= 0.f || !FMath::IsFinite(Scale) || Offset.ContainsNaN()
         || !(HalfHeight >= Radius && Radius > 0.f) || !FMath::IsFinite(HalfHeight)
+        || !(GroundAlignment >= 0.f && GroundAlignment <= 1.f)
+        || !(AccelerationSeconds > 0.f && FMath::IsFinite(AccelerationSeconds))
+        || !(StopSpeed >= 0.f && StartSpeed >= 0.f && (StartSpeed == 0.f || StartSpeed >= StopSpeed))
         || !(LoseSight >= Sight && Sight >= 0.f) || !FMath::IsFinite(LoseSight)
         || !Category.IsValid() || !Tier.IsValid() || Effects.IsEmpty()
         || Effects.ContainsByPredicate([](const auto& Effect) { return !Effect; })) return false;
@@ -82,6 +85,10 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
         || !(Presentation.RunSpeed > Presentation.WalkSpeed) || !FMath::IsFinite(Presentation.RunSpeed)
         || !FMath::IsFinite(Presentation.MeshForwardYaw)))) {
         Reject(TEXT("A single-mesh kind needs a public identity, a Mass provider and a faster running gait."));
+    }
+    if (!(Presentation.WalkSpeed > FMath::Max(Body.StartSpeed, Body.StopSpeed)
+        && Presentation.RunSpeed >= Presentation.WalkSpeed && FMath::IsFinite(Presentation.RunSpeed))) {
+        Reject(TEXT("Start and stop thresholds must lie below walking speed. Run speed must be at least walking speed."));
     }
     if (Riding.Action && (!Riding.IsRideable() || Presentation.Provider.IsNull() || Riding.Coat > Presentation.Variation.Coats.Num()
         || !Body.Rig || Body.Rig->GetRefSkeleton().FindBoneIndex(Riding.SeatBone) == INDEX_NONE)) {

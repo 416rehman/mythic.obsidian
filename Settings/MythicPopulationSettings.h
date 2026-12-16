@@ -137,18 +137,6 @@ struct MYTHIC_API FMythicModularPresentationTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.01", Units = "s"))
     float BraceBlendOutSeconds = 0.f;
 
-    /** Speed in cm/s above which Mass proxies blend from idle to locomotion, zero or more. Raise to ignore tiny drift or lower to animate slow creeps. Read by Mass modular presentation. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0"))
-    float IdleSpeedThresholdCmS = 0.f;
-
-    /** Reference movement speed in cm/s mapping to normalized 1.0 locomotion blend-space speed and base play rate, above zero. Adjust to match authored walk/run blend space scale. Read by Mass modular presentation. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1.0"))
-    float BlendSpaceMaxSpeedCmS = 0.f;
-
-    /** Maximum locomotion play-rate multiplier when ground speed exceeds BlendSpaceMaxSpeedCmS, at least 1.0. Raise to avoid foot-sliding on sprints or lower to avoid manic animation speed. Read by Mass modular presentation. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "1.0"))
-    float MaxPlayRate = 0.f;
-
     /** Sequence/blend-space cross-fade time in seconds during steady modular Mass playback, zero or more. Raise to damp frame-to-frame changes or lower for snappy transitions. Read by Mass modular presentation. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0", Units = "s"))
     float LocomotionBlendSeconds = 0.f;
@@ -166,9 +154,6 @@ struct MYTHIC_API FMythicModularPresentationTuning {
             && FMath::IsFinite(BraceStartSeconds) && BraceStartSeconds >= 0.f
             && FMath::IsFinite(BraceLengthSeconds) && BraceLengthSeconds > 0.f
             && FMath::IsFinite(BraceBlendOutSeconds) && BraceBlendOutSeconds > 0.f
-            && FMath::IsFinite(IdleSpeedThresholdCmS) && IdleSpeedThresholdCmS >= 0.f
-            && FMath::IsFinite(BlendSpaceMaxSpeedCmS) && BlendSpaceMaxSpeedCmS > 0.f
-            && FMath::IsFinite(MaxPlayRate) && MaxPlayRate >= 1.f
             && FMath::IsFinite(LocomotionBlendSeconds) && LocomotionBlendSeconds >= 0.f;
     }
 };
@@ -569,6 +554,22 @@ struct MYTHIC_API FMythicNpcAgentSettings {
     UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1"))
     int32 ProjectionsPerFrame = 0;
 
+    /** Travel in cm between floor samples. Shorter distances fit uneven ground more closely and increase navigation work. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1", Units = "cm"))
+    float FloorStride = 0.f;
+
+    /** Maximum nearby surface checks per frame. Raise to match more body slopes to collision instead of the navigation surface. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1"))
+    int32 FloorChecksPerFrame = 0;
+
+    /** Height difference in cm allowed between a walkable polygon and its collision surface. Keep below the height of a second floor. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1", Units = "cm"))
+    float FloorTolerance = 0.f;
+
+    /** Seconds without forward progress before choosing a way around a blockage. Lower values respond faster but request more paths. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "0", Units = "s"))
+    float BlockedSeconds = 0.f;
+
     /** Maximum path starts each server frame, above zero. Raise to shorten queues at a settlement or lower to protect navigation time. */
     UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1"))
     int32 PathsPerFrame = 0;
@@ -591,6 +592,7 @@ struct MYTHIC_API FMythicNpcAgentSettings {
 
     bool IsValid() const {
         return !Template.IsNull() && ProjectionsPerFrame > 0 && PathsPerFrame > 0 && PathsInFlight >= PathsPerFrame
+            && FloorStride >= 1.f && FloorChecksPerFrame > 0 && FloorTolerance >= 1.f && BlockedSeconds > 0.f
             && RetrySeconds > 0.f && RestSeconds >= 0.f && RoamCells > 0.f;
     }
 };

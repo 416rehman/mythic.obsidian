@@ -984,7 +984,7 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
             const float BlendAlpha = FMath::Clamp(Motion.HandoffTime / PresentationTuning.PoseHandoffSeconds, 0.f, 1.f);
             const bool bCrossing = bEntering || Motion.bReturnAligned || Motion.HandoffTime < PresentationTuning.PoseHandoffSeconds;
             const bool bSeek = (bEntering || Motion.bReturnAligned) && !EventEval.bOverrideBaseLayer;
-            const float TargetGaitWeight = (!EventEval.bSuppressLocomotion && Speed > PresentationTuning.IdleSpeedThresholdCmS) ? 1.f : 0.f;
+            const float TargetGaitWeight = (!EventEval.bSuppressLocomotion && Speed > UE_SMALL_NUMBER) ? 1.f : 0.f;
             float GaitWeight = Motion.bReturnAligned ? FMath::Lerp(Motion.ReturnFromPose.GaitWeight, Motion.EntryPose.GaitWeight, BlendAlpha)
                 : (bCrossing ? FMath::Lerp(Motion.EntryPose.GaitWeight, TargetGaitWeight, BlendAlpha) : TargetGaitWeight);
             if (EventEval.bSuppressLocomotion) {
@@ -1004,9 +1004,10 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
                 auto& Layer = Locomotion.BlendSpaceLayers.AddDefaulted_GetRef();
                 Layer.LayerIndex = 1;
                 Layer.Data.BlendSpaceIndex = 0;
-                Layer.Data.BlendPosition = FVector2f(FMath::Min(Speed, PresentationTuning.BlendSpaceMaxSpeedCmS), 0.f);
+                const float FastestSample = Visual.Gait->GetBlendParameter(0).Max;
+                Layer.Data.BlendPosition = FVector2f(FMath::Min(Speed, FastestSample), 0.f);
                 Layer.Data.Position = Motion.Phase;
-                Layer.Data.PlayRate = FMath::Clamp(Speed / FMath::Max(PresentationTuning.BlendSpaceMaxSpeedCmS, 1.f), 1.f, PresentationTuning.MaxPlayRate);
+                Layer.Data.PlayRate = FastestSample > 0.f ? FMath::Max(Speed / FastestSample, 1.f) : 1.f;
                 Layer.Data.BlendTime = PresentationTuning.LocomotionBlendSeconds;
             }
             if (bCrossing && bMoving) {
@@ -1059,7 +1060,7 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
             const bool bNeedsAutoPlaySwitch = bSeek
                 || (EventEval.bOverrideBaseLayer != Motion.bWasRowEventBaseOverride)
                 || (EventEval.bOverrideBaseLayer && EventEval.BaseEventSequence != Motion.ActiveBaseEventSequence);
-            bool bAppliedAutoPlay = !bNeedsAutoPlaySwitch;
+            bool bAppliedAutoPlay = true;
             const bool bWasVisible = Visual.bTracksReady;
             bool bAllReady = Visual.bPaletteSubmitted;
             for (int32 PartIndex = 0; PartIndex < Visual.Meshes.Num(); ++PartIndex) {
@@ -1105,7 +1106,9 @@ void UMythicMassHumanoidProcessor::Execute(FMassEntityManager& EntityManager, FM
                             Player->SetLayerWeight(Track, LayerBit, 0.f);
                         }
                     }
-                } else bAllReady = false;
+                } else {
+                    bAllReady = bAppliedAutoPlay = false;
+                }
             }
             if (bAppliedAutoPlay && !Visual.Meshes.IsEmpty()) {
                 Motion.bWasRowEventBaseOverride = EventEval.bOverrideBaseLayer;

@@ -4,6 +4,7 @@
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Processors/MythicNpcFightProcessor.h"
+#include "MassCommonFragments.h"
 #include "MassExecutor.h"
 #include "MassProcessingContext.h"
 #include "Settings/MythicClockSettings.h"
@@ -220,6 +221,16 @@ bool FCheckPlayerAdmission::Update() {
             const auto& Id = Controller->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId();
             auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entities[i]);
             if (!Test->TestTrue(TEXT("The agent can strike"), Fight && Fight->Reach > 0.f)) return true;
+            // Stage each contender half a decision before contact, using its own stride and capsule.
+            const auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entities[i]);
+            const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entities[i]);
+            const auto Center = Controller->GetPawn()->GetActorLocation();
+            const auto Direction = (Sites[i].Position - Center).GetSafeNormal2D();
+            const double Distance = Fight->Reach + Agent.TopSpeed() * Cadence->IntervalSeconds * 0.5;
+            auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entities[i]);
+            auto Frame = Pose.GetTransform();
+            Frame.SetLocation(Center + Direction * Distance - FVector::UpVector * Shape.CenterHeightOffset);
+            Pose.SetTransform(Frame);
             Fight->Remember(Id, Now, true);
         }
         auto* Processor = NewObject<UMythicNpcFightProcessor>(World);
@@ -254,21 +265,15 @@ bool FCheckPlayerAdmission::Update() {
         ++Active[Player];
         if (!bHolder) ++Support;
     }
-    if (Waiting && Support) {
-        Test->AddError(TEXT("A supporter was admitted before a slot holder"));
-        return true;
-    }
+    if (!Test->TestEqual(TEXT("Supporters move without borrowing an ability system"), Support, 0)) return true;
     const auto& Pool = Policy.EmbodimentPool;
     const int32 Limit = Pool.HuskLimit(World->GetNetMode());
-    const int32 Share = FMath::Min3(AttackersPerViewer, Pool.HusksPerPlayer, Limit / Players);
     const int32 MaxShare = FMath::Min(Pool.HusksPerPlayer, FMath::DivideAndRoundUp(Limit, Players));
-    bool bReady = true;
     for (const int32 Count : Active) {
         if (!Test->TestTrue(TEXT("No viewer can borrow another player's places"), Count <= MaxShare)) return true;
-        bReady &= Count >= Share;
     }
-    if (!bReady && FPlatformTime::Seconds() < Fixture->Deadline) return false;
-    Test->TestTrue(TEXT("Every player reaches their share within one order"), bReady && !Waiting && Support);
+    if (Waiting && FPlatformTime::Seconds() < Fixture->Deadline) return false;
+    Test->TestEqual(TEXT("Every approaching slot holder is ready within one order"), Waiting, 0);
     Test->TestTrue(TEXT("The host cap includes idle leases"), Living->NumHusks() <= Limit);
     for (const auto* Controller : Fixture->Viewers) {
         const auto& Target = Controller->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId();

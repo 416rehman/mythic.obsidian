@@ -12,6 +12,7 @@
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "GAS/Abilities/MythicHarvestAttackTargetData.h"
 #include "GAS/Effects/MythicWeaponDamageEffects.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicGameplayEffectContext.h"
 #include "Itemization/Inventory/Fragments/Actionable/WeaponSecondaryAttackFragment.h"
@@ -30,6 +31,7 @@
 #include "Misc/DataValidation.h"
 #include "Mythic.h"
 #include "Resources/MythicResourceISM.h"
+#include "Settings/MythicCombatSettings.h"
 #include "TimerManager.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
@@ -233,62 +235,46 @@ bool HasLivingAbilitySystem(const AActor *HitActor) {
         && !AbilitySystem->HasMatchingGameplayTag(GAS_STATE_DEAD);
 }
 
-struct FCanonicalAttackHitIdentity {
-    const UObject *TargetObject = nullptr;
-    int32 InstanceIndex = INDEX_NONE;
-    bool bPerInstance = false;
-
-    bool IsValid() const { return TargetObject != nullptr; }
-
-    friend bool operator==(const FCanonicalAttackHitIdentity &Left,
-                           const FCanonicalAttackHitIdentity &Right) {
-        return Left.TargetObject == Right.TargetObject
-            && Left.InstanceIndex == Right.InstanceIndex
-            && Left.bPerInstance == Right.bPerInstance;
+int32 NextHitSample(TConstArrayView<const UMythicAnimNotify_SphereOverlap*> Samples,
+                    const UMythicAnimNotify_SphereOverlap* Sample, int32 Last) {
+    // A looping slot can reference one notify at several authored times.
+    for (int32 Index = Last + 1; Index < Samples.Num(); ++Index) {
+        if (Samples[Index] == Sample) return Index;
     }
-
-    friend uint32 GetTypeHash(const FCanonicalAttackHitIdentity &Identity) {
-        return HashCombine(
-            GetTypeHash(Identity.TargetObject),
-            HashCombine(GetTypeHash(Identity.InstanceIndex),
-                        GetTypeHash(
-                            static_cast<uint8>(Identity.bPerInstance))));
-    }
-};
-
-FCanonicalAttackHitIdentity ResolveDestructibleTargetIdentity(
-    const FHitResult &Hit) {
-    const FMythicDestructibleTargetIdentity Identity =
-        FMythicDestructibleTargetIdentity::Resolve(Hit);
-    return {Identity.TargetObject, Identity.InstanceIndex,
-            Identity.bPerInstance};
+    return INDEX_NONE;
+}
 }
 
-FCanonicalAttackHitIdentity MakeCanonicalAttackHitIdentity(
-    const FHitResult &Hit,
-    const EMythicAttackSourceDomain /*SourceDomain*/) {
-    const AActor *HitActor = Hit.GetActor();
-    if (!IsValid(HitActor)) {
-        return {};
+FMythicSwingTarget FMythicSwingTarget::FromHit(const FHitResult& Hit) {
+    const AActor* Actor = Hit.GetActor();
+    if (!::IsValid(Actor)) return {};
+    const bool bResource = Cast<UMythicResourceISM>(Hit.GetComponent()) != nullptr;
+    if (!bResource && HasLivingAbilitySystem(Actor)) {
+        const auto Id = UMythicCombatRelationshipLibrary::ResolveEntityId(Actor);
+        if (Id.IsValid()) return {Id};
+    } else {
+        const auto Target = FMythicDestructibleTargetIdentity::Resolve(Hit);
+        if (Target.IsValid()) return {{}, FObjectKey(Target.TargetObject), Target.bPerInstance ? Target.InstanceIndex : INDEX_NONE};
+        if (bResource) return {};
     }
-
-    // Harvestable ISM contacts are per-instance for every source domain. A sword is allowed to contact the node so
-    // the harvest service can return Requires Axe, but two trees owned by one PCG actor must never collapse to one.
-    if (Cast<UMythicResourceISM>(Hit.GetComponent())) {
-        return ResolveDestructibleTargetIdentity(Hit);
-    }
-    // Living ASC targets keep one actor identity; destructible component instances must stay distinct; anything else
-    // falls back to actor identity so an ordinary hit is never normalized away.
-    if (HasLivingAbilitySystem(HitActor)) {
-        return {HitActor, INDEX_NONE, false};
-    }
-    const FCanonicalAttackHitIdentity DestructibleIdentity =
-        ResolveDestructibleTargetIdentity(Hit);
-    if (DestructibleIdentity.IsValid()) {
-        return DestructibleIdentity;
-    }
-    return {HitActor, INDEX_NONE, false};
+    return {{}, FObjectKey(Actor)};
 }
+
+bool FMythicSwingContacts::Contains(const FMythicEntityId& Entity) const {
+    return Entity.IsValid() && Targets.Contains(FMythicSwingTarget{Entity});
+}
+
+void FMythicSwingContacts::TakeNew(TArray<FHitResult>& Hits, int32 MaxTargets) {
+    Hits.RemoveAll([&](const FHitResult& Hit) {
+        const bool bResource = Cast<UMythicResourceISM>(Hit.GetComponent()) != nullptr;
+        if (MaxTargets > 0 && Count(bResource) >= MaxTargets) return true;
+        const auto Key = FMythicSwingTarget::FromHit(Hit);
+        if (!Key.IsValid()) return true;
+        bool bAlreadyHit;
+        Targets.Add(Key, &bAlreadyHit);
+        if (!bAlreadyHit && bResource) ++Resources;
+        return bAlreadyHit;
+    });
 }
 
 UMythicWeaponAttackAbility::UMythicWeaponAttackAbility(
@@ -649,21 +635,20 @@ bool UMythicWeaponAttackAbility::IsTargetAllowedForSourceDomain(
     return bIsHarvestableResource || bIsDestructible || bHasLivingAbilitySystem;
 }
 
+bool UMythicWeaponAttackAbility::IsHitAllowed(const FHitResult& Hit, EMythicAttackSourceDomain SourceDomain,
+                                             const AActor* AvatarActor) {
+    const AActor* Actor = Hit.GetActor();
+    if (!IsValid(Actor) || Actor == AvatarActor) return false;
+    const bool bResource = Cast<UMythicResourceISM>(Hit.GetComponent()) != nullptr;
+    return IsTargetAllowedForSourceDomain(SourceDomain, !bResource && HasLivingAbilitySystem(Actor),
+        !bResource && FMythicDestructibleTargetIdentity::Resolve(Hit).IsValid(), bResource);
+}
+
 void UMythicWeaponAttackAbility::FilterTargetHitsForSourceDomain(
     TArray<FHitResult> &InOutHits,
     const EMythicAttackSourceDomain SourceDomain,
     const AActor *AvatarActor) {
-    InOutHits.RemoveAll(
-        [SourceDomain, AvatarActor](const FHitResult &Hit) {
-            const AActor *HitActor = Hit.GetActor();
-            if (!IsValid(HitActor) || HitActor == AvatarActor) {
-                return true;
-            }
-            return !IsTargetAllowedForSourceDomain(
-                SourceDomain, HasLivingAbilitySystem(HitActor),
-                ResolveDestructibleTargetIdentity(Hit).IsValid(),
-                Cast<UMythicResourceISM>(Hit.GetComponent()) != nullptr);
-        });
+    InOutHits.RemoveAll([=](const FHitResult& Hit) { return !IsHitAllowed(Hit, SourceDomain, AvatarActor); });
 }
 
 FGameplayAbilitySpecHandle UMythicWeaponAttackAbility::FindHarvestAttackSpec(
@@ -806,7 +791,9 @@ void UMythicWeaponAttackAbility::ActivateAbility(
     const FGameplayEventData *TriggerEventData) {
     // Deliberately do not call UGameplayAbility::ActivateAbility: its only behavior here would be dispatching the
     // Blueprint ActivateAbility graph, which would let a child replace this canonical sequence.
-    bHitEventConsumed = false;
+    LastHitSample = INDEX_NONE;
+    Contacts = {};
+    bWearPaid = false;
     bEndingNativeLifecycle = false;
     HitEventTask = nullptr;
     MontageTask = nullptr;
@@ -1045,9 +1032,7 @@ void UMythicWeaponAttackAbility::StartSwing() {
     MontageTask->OnCancelled.AddDynamic(
         this, &UMythicWeaponAttackAbility::HandleMontageCancelled);
 
-    // Keep the task armed until EndAbility: unrelated GAS.Event.Hitbox traffic must not consume the engine task
-    // before an authorized temporal sample from this exact montage instance arrives. Sample authorization,
-    // activation identity, and bHitEventConsumed jointly own one-shot semantics.
+    // The task stays subscribed for the whole section. Foreign events cannot advance it.
     HitEventTask->ReadyForActivation();
     if (IsActive()) {
         MontageTask->ReadyForActivation();
@@ -1070,27 +1055,27 @@ FMythicDamageContainerSpec UMythicWeaponAttackAbility::MakeDamageContainerSpec(c
     return Spec;
 }
 
-bool UMythicWeaponAttackAbility::TryConsumeHitEvent(bool &bInOutConsumed) {
-    if (bInOutConsumed) {
-        return false;
-    }
-    bInOutConsumed = true;
+bool UMythicWeaponAttackAbility::ResolveContact(const UMythicAnimNotify_SphereOverlap &Sample,
+                                               const UMythicAnimNotify_SphereOverlap *&Previous) const {
+    const int32 Index = NextHitSample(AuthorizedHitSamples, &Sample, LastHitSample);
+    if (Index == INDEX_NONE || (ActiveSourceDomain == EMythicAttackSourceDomain::HarvestTool && LastHitSample != INDEX_NONE)) return false;
+    Previous = Index > 0 ? AuthorizedHitSamples[Index - 1] : nullptr;
     return true;
 }
 
 bool UMythicWeaponAttackAbility::TryConsumeExpectedHitEvent(
     const TConstArrayView<const UMythicAnimNotify_SphereOverlap *> AuthorizedSamples,
     const UObject *ExpectedActivationToken,
-    const FGameplayEventData &HitEvent, bool &bInOutConsumed) {
-    const UMythicAnimNotify_SphereOverlap *EventSample =
-        Cast<UMythicAnimNotify_SphereOverlap>(HitEvent.OptionalObject.Get());
-    return ExpectedActivationToken && EventSample
-        && EventSample->GetClass()
-            == UMythicAnimNotify_SphereOverlap::StaticClass()
-        && AuthorizedSamples.Contains(EventSample)
-        && HitEvent.EventTag == GAS_EVENT_HITBOX
-        && HitEvent.OptionalObject2.Get() == ExpectedActivationToken
-        && TryConsumeHitEvent(bInOutConsumed);
+    const FGameplayEventData &HitEvent, int32 &LastSample) {
+    const auto* Sample = Cast<UMythicAnimNotify_SphereOverlap>(HitEvent.OptionalObject.Get());
+    if (!ExpectedActivationToken || HitEvent.OptionalObject2.Get() != ExpectedActivationToken
+        || HitEvent.EventTag != GAS_EVENT_HITBOX || !Sample || Sample->GetClass() != UMythicAnimNotify_SphereOverlap::StaticClass()) {
+        return false;
+    }
+    const int32 Next = NextHitSample(AuthorizedSamples, Sample, LastSample);
+    if (Next == INDEX_NONE) return false;
+    LastSample = Next;
+    return true;
 }
 
 UObject *UMythicWeaponAttackAbility::ResolveMontageActivationToken(
@@ -1149,24 +1134,16 @@ void UMythicWeaponAttackAbility::UnregisterActiveMontageInstance() {
 
 void UMythicWeaponAttackAbility::NormalizeUniqueTargetHits(
     TArray<FHitResult> &InOutHits,
-    const AActor *AvatarActor,
-    const EMythicAttackSourceDomain SourceDomain) {
-    TSet<FCanonicalAttackHitIdentity> SeenTargets;
-    InOutHits.RemoveAll(
-        [AvatarActor, SourceDomain,
-         &SeenTargets](const FHitResult &Hit) {
-            const AActor *HitActor = Hit.GetActor();
-            if (!IsValid(HitActor) || HitActor == AvatarActor) {
-                return true;
-            }
-            const FCanonicalAttackHitIdentity Identity =
-                MakeCanonicalAttackHitIdentity(Hit, SourceDomain);
-            if (!Identity.IsValid() || SeenTargets.Contains(Identity)) {
-                return true;
-            }
-            SeenTargets.Add(Identity);
-            return false;
-        });
+    const AActor *AvatarActor) {
+    TSet<FMythicSwingTarget> Seen;
+    InOutHits.RemoveAll([&](const FHitResult& Hit) {
+        if (Hit.GetActor() == AvatarActor) return true;
+        const auto Key = FMythicSwingTarget::FromHit(Hit);
+        if (!Key.IsValid()) return true;
+        bool bSeen;
+        Seen.Add(Key, &bSeen);
+        return bSeen;
+    });
 }
 
 void UMythicWeaponAttackAbility::ResolveCanonicalEventHits(
@@ -1207,26 +1184,22 @@ void UMythicWeaponAttackAbility::IntersectWithCanonicalTargetHits(
     const TArray<FHitResult> &CanonicalHits,
     const TArray<FHitResult> &RequestedHits,
     TArray<FHitResult> &OutHits,
-    const AActor *AvatarActor,
-    const EMythicAttackSourceDomain SourceDomain) {
-    TSet<FCanonicalAttackHitIdentity> RequestedTargets;
+    const AActor *AvatarActor) {
+    TSet<FMythicSwingTarget> RequestedTargets;
     for (const FHitResult &Requested : RequestedHits) {
-        const FCanonicalAttackHitIdentity Identity =
-            MakeCanonicalAttackHitIdentity(Requested, SourceDomain);
+        const FMythicSwingTarget Identity =
+            FMythicSwingTarget::FromHit(Requested);
         if (Identity.IsValid()) {
             RequestedTargets.Add(Identity);
         }
     }
 
     OutHits.Reset();
-    for (const FHitResult &Canonical : CanonicalHits) {
-        const FCanonicalAttackHitIdentity Identity =
-            MakeCanonicalAttackHitIdentity(Canonical, SourceDomain);
-        if (Identity.IsValid() && RequestedTargets.Contains(Identity)) {
-            OutHits.Add(Canonical);
+    for (const auto& Hit : CanonicalHits) {
+        if (Hit.GetActor() != AvatarActor && RequestedTargets.Remove(FMythicSwingTarget::FromHit(Hit))) {
+            OutHits.Add(Hit);
         }
     }
-    NormalizeUniqueTargetHits(OutHits, AvatarActor, SourceDomain);
 }
 
 bool UMythicWeaponAttackAbility::MakeHarvestStruckEvent(
@@ -1262,7 +1235,7 @@ bool UMythicWeaponAttackAbility::RaiseHarvestStruck(
 void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
     if (!IsActive()
         || !TryConsumeExpectedHitEvent(AuthorizedHitSamples, this, HitEvent,
-                                       bHitEventConsumed)) {
+                                       LastHitSample)) {
         return;
     }
 
@@ -1285,53 +1258,28 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
         }
         Hits.Add(Contact);
     }
-    else if (UsesDefaultWeaponAttackTargetFilter(GetClass())) {
-        ResolveCanonicalEventHits(HitEvent, Hits);
-        FilterTargetHitsForSourceDomain(Hits, ActiveSourceDomain, GetAvatarActorFromActorInfo());
-        NormalizeUniqueTargetHits(Hits, GetAvatarActorFromActorInfo(), ActiveSourceDomain);
-    }
     else {
-        TArray<FHitResult> CanonicalHits;
-        ResolveCanonicalEventHits(HitEvent, CanonicalHits);
-        FilterTargetHitsForSourceDomain(CanonicalHits, ActiveSourceDomain, GetAvatarActorFromActorInfo());
-        NormalizeUniqueTargetHits(CanonicalHits, GetAvatarActorFromActorInfo(), ActiveSourceDomain);
-        const TArray<FHitResult> RequestedHits = FilterWeaponAttackTargets(CanonicalHits);
-        IntersectWithCanonicalTargetHits(CanonicalHits, RequestedHits, Hits,
-                                         GetAvatarActorFromActorInfo(), ActiveSourceDomain);
-    }
-    if (Hits.IsEmpty()) {
-        return;
-    }
-
-    bool bHasResourceHit = false;
-    for (const FHitResult &Hit : Hits) {
-        if (Cast<UMythicResourceISM>(Hit.GetComponent())) {
-            bHasResourceHit = true;
-            break;
+        ResolveCanonicalEventHits(HitEvent, Hits);
+        const auto* Source = GetAvatarActorFromActorInfo();
+        FilterTargetHitsForSourceDomain(Hits, ActiveSourceDomain, Source);
+        if (!UsesDefaultWeaponAttackTargetFilter(GetClass())) {
+            auto CanonicalHits = MoveTemp(Hits);
+            NormalizeUniqueTargetHits(CanonicalHits, Source);
+            const auto RequestedHits = FilterWeaponAttackTargets(CanonicalHits);
+            IntersectWithCanonicalTargetHits(CanonicalHits, RequestedHits, Hits, Source);
         }
     }
-    if (!bHasResourceHit) {
-        ApplyDamageContainerNative(MythicWeaponDamage::MakeDamageContainer(),
-                                   Hits, TArray<AActor *>(), -1, true);
-        return;
-    }
+    Contacts.TakeNew(Hits, AuthorizedHitSamples[LastHitSample]->MaxTargets);
+    if (Hits.IsEmpty()) return;
 
-    TArray<FHitResult> CombatHits;
-    CombatHits.Reserve(Hits.Num());
-    bool bHarvestAccepted = false;
     TArray<TPair<AActor *, FMythicHarvestResult>, TInlineAllocator<4>> AcceptedHarvests;
     const UAttackFragment *AttackFragment = ResolveAttackFragment(
         CurrentSpecHandle, CurrentActorInfo);
     AController *Controller = Avatar ? Avatar->GetController() : nullptr;
 
-    for (const FHitResult &Hit : Hits) {
-        UMythicResourceISM *Resource =
-            Cast<UMythicResourceISM>(Hit.GetComponent());
-        if (!Resource) {
-            CombatHits.Add(Hit);
-            continue;
-        }
-
+    Hits.RemoveAll([&](const FHitResult& Hit) {
+        auto* Resource = Cast<UMythicResourceISM>(Hit.GetComponent());
+        if (!Resource) return false;
         FPrimitiveInstanceId RuntimeInstanceId;
         FMythicHarvestNodeId NodeId;
         uint32 ExpectedGeneration = 0;
@@ -1339,7 +1287,7 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
             || !HarvestSubsystem->ResolveHarvestTarget(
                 *Resource, Hit.Item, RuntimeInstanceId, NodeId,
                 ExpectedGeneration)) {
-            continue;
+            return true;
         }
 
         FMythicHarvestRequest Request;
@@ -1356,18 +1304,21 @@ void UMythicWeaponAttackAbility::HandleHitEvent(FGameplayEventData HitEvent) {
         const FMythicHarvestResult HarvestResult =
             HarvestSubsystem->TryApplyHarvest(Request);
         if (!HarvestResult.WasAccepted()) {
-            continue;
+            return true;
         }
-        bHarvestAccepted = true;
+        bWearPaid = true;
         AcceptedHarvests.Emplace(Resource->GetOwner(), HarvestResult);
-    }
+        return true;
+    });
 
-    if (!CombatHits.IsEmpty()) {
-        // Harvest transactions own their exact source wear. A mixed contact therefore dispatches combat without a
-        // second wear; when every resource contact rejected, ordinary combat retains canonical one-hit wear.
-        ApplyDamageContainerNative(MythicWeaponDamage::MakeDamageContainer(),
-                                   CombatHits, TArray<AActor *>(), -1,
-                                   !bHarvestAccepted);
+    if (!Hits.IsEmpty() && IsActive()) {
+        // An accepted harvest already settled its tool cost. Combat pays at most once across all samples.
+        if (!bWearPaid && !TryApplySourceDurabilityWear(GetDefault<UMythicCombatSettings>()->WeaponWearPerHit)) {
+            FinishAttack(true);
+            return;
+        }
+        bWearPaid = true;
+        ApplyDamageContainerNative(MythicWeaponDamage::MakeDamageContainer(), Hits, {}, -1, false);
     }
 
     // After the swing's wear and damage have settled, so a rune answering a bite never runs inside the harvest
@@ -1428,7 +1379,9 @@ void UMythicWeaponAttackAbility::EndAbility(
     ActiveDamageMultiplier=1.0f; ActiveAttackRateMultiplier=1.0f;
     Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility,
                       bWasCancelled);
-    bHitEventConsumed = false;
+    LastHitSample = INDEX_NONE;
+    Contacts = {};
+    bWearPaid = false;
     bEndingNativeLifecycle = false;
 }
 

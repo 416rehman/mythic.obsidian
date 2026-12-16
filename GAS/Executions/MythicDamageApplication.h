@@ -21,6 +21,8 @@ struct MYTHIC_API FMythicTargetDamageRules {
 /** Offscreen pulses stop before the first lethal hit so the authority can settle it through GAS. */
 struct MYTHIC_API FMythicStatusProjection {
     FMythicStatusProjection(const FMythicCondition &Saved, double Until);
+    FMythicStatusProjection(const FMythicConditionValues &Saved, TConstArrayView<FMythicStatusSpill> Statuses,
+                            const FMythicRecovery &Recovery, double Until);
     TArray<double, TInlineAllocator<static_cast<int32>(FMythicCondition::EBuildup::Count)>> Next;
     double Elapsed = 0.;
     float Health = 0.f;

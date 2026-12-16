@@ -28,8 +28,6 @@ bool FMythicMovementSpeedAttributeTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("the sweep found the set's attributes"), Attributes.Num() > 5);
     TestFalse(TEXT("no second speed attribute survives on the set"), bFoundSprintFraction);
 
-    const float Floor = MythicCombat::GetMinSpeedScale();
-    TestTrue(TEXT("the authored floor is above a standstill"), Floor > 0.0f);
 
     auto Clamped = [Utility](float In) {
         float Value = In;
@@ -39,8 +37,9 @@ bool FMythicMovementSpeedAttributeTest::RunTest(const FString &Parameters) {
 
     TestEqual(TEXT("a buff passes through untouched"), Clamped(1.5f), 1.5f);
     TestEqual(TEXT("a heavy slow passes through untouched"), Clamped(0.25f), 0.25f);
-    TestEqual(TEXT("stacked slows bottom out at the authored floor, not a standstill"), Clamped(0.0f), Floor);
-    TestEqual(TEXT("an over-stacked slow cannot invert movement"), Clamped(-2.0f), Floor);
+    TestEqual(TEXT("a deep slow retains its own magnitude"), Clamped(.025f), .025f);
+    TestEqual(TEXT("a complete stop remains zero"), Clamped(0.f), 0.f);
+    TestEqual(TEXT("an over-stacked slow cannot invert movement"), Clamped(-2.0f), 0.f);
 
     return true;
 }
@@ -57,7 +56,6 @@ bool FMythicSpeedCompositionTest::RunTest(const FString &Parameters) {
     }
 
     const float Sprint = Settings->SprintSpeedMultiplier;
-    const float Floor = MythicCombat::GetMinSpeedScale();
 
     TestTrue(TEXT("sprinting is authored as faster than walking"), Sprint > 1.0f);
 
@@ -69,10 +67,11 @@ bool FMythicSpeedCompositionTest::RunTest(const FString &Parameters) {
               MythicCombat::ComposeSpeedScale(2.0f, 1.0f, true), 2.0f * Sprint);
     TestEqual(TEXT("situational scales compose multiplicatively"),
               MythicCombat::ComposeSpeedScale(1.2f, 0.5f, false), 0.6f);
-    TestEqual(TEXT("no stack of penalties reaches a standstill"),
-              MythicCombat::ComposeSpeedScale(0.0f, 0.0f, false), Floor);
+    TestEqual(TEXT("a partial slow scales the current stride"), MythicCombat::ComposeSpeedScale(.05f, .25f, false), .0125f);
+    TestEqual(TEXT("a complete stop stays still"),
+              MythicCombat::ComposeSpeedScale(0.0f, 0.0f, false), 0.f);
     TestEqual(TEXT("no stack of penalties inverts movement"),
-              MythicCombat::ComposeSpeedScale(-3.0f, 2.0f, true), Floor);
+              MythicCombat::ComposeSpeedScale(-3.0f, 2.0f, true), 0.f);
 
     return true;
 }

@@ -3,8 +3,10 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/MythicNpcTemplates.h"
+#include "Mass/Processors/MythicNpcMovementProcessors.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommandBuffer.h"
@@ -16,7 +18,11 @@
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
 #include "MassMovementFragments.h"
+#include "MassNavigationSubsystem.h"
 #include "MassNavigationFragments.h"
+#if UE_WITH_IRIS
+#include "Iris/ReplicationSystem/ObjectReplicationBridgeConfig.h"
+#endif
 #include "MassReplicationTrait.h"
 #include "MassSimulationLOD.h"
 #include "Misc/AutomationTest.h"
@@ -32,6 +38,78 @@
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcPassingTest, "Mythic.LivingWorld.Mass.Agents.Passing",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicNpcPassingTest::RunTest(const FString&) {
+    const FVector Walk(160., 0., 0.);
+    const FVector Ahead(130., 0., 25.);
+    using MythicPedFactory::SeparationOffset;
+    const FVector Along(20., 0., 7.);
+    TestTrue(TEXT("A small body yields more space and the pair resolves the full overlap"),
+        (SeparationOffset(-Along, 75.f, 25.f, false) - SeparationOffset(Along, 75.f, 50.f, true)).Equals(FVector(55., 0., 0.)));
+    TestTrue(TEXT("Coincident centers choose opposite directions"),
+        FVector::Dist(SeparationOffset({}, 60.f, 30.f, true), SeparationOffset({}, 60.f, 30.f, false)) == 60.);
+    TestTrue(TEXT("Clear bodies need no correction"), SeparationOffset(Ahead, 75.f, 25.f, true).IsZero());
+    using MythicPedFactory::PassingOffset;
+    const float Outbound = PassingOffset(Walk, Ahead, -Walk, 80.f, .5f);
+    const float Inbound = PassingOffset(-Walk, -Ahead, Walk, 80.f, .5f);
+    TestTrue(TEXT("Oncoming walkers each take their own right"), Outbound > 0 && Inbound > 0);
+    TestTrue(TEXT("A stationary bystander to the right leaves the left route open"),
+        PassingOffset(Walk, Ahead + FVector(0., 15., 0.), {}, 80.f, 1.f) < 0.f);
+    TestTrue(TEXT("A smaller pair has space on the same paths"),
+        PassingOffset(Walk, Ahead + FVector(0., 15., 0.), {}, 12.f, 1.f) == 0.f);
+    TestTrue(TEXT("Separated lanes, matching speed and obstacles behind do not change direction"),
+        PassingOffset(Walk, Ahead + FVector(0., 90., 0.), -Walk, 80.f, 1.f) == 0.f
+        && PassingOffset(Walk, Ahead, Walk, 80.f, 1.f) == 0.f
+        && PassingOffset(Walk, -Ahead, Walk * 2., 80.f, 1.f) == 0.f);
+
+    FMythicNpcAgentFragment Agent;
+    Agent.Pursue(Ahead, 35.f, false);
+    TestTrue(TEXT("The first chase interrupts a walk"), Agent.bReplan);
+    Agent.bReplan = false;
+    Agent.Pursue(Ahead * 2., 35.f, false);
+    TestTrue(TEXT("Chasing a moving target keeps its corridor during pathfinding"), !Agent.bReplan && Agent.bRefresh);
+    Agent.Pursue(Ahead, 35.f, true);
+    TestTrue(TEXT("Entering reach stops the chase"), Agent.bReplan && Agent.bHold);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcStrideTest, "Mythic.LivingWorld.Mass.Agents.Stride",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicNpcStrideTest::RunTest(const FString&) {
+    FMassMovementParameters Gait;
+    FMythicNpcAgentFragment Agent;
+    Agent.RunSpeed = 640.f;
+    const auto Step = [&](FVector Previous, double Force) {
+        return MythicPedFactory::IntegrateStride(Gait, Agent, Previous, FVector::ForwardVector * Force, .5f, MAX_flt);
+    };
+    TestEqual(TEXT("Optional minimums default to off"), Step(FVector::ZeroVector, 2.).Size(), 1.);
+    Gait.MinSpeedAccelerating = 14.f;
+    Gait.MinSpeed = 7.f;
+    TestEqual(TEXT("Starting uses the acceleration threshold"), Step(FVector::ZeroVector, 2.).Size(), 14.);
+    TestTrue(TEXT("A stop does not manufacture motion"), Step(FVector::ZeroVector, 0.).IsZero());
+    TestTrue(TEXT("Deceleration stops below the braking threshold"), Step(FVector::ForwardVector * 14., -16.).IsZero());
+    TestEqual(TEXT("A fast runner keeps its own pace"), Step(FVector::ZeroVector, 2000.).Size(), 640.);
+    Agent.SpeedMultiplier = .025f;
+    TestTrue(TEXT("A deep slow scales the start and stop thresholds"), Step(FVector::ZeroVector, 1.).Size() == .5
+        && Step(FVector::ForwardVector * .5, -.8).IsZero());
+    Agent.SpeedMultiplier = 0.f;
+    TestTrue(TEXT("Immobilization overrides acceleration"), Step(FVector::ZeroVector, 2000.).IsZero());
+    Agent.SpeedMultiplier = 1.25f;
+    Agent.Floor.Contact = FVector(5., 10., 30.);
+    Agent.Floor.Normal = FVector3f(-.6f, 0.f, .8f);
+    TestTrue(TEXT("A cached plane rises in the direction of travel"), FMath::IsNearlyEqual(Agent.Floor.HeightAt(FVector(25., 10., 0.)), 45., .001));
+    for (const double Direction : {1., -1.}) {
+        auto Velocity = Step(FVector::ZeroVector, Direction * 2000.);
+        for (int32 i = 0; i < 80; ++i) Velocity = Step(Velocity, 0.);
+        TestTrue(TEXT("Repeated strides retain the modified gait along the surface in both directions"),
+            FMath::IsNearlyEqual(Velocity.Size(), 800., .001) && FMath::IsNearlyEqual(Velocity.Z, 480. * Direction, .001));
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAgentReplicationTest, "Mythic.Replication.NpcBubble.TemplateAndMotion",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -43,6 +121,13 @@ bool FMythicAgentReplicationTest::RunTest(const FString&) {
     const auto& Params = Trait->Params;
     TestTrue(TEXT("One public stream serves every NPC"), Params.BubbleInfoClass == AMythicNpcBubble::StaticClass()
         && Params.ReplicatorClass == UMythicNpcReplicator::StaticClass());
+#if UE_WITH_IRIS
+    const FName BubbleClass(*AMythicNpcBubble::StaticClass()->GetPathName());
+    const auto Compression = GetDefault<UObjectReplicationBridgeConfig>()->GetDeltaCompressionConfigs();
+    TestTrue(TEXT("Iris sends deltas for crowded NPC bubbles"), Compression.ContainsByPredicate([BubbleClass](const auto& Entry) {
+        return Entry.ClassName == BubbleClass && Entry.bEnableDeltaCompression;
+    }));
+#endif
     TestTrue(TEXT("A viewer can receive the entire close fight"), Params.LODMaxCountPerViewer[EMassLOD::High] >= Settings.EmbodimentPool.HusksPerPlayer
         && Settings.MaxSpeciesInstancesPerView >= Settings.EmbodimentPool.HusksPerPlayer
         && Settings.MaxModularInstancesPerView >= Settings.EmbodimentPool.HusksPerPlayer);
@@ -60,8 +145,33 @@ bool FMythicAgentReplicationTest::RunTest(const FString&) {
     const auto Mid = View.Sample(View.ReceivedAt + View.Interval / 2.);
     TestTrue(TEXT("Motion follows the shorter arc across the yaw seam"), Mid.GetRotation().GetForwardVector().X < -.99
         && Mid.GetLocation().Equals(View.Frame.Motion.Location * .5));
+    View.Frame.ContactRadius = 29;
+    View.Frame.ContactHalfHeight = 54;
+    View.Frame.AnchorHeight = 114;
+    const auto Bounds = View.ContactAt(View.ReceivedAt + View.Interval / 2.);
+    TestTrue(TEXT("The visible capsule follows the interpolated instance and its own vertical offset"),
+        Bounds.IsValid() && Bounds.Radius == 29.f && Bounds.HalfHeight == 54.f
+        && Bounds.Center.Equals(Mid.GetLocation() + FVector::UpVector * 60.));
+    float Distance;
+    FVector Contact, Normal;
+    const FVector Start = Bounds.Center - 100. * FVector::ForwardVector;
+    TestTrue(TEXT("An agent intercepts the ray before a resource behind it"),
+        FMythicCombatCapsule::IntersectRay(Start, FVector::ForwardVector, 100.f, Bounds, 0.f, Distance, Contact, Normal));
+    TestFalse(TEXT("A nearer obstacle wins over the agent"),
+        FMythicCombatCapsule::IntersectRay(Start, FVector::ForwardVector, 70.f, Bounds, 0.f, Distance, Contact, Normal));
     TestTrue(TEXT("Late packets never run past the last authority sample"),
         View.Sample(View.ReceivedAt + View.Interval * 2.).Equals(View.Frame.Pose()));
+    View.Frame.Instance.EmbodimentGeneration = 12;
+    View.Frame.MotionSequence = MAX_uint32 - 1;
+    auto Next = View.Frame.Motion;
+    Next.Location.X += 88.;
+    TestFalse(TEXT("A former incarnation cannot move the current row"), View.ApplyMotion(11, 1, Next, 1.5));
+    TestTrue(TEXT("A missed packet and sequence wrap are harmless"), View.ApplyMotion(12, 1, Next, 1.5));
+    TestTrue(TEXT("Fast strides finish smoothing within one contact radius of travel"),
+        View.Interval <= Settings.ModularPresentation.StridePredictionSeconds * View.Frame.ContactRadius / 88. + UE_SMALL_NUMBER);
+    TestFalse(TEXT("Stale motion cannot rewind a current stop"), View.ApplyMotion(12, MAX_uint32, {}, 2.));
+    TestFalse(TEXT("A repeated packet cannot restart smoothing"), View.ApplyMotion(12, 1, {}, 2.));
+    TestTrue(TEXT("Late data leaves the latest pose intact"), View.Sample(3.).Equals(View.Frame.Pose()) && View.Frame.Motion == Next);
     return true;
 }
 
@@ -192,6 +302,13 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("Agent composition is loaded with the spawn catalog"), AgentAsset
         && MythicPedFactory::SupportsAgents(AgentAsset->GetOrCreateEntityTemplate(*World)))) return false;
     MythicPedFactory::ActivateAgents(Manager, *Living, Sites);
+    const auto& Obstacles = World->GetSubsystemChecked<UMassNavigationSubsystem>()->GetObstacleGrid();
+    const auto CountIndexed = [&]() {
+        TArray<FMassNavigationObstacleItem> Found;
+        Obstacles.QuerySmall(FBox::BuildAABB(Request.Location, FVector(1.)), Found);
+        return Found.FilterByPredicate([&](const auto& Item) { return Patrol.Contains(Item.Entity); }).Num();
+    };
+    TestEqual(TEXT("Each new body is already hittable before the next navigation pass"), CountIndexed(), Count);
     for (int32 Index = 0; Index < Count; ++Index) {
         const auto Entity = Patrol[Index];
         const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
@@ -200,7 +317,8 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
             && Manager.DoesEntityHaveElement<FMythicConditionFragment>(Entity)
             && Manager.DoesEntityHaveElement<FMassSimulationVariableTickFragment>(Entity)
             && Manager.DoesEntityHaveElement<FMassNavigationObstacleGridCellLocationFragment>(Entity)
-            && Manager.DoesEntityHaveElement<FMassOffLODTag>(Entity)
+            && Manager.DoesEntityHaveElement<FMassLowLODTag>(Entity)
+            && Manager.DoesEntityHaveElement<FMassInNavigationObstacleGridTag>(Entity)
             && Manager.DoesEntityHaveElement<FMassVelocityFragment>(Entity));
         const auto* Transform = Manager.GetFragmentDataPtr<FTransformFragment>(Entity);
         const auto* Key = Manager.GetFragmentDataPtr<FMythicNpcAnimationFragment>(Entity);
@@ -217,10 +335,11 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
         if (Chunk.GetChunkFragmentPtr<FMassSimulationVariableTickChunkFragment>()) WithTick += Chunk.GetNumEntities();
     });
     TestEqual(TEXT("Variable tick has storage on every promoted chunk"), WithTick, Count);
-    Manager.SwapTagsForEntity(Patrol[0], FMassOffLODTag::StaticStruct(), FMassHighLODTag::StaticStruct());
+    Manager.SwapTagsForEntity(Patrol[0], FMassLowLODTag::StaticStruct(), FMassHighLODTag::StaticStruct());
     const FVector LastStep = Request.Location + FVector::ForwardVector;
     Manager.GetFragmentDataChecked<FTransformFragment>(Patrol[0]).GetMutableTransform().SetLocation(LastStep);
     MythicPedFactory::ReleaseAgents(Manager, Patrol);
+    TestEqual(TEXT("Releasing the patrol removes every obstacle"), CountIndexed(), 0);
     const auto& Released = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Patrol[0]);
     TestTrue(TEXT("A returning NPC resumes at the last step"), Released.bHasSpawnOverride && Released.SpawnOverridePos == LastStep);
     for (int32 Index = 0; Index < Count; ++Index) {

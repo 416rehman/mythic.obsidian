@@ -22,6 +22,8 @@ MYTHIC_API FMythicEntityId ResolveEntityId(const AActor *Actor);
 /** The active body, if any. NPCs retain their identity between bodies. */
 MYTHIC_API const AActor *ResolveActorForEntity(const UWorld *World, const FMythicEntityId &EntityId);
 
+MYTHIC_API bool IsPursuing(const UWorld& World, const FMythicEntityId& Npc, const FMythicEntityId& Target);
+
 /** Current allegiance by stable id, including NPCs without a visible body. */
 MYTHIC_API FMythicFactionId ResolveNpcFaction(const UWorld &World, const FMythicEntityId &EntityId);
 

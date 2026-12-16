@@ -6,6 +6,7 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/MovementComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicNpcAgent.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
@@ -104,6 +105,16 @@ FMassEntityHandle FMythicLifeRules::ResolveMassEntity(const UWorld *World, const
         }
     }
     return {};
+}
+
+void FMythicLifeRules::ApplyMovementScale(UWorld *World, FMassEntityHandle MassEntity, const FMythicEntityId &Expected, float Scale) {
+    auto *Mass = World && MassEntity.IsSet() ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+    if (!Mass) return;
+    auto &Manager = Mass->GetMutableEntityManager();
+    if (!Manager.IsEntityActive(MassEntity)) return;
+    const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(MassEntity);
+    if (!Identity || Identity->GetEntityId() != Expected) return;
+    if (auto *Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(MassEntity)) Agent->SpeedMultiplier = Scale;
 }
 
 FVector FMythicLifeRules::ResolveEntityVelocity(const UWorld *World, FMassEntityHandle MassEntity, const AActor *Actor) {

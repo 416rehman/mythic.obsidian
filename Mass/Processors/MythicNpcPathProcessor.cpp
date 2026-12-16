@@ -1,6 +1,7 @@
 #include "Mass/Processors/MythicNpcPathProcessor.h"
 
 #include "AI/NPCs/MythicNPCCharacter.h"
+#include "Landscape.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
@@ -10,11 +11,15 @@
 #include "MassCommands.h"
 #include "MassCommonFragments.h"
 #include "MassExecutionContext.h"
+#include "MassLODFragments.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
+#include "MassNavigationProcessors.h"
 #include "MassNavMeshNavigationFragments.h"
 #include "MassSimulationLOD.h"
 #include "NavCorridor.h"
+#include "NavMesh/RecastNavMesh.h"
+#include "NavigationData.h"
 #include "NavigationSystem.h"
 #include "Replication/MythicMassViewers.h"
 #include "Replication/MythicNpcReplication.h"
@@ -29,6 +34,44 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 namespace {
+double MaxSlope(const ANavigationData& Data) {
+    const auto* Mesh = Cast<ARecastNavMesh>(&Data);
+    return Mesh ? FMath::DegreesToRadians(Mesh->AgentMaxSlope) : UE_DOUBLE_PI / 4.;
+}
+
+bool TraceFloor(const UWorld& World, const FVector& Point, double Above, double Below, double WalkableZ, FHitResult& Hit) {
+    return World.LineTraceSingleByObjectType(Hit, Point + FVector::UpVector * Above, Point - FVector::UpVector * Below,
+        FCollisionObjectQueryParams(ECC_WorldStatic), FCollisionQueryParams(SCENE_QUERY_STAT(MythicNpcFloor), true))
+        && !Hit.bStartPenetrating && Hit.ImpactNormal.Z >= WalkableZ;
+}
+
+// A streaming proxy can unload after a tile crossing. Keep the landscape that owns the tile lookup.
+ALandscapeProxy* SupportingLandscape(const FHitResult& Hit) {
+    auto* Proxy = Cast<ALandscapeProxy>(Hit.GetActor());
+    if (!Proxy) return nullptr;
+    if (auto* Landscape = Proxy->GetLandscapeActor()) return Landscape;
+    return Proxy;
+}
+
+double SurfaceHeight(const FMythicNpcFloor& Floor, const FVector& Point, double Expected, double Tolerance) {
+    const auto* Terrain = Floor.Terrain.Get();
+    if (!Terrain) return Expected;
+    const auto Z = Terrain->GetHeightAtLocation(Point, EHeightfieldSource::Complex);
+    return Z.IsSet() && FMath::Abs(Expected - *Z) <= Tolerance ? *Z : Expected;
+}
+
+// Broad cell projections can select disconnected polygons above the landscape. Confirm the actual layer before admission.
+bool FindSupport(const ANavigationData& Data, const FVector& Point, const FVector& Extent, double Tolerance,
+    double WalkableZ, FHitResult& Hit) {
+    FNavLocation NavFloor;
+    if (!Data.ProjectPoint(Point, NavFloor, Extent)
+        || !TraceFloor(*Data.GetWorld(), NavFloor.Location, Tolerance, Extent.Z, WalkableZ, Hit)) return false;
+    if (FMath::Abs(NavFloor.Location.Z - Hit.ImpactPoint.Z) <= Tolerance) return true;
+    // Keep the contact at this XY, not the edge of a different platform within the scatter extent.
+    return Data.ProjectPoint(Hit.ImpactPoint, NavFloor, FVector(Tolerance))
+        && NavFloor.Location.Equals(Hit.ImpactPoint, Tolerance);
+}
+
 void NextSegment(FMassNavMeshCachedPathFragment& Route, FMassNavMeshShortPathFragment& Segment, float Radius) {
     const uint8 Leading = Route.NavPathNextStartIndex ? Route.NumLeadingPoints : 0;
     Segment.RequestShortPath(Route.Corridor, Route.NavPathNextStartIndex, Leading, Radius);
@@ -87,6 +130,9 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcAgentAdmission);
     const auto& Settings = UMythicPopulationSettings::Get();
     const auto& Placement = UMythicIdentitySettings::Get();
+    const auto* Data = Nav.GetDefaultNavDataInstance();
+    if (!Data) return;
+    const double WalkableZ = FMath::Cos(MaxSlope(*Data));
     TArray<MythicPedFactory::FAgentSite> Sites;
     int32 Remaining = Settings.Agents.ProjectionsPerFrame;
     while (Remaining-- > 0 && NextCandidate < Candidates.Num()) {
@@ -105,8 +151,10 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
             Sites.Add({Entity, Point});
             continue;
         }
-        FNavLocation Floor;
-        if (Nav.ProjectPointToNavigation(Point, Floor, Placement.NavProjectionExtent)) Sites.Add({Entity, Floor.Location});
+        FHitResult Floor;
+        if (FindSupport(*Data, Point, Placement.NavProjectionExtent, Settings.Agents.FloorTolerance, WalkableZ, Floor)) {
+            Sites.Add({Entity, Floor.ImpactPoint, FVector3f(Floor.ImpactNormal), SupportingLandscape(Floor)});
+        }
     }
     if (!Sites.IsEmpty()) {
         Context.Defer().PushCommand<FMassDeferredChangeCompositionCommand>([Sites = MoveTemp(Sites)](FMassEntityManager& Entities) {
@@ -120,7 +168,8 @@ void UMythicNpcPathProcessor::StartRoutes(FMassEntityManager& Manager, UNavigati
     double Now, double KeepRadius, TArray<FMassEntityHandle>& Release) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcRouteStarts);
     const auto& Settings = UMythicPopulationSettings::Get().Agents;
-    const auto Extent = UMythicIdentitySettings::Get().NavProjectionExtent;
+    auto Extent = UMythicIdentitySettings::Get().NavProjectionExtent;
+    Extent.Z = Settings.FloorTolerance;
     int32 Remaining = Settings.PathsPerFrame;
     while (!Waiting.IsEmpty() && Remaining > 0 && InFlight < Settings.PathsInFlight) {
         const auto Entity = Waiting.PopFrontValue();
@@ -131,21 +180,23 @@ void UMythicNpcPathProcessor::StartRoutes(FMassEntityManager& Manager, UNavigati
         if (Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity) || Manager.DoesEntityHaveElement<FMythicCognitiveTag>(Entity)) continue;
         const auto& Key = Manager.GetFragmentDataChecked<FMythicNpcAnimationFragment>(Entity);
         if (!Agent->WantsRoute(Key)) continue;
-        const auto Point = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
+        auto Point = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
+        if (Agent->Floor.bSampled) Point.Z = Agent->Floor.NavigationZ;
         if (!Viewers.WithinRange(Point, KeepRadius)) continue;
         --Remaining;
+        Agent->bRefresh = false;
         Agent->RetryAt = Now + Settings.RetrySeconds;
         FNavLocation Floor;
         if (!Nav.ProjectPointToNavigation(Point, Floor, Extent)) {
             Release.Add(Entity);
             continue;
         }
-        if (!Agent->bEngaged && !Agent->bTravel) {
+        if (!Agent->bEngaged && !Agent->bEscaping && !Agent->bTravel) {
             Agent->Destination = Agent->Anchor + MythicPlacement::ScatterOffset(HashCombineFast(Key.Seed, Agent->Walk++), Agent->RoamRadius);
         }
-        const FVector& Goal = Agent->bEngaged ? Agent->CombatGoal : Agent->Destination;
+        const FVector& Goal = Agent->bEngaged || Agent->bEscaping ? Agent->CombatGoal : Agent->Destination;
         if (!Viewers.WithinRange(Goal, KeepRadius)) {
-            if (!Agent->bEngaged && Agent->bTravel) Release.Add(Entity);
+            if (!Agent->bEngaged && !Agent->bEscaping && Agent->bTravel) Release.Add(Entity);
             continue;
         }
         const float Radius = Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius;
@@ -200,11 +251,14 @@ void UMythicNpcPathProcessor::ApplyPaths(FMassEntityManager& Manager, const FMyt
         Route.PathSource = EMassNavigationPathSource::NavMesh;
         Route.NavPathNextStartIndex = 0;
         NextSegment(Route, Segment, Target.SlackRadius);
-        const bool bRun = Agent->bEngaged || (Agent->bTravel && Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity));
-        Target.DesiredSpeed.Set(bRun ? FMath::Max(Agent->RunSpeed, Agent->Speed) : Agent->Speed);
+        Agent->bRunning = Agent->bEngaged || Agent->bEscaping || (Agent->bTravel && Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity));
+        Agent->BlockedTime = 0.f;
+        Agent->ProgressAt = 0.f;
+        Agent->RetryAt = Now;
+        Target.DesiredSpeed.Set(Agent->RouteSpeed());
         Target.IntentAtGoal = EMassMovementAction::Stand;
         Target.bSteeringFallingBehind = false;
-        Target.CreateNewAction(EMassMovementAction::Move, *Manager.GetWorld());
+        if (Target.GetCurrentAction() != EMassMovementAction::Move) Target.CreateNewAction(EMassMovementAction::Move, *Manager.GetWorld());
     }
     Replies.Reset();
 }
@@ -298,28 +352,30 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
             if (Agent.bReplan || bEmbodied || bInvalid || Segment.bDone) {
                 if (Segment.bDone && Segment.bPartialResult && !Agent.bReplan && !bEmbodied && !bInvalid) {
                     NextSegment(Route, Segment, Radii[i].Radius);
+                    Agent.ProgressAt = Agent.BlockedTime = 0.f;
                     continue;
                 }
                 if (Target.GetCurrentAction() == EMassMovementAction::Move) {
                     Target.CreateNewAction(EMassMovementAction::Stand, World);
                     Target.Center = Point;
                     Target.DistanceToGoal = 0.f;
-                    if (Segment.bDone && !Agent.bEngaged && Agent.bTravel && !Agent.bReplan) {
+                    if (Segment.bDone && !Agent.bEngaged && !Agent.bEscaping && Agent.bTravel && !Agent.bReplan) {
                         Agent.bTravel = false;
                         Agent.Anchor = Point;
                         if (!Homes.IsEmpty() && !Homes[i].Site.IsValid()) Homes[i].Center = Point;
                     }
                     Route = {};
                     Segment.Reset();
-                    Agent.RetryAt = Agent.bEngaged ? Now : Now + Settings.RestSeconds;
+                    Agent.RetryAt = Agent.bEngaged || Agent.bEscaping ? Now : Now + Settings.RestSeconds;
                 }
                 if (Agent.bReplan || bEmbodied) {
-                    Agent.bReplan = false;
+                    Agent.bReplan = Agent.bRefresh = false;
                     Agent.Request = INVALID_NAVQUERYID;
                     Agent.RetryAt = Now;
                 }
             }
-            if (bEmbodied || Agent.bQueued || Agent.Request || Route.NavPath || Now < Agent.RetryAt) continue;
+            if (Route.NavPath) Target.DesiredSpeed.Set(Agent.RouteSpeed());
+            if (bEmbodied || Agent.bQueued || Agent.Request || (Route.NavPath && !Agent.bRefresh) || Now < Agent.RetryAt) continue;
             if (!Agent.WantsRoute(Key)) continue;
             Waiting.Add(Entity);
             Agent.bQueued = true;
@@ -331,5 +387,139 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
         Context.Defer().PushCommand<FMassDeferredSetCommand>([Release = MoveTemp(Release)](FMassEntityManager& Entities) {
             MythicPedFactory::ReleaseAgents(Entities, Release);
         });
+    }
+}
+
+UMythicNpcGroundProcessor::UMythicNpcGroundProcessor() : Moving(*this) {
+    ExecutionFlags = static_cast<uint8>(EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone);
+    bRequiresGameThreadExecution = true;
+    QueryBasedPruning = EMassQueryBasedPruning::Never;
+    ExecutionOrder.ExecuteAfter.Add(UE::Mass::ProcessorGroupNames::Movement);
+    ExecutionOrder.ExecuteBefore.Add(UMassNavigationObstacleGridProcessor::StaticClass()->GetFName());
+}
+
+void UMythicNpcGroundProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
+    Moving.AddTagRequirement<FMythicCognitiveTag>(EMassFragmentPresence::None);
+    Moving.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
+    Moving.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);
+    Moving.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
+    Moving.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite);
+    Moving.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadWrite);
+    Moving.AddRequirement<FAgentRadiusFragment>(EMassFragmentAccess::ReadOnly);
+    Moving.AddChunkRequirement<FMassSimulationVariableTickChunkFragment>(EMassFragmentAccess::ReadOnly);
+}
+
+void UMythicNpcGroundProcessor::Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassGround);
+    UWorld& World = *Manager.GetWorld();
+    const auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(&World);
+    const auto* Data = Nav ? Nav->GetDefaultNavDataInstance() : nullptr;
+    if (!Data) return;
+    const auto& Rules = UMythicPopulationSettings::Get().Agents;
+    const double Slope = MaxSlope(*Data);
+    const double Grade = FMath::Tan(Slope);
+    // Queue each nearby identity once. Resolve its latest contact when its turn comes, even if it has stopped.
+    auto Queue = [&](FMassEntityHandle Entity, FMythicNpcFloor& Floor) {
+        if (Floor.bPending) return;
+        Pending.Add(Entity);
+        Floor.bPending = true;
+    };
+    Moving.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+        if (!FMassSimulationVariableTickChunkFragment::ShouldTickChunkThisFrame(Chunk)) return;
+        auto Agents = Chunk.GetMutableFragmentView<FMythicNpcAgentFragment>();
+        auto Poses = Chunk.GetMutableFragmentView<FTransformFragment>();
+        auto Velocities = Chunk.GetMutableFragmentView<FMassVelocityFragment>();
+        auto Desired = Chunk.GetMutableFragmentView<FMassDesiredMovementFragment>();
+        const auto Radii = Chunk.GetFragmentView<FAgentRadiusFragment>();
+        const bool bNear = Chunk.DoesArchetypeHaveTag<FMassHighLODTag>() || Chunk.DoesArchetypeHaveTag<FMassMediumLODTag>();
+        Probes.Reset();
+        Indices.Reset();
+        double Range = Rules.FloorStride;
+        for (int32 i = 0; i < Agents.Num(); ++i) {
+            auto& Floor = Agents[i].Floor;
+            auto& Pose = Poses[i].GetMutableTransform();
+            const bool bMoving = !Velocities[i].Value.IsNearlyZero();
+            const bool bStopped = Floor.bMoving && !bMoving;
+            Floor.bMoving = bMoving;
+            auto Point = Pose.GetLocation();
+            const double Travel = FVector::DistSquaredXY(Point, Floor.Contact);
+            if (Floor.bSampled && !bStopped && Travel < FMath::Square(Rules.FloorStride)) {
+                if (bNear && !Floor.bPrecise) Queue(Chunk.GetEntity(i), Floor);
+                if (Travel > 0.) {
+                    Point.Z = SurfaceHeight(Floor, Point, Floor.HeightAt(Point), Rules.FloorTolerance);
+                    Pose.SetLocation(Point);
+                }
+                continue;
+            }
+            // Steering is planar. Search only the walkable layer reached by this step, including a long LOD step.
+            Range = FMath::Max(Range, FMath::Sqrt(Travel));
+            Indices.Add(i);
+            if (Floor.bSampled) Point.Z = Floor.NavigationZ;
+            Probes.Emplace_GetRef(Point).bHintProjection2D = true;
+        }
+        if (Probes.IsEmpty()) return;
+        Data->BatchProjectPoints(Probes, FVector(Rules.FloorStride, Rules.FloorStride, Range * Grade + Rules.FloorTolerance));
+        for (int32 j = 0; j < Probes.Num(); ++j) {
+            const int32 i = Indices[j];
+            auto& Agent = Agents[i];
+            auto& Floor = Agent.Floor;
+            auto& Pose = Poses[i].GetMutableTransform();
+            const auto& Probe = Probes[j];
+            FVector Contact = Probe.OutLocation.Location;
+            if (!Probe.bResult || FVector::DistSquaredXY(Contact, Probe.Point) > FMath::Square(Radii[i].Radius)
+                || FMath::Abs(Contact.Z - Floor.NavigationZ) > Rules.FloorTolerance + Grade * FVector::Dist2D(Probe.Point, Floor.Contact)) {
+                Pose.SetLocation(Floor.Contact);
+                Velocities[i].Value = Desired[i].DesiredVelocity = FVector::ZeroVector;
+                Agent.bReplan = true;
+                Floor.bMoving = false;
+                Floor.bSampled = true;
+                if (bNear && !Floor.bPrecise) Queue(Chunk.GetEntity(i), Floor);
+                continue;
+            }
+            // Recast chooses the route and layer. Carry the last physical plane across tile height errors while a trace is queued.
+            Floor.NavigationZ = Contact.Z;
+            Floor.bSampled = true;
+            const bool bTrack = bNear && Floor.bPrecise;
+            const double Expected = bTrack ? Floor.HeightAt(Contact) : Contact.Z;
+            Contact.Z = SurfaceHeight(Floor, Contact, Expected, Rules.FloorTolerance);
+            if (!bTrack) {
+                Floor.Contact = Contact;
+                Floor.Normal = FVector3f::UpVector;
+                Floor.bPrecise = false;
+            }
+            if (bNear) Queue(Chunk.GetEntity(i), Floor);
+            Pose.SetLocation(Contact);
+        }
+    });
+    const double WalkableZ = FMath::Cos(Slope);
+    const double AcquireDepth = FMath::Max<double>(Rules.FloorTolerance, Data->GetConfig().AgentHeight);
+    for (int32 Remaining = Rules.FloorChecksPerFrame; !Pending.IsEmpty() && Remaining > 0; --Remaining) {
+        const auto Entity = Pending.PopFrontValue();
+        if (!Manager.IsEntityActive(Entity)) continue;
+        auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
+        if (!Agent || !Agent->Floor.bPending) continue;
+        auto& Floor = Agent->Floor;
+        Floor.bPending = false;
+        if (Manager.DoesEntityHaveElement<FMythicCognitiveTag>(Entity) || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
+        auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform();
+        auto Point = Pose.GetLocation();
+        FHitResult Hit;
+        const double Depth = Floor.bPrecise ? Rules.FloorTolerance : AcquireDepth;
+        if (!TraceFloor(World, Point, Rules.FloorTolerance, Depth, WalkableZ, Hit)) {
+            if (Floor.bPrecise) {
+                Pose.SetLocation(Floor.Contact);
+                Manager.GetFragmentDataChecked<FMassVelocityFragment>(Entity).Value = FVector::ZeroVector;
+                Manager.GetFragmentDataChecked<FMassDesiredMovementFragment>(Entity).DesiredVelocity = FVector::ZeroVector;
+                Floor.bMoving = false;
+                Agent->bReplan = true;
+            }
+            continue;
+        }
+        Point.Z = Hit.ImpactPoint.Z;
+        Floor.Contact = Point;
+        Floor.Normal = FVector3f(Hit.ImpactNormal);
+        Floor.Terrain = SupportingLandscape(Hit);
+        Floor.bPrecise = true;
+        Pose.SetLocation(Point);
     }
 }

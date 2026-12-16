@@ -10,10 +10,12 @@
 #include "GameFramework/Pawn.h"
 #include "Itemization/Vendor/MythicVendor.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicNpcAgent.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Subsystem/SaveSystem/World/MythicSaveableActor.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
@@ -49,6 +51,23 @@ const FMythicIdentityFragment *ResolveNpcIdentity(const UWorld *World, FMassEnti
     const auto *Mass = World && Entity.IsSet() ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
     if (!Mass || !Mass->GetEntityManager().IsEntityValid(Entity)) return nullptr;
     return Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
+}
+
+FMassEntityHandle ResolveActiveNpc(const UWorld& World, const FMythicEntityId& Id) {
+    if (const auto* Events = World.GetSubsystem<UMythicActionEventSubsystem>()) {
+        const auto* Entry = Events->GetCombatLifeStates().FindEntry(Id);
+        if (Entry && Entry->MassEntity.IsSet()) return Entry->MassEntity;
+    }
+    // Agents with no combat history still have an authority instance.
+    const auto* Registry = World.GetSubsystem<UMythicEntityPresentationRegistry>();
+    FMythicEntityPresentationInstance Instance;
+    if (Registry && Registry->FindAuthorityInstance(Id, Instance)) {
+        if (const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>()) {
+            const auto Entity = Views->Resolve(Instance);
+            if (Entity.IsSet()) return Entity;
+        }
+    }
+    return FMythicLifeRules::ResolveMassEntity(&World, ResolveActorForEntity(&World, Id));
 }
 
 FMythicFactionId ReadNpcFaction(const UWorld &World, const FMythicEntityId &Id, FMassEntityHandle Entity) {
@@ -170,15 +189,19 @@ const AActor *ResolveActorForEntity(const UWorld *World, const FMythicEntityId &
     return nullptr;
 }
 
+bool IsPursuing(const UWorld& World, const FMythicEntityId& Npc, const FMythicEntityId& Target) {
+    if (Npc.GetDomain() != EMythicEntityDomain::LivingWorld || !Target.IsValid()) return false;
+    const auto Entity = ResolveActiveNpc(World, Npc);
+    const auto* Identity = ResolveNpcIdentity(&World, Entity);
+    if (!Identity || Identity->GetEntityId() != Npc) return false;
+    const auto& Manager = World.GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+    const auto* Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entity);
+    return Fight && Fight->Opponent == Target;
+}
+
 FMythicFactionId ResolveNpcFaction(const UWorld &World, const FMythicEntityId &EntityId) {
     if (!EntityId.IsValid()) return {};
-    if (const auto *Events = World.GetSubsystem<UMythicActionEventSubsystem>()) {
-        if (const auto *Entry = Events->GetCombatLifeStates().FindEntry(EntityId); Entry && Entry->MassEntity.IsSet()) {
-            return ReadNpcFaction(World, EntityId, Entry->MassEntity);
-        }
-    }
-    const auto *Actor = ResolveActorForEntity(&World, EntityId);
-    return ReadNpcFaction(World, EntityId, FMythicLifeRules::ResolveMassEntity(&World, Actor));
+    return ReadNpcFaction(World, EntityId, ResolveActiveNpc(World, EntityId));
 }
 
 uint32 EntityKeyHash(const FMythicEntityId &EntityId) {

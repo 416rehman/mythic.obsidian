@@ -162,7 +162,7 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         BaseWalkSpeed = Move->MaxWalkSpeed;
     }
     const FGameplayTag SprintTag = GAS_STATE_SPRINTING;
-    const FGameplayTag MovementAffectingTags[] = {GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED, GAS_BUFF_HASTE, SprintTag};
+    const FGameplayTag MovementAffectingTags[] = {GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED, GAS_BUFF_HASTE, SprintTag, GAS_STATE_EXHAUSTED};
     for (const FGameplayTag &MoveTag : MovementAffectingTags) {
         if (MoveTag.IsValid()) {
             AbilitySystemComponent->RegisterGameplayTagEvent(MoveTag, EGameplayTagEventType::NewOrRemoved).AddUObject(
@@ -254,7 +254,7 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
 
     if (AbilitySystemComponent) {
         const FGameplayTag SprintTag = GAS_STATE_SPRINTING;
-        const FGameplayTag MovementAffectingTags[] = {GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED, GAS_BUFF_HASTE, SprintTag};
+        const FGameplayTag MovementAffectingTags[] = {GAS_DEBUFF_STUNNED, GAS_DEBUFF_FROZEN, GAS_DEBUFF_SLOWED, GAS_BUFF_HASTE, SprintTag, GAS_STATE_EXHAUSTED};
         for (const FGameplayTag &MoveTag : MovementAffectingTags) {
             if (MoveTag.IsValid()) {
                 AbilitySystemComponent->RegisterGameplayTagEvent(MoveTag, EGameplayTagEventType::NewOrRemoved).RemoveAll(this);
@@ -968,38 +968,24 @@ void UMythicLifeComponent::HandleMovementAttributeChanged(const FOnAttributeChan
 }
 
 void UMythicLifeComponent::ReevaluateCrowdControl() {
-    if (!AbilitySystemComponent) {
-        return;
-    }
-    if (AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)
-        || AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DOWNED)) {
-        return;
-    }
-    const AActor *Owner = GetOwner();
-    UCharacterMovementComponent *Move = Owner ? Owner->FindComponentByClass<UCharacterMovementComponent>() : nullptr;
-    if (!Move) {
-        return;
-    }
-
-    const bool bCannotAct = AbilitySystemComponent->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED)
+    if (!AbilitySystemComponent) return;
+    const auto *Owner = GetOwner();
+    auto *Move = Owner ? Owner->FindComponentByClass<UCharacterMovementComponent>() : nullptr;
+    const bool bCannotAct = AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DEAD)
+        || AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_DOWNED)
+        || AbilitySystemComponent->HasMatchingGameplayTag(GAS_DEBUFF_STUNNED)
         || AbilitySystemComponent->HasMatchingGameplayTag(GAS_DEBUFF_FROZEN);
-
     if (bCannotAct) {
-        if (Move->MovementMode != MOVE_None) {
+        if (Move && Move->MovementMode != MOVE_None) {
             Move->StopMovementImmediately();
             Move->DisableMovement();
         }
+        FMythicLifeRules::ApplyMovementScale(GetWorld(), BoundMassEntity, BoundEntityId, 0.f);
         return;
     }
-
-    if (Move->MovementMode == MOVE_None) {
-        Move->SetMovementMode(MOVE_Walking);
-    }
+    if (Move && Move->MovementMode == MOVE_None) Move->SetMovementMode(MOVE_Walking);
     const bool bHasted = AbilitySystemComponent->HasMatchingGameplayTag(GAS_BUFF_HASTE);
     float SpeedScale = 1.0f;
-    // Each active slow carries its own rolled bite; they stack multiplicatively and can never fully stop the target.
-    // Falls back to the flat SlowMultiplier when no active slow has an authored band. Gated on the tag so an
-    // unslowed pawn never pays for the active-effect walk.
     if (AbilitySystemComponent->HasMatchingGameplayTag(GAS_DEBUFF_SLOWED)) {
         SpeedScale *= UMythicStatusRegistry::GetControlReductionMultiplier(AbilitySystemComponent, GAS_DEBUFF_SLOWED, 1.0f - SlowMultiplier);
     }
@@ -1018,7 +1004,9 @@ void UMythicLifeComponent::ReevaluateCrowdControl() {
         SpeedMultiplier = SpeedUtil->GetMovementSpeedMultiplier();
     }
 
-    Move->MaxWalkSpeed = BaseWalkSpeed * MythicCombat::ComposeSpeedScale(SpeedMultiplier, SpeedScale, bSprinting);
+    const float Scale = MythicCombat::ComposeSpeedScale(SpeedMultiplier, SpeedScale, bSprinting);
+    if (Move) Move->MaxWalkSpeed = BaseWalkSpeed * Scale;
+    FMythicLifeRules::ApplyMovementScale(GetWorld(), BoundMassEntity, BoundEntityId, Scale);
 }
 
 TConstArrayView<UMythicInventoryComponent *> UMythicLifeComponent::GetOwnerInventoryComponents() const {

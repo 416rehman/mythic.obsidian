@@ -8,12 +8,18 @@
 #include "Mass/Processors/MythicHusbandryProcessor.h"
 #include "Mass/Processors/ScheduleTransitionProcessor.h"
 #include "Mass/Processors/ActorSpawnProcessor.h"
+#include "MassLODFragments.h"
+#include "MassNavigationProcessors.h"
+#include "MassNavigationFragments.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "MassEntityView.h"
 #include "GameFramework/Character.h"
 #include "Mass/Processors/TravelerRouteProcessor.h"
 #include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicMassSignals.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -36,6 +42,7 @@
 #include "World/Entity/MythicEntityPresentationView.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -750,10 +757,114 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPenPredationTest, "Mythic.LivingWorld.Husbandry.Predation",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSameKindContactTest, "Mythic.LivingWorld.Mass.Combat.SameKindContact",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicPenPredationTest::RunTest(const FString&) {
+bool FMythicSameKindContactTest::RunTest(const FString&) {
+    FResidentViewWorld Fixture;
+    auto* World = Fixture.Start();
+    if (!World) return false;
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    FMythicPedSpawnRequest Request;
+    Request.Purpose = EMythicPedPurpose::Ecology;
+    Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat.Mountain"));
+    Request.Location = FVector(-4976., -52289., -16400.);
+    Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
+    FMythicCreaturePedData Pair[2];
+    for (auto& Member : Pair) {
+        if (!MythicPedFactory::PrepareSpawn(*Living, Request, Member)) return false;
+    }
+    const auto Herd = MythicPedFactory::CreateCreatureEntities(Manager, Pair);
+    if (Herd.Num() != 2) return false;
+    MythicPedFactory::ActivateAgents(Manager, *Living, {{Herd[0], Request.Location}, {Herd[1], Request.Location + FVector(150., 50., 40.)}});
+    for (auto Entity : Herd) Manager.SwapTagsForEntity(Entity, FMassLowLODTag::StaticStruct(), FMassHighLODTag::StaticStruct());
+    TStrongObjectPtr<UMassNavigationObstacleGridProcessor> Grid(NewObject<UMassNavigationObstacleGridProcessor>(World));
+    Grid->CallInitialize(World, Manager.AsShared());
+    const auto UpdateGrid = [&] {
+        UE::Mass::FProcessingContext Context(Manager.AsShared(), .033f);
+        UE::Mass::Executor::Run(*Grid, Context);
+        Manager.FlushCommands();
+    };
+    UpdateGrid();
+    const auto& First = Pair[0].Identity.GetEntityId();
+    const auto& Second = Pair[1].Identity.GetEntityId();
+    auto* Warm = Living->ClaimHit(Herd[0], First);
+    if (!TestTrue(TEXT("One warm and one cold individual"), Warm && !Living->FindHusk(Herd[1]))) return false;
+    Living->HuskFrame = GFrameCounter;
+    Living->HuskCycles = FPlatformTime::Cycles64() / 2;
+    FMythicCombatQueryFilter Filter;
+    Filter.bIncludeActors = false;
+    Filter.bFilterByHarm = true;
+    TArray<FMythicCombatQueryHit> Contacts;
+    const auto CheckContact = [&](FMassEntityHandle Entity, const FMythicEntityId& Expected) {
+        const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
+        const auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform();
+        const FVector Center = Pose.GetLocation() + FVector::UpVector * Shape.CenterHeightOffset;
+        FMythicCombatQueryResolver::QuerySphere(*World, Center, Shape.Radius, Filter, Contacts);
+        auto* Contact = Contacts.FindByPredicate([Entity](const auto& Hit) { return Hit.MassEntity == Entity; });
+        if (!TestTrue(TEXT("The identity is in the combat grid"), Contact && Contact->EntityId == Expected)) return false;
+        auto* Body = Cast<AMythicNpcHusk>(Contact->ClaimTarget(*World));
+        return TestTrue(TEXT("Contact still resolves after the background deadline"), Body && Body->GetEntityId() == Expected
+            && Contact->ToHitResult().GetActor() == Body && !Living->FindEmbodiedActor(Entity));
+    };
+    if (!CheckContact(Herd[0], First) || !CheckContact(Herd[1], Second)) return false;
+    TestTrue(TEXT("A stale identity cannot reuse a lease"), !Living->ClaimHit(Herd[1], First));
+    Manager.GetFragmentDataChecked<FTransformFragment>(Herd[1]).GetMutableTransform().AddToTranslation(FVector(-550., 100., -190.));
+    UpdateGrid();
+    if (!CheckContact(Herd[1], Second)) return false;
+
+    const auto Attribute = UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute();
+    const auto& A = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Herd[0]);
+    const auto& B = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Herd[1]);
+    const float Own = A.TopSpeed();
+    const float Other = B.TopSpeed();
+    for (const float Scale : {1.35f, .025f, 0.f, 1.f}) {
+        Warm->Abilities().SetNumericAttributeBase(Attribute, Scale);
+        TestTrue(TEXT("Only the modified individual changes stride"), FMath::IsNearlyEqual(A.TopSpeed(), Own * Scale, .01f)
+            && B.TopSpeed() == Other);
+    }
+
+    FMythicCondition Wound;
+    if (!Wound.Capture(Warm->Abilities()) || !Living->ReleaseHusk(Herd[0], true)) return false;
+    Wound.WrittenAt = UMythicClockSubsystem::Now(*World) - 4.;
+    Wound.Health = {.45f * Wound.MaxHealth, .05f * Wound.MaxHealth};
+    Wound.Recovery.Changes = {{2., 0.f, 0.f}};
+    auto& Row = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Herd[0]);
+    Living->StoreBodyCondition(Herd[0], Row, MoveTemp(Wound));
+    auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    Views->SetVitality(Herd[0], .45f);
+    TStrongObjectPtr<UMythicNpcFightProcessor> Decision(NewObject<UMythicNpcFightProcessor>(World));
+    Decision->CallInitialize(World, Manager.AsShared());
+    UE::Mass::FProcessingContext Context(Manager.AsShared(), .25f);
+    UE::Mass::Executor::Run(*Decision, Context);
+    const auto* Recovered = Views->Find(Herd[0]);
+    TestTrue(TEXT("The bubble shows recovery stopping after two seconds without leasing GAS"),
+        Recovered && !Living->FindHusk(Herd[0]) && FMath::Abs(Recovered->Frame.Vitality / 255.f - .55f) < 1.f / 255.f);
+
+    const auto* Cadence = GetDefault<UMythicClockSettings>()->HuskCadence();
+    if (!Cadence || !Living->ReleaseHusk(Herd[1], true)) return false;
+    const double Now = UMythicClockSubsystem::Now(*World);
+    const double Due = Now + Cadence->IntervalSeconds;
+    if (!Living->RequestHusk(Herd[0], First, EMythicHuskDemand::Approach, {}, 0., Due)
+        || !Living->RequestHusk(Herd[1], Second, EMythicHuskDemand::Strike, {}, 1., Due)) return false;
+    Living->ServiceHusks(Manager, Now);
+    TestTrue(TEXT("A ready strike goes before preparation when the budget is spent"),
+        Living->FindHusk(Herd[1]) && Living->HasHuskDemand(Herd[0]) && !Living->FindHusk(Herd[0]));
+    if (!Living->RequestHusk(Herd[0], First, EMythicHuskDemand::Approach, {}, 0., Due + Cadence->IntervalSeconds)) return false;
+    Living->ServiceHusks(Manager, Due);
+    TestNotNull(TEXT("Renewal keeps the original deadline"), Living->FindHusk(Herd[0]));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FMythicPenPredationTest, "Mythic.LivingWorld.Husbandry.Predation",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+void FMythicPenPredationTest::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const {
+    Names = Commands = {TEXT("Wild"), TEXT("Pen")};
+}
+
+bool FMythicPenPredationTest::RunTest(const FString& Parameters) {
     auto Fixture = MakeShared<FResidentViewWorld>();
     auto* World = Fixture->Start();
     if (!World) return false;
@@ -761,44 +872,74 @@ bool FMythicPenPredationTest::RunTest(const FString&) {
     auto* Clock = World->GetSubsystem<UMythicClockSubsystem>();
     auto* Stock = Living->GetDomesticPopulation();
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-    const auto Keeper = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
-    const FTransform Gate(FVector(35000., 42000., 15000.));
-    const auto Site = Stock->Deploy(Keeper, Gate);
-    if (!Site.IsValid()) return false;
-    const auto Center = Stock->FindPen(Site)->Center();
+    const bool bWild = Parameters == TEXT("Wild");
     FMythicPedSpawnRequest Request;
-    Request.Purpose = EMythicPedPurpose::Pen;
-    Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Sheep"));
-    Request.Location = Center;
-    Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Center);
-    Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
-    UMythicDomesticPopulation::FEntry Admission;
-    Admission.Pose = FTransform(Center);
-    Admission.Home.Owner = Keeper;
-    Admission.Home.Site = Site;
-    Admission.Home.Center = Center;
-    Admission.Production.LastSampleTime = Clock->GetWorldTime();
-    const auto Sheep = Stock->Add(Request, Admission);
-    if (!Sheep.IsSet()) return false;
+    Request.Seed = 817;
+    FVector Center(35000., 42000., 15000.);
+    FMythicEntityId Site;
+    FMassEntityHandle Prey;
+    if (bWild) {
+        Request.Purpose = EMythicPedPurpose::Ecology;
+        Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Goat.Plains"));
+        Request.Location = Center;
+        Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Center);
+        FMythicCreaturePedData Goat;
+        if (!MythicPedFactory::PrepareSpawn(*Living, Request, Goat)) return false;
+        const auto Herd = MythicPedFactory::CreateCreatureEntities(Manager, {Goat}, EMythicPedProjection::Debug);
+        if (Herd.Num() != 1) return false;
+        Prey = Herd[0];
+    } else {
+        const auto Keeper = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
+        const FTransform Gate(Center);
+        Site = Stock->Deploy(Keeper, Gate);
+        if (!Site.IsValid()) return false;
+        Center = Stock->FindPen(Site)->Center();
+        Request.Purpose = EMythicPedPurpose::Pen;
+        Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Sheep"));
+        Request.Location = Center;
+        Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Center);
+        Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
+        UMythicDomesticPopulation::FEntry Admission;
+        Admission.Pose = FTransform(Center);
+        Admission.Home.Owner = Keeper;
+        Admission.Home.Site = Site;
+        Admission.Home.Center = Center;
+        Admission.Production.LastSampleTime = Clock->GetWorldTime();
+        Prey = Stock->Add(Request, Admission);
+    }
+    if (!Prey.IsSet()) return false;
     Request.Purpose = EMythicPedPurpose::Ecology;
+    Request.Seed = 118;
     Request.Species = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Wolf"));
     Request.LivestockRadius = 0.f;
     FMythicCreaturePedData Ped;
     if (!MythicPedFactory::PrepareSpawn(*Living, Request, Ped)) return false;
-    const auto Pack = MythicPedFactory::CreateCreatureEntities(Manager, {Ped});
+    // The seeded projection keeps body size and temperament stable across test worlds.
+    const auto Pack = MythicPedFactory::CreateCreatureEntities(Manager, {Ped}, EMythicPedProjection::Debug);
     if (Pack.Num() != 1) return false;
     const auto Wolf = Pack[0];
-    MythicPedFactory::ActivateAgents(Manager, *Living, {{Sheep, Center}, {Wolf, Center - FVector::ForwardVector * 85.}});
-    const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Sheep).GetEntityId();
+    MythicPedFactory::ActivateAgents(Manager, *Living, {{Prey, Center}, {Wolf, Center - FVector::ForwardVector * 85.}});
+    const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Prey).GetEntityId();
     const auto Hunter = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Wolf).GetEntityId();
     float Hunger = 0.f;
     float Thirst = 0.f;
-    if (!TestTrue(TEXT("Stock has metabolism without a GAS lease"), !Living->FindHusk(Sheep)
-        && Living->ReadNpcNeeds(Sheep, Id, Hunger, Thirst))) return false;
+    if (!TestTrue(TEXT("Prey has metabolism without a GAS lease"), !Living->FindHusk(Prey)
+        && Living->ReadNpcNeeds(Prey, Id, Hunger, Thirst))) return false;
     auto* Host = Living->ClaimHit(Wolf, Hunter);
     if (!Host) return false;
     FMythicCondition Meals;
     if (!Meals.Capture(Host->Abilities())) return false;
+    const auto& Tuning = MythicEncounter::GetTuning();
+    const auto& HunterFight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Wolf);
+    const auto Measured = MythicEncounter::ReadCondition(*Host, Living, Tuning.Utility.CapabilityExponent, Tuning);
+    FMythicConditionFragment RecordedRow;
+    RecordedRow.Values = Meals;
+    const auto Recorded = MythicEncounter::MakeCondition(Living->ReadBodyVitals(Wolf, RecordedRow, Meals.WrittenAt),
+        Tuning.Utility.CapabilityExponent, Tuning);
+    TestTrue(TEXT("A natural attack projects pressure before its first GAS lease and while leased"),
+        HunterFight.StartingPressure > 0.f && Measured.Strength > 0.f);
+    TestTrue(TEXT("The same hunter keeps its measured capability when it returns to Mass"),
+        FMath::IsNearlyEqual(Measured.Strength, Recorded.Strength, UE_KINDA_SMALL_NUMBER));
     Meals.Needs.Nourishment.Value = Meals.Needs.MaxNourishment * .01f;
     if (!Meals.Restore(Host->Abilities()) || !Living->ReadNpcNeeds(Wolf, Hunter, Hunger, Thirst) || Hunger < .95f) return false;
     TStrongObjectPtr<UMythicNpcFightProcessor> Processor(NewObject<UMythicNpcFightProcessor>(World));
@@ -809,9 +950,23 @@ bool FMythicPenPredationTest::RunTest(const FString&) {
         UE::Mass::Executor::Run(*Processor, Context);
     };
     Decide();
-    if (!TestTrue(TEXT("Hunger selects the pen sheep without borrowing its GAS host at windup"),
-        Host->HasStrikeSlot(Id) && !Living->FindHusk(Sheep))) return false;
+    if (!TestTrue(TEXT("Hunger selects the living prey without borrowing its GAS host at windup"),
+        Host->HasStrikeSlot(Id) && !Living->FindHusk(Prey))) {
+        AddError(FString::Printf(TEXT("Hunter reaction %d, reach %.1f, hunger %.2f, temperament %.2f, prey leased %d"),
+            int32(HunterFight.Reaction), HunterFight.Reach, Hunger, HunterFight.Temperament, Living->FindHusk(Prey) != nullptr));
+        return false;
+    }
 
+    if (bWild) {
+        const auto& Escape = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Prey);
+        const auto& Reaction = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Prey);
+        TestFalse(TEXT("Wild predation needs no pen"), Stock->HasSites());
+        TestTrue(TEXT("The prey can move"), Escape.RoamRadius > 0.f);
+        TestTrue(TEXT("The prey can perceive its surroundings"), Reaction.SightIndex != INDEX_NONE);
+        TestTrue(*FString::Printf(TEXT("The prey flees the approaching predator (reaction %d, route %s, roam %.1f)"),
+            int(Reaction.Reaction), *Escape.CombatGoal.ToString(), Escape.RoamRadius),
+            Escape.bEscaping && Escape.CombatGoal.X > Center.X);
+    }
     // The last hit can release the victim's host before the next frame.
     auto Damage = MakeShared<float>(0.f);
     const auto Receipt = Host->Abilities().GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED)
@@ -819,25 +974,27 @@ bool FMythicPenPredationTest::RunTest(const FString&) {
             const auto* Victim = Hit ? Cast<AMythicNpcHusk>(Hit->Target.Get()) : nullptr;
             if (Victim && Victim->GetEntityId() == Id) *Damage += Hit->EventMagnitude;
         });
-    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, World, Living, Clock, Stock, Site, Wolf, Sheep,
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, World, Living, Clock, Stock, Site, Wolf, Prey, bWild,
         Host, Id, Decide, Receipt, Damage, &Manager, Until = Clock->GetWorldTime() + 64.] {
         Clock->Restore(Clock->GetWorldTime() + .25);
         FWorldDelegates::OnWorldPreActorTick.Broadcast(World, LEVELTICK_All, 0.f);
         Manager.FlushCommands();
-        if (!Stock->Members(Site).IsEmpty() && Clock->GetWorldTime() < Until) {
+        if ((bWild ? *Damage <= 0.f : !Stock->Members(Site).IsEmpty()) && Clock->GetWorldTime() < Until) {
             Decide();
             return false;
         }
         Host->Abilities().GenericGameplayEventCallbacks.FindOrAdd(GAS_EVENT_DMG_DELIVERED).Remove(Receipt);
-        if (const auto* Victim = Living->FindHusk(Sheep)) {
-            AddInfo(FString::Printf(TEXT("Wolf level %d, sheep level %d, health %.1f of %.1f, damage %.1f"),
+        if (const auto* Victim = Living->FindHusk(Prey)) {
+            AddInfo(FString::Printf(TEXT("Wolf level %d, prey level %d, health %.1f of %.1f, damage %.1f"),
                 Host->GetCombatLevel(), Victim->GetCombatLevel(), Victim->Health().GetHealth(),
                 Victim->Health().GetMaxHealth(), *Damage));
         }
-        TestTrue(TEXT("The wolf delivered damage to the admitted sheep"), *Damage > 0.f);
-        TestTrue(TEXT("Predation retires the identity and frees its space without an NPC pawn"),
-            Stock->Members(Site).IsEmpty() && !Stock->Find(Id).IsSet() && Living->GetPersistentNPCRegistry()->IsPermaDead(Id)
-            && !Living->FindEmbodiedActor(Wolf));
+        TestTrue(TEXT("The wolf delivered damage to the admitted prey"), *Damage > 0.f);
+        TestTrue(TEXT("Predation needs no NPC pawn"), !Living->FindEmbodiedActor(Wolf) && !Living->FindEmbodiedActor(Prey));
+        if (!bWild) {
+            TestTrue(TEXT("Predation retires the identity and frees its space"), Stock->Members(Site).IsEmpty()
+                && !Stock->Find(Id).IsSet() && Living->GetPersistentNPCRegistry()->IsPermaDead(Id));
+        }
         return true;
     }));
     return true;

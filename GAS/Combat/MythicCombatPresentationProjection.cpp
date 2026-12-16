@@ -115,41 +115,25 @@ FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshot(
     return BuildAuthorityPressureSnapshotUncached(WorldContext, Actor, AbilitySystem);
 }
 
-FMythicCombatPressureSnapshot
-FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshotUncached(
-    const UObject *WorldContext, const AActor *Actor,
-    const UAbilitySystemComponent *AbilitySystem) {
+namespace {
+template<typename TRead>
+FMythicCombatPressureSnapshot ProjectPressure(const UObject* WorldContext, bool bCombatCapable, bool bCanProjectWeaponDamage,
+    const FGameplayTagContainer& WeaponTypeTags, float BestCanonicalWeaponCadence, TRead Read) {
     FMythicCombatPressureSnapshot Snapshot;
-    Snapshot.bCombatCapable = IsCombatCapable(Actor, AbilitySystem);
-    if (!AbilitySystem) {
-        return Snapshot;
-    }
-
+    Snapshot.bCombatCapable = bCombatCapable;
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    const float DamagePerHit = ReadCombatAttribute(
-        AbilitySystem,
-        UMythicAttributeSet_Offense::GetDamagePerHitAttribute());
-    FGameplayTagContainer WeaponTypeTags;
-    float BestCanonicalWeaponCadence = 0.0f;
-    const bool bHasActiveWeapon = MythicCombat::ResolveActiveWeaponTypeTags(
-        AbilitySystem, WeaponTypeTags, &BestCanonicalWeaponCadence);
-    const bool bCanProjectWeaponDamage = Cast<AMythicNPCCharacter>(Actor)
-        || bHasActiveWeapon;
+    const float DamagePerHit = Read(UMythicAttributeSet_Offense::GetDamagePerHitAttribute());
     FMythicWeaponDamageProjection WeaponDamage;
     if (bCanProjectWeaponDamage
         && MythicCombat::ResolveWeaponDamageProjection(
             DamagePerHit,
             WeaponTypeTags,
-            [AbilitySystem](const FGameplayAttribute &Attribute) {
-                return ReadCombatAttribute(AbilitySystem, Attribute);
-            },
+            Read,
             WeaponDamage)) {
         Snapshot.ExpectedDamagePerHit = WeaponDamage.EffectiveAverageDamage;
     }
 
-    const float AttackSpeedBonus = ReadCombatAttribute(
-        AbilitySystem,
-        UMythicAttributeSet_Offense::GetAttackSpeedAttribute());
+    const float AttackSpeedBonus = Read(UMythicAttributeSet_Offense::GetAttackSpeedAttribute());
     // The shared rule owns the band, including the no-ceiling case; a second copy here would drift from the
     // swing the player actually gets.
     const float PlayRate = UMythicGameplayAbility::ComputeAttackSpeedPlayRate(
@@ -163,14 +147,10 @@ FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshotUncached
         ? BestCanonicalWeaponCadence
         : FallbackAttacksPerSecond;
     Snapshot.AttacksPerSecond = BaseAttacksPerSecond * PlayRate;
-    const float RawCriticalHitChance = ReadCombatAttribute(
-        AbilitySystem,
-        UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute());
+    const float RawCriticalHitChance = Read(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute());
     Snapshot.CriticalHitChance = MythicCombat::DiminishProbability(
         RawCriticalHitChance, Settings->ProbabilitySoftCap);
-    const float RawCriticalMultiplier = ReadCombatAttribute(
-        AbilitySystem,
-        UMythicAttributeSet_Offense::GetCriticalHitDamageAttribute(), 1.0f);
+    const float RawCriticalMultiplier = Read(UMythicAttributeSet_Offense::GetCriticalHitDamageAttribute(), 1.0f);
     Snapshot.CriticalDamageMultiplier = FMath::Max(
         1.0f,
         FMythicStatDiminishingRules::ApplyToBonus(
@@ -178,27 +158,54 @@ FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshotUncached
             UMythicAttributeSet_Offense::GetCriticalHitDamageAttribute(),
             RawCriticalMultiplier));
     Snapshot.OutgoingDamageMultiplier = FMath::Max(
-        0.0f, ReadCombatAttribute(
-            AbilitySystem,
-            UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(),
+        0.0f, Read(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(),
             1.0f));
-    Snapshot.MaximumHealth = ReadCombatAttribute(
-        AbilitySystem,
-        UMythicAttributeSet_Life::GetMaxHealthAttribute());
-    Snapshot.MaximumShield = ReadCombatAttribute(
-        AbilitySystem,
-        UMythicAttributeSet_Defense::GetMaxShieldAttribute());
+    Snapshot.MaximumHealth = Read(UMythicAttributeSet_Life::GetMaxHealthAttribute());
+    Snapshot.MaximumShield = Read(UMythicAttributeSet_Defense::GetMaxShieldAttribute());
     Snapshot.ArmorMitigationFraction =
         AMythicGameState::EvaluateArmorMitigation(
-            WorldContext, ReadCombatAttribute(
-                AbilitySystem,
-                UMythicAttributeSet_Defense::GetArmorAttribute()));
+            WorldContext, Read(UMythicAttributeSet_Defense::GetArmorAttribute()));
     Snapshot.DodgeChance = FMath::Clamp(
-        ReadCombatAttribute(
-            AbilitySystem,
-            UMythicAttributeSet_Defense::GetDodgeChanceAttribute()),
+        Read(UMythicAttributeSet_Defense::GetDodgeChanceAttribute()),
         0.0f, FMath::Max(0.0f, Settings->MaxDodgeChance));
     return Snapshot;
+}
+}
+
+double FMythicCombatPresentationProjectionRules::EstimateStartingPressure(const UObject* WorldContext,
+    TConstArrayView<TSubclassOf<UGameplayEffect>> Effects) {
+    // This is an estimate for perception only. Dynamic bonuses, equipment and affixes enter with the first live reading.
+    TMap<FGameplayAttribute, float> Defaults;
+    for (const auto& Class : Effects) {
+        const auto* Effect = Class.GetDefaultObject();
+        if (!Effect || Effect->DurationPolicy != EGameplayEffectDurationType::Instant) continue;
+        for (const auto& Modifier : Effect->Modifiers) {
+            float Value = 0.f;
+            if (Modifier.ModifierOp == EGameplayModOp::Override && Modifier.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Value)) {
+                Defaults.Add(Modifier.Attribute, Value);
+            }
+        }
+    }
+    return ComputeEffectivePressure(ProjectPressure(WorldContext, true, true, {}, 0.f,
+        [&Defaults](const FGameplayAttribute& Attribute, float Fallback = 0.f) {
+            const float* Value = Defaults.Find(Attribute);
+            return Value ? *Value : Fallback;
+        }));
+}
+
+FMythicCombatPressureSnapshot
+FMythicCombatPresentationProjectionRules::BuildAuthorityPressureSnapshotUncached(
+    const UObject *WorldContext, const AActor *Actor,
+    const UAbilitySystemComponent *AbilitySystem) {
+    if (!AbilitySystem) return {};
+    FGameplayTagContainer Tags;
+    float Cadence = 0.f;
+    const bool bWeapon = MythicCombat::ResolveActiveWeaponTypeTags(AbilitySystem, Tags, &Cadence);
+    const bool bNaturalAttack = Cast<AMythicNPCCharacter>(Actor) || Cast<AMythicNpcHusk>(Actor);
+    return ProjectPressure(WorldContext, IsCombatCapable(Actor, AbilitySystem), bWeapon || bNaturalAttack, Tags, Cadence,
+        [AbilitySystem](const FGameplayAttribute& Attribute, float Fallback = 0.f) {
+            return ReadCombatAttribute(AbilitySystem, Attribute, Fallback);
+        });
 }
 
 int32 FMythicCombatPresentationProjectionRules::ResolveAuthorityCombatLevel(

@@ -41,6 +41,8 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(ClampMin="0.1",ClampMax="0.6")) float DashDuration = 0.20f;
     UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(ClampMin="0",ClampMax="100")) float DashStaminaCost = 10;
     UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(ClampMin="0.2",ClampMax="5")) float DashCooldown = 0.60f;
+    /** Maximum number of visible candidates in a single target lock request. */
+    UPROPERTY(Config, EditAnywhere, Category="Targeting", meta=(ClampMin="1")) int32 LockCandidatesPerRequest = 0;
     UPROPERTY(Config, EditAnywhere, Category="Targeting") float LockRange = 2000;
     UPROPERTY(Config, EditAnywhere, Category="Targeting") float LockBreakRange = 2400;
     UPROPERTY(Config, EditAnywhere, Category="Targeting") float LockAngleDegrees = 20;

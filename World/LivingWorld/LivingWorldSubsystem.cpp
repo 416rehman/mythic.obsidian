@@ -11,6 +11,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Effects/MythicRestoreCondition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicAbilitySystemComponent.h"
@@ -583,8 +584,6 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
         HuskFrame = GFrameCounter;
         HuskCycles = 0;
     }
-    const auto Budget = FTimespan::FromMicroseconds(Cadence->BudgetFor(World->GetNetMode())).GetTotalSeconds();
-    if (FPlatformTime::ToSeconds64(HuskCycles) >= Budget) return nullptr;
     const uint64 Started = FPlatformTime::Cycles64();
     ON_SCOPE_EXIT { HuskCycles += FPlatformTime::Cycles64() - Started; };
     TGuardValue<bool> Changing(bChangingHusks, true);
@@ -626,7 +625,7 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     const double Until = UMythicClockSubsystem::Now(*World) + Cadence->IntervalSeconds;
     if (Request.Viewer.IsValid()) ++ViewerHusks.FindOrAdd(Request.Viewer);
     ActiveHusks.Add(Entity, {Body, Until, Request.DistanceSquared, Request.Viewer,
-        Request.Priority == EMythicHuskDemand::Hit ? GFrameCounter : 0});
+        Request.Priority == EMythicHuskDemand::Hit || Request.Priority == EMythicHuskDemand::Strike ? GFrameCounter : 0});
     if (!bDeadline) {
         if (auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) Views->Publish(Mass->GetMutableEntityManager(), *this, Entity);
     }
@@ -698,11 +697,12 @@ bool UMythicLivingWorldSubsystem::RequestHusk(FMassEntityHandle Entity, const FM
         }
         Lease->DistanceSquared = DistanceSquared;
         Lease->Until = Until;
+        if (Priority == EMythicHuskDemand::Strike) Lease->HitFrame = GFrameCounter;
         return true;
     }
     auto &Request = PendingHusks.FindOrAdd(Entity);
     if (Request.Expected.IsValid() && Request.Expected != Expected) return false;
-    Request = {Expected, DistanceSquared, Viewer, Priority};
+    Request = {Expected, DistanceSquared, Viewer, Priority, FMath::Min(Request.NeedBy, Until)};
     bSortHusks = true;
     return true;
 }
@@ -746,6 +746,7 @@ void UMythicLivingWorldSubsystem::ServiceHusks(FMassEntityManager &Manager, doub
             const auto &Left = PendingHusks.FindChecked(A);
             const auto &Right = PendingHusks.FindChecked(B);
             if (Left.Priority != Right.Priority) return Left.Priority > Right.Priority;
+            if (Left.NeedBy != Right.NeedBy) return Left.NeedBy > Right.NeedBy;
             if (Left.DistanceSquared != Right.DistanceSquared) return Left.DistanceSquared > Right.DistanceSquared;
             return A.AsNumber() > B.AsNumber();
         });
@@ -754,9 +755,12 @@ void UMythicLivingWorldSubsystem::ServiceHusks(FMassEntityManager &Manager, doub
     const auto *Cadence = GetDefault<UMythicClockSettings>()->HuskCadence();
     const double Budget = FTimespan::FromMicroseconds(Cadence->BudgetFor(GetWorld()->GetNetMode())).GetTotalSeconds();
     while (!HuskOrder.IsEmpty()) {
-        if (HuskFrame == GFrameCounter && FPlatformTime::ToSeconds64(HuskCycles) >= Budget) break;
-        const auto Entity = HuskOrder.Pop(EAllowShrinking::No);
+        const auto Entity = HuskOrder.Last();
         const auto *Next = PendingHusks.Find(Entity);
+        // Only preparation can wait. Renewing a reservation cannot push back its first deadline.
+        if (Next && Next->Priority == EMythicHuskDemand::Approach && Now < Next->NeedBy
+            && HuskFrame == GFrameCounter && FPlatformTime::ToSeconds64(HuskCycles) >= Budget) break;
+        HuskOrder.Pop(EAllowShrinking::No);
         if (!Next) continue;
         const FHuskRequest Request = *Next;
         if (!AdmitHusk(Entity, Request)) PendingHusks.Remove(Entity);
@@ -1192,6 +1196,30 @@ bool UMythicLivingWorldSubsystem::FreeBodyStatusSpill(FMassEntityHandle Entity, 
     if (!BodyStatusSpills.IsValidIndex(Slot) || BodyStatusSpills[Slot].Entity != Entity) return false;
     BodyStatusSpills.RemoveAt(Slot);
     return true;
+}
+
+FMythicEncounterVitals UMythicLivingWorldSubsystem::ReadBodyVitals(
+    FMassEntityHandle Entity, const FMythicConditionFragment &Row, double Now) const {
+    const auto &Values = Row.Values;
+    FMythicEncounterVitals Vitals;
+    const double Elapsed = FMath::Max(0., Now - Values.WrittenAt);
+    const auto *Spill = BodyStatusSpills.IsValidIndex(Row.StatusSpill) ? &BodyStatusSpills[Row.StatusSpill] : nullptr;
+    if (Spill && Spill->Entity != Entity) Spill = nullptr;
+    if (Values.MaxHealth > UE_SMALL_NUMBER) {
+        // Use the same pulse order and rate changes as GAS restoration without copying stored effects.
+        const float Health = Spill ? FMythicStatusProjection(Values, Spill->Groups, Spill->Recovery, Elapsed).Health
+                                   : Values.Health.Read(Elapsed, Values.MaxHealth);
+        Vitals.HealthFraction = Health / Values.MaxHealth;
+    }
+    if (Values.MaxStamina > UE_SMALL_NUMBER) {
+        const float Recovered = Spill
+            ? Spill->Recovery.Read(Values.Stamina, Elapsed, Values.MaxStamina, &FMythicRecovery::FChange::Stamina)
+            : Values.Stamina.Read(Elapsed, Values.MaxStamina);
+        Vitals.StaminaFraction = Recovered / Values.MaxStamina;
+    }
+    Vitals.Strain = MythicEncounter::DecayStrain(Values.Strain, Elapsed, MythicEncounter::GetTuning());
+    Vitals.EffectivePressure = Values.EffectivePressure;
+    return Vitals;
 }
 
 bool UMythicLivingWorldSubsystem::ReadBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Expected, FMythicCondition &Out) const {

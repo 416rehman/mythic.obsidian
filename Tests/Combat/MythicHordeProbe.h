@@ -18,13 +18,17 @@ struct FMythicHordeProbe {
     int32 Seed = 0;
     FGameplayTag Kind;
     bool bCounter = false;
+    bool bSustainAttackers = false;
     bool bSeparate = false;
 
 #if !UE_SERVER
     void Record(const FString& StopFile);
     void StopRecording();
 #endif
+    void WarmUp(const AMythicCharacter& Player);
     bool Spawn(UWorld& World, TConstArrayView<APlayerController*> Players);
+    void NoteDamage(FMassEntityHandle Entity) { if (bSustainAttackers) Injured.Add(Entity); }
+    void RefillInjured();
     bool Sample(bool bMeasuring);
     void Observe(UWorld& World);
     void Report() const;
@@ -35,9 +39,11 @@ private:
     struct FGroup {
         TWeakObjectPtr<AMythicCharacter> Player;
         FMythicEntityId Target;
-        TArray<FMassEntityHandle> Attackers;
+        TSet<FMassEntityHandle> Attackers;
+        TMap<FMassEntityHandle, double> PendingUntil;
         int32 PlayerId = 0;
         int32 Heals = 0;
+        int32 AttackerHeals = 0;
         bool KeepAlive();
     };
 #if !UE_SERVER
@@ -45,7 +51,9 @@ private:
     TSharedPtr<FRecording> Recording;
 #endif
     TWeakObjectPtr<UWorld> Game;
+    TSet<FMassEntityHandle> Injured;
     TArray<FGroup> Groups;
+    int32 WarmupHeals = 0;
     double OrderAt = 0.;
     double FinishBy = 0.;
     double NextContact = 0.;
@@ -63,6 +71,7 @@ private:
     int32 PeakEngaged = 0;
     int32 PeakMoving = 0;
     int32 PeakSlots = 0;
+    uint64 Poses = 0;
     int32 PeakInstances = 0;
     double LootVisibleUntil = 0.;
 

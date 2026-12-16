@@ -12,6 +12,7 @@
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
 #include "ProfilingDebugging/CountersTrace.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
@@ -112,7 +113,6 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
     auto* Interest = World->GetSubsystem<UMythicMassHumanoidInterestSubsystem>();
     auto* Census = World->GetSubsystem<UMythicPopulationCensusSubsystem>();
     FMassMovementParameters Walk;
-    Walk.DefaultDesiredSpeed = ScheduleConfig.ResidentWalkSpeed;
     Walk.DefaultDesiredSpeedVariance = ScheduleConfig.ResidentWalkSpeedVariance;
     ScheduleQuery.ForEachEntityChunk(Context, ScheduleLimiter, [&](FMassExecutionContext &ChunkContext) {
         auto Agents = ChunkContext.GetMutableFragmentView<FMythicNpcAgentFragment>();
@@ -168,9 +168,13 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
                 Agents[i].TravelTo(Grid->CellToWorld(Next));
                 continue;
             }
-            const float Speed = Walk.GenerateDesiredSpeed(FMassMovementStyleRef(), static_cast<int32>(Identity.GetNameSeed()));
+            const auto* Kind = LWS->FindKind(Identity.GetKindTag());
+            if (!Kind) continue;
+            Walk.DefaultDesiredSpeed = Kind->Presentation.WalkSpeed;
+            const float Speed = Walk.GenerateDesiredSpeed({}, Identity.GetNameSeed());
+            if (Speed <= 0.f) continue;
             const float Distance = Grid->GetCellSize() * (Identity.Cell.X != Next.X && Identity.Cell.Y != Next.Y ? UE_SQRT_2 : 1.f);
-            if (Schedule.CompleteTravelStep(Identity.Cell, Next, Now, Distance / FMath::Max(1.f, Speed))) {
+            if (Schedule.CompleteTravelStep(Identity.Cell, Next, Now, Distance / Speed)) {
                 Identity.Cell = Next;
                 Identity.bHasSpawnOverride = false;
                 SignificanceView[i].bDirty = true;

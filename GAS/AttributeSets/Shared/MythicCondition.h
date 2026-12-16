@@ -93,6 +93,7 @@ struct MYTHIC_API FMythicConditionValues {
     float MaxStamina = 0.f;
     FMythicMetabolism Needs;
     float Strain = 0.f;
+    float EffectivePressure = 0.f;
     float Buildups[static_cast<uint8>(EBuildup::Count)] = {};
     FMythicEntityLifeState Life;
 

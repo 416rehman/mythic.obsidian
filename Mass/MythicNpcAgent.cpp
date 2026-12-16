@@ -42,6 +42,7 @@ bool SupportsAgents(const FMassEntityTemplate& Definition) {
         && Row.Contains<FMassDesiredMovementFragment>() && Row.Contains<FMassMovementParameters>()
         && Row.Contains<FMassMoveTargetFragment>() && Row.Contains<FMassMovingSteeringParameters>()
         && Row.Contains<FMassSteeringFragment>() && Row.Contains<FMassMovingAvoidanceParameters>()
+        && Row.Contains<FMassGhostLocationFragment>() && Row.Contains<FMassStandingSteeringParameters>()
         && Row.Contains<FMassSmoothOrientationParameters>() && Row.Contains<FMassNavigationObstacleGridCellLocationFragment>()
         && Row.Contains<FMassNavMeshCachedPathFragment>() && Row.Contains<FMassNavMeshShortPathFragment>()
         && Row.Contains<FMassCollectDistanceLODViewerInfoTag>() && Row.Contains<FMassOffLODTag>()

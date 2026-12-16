@@ -116,6 +116,8 @@ struct MYTHIC_API FMythicCombatQueryFilter {
 };
 
 struct MYTHIC_API FMythicWeaponHitSample {
+    static void OrderAndCapHits(TArray<FMythicCombatQueryHit>& Hits, const FVector& Origin, int32 Limit);
+
     FTransform AttackerTransform = FTransform::Identity;
     FVector LocalOffset = FVector::ZeroVector;
     FVector SweepEndLocalOffset = FVector::ZeroVector;
@@ -172,6 +174,18 @@ private:
     uint32 SnapshotStamp = 0;
     TArray<FMythicCombatAgentSnapshot> Agents;
     TUniquePtr<FMassQueryRunner> QueryRunner;
+};
+
+/** A batch shares the proxy exclusion. Point tests can run in parallel without resolving actors. */
+class MYTHIC_API FMythicCombatSight {
+public:
+    explicit FMythicCombatSight(const UWorld& World);
+    FMythicCombatSight(const UWorld& World, const AActor* Proxy, const AActor* Source);
+    bool Allows(const FVector& From, const FVector& To, const AActor* Target = nullptr) const;
+
+private:
+    const UWorld& World;
+    FCollisionQueryParams Params;
 };
 
 class MYTHIC_API FMythicCombatQueryResolver {

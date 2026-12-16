@@ -992,7 +992,7 @@ void UMythicMassWildlifeProcessor::Execute(FMassEntityManager& EntityManager, FM
                 Layer.Data.Position = Visual.GroundPose.GaitPhase * Cycle;
                 const bool bRunLeads = RunShare > .5f;
                 const float LeaderSpeed = bRunLeads ? RunSpeed : WalkSpeed;
-                const float LeaderRate = FMath::Clamp(Speed / FMath::Max(1.f, LeaderSpeed), 0.f, bRunLeads ? 1.45f : 2.25f);
+                const float LeaderRate = LeaderSpeed > 0.f ? Speed / LeaderSpeed : 0.f;
                 Layer.Data.PlayRate = LeaderRate * Animation.AnimData.PlayRate * Cycle / (bRunLeads ? Visual.RunLength : Visual.WalkLength);
                 Layer.Data.BlendTime = 0.f;
             }

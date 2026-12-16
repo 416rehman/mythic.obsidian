@@ -3,6 +3,8 @@
 #include "CoreMinimal.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GameplayTagContainer.h"
+#include "UObject/ObjectKey.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/Harvesting/MythicHarvestTypes.h"
 #include "MythicWeaponAttackAbility.generated.h"
 
@@ -26,11 +28,36 @@ enum class EMythicAttackSourceDomain : uint8 {
     HarvestTool
 };
 
+/** One living identity can change bodies mid-swing. A single resource component can own many nodes. */
+struct MYTHIC_API FMythicSwingTarget {
+    FMythicEntityId Entity;
+    FObjectKey Object;
+    int32 Instance = INDEX_NONE;
+
+    static FMythicSwingTarget FromHit(const FHitResult& Hit);
+    bool IsValid() const { return Entity.IsValid() || Object != FObjectKey{}; }
+    bool operator==(const FMythicSwingTarget&) const = default;
+    friend uint32 GetTypeHash(const FMythicSwingTarget& Target) {
+        return Target.Entity.IsValid() ? GetTypeHash(Target.Entity) : HashCombine(GetTypeHash(Target.Object), GetTypeHash(Target.Instance));
+    }
+};
+
+struct MYTHIC_API FMythicSwingContacts {
+    bool Contains(const FMythicEntityId& Entity) const;
+    bool Contains(const FMythicSwingTarget& Target) const { return Targets.Contains(Target); }
+    int32 Count(bool bResources) const { return bResources ? Resources : Targets.Num() - Resources; }
+    void TakeNew(TArray<FHitResult>& Hits, int32 MaxTargets);
+
+private:
+    TSet<FMythicSwingTarget> Targets;
+    int32 Resources = 0;
+};
+
 /**
  * Canonical execution path for an item-granted weapon attack.
  *
  * The native class owns source validation, commit, prediction-stable variant selection, attack-speed cadence,
- * the single impact event, damage dispatch, and every terminal montage path. Blueprint children are presentation
+ * swept contacts, damage dispatch, and every terminal montage path. Blueprint children are presentation
  * and target-selection assets only; they cannot replace the activation graph or author a second damage cadence.
  */
 UCLASS(
@@ -56,17 +83,11 @@ public:
     /** Clears cached Blueprint-hook / target-filter reflection results (or all entries when AbilityClass is null). */
     static void InvalidateClassValidationCache(const UClass *AbilityClass = nullptr);
 
-    /** Claims the first impact occurrence and rejects every later occurrence from the same selected section. */
-    static bool TryConsumeHitEvent(bool &bInOutConsumed);
-
-    /**
-     * Rejects foreign same-tag traffic unless it carries both an authorized temporal sample and this activation's
-     * transient montage token; the first accepted sample spends the section's single damage budget.
-     */
+    /** Only the next occurrence of an authorized sample on this activation can advance the sweep. */
     static bool TryConsumeExpectedHitEvent(
         TConstArrayView<const UMythicAnimNotify_SphereOverlap *> AuthorizedSamples,
         const UObject *ExpectedActivationToken,
-        const FGameplayEventData &HitEvent, bool &bInOutConsumed);
+        const FGameplayEventData &HitEvent, int32 &LastSample);
 
     /** Resolves exactly one weapon/tool domain from an item's current canonical type probe; ambiguous probes fail. */
     static EMythicAttackSourceDomain ResolveAttackSourceDomain(
@@ -90,6 +111,8 @@ public:
         bool bIsDestructible,
         bool bIsHarvestableResource = false);
 
+    static bool IsHitAllowed(const FHitResult& Hit, EMythicAttackSourceDomain SourceDomain, const AActor* AvatarActor);
+
     /** Removes invalid, self, dead, or cross-domain hits without changing canonical hit geometry. */
     static void FilterTargetHitsForSourceDomain(
         TArray<FHitResult> &InOutHits,
@@ -97,14 +120,11 @@ public:
         const AActor *AvatarActor);
 
     /**
-     * Removes invalid, self, and duplicate hits while preserving deterministic source order. Living combatants and
-     * actor-backed destructibles use actor identity; component-backed destructibles use the exact component and
-     * FHitResult instance index.
+     * Keep the first hit per living identity or destructible. Instanced components use their exact instance index.
      */
     static void NormalizeUniqueTargetHits(
         TArray<FHitResult> &InOutHits,
-        const AActor *AvatarActor,
-        EMythicAttackSourceDomain SourceDomain = EMythicAttackSourceDomain::Invalid);
+        const AActor *AvatarActor);
 
     /**
      * Intersects a Blueprint-filtered target list with the native query results, preserving only original hit data
@@ -114,8 +134,7 @@ public:
         const TArray<FHitResult> &CanonicalHits,
         const TArray<FHitResult> &RequestedHits,
         TArray<FHitResult> &OutHits,
-        const AActor *AvatarActor,
-        EMythicAttackSourceDomain SourceDomain = EMythicAttackSourceDomain::Invalid);
+        const AActor *AvatarActor);
 
     /**
      * Builds the Harvest.Struck payload for one harvest contact: Instigator the striker, Target the resource actor,
@@ -134,6 +153,10 @@ public:
     /** Resolves the active ability token registered for an exact skeletal-mesh montage instance. */
     static UObject *ResolveMontageActivationToken(
         const USkeletalMeshComponent *MeshComponent, int32 MontageInstanceId);
+
+    /** Reject stray notifies before querying or borrowing an ability system. */
+    const FMythicSwingContacts& GetContacts() const { return Contacts; }
+    bool ResolveContact(const UMythicAnimNotify_SphereOverlap &Sample, const UMythicAnimNotify_SphereOverlap *&Previous) const;
 
     /** Returns the exact source domain captured before this activation committed. */
     EMythicAttackSourceDomain GetActiveSourceDomain() const {
@@ -318,6 +341,8 @@ private:
     /** Frozen from the exact immutable secondary before commit; each spec/instance owns its own action. */
     float ActiveDamageMultiplier=1.0f;
     float ActiveAttackRateMultiplier=1.0f;
-    bool bHitEventConsumed = false;
+    FMythicSwingContacts Contacts;
+    int32 LastHitSample = INDEX_NONE;
+    bool bWearPaid = false;
     bool bEndingNativeLifecycle = false;
 };

@@ -646,6 +646,51 @@ struct MYTHIC_API FMythicEncounterTuning {
     FMythicArmedResponseTuning ArmedResponse;
 };
 
+UENUM(BlueprintType)
+enum class EMythicEncounterMode : uint8 {
+    Idle,
+    Roam,
+    Regroup,
+    Flee,
+    Hunt,
+    Defend,
+    Contest,
+    Confined,
+    Watch,
+    Avoid
+};
+
+struct FMythicEncounterUtilityInput {
+    float Predation = 0.0f;
+    float Threat = 0.0f;
+    float Competition = 0.0f;
+    float Proximity = 0.0f;
+    float Approach = 0.0f;
+    float Hunger = 0.0f;
+    float Temperament = 1.0f;
+    float Readiness = 1.0f;
+    float Aggression = 0.0f;
+    float Risk = 0.0f;
+    float Advantage = 0.0f;
+    EMythicEncounterMode PreviousMode = EMythicEncounterMode::Idle;
+    bool bHomeIntrusion = false;
+    bool bThreatening = false;
+    bool bHitUs = false;
+    bool bHitAlly = false;
+    bool bOrdered = false;
+    bool bReported = false;
+    bool bCanEngage = false;
+    bool bSeen = false;
+};
+
+struct FMythicEncounterUtilityChoice {
+    EMythicEncounterMode Mode = EMythicEncounterMode::Idle;
+    float Utility = 0.0f;
+    float Stake = 0.0f;
+};
+
+FMythicEncounterUtilityChoice ChooseMythicEncounterUtility(const FMythicEncounterUtilityInput &Input, const FMythicEncounterTuning &Tuning);
+
 /** What an assessment samples from a live combatant. */
 struct FMythicEncounterVitals {
     float HealthFraction = 1.0f;
