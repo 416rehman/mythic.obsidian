@@ -11,7 +11,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "AI/NPCs/MythicNPCCharacter.h"
-#include "AI/Creatures/MythicCreatureAIController.h"
 #include "AI/Creatures/MythicCreatureCharacter.h"
 
 #include "Mythic.h"
@@ -419,12 +418,10 @@ void FMythicDeathRecord::Settle(UMythicLifeComponent &Life, AActor *Killer) {
     MoralVector = KillAction.MoralVector;
     const bool bRecorded = (bNonPlayerEntity || bVictimIsPlayer) && LivingWorld && Publish(*LivingWorld, &KillAction.Claim);
     if (bRecorded && bNonPlayerEntity && Entity.IsSet()) MythicMass::MarkDead(*World, Entity, VictimId);
-    if (LivingWorld && bKilledByOther) {
-        auto *Predator = Cast<AMythicCreatureCharacter>(KillerPawn);
-        const auto *AI = Predator ? Cast<AMythicCreatureAIController>(Predator->GetController()) : nullptr;
-        if (AI && AI->GetBehaviorMode() == EMythicEncounterMode::Hunt && AI->GetBehaviorTarget() == Owner) {
-            LivingWorld->RecordCreaturePredation(*Predator, KillerId);
-        }
+    if (bRecorded && bKilledByOther) {
+        auto* Predator = Cast<AMythicNpcHusk>(Source);
+        const auto* Prey = Cast<AMythicNpcHusk>(Owner);
+        if (Predator && Prey) LivingWorld->RecordPredation(*Predator, KillerId, Prey->GetKind());
     }
 
     if (!bVictimIsPlayer && (VictimNpc || Owner->IsA<AMythicNpcHusk>())) {

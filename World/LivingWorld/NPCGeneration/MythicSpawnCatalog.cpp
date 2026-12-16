@@ -5,7 +5,9 @@
 
 #include "AI/NPCs/NPCDefinition.h"
 #include "AI/NPCs/MythicNPCAIController.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
+#include "AI/NPCs/MythicNPCCharacter.h"
+#include "Engine/SkeletalMesh.h"
+#include "Animation/AnimSequence.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
@@ -307,8 +309,8 @@ FRoleCatalog CompileRoleCatalog(const UMythicFactionDatabaseSettings* Factions,
 FString FSpawnCatalog::Report() const {
     int32 Reachable = Domestic.Num() + (RoleKind ? 1 : 0);
     for (const auto& Pair : Wild) Reachable += Pair.Value.Num();
-    return FString::Printf(TEXT("Spawn catalog: %d/%d reachable kinds, %d embodied, %d/%d presentations, %d Mass providers, %d references, %d/%d kind pairs, %d/%d rules, %d errors."),
-        Reachable, SpeciesRows, Embodied, Presentation.Num(), PresentationRows, Providers, References,
+    return FString::Printf(TEXT("Spawn catalog: %d/%d reachable kinds, %d presentations, %d Mass providers, %d references, %d/%d kind pairs, %d/%d rules, %d errors."),
+        Reachable, SpeciesRows, Presentation.Num(), Providers, References,
         KindRelations.ResolvedPairs(), KindRelations.NumPairs(), KindRelations.UsedRules(), RelationRules, Errors.Num());
 }
 
@@ -373,9 +375,7 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
             || (Row.bIsPackAnimal && (!Row.MinPackSize || Row.MaxPackSize < Row.MinPackSize))) {
             Catalog.Errors.Add(FString::Printf(TEXT("Invalid spawn tuning for %s."), *Row.SpeciesTag.ToString()));
         }
-        if (Row.EmbodimentClass.IsNull()) continue;
         Catalog.Presentation.Add(Row.SpeciesId, &Asset->Presentation);
-        ++Catalog.PresentationRows;
         if (!Asset->Presentation.Provider.IsNull()) ++Catalog.Providers;
     }
     if (!Catalog.RoleKind) Catalog.Errors.Add(TEXT("Mythic Identity's role kind has no definition."));
@@ -392,24 +392,29 @@ FSpawnCatalog CompileSpawnCatalog(TConstArrayView<UMythicNpcKindDefinition*> Def
                 }
             }
         }
-        // Ecology can select kinds that have no visible body yet.
-        if (Kind->EmbodimentClass.IsNull()) continue;
-        ++Catalog.Embodied;
-        ++Catalog.References;
         if (Audit != EAudit::LoadAssets) continue;
-        const auto* Class = Kind->EmbodimentClass.LoadSynchronous();
-        if (!AMythicCreatureCharacter::CanUseEmbodimentClass(Class)) {
-            Catalog.Errors.Add(FString::Printf(TEXT("Invalid body %s for %s."), *Kind->EmbodimentClass.ToString(), *Kind->SpeciesTag.ToString()));
+        const auto& Look = *Catalog.Presentation.FindChecked(Id);
+        const auto& Reference = Look.Provider;
+        const auto* Provider = Reference.LoadSynchronous();
+        const auto& Body = Catalog.ByTag.FindChecked(Kind->SpeciesTag)->Body;
+        if (!Provider || Provider->GetSkinnedAsset() != Body.Rig.Get()) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Mass provider %s does not match the rig for %s."),
+                *Reference.ToString(), *Kind->SpeciesTag.ToString()));
             continue;
         }
-        const auto& Reference = Catalog.Presentation.FindChecked(Id)->Provider;
-        if (!Reference.IsNull()) {
-            const auto* Provider = Reference.LoadSynchronous();
-            const auto* Body = Class->GetDefaultObject<AMythicCreatureCharacter>();
-            if (!Provider || Provider->GetSkinnedAsset() != Body->GetMesh()->GetSkinnedAsset()) {
-                Catalog.Errors.Add(FString::Printf(TEXT("Mass provider %s does not resolve to the body mesh for %s."),
-                    *Reference.ToString(), *Kind->SpeciesTag.ToString()));
+        for (const auto& Coat : Look.Variation.Coats) {
+            const auto* Variant = Coat.Shape.IsNull() ? Provider : Coat.Shape.LoadSynchronous();
+            const auto* Rig = Variant ? Cast<USkeletalMesh>(Variant->GetSkinnedAsset()) : nullptr;
+            if (!Rig || !Body.Rig || Rig->GetSkeleton() != Body.Rig->GetSkeleton() || Rig->GetMaterials().Num() != Coat.Materials.Num()
+                || Coat.Materials.Contains(nullptr) || Variant->GetSequences().Num() != Provider->GetSequences().Num()) {
+                Catalog.Errors.Add(FString::Printf(TEXT("Coat needs a compatible rig, motion and material slots for %s."), *Kind->SpeciesTag.ToString()));
             }
+        }
+        const auto& Events = UMythicPopulationSettings::Get().SpeciesRowEvents;
+        const auto& Sequences = Provider->GetSequences();
+        if (!Sequences.IsValidIndex(Events.Death.SequenceIndex) || Sequences[Events.Death.SequenceIndex].Sequence.Get() != Body.Death.Get()
+            || (Body.Strike && (!Sequences.IsValidIndex(Events.Swing.SequenceIndex) || Sequences[Events.Swing.SequenceIndex].Sequence.Get() != Body.Strike.Get()))) {
+            Catalog.Errors.Add(FString::Printf(TEXT("Death or contact clip mismatch for %s."), *Kind->SpeciesTag.ToString()));
         }
     }
 

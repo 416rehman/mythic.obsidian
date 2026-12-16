@@ -59,7 +59,10 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "Animation/AnimSequenceTransformProviderData.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace {
@@ -530,17 +533,17 @@ FTransform BindSocket(const USkeletalMesh &Rig, FName SocketName) {
 bool AMythicCorpse::ServerCaptureBody(const AActor &Source, const FVector &DeathVelocity,
     const FMythicLethalBodyImpact &Impact) {
     const auto *Husk = Cast<AMythicNpcHusk>(&Source);
-    const auto *Profile = Husk ? Husk->GetProfile() : Cast<AMythicNPCCharacter>(&Source);
-    if (!HasAuthority() || !GetWorld() || !Profile || !Profile->GetMesh()) return false;
+    const auto* Kind = Husk ? Husk->GetProfile() : nullptr;
+    const auto* Profile = Cast<AMythicNPCCharacter>(&Source);
+    auto* Driver = Profile ? Profile->GetMesh() : nullptr;
+    if (!HasAuthority() || !GetWorld() || (!Kind && !Driver)) return false;
 
-    USkeletalMeshComponent &Driver = *Profile->GetMesh();
-    auto *Rig = Driver.GetSkeletalMeshAsset();
-    const auto *Natural = Cast<AMythicCreatureCharacter>(Profile);
-    const auto *Renderer = Source.FindComponentByClass<UMythicAppearanceRenderer>();
-    const auto *Catalog = Natural ? nullptr : UMythicAppearanceCatalog::Get();
+    auto* Rig = Kind ? Kind->Body.Rig.Get() : Driver->GetSkeletalMeshAsset();
+    const auto* Renderer = Source.FindComponentByClass<UMythicAppearanceRenderer>();
+    const auto* Catalog = Kind && Kind->Body.Death ? nullptr : UMythicAppearanceCatalog::Get();
     FMythicAppearancePublicState Outfit;
-    const auto *Appearance = Renderer ? &Renderer->GetPublicState() : nullptr;
-    FTransform MeshOffset = Driver.GetRelativeTransform();
+    const auto* Appearance = Renderer ? &Renderer->GetPublicState() : nullptr;
+    FTransform MeshOffset = Kind ? Kind->MeshAtFeet(Husk->GetBodyScale()) : Driver->GetRelativeTransform();
     uint8 Coat = 0;
     if (Husk) {
         const auto *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
@@ -549,17 +552,10 @@ bool AMythicCorpse::ServerCaptureBody(const AActor &Source, const FVector &Death
         const auto &Manager = Mass->GetEntityManager();
         const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
         if (!Identity || Identity->GetEntityId() != Husk->GetEntityId()) return false;
-        if (Natural) {
-            const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
-            const auto *Look = Living ? Living->FindCreaturePresentation(Husk->GetKindIndex()) : nullptr;
-            if (const auto *Key = Manager.GetFragmentDataPtr<FMythicNpcAnimationFragment>(Entity)) Coat = Key->Coat;
-            MeshOffset = FMythicCreatureVariationProfile::MeshOffset(
-                MeshOffset, Look ? Look->MeshForwardYaw : 0.f, Husk->GetBodyScale());
-        } else if (Profile->UsesAmbientAppearance() && Husk->GetEquipment().ResolveOutfit(*Identity, Husk->GetAttackClass() != nullptr, Outfit)) {
+        if (const auto *Key = Manager.GetFragmentDataPtr<FMythicNpcAnimationFragment>(Entity)) Coat = Key->Coat;
+        if (Catalog && Husk->GetEquipment().ResolveOutfit(*Identity, Husk->GetAttackClass() != nullptr, Outfit)) {
             Appearance = &Outfit;
         }
-        const float Center = Husk->GetCenterHeight() > 0.f ? Husk->GetCenterHeight() : Profile->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
-        MeshOffset.AddToTranslation(FVector::UpVector * Center);
     }
 
     TArray<FMythicCorpseBodyPart> Captured;
@@ -568,9 +564,9 @@ bool AMythicCorpse::ServerCaptureBody(const AActor &Source, const FVector &Death
             const FMythicAppearancePart *Definition = Catalog->FindPart(Part.Part);
             return Definition && !Definition->Socket.IsNone();
         });
-        if (!Husk && bReadsSockets && Driver.VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones) {
-            Driver.TickAnimation(0.f, false);
-            Driver.RefreshBoneTransforms();
+        if (!Husk && bReadsSockets && Driver->VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones) {
+            Driver->TickAnimation(0.f, false);
+            Driver->RefreshBoneTransforms();
         }
         for (const FMythicAppearancePartState &Part : Appearance->Parts) {
             const FMythicAppearancePart *Definition = Catalog->FindPart(Part.Part);
@@ -582,7 +578,7 @@ bool AMythicCorpse::ServerCaptureBody(const AActor &Source, const FVector &Death
                 // A Mass body has no server bone pose. The fitted rig supplies the socket bind transform.
                 Row.RelativeTransform = Definition->Socket.IsNone() ? MeshOffset : BindSocket(*Rig, Definition->Socket) * MeshOffset;
             } else {
-                const auto MeshWorld = Definition->Socket.IsNone() ? Driver.GetComponentTransform() : Driver.GetSocketTransform(Definition->Socket);
+                const auto MeshWorld = Definition->Socket.IsNone() ? Driver->GetComponentTransform() : Driver->GetSocketTransform(Definition->Socket);
                 Row.RelativeTransform = MeshWorld.GetRelativeTransform(GetActorTransform());
             }
         }
@@ -611,18 +607,14 @@ bool AMythicCorpse::ServerCaptureBody(const AActor &Source, const FVector &Death
         const auto *View = Views ? Views->Find(Husk->GetMassSource()) : nullptr;
         if (View) FirstPart.Replaces = View->Frame.Instance;
     }
-    if (Natural) {
-        FirstPart.CreatureSpeciesId = Husk ? Husk->GetKindIndex() : Natural->GetSpeciesId();
-        FirstPart.CreatureCoatIndex = Husk ? Coat : Natural->GetIndividualCoatIndex();
-        UAnimSequenceBase *Animation = Natural->GetDeathAnimation();
-        if (Captured.Num() == 1 && CanPlayDeathAnimation(Animation, FirstPart.Mesh->GetSkeleton())) {
-            FirstPart.DeathAnimation = Animation;
-            if (!Husk) FirstPart.PoseSource = const_cast<AMythicNPCCharacter *>(Profile);
-        }
+    if (Kind && Kind->Body.Death) {
+        FirstPart.CreatureSpeciesId = Husk->GetKindIndex();
+        FirstPart.CreatureCoatIndex = Coat;
+        FirstPart.DeathAnimation = Kind->Body.Death;
     } else if (Appearance && Catalog) {
         FirstPart.RagdollFrame = Appearance->Frame;
         if (!Husk) FirstPart.PoseSource = const_cast<AMythicNPCCharacter *>(Profile);
-        const UCharacterMovementComponent *Movement = Profile->GetCharacterMovement();
+        const UCharacterMovementComponent *Movement = Profile ? Profile->GetCharacterMovement() : nullptr;
         const UMythicCorpseConfig *MotionConfig = Config ? Config.Get() : GetDefault<UMythicCorpseConfig>();
         const uint32 Seed = HashCombineFast(GetTypeHash(DeathIncidentId), GetTypeHash(SourceEntityId)) | 1u;
         FirstPart.DeathMotion = FMythicCorpseMotion::Resolve(Impact, DeathVelocity, Source.GetActorForwardVector(),
@@ -673,7 +665,11 @@ void AMythicCorpse::OnRep_BodyParts() {
     for (const auto &Part : BodyParts) {
         if (Part.AppearancePart.IsNone()) {
             if (!IsValid(Part.Mesh)) return;
-            Assets.Add(Part.Mesh.Get());
+            const auto* Row = Part.CreatureCoatIndex ? MythicPedFactory::GetKinds().Presentation.FindRef(Part.CreatureSpeciesId) : nullptr;
+            const auto* Coat = Row ? Row->Variation.FindCoat(Part.CreatureCoatIndex) : nullptr;
+            if (!Coat || Coat->Shape.IsNull()) Assets.Add(Part.Mesh.Get());
+            else if (const auto* Provider = Coat->Shape.Get()) Assets.Add(CastChecked<USkeletalMesh>(Provider->GetSkinnedAsset()));
+            else Pending.Add(Coat->Shape.ToSoftObjectPath());
             continue;
         }
         const auto *Definition = Catalog ? Catalog->FindPart(Part.AppearancePart) : nullptr;
@@ -699,11 +695,9 @@ void AMythicCorpse::OnRep_BodyParts() {
         Mesh->SetCanEverAffectNavigation(false);
         Mesh->RegisterComponent();
         Mesh->SetComponentTickEnabled(false);
-        if (Part.CreatureCoatIndex > 0 && GetGameInstance()) {
-            if (const auto *LivingWorld = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
-                if (const auto *Tuning = LivingWorld->FindCreaturePresentation(Part.CreatureSpeciesId)) {
-                    Tuning->Variation.ApplyCoat(*Mesh, Part.CreatureCoatIndex);
-                }
+        if (Part.CreatureCoatIndex > 0) {
+            if (const auto* Tuning = MythicPedFactory::GetKinds().Presentation.FindRef(Part.CreatureSpeciesId)) {
+                Tuning->Variation.ApplyCoat(*Mesh, Part.CreatureCoatIndex);
             }
         }
         if (const FMythicAppearancePart *Definition = Catalog ? Catalog->FindPart(Part.AppearancePart) : nullptr) {

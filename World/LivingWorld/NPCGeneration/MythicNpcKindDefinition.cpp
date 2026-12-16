@@ -1,11 +1,51 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 
+#include "AI/NPCs/MythicNPCData.h"
+#include "AI/NPCs/MythicNpcCombat.h"
+#include "Animation/AnimSequence.h"
+#include "Engine/SkeletalMesh.h"
+#include "GameplayEffect.h"
+#include "GAS/Abilities/MythicGameplayAbility.h"
+#include "World/Death/MythicCorpse.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/MythicLootSettings.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 const FPrimaryAssetType UMythicNpcKindDefinition::PrimaryAssetType(TEXT("MythicNpcKind"));
+
+void FMythicNpcBody::SetDimensions(FMythicPlacementParams& Params) const {
+    Params.CapsuleRadius = Radius * Scale;
+    Params.CapsuleHalfHeight = HalfHeight * Scale;
+}
+
+float FMythicNpcBody::StrikeDuration() const {
+    return Strike ? Strike->GetPlayLength() : 0.f;
+}
+
+bool FMythicNpcBody::IsValid(bool bModular) const {
+    if (!Rig || !Corpse || Scale <= 0.f || !FMath::IsFinite(Scale) || Offset.ContainsNaN()
+        || !(HalfHeight >= Radius && Radius > 0.f) || !FMath::IsFinite(HalfHeight)
+        || !(LoseSight >= Sight && Sight >= 0.f) || !FMath::IsFinite(LoseSight)
+        || !Category.IsValid() || !Tier.IsValid() || Effects.IsEmpty()
+        || Effects.ContainsByPredicate([](const auto& Effect) { return !Effect; })) return false;
+    if (bModular) return Attack && !Strike && !Death;
+    if (!Death || Death->GetSkeleton() != Rig->GetSkeleton()) return false;
+    if (!Attack) return !Strike && Windup == 0.f && Reach == 0.f;
+    return Strike && Strike->GetSkeleton() == Rig->GetSkeleton() && Reach > 0.f && FMath::IsFinite(Reach)
+        && Windup > 0.f && Windup <= StrikeDuration();
+}
+
+FTransform UMythicNpcKindDefinition::MeshAtFeet(float Scale) const {
+    return FTransform(FRotator(0., Presentation.MeshForwardYaw, 0.), Body.Offset * Scale, FVector(Scale));
+}
+
+FMythicNpcCombatSpec UMythicNpcKindDefinition::MakeCombatSpec(const FMythicNPCData& Data, bool bUnarmed) const {
+    return {Data, Data.EntityId, Profile.SpeciesTag, Body.Category, Body.Tier, Body.Bestiary,
+        bUnarmed ? TSubclassOf<UMythicGameplayAbility>() : Body.Attack, Body.Effects,
+        Body.Affixes.Get(), Body.PartyHealth, Body.PartyDamage};
+}
 
 FPrimaryAssetId UMythicNpcKindDefinition::GetPrimaryAssetId() const {
     return Profile.SpeciesTag.IsValid()
@@ -34,13 +74,18 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
     }
     if (!Levels.IsValid()) Reject(TEXT("Choose a positive combat level range with minimum no higher than maximum."));
     if (bRoles && Profile.EmbodimentClass.IsNull()) Reject(TEXT("The role kind requires a body."));
-    if ((bRoles || Profile.EmbodimentClass.IsNull()) && !Presentation.Provider.IsNull()) {
-        Reject(TEXT("Only a single-mesh body can use a single-mesh provider."));
+    if (!Body.IsValid(bRoles) || (!bRoles && !Body.Bestiary.IsValid())) {
+        Reject(TEXT("Choose a rig, valid body dimensions, combat and reward data, a bestiary entry and matching animations."));
     }
-    if (!bRoles && !Profile.EmbodimentClass.IsNull() && (!(Presentation.WalkSpeed > 0.f)
-        || !(Presentation.RunSpeed >= Presentation.WalkSpeed) || !FMath::IsFinite(Presentation.RunSpeed)
-        || !FMath::IsFinite(Presentation.MeshForwardYaw))) {
-        Reject(TEXT("Single-mesh bodies need finite movement speeds and facing, with run at least as fast as walk."));
+    if (bRoles != Presentation.Provider.IsNull() || (!bRoles && (!Profile.EmbodimentClass.IsNull()
+        || Profile.PublicIdentityDefinition.IsNull() || !(Presentation.WalkSpeed > 0.f)
+        || !(Presentation.RunSpeed > Presentation.WalkSpeed) || !FMath::IsFinite(Presentation.RunSpeed)
+        || !FMath::IsFinite(Presentation.MeshForwardYaw)))) {
+        Reject(TEXT("A single-mesh kind needs a public identity, a Mass provider and a faster running gait."));
+    }
+    if (Riding.Action && (!Riding.IsRideable() || Presentation.Provider.IsNull() || Riding.Coat > Presentation.Variation.Coats.Num()
+        || !Body.Rig || Body.Rig->GetRefSkeleton().FindBoneIndex(Riding.SeatBone) == INDEX_NONE)) {
+        Reject(TEXT("Riding requires a Mass body, one seat bone, rider motion, locomotion and positive distances."));
     }
     const auto& Loot = UMythicLootSettings::Get();
     if (Profile.HarvestYields.Num() > Loot.MaxSkinningRows) Reject(TEXT("Too many skinning rows for one carcass."));

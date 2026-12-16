@@ -90,7 +90,7 @@ FMassEntityHandle UMythicHusbandryProcessor::Admit(UMythicDomesticPopulation& Do
 
     const FVector Center = Pen.Center();
     FMythicPlacementParams Params;
-    MythicPlacement::SetCapsuleDimensions(Living->FindCreatureEmbodimentClass(Kind.Profile.SpeciesId), Params);
+    Kind.Body.SetDimensions(Params);
     const float Room = Policy.PenRadius - Params.CapsuleRadius;
     if (!FMath::IsFinite(Room) || Room <= 0.f) return {};
     Params.IdentitySeed = HashCombineFast(GetTypeHash(Site), GetTypeHash(Herd.Num()));
@@ -125,10 +125,10 @@ FMassEntityHandle UMythicHusbandryProcessor::Admit(UMythicDomesticPopulation& Do
             const auto* Pose = Manager.GetFragmentDataPtr<FTransformFragment>(Other);
             const auto& OtherId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Other);
             const auto Location = Pose ? Pose->GetTransform().GetLocation() : OtherId.SpawnOverridePos;
-            FMythicPlacementParams Size;
-            const auto& NPC = Manager.GetFragmentDataChecked<FMythicCreatureFragment>(Other);
-            MythicPlacement::SetCapsuleDimensions(Living->FindCreatureEmbodimentClass(NPC.SpeciesId), Size);
-            return FVector::DistSquaredXY(Request.Location, Location) < FMath::Square(Params.CapsuleRadius + Size.CapsuleRadius);
+            const auto* Neighbour = Living->FindKind(OtherId.GetKindTag());
+            if (!Neighbour) return true;
+            const auto& Size = Neighbour->Body;
+            return FVector::DistSquaredXY(Request.Location, Location) < FMath::Square(Params.CapsuleRadius + Size.Radius * Size.Scale);
         });
         if (bOverlap) continue;
         Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);

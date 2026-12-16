@@ -1,7 +1,6 @@
 #include "Mass/MythicNpcTemplates.h"
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "Mass/EntityFragments.h"
@@ -166,10 +165,17 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
 
     TArray<FMassEntityHandle> Entities;
     Entities.Reserve(Sites.Num());
+    TArray<const UMythicNpcKindDefinition*, TInlineAllocator<32>> Kinds;
+    Kinds.Reserve(Sites.Num());
     for (const auto& Site : Sites) {
         if (Manager.IsEntityActive(Site.Entity) && !Manager.DoesEntityHaveElement<FMythicDeadTag>(Site.Entity)
             && Manager.DoesEntityHaveElement<FMythicSignificanceFragment>(Site.Entity)
+            && !Manager.DoesEntityHaveElement<FMythicRiddenTag>(Site.Entity)
             && !Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Site.Entity)) {
+            const auto* Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Site.Entity);
+            const auto* Kind = Identity ? Living.FindKind(Identity->GetKindTag()) : nullptr;
+            if (!ensureMsgf(Kind, TEXT("Agent admission needs a registered kind."))) continue;
+            Kinds.Add(Kind);
             Entities.Add(Site.Entity);
         }
     }
@@ -188,6 +194,7 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
     int32 Next = 0;
     for (const auto& Site : Sites) {
         if (!Entities.IsValidIndex(Next) || Site.Entity != Entities[Next]) continue;
+        const auto* Kind = Kinds[Next];
         const auto Entity = Entities[Next++];
         Manager.SetEntityFragmentValues(Entity, Definition.GetInitialFragmentValues());
         const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
@@ -195,11 +202,10 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         auto& Animation = Manager.GetFragmentDataChecked<FMythicNpcAnimationFragment>(Entity);
         auto& Target = Manager.GetFragmentDataChecked<FMassMoveTargetFragment>(Entity);
         auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
-        FMythicPlacementParams Placement;
         const auto* Creature = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
         auto& Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity);
-        const auto* Class = Creature ? Living.FindCreatureEmbodimentClass(Creature->SpeciesId) : Living.GetRoleBodyClass();
-        MythicPlacement::SetCapsuleDimensions(Class, Placement);
+        const auto& Body = Kind->Body;
+        Animation.Scale = Body.Scale;
         Animation.LocomotionSet = Identity.GetKindTag();
         Animation.Seed = Identity.GetNameSeed();
         Animation.StartedAt = Now;
@@ -209,17 +215,17 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             const bool bSeeded = Manager.DoesEntityHaveElement<FMythicDebugPedTag>(Entity);
             Animation.Seed = FMythicCreatureVariationProfile::IdentitySeed(Identity.GetEntityId(), Creature->SpeciesId,
                 bSeeded ? TOptional<uint32>(Animation.Seed) : TOptional<uint32>());
-            if (const auto *Look = Living.FindCreaturePresentation(Creature->SpeciesId)) {
-                const auto Roll = Look->Variation.Roll(Animation.Seed);
-                Animation.Scale = Roll.BodyScale;
-                Agent.Speed = Look->WalkSpeed * Roll.BodyScale;
-                Agent.RunSpeed = Look->RunSpeed * Roll.BodyScale;
-                Fight.Temperament = Roll.Temperament;
-                Animation.Coat = Roll.CoatIndex;
-            }
+            const auto& Look = Kind->Presentation;
+            const auto Roll = Look.Variation.Roll(Animation.Seed);
+            const bool bMount = Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity);
+            Animation.Scale = bMount ? Kind->Riding.Scale : Body.Scale * Roll.BodyScale;
+            Agent.Speed = Look.WalkSpeed * Animation.Scale;
+            Agent.RunSpeed = Look.RunSpeed * Animation.Scale;
+            Fight.Temperament = Roll.Temperament;
+            Animation.Coat = bMount ? Kind->Riding.Coat : Roll.CoatIndex;
         }
-        Shape.Radius = Placement.CapsuleRadius * Animation.Scale;
-        Shape.CenterHeightOffset = Shape.HalfHeight = Placement.CapsuleHalfHeight * Animation.Scale;
+        Shape.Radius = Body.Radius * Animation.Scale;
+        Shape.CenterHeightOffset = Shape.HalfHeight = Body.HalfHeight * Animation.Scale;
         Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius = Shape.Radius;
         Manager.GetFragmentDataChecked<FAgentHeightFragment>(Entity).Height = Shape.HalfHeight * 2.f;
         auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform();
@@ -239,12 +245,10 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             continue;
         }
         if (!Creature && Manager.DoesEntityHaveElement<FMythicTravelerTag>(Entity)) Agent.Speed = Settings.Traveler.TravelerSpeedCmPerSec;
-        const auto* Profile = Class ? Class->GetDefaultObject<AMythicNPCCharacter>() : nullptr;
-        const auto* Attack = Profile ? Profile->GetAttackAbility().GetDefaultObject() : nullptr;
+        const auto* Attack = Body.Attack.GetDefaultObject();
         if (!Attack) continue;
-        if (const auto* Natural = Cast<AMythicCreatureCharacter>(Profile)) {
-            if (Natural->GetStrikeLength() <= 0.f) continue;
-            Fight.Reach = Natural->GetStrikeReach() * Animation.Scale;
+        if (Body.Strike) {
+            Fight.Reach = Body.Reach * Animation.Scale;
         } else {
             const auto* Role = Living.GetRoleCatalog().Find(Identity.GetRoleTag());
             if (!Role || !Role->CanFight()) continue;
@@ -252,14 +256,11 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             Fight.Reach = Decisions.MeleeAttackRange;
         }
         Fight.bRanged = Attack->GetAssetTags().HasTag(Decisions.RangedReach);
-        Fight.Awareness = FMath::Max(Rules.MinimumAwarenessRange, Profile->GetNPCDataRef().SightRadius);
-        Fight.Pursuit = FMath::Max(Fight.Awareness, Profile->GetNPCDataRef().LoseSightRadius);
+        Fight.Awareness = FMath::Max(Rules.MinimumAwarenessRange, Body.Sight);
+        Fight.Pursuit = FMath::Max(Fight.Awareness, Body.LoseSight);
     }
     if (Views) {
-        for (const auto Entity : Entities) {
-            if (Manager.DoesEntityHaveElement<FMythicEncounterEntityTag>(Entity)
-                || Manager.DoesEntityHaveElement<FMythicPlacementFragment>(Entity)) Views->Publish(Manager, Living, Entity);
-        }
+        for (const auto Entity : Entities) Views->Publish(Manager, Living, Entity);
     }
 }
 

@@ -11,7 +11,7 @@
 #include "GAS/Combat/MythicStrikeTarget.h"
 #include "MythicNpcHusk.generated.h"
 
-class AMythicNPCCharacter;
+class UMythicNpcKindDefinition;
 class UMythicAbilitySystemComponent;
 class UMythicAttributeSet_Defense;
 class UMythicLivingWorldSubsystem;
@@ -40,7 +40,7 @@ public:
     FGameplayTag GetKind() const { return Kind; }
     uint8 GetKindIndex() const { return KindIndex; }
     uint64 GetActivation() const { return Combat.bReady ? Activation : 0; }
-    const AMythicNPCCharacter *GetProfile() const { return Profile; }
+    const UMythicNpcKindDefinition *GetProfile() const { return Profile; }
     const FMythicStrikeTarget &GetStrikeTarget() const { return Target; }
     UClass *GetAttackClass() const;
     bool CanRelease() const;
@@ -52,7 +52,7 @@ public:
 
 private:
     friend class UMythicLivingWorldSubsystem;
-    void Prepare(AMythicNPCCharacter &Defaults, bool bUnarmed);
+    void Prepare(const UMythicNpcKindDefinition &Defaults, bool bUnarmed);
     bool Bind(FMassEntityHandle Entity, const FMythicIdentityFragment &Identity, uint8 Index, int32 Level,
               const FTransform &Transform, const FMythicCondition &Condition, bool bEquip, bool bPractice);
     void ReleaseStrike();
@@ -71,7 +71,7 @@ private:
     TObjectPtr<UMythicAttributeSet_Defense> Defense;
 
     UPROPERTY()
-    TObjectPtr<AMythicNPCCharacter> Profile;
+    TObjectPtr<const UMythicNpcKindDefinition> Profile;
 
     UPROPERTY()
     FMythicNPCData Data;

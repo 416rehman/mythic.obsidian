@@ -29,7 +29,7 @@
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "GAS/Abilities/MythicNpcStrikeAbility.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "MassCommonFragments.h"
@@ -261,6 +261,7 @@ struct FMythicPoolTestWorld {
         Entities.Add(Entity);
         auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         auto& Inputs = MythicTestIdentity::Edit(Identity);
+        Inputs.KindTag = MythicPedFactory::GetKinds().RoleKind->Profile.SpeciesTag;
         Inputs.RoleTag = Tag;
         Inputs.NameSeed = GetTypeHash(Tag);
         Inputs.EntityId = Existing.IsValid() ? Existing
@@ -1007,7 +1008,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHunterHandoffTest, "Mythic.Population.Ha
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicHunterHandoffTest::RunTest(const FString &) {
-    FMythicPoolTestWorld Fixture;
+    const auto Session = MakeShared<FMythicPoolTestWorld>();
+    auto& Fixture = *Session;
     if (!Fixture.Open(*this)) return false;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Living = Fixture.Living;
@@ -1019,76 +1021,64 @@ bool FMythicHunterHandoffTest::RunTest(const FString &) {
     Request.Purpose = EMythicPedPurpose::Ecology;
     Request.Cell = Living->GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
     for (const auto &[Id, Kind] : Living->GetCreatureSpeciesRows()) {
-        if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetKindRelations().HuntsSource(Id)
-            && Living->FindCreatureEmbodimentClass(Id)) {
+        if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetKindRelations().HuntsSource(Id)) {
             Request.Species = Kind->SpeciesTag;
             break;
         }
     }
     FMythicCreaturePedData Hunter;
-    if (!TestTrue(TEXT("a shipped hunting species is eligible for embodiment"),
+    if (!TestTrue(TEXT("the shipped catalog can produce a hunting agent"),
                   MythicPedFactory::PrepareSpawn(*Living, Request, Hunter))) return false;
     const auto Id = Hunter.Identity.GetEntityId();
-    MythicPedFactory::CreateCreatureEntities(*Fixture.Manager, MakeArrayView(&Hunter, 1));
-    FMassEntityHandle Entity;
-    {
-        FMassEntityQuery Query(Fixture.Manager->AsShared());
-        Query.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
-        Query.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-        FMassExecutionContext Context(*Fixture.Manager);
-        Query.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
-            const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
-            for (int32 Index = 0; Index < Identities.Num(); ++Index) {
-                if (Identities[Index].GetEntityId() == Id) Entity = Chunk.GetEntity(Index);
-            }
-        });
-    }
-    if (!Entity.IsSet()) return false;
+    auto& Manager = *Fixture.Manager;
+    const auto Batch = MythicPedFactory::CreateCreatureEntities(Manager, MakeArrayView(&Hunter, 1));
+    if (!TestEqual(TEXT("One identity creates one record"), Batch.Num(), 1)) return false;
+    const auto Entity = Batch[0];
     Fixture.Entities.Add(Entity);
     const auto Initial = FMythicMetabolism::Initial(Id, true);
     float Hunger, Thirst;
     if (!Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
     TestEqual(TEXT("Clock before birth costs no food"), Hunger, Initial.Hunger(0.), UE_KINDA_SMALL_NUMBER);
     Clock->Restore(Clock->GetWorldTime() + Interval, true);
-    auto *Class = Living->FindCreatureEmbodimentClass(Hunter.Creature.SpeciesId);
-    auto *Body = Cast<AMythicCreatureCharacter>(Living->AcquireEmbodiedActor(Entity, Class, FVector::ZeroVector, FRotator::ZeroRotator));
-    if (!Living->ActivateEmbodiedActor(Entity, Body) || !Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
-    TestTrue(TEXT("ecology reads the same Mass source as combat"), Body->GetMassSource() == Entity);
-    TestEqual(TEXT("appetite accrues before the first borrow"), Hunger, Initial.Hunger(Interval), UE_KINDA_SMALL_NUMBER);
+    const MythicPedFactory::FAgentSite Site{Entity, FVector::ZeroVector};
+    MythicPedFactory::ActivateAgents(Manager, *Living, MakeArrayView(&Site, 1));
+    auto* Body = Living->ClaimHit(Entity, Id);
+    if (!Body || !Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
+    TestTrue(TEXT("Ecology and combat share the Mass identity"), Body->GetMassSource() == Entity && Body->GetKind() == Request.Species);
+    TestEqual(TEXT("Appetite accrues before the first borrow"), Hunger, Initial.Hunger(Interval), UE_KINDA_SMALL_NUMBER);
+    const auto& Relations = Living->GetKindRelations();
+    const auto HunterKind = Relations.Find(Request.Species);
+    const auto* Prey = Relations.GetTags().FindByPredicate([&](FGameplayTag Tag) {
+        return Relations.Get(HunterKind, Relations.Find(Tag)).Predation > 0.f;
+    });
+    if (!TestNotNull(TEXT("The hunter has prey in the live matrix"), Prey)) return false;
     const auto Other = Fixture.Create(MythicTestIdentity::GuardRole());
-    const auto WrongId = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Other).GetEntityId();
-    TestFalse(TEXT("a different killer gets no meal"), Living->RecordCreaturePredation(*Body, WrongId));
-    TestEqual(TEXT("hunt decisions read the same appetite"), Living->ReadCreatureEcology(*Body).Hunger, Hunger, UE_KINDA_SMALL_NUMBER);
-    Clock->Restore(Clock->GetWorldTime() + Interval, true);
-    const float Before = Living->ReadCreatureEcology(*Body).Hunger;
-    TestEqual(TEXT("only Clock advances the active body"), Before, Initial.Hunger(Interval + Interval), UE_KINDA_SMALL_NUMBER);
-    if (!Living->RecordCreaturePredation(*Body, Id)) return false;
-    const float Fed = FMath::Max(0.f, Before - Values.PredationMealFraction);
-    TestEqual(TEXT("the meal applies the authored fraction of capacity once"), Living->ReadCreatureEcology(*Body).Hunger, Fed, UE_KINDA_SMALL_NUMBER);
-    if (!Living->ReleaseEmbodiedActor(Entity, Body)) return false;
+    const auto WrongId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Other).GetEntityId();
+    TestFalse(TEXT("A different killer gets no meal"), Living->RecordPredation(*Body, WrongId, *Prey));
+    TestFalse(TEXT("A rival of the same kind is not prey"), Living->RecordPredation(*Body, Id, Request.Species));
     Clock->Restore(Clock->GetWorldTime() + Interval, true);
     if (!Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
-    TestEqual(TEXT("a meal survives release and subsequent travel time"), Hunger,
-              FMath::Min(1.f, Fed + static_cast<float>(Interval) * Values.HunterHungerPerSecond), UE_KINDA_SMALL_NUMBER);
-
-    FActorSpawnParameters Params;
-    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    auto *Linked = Fixture.World->SpawnActor<AMythicCreatureCharacter>(Class, FTransform::Identity, Params);
-    if (!Linked) return false;
-    FMythicNPCData Data;
-    Data.EntityId = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(GetTypeHash(Request.Species),
-        EMythicEntityIdentityProvenance::AuthoredNPC);
-    if (!Linked->OnSpawnedFromPool(Data)) return false;
-    const auto Link = Linked->GetMassSource();
-    if (!TestTrue(TEXT("a placed creature has one authoritative Mass source"), Link.IsSet() && Link == Linked->GetBodyLink()
-            && Living->FindEmbodiedActor(Link) == Linked && !Fixture.Manager->DoesEntityHaveElement<FMythicCreatureTag>(Link))
-        || !Living->ReadNpcNeeds(Link, Data.EntityId, Hunger, Thirst)) return false;
-    const auto *PublicBody = Linked->GetEntityPresentationComponent_Implementation();
-    TestTrue(TEXT("a managed creature publishes its own kind"), PublicBody
-        && PublicBody->GetPublicIdentitySnapshot().PublicKindTag == MythicEntityPresentationTags::EntityKindCreature);
-    TestEqual(TEXT("a placement reads appetite through its own link"), Linked->GetCreatureEcologyState().Hunger, Hunger, UE_KINDA_SMALL_NUMBER);
-    Linked->OnReturnedToPool();
-    TestTrue(TEXT("withdrawal clears the entire link"), !Linked->GetMassSource().IsSet() && !Fixture.Manager->IsEntityValid(Link));
+    TestEqual(TEXT("Only Clock advances the active body"), Hunger, Initial.Hunger(Interval + Interval), UE_KINDA_SMALL_NUMBER);
+    const float Fed = FMath::Max(0.f, Hunger - Values.PredationMealFraction);
+    if (!Living->RecordPredation(*Body, Id, *Prey) || !Living->ReadNpcNeeds(Entity, Id, Hunger, Thirst)) return false;
+    TestEqual(TEXT("The meal applies the authored fraction of capacity once"), Hunger, Fed, UE_KINDA_SMALL_NUMBER);
+    Living->CancelHuskRequest(Entity);
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Session, Entity, Id, Fed, Interval, Claimed = GFrameCounter]() {
+        if (Claimed == GFrameCounter) return false;
+        auto* Time = Session->World->GetSubsystem<UMythicClockSubsystem>();
+        auto& World = *Session->Living;
+        World.ServiceHusks(*Session->Manager, Time->GetWorldTime());
+        TestNull(TEXT("A fed hunter needs no idle GAS host"), World.FindHusk(Entity));
+        MythicPedFactory::ReleaseAgents(*Session->Manager, MakeArrayView(&Entity, 1));
+        Time->Restore(Time->GetWorldTime() + Interval, true);
+        float Food, Water;
+        if (TestTrue(TEXT("The travelling record retains its needs"), World.ReadNpcNeeds(Entity, Id, Food, Water))) {
+            const auto Rate = UMythicValuesSettings::Get().HunterHungerPerSecond;
+            TestEqual(TEXT("The meal survives release and travel"), Food,
+                FMath::Min(1.f, Fed + static_cast<float>(Interval) * Rate), UE_KINDA_SMALL_NUMBER);
+        }
+        return true;
+    }));
     return true;
 }
 

@@ -2,13 +2,172 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
+#include "AI/MonsterAffixes/MonsterAffixPool.h"
+#include "Rewards/LootReward.h"
 #include "World/Farming/MythicHusbandryProfile.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Creatures/CreatureVariationTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcLevelBand.h"
 #include "MythicNpcKindDefinition.generated.h"
 
+class AMythicCorpse;
+class UGameplayEffect;
+class UMythicGameplayAbility;
+class USkeletalMesh;
+struct FMythicNpcCombatSpec;
+struct FMythicNPCData;
+struct FMythicPlacementParams;
+class UAnimSequence;
+class UBlendSpace;
 class UMythicContextActionDefinition;
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicRideProfile {
+    GENERATED_BODY()
+
+    /** Action offered at an available seat. Leave empty for a kind that cannot carry a rider. */
+    UPROPERTY(EditDefaultsOnly, Category = "Riding")
+    TObjectPtr<UMythicContextActionDefinition> Action;
+
+    /** Animated bone carrying the rider. Select a bone on the back of the animal. */
+    UPROPERTY(EditDefaultsOnly, Category = "Riding")
+    FName SeatBone;
+
+    /** Rider capsule relative to the seat bone. Position in centimetres and rotation in degrees before body scaling. */
+    UPROPERTY(EditDefaultsOnly, Category = "Riding")
+    FTransform Seat = FTransform::Identity;
+
+    /** Seated motion on the shared gameplay skeleton. The modular body and equipment follow this pose. */
+    UPROPERTY(EditDefaultsOnly, Category = "Riding")
+    TSoftObjectPtr<UAnimSequence> RiderMotion;
+
+    /** Locomotion on the same mesh as the Mass provider, driven by unscaled speed in centimetres per second. */
+    UPROPERTY(EditDefaultsOnly, Category = "Riding")
+    TSoftObjectPtr<UBlendSpace> Locomotion;
+
+    /** Size of a trained adult relative to the base mesh. Raises the seat, body dimensions and stride together. */
+    UPROPERTY(EditDefaultsOnly, Category = "Riding", meta = (ClampMin = "0.01"))
+    float Scale = 1.f;
+
+    /** Coat slot on a trained animal. Zero keeps the supplied materials. */
+    UPROPERTY(EditDefaultsOnly, Category = "Riding")
+    uint8 Coat = 0;
+
+    /** Radius in centimetres around the last stop. Higher values let the animal graze farther afield. */
+    UPROPERTY(EditDefaultsOnly, Category = "Riding", meta = (ClampMin = "1", Units = "cm"))
+    float RoamRadius = 0.f;
+
+    /** Maximum call distance in centimetres. Keep it within the active navigation radius. */
+    UPROPERTY(EditDefaultsOnly, Category = "Riding", meta = (ClampMin = "1", Units = "cm"))
+    float CallDistance = 0.f;
+
+    bool IsRideable() const {
+        return Action && !SeatBone.IsNone() && Seat.IsValid() && Seat.GetScale3D().Equals(FVector::OneVector)
+            && !RiderMotion.IsNull() && !Locomotion.IsNull() && FMath::IsFinite(Scale) && Scale > 0.f
+            && FMath::IsFinite(RoamRadius) && RoamRadius > 0.f && FMath::IsFinite(CallDistance) && CallDistance > 0.f;
+    }
+};
+
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicNpcBody {
+    GENERATED_BODY()
+
+    /** Bind rig for the single mesh or modular outfit. A single mesh must match the animation provider. */
+    UPROPERTY(EditDefaultsOnly, Category = "Body")
+    TObjectPtr<USkeletalMesh> Rig;
+
+    /** Adult size relative to the supplied rig. Larger bodies have longer strides, reach and collision bounds. */
+    UPROPERTY(EditDefaultsOnly, Category = "Body", meta = (ClampMin = "0.01"))
+    float Scale = 1.f;
+
+    /** Horizontal collision radius in centimetres at rig scale. Wider bodies need more room on paths and in pens. */
+    UPROPERTY(EditDefaultsOnly, Category = "Body", meta = (ClampMin = "1", Units = "cm"))
+    float Radius = 0.f;
+
+    /** Vertical half extent at rig scale in centimetres, at least the radius. Used by navigation and hit queries. */
+    UPROPERTY(EditDefaultsOnly, Category = "Body", meta = (ClampMin = "1", Units = "cm"))
+    float HalfHeight = 0.f;
+
+    /** Rig offset from the ground anchor in centimetres at rig scale. Positive Z lifts a hovering body. */
+    UPROPERTY(EditDefaultsOnly, Category = "Body", meta = (Units = "cm"))
+    FVector Offset = FVector::ZeroVector;
+
+    /** Distance in centimetres at which this kind can notice another NPC. Higher values allow earlier reactions. */
+    UPROPERTY(EditDefaultsOnly, Category = "Perception", meta = (ClampMin = "0", Units = "cm"))
+    float Sight = 0.f;
+
+    /** Distance in centimetres before contact is lost. Must be at least Sight. */
+    UPROPERTY(EditDefaultsOnly, Category = "Perception", meta = (ClampMin = "0", Units = "cm"))
+    float LoseSight = 0.f;
+
+    /** Damage category read by combat scaling and codex discovery. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (Categories = "AI.Kind"))
+    FGameplayTag Category;
+
+    /** Base threat tier before encounter and world scaling. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (Categories = "AI.Tier"))
+    FGameplayTag Tier;
+
+    /** Codex page that receives progress when this kind is discovered or defeated. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (Categories = "Codex.Bestiary"))
+    FGameplayTag Bestiary;
+
+    /** Base and derived effects in application order for every combat lease of this kind. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat")
+    TArray<TSubclassOf<UGameplayEffect>> Effects;
+
+    /** Optional affix selection pool. Empty uses the shared default. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat")
+    TObjectPtr<UMonsterAffixPool> Affixes;
+
+    /** Fraction of base health added for each extra party member. Zero disables this scaling. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (ClampMin = "0"))
+    float PartyHealth = 0.f;
+
+    /** Fraction of base damage added for each extra party member. Zero disables this scaling. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (ClampMin = "0"))
+    float PartyDamage = 0.f;
+
+    /** Granted combat ability. Empty for noncombatants. An equipped attack supplies its own reach and timing. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat")
+    TSubclassOf<UMythicGameplayAbility> Attack;
+
+    /** Natural attack distance in centimetres at rig scale. Zero uses equipped attacks. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (ClampMin = "0", Units = "cm"))
+    float Reach = 0.f;
+
+    /** First contact time in seconds from the start of the natural attack. Must lie inside its clip. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (ClampMin = "0", Units = "s"))
+    float Windup = 0.f;
+
+    /** Natural attack clip. Its length sets the minimum time before the next attack. */
+    UPROPERTY(EditDefaultsOnly, Category = "Combat")
+    TObjectPtr<UAnimSequence> Strike;
+
+    /** Death clip from the same rig. Modular outfits use their fitted death response instead. */
+    UPROPERTY(EditDefaultsOnly, Category = "Death")
+    TObjectPtr<UAnimSequence> Death;
+
+    /** Corpse that receives the final pose and possessions after death. */
+    UPROPERTY(EditDefaultsOnly, Category = "Death")
+    TSubclassOf<AMythicCorpse> Corpse;
+
+    /** Experience before combat scaling. Zero gives no base award. */
+    UPROPERTY(EditDefaultsOnly, Category = "Death", meta = (ClampMin = "0"))
+    float Reward = 0.f;
+
+    /** Party credit radius in centimetres. Zero disables shared credit. */
+    UPROPERTY(EditDefaultsOnly, Category = "Death", meta = (ClampMin = "0", Units = "cm"))
+    float CreditRange = 0.f;
+
+    /** Loot roll for a kill, separate from the materials available through harvesting. */
+    UPROPERTY(EditDefaultsOnly, Category = "Death")
+    FLootTableOverride Loot;
+
+    void SetDimensions(FMythicPlacementParams& Params) const;
+    float StrikeDuration() const;
+    bool IsValid(bool bModular) const;
+};
 
 UCLASS(BlueprintType, Const)
 class MYTHIC_API UMythicNpcKindDefinition : public UPrimaryDataAsset {
@@ -23,6 +182,10 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Husbandry", meta = (ShowOnlyInnerProperties))
     FMythicHusbandryProfile Husbandry;
 
+    /** Riding applies to trained members of this kind. Wild members keep their normal behaviour and appearance. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Riding", meta = (ShowOnlyInnerProperties))
+    FMythicRideProfile Riding;
+
     /** Conversation action for this kind. Leave empty for NPCs that cannot talk. Combat suspends conversation. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
     TObjectPtr<UMythicContextActionDefinition> TalkAction;
@@ -30,6 +193,13 @@ public:
     /** Allowed starting combat levels for this kind across all regions and world tiers. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Combat")
     FMythicNpcLevelBand Levels;
+
+    /** Physical dimensions, perception, combat and rewards shared by all individuals of this kind. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Body", meta = (ShowOnlyInnerProperties))
+    FMythicNpcBody Body;
+
+    FTransform MeshAtFeet(float Scale) const;
+    FMythicNpcCombatSpec MakeCombatSpec(const FMythicNPCData& Data, bool bUnarmed) const;
 
     /** Movement and visible variation for a single-mesh body. The role kind uses the modular appearance catalog. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Presentation")

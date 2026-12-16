@@ -162,6 +162,8 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
         Inputs.EntityId = Id;
         Inputs.NameSeed = 19;
         Inputs.Faction = Resident.Faction;
+        Inputs.RoleTag = Resident.RoleTag;
+        Inputs.KindTag = MythicPedFactory::GetKinds().RoleKind->Profile.SpeciesTag;
         Identity.Cell = Resident.WorkCell;
         Identity.bHasSpawnOverride = true;
         auto& Schedule = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity);
@@ -580,6 +582,49 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
     TestTrue(TEXT("Combat closes the final life even while the source is unloaded"),
         !Registry->Owns(Id) && Records->IsPermaDead(Id) && State && State->Alive.IsEmpty() && State->bPermaDead && State->SpawnsEver == 1);
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAmbientKindsTest, "Mythic.LivingWorld.Mass.Presentation.AmbientKinds",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicAmbientKindsTest::RunTest(const FString&) {
+    FResidentViewWorld Fixture;
+    auto* World = Fixture.Start();
+    if (!World) return false;
+    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    TArray<FMythicCreaturePedData> Population;
+    TArray<MythicPedFactory::FAgentSite> Sites;
+    for (const auto& Entry : Living->GetCreatureSpeciesRows()) {
+        const auto& Row = *Entry.Value;
+        FMythicPedSpawnRequest Request;
+        Request.Purpose = EMythicPedPurpose::Ecology;
+        Request.Species = Row.SpeciesTag;
+        Request.Location = FVector(500. * Entry.Key, 0., 0.);
+        Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Request.Location);
+        if (Row.Habitat == EMythicCreatureHabitat::Domestic) Request.LivestockRadius = UMythicPopulationSettings::Get().PenRadius;
+        if (!TestTrue(Row.SpeciesTag.ToString(), MythicPedFactory::PrepareSpawn(*Living, Request, Population.AddDefaulted_GetRef()))) return false;
+        Sites.Add({{}, Request.Location});
+    }
+    const auto Entities = MythicPedFactory::CreateCreatureEntities(Manager, Population);
+    if (!TestTrue(TEXT("Every ecology profile produced a record"), !Entities.IsEmpty() && Entities.Num() == Sites.Num())) return false;
+    for (int32 i = 0; i < Sites.Num(); ++i) Sites[i].Entity = Entities[i];
+    MythicPedFactory::ActivateAgents(Manager, *Living, Sites);
+    for (int32 i = 0; i < Entities.Num(); ++i) {
+        const auto Entity = Entities[i];
+        const auto* View = Views->Find(Entity);
+        const auto& Record = Population[i];
+        TestTrue(Record.Identity.GetKindTag().ToString() + TEXT(" publishes its appearance before any fight"),
+            View && View->Frame.Instance.IsValid() && View->Frame.KindIndex == Record.Creature.SpeciesId
+            && !View->Frame.PublicIdentity.IsNone() && !View->Frame.Motion.bHasSlot
+            && !Living->FindHusk(Entity) && !Living->FindEmbodiedActor(Entity));
+    }
+    MythicPedFactory::ReleaseAgents(Manager, Entities);
+    for (const auto Entity : Entities) {
+        TestTrue(TEXT("Leaving the active area withdraws the frame and keeps the record"), !Views->Find(Entity) && Manager.IsEntityActive(Entity));
+    }
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPenRestoreTest, "Mythic.LivingWorld.Husbandry.GateAndHerd",

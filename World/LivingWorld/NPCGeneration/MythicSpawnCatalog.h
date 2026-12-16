@@ -90,15 +90,16 @@ struct FSpawnCatalog {
     TArray<FString> Errors;
     FMythicKindRelations KindRelations;
     UClass* LoadRoleBody() const;
-    const TSoftObjectPtr<UAnimSequenceTransformProviderData>* FindProvider(uint8 Kind) const {
+    const TSoftObjectPtr<UAnimSequenceTransformProviderData>* FindProvider(uint8 Kind, uint8 Coat = 0) const {
         const auto* Row = Presentation.FindRef(Kind);
-        return Row && !Row->Provider.IsNull() ? &Row->Provider : nullptr;
+        if (!Row) return nullptr;
+        const auto* Variant = Row->Variation.FindCoat(Coat);
+        if (Variant && !Variant->Shape.IsNull()) return &Variant->Shape;
+        return Row->Provider.IsNull() ? nullptr : &Row->Provider;
     }
 
     int32 RelationRules = 0;
     int32 SpeciesRows = 0;
-    int32 PresentationRows = 0;
-    int32 Embodied = 0;
     int32 Providers = 0;
     int32 References = 0;
     FString Report() const;

@@ -38,6 +38,7 @@
 #include "World/Death/MythicCorpse.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
@@ -151,10 +152,10 @@ void FMythicHordeProbe::StopRecording() {
 
 bool FMythicHordeProbe::Place(UWorld& World, UMythicLivingWorldSubsystem& Living,
                              TConstArrayView<APlayerController*> Players, TArray<FVector>& Sites) {
-    const auto* Class = Living.FindCreatureEmbodimentClass(Kind);
-    if (!Class) return false;
+    const auto* Profile = Living.FindKind(Kind);
+    if (!Profile) return false;
     FMythicPlacementParams Shape;
-    MythicPlacement::SetCapsuleDimensions(Class, Shape);
+    Profile->Body.SetDimensions(Shape);
     const auto& Rules = UMythicIdentitySettings::Get();
     const double Spacing = Shape.CapsuleRadius * 2. + Rules.GroundClearance;
     const double Height = Shape.CapsuleHalfHeight + Rules.GroundClearance;

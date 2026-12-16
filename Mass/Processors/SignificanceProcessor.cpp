@@ -189,13 +189,6 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
         TSet<FVector> LocalLivestockAnchors;
         TSet<FVector> RequestedLivestockAnchors;
         const UMythicPersistentNPCRegistry *CreatureRegistry = LWS->GetPersistentNPCRegistry();
-        TStaticBitArray<256> SpeciesHasBodyClass;
-        for (const auto &Pair : LWS->GetCreatureEmbodimentClasses()) {
-            if (Pair.Value) {
-                SpeciesHasBodyClass[Pair.Key] = true;
-            }
-        }
-
         HydratedCountQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
             const bool bCreatureChunk = ChunkContext.DoesArchetypeHaveTag<FMythicCreatureTag>();
             const int32 NumEntities = ChunkContext.GetNumEntities();
@@ -210,7 +203,6 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 const bool bLivestock = bCreatureChunk && Creatures.IsValidIndex(i) && Creatures[i].IsDomestic();
                 const bool bLocalLivestock = bLivestock && Identity.bHasSpawnOverride && CreatureRegistry
                     && CreatureRegistry->ContainsEntityIdentity(Identity.GetEntityId())
-                    && SpeciesHasBodyClass[Creatures[i].SpeciesId]
                     && IsInPreparationRange(Identity.SpawnOverridePos, Observers, 0.0f);
                 const FVector Home = Identity.bHasSpawnOverride ? Identity.SpawnOverridePos : Grid->CellToWorld(Identity.Cell);
                 int32 Viewer;
@@ -236,7 +228,6 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
         auto CountDomesticLivestock = [&](const FMythicIdentityFragment &Identity, const FMythicCreatureFragment &Creature) {
             if (Creature.IsDomestic() && Identity.bHasSpawnOverride && CreatureRegistry
                 && CreatureRegistry->ContainsEntityIdentity(Identity.GetEntityId())
-                && SpeciesHasBodyClass[Creature.SpeciesId]
                 && IsInPreparationRange(Identity.SpawnOverridePos, Observers, 0.0f)) {
                 ++LocalLivestockDemand;
                 LocalLivestockAnchors.Add(Identity.SpawnOverridePos);
@@ -296,7 +287,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
             int32 Viewer;
             const double Distance = Observers.NearestSquared(Location, RetentionMargin, &Viewer);
             const bool bSpatialDemand = bProximityAdmission && Viewer != INDEX_NONE;
-            const bool bHasBodyClass = !bChunkIsCreature || (Creature && SpeciesHasBodyClass[Creature->SpeciesId]);
+            const bool bHasBodyClass = !bChunkIsCreature || Creature;
             Sig.BodyPromotionBlocker = EMythicBodyAdmissionBlocker::None;
             if (!bHasBodyClass && !BodySnap) {
                 Sig.BodyPromotionBlocker = EMythicBodyAdmissionBlocker::NoBodyClass;
@@ -377,7 +368,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
                 const bool bChunkIsCreature = ChunkContext.DoesArchetypeHaveTag<FMythicCreatureTag>();
                 const bool bDebugPed = ChunkContext.DoesArchetypeHaveTag<FMythicDebugPedTag>();
-                const bool bAgentOnly = ChunkContext.DoesArchetypeHaveTag<FMythicEncounterEntityTag>()
+                const bool bAgentOnly = bChunkIsCreature || ChunkContext.DoesArchetypeHaveTag<FMythicEncounterEntityTag>()
                     || !ChunkContext.GetFragmentView<FMythicPlacementFragment>().IsEmpty();
                 const bool bBodyRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>();
                 const bool bDespawnRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();
@@ -408,7 +399,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
                 const bool bChunkIsCreature = ChunkContext.DoesArchetypeHaveTag<FMythicCreatureTag>();
                 const bool bDebugPed = ChunkContext.DoesArchetypeHaveTag<FMythicDebugPedTag>();
-                const bool bAgentOnly = ChunkContext.DoesArchetypeHaveTag<FMythicEncounterEntityTag>()
+                const bool bAgentOnly = bChunkIsCreature || ChunkContext.DoesArchetypeHaveTag<FMythicEncounterEntityTag>()
                     || !ChunkContext.GetFragmentView<FMythicPlacementFragment>().IsEmpty();
                 const bool bBodyRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>();
                 const bool bDespawnRequested = ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>();

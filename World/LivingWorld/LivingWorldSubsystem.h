@@ -128,7 +128,7 @@ public:
     void UnregisterEmbodiedActor(FMassEntityHandle Entity);
     AMythicNPCCharacter *FindEmbodiedActor(FMassEntityHandle Entity) const;
     const TMap<FMassEntityHandle, TWeakObjectPtr<AMythicNPCCharacter>> &GetEmbodiedActors() const { return EmbodiedActors; }
-    const TMap<uint8, TObjectPtr<UClass>> &GetCreatureEmbodimentClasses() const { return CreatureEmbodimentClasses; }
+    const UMythicNpcKindDefinition* GetRoleKind() const { return Kinds->RoleKind; }
     const TMap<uint8, const FMythicCreatureSpeciesRow *> &GetCreatureSpeciesRows() const { return Kinds->Species; }
     UClass* GetRoleBodyClass() const { return RoleBodyClass.Get(); }
     const UMythicNpcKindDefinition* FindKind(FGameplayTag Kind) const { return Kinds->ByTag.FindRef(Kind); }
@@ -138,7 +138,7 @@ public:
     const FMythicCreaturePresentationRow *FindCreaturePresentation(uint8 SpeciesId) const;
     const FMythicKindRelations &GetKindRelations() const { return Kinds->KindRelations; }
     FMythicNpcEcologyState ReadCreatureEcology(const AMythicCreatureCharacter &Actor) const;
-    bool RecordCreaturePredation(AMythicCreatureCharacter &Predator, const FMythicEntityId &Expected);
+    bool RecordPredation(AMythicNpcHusk& Predator, const FMythicEntityId& Expected, FGameplayTag Prey);
     bool ReadNpcNeeds(FMassEntityHandle Entity, const FMythicEntityId &Expected, float &Hunger, float &Thirst) const;
     bool ReadNpcNeeds(const FMassEntityView &View, const FMythicEntityId &Expected, double Now, float &Hunger, float &Thirst) const;
     void RecordEncounterDamage(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Defender,
@@ -146,8 +146,6 @@ public:
     float ReadRecentEncounterStrain(const AActor &Actor, const UAbilitySystemComponent *ASC = nullptr) const;
     TConstArrayView<const FMythicCreatureSpeciesRow *> FindWildCreatureSpecies(EMythicBiome Biome) const;
     TConstArrayView<const FMythicCreatureSpeciesRow *> GetDomesticCreatureSpecies() const { return Kinds->Domestic; }
-    UClass *FindCreatureEmbodimentClass(uint8 SpeciesId) const;
-    UClass *FindCreatureEmbodimentClass(FGameplayTag SpeciesTag) const;
     uint16 AllocateCreaturePackId();
 
 
@@ -303,7 +301,6 @@ private:
 
     void WarmEmbodimentPools();
     bool LoadSpawnCatalog();
-    void LoadCreatureEmbodiments();
     bool RetireNpcPossessions(const FMythicEntityId &Id, UMythicInventoryComponent &Source);
 
     void OnSimCommitted(bool bSimulated, uint64 Run);
@@ -347,8 +344,8 @@ private:
     bool CompleteConditionTransfer(FMassEntityHandle Entity, const FMythicEntityId &Id);
     void WarmHusks(int32 Count);
     void ResetHusks();
-    AMythicNpcHusk *SpawnHusk(AMythicNPCCharacter &Profile, bool bUnarmed);
-    AMythicNpcHusk *TakeHusk(AMythicNPCCharacter &Profile, bool bUnarmed);
+    AMythicNpcHusk *SpawnHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed);
+    AMythicNpcHusk *TakeHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed);
     AMythicNpcHusk *AdmitHusk(FMassEntityHandle Entity, const FHuskRequest &Request, bool bDeadline = false);
     void UnchargeHusk(FMassViewerHandle Viewer);
     bool MakeHuskRoom(const FHuskRequest &Request, bool bTransfer = false);
@@ -384,9 +381,6 @@ private:
     TMap<TObjectPtr<UClass>, FEmbodimentPool> EmbodimentPool;
     int32 PooledCreatures = 0;
     void ParkEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter &Actor);
-
-    UPROPERTY(Transient)
-    TMap<uint8, TObjectPtr<UClass>> CreatureEmbodimentClasses;
 
     UPROPERTY(Transient)
     TObjectPtr<UClass> RoleBodyClass;

@@ -1,6 +1,8 @@
 
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "Engine/World.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -9,6 +11,17 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
+
+#if WITH_EDITOR
+#include "Engine/SkeletalMesh.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Misc/DataValidation.h"
+#include "Settings/MythicIdentitySettings.h"
+#endif
+
+FTransform FMythicAuthoredSpawnAnchor::Feet(const FTransform& Parent) const {
+    return FTransform(FRotator(0., Parent.Rotator().Yaw + Facing, 0.), Parent.TransformPosition(LocalFootLocation));
+}
 
 AMythicSettlement::AMythicSettlement() {
     PrimaryActorTick.bCanEverTick = false;
@@ -45,9 +58,78 @@ AMythicSettlement::AMythicSettlement() {
 void AMythicSettlement::OnConstruction(const FTransform &Transform) {
     Super::OnConstruction(Transform);
     RebuildSpawnCellPreview();
+#if WITH_EDITOR
+    PreviewMounts();
+#endif
 }
 
 #if WITH_EDITOR
+void AMythicSettlement::PostDuplicate(EDuplicateMode::Type Mode) {
+    Super::PostDuplicate(Mode);
+    if (Mode == EDuplicateMode::Normal) {
+        for (auto& Anchor : AuthoredSpawnAnchors) Anchor.PlacementId.Invalidate();
+    }
+}
+
+void AMythicSettlement::PostEditImport() {
+    Super::PostEditImport();
+    for (auto& Anchor : AuthoredSpawnAnchors) Anchor.PlacementId.Invalidate();
+    PreviewMounts();
+}
+
+void AMythicSettlement::PreviewMounts() {
+    auto* World = GetWorld();
+    if (!World || World->IsGameWorld() || IsTemplate()) return;
+    for (const auto& Preview : MountPreviews) {
+        if (Preview.IsValid()) Preview->DestroyComponent();
+    }
+    MountPreviews.Reset();
+    TSet<FGuid> Seen;
+    const auto Parent = GetActorTransform();
+    for (auto& Anchor : AuthoredSpawnAnchors) {
+        if (Anchor.Purpose != EMythicSpawnPointPurpose::Mount) continue;
+        if (!Anchor.PlacementId.IsValid() || Seen.Contains(Anchor.PlacementId)) Anchor.PlacementId = FGuid::NewGuid();
+        Seen.Add(Anchor.PlacementId);
+        const auto* Kind = Anchor.MountKind.Get();
+        if (!Kind || !Kind->Body.Rig || !Kind->Riding.IsRideable()) continue;
+
+        auto Pose = Anchor.Feet(Parent);
+        const FVector Extent = FVector::UpVector * UMythicIdentitySettings::Get().NavProjectionExtent.Z;
+        FHitResult Hit;
+        if (World->LineTraceSingleByObjectType(Hit, Pose.GetLocation() + Extent, Pose.GetLocation() - Extent,
+                FCollisionObjectQueryParams(ECC_WorldStatic), FCollisionQueryParams(SCENE_QUERY_STAT(MythicMountPreview), false, this))) {
+            Anchor.LocalFootLocation = Parent.InverseTransformPosition(Hit.ImpactPoint);
+            Pose.SetLocation(Hit.ImpactPoint);
+        }
+        Pose = Kind->MeshAtFeet(Kind->Riding.Scale) * Pose;
+        auto* Mesh = NewObject<USkeletalMeshComponent>(this, NAME_None, RF_Transient | RF_TextExportTransient);
+        Mesh->bIsEditorOnly = true;
+        Mesh->SetIsVisualizationComponent(true);
+        Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Mesh->SetSkinnedAssetAndUpdate(Kind->Body.Rig);
+        Kind->Presentation.Variation.ApplyCoat(*Mesh, Kind->Riding.Coat);
+        Mesh->SetupAttachment(RootComponent);
+        Mesh->SetRelativeTransform(Pose.GetRelativeTransform(Parent));
+        Mesh->RegisterComponent();
+        MountPreviews.Add(Mesh);
+    }
+}
+
+EDataValidationResult AMythicSettlement::IsDataValid(FDataValidationContext& Context) const {
+    auto Result = Super::IsDataValid(Context);
+    TSet<FGuid> Seen;
+    for (const auto& Anchor : AuthoredSpawnAnchors) {
+        if (Anchor.Purpose != EMythicSpawnPointPurpose::Mount) continue;
+        if (!Anchor.MountKind || !Anchor.MountKind->Riding.IsRideable() || !Anchor.PlacementId.IsValid()
+            || Seen.Contains(Anchor.PlacementId) || !Anchor.Feet(GetActorTransform()).IsValid()) {
+            Context.AddError(NSLOCTEXT("Settlement", "InvalidMount", "Each mount needs a rideable kind, a valid position and a unique placement ID."));
+            Result = EDataValidationResult::Invalid;
+        }
+        Seen.Add(Anchor.PlacementId);
+    }
+    return Result;
+}
+
 void AMythicSettlement::PostEditChangeProperty(FPropertyChangedEvent &PropertyChangedEvent) {
     Super::PostEditChangeProperty(PropertyChangedEvent);
     RebuildSpawnCellPreview();
@@ -147,10 +229,31 @@ void AMythicSettlement::BeginPlay() {
         }
 
         LWS->RegisterSettlement(this);
+        if (HasAuthority() && AuthoredSpawnAnchors.ContainsByPredicate([](const auto& Anchor) {
+                return Anchor.Purpose == EMythicSpawnPointPurpose::Mount;
+            })) {
+            LWS->OnPopulationReady.AddUObject(this, &ThisClass::BindMounts);
+            if (LWS->IsSystemActive()) BindMounts();
+        }
     }
     else {
         UE_LOG(LogMythSettlement, Warning, TEXT("Settlement '%s' could not find Living World Subsystem."),
                *SettlementName.ToString());
+    }
+}
+
+void AMythicSettlement::EndPlay(EEndPlayReason::Type Reason) {
+    if (auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->OnPopulationReady.RemoveAll(this);
+    Super::EndPlay(Reason);
+}
+
+void AMythicSettlement::BindMounts() {
+    auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Population = Living ? Living->GetDomesticPopulation() : nullptr;
+    if (!Population) return;
+    for (const auto& Anchor : AuthoredSpawnAnchors) {
+        if (Anchor.Purpose != EMythicSpawnPointPurpose::Mount || !Anchor.PlacementId.IsValid() || !Anchor.MountKind) continue;
+        Population->PlaceMount(Anchor.PlacementId, Anchor.MountKind->Profile.SpeciesTag, Anchor.Feet(GetActorTransform()));
     }
 }
 
@@ -189,6 +292,7 @@ EMythicSpawnPointPurpose AMythicSettlement::DerivePurpose(const FMythicCellCoord
 void AMythicSettlement::BuildSpawnAnchors(const UMythicTerritoryGrid& Grid) {
     SettlementData.SpawnPoints.Reset(AuthoredSpawnAnchors.Num());
     for (const FMythicAuthoredSpawnAnchor& Anchor : AuthoredSpawnAnchors) {
+        if (Anchor.Purpose == EMythicSpawnPointPurpose::Mount) continue;
         const FVector WorldLocation = GetActorTransform().TransformPosition(Anchor.LocalFootLocation);
         if (WorldLocation.ContainsNaN()) {
             continue;

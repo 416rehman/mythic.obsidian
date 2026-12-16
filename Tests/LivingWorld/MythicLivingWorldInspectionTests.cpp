@@ -26,10 +26,10 @@ bool FMythicLivingWorldInspectionTest::RunTest(const FString& Parameters) {
     TestFalse(TEXT("a different species is excluded"), Filter.MatchesProfile(NAME_None, 1, {}));
     Filter.Faction.Index = 3;
     Filter.CycleBody();
-    const FString SpeciesFilterText = Filter.DescribeEntityFilters(TEXT("Deer"), TEXT("Alder Watch"));
+    const FString SpeciesFilterText = Filter.DescribeEntityFilters(TEXT("Goat"), TEXT("Alder Watch"));
     TestTrue(TEXT("the visible filter strip identifies every part of a combined query"),
         SpeciesFilterText.Contains(TEXT("creatures")) && SpeciesFilterText.Contains(TEXT("T1")) && SpeciesFilterText.Contains(TEXT("active body"))
-        && SpeciesFilterText.Contains(Filter.GetRangeLabel()) && SpeciesFilterText.Contains(TEXT("species Deer")) && SpeciesFilterText.Contains(TEXT("Alder Watch (#3)")));
+        && SpeciesFilterText.Contains(Filter.GetRangeLabel()) && SpeciesFilterText.Contains(TEXT("species Goat")) && SpeciesFilterText.Contains(TEXT("Alder Watch (#3)")));
     Filter.Species = INDEX_NONE;
     Filter.Role = FName(TEXT("NPC.Role.Guard"));
     TestTrue(TEXT("an unknown display label falls back to the role and faction ID"),
@@ -229,7 +229,7 @@ bool FMythicReticleMarkerTest::RunTest(const FString&) {
         Markers[Index].Entity.Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid(1, 1, 1, Serial));
         return Index;
     };
-    const int32 Stag = AddEntity(CellCenter, 1);
+    const int32 Goat = AddEntity(CellCenter, 1);
     const int32 Wolf = AddEntity(CellCenter, 2);
     AddEntity(CellCenter, 1);
     AddEntity(CellCenter + FVector(0, 2, 0), 3);
@@ -238,7 +238,7 @@ bool FMythicReticleMarkerTest::RunTest(const FString&) {
     TestEqual(TEXT("overlapping wildlife yields both distinct identities and excludes adjacent markers"), Matches.Num(), 2);
     if (Matches.Num() == 2) {
         TestTrue(TEXT("the initially selected wolf stays selected"), Matches[0].Id == Markers[Wolf].Entity.Id);
-        TestTrue(TEXT("the second browse result is the stag at that location"), Matches[1].Id == Markers[Stag].Entity.Id);
+        TestTrue(TEXT("the second browse result is the goat at that location"), Matches[1].Id == Markers[Goat].Entity.Id);
     }
     for (uint32 Serial = 4; Serial < 70; ++Serial) AddEntity(CellCenter, Serial);
     MythicLivingWorldInspection::FindOverlappingEntities(Markers[Wolf], Markers, Matches);

@@ -153,21 +153,21 @@ bool FMythicKindRelationsTest::RunTest(const FString &) {
     };
     const auto Wolf = Key(TEXT("Npc.Kind.Wolf"));
     const auto Bear = Key(TEXT("Npc.Kind.Bear"));
-    const auto Deer = Key(TEXT("Npc.Kind.Deer"));
-    const auto Rabbit = Key(TEXT("Npc.Kind.Rabbit"));
+    const auto Goat = Key(TEXT("Npc.Kind.Goat.Plains"));
+    const auto Sheep = Key(TEXT("Npc.Kind.Sheep"));
     const auto Cow = Key(TEXT("Npc.Kind.Cow"));
-    const auto Fox = Key(TEXT("Npc.Kind.Fox"));
+    const auto Cat = Key(TEXT("Npc.Kind.Cat"));
     const auto Chicken = Key(TEXT("Npc.Kind.Chicken"));
     const auto Plains = Key(TEXT("Npc.Kind.Boar.Plains"));
     const auto Wetland = Key(TEXT("Npc.Kind.Boar.Wetland"));
-    TestTrue(TEXT("Wolves hunt rabbits and deer flee wolves"), Matrix.Get(Wolf, Rabbit).Predation > 0.f
-        && Matrix.Get(Wolf, Deer).Predation > .8f && Matrix.Get(Deer, Wolf).Threat > .8f && !Matrix.Hunts(Deer));
+    TestTrue(TEXT("Wolves hunt sheep and wild goats flee wolves"), Matrix.Get(Wolf, Sheep).Predation > 0.f
+        && Matrix.Get(Wolf, Goat).Predation > .8f && Matrix.Get(Goat, Wolf).Threat > .8f && !Matrix.Hunts(Goat));
     TestTrue(TEXT("Wolves and bears compete with unequal risk"), Matrix.Get(Wolf, Bear).Competition > 0.f
         && Matrix.Get(Bear, Wolf).Competition > 0.f && Matrix.Get(Wolf, Bear).Threat > Matrix.Get(Bear, Wolf).Threat);
     TestTrue(TEXT("Predation includes livestock"), Matrix.Get(Wolf, Cow).Predation > 0.f && !Matrix.Hunts(Cow)
-        && Matrix.Get(Fox, Chicken).Predation > 0.f && Matrix.Get(Chicken, Fox).Threat > .8f);
+        && Matrix.Get(Cat, Chicken).Predation > 0.f && Matrix.Get(Chicken, Cat).Threat > .8f);
     TestTrue(TEXT("Exact player relations win over the general rule without reversing the pair"),
-        Matrix.Get(Deer, Human).Threat > 0.f && Cow.IsValid() && Matrix.Get(Cow, Human).Threat == 0.f
+        Matrix.Get(Goat, Human).Threat > 0.f && Cow.IsValid() && Matrix.Get(Cow, Human).Threat == 0.f
         && Matrix.Get(Wolf, Human).Competition > 0.f && Matrix.Get(Human, Wolf).Competition == 0.f);
     TestTrue(TEXT("Parent selectors cover both native boar habitats"), Matrix.Get(Wolf, Plains).Predation > 0.f
         && Matrix.Get(Wolf, Plains).Predation == Matrix.Get(Wolf, Wetland).Predation);
@@ -177,20 +177,20 @@ bool FMythicKindRelationsTest::RunTest(const FString &) {
     FMythicNpcCellPressure Pressure;
     const FMythicCellCoord Cell;
     Pressure.Add(Cell, Wolf, Matrix);
-    Pressure.Add(Cell, Deer, Matrix);
-    Pressure.Add(Cell, Deer, Matrix);
+    Pressure.Add(Cell, Goat, Matrix);
+    Pressure.Add(Cell, Goat, Matrix);
     Pressure.Add(Cell, Bear, Matrix);
     TestEqual(TEXT("One entry per occupied kind"), Pressure.Num(), 3);
-    const auto *Herd = Pressure.Find(Cell, Deer);
+    const auto *Herd = Pressure.Find(Cell, Goat);
     const auto *Pack = Pressure.Find(Cell, Wolf);
     if (!TestTrue(TEXT("Rival kinds are indexed"), Herd && Pack)) return false;
-    TestEqual(TEXT("Herd sees the greatest threat"), Herd->Threat, FMath::Max(Matrix.Get(Deer, Wolf).Threat, Matrix.Get(Deer, Bear).Threat));
+    TestEqual(TEXT("Herd sees the greatest threat"), Herd->Threat, FMath::Max(Matrix.Get(Goat, Wolf).Threat, Matrix.Get(Goat, Bear).Threat));
     TestEqual(TEXT("Pack sees competition from the bear"), Pack->Competition, Matrix.Get(Wolf, Bear).Competition);
     Pressure.Reset();
     Pressure.Add(Cell, Wolf, Matrix);
     const auto *Alone = Pressure.Find(Cell, Wolf);
     TestTrue(TEXT("A vacated cell cannot leak pressure into the next pass"),
-        !Pressure.Find(Cell, Deer) && Alone && Alone->Competition == 0.f);
+        !Pressure.Find(Cell, Goat) && Alone && Alone->Competition == 0.f);
 
     FMythicKindRelations Check;
     TArray<FString> Errors;

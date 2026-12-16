@@ -1,7 +1,5 @@
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 
-#include "AI/NPCs/MythicNPCCharacter.h"
-#include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
@@ -15,6 +13,7 @@
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "Algo/BinarySearch.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Roles/ArchetypeTypes.h"
@@ -197,21 +196,25 @@ bool CommitOrigin(UMythicLivingWorldSubsystem& Living, FMythicIdentityFragment& 
 bool MythicPedFactory::Resolve(const UMythicLivingWorldSubsystem& Living, const FMythicPedSpawnRequest& Request,
     FMythicCreaturePedData& Out) {
     Out = {};
-    if (Request.Count != 1 || Request.AuthoredGuid.IsValid() || Request.NamedType.IsValid() || Request.Role.IsValid() || Request.Faction.IsValid()
+    const bool bMount = Request.Purpose == EMythicPedPurpose::Mount;
+    if (Request.Count != 1 || (!bMount && Request.AuthoredGuid.IsValid()) || Request.NamedType.IsValid() || Request.Role.IsValid() || Request.Faction.IsValid()
         || Request.SourceFaction.IsValid() || !Request.Species.IsValid()
-        || (Request.Purpose != EMythicPedPurpose::Ambient && Request.Purpose != EMythicPedPurpose::Ecology
+        || (!bMount && Request.Purpose != EMythicPedPurpose::Ambient && Request.Purpose != EMythicPedPurpose::Ecology
             && Request.Purpose != EMythicPedPurpose::Pen && Request.Purpose != EMythicPedPurpose::Encounter && Request.Purpose != EMythicPedPurpose::Dispatch)) return false;
     const auto* Grid = Living.GetTerritoryGrid();
     const auto* Kind = Living.FindCreatureSpecies(Request.Species);
     if (!Kind || !Grid || !Grid->IsValidCoord(Request.Cell)) return false;
 
-    const bool bDomestic = Kind->Habitat == EMythicCreatureHabitat::Domestic;
+    if (bMount) {
+        const auto* Definition = Living.FindKind(Request.Species);
+        if (!Definition || !Definition->Riding.IsRideable() || Definition->Riding.RoamRadius != Request.LivestockRadius) return false;
+    }
+    const bool bDomestic = bMount || Kind->Habitat == EMythicCreatureHabitat::Domestic;
     if (Request.Purpose == EMythicPedPurpose::Pen && !bDomestic) return false;
     const bool bFixed = bDomestic || Request.Purpose == EMythicPedPurpose::Ambient || Request.Purpose == EMythicPedPurpose::Dispatch;
     if (bFixed && Request.Location.ContainsNaN()) return false;
     if (!FMath::IsFinite(Request.LivestockRadius) || Request.LivestockRadius < 0.f
         || bDomestic != (Request.LivestockRadius > 0.f)) return false;
-    if (bFixed && !Living.FindCreatureEmbodimentClass(Kind->SpeciesId)) return false;
 
     Out.Identity.Cell = Request.Cell;
     Out.Identity.bHasSpawnOverride = bFixed;
@@ -222,7 +225,7 @@ bool MythicPedFactory::Resolve(const UMythicLivingWorldSubsystem& Living, const 
     Out.Creature.DenCell = Request.Cell;
     if (bDomestic) {
         Out.Creature.LivestockRadius = Request.LivestockRadius;
-        Out.Creature.bPlayerOwned = Request.Purpose == EMythicPedPurpose::Pen;
+        Out.Creature.bPlayerOwned = bMount || Request.Purpose == EMythicPedPurpose::Pen;
     } else {
         Out.Creature.BaseAggression = Out.Creature.CurrentAggression = Kind->BaseAggression;
         Out.Creature.TerritorialRadius = Kind->DefaultTerritorialRadius;
@@ -235,6 +238,15 @@ bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
     // A bad request must never consume a name serial or leave an unbound authority identity.
     auto* Registry = Living.GetPersistentNPCRegistry();
     if (!Registry || !Living.IsSystemActive() || !Resolve(Living, Request, Out)) return false;
+    if (Request.AuthoredGuid.IsValid()) {
+        const auto Id = Registry->GetOrCreateAuthoredIdentity(Request.AuthoredGuid);
+        const auto* Record = Registry->FindIdentityRecord(Id);
+        if (!Record || Record->IsPermaDead() || Record->Origin.IsSet()) return false;
+        Out.Identity = ProjectNpc(*Record, Request.Cell, Request.Species, {}, {});
+        Out.Identity.SpawnOverridePos = Request.Location;
+        Out.Identity.bHasSpawnOverride = true;
+        return CommitOrigin(Living, Out.Identity);
+    }
     const bool bEncounter = Request.Purpose == EMythicPedPurpose::Dispatch || Request.Purpose == EMythicPedPurpose::Encounter;
     const auto Source = Out.Creature.bPlayerOwned ? EMythicEntityIdentityProvenance::Domestic :
         bEncounter ? EMythicEntityIdentityProvenance::Encounter : EMythicEntityIdentityProvenance::CreatureEcology;
@@ -279,15 +291,11 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
     }
 
     const FMythicCreatureSpeciesRow *Species = nullptr;
-    const UClass *BodyClass = LivingWorld->GetRoleBodyClass();
+    const auto *Kind = Request.Species.IsValid() ? LivingWorld->FindKind(Request.Species) : LivingWorld->GetRoleKind();
+    if (!Kind) return Reject(TEXT("The requested NPC kind is unavailable."));
     if (Request.Species.IsValid()) {
         Species = LivingWorld->FindCreatureSpecies(Request.Species);
-        BodyClass = Species ? LivingWorld->FindCreatureEmbodimentClass(Species->SpeciesId) : nullptr;
-        if (!BodyClass) {
-            return Reject(FString::Printf(TEXT("No ready creature body for %s."), *Request.Species.ToString()));
-        }
-    } else if (!BodyClass) {
-        return Reject(TEXT("The role kind has no ready body."));
+        if (!Species) return Reject(TEXT("Choose an ecology kind or request a role."));
     }
 
     FRoleBatch Draw;
@@ -298,10 +306,7 @@ FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FM
             return Reject(TEXT("No eligible authored role and faction at this location."));
         }
     }
-    const auto *Body = BodyClass ? Cast<AMythicNPCCharacter>(BodyClass->GetDefaultObject(false)) : nullptr;
-    const UCapsuleComponent *Capsule = Body ? Body->GetCapsuleComponent() : nullptr;
-    const double Spacing = Capsule ? FMath::Max(MinimumDebugPedSpacing, 2.0f * Capsule->GetScaledCapsuleRadius() + DebugPedGap)
-                                   : MinimumDebugPedSpacing;
+    const double Spacing = FMath::Max(MinimumDebugPedSpacing, 2.0f * Kind->Body.Radius * Kind->Body.Scale + DebugPedGap);
     const int32 Columns = FMath::CeilToInt(FMath::Sqrt(static_cast<float>(Request.Count)));
     const int32 Rows = FMath::DivideAndRoundUp(Request.Count, Columns);
     const uint16 PackId = Species && Species->bIsPackAnimal && Request.Count > 1 ? LivingWorld->AllocateCreaturePackId() : 0;

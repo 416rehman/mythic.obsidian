@@ -1,7 +1,8 @@
 #include "AI/NPCs/MythicNpcHusk.h"
 
 #include "AI/Cognition/CognitiveBrainComponent.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/Death/MythicCorpse.h"
 #include "Components/SceneComponent.h"
 #include "GAS/Abilities/MythicGameplayAbility.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -45,7 +46,7 @@ UAbilitySystemComponent *AMythicNpcHusk::GetAbilitySystemComponent() const {
     return ASC;
 }
 
-void AMythicNpcHusk::Prepare(AMythicNPCCharacter &Defaults, bool bUnarmed) {
+void AMythicNpcHusk::Prepare(const UMythicNpcKindDefinition &Defaults, bool bUnarmed) {
     check(!Source.IsSet() && !IsNetMode(NM_Client));
     if (!Profile) {
         ASC->InitAbilityActorInfo(this, this);
@@ -74,11 +75,11 @@ void AMythicNpcHusk::Prepare(AMythicNPCCharacter &Defaults, bool bUnarmed) {
     }
     Profile = &Defaults;
     bCivilian = bUnarmed;
-    const auto &Rewards = *Defaults.LifeComponent;
-    Life->XPReward = Rewards.XPReward;
-    Life->SharedKillCreditRange = Rewards.SharedKillCreditRange;
-    Life->LootDrop = Rewards.LootDrop;
-    Life->CorpseClass = Rewards.CorpseClass;
+    const auto &Body = Defaults.Body;
+    Life->XPReward = Body.Reward;
+    Life->SharedKillCreditRange = Body.CreditRange;
+    Life->LootDrop = Body.Loot;
+    Life->CorpseClass = Body.Corpse;
     Combat.Prime(*ASC, Life->XPReward);
     Combat.PrepareAttack(*ASC, GetAttackClass());
 }
@@ -96,7 +97,7 @@ bool AMythicNpcHusk::Bind(FMassEntityHandle Entity, const FMythicIdentityFragmen
     ++Activation;
     Life->BindEntityIdentity(Data.EntityId, Entity, Condition.Life.bRevivable, bPractice);
     Life->InitializeWithAbilitySystem(ASC);
-    if (!Life->IsInitialized() || !Combat.Initialize(*ASC, *Life, *Vitals, Profile->MakeCombatSpec(Data, Kind, bCivilian))) return false;
+    if (!Life->IsInitialized() || !Combat.Initialize(*ASC, *Life, *Vitals, Profile->MakeCombatSpec(Data, bCivilian))) return false;
     if (bEquip) {
         auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
         const auto *Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
@@ -108,7 +109,7 @@ bool AMythicNpcHusk::Bind(FMassEntityHandle Entity, const FMythicIdentityFragmen
 }
 
 void AMythicNpcHusk::RefreshCombatScaling() {
-    if (Combat.bReady) Combat.Refresh(*ASC, *Life, Profile->MakeCombatSpec(Data, Kind, bCivilian));
+    if (Combat.bReady) Combat.Refresh(*ASC, *Life, Profile->MakeCombatSpec(Data, bCivilian));
 }
 
 bool AMythicNpcHusk::HasStrikeSlot(const AActor *Victim) const {
@@ -139,7 +140,7 @@ void AMythicNpcHusk::ReleaseStrike() {
 }
 
 UClass *AMythicNpcHusk::GetAttackClass() const {
-    return !bCivilian && Profile ? Profile->GetAttackAbility().Get() : nullptr;
+    return !bCivilian && Profile ? Profile->Body.Attack.Get() : nullptr;
 }
 
 bool AMythicNpcHusk::CanRelease() const {

@@ -12,7 +12,7 @@ bool FMythicDebuggerFilterIntersectionTest::RunTest(const FString&) {
     FMythicFactionId Republic, Crown;
     Republic.Index = 0;
     Crown.Index = 4;
-    constexpr int32 Stag = 0, Wolf = 9;
+    constexpr int32 Goat = 0, Wolf = 9;
     struct FSubject {
         FName Role;
         int32 Species;
@@ -26,8 +26,8 @@ bool FMythicDebuggerFilterIntersectionTest::RunTest(const FString&) {
         {Guard, INDEX_NONE, Crown, ETier::Tier1_Reactive, true, 50.0},
         {Civilian, INDEX_NONE, Republic, ETier::Tier2_Cognitive, true, 199.0},
         {Merchant, INDEX_NONE, {}, ETier::Tier3_Persistent, false, 2000.0},
-        {Guard, Stag, Republic, ETier::Tier0_Ambient, false, 25.0},
-        {NAME_None, Stag, Crown, ETier::Tier1_Reactive, true, 201.0},
+        {Guard, Goat, Republic, ETier::Tier0_Ambient, false, 25.0},
+        {NAME_None, Goat, Crown, ETier::Tier1_Reactive, true, 201.0},
         {NAME_None, Wolf, Republic, ETier::Tier2_Cognitive, true, 5001.0},
         {NAME_None, Wolf, {}, ETier::Tier3_Persistent, false, 15000.0}
     };
@@ -65,7 +65,7 @@ bool FMythicDebuggerFilterIntersectionTest::RunTest(const FString&) {
         uint8 Members;
     };
     const FProfile Profiles[] = {{NAME_None, INDEX_NONE, 0xff}, {Guard, INDEX_NONE, 0x03},
-        {Merchant, INDEX_NONE, 0x08}, {NAME_None, Stag, 0x30}, {NAME_None, Wolf, 0xc0}};
+        {Merchant, INDEX_NONE, 0x08}, {NAME_None, Goat, 0x30}, {NAME_None, Wolf, 0xc0}};
     const FMythicFactionId Factions[] = {{}, Republic, Crown};
     constexpr uint8 FactionMembers[] = {0xff, 0x55, 0x22};
     constexpr double RadiiMeters[] = {25., 50., 100., 200., 500., 1000., 2000., 5000., 10000., DBL_MAX};

@@ -187,7 +187,7 @@ private:
     TMap<FMythicEntityPresentationInstance, FMassEntityHandle> Visible;
     TMap<FMythicEntityPresentationInstance, TWeakObjectPtr<AMythicCreatureCharacter>> Bodies;
     TMap<uint16, FSkinnedMeshInstanceVisualizationDescHandle> Meshes;
-    TMap<uint8, FProviderLoad> Loads;
+    TMap<FSoftObjectPath, FProviderLoad> Loads;
     TMap<FMassEntityHandle, FSkinnedMeshInstanceVisualizationDescHandle> PendingWithdrawals;
     double NextLocalRefresh = 0.;
     int32 OverflowCandidate = 0;

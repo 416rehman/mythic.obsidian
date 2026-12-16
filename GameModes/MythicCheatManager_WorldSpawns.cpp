@@ -7,7 +7,9 @@
 #include "GameFramework/PlayerController.h"
 #include "GameplayTagsManager.h"
 #include "Misc/Parse.h"
+#include "Mass/MythicMassWildlife.h"
 #include "Mythic.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
@@ -37,10 +39,30 @@ void PrintPedSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
             UE_LOG(Myth, Display, TEXT("  faction=%s (%s)"), *Faction.FactionTag.ToString(), *Faction.DisplayName.ToString());
         });
     }
+    struct FCounts {
+        int32 Active = 0;
+        int32 Drawn = 0;
+        int32 WithAbilitySystem = 0;
+    };
+    TMap<uint8, FCounts> Counts;
+    const auto* World = LivingWorld.GetWorld();
+    const auto* Visuals = World->GetSubsystem<UMythicMassWildlifeSubsystem>();
+    if (const auto* Live = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) {
+        for (const auto& [Entity, View] : Live->GetViews()) {
+            const auto& Frame = View.Frame;
+            if (!Frame.IsCreature() || Live->HasCorpse(Frame.Instance)) continue;
+            auto& Row = Counts.FindOrAdd(Frame.KindIndex);
+            ++Row.Active;
+            Row.Drawn += Visuals && Visuals->IsDrawn(Frame.Instance);
+            Row.WithAbilitySystem += LivingWorld.FindHusk(Entity) != nullptr;
+        }
+    }
     for (int32 Id = 1; Id <= MAX_uint8; ++Id) {
         const auto *Species = LivingWorld.FindCreatureSpecies(static_cast<uint8>(Id));
-        if (Species && LivingWorld.FindCreatureEmbodimentClass(static_cast<uint8>(Id))) {
-            UE_LOG(Myth, Display, TEXT("  species=%s (%s)"), *Species->SpeciesTag.ToString(), *Species->DisplayName.ToString());
+        if (Species) {
+            const auto Row = Counts.FindRef(Species->SpeciesId);
+            UE_LOG(Myth, Display, TEXT("  species=%s (%s) active=%d drawn=%d gas=%d"), *Species->SpeciesTag.ToString(),
+                *Species->DisplayName.ToString(), Row.Active, Row.Drawn, Row.WithAbilitySystem);
         }
     }
 }

@@ -11,6 +11,11 @@ struct MYTHIC_API FMythicNPCTag : public FMassTag {
 };
 
 USTRUCT()
+struct MYTHIC_API FMythicRiddenTag : public FMassTag {
+    GENERATED_BODY()
+};
+
+USTRUCT()
 struct MYTHIC_API FMythicDeadTag : public FMassTag {
     GENERATED_BODY()
 };

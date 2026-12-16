@@ -380,7 +380,7 @@ struct MYTHIC_API FMythicEncounterUtilityTuning {
 
     /**
      * Hunger, from 0 to 1, below which an NPC whose kind hunts another kind ignores it, set by the kind relation
-     * table's Predation. Raising it means only hungrier hunters go after quarry, so wolves leave deer alone more often;
+     * table's Predation. Raising it means only hungrier hunters go after quarry, so wolves leave goats alone more often.
      * lowering it makes hunters stalk whenever quarry is near. Read by the encounter AI's hunt choice.
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))

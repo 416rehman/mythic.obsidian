@@ -115,12 +115,16 @@ bool ConfigureGait(const UAnimSequenceTransformProviderData& Provider, FMythicMa
     if (Provider.GetNumLayers() < 3 || Provider.GetBlendSpaces().IsEmpty()) return false;
     const auto* Space = Provider.GetBlendSpaces()[0].BlendSpace.Get();
     if (!Space) return false;
+    // A kind with one gait can cover both speeds by retiming the same clip.
     for (const FBlendSample& Sample : Space->GetBlendSamples()) {
-        if (Sample.Animation == Provider.GetSequences()[2].Sequence.Get()) {
-            Visual.WalkInput = Sample.SampleValue.X;
+        const float Input = Sample.SampleValue.X;
+        if (Input <= 0.f) continue;
+        if (Sample.Animation == Provider.GetSequences()[2].Sequence.Get() && (Visual.WalkInput <= 0.f || Input < Visual.WalkInput)) {
+            Visual.WalkInput = Input;
             Visual.WalkLength = Provider.GetSequencePlayLength(2) / FMath::Max(Sample.RateScale, UE_SMALL_NUMBER);
-        } else if (Sample.Animation == Provider.GetSequences()[3].Sequence.Get()) {
-            Visual.RunInput = Sample.SampleValue.X;
+        }
+        if (Sample.Animation == Provider.GetSequences()[3].Sequence.Get() && Input > Visual.RunInput) {
+            Visual.RunInput = Input;
             Visual.RunLength = Provider.GetSequencePlayLength(3) / FMath::Max(Sample.RateScale, UE_SMALL_NUMBER);
         }
     }
@@ -624,11 +628,11 @@ FSkinnedMeshInstanceVisualizationDescHandle UMythicMassWildlifeSubsystem::Resolv
         return *Existing;
     }
     const auto& Kinds = MythicPedFactory::GetKinds();
-    const auto* Soft = Kinds.FindProvider(Species);
+    const auto* Soft = Kinds.FindProvider(Species, Coat);
     if (!Soft) {
         return {};
     }
-    Loads.FindOrAdd(Species).Request(GetWorld()->GetTimeSeconds(), Soft->IsValid(), RemainingLoads, [&] {
+    Loads.FindOrAdd(Soft->ToSoftObjectPath()).Request(GetWorld()->GetTimeSeconds(), Soft->IsValid(), RemainingLoads, [&] {
         return UAssetManager::GetStreamableManager().RequestAsyncLoad(Soft->ToSoftObjectPath());
     });
     UAnimSequenceTransformProviderData* Provider = Soft->Get();
@@ -838,7 +842,7 @@ void UMythicMassWildlifeSubsystem::RefreshPresentation() {
         if (!Mesh.IsValid()) {
             return false;
         }
-        const auto* Reference = Kinds.FindProvider(Sample.Species);
+        const auto* Reference = Kinds.FindProvider(Sample.Species, Sample.Coat);
         auto* Provider = Reference ? Reference->Get() : nullptr;
         if (!Provider) return false;
         if (Body && (Body->GetMesh()->GetSkinnedAsset() != Provider->GetSkinnedAsset()
@@ -1068,40 +1072,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWildlifeGroundPlaybackTest, "Mythic.Livi
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicWildlifeGroundPlaybackTest::RunTest(const FString&) {
-    auto* Provider = LoadObject<UAnimSequenceTransformProviderData>(nullptr, TEXT("/Game/Mythic/LivingWorld/Mass/TP_Goat.TP_Goat"));
-    UClass* GoatClass = LoadClass<AMythicCreatureCharacter>(nullptr,
-        TEXT("/Game/Mythic/LivingWorld/Creatures/BP_Creature_Goat.BP_Creature_Goat_C"));
-    if (!TestNotNull(TEXT("Authored goat provider"), Provider) || !TestNotNull(TEXT("Authored goat actor"), GoatClass)) return false;
-    FMythicMassAnimalVisual Visual;
-    if (!TestTrue(TEXT("Provider walk and run samples resolve on the authored blend axis"), ConfigureGait(*Provider, Visual))) return false;
-    const auto Init = UWorld::InitializationValues().CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
-    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
-    if (!TestNotNull(TEXT("Playback world"), World)) return false;
-    auto* Goat = World->SpawnActor<AMythicCreatureCharacter>(GoatClass);
-    if (TestNotNull(TEXT("Authored goat"), Goat)) {
-        auto* Mesh = Goat->GetMesh();
-        Mesh->SetAnimInstanceClass(UMythicCreatureAnimInstance::StaticClass());
-        Mesh->InitAnim(true);
-        Mesh->TickAnimation(0.f, false);
-        auto* Anim = Cast<UMythicCreatureAnimInstance>(Mesh->GetAnimInstance());
-        if (TestNotNull(TEXT("Actual creature animation proxy"), Anim)) {
-            TestTrue(TEXT("The provider base is the living animal's grazing sequence"), Goat->GetIdleAnimation()
-                && Provider->GetSequences()[0].Sequence.Get() == Goat->GetIdleAnimation());
-            FMythicCreatureGroundPlayback Pose;
-            Pose.IdleTime = .63f * Provider->GetSequencePlayLength(0);
-            Pose.GaitPhase = .27f;
-            Pose.WalkWeight = .5f;
-            Pose.RunWeight = .25f;
-            TestTrue(TEXT("The graph accepts native playback at return"), Anim->SetGroundPlayback(Pose));
-            FMythicCreatureGroundPlayback Actual;
-            TestTrue(TEXT("The same graph players expose their current playback for entry"), Anim->GetGroundPlayback(Actual));
-            TestNearlyEqual(TEXT("The rich graph preserves grazing time in seconds"), Actual.IdleTime, Pose.IdleTime);
-            TestNearlyEqual(TEXT("Walk/run phase survives the round trip"), Actual.GaitPhase, Pose.GaitPhase);
-            TestNearlyEqual(TEXT("Composed gait weight equals the rich two-way blends"), Actual.GaitWeight(), .625f);
-            TestNearlyEqual(TEXT("The true running share selects the same native blend samples"), Actual.RunShare(), .4f);
-        }
+    const auto& Kinds = MythicPedFactory::GetKinds();
+    for (const auto& Pair : Kinds.Presentation) {
+        const auto& Row = *Pair.Value;
+        const auto* Provider = Row.Provider.LoadSynchronous();
+        if (!TestNotNull(TEXT("Each kind has a Mass animation provider"), Provider)) return false;
+        FMythicMassAnimalVisual Visual;
+        if (!TestTrue(TEXT("Two positive movement rates are usable in Mass"), ConfigureGait(*Provider, Visual))) return false;
+        TestNearlyEqual(TEXT("The walking stride uses the authored speed"), Visual.WalkInput, Row.WalkSpeed);
+        TestNearlyEqual(TEXT("The running stride uses the authored speed"), Visual.RunInput, Row.RunSpeed);
     }
-    World->DestroyWorld(false);
     return true;
 }
 

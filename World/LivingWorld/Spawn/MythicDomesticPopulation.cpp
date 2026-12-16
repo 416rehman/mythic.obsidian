@@ -34,6 +34,10 @@ bool ValidHome(const FMythicDomesticFragment& Home) {
         && !Home.Center.ContainsNaN();
 }
 
+bool CanKeepMount(const FMythicEntityId& Keeper) {
+    return Keeper.GetDomain() == EMythicEntityDomain::PlayerCharacter || Keeper.GetDomain() == EMythicEntityDomain::LivingWorld;
+}
+
 bool ValidProduction(const FMythicHusbandryFragment& Feed, const FMythicHusbandryProfile& Profile, double Now) {
     const auto& Breeding = GetDefault<UMythicWorldSimulationSettings>()->Breeding;
     return FMath::IsFinite(Feed.FedUntilTime) && Feed.FedUntilTime >= 0.
@@ -203,33 +207,98 @@ void UMythicDomesticPopulation::UpdateSites(FMassEntityManager& Manager, TConstA
 
 void UMythicDomesticPopulation::Bind(FMassEntityManager& Manager, FMassEntityHandle Entity, const FEntry& Entry) {
     const UScriptStruct* Fragments[] = {FMythicPlacementFragment::StaticStruct(), FMythicDomesticFragment::StaticStruct(),
-        FMythicHusbandryFragment::StaticStruct()};
+        Entry.Saddle ? FMythicSaddleFragment::StaticStruct() : FMythicHusbandryFragment::StaticStruct()};
     Manager.AddFragmentListToEntity(Entity, MakeArrayView(Fragments));
     Manager.GetFragmentDataChecked<FMythicPlacementFragment>(Entity).Facing = Entry.Pose.Rotator().Yaw;
     Manager.GetFragmentDataChecked<FMythicDomesticFragment>(Entity) = Entry.Home;
-    Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Entity) = Entry.Production;
     Entities.Add(Entry.Id, Entity);
+    if (Entry.Saddle) {
+        Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Entity) = *Entry.Saddle;
+        if (Entry.Home.Owner.IsValid()) Mounts.Add(Entry.Home.Owner, Entry.Id);
+        return;
+    }
+    Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Entity) = Entry.Production;
     auto& Site = Pens.FindChecked(Entry.Home.Site);
     Site.Herd.Add(Entity);
     ++Site.Revision;
 }
 
+FMythicEntityId UMythicDomesticPopulation::PlaceMount(FGuid Placement, FGameplayTag Kind, const FTransform& Feet,
+    const FMythicEntityId& Keeper) {
+    if (!WorldOwner || !WorldOwner->IsSystemActive() || !Feet.IsValid() || !Feet.GetScale3D().Equals(FVector::OneVector)
+        || GetWorld()->IsNetMode(NM_Client)
+        || (!CanKeepMount(Keeper) && (Keeper.IsValid() || !Placement.IsValid()))) return {};
+    const auto* Definition = WorldOwner->FindKind(Kind);
+    if (!Definition || !Definition->Riding.IsRideable()) return {};
+    if (Placement.IsValid()) {
+        const auto Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, Placement);
+        const auto* Record = WorldOwner->GetPersistentNPCRegistry()->FindIdentityRecord(Id);
+        if (Record) return !Record->IsPermaDead() && Record->Origin.Kind == Kind && Owns(Id) ? Id : FMythicEntityId{};
+    }
+
+    FMythicPedSpawnRequest Request;
+    Request.Purpose = EMythicPedPurpose::Mount;
+    Request.AuthoredGuid = Placement;
+    Request.Species = Kind;
+    Request.Location = Feet.GetLocation();
+    Request.Cell = WorldOwner->GetTerritoryGrid()->WorldToCell(Request.Location);
+    Request.LivestockRadius = Definition->Riding.RoamRadius;
+    FEntry Entry;
+    Entry.Pose = Feet;
+    Entry.Home.Center = Request.Location;
+    Entry.Home.Owner = Keeper;
+    Entry.Saddle.Emplace().bSelected = Keeper.IsValid() && !Mounts.Contains(Keeper);
+    const auto Entity = Add(Request, Entry);
+    if (!Entity.IsSet()) return {};
+    const auto& Manager = GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+    return Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
+}
+
+FMythicEntityId UMythicDomesticPopulation::SelectedMount(const FMythicEntityId& Keeper) const {
+    const auto& Manager = GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+    for (auto It = Mounts.CreateConstKeyIterator(Keeper); It; ++It) {
+        const auto Entity = Find(It.Value());
+        if (Manager.IsEntityActive(Entity) && Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Entity).bSelected) return It.Value();
+    }
+    return {};
+}
+
+bool UMythicDomesticPopulation::SelectMount(const FMythicEntityId& Keeper, const FMythicEntityId& Id) {
+    if (!Mounts.Contains(Keeper)) return false;
+    auto& Manager = GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const auto Entity = Find(Id);
+    if (!Manager.IsEntityActive(Entity) || !Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity)
+        || Manager.GetFragmentDataChecked<FMythicDomesticFragment>(Entity).Owner != Keeper) return false;
+    for (auto It = Mounts.CreateConstKeyIterator(Keeper); It; ++It) {
+        Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Find(It.Value())).bSelected = It.Value() == Id;
+    }
+    return true;
+}
+
 FMassEntityHandle UMythicDomesticPopulation::Add(const FMythicPedSpawnRequest& Request, FEntry Entry) {
-    if (!WorldOwner || Request.Purpose != EMythicPedPurpose::Pen || !ValidHome(Entry.Home)
-        || !Entry.Pose.IsValid() || !Entry.Pose.GetLocation().Equals(Request.Location)) return {};
+    if (!WorldOwner || !Entry.Pose.IsValid() || !Entry.Pose.GetLocation().Equals(Request.Location)) return {};
     auto* Mass = WorldOwner->GetWorld()->GetSubsystem<UMassEntitySubsystem>();
     if (!Mass || Mass->GetEntityManager().RequiresDeferredCommands()) return {};
     auto& Manager = Mass->GetMutableEntityManager();
-    const auto* Pen = FindPen(Entry.Home.Site);
-    const auto& Policy = UMythicPopulationSettings::Get();
-    if (!Pen || Pen->Owner != Entry.Home.Owner || !Pen->Center().Equals(Entry.Home.Center)
-        || Members(Pen->Id).Num() >= Policy.PenCapacity || Request.LivestockRadius != Policy.PenRadius
-        || FVector::DistSquaredXY(Request.Location, Entry.Home.Center) > FMath::Square(Policy.PenRadius)) return {};
+    if (Entry.Saddle) {
+        if (Request.Purpose != EMythicPedPurpose::Mount || Entry.Home.Site.IsValid() || !Entry.Home.Center.Equals(Request.Location)
+            || (!CanKeepMount(Entry.Home.Owner) && !Request.AuthoredGuid.IsValid())) return {};
+    } else {
+        const auto* Pen = FindPen(Entry.Home.Site);
+        const auto& Policy = UMythicPopulationSettings::Get();
+        if (Request.Purpose != EMythicPedPurpose::Pen || !ValidHome(Entry.Home) || !Pen
+            || Pen->Owner != Entry.Home.Owner || !Pen->Center().Equals(Entry.Home.Center)
+            || Members(Pen->Id).Num() >= Policy.PenCapacity || Request.LivestockRadius != Policy.PenRadius
+            || FVector::DistSquaredXY(Request.Location, Entry.Home.Center) > FMath::Square(Policy.PenRadius)) return {};
+    }
 
     FMythicCreaturePedData Ped;
     if (!MythicPedFactory::PrepareSpawn(*WorldOwner, Request, Ped)) return {};
     const auto Batch = MythicPedFactory::CreateCreatureEntities(Manager, MakeArrayView(&Ped, 1));
-    if (Batch.IsEmpty()) return {};
+    if (Batch.IsEmpty()) {
+        WorldOwner->TryRetireEntityIdentity(Ped.Identity.GetEntityId());
+        return {};
+    }
     Entry.Id = Ped.Identity.GetEntityId();
     Bind(Manager, Batch[0], Entry);
     return Batch[0];
@@ -245,6 +314,13 @@ void UMythicDomesticPopulation::OnDeath(FName, TConstArrayView<FMassEntityHandle
         const auto Site = Home->Site;
         const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
         if (!Entities.Remove(Id)) continue;
+        if (const auto* Saddle = Manager.GetFragmentDataPtr<FMythicSaddleFragment>(Entity)) {
+            Mounts.RemoveSingle(Home->Owner, Id);
+            if (Saddle->bSelected) {
+                if (const auto* Next = Mounts.Find(Home->Owner)) SelectMount(Home->Owner, *Next);
+            }
+            continue;
+        }
         Pens.FindChecked(Site).Herd.RemoveSingleSwap(Entity, EAllowShrinking::No);
         RefreshPen(Site);
     }
@@ -270,7 +346,11 @@ bool UMythicDomesticPopulation::CaptureCheckpoint(FCheckpoint& Pending) const {
             const auto& Post = Manager.GetFragmentDataChecked<FMythicPlacementFragment>(Entity);
             Row.Pose = FTransform(FRotator(0., Post.Facing, 0.), Identity.SpawnOverridePos);
         }
-        Row.Production = Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Entity);
+        if (const auto* Saddle = Manager.GetFragmentDataPtr<FMythicSaddleFragment>(Entity)) {
+            Row.Saddle = *Saddle;
+        } else {
+            Row.Production = Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Entity);
+        }
     }
     return true;
 }
@@ -302,8 +382,24 @@ void UMythicDomesticPopulation::SerializeCheckpoint(FArchive& Ar, FCheckpoint& P
     if (!ReadCount(Pending.Rows, sizeof(FGuid) * 2 + sizeof(FVector))) return;
     for (auto& Row : Pending.Rows) {
         Row.Id.SerializeAuthority(Ar);
-        Row.Home.Site.SerializeAuthority(Ar);
         Ar << Row.Pose;
+        uint8 Riding = Row.Saddle.IsSet();
+        Ar << Riding;
+        if (Riding > 1) {
+            Ar.SetError();
+            return;
+        }
+        if (Riding) {
+            if (Ar.IsLoading()) Row.Saddle.Emplace();
+            Row.Home.Owner.SerializeAuthority(Ar);
+            FString Name = Row.Saddle->CustomName.ToString();
+            Ar << Name << Row.Saddle->BondXP << Row.Saddle->bSelected;
+            if (Name.Len() >= NAME_SIZE) Ar.SetError();
+            if (Ar.IsLoading() && !Ar.IsError()) Row.Saddle->CustomName = FName(*Name);
+            if (Ar.IsError()) return;
+            continue;
+        }
+        Row.Home.Site.SerializeAuthority(Ar);
         auto& Feed = Row.Production;
         Ar << Feed.LastSampleTime << Feed.FedUntilTime << Feed.FeedTier << Feed.CarryoverSeconds;
         for (int32& Stored : Feed.Stored) Ar << Stored;
@@ -325,24 +421,39 @@ bool UMythicDomesticPopulation::Prepare(FCheckpoint& Pending, const UMythicPersi
         if (!ValidPen(Site, *Grid) || Sites.Contains(Site.Id)) return false;
         Sites.Add(Site.Id, &Site);
     }
+    TSet<FMythicEntityId> Selected;
     Pending.Peds.Reserve(Pending.Rows.Num());
     for (auto& Row : Pending.Rows) {
-        const auto* Site = Sites.FindRef(Row.Home.Site);
-        if (!Site || ++Counts.FindOrAdd(Site->Id) > Policy.PenCapacity) return false;
-        Row.Home.Owner = Site->Owner;
-        Row.Home.Center = Site->Center();
         const auto* Record = Identity.FindIdentityRecord(Row.Id);
-        if (!Record || Record->Provenance != EMythicEntityIdentityProvenance::Domestic || Record->IsPermaDead()
-            || !Record->Origin.IsSet() || Pending.Subjects.Contains(Row.Id) || !ValidHome(Row.Home)
-            || !Row.Pose.IsValid() || !Grid->IsValidCoord(Grid->WorldToCell(Row.Home.Center))) return false;
+        if (!Record || Record->IsPermaDead() || !Record->Origin.IsSet() || Pending.Subjects.Contains(Row.Id)
+            || !Row.Pose.IsValid() || !Row.Pose.GetScale3D().Equals(FVector::OneVector)) return false;
         const auto* Kind = WorldOwner->FindKind(Record->Origin.Kind);
-        if (!Kind || !ValidProduction(Row.Production, Kind->Husbandry, WorldTime)) return false;
+        if (!Kind) return false;
         FMythicPedSpawnRequest Request;
-        Request.Purpose = EMythicPedPurpose::Pen;
         Request.Species = Record->Origin.Kind;
         Request.Location = Row.Pose.GetLocation();
         Request.Cell = Grid->WorldToCell(Request.Location);
-        Request.LivestockRadius = Policy.PenRadius;
+        const bool bDomestic = Record->Provenance == EMythicEntityIdentityProvenance::Domestic;
+        if (Row.Saddle) {
+            if ((!bDomestic && Record->Provenance != EMythicEntityIdentityProvenance::AuthoredNPC)
+                || (!CanKeepMount(Row.Home.Owner) && (bDomestic || Row.Home.Owner.IsValid() || Row.Saddle->bSelected))
+                || Row.Home.Owner == Row.Id || Row.Saddle->BondXP < 0) return false;
+            if (Row.Saddle->bSelected) {
+                if (Selected.Contains(Row.Home.Owner)) return false;
+                Selected.Add(Row.Home.Owner);
+            }
+            Row.Home.Center = Request.Location;
+            Request.Purpose = EMythicPedPurpose::Mount;
+            Request.LivestockRadius = Kind->Riding.RoamRadius;
+        } else {
+            const auto* Site = Sites.FindRef(Row.Home.Site);
+            if (!bDomestic || !Site || ++Counts.FindOrAdd(Site->Id) > Policy.PenCapacity
+                || !ValidProduction(Row.Production, Kind->Husbandry, WorldTime)) return false;
+            Row.Home.Owner = Site->Owner;
+            Row.Home.Center = Site->Center();
+            Request.Purpose = EMythicPedPurpose::Pen;
+            Request.LivestockRadius = Policy.PenRadius;
+        }
         auto& Ped = Pending.Peds.AddDefaulted_GetRef();
         if (!MythicPedFactory::Resolve(*WorldOwner, Request, Ped)) return false;
         Ped.Identity = MythicPedFactory::ProjectNpc(*Record, Request.Cell, Request.Species, {}, {});
@@ -356,6 +467,7 @@ bool UMythicDomesticPopulation::Prepare(FCheckpoint& Pending, const UMythicPersi
 
 void UMythicDomesticPopulation::InstallCheckpoint(FCheckpoint&& Pending) {
     Entities.Reset();
+    Mounts.Reset();
     for (const auto& Site : Pending.Sites) IndexSite(Site);
     Restoring = MoveTemp(Pending);
 }

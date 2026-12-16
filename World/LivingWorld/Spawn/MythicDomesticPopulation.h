@@ -22,6 +22,16 @@ struct MYTHIC_API FMythicDomesticFragment : public FMassFragment {
 };
 
 USTRUCT()
+struct MYTHIC_API FMythicSaddleFragment : public FMassFragment {
+    GENERATED_BODY()
+
+    FName CustomName;
+    int32 BondXP = 0;
+    bool bSelected = false;
+    uint32 Revision = 1;
+};
+
+USTRUCT()
 struct MYTHIC_API FMythicHusbandryFragment : public FMassFragment {
     GENERATED_BODY()
 
@@ -47,13 +57,14 @@ class MYTHIC_API UMythicDomesticPopulation final : public UObject, public IMythi
     GENERATED_BODY()
 
 public:
-    static constexpr int32 SaveVersion = 1;
+    static constexpr int32 SaveVersion = 2;
 
     struct FEntry {
         FMythicEntityId Id;
         FMythicDomesticFragment Home;
         FTransform Pose;
         FMythicHusbandryFragment Production;
+        TOptional<FMythicSaddleFragment> Saddle;
     };
 
     struct FCheckpoint {
@@ -65,6 +76,10 @@ public:
 
     void Initialize(UMythicLivingWorldSubsystem& Living);
     FMassEntityHandle Add(const FMythicPedSpawnRequest& Request, FEntry Entry);
+    FMythicEntityId PlaceMount(FGuid Placement, FGameplayTag Kind, const FTransform& Feet,
+        const FMythicEntityId& Keeper = {});
+    FMythicEntityId SelectedMount(const FMythicEntityId& Keeper) const;
+    bool SelectMount(const FMythicEntityId& Keeper, const FMythicEntityId& Id);
     FMassEntityHandle Find(const FMythicEntityId& Id) const { return Entities.FindRef(Id); }
     bool Owns(const FMythicEntityId& Id) const { return Entities.Contains(Id); }
     virtual UWorld* GetWorld() const override;
@@ -112,6 +127,7 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UMythicLivingWorldSubsystem> WorldOwner;
     TMap<FMythicEntityId, FMassEntityHandle> Entities;
+    TMultiMap<FMythicEntityId, FMythicEntityId> Mounts;
     TMap<FMythicEntityId, FSite> Pens;
     TMap<FMythicEntityId, int32> OwnerCounts;
     TMultiMap<FIntPoint, FMythicEntityId> Sectors;

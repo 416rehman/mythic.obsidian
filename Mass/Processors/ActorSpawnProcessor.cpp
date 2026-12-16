@@ -305,9 +305,7 @@ void UMythicActorSpawnProcessor::Execute(FMassEntityManager& EntityManager, FMas
                 continue;
             }
 
-            UClass* Class = bCreature
-                ? LivingWorld->FindCreatureEmbodimentClass(Creatures.IsValidIndex(Index) ? Creatures[Index].SpeciesId : 0)
-                : LivingWorld->GetRoleBodyClass();
+            UClass* Class = bCreature ? nullptr : LivingWorld->GetRoleBodyClass();
             if (!Class || (bDebugPed && !Identity.bHasSpawnOverride)) {
                 Sig.BodyAdmissionStage = bCreature && !Class ? EMythicBodyAdmissionStage::NoSpeciesBody
                                                               : EMythicBodyAdmissionStage::InvalidBody;

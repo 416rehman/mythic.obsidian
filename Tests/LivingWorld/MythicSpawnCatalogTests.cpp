@@ -93,9 +93,9 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     TestEqual(TEXT("All authored kinds have one definition"), Catalog.ByTag.Num(), Catalog.SpeciesRows);
     TestEqual(TEXT("Every directed kind pair resolves"), Catalog.KindRelations.ResolvedPairs(), FMath::Square(Catalog.KindRelations.NumKinds()));
     TestEqual(TEXT("Every authored rule wins a match"), Catalog.KindRelations.UsedRules(), Catalog.RelationRules);
-    TestEqual(TEXT("One presentation per embodied kind"), Catalog.PresentationRows, Catalog.Embodied);
+    TestEqual(TEXT("One Mass provider per ecology profile"), Catalog.Providers, Catalog.Species.Num());
     if (!TestTrue(TEXT("The shipped kinds include both ecology and presentation"), !Catalog.Wild.IsEmpty()
-        && !Catalog.Domestic.IsEmpty() && Catalog.PresentationRows > 0 && Catalog.Providers > 0)) return false;
+        && !Catalog.Domestic.IsEmpty() && !Catalog.Presentation.IsEmpty())) return false;
 
     const auto* Factions = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
     const auto Roles = LoadRoles(Factions, EAudit::LoadAssets);
@@ -166,10 +166,10 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     TestTrue(TEXT("An oversized skinning yield cannot ship"), Rejected());
     Yield.Quantity = Quantity;
     TestFalse(TEXT("The shipped yields are valid"), Rejected());
-    const auto Body = Changed->Profile.EmbodimentClass;
-    Changed->Profile.EmbodimentClass.Reset();
+    const auto Body = Changed->Body.Rig;
+    Changed->Body.Rig = nullptr;
     TestTrue(TEXT("A provider without a matching body is rejected"), Rejected());
-    Changed->Profile.EmbodimentClass = Body;
+    Changed->Body.Rig = Body;
     TestFalse(TEXT("The restored asset compiles"), Rejected());
     const auto Weight = Changed->Profile.SpawnWeight;
     Changed->Profile.SpawnWeight = 0.f;
@@ -308,11 +308,9 @@ bool FMythicSpawnIdentityTest::RunTest(const FString&) {
         ByKind.Add(Id, Natural.Add(Ped));
         Request.Purpose = EMythicPedPurpose::Ambient;
         const auto Result = MythicPedFactory::QueueAmbientPeds(*World, Request);
-        const bool bEmbodied = !Kind.EmbodimentClass.IsNull();
-        TestEqual(*Name.ToString(), Result.Queued, static_cast<int32>(bEmbodied));
-        ExpectedDebug += bEmbodied;
-        TestEqual(TEXT("An unavailable ambient body leaves no orphan record"),
-            Registry->GetIdentityCount(), Before + 1 + static_cast<int32>(bEmbodied));
+        TestEqual(*Name.ToString(), Result.Queued, 1);
+        ++ExpectedDebug;
+        TestEqual(TEXT("Both ecology and ambient requests allocate exactly one identity"), Registry->GetIdentityCount(), Before + 2);
     }
     MythicPedFactory::CreateCreatureEntities(Manager, Natural);
     FMassEntityQuery Query(Manager.AsShared());

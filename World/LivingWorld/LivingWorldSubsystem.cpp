@@ -1,4 +1,5 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
@@ -145,7 +146,6 @@ bool UMythicLivingWorldSubsystem::PrepareWorld() {
     CausalFabric->BindWorld(World);
     const uint32 Seed = HashCombineFast(TerritoryConfig->BiomeWorldSeed, GetTypeHash(GetDefault<UMythicClockSettings>()->CalendarStart.GetTicks()));
     WeatherSimulation = MakePimpl<FMythicWeatherSimulation>(WeatherView->GetCatalog(), Seed, Clock->GetWorldTime());
-    LoadCreatureEmbodiments();
     NpcInventory = UMythicLootSettings::Get().NpcInventory.LoadSynchronous();
     return true;
 }
@@ -225,22 +225,6 @@ bool UMythicLivingWorldSubsystem::LoadSpawnCatalog() {
         return false;
     }
     return true;
-}
-
-void UMythicLivingWorldSubsystem::LoadCreatureEmbodiments() {
-    for (const auto &Entry : Kinds->Species) {
-        const FMythicCreatureSpeciesRow *Row = Entry.Value;
-        if (Row->EmbodimentClass.IsNull()) {
-            continue;
-        }
-        UClass *Class = Row->EmbodimentClass.LoadSynchronous();
-        if (!AMythicCreatureCharacter::CanUseEmbodimentClass(Class)) {
-            UE_LOG(LogMythLivingWorld, Warning, TEXT("Creature species %s has no ready mesh and animation class."),
-                *Row->SpeciesTag.ToString());
-            continue;
-        }
-        CreatureEmbodimentClasses.Add(Row->SpeciesId, Class);
-    }
 }
 
 const FMythicCreatureSpeciesRow *UMythicLivingWorldSubsystem::FindCreatureSpecies(uint8 SpeciesId) const {
@@ -351,14 +335,14 @@ FMythicNpcEcologyState UMythicLivingWorldSubsystem::ReadCreatureEcology(const AM
     return State;
 }
 
-bool UMythicLivingWorldSubsystem::RecordCreaturePredation(AMythicCreatureCharacter &Predator, const FMythicEntityId &Expected) {
-    auto *ASC = LivingBodyASC(Predator, Expected);
-    auto *World = GetWorld();
-    if (!World || Predator.GetWorld() != World || !ASC || !Kinds->KindRelations.HuntsSource(Predator.GetSpeciesId())) return false;
-    const auto Entity = Predator.GetMassSource();
-    if (!Entity.IsSet() || FindEmbodiedActor(Entity) != &Predator || !FindBodyCondition(*World, Entity, Expected)) return false;
-    const FGameplayEffectSpec Meal(GetDefault<UMythicGE_PredationMeal>(), ASC->MakeEffectContext(), 1.f);
-    return ASC->ApplyGameplayEffectSpecToSelf(Meal).WasSuccessfullyApplied();
+bool UMythicLivingWorldSubsystem::RecordPredation(AMythicNpcHusk& Predator, const FMythicEntityId& Expected, FGameplayTag Prey) {
+    if (!Expected.IsValid() || Predator.GetEntityId() != Expected || FindHusk(Predator.GetMassSource()) != &Predator
+        || Predator.Health().IsDead()) return false;
+    const auto& Matrix = GetKindRelations();
+    if (Matrix.Get(Matrix.Find(Predator.GetKind()), Matrix.Find(Prey)).Predation <= 0.f) return false;
+    auto& ASC = Predator.Abilities();
+    const FGameplayEffectSpec Meal(GetDefault<UMythicGE_PredationMeal>(), ASC.MakeEffectContext(), 1.f);
+    return ASC.ApplyGameplayEffectSpecToSelf(Meal).WasSuccessfullyApplied();
 }
 
 void UMythicLivingWorldSubsystem::RecordEncounterDamage(UAbilitySystemComponent &Attacker, UAbilitySystemComponent &Defender,
@@ -407,19 +391,10 @@ TConstArrayView<const FMythicCreatureSpeciesRow *> UMythicLivingWorldSubsystem::
     return Rows ? TConstArrayView<const FMythicCreatureSpeciesRow *>(*Rows) : TConstArrayView<const FMythicCreatureSpeciesRow *>();
 }
 
-UClass *UMythicLivingWorldSubsystem::FindCreatureEmbodimentClass(uint8 SpeciesId) const {
-    return CreatureEmbodimentClasses.FindRef(SpeciesId).Get();
-}
-
-UClass *UMythicLivingWorldSubsystem::FindCreatureEmbodimentClass(FGameplayTag SpeciesTag) const {
-    return FindCreatureEmbodimentClass(Kinds->SpeciesIds.FindRef(SpeciesTag));
-}
-
 void UMythicLivingWorldSubsystem::Deinitialize() {
     UE_LOG(LogMythLivingWorld, Log, TEXT("Living World Subsystem deinitializing..."));
 
     ReleaseWorld();
-    CreatureEmbodimentClasses.Reset();
     RoleBodyClass = nullptr;
 
     CausalFabric = nullptr;
@@ -506,7 +481,7 @@ void UMythicLivingWorldSubsystem::RefreshCombatScaling() {
     }
 }
 
-AMythicNpcHusk *UMythicLivingWorldSubsystem::SpawnHusk(AMythicNPCCharacter &Profile, bool bUnarmed) {
+AMythicNpcHusk *UMythicLivingWorldSubsystem::SpawnHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed) {
     FActorSpawnParameters Params;
     Params.ObjectFlags |= RF_Transient;
     auto *Body = GetWorld()->SpawnActor<AMythicNpcHusk>(Params);
@@ -518,16 +493,17 @@ void UMythicLivingWorldSubsystem::WarmHusks(int32 Count) {
     const int32 Limit = UMythicPopulationSettings::Get().EmbodimentPool.HuskLimit(GetWorld()->GetNetMode());
     ActiveHusks.Reserve(Limit);
     IdleHusks.Reserve(Limit);
-    TSet<UClass *> Profiles;
-    Profiles.Add(GetRoleBodyClass());
-    for (const auto &Entry : CreatureEmbodimentClasses) Profiles.Add(Entry.Value);
-    for (auto *Profile : Profiles) {
-        if (!Profile) continue;
-        auto &Defaults = *Profile->GetDefaultObject<AMythicNPCCharacter>();
+    // A pooled ASC keeps its granted ability when a different kind has the same attack.
+    TSet<const UClass*> Ready;
+    for (const auto& Entry : Kinds->Definitions) {
+        const auto& Profile = *Entry.Get();
         for (const bool bUnarmed : {false, true}) {
-            if (bUnarmed && (Profile != GetRoleBodyClass() || !Defaults.GetAttackAbility())) continue;
+            if (bUnarmed && &Profile != Kinds->RoleKind) continue;
+            const auto* Ability = bUnarmed ? nullptr : Profile.Body.Attack.Get();
+            if (Ready.Contains(Ability)) continue;
+            Ready.Add(Ability);
             for (int32 Index = 0; Index < Count && NumHusks() < Limit; ++Index) {
-                auto *Body = SpawnHusk(Defaults, bUnarmed);
+                auto *Body = SpawnHusk(Profile, bUnarmed);
                 if (!Body) return;
                 IdleHusks.Add(Body);
             }
@@ -554,12 +530,16 @@ void UMythicLivingWorldSubsystem::ResetHusks() {
     HuskCycles = 0;
 }
 
-AMythicNpcHusk *UMythicLivingWorldSubsystem::TakeHusk(AMythicNPCCharacter &Profile, bool bUnarmed) {
+AMythicNpcHusk *UMythicLivingWorldSubsystem::TakeHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed) {
+    const auto* Attack = bUnarmed ? nullptr : Profile.Body.Attack.Get();
     for (int32 Index = IdleHusks.Num() - 1; Index >= 0; --Index) {
         auto *Body = IdleHusks[Index].Get();
-        if (Body && (Body->GetProfile() != &Profile || Body->bCivilian != bUnarmed)) continue;
+        if (Body && Body->GetAttackClass() != Attack) continue;
         IdleHusks.RemoveAtSwap(Index, EAllowShrinking::No);
-        if (Body) return Body;
+        if (Body) {
+            if (Body->GetProfile() != &Profile || Body->bCivilian != bUnarmed) Body->Prepare(Profile, bUnarmed);
+            return Body;
+        }
     }
     const int32 Limit = UMythicPopulationSettings::Get().EmbodimentPool.HuskLimit(GetWorld()->GetNetMode());
     if (NumHusks() < Limit) return SpawnHusk(Profile, bUnarmed);
@@ -615,7 +595,7 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     const auto *Origin = MythicPedFactory::ResolveOrigin(*this, Identity);
     const auto *KindRow = View.GetFragmentDataPtr<FMythicCreatureFragment>();
     const uint8 Index = KindRow ? KindRow->SpeciesId : 0;
-    auto *Profile = KindRow ? FindCreatureEmbodimentClass(Index) : GetRoleBodyClass();
+    const auto *Profile = FindKind(Identity.GetKindTag());
     if (!Profile || !Origin) return nullptr;
     const auto *Position = View.GetFragmentDataPtr<FTransformFragment>();
     if (!Position && !bDeadline) return nullptr;
@@ -626,12 +606,12 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     AttachBodyCondition(Entity, Request.Expected, *Row);
     FMythicCondition Saved;
     if (!ReadBodyCondition(Entity, Request.Expected, Saved) || !MakeHuskRoom(Request)) return nullptr;
-    auto *Body = TakeHusk(*Profile->GetDefaultObject<AMythicNPCCharacter>(), Setup.bUnarmedCivilian);
+    auto *Body = TakeHusk(*Profile, Setup.bUnarmedCivilian);
     if (!Body) return nullptr;
     if (Setup.bDebugHumanoid) ResolveTemporaryPedInventory(Request.Expected, Identity.GetRoleTag());
     const auto *Capsule = View.GetFragmentDataPtr<FMythicCombatCapsuleFragment>();
     const auto *Look = View.GetFragmentDataPtr<FMythicNpcAnimationFragment>();
-    Body->BodyScale = Look ? Look->Scale : 1.f;
+    Body->BodyScale = Look ? Look->Scale : Profile->Body.Scale;
     Body->CenterHeight = Capsule ? Capsule->CenterHeightOffset : 0.f;
     const auto *Post = View.GetFragmentDataPtr<FMythicPlacementFragment>();
     const auto *Named = Post && Post->NamedType.IsValid() ? GetRoleCatalog().FindNamed(Post->NamedType) : nullptr;

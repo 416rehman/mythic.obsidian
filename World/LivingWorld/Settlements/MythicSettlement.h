@@ -11,6 +11,7 @@
 
 class USplineComponent;
 class UMythicTerritoryGrid;
+class UMythicNpcKindDefinition;
 class UInstancedStaticMeshComponent;
 class UStaticMesh;
 class UMaterialInterface;
@@ -63,6 +64,7 @@ enum class EMythicSpawnPointPurpose : uint8 {
     Enemy UMETA(DisplayName = "Enemy"),
     Any UMETA(DisplayName = "Any"),
     Livestock UMETA(DisplayName = "Livestock"),
+    Mount UMETA(DisplayName = "Mount"),
     COUNT UMETA(Hidden)
 };
 
@@ -77,13 +79,27 @@ struct MYTHIC_API FMythicAuthoredSpawnAnchor {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement")
     EMythicSpawnPointPurpose Purpose = EMythicSpawnPointPurpose::Any;
 
+    /** Select a kind with a riding profile. The placed NPC keeps its identity when moved or renamed. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (EditCondition = "Purpose == EMythicSpawnPointPurpose::Mount", EditConditionHides))
+    TObjectPtr<UMythicNpcKindDefinition> MountKind;
+
+    /** Initial heading in degrees clockwise relative to the settlement. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (EditCondition = "Purpose == EMythicSpawnPointPurpose::Mount", EditConditionHides, Units = "deg"))
+    float Facing = 0.f;
+
+    /** Persistent NPC identity. Duplicating a point creates a new life. */
+    UPROPERTY(VisibleInstanceOnly, Category = "Settlement", meta = (EditCondition = "Purpose == EMythicSpawnPointPurpose::Mount", EditConditionHides))
+    FGuid PlacementId;
+
     /** Species this livestock anchor may host. Empty picks one local species. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (Categories = "Npc.Kind"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (Categories = "Npc.Kind", EditCondition = "Purpose == EMythicSpawnPointPurpose::Livestock", EditConditionHides))
     FGameplayTagContainer LivestockSpecies;
 
     /** Reachable scatter distance from this livestock anchor in centimeters. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (ClampMin = "100.0"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement", meta = (ClampMin = "100.0", EditCondition = "Purpose == EMythicSpawnPointPurpose::Livestock", EditConditionHides))
     float LivestockRadius = 550.0f;
+
+    FTransform Feet(const FTransform& Parent) const;
 };
 
 USTRUCT(BlueprintType)
@@ -276,11 +292,15 @@ public:
 
 protected:
     virtual void BeginPlay() override;
+    virtual void EndPlay(EEndPlayReason::Type Reason) override;
 
     virtual void OnConstruction(const FTransform &Transform) override;
 
 #if WITH_EDITOR
     virtual void PostEditChangeProperty(FPropertyChangedEvent &PropertyChangedEvent) override;
+    virtual void PostEditImport() override;
+    virtual void PostDuplicate(EDuplicateMode::Type Mode) override;
+    virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
 #endif
 
 private:
@@ -301,6 +321,12 @@ private:
     FMythicSettlementData SettlementData;
 
     void RebuildSpawnCellPreview();
+    void BindMounts();
+
+#if WITH_EDITOR
+    void PreviewMounts();
+    TArray<TWeakObjectPtr<USkeletalMeshComponent>> MountPreviews;
+#endif
 
     static bool IsPointInsideSpline(const FVector2D &TestPoint, const TArray<FVector2D> &SplinePolygon);
 

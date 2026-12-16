@@ -13,6 +13,7 @@
 #include "GAS/MythicTags_GAS.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "Settings/MythicCombatSettings.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 
@@ -56,8 +57,8 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
     AActor *Source = ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr;
     const auto *Husk = Cast<AMythicNpcHusk>(Source);
     const auto *Npc = Cast<AMythicNPCCharacter>(Source);
-    const auto *Profile = Husk ? Husk->GetProfile() : Npc;
-    if (!Profile || !Source->HasAuthority() || GetCurrentSourceObject() != Source) {
+    const auto *Profile = Husk ? Husk->GetProfile() : nullptr;
+    if ((!Profile && !Npc) || !Source->HasAuthority() || GetCurrentSourceObject() != Source) {
         FinishStrike(true);
         return;
     }
@@ -73,10 +74,10 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
     float Duration = 0.f;
     float MinRecoveryEnd = 0.f;
     uint8 Variant = 0;
-    if (const auto *Natural = Cast<AMythicCreatureCharacter>(Profile)) {
-        Reach = Natural->GetStrikeReach() * (Husk ? Husk->GetBodyScale() : 1.f);
-        Duration = Natural->GetStrikeLength();
-        const float Windup = Natural->GetStrikeWindup();
+    if (Profile && Profile->Body.Strike) {
+        Reach = Profile->Body.Reach * Husk->GetBodyScale();
+        Duration = Profile->Body.StrikeDuration();
+        const float Windup = Profile->Body.Windup;
         if (Reach <= 0.f || Windup <= 0.f || Duration < Windup || !InReach(StrikeFrame(*Source), Victim.Center, Reach)) {
             FinishStrike(true);
             return;
@@ -101,7 +102,6 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
         FinishStrike(true);
         return;
     }
-    if (auto *Body = Cast<AMythicCreatureCharacter>(Source)) Body->StartStrikePresentation();
     MythicMassRowEvents::RecordForActor(*Source, EMythicMassRowEventKind::Swing, Variant, Duration);
     UMythicAbilityTask_NpcStrike::Start(*this, Samples, FMath::Max(Duration, MinRecoveryEnd));
 }

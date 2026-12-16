@@ -12,6 +12,7 @@
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -341,7 +342,7 @@ bool UMythicEncounterDirector::SpawnEncounter(
     if (bWildlife) {
         const EMythicBiome Biome = TerritoryGrid->GetBiomeAtCell(Cell);
         for (const FMythicCreatureSpeciesRow *Row : LivingWorld->FindWildCreatureSpecies(Biome)) {
-            if (LivingWorld->FindCreatureEmbodimentClass(Row->SpeciesId)
+            if (LivingWorld->FindKind(Row->SpeciesTag)
                 && (!Species || Row->SpawnWeight > Species->SpawnWeight)) {
                 Species = Row;
             }
@@ -458,7 +459,7 @@ FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicE
     auto& Manager = Mass->GetMutableEntityManager();
     const auto& Policy = UMythicDirectorSettings::Get();
     const auto* Kind = LivingWorld->FindCreatureSpecies(Request.Type);
-    const auto* Profile = Kind ? LivingWorld->FindCreatureEmbodimentClass(Kind->SpeciesId) : LivingWorld->GetRoleBodyClass();
+    const auto* Profile = Kind ? LivingWorld->FindKind(Request.Type) : LivingWorld->GetRoleKind();
     const auto& Roles = LivingWorld->GetRoleCatalog();
     const auto Named = Roles.FindCandidates(Request.Type);
     if (!Profile || (!Kind && Named.IsEmpty()) || (Kind && Kind->Habitat != EMythicCreatureHabitat::Wild)) return {};
@@ -488,7 +489,7 @@ FMythicEncounterResult UMythicEncounterDirector::RequestEncounter(const FMythicE
     }
 
     FMythicPlacementParams Placement;
-    MythicPlacement::SetCapsuleDimensions(Profile, Placement);
+    Profile->Body.SetDimensions(Placement);
     if (Request.Target) Placement.ReachableGoal = Request.Center;
     if (Request.Scatter && (!FMath::IsFinite(*Request.Scatter) || *Request.Scatter < 0.f)) return {};
     if (Request.Scatter) Placement.ScatterRadius = *Request.Scatter;

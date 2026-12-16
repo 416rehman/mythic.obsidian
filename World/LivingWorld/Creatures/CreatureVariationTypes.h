@@ -24,6 +24,10 @@ struct FMythicCreatureCoat {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature")
     TArray<TObjectPtr<UMaterialInterface>> Materials;
 
+    /** Optional alternate silhouette on this rig. Use the same sequence layout and locomotion as the base shape. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Appearance")
+    TSoftObjectPtr<UAnimSequenceTransformProviderData> Shape;
+
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature", meta = (ClampMin = "0.0"))
     float Weight = 1.0f;
 };

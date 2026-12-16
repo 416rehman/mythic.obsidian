@@ -24,6 +24,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -49,6 +50,7 @@ UMythicNpcPathProcessor::UMythicNpcPathProcessor() : Records(*this), Agents(*thi
 
 void UMythicNpcPathProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
     Records.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
+    Records.AddTagRequirement<FMythicRiddenTag>(EMassFragmentPresence::None);
     Records.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     Records.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadOnly);
     Records.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
@@ -57,6 +59,7 @@ void UMythicNpcPathProcessor::ConfigureQueries(const TSharedRef<FMassEntityManag
     Agents.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    Agents.AddRequirement<FMythicDomesticFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicNpcAnimationFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
@@ -197,7 +200,8 @@ void UMythicNpcPathProcessor::ApplyPaths(FMassEntityManager& Manager, const FMyt
         Route.PathSource = EMassNavigationPathSource::NavMesh;
         Route.NavPathNextStartIndex = 0;
         NextSegment(Route, Segment, Target.SlackRadius);
-        Target.DesiredSpeed.Set(Agent->bEngaged ? FMath::Max(Agent->RunSpeed, Agent->Speed) : Agent->Speed);
+        const bool bRun = Agent->bEngaged || (Agent->bTravel && Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity));
+        Target.DesiredSpeed.Set(bRun ? FMath::Max(Agent->RunSpeed, Agent->Speed) : Agent->Speed);
         Target.IntentAtGoal = EMassMovementAction::Stand;
         Target.bSteeringFallingBehind = false;
         Target.CreateNewAction(EMassMovementAction::Move, *Manager.GetWorld());
@@ -244,6 +248,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
         if (!bEmbodied && !FMassSimulationVariableTickChunkFragment::ShouldTickChunkThisFrame(Chunk)) return;
         auto Records = Chunk.GetMutableFragmentView<FMythicIdentityFragment>();
         auto Significance = Chunk.GetMutableFragmentView<FMythicSignificanceFragment>();
+        auto Homes = Chunk.GetMutableFragmentView<FMythicDomesticFragment>();
         auto Movement = Chunk.GetMutableFragmentView<FMythicNpcAgentFragment>();
         auto Animation = Chunk.GetMutableFragmentView<FMythicNpcAnimationFragment>();
         auto Transforms = Chunk.GetMutableFragmentView<FTransformFragment>();
@@ -302,6 +307,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
                     if (Segment.bDone && !Agent.bEngaged && Agent.bTravel && !Agent.bReplan) {
                         Agent.bTravel = false;
                         Agent.Anchor = Point;
+                        if (!Homes.IsEmpty() && !Homes[i].Site.IsValid()) Homes[i].Center = Point;
                     }
                     Route = {};
                     Segment.Reset();

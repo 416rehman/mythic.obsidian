@@ -306,7 +306,6 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 bReserved = false;
             }
             Fight.Opponent = Target.Handle.Id;
-            if (Views && !Kinds.IsEmpty() && !Agent.bEngaged) Views->Publish(Manager, *Living, Entity);
             ++Demand[Selected];
             const bool bRecent = Fight.LastStrike > 0. && Now - Fight.LastStrike < Decisions.StrikeRotationSeconds;
             const auto Role = FMythicEngagementSlots::RoleFor(Fight.bRanged, Offset, Target.Forward);

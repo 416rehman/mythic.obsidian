@@ -308,26 +308,19 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
     const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
     const auto* Kind = Manager.GetFragmentDataPtr<FMythicCreatureFragment>(Entity);
     auto* Registry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
-    const auto* Class = Kind ? Living.FindCreatureEmbodimentClass(Kind->SpeciesId) : Living.GetRoleBodyClass();
-    const auto* Defaults = Class ? Class->GetDefaultObject<AMythicNPCCharacter>() : nullptr;
-    if (!Registry || !Defaults || !Defaults->GetMesh()) return;
+    const auto* Definition = Living.FindKind(Identity.GetKindTag());
+    if (!Registry || !Definition) return;
 
     FMythicNpcView View;
     auto& Frame = View.Frame;
     const auto* Post = Manager.GetFragmentDataPtr<FMythicPlacementFragment>(Entity);
     const auto* Named = Post && Post->NamedType.IsValid() ? Living.GetRoleCatalog().FindNamed(Post->NamedType) : nullptr;
-    const auto* Definition = Living.FindKind(Identity.GetKindTag());
-    if (Named || Definition) {
-        const auto& Cover = Named ? Named->PublicIdentityDefinition : Definition->Profile.PublicIdentityDefinition;
-        Frame.PublicIdentity = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Cover).PrimaryAssetName;
-    }
+    const auto& Cover = Named ? Named->PublicIdentityDefinition : Definition->Profile.PublicIdentityDefinition;
+    Frame.PublicIdentity = UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Cover).PrimaryAssetName;
     if (Named && Named->bPracticeTarget) Frame.Presentation = EMythicMassPresentation::Target;
-    View.MeshOffset = Defaults->GetMesh()->GetRelativeTransform();
+    View.MeshOffset = Definition->MeshAtFeet(Animation.Scale);
     Frame.Phase = static_cast<uint8>(Animation.Seed);
     if (Kind) {
-        const auto* Look = Living.FindCreaturePresentation(Kind->SpeciesId);
-        if (!Look) return;
-        View.MeshOffset = FMythicCreatureVariationProfile::MeshOffset(View.MeshOffset, Look->MeshForwardYaw, Animation.Scale);
         Frame.KindIndex = Kind->SpeciesId;
         Frame.Coat = Animation.Coat;
     } else if (Frame.IsStationary()) {
@@ -335,7 +328,6 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
     } else if (!ResolveOutfit(Body, Manager, Entity, Frame.Outfit)) {
         return;
     }
-    if (!Frame.IsStationary()) View.MeshOffset.AddToTranslation(FVector::UpVector * Shape.CenterHeightOffset);
     Frame.AnchorHeight = static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(
         Shape.CenterHeightOffset + Shape.HalfHeight - View.MeshOffset.GetLocation().Z), 0, int32(MAX_uint16)));
     Frame.Scale = FVector3f(View.MeshOffset.GetScale3D());

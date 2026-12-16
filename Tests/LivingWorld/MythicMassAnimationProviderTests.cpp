@@ -1,7 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
-#include "AI/Creatures/MythicCreatureCharacter.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -10,8 +10,11 @@
 #include "Animation/BlendProfile.h"
 #include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Engine/DataTable.h"
+#include "Materials/Material.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 #include "Engine/SkeletalMesh.h"
 #include "Misc/AutomationTest.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
@@ -181,6 +184,60 @@ bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPackCoverageTest, "Mythic.Arch.Art.PackCoverage",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPackCoverageTest::RunTest(const FString&) {
+    // Modular shells and habitat variants share a skeleton. Count each source rig once.
+    auto& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+    Registry.SearchAllAssets(true);
+    FARFilter Filter;
+    Filter.PackagePaths.Add(TEXT("/Game/StylizedCreaturesBundle/Meshes"));
+    Filter.ClassPaths.Add(USkeleton::StaticClass()->GetClassPathName());
+    Filter.bRecursivePaths = true;
+    TArray<FAssetData> Rigs;
+    Registry.GetAssets(Filter, Rigs);
+    TestTrue(TEXT("All 21 N-Hance rigs are installed"), Rigs.Num() >= 21);
+
+    const auto CheckMaterial = [this](const UMaterialInterface* Material) {
+        const auto* Master = Material ? Material->GetMaterial() : nullptr;
+        TestTrue(GetNameSafe(Material) + TEXT(" supports instanced skinning"), Master && Master->GetUsageByFlag(MATUSAGE_InstancedSkinnedMesh));
+    };
+    TSet<const USkeletalMesh*> Checked;
+    const auto CheckMesh = [&](const USkeletalMesh* Mesh) {
+        if (!Mesh || Checked.Contains(Mesh)) return;
+        Checked.Add(Mesh);
+        const auto* LOD = Mesh->GetLODInfo(0);
+        TestTrue(Mesh->GetName() + TEXT(" is built for instancing"), LOD && LOD->BuildSettings.bOptimizeForInstancing);
+        if (const auto* Render = Mesh->GetResourceForRendering()) {
+            TestTrue(Mesh->GetName() + TEXT(" has a unified bone map"), Render->HasUnifiedBoneMap());
+        }
+        for (const auto& Slot : Mesh->GetMaterials()) CheckMaterial(Slot.MaterialInterface);
+    };
+    TSet<FName> Presented;
+    for (const auto& Pair : MythicPedFactory::GetKinds().ByTag) {
+        const auto& Kind = *Pair.Value;
+        if (Kind.Presentation.Provider.IsNull()) continue;
+        const auto* Mesh = Kind.Body.Rig.Get();
+        const auto* Provider = Kind.Presentation.Provider.LoadSynchronous();
+        if (Mesh && Mesh->GetSkeleton() && Provider && Provider->GetSkinnedAsset() == Mesh) {
+            Presented.Add(Mesh->GetSkeleton()->GetOutermost()->GetFName());
+            CheckMesh(Mesh);
+            for (const auto& Coat : Kind.Presentation.Variation.Coats) {
+                for (const auto& Material : Coat.Materials) CheckMaterial(Material);
+                if (Coat.Shape.IsNull()) continue;
+                const auto* Shape = Coat.Shape.LoadSynchronous();
+                const auto* Variant = Shape ? Cast<USkeletalMesh>(Shape->GetSkinnedAsset()) : nullptr;
+                if (TestNotNull(TEXT("Alternate shape must resolve to a skinned mesh"), Variant)) CheckMesh(Variant);
+            }
+        }
+    }
+    for (const auto& Rig : Rigs) {
+        if (!Presented.Contains(Rig.PackageName)) AddError(Rig.PackageName.ToString() + TEXT(" has no playable Mass kind."));
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWildlifeMassAnimationTest, "Mythic.LivingWorld.Mass.Animation.WildlifeProviders",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
@@ -190,25 +247,25 @@ bool FMythicWildlifeMassAnimationTest::RunTest(const FString& Parameters) {
     TestTrue(TEXT("The shipped catalog includes Mass providers"), Kinds.Providers > 0);
     for (const auto& [Id, Row] : Kinds.Presentation) {
         const auto* Kind = Kinds.Species.FindRef(Id);
-        const auto* Class = Kind ? Kind->EmbodimentClass.LoadSynchronous() : nullptr;
-        const auto* Body = Class ? Cast<AMythicCreatureCharacter>(Class->GetDefaultObject()) : nullptr;
-        if (!Body && Row->Provider.IsNull()) continue;
+        const auto* Definition = Kind ? Kinds.ByTag.FindRef(Kind->SpeciesTag) : nullptr;
+        if (!TestNotNull(TEXT("Every provider has a kind"), Definition)) continue;
+        const auto& Body = Definition->Body;
         const FString Name = FString::Printf(TEXT("Kind %d "), Id);
         const auto* Provider = Row->Provider.LoadSynchronous();
         if (!TestNotNull(Name + TEXT("configured provider"), Provider)) continue;
         CheckLocomotion(*this, *Provider, 2, GaitSequences, Row->WalkSpeed, Row->RunSpeed);
         const auto& Sequences = Provider->GetSequences();
         const auto& Events = UMythicPopulationSettings::Get().SpeciesRowEvents;
-        if (!TestTrue(Name + TEXT("movement and combat sequences"), Body && Sequences.IsValidIndex(3)
+        if (!TestTrue(Name + TEXT("movement and combat sequences"), Provider->GetSkinnedAsset() == Body.Rig.Get() && Sequences.IsValidIndex(3)
             && Sequences.IsValidIndex(Events.Flinch.SequenceIndex) && Sequences.IsValidIndex(Events.Death.SequenceIndex))
             || Provider->GetNumLayers() != 3) continue;
         const auto* Hit = Sequences[Events.Flinch.SequenceIndex].Sequence.Get();
-        TestTrue(Name + TEXT("hit is separate from attention and death"), Hit && Hit != Sequences[1].Sequence && Hit != Body->GetDeathAnimation());
-        TestTrue(Name + TEXT("same death clip at every distance"), Body->GetDeathAnimation()
-            && Sequences[Events.Death.SequenceIndex].Sequence.Get() == Body->GetDeathAnimation());
-        if (Body->GetStrikeAnimation()) {
+        TestTrue(Name + TEXT("hit is separate from attention and death"), Hit && Hit != Sequences[1].Sequence && Hit != Body.Death.Get());
+        TestTrue(Name + TEXT("same death clip at every distance"), Body.Death.Get()
+            && Sequences[Events.Death.SequenceIndex].Sequence.Get() == Body.Death.Get());
+        if (Body.Strike.Get()) {
             TestTrue(Name + TEXT("strike matches the damage window"), Sequences.IsValidIndex(Events.Swing.SequenceIndex)
-                && Sequences[Events.Swing.SequenceIndex].Sequence.Get() == Body->GetStrikeAnimation());
+                && Sequences[Events.Swing.SequenceIndex].Sequence.Get() == Body.Strike.Get());
         }
         const auto& Attention = Provider->GetLayers()[1];
         TestTrue(Name + TEXT("attention retains its independent manual layer"), Sequences[1].Sequence
