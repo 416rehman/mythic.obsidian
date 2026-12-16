@@ -104,7 +104,7 @@ void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, con
         const auto& Identity = Row.GetFragmentData<FMythicIdentityFragment>();
         const auto& Shape = Row.GetFragmentData<FMythicCombatCapsuleFragment>();
         const FVector Feet = Row.GetFragmentData<FTransformFragment>().GetTransform().GetLocation();
-        const FVector Center = Feet + FVector::UpVector * Shape.CenterHeightOffset;
+        const FVector Center = Shape.CenterAt(Feet);
         FMythicCombatQueryResolver::QuerySphere(World, Center, Shape.Radius, Filter, Found);
         const bool bContact = Found.ContainsByPredicate([Entity](const auto& Hit) { return Hit.MassEntity == Entity; });
         const auto Visual = People ? People->FindVisual(Frame.Instance) : FMassEntityHandle{};

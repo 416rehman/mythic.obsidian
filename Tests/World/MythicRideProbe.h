@@ -11,7 +11,7 @@ class AMythicCharacter_Player;
 enum class EMythicControl : uint8;
 
 struct FMythicRideProbe {
-    explicit FMythicRideProbe(bool bDrive) : bDriver(bDrive) {}
+    FMythicRideProbe(bool bDrive, const FString& StopFile);
     bool Started() const { return Controller.IsValid(); }
     void Watch(APlayerController& Local) { Controller = &Local; }
     void Begin(UWorld& World, APlayerController& Driver);
@@ -24,6 +24,7 @@ private:
 
     void Approach(APlayerController& PC, UWorld& World, double Duration, double Now);
 
+    FString TargetFile;
     TWeakObjectPtr<APlayerController> Controller;
     TWeakObjectPtr<AMythicCharacter_Player> Player;
     FMassEntityHandle Animal;

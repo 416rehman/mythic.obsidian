@@ -1042,7 +1042,7 @@ bool FMythicPracticeTargetTest::RunTest(const FString&) {
         FRotator::ZeroRotator);
     if (!Viewer || !Pawn) return false;
     Viewer->Possess(Pawn);
-    Viewer->SetControlRotation((Projection.GetPresentationAnchorWorldLocation() - Pawn->GetPawnViewLocation()).Rotation());
+    Viewer->SetControlRotation((Projection.GetInteractionWorldLocation() - Pawn->GetPawnViewLocation()).Rotation());
     Viewer->SetViewTarget(Pawn);
     if (Viewer->PlayerCameraManager) Viewer->PlayerCameraManager->UpdateCamera(0.f);
     auto* Player = Viewer->GetPlayerState<AMythicPlayerState>();

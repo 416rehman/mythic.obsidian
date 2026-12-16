@@ -1817,7 +1817,8 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
             const FMythicNameplateActionRailProjection &Rail = Entry.ActionRailProjection;
             const bool bInteractionRail = Rail.FindInteractionAction(false) || Rail.FindInteractionAction(true);
             const float ContextRank = bInteractionRail && PresentationAlpha > 0.0f
-                ? RankInteraction(AnchorWorldLocation, ExpandingActionRailInstance == Entry.Projection.Instance) : -1.0f;
+                ? RankInteraction(Subject.GetInteractionWorldLocation(), ExpandingActionRailInstance == Entry.Projection.Instance)
+                : -1.0f;
             const bool bContextPreferred = ContextRank > SelectedRank;
             const float RailAlpha = !bInteractionRail || bContextPreferred ? PresentationAlpha : 0.0f;
             float RailExpansion = 1.0f;

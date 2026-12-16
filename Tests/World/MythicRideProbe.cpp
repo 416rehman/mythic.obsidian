@@ -10,10 +10,12 @@
 #include "Engine/LocalPlayer.h"
 #include "EngineUtils.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "HAL/FileManager.h"
 #include "Input/MythicControlsComponent.h"
 #include "Input/MythicControlsSettings.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
@@ -24,6 +26,7 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
 #include "MassEntitySubsystem.h"
+#include "Misc/Paths.h"
 #include "Mythic.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerState.h"
@@ -32,7 +35,6 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "UI/Nameplate/MythicNameplateDirector.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
-#include "World/Entity/MythicEntityPresentationView.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
@@ -80,6 +82,9 @@ const UMythicContextActionDefinition* RideAction(const FMythicNpcFrame& Frame) {
 }
 }
 
+FMythicRideProbe::FMythicRideProbe(bool bDrive, const FString& StopFile)
+    : TargetFile(FPaths::GetPath(StopFile) / TEXT("Ride.target")), bDriver(bDrive) {}
+
 void FMythicRideProbe::Begin(UWorld& World, APlayerController& Driver) {
     auto* Rider = Driver.GetPawn<AMythicCharacter_Player>();
     const auto* Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
@@ -89,7 +94,7 @@ void FMythicRideProbe::Begin(UWorld& World, APlayerController& Driver) {
     const auto* State = Driver.GetPlayerState<AMythicPlayerState>();
     const auto Keeper = State->GetPersistentEntityId();
     for (const auto& [Entity, View] : Views->GetViews()) {
-        if (!Mass.DoesEntityHaveElement<FMythicSaddleFragment>(Entity)) continue;
+        if (!Mass.IsEntityActive(Entity) || !Mass.DoesEntityHaveElement<FMythicSaddleFragment>(Entity)) continue;
         const auto Feet = Mass.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
         const auto* Kind = Living->GetDomesticPopulation()->AvailableMount(Entity, Keeper, Feet, false);
         if (!Kind) continue;
@@ -103,10 +108,18 @@ void FMythicRideProbe::Begin(UWorld& World, APlayerController& Driver) {
         if (!MythicPlacement::FindValidSpawn(&World, Site, Approach)) continue;
         if (!Rider->TeleportTo(Approach.GetLocation(), FRotator::ZeroRotator)) continue;
         Driver.ClientSetRotation((Feet - Rider->GetActorLocation()).GetSafeNormal2D().Rotation(), true);
+        // A client can already be beside a different mount during server warmup.
+        TUniquePtr<FArchive> Target(IFileManager::Get().CreateFileWriter(*TargetFile));
+        bool bSaved = false;
+        Instance = View.Frame.Instance;
+        if (Target) Instance.NetSerialize(*Target, nullptr, bSaved);
+        if (!Target || !bSaved || !Target->Close()) {
+            UE_LOG(Myth, Error, TEXT("MythicRideQA could not share the public target"));
+            return;
+        }
         CallsBefore = State->GetStatLedgerComponent()->GetCounter(TAG_Stat_Mount_Summoned);
         Controller = &Driver;
         Animal = Entity;
-        Instance = View.Frame.Instance;
         Identity = Mass.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
         Player = Rider;
         UE_LOG(Myth, Display, TEXT("MythicRideQA approach dedicated=%d player=%d"),
@@ -178,24 +191,29 @@ void FMythicRideProbe::Approach(APlayerController& PC, UWorld& World, double Dur
     const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     const auto At = Walker->GetActorLocation();
     if (!Instance.IsValid()) {
-        for (const auto& [Entity, View] : Views->GetViews()) {
-            const auto* Action = RideAction(View.Frame);
-            if (Action && FVector::DistSquared(View.Frame.Pose().GetLocation(), At) <= FMath::Square(Action->MaximumRangeCentimeters)) {
-                Instance = View.Frame.Instance;
-                break;
-            }
-        }
+        TUniquePtr<FArchive> TargetReader(IFileManager::Get().CreateFileReader(*TargetFile, FILEREAD_Silent));
+        if (!TargetReader) return;
+        bool bRead = false;
+        Instance.NetSerialize(*TargetReader, nullptr, bRead);
+        if (!bRead || !Instance.IsValid()) return;
     }
     const auto* View = Views->Find(Views->Resolve(Instance));
-    if (!View) return;
+    if (!View || !View->Frame.Vitality) return;
     const auto* Action = RideAction(View->Frame);
     if (!Action) return;
-    const auto Target = FMythicEntityPresentationView(&World, Instance).GetPresentationAnchorWorldLocation();
+    const auto Target = View->ContactAt(World.GetTimeSeconds()).Center;
     const auto ToTarget = Target - At;
     auto Aim = ToTarget.Rotation();
-    const auto AimPoint = Target - FVector::UpVector * View->Frame.ContactHalfHeight;
-    Aim.Pitch = (AimPoint - PC.PlayerCameraManager->GetCameraLocation()).Rotation().Pitch;
+    Aim.Pitch = (Target - PC.PlayerCameraManager->GetCameraLocation()).Rotation().Pitch;
     PC.ClientSetRotation(Aim, true);
+    if (Rides == 0) {
+        const bool bFollow = ToTarget.SizeSquared() > FMath::Square(Action->MaximumRangeCentimeters);
+        if (bFollow != bDriving) {
+            SendKey(PC, EMythicControl::MoveForward, bFollow);
+            bDriving = bFollow;
+        }
+        if (bFollow) return;
+    }
     if (Rides == 1 && Recall != ERecall::Called) {
         if (Recall == ERecall::Ready) {
             SendKey(PC, EMythicControl::MoveBackward, true);

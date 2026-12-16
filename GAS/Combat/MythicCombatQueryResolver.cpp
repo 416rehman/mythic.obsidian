@@ -1505,7 +1505,7 @@ FMythicCombatCapsule FMythicCombatCapsule::ResolveFromFragments(const FVector &E
     if (Capsule && Capsule->Radius > 0.0f && Capsule->HalfHeight > 0.0f) {
         Out.Radius = Capsule->Radius;
         Out.HalfHeight = FMath::Max(Capsule->HalfHeight, Capsule->Radius);
-        Out.Center = EntityLocation + FVector::UpVector * Capsule->CenterHeightOffset;
+        Out.Center = Capsule->CenterAt(EntityLocation);
         return Out;
     }
 

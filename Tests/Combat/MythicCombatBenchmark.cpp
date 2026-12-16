@@ -481,7 +481,9 @@ static FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngine
     FParse::Value(Args, TEXT("MythicCombatQAPlayers="), Workload->ExpectedPlayers);
     FParse::Value(Args, TEXT("MythicCombatQAWarmup="), Workload->Warmup);
     FParse::Value(Args, TEXT("MythicCombatQADuration="), Workload->Duration);
-    if (FParse::Param(Args, TEXT("MythicRideQA"))) Workload->Ride.Emplace(FParse::Param(Args, TEXT("MythicRideQADriver")));
+    if (FParse::Param(Args, TEXT("MythicRideQA"))) {
+        Workload->Ride.Emplace(FParse::Param(Args, TEXT("MythicRideQADriver")), Workload->StopFile);
+    }
 #if !UE_SERVER
     if (!Workload->ExpectedPlayers && FParse::Param(Args, TEXT("MythicCaptureQA"))) Workload->Capture.Emplace();
 #endif

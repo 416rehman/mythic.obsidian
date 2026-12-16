@@ -1131,7 +1131,7 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
     }
 
     const FVector SubjectLocation =
-        Presentation.GetPresentationAnchorWorldLocation();
+        Presentation.GetInteractionWorldLocation();
     FVector ViewLocation;
     FVector ViewForward;
     float SubjectDistanceSquared = 0.0f;
@@ -1212,10 +1212,11 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
     FVector RevalidatedViewLocation;
     FVector RevalidatedViewForward;
     float RevalidatedDistanceSquared = 0.0f;
+    const FVector RevalidatedSubjectLocation = Current.GetInteractionWorldLocation();
     DiscoveryFailureReason = FGameplayTag();
     if (!bStillBound || !MythicValidateContextActionDiscovery(
             this, SubjectOwner,
-            Current.GetPresentationAnchorWorldLocation(), Policy,
+            RevalidatedSubjectLocation, Policy,
             RevalidatedViewLocation, RevalidatedViewForward,
              RevalidatedDistanceSquared, DiscoveryFailureReason)) {
         if (PendingContextActionHold.Subject == Subject) {
@@ -1235,7 +1236,6 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
 
     TArray<FMythicAuthorityContextActionOffer> RevalidatedOffers;
     RevalidatedOffers.Reserve(ProjectedOffers.Num());
-    const FVector RevalidatedSubjectLocation = Current.GetPresentationAnchorWorldLocation();
     for (const FMythicAuthorityContextActionOffer &BoundOffer :
          ProjectedOffers) {
         FMythicContextActionOffer PreparedOffer;
@@ -2682,7 +2682,7 @@ bool AMythicPlayerController::ResolveAndValidateContextActionRequest(
         return false;
     }
 
-    const FVector SubjectLocation = Presentation.GetPresentationAnchorWorldLocation();
+    const FVector SubjectLocation = Presentation.GetInteractionWorldLocation();
     FVector ViewLocation;
     FVector ViewForward;
     float SubjectDistanceSquared = 0.0f;
@@ -2944,7 +2944,7 @@ void AMythicPlayerController::ServerExecuteContextAction_Implementation(
     }
 
     const FVector CurrentSubjectLocation =
-        CurrentPresentation.GetPresentationAnchorWorldLocation();
+        CurrentPresentation.GetInteractionWorldLocation();
     FVector CurrentViewLocation;
     FVector CurrentViewForward;
     float CurrentSubjectDistanceSquared = 0.0f;

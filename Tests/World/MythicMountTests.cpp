@@ -26,6 +26,7 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/Entity/MythicEntityPresentationView.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicPedFactory.h"
@@ -68,6 +69,16 @@ bool FMythicMountTest::RunTest(const FString&) {
         const auto Subject = View->Frame.Instance;
         const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Animal);
         const auto* Capsule = Rider->GetCapsuleComponent();
+        const FMythicEntityPresentationView Projection(World, Subject);
+        const FVector Center = Shape.CenterAt(Manager.GetFragmentDataChecked<FTransformFragment>(Animal).GetTransform().GetLocation());
+        TestTrue(TEXT("Aim uses the same contact as combat, below the nameplate"),
+            Projection.GetInteractionWorldLocation().Equals(Center, 1.)
+            && Projection.GetPresentationAnchorWorldLocation().Z > Center.Z);
+        const float Reach = Definition->Riding.Action->MaximumRangeCentimeters;
+        const FVector Edge = Center + FVector::ForwardVector * Reach;
+        TestTrue(TEXT("The edge of reach is measured from the body"),
+            Domestic->AvailableMount(Animal, Keeper, Edge, false) == Definition
+            && !Domestic->AvailableMount(Animal, Keeper, Edge + FVector::ForwardVector, false));
         const auto Step = Shape.Radius + Capsule->GetScaledCapsuleRadius();
         const bool bViewer = !World->IsNetMode(NM_DedicatedServer);
         TArray<FMassEntityHandle> Nearby;

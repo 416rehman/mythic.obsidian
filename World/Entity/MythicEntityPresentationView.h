@@ -16,6 +16,7 @@ public:
     UMythicEntityPresentationComponent* GetComponent() const { return Component; }
     FMythicEntityPresentationInstance GetPresentationInstance() const;
     FVector GetPresentationAnchorWorldLocation() const;
+    FVector GetInteractionWorldLocation() const;
     FMythicPublicIdentitySnapshot GetPublicIdentitySnapshot() const;
     FMythicPublicVitalitySnapshot GetPublicVitalitySnapshot() const;
     float GetPublicHealthFraction() const;

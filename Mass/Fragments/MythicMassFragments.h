@@ -275,4 +275,8 @@ struct MYTHIC_API FMythicCombatCapsuleFragment : public FMassFragment {
     float Radius = 0.0f;
     float HalfHeight = 0.0f;
     float CenterHeightOffset = 0.0f;
+
+    FVector CenterAt(const FVector& Feet) const {
+        return Feet + FVector::UpVector * CenterHeightOffset;
+    }
 };

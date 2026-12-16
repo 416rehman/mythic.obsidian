@@ -916,7 +916,7 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
     const double NowSeconds, FCandidate &OutCandidate) {
     const FMythicEntityPresentationView Subject(GetTickableGameObjectWorld(), Instance, Component);
     if (!Subject.IsVisible()) return false;
-    const FVector AnchorLocation = Subject.GetPresentationAnchorWorldLocation();
+    const FVector AnchorLocation = Subject.GetInteractionWorldLocation();
     if (AnchorLocation.ContainsNaN()) {
         return false;
     }

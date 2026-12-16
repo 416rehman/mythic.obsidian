@@ -432,7 +432,7 @@ FMythicNpcArrivalQuery::FMythicNpcArrivalQuery(const AMythicPlayerState& Player,
             *Fight, Now, Tuning, nullptr);
         if (Condition.Readiness <= 0.f) continue;
         const auto& Shape = Row.GetFragmentData<FMythicCombatCapsuleFragment>();
-        const auto Center = Pose.GetLocation() + FVector::UpVector * Shape.CenterHeightOffset;
+        const auto Center = Shape.CenterAt(Pose.GetLocation());
         const auto* Kind = Row.GetFragmentDataPtr<FMythicCreatureFragment>();
         const uint16 Pack = Kind ? Kind->PackId : 0;
         const int32 Index = Nearby.Add({{Entity, Id}, {}, Survey->Relations.Find(Identity.GetKindTag()), Center,
@@ -544,7 +544,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
             const auto Condition = ReadReadiness(*Living, Entity, Conditions[i], Ids[i].GetEntityId(), Fight, Now, Tuning, Views);
             if (View->Frame.IsStationary() || Condition.Readiness <= 0.f) continue;
             const auto& Pose = Transforms[i].GetTransform();
-            const auto Center = Pose.GetLocation() + FVector::UpVector * Shapes[i].CenterHeightOffset;
+            const auto Center = Shapes[i].CenterAt(Pose.GetLocation());
             int32 Nearest = INDEX_NONE;
             Viewers.NearestSquared(Center, 0., &Nearest);
             const auto Viewer = Viewers.All().IsValidIndex(Nearest) ? Viewers.All()[Nearest].Handle : FMassViewerHandle{};
@@ -600,7 +600,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
             const auto& Attacker = Identity.GetEntityId();
             const auto& Frame = Transforms[i].GetTransform();
             const auto& Shape = Shapes[i];
-            const FVector Center = Frame.GetLocation() + FVector::UpVector * Shape.CenterHeightOffset;
+            const FVector Center = Shape.CenterAt(Frame.GetLocation());
             const auto* Kind = Kinds.IsEmpty() ? nullptr : &Kinds[i];
             const auto Response = VisibleResponse(Sight, Fight.SightIndex, Targets, Relations, Tuning);
             const int32 Selected = Response.Target;

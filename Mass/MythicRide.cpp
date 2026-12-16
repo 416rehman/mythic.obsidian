@@ -57,8 +57,9 @@ const UMythicNpcKindDefinition* UMythicDomesticPopulation::AvailableMount(FMassE
     const auto* Kind = WorldOwner->FindKind(Record.GetKindTag());
     if (!Kind || !Kind->Riding.IsRideable()) return nullptr;
     const auto Feet = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
+    const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
     const float Range = bCalling ? Kind->Riding.CallDistance : Kind->Riding.Action->MaximumRangeCentimeters;
-    return FVector::DistSquared(At, Feet) <= FMath::Square(Range) ? Kind : nullptr;
+    return FVector::DistSquared(At, Shape.CenterAt(Feet)) <= FMath::Square(Range) ? Kind : nullptr;
 }
 
 bool UMythicDomesticPopulation::Ride(AMythicPlayerController& Controller, FMassEntityHandle Entity, const UMythicNpcKindDefinition& Kind) {

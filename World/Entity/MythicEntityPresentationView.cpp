@@ -2,6 +2,7 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 
 #include "Engine/World.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Mass/MythicMassHumanoids.h"
 #include "Mass/MythicMassWildlife.h"
 #include "Replication/MythicNpcReplication.h"
@@ -55,6 +56,10 @@ FMythicEntityPresentationInstance FMythicEntityPresentationView::GetPresentation
 FVector FMythicEntityPresentationView::GetPresentationAnchorWorldLocation() const {
     if (Component) return Component->GetPresentationAnchorWorldLocation();
     return Npc ? Npc->Sample(World->GetTimeSeconds()).GetLocation() + FVector::UpVector * Npc->Frame.AnchorHeight : FVector::ZeroVector;
+}
+
+FVector FMythicEntityPresentationView::GetInteractionWorldLocation() const {
+    return Npc ? Npc->ContactAt(World->GetTimeSeconds()).Center : GetPresentationAnchorWorldLocation();
 }
 
 FMythicPublicIdentitySnapshot FMythicEntityPresentationView::GetPublicIdentitySnapshot() const {

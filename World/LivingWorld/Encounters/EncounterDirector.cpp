@@ -636,7 +636,7 @@ bool UMythicEncounterDirector::RetireMembers(FMythicActiveEncounter& Encounter) 
             const auto* Shape = Manager.GetFragmentDataPtr<FMythicCombatCapsuleFragment>(Entity);
             const auto* Pose = Manager.GetFragmentDataPtr<FTransformFragment>(Entity);
             if (Shape && Pose && Views && Views->Find(Entity) && MythicPlacement::IsObserved(World,
-                Pose->GetTransform().GetLocation() + FVector::UpVector * Shape->CenterHeightOffset, Shape->Radius, Shape->HalfHeight)) {
+                Shape->CenterAt(Pose->GetTransform().GetLocation()), Shape->Radius, Shape->HalfHeight)) {
                 Retirement.NextObserverCheck = Now + UMythicPopulationSettings::Get().BodyVisibilityCheckInterval;
                 continue;
             }
