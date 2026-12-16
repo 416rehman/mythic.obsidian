@@ -1,7 +1,6 @@
 #include "Mass/Processors/MythicNpcPathProcessor.h"
 
 #include "AI/Mounts/MythicRiddenPawn.h"
-#include "AI/NPCs/MythicNPCCharacter.h"
 #include "Landscape.h"
 #include "Mass/MythicMassHumanoidView.h"
 #include "Mass/MythicNpcAgent.h"
@@ -110,7 +109,6 @@ void UMythicNpcPathProcessor::ConfigureQueries(const TSharedRef<FMassEntityManag
     Agents.AddRequirement<FMythicNpcAnimationFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FAgentRadiusFragment>(EMassFragmentAccess::ReadOnly);
-    Agents.AddRequirement<FAgentHeightFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMassNavMeshCachedPathFragment>(EMassFragmentAccess::ReadWrite);
@@ -143,8 +141,8 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
         if (!Manager.IsEntityActive(Entity) || Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity)
             || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity) || !Manager.DoesEntityHaveElement<FMythicSignificanceFragment>(Entity)) continue;
         const auto& Record = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        const bool bAtAnchor = Record.bHasSpawnOverride && Grid.WorldToCell(Record.SpawnOverridePos) == Record.Cell;
-        FVector Point = bAtAnchor ? Record.SpawnOverridePos : Grid.CellToWorld(Record.Cell);
+        bool bAtAnchor;
+        FVector Point = Record.GetSimulatedPosition(Grid, nullptr, &bAtAnchor);
         if (!bAtAnchor) {
             const float Radius = FMath::Min(Placement.SpawnScatterRadius, Grid.GetCellSize() * .5f);
             Point += MythicPlacement::ScatterOffset(Record.GetNameSeed(), Radius);
@@ -181,7 +179,7 @@ void UMythicNpcPathProcessor::StartRoutes(FMassEntityManager& Manager, UNavigati
         auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
         if (!Agent || !Agent->bQueued) continue;
         Agent->bQueued = false;
-        if (Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity) || Manager.DoesEntityHaveElement<FMythicCognitiveTag>(Entity)) continue;
+        if (Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
         const auto& Key = Manager.GetFragmentDataChecked<FMythicNpcAnimationFragment>(Entity);
         if (!Agent->WantsRoute(Key)) continue;
         auto Point = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
@@ -237,7 +235,6 @@ void UMythicNpcPathProcessor::ApplyPaths(FMassEntityManager& Manager, const FMyt
         Agent->Request = INVALID_NAVQUERYID;
         Agent->RetryAt = Now + Settings.RetrySeconds;
         if (Agent->bReplan || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)
-            || Manager.DoesEntityHaveElement<FMythicCognitiveTag>(Entity)
             || !Reply.Path || !Reply.Path->IsValid() || Reply.Path->IsPartial()) continue;
         Reply.Path->RemoveOverlappingPoints(FNavCorridor::OverlappingPointTolerance);
         if (Reply.Path->GetPathPoints().Num() < 2) continue;
@@ -302,9 +299,8 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
             }
             return;
         }
-        const bool bEmbodied = Chunk.DoesArchetypeHaveTag<FMythicCognitiveTag>();
         const bool bRidden = Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>();
-        if (!bEmbodied && !bRidden && !FMassSimulationVariableTickChunkFragment::ShouldTickChunkThisFrame(Chunk)) return;
+        if (!bRidden && !FMassSimulationVariableTickChunkFragment::ShouldTickChunkThisFrame(Chunk)) return;
         const auto Saddles = Chunk.GetFragmentView<FMythicSaddleFragment>();
         auto Records = Chunk.GetMutableFragmentView<FMythicIdentityFragment>();
         auto Significance = Chunk.GetMutableFragmentView<FMythicSignificanceFragment>();
@@ -319,7 +315,6 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
         auto Segments = Chunk.GetMutableFragmentView<FMassNavMeshShortPathFragment>();
         const auto Schedules = Chunk.GetFragmentView<FMythicScheduleFragment>();
         const auto Radii = Chunk.GetFragmentView<FAgentRadiusFragment>();
-        const auto Heights = Chunk.GetFragmentView<FAgentHeightFragment>();
         for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
             const auto Entity = Chunk.GetEntity(i);
             auto& Agent = Movement[i];
@@ -334,13 +329,6 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
                 if (const auto* Seat = Saddles[i].Seat.Get()) {
                     Transform = Seat->GroundPose();
                     Velocities[i].Value = Seat->GetVelocity();
-                    Target.Center = Transform.GetLocation();
-                }
-            } else if (bEmbodied) {
-                if (const auto* Body = Living->FindEmbodiedActor(Entity)) {
-                    Transform.SetLocation(Body->GetActorLocation() - FVector::UpVector * (Heights[i].Height * .5f));
-                    Transform.SetRotation(Body->GetActorQuat());
-                    Velocities[i].Value = Body->GetVelocity();
                     Target.Center = Transform.GetLocation();
                 }
             }
@@ -364,8 +352,8 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
 
             if (bRidden) continue;
             const bool bInvalid = Route.NavPath && !Route.NavPath->IsValid();
-            if (Agent.bReplan || bEmbodied || bInvalid || Segment.bDone) {
-                if (Segment.bDone && Segment.bPartialResult && !Agent.bReplan && !bEmbodied && !bInvalid) {
+            if (Agent.bReplan || bInvalid || Segment.bDone) {
+                if (Segment.bDone && Segment.bPartialResult && !Agent.bReplan && !bInvalid) {
                     NextSegment(Route, Segment, Radii[i].Radius);
                     Agent.ProgressAt = Agent.BlockedTime = 0.f;
                     continue;
@@ -383,14 +371,14 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
                     Segment.Reset();
                     Agent.RetryAt = Agent.bEngaged || Agent.bEscaping ? Now : Now + Settings.RestSeconds;
                 }
-                if (Agent.bReplan || bEmbodied) {
+                if (Agent.bReplan) {
                     Agent.bReplan = Agent.bRefresh = false;
                     Agent.Request = INVALID_NAVQUERYID;
                     Agent.RetryAt = Now;
                 }
             }
             if (Route.NavPath) Target.DesiredSpeed.Set(Agent.RouteSpeed());
-            if (bEmbodied || Agent.bQueued || Agent.Request || (Route.NavPath && !Agent.bRefresh) || Now < Agent.RetryAt) continue;
+            if (Agent.bQueued || Agent.Request || (Route.NavPath && !Agent.bRefresh) || Now < Agent.RetryAt) continue;
             if (!Agent.WantsRoute(Key)) continue;
             Waiting.Add(Entity);
             Agent.bQueued = true;
@@ -415,7 +403,6 @@ UMythicNpcGroundProcessor::UMythicNpcGroundProcessor() : Moving(*this) {
 
 void UMythicNpcGroundProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
     Moving.AddTagRequirement<FMythicRiddenTag>(EMassFragmentPresence::None);
-    Moving.AddTagRequirement<FMythicCognitiveTag>(EMassFragmentPresence::None);
     Moving.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     Moving.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);
     Moving.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
@@ -516,7 +503,7 @@ void UMythicNpcGroundProcessor::Execute(FMassEntityManager& Manager, FMassExecut
         if (!Agent || !Agent->Floor.bPending) continue;
         auto& Floor = Agent->Floor;
         Floor.bPending = false;
-        if (Manager.DoesEntityHaveElement<FMythicCognitiveTag>(Entity) || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
+        if (Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
         auto& Pose = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetMutableTransform();
         auto Point = Pose.GetLocation();
         FHitResult Hit;

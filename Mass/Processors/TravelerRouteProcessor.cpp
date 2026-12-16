@@ -84,9 +84,6 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
         const auto ScheduleView = ChunkContext.GetMutableFragmentView<FMythicScheduleFragment>();
         const auto TravelerView = ChunkContext.GetMutableFragmentView<FMythicTravelerFragment>();
         const auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
-        if (ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>()) return;
-        const bool bPending = ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>();
-        if (bPending && Agents.IsEmpty()) return;
 
         for (int32 i = 0; i < NumEntities; ++i) {
             FMythicIdentityFragment &Identity = IdentityView[i];
@@ -98,14 +95,7 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
             if (Party && Party->IsCompanionEntity(Entity)) {
                 continue;
             }
-            const bool bEmbodied = LWS->FindEmbodiedActor(Entity) != nullptr;
             if (Identity.Cell == Traveler.DestinationCell) {
-                if (bPending) continue;
-                if (bEmbodied) {
-                    Schedule.Phase = EMythicSchedulePhase::Idle;
-                    Schedule.WorkCell = Identity.Cell;
-                    continue;
-                }
                 const EMythicEntityRetirementResult Retirement =
                     LWS->TryRetireEntityIdentity(Identity.GetEntityId());
                 if (Retirement
@@ -147,9 +137,9 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
             Schedule.Phase = EMythicSchedulePhase::Work;
             Schedule.WorkCell = NextCell;
 
-            if (!bEmbodied && !Agents.IsEmpty()) {
+            if (!Agents.IsEmpty()) {
                 Agents[i].TravelTo(Grid->CellToWorld(NextCell));
-            } else if (!bEmbodied) {
+            } else {
                 Identity.Cell = NextCell;
                 Identity.bHasSpawnOverride = false;
                 SignificanceView[i].bDirty = true;

@@ -121,8 +121,6 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
         auto ScheduleView = ChunkContext.GetMutableFragmentView<FMythicScheduleFragment>();
         auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
         auto IdentityView = ChunkContext.GetMutableFragmentView<FMythicIdentityFragment>();
-        const bool bHoldCell = ChunkContext.DoesArchetypeHaveTag<FMythicActorDespawnRequestTag>()
-            || (Agents.IsEmpty() && ChunkContext.DoesArchetypeHaveTag<FMythicActorSpawnRequestTag>());
 
         for (int32 i = 0; i < NumEntities; ++i) {
             auto& Identity = IdentityView[i];
@@ -139,7 +137,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
             const bool bPhaseChanged = Schedule.Phase != TargetPhase;
             Schedule.Phase = TargetPhase;
             if (bPosted && bPhaseChanged && Placements) Placements->NotifyDuty(Identity.GetEntityId());
-            if (bHoldCell || bPosted || !Registry || !Grid || SignificanceView[i].Tier == EMythicSignificanceTier::Tier2_Cognitive) {
+            if (bPosted || !Registry || !Grid) {
                 Schedule.TravelArrivalTime = 0.;
                 continue;
             }

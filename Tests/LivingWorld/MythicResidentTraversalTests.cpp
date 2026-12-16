@@ -7,7 +7,6 @@
 #include "Mass/Processors/MythicNpcFightProcessor.h"
 #include "Mass/Processors/MythicHusbandryProcessor.h"
 #include "Mass/Processors/ScheduleTransitionProcessor.h"
-#include "Mass/Processors/ActorSpawnProcessor.h"
 #include "MassLODFragments.h"
 #include "MassNavigationProcessors.h"
 #include "MassNavigationFragments.h"
@@ -82,56 +81,6 @@ struct FResidentViewWorld {
 };
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicBodyReleaseReturnTest, "Mythic.LivingWorld.Significance.PendingBodyRelease.ReturningObserver",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicBodyReleaseReturnTest::RunTest(const FString&) {
-    auto Fixture = MakeShared<FResidentViewWorld>();
-    auto* Game = Fixture->Game.Get();
-    Game->InitializeStandalone();
-    UWorld* World = Game->GetWorld();
-    if (!World || !World->SetGameMode(FURL())) return false;
-    World->InitializeActorsForPlay(FURL());
-    auto* Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto* Mass = World->GetSubsystem<UMassEntitySubsystem>();
-    if (!Living || !Living->IsSystemActive() || !Mass) return false;
-    auto& Manager = Mass->GetMutableEntityManager();
-    const UScriptStruct* Composition[] = {FMythicIdentityFragment::StaticStruct(), FMythicConditionFragment::StaticStruct(),
-        FMythicSignificanceFragment::StaticStruct(),
-        FMythicBodyReleaseFragment::StaticStruct(), FMythicActorDespawnRequestTag::StaticStruct(), FMythicCognitiveTag::StaticStruct()};
-    const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
-    const auto Id = Living->GetPersistentNPCRegistry()->AllocateEntityIdentity(47, EMythicEntityIdentityProvenance::Runtime);
-    MythicTestIdentity::Edit(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity)).EntityId = Id;
-    Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity).Tier = EMythicSignificanceTier::Tier2_Cognitive;
-    Manager.GetFragmentDataChecked<FMythicBodyReleaseFragment>(Entity).NextObserverCheck = World->GetTimeSeconds() + 60.;
-    auto* Body = Living->AcquireEmbodiedActor(Entity, MythicPedFactory::GetKinds().LoadRoleBody(),
-                                             FVector(1000,0,1000), FRotator::ZeroRotator);
-    auto* PC = World->SpawnActor<APlayerController>();
-    auto* Player = World->SpawnActor<ACharacter>(FVector(2500,0,1000), FRotator::ZeroRotator);
-    if (!Body || !PC || !Player) return false;
-    PC->Possess(Player);
-    if (!TestTrue(TEXT("The authority observer possesses the returning pawn"), PC->GetPawn()==Player && World->GetNumPlayerControllers()>0)) return false;
-    if (!TestTrue(TEXT("The returning NPC has a live body"), Living->ActivateEmbodiedActor(Entity, Body))) return false;
-    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Fixture, Living, Mass, Entity, Id, Body, Frame = GFrameCounter] {
-        if (GFrameCounter == Frame) return false;
-        auto* TestWorld = Fixture->Game->GetWorld();
-        auto& Entities = Mass->GetMutableEntityManager();
-        auto* Processor = NewObject<UMythicActorSpawnProcessor>(TestWorld);
-        Processor->CallInitialize(TestWorld, Entities.AsShared());
-        {
-            UE::Mass::FProcessingContext Context(Entities.AsShared(), .03f);
-            UE::Mass::Executor::Run(*Processor, Context);
-        }
-        Entities.FlushCommands();
-        TestFalse(TEXT("Returning viewer cancels the tagged release before the sight deadline"), FMassEntityView(Entities, Entity).HasTag<FMythicActorDespawnRequestTag>());
-        TestNull(TEXT("The old retry no longer belongs to this body"), Entities.GetFragmentDataPtr<FMythicBodyReleaseFragment>(Entity));
-        TestTrue(TEXT("Same live identity and actor survive"), Living->FindEmbodiedActor(Entity) == Body
-            && Entities.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == Id);
-        return true;
-    }));
-    return true;
-}
-
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicResidentTraversalTest, "Mythic.LivingWorld.Schedule.DormantResidentTraversal",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -192,20 +141,16 @@ bool FMythicResidentTraversalTest::RunTest(const FString&) {
     }
     Advance(Arrival - .01);
     TestTrue(TEXT("The resident cannot arrive before their travel time"), Cell() == Resident.WorkCell);
-    Manager.AddTagToEntity(Entity, FMythicActorSpawnRequestTag::StaticStruct());
-    Advance(Arrival + 1.);
-    TestTrue(TEXT("A pending body owns the handoff cell"), Cell() == Resident.WorkCell);
     const auto* Grid = Living->GetTerritoryGrid();
     MythicPedFactory::ActivateAgents(Manager, *Living, {{Entity, Grid->CellToWorld(Cell())}});
     Advance(Arrival + 2.);
     const auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
-    TestTrue(TEXT("An agent waiting for a body walks home without skipping a cell"),
+    TestTrue(TEXT("A nearby agent walks home without skipping a cell"),
         Agent && Agent->bTravel && Agent->Destination == Grid->CellToWorld(Resident.HomeCell) && Cell() == Resident.WorkCell);
     MythicPedFactory::ReleaseAgents(Manager, {Entity});
-    Manager.RemoveTagFromEntity(Entity, FMythicActorSpawnRequestTag::StaticStruct());
     Advance(Arrival + 3.);
     const double Resumed = Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entity).TravelArrivalTime;
-    TestTrue(TEXT("Movement restarts from the held cell"), Resumed > Arrival + 3.);
+    TestTrue(TEXT("Movement restarts from the last reached cell"), Resumed > Arrival + 3.);
     Advance(Resumed + .01);
     TestTrue(TEXT("Actual Mass processing moved the same resident home"), Cell() == Resident.HomeCell);
     TestTrue(TEXT("The authority registry agrees immediately"), Registry->FindResident(Id)->LastCell == Cell());
@@ -394,7 +339,6 @@ bool FMythicRetainedHumanoidTest::RunTest(const FString&) {
             return Interest->IsRestingRepresentationConfirmed(Entity, Id, Cell, Position, *Viewer, Body);
         };
         TestTrue(TEXT("Returning eyes retain their existing close row and current proof"), Proven(Returning, Center) && FarView->GetVisible().Num() == 1 && FarView->GetVisible()[0].bNeedsBody);
-        TestEqual(TEXT("Two observers request one returning individual across views"), Interest->GetNearReturningCount(), 1);
         TestFalse(TEXT("Another viewer's ACK cannot waive a new observer's placement check"), Proven(Entering, Center));
         NearView->ServerSubmitRendered_Implementation({Ack});
         TestTrue(TEXT("A complete new close draw can confirm the identical grounded location"), Proven(Entering, Center));
@@ -417,7 +361,6 @@ bool FMythicRetainedHumanoidTest::RunTest(const FString&) {
         TestFalse(TEXT("A permanent death invalidates a grounded ACK immediately"), Proven(Entering, Center));
         TestTrue(TEXT("Died withdraws both rows before either view refreshes"), NearView->GetVisible().IsEmpty() && FarView->GetVisible().IsEmpty());
         Interest->Refresh();
-        TestEqual(TEXT("No capacity stays reserved for a deceased resident"), Interest->GetNearReturningCount(), 0);
         Entities.DestroyEntity(Entity);
         return true;
     }));
@@ -524,6 +467,18 @@ bool FMythicDesignerRestoreTest::RunTest(const FString&) {
         && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(First.Entity).GetEntityId() == Id
         && Manager.DoesEntityHaveElement<FMythicSignificanceFragment>(First.Entity)
         && First.Placement.GetLocation().Equals(Feet, 1.));
+    {
+        const auto& Grid = *Living->GetTerritoryGrid();
+        auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(First.Entity);
+        const auto Original = Identity.Cell;
+        Identity.Cell = Grid.WorldToCell(Feet + FVector::ForwardVector * Grid.GetCellSize());
+        UMythicDesignerSpawnerRegistry::FCheckpoint Away;
+        if (!TestTrue(TEXT("The inactive resident moved outside its starting cell"),
+                Identity.Cell != Original && Registry->CaptureCheckpoint(Away))) return false;
+        const auto& Saved = Away.BySpawner.FindChecked(Key).Alive[0];
+        TestEqual(TEXT("The save follows the current cell"), Saved.Placement.GetLocation(), Grid.CellToWorld(Identity.Cell));
+        Identity.Cell = Original;
+    }
     MythicPedFactory::ActivateAgents(Manager, *Living, {{First.Entity, Feet}});
     auto* Host = Living->ClaimHit(First.Entity, Id);
     if (!TestNotNull(TEXT("A real hit leases GAS to the designer's resident"), Host)) return false;

@@ -1219,7 +1219,7 @@ void UMythicCheatManager::MythLivingWorldPopulation() {
 
     const auto Counts = FMythicPopulationSample::Read(MassSubsystem->GetMutableEntityManager());
     UE_LOG(Myth, Display, TEXT("Living population: %d records, %d agents, %d moving without bodies, %d in obstacle grid, %d hydrated"),
-        Counts.Records, Counts.Agents, Counts.MovingWithoutBody, Counts.Obstacles, Counts.Hydrated);
+        Counts.Records, Counts.Agents, Counts.Moving, Counts.Obstacles, Counts.Hydrated);
 }
 
 void UMythicCheatManager::MythLivingWorldSettlements() {

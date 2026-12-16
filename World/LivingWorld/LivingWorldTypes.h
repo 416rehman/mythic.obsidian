@@ -268,12 +268,8 @@ enum class EMythicVentChannel : uint8 {
 UENUM(BlueprintType)
 enum class EMythicSignificanceTier : uint8 {
     Tier0_Ambient UMETA(DisplayName = "Ambient"),
-
     Tier1_Reactive UMETA(DisplayName = "Reactive"),
-
-    Tier2_Cognitive UMETA(DisplayName = "Cognitive"),
-
-    Tier3_Persistent UMETA(DisplayName = "Persistent")
+    COUNT UMETA(Hidden)
 };
 
 

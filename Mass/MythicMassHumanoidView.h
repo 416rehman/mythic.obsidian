@@ -131,7 +131,6 @@ public:
     static bool CanReleaseIdleBody(const AMythicNPCCharacter& Body);
     void Forget(FMassEntityHandle Entity);
     int32 GetRetainedCount() const { return Retained.Num(); }
-    int32 GetNearReturningCount() const { return NearReturningCount; }
     int32 GetOwnerOnlyRowCount() const { return OwnerOnlyRows; }
 private:
     friend class FMythicRetainedHumanoidTest;
@@ -179,7 +178,6 @@ private:
     TMap<FMassEntityHandle, FDying> Dying;
     FTimerHandle RefreshTimer;
     int32 OwnerOnlyRows = 0;
-    int32 NearReturningCount = 0;
     uint32 NextMotionEpoch = 1;
     uint32 NextRowEventSequence = 1;
 };

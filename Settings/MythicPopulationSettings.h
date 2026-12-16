@@ -323,10 +323,6 @@ struct MYTHIC_API FMythicNpcSignificanceConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float DemotionThreshold = 0.3f;
 
-    /** Score threshold from 0.5 to 1 required for Tier 1 to Tier 2 actor embodiment. Raise to spawn actors only for highly urgent or nearby NPCs. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.5", ClampMax = "1.0"))
-    float Tier2PromotionThreshold = 0.9f;
-
     /** Extra significance margin from 0 to 0.5 required beyond thresholds before switching tiers. Raise to stop rapid promotion and demotion cycling near boundaries. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.0", ClampMax = "0.5"))
     float SignificanceHysteresisMargin = 0.1f;
@@ -351,9 +347,9 @@ struct MYTHIC_API FMythicNpcSignificanceConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance", meta = (ClampMin = "0.01"))
     float EmotionalPressureFullScore = 3.0f;
 
-    /** Allow nearby ambient NPCs within spawn distance to request actor embodiment regardless of low narrative score. Disable to embody strictly by score. */
+    /** Enable detailed simulation near a viewer even for a low significance score. Disable to rely on the score alone. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Significance")
-    bool bProximityForcesEmbodiment = true;
+    bool bHydrateNearbyNpcs = true;
 };
 
 /** Pooling controls for reusing parked embodied NPC actors without repeated SpawnActor and Destroy churn. */
@@ -412,7 +408,7 @@ struct MYTHIC_API FMythicPopulationSpawnerConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1", ClampMax = "200"))
     int32 MaxSpawnsPerTick = 50;
 
-    /** Maximum distant Mass entities destroyed per spawner pass from 1 to 200. Lower to amortize teardown cost or raise to reclaim slots faster. */
+    /** Retirements per population or death pass, from 1 to 200. Lower to smooth frame times or raise to release distant or dead records sooner. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population Spawner", meta = (ClampMin = "1", ClampMax = "200"))
     int32 MaxDespawnsPerTick = 50;
 };
@@ -683,47 +679,15 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Preparation", meta = (ClampMin = "0", Units = "cm"))
     float MaxPreparationDistance;
 
-    /** Maximum preparation time in world seconds, above zero. Raise to allow slower streaming or lower to release stalled NPC requests sooner. */
-    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0", Units = "s"))
-    double BodyPreparationTimeout;
-
-    /** World seconds between visibility checks on retiring NPCs, above zero. Raise to trace less often or lower to reclaim unseen bodies sooner. */
+    /** World seconds between visibility checks on retiring encounter members, above zero. Raise to trace less often or lower to retire unseen NPCs sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0", Units = "s"))
     double BodyVisibilityCheckInterval;
 
-    /** World seconds between resident exchanges and retries at full capacity, above zero. Raise to reduce checks or lower to admit waiting NPCs sooner. */
-    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0", Units = "s"))
-    double ResidentExchangeInterval;
-
-    /** Residents checked for visibility per exchange, at least one. Raise to find an unseen replacement faster or lower to limit traces. */
-    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
-    int32 MaxResidentVisibilityChecks;
-
-    /** Modular bodies per player, at least one. Nearby players share a crowd. Raise for more bodies or lower to reduce movement and combat work. */
-    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
-    int32 ModularBodiesPerPlayer;
-
-    /** Species bodies per player, zero or more. Nearby players share a herd. Raise for denser herds or lower to reduce movement and combat work. */
-    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0"))
-    int32 SpeciesBodiesPerPlayer;
-
-    /** Reactive minds per player, at least one. Raise to score more offscreen NPCs or lower to reduce Decision work. */
+    /** NPC decisions per player per pass, at least one. Raise for faster reactions or lower to reduce work on the game thread. */
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
     int32 MindsPerPlayer;
 
-    /** Total bodies on a solo or listen host, at least one. Raise to support more separate groups or lower to reserve rendering time. */
-    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
-    int32 HostBodyLimit;
-
-    /** Total bodies on a dedicated server, at least one. Raise for more separate groups or lower to reserve simulation time. */
-    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
-    int32 ServerBodyLimit;
-
-    /** Pending bodies per player, at least one. Raise to overlap more streaming or lower to conserve memory during admission. */
-    UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
-    int32 PendingPerPlayer;
-
-    /** Tier promotions and releases per player per frame, at least one. Raise to populate a new area faster or lower to reduce Mass composition work. */
+    /** NPCs per player to promote each frame or demote each census, at least one. Raise for faster transitions or lower to reduce Mass work. */
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
     int32 PromotionsPerPlayer;
 
@@ -731,20 +695,11 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "1"))
     int32 RescoresPerPlayer;
 
-    /** Extra retention radius in territory cells added around active observers before an embodied or releasing NPC body is demoted. Raise to prevent border thrashing or lower to reclaim bodies sooner. */
+    /** Extra territory cells around viewers for active Mass movement, zero or more. Raise to keep routes active farther away or lower to return to cell travel sooner. */
     UPROPERTY(Config, EditAnywhere, Category = "Admission", meta = (ClampMin = "0"))
     float BodyRetentionMarginCells;
 
-    static int32 CrowdLimit();
     bool HasValidAdmission() const;
-
-    /** Placement queries per authority tick, from one to 200. Raise to admit more NPCs in crowded cells or lower to limit navigation and overlap work. */
-    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "1", ClampMax = "200"))
-    int32 MaxPlacementValidationsPerTick;
-
-    /** Bodies prepared or made active per player per authority frame, one or more. Raise to admit more NPCs at once or lower for steadier frame times. */
-    UPROPERTY(Config, EditAnywhere, Category = "Budgets", meta = (ClampMin = "1"))
-    int32 MaxBodyWorkPerTick;
 
     /** NPC facing during movement. Enable movement-driven turning to save transform writes and raise or lower the yaw rate to adjust response speed. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Movement")

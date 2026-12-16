@@ -5,6 +5,7 @@
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Debug/MythicDebugPopulation.h"
 #include "EngineUtils.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
@@ -16,7 +17,6 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/Pawn.h"
-#include "GameFramework/SpectatorPawn.h"
 #include "GameFramework/PlayerController.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
@@ -33,7 +33,6 @@
 #include "Misc/Parse.h"
 #include "Mythic.h"
 #include "Player/MythicCharacter.h"
-#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerState.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Settings/MythicCombatSettings.h"
@@ -223,7 +222,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     int32 NpcPawns = 0;
 
     void CountPawn(AActor *Actor) {
-        if (Actor->IsA<APawn>() && !Actor->IsA<AMythicCharacter_Player>() && !Actor->IsA<ASpectatorPawn>()) {
+        if (FMythicPopulationSample::IsNpcPawn(*Actor)) {
             ++NpcPawns;
             UE_LOG(Myth, Display, TEXT("MythicCombatQA unexpected pawn=%s"), *GetNameSafe(Actor));
         }

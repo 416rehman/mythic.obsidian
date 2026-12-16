@@ -242,22 +242,6 @@ FString DescribeFactionLaw(const FMythicFactionLawReview &Review, const UMythicF
         *DescribeFactionRuling(Decision.Command, Review.CommandReport.Outcome, Review.CommandReport.DirectWitnessCount, Factions));
 }
 
-const TCHAR *AdmissionStageName(EMythicBodyAdmissionStage Stage) {
-    switch (Stage) {
-    case EMythicBodyAdmissionStage::Requested: return TEXT("requested");
-    case EMythicBodyAdmissionStage::WaitingForNavigation: return TEXT("waiting for navigation");
-    case EMythicBodyAdmissionStage::Occupied: return TEXT("occupied");
-    case EMythicBodyAdmissionStage::Protected: return TEXT("protected room or shelter");
-    case EMythicBodyAdmissionStage::Water: return TEXT("water");
-    case EMythicBodyAdmissionStage::Observed: return TEXT("in view");
-    case EMythicBodyAdmissionStage::Preparing: return TEXT("preparing body");
-    case EMythicBodyAdmissionStage::InvalidBody: return TEXT("invalid body");
-    case EMythicBodyAdmissionStage::NoSpeciesBody: return TEXT("Mass-only, no valid species body");
-    case EMythicBodyAdmissionStage::Active: return TEXT("active");
-    default: return TEXT("simulation only");
-    }
-}
-
 FColor FactionColor(const FMythicFactionId Id) {
     if (!Id.IsValid()) {
         return FColor(60, 60, 60);
@@ -884,7 +868,7 @@ FString FGameplayDebuggerCategory_MythicLivingWorld::ControlsSummary() const {
         return TEXT("{cyan}Watch an entity change\n")
             TEXT("{white}[J] Show entities. Aim at a dot and press [Ctrl+I] to watch it. From an inspector, [Ctrl+I] watches the current pin.\n")
             TEXT("Move toward or away from the entity. In co-op, try moving one player while another stays nearby.\n")
-            TEXT("Read the live state and server decisions for that identity. Hydrated means extra simulation state is loaded. A visible body requires separate admission.\n")
+            TEXT("Read the live state and server decisions for that identity. Hydrated means detailed simulation is active. The client decides which NPCs to draw.\n")
             TEXT("\n{cyan}Inspection\n")
             TEXT("{white}[I] Inspect at reticle  [Backspace] Overview  [P] Release pin  [O] Find nearby\n")
             TEXT("[Backslash] Next match  [Shift+Backslash] Previous match  [Shift+I] Inspect from debugger camera\n")
@@ -893,10 +877,9 @@ FString FGameplayDebuggerCategory_MythicLivingWorld::ControlsSummary() const {
             TEXT("[N] Next topic  [Shift+N] Previous topic  [PageUp/Down] Read more  [V] Solo / restore other categories\n")
             TEXT("\n{cyan}Entities and distance\n")
             TEXT("{white}[J] Entities  [Shift+J] Labels  [U] Kind  [Shift+M] Density\n")
-            TEXT("[Y] All tiers / T0 Ambient / T1 Reactive / T2 Cognitive / T3 Persistent\n")
-            TEXT("T0 uses the background simulation. T1 is hydrated and can request a body. T2 runs embodied cognition.\n")
-            TEXT("T3 is the reserved Persistent tier. Normal native promotion currently ends at T2.\n")
-            TEXT("[Alt+Y] Any / active / no active body. Active means the registered actor is visible and collidable.\n")
+            TEXT("[Y] All tiers / T0 Ambient / T1 Reactive\n")
+            TEXT("T0 uses background simulation. T1 adds detailed decisions and social state.\n")
+            TEXT("[Alt+Y] Any position / live Mass transform / cell or anchor\n")
             TEXT("[M] Range from 25 m to 10 km and whole world  [Ctrl+M] Outer band only (e.g. 1 km - 2 km)\n")
             TEXT("[Alt+M] Next entity page  [Shift+Alt+M] Previous. Past the last or first page, return to the sample.\n")
             TEXT("[Shift+U] Match focused role/species  [Shift+Y] Match focused faction  Press again to clear.\n")
@@ -916,7 +899,7 @@ FString FGameplayDebuggerCategory_MythicLivingWorld::ControlsSummary() const {
     return FString::Printf(
         TEXT("\n{cyan}Entity overlay\n")
         TEXT("{white}[J] %s  [Shift+M] Limit %d  [Shift+J] Labels %s\n")
-        TEXT("[U] Kind  [Y] Tier  [Alt+Y] Body  [M] Range\n")
+        TEXT("[U] Kind  [Y] Tier  [Alt+Y] Position  [M] Range\n")
         TEXT("[Ctrl+U] Clear filters  [Alt+M] Next entity page\n")
         TEXT("\n{cyan}World layers\n")
         TEXT("{white}[K] Grid %s | [L] Settlements %s | [D] Dens %s | [R] Relations %s\n")
@@ -937,11 +920,11 @@ void FGameplayDebuggerCategory_MythicLivingWorld::ObserveTier(const FMythicDebug
     const auto* Grid = LW.GetTerritoryGrid();
     const auto* Status = bMassSubject ? Mass.GetFragmentDataPtr<FMythicSignificanceFragment>(Target.Mass) : nullptr;
     double DistanceCm = 0.0;
+    bool bExact = Body != nullptr;
     if (Body || (bMassSubject && Grid)) {
         const auto* Agent = bMassSubject ? Mass.GetFragmentDataPtr<FTransformFragment>(Target.Mass) : nullptr;
-        bool bExact = false;
         const FVector Position = Body ? Body->GetActorLocation()
-            : MythicLivingWorldInspection::GetSimulatedPosition(*Identity, *Grid, Agent, &bExact);
+            : Identity->GetSimulatedPosition(*Grid, Agent, &bExact);
         const APawn* Pawn = Observer.GetPawn();
         DistanceCm = FVector::Dist2D(Pawn ? Pawn->GetActorLocation() : Observer.GetFocalLocation(), Position);
         if (DistanceLabel) {
@@ -972,7 +955,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::ObserveTier(const FMythicDebug
             }
         }
     }
-    TierHistory.Observe(Target.Id, Status, Observer.GetWorld()->GetTimeSeconds(), DistanceCm, !Body);
+    TierHistory.Observe(Target.Id, Status, Observer.GetWorld()->GetTimeSeconds(), DistanceCm, !bExact);
 }
 
 void FGameplayDebuggerCategory_MythicLivingWorld::CollectInspector(APlayerController& OwnerPC, FMassEntityManager& Mass,
@@ -1054,7 +1037,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectInspector(APlayerContro
         for (int32 Index = TierHistory.Samples.Num() - 1; Index >= 0; --Index) {
             const auto& Sample = TierHistory.Samples[Index];
             Detail += FString::Printf(TEXT("{white}%.1fs  T%d  score %.2f  %s%s from you\n"), Sample.WorldTime,
-                static_cast<int32>(Sample.Tier), Sample.Score, Sample.bMassPosition ? TEXT("~") : TEXT(""),
+                static_cast<int32>(Sample.Tier), Sample.Score, Sample.bApproximate ? TEXT("~") : TEXT(""),
                 *FormatObserverDistance(Sample.DistanceCm));
         }
     }
@@ -1154,7 +1137,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     const auto &SigPolicy = Pop.Significance;
 
     const float PromoteT0 = SigPolicy.PromotionThreshold;
-    const float PromoteT2 = SigPolicy.Tier2PromotionThreshold;
     const float ProxW = SigPolicy.ProximityWeight;
     const float HystM = SigPolicy.SignificanceHysteresisMargin;
 
@@ -1232,12 +1214,13 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                                   WeatherTag.IsValid() ? *WeatherTag.ToString() : TEXT("(none)"));
     }
 
+    constexpr int32 TierCount = static_cast<int32>(EMythicSignificanceTier::COUNT);
     struct FRepresentationTotals {
-        int32 Tiers[4] = {};
+        int32 Tiers[TierCount] = {};
         int32 Count = 0;
         int32 Hydrated = 0;
         int32 Dirty = 0;
-        int32 ActiveBodies = 0;
+        int32 Agents = 0;
     };
     struct FMassRepresentation {
         FMassEntityHandle Entity;
@@ -1246,9 +1229,6 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         double DistanceSquared = 0.0;
         float Score = 0.0f;
         EMythicSignificanceTier Tier = EMythicSignificanceTier::Tier0_Ambient;
-        EMythicBodyAdmissionStage Stage = EMythicBodyAdmissionStage::None;
-        bool bHasRegisteredBody = false;
-        bool bActiveBody = false;
         bool bExact = false;
         bool bAgent = false;
     };
@@ -1263,8 +1243,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         FMythicCellCoord Cell;
         FMythicCreatureFragment Species;
         double DistanceSquared = 0.0;
-        bool bEmbodied = false;
-        EMythicBodyAdmissionStage Stage = EMythicBodyAdmissionStage::None;
+        bool bAgent = false;
     };
     struct FDenMarker {
         FMythicCellCoord Cell;
@@ -1284,22 +1263,20 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     TMap<FMassEntityHandle, FMythicCellCoord> EntityCellMap;
     TArray<FNearbyCreature, TInlineAllocator<MaxCreatureDetailRows>> NearbyCreatures;
     const auto CreatureIsFarther = [](const FNearbyCreature& A, const FNearbyCreature& B) {
-        return A.bEmbodied != B.bEmbodied ? !A.bEmbodied : A.DistanceSquared > B.DistanceSquared;
+        return A.bAgent != B.bAgent ? !A.bAgent : A.DistanceSquared > B.DistanceSquared;
     };
     const auto DenIsFarther = [](const FDenMarker& A, const FDenMarker& B) { return A.DistanceSquared > B.DistanceSquared; };
     TArray<FDenMarker> NearestDens;
     TSet<FMythicCellCoord> SelectedDens;
-    int32 MatchingTiers[4] = {};
+    int32 MatchingTiers[TierCount] = {};
     int32 MatchingKinds[2] = {};
     const int32 MarkerBudget = bShowEntities
         ? FMath::Clamp(MarkerFilter.GetBudget(), 0, FMath::Max(0, GMaxShapes - ShapesDrawn)) : 0;
     TMythicDebugPopulationSample<FMassEntityMarker> PopulationSample(MarkerBudget, MarkerPage);
 
     const auto DescribeRepresentation = [](const FMassRepresentation &View) {
-        const TCHAR *Body = View.bActiveBody ? TEXT("active body")
-            : View.bHasRegisteredBody ? TEXT("inactive body") : View.bAgent ? TEXT("agent") : TEXT("record");
-        return FString::Printf(TEXT("T%d %.2f | %s | %s"), static_cast<int32>(View.Tier), View.Score, Body,
-            AdmissionStageName(View.Stage));
+        return FString::Printf(TEXT("T%d %.2f | %s"), static_cast<int32>(View.Tier), View.Score,
+            View.bAgent ? TEXT("agent") : View.bExact ? TEXT("anchor") : TEXT("cell"));
     };
     const auto IsInspectedEntity = [&](const FMythicIdentityFragment &Identity) {
         return InspectedId.IsValid() && Identity.GetEntityId() == InspectedId;
@@ -1307,7 +1284,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     const auto CollectRepresentation = [&](FRepresentationTotals &Totals, FMassEntityHandle Entity,
         const FMythicIdentityFragment &Identity, const FMythicSignificanceFragment &Sig, bool bHydrated, const FTransformFragment* Agent) {
         ++Totals.Count;
-        ++Totals.Tiers[FMath::Clamp(static_cast<int32>(Sig.Tier), 0, 3)];
+        ++Totals.Tiers[FMath::Clamp(static_cast<int32>(Sig.Tier), 0, TierCount - 1)];
         Totals.Hydrated += bHydrated;
         Totals.Dirty += Sig.bDirty;
         SumRelevantEvents += Sig.RelevantEventCount;
@@ -1315,20 +1292,15 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             MaxAmbient = FMath::Max(MaxAmbient, Sig.Score);
         }
 
-        const AMythicNPCCharacter *Body = bShowEntities || bShowDens || ActiveDetail == 8 || Sig.Tier >= EMythicSignificanceTier::Tier2_Cognitive
-            || Sig.BodyAdmissionStage == EMythicBodyAdmissionStage::Active || IsInspectedEntity(Identity)
-            ? LW->FindEmbodiedActor(Entity) : nullptr;
-        const bool bActiveBody = Body && !Body->IsHidden() && Body->GetActorEnableCollision();
-        Totals.ActiveBodies += bActiveBody;
+        Totals.Agents += Agent != nullptr;
         if (bShowRelationships) {
             EntityCellMap.Add(Entity, Identity.Cell);
         }
         bool bExact = false;
-        const FVector Location = Body ? Body->GetActorLocation()
-            : MythicLivingWorldInspection::GetSimulatedPosition(Identity, *Grid, Agent, &bExact);
+        const FVector Location = Identity.GetSimulatedPosition(*Grid, Agent, &bExact);
         return FMassRepresentation{Entity, Identity.Cell, Location,
             FVector::DistSquaredXY(Location, ObserverLocation),
-            Sig.Score, Sig.Tier, Sig.BodyAdmissionStage, Body != nullptr, bActiveBody, bExact, Agent != nullptr};
+            Sig.Score, Sig.Tier, bExact, Agent != nullptr};
     };
     const auto AppendInspectedRepresentation = [&](const FMassRepresentation &View, const FString &Description) {
         Header += FString::Printf(TEXT("{white}  Mass %d:%d cell (%d,%d) %s | %s\n"),
@@ -1337,23 +1309,23 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     };
     const auto QueueEntityMarker = [&](FMassEntityMarker Marker) {
         const auto& View = Marker.Representation;
-        if (!MarkerFilter.Matches(Marker.bCreature, View.Tier, View.DistanceSquared, View.bActiveBody)) {
+        if (!MarkerFilter.Matches(Marker.bCreature, View.Tier, View.DistanceSquared, View.bAgent)) {
             return;
         }
-        ++MatchingTiers[FMath::Clamp(static_cast<int32>(View.Tier), 0, 3)];
+        ++MatchingTiers[FMath::Clamp(static_cast<int32>(View.Tier), 0, TierCount - 1)];
         ++MatchingKinds[static_cast<int32>(Marker.bCreature)];
         PopulationSample.Add(Marker, View.DistanceSquared, View.Entity.Index, Marker.bCreature,
-            static_cast<uint8>(View.Tier), View.bActiveBody);
+            static_cast<uint8>(View.Tier), View.bAgent);
     };
 
     int32 DebugPedCount = 0;
     int32 DebugPedRows = 0;
     FString DebugPedDetail;
-    const auto RecordDebugPed = [&](const FMassRepresentation &View, const FVector &Anchor, const TCHAR *Kind) {
+    const auto RecordDebugPed = [&](const FMassRepresentation &View, const TCHAR *Kind) {
         ++DebugPedCount;
-        if (bShowEntities && DebugPedRows < 6 && IsWithinMarkerRange(Anchor, ObserverLocation)) {
+        if (bShowEntities && DebugPedRows < 6 && IsWithinMarkerRange(View.Location, ObserverLocation)) {
             DebugPedDetail += FString::Printf(TEXT("{cyan}  %s{white} at %s | %s\n"), Kind,
-                *Anchor.ToCompactString(), *DescribeRepresentation(View));
+                *View.Location.ToCompactString(), *DescribeRepresentation(View));
             ++DebugPedRows;
         }
     };
@@ -1379,7 +1351,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 const EMythicSchedulePhase SchedulePhase = Schedules[Index].Phase;
                 ++Phase[FMath::Clamp(static_cast<int32>(SchedulePhase), 0, 4)];
                 if (bDebugPeds) {
-                    RecordDebugPed(View, Identity.SpawnOverridePos, *Identity.GetRoleTag().ToString());
+                    RecordDebugPed(View, *Identity.GetRoleTag().ToString());
                 }
                 if (IsInspectedEntity(Identity)) {
                     AppendInspectedRepresentation(View, FString::Printf(TEXT("%s faction %d %s"),
@@ -1418,16 +1390,16 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     Significance[Index], bHydrated, Positions.IsEmpty() ? nullptr : &Positions[Index]);
                 ++SpeciesCounts[Creature.SpeciesId];
                 if (bDebugPeds) {
-                    RecordDebugPed(View, Identity.SpawnOverridePos, *SpeciesIdToName(*LW, Creature.SpeciesId));
+                    RecordDebugPed(View, *SpeciesIdToName(*LW, Creature.SpeciesId));
                 }
                 if (IsInspectedEntity(Identity)) {
                     AppendInspectedRepresentation(View, FString::Printf(TEXT("species %s pack %d | ecology %.2f herd %.2f"),
                         *SpeciesIdToName(*LW, Creature.SpeciesId), Creature.PackId, Creature.EcologicalPressure, Creature.HerdThreat));
                 }
                 const bool bCreatureMatches = MarkerFilter.MatchesKind(true) && MarkerFilter.MatchesTier(View.Tier)
-                    && MarkerFilter.MatchesBody(View.bActiveBody) && MarkerFilter.MatchesProfile(NAME_None, Creature.SpeciesId, Identity.GetFaction());
+                    && MarkerFilter.MatchesBody(View.bAgent) && MarkerFilter.MatchesProfile(NAME_None, Creature.SpeciesId, Identity.GetFaction());
                 if (!bShowInspector && ActiveDetail == 8 && bCreatureMatches && MarkerFilter.MatchesDistance(View.DistanceSquared)) {
-                    const FNearbyCreature Candidate{Identity.Cell, Creature, View.DistanceSquared, View.bActiveBody, View.Stage};
+                    const FNearbyCreature Candidate{Identity.Cell, Creature, View.DistanceSquared, View.bAgent};
                     if (NearbyCreatures.Num() < MaxCreatureDetailRows) {
                         NearbyCreatures.HeapPush(Candidate, CreatureIsFarther);
                     } else if (CreatureIsFarther(NearbyCreatures.HeapTop(), Candidate)) {
@@ -1464,21 +1436,21 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         uint8 TierMask = 0;
         uint8 KindMask = 0;
         bool bSameProfile = true;
-        bool bAnyBody = false;
+        bool bAnyAgent = false;
     };
     TMap<FVector, FMarkerGroup> EntityGroups;
     EntityGroups.Reserve(EntityMarkers.Num());
     for (const FMassEntityMarker &Marker : EntityMarkers) {
         const FMassRepresentation &View = Marker.Representation;
-        const FVector Position = View.bHasRegisteredBody || View.bExact ? View.Location : GroundCell(View.Cell);
-        const FVector MarkerPosition = Position + FVector(0.0f, 0.0f, View.bActiveBody ? 55.0 : 120.0);
+        const FVector Position = View.bExact ? View.Location : GroundCell(View.Cell);
+        const FVector MarkerPosition = Position + FVector(0.0f, 0.0f, View.bAgent ? 55.0 : 120.0);
         FMarkerGroup& Group = EntityGroups.FindOrAdd(MarkerPosition);
         if (!Group.First) Group.First = &Marker;
         Group.bSameProfile &= Group.First->bCreature == Marker.bCreature && Group.First->Role == Marker.Role
             && Group.First->SpeciesId == Marker.SpeciesId;
         Group.TierMask |= 1u << static_cast<uint8>(View.Tier);
         Group.KindMask |= Marker.bCreature ? 2 : 1;
-        Group.bAnyBody |= View.bActiveBody;
+        Group.bAnyAgent |= View.bAgent;
         ++Group.Count;
         auto& Pick = PickMarkers.AddDefaulted_GetRef();
         Pick.Position = MarkerPosition;
@@ -1501,7 +1473,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 if (Group.TierMask & (1u << Tier)) Label += FString::Printf(TEXT(" T%d"), Tier);
             }
         }
-        const FColor Color = Group.bAnyBody ? FColor::Green : Group.TierMask > 1 ? FColor::Yellow : FColor::Silver;
+        const FColor Color = Group.bAnyAgent ? FColor::Green : Group.TierMask > 1 ? FColor::Yellow : FColor::Silver;
         AddWorldLabel(Pair.Key, Color, MoveTemp(Label), true);
         ++ShapesDrawn;
     }
@@ -1563,29 +1535,11 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     const int32 ActiveGroupCount = ActiveGroupIds.Num();
     const int32 MaxActiveGroups = Pop.GroupSpawner.MaxActiveGroups;
 
-    int32 CognitiveTagCount = 0;
     int32 EncOwnedTagCount = 0;
-    int32 SpawnReqTagCount = 0;
-    int32 DespawnReqTagCount = 0;
-    {
-        FMassEntityQuery Q(EMPtr);
-        Q.AddTagRequirement<FMythicCognitiveTag>(EMassFragmentPresence::All);
-        CognitiveTagCount = Q.GetNumMatchingEntities();
-    }
     {
         FMassEntityQuery Q(EMPtr);
         Q.AddTagRequirement<FMythicEncounterEntityTag>(EMassFragmentPresence::All);
         EncOwnedTagCount = Q.GetNumMatchingEntities();
-    }
-    {
-        FMassEntityQuery Q(EMPtr);
-        Q.AddTagRequirement<FMythicActorSpawnRequestTag>(EMassFragmentPresence::All);
-        SpawnReqTagCount = Q.GetNumMatchingEntities();
-    }
-    {
-        FMassEntityQuery Q(EMPtr);
-        Q.AddTagRequirement<FMythicActorDespawnRequestTag>(EMassFragmentPresence::All);
-        DespawnReqTagCount = Q.GetNumMatchingEntities();
     }
 
     struct FNearbyHydrated {
@@ -1652,17 +1606,15 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     || !MarkerFilter.MatchesProfile(IdView[i].GetRoleTag().GetTagName(), INDEX_NONE, IdView[i].GetFaction())) {
                     continue;
                 }
-                const AMythicNPCCharacter* Body = LW->FindEmbodiedActor(C.GetEntity(i));
-                const bool bActive = Body && !Body->IsHidden() && Body->GetActorEnableCollision();
+                const auto* Agent = Positions.IsEmpty() ? nullptr : &Positions[i];
                 bool bExact = false;
-                const FVector Location = Body ? Body->GetActorLocation()
-                    : MythicLivingWorldInspection::GetSimulatedPosition(IdView[i], *Grid, Positions.IsEmpty() ? nullptr : &Positions[i], &bExact);
+                const FVector Location = IdView[i].GetSimulatedPosition(*Grid, Agent, &bExact);
                 const double DistanceSquared = FVector::DistSquared2D(ObserverLocation, Location);
-                if (!MarkerFilter.MatchesBody(bActive) || !MarkerFilter.MatchesDistance(DistanceSquared)) {
+                if (!MarkerFilter.MatchesBody(Agent != nullptr) || !MarkerFilter.MatchesDistance(DistanceSquared)) {
                     continue;
                 }
                 if (bPressureCandidate) {
-                    const FVector WorldLoc = (Body || bExact ? Location : GroundCell(IdView[i].Cell)) + FVector(0., 0., 160.);
+                    const FVector WorldLoc = (bExact ? Location : GroundCell(IdView[i].Cell)) + FVector(0., 0., 160.);
                     PickMarkers.Add({WorldLoc, {IdView[i].GetEntityId(), C.GetEntity(i), nullptr}});
                     AddWorldLabel(WorldLoc, PsyView[i].bDespaired ? FColor::Red : FColor::Orange, bShowEntityLabels ? FString::Printf(TEXT("Pressure | %s %.2f"), PressureChannelName(Dom), PsyView[i].Pressure[Dom]) : FString(), true);
                     ++ShapesDrawn;
@@ -1673,7 +1625,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     FNearbyHydrated NH;
                     NH.Handle = C.GetEntity(i);
                     NH.Cell = IdView[i].Cell;
-                    NH.Location = bShowRelationships && !Body && !bExact ? GroundCell(NH.Cell) : Location;
+                    NH.Location = bShowRelationships && !bExact ? GroundCell(NH.Cell) : Location;
                     NH.DistanceSquared = DistanceSquared;
                     NH.Tier = SigView[i].Tier;
                     NH.Score = SigView[i].Score;
@@ -1738,10 +1690,10 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     }
 
     const auto AppendRepresentationTotals = [&](const TCHAR *Kind, const FRepresentationTotals &Totals) {
-        Header += FString::Printf(TEXT("{white}%s Mass {yellow}%d{white} | T0 %d T1 %d T2 %d T3 %d")
-            TEXT(" | active bodies {green}%d{white} | hydrated %d | dirty %d\n"),
-            Kind, Totals.Count, Totals.Tiers[0], Totals.Tiers[1], Totals.Tiers[2], Totals.Tiers[3],
-            Totals.ActiveBodies, Totals.Hydrated, Totals.Dirty);
+        Header += FString::Printf(TEXT("{white}%s Mass {yellow}%d{white} | T0 %d T1 %d")
+            TEXT(" | live agents {green}%d{white} | hydrated %d | dirty %d\n"),
+            Kind, Totals.Count, Totals.Tiers[0], Totals.Tiers[1],
+            Totals.Agents, Totals.Hydrated, Totals.Dirty);
     };
     AppendRepresentationTotals(TEXT("Humanoid"), HumanoidTotals);
     AppendRepresentationTotals(TEXT("Creature"), CreatureTotals);
@@ -1753,20 +1705,20 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     }
     Header += FString::Printf(
         TEXT("{white}Humanoid schedules: Work %d Rest %d Social %d Travel %d Idle %d\n")
-        TEXT("{white}Promotion T0->T1 %.2f (+%.2f) | body score %.2f | proximity admission %s\n")
+        TEXT("{white}Promotion T0->T1 %.2f (+%.2f) | hydrate nearby %s\n")
         TEXT("{white}Proximity weight %.2f | highest ambient score %.2f\n")
         TEXT("\n{cyan}World activity\n")
         TEXT("{white}Social ent {yellow}%d{white} edges {yellow}%d{white}  Schemes {yellow}%d{white}  Settlements {yellow}%d{white}  Events ever {yellow}%u{white}\n")
         TEXT("{white}Encounters {yellow}%d{white}/{grey}%d{white}  Permadeaths {yellow}%d{white}\n"),
         Phase[0], Phase[1], Phase[2], Phase[3], Phase[4],
-        PromoteT0, HystM, PromoteT2, SigPolicy.bProximityForcesEmbodiment ? TEXT("on") : TEXT("off"),
+        PromoteT0, HystM, SigPolicy.bHydrateNearbyNpcs ? TEXT("on") : TEXT("off"),
         ProxW, MaxAmbient, SocialEntities, SocialEdges, Schemes.Num(), SettlementCount, TotalEvents,
         EncounterCount, EncounterCap, DeathCount);
 
     Header += FString::Printf(
-        TEXT("{white}Tags: Cognitive {yellow}%d{white} EncOwned {yellow}%d{white} spawnReq {grey}%d{white} despawnReq {grey}%d{white}\n")
+        TEXT("{white}Encounter members {yellow}%d{white}\n")
         TEXT("{white}Spies {yellow}%d{white} VisGroups {yellow}%d{white} Despaired {red}%d{white} mobbing {yellow}%d{white}  sumRelevantEvents {grey}%u{white}\n"),
-        CognitiveTagCount, EncOwnedTagCount, SpawnReqTagCount, DespawnReqTagCount,
+        EncOwnedTagCount,
         SpyCount, VisGroupCount, DespairedCount, MobOnPlayerCount, SumRelevantEvents);
 
     if (bHasPlayerCell) {
@@ -2017,8 +1969,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     }
                     if (const FMythicCellCoord *TCell = EntityCellMap.Find(E.TargetEntity)) {
                         const int32 R = FMath::Clamp(static_cast<int32>(E.Relation), 0, static_cast<int32>(EMythicSocialRelation::COUNT) - 1);
-                        const AActor* TargetBody = LW->FindEmbodiedActor(E.TargetEntity);
-                        const FVector TargetPos = (TargetBody ? TargetBody->GetActorLocation() : GroundCell(*TCell)) + FVector(0., 0., 140.);
+                            const auto* Agent = EM.GetFragmentDataPtr<FTransformFragment>(E.TargetEntity);
+                            const FVector TargetPos = (Agent ? Agent->GetTransform().GetLocation() : GroundCell(*TCell)) + FVector(0., 0., 140.);
                         const FVector Relationship[] = {SrcPos, TargetPos};
                         RememberMarker((SrcPos + TargetPos) * 0.5, TEXT("Social relationship"),
                             FString::Printf(TEXT("%s | strength %.2f | source %d | target %d"),
@@ -2561,7 +2513,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
 
         if (const UMythicPersistentNPCRegistry *Deaths = LW->GetPersistentNPCRegistry()) {
             const TArray<FMythicPersistentDeathRecord> &Records = Deaths->GetDeathRecords();
-            Detail += FString::Printf(TEXT("\n{cyan}Permadeaths (T2-3, total {yellow}%d{white}){white}\n"), Deaths->GetDeathCount());
+            Detail += FString::Printf(TEXT("\n{cyan}Permadeaths (total {yellow}%d{white}){white}\n"), Deaths->GetDeathCount());
             const int32 Start = FMath::Max(0, Records.Num() - 10);
             for (int32 i = Records.Num() - 1; i >= Start; --i) {
                 const FMythicPersistentDeathRecord &Rec = Records[i];
@@ -2907,11 +2859,11 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         Detail += TEXT("\n{cyan}Creatures (nearest){white}\n");
         for (const FNearbyCreature& Entry : NearbyCreatures) {
             const FMythicCreatureFragment &Species = Entry.Species;
-            Detail += FString::Printf(TEXT("  {green}%s{white} pk%d aggr %.2f %s %.1fm sim (%d,%d) %s (%d,%d) | %s\n"),
+            Detail += FString::Printf(TEXT("  {green}%s{white} pk%d aggr %.2f %s %.1fm sim (%d,%d) %s (%d,%d)\n"),
                 *SpeciesIdToName(*LW, Species.SpeciesId), Species.PackId, Species.CurrentAggression,
-                Entry.bEmbodied ? TEXT("body") : TEXT("sim"), FMath::Sqrt(Entry.DistanceSquared) / 100.0,
+                Entry.bAgent ? TEXT("agent") : TEXT("cell"), FMath::Sqrt(Entry.DistanceSquared) / 100.0,
                 Entry.Cell.X, Entry.Cell.Y, Species.IsDomestic() ? TEXT("farm") : TEXT("den"), Species.DenCell.X,
-                Species.DenCell.Y, AdmissionStageName(Entry.Stage));
+                Species.DenCell.Y);
         }
         if (NearbyCreatures.IsEmpty()) {
             Detail += TEXT("{grey}(no creatures near the player)\n");
@@ -3190,8 +3142,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     FString Title = FString::Printf(TEXT("LivingWorld | %s | Server | %d overlay shapes"), DetailNames[ActiveDetail], ShapesDrawn);
     FString Range;
     if (bShowEntities) {
-        Range = FString::Printf(TEXT("{white}Matches %d   Humanoids %d   Creatures %d\nT0 %d   T1 %d   T2 %d   T3 %d\n"),
-            PopulationSample.NumMatches(), MatchingKinds[0], MatchingKinds[1], MatchingTiers[0], MatchingTiers[1], MatchingTiers[2], MatchingTiers[3]);
+        Range = FString::Printf(TEXT("{white}Matches %d   Humanoids %d   Creatures %d\nT0 %d   T1 %d\n"),
+            PopulationSample.NumMatches(), MatchingKinds[0], MatchingKinds[1], MatchingTiers[0], MatchingTiers[1]);
         if (!PopulationSample.NumMatches()) {
             Range += TEXT("{grey}No matching entities. [Ctrl+U] Clear filters  [M] Change range\n\n");
         } else if (MarkerPage.Order == EMythicPopulationOrder::Representative) {

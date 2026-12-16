@@ -53,8 +53,7 @@ bool FMythicIdentitySettingsTest::RunTest(const FString &) {
         || !TestTrue(TEXT("placement satisfies physical and navigation bounds"), Identity.HasValidPlacement())) return false;
 
     const auto &Population = UMythicPopulationSettings::Get();
-    TestTrue(TEXT("Population schedules body and placement work"),
-        Population.MaxBodyWorkPerTick > 0 && Population.MaxPlacementValidationsPerTick > 0);
+    TestTrue(TEXT("Population schedules detailed Mass simulation and ability work"), Population.HasValidAdmission());
     const FMythicPlacementParams Local;
     TestTrue(TEXT("Director and placed NPCs share the local policy"), Local.ScatterRadius == Identity.LocalScatterRadius
         && Local.NavExtent.X == Identity.NavProjectionExtent.X && Local.NavExtent.Y == Identity.NavProjectionExtent.Y

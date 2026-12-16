@@ -10,7 +10,6 @@
 #include "GameFramework/Pawn.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/MythicPopulationAdmission.h"
-#include "Mass/Processors/ActorSpawnProcessor.h"
 #include "Mass/Processors/MythicNpcPathProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
@@ -421,7 +420,7 @@ FMythicNpcArrivalQuery::FMythicNpcArrivalQuery(const AMythicPlayerState& Player,
         const FMassEntityView Row(Manager, Entity);
         const auto* Fight = Row.GetFragmentDataPtr<FMythicNpcFightFragment>();
         const auto* Route = Row.GetFragmentDataPtr<FMythicNpcAgentFragment>();
-        if (!Fight || !Route || Row.HasTag<FMythicDeadTag>() || Row.HasTag<FMythicCognitiveTag>()
+        if (!Fight || !Route || Row.HasTag<FMythicDeadTag>()
             || Row.GetFragmentDataPtr<FMythicEncounterRetirementFragment>()) continue;
         const auto& Pose = Row.GetFragmentData<FTransformFragment>().GetTransform();
         const double Range = FMath::Max(ThreatRadius, double(Fight->Pursuit));
@@ -482,12 +481,10 @@ UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this), Neighbours
     QueryBasedPruning = EMassQueryBasedPruning::Never;
     ExecutionOrder.ExecuteAfter.Add(UE::Mass::ProcessorGroupNames::LOD);
     ExecutionOrder.ExecuteBefore.Add(UMythicNpcPathProcessor::StaticClass()->GetFName());
-    ExecutionOrder.ExecuteBefore.Add(UMythicActorSpawnProcessor::StaticClass()->GetFName());
 }
 
 void UMythicNpcFightProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
     Agents.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
-    Agents.AddTagRequirement<FMythicCognitiveTag>(EMassFragmentPresence::None);
     Agents.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     Agents.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);

@@ -39,22 +39,6 @@ USTRUCT()
 struct MYTHIC_API FMythicHydratedTag : public FMassTag {
     GENERATED_BODY()
 };
-
-USTRUCT()
-struct MYTHIC_API FMythicCognitiveTag : public FMassTag {
-    GENERATED_BODY()
-};
-
-USTRUCT()
-struct MYTHIC_API FMythicActorSpawnRequestTag : public FMassTag {
-    GENERATED_BODY()
-};
-
-USTRUCT()
-struct MYTHIC_API FMythicActorDespawnRequestTag : public FMassTag {
-    GENERATED_BODY()
-};
-
 USTRUCT()
 struct MYTHIC_API FMythicSoldierTag : public FMassTag {
     GENERATED_BODY()

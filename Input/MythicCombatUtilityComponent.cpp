@@ -158,7 +158,7 @@ bool UMythicCombatUtilityComponent::ResolveAuthoritySubject(const FMythicEntityP
         if (!Entity.IsSet() || !Manager.IsEntityValid(Entity) || Living->FindEmbodiedActor(Entity)!=NPC) return false;
         const auto* Fragment=Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Entity);
         const FMassEntityView View(Manager,Entity);
-        if (!Fragment || Fragment->GetEntityId()!=Identity || !View.HasTag<FMythicHydratedTag>() || !View.HasTag<FMythicCognitiveTag>()) return false;
+        if (!Fragment || Fragment->GetEntityId() != Identity || !View.HasTag<FMythicHydratedTag>()) return false;
     }
     Actor=Candidate; return true;
 }

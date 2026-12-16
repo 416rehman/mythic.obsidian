@@ -37,7 +37,6 @@ const FMythicMassViewers &FMythicMassViewers::Read(const UWorld &World) {
             Projection.Eyes.Reset();
             Projection.CellGrid.Reset();
             Projection.PlayerCount = 0;
-            Projection.Coverage = 0.;
         }
     }
     return Projection;
@@ -106,20 +105,6 @@ void FMythicMassViewers::Capture(const UWorld &World, const UMythicPlayerRegistr
         const double Height = FMath::Atan(FMath::Tan(HalfAngle) / FMath::Clamp(Aspect, Config.MinimumViewAspect, Config.MaximumViewAspect));
         FMath::SinCos(&Row.Horizontal.Y, &Row.Horizontal.X, FMath::Min(HalfAngle + Margin, UE_DOUBLE_HALF_PI));
         FMath::SinCos(&Row.Vertical.Y, &Row.Vertical.X, FMath::Min(Height + Margin, UE_DOUBLE_HALF_PI));
-    }
-
-    // A party standing together sees one crowd. Let the budget grow continuously until the preparation ranges separate.
-    Coverage = 0.;
-    for (const auto& Viewer : Rows) {
-        if (!Viewer.bTracksBody) continue;
-        double Shared = 1.;
-        for (const auto& Other : Rows) {
-            if (&Viewer == &Other || !Other.bTracksBody) continue;
-            const double Reach = Viewer.PreparationDistance + Other.PreparationDistance;
-            if (Reach <= 0.) continue;
-            Shared += FMath::Max(0., 1. - FVector::Dist2D(Viewer.Location, Other.Location) / Reach);
-        }
-        Coverage += 1. / Shared;
     }
 }
 

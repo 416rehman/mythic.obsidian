@@ -21,7 +21,6 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicMassHumanoids.h"
-#include "Mass/Processors/ActorSpawnProcessor.h"
 #include "Mass/MythicMassSignals.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntitySubsystem.h"
@@ -582,7 +581,6 @@ void UMythicMassHumanoidInterestSubsystem::OnWorldEndPlay(UWorld& World) {
     Active.Reset();
     Dying.Reset();
     OwnerOnlyRows = 0;
-    NearReturningCount = 0;
     NextRowEventSequence = 1;
     Super::OnWorldEndPlay(World);
 }
@@ -678,7 +676,6 @@ void UMythicMassHumanoidInterestSubsystem::Forget(FMassEntityHandle Entity) {
 }
 
 void UMythicMassHumanoidInterestSubsystem::Refresh() {
-    NearReturningCount = 0;
     if (Retained.IsEmpty() && Active.IsEmpty() && Dying.IsEmpty() && !OwnerOnlyRows) {
         return;
     }
@@ -764,8 +761,6 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
         }
     }
     const auto Policy = UMythicPopulationSettings::Get().ModularView();
-    const auto* Grid = Living ? Living->GetTerritoryGrid() : nullptr;
-    TArray<FMassEntityHandle,TInlineAllocator<FMythicResidentAdmission::MaxReturningSlots>> NearReturning;
     PendingReplacements.Reset();
     OwnerOnlyRows = 0;
     TSet<const AActor*> SuppressedBodies;
@@ -779,10 +774,6 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
             const FVector Observer = Viewer.Location;
             for (const auto& Pair : Retained) {
                 const auto& Sample = Pair.Value.Sample;
-                if (Grid && !Sample.ReplacementInstance.IsValid() && NearReturning.Num() < FMythicResidentAdmission::MaxReturningSlots
-                    && FMythicResidentAdmission::IsNear(FVector::DistSquaredXY(Observer, Pair.Value.BodyTransform.GetLocation()), Grid->GetCellSize())) {
-                    NearReturning.AddUnique(Pair.Key);
-                }
                 const double DistSq = FVector::DistSquared(Observer, Sample.Location);
                 if (Sample.ReplacementInstance.IsValid()) {
                     const double LeaseSeconds = UMythicPopulationSettings::Get().ModularPresentation.LeaseSeconds;
@@ -848,7 +839,6 @@ void UMythicMassHumanoidInterestSubsystem::Refresh() {
         Selected.Reset();
         Ranked.Reset();
     }
-    NearReturningCount = NearReturning.Num();
     for (auto It = Retained.CreateIterator(); It; ++It) {
         const auto& Sample = It.Value().Sample;
         if (Sample.ReplacementInstance.IsValid() && !PendingReplacements.Contains(Sample.Instance)) It.RemoveCurrent();

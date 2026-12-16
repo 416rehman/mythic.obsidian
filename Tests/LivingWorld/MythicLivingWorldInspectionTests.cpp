@@ -2,6 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_GAMEPLAY_DEBUGGER
 #include "Debug/MythicLivingWorldInspection.h"
+#include "MassCommonFragments.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -11,10 +12,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLivingWorldInspectionTest, "Mythic.Livin
 bool FMythicLivingWorldInspectionTest::RunTest(const FString& Parameters) {
     using ETier = EMythicSignificanceTier;
     FMythicWorldMarkerFilter Filter;
-    TestTrue(TEXT("the initial marker filter includes active wildlife"), Filter.Matches(true, ETier::Tier2_Cognitive, 0., true));
-    TestTrue(TEXT("the initial marker filter includes active humanoids"), Filter.Matches(false, ETier::Tier2_Cognitive, 0., true));
+    TestTrue(TEXT("the initial marker filter includes active wildlife"), Filter.Matches(true, ETier::Tier1_Reactive, 0., true));
+    TestTrue(TEXT("the initial marker filter includes active humanoids"), Filter.Matches(false, ETier::Tier1_Reactive, 0., true));
     TestTrue(TEXT("the initial marker filter includes ambient records"), Filter.Matches(true, ETier::Tier0_Ambient, 0., false));
-    TestFalse(TEXT("the marker range applies to either kind"), Filter.Matches(false, ETier::Tier2_Cognitive, FMath::Square(2501.), true));
+    TestFalse(TEXT("the marker range applies to either kind"), Filter.Matches(false, ETier::Tier1_Reactive, FMath::Square(2501.), true));
 
     Filter.Kind = FMythicWorldMarkerFilter::EKind::Creature;
     Filter.CycleTier();
@@ -28,7 +29,7 @@ bool FMythicLivingWorldInspectionTest::RunTest(const FString& Parameters) {
     Filter.CycleBody();
     const FString SpeciesFilterText = Filter.DescribeEntityFilters(TEXT("Goat"), TEXT("Alder Watch"));
     TestTrue(TEXT("the visible filter strip identifies every part of a combined query"),
-        SpeciesFilterText.Contains(TEXT("creatures")) && SpeciesFilterText.Contains(TEXT("T1")) && SpeciesFilterText.Contains(TEXT("active body"))
+        SpeciesFilterText.Contains(TEXT("creatures")) && SpeciesFilterText.Contains(TEXT("T1")) && SpeciesFilterText.Contains(TEXT("live agent"))
         && SpeciesFilterText.Contains(Filter.GetRangeLabel()) && SpeciesFilterText.Contains(TEXT("species Goat")) && SpeciesFilterText.Contains(TEXT("Alder Watch (#3)")));
     Filter.Species = INDEX_NONE;
     Filter.Role = FName(TEXT("NPC.Role.Guard"));
@@ -90,14 +91,14 @@ bool FMythicLivingWorldTierHistoryTest::RunTest(const FString&) {
     TestEqual(TEXT("repeated reads keep the original observation"), History.Samples.Num(), 1);
     TestEqual(TEXT("sample holds observer distance at that tier change"), History.Samples.Last().DistanceCm, 100000.0);
 
-    Status.Tier = ETier::Tier2_Cognitive;
+    Status.Tier = ETier::Tier1_Reactive;
     History.Observe(Id, &Status, 12.0, 10000.0, false);
-    TestEqual(TEXT("new tier on the embodied subject is retained"), History.Samples.Num(), 2);
-    TestFalse(TEXT("the new observation uses the body position"), History.Samples.Last().bMassPosition);
+    TestEqual(TEXT("new tier on the agent is retained"), History.Samples.Num(), 2);
+    TestFalse(TEXT("the new observation uses the agent position"), History.Samples.Last().bApproximate);
     History.Observe(Id, nullptr, 13.0, 0.0, true);
     TestEqual(TEXT("a missing Mass record never fabricates an ambient transition"), History.Samples.Num(), 2);
     for (int32 Index = 0; Index < FMythicDebugTierHistory::Capacity; ++Index) {
-        Status.Tier = Index % 2 == 0 ? ETier::Tier1_Reactive : ETier::Tier0_Ambient;
+        Status.Tier = Status.Tier == ETier::Tier1_Reactive ? ETier::Tier0_Ambient : ETier::Tier1_Reactive;
         History.Observe(Id, &Status, 20.0 + Index, 250000.0, true);
     }
     TestEqual(TEXT("history is bounded"), History.Samples.Num(), FMythicDebugTierHistory::Capacity);
@@ -161,14 +162,22 @@ bool FMythicLivingWorldRangeTest::RunTest(const FString& Parameters) {
     Identity.Cell = FMythicCellCoord(8, 9);
     Identity.bHasSpawnOverride = true;
     Identity.SpawnOverridePos = Grid->CellToWorld(Identity.Cell) + FVector(10., 15., 30.);
+    bool bExact = false;
     TestEqual(TEXT("an anchor in the current cell supplies a precise location"),
-        MythicLivingWorldInspection::GetSimulatedPosition(Identity, *Grid), Identity.SpawnOverridePos);
+        Identity.GetSimulatedPosition(*Grid, nullptr, &bExact), Identity.SpawnOverridePos);
+    TestTrue(TEXT("the anchor is precise"), bExact);
     Identity.Cell = FMythicCellCoord(14, 9);
     TestEqual(TEXT("after movement distance follows the simulated cell"),
-        MythicLivingWorldInspection::GetSimulatedPosition(Identity, *Grid), Grid->CellToWorld(Identity.Cell));
+        Identity.GetSimulatedPosition(*Grid, nullptr, &bExact), Grid->CellToWorld(Identity.Cell));
+    TestFalse(TEXT("a cell center is an estimate"), bExact);
+    FTransformFragment Agent;
+    const FVector Location = Grid->CellToWorld(Identity.Cell) + FVector::ForwardVector * Grid->GetCellSize();
+    Agent.GetMutableTransform().SetLocation(Location);
+    TestEqual(TEXT("the live transform takes precedence"), Identity.GetSimulatedPosition(*Grid, &Agent, &bExact), Location);
+    TestTrue(TEXT("the live position is precise"), bExact);
 
     using ETier = EMythicSignificanceTier;
-    constexpr ETier Tiers[] = {ETier::Tier0_Ambient, ETier::Tier1_Reactive, ETier::Tier2_Cognitive, ETier::Tier3_Persistent};
+    constexpr ETier Tiers[] = {ETier::Tier0_Ambient, ETier::Tier1_Reactive};
     for (ETier Selected : Tiers) {
         Filter.CycleTier();
         for (ETier Candidate : Tiers) {

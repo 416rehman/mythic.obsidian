@@ -220,8 +220,6 @@ bool MassPopulation(FJsonObject& Out, UWorld& World, UMythicLivingWorldSubsystem
             if (Target.IsValid() && Identity.GetEntityId() == Target) {
                 VectorField(Out, TEXT("target_cell"), FVector(Identity.Cell.X, Identity.Cell.Y, 0));
                 Out.SetNumberField(TEXT("target_tier"), static_cast<int32>(Significance[I].Tier));
-                Out.SetNumberField(TEXT("target_admission_stage"), static_cast<int32>(Significance[I].BodyAdmissionStage));
-                Out.SetNumberField(TEXT("target_admission_blocker"), static_cast<int32>(Significance[I].BodyAdmissionBlocker));
                 Out.SetStringField(TEXT("target_role"), Identity.GetRoleTag().ToString());
             }
         }
@@ -234,8 +232,8 @@ bool MassPopulation(FJsonObject& Out, UWorld& World, UMythicLivingWorldSubsystem
     Out.SetNumberField(TEXT("dormant_residents"), DormantResidents);
     Out.SetNumberField(TEXT("dormant_cell_mismatch"), CellMismatches);
     const auto Limits = FMythicAdmissionLimits::Resolve(World.GetNetMode(), FMythicMassViewers::Read(World));
-    Out.SetNumberField(TEXT("body_budget"), Limits.ModularCeiling);
-    Out.SetNumberField(TEXT("body_admission"), Limits.Modular);
+    Out.SetNumberField(TEXT("promotion_budget"), Limits.Promotions);
+    Out.SetNumberField(TEXT("rescore_budget"), Limits.Rescores);
     Out.SetNumberField(TEXT("cognitive_budget"), Limits.Minds);
     return Origins.FindRef(TEXT("TerritoryTraveler")) > 0;
 }
@@ -715,7 +713,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         const auto& Policy = UMythicPopulationSettings::Get();
         const auto& Placement = UMythicIdentitySettings::Get();
         const auto Counts = FMythicPopulationSample::Read(Manager, &LastPositions);
-        const int32 Needed = RequestedAgents - Counts.ActiveWithoutBody;
+        const int32 Needed = RequestedAgents - Counts.Obstacles;
         if (Needed > 0) {
             TArray<FMythicHumanoidPedData> Batch;
             const int32 Count = FMath::Min(Policy.Spawner.MaxSpawnsPerTick, Needed);
@@ -753,10 +751,9 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             }
             Out->SetNumberField(TEXT("max_viewer_distance_m"), Furthest / 100.);
         }
-        Out->SetNumberField(TEXT("active_without_body"), Counts.ActiveWithoutBody);
-        Out->SetNumberField(TEXT("moving_without_body"), Counts.MovingWithoutBody);
+        Out->SetNumberField(TEXT("moving"), Counts.Moving);
         Out->SetNumberField(TEXT("distance_m"), Counts.DistanceMeters);
-        Out->SetNumberField(TEXT("bodies"), Counts.Bodies);
+        Out->SetNumberField(TEXT("npc_pawns"), Counts.NpcPawns);
         Out->SetNumberField(TEXT("obstacles"), Counts.Obstacles);
         Out->SetNumberField(TEXT("pending"), Counts.Pending);
         Out->SetNumberField(TEXT("queued"), Counts.Queued);
@@ -819,6 +816,7 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
         }
         if (!bCensus) return true;
         FObject Out = MakeShared<FJsonObject>();
+        if (!bClockOnly) Out->SetNumberField(TEXT("npc_pawns"), FMythicPopulationSample::CountNpcPawns(*World));
         Out->SetNumberField(TEXT("server_time"), SampleServerTime);
         if (const auto* GameState = Cast<AMythicGameState>(World->GetGameState())) {
             Out->SetNumberField(TEXT("server_time_sample_age_s"), GameState->GetServerTimeSampleAgeSeconds());

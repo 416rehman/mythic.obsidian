@@ -7,6 +7,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDebugPopulationTest, "Mythic.LivingWorld
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FMythicDebugPopulationTest::RunTest(const FString&) {
+    constexpr int32 Tiers = static_cast<int32>(EMythicSignificanceTier::COUNT);
+    constexpr int32 Combinations = Tiers * 2;
     constexpr int32 Limit = 12;
     constexpr int32 Total = 85;
     constexpr int32 NearCount = 74;
@@ -15,8 +17,8 @@ bool FMythicDebugPopulationTest::RunTest(const FString&) {
         TMythicDebugPopulationSample<int32> Sample(Limit, Page);
         for (int32 Step = 0; Step < Total; ++Step) {
             const int32 Index = bReverseInput ? Total - Step - 1 : Step;
-            const int32 Bucket = FMath::Clamp(Index - NearCount, 0, 7);
-            Sample.Add(Index, Index < NearCount ? 1. : 200., Index, Bucket >= 4, Bucket % 4, Index == Total - 1);
+            const int32 Bucket = FMath::Clamp(Index - NearCount, 0, Combinations - 1);
+            Sample.Add(Index, Index < NearCount ? 1. : 200., Index, Bucket >= Tiers, Bucket % Tiers, Index == Total - 1);
         }
         TArray<int32> Results;
         Sample.Finish(Results, &Page);
@@ -25,10 +27,10 @@ bool FMythicDebugPopulationTest::RunTest(const FString&) {
     };
     const auto Representative = Collect(false);
     TestEqual(TEXT("sample respects display limit"), Representative.Num(), Limit);
-    for (int32 Bucket = 1; Bucket < 8; ++Bucket) {
+    for (int32 Bucket = 1; Bucket < Combinations; ++Bucket) {
         TestTrue(TEXT("rare kind and tier combinations get a representative"), Representative.Contains(NearCount + Bucket));
     }
-    TestTrue(TEXT("the single live actor remains represented"), Representative.Contains(Total - 1));
+    TestTrue(TEXT("the single live agent remains represented"), Representative.Contains(Total - 1));
     TestTrue(TEXT("ties and input order do not change the selected sample"), Collect(true) == Representative);
     TArray<int32> Paged;
     Page.Advance(true);

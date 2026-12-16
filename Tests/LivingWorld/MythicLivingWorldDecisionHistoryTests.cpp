@@ -24,21 +24,20 @@ bool FMythicLivingWorldDecisionHistoryTest::RunTest(const FString&) {
     TestFalse(TEXT("an unknown identity has no history"), FHistory::Find(*World, {}).IsValid());
     FMythicSignificanceFragment Status;
     {
-        FMythicWatchedDecision Promote(First, FHistory::ESystem::Significance, Status, TEXT("Proximity promotion"));
+        FMythicWatchedDecision Promote(First, Status, TEXT("Proximity promotion"));
         Status.Tier = ETier::Tier1_Reactive;
     }
     {
-        FMythicWatchedDecision Embody(First, FHistory::ESystem::Admission, Status, TEXT("Prepared body ready"));
-        Status.Tier = ETier::Tier2_Cognitive;
-        Status.BodyAdmissionStage = EMythicBodyAdmissionStage::Active;
+        FMythicWatchedDecision Demote(First, Status, TEXT("Score fell below the threshold"));
+        Status.Tier = ETier::Tier0_Ambient;
     }
     {
-        FMythicWatchedDecision Repeat(First, FHistory::ESystem::Admission, Status, TEXT("Prepared body ready"));
+        FMythicWatchedDecision Repeat(First, Status, TEXT("Score fell below the threshold"));
     }
     const auto Events = Second->GetEvents();
-    if (!TestEqual(TEXT("both changes survive at the same server time; a repeat is silent"), Events.Num(), 2)) return false;
+    if (!TestEqual(TEXT("both changes survive at the same server time and a repeat is silent"), Events.Num(), 2)) return false;
     TestTrue(TEXT("actual T1 is retained between samples"), Events[0].Description.Contains(TEXT("T0 -> T1"))
-        && Events[1].Description.Contains(TEXT("T1 -> T2")));
+        && Events[1].Description.Contains(TEXT("T1 -> T0")));
     TestTrue(TEXT("same-tick ordering is explicit"), Events[0].Time == Events[1].Time && Events[0].Sequence < Events[1].Sequence);
     TestTrue(TEXT("the same identity in another world receives no events"), Other->GetEvents().IsEmpty());
     First.Reset();
@@ -61,10 +60,11 @@ bool FMythicLivingWorldDecisionHistoryTest::RunTest(const FString&) {
     Second->VerifyHydration(*Commands, Entity, false);
     Manager->FlushCommands(Commands);
     TestTrue(TEXT("actual composition is inspected after removal"), Second->GetEvents().Last().Description == TEXT("Hydrated tag removed"));
+    Status.Tier = ETier::Tier1_Reactive;
     const int32 BeforeRetention = Second->GetEvents().Num();
-    Second->RecordDecision(FHistory::ESystem::Significance, Status, Status.Tier, TEXT("Observer retains the body"), 1.f, .2f);
-    Second->RecordDecision(FHistory::ESystem::Significance, Status, Status.Tier, TEXT("Observer retains the body"), 1.f, .2f);
-    Second->RecordDecision(FHistory::ESystem::Significance, Status, Status.Tier, TEXT("Significance retains the body"), .5f, .2f);
+    Second->RecordDecision(Status, Status.Tier, TEXT("Observer keeps detailed simulation"), 1.f, .2f);
+    Second->RecordDecision(Status, Status.Tier, TEXT("Observer keeps detailed simulation"), 1.f, .2f);
+    Second->RecordDecision(Status, Status.Tier, TEXT("Significance keeps detailed simulation"), .5f, .2f);
     TestEqual(TEXT("changing the reason at the same tier is recorded once"), Second->GetEvents().Num(), BeforeRetention + 2);
     Commands->AddTag<FMythicHydratedTag>(Entity);
     Second->VerifyHydration(*Commands, Entity, true);

@@ -2,7 +2,7 @@
 
 #include "Mass/MythicMassSignals.h"
 #include "Engine/World.h"
-#include "Mass/Processors/ActorSpawnProcessor.h"
+#include "Mass/Processors/MythicNpcRetirementProcessor.h"
 #include "Mass/Processors/CreatureEcologyProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntityQuery.h"
@@ -162,7 +162,6 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
         });
     }
     if (!TestTrue(TEXT("Both authoritative handles resolved"), Dead.IsSet() && Live.IsSet() && Dead != Live)) return false;
-    Manager.AddTagToEntity(Dead, FMythicActorSpawnRequestTag::StaticStruct());
     const auto VictimId = Victim.Identity.GetEntityId();
     if (!TestTrue(TEXT("Identity retains the death"), Registry->RegisterDeath(VictimId, {}, {}, Request.Cell, UMythicClockSubsystem::Now(*World)))) return false;
     int32 Notifications = 0;
@@ -208,9 +207,9 @@ bool FMythicMassDeathTest::RunTest(const FString&) {
     TestFalse(TEXT("A stale identity cannot read a live handle"), Living->ReadNpcNeeds(Live, VictimId, Hunger, Thirst));
     TestTrue(TEXT("The survivor can still make a hunting decision"),
         Living->ReadNpcNeeds(Live, Survivor.Identity.GetEntityId(), Hunger, Thirst) && Hunger > 0.f);
-    Run(*NewObject<UMythicActorSpawnProcessor>(World));
+    Run(*NewObject<UMythicNpcRetirementProcessor>(World));
     Manager.FlushCommands();
-    TestTrue(TEXT("A pending admission cannot bring back the victim"), !Manager.IsEntityValid(Dead) && Registry->IsPermaDead(VictimId));
+    TestTrue(TEXT("Retirement preserves the death record"), !Manager.IsEntityValid(Dead) && Registry->IsPermaDead(VictimId));
     TestFalse(TEXT("A retired handle cannot signal a second death"), MythicMass::MarkDead(*World, Dead, VictimId));
     TestEqual(TEXT("Only the committed transition reached subscribers"), Notifications, 1);
     TestTrue(TEXT("The other hunter stays in Mass"), Manager.IsEntityValid(Live));

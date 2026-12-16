@@ -1306,23 +1306,6 @@ bool FMythicEffectiveStaminaCostTest::RunTest(const FString &Parameters) {
 }
 
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPendingBodyReleaseTest, "Mythic.LivingWorld.Significance.PendingBodyRelease.VisibilityRetry",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicPendingBodyReleaseTest::RunTest(const FString&) {
-    using ECheck = EMythicBodyReleaseCheck;
-    FMythicBodyReleaseFragment Release;
-    TestTrue(TEXT("First request checks sight"), Release.Evaluate(10., false) == ECheck::CheckVisibility);
-    Release.NextObserverCheck = 11.;
-    TestTrue(TEXT("Visible bodies wait until the recheck"), Release.Evaluate(10.99, false) == ECheck::Wait);
-    TestTrue(TEXT("Restored demand immediately cancels even while waiting"), Release.Evaluate(10.01, true) == ECheck::Cancel);
-    TestTrue(TEXT("At deadline a fresh sight check is required"), Release.Evaluate(11., false) == ECheck::CheckVisibility);
-    Release.bPopulationRemoval = true;
-    TestTrue(TEXT("Ecological removal keeps its existing observation deadline"), Release.Evaluate(10.99, true) == ECheck::Wait);
-    TestTrue(TEXT("Ecological retirement is not cancelled by proximity"), Release.Evaluate(11., true) == ECheck::CheckVisibility);
-    return true;
-}
-
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicSignificanceHysteresisTest,
     "Mythic.LivingWorld.Significance.TierHysteresis",
@@ -2640,8 +2623,6 @@ bool FLivingWorldRescoreGateTest::RunTest(const FString &Parameters) {
 
     TestTrue(TEXT("Tier1 clean → always rescore"),
              UMythicSignificanceProcessor::ShouldRescore(false, Tier::Tier1_Reactive));
-    TestTrue(TEXT("Tier2 clean → always rescore"),
-             UMythicSignificanceProcessor::ShouldRescore(false, Tier::Tier2_Cognitive));
 
     return true;
 }

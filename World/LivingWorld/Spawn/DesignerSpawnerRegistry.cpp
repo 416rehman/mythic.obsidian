@@ -185,8 +185,7 @@ bool UMythicDesignerSpawnerRegistry::CaptureCheckpoint(FCheckpoint &Pending) {
                 Row.Placement = Pose->GetTransform();
             } else {
                 const auto& Post = Manager.GetFragmentDataChecked<FMythicPlacementFragment>(Row.Entity);
-                Row.Placement = FTransform(FRotator(0., Post.Facing, 0.),
-                    Id.bHasSpawnOverride ? Id.SpawnOverridePos : Grid->CellToWorld(Id.Cell));
+                Row.Placement = FTransform(FRotator(0., Post.Facing, 0.), Id.GetSimulatedPosition(*Grid));
             }
             Row.Entity.Reset();
         }

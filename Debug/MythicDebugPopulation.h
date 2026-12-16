@@ -4,6 +4,7 @@
 #include "Algo/Reverse.h"
 
 #include "Mass/EntityHandle.h"
+#include "World/LivingWorld/LivingWorldTypes.h"
 
 struct FMassEntityManager;
 
@@ -11,15 +12,16 @@ struct FMythicPopulationSample {
     int32 Records = 0;
     int32 Hydrated = 0;
     int32 Agents = 0;
-    int32 Bodies = 0;
+    int32 NpcPawns = 0;
     int32 Obstacles = 0;
-    int32 ActiveWithoutBody = 0;
-    int32 MovingWithoutBody = 0;
+    int32 Moving = 0;
     int32 Resting = 0;
     int32 Queued = 0;
     int32 Pending = 0;
     double DistanceMeters = 0.;
 
+    static bool IsNpcPawn(const AActor& Actor);
+    static int32 CountNpcPawns(UWorld& World);
     static FMythicPopulationSample Read(FMassEntityManager& Manager, TMap<FMassEntityHandle, FVector>* Previous = nullptr);
 };
 
@@ -49,6 +51,9 @@ struct FMythicPopulationPage {
 
 template<typename Subject>
 class TMythicDebugPopulationSample {
+    static constexpr int32 TierCount = static_cast<int32>(EMythicSignificanceTier::COUNT);
+    static constexpr int32 KindSlots = 2 * TierCount;
+
     struct FEntry {
         Subject Value;
         double Distance;
@@ -59,7 +64,7 @@ public:
     TMythicDebugPopulationSample(int32 InLimit, const FMythicPopulationPage& Page = {})
         : Limit(InLimit), Order(Page.Order), Cursor(Page.Cursor) { Heap.Reserve(Limit); }
 
-    void Add(const Subject& Value, double Distance, int32 Index, bool bCreature, uint8 Tier, bool bActiveBody) {
+    void Add(const Subject& Value, double Distance, int32 Index, bool bCreature, uint8 Tier, bool bAgent) {
         ++Total;
         if (!Limit) return;
         if ((Order == EMythicPopulationOrder::Forward && Index <= Cursor)
@@ -69,8 +74,8 @@ public:
         }
         FEntry Entry{Value, Distance, Index};
         if (Order == EMythicPopulationOrder::Representative) {
-            KeepNearest(Coverage[(bCreature ? 4 : 0) + FMath::Min<int32>(Tier, 3)], Entry);
-            KeepNearest(Coverage[8 + static_cast<int32>(bActiveBody)], Entry);
+            KeepNearest(Coverage[(bCreature ? TierCount : 0) + FMath::Min<int32>(Tier, TierCount - 1)], Entry);
+            KeepNearest(Coverage[KindSlots + static_cast<int32>(bAgent)], Entry);
         }
         const auto Worse = [this](const FEntry& A, const FEntry& B) { return Earlier(B, A); };
         if (Heap.Num() == Limit) {
@@ -126,7 +131,7 @@ private:
     int32 Cursor;
     int32 Total = 0;
     int32 Skipped = 0;
-    TOptional<FEntry> Coverage[10];
+    TOptional<FEntry> Coverage[KindSlots + 2];
     TArray<FEntry> Heap;
 };
 #endif

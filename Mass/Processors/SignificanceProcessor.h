@@ -2,15 +2,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Containers/StaticBitArray.h"
 #include "World/Entity/MythicEntityId.h"
 #include "Mass/MythicPopulationAdmission.h"
 #include "MassProcessor.h"
 #include "MassEntityQuery.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "SignificanceProcessor.generated.h"
-
-class AMythicNPCCharacter;
 
 struct FMythicSignificanceRescorePass {
     explicit FMythicSignificanceRescorePass(int32& Next, int32 Budget)
@@ -58,8 +55,6 @@ public:
     static bool QualifiesForPromotion(float Score, float Threshold, float Hysteresis);
 
     static bool QualifiesForDemotion(float Score, float Threshold, float Hysteresis);
-    static bool HasActiveBodyUse(const AMythicNPCCharacter* Body);
-
 
 protected:
     virtual void ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) override;
@@ -67,48 +62,33 @@ protected:
 
 private:
     FMassEntityQuery AllSignificanceQuery;
-    FMassEntityQuery HydratedCountQuery;
-    FMassEntityQuery DomesticFallbackQuery;
     int32 NextRescoreIndex = 0;
 
     struct FPromotion {
         FMassEntityHandle Entity;
         FMythicEntityId Identity;
         FMythicAdmissionRank Rank;
-        bool bHydrate;
-        bool bRequest;
         bool bSpatial;
         bool bSpecies;
         bool bDebug;
-        bool bLivestock;
-        bool bLocalLivestock;
+
+        bool operator<(const FPromotion& Other) const {
+            if (Rank < Other.Rank) return true;
+            if (Other.Rank < Rank) return false;
+            return Identity.GetAuthorityGuid() < Other.Identity.GetAuthorityGuid();
+        }
     };
     struct FDemotionCandidate {
         FMassEntityHandle Entity;
         FMythicEntityId Identity;
-        int32 Viewer = INDEX_NONE;
-        float Score = 0.0f;
-        bool bChunkIsCreature = false;
-        bool bDebugPed = false;
-        bool bLivestock = false;
-        bool bLocalLivestock = false;
-        bool bTier2 = false;
+        float Score;
+        bool bSpecies;
     };
-    struct FEmbodiedDecisionSnapshot {
-        FVector Location = FVector::ZeroVector;
-        bool bActiveBodyUse = false;
-    };
-    struct FPlayerDemand {
-        int32 Modular = 0;
-        int32 Species = 0;
-        int32 Promotions = 0;
-    };
-    TArray<FPromotion> Promotions;
+
     TArray<FDemotionCandidate> DemotionCandidates;
-    TMap<FMassEntityHandle, FEmbodiedDecisionSnapshot> EmbodiedSnapshot;
-    TArray<FPlayerDemand> Demand;
+    TArray<TArray<FPromotion>> PromotionsByViewer;
+    int32 NextViewer = 0;
+    int32 Waiting = 0;
     double NextCensus = 0.;
     double LastTime = 0.;
-
-
 };

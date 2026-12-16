@@ -554,8 +554,7 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::AdmitHusk(FMassEntityHandle Entity,
     if (!Profile || !Origin) return nullptr;
     const auto *Position = View.GetFragmentDataPtr<FTransformFragment>();
     if (!Position && !bDeadline) return nullptr;
-    const FTransform Transform = Position ? Position->GetTransform() :
-        FTransform(Identity.bHasSpawnOverride ? Identity.SpawnOverridePos : TerritoryGrid->CellToWorld(Identity.Cell));
+    const FTransform Transform = Position ? Position->GetTransform() : FTransform(Identity.GetSimulatedPosition(*TerritoryGrid));
     const FMythicEmbodimentRole Setup(*this, View, Identity, Origin->CombatLevel);
     if (Setup.bWaitingForItems) return nullptr;
     AttachBodyCondition(Entity, Request.Expected, *Row);

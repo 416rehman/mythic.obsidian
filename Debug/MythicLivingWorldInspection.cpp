@@ -57,8 +57,6 @@ struct FInspectionTier {
 constexpr FInspectionTier Tiers[] = {
     {EMythicSignificanceTier::Tier0_Ambient, TEXT("T0 Ambient")},
     {EMythicSignificanceTier::Tier1_Reactive, TEXT("T1 Reactive")},
-    {EMythicSignificanceTier::Tier2_Cognitive, TEXT("T2 Cognitive")},
-    {EMythicSignificanceTier::Tier3_Persistent, TEXT("T3 Persistent")}
 };
 constexpr int32 Densities[] = {12, 24, 48};
 constexpr int32 BrowseLimit = 32;
@@ -171,10 +169,7 @@ void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handl
             AddLine(Text, FString::Printf(TEXT("  %s %.2f"), *EnumLabel(static_cast<EMythicPressureChannel>(Channel)), Psy->Pressure[Channel]));
         }
     }
-    if (!Actor) {
-        AddLine(Text, TEXT("Body-dependent perception and actions are unavailable in Mass."));
-        return;
-    }
+    if (!Actor) return;
     if (const auto* Pawn = Cast<APawn>(Actor)) {
         const AController* Controller = Pawn->GetController();
         if (const auto* HumanoidAI = Cast<AMythicAIController>(Controller)) {
@@ -239,7 +234,7 @@ void AppendInventory(FString& Text, const AActor* Actor, const FMythicResidentRe
 }
 
 void FMythicDebugTierHistory::Observe(const FMythicEntityId& Id, const FMythicSignificanceFragment* Status,
-    double WorldTime, double DistanceCm, bool bMassPosition) {
+    double WorldTime, double DistanceCm, bool bApproximate) {
     if (Subject != Id || (!Samples.IsEmpty() && Samples.Last().WorldTime > WorldTime)) {
         Subject = Id;
         Samples.Reset();
@@ -250,7 +245,7 @@ void FMythicDebugTierHistory::Observe(const FMythicEntityId& Id, const FMythicSi
     if (Samples.Num() == Capacity) {
         Samples.RemoveAt(0, EAllowShrinking::No);
     }
-    Samples.Add(FSample{WorldTime, DistanceCm, Status->Score, Status->Tier, bMassPosition});
+    Samples.Add(FSample{WorldTime, DistanceCm, Status->Score, Status->Tier, bApproximate});
 }
 
 void FMythicWorldMarkerFilter::CycleKind() {
@@ -376,7 +371,7 @@ const TCHAR* FMythicWorldMarkerFilter::GetTierName() const {
 }
 
 const TCHAR* FMythicWorldMarkerFilter::GetBodyName() const {
-    constexpr const TCHAR* Names[] = {TEXT("any body"), TEXT("active body"), TEXT("no active body")};
+    constexpr const TCHAR* Names[] = {TEXT("any position"), TEXT("live agent"), TEXT("cell or anchor")};
     return Names[static_cast<int32>(Body)];
 }
 
@@ -385,38 +380,6 @@ const TCHAR* MythicLivingWorldInspection::TopicName(EMythicInspectionTopic Topic
         TEXT("Abilities"), TEXT("Effects and tags"), TEXT("Inventory"), TEXT("Body and death"), TEXT("Law and history"), TEXT("Components")};
     static_assert(UE_ARRAY_COUNT(Names) == static_cast<int32>(EMythicInspectionTopic::Count));
     return Names[static_cast<int32>(Topic)];
-}
-
-const TCHAR* MythicLivingWorldInspection::AdmissionName(uint8 Stage) {
-    switch (static_cast<EMythicBodyAdmissionStage>(Stage)) {
-    case EMythicBodyAdmissionStage::Requested: return TEXT("requested");
-    case EMythicBodyAdmissionStage::WaitingForNavigation: return TEXT("waiting for navigation");
-    case EMythicBodyAdmissionStage::Occupied: return TEXT("occupied");
-    case EMythicBodyAdmissionStage::Protected: return TEXT("protected interior or shelter");
-    case EMythicBodyAdmissionStage::Water: return TEXT("water");
-    case EMythicBodyAdmissionStage::Observed: return TEXT("visible to player");
-    case EMythicBodyAdmissionStage::Preparing: return TEXT("preparing body");
-    case EMythicBodyAdmissionStage::InvalidBody: return TEXT("invalid body");
-    case EMythicBodyAdmissionStage::NoSpeciesBody: return TEXT("no species body");
-    case EMythicBodyAdmissionStage::Active: return TEXT("active");
-    default: return TEXT("simulation only");
-    }
-}
-
-const TCHAR* MythicLivingWorldInspection::BodyBlockerName(EMythicBodyAdmissionBlocker Blocker) {
-    switch (Blocker) {
-    case EMythicBodyAdmissionBlocker::WaitingForScore: return TEXT("below significance threshold");
-    case EMythicBodyAdmissionBlocker::NoViewerInRange: return TEXT("no observer in preparation range");
-    case EMythicBodyAdmissionBlocker::NoBodyClass: return TEXT("body class unavailable");
-    case EMythicBodyAdmissionBlocker::PromotionBudget: return TEXT("promotion budget spent");
-    case EMythicBodyAdmissionBlocker::HydratedBudget: return TEXT("hydration cap reached");
-    case EMythicBodyAdmissionBlocker::BodyBudget: return TEXT("body cap reached");
-    case EMythicBodyAdmissionBlocker::PlacementBudget: return TEXT("placement budget spent");
-    case EMythicBodyAdmissionBlocker::PreparationBudget: return TEXT("preparation budget spent");
-    case EMythicBodyAdmissionBlocker::RetryCooldown: return TEXT("waiting to retry placement");
-    case EMythicBodyAdmissionBlocker::BodyWorkBudget: return TEXT("per-frame body work budget spent");
-    default: return TEXT("none recorded");
-    }
 }
 
 FMythicDebugEntity MythicLivingWorldInspection::FromActor(AActor* Actor, const FMassEntityManager& Mass) {
@@ -563,32 +526,20 @@ TArray<FMythicDebugEntity> MythicLivingWorldInspection::FindNearby(const FVector
                 continue;
             }
             const FMassEntityHandle Handle = Chunk.GetEntity(Index);
-            AActor* Actor = LW.FindEmbodiedActor(Handle);
-            const FVector Position = Actor ? Actor->GetActorLocation() : GetSimulatedPosition(Identity, *Grid,
-                Positions.IsEmpty() ? nullptr : &Positions[Index]);
+            const auto* Agent = Positions.IsEmpty() ? nullptr : &Positions[Index];
+            const FVector Position = Identity.GetSimulatedPosition(*Grid, Agent);
             const double Distance = FVector::DistSquared2D(Origin, Position);
-            const bool bActiveBody = Actor && !Actor->IsHidden() && Actor->GetActorEnableCollision();
+            const bool bActiveBody = Agent != nullptr;
             if (!Filter.Matches(bCreature, Significance[Index].Tier, Distance, bActiveBody)) {
                 continue;
             }
-            Nearby.Add({Identity.GetEntityId(), Handle, Actor}, Distance, Handle.Index, bCreature,
+            Nearby.Add({Identity.GetEntityId(), Handle}, Distance, Handle.Index, bCreature,
                 static_cast<uint8>(Significance[Index].Tier), bActiveBody);
         }
     });
     TArray<FMythicDebugEntity> Result;
     Nearby.Finish(Result);
     return Result;
-}
-
-FVector MythicLivingWorldInspection::GetSimulatedPosition(const FMythicIdentityFragment& Identity,
-    const UMythicTerritoryGrid& Grid, const FTransformFragment* Agent, bool* bExact) {
-    if (Agent) {
-        if (bExact) *bExact = true;
-        return Agent->GetTransform().GetLocation();
-    }
-    const bool bAnchorInCurrentCell = Identity.bHasSpawnOverride && Grid.WorldToCell(Identity.SpawnOverridePos) == Identity.Cell;
-    if (bExact) *bExact = bAnchorInCurrentCell;
-    return bAnchorInCurrentCell ? Identity.SpawnOverridePos : Grid.CellToWorld(Identity.Cell);
 }
 
 FString MythicLivingWorldInspection::Describe(const FMythicDebugEntity& Target, const FMassEntityManager& Mass,
@@ -611,8 +562,7 @@ FString MythicLivingWorldInspection::Describe(const FMythicDebugEntity& Target, 
     }
     const auto* Sig = Fragment<FMythicSignificanceFragment>(Mass, Target.Mass);
     if (Sig) {
-        return SafeText(FString::Printf(TEXT("%s | T%d %s | %s"), *Name, static_cast<int32>(Sig->Tier),
-            *EnumLabel(Sig->Tier), AdmissionName(static_cast<uint8>(Sig->BodyAdmissionStage))));
+        return SafeText(FString::Printf(TEXT("%s | T%d %s"), *Name, static_cast<int32>(Sig->Tier), *EnumLabel(Sig->Tier)));
     }
     return SafeText(Name);
 }
@@ -632,27 +582,12 @@ FString MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic Topic, con
             break;
         }
         const FMassEntityView View(Mass, Target.Mass);
-        const auto* Body = LW.FindEmbodiedActor(Target.Mass);
-        const bool bActive = Body && !Body->IsHidden() && Body->GetActorEnableCollision();
-        AddLine(Text, FString::Printf(TEXT("Simulation T%d | hydrated %s | body %s"), static_cast<int32>(Sig->Tier),
-            YesNo(View.HasTag<FMythicHydratedTag>()), bActive ? TEXT("active") : Body ? TEXT("registered, inactive") : TEXT("absent")));
-        AddLine(Text, FString::Printf(TEXT("Promotion gate | %s"), BodyBlockerName(Sig->BodyPromotionBlocker)));
-        AddLine(Text, FString::Printf(TEXT("Body admission | %s | blocker %s"),
-            AdmissionName(static_cast<uint8>(Sig->BodyAdmissionStage)), BodyBlockerName(Sig->BodyAdmissionBlocker)));
-        const bool bSpawnRequested = View.HasTag<FMythicActorSpawnRequestTag>();
-        const bool bDespawnRequested = View.HasTag<FMythicActorDespawnRequestTag>();
-        if (bSpawnRequested || bDespawnRequested) {
-            AddLine(Text, FString::Printf(TEXT("Queued | spawn %s | release %s"), YesNo(bSpawnRequested), YesNo(bDespawnRequested)));
-        }
-        if (Sig->BodyPlacementAttempts) {
-            AddLine(Text, FString::Printf(TEXT("Placement | %u attempts | last %s"), Sig->BodyPlacementAttempts,
-                AdmissionName(static_cast<uint8>(Sig->LastBodyPlacementStage))));
-        }
-        const auto& SigPolicy = UMythicPopulationSettings::Get().Significance;
-        AddLine(Text, FString::Printf(TEXT("Stored score %.2f | hydrate >= %.2f | body demand >= %.2f | demote <= %.2f"),
-            Sig->Score, SigPolicy.PromotionThreshold + SigPolicy.SignificanceHysteresisMargin,
-            SigPolicy.Tier2PromotionThreshold, SigPolicy.DemotionThreshold - SigPolicy.SignificanceHysteresisMargin));
-        AddLine(Text, TEXT("An observer in preparation range can also create demand. Admission still checks budgets and placement."));
+        const auto& Policy = UMythicPopulationSettings::Get().Significance;
+        AddLine(Text, FString::Printf(TEXT("Simulation T%d | hydrated %s | live agent %s"), static_cast<int32>(Sig->Tier),
+            YesNo(View.HasTag<FMythicHydratedTag>()), YesNo(View.GetFragmentDataPtr<FTransformFragment>() != nullptr)));
+        AddLine(Text, FString::Printf(TEXT("Score %.2f | hydrate >= %.2f | demote <= %.2f | hydrate near viewers %s"),
+            Sig->Score, Policy.PromotionThreshold + Policy.SignificanceHysteresisMargin,
+            Policy.DemotionThreshold - Policy.SignificanceHysteresisMargin, YesNo(Policy.bHydrateNearbyNpcs)));
         break;
     }
     case EMythicInspectionTopic::Identity: {
@@ -674,8 +609,6 @@ FString MythicLivingWorldInspection::ReadTopic(EMythicInspectionTopic Topic, con
                 *Identity->GetRoleTag().ToString(), Identity->GetFaction().Index, Identity->GetNameSeed()));
             AddLine(Text, FString::Printf(TEXT("T%d %s | significance %.2f | %u relevant events | refresh queued %s"),
                 static_cast<int32>(Sig->Tier), *EnumLabel(Sig->Tier), Sig->Score, Sig->RelevantEventCount, YesNo(Sig->bDirty)));
-            AddLine(Text, FString::Printf(TEXT("Admission %s | explicit anchor %s"),
-                AdmissionName(static_cast<uint8>(Sig->BodyAdmissionStage)), YesNo(Identity->bHasSpawnOverride)));
             if (Identity->bHasSpawnOverride) {
                 AddLine(Text, FString::Printf(TEXT("Anchor %s"), *Identity->SpawnOverridePos.ToCompactString()));
             }

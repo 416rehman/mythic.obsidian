@@ -100,7 +100,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
             Identity.Cell = LWS->GetTerritoryGrid()->WorldToCell(Position);
             MythicTestIdentity::SetRole(Identity, MythicTestIdentity::BanditRole(), Faction);
             auto& Schedule=Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Entities[0]); Schedule.HomeCell=Schedule.WorkCell=Identity.Cell; Schedule.Phase=EMythicSchedulePhase::Idle;
-            Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entities[0]).Tier=EMythicSignificanceTier::Tier2_Cognitive;
+            Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entities[0]).Tier=EMythicSignificanceTier::Tier1_Reactive;
             Manager.GetFragmentDataChecked<FMythicPersonalityFragment>(Entities[0]) = FMythicNPCGenerator::GeneratePersonality(
                 Seed, FactionData.Ideology, LWS->GetRoleCatalog().Find(Data.RoleTag));
         }
@@ -124,7 +124,6 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         if (!TestTrue(TEXT("the production role body starts its authored NPC controller"),
                 Recipient->GetController()->IsA<AMythicNPCAIController>()
                 && Recipient->GetController()->GetClass() == Recipient->AIControllerClass.Get())) return false;
-        Manager.AddTagToEntity(Entity,FMythicCognitiveTag::StaticStruct());
         return true;
     };
     auto Evidence=MakeShared<FJsonObject>(); Evidence->SetNumberField(TEXT("schema_version"),1); Evidence->SetStringField(TEXT("native_test"),TEXT("Mythic.Combat.Abilities.MassRecipientRecycle"));
@@ -149,7 +148,8 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString&) {
         AddFragment(TEXT("FMythicSocialFragment"),Manager.GetFragmentDataPtr<FMythicSocialFragment>(Entity)!=nullptr);
         const FMassEntityView View(Manager,Entity);
         const auto AddTag=[&](const TCHAR* Name,bool Present) { bProof &= TestTrue(Name,Present); if (Present) Tags.Add(MakeShared<FJsonValueString>(Name)); };
-        AddTag(TEXT("FMythicNPCTag"),View.HasTag<FMythicNPCTag>()); AddTag(TEXT("FMythicHydratedTag"),View.HasTag<FMythicHydratedTag>()); AddTag(TEXT("FMythicCognitiveTag"),View.HasTag<FMythicCognitiveTag>());
+        AddTag(TEXT("FMythicNPCTag"), View.HasTag<FMythicNPCTag>());
+        AddTag(TEXT("FMythicHydratedTag"), View.HasTag<FMythicHydratedTag>());
         Object->SetArrayField(TEXT("fragments"),Fragments); Object->SetArrayField(TEXT("tags"),Tags);
         Record(Object,TEXT("mass_valid"),Manager.IsEntityValid(Entity)); Record(Object,TEXT("identity_registered"),Identities->ContainsEntityIdentity(Identity));
         Record(Object,TEXT("brain_matches_mass"),Brain && Brain->GetSourceEntity()==Entity); Record(Object,TEXT("lookup_matches_actor"),LWS->FindEmbodiedActor(Entity)==Actor);

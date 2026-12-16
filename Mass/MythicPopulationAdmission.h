@@ -5,16 +5,10 @@
 
 class FMythicMassViewers;
 
-/** Authorities share a single ceiling across all players, including when every group is in a different cell. */
 struct FMythicAdmissionLimits {
-    int32 Modular = 0;
-    int32 ModularCeiling = 0;
-    int32 Species = 0;
     int32 Minds = 0;
-    int32 Pending = 0;
     int32 Promotions = 0;
     int32 Rescores = 0;
-    int32 BodyWork = 0;
     int32 Microseconds = 0;
     double IntervalSeconds = 0;
 
@@ -60,62 +54,4 @@ public:
             Remaining -= Count;
         }
     }
-
-    void Begin(const FMythicAdmissionLimits &Caps, int32 Rows) {
-        const auto &Policy = UMythicPopulationSettings::Get();
-        PerViewer.Modular = Policy.ModularBodiesPerPlayer;
-        PerViewer.Species = Policy.SpeciesBodiesPerPlayer;
-        PerViewer.Pending = Policy.PendingPerPlayer;
-        PerViewer.Work = Policy.MaxBodyWorkPerTick;
-        Loads.Reset();
-        Loads.AddDefaulted(Rows);
-        Other = {};
-        Remaining = Caps.BodyWork;
-        Total.Modular = Caps.Modular;
-        Total.Species = Caps.Species;
-        Allowance = uint64(FTimespan::FromMicroseconds(Caps.Microseconds).GetTotalSeconds() / FPlatformTime::GetSecondsPerCycle64());
-    }
-
-    void StartWork() { Start = FPlatformTime::Cycles64(); }
-    void Occupy(int32 Viewer, bool bSpecies) { ++For(Viewer).Active(bSpecies); }
-    void Release(int32 Viewer, bool bSpecies) { --For(Viewer).Active(bSpecies); }
-    void AddPending(int32 Viewer) { ++For(Viewer).Pending; }
-    void RemovePending(int32 Viewer) { --For(Viewer).Pending; }
-    bool PendingFull(int32 Viewer) { return For(Viewer).Pending >= PerViewer.Pending; }
-    bool Full(int32 Viewer, bool bSpecies, int32 Active) {
-        return Active >= Total.Active(bSpecies) || LocalFull(Viewer, bSpecies);
-    }
-    bool LocalFull(int32 Viewer, bool bSpecies) {
-        return For(Viewer).Active(bSpecies) >= PerViewer.Active(bSpecies);
-    }
-    bool CanWork(int32 Viewer) {
-        return Remaining > 0 && For(Viewer).Work < PerViewer.Work && !OutOfTime();
-    }
-    void Spend(int32 Viewer) {
-        --Remaining;
-        ++For(Viewer).Work;
-    }
-    bool OutOfTime() const { return FPlatformTime::Cycles64() - Start >= Allowance; }
-    int64 ElapsedMicroseconds() const {
-        return FTimespan::FromSeconds(FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - Start)).GetTicks()
-            / ETimespan::TicksPerMicrosecond;
-    }
-
-private:
-    struct FLoad {
-        int32 Modular = 0;
-        int32 Species = 0;
-        int32 Pending = 0;
-        int32 Work = 0;
-        int32 &Active(bool bSpecies) { return bSpecies ? Species : Modular; }
-    };
-    FLoad &For(int32 Viewer) { return Loads.IsValidIndex(Viewer) ? Loads[Viewer] : Other; }
-
-    TArray<FLoad> Loads;
-    FLoad Total;
-    FLoad Other;
-    FLoad PerViewer;
-    int32 Remaining = 0;
-    uint64 Start = 0;
-    uint64 Allowance = 0;
 };

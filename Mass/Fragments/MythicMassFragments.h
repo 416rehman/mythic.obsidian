@@ -10,6 +10,9 @@
 #include "MythicMassFragments.generated.h"
 
 
+class UMythicTerritoryGrid;
+struct FTransformFragment;
+
 USTRUCT()
 struct MYTHIC_API FMythicConditionFragment : public FMassFragment {
     GENERATED_BODY()
@@ -46,6 +49,8 @@ struct MYTHIC_API FMythicIdentityFragment : public FMassFragment {
     uint8 GetVisualArchetype() const { return Data.VisualArchetype; }
     uint8 GetDemographicFlags() const { return Data.DemographicFlags; }
     bool IsSpy() const { return Data.Faction.Index != Data.TrueFaction.Index && Data.TrueFaction.IsValid(); }
+
+    FVector GetSimulatedPosition(const UMythicTerritoryGrid& Grid, const FTransformFragment* Agent = nullptr, bool* bExact = nullptr) const;
 
     FVector SpawnOverridePos = FVector::ZeroVector;
     FMythicCellCoord Cell;
@@ -111,34 +116,6 @@ struct MYTHIC_API FMythicScheduleFragment : public FMassFragment {
 };
 
 
-enum class EMythicBodyAdmissionStage : uint8 {
-    None,
-    Requested,
-    WaitingForNavigation,
-    Occupied,
-    Protected,
-    Water,
-    Observed,
-    Preparing,
-    InvalidBody,
-    NoSpeciesBody,
-    Active
-};
-
-enum class EMythicBodyAdmissionBlocker : uint8 {
-    None,
-    WaitingForScore,
-    NoViewerInRange,
-    NoBodyClass,
-    PromotionBudget,
-    HydratedBudget,
-    BodyBudget,
-    PlacementBudget,
-    PreparationBudget,
-    RetryCooldown,
-    BodyWorkBudget
-};
-
 USTRUCT()
 struct MYTHIC_API FMythicSignificanceFragment : public FMassFragment {
     GENERATED_BODY()
@@ -148,13 +125,8 @@ struct MYTHIC_API FMythicSignificanceFragment : public FMassFragment {
     EMythicSignificanceTier Tier = EMythicSignificanceTier::Tier0_Ambient;
 
     uint16 RelevantEventCount = 0;
-    EMythicBodyAdmissionStage BodyAdmissionStage = EMythicBodyAdmissionStage::None;
 
     uint8 bDirty : 1;
-    EMythicBodyAdmissionBlocker BodyPromotionBlocker = EMythicBodyAdmissionBlocker::None;
-    EMythicBodyAdmissionBlocker BodyAdmissionBlocker = EMythicBodyAdmissionBlocker::None;
-    EMythicBodyAdmissionStage LastBodyPlacementStage = EMythicBodyAdmissionStage::None;
-    uint8 BodyPlacementAttempts = 0;
     uint16 UnsharedWitnesses = 0;
 
     FMythicSignificanceFragment() : bDirty(true) {}
@@ -243,22 +215,6 @@ struct MYTHIC_API FMythicEncounterRetirementFragment : public FMassFragment {
 
     double NextObserverCheck = 0.0;
 };
-
-enum class EMythicBodyReleaseCheck : uint8 { Cancel, Wait, CheckVisibility };
-
-USTRUCT()
-struct MYTHIC_API FMythicBodyReleaseFragment : public FMassFragment {
-    GENERATED_BODY()
-
-    double NextObserverCheck = 0.0;
-    bool bPopulationRemoval = false;
-
-    EMythicBodyReleaseCheck Evaluate(double Now, bool bDemand) const {
-        if (!bPopulationRemoval && bDemand) return EMythicBodyReleaseCheck::Cancel;
-        return Now < NextObserverCheck ? EMythicBodyReleaseCheck::Wait : EMythicBodyReleaseCheck::CheckVisibility;
-    }
-};
-
 
 USTRUCT()
 struct MYTHIC_API FMythicSocialFragment : public FMassFragment {

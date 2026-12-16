@@ -24,12 +24,12 @@ bool FMythicDebuggerFilterIntersectionTest::RunTest(const FString&) {
     const FSubject Subjects[] = {
         {Guard, INDEX_NONE, Republic, ETier::Tier0_Ambient, false, 0.0},
         {Guard, INDEX_NONE, Crown, ETier::Tier1_Reactive, true, 50.0},
-        {Civilian, INDEX_NONE, Republic, ETier::Tier2_Cognitive, true, 199.0},
-        {Merchant, INDEX_NONE, {}, ETier::Tier3_Persistent, false, 2000.0},
+        {Civilian, INDEX_NONE, Republic, ETier::Tier0_Ambient, true, 199.0},
+        {Merchant, INDEX_NONE, {}, ETier::Tier1_Reactive, false, 2000.0},
         {Guard, Goat, Republic, ETier::Tier0_Ambient, false, 25.0},
         {NAME_None, Goat, Crown, ETier::Tier1_Reactive, true, 201.0},
-        {NAME_None, Wolf, Republic, ETier::Tier2_Cognitive, true, 5001.0},
-        {NAME_None, Wolf, {}, ETier::Tier3_Persistent, false, 15000.0}
+        {NAME_None, Wolf, Republic, ETier::Tier0_Ambient, true, 5001.0},
+        {NAME_None, Wolf, {}, ETier::Tier1_Reactive, false, 15000.0}
     };
     const auto Accepted = [&](const FMythicWorldMarkerFilter& Filter) {
         uint8 Result = 0;
@@ -50,7 +50,7 @@ bool FMythicDebuggerFilterIntersectionTest::RunTest(const FString&) {
     TArray<FCase> Cases;
     FMythicWorldMarkerFilter Filter;
     for (uint8 Kinds : {0xff, 0x0f, 0xf0}) {
-        for (uint8 Tiers : {0xff, 0x11, 0x22, 0x44, 0x88}) {
+        for (uint8 Tiers : {0xff, 0x55, 0xaa}) {
             for (uint8 Bodies : {0xff, 0x66, 0x99}) {
                 Cases.Add({Filter, static_cast<uint8>(Kinds & Tiers & Bodies)});
                 Filter.CycleBody();
@@ -100,7 +100,8 @@ bool FMythicDebuggerFilterIntersectionTest::RunTest(const FString&) {
             Case.Filter.CycleRange();
         }
     }
-    TestEqual(TEXT("every composed filter was checked"), Configurations, 13500);
+    TestEqual(TEXT("every composed filter was checked"), Configurations,
+        Cases.Num() * int32(UE_ARRAY_COUNT(RadiiMeters) * 2 * UE_ARRAY_COUNT(Profiles) * UE_ARRAY_COUNT(Factions)));
     for (int32 Budget : {12, 24, 48, 12}) {
         TestEqual(TEXT("density changes only the presentation cap"), Filter.GetBudget(), Budget);
         TestEqual(TEXT("kind tier and body cycles wrapped to all"), Accepted(Filter), static_cast<uint8>(0x11));

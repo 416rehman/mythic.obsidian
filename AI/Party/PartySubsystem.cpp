@@ -1108,7 +1108,7 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
             Schedule.HomeCell = Member.PersistedSpawnCell;
             Schedule.WorkCell = Member.PersistedSpawnCell;
             auto &Sig = EntityManager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entities[0]);
-            Sig.Tier = EMythicSignificanceTier::Tier2_Cognitive;
+            Sig.Tier = EMythicSignificanceTier::Tier1_Reactive;
             Sig.Score = 1.0f;
             Sig.bDirty = false;
         });
@@ -1122,7 +1122,7 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
     CmdBuffer->AddFragment<FMythicSocialFragment>(Entity);
 #if WITH_GAMEPLAY_DEBUGGER
     if (auto Watch = FMythicLivingWorldDecisionHistory::Find(*World, Member.PersistedEntityId)) {
-        Watch->Record(TEXT("Companion load"), TEXT("Restored companion at T2 and requested hydration"));
+        Watch->Record(TEXT("Companion load"), TEXT("Restored companion with social and personality fragments"));
         Watch->VerifyHydration(*CmdBuffer, Entity, true);
     }
 #endif
@@ -1140,19 +1140,11 @@ FMassEntityHandle UMythicPartySubsystem::CreateLoadedCompanionEntity(const FMyth
 
     if (!Personality) {
         UE_LOG(LogMythParty, Error,
-               TEXT("Companion rebuild: Personality fragment missing after hydrate for %s — aborting embodiment."),
+            TEXT("Missing personality while restoring companion %s"),
                *Member.PersistedEntityId.ToDebugString());
         EntityManager.DestroyEntity(Entity);
         return FMassEntityHandle();
     }
-
-    TSharedPtr<FMassCommandBuffer> SpawnCmd = MakeShared<FMassCommandBuffer>();
-    SpawnCmd->AddTag<FMythicActorSpawnRequestTag>(Entity);
-    EntityManager.FlushCommands(SpawnCmd);
-
-    UE_LOG(LogMythParty, Log,
-           TEXT("Companion rebuild: re-created entity (%s) at cell (%d,%d), Tier2 + spawn-request tagged."),
-           *Member.PersistedEntityId.ToDebugString(), Member.PersistedSpawnCell.X, Member.PersistedSpawnCell.Y);
 
     return Entity;
 }

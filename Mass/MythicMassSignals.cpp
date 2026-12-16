@@ -33,12 +33,7 @@ bool PublishDeath(FMassEntityManager& Manager, FMassEntityHandle Entity, const F
         if (!Registry || !Registry->IsPermaDead(Victim)) return false;
     }
 
-    FMassArchetypeCompositionDescriptor Additions;
-    Additions.Add<FMythicDeadTag>();
-    if (Manager.DoesEntityHaveElement<FMythicSignificanceFragment>(Entity)) {
-        Additions.Add<FMythicBodyReleaseFragment>();
-    }
-    Manager.AddCompositionToEntity_GetDelta(Entity, Additions);
+    Manager.AddTagToEntity(Entity, FMythicDeadTag::StaticStruct());
     if (auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>()) {
         Views->Record(Entity, EMythicMassRowEventKind::Death, 0, 0.f);
     }

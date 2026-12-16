@@ -1,7 +1,6 @@
 #include "Debug/MythicLivingWorldDecisionHistory.h"
 
 #if WITH_GAMEPLAY_DEBUGGER
-#include "Debug/MythicLivingWorldInspection.h"
 #include "Engine/World.h"
 #include "MassCommandBuffer.h"
 #include "MassEntityView.h"
@@ -54,30 +53,17 @@ void FMythicLivingWorldDecisionHistory::Record(const TCHAR* Source, FString Desc
     }
 }
 
-void FMythicLivingWorldDecisionHistory::RecordDecision(ESystem System, const FMythicSignificanceFragment& Status,
+void FMythicLivingWorldDecisionHistory::RecordDecision(const FMythicSignificanceFragment& Status,
     EMythicSignificanceTier PreviousTier, const TCHAR* Reason, float EffectiveScore, float Threshold) {
-    const bool bSignificance = System == ESystem::Significance;
-    const FDecision Decision{Status.Tier, Status.BodyAdmissionStage,
-        bSignificance ? Status.BodyPromotionBlocker : Status.BodyAdmissionBlocker,
-        bSignificance ? uint8(0) : Status.BodyPlacementAttempts};
-    auto& Previous = LastDecisions[static_cast<uint8>(System)];
-    FString& LastReason = LastReasons[static_cast<uint8>(System)];
-    if (Previous.IsSet() && Previous.GetValue() == Decision && Status.Tier == PreviousTier && LastReason == Reason) return;
-    Previous = Decision;
+    if (LastTier.IsSet() && LastTier.GetValue() == Status.Tier && Status.Tier == PreviousTier && LastReason == Reason) return;
+    LastTier = Status.Tier;
     LastReason = Reason;
     FString Message = Reason;
     if (Status.Tier != PreviousTier) {
         Message += FString::Printf(TEXT(" | T%d -> T%d"), static_cast<int32>(PreviousTier), static_cast<int32>(Status.Tier));
     }
     if (Threshold >= 0.f) Message += FString::Printf(TEXT(" | effective %.2f / cutoff %.2f"), EffectiveScore, Threshold);
-    if (!bSignificance || Decision.Stage == EMythicBodyAdmissionStage::Requested) {
-        Message += FString::Printf(TEXT(" | %s"), MythicLivingWorldInspection::AdmissionName(static_cast<uint8>(Decision.Stage)));
-    }
-    if (Decision.Blocker != EMythicBodyAdmissionBlocker::None) {
-        Message += FString::Printf(TEXT(" | %s"), MythicLivingWorldInspection::BodyBlockerName(Decision.Blocker));
-    }
-    if (Decision.PlacementAttempts) Message += FString::Printf(TEXT(" | placement #%u"), Decision.PlacementAttempts);
-    Record(bSignificance ? TEXT("Significance") : TEXT("Body admission"), MoveTemp(Message));
+    Record(TEXT("Significance"), MoveTemp(Message));
 }
 
 void FMythicLivingWorldDecisionHistory::VerifyHydration(FMassCommandBuffer& Commands, FMassEntityHandle Entity, bool bRequested) {

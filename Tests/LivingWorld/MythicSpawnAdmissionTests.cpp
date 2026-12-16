@@ -3,7 +3,9 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Mass/MythicNpcAgent.h"
+#include "Mass/Processors/SignificanceProcessor.h"
 #include "Mass/Processors/MythicNpcFightProcessor.h"
+#include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
 #include "MassExecutor.h"
 #include "MassProcessingContext.h"
@@ -35,38 +37,12 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "Mass/Processors/ActorSpawnProcessor.h"
 #include "Mass/Processors/CreatureSpawnerProcessor.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Spawn/MythicSpawnProtectionComponent.h"
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicResidentReturnAdmissionTest, "Mythic.LivingWorld.SpawnAdmission.NearResidentAtCapacity",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicResidentReturnAdmissionTest::RunTest(const FString&) {
-    constexpr double Cell = 1000.;
-    TestTrue(TEXT("A resident 6.5 metres away competes with a concealed body 90 metres away"),
-        FMythicResidentAdmission::CanExchange(FMath::Square(650.), FMath::Square(9000.), Cell));
-    TestFalse(TEXT("A resident beside another player retains their body"),
-        FMythicResidentAdmission::CanExchange(FMath::Square(650.), FMath::Square(650.), Cell));
-    TestFalse(TEXT("The middle distance cannot displace other residents"),
-        FMythicResidentAdmission::CanExchange(FMath::Square(3500.), FMath::Square(9000.), Cell));
-    TestFalse(TEXT("Far promotions cannot take a real returning resident's last slot"),
-        FMythicResidentAdmission::HasRefillSlot(39, 40, 1, false));
-    TestTrue(TEXT("That slot is immediately available to near arrivals"),
-        FMythicResidentAdmission::HasRefillSlot(39, 40, 1, true));
-    TestTrue(TEXT("The full ordinary capacity is available without a near return"),
-        FMythicResidentAdmission::HasRefillSlot(39, 40, 0, false));
-    TestTrue(TEXT("Only two slots are reserved when a crowd returns"),
-        FMythicResidentAdmission::HasRefillSlot(37, 40, 10, false));
-    TestFalse(TEXT("A near return cannot overrun the hard cap"),
-        FMythicResidentAdmission::HasRefillSlot(40, 40, 1, true));
-
-    return true;
-}
 
 namespace {
 constexpr int32 AttackersPerViewer = 60;
@@ -105,9 +81,8 @@ bool FCheckMassViewers::Update() {
         && Projection.NearestSquared(Viewers[0]->GetPawn()->GetActorLocation(), 0.) == 0.);
     const auto& Policy = UMythicPopulationSettings::Get();
     const auto Shared = FMythicAdmissionLimits::Resolve(NM_DedicatedServer, Projection);
-    Test->TestEqual(TEXT("Nearby viewers share the same modular crowd"), Shared.Modular, Policy.ModularBodiesPerPlayer);
-    Test->TestTrue(TEXT("Shared admission leaves room to keep visible bodies"), Shared.ModularCeiling > Shared.Modular);
-    Test->TestEqual(TEXT("Nearby viewers share the same herd"), Shared.Species, Policy.SpeciesBodiesPerPlayer);
+    Test->TestEqual(TEXT("Every viewer gets promotion work"), Shared.Promotions, Policy.PromotionsPerPlayer * Projection.NumPlayers());
+    Test->TestEqual(TEXT("Every viewer gets rescore work"), Shared.Rescores, Policy.RescoresPerPlayer * Projection.NumPlayers());
     Test->TestTrue(TEXT("Overlapping views retain independent decision budgets"), Shared.Minds > Policy.MindsPerPlayer);
     const auto& Config = UMythicReplicationSettings::Get();
     Test->TestTrue(TEXT("the active projection has an authored cone"),
@@ -221,6 +196,59 @@ bool FMythicEmptyTownTest::RunTest(const FString&) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHydrationProgressTest, "Mythic.Population.Admission.DetailedSimulation",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicHydrationProgressTest::RunTest(const FString&) {
+    FViewerWorld Fixture;
+    if (!Fixture.Start(*this, 0, 0.)) return false;
+    auto* World = Fixture.Game->GetWorld();
+    auto& Living = *World->GetSubsystemChecked<UMythicLivingWorldSubsystem>();
+    auto& Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const auto& Policy = UMythicPopulationSettings::Get();
+    FMythicPedSpawnRequest Request;
+    Request.Role = MythicTestIdentity::GuardRole();
+    Request.Cell = Living.GetTerritoryGrid()->WorldToCell(Request.Location);
+    MythicPedFactory::FRoleBatch Roles;
+    if (!TestTrue(TEXT("Resolve the guard role"), MythicPedFactory::Resolve(Living, Request, Roles))) return false;
+    TArray<FMythicHumanoidPedData> Residents;
+    Residents.SetNum(Policy.MindsPerPlayer + Policy.PromotionsPerPlayer);
+    for (auto& Resident : Residents) {
+        if (!TestTrue(TEXT("Prepare a resident identity"), MythicPedFactory::PrepareSpawn(Living, Request, Roles, Resident))) return false;
+    }
+    const auto Entities = MythicPedFactory::CreateHumanoidEntities(Manager, Residents);
+    if (!TestEqual(TEXT("Resident batch created"), Entities.Num(), Residents.Num())) return false;
+    for (const auto Entity : Entities) {
+        auto& State = Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
+        State.Score = Policy.Significance.PromotionThreshold + Policy.Significance.SignificanceHysteresisMargin;
+        State.bDirty = false;
+    }
+    auto* Processor = NewObject<UMythicSignificanceProcessor>(World);
+    Processor->CallInitialize(World, Manager.AsShared());
+    int32 Active = 0;
+    for (int32 Pass = 0; Pass < Entities.Num() && Active < Entities.Num(); ++Pass) {
+        {
+            UE::Mass::FProcessingContext Context(Manager.AsShared(), World->GetDeltaSeconds());
+            UE::Mass::Executor::Run(*Processor, Context);
+        }
+        Manager.FlushCommands();
+        int32 Count = 0;
+        for (const auto Entity : Entities) {
+            if (Manager.DoesEntityHaveElement<FMythicHydratedTag>(Entity)
+                && Manager.GetFragmentDataPtr<FMythicPersonalityFragment>(Entity)
+                && Manager.GetFragmentDataPtr<FMythicSocialFragment>(Entity)) ++Count;
+        }
+        if (!TestTrue(TEXT("Each pass respects the promotion budget"),
+            Count - Active <= Policy.PromotionsPerPlayer)) return false;
+        if (Count == Active) break;
+        Active = Count;
+    }
+    TestEqual(TEXT("A per-frame decision budget leaves no resident waiting forever"), Active, Residents.Num());
+    TestFalse(TEXT("No pawn was needed"), bool(TActorIterator<APawn>(World)));
+    TestEqual(TEXT("No ability host was needed"), Living.NumActiveHusks(), 0);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArrivalSightTest, "Mythic.World.PlayerArrival.MassSight",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -295,7 +323,6 @@ bool FCheckPlayerAdmission::Update() {
     const auto& Slots = Brain->GetEngagements();
     const double Now = UMythicClockSubsystem::Now(*World);
     if (Fixture->Agents.IsEmpty()) {
-        Test->TestEqual(TEXT("Independent preparation areas"), Viewers.PreparationCoverage(), double(Players));
         FMythicPedSpawnRequest Request;
         for (const auto& [Id, Kind] : Living->GetCreatureSpeciesRows()) {
             if (Kind->Habitat != EMythicCreatureHabitat::Domestic && Living->GetKindRelations().Hunts(Living->GetKindRelations().FromSource(Id))) {
@@ -613,45 +640,6 @@ bool FMythicLivestockAnchorRulesTest::RunTest(const FString& Parameters) {
     Species.DomesticAnimalsPerAnchor = 0;
     TestFalse(TEXT("An authored zero herd size opts a species out of population"),
         UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, Species));
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLivestockBodyBudgetTest, "Mythic.LivingWorld.SpawnAdmission.LivestockBodyBudget",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicLivestockBodyBudgetTest::RunTest(const FString& Parameters) {
-    FMythicCreatureBodyBudget Budget;
-    Budget.MaxBodies = 12;
-    Budget.WildBodies = 11;
-    Budget.ReservedLivestock = FMythicCreatureBodyBudget::ComputeLivestockReserve(Budget.MaxBodies, 0);
-    TestTrue(TEXT("Wildlife may use the entire budget away from farms"), Budget.CanAdmit(false));
-    TestEqual(TEXT("A single eligible livestock request reserves one body"),
-        FMythicCreatureBodyBudget::ComputeLivestockReserve(Budget.MaxBodies, 1), 1);
-    Budget.ReservedLivestock = FMythicCreatureBodyBudget::ComputeLivestockReserve(Budget.MaxBodies, 30);
-    TestEqual(TEXT("Nearby livestock can reserve up to a third of the shared budget"), Budget.ReservedLivestock, 4);
-    const int32 FarmReserve = FMythicCreatureBodyBudget::ComputeLivestockReserve(Budget.MaxBodies, 17, 5);
-    TestEqual(TEXT("Five competing anchors can reserve one body per anchor"), FarmReserve, 5);
-    TestEqual(TEXT("A busy anchor cannot take another anchor's slot"),
-        FMythicCreatureBodyBudget::ComputeLivestockAnchorLimit(FarmReserve, 5), 1);
-    TestEqual(TEXT("The reserve never increases the shared budget and leaves half available for wildlife in large farm areas"),
-        FMythicCreatureBodyBudget::ComputeLivestockReserve(Budget.MaxBodies, 25, 12), 6);
-    TestFalse(TEXT("Wildlife cannot take a vacant reserved slot"), Budget.CanAdmit(false));
-    TestTrue(TEXT("Livestock can use the vacant reserved slot"), Budget.CanAdmit(true));
-
-    Budget.WildBodies = 12;
-    TestFalse(TEXT("A full budget blocks direct livestock admission"), Budget.CanAdmit(true));
-    TestTrue(TEXT("A fully occupied wildlife budget can exchange for livestock"), Budget.CanExchangeWildForLivestock());
-    --Budget.WildBodies;
-    TestTrue(TEXT("After releasing one suitable wild body, there is exactly one free slot"), Budget.CanAdmit(true));
-    ++Budget.LivestockBodies;
-    TestFalse(TEXT("The shared hard cap still holds after exchange"), Budget.CanAdmit(true));
-
-    Budget.WildBodies = 8;
-    Budget.LivestockBodies = 4;
-    TestFalse(TEXT("Satisfied livestock demand cannot displace more wildlife"), Budget.CanExchangeWildForLivestock());
-    Budget.ReservedLivestock = 0;
-    Budget.LivestockBodies = 0;
-    TestTrue(TEXT("The reservation clears when local farm demand ends"), Budget.CanAdmit(false));
     return true;
 }
 #endif

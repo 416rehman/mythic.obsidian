@@ -12,7 +12,6 @@ class UWorld;
 
 class FMythicLivingWorldDecisionHistory : public TSharedFromThis<FMythicLivingWorldDecisionHistory> {
 public:
-    enum class ESystem : uint8 { Significance, Admission };
     struct FEvent {
         double Time;
         uint32 Sequence;
@@ -27,38 +26,29 @@ public:
     bool Matches(const UWorld& World, const FMythicEntityId& Id) const;
     TConstArrayView<FEvent> GetEvents() const { return Events; }
     void Record(const TCHAR* Source, FString Description);
-    void RecordDecision(ESystem System, const FMythicSignificanceFragment& Status, EMythicSignificanceTier PreviousTier,
+    void RecordDecision(const FMythicSignificanceFragment& Status, EMythicSignificanceTier PreviousTier,
         const TCHAR* Reason, float EffectiveScore = -1.f, float Threshold = -1.f);
     void VerifyHydration(FMassCommandBuffer& Commands, FMassEntityHandle Entity, bool bRequested);
 
 private:
     FMythicLivingWorldDecisionHistory(UWorld& World, const FMythicEntityId& Id);
-    struct FDecision {
-        EMythicSignificanceTier Tier;
-        EMythicBodyAdmissionStage Stage;
-        EMythicBodyAdmissionBlocker Blocker;
-        uint8 PlacementAttempts;
-        bool operator==(const FDecision&) const = default;
-    };
     FObjectKey WorldKey;
     TWeakObjectPtr<UWorld> OwningWorld;
     FMythicEntityId Subject;
     TArray<FEvent, TInlineAllocator<Capacity>> Events;
-    TOptional<FDecision> LastDecisions[2];
-    FString LastReasons[2];
+    TOptional<EMythicSignificanceTier> LastTier;
+    FString LastReason;
     uint32 NextSequence = 1;
 };
 
 struct FMythicWatchedDecision {
-    using ESystem = FMythicLivingWorldDecisionHistory::ESystem;
-    FMythicWatchedDecision(TSharedPtr<FMythicLivingWorldDecisionHistory> InHistory, ESystem InSystem,
+    FMythicWatchedDecision(TSharedPtr<FMythicLivingWorldDecisionHistory> InHistory,
         const FMythicSignificanceFragment& InStatus, const TCHAR* InReason)
-        : History(MoveTemp(InHistory)), System(InSystem), Status(InStatus), PreviousTier(InStatus.Tier), Reason(InReason) {}
+        : History(MoveTemp(InHistory)), Status(InStatus), PreviousTier(InStatus.Tier), Reason(InReason) {}
     ~FMythicWatchedDecision() {
-        if (History && Reason) History->RecordDecision(System, Status, PreviousTier, Reason, EffectiveScore, Threshold);
+        if (History && Reason) History->RecordDecision(Status, PreviousTier, Reason, EffectiveScore, Threshold);
     }
     TSharedPtr<FMythicLivingWorldDecisionHistory> History;
-    ESystem System;
     const FMythicSignificanceFragment& Status;
     EMythicSignificanceTier PreviousTier;
     const TCHAR* Reason;

@@ -44,7 +44,6 @@ void UMythicCreatureSpawnerProcessor::ConfigureQueries(const TSharedRef<FMassEnt
     ExistingCreatureQuery.AddRequirement<FMythicPlacementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     ExistingCreatureQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     ExistingCreatureQuery.AddRequirement<FMythicCreatureFragment>(EMassFragmentAccess::ReadOnly);
-    ExistingCreatureQuery.AddRequirement<FMythicBodyReleaseFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
     ExistingCreatureQuery.AddTagRequirement<FMythicCreatureTag>(EMassFragmentPresence::All);
 }
 
@@ -363,19 +362,6 @@ void UMythicCreatureSpawnerProcessor::Execute(FMassEntityManager &EntityManager,
 
             if (bDomestic || !bNearPlayer) {
                 const FMassEntityHandle DespawnEntity = ChunkContext.GetEntity(i);
-                if (LWS->FindEmbodiedActor(DespawnEntity)) {
-                    auto Releases = ChunkContext.GetMutableFragmentView<FMythicBodyReleaseFragment>();
-                    if (Releases.IsValidIndex(i)) {
-                        Releases[i].bPopulationRemoval = true;
-                    } else {
-                        FMythicBodyReleaseFragment Release;
-                        Release.bPopulationRemoval = true;
-                        Context.Defer().PushCommand<FMassCommandAddFragmentInstances<FMythicBodyReleaseFragment>>(DespawnEntity, MoveTemp(Release));
-                    }
-                    Context.Defer().AddTag<FMythicActorDespawnRequestTag>(DespawnEntity);
-                    --DespawnBudget;
-                    continue;
-                }
                 const EMythicEntityRetirementResult Retirement =
                     LWS->TryRetireEntityIdentity(IdentityView[i].GetEntityId());
                 if (!UMythicLivingWorldSubsystem::AuthorizesLogicalEntityDestruction(

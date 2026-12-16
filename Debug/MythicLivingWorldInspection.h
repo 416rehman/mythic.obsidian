@@ -11,12 +11,8 @@ class AActor;
 class UPrimitiveComponent;
 class APlayerController;
 struct FMassEntityManager;
-struct FTransformFragment;
 class UMythicLivingWorldSubsystem;
-class UMythicTerritoryGrid;
-struct FMythicIdentityFragment;
 struct FMythicSignificanceFragment;
-enum class EMythicBodyAdmissionBlocker : uint8;
 
 struct FMythicDebugTierHistory {
     static constexpr int32 Capacity = 8;
@@ -25,13 +21,13 @@ struct FMythicDebugTierHistory {
         double DistanceCm;
         float Score;
         EMythicSignificanceTier Tier;
-        bool bMassPosition;
+        bool bApproximate;
     };
     FMythicEntityId Subject;
     TArray<FSample, TInlineAllocator<Capacity>> Samples;
 
     void Observe(const FMythicEntityId& Id, const FMythicSignificanceFragment* Status,
-        double WorldTime, double DistanceCm, bool bMassPosition);
+        double WorldTime, double DistanceCm, bool bApproximate);
 };
 
 enum class EMythicInspectionTopic : uint8 {
@@ -109,11 +105,7 @@ private:
 namespace MythicLivingWorldInspection {
     FBox2D PlaceWorldLabel(const FVector2D& Anchor, const FVector2D& Size, const FBox2D& View,
         TConstArrayView<FBox2D> Occupied);
-    FVector GetSimulatedPosition(const FMythicIdentityFragment& Identity, const UMythicTerritoryGrid& Grid,
-        const FTransformFragment* Agent = nullptr, bool* bExact = nullptr);
     const TCHAR* TopicName(EMythicInspectionTopic Topic);
-    const TCHAR* AdmissionName(uint8 Stage);
-    const TCHAR* BodyBlockerName(EMythicBodyAdmissionBlocker Blocker);
     FMythicDebugEntity FromActor(AActor* Actor, const FMassEntityManager& Mass);
     FMythicDebugEntity Resolve(const FMythicDebugEntity& Target, const FMassEntityManager& Mass, const UMythicLivingWorldSubsystem& LW);
     int32 FindAimedMarker(const FVector& Origin, const FVector& Forward, TConstArrayView<FMythicDebugPickMarker> Markers,

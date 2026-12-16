@@ -1721,6 +1721,12 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, EDeadlineCase Scenario) {
         Rival = Fixture.Create(MythicTestIdentity::BanditRole(), Provenance, SourceId);
         Source = Fixture.Host(Rival, EMythicHuskDemand::Hit);
         if (!Source) return false;
+        const auto& Grid = *Living->GetTerritoryGrid();
+        auto& Identity = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Guard);
+        Identity.bHasSpawnOverride = true;
+        Identity.SpawnOverridePos = FVector::ZeroVector;
+        Identity.Cell = Grid.WorldToCell(FVector::ForwardVector * Grid.GetCellSize());
+        if (!Test.TestTrue(TEXT("The released target left its starting cell"), Identity.Cell != Grid.WorldToCell(Identity.SpawnOverridePos))) return false;
         const auto Rebound = Fixture.Read(Guard);
         if (!Test.TestTrue(TEXT("the new Mass handle owns the wound, needs, attribution and phase"),
                 Rebound.Subject == Saved.Subject && Rebound.Health.Value == Saved.Health.Value
@@ -1779,6 +1785,11 @@ bool CheckStatusDeadline(FAutomationTestBase &Test, EDeadlineCase Scenario) {
             ++Count;
             if (bOffscreen) {
                 const auto *Victim = Cast<AMythicNpcHusk>(OtherASC->GetAvatarActor());
+                if (bReload && Victim) {
+                    const auto& Identity = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Guard);
+                    Test.TestEqual(TEXT("The lethal pulse follows the current cell"), Victim->GetActorLocation(),
+                                   Living->GetTerritoryGrid()->CellToWorld(Identity.Cell));
+                }
                 Test.TestTrue(TEXT("the deadline uses only the server husk of this Mass entity"),
                     Victim && Victim == Living->FindHusk(Guard) && Victim->GetEntityId() == Saved.Subject
                     && Victim->IsHidden() && !Victim->GetIsReplicated() && !Victim->GetActorEnableCollision()
