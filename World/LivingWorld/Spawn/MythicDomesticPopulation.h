@@ -85,9 +85,9 @@ public:
     bool SelectMount(const FMythicEntityId& Keeper, const FMythicEntityId& Id);
     FMythicEntityId KeeperOf(const FMythicEntityId& Id) const;
     static void EndRide(FMassEntityHandle Animal, const AMythicRiddenPawn& Seat);
-    bool CallMount(const FMythicEntityId& Keeper, const AMythicCharacter_Player& Rider);
+    bool CallMount(const FMythicEntityId& Keeper, const AMythicCharacter_Player& Rider, FText& Failure);
     const UMythicNpcKindDefinition* AvailableMount(FMassEntityHandle Entity, const FMythicEntityId& Keeper,
-        const FVector& At, bool bCalling) const;
+        const FVector& At, bool bCalling, FText* Failure = nullptr) const;
     FMassEntityHandle Find(const FMythicEntityId& Id) const { return Entities.FindRef(Id); }
     bool Owns(const FMythicEntityId& Id) const { return Entities.Contains(Id); }
     virtual UWorld* GetWorld() const override;

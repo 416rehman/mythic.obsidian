@@ -21,6 +21,7 @@
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/MythicInteractionComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicCombatContactProxySubsystem.h"
 #include "Mass/MythicMassWildlife.h"
 #include "Mass/Processors/MythicNpcFightProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -222,7 +223,7 @@ void FMythicRideProbe::Approach(APlayerController& PC, UWorld& World, double Dur
             SendKey(PC, EMythicControl::MoveBackward, false);
             Recall = ERecall::Stopping;
         } else if (Recall == ERecall::Stopping && Walker->GetVelocity().IsNearlyZero()
-            && Walker->GetCharacterMovement()->IsMovingOnGround()) {
+            && !View->Frame.Motion.bEngaged && AMythicRiddenPawn::CanRide(*Walker)) {
             SendKey(PC, EMythicControl::Whistle, true);
             Recall = ERecall::Called;
             Release = EMythicControl::Whistle;
@@ -307,6 +308,11 @@ void FMythicRideProbe::Observe(UWorld& World, double Duration, double Now) {
                 return Body->RepresentsInstance(Projection.Instance);
             });
         UE_LOG(Myth, Display, TEXT("MythicRideQA self_hidden=%d"), bHidden);
+        const auto* Contacts = World.GetSubsystem<UMythicCombatContactProxySubsystem>();
+        const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+        const auto Entity = Views ? Views->Resolve(Seat->GetOccupant().Instance) : FMassEntityHandle{};
+        UE_LOG(Myth, Display, TEXT("MythicRideQA single_body=%d nearby_contacts=%d"),
+            Entity.IsSet() && Contacts && !Contacts->HasProxyForEntity(Entity), Contacts ? Contacts->GetActiveProxyCount() : 0);
         const auto* Interaction = PC.FindComponentByClass<UMythicInteractionComponent>();
         const auto* Harvest = PC.FindComponentByClass<UMythicHarvestFocusComponent>();
         const bool bClear = Director && !Director->GetDisplayedInteractionActionRail()

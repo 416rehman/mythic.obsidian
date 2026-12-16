@@ -127,6 +127,7 @@ public:
     FMythicMassWildlifeStats GetPresentationStats() const { return Stats; }
     void BeginRide(FMythicEntityPresentationInstance Instance, const AActor& Seat) { Riding.Add(Instance, &Seat); }
     void EndRide(FMythicEntityPresentationInstance Instance, const AActor& Seat);
+    bool IsRidden(FMythicEntityPresentationInstance Instance) const { return Riding.Contains(Instance); }
     bool IsDrawn(const FMythicEntityPresentationInstance& Instance) const { return Visible.Contains(Instance); }
 private:
     friend class UMythicMassWildlifeProcessor;

@@ -473,12 +473,10 @@ void AMythicPlayerController::ServerCallMount_Implementation() {
     auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Domestic = Living ? Living->GetDomesticPopulation() : nullptr;
     if (!Rider || !State || !Domestic) return;
-    if (!AMythicRiddenPawn::CanRide(*Rider) || !Domestic->CallMount(State->GetPersistentEntityId(), *Rider)) {
-        FMythicHudNotice Notice;
+    FMythicHudNotice Notice;
+    if (!Domestic->CallMount(State->GetPersistentEntityId(), *Rider, Notice.Text)) {
         Notice.Kind = EMythicNoticeKind::Warning;
-        Notice.Text = Domestic->SelectedMount(State->GetPersistentEntityId()).IsValid()
-            ? NSLOCTEXT("Mount", "Unavailable", "Your mount cannot come any closer right now.")
-            : NSLOCTEXT("Mount", "Unclaimed", "Mount a trained animal at the stable first.");
+        UE_LOG(Myth, Log, TEXT("Mount call refused: %s"), *Notice.Text.ToString());
         ClientRaiseHudNotice(Notice);
         return;
     }

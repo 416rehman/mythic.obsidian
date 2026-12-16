@@ -390,6 +390,7 @@ bool FMythicCombatResolverParityTest::RunTest(const FString &Parameters) {
 DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(FCheckContactProxiesLatent, TSharedPtr<FProxyTestFixture>, Fixture, FAutomationTestBase*, Test);
 
 bool FCheckContactProxiesLatent::Update() {
+    constexpr int32 Side = 16;
     if (Fixture->CreatedFrame == GFrameCounter) {
         return false;
     }
@@ -436,11 +437,11 @@ bool FCheckContactProxiesLatent::Update() {
     UMythicCombatContactProxyProcessor *Processor = NewObject<UMythicCombatContactProxyProcessor>(World);
     RunMassProcessor(*World, Manager, Processor);
 
-    Test->TestEqual(TEXT("exactly 2 eligible proxies active (stationary + moving engaged)"), ProxySub->GetActiveProxyCount(), 2);
+    Test->TestEqual(TEXT("All stationary and engaged NPCs have contact"), ProxySub->GetActiveProxyCount(), 3);
     Test->TestTrue(TEXT("stationary entity receives proxy"), ProxySub->HasProxyForEntity(Stationary));
     Test->TestFalse(TEXT("moving unengaged entity skips proxy"), ProxySub->HasProxyForEntity(MovingIdle));
     Test->TestTrue(TEXT("moving engaged entity receives proxy"), ProxySub->HasProxyForEntity(MovingEngaged));
-    Test->TestFalse(TEXT("hydrated entity skips proxy"), ProxySub->HasProxyForEntity(Hydrated));
+    Test->TestTrue(TEXT("Social detail preserves physical contact"), ProxySub->HasProxyForEntity(Hydrated));
     Test->TestFalse(TEXT("dead entity skips proxy"), ProxySub->HasProxyForEntity(Dead));
     Test->TestFalse(TEXT("out-of-range entity skips proxy"), ProxySub->HasProxyForEntity(Far));
 
@@ -449,10 +450,13 @@ bool FCheckContactProxiesLatent::Update() {
         Test->TestEqual(TEXT("NPC contact leaves the camera arm free"), ISM->GetCollisionResponseToChannel(ECC_Camera), ECR_Ignore);
         Test->TestEqual(TEXT("NPCs still block physical movement"), ISM->GetCollisionResponseToChannel(ECC_Pawn), ECR_Block);
         Test->TestFalse(TEXT("proxy ISM overlaps remain off"), ISM->GetGenerateOverlapEvents());
-        Test->TestEqual(TEXT("ISM instance count matches active slots"), ISM->GetInstanceCount(), 2);
+        Test->TestEqual(TEXT("ISM instance count matches active slots"), ISM->GetInstanceCount(), 3);
     }
 
-    // Resolver must ignore the proxy actor so Chaos queries never double-hit Mass entities
+    Manager.AddTagToEntity(Hydrated, FMythicRiddenTag::StaticStruct());
+    RunMassProcessor(*World, Manager, Processor);
+    Test->TestFalse(TEXT("The occupied seat owns the only body"), ProxySub->HasProxyForEntity(Hydrated));
+
     FMythicCombatQueryFilter ActorOnlyFilter;
     ActorOnlyFilter.bIncludeMassEntities = false;
     ActorOnlyFilter.bIncludeActors = true;
@@ -476,7 +480,6 @@ bool FCheckContactProxiesLatent::Update() {
         Test->TestEqual(TEXT("resolved EntityId matches Stationary"), ResolvedId, StationaryId);
     }
 
-    // Hysteresis: moving Stationary between Activation and Deactivation keeps proxy; beyond Deactivation removes it
     ACharacter* Npc = World->SpawnActor<ACharacter>(ACharacter::StaticClass(), ViewerPos + FVector(FarDist, FarDist, 0.), FRotator::ZeroRotator);
     if (!Test->TestNotNull(TEXT("Mobile NPC body"), Npc)) return true;
     ProxySub->BindNpcMovement(*Npc);
@@ -497,6 +500,26 @@ bool FCheckContactProxiesLatent::Update() {
     Test->TestFalse(TEXT("past deactivation threshold retires proxy"), ProxySub->HasProxyForEntity(Stationary));
     Test->TestTrue(TEXT("remaining engaged proxy survives removal"), ProxySub->HasProxyForEntity(MovingEngaged));
     Test->TestEqual(TEXT("active proxy count drops to 1"), ProxySub->GetActiveProxyCount(), 1);
+
+    const double Step = Settings->ContactProxy.ActivationDistanceCm * UE_SQRT_2 / Side;
+    const FVector Center((Side - 1) * .5, (Side - 1) * .5, 0.);
+    TArray<FMassEntityHandle> Crowd;
+    Crowd.Reserve(Side * Side);
+    for (int32 Index = 0; Index < Side * Side; ++Index) {
+        const FVector Cell(Index % Side, Index / Side, 0.);
+        const FVector Offset = (Cell - Center) * Step;
+        FMythicEntityId Id;
+        Crowd.Add(CreateResolverAgent(Manager, People, ViewerPos + Offset, Radius, HalfHeight, {}, false, Id));
+    }
+    RunMassProcessor(*World, Manager, Processor);
+    Test->TestEqual(TEXT("The whole crowd and the earlier fighter retain contact"), ProxySub->GetActiveProxyCount(), Crowd.Num() + 1);
+    for (const auto Entity : Crowd) {
+        if (!Test->TestTrue(TEXT("Every nearby identity blocks player movement"), ProxySub->HasProxyForEntity(Entity))) break;
+        Manager.AddTagToEntity(Entity, FMythicDeadTag::StaticStruct());
+    }
+    RunMassProcessor(*World, Manager, Processor);
+    Test->TestTrue(TEXT("Retiring a crowd preserves the remaining body"),
+        ProxySub->GetActiveProxyCount() == 1 && ProxySub->HasProxyForEntity(MovingEngaged) && ISM && ISM->GetInstanceCount() == 1);
     return true;
 }
 
@@ -506,18 +529,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicCombatContactProxyTest::RunTest(const FString &Parameters) {
-    // Pure rules verification
-    TestTrue(TEXT("stationary in range needs proxy"),
-             FMythicContactProxyRules::ShouldHaveProxy(false, false, false, 0.0f, 15.0f, 1000.0f * 1000.0f, 3500.0f, 4200.0f, false));
-    TestFalse(TEXT("moving unengaged skips proxy"),
-              FMythicContactProxyRules::ShouldHaveProxy(false, false, false, 100.0f * 100.0f, 15.0f, 1000.0f * 1000.0f, 3500.0f, 4200.0f, false));
-    TestTrue(TEXT("moving engaged keeps proxy"),
-             FMythicContactProxyRules::ShouldHaveProxy(false, false, true, 100.0f * 100.0f, 15.0f, 1000.0f * 1000.0f, 3500.0f, 4200.0f, false));
-    TestFalse(TEXT("hydrated skips proxy"),
-              FMythicContactProxyRules::ShouldHaveProxy(true, false, true, 0.0f, 15.0f, 100.0f, 3500.0f, 4200.0f, true));
-    TestFalse(TEXT("dead skips proxy"),
-              FMythicContactProxyRules::ShouldHaveProxy(false, true, true, 0.0f, 15.0f, 100.0f, 3500.0f, 4200.0f, true));
-
     const FTransform ProxyXform = FMythicContactProxyRules::ComputeProxyTransform(
         FVector(100.0, 200.0, 300.0), 37.5f, 160.0f, FVector(37.5, 37.5, 80.0));
     TestTrue(TEXT("proxy scale derives directly from mesh bounding box extent"),

@@ -55,11 +55,7 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicContactProxySettings {
     GENERATED_BODY()
 
-    /** Maximum pooled physics contact proxies synced around active viewers at once. Zero disables proxy syncing. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy", meta = (ClampMin = "0"))
-    int32 MaxActiveProxies = 0;
-
-    /** Distance in cm from a viewer within which an unembodied Mass combatant activates a pooled physics proxy. */
+    /** Within this distance from a player in cm, stationary and engaged NPCs block player movement. Zero disables contact. Larger values increase physics work. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy", meta = (ClampMin = "0.0", Units = "cm"))
     float ActivationDistanceCm = 0.0f;
 

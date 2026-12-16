@@ -119,7 +119,9 @@ bool FMythicMountTest::RunTest(const FString&) {
         TestTrue(TEXT("Only the driver changes"), Views->Resolve(Subject) == Animal && Domestic->SelectedMount(Keeper) == Id
             && Manager.DoesEntityHaveElement<FMassCustomMovementTag>(Animal)
             && !Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal).bEscaping && !Living->FindHusk(Animal));
-        TestFalse(TEXT("No second mount or whistle"), Mount() || Domestic->CallMount(Keeper, *Rider));
+        FText Refusal;
+        auto Call = [&] { return Domestic->CallMount(Keeper, *Rider, Refusal); };
+        TestTrue(TEXT("The occupied seat refuses a second mount or whistle"), !Mount() && !Call() && !Refusal.IsEmpty());
         const FVector Stop = -(FVector::ForwardVector + FVector::UpVector) * (Definition->Riding.CallDistance + Step);
         Seat->SetActorLocation(Seat->GetActorLocation() + Stop, false, nullptr, ETeleportType::TeleportPhysics);
         const auto Feet = Seat->GroundPose();
@@ -146,14 +148,24 @@ bool FMythicMountTest::RunTest(const FString&) {
         TestTrue(TEXT("A stranger cannot borrow the seat"), !Domestic->AvailableMount(Animal, Stranger, Feet.GetLocation(), false));
         const auto Range = Definition->Riding.CallDistance;
         Rider->SetActorLocation(Feet.GetLocation() + FVector::ForwardVector * (Range + Step));
-        TestFalse(TEXT("No teleport across the world"), Domestic->CallMount(Keeper, *Rider));
+        TestTrue(TEXT("A distant mount explains the range limit"), !Call() && !Refusal.IsEmpty());
+        const auto OutOfRange = Refusal;
         Rider->SetActorLocation(Feet.GetLocation() + FVector::ForwardVector * (Range * .5f));
         auto& Route = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal);
+        Route.bEngaged = true;
+        TestTrue(TEXT("The animal cannot abandon a fight"), !Call() && !Refusal.IsEmpty() && !Refusal.EqualTo(OutOfRange));
+        const auto Fighting = Refusal;
+        Route.bEngaged = false;
+        ASC->AddLooseGameplayTag(GAS_STATE_INCOMBAT);
+        TestTrue(TEXT("Combat prevents whistling as well as riding"), !Call() && !Refusal.IsEmpty() && !Refusal.EqualTo(Fighting));
+        ASC->RemoveLooseGameplayTag(GAS_STATE_INCOMBAT);
         Route.bEscaping = true;
-        TestTrue(TEXT("Whistle interrupts avoidance and requests a real route"), Domestic->CallMount(Keeper, *Rider)
+        TestTrue(TEXT("Whistle interrupts avoidance and requests a real route"), Call() && Refusal.IsEmpty()
             && Route.bTravel && !Route.bEscaping && Route.bReplan
             && Manager.GetFragmentDataChecked<FTransformFragment>(Animal).GetTransform().Equals(Feet));
-        TestFalse(TEXT("Repeating the same call keeps the path"), Domestic->CallMount(Keeper, *Rider));
+        const auto Goal = Route.Destination;
+        TestTrue(TEXT("Repeating the same call keeps the path and explains why"),
+            !Call() && !Refusal.IsEmpty() && Route.bTravel && Route.Destination == Goal);
         UMythicDomesticPopulation::FCheckpoint Save;
         TestTrue(TEXT("One roster saves with the world"), Domestic->CaptureCheckpoint(Save)
             && Save.Rows.ContainsByPredicate([&](const auto& Row) {

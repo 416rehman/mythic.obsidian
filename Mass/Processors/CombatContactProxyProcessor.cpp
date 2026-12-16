@@ -21,7 +21,7 @@
 UMythicCombatContactProxyProcessor::UMythicCombatContactProxyProcessor()
     : EntityQuery(*this) {
     ProcessingPhase = EMassProcessingPhase::PrePhysics;
-    ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone);
+    ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone | EProcessorExecutionFlags::Client);
     bRequiresGameThreadExecution = true;
     bAutoRegisterWithProcessingPhases = true;
     QueryBasedPruning = EMassQueryBasedPruning::Never;
@@ -38,7 +38,7 @@ void UMythicCombatContactProxyProcessor::ConfigureQueries(const TSharedRef<FMass
     EntityQuery.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
-    EntityQuery.AddTagRequirement<FMythicHydratedTag>(EMassFragmentPresence::None);
+    EntityQuery.AddTagRequirement<FMythicRiddenTag>(EMassFragmentPresence::None);
     EntityQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
 }
 
@@ -46,7 +46,7 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_ContactProxyProcessor);
 
     UWorld *World = EntityManager.GetWorld();
-    if (!World || World->GetNetMode() == NM_Client) {
+    if (!World) {
         return;
     }
 
@@ -59,18 +59,22 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
     const FMythicContactProxySettings &ProxySettings = CombatSettings->ContactProxy;
     const FMythicCombatQuerySettings &QuerySettings = CombatSettings->CombatQuery;
     const FMythicMassViewers &Viewers = FMythicMassViewers::Read(*World);
-    if (ProxySettings.MaxActiveProxies <= 0 || ProxySettings.ActivationDistanceCm <= 0.0f || Viewers.All().IsEmpty()) {
+    if (ProxySettings.ActivationDistanceCm <= 0.0f || Viewers.All().IsEmpty()) {
         ProxySubsystem->SyncCandidates({}, ProxySettings);
         return;
     }
 
-    const float MaxRangeSq = FMath::Square(FMath::Max(ProxySettings.ActivationDistanceCm, ProxySettings.DeactivationDistanceCm));
-    const double Now = UMythicClockSubsystem::Now(*World);
-    const UMythicActionEventSubsystem *ActionEvents = World->GetSubsystem<UMythicActionEventSubsystem>();
+    const float Range = FMath::Max(ProxySettings.ActivationDistanceCm, ProxySettings.DeactivationDistanceCm);
+    if (World->IsNetMode(NM_Client)) {
+        ProxySubsystem->PredictContacts(Viewers, ProxySettings, Range);
+        return;
+    }
 
     FMemMark Mark(FMemStack::Get());
     TArray<FMythicContactProxyCandidate, TMemStackAllocator<>> Candidates;
-
+    const float MaxRangeSq = FMath::Square(Range);
+    const double Now = UMythicClockSubsystem::Now(*World);
+    const UMythicActionEventSubsystem *ActionEvents = World->GetSubsystem<UMythicActionEventSubsystem>();
     EntityQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
         const TConstArrayView<FTransformFragment> Transforms = Chunk.GetFragmentView<FTransformFragment>();
         const TConstArrayView<FMythicIdentityFragment> Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
@@ -125,17 +129,8 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
                 bHasRadii ? &Radii[EntityIt] : nullptr,
                 QuerySettings);
 
-            FMythicContactProxyCandidate &Cand = Candidates.AddDefaulted_GetRef();
-            Cand.MassEntity = MassEntity;
-            Cand.EntityId = Identity.GetEntityId();
-            Cand.Center = Capsule.Center;
-            Cand.Radius = Capsule.Radius;
-            Cand.HalfHeight = Capsule.HalfHeight;
-            Cand.ViewerDistanceSq = static_cast<float>(ViewerDistSq);
-            Cand.bHydrated = false;
-            Cand.bDead = false;
-            Cand.bEngaged = bEngaged;
-            Cand.SpeedSquared = SpeedSquared;
+            Candidates.Add({MassEntity, Identity.GetEntityId(), Capsule.Center, Capsule.Radius, Capsule.HalfHeight,
+                static_cast<float>(ViewerDistSq), bEngaged, SpeedSquared});
         }
     });
 

@@ -44,22 +44,28 @@ FMythicEntityId UMythicDomesticPopulation::KeeperOf(const FMythicEntityId& Id) c
 }
 
 const UMythicNpcKindDefinition* UMythicDomesticPopulation::AvailableMount(FMassEntityHandle Entity,
-    const FMythicEntityId& Keeper, const FVector& At, bool bCalling) const {
+    const FMythicEntityId& Keeper, const FVector& At, bool bCalling, FText* Failure) const {
     if (!Keeper.IsValid() || !Entity.IsSet() || bTending || GetWorld()->IsNetMode(NM_Client)) return nullptr;
     const auto& Manager = GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
     if (!Manager.IsEntityActive(Entity) || !Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity)
         || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity) || Manager.DoesEntityHaveElement<FMythicRiddenTag>(Entity)) return nullptr;
     const auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
-    if (!Agent || Agent->bEngaged || Agent->TopSpeed() <= 0.f) return nullptr;
     const auto Owner = Manager.GetFragmentDataChecked<FMythicDomesticFragment>(Entity).Owner;
     if (Owner.IsValid() ? Owner != Keeper : bCalling || Mounts.Contains(Keeper)) return nullptr;
+    if (!Agent || Agent->TopSpeed() <= 0.f) return nullptr;
+    if (Agent->bEngaged) {
+        if (Failure) *Failure = NSLOCTEXT("Mount", "AnimalFighting", "Your mount is fighting. Try again when it's safe.");
+        return nullptr;
+    }
     const auto& Record = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
     const auto* Kind = WorldOwner->FindKind(Record.GetKindTag());
     if (!Kind || !Kind->Riding.IsRideable()) return nullptr;
     const auto Feet = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
     const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
     const float Range = bCalling ? Kind->Riding.CallDistance : Kind->Riding.Action->MaximumRangeCentimeters;
-    return FVector::DistSquared(At, Shape.CenterAt(Feet)) <= FMath::Square(Range) ? Kind : nullptr;
+    if (FVector::DistSquared(At, Shape.CenterAt(Feet)) <= FMath::Square(Range)) return Kind;
+    if (Failure) *Failure = NSLOCTEXT("Mount", "BeyondCall", "Your mount is too far away. Move closer to call it.");
+    return nullptr;
 }
 
 bool UMythicDomesticPopulation::Ride(AMythicPlayerController& Controller, FMassEntityHandle Entity, const UMythicNpcKindDefinition& Kind) {
@@ -148,11 +154,20 @@ void UMythicDomesticPopulation::EndRide(FMassEntityHandle Animal, const AMythicR
     }
 }
 
-bool UMythicDomesticPopulation::CallMount(const FMythicEntityId& Keeper, const AMythicCharacter_Player& Rider) {
-    const auto Entity = Find(SelectedMount(Keeper));
+bool UMythicDomesticPopulation::CallMount(const FMythicEntityId& Keeper, const AMythicCharacter_Player& Rider, FText& Failure) {
+    Failure = FText::GetEmpty();
+    if (!AMythicRiddenPawn::CanRide(Rider, &Failure)) return false;
+    const auto Selected = SelectedMount(Keeper);
+    if (!Selected.IsValid()) {
+        Failure = NSLOCTEXT("Mount", "Unclaimed", "Mount a trained animal at the stable first.");
+        return false;
+    }
+    const auto Entity = Find(Selected);
     const auto At = Rider.GetActorLocation();
-    const auto* Kind = AvailableMount(Entity, Keeper, At, true);
-    if (!Kind) return false;
+    if (!AvailableMount(Entity, Keeper, At, true, &Failure)) {
+        if (Failure.IsEmpty()) Failure = NSLOCTEXT("Mount", "Unavailable", "Your mount cannot travel right now.");
+        return false;
+    }
     auto& Manager = GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
     auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity);
     const auto Feet = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
@@ -160,8 +175,14 @@ bool UMythicDomesticPopulation::CallMount(const FMythicEntityId& Keeper, const A
     const float Radius = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity).Radius;
     const FVector Goal = At - FVector::UpVector * Capsule->GetScaledCapsuleHalfHeight()
         + (Feet - At).GetSafeNormal2D() * (Radius + Capsule->GetScaledCapsuleRadius());
-    if (FVector::DistSquaredXY(Feet, Goal) <= FMath::Square(Radius)
-        || (Agent.bTravel && FVector::DistSquaredXY(Agent.Destination, Goal) <= FMath::Square(Radius))) return false;
+    if (FVector::DistSquaredXY(Feet, Goal) <= FMath::Square(Radius)) {
+        Failure = NSLOCTEXT("Mount", "BesideYou", "Your mount is already beside you.");
+        return false;
+    }
+    if (Agent.bTravel && FVector::DistSquaredXY(Agent.Destination, Goal) <= FMath::Square(Radius)) {
+        Failure = NSLOCTEXT("Mount", "OnTheWay", "Your mount is on its way.");
+        return false;
+    }
     Agent.bEscaping = false;
     Agent.TravelTo(Goal);
     return true;

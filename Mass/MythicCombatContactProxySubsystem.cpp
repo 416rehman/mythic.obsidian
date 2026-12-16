@@ -4,31 +4,26 @@
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GameFramework/Actor.h"
+#include "Mass/MythicMassWildlife.h"
 #include "MassEntitySubsystem.h"
 #include "MassNavigationSubsystem.h"
 #include "Misc/MemStack.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Replication/MythicMassViewers.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 
-bool FMythicContactProxyRules::ShouldHaveProxy(const bool bHydrated, const bool bDead, const bool bEngaged,
-                                               const float SpeedSquared, const float StationarySpeedThreshold,
-                                               const float ViewerDistSquared, const float ActivationDist,
-                                               const float DeactivationDist, const bool bCurrentlyActive) {
-    if (bHydrated || bDead || ActivationDist <= 0.0f
-        || !FMath::IsFinite(SpeedSquared) || !FMath::IsFinite(ViewerDistSquared)) {
-        return false;
-    }
-    const float MaxStationarySpeedSq = FMath::Square(FMath::Max(0.0f, StationarySpeedThreshold));
-    if (!bEngaged && SpeedSquared > MaxStationarySpeedSq) {
-        return false;
-    }
-    const float EffectiveRange = bCurrentlyActive ? FMath::Max(ActivationDist, DeactivationDist) : ActivationDist;
-    return ViewerDistSquared <= FMath::Square(EffectiveRange);
+bool FMythicContactProxyCandidate::NeedsContact(const FMythicContactProxySettings& Settings, bool bActive) const {
+    if (!MassEntity.IsSet() || !FMath::IsFinite(SpeedSquared) || !FMath::IsFinite(ViewerDistanceSq)) return false;
+    if (!bEngaged && SpeedSquared > FMath::Square(FMath::Max(0.f, Settings.StationarySpeedThresholdCmPerSec))) return false;
+    const float Range = bActive ? FMath::Max(Settings.ActivationDistanceCm, Settings.DeactivationDistanceCm) : Settings.ActivationDistanceCm;
+    return Settings.ActivationDistanceCm > 0.f && ViewerDistanceSq <= FMath::Square(Range);
 }
 
 FTransform FMythicContactProxyRules::ComputeProxyTransform(const FVector &Center, const float Radius,
@@ -123,7 +118,7 @@ bool UMythicCombatContactProxySubsystem::ResolveEntityFromHit(const FHitResult &
         return false;
     }
     for (const TPair<FMassEntityHandle, FProxySlot> &Pair : ActiveSlots) {
-        if (ProxyISM->GetInstanceIndexForId(Pair.Value.InstanceId) == Hit.Item) {
+        if (Pair.Value.EntityId.IsValid() && ProxyISM->GetInstanceIndexForId(Pair.Value.InstanceId) == Hit.Item) {
             OutMassEntity = Pair.Key;
             OutEntityId = Pair.Value.EntityId;
             return true;
@@ -146,8 +141,9 @@ bool UMythicCombatContactProxySubsystem::PrepareProxyActor(const FMythicContactP
     if (!RequestedPath.IsValid()) {
         return false;
     }
-    if (RequestedPath != CachedMeshPath || CachedMeshExtent.IsNearlyZero()) {
-        UStaticMesh *Mesh = Settings.ProxyMesh.LoadSynchronous();
+    UStaticMesh* Mesh = Settings.ProxyMesh.Get();
+    if (!Mesh || RequestedPath != CachedMeshPath || CachedMeshExtent.IsNearlyZero()) {
+        if (!Mesh) Mesh = Settings.ProxyMesh.LoadSynchronous();
         if (!Mesh) {
             return false;
         }
@@ -179,7 +175,7 @@ bool UMythicCombatContactProxySubsystem::PrepareProxyActor(const FMythicContactP
             return false;
         }
         ProxyActor->SetRootComponent(ProxyISM);
-        ProxyISM->SetStaticMesh(Settings.ProxyMesh.LoadSynchronous());
+        ProxyISM->SetStaticMesh(Mesh);
         ProxyISM->SetMobility(EComponentMobility::Movable);
         ProxyISM->SetGenerateOverlapEvents(false);
         ProxyISM->SetCanEverAffectNavigation(false);
@@ -198,108 +194,79 @@ bool UMythicCombatContactProxySubsystem::PrepareProxyActor(const FMythicContactP
     return IsValid(ProxyISM);
 }
 
+void UMythicCombatContactProxySubsystem::PredictContacts(const FMythicMassViewers& Viewers,
+        const FMythicContactProxySettings& Settings, float Range) {
+    FMemMark Mark(FMemStack::Get());
+    TArray<FMythicContactProxyCandidate, TMemStackAllocator<>> Candidates;
+    const auto* World = GetWorld();
+    const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    if (!Views) {
+        SyncCandidates({}, Settings);
+        return;
+    }
+    const auto* Mounts = World->GetSubsystem<UMythicMassWildlifeSubsystem>();
+    const double Now = World->GetTimeSeconds();
+    for (const auto& Viewer : Viewers.All()) {
+        if (!Viewer.bTracksBody) continue;
+        Views->GatherNearby(Viewer.Location, Range, Nearby);
+        for (const auto Entity : Nearby) {
+            const auto* View = Views->Find(Entity);
+            if (!View) continue;
+            const auto& Frame = View->Frame;
+            if (Frame.IsSite() || !Frame.ContactRadius || !Frame.ContactHalfHeight || Views->HasCorpse(Frame.Instance)
+                || Frame.Events.HasKind(EMythicMassRowEventKind::Death) || (Mounts && Mounts->IsRidden(Frame.Instance))) continue;
+
+            const auto Shape = View->ContactAt(Now);
+            const float DistanceSq = FVector::DistSquaredXY(Shape.Center, Viewer.Location);
+            Candidates.Add({Entity, {}, Shape.Center, Shape.Radius, Shape.HalfHeight, DistanceSq,
+                Frame.Motion.bEngaged, FMath::Square(float(Frame.Motion.Speed))});
+        }
+    }
+    SyncCandidates(Candidates, Settings);
+}
+
 void UMythicCombatContactProxySubsystem::SyncCandidates(TConstArrayView<FMythicContactProxyCandidate> Candidates,
                                                         const FMythicContactProxySettings &Settings) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_SyncContactProxies);
 
-    if (Settings.MaxActiveProxies <= 0 || Candidates.IsEmpty()) {
-        if (ProxyISM && !ActiveSlots.IsEmpty()) {
-            ProxyISM->ClearInstances();
-            ActiveSlots.Reset();
+    const float MoveThreshold = FMath::Max(0.f, Settings.TransformUpdateThresholdCm);
+    bool bPrepared = false;
+    for (const auto& Candidate : Candidates) {
+        auto* Existing = ActiveSlots.Find(Candidate.MassEntity);
+        if (!Candidate.NeedsContact(Settings, Existing != nullptr)) continue;
+        if (!bPrepared) {
+            if (!PrepareProxyActor(Settings)) break;
+            bPrepared = true;
         }
-        return;
+        auto& Slot = Existing ? *Existing : ActiveSlots.Add(Candidate.MassEntity);
+        Slot.bSeen = true;
+        Slot.EntityId = Candidate.EntityId;
+        const bool bActive = Existing && ProxyISM->IsValidId(Slot.InstanceId);
+        if (bActive && Candidate.Center.Equals(Slot.LastCenter, MoveThreshold)
+            && Candidate.Radius == Slot.LastRadius && Candidate.HalfHeight == Slot.LastHalfHeight) continue;
+
+        const FTransform Transform = FMythicContactProxyRules::ComputeProxyTransform(
+            Candidate.Center, Candidate.Radius, Candidate.HalfHeight, CachedMeshExtent);
+        if (bActive) {
+            ProxyISM->UpdateInstanceTransformById(Slot.InstanceId, Transform, true, true);
+        } else {
+            Slot.InstanceId = ProxyISM->AddInstanceById(Transform, true);
+        }
+        Slot.LastCenter = Candidate.Center;
+        Slot.LastRadius = Candidate.Radius;
+        Slot.LastHalfHeight = Candidate.HalfHeight;
     }
 
     FMemMark Mark(FMemStack::Get());
-    TArray<int32, TMemStackAllocator<>> EligibleIndices;
-    EligibleIndices.Reserve(Candidates.Num());
-    for (int32 Index = 0; Index < Candidates.Num(); ++Index) {
-        const FMythicContactProxyCandidate &Cand = Candidates[Index];
-        if (!Cand.MassEntity.IsSet()) {
+    TArray<FPrimitiveInstanceId, TMemStackAllocator<>> Retired;
+    for (auto It = ActiveSlots.CreateIterator(); It; ++It) {
+        auto& Slot = It.Value();
+        if (Slot.bSeen) {
+            Slot.bSeen = false;
             continue;
         }
-        const bool bCurrentlyActive = ActiveSlots.Contains(Cand.MassEntity);
-        if (FMythicContactProxyRules::ShouldHaveProxy(Cand.bHydrated, Cand.bDead, Cand.bEngaged, Cand.SpeedSquared,
-                                                      Settings.StationarySpeedThresholdCmPerSec, Cand.ViewerDistanceSq,
-                                                      Settings.ActivationDistanceCm, Settings.DeactivationDistanceCm,
-                                                      bCurrentlyActive)) {
-            EligibleIndices.Add(Index);
-        }
+        if (ProxyISM && ProxyISM->IsValidId(Slot.InstanceId)) Retired.Add(Slot.InstanceId);
+        It.RemoveCurrent();
     }
-
-    if (EligibleIndices.IsEmpty()) {
-        if (ProxyISM && !ActiveSlots.IsEmpty()) {
-            ProxyISM->ClearInstances();
-            ActiveSlots.Reset();
-        }
-        return;
-    }
-
-    EligibleIndices.Sort([&Candidates](const int32 A, const int32 B) {
-        const FMythicContactProxyCandidate &CandA = Candidates[A];
-        const FMythicContactProxyCandidate &CandB = Candidates[B];
-        if (!FMath::IsNearlyEqual(CandA.ViewerDistanceSq, CandB.ViewerDistanceSq)) {
-            return CandA.ViewerDistanceSq < CandB.ViewerDistanceSq;
-        }
-        return CandA.MassEntity.AsNumber() < CandB.MassEntity.AsNumber();
-    });
-
-    if (EligibleIndices.Num() > Settings.MaxActiveProxies) {
-        EligibleIndices.SetNum(Settings.MaxActiveProxies);
-    }
-
-    if (!PrepareProxyActor(Settings)) {
-        return;
-    }
-
-    TSet<FMassEntityHandle, DefaultKeyFuncs<FMassEntityHandle>, TInlineSetAllocator<64>> DesiredSet;
-    DesiredSet.Reserve(EligibleIndices.Num());
-    for (const int32 Index : EligibleIndices) {
-        DesiredSet.Add(Candidates[Index].MassEntity);
-    }
-
-    TArray<FPrimitiveInstanceId, TMemStackAllocator<>> RemoveIds;
-    TArray<FMassEntityHandle, TMemStackAllocator<>> RemoveEntities;
-    for (const TPair<FMassEntityHandle, FProxySlot> &Pair : ActiveSlots) {
-        if (!DesiredSet.Contains(Pair.Key) || !ProxyISM->IsValidId(Pair.Value.InstanceId)) {
-            if (ProxyISM->IsValidId(Pair.Value.InstanceId)) {
-                RemoveIds.Add(Pair.Value.InstanceId);
-            }
-            RemoveEntities.Add(Pair.Key);
-        }
-    }
-
-    if (!RemoveIds.IsEmpty()) {
-        ProxyISM->RemoveInstancesById(RemoveIds, false);
-    }
-    for (const FMassEntityHandle Entity : RemoveEntities) {
-        ActiveSlots.Remove(Entity);
-    }
-
-    const float MoveThreshold = FMath::Max(0.0f, Settings.TransformUpdateThresholdCm);
-    for (const int32 Index : EligibleIndices) {
-        const FMythicContactProxyCandidate &Cand = Candidates[Index];
-        const FTransform ProxyTransform = FMythicContactProxyRules::ComputeProxyTransform(
-            Cand.Center, Cand.Radius, Cand.HalfHeight, CachedMeshExtent);
-
-        if (FProxySlot *Existing = ActiveSlots.Find(Cand.MassEntity)) {
-            Existing->EntityId = Cand.EntityId;
-            if (!Cand.Center.Equals(Existing->LastCenter, MoveThreshold)
-                || !FMath::IsNearlyEqual(Cand.Radius, Existing->LastRadius, UE_KINDA_SMALL_NUMBER)
-                || !FMath::IsNearlyEqual(Cand.HalfHeight, Existing->LastHalfHeight, UE_KINDA_SMALL_NUMBER)) {
-                ProxyISM->UpdateInstanceTransformById(Existing->InstanceId, ProxyTransform, true, true);
-                Existing->LastCenter = Cand.Center;
-                Existing->LastRadius = Cand.Radius;
-                Existing->LastHalfHeight = Cand.HalfHeight;
-            }
-        }
-        else {
-            FProxySlot &Slot = ActiveSlots.Add(Cand.MassEntity);
-            Slot.InstanceId = ProxyISM->AddInstanceById(ProxyTransform, true);
-            Slot.EntityId = Cand.EntityId;
-            Slot.LastCenter = Cand.Center;
-            Slot.LastRadius = Cand.Radius;
-            Slot.LastHalfHeight = Cand.HalfHeight;
-        }
-    }
+    if (!Retired.IsEmpty()) ProxyISM->RemoveInstancesById(Retired, false);
 }

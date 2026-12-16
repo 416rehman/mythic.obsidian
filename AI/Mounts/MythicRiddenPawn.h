@@ -27,7 +27,7 @@ class MYTHIC_API AMythicRiddenPawn final : public ACharacter {
 
 public:
     AMythicRiddenPawn();
-    static bool CanRide(const AMythicCharacter_Player& Rider);
+    static bool CanRide(const AMythicCharacter_Player& Rider, FText* Reason = nullptr);
     const FMythicOccupiedSeat& GetOccupant() const { return Seat; }
     FTransform GroundPose() const;
     bool Enter(FMassEntityHandle Entity, const FMythicOccupiedSeat& Occupied);

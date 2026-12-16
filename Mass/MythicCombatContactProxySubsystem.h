@@ -9,6 +9,7 @@
 
 class AActor;
 class APawn;
+class FMythicMassViewers;
 class UMassEntitySubsystem;
 class UMassNavigationSubsystem;
 class UMythicActionEventSubsystem;
@@ -34,17 +35,13 @@ struct MYTHIC_API FMythicContactProxyCandidate {
     float Radius = 0.0f;
     float HalfHeight = 0.0f;
     float ViewerDistanceSq = 0.0f;
-    bool bHydrated = false;
-    bool bDead = false;
     bool bEngaged = false;
     float SpeedSquared = 0.0f;
+
+    bool NeedsContact(const FMythicContactProxySettings& Settings, bool bActive) const;
 };
 
 struct MYTHIC_API FMythicContactProxyRules {
-    static bool ShouldHaveProxy(bool bHydrated, bool bDead, bool bEngaged, float SpeedSquared,
-                                float StationarySpeedThreshold, float ViewerDistSquared,
-                                float ActivationDist, float DeactivationDist, bool bCurrentlyActive);
-
     static FTransform ComputeProxyTransform(const FVector &Center, float Radius, float HalfHeight,
                                             const FVector &MeshBoxExtent);
 };
@@ -69,6 +66,7 @@ public:
     bool ResolveEntityFromHit(const FHitResult &Hit, FMassEntityHandle &OutMassEntity, FMythicEntityId &OutEntityId) const;
 
     void BindNpcMovement(APawn& Body) const;
+    void PredictContacts(const FMythicMassViewers& Viewers, const FMythicContactProxySettings& Settings, float Range);
     void SyncCandidates(TConstArrayView<FMythicContactProxyCandidate> Candidates, const FMythicContactProxySettings &Settings);
     void ResolveWorldSubsystems(FMythicCombatWorldServices &OutServices);
 
@@ -79,6 +77,7 @@ private:
         FVector LastCenter = FVector::ZeroVector;
         float LastRadius = 0.0f;
         float LastHalfHeight = 0.0f;
+        bool bSeen = false;
     };
 
     bool PrepareProxyActor(const FMythicContactProxySettings &Settings);
@@ -111,6 +110,7 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UMythicEntityPresentationRegistry> CachedPresentationRegistry;
 
+    TArray<FMassEntityHandle> Nearby;
     TMap<FMassEntityHandle, FProxySlot> ActiveSlots;
     FVector CachedMeshExtent = FVector::ZeroVector;
     FSoftObjectPath CachedMeshPath;

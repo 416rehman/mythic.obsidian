@@ -34,13 +34,24 @@ void AMythicRiddenPawn::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
     DOREPLIFETIME(AMythicRiddenPawn, Seat);
 }
 
-bool AMythicRiddenPawn::CanRide(const AMythicCharacter_Player& Rider) {
+bool AMythicRiddenPawn::CanRide(const AMythicCharacter_Player& Rider, FText* Reason) {
     const auto* ASC = Rider.GetAbilitySystemComponent();
+    if (!ASC || ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted)
+        || ASC->HasMatchingGameplayTag(GAS_STATE_DOWNED) || ASC->HasMatchingGameplayTag(GAS_STATE_DEAD)
+        || ASC->HasMatchingGameplayTag(GAS_STATE_DYING)) {
+        if (Reason) *Reason = NSLOCTEXT("Mount", "RiderUnavailable", "You can't ride right now.");
+        return false;
+    }
+    if (ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT)) {
+        if (Reason) *Reason = NSLOCTEXT("Mount", "RiderFighting", "Leave combat before calling your mount.");
+        return false;
+    }
     FVector Anchor;
-    return ASC && !ASC->HasMatchingGameplayTag(TAG_GAS_State_Mounted)
-        && !ASC->HasMatchingGameplayTag(GAS_STATE_INCOMBAT) && !ASC->HasMatchingGameplayTag(GAS_STATE_DOWNED)
-        && !ASC->HasMatchingGameplayTag(GAS_STATE_DEAD) && !ASC->HasMatchingGameplayTag(GAS_STATE_DYING)
-        && !Rider.GetPendingSpawnGroundingAnchor(Anchor) && Rider.GetCharacterMovement()->IsMovingOnGround();
+    if (Rider.GetPendingSpawnGroundingAnchor(Anchor) || !Rider.GetCharacterMovement()->IsMovingOnGround()) {
+        if (Reason) *Reason = NSLOCTEXT("Mount", "RiderAirborne", "Stand on solid ground to call your mount.");
+        return false;
+    }
+    return true;
 }
 
 FTransform AMythicRiddenPawn::GroundPose() const {
