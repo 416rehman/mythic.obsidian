@@ -64,6 +64,7 @@ bool UMythicPopulationSettings::HasValidAdmission() const {
     const auto *Cadence = GetDefault<UMythicClockSettings>()->AdmissionCadence();
     const auto *Fights = GetDefault<UMythicClockSettings>()->HuskCadence();
     if (!Fights || Fights->IntervalSeconds <= 0. || Fights->HostBudget <= 0 || Fights->ServerBudget <= 0
+        || EmbodimentPool.WarmHusksPerAttack < 0
         || EmbodimentPool.HusksPerPlayer <= 0 || EmbodimentPool.HostHuskLimit < EmbodimentPool.HusksPerPlayer
         || EmbodimentPool.ServerHuskLimit < EmbodimentPool.HusksPerPlayer) return false;
     const int64 Single = int64(ModularBodiesPerPlayer) + SpeciesBodiesPerPlayer;

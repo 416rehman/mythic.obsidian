@@ -174,8 +174,6 @@ public:
     int32 NumActiveHusks() const { return ActiveHusks.Num(); }
     int32 NumHusks() const { return ActiveHusks.Num() + IdleHusks.Num(); }
     void RefreshCombatScaling();
-    void WarmEmbodimentPool(UClass *ActorClass, int32 Count);
-
 
     bool SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr,
                           const FMythicWitnessClaim *Claim = nullptr);
@@ -301,7 +299,6 @@ private:
 
     bool CompleteEntityIdentityRestoreBarrier();
 
-    void WarmEmbodimentPools();
     bool LoadSpawnCatalog();
     bool RetireNpcPossessions(const FMythicEntityId &Id, UMythicInventoryComponent &Source);
 
@@ -345,7 +342,7 @@ private:
     uint64 HuskCycles = 0;
     bool bChangingHusks = false;
     bool CompleteConditionTransfer(FMassEntityHandle Entity, const FMythicEntityId &Id);
-    void WarmHusks(int32 Count);
+    void WarmHusks();
     void ResetHusks();
     AMythicNpcHusk *SpawnHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed);
     AMythicNpcHusk *TakeHusk(const UMythicNpcKindDefinition &Profile, bool bUnarmed);

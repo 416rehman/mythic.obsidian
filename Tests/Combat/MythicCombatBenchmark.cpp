@@ -6,6 +6,7 @@
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "EngineUtils.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
@@ -15,6 +16,7 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/SpectatorPawn.h"
 #include "GameFramework/PlayerController.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
@@ -31,6 +33,7 @@
 #include "Misc/Parse.h"
 #include "Mythic.h"
 #include "Player/MythicCharacter.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerState.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Settings/MythicCombatSettings.h"
@@ -212,6 +215,16 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     TSet<FObjectKey> Arrivals;
     TMap<int32, FReceipts> Receipts;
 
+    TWeakObjectPtr<UWorld> CensusWorld;
+    int32 NpcPawns = 0;
+
+    void CountPawn(AActor *Actor) {
+        if (Actor->IsA<APawn>() && !Actor->IsA<AMythicCharacter_Player>() && !Actor->IsA<ASpectatorPawn>()) {
+            ++NpcPawns;
+            UE_LOG(Myth, Display, TEXT("MythicCombatQA unexpected pawn=%s"), *GetNameSafe(Actor));
+        }
+    }
+
     void OnDamage(const FGameplayEventData *Event, int32 PlayerId) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QAReceipt);
         const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
@@ -243,6 +256,12 @@ struct FWorkload : TSharedFromThis<FWorkload> {
     }
 
     void Prepare(UWorld &World, double Now) {
+        if (IsCombat() && CensusWorld.Get() != &World) {
+            CensusWorld = &World;
+            // A final snapshot misses any pawn returned or destroyed during the fight.
+            for (TActorIterator<APawn> It(&World); It; ++It) CountPawn(*It);
+            World.AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateSP(AsShared(), &FWorkload::CountPawn));
+        }
         if (Placement && !World.IsNetMode(NM_Client)) Placement->Configure(World);
         TArray<APlayerController *> Players;
         APlayerController *Observer = nullptr;
@@ -376,6 +395,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
 #if !UE_SERVER
             if (bRecord) Horde->StopRecording();
 #endif
+            if (CensusWorld.IsValid()) UE_LOG(Myth, Display, TEXT("MythicCombatQA npc_pawns=%d"), NpcPawns);
             if (ObserverWorld.IsValid()) Horde->Report();
             FPlatformMisc::RequestExit(false, TEXT("Mythic combat benchmark complete"));
             return false;

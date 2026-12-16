@@ -24,6 +24,7 @@
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "EngineUtils.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Character.h"
@@ -201,6 +202,22 @@ bool FViewerWorld::Start(FAutomationTestBase& Test, int32 Count, double Separati
         PC->SetControlRotation(FRotator::ZeroRotator);
         Viewers[Index] = PC;
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicEmptyTownTest, "Mythic.Population.Admission.NoParkedPawns",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicEmptyTownTest::RunTest(const FString&) {
+    FViewerWorld Fixture;
+    if (!Fixture.Start(*this, 0, 0.)) return false;
+    auto* World = Fixture.Game->GetWorld();
+    const auto& Living = *World->GetSubsystemChecked<UMythicLivingWorldSubsystem>();
+    if (!TestTrue(TEXT("Startup completed without viewers"), Living.IsSystemActive())) return false;
+    TestFalse(TEXT("Starting the simulation parks no pawns"), bool(TActorIterator<APawn>(World)));
+    TestEqual(TEXT("No authority leases before demand"), Living.NumActiveHusks(), 0);
+    TestEqual(TEXT("Only GAS hosts warm on the server"), Living.NumHusks() > 0,
+        UMythicPopulationSettings::Get().EmbodimentPool.WarmHusksPerAttack > 0);
     return true;
 }
 

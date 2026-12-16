@@ -158,7 +158,7 @@ bool UMythicLivingWorldSubsystem::StartPreparedWorld() {
     if (!Replicator) return false;
     if (!AdoptWeather()) Replicator->PublishWeather(WeatherView->GetProjection());
     Replicator->SyncProxies(this);
-    WarmEmbodimentPools();
+    WarmHusks();
     StartSimulation(FirstSimulationTick);
     return IsSystemActive();
 }
@@ -193,16 +193,6 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     EmbodimentPool.Reset();
     PooledCreatures = 0;
     Replicator = nullptr;
-}
-
-void UMythicLivingWorldSubsystem::WarmEmbodimentPools() {
-    const auto &Population = UMythicPopulationSettings::Get();
-    if (!Population.EmbodimentPool.bEnableEmbodimentPooling || Population.EmbodimentPool.EmbodimentPoolWarmCount <= 0) {
-        return;
-    }
-
-    WarmHusks(Population.EmbodimentPool.EmbodimentPoolWarmCount);
-    WarmEmbodimentPool(GetRoleBodyClass(), Population.EmbodimentPool.EmbodimentPoolWarmCount);
 }
 
 bool UMythicLivingWorldSubsystem::LoadSpawnCatalog() {
@@ -490,8 +480,10 @@ AMythicNpcHusk *UMythicLivingWorldSubsystem::SpawnHusk(const UMythicNpcKindDefin
     return Body;
 }
 
-void UMythicLivingWorldSubsystem::WarmHusks(int32 Count) {
-    const int32 Limit = UMythicPopulationSettings::Get().EmbodimentPool.HuskLimit(GetWorld()->GetNetMode());
+void UMythicLivingWorldSubsystem::WarmHusks() {
+    const auto& Pool = UMythicPopulationSettings::Get().EmbodimentPool;
+    if (!Pool.WarmHusksPerAttack) return;
+    const int32 Limit = Pool.HuskLimit(GetWorld()->GetNetMode());
     ActiveHusks.Reserve(Limit);
     IdleHusks.Reserve(Limit);
     // A pooled ASC keeps its granted ability when a different kind has the same attack.
@@ -503,7 +495,7 @@ void UMythicLivingWorldSubsystem::WarmHusks(int32 Count) {
             const auto* Ability = bUnarmed ? nullptr : Profile.Body.Attack.Get();
             if (Ready.Contains(Ability)) continue;
             Ready.Add(Ability);
-            for (int32 Index = 0; Index < Count && NumHusks() < Limit; ++Index) {
+            for (int32 Index = 0; Index < Pool.WarmHusksPerAttack && NumHusks() < Limit; ++Index) {
                 auto *Body = SpawnHusk(Profile, bUnarmed);
                 if (!Body) return;
                 IdleHusks.Add(Body);
@@ -1327,29 +1319,6 @@ bool UMythicLivingWorldSubsystem::ReleaseEmbodiedActor(
                      FColor::Silver, TEXT("Released Mass entity %s"), *Entity.DebugGetDescription());
     ParkEmbodiedActor(Entity, *Actor);
     return true;
-}
-
-void UMythicLivingWorldSubsystem::WarmEmbodimentPool(UClass *ActorClass, int32 Count) {
-    if (!ActorClass || Count <= 0 || ActorClass->IsChildOf(AMythicCreatureCharacter::StaticClass())) {
-        return;
-    }
-    const auto &PoolConfig = UMythicPopulationSettings::Get().EmbodimentPool;
-    if (!PoolConfig.bEnableEmbodimentPooling || PoolConfig.EmbodimentPoolMaxPerClass <= 0) {
-        return;
-    }
-    UWorld *World = GetWorld();
-    if (!World || World->GetNetMode() == NM_Client) {
-        return;
-    }
-
-    FEmbodimentPool &Pool = EmbodimentPool.FindOrAdd(ActorClass);
-    Pool.DropStale();
-    const int32 Target = FMath::Min(Count, PoolConfig.EmbodimentPoolMaxPerClass);
-    for (int32 Index = Pool.Count; Index < Target; ++Index) {
-        auto *Warmed = SpawnMassBody(*World, ActorClass, FVector::ZeroVector, FRotator::ZeroRotator);
-        if (!Warmed) break;
-        ParkEmbodiedActor(FMassEntityHandle(), *Warmed);
-    }
 }
 
 bool UMythicLivingWorldSubsystem::SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death,

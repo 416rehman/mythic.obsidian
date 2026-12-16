@@ -346,9 +346,9 @@ struct MYTHIC_API FMythicEmbodimentPoolConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "0", ClampMax = "200"))
     int32 EmbodimentPoolMaxPerClass = 32;
 
-    /** Idle bodies prepared per NPC class and ability set on world start, from 0 to 64. Raise to reduce admission spikes or set zero for lazy creation. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "0", ClampMax = "64"))
-    int32 EmbodimentPoolWarmCount = 4;
+    /** Idle GAS hosts per distinct attack at world start. Higher counts trade memory for faster first use. Zero waits for demand. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "0"))
+    int32 WarmHusksPerAttack = 0;
 
     /** Maximum active GAS husks per player, at least one. Raise for larger fights or lower to reserve time for other players. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Embodiment Pool", meta = (ClampMin = "1"))
