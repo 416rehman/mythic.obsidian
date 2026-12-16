@@ -53,8 +53,12 @@ EDataValidationResult UMythicPopulationSettings::IsDataValid(FDataValidationCont
 #endif
 
 bool UMythicPopulationSettings::HasValidAdmission() const {
-    const auto *Cadence = GetDefault<UMythicClockSettings>()->AdmissionCadence();
-    const auto *Fights = GetDefault<UMythicClockSettings>()->HuskCadence();
+    const auto *Clock = GetDefault<UMythicClockSettings>();
+    const auto *Cadence = Clock->AdmissionCadence();
+    const auto *Fights = Clock->HuskCadence();
+    const auto *Habitat = Clock->GetCadence(Clock->HabitatCadenceId);
+    if (!Habitat || !FMath::IsFinite(Habitat->IntervalSeconds) || Habitat->IntervalSeconds <= 0.
+        || Ecology.HabitatWorkPerFrame <= 0) return false;
     if (!Fights || Fights->IntervalSeconds <= 0. || Fights->HostBudget <= 0 || Fights->ServerBudget <= 0
         || EmbodimentPool.WarmHusksPerAttack < 0
         || EmbodimentPool.HusksPerPlayer <= 0 || EmbodimentPool.HostHuskLimit < EmbodimentPool.HusksPerPlayer

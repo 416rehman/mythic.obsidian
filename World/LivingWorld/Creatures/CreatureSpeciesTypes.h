@@ -62,7 +62,7 @@ struct MYTHIC_API FMythicCreatureSpeciesRow : public FTableRowBase {
     EMythicCreatureHabitat Habitat = EMythicCreatureHabitat::Wild;
 
     /** Population maintained at a livestock anchor that accepts this species. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Habitat", meta = (ClampMin = "0", ClampMax = "16"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Habitat", meta = (ClampMin = "0"))
     uint8 DomesticAnimalsPerAnchor = 2;
 
     /** Biome this species inhabits. The spawner only considers species whose Biome matches the cell's biome. */
@@ -78,28 +78,31 @@ struct MYTHIC_API FMythicCreatureSpeciesRow : public FTableRowBase {
     bool bIsPackAnimal = false;
 
     /** Cells within which this creature gets its territorial aggression boost (copied to FMythicCreatureFragment). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature", meta = (ClampMin = "0", ClampMax = "16"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature", meta = (ClampMin = "0"))
     uint8 DefaultTerritorialRadius = 2;
 
-    /** Relative weight for the per-cell weighted pick among same-biome species (higher = more common). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature", meta = (ClampMin = "0.0"))
+    /** Minimum separation of homes of this kind in territory cells, at least one. Increase for wider gaps between groups in the same biome. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Habitat", meta = (ClampMin = "1"))
+    int32 HomeSpacingCells = 1;
+
+    /** Game days before a lost member can be replaced, above zero. Increase to keep wild homes or settlement herds depleted longer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Habitat", meta = (ClampMin = "0.001"))
+    float RecoveryDays = 1.f;
+
+    /** Odds of a suitable home being occupied, above zero. One gives an even chance. Higher values also favour this kind in encounters. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Habitat", meta = (ClampMin = "0.0"))
     float SpawnWeight = 1.0f;
 
     /** Minimum pack/herd size (inclusive). Ignored when bIsPackAnimal is false (treated as 1). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature", meta = (ClampMin = "1", ClampMax = "32"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature", meta = (ClampMin = "1"))
     uint8 MinPackSize = 1;
 
     /** Maximum pack/herd size (inclusive). Ignored when bIsPackAnimal is false (treated as 1). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature", meta = (ClampMin = "1", ClampMax = "32"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature", meta = (ClampMin = "1"))
     uint8 MaxPackSize = 1;
 
-    /**
-     * E4 (ecology arm): is this species drawn to CARRION? When corpses are rotting in a wilderness cell, scavengers'
-     * spawn weight is amplified there (and the cell's population deficit widens), so a battlefield or a lazy hunter's
-     * leavings physically pull predators in. FALSE (the default) leaves a species completely unaffected by corpses,
-     * so an unauthored species table behaves byte-identically.
-     */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature")
+    /** Nearby carrion increases the odds of occupying an available home. It cannot replace a lost member early. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Habitat")
     bool bIsScavenger = false;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Creature|Hunting")

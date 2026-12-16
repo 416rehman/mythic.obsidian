@@ -6,7 +6,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Mass/Processors/CreatureEcologyProcessor.h"
-#include "Mass/Processors/CreatureSpawnerProcessor.h"
+#include "Mass/Processors/MythicHabitatProcessor.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -223,40 +223,57 @@ bool FMythicKindRelationsTest::RunTest(const FString &) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWildlifeDiversityTest, "Mythic.LivingWorld.CreatureEcology.WildlifeDiversity",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHabitatDrawTest, "Mythic.LivingWorld.Population.HomeSpacing",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicWildlifeDiversityTest::RunTest(const FString &) {
-    FMythicCreatureSpeciesRow Prey;
-    Prey.SpeciesId = 1;
-    Prey.SpawnWeight = 3.0f;
-    FMythicCreatureSpeciesRow Predator;
-    Predator.SpeciesId = 2;
-    Predator.SpawnWeight = 0.5f;
-    FMythicCreatureSpeciesRow Disabled;
-    Disabled.SpeciesId = 3;
-    Disabled.SpawnWeight = 0.0f;
-    const FMythicCreatureSpeciesRow *Eligible[] = {&Prey, &Predator, &Disabled};
-    const FMythicWildSpeciesCount EstablishedHerd[] = {{1, 4}};
-    const FMythicWildSpeciesCount EstablishedPredator[] = {{2, 1}};
+bool FMythicHabitatDrawTest::RunTest(const FString &) {
+    const auto Catalog = MythicPedFactory::LoadKinds(MythicPedFactory::EAudit::References);
+    for (const auto &Error : Catalog.Errors) AddError(Error);
+    if (!Catalog.Errors.IsEmpty()) return false;
 
-    FRandomStream First(9231);
-    FRandomStream Replay(9231);
-    TSet<uint8> SpeciesOnOpenGround;
-    for (int32 Index = 0; Index < 64; ++Index) {
-        const auto *Picked = UMythicCreatureSpawnerProcessor::PickWildSpecies(Eligible, {}, 0.0f, First);
-        if (!TestTrue(TEXT("A seeded sequence reproduces the same species without selecting disabled rows"),
-                Picked && Picked != &Disabled && Picked == UMythicCreatureSpawnerProcessor::PickWildSpecies(Eligible, {}, 0.0f, Replay))) {
-            return false;
+    int32 Tested = 0;
+    for (const auto &[Biome, Kinds] : Catalog.Wild) {
+        for (const auto *Kind : Kinds) {
+            ++Tested;
+            const FString Label = Kind->SpeciesTag.ToString();
+            int32 Members = 0;
+            int32 DrawnToFood = 0;
+            for (uint32 Seed : {17u, 1337u, 7907u}) {
+                TArray<FMythicCellCoord> Homes;
+                for (int32 Y = 0; Y < 96; ++Y) {
+                    for (int32 X = 0; X < 96; ++X) {
+                        const FMythicCellCoord Cell(X, Y);
+                        const auto Home = FMythicHomeDraw::ForCell(*Kind, Cell, Seed, 0.f);
+                        if (!Home.Size) continue;
+                        const auto Fed = FMythicHomeDraw::ForCell(*Kind, Cell, Seed, 12.f);
+                        if (Home.Size != Fed.Size || Home.Seed != Fed.Seed || (Home.bAvailable && !Fed.bAvailable)) {
+                            AddError(Label + TEXT(" changed an existing group when carrion appeared"));
+                            return false;
+                        }
+                        if (Home.bAvailable != Fed.bAvailable) ++DrawnToFood;
+                        if (!Fed.bAvailable) continue;
+                        const auto Repeat = FMythicHomeDraw::ForCell(*Kind, Cell, Seed, 12.f);
+                        if (Repeat.Seed != Home.Seed || Repeat.Size != Home.Size || !Repeat.bAvailable
+                            || (Kind->bIsPackAnimal ? Home.Size < Kind->MinPackSize || Home.Size > Kind->MaxPackSize : Home.Size != 1)) {
+                            AddError(Label + TEXT(" lost its authored size or stable roll"));
+                            return false;
+                        }
+                        for (int32 I = Homes.Num() - 1; I >= 0 && Y - Homes[I].Y < Kind->HomeSpacingCells; --I) {
+                            if (FMath::Abs(X - Homes[I].X) < Kind->HomeSpacingCells) {
+                                AddError(Label + TEXT(" has two homes inside the minimum spacing"));
+                                return false;
+                            }
+                        }
+                        Homes.Add(Cell);
+                        if (Home.bAvailable) Members += Home.Size;
+                    }
+                }
+            }
+            TestTrue(Label + TEXT(" has members on suitable ground"), Members > 0);
+            TestEqual(Label + TEXT(" responds to carrion according to its profile"), DrawnToFood > 0, Kind->bIsScavenger);
         }
-        SpeciesOnOpenGround.Add(Picked->SpeciesId);
     }
-    TestEqual(TEXT("Both weighted species are possible in an empty cell"), SpeciesOnOpenGround.Num(), 2);
-    TestTrue(TEXT("A single-species herd can receive a predator on refill"),
-        UMythicCreatureSpawnerProcessor::PickWildSpecies(Eligible, EstablishedHerd, 0.0f, First) == &Predator);
-    TestTrue(TEXT("A cell with just a predator can receive prey on refill"),
-        UMythicCreatureSpawnerProcessor::PickWildSpecies(Eligible, EstablishedPredator, 0.0f, First) == &Prey);
-    return true;
+    return TestTrue(TEXT("Tested the shipped habitats"), Tested > 0);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicEncounterAssessmentTest, "Mythic.LivingWorld.Encounter.Assessment",

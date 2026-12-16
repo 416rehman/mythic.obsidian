@@ -9,6 +9,7 @@
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "World/Death/MythicCorpse.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
@@ -185,6 +186,35 @@ bool FMythicCorpseHazardTest::RunTest(const FString &Parameters) {
     }
 
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCarrionMapTest, "Mythic.Death.CarrionOnSlopes",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCarrionMapTest::RunTest(const FString &) {
+    FAbilityCombatFixture Fixture;
+    const auto *Settings = UMythicWorldSimulationSettings::Get().TerritorySettings.LoadSynchronous();
+    auto *Hazards = Fixture.World->GetSubsystem<UMythicCorpseHazardSubsystem>();
+    auto *Body = Fixture.World->SpawnActor<AMythicCorpse>();
+    if (!TestTrue(TEXT("The shipped grid and corpse hazards are available"), Settings && Hazards && Body)) return false;
+    auto *Grid = NewObject<UMythicTerritoryGrid>(Fixture.World);
+    Grid->Initialize(Settings);
+    const FMythicCellCoord Home(Grid->GetWidth() / 2, Grid->GetHeight() / 2);
+    const FVector Ground = Grid->CellToWorld(Home);
+    const FVector Lift = FVector::UpVector * Grid->GetCellSize() * 2.;
+    const float Expected = FMythicCorpseHazardRules::CarrionAttractiveness(
+        static_cast<int32>(Body->GetDecompStage()), Hazards->GetConfig());
+    TMap<FMythicCellCoord, float> Cells;
+    Hazards->RegisterCorpse(Body);
+    for (const auto &Location : {Ground + Lift, Ground - Lift}) {
+        Body->SetActorLocation(Location);
+        Hazards->CollectCarrion(*Grid, Cells);
+        TestTrue(TEXT("Scavengers read the same source above and below sea level"), Expected > 0.f && Cells.FindRef(Home) == Expected);
+        TestFalse(TEXT("Outside the carrion radius"), Cells.Contains(FMythicCellCoord(Home.X + 1, Home.Y + 1)));
+    }
+    Hazards->UnregisterCorpse(Body);
+    Hazards->CollectCarrion(*Grid, Cells);
+    return TestTrue(TEXT("No stale pressure after the source goes away"), Cells.IsEmpty());
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCorpseReachTest, "Mythic.Arch.Interaction.CorpseReach",

@@ -67,6 +67,9 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
         Reject(TEXT("Select a registered kind and a localized name."));
     }
     if ((Profile.SpeciesId == 0) != bRoles) Reject(TEXT("Only the scheduled role kind uses index zero."));
+    if (!bRoles && (Profile.HomeSpacingCells < 1 || !FMath::IsFinite(Profile.RecoveryDays) || Profile.RecoveryDays <= 0.f)) {
+        Reject(TEXT("Set a positive home spacing in cells and a positive replacement time in game days."));
+    }
     const auto& Pen = Husbandry;
     if (!FMath::IsFinite(Pen.FeedSecondsPerUnit) || !FMath::IsFinite(Pen.MaxFeedBankSeconds)
         || !FMath::IsFinite(Pen.ProduceIntervalSeconds) || !FMath::IsFinite(Pen.FarmingXPPerUnit)

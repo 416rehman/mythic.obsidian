@@ -99,18 +99,19 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
     }
 
     TestEqual(TEXT("Encounter-tagged NPC is excluded from patrol/group cell count"), Census->GetNpcCountAtCell(NegCell), 2);
-    const FMythicWildCellPopulation *NegWild = Census->FindWildCellPopulation(NegCell);
-    TestNotNull(TEXT("Wild population tracked in negative cell"), NegWild);
-    if (NegWild) {
-        TestEqual(TEXT("Wild count at (-4,-3)"), NegWild->Count, 1);
-    }
-    const FMythicLivestockCount *Stock = Census->FindLivestockCount(AnchorA, 21);
-    TestNotNull(TEXT("Domestic stock tracked at anchor"), Stock);
-    if (Stock) {
-        TestEqual(TEXT("Domestic anchor count"), Stock->Count, 2);
-        TestEqual(TEXT("Domestic pack id"), static_cast<int32>(Stock->PackId), 77);
-    }
-    TestEqual(TEXT("Domestic entity list tracks live domestic entities"), Census->GetDomesticCreatures().Num(), 2);
+    const auto MemberId = [&](FMassEntityHandle Entity) {
+        return Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
+    };
+    const auto Roamer = MemberId(Wild1);
+    const auto First = MemberId(Domestic1);
+    const auto Second = MemberId(Domestic2);
+    const auto InPack = [&](const FMythicEntityId &Id, uint16 Expected) {
+        const auto *Pack = Census->FindLivePack(Id);
+        return Pack && *Pack == Expected;
+    };
+    TestTrue(TEXT("The census tracks a roaming member"), InPack(Roamer, 10));
+    TestTrue(TEXT("Stock from one anchor keeps its group across cells"), InPack(First, 77) && InPack(Second, 77));
+    TestNull(TEXT("Encounters cannot fill a home"), Census->FindLivePack(MemberId(EncounterNpc)));
 
     TArray<FMassEntityHandle> Found;
     Census->QueryCellRange(NegCell, 1, Found);
@@ -137,27 +138,22 @@ bool FMythicPopulationCensusIncrementalParityTest::RunTest(const FString&) {
     Found.Reset();
     Census->QueryCellRange(FarCell, 0, Found);
     TestTrue(TEXT("Spatial queries follow a roaming NPC"), Found.Contains(Wild1));
-    NegWild = Census->FindWildCellPopulation(NegCell);
-    TestTrue(TEXT("A walk does not trigger a replacement at home"), NegWild && NegWild->Count == 1);
-    TestNull(TEXT("A visitor does not consume the destination's spawn allowance"), Census->FindWildCellPopulation(FarCell));
+    TestTrue(TEXT("A walk does not trigger a replacement at home"), InPack(Roamer, 10));
 
-    // Kill Wild1 and Domestic1 via deferred/immediate tag addition and verify observers prune them.
     Manager.AddTagToEntity(Wild1, FMythicDeadTag::StaticStruct());
     Manager.AddTagToEntity(Domestic1, FMythicDeadTag::StaticStruct());
     Census->SyncEntity(Manager, Wild1);
     Census->SyncEntity(Manager, Domestic1);
-    TestNull(TEXT("Wild cell removed when last wild entity dies"), Census->FindWildCellPopulation(NegCell));
-    Stock = Census->FindLivestockCount(AnchorA, 21);
-    TestTrue(TEXT("Domestic count decremented on death"), Stock && Stock->Count == 1);
-    TestEqual(TEXT("Domestic list removes dead entity"), Census->GetDomesticCreatures().Num(), 1);
+    TestNull(TEXT("A loss frees only the dead member"), Census->FindLivePack(Roamer));
+    TestNull(TEXT("The first member left its herd"), Census->FindLivePack(First));
+    TestTrue(TEXT("The survivor still owns its place"), InPack(Second, 77));
 
-    // Destroy remaining entities and confirm empty census.
     for (FMassEntityHandle E : {Npc1, Npc2, EncounterNpc, Wild1, Wild2, Domestic1, Domestic2}) {
         Manager.DestroyEntity(E);
         Census->RemoveEntity(E);
     }
     TestEqual(TEXT("Tracked entities return to zero after cleanup"), Census->GetTrackedEntityCount(), 0);
-    TestEqual(TEXT("Domestic entities return to zero after cleanup"), Census->GetDomesticCreatures().Num(), 0);
+    TestNull(TEXT("Removing a projection clears its live group"), Census->FindLivePack(Second));
     TestEqual(TEXT("Far cell NPC count clears on destroy"), Census->GetNpcCountAtCell(FarCell), 0);
     return true;
 }

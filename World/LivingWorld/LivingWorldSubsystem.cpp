@@ -1434,6 +1434,9 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
         }
     }
 
+    if (PersistentNPCRegistry->FindIdentityRecord(EntityId)->Habitat.IsValidId()) {
+        return EMythicEntityRetirementResult::Dormant;
+    }
     if (!PersistentNPCRegistry->ReleaseUnreferencedEntityIdentity(EntityId)) return EMythicEntityRetirementResult::RejectedInvalid;
     DropDetached();
     return EMythicEntityRetirementResult::Retired;

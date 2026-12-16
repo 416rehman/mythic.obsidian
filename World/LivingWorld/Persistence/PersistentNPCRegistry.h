@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "World/Entity/MythicEntityId.h"
-#include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/LivingWorld/NPCGeneration/MythicHabitat.h"
 #include "PersistentNPCRegistry.generated.h"
 
 class AMythicCorpse;
@@ -59,6 +59,7 @@ struct MYTHIC_API FMythicPersistentEntityIdentityRecord {
     FMythicNpcOrigin Origin;
 
     uint64 AllocationSequence = 0;
+    FSetElementId Habitat;
     EMythicEntityIdentityRetention Retention = EMythicEntityIdentityRetention::None;
 
     bool IsPlaced() const {
@@ -134,7 +135,7 @@ class MYTHIC_API UMythicPersistentNPCRegistry : public UObject {
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 8;
+    static constexpr int32 SaveVersion = 9;
 
     /** Allocates and records a fresh canonical LivingWorld identity; invalid provenance fails closed. */
     FMythicEntityId AllocateEntityIdentity(
@@ -163,6 +164,11 @@ public:
     bool ContainsEntityIdentity(const FMythicEntityId &EntityId) const {
         return FindIdentityRecord(EntityId) != nullptr;
     }
+
+    const FMythicHabitatMember *FindHabitatMember(const FMythicHabitatSlot &Slot) const {
+        return Habitats.Find(Slot);
+    }
+    bool AssignHabitat(const FMythicHabitatSlot &Slot, const FMythicEntityId &Id, double Now, double Delay);
 
     /** Marks that at least one durable player dossier owns this identity, including while that player is offline. */
     bool MarkRetainedByLearnedDossier(const FMythicEntityId &EntityId);
@@ -229,6 +235,9 @@ private:
     TArray<FMythicPersistentEntityIdentityRecord> IdentityRecords;
     TMap<FMythicEntityId, int32> IdentityRecordIndex;
 
+    // Entries never move between slots. A successor replaces the value and leaves the old identity terminal.
+    TMap<FMythicHabitatSlot, FMythicHabitatMember> Habitats;
+
     int32 PermanentDeathCount = 0;
     TArray<FMythicPersistentDeathRecord> PersistentDeaths;
     TMap<FMythicEntityId, FMythicResidentRecord> Residents;
@@ -245,6 +254,7 @@ private:
     void CompletePossessions(const FMythicEntityId &Id);
     bool SerializePossessions(FArchive &Ar);
     void SerializeDetails(FArchive &Ar);
+    bool SerializeHabitats(FArchive &Ar);
     TMap<FMythicCellCoord, TArray<FMythicEntityId>> ResidentsByHome;
     int32 DeceasedResidentCount = 0;
 

@@ -8,6 +8,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
@@ -252,6 +253,45 @@ bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const F
         bEncounter ? EMythicEntityIdentityProvenance::Encounter : EMythicEntityIdentityProvenance::CreatureEcology;
     return CreateGeneratedIdentity(*Registry, Source, Out.Identity, false, SeedForPed(Request.Seed, 0))
         && CommitOrigin(Living, Out.Identity);
+}
+
+bool MythicPedFactory::PrepareSpawn(UMythicLivingWorldSubsystem& Living, const FMythicHabitatAdmission& Admission,
+    double Now, FMythicCreaturePedData& Out) {
+    auto* Registry = Living.GetPersistentNPCRegistry();
+    const auto& Slot = Admission.Slot;
+    const auto* Kind = Living.FindCreatureSpecies(Slot.Kind);
+    if (!Registry || !Living.IsSystemActive() || !Kind
+        || Slot.bAtAnchor != (Kind->Habitat == EMythicCreatureHabitat::Domestic)) return false;
+
+    FMythicPedSpawnRequest Request;
+    Request.Purpose = EMythicPedPurpose::Ecology;
+    Request.Cell = Slot.Cell;
+    Request.Species = Slot.Kind;
+    Request.PackId = Admission.PackId;
+    Request.Location = Slot.Anchor;
+    Request.LivestockRadius = Admission.RoamRadius;
+    const double Delay = Kind->RecoveryDays * GetDefault<UMythicClockSettings>()->DayLengthSeconds;
+    uint32 Seed = Admission.Seed;
+    if (const auto* Member = Registry->FindHabitatMember(Slot)) {
+        const auto* Record = Registry->FindIdentityRecord(Member->Id);
+        if (!Record || Record->Origin.Kind != Slot.Kind) return false;
+        if (!Record->IsPermaDead()) {
+            if (!Resolve(Living, Request, Out)) return false;
+            Out.Identity = ProjectNpc(*Record, Slot.Cell, Slot.Kind, {}, {});
+            Out.Identity.bHasSpawnOverride = Slot.bAtAnchor;
+            Out.Identity.SpawnOverridePos = Slot.Anchor;
+            return true;
+        }
+        if (!Member->CanReplace(Now, Delay)) return false;
+        Seed = FMythicNPCGenerator::HashStep(Record->NameSeed);
+    }
+
+    Request.Seed = static_cast<int32>(Seed);
+    if (!PrepareSpawn(Living, Request, Out)) return false;
+    if (Registry->AssignHabitat(Slot, Out.Identity.GetEntityId(), Now, Delay)) return true;
+    Living.TryRetireEntityIdentity(Out.Identity.GetEntityId());
+    Out = {};
+    return false;
 }
 
 FMythicPedSpawnResult MythicPedFactory::QueueAmbientPeds(UWorld &World, const FMythicPedSpawnRequest &Request) {

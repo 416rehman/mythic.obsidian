@@ -23,6 +23,7 @@ enum class EMythicEntityRetirementResult : uint8 {
     RejectedInvalid,
     RetainedByDurableReference,
     Tombstoned,
+    Dormant,
     Retired,
 };
 
@@ -117,6 +118,10 @@ public:
     /** Is the living world system initialized and running? */
     UFUNCTION(BlueprintCallable, Category = "Living World")
     bool IsSystemActive() const;
+
+    /** Queued work from a previous simulation must not cross a checkpoint restore. */
+    uint64 GetSimulationRun() const { return SimulationRun; }
+
     /** The replacement registry is available during restore before the simulation thread restarts. */
     bool CanBindIdentity(const UWorld *World) const { return World && SimulationWorld.Get() == World && PersistentNPCRegistry != nullptr; }
 
@@ -210,7 +215,8 @@ public:
     /** Returns true when a retirement result authorizes destruction of the entity's logical Mass embodiment. */
     static bool AuthorizesLogicalEntityDestruction(
         EMythicEntityRetirementResult Result) {
-        return Result == EMythicEntityRetirementResult::Retired
+        return Result == EMythicEntityRetirementResult::Dormant
+               || Result == EMythicEntityRetirementResult::Retired
                || Result == EMythicEntityRetirementResult::Tombstoned;
     }
 

@@ -18,6 +18,8 @@
 #include "MassEntitySubsystem.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicPopulationAdmission.h"
+#include "Mass/MythicPopulationCensusSubsystem.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "Settings/MythicReplicationSettings.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -37,7 +39,7 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "Mass/Processors/CreatureSpawnerProcessor.h"
+#include "Mass/Processors/MythicHabitatProcessor.h"
 #include "World/LivingWorld/Creatures/CreatureSpeciesTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -177,6 +179,87 @@ bool FViewerWorld::Start(FAutomationTestBase& Test, int32 Count, double Separati
         PC->SetControlRotation(FRotator::ZeroRotator);
         Viewers[Index] = PC;
     }
+    return true;
+}
+
+DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(FCheckSharedHomes, TSharedPtr<FViewerWorld>, Fixture, FAutomationTestBase*, Test);
+
+bool FCheckSharedHomes::Update() {
+    if (Fixture->Created == GFrameCounter) return false;
+    auto* World = Fixture->Game->GetWorld();
+    auto& Living = *World->GetSubsystemChecked<UMythicLivingWorldSubsystem>();
+    const auto& Census = *World->GetSubsystemChecked<UMythicPopulationCensusSubsystem>();
+    const auto& Registry = *Living.GetPersistentNPCRegistry();
+    const auto& Grid = *Living.GetTerritoryGrid();
+    const auto& Viewers = FMythicMassViewers::Read(*World);
+    const auto* First = Viewers.Find(*Fixture->Viewers[0]);
+    const auto* Second = Viewers.Find(*Fixture->Viewers[1]);
+    if (!Test->TestTrue(TEXT("Two players share one location"), First && Second && First->bTracksBody && Second->bTracksBody
+        && First->Location == Second->Location)) return true;
+
+    TArray<FMythicHabitatSlot> Expected;
+    for (int32 Y = 0; Y < Grid.GetHeight(); ++Y) {
+        for (int32 X = 0; X < Grid.GetWidth(); ++X) {
+            const FMythicCellCoord Cell(X, Y);
+            if (FVector::DistSquaredXY(Grid.CellToWorld(Cell), First->Location) > FMath::Square(First->PreparationDistance)
+                || Living.IsSettlementCell(Cell)) continue;
+            for (const auto* Kind : Living.FindWildCreatureSpecies(Grid.GetBiomeAtCell(Cell))) {
+                const auto Home = FMythicHomeDraw::ForCell(*Kind, Cell, Grid.GetBiomeWorldSeed(), 0.f);
+                if (!Home.bAvailable) continue;
+                for (int32 Member = 0; Member < Home.Size; ++Member) {
+                    Expected.Add({FVector::ZeroVector, Cell, Kind->SpeciesTag, static_cast<uint8>(Member)});
+                }
+            }
+        }
+    }
+    if (!Test->TestTrue(TEXT("This habitat spans several passes"), Expected.Num() > 1)) return true;
+
+    auto& Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const auto Run = [&](int32 Passes) {
+        auto* Processor = NewObject<UMythicHabitatProcessor>(World);
+        Processor->CallInitialize(World, Manager.AsShared());
+        for (int32 Index = 0; Index < Passes; ++Index) {
+            {
+                UE::Mass::FProcessingContext Context(Manager.AsShared(), World->GetDeltaSeconds());
+                UE::Mass::Executor::Run(*Processor, Context);
+            }
+            Manager.FlushCommands();
+        }
+    };
+    const int32 Before = Registry.GetIdentityCount();
+    const int32 Tracked = Census.GetTrackedEntityCount();
+    {
+        TGuardValue<int32> Single(GetMutableDefault<UMythicPopulationSettings>()->Ecology.HabitatWorkPerFrame, 1);
+        Run(Expected.Num() + 1);
+    }
+    Test->TestEqual(TEXT("Two viewers draw one roster"), Registry.GetIdentityCount() - Before, Expected.Num());
+    Test->TestEqual(TEXT("One live projection per occupant"), Census.GetTrackedEntityCount() - Tracked, Expected.Num());
+    TSet<FMythicEntityId> Ids;
+    uint16 Pack = 0;
+    for (const auto& Slot : Expected) {
+        const auto* Member = Registry.FindHabitatMember(Slot);
+        const auto* Live = Member ? Census.FindLivePack(Member->Id) : nullptr;
+        if (!Test->TestTrue(TEXT("Every member reached Mass once"), Live && !Ids.Contains(Member->Id))) return true;
+        Ids.Add(Member->Id);
+        if (!Slot.Member) Pack = *Live;
+        else if (!Test->TestTrue(TEXT("A group split over frames retains one pack"), Pack && Pack == *Live)) return true;
+    }
+    Run(Expected.Num() + 1);
+    Test->TestEqual(TEXT("Revisiting creates no new identities"), Registry.GetIdentityCount() - Before, Expected.Num());
+    Test->TestEqual(TEXT("Revisiting creates no extra bodies"), Census.GetTrackedEntityCount() - Tracked, Expected.Num());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSharedHomesTest, "Mythic.Population.Admission.SharedHabitat",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSharedHomesTest::RunTest(const FString&) {
+    auto Fixture = MakeShared<FViewerWorld>();
+    if (!Fixture->Start(*this, 2, 0.)) return false;
+    const auto* Grid = Fixture->Game->GetWorld()->GetSubsystemChecked<UMythicLivingWorldSubsystem>()->GetTerritoryGrid();
+    const FVector Center = Grid->CellToWorld({Grid->GetWidth() / 2, Grid->GetHeight() / 2});
+    for (const auto* Viewer : Fixture->Viewers) Viewer->GetPawn()->SetActorLocation(Center);
+    ADD_LATENT_AUTOMATION_COMMAND(FCheckSharedHomes(Fixture, this));
     return true;
 }
 
@@ -624,22 +707,22 @@ bool FMythicLivestockAnchorRulesTest::RunTest(const FString& Parameters) {
     FMythicSpawnPoint Anchor;
     Anchor.Purpose = EMythicSpawnPointPurpose::Livestock;
     TestFalse(TEXT("A wild species cannot use a livestock anchor"),
-        UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, *Wild));
+        UMythicHabitatProcessor::IsLivestockEligible(Anchor, *Wild));
     TestTrue(TEXT("An unrestricted livestock anchor accepts a domestic species"),
-        UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, Species));
+        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Species));
     Anchor.Purpose = EMythicSpawnPointPurpose::Any;
     TestFalse(TEXT("General settlement anchors cannot populate livestock"),
-        UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, Species));
+        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Species));
     Anchor.Purpose = EMythicSpawnPointPurpose::Livestock;
     Anchor.LivestockSpecies.AddTag(Domestic[1]->SpeciesTag);
     TestFalse(TEXT("A specific farm does not get an unrelated species"),
-        UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, Species));
+        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Species));
     Anchor.LivestockSpecies.AddTag(Species.SpeciesTag);
     TestTrue(TEXT("A specific farm gets its authored species"),
-        UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, Species));
+        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Species));
     Species.DomesticAnimalsPerAnchor = 0;
     TestFalse(TEXT("An authored zero herd size opts a species out of population"),
-        UMythicCreatureSpawnerProcessor::IsLivestockSpeciesEligible(Anchor, Species));
+        UMythicHabitatProcessor::IsLivestockEligible(Anchor, Species));
     return true;
 }
 #endif

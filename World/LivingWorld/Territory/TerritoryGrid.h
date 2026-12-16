@@ -185,6 +185,7 @@ public:
     int32 GetWidth() const { return Width; }
     int32 GetHeight() const { return Height; }
     float GetCellSize() const { return CellWorldSize; }
+    uint32 GetBiomeWorldSeed() const { return BiomeWorldSeed; }
 
     void GetFactionCells(FMythicFactionId Faction, int32 MaxResults, TArray<FMythicCellCoord> &OutCells) const;
 

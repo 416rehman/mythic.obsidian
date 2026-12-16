@@ -9,15 +9,10 @@
 
 class AMythicCorpse;
 class UMythicLivingWorldSubsystem;
+class UMythicTerritoryGrid;
 class UAbilitySystemComponent;
 
 class UMythicStatusEffectDefinition;
-
-struct FMythicCarrionPoint {
-    FVector Location = FVector::ZeroVector;
-    float Attractiveness = 0.0f;
-    int32 DecompStageInt = 0;
-};
 
 UCLASS()
 class MYTHIC_API UMythicCorpseHazardSubsystem : public UMythicAuthorityWorldSubsystem {
@@ -35,9 +30,7 @@ public:
 
     float GetSanitationPenaltyForSettlement(const FMythicCellCoord &SettlementCell) const;
 
-    void GetCarrionPointsNear(const FVector &Location, float Radius, TArray<FMythicCarrionPoint> &Out) const;
-
-    float GetTotalCarrionAttractivenessNear(const FVector &Location, float Radius) const;
+    void CollectCarrion(const UMythicTerritoryGrid &Grid, TMap<FMythicCellCoord, float> &Out) const;
 
     void GetCorpsesNear(const FVector &Origin, float Radius, TArray<AMythicCorpse *> &Out) const;
 

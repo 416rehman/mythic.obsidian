@@ -413,30 +413,14 @@ struct MYTHIC_API FMythicPopulationSpawnerConfig {
     int32 MaxDespawnsPerTick = 50;
 };
 
-/** Wilderness non-civilian spawn budgets, ecology cadence, pack pressure sharing, and herd threat contagion. */
+/** Population work and group responses for NPCs with a habitat. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicNpcEcologyConfig {
     GENERATED_BODY()
 
-    /** Cell radius from 1 to 20 around each player where wilderness ecology species spawn. Raise for earlier distant spawning or lower to focus near cameras. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "1.0", ClampMax = "20.0"))
-    float CreatureSpawnRadius = 4.0f;
-
-    /** Cell distance from 1 to 30 beyond any player where wilderness ecology species despawn. Keep above spawn radius to prevent boundary churn. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "1.0", ClampMax = "30.0"))
-    float CreatureDespawnDistance = 6.0f;
-
-    /** Maximum wilderness ecology spawns executed per tick from 1 to 200. Lower to guard frame time when entering fresh biomes or raise for faster repopulation. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "1", ClampMax = "200"))
-    int32 MaxCreatureSpawnsPerTick = 20;
-
-    /** Target wilderness ecology count per biome cell before density scaling from 0 to 50. Set 0 to suppress wilderness spawning or raise for denser wilds. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "0", ClampMax = "50"))
-    int32 MaxCreaturesPerBiomeCell = 6;
-
-    /** Global multiplier from 0 to 4 applied to target biome cell density. Lower to thin encounters or raise to multiply wild pack sizes uniformly. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "0.0", ClampMax = "4.0"))
-    float CreatureSpawnDensityScale = 1.0f;
+    /** Admissions and retirements per simulation frame, at least one for each. Raise to prepare new regions faster or lower to spread work over more frames. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "1"))
+    int32 HabitatWorkPerFrame = 20;
 
     /** Seconds between wilderness ecology processor runs, 0.1 to 5. Raise to cut ecology tick CPU cost or lower for faster herd and pack reactions. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ecology", meta = (ClampMin = "0.1", ClampMax = "5.0", Units = "s"))

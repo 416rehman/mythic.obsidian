@@ -12,6 +12,7 @@ class UWorld;
 struct FMythicArchetypeContext;
 struct FMassEntityManager;
 struct FMythicNpcOrigin;
+struct FMythicHabitatAdmission;
 struct FMythicResourceStock;
 enum class EMythicSettlementEconomy : uint8;
 
@@ -78,6 +79,9 @@ namespace MythicPedFactory {
 
     bool Resolve(const UMythicLivingWorldSubsystem& Living, const FMythicPedSpawnRequest& Request, FMythicCreaturePedData& Out);
     bool PrepareSpawn(UMythicLivingWorldSubsystem& Living, const FMythicPedSpawnRequest& Request, FMythicCreaturePedData& Out);
+
+    bool PrepareSpawn(UMythicLivingWorldSubsystem& Living, const FMythicHabitatAdmission& Admission, double Now,
+        FMythicCreaturePedData& Out);
 
     EMythicSettlementEconomy ResolveEconomy(EMythicSettlementEconomy Authored, const FMythicResourceStock &FactionBaseProduction);
     struct FRoleCatalog;

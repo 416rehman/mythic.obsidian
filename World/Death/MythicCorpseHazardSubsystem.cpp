@@ -239,45 +239,29 @@ float UMythicCorpseHazardSubsystem::GetSanitationPenaltyForSettlement(const FMyt
     return GetSanitationPenaltyForLocation(Grid->CellToWorld(SettlementCell));
 }
 
-void UMythicCorpseHazardSubsystem::GetCarrionPointsNear(const FVector &Location, float Radius, TArray<FMythicCarrionPoint> &Out) const {
+void UMythicCorpseHazardSubsystem::CollectCarrion(const UMythicTerritoryGrid &Grid, TMap<FMythicCellCoord, float> &Out) const {
     Out.Reset();
-    const float RadiusSq = Radius * Radius;
-    for (const TWeakObjectPtr<AMythicCorpse> &P : Corpses) {
-        const AMythicCorpse *Corpse = P.Get();
-        if (!Corpse || Corpse->AreHazardSignalsMuted()) {
-            continue;
-        }
-        const FVector CorpseLoc = Corpse->GetActorLocation();
-        if (FVector::DistSquared(CorpseLoc, Location) > RadiusSq) {
-            continue;
-        }
-        const int32 StageInt = static_cast<int32>(Corpse->GetDecompStage());
-        const float Attract = FMythicCorpseHazardRules::CarrionAttractiveness(StageInt, Config);
-        if (Attract <= 0.0f) {
-            continue;
-        }
-        FMythicCarrionPoint Point;
-        Point.Location = CorpseLoc;
-        Point.Attractiveness = Attract;
-        Point.DecompStageInt = StageInt;
-        Out.Add(Point);
-    }
-}
+    const double Radius = Grid.GetCellSize();
+    const FVector Extent(Radius, Radius, 0.);
+    for (const auto &Entry : Corpses) {
+        const auto *Corpse = Entry.Get();
+        if (!Corpse || Corpse->AreHazardSignalsMuted()) continue;
+        const float Value = FMythicCorpseHazardRules::CarrionAttractiveness(static_cast<int32>(Corpse->GetDecompStage()), Config);
+        if (Value <= 0.f) continue;
 
-float UMythicCorpseHazardSubsystem::GetTotalCarrionAttractivenessNear(const FVector &Location, float Radius) const {
-    const float RadiusSq = Radius * Radius;
-    float Total = 0.0f;
-    for (const TWeakObjectPtr<AMythicCorpse> &P : Corpses) {
-        const AMythicCorpse *Corpse = P.Get();
-        if (!Corpse || Corpse->AreHazardSignalsMuted()) {
-            continue;
+        // Territory records have no elevation. Distance to sea level must not hide a kill on a slope.
+        const FVector At = Corpse->GetActorLocation();
+        const auto First = Grid.WorldToCell(At - Extent);
+        const auto Last = Grid.WorldToCell(At + Extent);
+        for (int32 Y = First.Y; Y <= Last.Y; ++Y) {
+            for (int32 X = First.X; X <= Last.X; ++X) {
+                const FMythicCellCoord Cell(X, Y);
+                if (FVector::DistSquaredXY(At, Grid.CellToWorld(Cell)) <= FMath::Square(Radius)) {
+                    Out.FindOrAdd(Cell) += Value;
+                }
+            }
         }
-        if (FVector::DistSquared(Corpse->GetActorLocation(), Location) > RadiusSq) {
-            continue;
-        }
-        Total += FMythicCorpseHazardRules::CarrionAttractiveness(static_cast<int32>(Corpse->GetDecompStage()), Config);
     }
-    return Total;
 }
 
 void UMythicCorpseHazardSubsystem::GetCorpsesNear(const FVector &Origin, float Radius, TArray<AMythicCorpse *> &Out) const {

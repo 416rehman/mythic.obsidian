@@ -9,6 +9,7 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 namespace MythicPersistentIdentityRegistryTests {
@@ -21,6 +22,69 @@ void WriteEntityId(FArchive &Ar, const FMythicEntityId &EntityId) {
     Ar << Guid.C;
     Ar << Guid.D;
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicHabitatHistoryTest, "Mythic.LivingWorld.Identity.HabitatLoss",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicHabitatHistoryTest::RunTest(const FString &) {
+    const auto Catalog = MythicPedFactory::LoadKinds(MythicPedFactory::EAudit::References);
+    if (!TestFalse(TEXT("The catalog supplies settlement stock"), Catalog.Domestic.IsEmpty())) return false;
+    FMythicHabitatSlot Slot;
+    Slot.Cell = {4, 6};
+    Slot.Kind = Catalog.Domestic[0]->SpeciesTag;
+    Slot.bAtAnchor = true;
+    Slot.Anchor = FVector(125., 1000., 50.);
+    auto *Registry = NewObject<UMythicPersistentNPCRegistry>();
+    const auto Create = [&]() {
+        const auto Id = Registry->AllocateEntityIdentity(137u, EMythicEntityIdentityProvenance::CreatureEcology);
+        FMythicNpcOrigin Origin;
+        Origin.Kind = Slot.Kind;
+        Origin.CombatLevel = 1;
+        TestTrue(TEXT("Bound a generated identity"), Registry->SetOrigin(Id, Origin));
+        return Id;
+    };
+    const auto First = Create();
+    const auto Next = Create();
+    const auto Other = Create();
+    TestTrue(TEXT("First occupant claims home"), Registry->AssignHabitat(Slot, First, 0., 15.));
+    TestFalse(TEXT("A second viewer cannot replace a live occupant"), Registry->AssignHabitat(Slot, Next, 90., 15.));
+    auto Neighbour = Slot;
+    Neighbour.Anchor.X += 1.;
+    TestFalse(TEXT("One member cannot occupy two homes"), Registry->AssignHabitat(Neighbour, First, 0., 15.));
+    TestTrue(TEXT("Nearby anchors remain independent"), Registry->AssignHabitat(Neighbour, Other, 0., 15.));
+    TestTrue(TEXT("A roaming member dies away from home"), Registry->RegisterDeath(First, {}, {}, {11, 14}, 90.));
+    TestFalse(TEXT("Repeating a death cannot restart recovery"), Registry->RegisterDeath(First, {}, {}, {11, 14}, 100.));
+
+    TArray<uint8> Direct;
+    FMemoryWriter Writer(Direct);
+    Registry->Serialize(Writer);
+    UMythicPersistentNPCRegistry::FCheckpoint Snapshot;
+    if (!TestTrue(TEXT("Both save paths accept the roster"), !Writer.IsError() && Registry->CaptureCheckpoint(Snapshot))) return false;
+    TestTrue(TEXT("The neighbour dies while the save is in flight"), Registry->RegisterDeath(Other, {}, {}, Slot.Cell, 101.));
+
+    TArray<uint8> Bytes;
+    FMemoryWriter Packed(Bytes);
+    UMythicPersistentNPCRegistry::SerializeCheckpoint(Packed, Snapshot);
+    if (!TestTrue(TEXT("The checkpoint holds the roster at capture"), !Packed.IsError() && Bytes == Direct)) return false;
+
+    auto *Restored = NewObject<UMythicPersistentNPCRegistry>();
+    FMemoryReader Reader(Bytes);
+    Restored->Serialize(Reader);
+    if (!TestTrue(TEXT("Homes load"), !Reader.IsError() && Reader.AtEnd())) return false;
+    Registry->InstallCheckpoint(*Restored);
+    const auto *Member = Registry->FindHabitatMember(Slot);
+    if (!TestTrue(TEXT("Loss follows the original home across restore"), Member && Member->Id == First && Member->LostAt == 90.)) return false;
+    TestFalse(TEXT("Loss is still felt just before the deadline"), Registry->AssignHabitat(Slot, Next, 104.99, 15.));
+    TestTrue(TEXT("A new identity can settle at the deadline"), Registry->AssignHabitat(Slot, Next, 105., 15.));
+    TestTrue(TEXT("The original identity stays dead"), Registry->IsPermaDead(First));
+    TestTrue(TEXT("The successor can die independently"), Registry->RegisterDeath(Next, {}, {}, Slot.Cell, 111.));
+    const auto *Successor = Registry->FindHabitatMember(Slot);
+    TestTrue(TEXT("The new loss belongs to the successor"), Successor && Successor->Id == Next && Successor->LostAt == 111.);
+    const auto *Survivor = Registry->FindHabitatMember(Neighbour);
+    return TestTrue(TEXT("The later death did not leak into the save"), Survivor && Survivor->Id == Other
+        && Survivor->LostAt < 0. && !Registry->IsPermaDead(Other));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

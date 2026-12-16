@@ -26,53 +26,6 @@ void DecrementNpcCell(TMap<FMythicCellCoord, int32> &Counts, FMythicCellCoord Ce
         }
     }
 }
-
-void DecrementWildCell(TMap<FMythicCellCoord, FMythicWildCellPopulation> &Populations, FMythicCellCoord Cell, uint8 SpeciesId) {
-    if (FMythicWildCellPopulation *Pop = Populations.Find(Cell)) {
-        Pop->Remove(SpeciesId);
-        if (Pop->Count <= 0) {
-            Populations.Remove(Cell);
-        }
-    }
-}
-
-void DecrementDomesticCount(TMap<FVector, TMap<uint8, FMythicLivestockCount>> &Counts, const FVector &Anchor, uint8 SpeciesId) {
-    if (TMap<uint8, FMythicLivestockCount> *BySpecies = Counts.Find(Anchor)) {
-        if (FMythicLivestockCount *Stock = BySpecies->Find(SpeciesId)) {
-            if (--Stock->Count <= 0) {
-                BySpecies->Remove(SpeciesId);
-            }
-        }
-        if (BySpecies->IsEmpty()) {
-            Counts.Remove(Anchor);
-        }
-    }
-}
-}
-
-void FMythicWildCellPopulation::Add(uint8 SpeciesId) {
-    ++Count;
-    if (FMythicWildSpeciesCount *Entry = Species.FindByPredicate([SpeciesId](const FMythicWildSpeciesCount &Value) {
-            return Value.SpeciesId == SpeciesId;
-        })) {
-        ++Entry->Count;
-    } else {
-        Species.Add({SpeciesId, 1});
-    }
-}
-
-void FMythicWildCellPopulation::Remove(uint8 SpeciesId) {
-    if (Count > 0) {
-        --Count;
-    }
-    for (int32 Index = 0; Index < Species.Num(); ++Index) {
-        if (Species[Index].SpeciesId == SpeciesId) {
-            if (--Species[Index].Count <= 0) {
-                Species.RemoveAtSwap(Index);
-            }
-            break;
-        }
-    }
 }
 
 void UMythicPopulationCensusSubsystem::OnWorldEndPlay(UWorld &InWorld) {
@@ -89,9 +42,7 @@ void UMythicPopulationCensusSubsystem::ResetAll() {
     SpatialGrid.Reset();
     Tracked.Reset();
     PatrolAndGroupNpcCellCounts.Reset();
-    WildCreatureCellPopulations.Reset();
-    DomesticLivestockCounts.Reset();
-    DomesticCreatureEntities.Reset();
+    LivePacks.Reset();
     QueryScratch.Reset();
 }
 
@@ -131,15 +82,9 @@ void UMythicPopulationCensusSubsystem::SyncEntity(const FMassEntityManager &Enti
     Next.Cell = Identity->Cell;
     Next.bInSpatialGrid = true;
     Next.bCountedNpc = bHasSignificance && bHasNPCTag && !bHasEncounterTag;
-    if (!bHasDebugTag && bHasCreatureTag && Creature && !Creature->bPlayerOwned) {
-        Next.SpeciesId = Creature->SpeciesId;
+    if (!bHasDebugTag && !bHasEncounterTag && bHasCreatureTag && Creature && !Creature->bPlayerOwned) {
+        Next.Member = Identity->GetEntityId();
         Next.PackId = Creature->PackId;
-        if (Creature->IsDomestic()) {
-            Next.bDomesticCreature = true;
-            Next.AnchorPos = Identity->SpawnOverridePos;
-        } else {
-            Next.bWildCreature = true;
-        }
     }
 
     FTrackedEntity *Existing = Tracked.Find(Entity);
@@ -147,11 +92,7 @@ void UMythicPopulationCensusSubsystem::SyncEntity(const FMassEntityManager &Enti
     if (Existing && Previous.bInSpatialGrid == Next.bInSpatialGrid
         && Previous.Cell == Next.Cell
         && Previous.bCountedNpc == Next.bCountedNpc
-        && Previous.bWildCreature == Next.bWildCreature
-        && Previous.bDomesticCreature == Next.bDomesticCreature
-        && Previous.SpeciesId == Next.SpeciesId
-        && Previous.PackId == Next.PackId
-        && Previous.AnchorPos == Next.AnchorPos) {
+        && Previous.Member == Next.Member && Previous.PackId == Next.PackId) {
         return;
     }
 
@@ -168,7 +109,7 @@ void UMythicPopulationCensusSubsystem::RemoveEntity(FMassEntityHandle Entity) {
     ApplyTransition(Entity, Previous, Empty);
 }
 
-void UMythicPopulationCensusSubsystem::ApplyTransition(FMassEntityHandle Entity, const FTrackedEntity &Previous, FTrackedEntity &Next) {
+void UMythicPopulationCensusSubsystem::ApplyTransition(FMassEntityHandle Entity, const FTrackedEntity &Previous, const FTrackedEntity &Next) {
     if (Previous.bInSpatialGrid != Next.bInSpatialGrid || (Previous.bInSpatialGrid && Previous.Cell != Next.Cell)) {
         if (Previous.bInSpatialGrid) {
             SpatialGrid.Remove(Entity, FSpatialGrid::FCellLocation(Previous.Cell.X, Previous.Cell.Y, 0));
@@ -187,46 +128,9 @@ void UMythicPopulationCensusSubsystem::ApplyTransition(FMassEntityHandle Entity,
         }
     }
 
-    // A walk changes the spatial bucket. Only retirement frees a place in the habitat that supplied this NPC.
-    if (Next.bWildCreature) Next.Habitat = Previous.bWildCreature ? Previous.Habitat : Next.Cell;
-    if (Previous.bWildCreature != Next.bWildCreature || (Previous.bWildCreature && Previous.SpeciesId != Next.SpeciesId)) {
-        if (Previous.bWildCreature) {
-            DecrementWildCell(WildCreatureCellPopulations, Previous.Habitat, Previous.SpeciesId);
-        }
-        if (Next.bWildCreature) {
-            WildCreatureCellPopulations.FindOrAdd(Next.Habitat).Add(Next.SpeciesId);
-        }
-    }
-
-    if (Previous.bDomesticCreature && Next.bDomesticCreature) {
-        Next.DomesticSlot = Previous.DomesticSlot;
-        if (Previous.AnchorPos != Next.AnchorPos || Previous.SpeciesId != Next.SpeciesId || Previous.PackId != Next.PackId) {
-            DecrementDomesticCount(DomesticLivestockCounts, Previous.AnchorPos, Previous.SpeciesId);
-            FMythicLivestockCount &Stock = DomesticLivestockCounts.FindOrAdd(Next.AnchorPos).FindOrAdd(Next.SpeciesId);
-            ++Stock.Count;
-            if (Next.PackId != 0) {
-                Stock.PackId = Next.PackId;
-            }
-        }
-    } else if (Previous.bDomesticCreature) {
-        DecrementDomesticCount(DomesticLivestockCounts, Previous.AnchorPos, Previous.SpeciesId);
-        const int32 Slot = Previous.DomesticSlot;
-        if (DomesticCreatureEntities.IsValidIndex(Slot)) {
-            DomesticCreatureEntities.RemoveAtSwap(Slot, 1, EAllowShrinking::No);
-            if (DomesticCreatureEntities.IsValidIndex(Slot)) {
-                if (FTrackedEntity *Moved = Tracked.Find(DomesticCreatureEntities[Slot])) {
-                    Moved->DomesticSlot = Slot;
-                }
-            }
-        }
-        Next.DomesticSlot = INDEX_NONE;
-    } else if (Next.bDomesticCreature) {
-        FMythicLivestockCount &Stock = DomesticLivestockCounts.FindOrAdd(Next.AnchorPos).FindOrAdd(Next.SpeciesId);
-        ++Stock.Count;
-        if (Next.PackId != 0) {
-            Stock.PackId = Next.PackId;
-        }
-        Next.DomesticSlot = DomesticCreatureEntities.Add(Entity);
+    if (Previous.Member != Next.Member || Previous.PackId != Next.PackId) {
+        if (Previous.Member.IsValid()) LivePacks.Remove(Previous.Member);
+        if (Next.Member.IsValid()) LivePacks.Add(Next.Member, Next.PackId);
     }
 }
 
@@ -253,21 +157,6 @@ void UMythicPopulationCensusSubsystem::NotifyEntityMoved(FMassEntityHandle Entit
 
 int32 UMythicPopulationCensusSubsystem::GetNpcCountAtCell(FMythicCellCoord Cell) const {
     return PatrolAndGroupNpcCellCounts.FindRef(Cell);
-}
-
-const FMythicWildCellPopulation *UMythicPopulationCensusSubsystem::FindWildCellPopulation(FMythicCellCoord Cell) const {
-    return WildCreatureCellPopulations.Find(Cell);
-}
-
-const TMap<uint8, FMythicLivestockCount> *UMythicPopulationCensusSubsystem::FindLivestockAnchorCounts(const FVector &Anchor) const {
-    return DomesticLivestockCounts.Find(Anchor);
-}
-
-const FMythicLivestockCount *UMythicPopulationCensusSubsystem::FindLivestockCount(const FVector &Anchor, uint8 SpeciesId) const {
-    if (const TMap<uint8, FMythicLivestockCount> *BySpecies = DomesticLivestockCounts.Find(Anchor)) {
-        return BySpecies->Find(SpeciesId);
-    }
-    return nullptr;
 }
 
 void UMythicPopulationCensusSubsystem::QueryCellRange(FMythicCellCoord Center, int32 RadiusCells,

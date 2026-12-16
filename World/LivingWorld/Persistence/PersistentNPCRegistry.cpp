@@ -256,12 +256,34 @@ bool UMythicPersistentNPCRegistry::IsRetainedByLearnedDossier(
                               EMythicEntityIdentityRetention::LearnedDossier);
 }
 
+bool UMythicPersistentNPCRegistry::AssignHabitat(const FMythicHabitatSlot &Slot, const FMythicEntityId &Id,
+                                                 double Now, double Delay) {
+    check(IsInGameThread());
+    const int32 *Index = IdentityRecordIndex.Find(Id);
+    if (!Index || !FMath::IsFinite(Now) || Now < 0. || !FMath::IsFinite(Delay) || Delay <= 0.
+        || Slot.Cell.X < 0 || Slot.Cell.Y < 0 || Slot.Anchor.ContainsNaN()
+        || (!Slot.bAtAnchor && !Slot.Anchor.IsZero())) return false;
+    auto &Record = IdentityRecords[*Index];
+    if (Record.Provenance != EMythicEntityIdentityProvenance::CreatureEcology || !Record.Origin.IsSet()
+        || Record.Origin.Kind != Slot.Kind || Record.Habitat.IsValidId() || Record.IsPermaDead()) return false;
+
+    if (auto *Previous = Habitats.Find(Slot)) {
+        if (!Previous->CanReplace(Now, Delay)) return false;
+        IdentityRecords[IdentityRecordIndex.FindChecked(Previous->Id)].Habitat = {};
+        *Previous = {Id};
+    } else {
+        Habitats.Add(Slot, FMythicHabitatMember{Id});
+    }
+    Record.Habitat = Habitats.FindId(Slot);
+    return true;
+}
+
 bool UMythicPersistentNPCRegistry::ReleaseUnreferencedEntityIdentity(
     const FMythicEntityId &EntityId) {
     check(IsInGameThread());
     const int32 *FoundIndex = IdentityRecordIndex.Find(EntityId);
     if (!FoundIndex || IdentityRecords[*FoundIndex].Retention != EMythicEntityIdentityRetention::None
-        || Residents.Contains(EntityId)) {
+        || IdentityRecords[*FoundIndex].Habitat.IsValidId() || Residents.Contains(EntityId)) {
         return false;
     }
 
@@ -309,6 +331,7 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
         return false;
     }
 
+    if (Identity.Habitat.IsValidId()) Habitats.Get(Identity.Habitat).Value.LostAt = DeathTime;
     Identity.Retention |= EMythicEntityIdentityRetention::PermanentDeath;
     ++PermanentDeathCount;
     if (const auto *Resident = Residents.Find(EntityId)) {
@@ -340,6 +363,7 @@ void UMythicPersistentNPCRegistry::ResetSerializedState() {
     PendingPossessions.Reset();
     PossessionOrder.Reset();
     NextPossession = 0;
+    Habitats.Reset();
     IdentityRecords.Reset();
     IdentityRecordIndex.Reset();
     PermanentDeathCount = 0;
@@ -421,6 +445,7 @@ bool UMythicPersistentNPCRegistry::SerializePossessions(FArchive &Ar) {
 void UMythicPersistentNPCRegistry::InstallCheckpoint(UMythicPersistentNPCRegistry &Pending) {
     check(CanReplaceCheckpoint());
     TemporaryNpcInventories.Reset();
+    Habitats = MoveTemp(Pending.Habitats);
     IdentityRecords = MoveTemp(Pending.IdentityRecords);
     IdentityRecordIndex = MoveTemp(Pending.IdentityRecordIndex);
     PermanentDeathCount = Pending.PermanentDeathCount;
@@ -463,6 +488,7 @@ void SerializeIdentityTable(FArchive &Ar, uint32 &NextNameSeedSerial, uint64 &Ne
             Ar.SetError();
             return;
         }
+        IdentityRecords.Reset(IdentityCount);
         IdentityRecords.SetNum(IdentityCount);
     }
     for (FMythicPersistentEntityIdentityRecord &Record : IdentityRecords) {
@@ -551,6 +577,44 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
     SerializeDetails(Ar);
 }
 
+bool UMythicPersistentNPCRegistry::SerializeHabitats(FArchive &Ar) {
+    int32 Count = Habitats.Num();
+    Ar << Count;
+    if (Ar.IsError() || Count < 0 || Count > IdentityRecords.Num()) return false;
+
+    const auto Transfer = [&Ar](FMythicHabitatSlot &Slot, int32 &Index, double &LostAt) {
+        Ar << Index << Slot.Cell.X << Slot.Cell.Y << Slot.Member << Slot.bAtAnchor;
+        if (Slot.bAtAnchor) Ar << Slot.Anchor;
+        Ar << LostAt;
+    };
+    if (Ar.IsSaving()) {
+        for (auto &[Slot, Member] : Habitats) {
+            int32 Index = IdentityRecordIndex.FindChecked(Member.Id);
+            Transfer(Slot, Index, Member.LostAt);
+        }
+        return !Ar.IsError();
+    }
+
+    Habitats.Reset();
+    for (int32 Row = 0; Row < Count; ++Row) {
+        FMythicHabitatSlot Slot;
+        FMythicHabitatMember Member;
+        int32 Index = INDEX_NONE;
+        Transfer(Slot, Index, Member.LostAt);
+        if (Ar.IsError() || !IdentityRecords.IsValidIndex(Index) || Slot.Cell.X < 0 || Slot.Cell.Y < 0
+            || Slot.Anchor.ContainsNaN() || !FMath::IsFinite(Member.LostAt)) return false;
+        auto &Record = IdentityRecords[Index];
+        if (Record.Provenance != EMythicEntityIdentityProvenance::CreatureEcology || !Record.Origin.IsSet()
+            || Record.Habitat.IsValidId() || (Record.IsPermaDead() ? Member.LostAt < 0. : Member.LostAt != -1.)) return false;
+        Slot.Kind = Record.Origin.Kind;
+        if (Habitats.Contains(Slot)) return false;
+        Member.Id = Record.EntityId;
+        Habitats.Add(Slot, Member);
+        Record.Habitat = Habitats.FindId(Slot);
+    }
+    return true;
+}
+
 void UMythicPersistentNPCRegistry::SerializeDetails(FArchive &Ar) {
     const int32 IdentityCount = IdentityRecords.Num();
     int32 DetailCount = PersistentDeaths.Num();
@@ -595,7 +659,7 @@ void UMythicPersistentNPCRegistry::SerializeDetails(FArchive &Ar) {
         }
     }
 
-    if (!SerializePossessions(Ar)) {
+    if (!SerializeHabitats(Ar) || !SerializePossessions(Ar)) {
         if (Ar.IsLoading()) ResetSerializedState();
         Ar.SetError();
         return;

@@ -205,9 +205,9 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName TravelerRouteCadenceId;
 
-    /** Cadence row gating the Mass creature spawner processor in world seconds. Lower for faster wildlife spawns or raise to reduce spawn passes. */
+    /** World clock cadence for habitat scans. Shorter intervals find new homes sooner. Longer intervals spread out population work. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
-    FName CreatureSpawnerCadenceId;
+    FName HabitatCadenceId;
 
     /** Cadence row gating the Mass group spawner processor in world seconds. Lower for quicker group spawns or raise to reduce spawn evaluations. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
