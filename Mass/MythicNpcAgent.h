@@ -85,6 +85,7 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     bool bEngaged = false;
     bool bEscaping = false;
     bool bHold = false;
+    double SpeedValidUntil = MAX_dbl;
     double RetryAt = 0.;
     uint32 Request = 0;
     uint32 Walk = 0;
@@ -98,10 +99,12 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     float BlockedTime = 0.f;
     float ProgressAt = 0.f;
 
-    float TopSpeed() const { return FMath::Max(Speed, RunSpeed) * SpeedMultiplier; }
+    float GaitSpeed() const { return FMath::Max(Speed, RunSpeed); }
+    float TopSpeed() const { return GaitSpeed() * SpeedMultiplier; }
     float GaitScale() const { return StrideScale * SpeedMultiplier; }
 
     bool WantsRoute(const FMythicNpcAnimationFragment& Animation) const {
+        if (TopSpeed() <= 0.f) return false;
         return bEngaged ? !bHold : bEscaping || bTravel || (RoamRadius > 0.f && Animation.Activity != EMythicSchedulePhase::Rest);
     }
 

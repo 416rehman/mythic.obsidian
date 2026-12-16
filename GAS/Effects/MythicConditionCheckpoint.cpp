@@ -41,7 +41,7 @@ bool SerializeStatusGroup(FArchive &Ar, FMythicStatusSpill &Group) {
 bool SerializeCondition(FArchive &Ar, FMythicCondition &Row) {
     if (!SerializeConditionId(Ar, Row.Subject) || !Row.Subject.IsValid()) return false;
     auto Gauge = [&Ar](FMythicRateAttribute &Rate) { Ar << Rate.Value << Rate.PerSecond; };
-    Ar << Row.WrittenAt << Row.MaxHealth << Row.MaxShield << Row.MaxStamina << Row.Strain << Row.StrikesTaken;
+    Ar << Row.WrittenAt << Row.MaxHealth << Row.MaxShield << Row.MaxStamina << Row.Strain << Row.StrikesTaken << Row.MovementMultiplier;
     Gauge(Row.Health);
     Gauge(Row.Shield);
     Gauge(Row.Stamina);
@@ -136,6 +136,7 @@ bool FMythicConditionCheckpoint::Valid(const FMythicCondition &Row, const UMythi
         return FMath::IsFinite(Rate.Value) && Rate.Value >= 0.f && FMath::IsFinite(Rate.PerSecond);
     };
     if (!Row.Subject.IsValid() || Row.StrikesTaken < 0 || !FMath::IsWithinInclusive(Row.WrittenAt, 0., Epoch)
+        || !FMath::IsFinite(Row.MovementMultiplier) || Row.MovementMultiplier < 0.f
         || !ValidRate(Row.Health) || !ValidRate(Row.Shield) || !ValidRate(Row.Stamina)
         || !ValidRate(Row.Needs.Nourishment) || !ValidRate(Row.Needs.Hydration)
         || !FMath::IsFinite(Row.MaxHealth) || Row.MaxHealth < Row.Health.Value

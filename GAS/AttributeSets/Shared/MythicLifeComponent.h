@@ -298,6 +298,8 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|CrowdControl", meta = (ClampMin = "1.0"))
     float HasteMultiplier = 1.5f;
 
+    float MovementScale(float Multiplier, float Slow, bool bHasted, bool bSprinting) const;
+
     // ---- Combat state ----
     // SERVER: put the owner in combat and keep them there for CombatTagDuration, refreshing on every fresh hit.
     //
@@ -381,18 +383,6 @@ protected:
     void HandleMovementAttributeChanged(const FOnAttributeChangeData &ChangeData);
 
     void ReevaluateCrowdControl();
-
-    float ComputeEncumbranceSpeedScale() const;
-
-    TConstArrayView<class UMythicInventoryComponent *> GetOwnerInventoryComponents() const;
-
-    UFUNCTION()
-    void HandleInventoryChanged(int32 Slot);
-
-    TArray<TWeakObjectPtr<class UMythicInventoryComponent>> EncumbranceBoundInventories;
-
-    void BindEncumbranceInventoryDelegates();
-    void UnbindEncumbranceInventoryDelegates();
 
     void HandleDamageDelivered(const struct FGameplayEventData *Payload);
 

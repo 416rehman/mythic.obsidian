@@ -151,6 +151,7 @@ public:
 
     int32 GetBodyStatusSpillCount() const { return BodyStatusSpills.Num(); }
     int32 GetConditionDeadlineCount() const { return ConditionDeadlines.Num(); }
+    void RefreshAgentMovement(FMassEntityHandle Entity, const FMythicConditionFragment &Row, double Now);
     FMythicEncounterVitals ReadBodyVitals(FMassEntityHandle Entity, const FMythicConditionFragment &Row, double Now) const;
     bool ReadBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Expected, FMythicCondition &Out) const;
     bool ActivateEmbodiedActor(FMassEntityHandle Entity, AMythicNPCCharacter *Actor);

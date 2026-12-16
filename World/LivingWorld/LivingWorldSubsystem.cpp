@@ -983,6 +983,7 @@ void UMythicLivingWorldSubsystem::StoreBodyCondition(FMassEntityHandle Entity, F
     if (!Saved.Statuses.IsEmpty() || !Saved.Recovery.Changes.IsEmpty()) {
         Row.StatusSpill = BodyStatusSpills.Add(FBodyStatusSpill{Entity, MoveTemp(Saved.Statuses), MoveTemp(Saved.Recovery)});
     }
+    RefreshAgentMovement(Entity, Row, UMythicClockSubsystem::Now(*GetWorld()));
 }
 
 void UMythicLivingWorldSubsystem::AttachBodyCondition(FMassEntityHandle Entity, const FMythicEntityId &Id, FMythicConditionFragment &Row) {
@@ -1128,6 +1129,15 @@ void UMythicLivingWorldSubsystem::ResolveConditionDeadline(FMythicEntityId Id, u
         bKeepLink = true;
         Retry();
     }
+}
+
+void UMythicLivingWorldSubsystem::RefreshAgentMovement(FMassEntityHandle Entity, const FMythicConditionFragment &Row, double Now) {
+    if (!Row.Values.IsSet()) return;
+    const auto *Spill = BodyStatusSpills.IsValidIndex(Row.StatusSpill) ? &BodyStatusSpills[Row.StatusSpill] : nullptr;
+    if (Row.StatusSpill != INDEX_NONE && (!Spill || Spill->Entity != Entity)) return;
+    const auto Groups = Spill ? MakeConstArrayView(Spill->Groups) : TConstArrayView<FMythicStatusSpill>{};
+    const auto Motion = Row.Values.ProjectMovement(Groups, Now);
+    FMythicLifeRules::ApplyMovementScale(GetWorld(), Entity, Row.Values.Subject, Motion.Scale, Motion.NextChange);
 }
 
 bool UMythicLivingWorldSubsystem::FreeBodyStatusSpill(FMassEntityHandle Entity, int32 Slot) {

@@ -14,7 +14,9 @@
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "GAS/MythicAbilitySystemComponent.h"
+#include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/MythicTags_GAS.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -87,6 +89,36 @@ void UMythicVitalBoundary::Execute_Implementation(const FGameplayEffectCustomExe
     Emit(UMythicAttributeSet_Survival::GetHydrationAttribute());
 }
 
+FMythicMovementProjection FMythicConditionValues::ProjectMovement(TConstArrayView<FMythicStatusSpill> Groups, double Now) const {
+    if (!Life.IsAlive()) return {0.f};
+    if (Groups.IsEmpty()) return {MovementMultiplier};
+
+    const auto &Combat = *GetDefault<UMythicCombatSettings>();
+    FMythicControlMagnitudes Slow{false, Combat.MaxControlReduction, Combat.MinControlMultiplier};
+    double StoppedUntil = Now;
+    double HastedUntil = Now;
+    double NextSlow = MAX_dbl;
+    for (const auto &Group : Groups) {
+        const double End = WrittenAt + Group.Remaining;
+        if (End <= Now || Group.bInhibited) continue;
+        const auto Tag = Group.GrantedState;
+        if (Tag.MatchesTag(GAS_DEBUFF_STUNNED) || Tag.MatchesTag(GAS_DEBUFF_FROZEN)) {
+            StoppedUntil = FMath::Max(StoppedUntil, End);
+        } else if (Tag.MatchesTag(GAS_DEBUFF_SLOWED)) {
+            Slow.Add(Group.Control.Get(-1.f));
+            NextSlow = FMath::Min(NextSlow, End);
+        } else if (Tag.MatchesTag(GAS_BUFF_HASTE)) {
+            HastedUntil = FMath::Max(HastedUntil, End);
+        }
+    }
+    // Nothing else can change the speed before the last immobilizing grant ends.
+    if (StoppedUntil > Now) return {0.f, StoppedUntil};
+    const auto &Defaults = GetDefault<AMythicNpcHusk>()->Health();
+    const bool bHasted = HastedUntil > Now;
+    const float Scale = Defaults.MovementScale(MovementMultiplier, Slow.Resolve(1.f - Defaults.SlowMultiplier), bHasted, false);
+    return {Scale, bHasted ? FMath::Min(NextSlow, HastedUntil) : NextSlow};
+}
+
 bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFailure) {
     if (OutFailure) *OutFailure = NAME_None;
     const auto Reject = [OutFailure](const TCHAR *Reason) {
@@ -138,6 +170,7 @@ bool FMythicCondition::Capture(UMythicAbilitySystemComponent &ASC, FName *OutFai
     Shield = {FMath::Max(0.f, Defense->GetShield() - ASC.GetTotalOwnedShield()), FMath::Max(0.f, Defense->GetShieldRegenRate())};
     MaxStamina = FMath::Max(0.f, Utility->GetMaxStamina());
     Stamina = {Utility->GetCurrentStamina(), FMath::Max(0.f, Utility->GetStaminaRegenRate())};
+    MovementMultiplier = FMath::Max(0.f, Utility->GetMovementSpeedMultiplier());
     Strain = LifeSet->ReadEncounterStrain(WrittenAt);
     EffectivePressure = static_cast<float>(ASC.GetCachedEffectivePressure(ASC.GetWorld(), ASC.GetAvatarActor()));
     const auto Attributes = UMythicAttributeSet_Defense::GetBuildupAttributes();

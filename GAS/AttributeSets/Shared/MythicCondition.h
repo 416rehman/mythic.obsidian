@@ -79,6 +79,11 @@ struct FMythicStatusSpill {
     bool bInhibited = false;
 };
 
+struct FMythicMovementProjection {
+    float Scale;
+    double NextChange = MAX_dbl;
+};
+
 /** Values on the authority at a single Clock instant. Only the bodiless Mass row owns this state. */
 struct MYTHIC_API FMythicConditionValues {
     enum class EBuildup : uint8 { Burn, Bleed, Poison, Slow, Freeze, Stun, Weaken, Terrify, Stagger, Count };
@@ -94,10 +99,12 @@ struct MYTHIC_API FMythicConditionValues {
     FMythicMetabolism Needs;
     float Strain = 0.f;
     float EffectivePressure = 0.f;
+    float MovementMultiplier = 1.f;
     float Buildups[static_cast<uint8>(EBuildup::Count)] = {};
     FMythicEntityLifeState Life;
 
     bool IsSet() const { return Health.Value > 0.f; }
+    FMythicMovementProjection ProjectMovement(TConstArrayView<FMythicStatusSpill> Groups, double Now) const;
 };
 
 /** Transient GAS input or output. The Mass row holds only fixed-width values and its spill slot. */

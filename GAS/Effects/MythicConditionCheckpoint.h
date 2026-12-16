@@ -6,7 +6,7 @@ class UMythicStatusRegistry;
 
 /** The authority copies a live body or its Mass row. No presentation, timer or pool key enters the archive. */
 struct FMythicConditionCheckpoint {
-    static constexpr int32 SaveVersion = 7;
+    static constexpr int32 SaveVersion = 8;
     // The worker traverses contiguous native rows. Only the authority needs the lookup for a late Mass binding.
     TArray<FMythicCondition> Rows;
     TMap<FMythicEntityId, int32> BySubject;

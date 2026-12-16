@@ -105,6 +105,7 @@ void UMythicNpcPathProcessor::ConfigureQueries(const TSharedRef<FMassEntityManag
     Agents.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMythicSaddleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMythicDomesticFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+    Agents.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicNpcAnimationFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
@@ -308,6 +309,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
         auto Records = Chunk.GetMutableFragmentView<FMythicIdentityFragment>();
         auto Significance = Chunk.GetMutableFragmentView<FMythicSignificanceFragment>();
         auto Homes = Chunk.GetMutableFragmentView<FMythicDomesticFragment>();
+        const auto Conditions = Chunk.GetFragmentView<FMythicConditionFragment>();
         auto Movement = Chunk.GetMutableFragmentView<FMythicNpcAgentFragment>();
         auto Animation = Chunk.GetMutableFragmentView<FMythicNpcAnimationFragment>();
         auto Transforms = Chunk.GetMutableFragmentView<FTransformFragment>();
@@ -321,6 +323,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
         for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
             const auto Entity = Chunk.GetEntity(i);
             auto& Agent = Movement[i];
+            if (Agent.SpeedValidUntil <= Now) Living->RefreshAgentMovement(Entity, Conditions[i], Now);
             auto& Record = Records[i];
             auto& Key = Animation[i];
             auto& Target = Targets[i];

@@ -52,7 +52,11 @@ const UMythicNpcKindDefinition* UMythicDomesticPopulation::AvailableMount(FMassE
     const auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Entity);
     const auto Owner = Manager.GetFragmentDataChecked<FMythicDomesticFragment>(Entity).Owner;
     if (Owner.IsValid() ? Owner != Keeper : bCalling || Mounts.Contains(Keeper)) return nullptr;
-    if (!Agent || Agent->TopSpeed() <= 0.f) return nullptr;
+    if (!Agent || Agent->GaitSpeed() <= 0.f) return nullptr;
+    if (Agent->TopSpeed() <= 0.f) {
+        const auto& Life = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Entity).Values.Life;
+        if (!bCalling || !Life.IsAlive()) return nullptr;
+    }
     if (Agent->bEngaged) {
         if (Failure) *Failure = NSLOCTEXT("Mount", "AnimalFighting", "Your mount is fighting. Try again when it's safe.");
         return nullptr;

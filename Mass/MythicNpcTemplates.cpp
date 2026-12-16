@@ -288,6 +288,9 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             Agent.StrideScale = Agent.Speed / Kind->Presentation.WalkSpeed;
             Agent.RunSpeed = Kind->Presentation.RunSpeed * Agent.StrideScale;
         }
+        if (const auto* Row = Manager.GetFragmentDataPtr<FMythicConditionFragment>(Entity); Row && Row->Values.IsSet()) {
+            Living.RefreshAgentMovement(Entity, *Row, Now);
+        }
         Shape.Radius = Body.Radius * Animation.Scale;
         Shape.CenterHeightOffset = Shape.HalfHeight = Body.HalfHeight * Animation.Scale;
         Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius = Shape.Radius;

@@ -109,7 +109,8 @@ FMassEntityHandle FMythicLifeRules::ResolveMassEntity(const UWorld *World, const
     return {};
 }
 
-void FMythicLifeRules::ApplyMovementScale(UWorld *World, FMassEntityHandle MassEntity, const FMythicEntityId &Expected, float Scale) {
+void FMythicLifeRules::ApplyMovementScale(UWorld *World, FMassEntityHandle MassEntity, const FMythicEntityId &Expected, float Scale,
+                                          double ValidUntil) {
     auto *Mass = World && MassEntity.IsSet() ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
     if (!Mass) return;
     auto &Manager = Mass->GetMutableEntityManager();
@@ -117,7 +118,9 @@ void FMythicLifeRules::ApplyMovementScale(UWorld *World, FMassEntityHandle MassE
     const auto *Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(MassEntity);
     if (!Identity || Identity->GetEntityId() != Expected) return;
     auto *Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(MassEntity);
-    if (!Agent || Agent->SpeedMultiplier == Scale) return;
+    if (!Agent) return;
+    Agent->SpeedValidUntil = ValidUntil;
+    if (Agent->SpeedMultiplier == Scale) return;
     Agent->SpeedMultiplier = Scale;
     if (const auto *Saddle = Manager.GetFragmentDataPtr<FMythicSaddleFragment>(MassEntity); Saddle && Saddle->Seat.IsValid()) {
         Saddle->Seat->ApplySpeed(Agent->TopSpeed());

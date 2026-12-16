@@ -50,7 +50,8 @@ struct MYTHIC_API FMythicLifeRules {
     static bool ShouldRecoverFromExhaustion(float CurrentStamina, float MaxStamina, float RecoverFraction);
 
     static FMassEntityHandle ResolveMassEntity(const UWorld *World, const AActor *Actor, FMassEntityHandle ExplicitMassEntity = {});
-    static void ApplyMovementScale(UWorld *World, FMassEntityHandle MassEntity, const FMythicEntityId &Expected, float Scale);
+    static void ApplyMovementScale(UWorld *World, FMassEntityHandle MassEntity, const FMythicEntityId &Expected, float Scale,
+                                   double ValidUntil = MAX_dbl);
     static FVector ResolveEntityVelocity(const UWorld *World, FMassEntityHandle MassEntity, const AActor *Actor);
     static bool ResolveEntityLocation(const UWorld *World, FMassEntityHandle MassEntity, const AActor *Actor, FVector &OutLocation);
 };

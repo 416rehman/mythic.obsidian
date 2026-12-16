@@ -314,6 +314,58 @@ struct FMythicPoolTestWorld {
 };
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMovementHandoffTest, "Mythic.Population.Husks.MovementHandoff",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMovementHandoffTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.OpenAgents(*this)) return false;
+    auto &Manager = *Fixture.Manager;
+    auto &Living = *Fixture.Living;
+    auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
+    if (!Clock || !Registry) return false;
+    const auto Entity = Fixture.Create(MythicTestIdentity::GuardRole());
+    Manager.AddFragmentToEntity(Entity, FMythicSignificanceFragment::StaticStruct());
+    const MythicPedFactory::FAgentSite Site{Entity, FVector::ZeroVector};
+    MythicPedFactory::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
+    auto *Husk = Fixture.Host(Entity, EMythicHuskDemand::Effect);
+    if (!TestNotNull(TEXT("A moving guard accepts effects"), Husk)) return false;
+    const auto Speed = [&] { return Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity).TopSpeed(); };
+    const float FullSpeed = Speed();
+    const auto *Slow = Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetSlowBuildupAttribute());
+    const auto *Stun = Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetStunBuildupAttribute());
+    const auto *Combat = GetDefault<UMythicCombatSettings>();
+    if (!TestTrue(TEXT("GAS slows the guard"), Registry->ApplyStatusEffect(Husk->GetAbilitySystemComponent(),
+            Slow, Husk, Husk, Combat->MaxStatusDurationSeconds) && Speed() > 0.f && Speed() < FullSpeed)) return false;
+    const float SlowSpeed = Speed();
+    if (!TestTrue(TEXT("Stun stops a slowed guard"), Registry->ApplyStatusEffect(Husk->GetAbilitySystemComponent(),
+            Stun, Husk, Husk, Combat->MinStatusDurationSeconds) && Speed() == 0.f)) return false;
+    Living.CancelHuskRequest(Entity);
+    Living.ServiceHusks(Manager, Clock->GetWorldTime());
+    const auto Saved = Fixture.Read(Entity);
+    const auto *Stop = Saved.Statuses.FindByPredicate([&](const auto &Group) { return Group.GrantedState == Stun->GrantedStateTag; });
+    const auto *Walk = Saved.Statuses.FindByPredicate([&](const auto &Group) { return Group.GrantedState == Slow->GrantedStateTag; });
+    if (!TestTrue(TEXT("Both effects outlive the lease"), !Living.FindHusk(Entity)
+            && Stop && Walk && Stop->Remaining < Walk->Remaining && Speed() == 0.f)) return false;
+    const auto Boundary = [&] { return Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity).SpeedValidUntil; };
+    const double Resume = Saved.WrittenAt + Stop->Remaining;
+    const double Recover = Saved.WrittenAt + Walk->Remaining;
+    TestEqual(TEXT("The first boundary is the end of stun"), Boundary(), Resume);
+    MythicPedFactory::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
+    Clock->Restore(Resume);
+    MythicPedFactory::ActivateAgents(Manager, Living, MakeArrayView(&Site, 1));
+    TestEqual(TEXT("Re-entering during slow matches GAS"), Speed(), SlowSpeed);
+    TestEqual(TEXT("The remaining slow owns the next speed change"), Boundary(), Recover);
+    Clock->Restore(Recover);
+    Fixture.World->Tick(LEVELTICK_All, 0.f);
+    Living.RefreshAgentMovement(Entity, Manager.GetFragmentDataChecked<FMythicConditionFragment>(Entity), Clock->GetWorldTime());
+    TestNull(TEXT("Movement recovery needs no host"), Living.FindHusk(Entity));
+    TestEqual(TEXT("The guard recovers without another hit"), Speed(), FullSpeed);
+    TestEqual(TEXT("No further check is due"), Boundary(), MAX_dbl);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHuskLeaseTest, "Mythic.Population.Husks.IdentityAndHandoff",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -1431,7 +1483,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusShieldTest, "Mythic.Combat.Origins
 
 bool FMythicStatusShieldTest::RunTest(const FString &) {
     FMythicPoolTestWorld Fixture;
-    if (!Fixture.Open(*this)) return false;
+    if (!Fixture.OpenAgents(*this)) return false;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     const auto *Poison = Registry ? Registry->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetPoisonBuildupAttribute()) : nullptr;
@@ -1439,10 +1491,10 @@ bool FMythicStatusShieldTest::RunTest(const FString &) {
     Clock->SetPaused(true);
     const auto Fighter = Fixture.Create(MythicTestIdentity::GuardRole());
     const auto Rival = Fixture.Create(MythicTestIdentity::BanditRole());
-    auto *Target = Fixture.Acquire(Fighter);
-    auto *Source = Fixture.Acquire(Rival);
-    if (!Fixture.Living->ActivateEmbodiedActor(Fighter, Target) || !Fixture.Living->ActivateEmbodiedActor(Rival, Source)) return false;
-    auto *ASC = CastChecked<UMythicAbilitySystemComponent>(Target->GetAbilitySystemComponent());
+    auto *Source = Fixture.Host(Rival, EMythicHuskDemand::Hit);
+    auto *Target = Fixture.Host(Fighter, EMythicHuskDemand::Effect);
+    if (!Source || !Target) return false;
+    auto *ASC = &Target->Abilities();
     if (!Registry->ApplyStatusEffect(ASC, Poison, Source, Source)) return false;
     const auto Query = FGameplayEffectQuery::MakeQuery_MatchAnyOwningTags(Poison->GrantedStateTag.GetSingleTagContainer());
     const auto Groups = ASC->GetActiveEffects(Query);

@@ -33,9 +33,6 @@
 #include "AI/Cognition/CognitiveBrainComponent.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
-#include "Itemization/Inventory/MythicEncumbrance.h"
-#include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/InventoryProviderInterface.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -174,8 +171,6 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
         UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute()).AddUObject(
         this, &ThisClass::HandleMovementAttributeChanged);
 
-    BindEncumbranceInventoryDelegates();
-
     StartMovementSampling();
 
     auto HealthAttr = UMythicAttributeSet_Life::GetHealthAttribute();
@@ -215,8 +210,6 @@ void UMythicLifeComponent::InitializeWithAbilitySystem(UAbilitySystemComponent *
 void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     if (auto *ASC = Cast<UMythicAbilitySystemComponent>(AbilitySystemComponent)) ASC->StopVitalRates(*this);
     ClearGameplayTags();
-
-    UnbindEncumbranceInventoryDelegates();
 
     UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
     UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
@@ -968,6 +961,10 @@ void UMythicLifeComponent::HandleMovementAttributeChanged(const FOnAttributeChan
     ReevaluateCrowdControl();
 }
 
+float UMythicLifeComponent::MovementScale(float Multiplier, float Slow, bool bHasted, bool bSprinting) const {
+    return MythicCombat::ComposeSpeedScale(Multiplier, bHasted ? Slow * HasteMultiplier : Slow, bSprinting);
+}
+
 void UMythicLifeComponent::ReevaluateCrowdControl() {
     if (!AbilitySystemComponent) return;
     const auto *Owner = GetOwner();
@@ -986,16 +983,8 @@ void UMythicLifeComponent::ReevaluateCrowdControl() {
     }
     if (Move && Move->MovementMode == MOVE_None) Move->SetMovementMode(MOVE_Walking);
     const bool bHasted = AbilitySystemComponent->HasMatchingGameplayTag(GAS_BUFF_HASTE);
-    float SpeedScale = 1.0f;
-    if (AbilitySystemComponent->HasMatchingGameplayTag(GAS_DEBUFF_SLOWED)) {
-        SpeedScale *= UMythicStatusRegistry::GetControlReductionMultiplier(AbilitySystemComponent, GAS_DEBUFF_SLOWED, 1.0f - SlowMultiplier);
-    }
-    if (bHasted) {
-        SpeedScale *= HasteMultiplier;
-    }
-
-    SpeedScale *= ComputeEncumbranceSpeedScale();
-
+    const float Slow = AbilitySystemComponent->HasMatchingGameplayTag(GAS_DEBUFF_SLOWED)
+        ? UMythicStatusRegistry::GetControlReductionMultiplier(AbilitySystemComponent, GAS_DEBUFF_SLOWED, 1.f - SlowMultiplier) : 1.f;
     const FGameplayTag SprintTag = GAS_STATE_SPRINTING;
     const bool bSprinting = SprintTag.IsValid() && AbilitySystemComponent->HasMatchingGameplayTag(SprintTag)
         && !AbilitySystemComponent->HasMatchingGameplayTag(GAS_STATE_EXHAUSTED);
@@ -1005,44 +994,9 @@ void UMythicLifeComponent::ReevaluateCrowdControl() {
         SpeedMultiplier = SpeedUtil->GetMovementSpeedMultiplier();
     }
 
-    const float Scale = MythicCombat::ComposeSpeedScale(SpeedMultiplier, SpeedScale, bSprinting);
+    const float Scale = MovementScale(SpeedMultiplier, Slow, bHasted, bSprinting);
     if (Move) Move->MaxWalkSpeed = BaseWalkSpeed * Scale;
     FMythicLifeRules::ApplyMovementScale(GetWorld(), BoundMassEntity, BoundEntityId, Scale);
-}
-
-TConstArrayView<UMythicInventoryComponent *> UMythicLifeComponent::GetOwnerInventoryComponents() const {
-    const APawn *OwnerPawn = Cast<APawn>(GetOwner());
-    AController *OwnerController = OwnerPawn ? OwnerPawn->GetController() : nullptr;
-    if (IInventoryProviderInterface *Provider = Cast<IInventoryProviderInterface>(OwnerController)) {
-        return Provider->GetInventoryView();
-    }
-    return {};
-}
-
-float UMythicLifeComponent::ComputeEncumbranceSpeedScale() const {
-    return 1.0f;
-}
-
-void UMythicLifeComponent::HandleInventoryChanged(int32) {
-}
-
-void UMythicLifeComponent::BindEncumbranceInventoryDelegates() {
-    UnbindEncumbranceInventoryDelegates();
-    for (UMythicInventoryComponent *Inv : GetOwnerInventoryComponents()) {
-        if (Inv) {
-            Inv->OnSlotUpdated.AddDynamic(this, &UMythicLifeComponent::HandleInventoryChanged);
-            EncumbranceBoundInventories.Add(Inv);
-        }
-    }
-}
-
-void UMythicLifeComponent::UnbindEncumbranceInventoryDelegates() {
-    for (const TWeakObjectPtr<UMythicInventoryComponent> &InvPtr : EncumbranceBoundInventories) {
-        if (UMythicInventoryComponent *Inv = InvPtr.Get()) {
-            Inv->OnSlotUpdated.RemoveDynamic(this, &UMythicLifeComponent::HandleInventoryChanged);
-        }
-    }
-    EncumbranceBoundInventories.Reset();
 }
 
 void UMythicLifeComponent::HandleDamageDelivered(const struct FGameplayEventData *Payload) {

@@ -163,11 +163,23 @@ bool FMythicMountTest::RunTest(const FString&) {
         ASC->AddLooseGameplayTag(GAS_STATE_INCOMBAT);
         TestTrue(TEXT("Combat prevents whistling as well as riding"), !Call() && !Refusal.IsEmpty() && !Refusal.EqualTo(Fighting));
         ASC->RemoveLooseGameplayTag(GAS_STATE_INCOMBAT);
+        auto* Waiting = Living->ClaimHit(Animal, Id);
+        if (!TestNotNull(TEXT("The unmounted NPC accepts effects"), Waiting)) return false;
+        auto* WaitingEffects = Waiting->GetAbilitySystemComponent();
+        auto* Statuses = Game->GetSubsystem<UMythicStatusRegistry>();
+        const auto* Stun = Statuses->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetStunBuildupAttribute());
+        if (!TestTrue(TEXT("A stun immobilizes the mount"), UMythicStatusRegistry::ApplyStatusEffect(
+            WaitingEffects, Stun, Waiting, Waiting) && Route.TopSpeed() == 0.f)) return false;
+        TestNull(TEXT("An immobilized mount cannot take a rider"), Domestic->AvailableMount(Animal, Keeper, Feet.GetLocation(), false));
+        const auto& Animation = Manager.GetFragmentDataChecked<FMythicNpcAnimationFragment>(Animal);
         Route.bEscaping = true;
-        TestTrue(TEXT("Whistle interrupts avoidance and requests a real route"), Call() && Refusal.IsEmpty()
-            && Route.bTravel && !Route.bEscaping && Route.bReplan
+        TestTrue(TEXT("The whistle requests a path without overriding the stun"), Call() && Refusal.IsEmpty()
+            && Route.bTravel && !Route.bEscaping && Route.bReplan && Route.RouteSpeed() == 0.f && !Route.WantsRoute(Animation)
             && Manager.GetFragmentDataChecked<FTransformFragment>(Animal).GetTransform().Equals(Feet));
         const auto Goal = Route.Destination;
+        WaitingEffects->RemoveActiveEffectsWithGrantedTags(Stun->GrantedStateTag.GetSingleTagContainer());
+        TestTrue(TEXT("Recovery resumes the same journey without another whistle"),
+            Route.RouteSpeed() > 0.f && Route.bTravel && Route.WantsRoute(Animation) && Route.Destination == Goal);
         TestTrue(TEXT("Repeating the same call keeps the path and explains why"),
             !Call() && !Refusal.IsEmpty() && Route.bTravel && Route.Destination == Goal);
         UMythicDomesticPopulation::FCheckpoint Save;
@@ -186,7 +198,6 @@ bool FMythicMountTest::RunTest(const FString&) {
         auto* Effects = Target->GetAbilitySystemComponent();
         const auto* Movement = PC->GetPawn<AMythicRiddenPawn>()->GetCharacterMovement();
         const float Normal = Movement->MaxWalkSpeed;
-        auto* Statuses = Game->GetSubsystem<UMythicStatusRegistry>();
         const auto* Slow = Statuses->FindStatusByBuildupAttribute(UMythicAttributeSet_Defense::GetSlowBuildupAttribute());
         if (!TestTrue(TEXT("The NPC accepts the authored slow"), UMythicStatusRegistry::ApplyStatusEffect(
             Effects, Slow, Target, Target))) return false;
