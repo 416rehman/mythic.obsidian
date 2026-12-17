@@ -614,6 +614,99 @@ bool FMythicHuskStrikeTest::RunTest(const FString &) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNaturalContactTest, "Mythic.Combat.NpcStrike.NaturalContact",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicNaturalContactTest::RunTest(const FString &) {
+    FMythicPoolTestWorld Fixture;
+    if (!Fixture.OpenAgents(*this) || !Fixture.SpawnPlayer()) return false;
+    auto *World = Fixture.World;
+    auto &Living = *Fixture.Living;
+    auto &Manager = *Fixture.Manager;
+    auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+    auto *Brain = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    auto *Player = Fixture.Pawn->FindComponentByClass<UMythicEntityPresentationComponent>();
+    if (!Clock || !Brain || !Player || !Living.GetTerritoryGrid()) return false;
+
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Ecology;
+    Request.Cell = Living.GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
+    Request.Kind = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Cat"));
+    FMythicNpcSpawn Hunter;
+    if (!TestTrue(TEXT("the shipped small hunter can spawn"), MythicNpcSpawner::PrepareSpawn(Living, Request, Hunter))) return false;
+    const auto Batch = MythicNpcSpawner::CreateNpcs(Manager, MakeArrayView(&Hunter, 1));
+    if (Batch.Num() != 1) return false;
+    const auto Entity = Batch[0];
+    Fixture.Entities.Add(Entity);
+    const auto Guard = Fixture.Create(MythicTestIdentity::GuardRole());
+    Manager.AddFragmentToEntity(Guard, FMythicSignificanceFragment::StaticStruct());
+    const MythicNpcSpawner::FAgentSite Sites[] = {{Entity, FVector::ZeroVector}, {Guard, FVector::ZeroVector}};
+    MythicNpcSpawner::ActivateAgents(Manager, Living, MakeArrayView(Sites));
+    const auto Id = Hunter.Identity.GetEntityId();
+    auto *Husk = Living.ClaimHit(Entity, Id);
+    if (!TestTrue(TEXT("a small agent has a natural attack"), Husk && Husk->GetProfile() && Husk->GetProfile()->Body.Strike)) return false;
+    const auto *Grant = Husk->Abilities().FindAbilitySpecFromClass(UMythicNpcStrikeAbility::StaticClass());
+    const auto *Strike = Grant ? Cast<UMythicNpcStrikeAbility>(Grant->GetPrimaryInstance()) : nullptr;
+    const auto &Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Entity);
+    const float Reach = Fight.Reach;
+    if (!TestTrue(TEXT("Mass and GAS select the same attack"), Strike && Fight.bNaturalStrike && Reach > 0.f)) return false;
+    const auto &Body = Husk->GetProfile()->Body;
+    const FVector Start = Husk->GetActorLocation() + FVector::UpVector * Husk->GetCenterHeight();
+    const double Recovery = FMath::Max(Body.StrikeDuration(),
+        Body.Windup + GetDefault<UMythicCombatSettings>()->NpcStrikeMinRecoverySeconds);
+    const auto Advance = [&](double Time) {
+        Clock->Restore(Time);
+        FWorldDelegates::OnWorldPreActorTick.Broadcast(World, LEVELTICK_All, 0.f);
+    };
+    const auto Exercise = [&](const FMythicStrikeTarget &Target, UAbilitySystemComponent &Receiver) {
+        FMythicCombatCapsule Capsule;
+        if (!TestTrue(TEXT("the target has live body dimensions"), Target.Resolve(*World, Capsule))) return false;
+        const FVector Near(Capsule.Radius + Reach * .5, 0., Capsule.HalfHeight);
+        const auto Move = [&](const FVector &Center) {
+            if (Target.Entity.IsSet()) {
+                Manager.GetFragmentDataChecked<FTransformFragment>(Target.Entity).GetMutableTransform().SetLocation(
+                    Center - FVector::UpVector * Capsule.HalfHeight);
+            } else {
+                Fixture.Pawn->SetActorLocation(Center);
+            }
+        };
+        if (!TestTrue(TEXT("the legs are closer than the unreachable torso"),
+            FVector::DistSquared(Start, Near) > FMath::Square(Reach))) return false;
+        int32 Applied = 0;
+        const auto Listener = Receiver.OnGameplayEffectAppliedDelegateToSelf.AddLambda(
+            [&](UAbilitySystemComponent *Source, const FGameplayEffectSpec &Spec, FActiveGameplayEffectHandle) {
+                if (!Spec.Def || Spec.Def->GetClass() != MythicWeaponDamage::GetApplicationEffectClass().Get()) return;
+                const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+                TestTrue(TEXT("contact uses the hunter's natural damage"), Source == &Husk->Abilities() && Context
+                    && Context->DamageOrigin == GAS_HIT_NATURALATTACK);
+                ++Applied;
+            });
+        ON_SCOPE_EXIT { Receiver.OnGameplayEffectAppliedDelegateToSelf.Remove(Listener); };
+        for (const FVector &Retreat : {FVector::ForwardVector, FVector::UpVector, FVector::ZeroVector}) {
+            Move(Near);
+            if (!TestTrue(TEXT("a reachable body permits windup"),
+                Brain->RequestStrike(Id, Target.Id, EMythicStrikeRole::Melee, {}) == EMythicEngagementAction::Strike
+                && Husk->TryStrike(Target) && Strike->IsActive())) return false;
+            const double At = Clock->GetWorldTime();
+            Advance(At + Body.Windup * .5);
+            TestEqual(TEXT("no damage during anticipation"), Applied, 0);
+            Move(Near + Retreat * (Capsule.HalfHeight + Reach));
+            Advance(At + Recovery);
+            TestEqual(TEXT("only a body still in reach at impact is hit"), Applied, Retreat.IsZero() ? 1 : 0);
+            TestFalse(TEXT("recovery releases the slot"), Strike->IsActive() || Brain->GetEngagements().Holds(Id));
+        }
+        return true;
+    };
+    auto *PlayerASC = Fixture.Player->GetMythicAbilitySystemComponent();
+    const FMythicEntityInstanceHandle Instance(Player->GetPresentationInstance(), Player);
+    if (!TestTrue(TEXT("the possessed player can be targeted"), Instance.IsValid() && PlayerASC)
+        || !Exercise(FMythicStrikeTarget(Instance), *PlayerASC)) return false;
+    Fixture.Pawn->SetActorLocation(Fixture.Pawn->GetActorLocation() + FVector::ForwardVector * Reach);
+    const FMythicStrikeTarget Target(Guard, Fixture.Read(Guard).Subject);
+    auto *Receiver = Living.ClaimHit(Guard, Target.Id);
+    return TestNotNull(TEXT("the Mass target can receive effects"), Receiver) && Exercise(Target, Receiver->Abilities());
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicNPCCommittedVitalityTest,
     "Mythic.Combat.NPCCommittedVitality",

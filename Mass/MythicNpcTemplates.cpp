@@ -343,7 +343,8 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         }
         const auto* Attack = Body.Attack.GetDefaultObject();
         if (!Attack) continue;
-        if (Body.Strike) {
+        Fight.bNaturalStrike = Body.Strike != nullptr;
+        if (Fight.bNaturalStrike) {
             Fight.Reach = Body.Reach * Animation.Scale;
         } else {
             const auto* Role = Living.GetRoleCatalog().Find(Identity.GetRoleTag());

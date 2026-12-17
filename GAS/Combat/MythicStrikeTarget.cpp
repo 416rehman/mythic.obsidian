@@ -23,8 +23,8 @@ bool FMythicStrikeTarget::Resolve(const UWorld& World, FMythicCombatCapsule& Out
         const auto* Actor = GetActor();
         const auto* Life = Actor ? UMythicLifeComponent::FindHealthComponent(Actor) : nullptr;
         if (!Life || Life->IsDead() || Actor->GetWorld() != &World || !Actor->GetActorEnableCollision()) return false;
-        Out.Center = Actor->GetActorLocation();
-        return true;
+        Out = FMythicCombatCapsule::ResolveForActor(*Actor);
+        return Out.IsValid();
     }
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     if (!Mass) return false;

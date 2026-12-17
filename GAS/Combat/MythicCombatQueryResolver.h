@@ -32,6 +32,13 @@ struct MYTHIC_API FMythicCombatCapsule {
             && !Center.ContainsNaN();
     }
 
+    FVector ClosestAxisPoint(const FVector &Point) const {
+        const double Extent = static_cast<double>(HalfHeight) - Radius;
+        return {Center.X, Center.Y, FMath::Clamp(Point.Z, Center.Z - Extent, Center.Z + Extent)};
+    }
+
+    static FMythicCombatCapsule ResolveForActor(const AActor &Actor);
+
     static bool IntersectSphere(const FVector &SphereCenter, float SphereRadius, const FMythicCombatCapsule &Capsule,
                                 FVector &OutImpactPoint, FVector &OutImpactNormal, float &OutDistance);
 

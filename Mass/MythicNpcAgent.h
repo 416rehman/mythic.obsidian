@@ -31,6 +31,7 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
     FMythicEntityId Opponent;
     FMythicEntityId Focus;
     EMythicEncounterMode Reaction = EMythicEncounterMode::Idle;
+    bool bNaturalStrike = false;
     double RetreatUntil = 0.;
     int32 SightIndex = INDEX_NONE;
     double RememberUntil = 0.;

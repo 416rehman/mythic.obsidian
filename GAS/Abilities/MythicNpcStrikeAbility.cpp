@@ -3,7 +3,7 @@
 #include "AI/NPCs/MythicNPCCharacter.h"
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "Animation/AnimMontage.h"
-#include "Components/CapsuleComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
@@ -26,11 +26,12 @@ FTransform StrikeFrame(const AActor &Source) {
     return Frame;
 }
 
-bool InReach(const FTransform &Frame, const FVector &Victim, float Reach) {
-    const FVector Offset = Victim - Frame.GetLocation();
-    return Offset.SizeSquared() <= FMath::Square(Reach)
-        && FVector::DotProduct(Frame.GetRotation().GetForwardVector(), Offset.GetSafeNormal2D())
-            > GetDefault<UMythicCombatSettings>()->NpcStrikeMinFacingDot;
+bool NaturalContact(const FTransform &Frame, const FMythicCombatCapsule &Target, float Reach, FMythicCombatQueryHit &Hit) {
+    const FVector Start = Frame.GetLocation();
+    const FVector Direction = (Target.Center - Start).GetSafeNormal2D();
+    return FVector::DotProduct(Frame.GetRotation().GetForwardVector(), Direction)
+            > GetDefault<UMythicCombatSettings>()->NpcStrikeMinFacingDot
+        && FMythicCombatCapsule::IntersectSphere(Start, Reach, Target, Hit.ImpactPoint, Hit.ImpactNormal, Hit.Distance);
 }
 }
 
@@ -77,7 +78,8 @@ void UMythicNpcStrikeAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle,
         Reach = Profile->Body.Reach * Husk->GetBodyScale();
         Duration = Profile->Body.StrikeDuration();
         const float Windup = Profile->Body.Windup;
-        if (Reach <= 0.f || Windup <= 0.f || Duration < Windup || !InReach(StrikeFrame(*Source), Victim.Center, Reach)) {
+        FMythicCombatQueryHit Contact;
+        if (Reach <= 0.f || Windup <= 0.f || Duration < Windup || !NaturalContact(StrikeFrame(*Source), Victim, Reach, Contact)) {
             FinishStrike(true);
             return;
         }
@@ -112,35 +114,27 @@ bool UMythicNpcStrikeAbility::Contact(const FAttackHitSample &Sample, const FAtt
     auto *Source = GetAvatarActorFromActorInfo();
     const FTransform Frame = StrikeFrame(*Source);
     const FVector Start = Frame.GetLocation();
-    const FVector End = Bounds.Center;
-    if (!FMythicCombatQueryResolver::HasLineOfSight(*Source->GetWorld(), Start, End, Source, Victim)) return false;
 
     FHitResult Hit;
     FMythicHarmScope Harm(*this, Source);
     if (Reach > 0.f) {
-        if (!InReach(Frame, End, Reach)) return false;
-        if (Target.Entity.IsSet()) {
-            FMythicCombatQueryHit Contact;
-            Contact.Kind = EMythicCombatQueryHitKind::MassEntity;
-            Contact.EntityId = Target.Id;
-            Contact.MassEntity = Target.Entity;
-            const FVector Ray = End - Start;
-            if (!FMythicCombatCapsule::IntersectRay(Start, Ray.GetSafeNormal(), Ray.Size(), Bounds, 0.f,
-                Contact.Distance, Contact.ImpactPoint, Contact.ImpactNormal) || !Contact.ClaimTarget(*Source->GetWorld())) return false;
-            Hit = Contact.ToHitResult();
-        } else {
-            const auto* Character = Cast<ACharacter>(Victim);
-            auto* Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
-            if (!Capsule || !Capsule->IsQueryCollisionEnabled()) return false;
-            FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicNpcStrikeContact), false, Source);
-            Query.bReturnPhysicalMaterial = true;
-            if (!Capsule->LineTraceComponent(Hit, Start, End, Query) || Hit.GetActor() != Victim) return false;
+        FMythicCombatQueryHit Contact;
+        if (!NaturalContact(Frame, Bounds, Reach, Contact)
+            || !FMythicCombatQueryResolver::HasLineOfSight(*Source->GetWorld(), Start, Contact.ImpactPoint, Source, Victim)) {
+            return false;
         }
+        Contact.EntityId = Target.Id;
+        Contact.MassEntity = Target.Entity;
+        Contact.Actor = Victim;
+        if (Victim) Contact.Component = Cast<UPrimitiveComponent>(Victim->GetRootComponent());
+        if (!Contact.ClaimTarget(*Source->GetWorld())) return false;
+        Hit = Contact.ToHitResult();
         Hit.TraceStart = Start;
-        Hit.TraceEnd = End;
+        Hit.TraceEnd = Contact.ImpactPoint;
     } else {
         const auto *Notify = Sample.Notify.Get();
         if (!Notify || !Weapon.IsValid() || Weapon.Get() != FMythicNpcCombat::AttackWeapon(Source, GetClass())) return true;
+        if (!FMythicCombatQueryResolver::HasLineOfSight(*Source->GetWorld(), Start, Bounds.Center, Source, Victim)) return false;
         const auto Shape = Notify->Sweep(Frame, Previous ? Previous->Notify.Get() : nullptr);
         FMythicCombatQueryFilter Filter;
         Filter.SourceActor = Source;

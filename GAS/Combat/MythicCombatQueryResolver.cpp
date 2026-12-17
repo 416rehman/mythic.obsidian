@@ -2,6 +2,7 @@
 
 #include "AI/NPCs/MythicNpcHusk.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
@@ -539,9 +540,7 @@ void AssignMassMatchToHit(const FMassEntityHandle Entity, const FFilteredMassMat
 
 bool IntersectSphereUnchecked(const FVector &SphereCenter, const float SphereRadius, const FMythicCombatCapsule &Capsule,
                               FVector &OutImpactPoint, FVector &OutImpactNormal, float &OutDistance) {
-    const double SpineHalf = FMath::Max(0.0, static_cast<double>(Capsule.HalfHeight) - static_cast<double>(Capsule.Radius));
-    const double ClampedZ = FMath::Clamp(SphereCenter.Z, Capsule.Center.Z - SpineHalf, Capsule.Center.Z + SpineHalf);
-    const FVector SpinePoint(Capsule.Center.X, Capsule.Center.Y, ClampedZ);
+    const FVector SpinePoint = Capsule.ClosestAxisPoint(SphereCenter);
     const FVector Delta = SphereCenter - SpinePoint;
     const double DistSq = Delta.SizeSquared();
     const double CombinedRadius = static_cast<double>(Capsule.Radius) + static_cast<double>(SphereRadius);
@@ -1468,6 +1467,15 @@ void FMythicCombatQueryContext::MarkEntityDead(const FMassEntityHandle Entity) {
     if (Snap.Stamp == SnapshotStamp && Snap.SerialNumber == Entity.SerialNumber) {
         EnumAddFlags(Snap.Flags, EMythicCombatAgentFlags::DeadTag | EMythicCombatAgentFlags::ConditionDead);
     }
+}
+
+FMythicCombatCapsule FMythicCombatCapsule::ResolveForActor(const AActor &Actor) {
+    FMythicCombatCapsule Result;
+    if (const auto *Shape = Cast<UCapsuleComponent>(Actor.GetRootComponent()); Shape && Shape->IsQueryCollisionEnabled()) {
+        Result.Center = Shape->GetComponentLocation();
+        Shape->GetScaledCapsuleSize(Result.Radius, Result.HalfHeight);
+    }
+    return Result;
 }
 
 bool FMythicCombatCapsule::IntersectSphere(const FVector &SphereCenter, const float SphereRadius,
